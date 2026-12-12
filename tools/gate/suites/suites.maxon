@@ -266,13 +266,13 @@ export type Suite
 	export var testArgs as StringArray
 	// samples are the documents whose samples the step `samples` checks.
 	export var samples as Documents
-	// changed are the paths a focused gate's change touched, which the duplication ledger names the moves of its areas by.
-	export var changed as Option with StringArray
+	// change is a focused gate's change, by which the duplication ledger names the cause of a problem in an area it did not touch.
+	export var change as Option with dupes.Change
 	// env is what the environment of every program the run starts gains: the pins of the hash's seed and tier, named in WSLENV.
 	var env as EnvMap
 
 	export static function make(consumes host Host, compiler String) returns Suite
-		return Suite{host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, changed: Option.none, env: specs.environment()}
+		return Suite{host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, change: Option.none, env: specs.environment()}
 	end 'make'
 
 	// steps are the suites' steps, each in its lane, in the order they run (the focused gate's own steps among them, in the lane
@@ -397,7 +397,7 @@ export type Suite
 			layout then try self.compile(words("fmt --check ."))
 			samples then try checkSamples(compiler, env: env, documents: samples)
 			singleLineIfs then try self.singleLineIfsAreWritten()
-			duplicationLedger then try dupes.check(compiler, env: env, changed: changed)
+			duplicationLedger then try dupes.check(compiler, env: env, change: change)
 			fuzz then try self.compile(words("fuzz"))
 			fuzzProofs then try self.compile(words("fuzz --proofs --native --count={proofSeeds}"))
 			fuzzServices then try self.compile(words("fuzz --services --count={serviceGraphs}"))
@@ -703,7 +703,7 @@ type Options
 
 	function take(mutates self, arg String)
 		if arg.startsWith(partFlag) 'part'
-			part = flagValue(arg, flag: partFlag)
+			part = try arg.cutPrefix(partFlag).clone() otherwise panic("the argument starts with its flag")
 		end 'part' else if arg == hostOnlyFlag 'hostOnly'
 			hostOnly = true
 		end 'hostOnly' else if compilers.count() == 0 'compiler'
@@ -742,10 +742,6 @@ export function run(args StringArray) returns ExitCode
 	print("{failure}\n")
 	return 1
 end 'run'
-
-function flagValue(arg String, flag String) returns String
-	return arg.sliceBytes(flag.byteLength(), endPos: arg.byteLength()).clone()
-end 'flagValue'
 
 // failureOf runs the suites, each step timed into times, and gives what failed them, or "".
 export function failureOf(suite Suite, mutates times Times) returns String

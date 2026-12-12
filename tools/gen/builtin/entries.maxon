@@ -9,6 +9,9 @@ enum EntryRowKind
 	entry = tsv.Shape.of(9)
 	function = tsv.Shape.of(3)
 	readable = tsv.Shape.of(3)
+	family = tsv.Shape.of(4)
+	parameter = tsv.Shape.of(4)
+	interp = tsv.Shape.of(3)
 end 'EntryRowKind'
 
 let callRole = "call"
@@ -118,17 +121,121 @@ end 'RuntimeFunction'
 
 export typealias RuntimeFunctions = Array with RuntimeFunction
 
-// RuntimeTable is the rows of the table, each kind in the order of its rows; readables are the entries the readable rows name.
+// FamilyResult is what the entries of an interpreter's family give, which the check holds each to its runtime function's result:
+// a Bool, a value of another type, nothing, or whatever it gives, for a family whose handler never returns to the code.
+export enum FamilyResult
+	flag = "bool"
+	value = "value"
+	nothing = "none"
+	any = "any"
+end 'FamilyResult'
+
+// FamilyRun is what a family row of the table says besides its name: the handler, the function of the interpreter that every
+// entry of the family is one call of, none for a family whose entries do nothing, and what those entries give.
+export type FamilyRun
+	export var handler as Option with String
+	export var result as FamilyResult
+
+	static function fromRow(row tsv.Row) returns FamilyRun throws EntriesError
+		let result = try FamilyResult.fromRawValue(row.column(3)) otherwise throw EntriesError.cell(row.notWord(3, words: resultWords()))
+		return FamilyRun{handler: row.optional(2), result: result}
+	end 'fromRow'
+end 'FamilyRun'
+
+export typealias FamilyRuns = Array with FamilyRun
+
+// InterpRow is an interp row: the entry that it says how the interpreter runs, by the family run names, given the facts of
+// its parameters, or as the entry same names runs.
+export type InterpRow
+	export var entry as String
+	export var run as Option with String
+	export var same as Option with String
+	export var facts as StringArray
+
+	static function fromRow(row tsv.Row) returns InterpRow throws EntriesError
+		var r = InterpRow{entry: row.column(1), run: Option.none, same: Option.none, facts: StringArray.create(0)}
+		for w in tsv.words(row.column(2)) 'facts'
+			let fact = Cut.of(w, separator: factSeparator)
+			if not filled(fact.after) then throw EntriesError.interpFact(r.entry.clone(), word: w.clone())
+			if fact.before == runFact 'run'
+				r.run = Option.some(fact.rest())
+				continue 'facts'
+			end 'run'
+			if fact.before == sameFact 'same'
+				r.same = Option.some(fact.rest())
+				continue 'facts'
+			end 'same'
+			r.facts.push(w.clone())
+		end 'facts'
+		if r.run.isSome() == r.same.isSome() then throw EntriesError.interpRun(r.entry.clone())
+		return r
+	end 'fromRow'
+end 'InterpRow'
+
+export typealias InterpRows = Array with InterpRow
+
+// RunBy is how the interpreter runs an entry that no function of its own runs: by the handler of a family, given the
+// expressions of the family's parameters, or none for a family whose entries do nothing; or as another entry runs.
+export union RunBy
+	family(name String, handler Option with String, args FamilyArgs)
+	same(entry String)
+end 'RunBy'
+
+// InterpRun is an entry that an interp row runs, with its symbol, which a handler's parameter row is given.
+export type InterpRun
+	export var entry as String
+	export var symbol as String
+	export var by as RunBy
+
+	static function make(entry Entry, consumes by RunBy) returns InterpRun
+		return InterpRun{entry: entry.name.clone(), symbol: entry.symbol.clone(), by: by}
+	end 'make'
+end 'InterpRun'
+
+export typealias InterpRuns = Array with InterpRun
+
+// RuntimeTable is the rows of the table, each kind in the order of its rows; readables are the entries the readable rows name,
+// and runs say the handler and the result of each family, in the order of families.
 export type RuntimeTable
 	export var units as Units
 	export var entries as Entries
 	export var functions as RuntimeFunctions
 	export var readables as StringArray
+	export var families as Families
+	export var runs as FamilyRuns
+	export var interps as InterpRows
 
 	static function empty() returns RuntimeTable
-		return RuntimeTable{units: Units.create(0), entries: Entries.create(0), functions: RuntimeFunctions.create(0), readables: StringArray.create(0)}
+		return RuntimeTable{units: Units.create(0), entries: Entries.create(0), functions: RuntimeFunctions.create(0), readables: StringArray.create(0), families: Families.create(0), runs: FamilyRuns.create(0), interps: InterpRows.create(0)}
 	end 'empty'
+
+	// familyRun is the handler and the result of the family of the name, which the caller knows the table declares.
+	function familyRun(name String) returns FamilyRun
+		for (i, family) in families.enumerated() 'families'
+			if family.name == name then return (try runs.get(i as Count) otherwise panic("builtin: a family has no handler row")).clone()
+		end 'families'
+		panic("builtin: the family {name} is no family row")
+	end 'familyRun'
 end 'RuntimeTable'
+
+let runFact = "run"
+
+let sameFact = "same"
+
+// interpRowFacts are the facts an interp row says besides its family's parameters, which no parameter is named.
+let interpRowFacts = [runFact, sameFact]
+
+// boolType is the result of a runtime function that gives a Bool.
+let boolType = "Bool"
+
+// resultWords are the words a family row's result cell may hold.
+function resultWords() returns StringArray
+	var out = StringArray.create(0)
+	for r in FamilyResult.allCases 'results'
+		out.push(r.rawValue)
+	end 'results'
+	return out
+end 'resultWords'
 
 // RtFunc is a runtime function with its signature read, for the entry it defines; one that returns nothing has the result
 // voidType.
@@ -164,6 +271,16 @@ export union EntriesError implements Error
 	noEntry(signature String, entry String)
 	drop(name String, entry String)
 	readable(entry String)
+	family(error FamilyError)
+	interpFact(entry String, word String)
+	interpRun(entry String)
+	interpEntry(entry String)
+	interpTwice(entry String)
+	interpResult(entry String, family String, wanted String, result String)
+	interpNoFunction(entry String, family String)
+	sameEntry(entry String, same String)
+	sameResult(entry String, same String)
+	familyUnused(family String)
 
 	export function text() returns String
 		return match self 'error'
@@ -182,6 +299,16 @@ export union EntriesError implements Error
 			noEntry(signature, entry) gives "runtime function {output.quoted(signature)} names the entry {entry}, which the table does not have"
 			drop(name, entry) gives "the native drop of {name} names {entry}, which is no internal entry"
 			readable(entry) gives "the readable row names {entry}, which is no global entry: a debugger reads only a global's word"
+			family(error) gives error.text()
+			interpFact(entry, word) gives "the interp row of {entry} says {output.quoted(word)}, which is no name=word"
+			interpRun(entry) gives "the interp row of {entry} says run=Family or same=Entry, one of them"
+			interpEntry(entry) gives "an interp row names {entry}, which is no entry the IR calls"
+			interpTwice(entry) gives "entry {entry} has two interp rows"
+			interpResult(entry, family, wanted, result) gives "entry {entry} gives {result}, and the family {family} runs only entries that give {wanted}"
+			interpNoFunction(entry, family) gives "entry {entry} has no runtime function to hold to what the family {family} gives"
+			sameEntry(entry, same) gives "entry {entry} runs as {same} does, which is no entry the IR calls that a function of the interpreter runs"
+			sameResult(entry, same) gives "entry {entry} runs as {same} does, which gives what it does not"
+			familyUnused(family) gives "the family {family} runs no entry"
 		end 'error'
 	end 'text'
 end 'EntriesError'
@@ -199,10 +326,86 @@ export function parseEntries(src String) returns RuntimeTable throws EntriesErro
 			entry then t.entries.push(Entry.fromRow(row))
 			function then t.functions.push(RuntimeFunction.fromRow(row))
 			readable then t.readables.push(row.column(1))
+			family or
+			parameter then try addRunFamilyRow(t, row: row, isFamily: kind == EntryRowKind.family)
+			interp then t.interps.push(try InterpRow.fromRow(row))
 		end 'kind'
 	end 'rows'
 	return t
 end 'parseEntries'
+
+// addRunFamilyRow adds a family row, with its handler and result, or a parameter row, whose parameter is named none of an interp
+// row's facts.
+function addRunFamilyRow(mutates t RuntimeTable, row tsv.Row, isFamily bool) throws EntriesError
+	try readFamilyRow(t.families, row: row, path: entriesPath, isFamily: isFamily, rowFacts: interpRowFacts) otherwise (error) 'refused'
+		throw EntriesError.family(error)
+	end 'refused'
+	if isFamily then t.runs.push(try FamilyRun.fromRow(row))
+end 'addRunFamilyRow'
+
+// interpRuns are the entries the interp rows run, in the order of the rows: each names an entry the IR calls, which no other
+// row names; a family that the table declares, given a word of each of its parameters, whose result is the entry's runtime
+// function's; or an entry the IR calls that a function of the interpreter runs, of the same result. Every family runs one.
+export function interpRuns(t RuntimeTable, funcs RtFuncs) returns InterpRuns throws EntriesError
+	var out = InterpRuns.create(0)
+	for row in t.interps 'rows'
+		let named = callEntryNamed(t, name: row.entry)
+		if not named.isSome() then throw EntriesError.interpEntry(row.entry.clone())
+		let entry = named.unwrap()
+		if out.containsWhere(function(r InterpRun) gives r.entry == row.entry) then throw EntriesError.interpTwice(row.entry.clone())
+		let args = try familyArgs(t.families, key: "entry {row.entry}", naming: runFact, named: row.run, facts: row.facts) otherwise (error) 'family'
+			throw EntriesError.family(error)
+		end 'family'
+		if row.same.isSome() 'alias'
+			let same = row.same.clone().unwrap()
+			let target = callEntryNamed(t, name: same)
+			let sameName = same.clone()
+			if not target.isSome() or t.interps.containsWhere(function(r InterpRow) gives r.entry == sameName) then throw EntriesError.sameEntry(row.entry.clone(), same: same.clone())
+			if not tsv.sameText(resultOf(funcs, entry: entry.name), b: resultOf(funcs, entry: same)) then throw EntriesError.sameResult(row.entry.clone(), same: same.clone())
+			out.push(InterpRun.make(entry, by: RunBy.same(same)))
+			continue 'rows'
+		end 'alias'
+		let family = row.run.clone().unwrap()
+		let run = t.familyRun(family)
+		try checkResult(funcs, entry: entry.name, family: family, wanted: run.result)
+		out.push(InterpRun.make(entry, by: RunBy.family(family, handler: run.handler.clone(), args: args)))
+	end 'rows'
+	for family in t.families 'families'
+		if not t.interps.containsWhere(function(r InterpRow) gives r.run.holds(family.name)) then throw EntriesError.familyUnused(family.name.clone())
+	end 'families'
+	return out
+end 'interpRuns'
+
+// callEntryNamed is the entry of the name that the IR calls, none where the table has no such entry.
+function callEntryNamed(t RuntimeTable, name String) returns Option with Entry
+	for e in t.entries 'entries'
+		if e.name == name and e.role == callRole then return Option.some(e.clone())
+	end 'entries'
+	return Option.none
+end 'callEntryNamed'
+
+// resultOf is the result of the runtime function of the entry, none for an entry that no runtime function defines.
+function resultOf(funcs RtFuncs, entry String) returns Option with String
+	for f in funcs 'funcs'
+		if f.entry.name == entry then return Option.some(f.result.name.clone())
+	end 'funcs'
+	return Option.none
+end 'resultOf'
+
+// checkResult holds the result of the entry's runtime function to what its family gives.
+function checkResult(funcs RtFuncs, entry String, family String, wanted FamilyResult) throws EntriesError
+	if wanted == FamilyResult.any then return
+	let found = resultOf(funcs, entry: entry)
+	if not found.isSome() then throw EntriesError.interpNoFunction(entry.clone(), family: family.clone())
+	let result = found.unwrap()
+	let fits = match wanted 'wanted'
+		flag gives result == boolType
+		value gives result != boolType and result != voidType
+		nothing gives result == voidType
+		any gives true
+	end 'wanted'
+	if not fits then throw EntriesError.interpResult(entry.clone(), family: family.clone(), wanted: wanted.rawValue, result: result)
+end 'checkResult'
 
 // checkEntries refuses an entry in no unit of the table, of no role, of no effect on its arrays or of no result, and reads the runtime
 // functions, which checkNativeDrops follows.
@@ -265,17 +468,17 @@ function parseRuntimeFunction(types Types, entry Entry, signature String) return
 	let close = found.clone().unwrap()
 	if close < openAt then throw EntriesError.notSignature(signature.clone())
 	var params = Params.create(0)
-	let inner = tsv.trimmed(signature.sliceBytes(openAt + 1, endPos: close))
+	let inner = signature.sliceBytes(openAt + 1, endPos: close).trim()
 	if inner != "" 'params'
 		for p in inner.split(argumentSeparator) 'each'
-			let param = try parseParam(tsv.trimmed(p), aliases: types.aliases) otherwise (error) 'cell'
+			let param = try parseParam(p.trim(), aliases: types.aliases) otherwise (error) 'cell'
 				throw EntriesError.typeCell(error)
 			end 'cell'
 			params.push(param)
 		end 'each'
 	end 'params'
-	let resultText = tsv.trimmed(signature.sliceBytes(try close + 1 otherwise panic("builtin: a signature past a Count"), endPos: signature.byteLength()))
-	let result = try parseType(voidType if resultText == "" else resultText, aliases: types.aliases) otherwise (error) 'cell'
+	let resultText = signature.sliceBytes(try close + 1 otherwise panic("builtin: a signature past a Count"), endPos: signature.byteLength()).trim()
+	let result = try parseType(voidType if resultText == "" else resultText.clone(), aliases: types.aliases) otherwise (error) 'cell'
 		throw EntriesError.typeCell(error)
 	end 'cell'
 	for p in params 'mutates'

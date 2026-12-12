@@ -364,6 +364,35 @@ export function isDirectoryPath(text String) returns bool
 	return view.isDirectory(text, identity: Option.none)
 end 'isDirectoryPath'
 
+// UnmadeDirectory is why makeDirectories made no directory: the path that could not be made and what is known of it, since the
+// system says no more than that a directory was not created.
+export union UnmadeDirectory implements Error
+	notAPath(dir String)
+	notADirectory(at String)
+	notCreated(at String)
+
+	// reason says what is wrong with the path.
+	export function reason() returns String
+		return match self 'why'
+			notAPath(dir) gives "{dir} is not a path"
+			notADirectory(at) gives "{at} is there and is not a directory"
+			notCreated(at) gives "the system did not create {at}"
+		end 'why'
+	end 'reason'
+end 'UnmadeDirectory'
+
+// makeDirectories makes the directory dir and the ones above it that are not there.
+export function makeDirectories(dir String) throws UnmadeDirectory
+	let path = try FilePath.from(dir) otherwise throw UnmadeDirectory.notAPath(dir.clone())
+	try Directory.createAll(path) otherwise (refusal) 'refused'
+		let unmade = match refusal 'why'
+			notADirectory(at) gives UnmadeDirectory.notADirectory(at.toString())
+			createFailed(at) gives UnmadeDirectory.notCreated(at.toString())
+		end 'why'
+		throw unmade
+	end 'refused'
+end 'makeDirectories'
+
 // isOnDisk is whether a file or a directory is at the path that text names; a text that is no path names none.
 export function isOnDisk(text String) returns bool
 	var view = DiskView.none()

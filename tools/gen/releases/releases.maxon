@@ -114,26 +114,26 @@ type Reader
 	function read(mutates self, line String, at Count) throws ReleasesError
 		if line.startsWith(releasePrefix) 'release'
 			try self.finishEntry()
-			try self.openRelease(tsv.trimmed(tsv.withoutPrefix(line, prefix: releasePrefix)), at: at)
+			try self.openRelease((try line.cutPrefix(releasePrefix) otherwise line).trim(), at: at)
 			return
 		end 'release'
 		if line.startsWith(subsectionPrefix) 'subsection'
 			try self.finishEntry()
-			self.inBreaking = self.opened and tsv.trimmed(tsv.withoutPrefix(line, prefix: subsectionPrefix)) == breakingHeading
+			self.inBreaking = self.opened and (try line.cutPrefix(subsectionPrefix) otherwise line).trim() == breakingHeading
 			return
 		end 'subsection'
 		if not self.inBreaking then return
-		if line.startsWith(groupMark) or tsv.trimmed(line) == "" 'ends'
+		if line.startsWith(groupMark) or line.trim() == "" 'ends'
 			try self.finishEntry()
 			return
 		end 'ends'
 		if line.startsWith(bulletPrefix) 'bullet'
 			try self.finishEntry()
-			let text = tsv.trimmed(tsv.withoutPrefix(line, prefix: bulletPrefix))
+			let text = (try line.cutPrefix(bulletPrefix) otherwise line).trim()
 			if text == "" then throw ReleasesError.noChange(at)
 			self.drafting = true
 			self.inFix = false
-			self.draftChange = text
+			self.draftChange = text.clone()
 			self.draftFix = ""
 			self.draftLine = at
 			return
@@ -142,13 +142,13 @@ type Reader
 	end 'read'
 
 	function continueEntry(mutates self, line String, at Count) throws ReleasesError
-		let rest = tsv.withoutPrefix(line, prefix: continuationIndent)
+		let rest = (try line.cutPrefix(continuationIndent) otherwise line)
 		if not self.drafting or not line.startsWith(continuationIndent) or rest.startsWith(space) or rest.startsWith(tab) then throw ReleasesError.stray(at, text: line.clone())
-		let text = tsv.trimmed(rest)
+		let text = rest.trim()
 		if text == fixLabel or text.startsWith("{fixLabel}{space}") 'opensTheFix'
 			if self.inFix then throw ReleasesError.secondFix(at, change: self.draftLine)
 			self.inFix = true
-			self.draftFix = tsv.trimmed(tsv.withoutPrefix(text, prefix: fixLabel))
+			self.draftFix = (try text.cutPrefix(fixLabel) otherwise text).trim().clone()
 			return
 		end 'opensTheFix'
 		if self.inFix 'fixWraps'
@@ -169,7 +169,7 @@ type Reader
 		let separator = try heading.findFirst(dateSeparator) otherwise throw ReleasesError.heading(at, text: heading.clone())
 		let release = heading.sliceBytes(0, endPos: separator.bytePos()).clone()
 		let dateStart = try separator.bytePos() + dateSeparator.byteLength() otherwise panic("releases: a heading longer than a Count")
-		let date = tsv.trimmed(heading.sliceBytes(dateStart, endPos: heading.byteLength()))
+		let date = heading.sliceBytes(dateStart, endPos: heading.byteLength()).trim()
 		let components = try componentsOf(release, heading: heading, at: at)
 		if date == "" then throw ReleasesError.heading(at, text: heading.clone())
 		if self.releases.count() > 0 and not isOlder(components, than: self.newer) then throw ReleasesError.order(at, release: release, newer: self.releases.last().clone())
@@ -198,7 +198,7 @@ function componentsOf(text String, heading String, at Count) returns Components 
 	if parts.count() != releaseComponents then throw ReleasesError.heading(at, text: heading.clone())
 	var components = Components.create(0)
 	for part in parts 'parts'
-		components.push(try ascii.valueOf(part, base: ascii.decimalBase) otherwise throw ReleasesError.heading(at, text: heading.clone()))
+		components.push(try Count.fromDigits(part, base: ascii.decimalBase) otherwise throw ReleasesError.heading(at, text: heading.clone()))
 	end 'parts'
 	return components
 end 'componentsOf'
@@ -234,10 +234,6 @@ function readNotes(src String) returns Notes throws ReleasesError
 end 'readNotes'
 
 function emitReleases(notes Notes) returns String
-	var versions = StringArray.create(0)
-	for release in notes.releases 'releases'
-		versions.push(output.quoted(release))
-	end 'releases'
 	var rows = StringArray.create(0)
 	for c in notes.changes 'changes'
 		let version = "unreleasedVersion.clone()" if c.version == unreleasedHeading else output.quoted(c.version)
@@ -248,7 +244,7 @@ function emitReleases(notes Notes) returns String
 	b = "{b}// unreleasedVersion is the version of the breaking changes under {output.quoted("{releasePrefix}{unreleasedHeading}")}, which no release has shipped yet.\n"
 	b = "{b}let unreleasedVersion = {output.quoted(unreleasedHeading)}\n\n"
 	b = "{b}// releasedVersions are the releases {notesPath} heads, newest first.\n"
-	b = "{b}let releasedVersions = [{output.joined(versions, separator: ", ")}]\n\n"
+	b = "{b}let releasedVersions = {output.quotedList(notes.releases)}\n\n"
 	b = "{b}// notedBreakingChanges are the breaking changes {notesPath} lists, in its order: those of the release being prepared, then each\n"
 	b = "{b}// release's, newest first.\n"
 	return "{b}function notedBreakingChanges() returns BreakingChanges\n\tvar changes = BreakingChanges.create(0)\n{split.body}\treturn changes\nend 'notedBreakingChanges'\n{split.parts}"

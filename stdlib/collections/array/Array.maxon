@@ -55,7 +55,7 @@ function firstIndexIn(elements ArrayView with T, element T) uses T returns Eleme
 	throw ArraySearchError.notFound
 end 'firstIndexIn'
 
-/// What `findFirst` throws where the array holds no element equal to the one it is given.
+/// What `findFirst` throws where the array holds no element equal to the one it is given, and `findFirstWhere` where it holds no element a test holds for.
 public enum ArraySearchError implements Error
 	notFound
 end 'ArraySearchError'
@@ -97,10 +97,83 @@ public extension Array where Element implements core.Comparable
 		let hi = self.managed.length()
 		self.pdqsortRange(lo, hi: hi, cmp: function(x Element, y Element) gives x.compare(y))
 	end 'sortUnstable'
+
+	/// Where `target` is in the array, which is sorted, or would go to keep it sorted, and whether it is there, as Go's
+	/// `slices.BinarySearch` answers: the first index whose element is not below `target`, and whether that element equals it.
+	public function binarySearch(target Element) returns (ElementIndex, bool)
+		return self.slice(0, endIndex: self.count()).binarySearch(target)
+	end 'binarySearch'
 end 'Array'
+
+// A view's binarySearch is an array's, over the run it sees: the index is in the view. An array's searches lend it to these
+// as a view of all of it.
+public extension ArrayView where Element implements core.Comparable
+	/// Where `target` is in the view, which is sorted, or would go to keep it sorted, and whether it is there, as Go's
+	/// `slices.BinarySearch` answers: the first index in the view whose element is not below `target`, and whether that element
+	/// equals it.
+	public function binarySearch(target Element) returns (ElementIndex, bool)
+		return binarySearchBy(function(x Element) gives x.compare(target))
+	end 'binarySearch'
+end 'ArrayView'
+
+public extension ArrayView
+	public typealias ElementKeep = function(Element) returns bool
+	public typealias ElementProbe = function(Element) returns core.Ordering
+
+	/// Whether `keep` holds for an element of the view, as Go's `slices.ContainsFunc` tests.
+	public function containsWhere(keep ElementKeep) returns bool
+		try findFirstWhere(keep) otherwise return false
+		return true
+	end 'containsWhere'
+
+	/// The index in the view of its first element that `keep` holds for, as Go's `slices.IndexFunc` finds it: it throws
+	/// `ArraySearchError.notFound` where none is.
+	public function findFirstWhere(keep ElementKeep) returns ElementIndex throws ArraySearchError
+		for i in 0 upto count() 'each'
+			if keep(get(i)) then return i
+		end 'each'
+		throw ArraySearchError.notFound
+	end 'findFirstWhere'
+
+	/// Where the target is in the view, which is sorted by what `probe` compares, or would go, and whether it is there, as Go's
+	/// `slices.BinarySearchFunc` answers. `probe` says how an element compares to the target, which it captures: `lessThan` for
+	/// an element before it, `equalTo` for it and `greaterThan` for one after it. The answer is the first index in the view
+	/// whose element `probe` does not put `lessThan`, and whether `probe` puts that element `equalTo`.
+	public function binarySearchBy(probe ElementProbe) returns (ElementIndex, bool)
+		var low = 0 as ElementIndex
+		var high = count()
+		while low < high 'narrow'
+			let middle = try (low + high) / 2 otherwise panic("ArrayView.binarySearchBy: the middle of two indexes inside the view lies inside it")
+			let ordering = probe(try get(middle) otherwise panic("ArrayView.binarySearchBy: the middle lies inside the view"))
+			if ordering == core.Ordering.lessThan 'before'
+				low = try middle + 1 otherwise panic("ArrayView.binarySearchBy: an index inside the view has a successor")
+			end 'before' else 'notBefore'
+				high = middle
+			end 'notBefore'
+		end 'narrow'
+		if low == count() then return (low, false)
+		let holds = probe(try get(low) otherwise panic("ArrayView.binarySearchBy: the index lies inside the view")) == core.Ordering.equalTo
+		return (low, holds)
+	end 'binarySearchBy'
+end 'ArrayView'
 
 public extension Array
 	public typealias ElementKeep = function(Element) returns bool
+	public typealias ElementProbe = function(Element) returns core.Ordering
+
+	/// The index of the first element that `keep` holds for, as Go's `slices.IndexFunc` finds it: it throws
+	/// `ArraySearchError.notFound` where none is. `containsWhere`, which the array has as an iterable, is Go's `slices.ContainsFunc`.
+	public function findFirstWhere(keep ElementKeep) returns ElementIndex throws ArraySearchError
+		return try self.slice(0, endIndex: self.count()).findFirstWhere(keep)
+	end 'findFirstWhere'
+
+	/// Where the target is in the array, which is sorted by what `probe` compares, or would go, and whether it is there, as Go's
+	/// `slices.BinarySearchFunc` answers. `probe` says how an element compares to the target, which it captures: `lessThan` for
+	/// an element before it, `equalTo` for it and `greaterThan` for one after it. The answer is the first index whose element
+	/// `probe` does not put `lessThan`, and whether `probe` puts that element `equalTo`.
+	public function binarySearchBy(probe ElementProbe) returns (ElementIndex, bool)
+		return self.slice(0, endIndex: self.count()).binarySearchBy(probe)
+	end 'binarySearchBy'
 
 	/// Sort in place using the supplied comparator. Stable.
 	public function sortBy(mutates self, cmp SortComparator) where Element implements Copyable

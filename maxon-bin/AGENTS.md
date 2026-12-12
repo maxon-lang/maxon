@@ -174,8 +174,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   **The gate's step `duplication ledger` scans the repository** and holds each area's groups to its ledger in
   `tools/dupes/` (docs/COMPILER.md, "Tests"), and fails naming the area and the fix. A change that takes part in a
   group folds it before the commit (the group's listed differences are the parameters of the function that
-  replaces its places), or, where the area's ledger is audited, adds the group's row with the reason the copies
-  stay; a fold writes the area's lower ceiling. The scan matches code that looks alike; one decision made in two
+  replaces its places), or adds the group's row with the reason the copies stay. The scan matches code that looks alike; one decision made in two
   places that do not look alike is still found only by reading.
 - **Comments explain why, never how, and never history.** Most code needs none. Git holds the history.
 - **No magic values.** Name constants that carry meaning.

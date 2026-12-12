@@ -137,10 +137,10 @@ function folderInRoot(consumes dir String, consumes variable String, mode CacheR
 end 'folderInRoot'
 
 function madeFolder(consumes dir String, consumes variable String) returns CacheFolder
-	return match consumes makeDirectories(dir) 'made'
-		made gives CacheFolder.at(dir)
-		refused(reason) gives CacheFolder.unmade(UnmadeFolder.make(dir, variable: variable, reason: reason))
-	end 'made'
+	try project.makeDirectories(dir) otherwise (refusal) 'unmade'
+		return CacheFolder.unmade(UnmadeFolder.make(dir, variable: variable, reason: refusal.reason()))
+	end 'unmade'
+	return CacheFolder.at(dir)
 end 'madeFolder'
 
 // warnOfUnmadeCache warns on standard error where the build cache's directory cannot be made in the root the environment names,
@@ -188,7 +188,9 @@ end 'CacheRootRow'
 
 typealias CacheRootRows = Array with CacheRootRow
 
-// cacheRootRows are the roots in the order they are tried on the system the compiler runs on.
+// cacheRootRows are the roots in the order they are tried on the system the compiler runs on. The last are the variables
+// Directory.temporary reads, and never the directory it falls back to where none is set (`/tmp`, the Windows directory), which
+// every user of the machine can write.
 function cacheRootRows() returns CacheRootRows
 	let system = hostTarget().system
 	var rows = CacheRootRows.create(0)
@@ -196,7 +198,9 @@ function cacheRootRows() returns CacheRootRows
 	rows.push(CacheRootRow.make(ast.homeVariable(system), folder: FilePath.joinedSpelling(userFolder, name: userCacheFolder)))
 	let local = ast.localDataVariable(system)
 	if local != "" then rows.push(CacheRootRow.make(local, folder: vendorFolder))
-	rows.push(CacheRootRow.make(ast.temporaryVariable(system), folder: vendorFolder))
+	for variable in ast.temporaryVariables(system) 'temporary'
+		rows.push(CacheRootRow.make(variable.clone(), folder: vendorFolder))
+	end 'temporary'
 	return rows
 end 'cacheRootRows'
 
@@ -208,35 +212,6 @@ function cacheRootVariables() returns String
 	end 'rows'
 	return named
 end 'cacheRootVariables'
-
-// DirectoryMaking is whether makeDirectories left its directory there, or why not: the directory of the path that could not be
-// made and what is known of it, since the system says no more than that a directory was not created.
-union DirectoryMaking
-	made
-	refused(reason String)
-
-	function isMade() returns bool
-		return match self 'making'
-			made gives true
-			refused gives false
-		end 'making'
-	end 'isMade'
-end 'DirectoryMaking'
-
-// makeDirectories makes dir and the directories above it that are not there.
-function makeDirectories(dir String) returns DirectoryMaking
-	if project.isDirectoryPath(dir) then return DirectoryMaking.made
-	let above = project.parentDir(dir)
-	if above != dir and above != "." 'above'
-		let aboveMade = makeDirectories(above)
-		if not aboveMade.isMade() then return aboveMade
-	end 'above'
-	let path = try FilePath.from(dir) otherwise return DirectoryMaking.refused("{dir} is not a path")
-	_ = Directory.create(path)
-	if project.isDirectoryPath(dir) then return DirectoryMaking.made
-	if File.exists(path) then return DirectoryMaking.refused("{dir} is there and is not a directory")
-	return DirectoryMaking.refused("the system did not create {dir}")
-end 'makeDirectories'
 
 // compilerIdentity is the digest of the compiler's own executable, which every key holds, so that a compiler never reads what
 // another made: its build ID, which the link that made it wrote into buildIdField (backend.stampBuildId), or, for a compiler

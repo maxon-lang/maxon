@@ -88,7 +88,7 @@ const SOURCES = [
     source: 'docs/STDLIB_REFERENCE.md',
     pages: [
       { page: 'stdlib/index.md', sections: ['Overview', 'Core Functions'] },
-      { page: 'stdlib/text.md', sections: ['String', 'Character', 'Ascii', 'Unicode', 'CharacterSet'] },
+      { page: 'stdlib/text.md', sections: ['String', 'Character', 'Ascii', 'Unicode', 'CharacterSet', 'Strconv'] },
       {
         page: 'stdlib/collections.md',
         sections: ['Array', 'List', 'Map', 'Set', 'Cell', 'Option', 'FixedArray', 'Range', 'Iterators', 'Interfaces'],
@@ -100,7 +100,7 @@ const SOURCES = [
       { page: 'stdlib/process-management.md', sections: ['Process Management'] },
       { page: 'stdlib/interrupts.md', sections: ['Interrupts'] },
       { page: 'stdlib/network.md', sections: ['TcpClient', 'TcpListener', 'TlsClient', 'TlsListener', 'TlsStream', 'TlsError', 'HttpClient', 'HttpServer', 'URL'] },
-      { page: 'stdlib/data.md', sections: ['Json', 'Base64', 'Pem', 'Der', 'Sha2', 'Hmac', 'Hkdf', 'Rsa', 'AesGcm', 'ChaCha20Poly1305', 'X25519', 'Ed25519', 'EcdhP256', 'Ecdsa', 'EcdsaP256', 'EcdsaP384', 'X509', 'Hasher'] },
+      { page: 'stdlib/data.md', sections: ['Json', 'Base64', 'Hex', 'Pem', 'Der', 'Sha2', 'Hmac', 'Hkdf', 'Rsa', 'AesGcm', 'ChaCha20Poly1305', 'X25519', 'Ed25519', 'EcdhP256', 'Ecdsa', 'EcdsaP256', 'EcdsaP384', 'X509', 'Hasher'] },
       { page: 'stdlib/runtime.md', sections: ['Clock', 'Scheduler', 'HeapStats', 'Reply', 'Random', 'Math', 'Primitive Extensions'] },
       { page: 'stdlib/testing.md', sections: ['Testing'] },
       { page: 'stdlib/build.md', sections: ['Build'] },

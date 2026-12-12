@@ -743,10 +743,11 @@ function shownRegion(c Corpus, run Region, callable Count) returns Region
 end 'shownRegion'
 
 // sizeOf is how many tokens of callables' bodies in the region are not layout, each stretch in it that repeats, of
-// statements of one shape or alike or of callables alike, counted as its first period unless the matches pair it, token
-// by token, with tokens written alike outside that stretch: a table copied verbatim keeps its size, one written with other
-// rows counts one row, and two periods of one stretch are never verbatim copies. Where stretches overlap, a token any of
-// them leaves out is left out. The matches are of the region on their second side when second.
+// statements of one shape or alike, of a chain's operands alike or of callables alike, counted as its first period unless
+// the matches pair it, token by token, with tokens written alike outside that stretch: a table copied verbatim keeps its
+// size, one written with other rows counts one row, and two periods of one stretch are never verbatim copies. Where
+// stretches overlap, a token any of them leaves out is left out. The matches are of the region on their second side when
+// second.
 function sizeOf(c Corpus, periodic Periodic, region Region, matches Matches, second bool) returns Count
 	var counted = bodyTokens(c, region: region)
 	let first = c.callableFrom(region.start)
@@ -755,6 +756,9 @@ function sizeOf(c Corpus, periodic Periodic, region Region, matches Matches, sec
 		for stretch in stretchesOf(c, periodic: periodic, callable: limit) 'stretches'
 			uncountRepeats(c, stretch: stretch, region: region, matches: matches, second: second, counted: counted)
 		end 'stretches'
+		for st in periodic.firstOperandsOf(limit) upto periodic.operandsLimitOf(limit) 'operands'
+			uncountOperands(c, stretch: table.itemAt(periodic.operandStretches, at: st), region: region, matches: matches, second: second, counted: counted)
+		end 'operands'
 		limit = forward(limit, by: 1)
 	end 'callables'
 	if backward(limit, by: first) < 2 then return flagsSet(counted)
@@ -850,11 +854,34 @@ function uncountRepeats(c Corpus, stretch Stretch, region Region, matches Matche
 	if backward(limit, by: first) <= stretch.period then return
 	let from = c.scopes.statementAt(first).start
 	let until = clipped(Region.make(from, limit: c.scopes.statementAt(backward(limit, by: 1)).limit), to: region).limit
-	if isVerbatim(c, from: from, until: until, outside: stretchRegion(c, stretch: stretch), matches: matches, second: second) then return
-	for at in c.scopes.statementAt(forward(first, by: stretch.period)).start upto until 'repeated'
+	uncountPast(c, held: Region.make(from, limit: until), repeated: c.scopes.statementAt(forward(first, by: stretch.period)).start, outside: stretchRegion(c, stretch: stretch), region: region, matches: matches, second: second, counted: counted)
+end 'uncountRepeats'
+
+// uncountOperands leaves out the tokens past the first period of the operand stretch's operands that lie whole in the
+// region, when more than one period does and the matches do not copy them verbatim.
+function uncountOperands(c Corpus, stretch Stretch, region Region, matches Matches, second bool, mutates counted Flags)
+	var first = stretch.first
+	while first < stretch.limit and not regionWithin(c.scopes.operandAt(first), of: region) 'before'
+		first = forward(first, by: 1)
+	end 'before'
+	var limit = first
+	while limit < stretch.limit and regionWithin(c.scopes.operandAt(limit), of: region) 'inside'
+		limit = forward(limit, by: 1)
+	end 'inside'
+	if backward(limit, by: first) <= stretch.period then return
+	let held = Region.make(c.scopes.operandAt(first).start, limit: c.scopes.operandAt(backward(limit, by: 1)).limit)
+	let outside = Region.make(c.scopes.operandAt(stretch.first).start, limit: c.scopes.operandAt(backward(stretch.limit, by: 1)).limit)
+	uncountPast(c, held: held, repeated: c.scopes.operandAt(forward(first, by: stretch.period)).start, outside: outside, region: region, matches: matches, second: second, counted: counted)
+end 'uncountOperands'
+
+// uncountPast leaves out the region's tokens from repeated up to the end of held, the part of a stretch that lies in the
+// region, unless the matches copy held verbatim from outside the stretch.
+function uncountPast(c Corpus, held Region, repeated Count, outside Region, region Region, matches Matches, second bool, mutates counted Flags)
+	if isVerbatim(c, from: held.start, until: held.limit, outside: outside, matches: matches, second: second) then return
+	for at in repeated upto held.limit 'repeated'
 		table.setItemAt(counted, at: backward(at, by: region.start), value: false)
 	end 'repeated'
-end 'uncountRepeats'
+end 'uncountPast'
 
 // isVerbatim is whether the matches pair each token from from up to until, in order, with a token written alike on the
 // other side, outside the region outside, with no token there left out between them.
@@ -958,7 +985,10 @@ type Arcs
 
 	// lowerBound is the first of v's arcs whose head is not before w.
 	function lowerBound(v Count, w Count) returns Count
-		return table.firstAtLeast(heads, from: self.firstOf(v), until: self.limitOf(v), value: w)
+		let begin = self.firstOf(v)
+		let arcs = try heads.slice(begin, endIndex: self.limitOf(v)) otherwise panic("dupescan: the arcs of a vertex lie outside the heads")
+		let (at, _) = arcs.binarySearch(w)
+		return try begin + (at as Count) otherwise panic("dupescan: an arc past the largest count")
 	end 'lowerBound'
 
 	function joins(v Count, w Count) returns bool
@@ -1253,9 +1283,9 @@ end 'keepsPlaces'
 
 // hasPlace is whether the site, a member of the ordered set, has the place among the set's places.
 function hasPlace(set Links, places Regions, site Count, place Region) returns bool
-	let at = table.firstAtLeast(set, from: 0, until: set.count(), value: site)
-	if at == set.count() or table.itemAt(set, at: at) != site then panic("dupescan: a site outside its set")
-	return regionOrder(regionAt(places, at: at), y: place) == Ordering.equalTo
+	let (at, found) = set.binarySearch(site)
+	if not found then panic("dupescan: a site outside its set")
+	return regionOrder(regionAt(places, at: at as Count), y: place) == Ordering.equalTo
 end 'hasPlace'
 
 // undersizedCore is a set of the members of the set, which sitePlaces refuses, that sitePlaces still refuses with any one
@@ -1516,18 +1546,8 @@ type SiteLinks
 
 	// firstOf is the first link from the site to the other or past it.
 	function firstOf(site Count, other Count) returns Count
-		var low = 0 as Count
-		var high = links.count()
-		while low < high 'search'
-			let middle = low + (high - low) / 2
-			let link = try links.get(middle) otherwise panic("dupescan: a link past the links")
-			if link.site < site or (link.site == site and link.other < other) 'before'
-				low = forward(middle, by: 1)
-			end 'before' else 'atOrAfter'
-				high = middle
-			end 'atOrAfter'
-		end 'search'
-		return low
+		let (first, _) = links.binarySearchBy(function(link SiteLink) gives Ordering.lessThan if link.site < site or (link.site == site and link.other < other) else Ordering.greaterThan)
+		return first
 	end 'firstOf'
 
 	function copyAt(at Count) returns Count
@@ -2143,8 +2163,8 @@ function addLink(mutates lists Vertices, at Count, value Count)
 end 'addLink'
 
 function holds(set Links, v Count) returns bool
-	let low = table.firstAtLeast(set, from: 0, until: set.count(), value: v)
-	return low < set.count() and table.itemAt(set, at: low) == v
+	let (_, found) = set.binarySearch(v)
+	return found
 end 'holds'
 
 function withOne(set Links, v Count) returns Links

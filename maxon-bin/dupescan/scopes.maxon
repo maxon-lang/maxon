@@ -74,12 +74,29 @@ end 'Stretch'
 
 typealias Stretches = Array with Stretch
 
+// OperandChain is a maximal chain of two or more operands of one binary operator at one level of a statement's parse,
+// `a or b or c`, its operands from first up to limit in the table's, in order. An operand in parentheses of its own is one
+// operand, whatever operators it holds.
+type OperandChain
+	var first as Count
+	var limit as Count
+
+	static function make(first Count, limit Count) returns OperandChain
+		return OperandChain{first: first, limit: limit}
+	end 'make'
+end 'OperandChain'
+
+typealias OperandChains = Array with OperandChain
+
 // SyntaxTable is the callables and statements of a file, by the places of its tokens, or of a corpus once its files are
 // laid out.
 export type SyntaxTable
 	export var callables as Callables
 	var statements as Statements
 	var stretches as Stretches
+	// operands is the tokens of each operand of the chains, which are in the order of their first tokens.
+	var operands as Regions
+	var chains as OperandChains
 	var blocks as Count
 	// named is, in a file's table, each token's being a name (namedTokens); a corpus keeps its own.
 	var named as Flags
@@ -95,7 +112,7 @@ export type SyntaxTable
 	// unparsed is the table of a file of the tokens that does not parse: no callable, no token named and none in a
 	// statement.
 	static function unparsed(tokens Count) returns SyntaxTable
-		return SyntaxTable{callables: Callables.create(0), statements: Statements.create(0), stretches: Stretches.create(0), blocks: 0, named: Flags.create(tokens), owners: Links.create(tokens), ownerCount: 0}
+		return SyntaxTable{callables: Callables.create(0), statements: Statements.create(0), stretches: Stretches.create(0), operands: Regions.create(0), chains: OperandChains.create(0), blocks: 0, named: Flags.create(tokens), owners: Links.create(tokens), ownerCount: 0}
 	end 'unparsed'
 
 	// append adds a file's table, its tokens shift places on.
@@ -111,6 +128,13 @@ export type SyntaxTable
 		for st in other.stretches 'stretches'
 			stretches.push(Stretch.make(forward(st.first, by: statementShift), limit: forward(st.limit, by: statementShift), period: st.period))
 		end 'stretches'
+		let operandShift = operands.count()
+		for r in other.operands 'operands'
+			operands.push(Region.make(forward(r.start, by: shift), limit: forward(r.limit, by: shift)))
+		end 'operands'
+		for ch in other.chains 'chains'
+			chains.push(OperandChain.make(forward(ch.first, by: operandShift), limit: forward(ch.limit, by: operandShift)))
+		end 'chains'
 		blocks = try blocks + other.blocks otherwise panic("dupescan: more blocks than a count holds")
 	end 'append'
 
@@ -125,6 +149,10 @@ export type SyntaxTable
 	function stretchAt(at Count) returns borrowed Stretch
 		return try stretches.get(at) otherwise panic("dupescan: a stretch past the table")
 	end 'stretchAt'
+
+	function operandAt(at Count) returns borrowed Region
+		return try operands.get(at) otherwise panic("dupescan: an operand past the table")
+	end 'operandAt'
 
 	// siblings is whether the statements at a and right after it are of one block.
 	function siblings(a Count) returns bool
@@ -196,8 +224,119 @@ function tableOf(m ast.ParsedModule, toks syntax.Tokens) returns SyntaxTable
 		built.callables.push(Callable.make(firstTokenFrom(toks, offset: d.start), bodyFirst: first, bodyLimit: statementLimit(toks, start: last), endLimit: lineLimit(toks, at: firstTokenFrom(toks, offset: d.until)), scope: d.scope.clone(), firstStretch: firstStretch, stretchLimit: built.stretches.count()))
 	end 'callables'
 	alikeOwners(m.tree, toks: toks, into: built)
+	addOperandChains(m.tree, toks: toks, into: built)
 	return built
 end 'tableOf'
+
+// addOperandChains adds the operand chains of the statements, in the order of their first tokens and, of two that start
+// together, of their first operators. Each operand is the tokens between two operators of its chain, the first from where
+// the chain starts and the last up to where it ends. It reads the statements' owners, so alikeOwners runs before it.
+function addOperandChains(tree ast.Tree, toks syntax.Tokens, mutates into SyntaxTable)
+	let n = tree.records.count()
+	var held = Flags.create(n)
+	for at in 1 upto n 'held'
+		let id = nodeAt(at)
+		if tree.kindOf(id) != ast.NodeKind.binaryExpr then continue 'held'
+		if sameLevel(tree, toks: toks, parent: id, child: ast.binaryExprL(tree, id: id)) then table.setItemAt(held, at: ast.binaryExprL(tree, id: id) as Count, value: true)
+		if sameLevel(tree, toks: toks, parent: id, child: ast.binaryExprR(tree, id: id)) then table.setItemAt(held, at: ast.binaryExprR(tree, id: id) as Count, value: true)
+	end 'held'
+	var drafts = ChainDrafts.create(0)
+	for at in 1 upto n 'roots'
+		let id = nodeAt(at)
+		if tree.kindOf(id) != ast.NodeKind.binaryExpr or table.itemAt(held, at: at) then continue 'roots'
+		// A chain inside a string's interpolation is part of the string's token, which is never an operand's.
+		if not tokenAt(toks, offset: tree.startOf(id) as Count).isSome() then continue 'roots'
+		var operators = Links.create(0)
+		addOperators(tree, toks: toks, id: id, held: held, operators: operators)
+		if table.itemAt(into.owners, at: table.itemAt(operators, at: 0)) == outsideStatements then continue 'roots'
+		// A chain that ends in an operand whose end the parse does not know (a match, or a try that leaves with a
+		// statement) cannot be cut into its operands, so it counts whole, as any statement that repeats no period does.
+		let found = ast.exprExtent(tree, e: id)
+		if not found.isSome() then continue 'roots'
+		let extent = found.unwrap()
+		drafts.push(ChainDraft.make(firstTokenFrom(toks, offset: extent.begin as Count), limit: firstTokenFrom(toks, offset: extent.until as Count), operators: operators))
+	end 'roots'
+	drafts.sortBy(chainDraftOrder)
+	for d in drafts 'chains'
+		let first = into.operands.count()
+		var start = d.start
+		for op in d.operators 'operators'
+			addOperand(start, limit: op, into: into)
+			start = forward(op, by: 1)
+		end 'operators'
+		addOperand(start, limit: d.limit, into: into)
+		into.chains.push(OperandChain.make(first, limit: into.operands.count()))
+	end 'chains'
+end 'addOperandChains'
+
+function addOperand(start Count, limit Count, mutates into SyntaxTable)
+	if limit <= start then panic("dupescan: an operand of a chain with no token")
+	into.operands.push(Region.make(start, limit: limit))
+end 'addOperand'
+
+// ChainDraft is a chain of operands as the parse gives it: where it starts and ends, and its operators' tokens, in order.
+type ChainDraft
+	var start as Count
+	var limit as Count
+	var operators as Links
+
+	static function make(start Count, limit Count, consumes operators Links) returns ChainDraft
+		return ChainDraft{start: start, limit: limit, operators: operators}
+	end 'make'
+end 'ChainDraft'
+
+typealias ChainDrafts = Array with ChainDraft
+
+function chainDraftOrder(x ChainDraft, y ChainDraft) returns Ordering
+	let byStart = table.countOrder(x.start, b: y.start)
+	if byStart != Ordering.equalTo then return byStart
+	return table.countOrder(table.itemAt(x.operators, at: 0), b: table.itemAt(y.operators, at: 0))
+end 'chainDraftOrder'
+
+function nodeAt(at Count) returns ast.NodeID
+	return try at as ast.NodeID otherwise panic("dupescan: a node past its handles")
+end 'nodeAt'
+
+// addOperators adds the operators of the binary expression's chain, in order: those of the operands it holds at its level
+// around its own.
+function addOperators(tree ast.Tree, toks syntax.Tokens, id ast.NodeID, held Flags, mutates operators Links)
+	let left = ast.binaryExprL(tree, id: id)
+	let right = ast.binaryExprR(tree, id: id)
+	if table.itemAt(held, at: left as Count) then addOperators(tree, toks: toks, id: left, held: held, operators: operators)
+	operators.push(operatorToken(tree, toks: toks, id: id))
+	if table.itemAt(held, at: right as Count) then addOperators(tree, toks: toks, id: right, held: held, operators: operators)
+end 'addOperators'
+
+// operatorToken is the token of a binary expression's operator, where the parse starts the expression.
+function operatorToken(tree ast.Tree, toks syntax.Tokens, id ast.NodeID) returns Count
+	return firstTokenFrom(toks, offset: tree.startOf(id) as Count)
+end 'operatorToken'
+
+// sameLevel is whether the child is a binary expression of the parent's operator outside parentheses of its own, so that
+// its operands are the parent's. The tokens between the two operators are one operand of the child, and the parentheses
+// around the child that close after the first or open before the second.
+function sameLevel(tree ast.Tree, toks syntax.Tokens, parent ast.NodeID, child ast.NodeID) returns bool
+	if tree.kindOf(child) != ast.NodeKind.binaryExpr or ast.binaryExprOp(tree, id: child) != ast.binaryExprOp(tree, id: parent) then return false
+	let a = operatorToken(tree, toks: toks, id: parent)
+	let b = operatorToken(tree, toks: toks, id: child)
+	if b < a then return balanced(toks, from: forward(b, by: 1), until: a)
+	return balanced(toks, from: forward(a, by: 1), until: b)
+end 'sameLevel'
+
+// balanced is whether the tokens from from up to until close every bracket they open, and no other.
+function balanced(toks syntax.Tokens, from Count, until Count) returns bool
+	var depth = 0 as Count
+	for t in from upto until 'tokens'
+		let kind = (try toks.get(t) otherwise panic("dupescan: a chain past its tokens")).kind
+		if kind == syntax.TokenKind.lParen or kind == syntax.TokenKind.lBracket or kind == syntax.TokenKind.lBrace 'open'
+			depth = table.successor(depth)
+		end 'open' else if kind == syntax.TokenKind.rParen or kind == syntax.TokenKind.rBracket or kind == syntax.TokenKind.rBrace 'close'
+			if depth == 0 then return false
+			depth = table.predecessor(depth)
+		end 'close'
+	end 'tokens'
+	return depth == 0
+end 'balanced'
 
 // alikeOwners numbers each token's statement by the alike rule (Corpus.alike): the innermost that holds it of the
 // statements of the blocks and the arms of the matches in them, an arm's part outside its blocks being one, as a compound
@@ -235,7 +374,7 @@ end 'alikeOwners'
 // last arm up to the dedent that closes the arms, since an arm's patterns may go on over lines after an `or`.
 function addArms(tree ast.Tree, toks syntax.Tokens, mutates arms Regions)
 	for at in 1 upto tree.records.count() 'records'
-		let id = try at as ast.NodeID otherwise panic("dupescan: a node past its handles")
+		let id = nodeAt(at)
 		if tree.kindOf(id) != ast.NodeKind.matchCore then continue 'records'
 		let ref = ast.matchCoreArmsRef(tree, id: id)
 		let n = tree.listLen(ref)
@@ -372,7 +511,7 @@ end 'namingOf'
 function namedTokens(tree ast.Tree, toks syntax.Tokens) returns Flags
 	var named = Flags.create(toks.count())
 	for at in 1 upto tree.records.count() 'records'
-		let id = try at as ast.NodeID otherwise panic("dupescan: a node past its handles")
+		let id = nodeAt(at)
 		let naming = namingOf(tree, id: id)
 		if naming == Naming.unnamed then continue 'records'
 		match tokenAt(toks, offset: tree.startOf(id) as Count) 'token'
@@ -491,7 +630,7 @@ function blocksOf(tree ast.Tree, drafts CallableDrafts) returns BlockDrafts
 		addListBlock(tree, ref: d.body, blocks: blocks)
 	end 'bodies'
 	for at in 1 upto tree.records.count() 'records'
-		let id = try at as ast.NodeID otherwise panic("dupescan: a node past its handles")
+		let id = nodeAt(at)
 		addBlocksOf(tree, id: id, blocks: blocks)
 	end 'records'
 	blocks.sortBy(function(a BlockDraft, b BlockDraft) gives table.countOrder(a.start, b: b.start))
@@ -685,16 +824,7 @@ end 'endOf'
 // firstTokenFrom is the first token that starts at or after the offset and is not an indent or a dedent: those start
 // where the first word of their line does, so a node's offset finds them first.
 function firstTokenFrom(toks syntax.Tokens, offset Count) returns Count
-	var low = 0 as Count
-	var high = toks.count()
-	while low < high 'search'
-		let middle = low + (high - low) / 2
-		if ((try toks.get(middle) otherwise panic("dupescan: a search past the tokens")).start as Count) < offset 'before'
-			low = middle + 1
-		end 'before' else 'atOrAfter'
-			high = middle
-		end 'atOrAfter'
-	end 'search'
+	var (low, _) = toks.binarySearchBy(function(token syntax.Token) gives Ordering.lessThan if (token.start as Count) < offset else Ordering.greaterThan)
 	while low < toks.count() and isIndentation(toks.get(low).kind) 'indentation'
 		low = low + 1
 	end 'indentation'

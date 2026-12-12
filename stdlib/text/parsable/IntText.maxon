@@ -1,20 +1,20 @@
-// maxon's int.fromString (Builtins.maxon's __int_fromString), for every integer type: one optional `-` and then ASCII
-// digits, with nothing else in the text, no `+`, no `_`, no prefix and no space. minimaxon's own: maxon's is the
-// compiler's, and an integer type here is any range, so the text is read as a sign and a magnitude that reaches u64.max
-// and then converted into the type the call names, which tells a number past its range from text that is no number.
+// maxon's int.fromString (Builtins.maxon's __int_fromString), for every integer type: one optional `-` and then the
+// digits of the base, with nothing else in the text, no `+`, no `_`, no prefix and no space. minimaxon's own: maxon's is
+// the compiler's, and an integer type here is any range, so the text is read as a sign and a magnitude that reaches
+// u64.max and then converted into the type the call names, which tells a number past its range from text that is no
+// number.
 
-// A decimal that fits no type is past every range, so the reader stops adding digits at u64.max and says so.
+// A number that fits no type is past every range, so the reader stops adding digits at u64.max and says so.
 typealias IntTextMagnitude = int(0 to 18446744073709551615)
-
-// The digit past which another one cannot be added without passing u64.max: its tenth and its last digit.
-let intTextMagnitudeTenth = 1844674407370955161 as IntTextMagnitude
-
-let intTextMagnitudeLastDigit = 5 as IntTextMagnitude
 
 // The magnitude of i64.min, the largest one that a `-` takes to an integer of a signed word.
 let intTextNegativeLimit = 9223372036854775808 as IntTextMagnitude
 
-let intTextRadix = 10 as IntTextMagnitude
+// The value of the first letter digit, `a` or `A`.
+let intTextLetterValue = 10 as IntTextMagnitude
+
+/// A base a number is written in: 2 to 36, whose digits are `0` to `9` and then `a` to `z`, in either case.
+public typealias Radix = int(2 to 36)
 
 // IntTextRead is the number a prefix of a String is: its magnitude (u64.max once pastRange), its sign, and the byte
 // position after its last digit.
@@ -31,10 +31,24 @@ end 'IntTextRead'
 
 extension int
 	/// The integer the text is, in the type the call names (`Port.fromString("80")` is a `Port`): an optional `-` and then
-	/// digits, nothing else. Text that is not one is `ParseError.invalidFormat`, and a number the type cannot hold is
-	/// `ParseError.outOfRange`.
-	public static function fromString(input String) returns Self throws ParseError
-		let read = try intTextRead(input, at: 0)
+	/// the digits of `base`, nothing else, as Go's `strconv.ParseInt` reads them with its base given. `base` is 2 to 36
+	/// and defaults to 10; the digits past 9 are the letters `a` to `z`, in either case, so `Count.fromString("fF",
+	/// base: 16)` is 255. Text that is not one is `ParseError.invalidFormat`, and a number the type cannot hold is
+	/// `ParseError.outOfRange`. The `-` is part of the number, also for a type with no negative member, so `"-0"` is 0
+	/// there; `fromDigits` reads digits alone.
+	public static function fromString(input String, base Radix = 10) returns Self throws ParseError
+		return try Self.valueOf(input, radix: base, signed: true)
+	end 'fromString'
+
+	/// The integer the text is, as `fromString` reads it, but with no sign allowed: the text is digits of `base` and
+	/// nothing else, as Go's `strconv.ParseUint` reads them, so a `-` is `ParseError.invalidFormat` even before a zero.
+	/// It is how a port, a chunk size or a group of an IP address is read, which no sign may precede.
+	public static function fromDigits(input String, base Radix = 10) returns Self throws ParseError
+		return try Self.valueOf(input, radix: base, signed: false)
+	end 'fromDigits'
+
+	static function valueOf(input String, radix Radix, signed bool) returns Self throws ParseError
+		let read = try intTextRead(input, at: 0, radix: radix, signed: signed)
 		if read.endAt != input.byteLength() then throw ParseError.invalidFormat
 		if read.pastRange then throw ParseError.outOfRange
 		if read.negative 'negative'
@@ -42,28 +56,39 @@ extension int
 			return try value as Self otherwise throw ParseError.outOfRange
 		end 'negative'
 		return try read.magnitude as Self otherwise throw ParseError.outOfRange
-	end 'fromString'
+	end 'valueOf'
 end 'int'
 
-// intTextRead reads the number that starts at a byte position of the text: an optional `-` and the digits that follow
-// it, and stops at the first byte that is neither. It is `invalidFormat` when no digit is there.
-function intTextRead(text String, at Count) returns IntTextRead throws ParseError
+// intTextRead reads the number that starts at a byte position of the text: an optional `-` where it is signed, and the
+// digits of the radix that follow it, and stops at the first byte that is none. It is `invalidFormat` when no digit is
+// there.
+function intTextRead(text String, at Count, radix Radix, signed bool) returns IntTextRead throws ParseError
 	let length = text.byteLength()
-	let (negative, digitsStart) = parseSignAt(text, at: at)
+	let (negative, digitsStart) = parseSignAt(text, at: at) if signed else (false, at)
 	var cursor = digitsStart
 	var magnitude = 0 as IntTextMagnitude
 	var pastRange = false
+	let radixWide = radix as IntTextMagnitude
 	while cursor < length 'digits'
 		let c = text.byteAt(cursor) as Count
-		if c < ParseByte.zero.rawValue or c > ParseByte.nine.rawValue then break 'digits'
-		let digit = (c - ParseByte.zero.rawValue) as IntTextMagnitude
-		if magnitude > intTextMagnitudeTenth or (magnitude == intTextMagnitudeTenth and digit > intTextMagnitudeLastDigit) 'past'
+		var digit = 0 as IntTextMagnitude
+		if c >= ParseByte.zero.rawValue and c <= ParseByte.nine.rawValue 'decimal'
+			digit = (c - ParseByte.zero.rawValue) as IntTextMagnitude
+		end 'decimal' else if c >= ParseByte.lowerA.rawValue and c <= ParseByte.lowerZ.rawValue 'lower'
+			digit = (c - ParseByte.lowerA.rawValue) as IntTextMagnitude + intTextLetterValue
+		end 'lower' else if c >= ParseByte.upperA.rawValue and c <= ParseByte.upperZ.rawValue 'upper'
+			digit = (c - ParseByte.upperA.rawValue) as IntTextMagnitude + intTextLetterValue
+		end 'upper' else 'other'
+			break 'digits'
+		end 'other'
+		if digit >= radixWide then break 'digits'
+		cursor = cursor + 1
+		let grown = try magnitude * radixWide + digit otherwise 'past'
 			pastRange = true
 			magnitude = u64.max
-		end 'past' else 'grow'
-			magnitude = try magnitude * intTextRadix + digit otherwise panic("IntText: a magnitude within the bound grows by one digit")
-		end 'grow'
-		cursor = cursor + 1
+			continue 'digits'
+		end 'past'
+		magnitude = grown
 	end 'digits'
 	if cursor == digitsStart then throw ParseError.invalidFormat
 	return IntTextRead.create(magnitude, negative: negative, pastRange: pastRange, endAt: cursor)

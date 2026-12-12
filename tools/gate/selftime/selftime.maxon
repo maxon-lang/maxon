@@ -88,13 +88,13 @@ export type Options
 		var o = Options.defaults()
 		for a in args 'args'
 			if a.startsWith(treeFlag) 'tree'
-				o.tree = value(a, flag: treeFlag)
+				o.tree = try a.cutPrefix(treeFlag).clone() otherwise panic("the argument starts with its flag")
 			end 'tree' else if a.startsWith(commitFlag) 'commit'
-				o.commit = value(a, flag: commitFlag)
+				o.commit = try a.cutPrefix(commitFlag).clone() otherwise panic("the argument starts with its flag")
 			end 'commit' else if a.startsWith(noteFlag) 'note'
-				o.note = value(a, flag: noteFlag)
+				o.note = try a.cutPrefix(noteFlag).clone() otherwise panic("the argument starts with its flag")
 			end 'note' else if a.startsWith(tableFlag) 'table'
-				o.table = value(a, flag: tableFlag)
+				o.table = try a.cutPrefix(tableFlag).clone() otherwise panic("the argument starts with its flag")
 			end 'table' else 'unknown'
 				throw sys.fail("selftime: no argument \"{a}\": it takes {treeFlag}<dir> {commitFlag}<rev> {noteFlag}<text> {tableFlag}<file>")
 			end 'unknown'
@@ -102,10 +102,6 @@ export type Options
 		return o
 	end 'parse'
 end 'Options'
-
-function value(arg String, flag String) returns String
-	return arg.sliceBytes(flag.byteLength(), endPos: arg.byteLength()).clone()
-end 'value'
 
 // run is `gate selftime`, and `gate selftime union <base> <ours> <theirs> <out>`, the merge of the table's rows in a conflict.
 export function run(args StringArray) returns ExitCode
@@ -186,7 +182,7 @@ end 'recordRow'
 export function machine(named String, hostname String) returns String throws sys.Failure
 	var name = named.clone()
 	if name == "" then name = hostname.clone()
-	name = sys.fields(name.replace(cellSeparator, with: "-")).joined(separator: "-").toLower()
+	name = name.replace(cellSeparator, with: "-").splitOn().joined(separator: "-").toLower()
 	if name == "" then throw sys.fail("selftime: the machine's name is empty: set {machineVariable}")
 	return name
 end 'machine'
@@ -206,7 +202,7 @@ export function measure(o Options, log Log) returns Record throws sys.Failure
 	let tree = try sys.absolute(o.tree)
 	var info = StringArray.create(0)
 	info.append(["-C", tree.clone(), "log", "-1", "--abbrev=8", "--format=%h%n%cs%n%s", o.commit.clone()])
-	let said = sys.lines(try sys.capture("", env: sys.noEnvironment(), name: "git", args: info))
+	let said = (try sys.capture("", env: sys.noEnvironment(), name: "git", args: info)).lines()
 	if said.count() < 3 then throw sys.fail("selftime: git does not say the commit {o.commit} of {tree}")
 	var note = o.note.clone()
 	if note == "" then note = said.get(2).clone()
@@ -447,7 +443,7 @@ end 'countSelfLines'
 
 export function countNonBlankLines(text String) returns Count
 	var n = 0 as Count
-	for line in sys.lines(text) 'lines'
+	for line in text.lines() 'lines'
 		if line.trim() != "" then n = try n + 1 otherwise panic("selftime: lines past the count")
 	end 'lines'
 	return n

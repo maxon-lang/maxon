@@ -117,6 +117,9 @@ Output: `olléh`.
 | `replace(old String, with String)` | `String` | Every occurrence replaced. An empty `old` returns a copy. |
 | `replaceFirst(old String, with String)` | `String` | The first occurrence replaced. |
 | `splitOn(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `StringArray` | The pieces between runs of the clusters `chars` holds, none empty. |
+| `cutPrefix(prefix String)` | `borrowed String` | The string after `prefix`, as Go's `strings.CutPrefix` cuts it, a view of the receiver. Throws `StringError.notFound` where the string does not start with `prefix`; Go's `TrimPrefix` is `try text.cutPrefix(prefix) otherwise text`. |
+| `cutSuffix(suffix String)` | `borrowed String` | The string before `suffix`, as `strings.CutSuffix` cuts it. Throws `StringError.notFound` where the string does not end with `suffix`. |
+| `lines()` | `StringArray` | The lines as Go's `bufio.ScanLines` reads them: cut at each LF, a CR before it dropped, no line after a final LF (an empty string has none), a CR inside a line kept. Each line is a copy. |
 | `repeated(count Count)` | `String` | The string written `count` times. |
 | `countOccurrences(needle String)` | `Count` | How many occurrences of `needle` there are that do not overlap. |
 | `toLower()` | `String` | ASCII `A`–`Z` lowered; other characters are unchanged. |
@@ -243,15 +246,17 @@ Output: `true false true true`.
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `Unicode.isWhitespace(cp Codepoint)` | `bool` | True for every codepoint with the Unicode `White_Space` property: tab through carriage return, space, NEL, no-break space, the U+2000 space block, line and paragraph separators, and the other spaces. |
+| `Unicode.isPrint(cp Codepoint)` | `bool` | True for a codepoint that prints, as Go's `unicode.IsPrint` decides it: a letter, mark, number, punctuation or symbol by Unicode 16's general categories, or the space U+0020. No other space, no control or format character, surrogate, private-use or unassigned codepoint prints. |
 
 ```maxon
 function main() returns ExitCode
 	print("{Unicode.isWhitespace(32)} {Unicode.isWhitespace(160)} {Unicode.isWhitespace(65)}\n")
+	print("{Unicode.isPrint(32)} {Unicode.isPrint(160)} {Unicode.isPrint(0x4E2D)}\n")
 	return 0
 end 'main'
 ```
 
-Output: `true true false`.
+Output: `true true false` and `true false true`.
 
 ## CharacterSet
 
@@ -291,3 +296,40 @@ end 'main'
 ```
 
 Output: `[hi] [abc]` and `true true`.
+
+## Strconv
+
+`Strconv` writes text between quotes with Go's escapes, as Go's `strconv` package quotes a string or a rune: the form
+Go's `%q` prints and a Go program reads back. It is not the quoting of a Maxon literal, which `"{text:q}"` writes.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Strconv.quote(text String)` | `String` | `text` between double quotes, as Go's `strconv.Quote` writes it. |
+| `Strconv.appendQuote(text String, mutates into ByteArray)` | — | The same, written after the bytes of `into` with no String made, as Go's `strconv.AppendQuote`. |
+| `Strconv.quoteRune(rune Codepoint)` | `String` | `rune` between single quotes, as Go's `strconv.QuoteRune` writes it. A surrogate is written as U+FFFD. |
+
+What each codepoint is written as:
+
+| Codepoint | Written as |
+|-----------|------------|
+| The quote (`"`, or `'` in `quoteRune`) and `\` | Itself after a backslash. |
+| One that prints (`Unicode.isPrint`) | Itself. |
+| BEL, BS, FF, LF, CR, HT and VT | `\a`, `\b`, `\f`, `\n`, `\r`, `\t` and `\v`. |
+| Any other control below U+0020, and DEL | `\xNN`. |
+| Any other below U+10000 | `\uNNNN`. |
+| Any other | `\UNNNNNNNN`. |
+| A byte of `text` that starts no well-formed UTF-8 sequence | `\xNN`, that byte alone; the next byte is read afresh. |
+
+The hex digits are lower case. A byte that starts no well-formed sequence is a continuation byte, an overlong form, a
+surrogate, a value past U+10FFFF or the start of a sequence the text ends inside.
+
+```maxon
+function main() returns ExitCode
+	print("{Strconv.quote("tab\there \"é\"")}\n")
+	print("{Strconv.quote(String.from(ByteArray from [0x61, 0xFF, 0xC2, 0xA0]))}\n")
+	print("{Strconv.quoteRune(0x27)} {Strconv.quoteRune(0x1F600)} {Strconv.quoteRune(0xE0001)}\n")
+	return 0
+end 'main'
+```
+
+Output: `"tab\there \"é\""`, `"a\xff\u00a0"` and `'\'' '😀' '\U000e0001'`.

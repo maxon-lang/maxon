@@ -17,12 +17,20 @@ let failuresOutput = "maxon-bin/interp/failures_gen.maxon"
 
 let convertOutput = "tools/convert/builtins_gen.maxon"
 
-// interpDir is the interpreter's source, whose entry functions say whether they throw.
+// interpDir is the interpreter's source, whose functions' headers say how a call of one is made.
 let interpDir = "maxon-bin/interp"
 
-let entryDeclarationStart = "function entry"
+let functionDeclarationStart = "function "
+
+// entryFunctionPrefix starts the name of the interpreter's function that runs an entry, before the entry's name.
+let entryFunctionPrefix = "entry"
 
 let throwsMark = " throws "
+
+// haltResultMark is how a handler that gives the Halt its call throws declares its result.
+let haltResultMark = " returns Halt"
+
+let returnsMark = " returns "
 
 // conditionsPerIf is how many conditions one if of a generated dispatch joins.
 let conditionsPerIf = 4
@@ -34,7 +42,7 @@ let typeIDName = "TypeID"
 // viewsField is the field of the Builtins record that lists the views of the table, which declareBuiltinViews fills.
 let viewsField = "views"
 
-typealias ThrowingEntries = Map with String, bool
+typealias InterpHeaders = Map with String, String
 
 // outputs are every output of the built-ins, in a fixed order.
 function outputs(t Types, runtime RuntimeTable, built Built) returns output.Outputs throws EmitError
@@ -44,7 +52,7 @@ function outputs(t Types, runtime RuntimeTable, built Built) returns output.Outp
 	outs.push(output.Output.make(runtimeOutput.clone(), code: runtimeText(t, runtime: runtime, built: built)))
 	outs.push(output.Output.make(intrinsicsOutput.clone(), code: intrinsicsText(built)))
 	outs.push(output.Output.make(checkOutput.clone(), code: checkText(built)))
-	outs.push(output.Output.make(interpOutput.clone(), code: try interpText(runtime)))
+	outs.push(output.Output.make(interpOutput.clone(), code: try interpText(runtime, runs: built.interpRuns, headers: try interpHeaders())))
 	outs.push(output.Output.make(failuresOutput.clone(), code: failuresText(t)))
 	outs.push(output.Output.make(convertOutput.clone(), code: convertText(t, built: built)))
 	outs.push(output.Output.make(coroutinesOutput.clone(), code: coroutinesText(t, built: built)))
@@ -89,7 +97,7 @@ end 'FieldList'
 function builtinsFields(t Types, built Built) returns BuiltinsFields
 	var out = FieldList.empty()
 	for p in t.prims 'prims'
-		out.addType(tsv.withoutPrefix(p.maxon, prefix: "b."))
+		out.addType((try p.maxon.cutPrefix("b.") otherwise p.maxon))
 	end 'prims'
 	for f in t.extraFields 'typeFields'
 		if f.ty == typeIDName then out.addType(f.name)
@@ -241,7 +249,7 @@ end 'runtimeText'
 function spanReadsText(built Built) returns String
 	var sb = "\n// spanReads is, for the span entry of a built-in (the table's Spans), the arguments of a call that it takes as spans: bit i\n// for argument i.\nexport function spanReads(r Rt) returns Count\n"
 	for f in built.fns 'fns'
-		if not f.row.spans.isSome() or tsv.holds(f.row.spans, text: spansInline) then continue 'fns'
+		if not f.row.spans.isSome() or f.row.spans.holds(spansInline) then continue 'fns'
 		var mask = 0 as Count
 		for i in viewIndices(f) 'views'
 			mask = try mask + ((1 as Count) shl i) otherwise panic("builtin: more parameters than the bits of a Count")
@@ -378,11 +386,11 @@ function checkText(built Built) returns String
 	return "{sb}\tpanic(\"check: \{op.name\} is no intrinsic\")\nend 'checkIntrinsicArgs'\n"
 end 'checkText'
 
-// throwingEntries says, for each entry function of the interpreter, whether it declares throws: a call of one that does
-// needs a try, and a try on a call of one that does not is an error. The interpreter's files are read in the order of their
-// names, and a later declaration of a name is the one that counts.
-function throwingEntries() returns ThrowingEntries throws EmitError
-	var throwing = ThrowingEntries.create()
+// interpHeaders are the header lines of the interpreter's functions by their names, which say how a call of one is made: a
+// call of one that throws needs a try, and a try on a call of one that does not is an error. The interpreter's files are read
+// in the order of their names, and a later declaration of a name is the one that counts.
+function interpHeaders() returns InterpHeaders throws EmitError
+	var headers = InterpHeaders.create()
 	let names = try output.maxonFiles(interpDir) otherwise (error) 'unlisted'
 		throw EmitError.interpreter(error)
 	end 'unlisted'
@@ -391,38 +399,138 @@ function throwingEntries() returns ThrowingEntries throws EmitError
 			throw EmitError.interpreter(error)
 		end 'unread'
 		for line in src.split("\n") 'lines'
-			match consumes entryDeclared(line) 'entry'
-				some(entry) then throwing.upsert(entry, value: line.contains(throwsMark))
+			match consumes functionDeclared(line) 'function'
+				some(declared) then headers.upsert(declared, value: line.clone())
 				none then continue 'lines'
-			end 'entry'
+			end 'function'
 		end 'lines'
 	end 'files'
-	return throwing
-end 'throwingEntries'
+	return headers
+end 'interpHeaders'
 
-// entryDeclared is the name after "entry" of the function a line declares at its start, `function entryName(`.
-function entryDeclared(line String) returns Option with String
-	if not line.startsWith(entryDeclarationStart) then return Option.none
-	return nameBeforeParen(line, from: entryDeclarationStart.byteLength())
-end 'entryDeclared'
+// functionDeclared is the name of the function a line declares at its start, `function name(`.
+function functionDeclared(line String) returns Option with String
+	if not line.startsWith(functionDeclarationStart) then return Option.none
+	return nameBeforeParen(line, from: functionDeclarationStart.byteLength())
+end 'functionDeclared'
 
-// interpText is maxon-bin/interp's dispatch from a runtime entry to the function of the interpreter that runs it, entry+name.
-function interpText(runtime RuntimeTable) returns String throws EmitError
+// interpText is maxon-bin/interp's dispatch from a runtime entry to what runs it: the function of the interpreter entry+name,
+// or what the entry's interp row says, given the interpreter's functions' headers.
+function interpText(runtime RuntimeTable, runs InterpRuns, headers InterpHeaders) returns String throws EmitError
 	var sb = "{header(entriesPath)}// runtimeEntry runs a call of a runtime entry.\nfunction runtimeEntry(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt\n\tlet symbol = ir.callRuntimeSymbol(x)\n"
 	var others = StringArray.create(0)
-	let throwing = try throwingEntries()
 	for e in runtime.entries 'entries'
 		if e.role != callRole 'other'
 			others.push("symbol == ir.Rt.rt{e.name}")
 			continue 'entries'
 		end 'other'
-		let isThrowing = try throwing.get(e.name) otherwise throw EmitError.noEntryFunction(e.name.clone())
-		let tried = "try " if isThrowing else ""
-		sb = "{sb}\tif symbol == ir.Rt.rt{e.name} 'rt{e.name}'\n\t\t{tried}entry{e.name}(vm, f: f, x: x)\n\t\treturn\n\tend 'rt{e.name}'\n"
+		var arm = ""
+		let run = runOf(runs, entry: e.name)
+		if run.isSome() 'interp'
+			arm = try runArm(run.unwrap(), headers: headers)
+		end 'interp' else 'own'
+			arm = try entryArm(e.name, headers: headers)
+		end 'own'
+		sb = "{sb}\tif symbol == ir.Rt.rt{e.name} 'rt{e.name}'\n{arm}\tend 'rt{e.name}'\n"
 	end 'entries'
 	sb = "{sb}{joinedIfs(others, prefix: "internal", body: "\t\tpanic(\"interp: \{ir.rtText(symbol)\} is no entry the IR calls\")\n")}"
 	return "{sb}\tpanic(\"interp: a call of no runtime entry\")\nend 'runtimeEntry'\n"
 end 'interpText'
+
+// runOf is the run of the entry by its interp row, none where it has none.
+function runOf(runs InterpRuns, entry String) returns Option with InterpRun
+	for r in runs 'runs'
+		if r.entry == entry then return Option.some(r.clone())
+	end 'runs'
+	return Option.none
+end 'runOf'
+
+// entryArm is the body of the dispatch's if of an entry that the interpreter's function entry+name runs.
+function entryArm(name String, headers InterpHeaders) returns String throws EmitError
+	let declared = try headers.get("{entryFunctionPrefix}{name}") otherwise throw EmitError.noEntryFunction(name.clone())
+	let tried = "try " if declared.contains(throwsMark) else ""
+	return "\t\t{tried}{entryFunctionPrefix}{name}(vm, f: f, x: x)\n\t\treturn\n"
+end 'entryArm'
+
+// runArm is the body of the dispatch's if of an entry that its interp row runs, which no function of the interpreter of its
+// own does: a call of its family's handler, a bare return for a family of none, or the body of the entry it runs as.
+function runArm(run InterpRun, headers InterpHeaders) returns String throws EmitError
+	return match run.by 'by'
+		family(name, handler, args) gives try familyArm(run, family: name, handler: handler, args: args, headers: headers)
+		same(entry) gives try sameArm(run, same: entry, headers: headers)
+	end 'by'
+end 'runArm'
+
+// sameArm is the body of the if of the entry run that runs as the entry same does.
+function sameArm(run InterpRun, same String, headers InterpHeaders) returns String throws EmitError
+	if headers.contains("{entryFunctionPrefix}{run.entry}") then throw EmitError.runTwice(run.entry.clone(), how: "the entry {same}")
+	return try entryArm(same, headers: headers)
+end 'sameArm'
+
+// familyArm is the body of the if of the entry run that the family runs: the call of its handler, given the dispatch's own
+// vm, f and x where it takes them, the entry's symbol as row, and the expression of each parameter of the family; thrown
+// where the handler returns a Halt, tried where it throws one.
+function familyArm(run InterpRun, family String, handler Option with String, args FamilyArgs, headers InterpHeaders) returns String throws EmitError
+	if headers.contains("{entryFunctionPrefix}{run.entry}") then throw EmitError.runTwice(run.entry.clone(), how: "the family {family}")
+	if not handler.isSome() then return "\t\treturn\n"
+	let name = handler.clone().unwrap()
+	let declared = try headers.get(name) otherwise throw EmitError.handlerNone(family.clone(), handler: name.clone())
+	let params = try headerParams(declared, handler: name)
+	for param in args.params 'family'
+		if dispatchParams.contains(param) or not params.contains(param) then throw EmitError.familyParameter(family.clone(), handler: name.clone(), param: param.clone())
+	end 'family'
+	var values = StringArray.create(0)
+	for param in params 'params'
+		if dispatchParams.contains(param) 'dispatch'
+			values.push(param.clone())
+			continue 'params'
+		end 'dispatch'
+		if param == rowParam 'row'
+			values.push(output.quoted(run.symbol))
+			continue 'params'
+		end 'row'
+		let expression = args.expressionOf(param)
+		if not expression.isSome() then throw EmitError.handlerParameter(family.clone(), handler: name.clone(), param: param.clone())
+		values.push(expression.unwrap())
+	end 'params'
+	var call = "{name}("
+	for (i, value) in values.enumerated() 'values'
+		if i == 0 'first'
+			call = "{call}{value}"
+			continue 'values'
+		end 'first'
+		call = "{call}, {try params.get(i as Count) otherwise panic("builtin: a handler's value has no parameter")}: {value}"
+	end 'values'
+	call = "{call})"
+	if declared.contains(haltResultMark) then return "\t\tthrow {call}\n"
+	if declared.contains(returnsMark) then throw EmitError.handlerResult(family.clone(), handler: name.clone())
+	let tried = "try " if declared.contains(throwsMark) else ""
+	return "\t\t{tried}{call}\n\t\treturn\n"
+end 'familyArm'
+
+// dispatchParams are the parameters of the dispatch, which it passes a handler that takes one of the name.
+let dispatchParams = ["vm", "f", "x"]
+
+// rowParam is the parameter of a handler that is given the symbol of the entry it runs, which its report names.
+let rowParam = "row"
+
+// headerParams are the names of the parameters of a function's header, `function name(convention name Type, ...)`.
+function headerParams(declared String, handler String) returns StringArray throws EmitError
+	let open = functionDeclarationStart.byteLength() + handler.byteLength()
+	let close = source.closingAt(declared, from: open, open: openParenByte, close: closeParenByte)
+	if not close.isSome() then throw EmitError.handlerHeader(handler.clone())
+	var names = StringArray.create(0)
+	for param in paramList(declared.sliceBytes(open + 1, endPos: close.unwrap())) 'params'
+		if param == "" then continue 'params'
+		let words = param.splitOn()
+		let named = 1 as Count if words.count() > 2 and (conventions.contains(words.first()) or words.first() == setsConvention) else 0
+		names.push((try words.get(named) otherwise throw EmitError.handlerHeader(handler.clone())).clone())
+	end 'params'
+	return names
+end 'headerParams'
+
+// setsConvention is the convention of an out-parameter, which a handler may take where a row's parameter does not.
+let setsConvention = "sets"
 
 // failuresText is maxon-bin/interp's error word of each host failure (the table's hostFailure rows): the case of the program's
 // enum of the same name as the host's case, whatever order the host's enum has its cases in.

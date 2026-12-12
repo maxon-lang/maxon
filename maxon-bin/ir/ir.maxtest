@@ -140,7 +140,7 @@ test 'switch'
 	want.push("  %0 = const 3")
 	want.push("  ret %0")
 	want.push("")
-	expectIr("switch", got: irText(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: done), want: want)
+	expectIrOf("switch", p: p, f: done, want: want)
 end 'switch'
 
 // A call, a branch, an array made by one fill, a push and a drop: the function `main` of
@@ -163,12 +163,9 @@ test 'main'
 	var p = irProject()
 	let helper = irFunction(p, name: "helper", params: 2 as Count)
 	let main = irFunction(p, name: "main", params: 0 as Count)
-	var ofCount = ast.TypeIDList.create(0)
 	let countTy = p.builtins.countTy
-	ofCount.push(countTy)
-	let arrayOrigin = p.builtins.arrayOrigin
 	var shared = ast.lendProject(p)
-	let arrayTy = ast.instantiateType(shared.types, reads: p.types, origin: arrayOrigin, args: ofCount)
+	let arrayTy = ast.arrayTypeOf(shared.types, reads: p.types, b: p.builtins, element: countTy)
 	ast.giveBack(p, ms: shared)
 	irLocal(p, fn: main, name: "xs", ty: arrayTy, slot: 0 as ast.SlotIndex)
 	irLocal(p, fn: main, name: "h", ty: countTy, slot: 1 as ast.SlotIndex)
@@ -416,3 +413,24 @@ test 'a copy keeps the values its function lengthened'
 	if not dest.isLengthened(regIndex(copied)) then panic("the copy of %{long} is %{copied}, which is not lengthened")
 	if dest.isLengthened(regIndex(renamedReg(names, r: short))) or dest.isLengthened(regIndex(before)) then panic("a value no pass lengthened is lengthened in the copy")
 end 'a copy keeps the values its function lengthened'
+
+// bytesOf is the String of the bytes that digits write in hexadecimal, which may not be well-formed UTF-8.
+function bytesOf(digits String) returns String
+	return String.from(try Hex.decode(digits) otherwise panic("the test's bytes are hexadecimal"))
+end 'bytesOf'
+
+// The printer writes the text of a string and the name of an import as Go's strconv.Quote does: a tab, a return, a bell,
+// a delete, a no-break space and a byte that is no UTF-8 are escaped, and a printable letter beyond ASCII is kept.
+test 'a string and an import name are written as Go quotes them'
+	var p = irProject()
+	var b = FnBuilder.new(interpFunction(p, name: "main", convs: convs0()), name: "main", paramCount: 0 as Count)
+	_ = b.str(bytesOf("61090d077fc2a0ffc3a9225c0a"))
+	let importAt = try b.f.strings.count() as Index otherwise panic("too many strings")
+	b.f.strings.push(bytesOf("53001b6c65e2808b"))
+	let imported = b.reg()
+	let argsAt = b.pushArgs(RegList.create(0))
+	b.emit(newCallImport(imported, name: importAt, argsStart: argsAt, argsCount: 0 as Reg))
+	b.finish(newRet(imported))
+	let want = ast.StringList from ["function main params 0", "b0:", "  %0 = str \"a\\t\\r\\a\\x7f\\u00a0\\xffé\\\"\\\\\\n\"", "  %1 = import \"S\\x00\\x1ble\\u200b\"()", "  ret %1", ""]
+	expectIrOf("quoted", p: p, f: b.f, want: want)
+end 'a string and an import name are written as Go quotes them'

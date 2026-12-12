@@ -28,6 +28,20 @@
 # readable	entry	why
 #   a global that a debugger reads in the stopped program, which the sidecar of an executable that defines it gives a record
 #   (docs/COMPILER.md, "Debug info"), in the order of these rows, and what a reader finds through it.
+# family	name	handler	result
+#   a family of the interpreter's entries (maxon-bin/interp's dispatch, builtins_gen.maxon): handler is the function of
+#   maxon-bin/interp that every entry the family runs is one call of, - for a family whose entries do nothing, and result is
+#   what those entries give, to which each one's runtime function is held: bool, a Bool; value, a word of another type; none,
+#   nothing; any, whatever it gives, for a handler that never returns to the code. The call passes the handler the dispatch's
+#   own vm, f and x where it takes a parameter of that name, the entry's symbol where it takes row, and the expression of each
+#   parameter of the family; it throws the Halt a handler returns, tries one that throws, and a handler returns nothing else.
+# parameter	name	type	words
+#   a parameter of the family row above it, as a parameter row of maxon-bin/ast/builtins_functions.tsv is, read and checked by
+#   the same code: the handler takes it as name of the Maxon type, and an interp row says one of its words, word=expression each.
+# interp	entry	facts
+#   how the interpreter runs a call entry that no function entry+name of its own runs: run=Family, by the family's handler,
+#   with name=word for each parameter of the family; or same=Entry, as the call entry of the same result that a function of
+#   the interpreter runs. An entry has at most one, and every family runs one.
 #
 # The entries of the primitives own their elements: an entry that takes one moves it in, an entry that returns one moves it
 # out, and an entry that returns an address lends it, valid until the next call that changes the primitive. An entry given an
@@ -451,7 +465,7 @@ entry	OsFileStat	rt.os.fileStat	Os	call	change	other	-	(path String, size, creat
 entry	OsSetTimes	rt.os.setTimes	Os	call	change	other	-	(path String, accessed, accessedNanos, modified, modifiedNanos, error): sets the times a file was last read and written, each the Unix seconds of a signed word and the nanoseconds past them, to the file system's own resolution, of what a symbolic link names, and fails failed for a time past what the file system holds
 entry	OsIsDirectory	rt.os.isDirectory	Os	call	change	other	-	(path String) -> bool
 entry	OsExists	rt.os.exists	Os	call	change	other	-	(path String) -> bool: whether a file or a directory is at the path
-entry	OsCreateDirectory	rt.os.createDirectory	Os	call	change	other	-	(path String) -> bool: makes the missing parents too, and is whether the directory is there after it
+entry	OsCreateDirectory	rt.os.createDirectory	Os	call	change	other	-	(path String) -> bool: makes the one directory path names, and is whether this call made it
 entry	OsDeleteDirectory	rt.os.deleteDirectory	Os	call	change	other	-	(path String, error): removes an empty directory
 entry	OsList	rt.os.list	Os	call	change	other	fresh	(path String, error) -> Array with String: the path joined to the name of each entry
 # The entries of an owned file handle (runtime/file.maxon): an open gives the handle, a box of the runtime's that is never 0, or
@@ -1036,3 +1050,262 @@ readable	ProcessStart	the stack pointer a Linux process starts with, at its argu
 readable	PinDepth	how many pins the one thread of a program without the scheduler holds
 readable	ExitCode	the code the process ends with that Process.setExitCode set
 readable	ExitSet	whether Process.setExitCode set the code the process ends with
+
+# How the interpreter runs the entries that no function of its own does, a family of each shape: the answers it gives, the
+# entries it runs as another, and the halts at an entry it has no model of, each naming the entry's symbol.
+
+# The answers of an interpreted run: an object has no size in bytes and no page to give back; no monitor reads an
+# interpreted program, whose process is the interpreter's; it asks no platform to verify a chain and keeps no roots of the
+# system's (interpTrustCannotAsk, interpRootsNone), which the library refuses the system's trust for; and its scheduler has
+# one worker on one machine, the interpreter's one thread, which the default processor count is all of.
+family	Answer	giveNum	value
+parameter	n	ir.Word	zero=0 cannotAsk=ir.wordOfBits(interpTrustCannotAsk) rootsNone=ir.wordOfBits(interpRootsNone) workers=interpretedWorkers machine=interpretedMachine
+interp	SchedCurrentMachine	run=Answer n=machine
+interp	HeapThreadBytes	run=Answer n=zero
+interp	HeapProcessBytes	run=Answer n=zero
+interp	HeapScavenge	run=Answer n=zero
+interp	SystemRootsStatus	run=Answer n=rootsNone
+interp	SystemRootsLoad	run=Answer n=rootsNone
+interp	SystemRootsFind	run=Answer n=zero
+interp	PlatformVerifyChain	run=Answer n=cannotAsk
+interp	OsMachineCpuCount	run=Answer n=workers
+interp	OsProcessorCount	run=Answer n=workers
+interp	DebugStreamEnabled	run=Answer n=zero
+# The interpreter has none of the processor's vector instructions (maxon-bin/interp/instructions.maxon), and its standard
+# output is a capture, which no escape sequence may go into.
+family	Flag	giveFlag	bool
+parameter	b	bool	no=false
+interp	CpuHasAes	run=Flag b=no
+interp	CpuHasSha	run=Flag b=no
+interp	CpuHasSha512	run=Flag b=no
+interp	CpuHasSha1	run=Flag b=no
+interp	CpuHasChaCha	run=Flag b=no
+interp	CpuHasAvx2	run=Flag b=no
+interp	OsStdoutWantsColor	run=Flag b=no
+family	Text	giveText	value
+parameter	text	String	empty=""
+interp	StrJoinRoom	run=Text text=empty
+family	Take	removeCell	value
+parameter	removal	Removal	movedOut=Removal.movedOut
+interp	ArrayRemove	run=Take removal=movedOut
+family	Close	removeCell	none
+parameter	removal	Removal	foundEmpty=Removal.foundEmpty boxFreed=Removal.boxFreed
+interp	StrsClose	run=Close removal=foundEmpty
+interp	RecsClose	run=Close removal=boxFreed
+# The debug stream of an interpreted program is dark, as a native build's is with no segment: an event is no write.
+family	Idle	-	none
+interp	DebugStreamPhase	run=Idle
+interp	DebugStreamEvent	run=Idle
+interp	DebugStreamText	run=Idle
+family	Reserve	reserve	none
+parameter	kind	Count	array=kindArray bytes=kindBytes
+interp	BytesReserve	run=Reserve kind=bytes
+interp	ArrayReserve	run=Reserve kind=array
+interp	StrsReserve	run=Reserve kind=array
+interp	RecsReserve	run=Reserve kind=array
+family	Read	readFile	value
+parameter	binary	bool	text=false bytes=true
+interp	OsReadText	run=Read binary=text
+interp	OsReadBinary	run=Read binary=bytes
+family	Append	appendTextArg	value
+parameter	part	Count	1=1 2=2
+interp	StrJoinPut	run=Append part=1
+interp	StrAppend	run=Append part=2
+family	Run	runChild	value
+parameter	directory	String	here=""
+parameter	shift	Count	0=0
+interp	OsRun	run=Run directory=here shift=0
+family	Parallel	runParallel	value
+parameter	cap	Count	most=mostWorkers
+interp	ParallelRun	run=Parallel cap=most
+# A close of a file ends its handle: what it wrote is in the file already, so there is nothing to report.
+family	NoError	errorWord	none
+parameter	word	ir.Word	none=0
+interp	FileClose	run=NoError word=none
+# What the interpreter has no model of, at which a program is marked native-only: the liveness of a process, the name of
+# its pid space, the end of its descendants and the machine's name (the compiler's seed has none of them to ask its own
+# process, and a program it runs would end the interpreter's descendants), a watch of interrupts, the removal of a
+# directory, a child's input of its own, and the debug port, since it drives no debuggee.
+family	Unmodelled	haltRow	any
+interp	OsProcessIsAlive	run=Unmodelled
+interp	OsProcessNamespace	run=Unmodelled
+interp	OsEndDescendants	run=Unmodelled
+interp	OsProcessList	run=Unmodelled
+interp	OsProcessOpen	run=Unmodelled
+interp	OsProcessDetails	run=Unmodelled
+interp	OsProcessClose	run=Unmodelled
+interp	OsProcessWait	run=Unmodelled
+interp	OsProcessExitStatus	run=Unmodelled
+interp	OsProcessNotify	run=Unmodelled
+interp	OsProcessNotifyCancel	run=Unmodelled
+interp	OsProcessSignalOpen	run=Unmodelled
+interp	OsProcessEndTree	run=Unmodelled
+interp	OsInterruptWatch	run=Unmodelled
+interp	OsInterruptNext	run=Unmodelled
+interp	OsInterruptTake	run=Unmodelled
+interp	OsInterruptRearm	run=Unmodelled
+interp	OsInterruptCancel	run=Unmodelled
+interp	OsProcessConsoleBreak	run=Unmodelled
+interp	OsHostname	run=Unmodelled
+interp	OsDeleteDirectory	run=Unmodelled
+interp	DebugLaunch	run=Unmodelled
+interp	DebugWaitEvent	run=Unmodelled
+interp	DebugContinueEvent	run=Unmodelled
+interp	DebugReadMemory	run=Unmodelled
+interp	DebugWriteCode	run=Unmodelled
+interp	DebugReadContext	run=Unmodelled
+interp	DebugWriteContext	run=Unmodelled
+interp	DebugSuspend	run=Unmodelled
+interp	DebugResume	run=Unmodelled
+interp	DebugBreakIn	run=Unmodelled
+interp	DebugDetach	run=Unmodelled
+interp	DebugCloseHandle	run=Unmodelled
+interp	DebugTerminate	run=Unmodelled
+interp	OsRunInput	run=Unmodelled
+interp	SubprocessSpawn	run=Unmodelled
+interp	SubprocessGetPid	run=Unmodelled
+interp	SubprocessWaitCollect	run=Unmodelled
+interp	SubprocessResultStatusKind	run=Unmodelled
+interp	SubprocessResultStatusCode	run=Unmodelled
+interp	SubprocessResultStdout	run=Unmodelled
+interp	SubprocessResultStderr	run=Unmodelled
+interp	SubprocessResultDurationMs	run=Unmodelled
+interp	SubprocessResultUsage	run=Unmodelled
+interp	SubprocessResultRelease	run=Unmodelled
+interp	SubprocessReleaseHandle	run=Unmodelled
+interp	SubprocessEndTree	run=Unmodelled
+interp	SubprocessDumpGrace	run=Unmodelled
+interp	SubprocessSpawnStreaming	run=Unmodelled
+interp	SubprocessReadAvailable	run=Unmodelled
+interp	SubprocessStdoutState	run=Unmodelled
+interp	SubprocessStderrState	run=Unmodelled
+interp	SubprocessWriteStdinAll	run=Unmodelled
+interp	SubprocessWriteStdinBytes	run=Unmodelled
+interp	SubprocessQueueStdin	run=Unmodelled
+interp	SubprocessPushStdin	run=Unmodelled
+interp	SubprocessAwaitStdinWritable	run=Unmodelled
+interp	SubprocessCloseStdin	run=Unmodelled
+interp	SubprocessWaitExit	run=Unmodelled
+interp	SubprocessPollExit	run=Unmodelled
+interp	SubprocessExitSignal	run=Unmodelled
+interp	SubprocessChildUsage	run=Unmodelled
+interp	SubprocessLastErrorCode	run=Unmodelled
+interp	SubprocessLastErrorMessage	run=Unmodelled
+interp	SubprocessResolveOnPath	run=Unmodelled
+family	Sampler	haltSamplerRow	any
+interp	OsDebugProcessRetarget	run=Sampler
+interp	OsDebugDescendantAdopt	run=Sampler
+interp	HandleClose	run=Sampler
+interp	OsProcessSignal	run=Sampler
+interp	ProfileMachSelfTask	run=Sampler
+interp	ProfileMachTaskForPid	run=Sampler
+interp	ProfileMachTaskThreads	run=Sampler
+interp	ProfileMachThreadInfo	run=Sampler
+interp	ProfileMachReadMemory	run=Sampler
+interp	ProfileMachTaskInfo	run=Sampler
+interp	ProfileMachReleasePort	run=Sampler
+interp	ProfileMachReleaseMemory	run=Sampler
+interp	ProfileMachSample	run=Sampler
+interp	ProfileSleepMicros	run=Sampler
+interp	ProfileOpenTarget	run=Sampler
+interp	ProfileNextThread	run=Sampler
+interp	ProfileThreadId	run=Sampler
+interp	ProfileThreadCycles	run=Sampler
+interp	ProfileSample	run=Sampler
+interp	ProfileModuleSnapshot	run=Sampler
+interp	ProfileModuleFirst	run=Sampler
+interp	ProfileModuleNext	run=Sampler
+interp	ProfileQueryProcess	run=Sampler
+interp	ProfileReadRemote	run=Sampler
+interp	ProfileClose	run=Sampler
+interp	ProfileSeizedOpen	run=Sampler
+interp	ProfileSeizedKill	run=Sampler
+interp	ProfileSeizedCollect	run=Sampler
+interp	PortReadMemory	run=Sampler
+interp	PortWriteMemory	run=Sampler
+interp	PortReadContext	run=Sampler
+interp	PortWriteContext	run=Sampler
+interp	PortWaitEvent	run=Sampler
+interp	PortContinueEvent	run=Sampler
+interp	PortBreakProcess	run=Sampler
+interp	PortDetachProcess	run=Sampler
+interp	PortProtectRegion	run=Sampler
+interp	PortFlushCode	run=Sampler
+interp	PortCloseHandle	run=Sampler
+interp	PortSuspendThread	run=Sampler
+interp	PortResumeThread	run=Sampler
+interp	TraceRequest	run=Sampler
+interp	TraceeRead	run=Sampler
+interp	TraceAwait	run=Sampler
+interp	TraceThreadSignal	run=Sampler
+family	Socket	haltSocketRow	any
+interp	SocketListen	run=Socket
+interp	SocketBoundPort	run=Socket
+interp	SocketAccept	run=Socket
+interp	SocketConnect	run=Socket
+interp	SocketReadAppending	run=Socket
+interp	SocketSendFrom	run=Socket
+interp	SocketSendPair	run=Socket
+interp	SocketSendFile	run=Socket
+interp	SocketSetReadDeadline	run=Socket
+interp	SocketSetWriteDeadline	run=Socket
+interp	SocketSetKeepAlive	run=Socket
+interp	SocketTimedOut	run=Socket
+interp	SocketShutdownWrite	run=Socket
+interp	SocketClose	run=Socket
+interp	SocketNotify	run=Socket
+interp	SocketTryRead	run=Socket
+interp	SocketTrySend	run=Socket
+interp	SocketTryAccept	run=Socket
+interp	SocketResolve	run=Socket
+family	SharedMemory	haltSharedMemoryRow	any
+interp	ShmCreate	run=SharedMemory
+interp	ShmAdopt	run=SharedMemory
+interp	ShmMap	run=SharedMemory
+interp	ShmReadWord	run=SharedMemory
+interp	ShmWriteWord	run=SharedMemory
+interp	ShmCopyOut	run=SharedMemory
+interp	ShmClose	run=SharedMemory
+interp	ShmRelease	run=SharedMemory
+interp	ShmHoldName	run=SharedMemory
+family	Handle	haltHandleRow	any
+interp	FileReadAppending	run=Handle
+interp	FileSync	run=Handle
+interp	FileSize	run=Handle
+interp	FilePosition	run=Handle
+interp	FileLock	run=Handle
+interp	FileUnlock	run=Handle
+family	Priority	haltPriorityRow	any
+interp	OsEnterBackgroundPriority	run=Priority
+interp	OsSetPriority	run=Priority
+family	Instructions	instructionsRefused	any
+parameter	instructions	String	aes="AES" vector="vector" sha256="SHA-256" sha1="SHA-1" sha512="SHA-512"
+interp	AesExpandKey	run=Instructions instructions=aes
+interp	AesEncryptBlock	run=Instructions instructions=aes
+interp	AesDecryptBlock	run=Instructions instructions=aes
+interp	AesCtrXor	run=Instructions instructions=aes
+interp	AesGcmInitSpans	run=Instructions instructions=aes
+interp	AesGcmSealSpans	run=Instructions instructions=aes
+interp	AesGcmOpenSpans	run=Instructions instructions=aes
+interp	AesGcmSealRangeSpans	run=Instructions instructions=aes
+interp	AesGcmOpenRangeSpans	run=Instructions instructions=aes
+interp	Sha256Blocks	run=Instructions instructions=sha256
+interp	Sha512Blocks	run=Instructions instructions=sha512
+interp	Sha1Blocks	run=Instructions instructions=sha1
+interp	ChaCha20XorSpans	run=Instructions instructions=vector
+interp	ChaCha20XorRangeSpans	run=Instructions instructions=vector
+family	DropRoutine	dropRoutineCall	any
+interp	ServiceFreed	run=DropRoutine
+interp	ReplyDrop	run=DropRoutine
+interp	ReplyDropString	run=DropRoutine
+
+# The entries the interpreter runs as others: an array or a byte array made with room for a count, which its collections,
+# growing as they are pushed to, take as a new one's; a scratch byte array, a new one each time, since it keeps no thread's
+# scratch array, which only saves the native runtime an allocation; an element of an array of strings, whose model is an
+# array's; and the heap's counts of the process, which are its one thread's.
+interp	HeapProcessAllocs	same=HeapThreadAllocs
+interp	HeapProcessFrees	same=HeapThreadFrees
+interp	ArrayNewWith	same=ArrayNew
+interp	StrsElem	same=ArrayElem
+interp	BytesNewWith	same=BytesNew
+interp	ScratchBytes	same=BytesNew

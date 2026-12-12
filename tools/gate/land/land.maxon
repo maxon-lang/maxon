@@ -44,36 +44,32 @@ export type Options
 		var o = Options{who: hostname.clone(), wait: Timing.standard().wait, rounds: defaultRounds, gated: false, squash: false, messageFile: "", dryRun: false}
 		for a in args 'args'
 			if a.startsWith(whoFlag) 'who'
-				o.who = value(a, flag: whoFlag)
+				o.who = try a.cutPrefix(whoFlag).clone() otherwise panic("the argument starts with its flag")
 			end 'who' else if a.startsWith(waitFlag) 'wait'
-				o.wait = try durationSeconds(value(a, flag: waitFlag)) otherwise (error) 'badWait'
+				o.wait = try durationSeconds(try a.cutPrefix(waitFlag) otherwise panic("the argument starts with its flag")) otherwise (error) 'badWait'
 					throw sys.fail("land: {a}: {error.text()}")
 				end 'badWait'
 			end 'wait' else if a.startsWith(roundsFlag) 'rounds'
-				o.rounds = try Count.fromString(value(a, flag: roundsFlag)) otherwise 0
+				o.rounds = try Count.fromString(try a.cutPrefix(roundsFlag) otherwise panic("the argument starts with its flag")) otherwise 0
 				if o.rounds < 1 then throw sys.fail("land: {a}: the rounds are a whole number, 1 or more, of which the last holds the lock through its checks")
 			end 'rounds' else if a == gatedFlag 'gated'
 				o.gated = true
 			end 'gated' else if a == squashFlag 'squash'
 				o.squash = true
 			end 'squash' else if a.startsWith(messageFileFlag) 'message'
-				o.messageFile = value(a, flag: messageFileFlag)
+				o.messageFile = try a.cutPrefix(messageFileFlag).clone() otherwise panic("the argument starts with its flag")
 			end 'message' else if a == dryRunFlag 'dry'
 				o.dryRun = true
 			end 'dry' else 'unknown'
 				throw sys.fail("land: no argument \"{a}\": it takes {whoFlag}<name> {waitFlag}<duration> {roundsFlag}<n> {gatedFlag} {squashFlag} {messageFileFlag}<path> {dryRunFlag}")
 			end 'unknown'
 		end 'args'
-		if o.who == "" or sys.fields(o.who).count() != 1 or o.who.contains(" ") then throw sys.fail("land: \"{o.who}\" is no name for the lock, which reads its message by the spaces in it: name it with {whoFlag}<name>")
+		if o.who == "" or o.who.splitOn().count() != 1 or o.who.contains(" ") then throw sys.fail("land: \"{o.who}\" is no name for the lock, which reads its message by the spaces in it: name it with {whoFlag}<name>")
 		if "{o.who} ".startsWith(releasedMarker) then throw sys.fail("land: \"{o.who}\" is no name for the lock, whose message would read as one released: name it with {whoFlag}<name>")
 		if o.squash != (o.messageFile != "") then throw sys.fail("land: {squashFlag} and {messageFileFlag} go together: the one commit that the branch is squashed to needs its message")
 		return o
 	end 'parse'
 end 'Options'
-
-function value(arg String, flag String) returns String
-	return arg.sliceBytes(flag.byteLength(), endPos: arg.byteLength()).clone()
-end 'value'
 
 // durationSeconds reads a duration as Go writes one, in whole seconds: 20m, 90s, 1h30m, 0s.
 export function durationSeconds(text String) returns Count throws sys.Failure

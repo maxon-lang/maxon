@@ -80,12 +80,14 @@ function main() returns ExitCode
 	for (i, arg) in args.enumerated() 'flags'
 		if i > 3 then flags.push(arg.clone())
 	end 'flags'
-	if not allDigits(firstText) or not allDigits(countText) 'notNumbers'
+	let first = try Count.fromDigits(firstText) otherwise 'notFirst'
 		printError("fuzzshards: the first seed and the count are numbers\n")
 		return exitUsage
-	end 'notNumbers'
-	let first = try Count.fromString(firstText) otherwise 0
-	let count = try Count.fromString(countText) otherwise 0
+	end 'notFirst'
+	let count = try Count.fromDigits(countText) otherwise 'notCount'
+		printError("fuzzshards: the first seed and the count are numbers\n")
+		return exitUsage
+	end 'notCount'
 	if count < 1 'noCount'
 		printError("fuzzshards: the count is at least 1\n")
 		return exitUsage
@@ -96,8 +98,8 @@ function main() returns ExitCode
 	end 'noCompiler'
 	var shardsText = try Process.environmentVariable(shardsVariable) otherwise ""
 	if shardsText == "" then shardsText = "{Scheduler.machineCpuCount()}"
-	var shards = try Count.fromString(shardsText) otherwise 0
-	if not allDigits(shardsText) or shards < 1 'noShards'
+	var shards = try Count.fromDigits(shardsText) otherwise 0
+	if shards < 1 'noShards'
 		printError("fuzzshards: {shardsVariable} is a number of at least 1\n")
 		return exitUsage
 	end 'noShards'
@@ -258,12 +260,10 @@ end 'reportFailures'
 
 // seedOfProgram is the seed of a kept program's file name, seed<N>.maxon.
 export function seedOfProgram(name String) returns Option with Count
-	let prefix = "seed"
-	let suffix = ".maxon"
-	if not name.startsWith(prefix) or not name.endsWith(suffix) then return Option.none
-	if name.byteLength() <= prefix.byteLength() + suffix.byteLength() then return Option.none
-	let stop = try name.byteLength() - suffix.byteLength() otherwise return Option.none
-	return numberOf(name.sliceBytes(prefix.byteLength(), endPos: stop))
+	let afterPrefix = try name.cutPrefix("seed") otherwise return Option.none
+	let digits = try afterPrefix.cutSuffix(".maxon") otherwise return Option.none
+	let seed = try Count.fromDigits(digits) otherwise return Option.none
+	return Option.some(seed)
 end 'seedOfProgram'
 
 // seedOfLine is the seed of a line of a shard's log that names a failing one, `seed <N>: ...`.
@@ -276,24 +276,9 @@ export function seedOfLine(line String) returns Option with Count
 	end 'digits'
 	if stop == prefix.byteLength() or stop + 1 >= line.byteLength() then return Option.none
 	if line.sliceBytes(stop, endPos: stop + 2) != ": " then return Option.none
-	return numberOf(line.sliceBytes(prefix.byteLength(), endPos: stop))
+	let seed = try Count.fromDigits(line.sliceBytes(prefix.byteLength(), endPos: stop)) otherwise return Option.none
+	return Option.some(seed)
 end 'seedOfLine'
-
-// numberOf is the number that text writes in decimal digits alone.
-function numberOf(text String) returns Option with Count
-	if not allDigits(text) then return Option.none
-	let n = try Count.fromString(text) otherwise return Option.none
-	return Option.some(n)
-end 'numberOf'
-
-// allDigits is whether text is decimal digits alone, and not empty.
-export function allDigits(text String) returns bool
-	if text.byteLength() == 0 then return false
-	for i in 0 upto text.byteLength() 'bytes'
-		if not isDigit(text.byteAt(i)) then return false
-	end 'bytes'
-	return true
-end 'allDigits'
 
 function isDigit(b Byte) returns bool
 	return b >= zeroByte and b <= nineByte
@@ -301,8 +286,7 @@ end 'isDigit'
 
 // lastLines are the last count lines of text, as tail gives them: a line ending that ends the text starts no line.
 export function lastLines(text String, count Count) returns StringArray
-	var lines = text.split("\n")
-	if lines.count() > 0 and lines.last() == "" then _ = lines.pop()
+	let lines = text.lines()
 	var tail = StringArray.create(0)
 	let from = lines.count() - count if lines.count() > count else 0
 	for (i, line) in lines.enumerated() 'lines'
@@ -315,14 +299,8 @@ end 'lastLines'
 function outDirectory() returns String throws Failure
 	let named = try Process.environmentVariable(outVariable) otherwise ""
 	if named != "" then return named
-	let parent = (try Directory.temporary() otherwise throw fail("the system names no directory of temporary files")).toString()
-	for attempt in 0 upto 10000 'names'
-		let dir = FilePath.joinedSpelling(parent, name: "fuzzshards.{Process.id()}-{Clock.nowNanos()}-{attempt}")
-		let at = try pathOf(dir)
-		if Directory.isDirectory(at) then continue 'names'
-		if Directory.create(at) then return dir
-	end 'names'
-	throw fail("cannot create a directory fuzzshards.* in {parent}")
+	let made = try Directory.createTemporary("fuzzshards.*") otherwise throw fail("cannot create a directory fuzzshards.* in the system's directory of temporary files")
+	return made.toString()
 end 'outDirectory'
 
 // clearOut removes what an earlier run left in out: its logs, its kept programs and its failures.
@@ -398,11 +376,7 @@ end 'pathOf'
 // makeDirectories creates the directory and every one above it that is missing.
 function makeDirectories(path String) throws Failure
 	let dir = try pathOf(path)
-	if Directory.isDirectory(dir) then return
-	let parent = try dir.parent() otherwise throw fail("cannot create {path}")
-	if parent.toString() != "" and parent.toString() != path then try makeDirectories(parent.toString())
-	_ = Directory.create(dir)
-	if not Directory.isDirectory(dir) then throw fail("cannot create {path}")
+	try Directory.createAll(dir) otherwise throw fail("cannot create {path}")
 end 'makeDirectories'
 
 // systemName and machineName are the host as uname -s and uname -m name it.

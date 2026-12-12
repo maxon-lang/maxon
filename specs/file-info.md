@@ -142,7 +142,7 @@ not found
 ```maxon
 function main() returns ExitCode
 	let path = FilePath from "test_fi_dir"
-	if not Directory.create(path) 'created'
+	try Directory.createAll(path) otherwise 'created'
 		return 1
 	end 'created'
 	let fi = try File.info(path) otherwise 'e'

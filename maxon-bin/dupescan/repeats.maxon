@@ -11,18 +11,30 @@ type Periodic
 	var apart as RegionPairs
 	// callableStretches is the stretches of whole callables of one sequence, by the callables' numbers, in order.
 	var callableStretches as Stretches
+	// operandStretches is the stretches of the operands of the chains, by the operands' numbers, in the chains' order, and
+	// operandCallables the callable each is in.
+	var operandStretches as Stretches
+	var operandCallables as Links
 
 	static function make(consumes stretches Stretches, consumes callables Links, consumes cuts Cuts, consumes apart RegionPairs) returns Periodic
-		return Periodic{stretches: stretches, callables: callables, cuts: cuts, apart: apart, callableStretches: Stretches.create(0)}
+		return Periodic{stretches: stretches, callables: callables, cuts: cuts, apart: apart, callableStretches: Stretches.create(0), operandStretches: Stretches.create(0), operandCallables: Links.create(0)}
 	end 'make'
 
 	function firstOf(callable Count) returns Count
-		return table.firstAtLeast(callables, from: 0, until: callables.count(), value: callable)
+		return firstOfCallable(callables, callable: callable)
 	end 'firstOf'
 
 	function limitOf(callable Count) returns Count
-		return table.firstAtLeast(callables, from: 0, until: callables.count(), value: forward(callable, by: 1))
+		return firstOfCallable(callables, callable: forward(callable, by: 1))
 	end 'limitOf'
+
+	function firstOperandsOf(callable Count) returns Count
+		return firstOfCallable(operandCallables, callable: callable)
+	end 'firstOperandsOf'
+
+	function operandsLimitOf(callable Count) returns Count
+		return firstOfCallable(operandCallables, callable: forward(callable, by: 1))
+	end 'operandsLimitOf'
 
 	function stretchAt(at Count) returns Stretch
 		return try stretches.get(at).clone() otherwise panic("dupescan: a stretch past the periodic")
@@ -55,7 +67,7 @@ function periodicOf(c Corpus, seeds Seeds, overlapping Overlappings, options Opt
 		let n = stretches.count()
 		let callable = c.callableHolding(c.scopes.statementAt(st.first).start)
 		if n > 0 and callable < table.itemAt(callables, at: n - 1) then panic("dupescan: stretches out of their callables' order")
-		if isMultiple(stretches, from: table.firstAtLeast(callables, from: 0, until: n, value: callable), st: st) then continue 'found'
+		if isMultiple(stretches, from: firstOfCallable(callables, callable: callable), st: st) then continue 'found'
 		stretches.push(st.clone())
 		callables.push(callable)
 	end 'found'
@@ -70,8 +82,45 @@ function periodicOf(c Corpus, seeds Seeds, overlapping Overlappings, options Opt
 	for st in stretches 'tiles'
 		addTiles(st, cuts: cuts)
 	end 'tiles'
-	return Periodic.make(stretches, callables: callables, cuts: cuts, apart: apart)
+	var periodic = Periodic.make(stretches, callables: callables, cuts: cuts, apart: apart)
+	addOperandStretches(c, options: options, periodic: periodic)
+	return periodic
 end 'periodicOf'
+
+// firstOfCallable is the first place of callables, the callable of each stretch in order, that holds the callable or a later
+// one.
+function firstOfCallable(callables Links, callable Count) returns Count
+	let (first, _) = callables.binarySearch(callable)
+	return first
+end 'firstOfCallable'
+
+// addOperandStretches adds the stretches of the chains' operands: of each chain, at each period, the maximal runs of
+// operands that align alike the one a period after them and hold two periods, each at its least period. Statements' rule
+// with operands in their place, it needs neither a seed nor a chain of seeds: an operand is shorter than a seed.
+function addOperandStretches(c Corpus, options Options, mutates periodic Periodic)
+	var scratch = Scratch.new()
+	for ch in c.scopes.chains 'chains'
+		var found = Stretches.create(0)
+		var period = 1 as Count
+		while forward(ch.first, by: forward(period, by: period)) <= ch.limit 'periods'
+			var alike = Flags.create(0)
+			for k in ch.first upto backward(ch.limit, by: period) 'operands'
+				alike.push(regionsAlike(c, a: c.scopes.operandAt(k), b: c.scopes.operandAt(forward(k, by: period)), options: options, scratch: scratch))
+			end 'operands'
+			_ = addAlikeStretches(Part.make(period, first: ch.first, last: backward(backward(ch.limit, by: period), by: 1)), alike: alike, stretches: found)
+			period = forward(period, by: 1)
+		end 'periods'
+		found.sortBy(stretchOrder)
+		let from = periodic.operandStretches.count()
+		let callable = c.callableHolding(c.scopes.operandAt(ch.first).start)
+		if from > 0 and callable < table.itemAt(periodic.operandCallables, at: backward(from, by: 1)) then panic("dupescan: chains out of their callables' order")
+		for st in found 'found'
+			if isMultiple(periodic.operandStretches, from: from, st: st) then continue 'found'
+			periodic.operandStretches.push(st.clone())
+			periodic.operandCallables.push(callable)
+		end 'found'
+	end 'chains'
+end 'addOperandStretches'
 
 // SiblingPair is two statements of one block, the first and the one period after it.
 type SiblingPair
@@ -367,7 +416,7 @@ function addPartCuts(c Corpus, part Part, stretches Stretches, callables Links, 
 			continue 'runs'
 		end 'cut'
 		let held = periodsFrom(k, count: m, period: part.shift)
-		let from = table.firstAtLeast(callables, from: 0, until: callables.count(), value: c.callableHolding(c.scopes.statementAt(k).start))
+		let from = firstOfCallable(callables, callable: c.callableHolding(c.scopes.statementAt(k).start))
 		if not isMultiple(stretches, from: from, st: held) then panic("dupescan: statements alike for a period that no stretch holds")
 	end 'runs'
 end 'addPartCuts'

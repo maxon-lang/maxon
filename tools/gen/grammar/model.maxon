@@ -19,13 +19,6 @@ function idOf(o MaybeId, what String) returns Count
 	end 'o'
 end 'idOf'
 
-function isId(o MaybeId, id Count) returns bool
-	return match o 'o'
-		some(v) gives v == id
-		none gives false
-	end 'o'
-end 'isId'
-
 // RuleSet is a set: a rule whose alternatives are each one node or set, or a labelled node.
 type RuleSet
 	var name as String
@@ -233,10 +226,9 @@ function collectSlots(mutates m Model) throws Problem
 	end 'nodes'
 	for f in taken 'fields'
 		let field = m.field(f)
-		if not field.typ.startsWith(slotTypePrefix) then continue 'fields'
-		let counter = field.typ.sliceBytes(slotTypePrefix.byteLength(), endPos: field.typ.byteLength())
+		let counter = try field.typ.cutPrefix(slotTypePrefix) otherwise continue 'fields'
 		if not counter.endsWith(slotTypeSuffix) or counter == slotTypeSuffix then throw Problem.slotShape(field.line, field: field.name.clone(), typ: field.typ.clone())
-		let name = counter.sliceBytes(0, endPos: try counter.byteLength() - slotTypeSuffix.byteLength() otherwise panic("grammargen: a slot shorter than its suffix")).clone()
+		let name = try counter.cutSuffix(slotTypeSuffix).clone() otherwise panic("grammargen: a slot that does not end with its suffix")
 		if not m.slots.contains(name) then m.slots.push(name.clone())
 		(try m.fields.get(f) otherwise panic("grammargen: no field {f}")).slot = Option.some(name)
 		(try m.fields.get(f) otherwise panic("grammargen: no field {f}")).typ = slotType
@@ -448,7 +440,7 @@ function buildNodes(mutates m Model) throws Problem
 				let label = tsv.held(m.g.alt(a).label, what: "label")
 				let line = m.g.alt(a).line
 				let n = nodeFor(m, name: label, line: line)
-				if m.node(n).rule.isSome() or (m.node(n).set.isSome() and not isId(m.node(n).set, id: s)) then throw Problem.nodeTwice(line, name: label)
+				if m.node(n).rule.isSome() or (m.node(n).set.isSome() and not m.node(n).set.holds(s)) then throw Problem.nodeTwice(line, name: label)
 				(try m.nodes.get(n) otherwise panic("grammargen: no node {n}")).set = Option.some(s)
 				(try m.nodes.get(n) otherwise panic("grammargen: no node {n}")).alts.push(a)
 			end 'alts'
@@ -463,7 +455,7 @@ function buildNodes(mutates m Model) throws Problem
 			if not passed.isSome() then continue 'alts'
 			let n = idOf(passed, what: "node of alternative {a}")
 			let held = m.node(n).set.clone()
-			if held.isSome() and not isId(held, id: s) then throw Problem.nodeInSet(m.g.alt(a).line, node: m.node(n).name.clone(), set: m.set(idOf(held, what: "set")).name.clone())
+			if held.isSome() and not held.holds(s) then throw Problem.nodeInSet(m.g.alt(a).line, node: m.node(n).name.clone(), set: m.set(idOf(held, what: "set")).name.clone())
 			(try m.nodes.get(n) otherwise panic("grammargen: no node {n}")).set = Option.some(s)
 		end 'alts'
 	end 'sets'
@@ -489,7 +481,7 @@ function membersOf(m Model, set Count) returns Ids
 		let s = m.setOf(ref)
 		if n.isSome() 'node'
 			addMember(idOf(n, what: "node of rule {ref}"), members: members, seen: seen)
-		end 'node' else if s.isSome() and not isId(s, id: set) 'inner'
+		end 'node' else if s.isSome() and not s.holds(set) 'inner'
 			for inner in membersOf(m, set: idOf(s, what: "set of rule {ref}")) 'innerMembers'
 				addMember(inner, members: members, seen: seen)
 			end 'innerMembers'
@@ -675,7 +667,10 @@ end 'terminal'
 // describeTerminal names a token kind in a syntax error.
 function describeTerminal(m Model, id String) returns String
 	if id == eofConst then return "the end of the file"
-	if id.startsWith(keywordPrefix) then return "'{id.sliceBytes(keywordPrefix.byteLength(), endPos: id.byteLength())}'"
+	if id.startsWith(keywordPrefix) 'keyword'
+		let keyword = try id.cutPrefix(keywordPrefix) otherwise panic("grammargen: a keyword constant that starts with its prefix")
+		return "'{keyword}'"
+	end 'keyword'
 	let t = m.g.token(try m.tokenByName.get(id.sliceBytes(1, endPos: id.byteLength())) otherwise panic("grammargen: no token {id}"))
 	if t.desc.isSome() then return t.desc.clone().unwrap()
 	if t.literal.isSome() then return "'{t.literal.clone().unwrap()}'"
@@ -692,8 +687,8 @@ end 'isNameKeyword'
 let nameTerminal = "TName"
 
 function isKeywordConst(m Model, id String) returns bool
-	if not id.startsWith(keywordPrefix) then return false
-	return m.keywords.contains(id.sliceBytes(keywordPrefix.byteLength(), endPos: id.byteLength()).clone())
+	let keyword = try id.cutPrefix(keywordPrefix) otherwise return false
+	return m.keywords.contains(keyword.clone())
 end 'isKeywordConst'
 
 // describeTerminals names the token kinds that a syntax error expects, leaving out the keyword that a name already

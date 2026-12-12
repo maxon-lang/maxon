@@ -679,6 +679,11 @@ function main() returns ExitCode
 	print("bad-size={exchange(listener, reply: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\nzz\r\nhello\r\n0\r\n\r\n", hold: true)}\n")
 	print("blank-before-an-extension={exchange(listener, reply: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n5 \t;name\r\nhello\r\n0\r\n\r\n", hold: true)}\n")
 	print("text-after-the-size={exchange(listener, reply: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n5 junk\r\nhello\r\n0\r\n\r\n", hold: true)}\n")
+	print("upper-case-size={exchange(listener, reply: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\nA\r\n0123456789\r\n0\r\n\r\n", hold: true)}\n")
+	print("signed-size={exchange(listener, reply: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n-0\r\n\r\n", hold: true)}\n")
+	print("plus-size={exchange(listener, reply: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n+5\r\nhello\r\n0\r\n\r\n", hold: true)}\n")
+	print("prefixed-size={exchange(listener, reply: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n0x5\r\nhello\r\n0\r\n\r\n", hold: true)}\n")
+	print("size-past-the-word={exchange(listener, reply: "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n10000000000000000\r\nhello\r\n0\r\n\r\n", hold: true)}\n")
 	try listener.close() otherwise ignore
 	return 0
 end 'main'
@@ -691,6 +696,11 @@ chunked-with-an-empty-element=200 [hello world] peer=connectionClosed
 bad-size=invalidResponse peer=connectionClosed
 blank-before-an-extension=200 [hello] peer=connectionClosed
 text-after-the-size=invalidResponse peer=connectionClosed
+upper-case-size=200 [0123456789] peer=connectionClosed
+signed-size=invalidResponse peer=connectionClosed
+plus-size=invalidResponse peer=connectionClosed
+prefixed-size=invalidResponse peer=connectionClosed
+size-past-the-word=invalidResponse peer=connectionClosed
 ```
 ```exitcode
 0

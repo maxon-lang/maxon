@@ -21,12 +21,24 @@ export union EmitError implements Error
 	field(text String)
 	noEntryFunction(name String)
 	interpreter(error output.FileError)
+	runTwice(entry String, how String)
+	handlerNone(family String, handler String)
+	handlerHeader(handler String)
+	handlerParameter(family String, handler String, param String)
+	familyParameter(family String, handler String, param String)
+	handlerResult(family String, handler String)
 
 	export function text() returns String
 		return match self 'error'
 			typeCell(error) gives error.text()
 			field(text) gives "field {output.quoted(text)} is not '[private] var|let name Type'"
 			noEntryFunction(name) gives "the interpreter has no function entry{name}"
+			runTwice(entry, how) gives "entry {entry} is run by {how} and by the interpreter's function entry{entry}; it has one"
+			handlerNone(family, handler) gives "the family {family} is run by {handler}, which no function of the interpreter declares"
+			handlerHeader(handler) gives "the interpreter's function {handler} is not 'function {handler}(param Type, ...)' on one line"
+			handlerParameter(family, handler, param) gives "the handler {handler} of the family {family} takes {param}, which is none of vm, f, x, row and the family's parameters"
+			familyParameter(family, handler, param) gives "the family {family} has the parameter {param}, which its handler {handler} takes as none of its own"
+			handlerResult(family, handler) gives "the handler {handler} of the family {family} returns what its call would drop: a handler returns a Halt, which the call throws, or nothing"
 			interpreter(error) gives "the interpreter's source: {error.text()}"
 		end 'error'
 	end 'text'
@@ -41,7 +53,7 @@ type Field
 
 	// parse reads `[private] var|let name Type`.
 	static function parse(text String, aliases TypeAliases) returns Field throws EmitError
-		var ws = tsv.fields(text)
+		var ws = text.splitOn()
 		let isPrivate = ws.count() > 0 and ws.first() == privateWord
 		var at = 0 as Count
 		if isPrivate then at = 1
@@ -150,7 +162,7 @@ function tyOf(mutates m Body, t Types, scope Scope, ty TypeExpr) returns String
 	if ty.args.count() == 1 'one'
 		let arg = tyOf(m, t: t, scope: scope, ty: ty.args.first())
 		let v = m.fresh("ty")
-		m.line("let {v} = instantiateType(tt, reads: reads, origin: {maxonOwner(t, key: ty.name)}, args: oneArgList({arg}))")
+		m.line("let {v} = instantiateType(tt, reads: reads, origin: {maxonOwner(t, key: ty.name)}, args: TypeIDList from [{arg}])")
 		return v
 	end 'one'
 	if ty.args.count() > 1 'several'
@@ -282,7 +294,7 @@ function declareFunction(mutates m Body, t Types, f Fn)
 		var bounded = false
 		if own.isSome() 'own'
 			let param = own.clone().unwrap()
-			generics = "oneArgList({param.expr})"
+			generics = "TypeIDList from [{param.expr}]"
 			bounded = param.param.bound.isSome()
 		end 'own'
 		let declared = not row.owner.isSome() and not row.field.isSome()
@@ -449,7 +461,7 @@ function typesBody(t Types) returns Body throws EmitError
 			m.cut()
 			let f = try Field.parse(text, aliases: t.aliases)
 			let ty = tyOf(m, t: t, scope: scope, ty: f.ty)
-			m.line("addRecordField(tt, reads: reads, owner: {maxonOwner(t, key: r.key)}, name: {output.quoted(f.name)}, ty: {ty}, isVar: {f.isVar}, exported: {not f.isPrivate})")
+			m.line("tt.openEntry({maxonOwner(t, key: r.key)}).addField({output.quoted(f.name)}, ty: {ty}, isVar: {f.isVar}, exported: {not f.isPrivate})")
 		end 'each'
 	end 'fields'
 	for u in t.unions 'cases'
@@ -603,15 +615,6 @@ function someSurface(s Surface) returns String
 	return "Option.some(RawSurface.make({output.quoted(s.what)}, instead: {output.quoted(s.instead)}))"
 end 'someSurface'
 
-// withoutUnderscores is a name without the underscores it starts with.
-function withoutUnderscores(name String) returns String
-	var at = 0 as Count
-	while at < name.byteLength() and name.byteAt(at) == underscoreByte 'underscores'
-		at = at + 1
-	end 'underscores'
-	return name.sliceBytes(at, endPos: name.byteLength()).clone()
-end 'withoutUnderscores'
-
 // insteadOf is what a program calls in place of a static function of a record whose calls are raw, which loadRow holds every
 // such row to name.
 function insteadOf(f FunctionRow) returns String
@@ -650,7 +653,7 @@ function rawSurfaceText(t Types, built Built) returns String
 	sb = "{sb}// rawLibraryTypeSurface is the door of the raw surface that naming a type the library declares by the name is, or none for\n// a name that is no part of it.\n"
 	sb = "{sb}export function rawLibraryTypeSurface(name String) returns Option with RawSurface\n"
 	for r in t.libraries 'libraries'
-		sb = "{sb}{surfaceIf("name == {output.quoted(r.name)}", label: "raw{withoutUnderscores(r.name)}", s: r.named)}"
+		sb = "{sb}{surfaceIf("name == {output.quoted(r.name)}", label: "raw{r.name.trimStart(CharacterSet.from(CharSet from ['_']))}", s: r.named)}"
 	end 'libraries'
 	sb = "{sb}\treturn Option.none\nend 'rawLibraryTypeSurface'\n\n"
 	sb = "{sb}// libraryNativeDrop is whether the type the library declares by the name is dropped by the runtime's release of what it holds,\n// which its drop routine calls before it frees the box (libraryNativeDrops): such a record is never held in place.\n"
@@ -674,7 +677,7 @@ function rawSurfaceText(t Types, built Built) returns String
 	sb = "{sb}// rawAbsentTypeSurface is the door of the raw surface that naming a handle type of maxon's that nothing here declares is, or\n// none for a name that is no such type.\n"
 	sb = "{sb}export function rawAbsentTypeSurface(name String) returns Option with RawSurface\n"
 	for r in t.absents 'absents'
-		sb = "{sb}{surfaceIf("name == {output.quoted(r.name)}", label: "raw{withoutUnderscores(r.name)}", s: r.named)}"
+		sb = "{sb}{surfaceIf("name == {output.quoted(r.name)}", label: "raw{r.name.trimStart(CharacterSet.from(CharSet from ['_']))}", s: r.named)}"
 	end 'absents'
 	sb = "{sb}\treturn Option.none\nend 'rawAbsentTypeSurface'\n\n"
 	sb = "{sb}// rawCallInstead is what a program calls in place of a static function of a record of the table whose calls are raw, or\n// none for a function of any other owner.\n"
@@ -683,7 +686,7 @@ function rawSurfaceText(t Types, built Built) returns String
 		if not r.rawCalls then continue 'records'
 		sb = "{sb}\tif owner == {maxonOwner(t, key: r.key)} 'raw{r.key}'\n"
 		for f in built.fns 'fns'
-			if tsv.holds(f.row.owner, text: r.key) then sb = "{sb}\t\tif name == {output.quoted(f.row.name)} '{f.row.name}'\n\t\t\treturn Option.some({output.quoted(insteadOf(f.row))})\n\t\tend '{f.row.name}'\n"
+			if f.row.owner.holds(r.key) then sb = "{sb}\t\tif name == {output.quoted(f.row.name)} '{f.row.name}'\n\t\t\treturn Option.some({output.quoted(insteadOf(f.row))})\n\t\tend '{f.row.name}'\n"
 		end 'fns'
 		sb = "{sb}\t\tpanic(\"'\{name\}' is no static function of {r.name}\")\n\tend 'raw{r.key}'\n"
 	end 'records'

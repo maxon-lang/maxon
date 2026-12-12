@@ -37,11 +37,11 @@ end 'main'
 | Page | Sections |
 |------|----------|
 | [Core](#overview) | [Core Functions](#core-functions) |
-| [Text](#string) | String, Character, Ascii, Unicode, CharacterSet |
+| [Text](#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv |
 | [Collections](#array) | Array, List, Map, Set, Cell, Option, FixedArray, Range, Iterators, Interfaces |
 | [I/O and processes](#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Debuggee, Sampler |
 | [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
-| [Data](#json) | Json, Base64, Pem, Der, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
+| [Data](#json) | Json, Base64, Hex, Pem, Der, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
 | [System](#clock) | Clock, Scheduler, HeapStats, Reply, Random, Math, Primitive Extensions |
 | [Testing](#testing) | Testing |
 | [Build](#build) | Build |
@@ -299,6 +299,12 @@ end 'main'
 
 Output: `42 3.25 true 255 -1` and `5.5 -4.0 2.0 -3 3.0` on stdout, `done` on stderr.
 
+An integer type's `fromString` takes a second argument, `base:`, from 2 to 36 (default 10): `Count.fromString("fF",
+base: 16)` is 255, the digits past 9 being the letters `a` to `z` in either case. A `-` is read as the sign of the
+number even for a type with no negative member (`"-0"` is 0 there). `fromDigits(input, base:)` reads digits alone, as
+Go's `strconv.ParseUint` does, so a `-` is `ParseError.invalidFormat` even before a zero: it is how a chunk size or a
+group of an IP address is read.
+
 Interpolation also takes format specifiers — `"{255:x}"` is `ff`, `"{7:04}"` is `0007`, `"{3.14159:.2}"`
 is `3.14`, and `"{name:q}"` prints a `String` or `Character` between quotes with the escapes of a literal. See string
 interpolation in [LANGUAGE_REFERENCE.md](LANGUAGE_REFERENCE.md).
@@ -415,6 +421,9 @@ Output: `olléh`.
 | `replace(old String, with String)` | `String` | Every occurrence replaced. An empty `old` returns a copy. |
 | `replaceFirst(old String, with String)` | `String` | The first occurrence replaced. |
 | `splitOn(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `StringArray` | The pieces between runs of the clusters `chars` holds, none empty. |
+| `cutPrefix(prefix String)` | `borrowed String` | The string after `prefix`, as Go's `strings.CutPrefix` cuts it, a view of the receiver. Throws `StringError.notFound` where the string does not start with `prefix`; Go's `TrimPrefix` is `try text.cutPrefix(prefix) otherwise text`. |
+| `cutSuffix(suffix String)` | `borrowed String` | The string before `suffix`, as `strings.CutSuffix` cuts it. Throws `StringError.notFound` where the string does not end with `suffix`. |
+| `lines()` | `StringArray` | The lines as Go's `bufio.ScanLines` reads them: cut at each LF, a CR before it dropped, no line after a final LF (an empty string has none), a CR inside a line kept. Each line is a copy. |
 | `repeated(count Count)` | `String` | The string written `count` times. |
 | `countOccurrences(needle String)` | `Count` | How many occurrences of `needle` there are that do not overlap. |
 | `toLower()` | `String` | ASCII `A`–`Z` lowered; other characters are unchanged. |
@@ -541,15 +550,17 @@ Output: `true false true true`.
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `Unicode.isWhitespace(cp Codepoint)` | `bool` | True for every codepoint with the Unicode `White_Space` property: tab through carriage return, space, NEL, no-break space, the U+2000 space block, line and paragraph separators, and the other spaces. |
+| `Unicode.isPrint(cp Codepoint)` | `bool` | True for a codepoint that prints, as Go's `unicode.IsPrint` decides it: a letter, mark, number, punctuation or symbol by Unicode 16's general categories, or the space U+0020. No other space, no control or format character, surrogate, private-use or unassigned codepoint prints. |
 
 ```maxon
 function main() returns ExitCode
 	print("{Unicode.isWhitespace(32)} {Unicode.isWhitespace(160)} {Unicode.isWhitespace(65)}\n")
+	print("{Unicode.isPrint(32)} {Unicode.isPrint(160)} {Unicode.isPrint(0x4E2D)}\n")
 	return 0
 end 'main'
 ```
 
-Output: `true true false`.
+Output: `true true false` and `true false true`.
 
 ## CharacterSet
 
@@ -589,6 +600,43 @@ end 'main'
 ```
 
 Output: `[hi] [abc]` and `true true`.
+
+## Strconv
+
+`Strconv` writes text between quotes with Go's escapes, as Go's `strconv` package quotes a string or a rune: the form
+Go's `%q` prints and a Go program reads back. It is not the quoting of a Maxon literal, which `"{text:q}"` writes.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Strconv.quote(text String)` | `String` | `text` between double quotes, as Go's `strconv.Quote` writes it. |
+| `Strconv.appendQuote(text String, mutates into ByteArray)` | — | The same, written after the bytes of `into` with no String made, as Go's `strconv.AppendQuote`. |
+| `Strconv.quoteRune(rune Codepoint)` | `String` | `rune` between single quotes, as Go's `strconv.QuoteRune` writes it. A surrogate is written as U+FFFD. |
+
+What each codepoint is written as:
+
+| Codepoint | Written as |
+|-----------|------------|
+| The quote (`"`, or `'` in `quoteRune`) and `\` | Itself after a backslash. |
+| One that prints (`Unicode.isPrint`) | Itself. |
+| BEL, BS, FF, LF, CR, HT and VT | `\a`, `\b`, `\f`, `\n`, `\r`, `\t` and `\v`. |
+| Any other control below U+0020, and DEL | `\xNN`. |
+| Any other below U+10000 | `\uNNNN`. |
+| Any other | `\UNNNNNNNN`. |
+| A byte of `text` that starts no well-formed UTF-8 sequence | `\xNN`, that byte alone; the next byte is read afresh. |
+
+The hex digits are lower case. A byte that starts no well-formed sequence is a continuation byte, an overlong form, a
+surrogate, a value past U+10FFFF or the start of a sequence the text ends inside.
+
+```maxon
+function main() returns ExitCode
+	print("{Strconv.quote("tab\there \"é\"")}\n")
+	print("{Strconv.quote(String.from(ByteArray from [0x61, 0xFF, 0xC2, 0xA0]))}\n")
+	print("{Strconv.quoteRune(0x27)} {Strconv.quoteRune(0x1F600)} {Strconv.quoteRune(0xE0001)}\n")
+	return 0
+end 'main'
+```
+
+Output: `"tab\there \"é\""`, `"a\xff\u00a0"` and `'\'' '😀' '\U000e0001'`.
 
 ## Array
 
@@ -652,6 +700,9 @@ Output: `1 5 9` and `4 9 -1 true`.
 | `last()` | `borrowed Element` | Lends the element. Throws `indexOutOfBounds` when empty. |
 | `slice(start, endIndex)` | `ArrayView with Element` | A view of the elements `[start, endIndex)` that owns nothing and holds a borrow of the array. Throws `indexOutOfBounds` for a reversed or out-of-range pair; nothing is clamped. A view is read, iterated and passed to a `let` parameter of the view's type; keeping or changing one, storing it or returning it past the array is refused, and `toArray()` is the copy. |
 | `findFirst(element Element)` | `ElementIndex` | The index of the first element equal to `element`; throws `ArraySearchError.notFound`. Requires `Element implements Equatable`. |
+| `findFirstWhere(keep function(Element) returns bool)` | `ElementIndex` | The index of the first element `keep` holds for, as Go's `slices.IndexFunc` finds it; throws `ArraySearchError.notFound`. Any element type. `containsWhere(keep)`, Go's `slices.ContainsFunc`, is the iterable's. |
+| `binarySearch(target Element)` | `(ElementIndex, bool)` | In a sorted array, where `target` is or would go to keep it sorted, and whether it is there, as Go's `slices.BinarySearch` answers: the first index whose element is not below `target`, and whether that element equals it. Requires `Element implements Comparable`. |
+| `binarySearchBy(probe function(Element) returns Ordering)` | `(ElementIndex, bool)` | `binarySearch` for an array sorted by what `probe` compares, as Go's `slices.BinarySearchFunc`: `probe` says how an element compares to a target it captures (`lessThan` before it, `equalTo`, `greaterThan` after it). Any element type. |
 | `joined(separator String = "")` | `String` | The elements written one after another as interpolation writes them, with `separator` between each two. Requires `Element implements Stringable`. |
 | `contains(element Element)` | `bool` | Element test. Requires `Element implements Equatable`. |
 | `containsSequence(sequence Array)` | `bool` | True when `sequence` occurs contiguously. An empty sequence is always contained. Requires `Element implements Equatable`. |
@@ -911,6 +962,7 @@ program's own `Option` hides it. Use it through an alias that names the element 
 |--------|---------|-------------|
 | `isSome()` | `bool` | Whether the option holds a value. |
 | `unwrap(consumes self)` | `T` | The value the option holds, which it gives up. Panics on `none`. |
+| `holds(value T)` | `bool` | Whether the option holds a value equal to `value`: false for `none`. `T` is `Equatable`. |
 
 ```maxon
 typealias MaybeCount = Option with Count
@@ -1288,7 +1340,7 @@ or `failed` (`partialFileLeft` gives `failed`) — so one `match` handles the ca
 ```maxon
 function main() returns ExitCode
 	let dir = FilePath from "scratch"
-	_ = Directory.create(dir)
+	try Directory.createAll(dir) otherwise panic("cannot make {dir}")
 	let notes = dir.join("notes.txt")
 	try File.writeText(notes, content: "hello") otherwise panic("cannot write {notes}")
 	let text = try File.readText(notes) otherwise ""
@@ -1413,7 +1465,8 @@ Every method takes a [FilePath](#filepath) of any length on Windows, as `File` d
 | `Directory.exists(path FilePath)` | `bool` | — | True when `path` is an existing directory. |
 | `Directory.isDirectory(path FilePath)` | `bool` | — | The same as `exists`. |
 | `Directory.temporary()` | `FilePath` | `TemporaryDirectoryError` | The directory of temporary files, as Go's `os.TempDir` names it: on Windows what `GetTempPathW` gives, elsewhere `TMPDIR`, or `/tmp` where it is unset or empty. Throws `unnamed` where the system names none. |
-| `Directory.create(path FilePath)` | `bool` | — | Create the directory and any missing parents. True when the directory exists afterwards. |
+| `Directory.createAll(path FilePath)` | — | `DirectoryCreateError` | Create the directory and any missing parents, as Go's `os.MkdirAll` does. A directory that is there already is no error, and neither is one that another creator makes while this call runs. Throws `notADirectory(path)` where an entry that is not a directory is at `path` or at a parent it runs through, and `createFailed(path)` where the system refuses a directory. The root and a relative path of one name have no parent to make. |
+| `Directory.createTemporary(pattern String, parent FilePath = FilePath.empty())` | `FilePath` | `TemporaryDirectoryError` | Create a new directory in `parent` and answer its path, as Go's `os.MkdirTemp` does: the name is `pattern` with a part no other directory of `parent` has put at the last `*` of the pattern, or after it where there is none, and the directory is made by one exclusive call, so two callers never get one. An empty `parent`, the default, is `Directory.temporary()`. Throws `badPattern` for a pattern with a path separator (`/`, and `\` on Windows), and `createFailed` where no directory can be made: a `parent` that is missing or is not a directory, a refusal of the system, or 10000 names all taken. |
 | `Directory.delete(path FilePath)` | — | `DirectoryDeleteError` | Remove an empty directory. A directory that still holds an entry throws `notEmpty`. A file or a link at `path`, a dangling link included, throws `deleteFailed`; `notFound` means nothing is at `path`. |
 | `Directory.removeTree(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove `path` and everything below it, and answer the entries that could not be removed; an empty answer means nothing is left, and a path that does not exist answers empty. A symbolic link or junction is removed as one entry, and what it points at stays as it was. With `waitForBusy` `none`, the removal is one pass. With `within(timeoutMs)` (`WaitDeadline`, see [Subprocess](#subprocess)), a file refused as `busy` — on Windows, a process holds it open without sharing its deletion — is asked again, at once and then after pauses that start at 1 ms and double up to 100 ms, and once the busy files are gone the directories that stayed only for them are removed. Any other reason an entry stays ends the wait at once. The deadline covers the whole call, and the answer is what stays at return. A POSIX host unlinks a file that is held open, so there the wait seldom applies. |
 | `Directory.removeContents(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove everything inside the directory `path` and keep the directory, answering what could not be removed and waiting for busy files as `removeTree` does. |
@@ -1440,14 +1493,20 @@ end 'DirectoryDeleteError'
 | `DirectoryDeleteError` | `notFound` | Nothing exists at `path` |
 | `DirectoryDeleteError` | `notEmpty` | The directory still holds an entry |
 | `DirectoryDeleteError` | `deleteFailed` | `path` holds a file or a link (a dangling one included), or the removal fails for any other reason |
+| `DirectoryCreateError` | `notADirectory(path)` | An entry that is not a directory is at `path`, or at a parent that `createAll` had to make through |
+| `DirectoryCreateError` | `createFailed(path)` | The system refused to make the directory at `path`, and no other creator made it |
+| `TemporaryDirectoryError` | `unnamed` | The system names no directory of temporary files |
+| `TemporaryDirectoryError` | `badPattern` | The pattern of `createTemporary` holds a path separator |
+| `TemporaryDirectoryError` | `createFailed` | `createTemporary` could not make a directory in `parent` |
 
-On every target a path holding a NUL byte is a missing directory: `Directory.create` answers false, and the
+On every target a path holding a NUL byte is a missing directory: `Directory.createAll` throws `createFailed`, and the
 other methods answer as they do for a directory that is not there.
 
 ```maxon
 function main() returns ExitCode
 	let dir = FilePath from "listing-demo"
-	print("{Directory.create(dir.join("nested"))} {Directory.exists(dir)}\n")
+	try Directory.createAll(dir.join("nested")) otherwise panic("cannot make the directory")
+	print("{Directory.exists(dir)}\n")
 	try File.writeText(dir.join("a.txt"), content: "a") otherwise panic("write")
 	for entry in try Directory.list(dir) otherwise panic("list") 'each'
 		print("{entry.filename()} {Directory.isDirectory(entry)}\n")
@@ -1457,7 +1516,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-It prints `true true`, then `a.txt false` and `nested true` in the order the OS lists them, then `true`.
+It prints `true`, then `a.txt false` and `nested true` in the order the OS lists them, then `true`.
 `Directory.list` does not report `.` or `..`.
 
 ## Console
@@ -3863,6 +3922,37 @@ end 'main'
 
 Output: `TWF4b24= Maxon` and `invalidLength`.
 
+## Hex
+
+`Hex` converts between bytes and hexadecimal text, two digits to a byte with the high digit first, as Go's
+`encoding/hex` does.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Hex.encode(data ByteArray)` | `String` | — | The digits of `data`, two to a byte, in lower case. |
+| `Hex.decode(text String)` | `ByteArray` | `HexError` | The bytes `text` spells, each digit in either case. |
+
+| `HexError` case | When |
+|-----------------|------|
+| `invalidSymbol` | A byte that is no hexadecimal digit, wherever it stands, whitespace and a `0x` prefix included. |
+| `invalidLength` | An odd number of digits, where every byte is a digit. |
+
+```maxon
+function main() returns ExitCode
+	let text = Hex.encode("Maxon".toByteArray())
+	let back = try Hex.decode("4D61786F6E") otherwise return 1
+	print("{text} {String.from(back)}\n")
+	let odd = try Hex.decode("abc") otherwise (e) 'refused'
+		print("{e}\n")
+		return 0
+	end 'refused'
+	print("{odd.count()}\n")
+	return 1
+end 'main'
+```
+
+Output: `4d61786f6e Maxon` and `invalidLength`.
+
 ## Pem
 
 `Pem` reads and writes PEM text (RFC 7468): the `-----BEGIN CERTIFICATE-----` blocks that carry
@@ -3970,19 +4060,11 @@ octet are not part of the string.
 | `invalidString` | Text outside its string type: malformed UTF-8, a PrintableString character outside `A-Z a-z 0-9`, space and `' ( ) + , - . / : = ?`, an IA5String octet above `7f`, a BMPString or UniversalString of partial units, or a surrogate or a value above U+10FFFF. |
 
 ```maxon
-function hex(bytes ByteArray) returns String
-	var text = ""
-	for b in bytes 'each'
-		text = "{text}{b:02x}"
-	end 'each'
-	return text
-end 'hex'
-
 function main() returns ExitCode
 	var outer = DerReader.create(ByteArray from [0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x80])
 	var numbers = try outer.enterSequence() otherwise return 1
 	let first = try numbers.readInteger() otherwise return 1
-	print("{hex(first)} {numbers.isAtEnd()}\n")
+	print("{Hex.encode(first)} {numbers.isAtEnd()}\n")
 	_ = try numbers.readInteger() otherwise (e) 'refused'
 		print("{e}\n")
 		return 0
@@ -4031,19 +4113,11 @@ every way of splitting a message gives its one-call digest.
 `finalize` ends a `Digest`: a later `update` or `finalize` on it panics.
 
 ```maxon
-function hex(bytes ByteArray) returns String
-	var text = ""
-	for b in bytes 'each'
-		text = "{text}{b:02x}"
-	end 'each'
-	return text
-end 'hex'
-
 function main() returns ExitCode
 	var digest = Digest.create(HashAlgorithm.sha256)
 	digest.update("a".toByteArray())
 	digest.update("bc".toByteArray())
-	print("{hex(digest.finalize())}\n")
+	print("{Hex.encode(digest.finalize())}\n")
 	print("{sha384("abc".toByteArray()).count()} {sha512("abc".toByteArray()).count()}\n")
 	return 0
 end 'main'
@@ -4070,11 +4144,7 @@ function main() returns ExitCode
 	let key = "Jefe".toByteArray()
 	let tag = hmac(HashAlgorithm.sha256, key: key, message: "what do ya want for nothing?".toByteArray())
 	let received = hmac(HashAlgorithm.sha256, key: key, message: "what do ya want for nothing?".toByteArray())
-	var hex = ""
-	for b in tag 'each'
-		hex = "{hex}{b:02x}"
-	end 'each'
-	print("{hex} {constantTimeEqual(tag, b: received)}\n")
+	print("{Hex.encode(tag)} {constantTimeEqual(tag, b: received)}\n")
 	return 0
 end 'main'
 ```
@@ -4951,7 +5021,8 @@ Output: `0.0 1.0 3.0 1024.0` and `0.7853981633974483 true`.
 | `compare(other Self)` | `Ordering` | Through `Comparable`. |
 | `toString()` | `String` | The same text as interpolation. |
 | `clone()` | `Self` | The value itself. |
-| `int.fromString(input String)` | `FullRangeInt` | Takes one optional leading `-` and decimal digits; throws `ParseError.invalidFormat` for text that is not written as an integer, and `ParseError.outOfRange` for a well-formed integer outside `i64.min` to `i64.max`. Likewise `float.fromString`, `bool.fromString`, `byte.fromString`. |
+| `int.fromString(input String, base Radix = 10)` | `FullRangeInt` | Takes one optional leading `-` and the digits of `base`, 2 to 36, the digits past 9 being the letters `a` to `z` in either case, as Go's `strconv.ParseInt` reads them with its base given (a `-` is part of the number, also for a type with no negative member); throws `ParseError.invalidFormat` for text that is not written as an integer, and `ParseError.outOfRange` for a well-formed integer outside `i64.min` to `i64.max`. Likewise `float.fromString`, `bool.fromString`, `byte.fromString`. |
+| `int.fromDigits(input String, base Radix = 10)` | `FullRangeInt` | `fromString` with no sign allowed, as Go's `strconv.ParseUint` reads digits: a `-` is `ParseError.invalidFormat`, even before a zero. |
 
 ```maxon
 function main() returns ExitCode

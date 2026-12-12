@@ -179,7 +179,7 @@ function projectTestCommand(rest StringArray, given Options) returns ExitCode
 	var words = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
 		let arg = rest.get(i)
-		if hasPrefix(arg, prefix: commandline.filterFlag) 'filter'
+		if arg.startsWith(commandline.filterFlag) 'filter'
 			flags.filters.push(afterPrefix(arg, prefix: commandline.filterFlag).clone())
 		end 'filter' else if arg == commandline.testListFlag 'list'
 			flags.listOnly = true
@@ -194,16 +194,16 @@ function projectTestCommand(rest StringArray, given Options) returns ExitCode
 		end 'isolate' else if arg == commandline.testBailFlag 'bail'
 			flags.bails = true
 			flags.bailAfter = 1
-		end 'bail' else if hasPrefix(arg, prefix: commandline.testBailFlagPrefix) 'bailCount'
+		end 'bail' else if arg.startsWith(commandline.testBailFlagPrefix) 'bailCount'
 			let n = positiveFlagValue(afterPrefix(arg, prefix: commandline.testBailFlagPrefix))
 			if n == 0 then return refusedTestOptionValue(arg)
 			flags.bails = true
 			flags.bailAfter = n
-		end 'bailCount' else if hasPrefix(arg, prefix: commandline.testTimeoutFlagPrefix) 'timeout'
+		end 'bailCount' else if arg.startsWith(commandline.testTimeoutFlagPrefix) 'timeout'
 			let n = positiveFlagValue(afterPrefix(arg, prefix: commandline.testTimeoutFlagPrefix))
 			if n == 0 then return refusedTestOptionValue(arg)
 			flags.timeoutMs = n
-		end 'timeout' else if hasPrefix(arg, prefix: commandline.testColorFlagPrefix) 'color'
+		end 'timeout' else if arg.startsWith(commandline.testColorFlagPrefix) 'color'
 			let mode = afterPrefix(arg, prefix: commandline.testColorFlagPrefix)
 			if mode == "auto" 'auto'
 				flags.color = 0
@@ -386,7 +386,7 @@ function discoverTests(files ast.StringList, target ast.Target, debugStream bool
 			index = table.successor(index)
 		end 'built'
 		for test in every 'every'
-			if not declaresLine(built, line: test.line) then discovery.leftOut.push(LeftOutTest.make(test.name.clone(), line: test.line, file: file))
+			if not built.containsWhere(function(declared DeclaredTest) gives declared.line == test.line) then discovery.leftOut.push(LeftOutTest.make(test.name.clone(), line: test.line, file: file))
 		end 'every'
 		if group.tests.count() > 0 then discovery.groups.push(group)
 	end 'files'
@@ -470,13 +470,6 @@ function addDeclaredTests(m ast.ParsedModule, mutates into DeclaredTests)
 		into.push(DeclaredTest.make(name, line: ast.locateTextOffset(m.tree.text, files: m.files, offset: m.tree.startOf(d.nodeID())).line))
 	end 'decls'
 end 'addDeclaredTests'
-
-function declaresLine(tests DeclaredTests, line Count) returns bool
-	for test in tests 'tests'
-		if test.line == line then return true
-	end 'tests'
-	return false
-end 'declaresLine'
 
 // saysRunsAlone is whether the text of a file of tests says runsAloneLine on a line of its own.
 function saysRunsAlone(text String) returns bool
@@ -1050,7 +1043,8 @@ end 'relativeUnder'
 
 function makeStagedDirectory(path String) returns bool
 	let at = try FilePath.from(path) otherwise return false
-	return Directory.create(at)
+	try Directory.createAll(at) otherwise return false
+	return true
 end 'makeStagedDirectory'
 
 function writeStagedFile(path String, text String) returns bool
@@ -1066,7 +1060,7 @@ end 'writeStagedFile'
 // of the subject's project that cannot be listed.
 function stageTests(subject TestSubject, groups TestGroups, staged String, flags TestFlags, mutates errs diag.ErrorList) returns Option with String
 	let stagedPath = try FilePath.from(staged) otherwise return Option.some("could not create the staging directory {staged}")
-	if not Directory.create(stagedPath) then return Option.some("could not create the staging directory {staged}")
+	try Directory.createAll(stagedPath) otherwise return Option.some("could not create the staging directory {staged}")
 	let stuck = Directory.removeContents(stagedPath, waitForBusy: WaitDeadline.within(project.afterRunWaitMs))
 	if stuck.count() > 0 'stuck'
 		var names = ast.StringList.create(0)
@@ -1322,8 +1316,8 @@ type RunScratch
 	static function prepare(buildDirectory String) returns RunScratch
 		let inProject = (try FilePath.from(buildDirectory) otherwise panic("test: the build directory {buildDirectory} is not a path")).anchoredAt(Directory.currentPath())
 		removeEndedScratchIn(inProject, prefix: projectScratchDirPrefix)
-		let area = try ast.temporaryDirectory() otherwise (refusal) 'refused'
-			return RunScratch{outside: "", inside: "", problem: refusal.problem()}
+		let area = try Directory.temporary() otherwise 'refused'
+			return RunScratch{outside: "", inside: "", problem: ast.noTemporaryDirectoryProblem()}
 		end 'refused'
 		removeEndedScratchIn(area, prefix: outsideScratchDirPrefix)
 		var outside as String
@@ -1415,11 +1409,7 @@ type HashPins
 
 	static function forRun() returns HashPins
 		var seed = try Process.environmentVariable(interp.hashSeedVariable) otherwise ""
-		if seed == "" 'drawn'
-			for byte in HashSeed.random().toBytes() 'bytes'
-				seed = "{seed}{hexDigit((byte as Count) / 16)}{hexDigit((byte as Count) mod 16)}"
-			end 'bytes'
-		end 'drawn'
+		if seed == "" then seed = Hex.encode(HashSeed.random().toBytes())
 		var tier = try Process.environmentVariable(interp.hashTierVariable) otherwise ""
 		if tier == "" then tier = hashTierAes if aesHardwareAvailable() else hashTierSoftware
 		return HashPins{seed: seed, tier: tier}
@@ -1429,10 +1419,6 @@ type HashPins
 		return "{interp.hashSeedVariable}={seed} {interp.hashTierVariable}={tier}"
 	end 'reportLine'
 end 'HashPins'
-
-function hexDigit(n Count) returns String
-	return "0123456789abcdef".sliceBytes(n, endPos: table.successor(n)).clone()
-end 'hexDigit'
 
 // launchTests starts the executable of tests once for the tests at indices, maxon's launchSelected: with the selection, the
 // token its frames carry, the hash pins, and the variable that arms the tracking of its descendants with that token, so that

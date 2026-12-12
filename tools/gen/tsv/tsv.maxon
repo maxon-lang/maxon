@@ -98,80 +98,15 @@ end 'article'
 
 let commentStart = "#"
 
-let carriageReturn = "\r"
-
 // rows are the rows of a table's text, in order.
 export function rows(src String) returns Rows
 	var out = Rows.create(0)
-	for (i, text) in src.split("\n").enumerated() 'lines'
-		let line = withoutSuffix(text, suffix: carriageReturn)
+	for (i, line) in src.lines().enumerated() 'lines'
 		if line == "" or line.startsWith(commentStart) then continue 'lines'
 		out.push(Row.make(try i + 1 otherwise panic("tsv: a table of more lines than a Count"), cols: line.split("\t")))
 	end 'lines'
 	return out
 end 'rows'
-
-// withoutSuffix is text without suffix at its end, where it ends in it.
-export function withoutSuffix(text String, suffix String) returns String
-	if not text.endsWith(suffix) then return text.clone()
-	return text.sliceBytes(0, endPos: try text.byteLength() - suffix.byteLength() otherwise panic("tsv: text that ends in a suffix is shorter than it")).clone()
-end 'withoutSuffix'
-
-// withoutPrefix is text without prefix at its start, where it starts with it.
-export function withoutPrefix(text String, prefix String) returns String
-	if not text.startsWith(prefix) then return text.clone()
-	return text.sliceBytes(prefix.byteLength(), endPos: text.byteLength()).clone()
-end 'withoutPrefix'
-
-let spaceByte = 32 as Byte
-
-let tabByte = 9 as Byte
-
-let newlineByte = 10 as Byte
-
-let returnByte = 13 as Byte
-
-let verticalTabByte = 11 as Byte
-
-let formFeedByte = 12 as Byte
-
-// isSpace is whether c is ASCII white space, as Go's strings.Fields takes it.
-export function isSpace(c Byte) returns bool
-	return c == spaceByte or c == tabByte or c == newlineByte or c == returnByte or c == verticalTabByte or c == formFeedByte
-end 'isSpace'
-
-// fields are the words of text that white space separates, as Go's strings.Fields gives them: a cell's list of words.
-export function fields(text String) returns StringArray
-	var words = StringArray.create(0)
-	let n = text.byteLength()
-	var i = 0 as Count
-	while i < n 'words'
-		if isSpace(text.byteAt(i)) 'space'
-			i = i + 1
-			continue 'words'
-		end 'space'
-		let start = i
-		while i < n and not isSpace(text.byteAt(i)) 'word'
-			i = i + 1
-		end 'word'
-		words.push(text.sliceBytes(start, endPos: i).clone())
-	end 'words'
-	return words
-end 'fields'
-
-// trimmed is text without the ASCII white space at its ends, as Go's strings.TrimSpace takes it from ASCII text: the
-// library's trim takes a Character, not a byte.
-export function trimmed(text String) returns String
-	var start = 0 as Count
-	var stop = text.byteLength()
-	while start < stop and isSpace(text.byteAt(start)) 'start'
-		start = start + 1
-	end 'start'
-	while stop > start and isSpace(text.byteAt(stop - 1)) 'stop'
-		stop = stop - 1
-	end 'stop'
-	return text.sliceBytes(start, endPos: stop).clone()
-end 'trimmed'
 
 // noneCell is a cell that holds nothing.
 export let noneCell = "-"
@@ -182,16 +117,9 @@ export function optionalCell(cell String) returns Option with String
 	return Option.some(cell.clone())
 end 'optionalCell'
 
-export function holds(o Option with String, text String) returns bool
-	return match o 'o'
-		some(held) gives held == text
-		none gives false
-	end 'o'
-end 'holds'
-
 export function sameText(a Option with String, b Option with String) returns bool
 	return match a 'a'
-		some(text) gives holds(b, text: text)
+		some(text) gives b.holds(text)
 		none gives not b.isSome()
 	end 'a'
 end 'sameText'
@@ -207,7 +135,7 @@ end 'held'
 // words are the words of a cell, none where it is noneCell.
 export function words(cell String) returns StringArray
 	if cell == noneCell then return StringArray.create(0)
-	return fields(cell)
+	return cell.splitOn()
 end 'words'
 
 // CellError is a row that does not hold what its columns do, at its line: a row of other columns than its kind's, or a cell
@@ -282,10 +210,10 @@ end 'CellNumber'
 function numberOf(cell String, line Count, holds Holds) returns CellNumber throws CellError
 	var digits = cell.clone()
 	let negative = digits.startsWith(minus)
-	if negative then digits = withoutPrefix(digits, prefix: minus)
+	if negative then digits = (try digits.cutPrefix(minus) otherwise digits).clone()
 	var base = ascii.decimalBase
 	if digits.startsWith(hexStart) 'hex'
-		digits = withoutPrefix(digits, prefix: hexStart)
+		digits = (try digits.cutPrefix(hexStart) otherwise digits).clone()
 		base = ascii.hexBase
 	end 'hex'
 	let magnitude = try ascii.valueOf(digits, base: base) otherwise (error) 'digits'

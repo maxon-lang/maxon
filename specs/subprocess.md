@@ -1472,7 +1472,7 @@ function main() returns ExitCode
 		return 0
 	end 'childMode'
 	let shimDir = Directory.currentPath().join("maxon-spec-pathext-shim-dir")
-	_ = Directory.create(shimDir)
+	try Directory.createAll(shimDir) otherwise panic("cannot make the shim directory")
 	let shim = shimDir.join("maxon-spec-pathext-shim")
 	let batch = shimDir.join("maxon-spec-pathext-shim.cmd")
 	let extended = shimDir.join("maxon-spec-pathext-shim.bat.cmd")
@@ -1547,7 +1547,7 @@ function resolvesTo(name String, expected FilePath) returns bool
 end 'resolvesTo'
 
 function makeDirectory(dir FilePath, made FilePathArray)
-	_ = Directory.create(dir)
+	try Directory.createAll(dir) otherwise panic("cannot make the directory")
 	made.push(dir)
 end 'makeDirectory'
 
@@ -1921,7 +1921,7 @@ function main() returns ExitCode
 	let childDirName = "maxon-spec-relative-child-cwd"
 	let childDir = parentDir.join(childDirName)
 	let relativeChildDir = try FilePath.from(childDirName) otherwise panic("a bare directory name is a well-formed path")
-	_ = Directory.create(childDir)
+	try Directory.createAll(childDir) otherwise panic("cannot make the child directory")
 	#if os(Windows)
 		let parentOnly = "maxon-spec-parent-cwd-only-tool.exe"
 		let childOnly = "maxon-spec-child-cwd-only-tool.exe"
@@ -2713,7 +2713,7 @@ function main() returns ExitCode
 		return 0
 	end 'childMode'
 	let prefix = Directory.currentPath().join("subprocess-nul-working-directory")
-	if not Directory.create(prefix) 'setup'
+	try Directory.createAll(prefix) otherwise 'setup'
 		return 2
 	end 'setup'
 	let exe = MxExecutable.path(try Process.executablePath() otherwise return 3)
@@ -3945,7 +3945,7 @@ function main() returns ExitCode
 		deep = deep.join("a-fairly-long-directory-segment-number-{i}")
 	end 'segments'
 	print("past the limit {deep.toString().byteLength() > 260}\n")
-	print("create {Directory.create(deep)}\n")
+	try Directory.createAll(deep) otherwise return 6
 	let target = deep.join("out.txt")
 	let exe = MxExecutable.path(try Process.executablePath() otherwise return 3)
 	var argv = StringArray.create(0)
@@ -3970,7 +3970,6 @@ end 'main'
 ```
 ```stdout
 past the limit true
-create true
 exit 0
 redirected child ran
 unremoved 0

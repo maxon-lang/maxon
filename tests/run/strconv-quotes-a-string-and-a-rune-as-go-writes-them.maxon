@@ -1,0 +1,164 @@
+// Strconv.quote, appendQuote and quoteRune write what Go's strconv.Quote, AppendQuote and QuoteRune write, and
+// Unicode.isPrint answers as Go's unicode.IsPrint: every byte alone, malformed and well-formed UTF-8 sequences, and
+// codepoints across the planes. Every expected line was computed by a Go program.
+typealias ByteRow = int(0 to 15)
+
+function quotedRow(row ByteRow) returns String
+	var line = ByteArray.create(0)
+	line.append("{row:x}:".toByteArray())
+	for column in 0 upto 16 'eachColumn'
+		line.push(0x20)
+		Strconv.appendQuote(String.from(ByteArray from [(row * 16 + column) as Byte]), into: line)
+	end 'eachColumn'
+	return String.from(line)
+end 'quotedRow'
+
+function quotedBytes(digits String) returns String
+	let bytes = try Hex.decode(digits) otherwise panic("the test's bytes are hexadecimal")
+	return "[{digits}] {Strconv.quote(String.from(bytes))}"
+end 'quotedBytes'
+
+function quotedCodepoint(cp Codepoint) returns String
+	if cp >= 0xD800 and cp <= 0xDFFF then return "-"
+	var bytes = ByteArray.create(0)
+	utf8AppendCodepoint(cp, out: bytes)
+	return Strconv.quote(String.from(bytes))
+end 'quotedCodepoint'
+
+function main() returns ExitCode
+	for row in 0 upto 16 'eachRow'
+		print("{quotedRow(row)}\n")
+	end 'eachRow'
+	for digits in ["80", "bf", "c0", "c1", "f5", "ff", "c080", "c1bf", "c328", "e080", "e282", "f09f98", "e08080", "e09fbf", "eda080", "edbfbf", "f0808080", "f08fbfbf", "f4908080", "f5808080", "f888808080", "e228a1", "f0288cbc", "c3", "e2", "f0", "c2a0", "c2ad", "e282ac", "efbfbd", "ed9fbf", "ee8080", "f48fbfbf", "f09f9880", "61806280", "68c3a96c6c6f095cc3b6220a", "e282ace282"] 'eachSequence'
+		print("{quotedBytes(digits)}\n")
+	end 'eachSequence'
+	for cp in [0x0, 0x7, 0x8, 0x9, 0xa, 0xb, 0xc, 0xd, 0x1b, 0x1f, 0x20, 0x22, 0x27, 0x41, 0x5c, 0x7e, 0x7f, 0x80, 0x85, 0x9f, 0xa0, 0xa1, 0xad, 0xe9, 0xff, 0x300, 0x378, 0x5d0, 0x600, 0x1680, 0x2000, 0x200b, 0x200d, 0x2028, 0x2029, 0x20ac, 0x2bff, 0x3000, 0x4e2d, 0xd7ff, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xe000, 0xf8ff, 0xfeff, 0xfffd, 0xfffe, 0xffff, 0x10000, 0x1d11e, 0x1f600, 0x1fffe, 0x20000, 0x2fffd, 0x30000, 0x3fffe, 0xe0001, 0xe0020, 0xe0100, 0xeffff, 0xf0000, 0xffffd, 0x100000, 0x10fffd, 0x10ffff] 'eachCodepoint'
+		print("{cp:04x} {Unicode.isPrint(cp)} {quotedCodepoint(cp)} {Strconv.quoteRune(cp)}\n")
+	end 'eachCodepoint'
+	var appended = "after ".toByteArray()
+	Strconv.appendQuote("tab\there", into: appended)
+	print("{String.from(appended)}\n")
+	return 0
+end 'main'
+
+//> 0: "\x00" "\x01" "\x02" "\x03" "\x04" "\x05" "\x06" "\a" "\b" "\t" "\n" "\v" "\f" "\r" "\x0e" "\x0f"
+//> 1: "\x10" "\x11" "\x12" "\x13" "\x14" "\x15" "\x16" "\x17" "\x18" "\x19" "\x1a" "\x1b" "\x1c" "\x1d" "\x1e" "\x1f"
+//> 2: " " "!" "\"" "#" "$" "%" "&" "'" "(" ")" "*" "+" "," "-" "." "/"
+//> 3: "0" "1" "2" "3" "4" "5" "6" "7" "8" "9" ":" ";" "<" "=" ">" "?"
+//> 4: "@" "A" "B" "C" "D" "E" "F" "G" "H" "I" "J" "K" "L" "M" "N" "O"
+//> 5: "P" "Q" "R" "S" "T" "U" "V" "W" "X" "Y" "Z" "[" "\\" "]" "^" "_"
+//> 6: "`" "a" "b" "c" "d" "e" "f" "g" "h" "i" "j" "k" "l" "m" "n" "o"
+//> 7: "p" "q" "r" "s" "t" "u" "v" "w" "x" "y" "z" "{" "|" "}" "~" "\x7f"
+//> 8: "\x80" "\x81" "\x82" "\x83" "\x84" "\x85" "\x86" "\x87" "\x88" "\x89" "\x8a" "\x8b" "\x8c" "\x8d" "\x8e" "\x8f"
+//> 9: "\x90" "\x91" "\x92" "\x93" "\x94" "\x95" "\x96" "\x97" "\x98" "\x99" "\x9a" "\x9b" "\x9c" "\x9d" "\x9e" "\x9f"
+//> a: "\xa0" "\xa1" "\xa2" "\xa3" "\xa4" "\xa5" "\xa6" "\xa7" "\xa8" "\xa9" "\xaa" "\xab" "\xac" "\xad" "\xae" "\xaf"
+//> b: "\xb0" "\xb1" "\xb2" "\xb3" "\xb4" "\xb5" "\xb6" "\xb7" "\xb8" "\xb9" "\xba" "\xbb" "\xbc" "\xbd" "\xbe" "\xbf"
+//> c: "\xc0" "\xc1" "\xc2" "\xc3" "\xc4" "\xc5" "\xc6" "\xc7" "\xc8" "\xc9" "\xca" "\xcb" "\xcc" "\xcd" "\xce" "\xcf"
+//> d: "\xd0" "\xd1" "\xd2" "\xd3" "\xd4" "\xd5" "\xd6" "\xd7" "\xd8" "\xd9" "\xda" "\xdb" "\xdc" "\xdd" "\xde" "\xdf"
+//> e: "\xe0" "\xe1" "\xe2" "\xe3" "\xe4" "\xe5" "\xe6" "\xe7" "\xe8" "\xe9" "\xea" "\xeb" "\xec" "\xed" "\xee" "\xef"
+//> f: "\xf0" "\xf1" "\xf2" "\xf3" "\xf4" "\xf5" "\xf6" "\xf7" "\xf8" "\xf9" "\xfa" "\xfb" "\xfc" "\xfd" "\xfe" "\xff"
+//> [80] "\x80"
+//> [bf] "\xbf"
+//> [c0] "\xc0"
+//> [c1] "\xc1"
+//> [f5] "\xf5"
+//> [ff] "\xff"
+//> [c080] "\xc0\x80"
+//> [c1bf] "\xc1\xbf"
+//> [c328] "\xc3("
+//> [e080] "\xe0\x80"
+//> [e282] "\xe2\x82"
+//> [f09f98] "\xf0\x9f\x98"
+//> [e08080] "\xe0\x80\x80"
+//> [e09fbf] "\xe0\x9f\xbf"
+//> [eda080] "\xed\xa0\x80"
+//> [edbfbf] "\xed\xbf\xbf"
+//> [f0808080] "\xf0\x80\x80\x80"
+//> [f08fbfbf] "\xf0\x8f\xbf\xbf"
+//> [f4908080] "\xf4\x90\x80\x80"
+//> [f5808080] "\xf5\x80\x80\x80"
+//> [f888808080] "\xf8\x88\x80\x80\x80"
+//> [e228a1] "\xe2(\xa1"
+//> [f0288cbc] "\xf0(\x8c\xbc"
+//> [c3] "\xc3"
+//> [e2] "\xe2"
+//> [f0] "\xf0"
+//> [c2a0] "\u00a0"
+//> [c2ad] "\u00ad"
+//> [e282ac] "€"
+//> [efbfbd] "�"
+//> [ed9fbf] "\ud7ff"
+//> [ee8080] "\ue000"
+//> [f48fbfbf] "\U0010ffff"
+//> [f09f9880] "😀"
+//> [61806280] "a\x80b\x80"
+//> [68c3a96c6c6f095cc3b6220a] "héllo\t\\ö\"\n"
+//> [e282ace282] "€\xe2\x82"
+//> 0000 false "\x00" '\x00'
+//> 0007 false "\a" '\a'
+//> 0008 false "\b" '\b'
+//> 0009 false "\t" '\t'
+//> 000a false "\n" '\n'
+//> 000b false "\v" '\v'
+//> 000c false "\f" '\f'
+//> 000d false "\r" '\r'
+//> 001b false "\x1b" '\x1b'
+//> 001f false "\x1f" '\x1f'
+//> 0020 true " " ' '
+//> 0022 true "\"" '"'
+//> 0027 true "'" '\''
+//> 0041 true "A" 'A'
+//> 005c true "\\" '\\'
+//> 007e true "~" '~'
+//> 007f false "\x7f" '\x7f'
+//> 0080 false "\u0080" '\u0080'
+//> 0085 false "\u0085" '\u0085'
+//> 009f false "\u009f" '\u009f'
+//> 00a0 false "\u00a0" '\u00a0'
+//> 00a1 true "¡" '¡'
+//> 00ad false "\u00ad" '\u00ad'
+//> 00e9 true "é" 'é'
+//> 00ff true "ÿ" 'ÿ'
+//> 0300 true "̀" '̀'
+//> 0378 false "\u0378" '\u0378'
+//> 05d0 true "א" 'א'
+//> 0600 false "\u0600" '\u0600'
+//> 1680 false "\u1680" '\u1680'
+//> 2000 false "\u2000" '\u2000'
+//> 200b false "\u200b" '\u200b'
+//> 200d false "\u200d" '\u200d'
+//> 2028 false "\u2028" '\u2028'
+//> 2029 false "\u2029" '\u2029'
+//> 20ac true "€" '€'
+//> 2bff true "⯿" '⯿'
+//> 3000 false "\u3000" '\u3000'
+//> 4e2d true "中" '中'
+//> d7ff false "\ud7ff" '\ud7ff'
+//> d800 false - '�'
+//> dbff false - '�'
+//> dc00 false - '�'
+//> dfff false - '�'
+//> e000 false "\ue000" '\ue000'
+//> f8ff false "\uf8ff" '\uf8ff'
+//> feff false "\ufeff" '\ufeff'
+//> fffd true "�" '�'
+//> fffe false "\ufffe" '\ufffe'
+//> ffff false "\uffff" '\uffff'
+//> 10000 true "𐀀" '𐀀'
+//> 1d11e true "𝄞" '𝄞'
+//> 1f600 true "😀" '😀'
+//> 1fffe false "\U0001fffe" '\U0001fffe'
+//> 20000 true "𠀀" '𠀀'
+//> 2fffd false "\U0002fffd" '\U0002fffd'
+//> 30000 true "𰀀" '𰀀'
+//> 3fffe false "\U0003fffe" '\U0003fffe'
+//> e0001 false "\U000e0001" '\U000e0001'
+//> e0020 false "\U000e0020" '\U000e0020'
+//> e0100 true "󠄀" '󠄀'
+//> effff false "\U000effff" '\U000effff'
+//> f0000 false "\U000f0000" '\U000f0000'
+//> ffffd false "\U000ffffd" '\U000ffffd'
+//> 100000 false "\U00100000" '\U00100000'
+//> 10fffd false "\U0010fffd" '\U0010fffd'
+//> 10ffff false "\U0010ffff" '\U0010ffff'
+//> after "tab\there"

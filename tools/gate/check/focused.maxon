@@ -61,8 +61,8 @@ end 'endsWithOne'
 
 // isSampleDocument is whether the path is a document of docs/ itself, not below a directory of it, that is there.
 function isSampleDocument(path String) returns bool
-	if not path.startsWith(sampleDocumentsPrefix) or not path.endsWith(documentExtension) then return false
-	if path.sliceBytes(sampleDocumentsPrefix.byteLength(), endPos: path.byteLength()).contains("/") then return false
+	let name = try path.cutPrefix(sampleDocumentsPrefix) otherwise return false
+	if not path.endsWith(documentExtension) or name.contains("/") then return false
 	return File.exists(try sys.pathOf(path) otherwise return false)
 end 'isSampleDocument'
 
@@ -207,9 +207,9 @@ export type Focused
 	var changed as StringArray
 	var selection as Selection
 
-	// make is the run for the paths that changed and the cases they select. The other targets' lanes are CI's: of their executables
+	// make is the run for the paths that changed since the revision and the cases they select. The other targets' lanes are CI's: of their executables
 	// the focused gate runs only a selected case that the host skips, on a target the host runs (CaseStep.otherTargets).
-	export static function make(consumes changed StringArray, selection Selection) returns Focused throws sys.Failure
+	export static function make(consumes changed StringArray, since String, selection Selection) returns Focused throws sys.Failure
 		let host = suites.Host.of(hosts.target(), hostOnly: true, part: "")
 		var suite = suites.Suite.make(host.clone(), compiler: try sys.absolute(compilers.compilerPath()))
 		var documents = StringArray.create(0)
@@ -217,7 +217,7 @@ export type Focused
 			if isSampleDocument(path) then documents.push(path.clone())
 		end 'documents'
 		suite.samples = suites.Documents.only(documents)
-		suite.changed = Option.some(changed.clone())
+		suite.change = Option.some(dupes.Change.of(changed, base: since))
 		return Focused{gate: Gate.make(host), suite: suite, changed: changed, selection: selection.clone()}
 	end 'make'
 
@@ -333,7 +333,7 @@ type FocusedOptions
 			if arg == focusedFlag 'focused'
 				continue 'args'
 			end 'focused' else if arg.startsWith(sinceFlag) 'since'
-				o.since = flagValue(arg, flag: sinceFlag)
+				o.since = try arg.cutPrefix(sinceFlag).clone() otherwise panic("the argument starts with its flag")
 			end 'since' else 'unknown'
 				throw sys.fail("check --focused: no argument \"{arg}\": it takes {sinceFlag}<rev>")
 			end 'unknown'
@@ -359,7 +359,7 @@ end 'runFocused'
 export function changedRun(mutates since String) returns Focused throws sys.Failure
 	let changed = try changedPaths(since)
 	let selection = try Selection.make(changed, since: since)
-	return try Focused.make(changed, selection: selection)
+	return try Focused.make(changed, since: since, selection: selection)
 end 'changedRun'
 
 // planned chooses the steps of the run, and says what it runs and why, what it does not and what it leaves out.
@@ -428,7 +428,7 @@ export function mainCINote()
 		print(unknownVerdictNote(error.text()))
 		return
 	end 'unlisted'
-	let read = try mainVerdicts(sys.lines(commits), source: StatusSource.github) otherwise (error) 'unasked'
+	let read = try mainVerdicts(commits.lines(), source: StatusSource.github) otherwise (error) 'unasked'
 		print(unknownVerdictNote(error.text()))
 		return
 	end 'unasked'
@@ -539,7 +539,7 @@ function changedPaths(mutates since String) returns StringArray throws sys.Failu
 	let changed = try sys.capture("", env: none, name: "git", args: diff)
 	let untracked = try sys.capture("", env: none, name: "git", args: suites.words("ls-files --others --exclude-standard"))
 	var paths = StringArray.create(0)
-	for path in sys.fields("{changed}\n{untracked}") 'paths'
+	for path in "{changed}\n{untracked}".splitOn() 'paths'
 		if not paths.contains(path) then paths.push(path.clone())
 	end 'paths'
 	paths.sort()

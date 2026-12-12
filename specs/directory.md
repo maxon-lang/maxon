@@ -214,7 +214,7 @@ along. **Only an exact count catches this.**
 ```maxon
 function main() returns ExitCode
 	let oneFile = FilePath from "test_dots_one"
-	_ = Directory.create(oneFile)
+	try Directory.createAll(oneFile) otherwise return 11
 	let onlyFile = FilePath from "test_dots_one/only.txt"
 	try File.writeText(onlyFile, content: "x") otherwise return 1
 	let entries = try Directory.list(oneFile) otherwise return 3
@@ -231,7 +231,7 @@ function main() returns ExitCode
 	// An empty directory holds ONLY "." and "..". Filtering them must leave an
 	// empty list — not a spurious entry read from an unwritten name buffer.
 	let emptyDir = FilePath from "test_dots_empty"
-	_ = Directory.create(emptyDir)
+	try Directory.createAll(emptyDir) otherwise return 12
 	let none = try Directory.list(emptyDir) otherwise return 7
 	if none.count() != 0 'countZero'
 		return 8
@@ -355,7 +355,7 @@ end 'restoreListing'
 
 function main() returns ExitCode
 	let directory = Directory.currentPath().join(directoryName)
-	if not Directory.create(directory) 'madeIt'
+	try Directory.createAll(directory) otherwise 'madeIt'
 		return 2
 	end 'madeIt'
 	if not denyListing(directory) 'denied'
@@ -469,7 +469,7 @@ names a directory nothing else here could reach and takes it away again.
 ```maxon
 function main() returns ExitCode
 	let dir = FilePath from "test_delete_empty_a7c1"
-	if not Directory.create(dir) 'couldNotCreate'
+	try Directory.createAll(dir) otherwise 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
 	try Directory.delete(dir) otherwise return 2
@@ -487,7 +487,7 @@ end 'main'
 ```maxon
 function main() returns ExitCode
 	let dir = FilePath from "test_delete_nonempty_3e8d"
-	if not Directory.create(dir) 'couldNotCreate'
+	try Directory.createAll(dir) otherwise 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
 	let occupant = dir.join("occupant.txt")
@@ -595,7 +595,7 @@ end 'plantLink'
 function main() returns ExitCode
 	let base = Directory.currentPath().join("test_delete_dangling_link_6d2e")
 	let link = base.join("dangling")
-	if not Directory.create(base) 'couldNotCreate'
+	try Directory.createAll(base) otherwise 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
 	if not plantLink(link, target: base.join("nothing-here")) 'couldNotLink'
@@ -651,7 +651,7 @@ function main() returns ExitCode
 	let base = Directory.currentPath().join("test_delete_other_case_3f7a")
 	let file = base.join("entry.txt")
 	let otherCase = base.join("ENTRY.TXT")
-	if not Directory.create(base) 'couldNotCreate'
+	try Directory.createAll(base) otherwise 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
 	try File.writeText(file, content: "x") otherwise return 2
@@ -684,7 +684,7 @@ below makes its own directories and takes them away again on its passing path.
 function main() returns ExitCode
 	let base = FilePath from "test_remove_tree_nested_9c4e"
 	let deep = base.join("a").join("b")
-	if not Directory.create(deep) 'couldNotCreate'
+	try Directory.createAll(deep) otherwise 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
 	try File.writeText(base.join("top.txt"), content: "x") otherwise return 2
@@ -745,7 +745,7 @@ end 'main'
 function main() returns ExitCode
 	let base = FilePath from "test_remove_contents_c8f1"
 	let nested = base.join("sub")
-	if not Directory.create(nested) 'couldNotCreate'
+	try Directory.createAll(nested) otherwise 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
 	try File.writeText(base.join("top.txt"), content: "x") otherwise return 2
@@ -777,7 +777,7 @@ hold nothing open, so the wait has nothing to wait for and each answers what its
 function main() returns ExitCode
 	let base = FilePath from "test_remove_tree_waiting_nested_4b8e"
 	let deep = base.join("a").join("b")
-	if not Directory.create(deep) 'couldNotCreate'
+	try Directory.createAll(deep) otherwise 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
 	try File.writeText(base.join("top.txt"), content: "x") otherwise return 2
@@ -819,7 +819,7 @@ end 'main'
 function main() returns ExitCode
 	let base = FilePath from "test_remove_contents_waiting_d3a6"
 	let nested = base.join("sub")
-	if not Directory.create(nested) 'couldNotCreate'
+	try Directory.createAll(nested) otherwise 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
 	try File.writeText(base.join("top.txt"), content: "x") otherwise return 2
@@ -873,9 +873,8 @@ function main() returns ExitCode
 	let base = Directory.currentPath().join("test_remove_tree_link_base_2f7a")
 	let target = Directory.currentPath().join("test_remove_tree_link_target_2f7a")
 	let kept = target.join("kept.txt")
-	if not Directory.create(base) or not Directory.create(target) 'couldNotCreate'
-		return 1
-	end 'couldNotCreate'
+	try Directory.createAll(base) otherwise return 1
+	try Directory.createAll(target) otherwise return 1
 	try File.writeText(kept, content: "kept") otherwise return 2
 	if not plantDirectoryLink(base.join("link"), target: target) 'couldNotLink'
 		return 3
@@ -991,7 +990,7 @@ end 'restoreListing'
 function main() returns ExitCode
 	let base = Directory.currentPath().join("test_remove_tree_refused_e5a9")
 	let locked = base.join("locked")
-	if not Directory.create(locked) 'couldNotCreate'
+	try Directory.createAll(locked) otherwise 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
 	try File.writeText(base.join("loose.txt"), content: "x") otherwise return 2
@@ -1129,7 +1128,7 @@ end 'restoreListing'
 function main() returns ExitCode
 	let base = Directory.currentPath().join("test_remove_tree_waiting_refused_5c3f")
 	let locked = base.join("locked")
-	if not Directory.create(locked) 'couldNotCreate'
+	try Directory.createAll(locked) otherwise 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
 	try File.writeText(base.join("loose.txt"), content: "x") otherwise return 2
@@ -1238,7 +1237,7 @@ function main() returns ExitCode
 	let base = Directory.currentPath().join("test_remove_tree_waiting_held_9d27")
 	let held = base.join("held")
 	let file = held.join("held.txt")
-	if not Directory.create(held) 'couldNotCreate'
+	try Directory.createAll(held) otherwise 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
 	try File.writeText(file, content: "x") otherwise return 2
@@ -1336,7 +1335,7 @@ function main() returns ExitCode
 	let base = Directory.currentPath().join("test_remove_tree_waiting_deadline_e61a")
 	let held = base.join("held")
 	let file = held.join("held.txt")
-	if not Directory.create(held) 'couldNotCreate'
+	try Directory.createAll(held) otherwise 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
 	try File.writeText(file, content: "x") otherwise return 2
@@ -1433,7 +1432,7 @@ function main() returns ExitCode
 	let base = Directory.currentPath().join("test_remove_tree_dangling_link_b41c")
 	let held = base.join("held")
 	let link = held.join("dangling")
-	if not Directory.create(held) 'couldNotCreate'
+	try Directory.createAll(held) otherwise 'couldNotCreate'
 		return 1
 	end 'couldNotCreate'
 	if not plantLink(link, target: base.join("nothing-here")) 'couldNotLink'
@@ -1486,9 +1485,13 @@ function main() returns ExitCode
 	let here = try FilePath.from(".") otherwise return 2
 	let madePrefix = here.join("directory-nul-made")
 	let listedPrefix = here.join("directory-nul-listed")
-	print("create {Directory.create(here.join("directory-nul-made\0x"))}\n")
+	var nulOutcome = "made"
+	try Directory.createAll(here.join("directory-nul-made\0x")) otherwise 'refused'
+		nulOutcome = "refused"
+	end 'refused'
+	print("create {nulOutcome}\n")
 	print("prefix created {Directory.exists(madePrefix)}\n")
-	if not Directory.create(listedPrefix) 'setup'
+	try Directory.createAll(listedPrefix) otherwise 'setup'
 		return 3
 	end 'setup'
 	if let entries = try Directory.list(here.join("directory-nul-listed\0x")) 'listed'
@@ -1502,7 +1505,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-create false
+create refused
 prefix created false
 list refused notFound
 ```
@@ -1528,7 +1531,7 @@ function main() returns ExitCode
 		deep = deep.join("a-fairly-long-directory-segment-number-{i}")
 	end 'segments'
 	print("past the limit {deep.toString().byteLength() > 260}\n")
-	print("create {Directory.create(deep)}\n")
+	try Directory.createAll(deep) otherwise return 3
 	print("exists {Directory.exists(deep)}\n")
 	let file = deep.join("file.txt")
 	try File.writeText(file, content: "hello") otherwise (e) 'noWrite'
@@ -1539,7 +1542,7 @@ function main() returns ExitCode
 	print("read {text}\n")
 	print("file exists {File.exists(file)}\n")
 	let detour = deep.join("detour")
-	print("detour {Directory.create(detour)}\n")
+	try Directory.createAll(detour) otherwise return 12
 	let sep = FilePath.separator()
 	let detoured = try FilePath.from("{deep}{sep}.{sep}detour{sep}..{sep}{sep}file.txt") otherwise return 6
 	let again = try File.readText(detoured) otherwise return 7
@@ -1559,11 +1562,9 @@ end 'main'
 ```
 ```stdout
 past the limit true
-create true
 exists true
 read hello
 file exists true
-detour true
 detoured read hello
 listed 2
 size 5
@@ -1586,7 +1587,7 @@ function main() returns ExitCode
 		deep = deep.join("a-fairly-long-directory-segment-number-{i}")
 	end 'segments'
 	print("past the limit {deep.toString().byteLength() > 260}\n")
-	print("create {Directory.create(deep)}\n")
+	try Directory.createAll(deep) otherwise return 3
 	let file = deep.join("file.txt")
 	try File.writeText(file, content: "hello") otherwise (e) 'noWrite'
 		print("write refused {e.name}\n")
@@ -1605,7 +1606,6 @@ end 'main'
 ```
 ```stdout
 past the limit true
-create true
 read hello
 file exists true
 directory exists true
@@ -1649,8 +1649,8 @@ function probe(label String, dir FilePath) returns bool
 	let text = "{dir}"
 	let forward = text.replace(sep, with: "/")
 	print("{label} past the limit {text.byteLength() > 260}\n")
-	print("{label} create {Directory.create(dir)}\n")
-	print("{label} detour {Directory.create(dir.join("detour"))}\n")
+	try Directory.createAll(dir) otherwise return false
+	try Directory.createAll(dir.join("detour")) otherwise return false
 	try File.writeText(dir.join("file.txt"), content: "hello") otherwise return false
 	let mixed = spell("{text}/file.txt")
 	let everySlash = spell("{forward}/file.txt")
@@ -1683,8 +1683,6 @@ end 'main'
 ```
 ```stdout
 short past the limit false
-short create true
-short detour true
 short mixed hello
 short every slash hello
 short doubled hello
@@ -1694,8 +1692,6 @@ short closed exists true
 short closed is a directory true
 short closed lists 2
 long past the limit true
-long create true
-long detour true
 long mixed hello
 long every slash hello
 long doubled hello
@@ -1741,7 +1737,7 @@ function probe(label String, parent FilePath) returns bool
 	let dir = parent.join(leafName)
 	let text = "{dir}"
 	print("{label} past the limit {text.byteLength() > 260}\n")
-	print("{label} create {Directory.create(dir)}\n")
+	try Directory.createAll(dir) otherwise return false
 	try File.writeText(dir.join("file.txt"), content: "hello") otherwise return false
 	let dottedDirectory = spell("{text}.")
 	let spacedDirectory = spell("{text} ")
@@ -1770,14 +1766,12 @@ end 'main'
 ```
 ```stdout
 short past the limit false
-short create true
 short directory with a trailing dot true
 short directory with a trailing space true
 short file with a trailing dot hello
 short file with a trailing space hello
 short segment with a trailing dot hello
 long past the limit true
-long create true
 long directory with a trailing dot true
 long directory with a trailing space true
 long file with a trailing dot hello
@@ -1814,7 +1808,7 @@ function probe(label String, drive String, rooted String, segments Count) return
 	let relativeDirectory = spell(relativeName)
 	let absoluteDirectory = Directory.currentPath().joinPath(relativeDirectory)
 	print("{label} past the limit {absoluteDirectory.toString().byteLength() > 260}\n")
-	print("{label} create {Directory.create(relativeDirectory)}\n")
+	try Directory.createAll(relativeDirectory) otherwise return false
 	try File.writeText(relativeDirectory.join("file.txt"), content: "hello") otherwise return false
 	let driveRelative = spell("{drive}:{relativeName}{sep}file.txt")
 	let rootedFile = spell("{rooted}{sep}{relativeName}{sep}file.txt")
@@ -1844,13 +1838,11 @@ end 'main'
 ```
 ```stdout
 short past the limit false
-short create true
 short relative hello
 short drive relative hello
 short rooted hello
 short absolute hello
 long past the limit true
-long create true
 long relative hello
 long drive relative hello
 long rooted hello
@@ -1906,9 +1898,10 @@ function main() returns ExitCode
 		let absolute = absoluteBase.join(name)
 		let relative = relativeBase.join(name)
 		tried = tried + 1
-		if Directory.create(absolute) 'made'
-			created = created + 1
-		end 'made'
+		try Directory.createAll(absolute) otherwise 'refused'
+			continue 'lengths'
+		end 'refused'
+		created = created + 1
 		if Directory.exists(relative) and Directory.isDirectory(absolute) 'there'
 			found = found + 1
 		end 'there'
@@ -1975,14 +1968,17 @@ end 'listed'
 function main() returns ExitCode
 	let base = try FilePath.from(baseName) otherwise return 1
 	_ = Directory.removeTree(base)
-	if not Directory.create(base) then return 2
+	try Directory.createAll(base) otherwise return 2
 	let nested = try FilePath.from("{baseName}/x\\y/z") otherwise return 3
-	let made = Directory.create(nested)
+	var made = true
+	try Directory.createAll(nested) otherwise 'refused'
+		made = false
+	end 'refused'
 	expect("create", got: "{made}", windows: "true", other: "true")
 	expect("list", got: listed(base), windows: "[x]", other: "[x\\y]")
 	expect("list inside", got: listed(base.join("x\\y")), windows: "[z]", other: "[z]")
 	#if os(Windows)
-		if not Directory.create(base.join("a")) then return 4
+		try Directory.createAll(base.join("a")) otherwise return 4
 	#endif
 	let file = base.join("a\\b.txt")
 	try File.writeText(file, content: "hello") otherwise return 5

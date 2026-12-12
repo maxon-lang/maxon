@@ -182,7 +182,7 @@ export type FunctionRow
 
 	// changesSelf is whether the row mutates or consumes its receiver.
 	function changesSelf() returns bool
-		return tsv.holds(receiver, text: mutatesConvention) or tsv.holds(receiver, text: consumesConvention)
+		return receiver.holds(mutatesConvention) or receiver.holds(consumesConvention)
 	end 'changesSelf'
 end 'FunctionRow'
 
@@ -205,43 +205,6 @@ function receiverWords() returns StringArray
 	out.push(tsv.noneCell.clone())
 	return out
 end 'receiverWords'
-
-// Family is a family row, the handler ir.lower+name lowers every row of whose Lower names it, and the parameter rows below it:
-// what tells the family's rows apart, which each row says as a fact of each parameter and the dispatch passes the handler.
-export type Family
-	export var name as String
-	export var params as FamilyParams
-
-	static function fromRow(row tsv.Row) returns Family
-		return Family{name: row.column(1), params: FamilyParams.create(0)}
-	end 'fromRow'
-end 'Family'
-
-export typealias Families = Array with Family
-
-// FamilyParam is a parameter row: the name of the parameter, which is the handler's and the row's fact's, its Maxon type,
-// and for each word a row's fact may say the expression of that type the dispatch passes for it.
-export type FamilyParam
-	export var name as String
-	export var maxonType as String
-	export var choices as StringArray
-	export var expressions as StringArray
-
-	static function fromRow(row tsv.Row, path String) returns FamilyParam throws FunctionError
-		var p = FamilyParam{name: row.column(1), maxonType: row.column(2), choices: StringArray.create(0), expressions: StringArray.create(0)}
-		if flagFacts.contains(p.name) or valueFacts.contains(p.name) then throw FunctionError.parameterFact(path.clone(), line: row.line, name: p.name.clone())
-		for w in tsv.words(row.column(3)) 'values'
-			let value = Cut.of(w, separator: factSeparator)
-			if value.before == "" or not filled(value.after) or p.choices.contains(value.before) then throw FunctionError.parameterValue(path.clone(), line: row.line, word: w.clone())
-			p.choices.push(value.before.clone())
-			p.expressions.push(value.rest())
-		end 'values'
-		if p.choices.count() == 0 then throw FunctionError.parameterValue(path.clone(), line: row.line, word: row.column(3))
-		return p
-	end 'fromRow'
-end 'FamilyParam'
-
-export typealias FamilyParams = Array with FamilyParam
 
 // FunctionTables are the rows of the tables of the built-in functions and the families they declare.
 export type FunctionTables
@@ -284,25 +247,17 @@ end 'paramList'
 export union FunctionError implements Error
 	file(error output.FileError)
 	cell(path String, error tsv.CellError)
-	parameterValue(path String, line Count, word String)
 	fact(path String, line Count, word String)
 	strayRaw(path String, line Count)
-	strayParameter(path String, line Count)
-	familyTwice(path String, line Count, name String)
-	parameterTwice(path String, line Count, name String)
-	parameterFact(path String, line Count, name String)
+	family(error FamilyError)
 
 	export function text() returns String
 		return match self 'error'
 			file(error) gives error.text()
 			cell(path, error) gives "{path}:{error.text()}"
-			parameterValue(path, line, word) gives "{path}:{line}: {output.quoted(word)} is no word=expression of a word of its own"
 			fact(path, line, word) gives "{path}:{line}: {output.quoted(word)} is no fact of a function row"
 			strayRaw(path, line) gives "{path}:{line}: a raw row with no function row above it"
-			strayParameter(path, line) gives "{path}:{line}: a parameter row with no family row above it"
-			familyTwice(path, line, name) gives "{path}:{line}: the family {name} is declared twice"
-			parameterTwice(path, line, name) gives "{path}:{line}: the family above has the parameter {name} twice"
-			parameterFact(path, line, name) gives "{path}:{line}: the parameter {name} is named as a fact of a row is, which a row could not say apart"
+			family(error) gives error.text()
 		end 'error'
 	end 'text'
 end 'FunctionError'
@@ -329,32 +284,22 @@ export function parseFunctions(mutates fs Functions, mutates families Families, 
 		end 'shape'
 		match kind 'kind'
 			function then fs.push(try FunctionRow.fromRow(row, path: path))
-			family then try addFamily(families, row: row, path: path)
-			parameter then try addParameter(families, row: row, path: path)
+			family or
+			parameter then try addFamilyRow(families, row: row, path: path, isFamily: kind == FunctionRowKind.family)
 			raw then try addRaw(fs, row: row, path: path)
 		end 'kind'
 	end 'rows'
 end 'parseFunctions'
 
-// addFamily adds a family row, whose name no family row above it has.
-function addFamily(mutates families Families, row tsv.Row, path String) throws FunctionError
-	for each in families 'families'
-		if each.name == row.column(1) then throw FunctionError.familyTwice(path.clone(), line: row.line, name: row.column(1))
-	end 'families'
-	families.push(Family.fromRow(row))
-end 'addFamily'
-
-// addParameter adds a parameter row to the family above it, which has no parameter of its name.
-function addParameter(mutates families Families, row tsv.Row, path String) throws FunctionError
-	if families.count() == 0 then throw FunctionError.strayParameter(path.clone(), line: row.line)
-	var family = families.pop()
-	let param = try FamilyParam.fromRow(row, path: path)
-	for each in family.params 'params'
-		if each.name == param.name then throw FunctionError.parameterTwice(path.clone(), line: row.line, name: param.name.clone())
-	end 'params'
-	family.params.push(param)
-	families.push(family)
-end 'addParameter'
+// addFamilyRow adds a family or a parameter row of a table of the built-in functions, whose parameters are named none of a
+// function row's facts.
+function addFamilyRow(mutates families Families, row tsv.Row, path String, isFamily bool) throws FunctionError
+	var rowFacts = flagFacts.clone()
+	rowFacts.append(valueFacts)
+	try readFamilyRow(families, row: row, path: path, isFamily: isFamily, rowFacts: rowFacts) otherwise (error) 'refused'
+		throw FunctionError.family(error)
+	end 'refused'
+end 'addFamilyRow'
 
 // addRaw adds a raw row to the function row above it, which has none.
 function addRaw(mutates fs Functions, row tsv.Row, path String) throws FunctionError

@@ -188,7 +188,7 @@ end 'failureMessage'
 
 // failureText is how the printer writes the failure whose site is the string at of f: the message, then the site.
 export function failureText(f IrFunction, at Index) returns String
-	return "{quote(f.stringAt(failureMessage(at)))} at {f.stringAt(at)}"
+	return "{Strconv.quote(f.stringAt(failureMessage(at)))} at {f.stringAt(at)}"
 end 'failureText'
 
 // IrFunction is a function's IR: the instructions of all its blocks in one list, block after block, and the pools that
@@ -342,8 +342,8 @@ export type IrFunction
 
 	// floatsAt is the mask of the call whose arguments start at start, 0 for one that passes no float.
 	export function floatsAt(start Count) returns FloatMask
-		let i = startIndex(floatStarts, start: start)
-		if i < floatStarts.count() and floatStarts.get(i) == start then return try floatMasks.get(i) otherwise panic("ir: a float signature past the pool")
+		let (i, found) = floatStarts.binarySearch(start)
+		if found then return try floatMasks.get(i) otherwise panic("ir: a float signature past the pool")
 		return 0 as FloatMask
 	end 'floatsAt'
 
@@ -357,8 +357,8 @@ export type IrFunction
 
 	// failureAt is the failure of the entry whose arguments start at start, noFailure for one that has none.
 	export function failureAt(start Count) returns Index
-		let i = startIndex(failStarts, start: start)
-		if i < failStarts.count() and failStarts.get(i) == start then return try failTexts.get(i) otherwise panic("ir: a failure past the pool")
+		let (i, found) = failStarts.binarySearch(start)
+		if found then return try failTexts.get(i) otherwise panic("ir: a failure past the pool")
 		return noFailure
 	end 'failureAt'
 
@@ -580,30 +580,6 @@ export function resultText(dst Reg) returns String
 	return "%{dst} = "
 end 'resultText'
 
-// quote is a string as the printer writes it, between quotes with a backslash before a quote or a backslash and a
-// newline as \n.
-export function quote(s String) returns String
-	var b = ByteArray.create(0)
-	b.push(34 as Byte)
-	let bytes = s.toByteArray()
-	for i in 0 upto bytes.count() 'each'
-		let c = bytes.get(i)
-		if c == 92 or c == 34 'escaped'
-			b.push(92 as Byte)
-			b.push(c)
-		end 'escaped' else 'other'
-			if c == 10 'newline'
-				b.push(92 as Byte)
-				b.push(110 as Byte)
-			end 'newline' else 'plain'
-				b.push(c)
-			end 'plain'
-		end 'other'
-	end 'each'
-	b.push(34 as Byte)
-	return String.from(b)
-end 'quote'
-
 // symbol is the name of the function in the IR text and in a report.
 export function irSymbol(p ast.Project, tt ast.TypeSlot, reads ast.TypeTable, ft ast.FuncSlot, funcReads ast.FuncTable, f IrFunction) returns String
 	if f.name != "" then return f.name.clone()
@@ -654,26 +630,10 @@ export function whenServiceRecord(f IrFunction, x Instr) returns Reg
 	return f.argAt(whenServiceStart(x))
 end 'whenServiceRecord'
 
-// keepStart adds start, the start of a call's arguments, to the start column of a pool, which startIndex searches: the
+// keepStart adds start, the start of a call's arguments, to the start column of a pool, which floatsAt and failureAt search: the
 // column stays sorted only while calls are kept in the order their arguments start.
 function keepStart(mutates starts Array with Count, start Count, what String)
 	let kept = starts.count()
 	if kept > 0 and starts.get(kept - 1) >= start then panic("ir: {what} kept before one whose arguments start later")
 	starts.push(start)
 end 'keepStart'
-
-// startIndex is the index of the first start of the sorted column starts that is not below start.
-function startIndex(starts Array with Count, start Count) returns Count
-	var low = 0 as Count
-	var high = starts.count()
-	while low < high 'search'
-		let mid = low + (high - low) / 2
-		let at = try starts.get(mid) otherwise panic("ir: a start past the pool")
-		if at < start 'above'
-			low = mid + 1
-		end 'above' else 'below'
-			high = mid
-		end 'below'
-	end 'search'
-	return low
-end 'startIndex'

@@ -375,7 +375,7 @@ export type Session
 
 	function clientByToken(token String) returns Option with ClientId
 		for at in 0 upto self.clients.count() 'clients'
-			if self.clients.get(at).matchesToken(token) then return Option.some(self.clients.get(at).id)
+			if self.clients.get(at).sessionToken.holds(token) then return Option.some(self.clients.get(at).id)
 		end 'clients'
 		return Option.none
 	end 'clientByToken'
@@ -394,7 +394,7 @@ export type Session
 		var expired = ClientIds.create(0)
 		for client in self.clients 'clients'
 			let rem = client.idleRemainingMs(idleTimeoutMs, nowMs: nowMs)
-			if rem.isSome() and rem.unwrap() == 0 then expired.push(client.id)
+			if rem.holds(0) then expired.push(client.id)
 		end 'clients'
 		return expired
 	end 'expiredClients'
@@ -742,7 +742,7 @@ export type Session
 	// builtDebuggee launches the debug child of a build that succeeded under the same request, whose deadline keeps running,
 	// in the scratch directory the build wrote.
 	function builtDebuggee(mutates self, mutates call RunningCall, consumes request CallRequest, run DebugRun, consumes exitCode Option with ExitInt)
-		let built = call.fate == CallFate.running and exitedClean(exitCode)
+		let built = call.fate == CallFate.running and exitCode.holds(0)
 		if built 'built'
 			let executable = debugger.debuggeeExecutable("{dirOf(call.callDir)}")
 			let callDir = exchange(call.callDir, value: Option.none as Option with FilePath)
@@ -830,13 +830,6 @@ export type Session
 		self.replies = OutgoingReplies.create(0)
 	end 'abandonAll'
 end 'Session'
-
-function exitedClean(exitCode Option with ExitInt) returns bool
-	return match exitCode 'exit'
-		some(code) gives code == 0
-		none gives false
-	end 'exit'
-end 'exitedClean'
 
 function deadlineProblem(deadlineMs DurationMs) returns String
 	return "the call ran past its deadline of {deadlineMs} ms, and its process tree was ended"
@@ -1173,7 +1166,7 @@ function answerText(call RunningCall, request CallRequest, command ChildCommand,
 	structured.putText(doc, key: StdoutKey, text: call.stdout)
 	structured.putText(doc, key: StderrKey, text: call.stderr)
 	if printsReport(command) and exitCode.isSome() then putReport(structured, doc: doc, stdout: call.stdout)
-	let clean = exitedClean(exitCode)
+	let clean = exitCode.holds(0)
 	let shouldRead = not timedOut and (clean or product.readOnFailure())
 	let read = readProduct(product, callDir: call.callDir) if shouldRead else ProductRead.nothing
 	match read 'product'
@@ -1196,8 +1189,8 @@ end 'ServerScratch'
 
 // serverScratch removes the scratch directories that servers which have ended left, and makes this server's.
 function serverScratch() returns ServerScratch
-	let area = try ast.temporaryDirectory() otherwise (refusal) 'refused'
-		return ServerScratch.missing(refusal.problem())
+	let area = try Directory.temporary() otherwise 'refused'
+		return ServerScratch.missing(ast.noTemporaryDirectoryProblem())
 	end 'refused'
 	for problem in scratch.removeEndedIn(area, prefix: ScratchPrefix) 'problems'
 		reportProblem(problem)
@@ -1239,7 +1232,7 @@ end 'refusedCall'
 
 // callDirIn makes dir a call's scratch directory, with the call's inline source staged in it.
 function callDirIn(consumes dir FilePath, subject Subject) returns Prepared
-	if not Directory.create(dir) then return Prepared.refused("could not create the call's scratch directory {dir}")
+	try Directory.createAll(dir) otherwise return Prepared.refused("could not create the call's scratch directory {dir}")
 	let staged = match subject 'staging'
 		source(text) gives stagedSource(dir, text: text)
 		unnamed or

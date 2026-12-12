@@ -410,7 +410,7 @@ type Pgen
 		if el.kind() == ElemKind.literal or el.kind() == ElemKind.token 'terminal'
 			let kind = terminal(m, elem: e)
 			let desc = describeTerminal(m, id: kind)
-			let call = "try p.expect({term(kind)}, what: {maxonQuote(desc)})"
+			let call = "try p.expect({term(kind)}, what: {output.literal(desc)})"
 			if el.joinBefore then setJoin()
 			if el.label.isSome() 'label'
 				try assignToken(tg, e: e, call: call)
@@ -593,7 +593,7 @@ type Pgen
 		let f = try labelField(tg, el: el)
 		let typ = m.field(f).typ.clone()
 		if not m.node(tg.nodeId()).record 'struct'
-			let elemType = typ.sliceBytes(listPrefix.byteLength(), endPos: typ.byteLength()).clone() if typ.startsWith(listPrefix) else typ.clone()
+			let elemType = (try typ.cutPrefix(listPrefix) otherwise typ).clone()
 			if elemType == "bool" 'bool'
 				if el.kind() != ElemKind.literal or el.appendTo then throw Problem.boolField(el.line)
 				passToken(e)
@@ -749,8 +749,7 @@ type Pgen
 
 	// listOf names the stack for lists of type typ, which is a list type, first used at line.
 	function listOf(mutates self, typ String, line Count) returns String throws Problem
-		if not typ.startsWith(listPrefix) then panic("grammargen: {typ} is not a list type")
-		let elem = typ.sliceBytes(listPrefix.byteLength(), endPos: typ.byteLength()).clone()
+		let elem = try typ.cutPrefix(listPrefix).clone() otherwise panic("grammargen: {typ} is not a list type")
 		for have in listTypes 'have'
 			if have.elem == elem then return listField(elem)
 		end 'have'
@@ -836,7 +835,7 @@ type Pgen
 	function checkHelperLabel(r Count, e Count) throws Problem
 		let el = m.g.elem(e)
 		let rule = m.g.rule(r)
-		if not tsv.holds(el.label, text: rule.returnsName()) then throw Problem.helperLabel(el.line, rule: rule.name.clone(), returned: rule.returnsName(), label: tsv.held(el.label, what: "label"))
+		if not el.label.holds(rule.returnsName()) then throw Problem.helperLabel(el.line, rule: rule.name.clone(), returned: rule.returnsName(), label: tsv.held(el.label, what: "label"))
 	end 'checkHelperLabel'
 
 	function nodeRule(mutates self, r Count) throws Problem
@@ -1099,7 +1098,7 @@ type Pgen
 			var terms = StringArray.create(0)
 			for t in first 'terms'
 				if contains(owned, x: t) then throw Problem.operatorTwice(m.g.alt(alt).line, operator: describeTerminal(m, id: a.termName(t)))
-				owned = union(owned, b: termSet(t))
+				owned = union(owned, b: Ids from [t])
 				terms.push(a.termName(t).clone())
 			end 'terms'
 			terms.sort()
@@ -1241,11 +1240,11 @@ type Pgen
 	end 'close'
 
 	function refuse(mutates self, desc String)
-		line("throw p.expected({maxonQuote(desc)})")
+		line("throw p.expected({output.literal(desc)})")
 	end 'refuse'
 
 	function pass(mutates self, goName String, desc String)
-		line("try p.pass({term(goName)}, what: {maxonQuote(desc)})")
+		line("try p.pass({term(goName)}, what: {output.literal(desc)})")
 	end 'pass'
 
 	function assign(mutates self, dst String, value String)
@@ -1370,7 +1369,7 @@ type Pgen
 		end 'reset'
 		if fields.count() == 0 then w = "{w}\t\treturn\n"
 		w = "{w}\tend 'reset'\nend 'ListStacks'\n\n"
-		let trimmed = body.sliceBytes(0, endPos: body.byteLength() - 1).clone() if body.endsWith("\n") else body.clone()
+		let trimmed = (try body.cutSuffix("\n") otherwise body).clone()
 		return "{w}{trimmed}"
 	end 'file'
 end 'Pgen'
@@ -1458,12 +1457,6 @@ function joinConds(parts Conds, op String) returns String
 	return b
 end 'joinConds'
 
-function termSet(t Count) returns Ids
-	var s = Ids.create(0)
-	s.push(t)
-	return s
-end 'termSet'
-
 // precOf is the precedence of an operator alternative, if alt is one: the first of ops binds loosest.
 function precOf(ops Ids, alt Count) returns Option with Count
 	for (i, op) in ops.enumerated() 'ops'
@@ -1495,9 +1488,8 @@ end 'anyPredicate'
 // elemName is the node or set a type names, without its list brackets or pointer: "*Arg", "[]Expr" and "Expr" name Arg,
 // Expr and Expr.
 function elemName(typ String) returns String
-	var name = typ.sliceBytes(listPrefix.byteLength(), endPos: typ.byteLength()).clone() if typ.startsWith(listPrefix) else typ.clone()
-	if name.startsWith(pointerPrefix) then name = name.sliceBytes(pointerPrefix.byteLength(), endPos: name.byteLength()).clone()
-	return name.clone()
+	let unlisted = try typ.cutPrefix(listPrefix) otherwise typ
+	return (try unlisted.cutPrefix(pointerPrefix) otherwise unlisted).clone()
 end 'elemName'
 
 // inSet is whether the node is a member of the set of the name, directly or through a set that is part of it.
@@ -1547,29 +1539,5 @@ end 'kindSetText'
 
 // maxonKind is the Maxon name of a token kind that Go names goName: the case of TokenKind.
 function maxonKind(goName String) returns String
-	if goName.startsWith("T") then return lowerFirst(goName.sliceBytes(1, endPos: goName.byteLength()).clone())
-	return lowerFirst(goName)
+	return lowerFirst((try goName.cutPrefix("T") otherwise goName).clone())
 end 'maxonKind'
-
-// maxonQuote writes s as a Maxon string literal: a brace starts an interpolation there, so it is escaped too.
-function maxonQuote(s String) returns String
-	var b = ByteArray.create(0)
-	b.push('"')
-	for i in 0 upto s.byteLength() 'bytes'
-		let c = s.byteAt(i)
-		if c == '"' or c == '\\' or c == '{' or c == '}' 'escape'
-			b.push('\\')
-			b.push(c)
-		end 'escape' else if c == newlineByte 'newline'
-			b.push('\\')
-			b.push('n')
-		end 'newline' else if c == tabByte 'tab'
-			b.push('\\')
-			b.push('t')
-		end 'tab' else 'plain'
-			b.push(c)
-		end 'plain'
-	end 'bytes'
-	b.push('"')
-	return String.from(b)
-end 'maxonQuote'

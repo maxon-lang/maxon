@@ -1973,10 +1973,6 @@ function binOpOfText(op String) returns BinOp
 	end 'op'
 end 'binOpOfText'
 
-function isCmpOpText(op String) returns bool
-	return op == "==" or op == "!=" or op == "<" or op == "<=" or op == ">" or op == ">="
-end 'isCmpOpText'
-
 function cmpOpOfText(op String) returns CmpOp
 	return match op 'op'
 		"==" gives CmpOp.cmpEq
@@ -2081,7 +2077,7 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 		return floatOperator(l, p: p, ms: ms, e: e, op: op, left: left, right: c)
 	end 'float'
 	let unsigned = ast.isUnsignedInt(ms.types, reads: p.types, t: arith.operand)
-	if isCmpOpText(op) then return compare(l, op: cmpOpOfText(op), a: left, b: c, unsigned: unsigned)
+	if ast.isComparisonOp(op) then return compare(l, op: cmpOpOfText(op), a: left, b: c, unsigned: unsigned)
 	let d = newReg(l, kind: IrKind.kindScalar)
 	let binOp = binOpOfText(op)
 	let fails = arith.fails
@@ -2095,15 +2091,9 @@ function lowerOperator(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSt
 	if ast.typeKind(ms.types, reads: p.types, t: ty) == ast.TypeKind.intRange 'range'
 		rangeCheck(l, p: p, ms: ms, v: d, t: ty, unsigned: unsigned, fails: fails, fail: overflow)
 	end 'range'
-	if wrapsAtWidth(binOp) then return cutToPattern(l, p: p, ms: ms, v: d, pattern: arith.operand)
+	if ast.wrapsAtWidth(op) then return cutToPattern(l, p: p, ms: ms, v: d, pattern: arith.operand)
 	return d
 end 'lowerOperator'
-
-// wrapsAtWidth is whether the operation op of two bit patterns of one width gives a word with bits above that width, which the
-// pattern's wrap drops: a sum, a difference, a product and a left shift.
-function wrapsAtWidth(op BinOp) returns bool
-	return op == BinOp.binAdd or op == BinOp.binSub or op == BinOp.binMul or op == BinOp.binShl
-end 'wrapsAtWidth'
 
 // cutToPattern is v, the word that an operation computed on values of the type pattern, with the bits above the width of the
 // pattern cleared, where the pattern is a bits(n) narrower than the word the operation computes in: it wraps modulo 2^n,

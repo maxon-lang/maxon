@@ -284,6 +284,13 @@ function runMain(p ast.Project, main ir.IrFunction) returns Outcome
 	return runWith(p, main: main, others: ir.IrFunctionList.create(0), seed: 0, deadlineMs: noDeadlineMs, wantFrees: false)
 end 'runMain'
 
+// runFreeing runs main with the values it frees listed, in a run that breaks no rule.
+function runFreeing(p ast.Project, main ir.IrFunction) returns Outcome
+	let out = runWith(p, main: main, others: ir.IrFunctionList.create(0), seed: 0, deadlineMs: noDeadlineMs, wantFrees: true)
+	if out.violations.count() != 0 then panic("{out.violations.get(0)}")
+	return out
+end 'runFreeing'
+
 function runAlone(p ast.Project, main ir.IrFunction, other ir.IrFunction) returns Outcome
 	return runWith(p, main: main, others: others1(other), seed: 0, deadlineMs: noDeadlineMs, wantFrees: false)
 end 'runAlone'
@@ -593,16 +600,26 @@ test 'a read of an empty slot that has no test is a violation that names the acc
 	expectViolation("empty slot", out: filledReadOf(false), kind: "read of an empty slot", fragments: says("function main", b: "a read of an element at index 0", c: "finds its slot empty", d: ""))
 end 'a read of an empty slot that has no test is a violation that names the access'
 
-test 'a use of what the interpreter does not model ends the run as unmodelled'
+// expectUnmodelledCall fails unless a call of the entry, given an array, ends the run as unmodelled with no violation and with
+// the fragment in its standard error.
+function expectUnmodelledCall(entry ir.Rt, fragment String)
 	var p = ir.irProject()
 	var b = Fn.main(p)
 	let a = b.newArray()
-	_ = b.runtime(ir.Rt.rtArrayCapacity, kind: ir.IrKind.kindScalar, args: ir.regs1(a))
+	_ = b.runtime(entry, kind: ir.IrKind.kindScalar, args: ir.regs1(a))
 	let out = runMain(p, main: b.idle())
-	if not out.unmodelled or out.violations.count() != 0 or not table.contains(out.stderr, fragment: "capacity") 'wrong'
+	if not out.unmodelled or out.violations.count() != 0 or not table.contains(out.stderr, fragment: fragment) 'wrong'
 		panic("unmodelled: {out.unmodelled}, {out.violations.count()} violations, stderr {out.stderr}")
 	end 'wrong'
+end 'expectUnmodelledCall'
+
+test 'a use of what the interpreter does not model ends the run as unmodelled'
+	expectUnmodelledCall(ir.Rt.rtArrayCapacity, fragment: "capacity")
 end 'a use of what the interpreter does not model ends the run as unmodelled'
+
+test 'a call of the debug port ends the run as unmodelled, naming its entry'
+	expectUnmodelledCall(ir.Rt.rtDebugTerminate, fragment: "rt.debug.terminate is not run by the interpreter")
+end 'a call of the debug port ends the run as unmodelled, naming its entry'
 
 // oneByteSource is a String of one byte, or a byte array of one byte.
 function oneByteSource(mutates b Fn, text bool) returns ir.Reg
@@ -937,12 +954,24 @@ test 'a frozen value is freed with its last owner'
 	let other = b.share(frozen)
 	b.drop(frozen)
 	b.drop(other)
-	let out = runWith(p, main: b.idle(), others: ir.IrFunctionList.create(0), seed: 0, deadlineMs: noDeadlineMs, wantFrees: true)
-	if out.violations.count() != 0 then panic("{out.violations.get(0)}")
+	let out = runFreeing(p, main: b.idle())
 	if out.frees.count() != 3 or out.frees.get(0) != "frozen value" or out.frees.get(1) != "record" or out.frees.get(2) != "record" 'order'
 		panic("freed {out.frees.count()} values, the first {out.freeAt(0)}")
 	end 'order'
 end 'a frozen value is freed with its last owner'
+
+// A freed string is named by its text as Go's strconv.Quote writes it: a tab, a return, a bell, a delete, a no-break space and a
+// byte that is no UTF-8 are escaped, and a printable letter beyond ASCII is kept.
+test 'a freed string is named by its text quoted as Go quotes it'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let literal = b.text(String.from(try Hex.decode("61090d077fc2a0ffc3a9225c0a") otherwise panic("the test's bytes are hexadecimal")))
+	let empty = b.text("")
+	let joined = b.runtime(ir.Rt.rtConcat, kind: ir.IrKind.kindManaged, args: ir.regs2(literal, b: empty))
+	b.drop(joined)
+	let out = runFreeing(p, main: b.idle())
+	if out.frees.count() != 1 or out.freeAt(0) != "string \"a\\t\\r\\a\\x7f\\u00a0\\xffé\\\"\\\\\\n\"" then panic("the freed string is {out.freeAt(0)}")
+end 'a freed string is named by its text quoted as Go quotes it'
 
 test 'a frozen value is still there while an owner holds it'
 	var p = ir.irProject()

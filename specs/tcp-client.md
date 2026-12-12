@@ -237,7 +237,7 @@ A host holding a colon is an IPv6 literal or nothing: a spelling outside the gra
 being handed to a name resolver, and a well-formed one that no local interface owns is a bind failure, so the two
 verdicts tell a rejected spelling from an accepted one. The accepted spellings mix hex case, drop leading zeros,
 compress at either end and embed a dotted quad; the rejected ones are two `::`, a short or long group list, a group
-over four digits, a stray single colon, a bad or misplaced dotted quad, a zone, brackets and a name.
+over four digits or holding a sign, a prefix or an underscore, a stray single colon, a bad or misplaced dotted quad, a zone, brackets and a name.
 ```maxon
 function verdict(host String) returns String
 	if let listener = try TcpListener.bind(host, port: 0) 'bound'
@@ -250,7 +250,7 @@ function verdict(host String) returns String
 end 'verdict'
 
 function main() returns ExitCode
-	let spellings = ["2001:DB8:abcd:EF01::1", "2001:db8:0:0:0:0:0:1", "2001:db8::1.2.3.4", "1:2:3:4:5:6:7::", "::1:2:3:4:5:6:7", "1:2:3:4:5:6:1.2.3.4", "::1::", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7::8", ":1", "1:", "::1:", ":::", "12345::1", "::g", "1::2::3", "::1.2.3", "::1.2.3.4.5", "::1.2.3.256", "1.2.3.4::", "1:2:3:4:5:6:1.2.3.4:5", "::1%eth0", "[::1]", "host:80"]
+	let spellings = ["2001:DB8:abcd:EF01::1", "2001:db8:0:0:0:0:0:1", "2001:db8::1.2.3.4", "1:2:3:4:5:6:7::", "::1:2:3:4:5:6:7", "1:2:3:4:5:6:1.2.3.4", "::1::", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7::8", ":1", "1:", "::1:", ":::", "12345::1", "::g", "1::2::3", "::1.2.3", "::1.2.3.4.5", "::1.2.3.256", "1.2.3.4::", "1:2:3:4:5:6:1.2.3.4:5", "::1%eth0", "[::1]", "host:80", "::-0", "::-1", "::+1", "::0x1", "::1_0", "::-0.1.2.3"]
 	for spelling in spellings 'eachSpelling'
 		print("{spelling} -> {verdict(spelling)}\n")
 	end 'eachSpelling'
@@ -283,6 +283,12 @@ end 'main'
 ::1%eth0 -> resolveFailed
 [::1] -> resolveFailed
 host:80 -> resolveFailed
+::-0 -> resolveFailed
+::-1 -> resolveFailed
+::+1 -> resolveFailed
+::0x1 -> resolveFailed
+::1_0 -> resolveFailed
+::-0.1.2.3 -> resolveFailed
 ```
 ```exitcode
 0

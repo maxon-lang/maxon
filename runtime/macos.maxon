@@ -60,23 +60,15 @@
 		return errno
 	end 'writeFile'
 
-	// osCreateDirectory makes a directory and the parents it is missing, each prefix that ends before a separator first,
-	// and gives whether the directory is there after it. A directory that is there already fails to be made, which is no
-	// matter.
+	// osCreateDirectory makes the one directory path names, in a single call, and gives whether this call made it: a path that
+	// is there already, or whose parent is not, is false.
 	function osCreateDirectory(path String) returns bool
 		let cPath = cPathOf(path)
-		let length = cLength(cPath)
-		for i in 1 upto length 'prefixes'
-			let byte = __Raw.loadByte(cPath, offset: i)
-			if isPathSeparator(byte as Count) 'separator'
-				__Raw.storeByte(cPath, offset: i, value: terminatorByte)
-				makeDirectory(cPath)
-				__Raw.storeByte(cPath, offset: i, value: byte)
-			end 'separator'
-		end 'prefixes'
-		makeDirectory(cPath)
+		enterBlocking()
+		let result = checkedInt(__Raw.callImport2("mkdir", arg1: cPath, arg2: macosDirectoryMode))
+		exitBlocking()
 		freeUncounted(cPath)
-		return osIsDirectory(path)
+		return not failed(result)
 	end 'osCreateDirectory'
 
 	// failedCall is what a libSystem function that fails returns, -1.
@@ -516,13 +508,6 @@
 		end 'again'
 		return osErrorOf(result)
 	end 'unlockFileHandle'
-
-	// makeDirectory makes the directory of a zero-terminated path, which may fail.
-	function makeDirectory(cPath Count)
-		enterBlocking()
-		_ = __Raw.callImport2("mkdir", arg1: cPath, arg2: macosDirectoryMode)
-		exitBlocking()
-	end 'makeDirectory'
 
 	// The page heap's part of the system (pages.maxon): reservePages maps address space read-write with no reserve of
 	// memory, so a page costs nothing until it is touched and commitPages has nothing to do; releasePagesToSystem maps fresh

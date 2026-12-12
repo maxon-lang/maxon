@@ -194,7 +194,7 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 	let step = mirAddImm(fn, left: i, imm: 1)
 	if shape.bracket then fn.emit(newRestore(bound, slot: boundSlot))
 	if shape.call or shape.coldUse 'branches'
-		var through = mirListFrom(mirArgs1(step), rest: current, start: 0)
+		var through = mirListFrom(MRegList from [step], rest: current, start: 0)
 		if shape.call and not shape.coldCall 'hotCall'
 			let doubled = mirCallDouble(fn, value: i)
 			try current.set(0, value: mirAdd(fn, left: try current.get(0) otherwise panic("current: index out of range"), right: doubled)) otherwise panic("current: index out of range")
@@ -206,7 +206,7 @@ function mirShapedLoop(symbol String, shape LoopShape) returns MirFunction
 			mirJump(fn, target: header, args: through)
 		end 'cold'
 	end 'branches' else 'plain'
-		mirJump(fn, target: header, args: mirListFrom(mirArgs1(step), rest: current, start: 0))
+		mirJump(fn, target: header, args: mirListFrom(MRegList from [step], rest: current, start: 0))
 	end 'plain'
 	_ = fn.startBlock()
 	var total = mirConst(fn, value: 0)
@@ -447,8 +447,8 @@ function mirNested(symbol String) returns MirFunction
 	let outerAcc = mirListFrom(MRegList.create(0), rest: outerParams, start: 2)
 	mirCmpImm(fn, value: j, imm: outerIterations)
 	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
-	let into = mirListFrom(mirArgs1(mirConst(fn, value: 0)), rest: outerAcc, start: 0)
-	let innerHead = mirMixingLoop(fn, header: inner, body: body, exit: latch, args: into, adds: mirArgs1(j))
+	let into = mirListFrom(MRegList from [mirConst(fn, value: 0)], rest: outerAcc, start: 0)
+	let innerHead = mirMixingLoop(fn, header: inner, body: body, exit: latch, args: into, adds: MRegList from [j])
 	let nextW = mirAdd(fn, left: w, right: j)
 	let round = mirListFrom(mirArgs2(mirAddImm(fn, left: j, imm: 1), b: nextW), rest: innerHead.accs, start: 0)
 	mirJump(fn, target: outer, args: round)
@@ -520,7 +520,7 @@ let siblingBodyB = 6
 // mirCountedStart is a counter at 0 and accs accumulators at their starts.
 function mirCountedStart(mutates fn MirFunction, accs Count) returns MRegList
 	let zero = mirConst(fn, value: 0)
-	return accStartArgs(fn, first: mirArgs1(zero), count: accs)
+	return accStartArgs(fn, first: MRegList from [zero], count: accs)
 end 'mirCountedStart'
 
 function mirSiblings(symbol String) returns MirFunction
@@ -542,7 +542,7 @@ function mirSiblings(symbol String) returns MirFunction
 	mirCmpImm(fn, value: j, imm: outerIterations)
 	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
 	let startA = mirCountedStart(fn, accs: siblingAccsA)
-	let loopA = mirMixingLoop(fn, header: headA, body: bodyA, exit: between, args: startA, adds: mirArgs1(j))
+	let loopA = mirMixingLoop(fn, header: headA, body: bodyA, exit: between, args: startA, adds: MRegList from [j])
 	let sumA = mirSum(fn, first: loopA.counter, values: loopA.accs)
 	var later = MRegList.create(0)
 	for m in 0 upto siblingLater 'later'
@@ -618,7 +618,7 @@ function mirTwoSlots(symbol String, afterLoopFirst bool) returns MirFunction
 	let start = mirValue(fn, n: 1)
 	fn.emit(newSpill(start, slot: 0))
 	let zero = mirConst(fn, value: 0)
-	let enteredHeader = mirEnter(fn, target: header, args: mirArgs1(zero))
+	let enteredHeader = mirEnter(fn, target: header, args: MRegList from [zero])
 	let i = table.itemAt(enteredHeader, at: 0)
 	let param = mirGpr(fn)
 	fn.emit(newReload(param, slot: 0))
@@ -633,7 +633,7 @@ function mirTwoSlots(symbol String, afterLoopFirst bool) returns MirFunction
 	let step = mirAddImm(fn, left: i, imm: 1)
 	mirCmpImm(fn, value: step, imm: spillIterations)
 	mirBranch(fn, cond: MCond.greaterEqual, target: exit, args: MRegList.create(0))
-	mirJump(fn, target: header, args: mirArgs1(step))
+	mirJump(fn, target: header, args: MRegList from [step])
 	_ = fn.startBlock()
 	let result = mirGpr(fn)
 	fn.emit(newReload(result, slot: 1))
@@ -869,10 +869,10 @@ function mirScale(segments Count, straight Count) returns MirFunction
 			total = mirAdd(fn, left: total, right: try xs.get(k) otherwise panic("xs: index out of range"))
 		end 'fold'
 		mirBranchOnZero(fn, value: total, cond: MCond.equal, target: cold)
-		mirJump(fn, target: join, args: mirArgs1(total))
+		mirJump(fn, target: join, args: MRegList from [total])
 		_ = fn.startBlock()
 		fn.blockAt(cold as Count).likelihood = Likelihood.cold
-		let called = mirArgs1(mirCallDouble(fn, value: total))
+		let called = MRegList from [mirCallDouble(fn, value: total)]
 		mirJump(fn, target: join, args: called)
 		_ = fn.startBlock()
 		carry = fn.addParam(RegClass.gpr)

@@ -20,6 +20,11 @@ let oracleProgress = "progress"
 
 let oracleBound = "queue bound"
 
+// UnsentPair is why a pair of a sender and a receiver has no place: no message of it was sent.
+enum UnsentPair implements Error
+	noMessage
+end 'UnsentPair'
+
 // Deliveries are the messages sent, by pair of sender and receiver, from 1, 0 being no pair: how many were sent and how many
 // of them have been handled, in order, and the most that one behaviour of the sender sent on the pair.
 type Deliveries
@@ -44,11 +49,20 @@ type Deliveries
 		return d
 	end 'new'
 
-	// pairOf is the pair of a sender and a receiver, made at its first message.
-	function pairOf(mutates self, from Count, to Count) returns Count
+	// pairIndex is the place of the pair of a sender and a receiver, and throws until a message of it was sent.
+	function pairIndex(from Count, to Count) returns Count throws UnsentPair
 		for i in 1 upto sender.count() 'pairs'
 			if sender.get(i) == from and (try receiver.get(i) otherwise panic("receiver: index out of range")) == to then return i
 		end 'pairs'
+		throw UnsentPair.noMessage
+	end 'pairIndex'
+
+	// pairOf is the pair of a sender and a receiver, made at its first message.
+	function pairOf(mutates self, from Count, to Count) returns Count
+		return try pairIndex(from, to: to) otherwise self.addPair(from, to: to)
+	end 'pairOf'
+
+	function addPair(mutates self, from Count, to Count) returns Count
 		sender.push(from)
 		receiver.push(to)
 		sent.push(0)
@@ -57,7 +71,7 @@ type Deliveries
 		run.push(0)
 		most.push(0)
 		return sender.count() - 1
-	end 'pairOf'
+	end 'addPair'
 
 	// send counts a message of a pair that behaviour from sent, 0 for a task, and gives its place among the pair's messages,
 	// from 1.
@@ -75,10 +89,8 @@ type Deliveries
 
 	// sendsPerHandler is the most messages one behaviour of a sender sent to a receiver, 0 where it sent none.
 	function sendsPerHandler(from Count, to Count) returns Count
-		for i in 1 upto sender.count() 'pairs'
-			if sender.get(i) == from and (try receiver.get(i) otherwise panic("receiver: index out of range")) == to then return try most.get(i) otherwise panic("most: index out of range")
-		end 'pairs'
-		return 0
+		let found = try pairIndex(from, to: to) otherwise return 0
+		return try most.get(found) otherwise panic("most: index out of range")
 	end 'sendsPerHandler'
 
 	// handle counts the message of a pair at place seq as it is handled, and gives whether it came in its turn: the one after

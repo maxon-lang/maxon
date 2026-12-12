@@ -563,6 +563,11 @@ export type TypeEntry
 		return Option.none
 	end 'findCase'
 
+	// addField appends a field with no default, after the fields the entry has.
+	export function addField(mutates self, consumes fieldName String, ty TypeID, isVar bool, exported bool)
+		fields.push(FieldInfo.make(fieldName, ty: ty, isVar: isVar, exported: exported, hasDefault: false, defaultExpr: 0 as NodeID, index: fields.count()))
+	end 'addField'
+
 	export function effectiveOrigin() returns TypeID
 		if origin != noType then return origin
 		return id
@@ -2082,6 +2087,11 @@ export function originOf(tt TypeSlot, reads TypeTable, t TypeID) returns TypeID
 	return typeEntry(tt, reads: reads, t: t).effectiveOrigin()
 end 'originOf'
 
+// arrayTypeOf is the type of an array of element.
+export function arrayTypeOf(mutates tt TypeSlot, reads TypeTable, b Builtins, element TypeID) returns TypeID
+	return instantiateType(tt, reads: reads, origin: b.arrayOrigin, args: TypeIDList from [element])
+end 'arrayTypeOf'
+
 // bothOfOrigin is whether a and b are each an instance of the generic origin, or it.
 export function bothOfOrigin(tt TypeSlot, reads TypeTable, a TypeID, b TypeID, origin TypeID) returns bool
 	return originOf(tt, reads: reads, t: a) == origin and originOf(tt, reads: reads, t: b) == origin
@@ -2859,6 +2869,12 @@ export function funcEntry(ft FuncSlot, funcReads FuncTable, f FuncID) returns bo
 	return funcReads.slotAt(s).entryIn(handleList(h), index: handleIndex(h))
 end 'funcEntry'
 
+// funcOrigin is the generic function that the function f is an instance of, or f itself where it is none.
+export function funcOrigin(ft FuncSlot, funcReads FuncTable, f FuncID) returns FuncID
+	let origin = funcEntry(ft, funcReads: funcReads, f: f).genericOrigin
+	return origin if origin != noFunc else f
+end 'funcOrigin'
+
 // FuncMark is one fact that a task writes on the entry of a function of a slot it holds (FuncEntry.mark): a built-in's row,
 // or what the check infers (check.inferDiverging, check.inferFlags).
 export union FuncMark
@@ -3524,8 +3540,7 @@ export function lendsByAddress(p Project, typing Typing, module diag.ModuleID, f
 	let entry = funcEntry(ft, funcReads: funcReads, f: f)
 	if entry.result != ResultConv.resultBorrowed then return false
 	if lendsToChange(entry.result, selfConv: entry.selfConv) or entry.lendsPlace then return true
-	var origin = f
-	if entry.genericOrigin != noFunc then origin = entry.genericOrigin
+	let origin = funcOrigin(ft, funcReads: funcReads, f: f)
 	let home = funcEntry(ft, funcReads: funcReads, f: origin).module
 	if home == module then return typing.facts.lendsPlace.has(origin as Count)
 	// A built-in's module is none (below 0), and its table says what it lends (lendsPlace above).

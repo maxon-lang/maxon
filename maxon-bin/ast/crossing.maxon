@@ -62,7 +62,7 @@ end 'argsHoldBorrow'
 // nominalHoldsBorrow is whether a field of a record, a tuple's element among them, or a payload of a union holds a borrow,
 // at the instance's type arguments. A type that contains itself is looked at once.
 function nominalHoldsBorrow(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypeIDList) returns bool
-	if holdsTypeID(visiting, t: t) then return false
+	if visiting.contains(t) then return false
 	visiting.push(t)
 	let orig = originOf(tt, reads: reads, t: t)
 	for fi in 0 upto typeEntry(tt, reads: reads, t: orig).fields.count() 'fields'
@@ -137,7 +137,7 @@ end 'isHeld'
 
 // holdsKindWithin is whether a value of the type t is or holds what held looks for.
 function holdsKindWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypeIDList) returns bool
-	if t == noType or holdsTypeID(visiting, t: t) then return false
+	if t == noType or visiting.contains(t) then return false
 	visiting.push(t)
 	let k = typeKind(tt, reads: reads, t: t)
 	if isHeld(tt, reads: reads, t: t, kind: k, held: held) then return true
@@ -209,7 +209,7 @@ export function threadBound(mutates tt TypeSlot, reads TypeTable, t TypeID) retu
 end 'threadBound'
 
 function threadBoundWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates visiting TypeIDList) returns String
-	if t == noType or holdsTypeID(visiting, t: t) then return ""
+	if t == noType or visiting.contains(t) then return ""
 	visiting.push(t)
 	return match typeKind(tt, reads: reads, t: t) 'k'
 		record gives recordThreadBound(tt, reads: reads, t: t, visiting: visiting)
@@ -283,13 +283,6 @@ function argsThreadBound(mutates tt TypeSlot, reads TypeTable, t TypeID, mutates
 	return ""
 end 'argsThreadBound'
 
-function holdsTypeID(ts TypeIDList, t TypeID) returns bool
-	for i in 0 upto ts.count() 'each'
-		if ts.get(i) == t then return true
-	end 'each'
-	return false
-end 'holdsTypeID'
-
 // unsendable is why a value of type t cannot cross to another green thread, or "" when it can. A scalar, a String, an enum,
 // a value that owns its parts and holds only parts that cross, a frozen value of one, a handle and a function value cross.
 // A function value crosses as a frozen value does: its closure owns what it captured and only reads it, or has one
@@ -319,7 +312,7 @@ export function unsendableToService(mutates tt TypeSlot, reads TypeTable, t Type
 end 'unsendableToService'
 
 function unsendableWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypeIDList) returns String
-	if holdsTypeID(visiting, t: t) then return ""
+	if visiting.contains(t) then return ""
 	if not borrows and holdsBorrow(tt, reads: reads, t: t) 'borrow'
 		return "'{typeName(tt, reads: reads, t: t)}' holds a borrow, which ends before the other thread runs"
 	end 'borrow'
@@ -447,6 +440,23 @@ export function logWriterText(name String) returns String
 	return "'{name}' is the writer of a custom log sink (__LogSink with {name}), whose write calls the writer's own 'function write(mutates self, bytes ByteArray)' under the sink's lock: make '{name}' a record that declares exactly that method, throwing nothing"
 end 'logWriterText'
 
+// frozenBoxRefusal is the refusal of the frozen value of the type src, which callers name srcName, put in a value of iface that
+// owns it, or none where the box may hold it: the box holds the frozen value, one owner of it, and its table reads the contents
+// for each requirement (ir.witnessTable), so every requirement must read its receiver (E3197), and a frozen String is not held,
+// since its table would read two words. Where the type is known the check refuses it, and where a type parameter stands for it
+// the instance does, each reporting the answer its own way.
+export function frozenBoxRefusal(tt TypeSlot, reads TypeTable, ft FuncSlot, funcReads FuncTable, src TypeID, srcName String, iface TypeID) returns Option with CrossingRefusal
+	let ifaceName = typeName(tt, reads: reads, t: iface)
+	if typeKind(tt, reads: reads, t: contentType(tt, reads: reads, t: src)) == TypeKind.primString 'string'
+		return Option.some(CrossingRefusal.make(diag.errUnsupportedFeature, message: frozenStringBoxText(ifaceName)))
+	end 'string'
+	let writer = writingRequirement(ft, funcReads: funcReads, tt: tt, reads: reads, iface: iface)
+	if writer == noFunc then return Option.none
+	let method = funcEntry(ft, funcReads: funcReads, f: writer).name.clone()
+	let conv = funcEntry(ft, funcReads: funcReads, f: writer).selfConv.keyword()
+	return Option.some(CrossingRefusal.make(diag.errFrozenChange, message: frozenBoxWritesText(srcName, iface: ifaceName, method: method, conv: conv)))
+end 'frozenBoxRefusal'
+
 // isServiceMessage is whether the function f is a message: an export or public instance method of a service that declares no
 // type parameters of its own, which maxon's is neither a message nor a factory (ServiceCompanions.maxon), only a method that
 // the service's own code calls.
@@ -458,7 +468,8 @@ export function isServiceMessage(tt TypeSlot, reads TypeTable, f FuncEntry) retu
 	return reachesAsMessage(f.visibility)
 end 'isServiceMessage'
 
-// CrossingRefusal is a refusal of what an instance of a generic service carries: its code and its message.
+// CrossingRefusal is a refusal of what an instance of a generic service carries, or of what an interface value owns: its code
+// and its message.
 export type CrossingRefusal
 	export var code as String
 	export var message as String

@@ -181,7 +181,7 @@ function workspace() returns String
 	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
-	if not Directory.create(path) 'created'
+	try Directory.createAll(path) otherwise 'created'
 		panic("could not create {name}")
 	end 'created'
 	stage(name, name: "root.pem", text: pemOf("CERTIFICATE", hex: rootHex))
@@ -509,7 +509,7 @@ function workspace() returns String
 	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
-	if not Directory.create(path) 'created'
+	try Directory.createAll(path) otherwise 'created'
 		panic("could not create {name}")
 	end 'created'
 	stage(name, name: "root.pem", text: pemOf("CERTIFICATE", hex: rootHex))
@@ -856,7 +856,7 @@ function workspace() returns String
 	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
-	if not Directory.create(path) 'created'
+	try Directory.createAll(path) otherwise 'created'
 		panic("could not create {name}")
 	end 'created'
 	stage(name, name: "root.pem", text: pemOf("CERTIFICATE", hex: rootHex))
@@ -1184,7 +1184,7 @@ function workspace() returns String
 	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
-	if not Directory.create(path) 'created'
+	try Directory.createAll(path) otherwise 'created'
 		panic("could not create {name}")
 	end 'created'
 	stage(name, name: "root.pem", text: pemOf("CERTIFICATE", hex: rootHex))
@@ -1524,7 +1524,7 @@ function workspace() returns String
 	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
-	if not Directory.create(path) 'created'
+	try Directory.createAll(path) otherwise 'created'
 		panic("could not create {name}")
 	end 'created'
 	stage(name, name: "root.pem", text: pemOf("CERTIFICATE", hex: rootHex))
@@ -1814,7 +1814,7 @@ function workspace() returns String
 	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
-	if not Directory.create(path) 'created'
+	try Directory.createAll(path) otherwise 'created'
 		panic("could not create {name}")
 	end 'created'
 	stage(name, name: "root.pem", text: pemOf("CERTIFICATE", hex: rootHex))
@@ -2117,7 +2117,7 @@ function workspace() returns String
 	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
 	let name = "tls-interop-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
-	if not Directory.create(path) 'created'
+	try Directory.createAll(path) otherwise 'created'
 		panic("could not create {name}")
 	end 'created'
 	stage(name, name: "root.pem", text: pemOf("CERTIFICATE", hex: rootHex))
@@ -2417,7 +2417,7 @@ function workspace() returns String
 	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
 	let name = "tls-interop-http-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
-	if not Directory.create(path) 'created'
+	try Directory.createAll(path) otherwise 'created'
 		panic("could not create {name}")
 	end 'created'
 	stage(name, name: "root.pem", text: pemOf("CERTIFICATE", hex: httpRootHex))
@@ -2733,7 +2733,7 @@ function workspace() returns String
 	let suffix = toHex(try Random.bytes(6) otherwise panic("no randomness"))
 	let name = "tls-interop-http-{suffix}"
 	let path = try FilePath.from(name) otherwise panic("not a path")
-	if not Directory.create(path) 'created'
+	try Directory.createAll(path) otherwise 'created'
 		panic("could not create {name}")
 	end 'created'
 	stage(name, name: "root.pem", text: pemOf("CERTIFICATE", hex: httpRootHex))

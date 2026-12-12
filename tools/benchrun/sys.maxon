@@ -55,9 +55,9 @@ function commandLine(dir String, name String, args StringArray) returns String
 		return "unknown ({e.displayReason()})"
 	end 'unstarted'
 	if not out.status.isSuccess() then return "unknown ({endingOf(out.status)})"
-	let lines = trimmed(out.stdout).split("\n")
+	let lines = out.stdout.trim().split("\n")
 	if lines.count() == 0 then return ""
-	return trimmed(lines.get(0))
+	return lines.get(0).trim().clone()
 end 'commandLine'
 
 // streamCommand runs a command with its standard error shown, which is where the scripts say which program they are on.
@@ -79,37 +79,8 @@ function outputOf(name String, args StringArray) returns String throws Failure
 		throw fail("{commandText(name, args: args)}: {e.displayReason()}")
 	end 'unstarted'
 	if not out.status.isSuccess() then throw fail("{commandText(name, args: args)}: {endingOf(out.status)}")
-	return trimmed(out.stdout)
+	return out.stdout.trim().clone()
 end 'outputOf'
-
-let spaceByte = 32 as Byte
-
-let tabByte = 9 as Byte
-
-let newlineByte = 10 as Byte
-
-let returnByte = 13 as Byte
-
-let verticalTabByte = 11 as Byte
-
-let formFeedByte = 12 as Byte
-
-function isSpace(c Byte) returns bool
-	return c == spaceByte or c == tabByte or c == newlineByte or c == returnByte or c == verticalTabByte or c == formFeedByte
-end 'isSpace'
-
-// trimmed is text without the ASCII white space at its ends, as Go's strings.TrimSpace gives it.
-function trimmed(text String) returns String
-	var start = 0 as Count
-	var stop = text.byteLength()
-	while start < stop and isSpace(text.byteAt(start)) 'front'
-		start = start + 1
-	end 'front'
-	while stop > start and isSpace(text.byteAt(stop - 1)) 'back'
-		stop = stop - 1
-	end 'back'
-	return text.sliceBytes(start, endPos: stop).clone()
-end 'trimmed'
 
 function pathOf(path String) returns FilePath throws Failure
 	return try FilePath.from(path) otherwise throw fail("{path} is not a path")
@@ -127,11 +98,7 @@ end 'baseName'
 // makeDirectories creates the directory and every one above it that is missing.
 function makeDirectories(path String) throws Failure
 	let dir = try pathOf(path)
-	if Directory.isDirectory(dir) then return
-	let parent = try dir.parent() otherwise throw fail("cannot create {path}")
-	if parent.toString() != "" and parent.toString() != path then try makeDirectories(parent.toString())
-	_ = Directory.create(dir)
-	if not Directory.isDirectory(dir) then throw fail("cannot create {path}")
+	try Directory.createAll(dir) otherwise throw fail("cannot create {path}")
 end 'makeDirectories'
 
 function readText(path String) returns String throws Failure
@@ -164,19 +131,6 @@ function removeTree(path String)
 	let at = try FilePath.from(path) otherwise return
 	_ = Directory.removeTree(at, waitForBusy: WaitDeadline.within(afterRunWaitMs))
 end 'removeTree'
-
-// temporaryDirectory makes a new directory whose name starts with prefix in the system's directory of temporary files, as
-// Go's os.MkdirTemp does.
-function temporaryDirectory(prefix String) returns String throws Failure
-	let parent = (try Directory.temporary() otherwise throw fail("the system names no directory of temporary files")).toString()
-	for attempt in 0 upto 10000 'names'
-		let dir = FilePath.joinedSpelling(parent, name: "{prefix}{Process.id()}-{Clock.nowNanos()}-{attempt}")
-		let at = try pathOf(dir)
-		if Directory.isDirectory(at) then continue 'names'
-		if Directory.create(at) then return dir
-	end 'names'
-	throw fail("cannot create a directory {prefix}* in {parent}")
-end 'temporaryDirectory'
 
 // pathListSeparator separates the directories of PATH.
 function pathListSeparator() returns String
