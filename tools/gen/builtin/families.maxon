@@ -1,0 +1,178 @@
+// The families of the tables of the built-ins: a family row names one handler that serves every row that names the family,
+// and the parameter rows below it say what tells those rows apart, which each row says as a fact of each parameter,
+// name=word. The tables of the built-in functions (lowering families) and the table of the runtime's entries (the
+// interpreter's families) read and check them through these functions alike.
+
+// Family is a family row and the parameter rows below it.
+export type Family
+	export var name as String
+	export var params as FamilyParams
+
+	static function fromRow(row tsv.Row) returns Family
+		return Family{name: row.column(1), params: FamilyParams.create(0)}
+	end 'fromRow'
+end 'Family'
+
+export typealias Families = Array with Family
+
+// FamilyParam is a parameter row: the name of the parameter, which is the handler's and the row's fact's, its Maxon type,
+// and for each word a row's fact may say the expression of that type the dispatch passes for it.
+export type FamilyParam
+	export var name as String
+	export var maxonType as String
+	export var choices as StringArray
+	export var expressions as StringArray
+
+	// fromRow reads a parameter row of a table whose rows say the facts rowFacts, which no parameter is named.
+	static function fromRow(row tsv.Row, path String, rowFacts StringArray) returns FamilyParam throws FamilyError
+		var p = FamilyParam{name: row.column(1), maxonType: row.column(2), choices: StringArray.create(0), expressions: StringArray.create(0)}
+		if rowFacts.contains(p.name) then throw FamilyError.parameterFact(path.clone(), line: row.line, name: p.name.clone())
+		for w in tsv.words(row.column(3)) 'values'
+			let value = Cut.of(w, separator: factSeparator)
+			if value.before == "" or not filled(value.after) or p.choices.contains(value.before) then throw FamilyError.parameterValue(path.clone(), line: row.line, word: w.clone())
+			p.choices.push(value.before.clone())
+			p.expressions.push(value.rest())
+		end 'values'
+		if p.choices.count() == 0 then throw FamilyError.parameterValue(path.clone(), line: row.line, word: row.column(3))
+		return p
+	end 'fromRow'
+end 'FamilyParam'
+
+export typealias FamilyParams = Array with FamilyParam
+
+// FamilyArgs are the expressions a row's facts give the parameters of its family, in the family's order of them.
+export type FamilyArgs
+	export var params as StringArray
+	export var expressions as StringArray
+
+	static function empty() returns FamilyArgs
+		return FamilyArgs{params: StringArray.create(0), expressions: StringArray.create(0)}
+	end 'empty'
+
+	// labelled is the arguments after a call's own, `, name: expression` for each parameter.
+	export function labelled() returns String
+		var text = ""
+		for (i, param) in params.enumerated() 'params'
+			text = "{text}, {param}: {try expressions.get(i as Count) otherwise panic("builtin: a parameter of a family has no expression")}"
+		end 'params'
+		return text
+	end 'labelled'
+
+	// expressionOf is the expression of the parameter name, none where the family has no such parameter.
+	export function expressionOf(name String) returns Option with String
+		for (i, param) in params.enumerated() 'params'
+			if param == name then return Option.some((try expressions.get(i as Count) otherwise panic("builtin: a parameter of a family has no expression")).clone())
+		end 'params'
+		return Option.none
+	end 'expressionOf'
+end 'FamilyArgs'
+
+// FamilyError is a family or parameter row that a table cannot read, at its line, or a row's facts that do not fit the
+// family it names; naming is the fact of a row that names its family.
+export union FamilyError implements Error
+	parameterValue(path String, line Count, word String)
+	strayParameter(path String, line Count)
+	familyTwice(path String, line Count, name String)
+	parameterTwice(path String, line Count, name String)
+	parameterFact(path String, line Count, name String)
+	none(key String, fact String, naming String)
+	unknown(key String, naming String, family String)
+	parameter(key String, fact String, family String, params String)
+	twice(key String, parameter String, family String)
+	value(key String, parameter String, value String, family String, choices String)
+	missing(key String, family String, parameter String, choices String)
+
+	export function text() returns String
+		return match self 'error'
+			parameterValue(path, line, word) gives "{path}:{line}: {output.quoted(word)} is no word=expression of a word of its own"
+			strayParameter(path, line) gives "{path}:{line}: a parameter row with no family row above it"
+			familyTwice(path, line, name) gives "{path}:{line}: the family {name} is declared twice"
+			parameterTwice(path, line, name) gives "{path}:{line}: the family above has the parameter {name} twice"
+			parameterFact(path, line, name) gives "{path}:{line}: the parameter {name} is named as a fact of a row is, which a row could not say apart"
+			none(key, fact, naming) gives "{key}: {fact} is no fact of a row, and no parameter of a family, since the row names none ({naming})"
+			unknown(key, naming, family) gives "{key}: {naming} names the family {family}, which no family row declares"
+			parameter(key, fact, family, params) gives "{key}: {fact} is no parameter of the family {family}, whose parameters are {params}"
+			twice(key, parameter, family) gives "{key}: the row says the parameter {parameter} of the family {family} twice"
+			value(key, parameter, value, family, choices) gives "{key}: {parameter}={value} is none of the words of the parameter {parameter} of the family {family}: {choices}"
+			missing(key, family, parameter, choices) gives "{key}: the family {family} takes the parameter {parameter}, which the row does not say: {parameter}= one of {choices}"
+		end 'error'
+	end 'text'
+end 'FamilyError'
+
+// readFamilyRow adds a family row, or a parameter row where it is none, of a table whose rows say the facts rowFacts.
+function readFamilyRow(mutates families Families, row tsv.Row, path String, isFamily bool, rowFacts StringArray) throws FamilyError
+	if isFamily 'family'
+		try addFamily(families, row: row, path: path)
+	end 'family' else 'parameter'
+		try addParameter(families, row: row, path: path, rowFacts: rowFacts)
+	end 'parameter'
+end 'readFamilyRow'
+
+// addFamily adds a family row, whose name no family row above it has.
+function addFamily(mutates families Families, row tsv.Row, path String) throws FamilyError
+	for each in families 'families'
+		if each.name == row.column(1) then throw FamilyError.familyTwice(path.clone(), line: row.line, name: row.column(1))
+	end 'families'
+	families.push(Family.fromRow(row))
+end 'addFamily'
+
+// addParameter adds a parameter row to the family above it, which has no parameter of its name.
+function addParameter(mutates families Families, row tsv.Row, path String, rowFacts StringArray) throws FamilyError
+	if families.count() == 0 then throw FamilyError.strayParameter(path.clone(), line: row.line)
+	var family = families.pop()
+	let param = try FamilyParam.fromRow(row, path: path, rowFacts: rowFacts)
+	for each in family.params 'params'
+		if each.name == param.name then throw FamilyError.parameterTwice(path.clone(), line: row.line, name: param.name.clone())
+	end 'params'
+	family.params.push(param)
+	families.push(family)
+end 'addParameter'
+
+// familyArgs are the expressions the facts of the row key give the parameters of the family it names, none where it names
+// none and says no fact of a parameter. naming is the fact that names the family, which a refusal says.
+function familyArgs(families Families, key String, naming String, named Option with String, facts StringArray) returns FamilyArgs throws FamilyError
+	if not named.isSome() 'none'
+		if facts.count() > 0 then throw FamilyError.none(key.clone(), fact: facts.first().clone(), naming: naming.clone())
+		return FamilyArgs.empty()
+	end 'none'
+	let name = named.clone().unwrap()
+	for family in families 'families'
+		if family.name == name then return try argsOf(family, key: key, facts: facts)
+	end 'families'
+	throw FamilyError.unknown(key.clone(), naming: naming.clone(), family: name)
+end 'familyArgs'
+
+// argsOf are familyArgs of the row's family, which refuses a fact of no parameter of it or of one twice.
+function argsOf(family Family, key String, facts StringArray) returns FamilyArgs throws FamilyError
+	var names = StringArray.create(0)
+	for param in family.params 'names'
+		names.push(param.name.clone())
+	end 'names'
+	var said = StringArray.create(0)
+	for fact in facts 'facts'
+		let name = Cut.of(fact, separator: factSeparator).before.clone()
+		if not names.contains(name) then throw FamilyError.parameter(key.clone(), fact: fact.clone(), family: family.name.clone(), params: names.joined(separator: ", "))
+		if said.contains(name) then throw FamilyError.twice(key.clone(), parameter: name, family: family.name.clone())
+		said.push(name)
+	end 'facts'
+	var args = FamilyArgs.empty()
+	for param in family.params 'params'
+		args.params.push(param.name.clone())
+		args.expressions.push(try expressionOf(param, key: key, facts: facts, family: family.name))
+	end 'params'
+	return args
+end 'argsOf'
+
+// expressionOf is the expression of the word the row's fact of the parameter says.
+function expressionOf(param FamilyParam, key String, facts StringArray, family String) returns String throws FamilyError
+	for fact in facts 'facts'
+		let cut = Cut.of(fact, separator: factSeparator)
+		if cut.before != param.name then continue 'facts'
+		let value = cut.rest()
+		for (i, choice) in param.choices.enumerated() 'choices'
+			if choice == value then return (try param.expressions.get(i as Count) otherwise panic("builtin: a word of a parameter has no expression")).clone()
+		end 'choices'
+		throw FamilyError.value(key.clone(), parameter: param.name.clone(), value: value, family: family.clone(), choices: param.choices.joined(separator: wordSeparator))
+	end 'facts'
+	throw FamilyError.missing(key.clone(), family: family.clone(), parameter: param.name.clone(), choices: param.choices.joined(separator: wordSeparator))
+end 'expressionOf'

@@ -259,14 +259,16 @@ end 'Said'
 typealias Saids = Array with Said
 
 // Built is what the outputs are written from: the rows parsed, the intrinsics in the order of their first rows and then the
-// synthesized ones, and the functions of the runtime's source in the order of the entries they define.
+// synthesized ones, the functions of the runtime's source in the order of the entries they define, and the entries the
+// interp rows run, in the order of the rows.
 export type Built
 	export var fns as Fns
 	export var intrinsics as Intrinsics
 	export var rtFuncs as RtFuncs
+	export var interpRuns as InterpRuns
 
-	static function make(consumes fns Fns, consumes intrinsics Intrinsics, consumes rtFuncs RtFuncs) returns Built
-		return Built{fns: fns, intrinsics: intrinsics, rtFuncs: rtFuncs}
+	static function make(consumes fns Fns, consumes intrinsics Intrinsics) returns Built
+		return Built{fns: fns, intrinsics: intrinsics, rtFuncs: RtFuncs.create(0), interpRuns: InterpRuns.create(0)}
 	end 'make'
 
 	// intrinsicOf is the intrinsic of the name, which a row declares.
@@ -314,12 +316,7 @@ export union FnError implements Error
 	entryReceiver(key String, receiver String)
 	entryNoEntry(key String, entry String)
 	lowerEntry(key String, lower String)
-	familyNone(key String, fact String)
-	familyUnknown(key String, family String)
-	familyParameter(key String, fact String, family String, params String)
-	familyTwice(key String, parameter String, family String)
-	familyValue(key String, parameter String, value String, family String, choices String)
-	familyMissing(key String, family String, parameter String, choices String)
+	family(error FamilyError)
 	familyAccess(intrinsic String, twin bool)
 	disagree(intrinsic String)
 	disagreeColumn(intrinsic String, column String, have String, row String)
@@ -371,12 +368,7 @@ export union FnError implements Error
 			entryReceiver(key, receiver) gives "{key}: Entry gives the entry the receiver as a word, which a row that takes it {receiver} does not have"
 			entryNoEntry(key, entry) gives "{key}: Entry names {entry}, which is no entry the IR calls"
 			lowerEntry(key, lower) gives "{key}: Lower names the family {lower} whose handler lowers the row, and Entry the entry that is its whole lowering; a row has one"
-			familyNone(key, fact) gives "{key}: {fact} is no fact of a row, and no parameter of a family, since the row names none (Lower)"
-			familyUnknown(key, family) gives "{key}: Lower names the family {family}, which no family row declares"
-			familyParameter(key, fact, family, params) gives "{key}: {fact} is no parameter of the family {family}, whose parameters are {params}"
-			familyTwice(key, parameter, family) gives "{key}: the row says the parameter {parameter} of the family {family} twice"
-			familyValue(key, parameter, value, family, choices) gives "{key}: {parameter}={value} is none of the words of the parameter {parameter} of the family {family}: {choices}"
-			familyMissing(key, family, parameter, choices) gives "{key}: the family {family} takes the parameter {parameter}, which the row does not say: {parameter}= one of {choices}"
+			family(error) gives error.text()
 			familyAccess(intrinsic, twin) gives "{intrinsic}: {familyAccessText(twin)}; the twin of a row that can fail (its Proven) is access=proven, and every other row access=checked"
 			disagree(intrinsic) gives "the rows of intrinsic {intrinsic} disagree on how it is checked or lowered, or where it may be called"
 			disagreeColumn(intrinsic, column, have, row) gives "the rows of intrinsic {intrinsic} disagree on {column}: {have} and {row}"
@@ -480,6 +472,9 @@ export function loadAll(types Types, rows Functions, families Families, runtime 
 	built.rtFuncs = try checkEntries(types, t: runtime) otherwise (error) 'entries'
 		throw BuiltinError.entries(error)
 	end 'entries'
+	built.interpRuns = try interpRuns(runtime, funcs: built.rtFuncs) otherwise (error) 'interp'
+		throw BuiltinError.entries(error)
+	end 'interp'
 	return built
 end 'loadAll'
 
@@ -499,7 +494,10 @@ function loadFunctions(types Types, rows Functions, families Families, runtime R
 			seen.upsert(f.intrinsic.clone(), value: firsts.count())
 			firsts.push(r.clone())
 			saids.push(Said.ofRow(f))
-			lowerArgs.push(try familyArguments(f, families: families))
+			let args = try familyArgs(families, key: f.key(), naming: lowerNaming, named: f.lower, facts: f.familyFacts) otherwise (error) 'family'
+				throw FnError.family(error)
+			end 'family'
+			lowerArgs.push(args.labelled())
 			continue 'rows'
 		end 'first'
 		let at = try seen.get(f.intrinsic) otherwise panic("builtin: an intrinsic the map holds has no place")
@@ -516,7 +514,7 @@ function loadFunctions(types Types, rows Functions, families Families, runtime R
 		let args = try lowerArgs.get(i as Count) otherwise panic("builtin: an intrinsic has no arguments of its family")
 		intrinsics.push(try Intrinsic.ofRows(first, said: said, lowerArgs: args.clone()))
 	end 'resolve'
-	let built = Built.make(fns, intrinsics: intrinsics, rtFuncs: RtFuncs.create(0))
+	let built = Built.make(fns, intrinsics: intrinsics)
 	try checkTwins(built)
 	try checkFamilyAccess(built)
 	return built
@@ -728,55 +726,8 @@ function sortedFacts(f FunctionRow) returns StringArray
 	return out
 end 'sortedFacts'
 
-// familyArguments are the arguments the dispatch passes the handler of the row's family after the call's own, `, name:
-// expression` for each parameter of the family in its order, of the row's fact of it.
-function familyArguments(f FunctionRow, families Families) returns String throws FnError
-	let key = f.key()
-	if not f.lower.isSome() 'none'
-		if f.familyFacts.count() > 0 then throw FnError.familyNone(key, fact: f.familyFacts.first().clone())
-		return ""
-	end 'none'
-	let lower = f.lower.clone().unwrap()
-	for family in families 'families'
-		if family.name == lower then return try argumentsOf(family, f: f, key: key)
-	end 'families'
-	throw FnError.familyUnknown(key, family: lower)
-end 'familyArguments'
-
-// argumentsOf are familyArguments of the row's family, which refuses a fact of no parameter of it or of one twice.
-function argumentsOf(family Family, f FunctionRow, key String) returns String throws FnError
-	var names = StringArray.create(0)
-	for param in family.params 'names'
-		names.push(param.name.clone())
-	end 'names'
-	var said = StringArray.create(0)
-	for fact in f.familyFacts 'facts'
-		let name = Cut.of(fact, separator: factSeparator).before.clone()
-		if not names.contains(name) then throw FnError.familyParameter(key.clone(), fact: fact.clone(), family: family.name.clone(), params: names.joined(separator: ", "))
-		if said.contains(name) then throw FnError.familyTwice(key.clone(), parameter: name, family: family.name.clone())
-		said.push(name)
-	end 'facts'
-	var text = ""
-	for param in family.params 'params'
-		let expression = try expressionOf(param, f: f, key: key, family: family.name)
-		text = "{text}, {param.name}: {expression}"
-	end 'params'
-	return text
-end 'argumentsOf'
-
-// expressionOf is the expression of the word the row's fact of the parameter says.
-function expressionOf(param FamilyParam, f FunctionRow, key String, family String) returns String throws FnError
-	for fact in f.familyFacts 'facts'
-		let cut = Cut.of(fact, separator: factSeparator)
-		if cut.before != param.name then continue 'facts'
-		let value = cut.rest()
-		for (i, choice) in param.choices.enumerated() 'choices'
-			if choice == value then return (try param.expressions.get(i as Count) otherwise panic("builtin: a word of a parameter has no expression")).clone()
-		end 'choices'
-		throw FnError.familyValue(key.clone(), parameter: param.name.clone(), value: value, family: family.clone(), choices: param.choices.joined(separator: wordSeparator))
-	end 'facts'
-	throw FnError.familyMissing(key.clone(), family: family.clone(), parameter: param.name.clone(), choices: param.choices.joined(separator: wordSeparator))
-end 'expressionOf'
+// lowerNaming is how a refusal names the fact of a function row that names its family.
+let lowerNaming = "Lower"
 
 // The facts of the parameter access, which a family whose rows are a row that can fail and its twin takes: the handler
 // leaves out the failure exit for proven, so loading holds the word to the twins.
