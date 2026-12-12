@@ -1028,9 +1028,13 @@ function commandAck(options, given) {
   const id = required(options, 'as');
   const ids = given.flatMap(arg => String(arg).split(ACK_SEPARATOR)).filter(Boolean);
   if (ids.length === 0) fail('ack needs the ids of the messages read');
+  const boxes = mailboxes(id);
+  const own = new Set(boxes.flatMap(box => mailboxComments(box)).map(comment => String(comment.id)));
+  const foreign = ids.filter(comment => !own.has(comment));
+  if (foreign.length > 0) fail(`ack: ${foreign.join(', ')} not in ${id}'s mailbox; a sender never acks its own message`);
   for (const comment of ids) api('POST', `repos/${repo()}/issues/comments/${comment}/reactions`, { repeat: REPEAT.safe, body: { content: READ_REACTION } });
   const acked = new Set(ids.map(String));
-  for (const box of mailboxes(id)) advanceWatermark(box, acked);
+  for (const box of boxes) advanceWatermark(box, acked);
   console.log(`acknowledged ${ids.length}`);
 }
 
@@ -1144,7 +1148,11 @@ function commandStatus() {
 
 function budgetPlan(fleet = readFleet()) {
   const { issue, heartbeats, histories, usages, names, holds, clouds } = fleet;
-  const { plan, changed } = planBudget({ heartbeats: heartbeats.map(entry => entry.data), histories, usages, names, holds, clouds, now: nowSeconds() });
+  // A heartbeat sent before its task was closed still reads `working`; the task, not the heartbeat, says whether the worker is busy.
+  const open = new Set(openIssues(LABELS.task).map(task => String(task.number)));
+  const current = heartbeats.map(entry => entry.data)
+    .map(data => data.state === STATE.working && data.task !== undefined && !open.has(String(data.task)) ? { ...data, state: STATE.idle } : data);
+  const { plan, changed } = planBudget({ heartbeats: current, histories, usages, names, holds, clouds, now: nowSeconds() });
   for (const { account, comment, history } of changed) upsertComment(issue, comment, 'history', account, history);
   return plan;
 }
