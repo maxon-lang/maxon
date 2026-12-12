@@ -30,10 +30,10 @@ print(t)           // fine — the box drops ONCE, at t's scope exit
 
 ```maxon
 function demo()
-	var t = build(1)   // t owns the box
-	let u = t          // t is MUTABLE, so ownership MOVES to u; t is now moved-from
-	print(u)           // u still usable
-	// print(t)        // ERROR: use of moved value 't'
+	var t = build(1) // t owns the box
+	let u = t // t is MUTABLE, so ownership MOVES to u; t is now moved-from
+	print(u) // u still usable
+// print(t)        // ERROR: use of moved value 't'
 end 'demo'
 ```
 

@@ -1690,7 +1690,7 @@ maxon execute <file|dir> [args] # Compile (or reuse a cached build) and run; arg
 maxon <file>.maxon [args]    # The same, with no word — what a `#!/usr/bin/env maxon` script arrives as
 maxon test [dir]             # Run a PROJECT's unit tests (its *.maxtest files)
 maxon test <file>.maxtest    # Run one test file's tests alone
-maxon fmt [file|dir]         # Re-print sources in canonical layout, in place
+maxon fmt <file|dir>...      # Re-print sources in canonical layout, in place
 maxon init [dir]             # Scaffold a new project
 maxon spec-test              # Run spec fragment tests (the COMPILER's own suite)
 ```

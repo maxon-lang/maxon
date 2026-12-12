@@ -33,7 +33,8 @@ so an agent can't silently construct an invalid value.
 
 ```maxon
 typealias Port = int(0 to 65535)
-let port = 8080 as Port      // 70000 as Port is a compile error
+
+let port = 8080 as Port // 70000 as Port is a compile error
 ```
 
 **No null to forget.** Fallible reads must be resolved explicitly with `try … otherwise`.

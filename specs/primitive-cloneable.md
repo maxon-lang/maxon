@@ -24,7 +24,8 @@ Returns a copy of the primitive value.
 **Example:**
 ```maxon
 let x = 42
-let y = x.clone()   // y is 42
+
+let y = x.clone() // y is 42
 ```
 
 ## Tests

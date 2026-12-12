@@ -112,7 +112,7 @@ function commandEntries() returns CommandEntries
 	entries.push(CommandEntry.make(dupescanCommandName, arguments: "<file|directory>...", summary: "Report duplicated and near-duplicated Maxon code, for a person or an agent to fold into one.", detail: "A directory is walked for `.maxon` and `.maxtest` files; a file a generator writes, `*_gen.*`, is left out. A place is whole statements of the body of one function, method or test (a callable), a run of consecutive whole callables of one file or type, or a whole callable of a family. Two tokens are alike when they are of one kind and, at a called name or a label, written alike, so renamed values, changed literals and inserted, deleted or changed statements still match, and other calls or labels do not. A copy is found where two statements' first 12 tokens are alike within their block; its size counts the statements that start alike, those between them, and edge statements alike to their end, a repeating stretch of statements or of callables counted one period unless a copy outside it writes it word for word. A group is a maximal set of callables every two of which a copy joins, whose copies in each share at least `--min-tokens` tokens; its place there is the first such stretch. Small whole callables written alike token for token are one family. A group is reported when its saving, its size times one less than the count of its places, reaches `--min-tokens`, and groups are ranked by saving. Places that differ in which functions they call are not copies. Each group of copies names its places, the callable each is in, how alike each is to the first, the lines of each that the first has no counterpart of, and the names and literals the copies write differently: the parameters of the function that would replace them.{p}Exit 0 when the scan ran, whatever it found; 1 a path cannot be read, or a file named on the command line does not lex; 2 the command line is wrong.", forTheCompiler: false))
 	entries.push(CommandEntry.make(executeCommandName, arguments: "<file|directory> [args...]", summary: "Compile a program and run it.", detail: "Everything after the path is the PROGRAM's command line and reaches it untouched; its stdin, stdout, stderr and exit code are this command's own, and the build itself says nothing.{p}A first argument ending in `.maxon` selects this command with no word at all, which is what a kernel hands the interpreter for a file whose first line is `#!/usr/bin/env maxon`.", forTheCompiler: false))
 	entries.push(CommandEntry.make(fixCommandName, arguments: "<path>...", summary: "Apply the fix that each diagnostic names, to a fixpoint.", detail: "It fixes a `.maxon` file, a `.maxtest` file of tests (checked with the source of the project it is in, and the only file changed), a project, or the maxon blocks of the tests of spec files.", forTheCompiler: true))
-	entries.push(CommandEntry.make(fmtCommandName, arguments: "<file|directory>...", summary: "Re-print Maxon sources in canonical layout, IN PLACE.", detail: "A DIRECTORY is walked for `.maxon` files, and the Maxon code of `.md` files is laid out too.", forTheCompiler: false))
+	entries.push(CommandEntry.make(fmtCommandName, arguments: "<file|directory>...", summary: "Re-print Maxon sources in canonical layout, IN PLACE.", detail: "A DIRECTORY is walked for `.maxon` and `.maxtest` files, and the Maxon code of `.md` files is laid out too, but for the blocks of a spec case, which are left as written. A file named that is none of those is refused.", forTheCompiler: false))
 	entries.push(CommandEntry.make(fuzzCommandName, arguments: "", summary: "Write random programs, check them and run them under the interpreter.", detail: "A program is a pure function of its seed, so a failure is reproduced by its seed alone.", forTheCompiler: true))
 	entries.push(CommandEntry.make(helpCommandName, arguments: "[<command>]", summary: "Print this reference: every command's options, or one command's.", detail: "`{programName}` with no arguments prints the short list instead.", forTheCompiler: false))
 	entries.push(CommandEntry.make(initCommandName, arguments: "[<directory>]", summary: "Scaffold a new project: `<directory>.maxproj` and `main.maxon`.", detail: "With no directory it initializes the working directory, and with one it creates that directory. The project is named after the directory: its `.maxproj` file takes that name, and its one target builds `.maxon/<name>`.{p}It never overwrites: if the directory already holds a `.maxproj` file or a `main.maxon`, NOTHING is written and the existing path is named.", forTheCompiler: false))
@@ -332,18 +332,34 @@ function readsEveryWord(command String) returns bool
 	return command != executeCommandName and command != runCommandName and command != debugCommandName and command != monitorCommandName
 end 'readsEveryWord'
 
+// programRunners are the words of the commands whose words after the command's, or after programArgumentsMark, are a program's,
+// in the order of the roster.
+function programRunners() returns Array with String
+	var runners = Words.create(0)
+	for entry in commandEntries() 'entries'
+		if not readsEveryWord(entry.word) then runners.push(entry.word.clone())
+	end 'entries'
+	return runners
+end 'programRunners'
+
+// refusesTakenElsewhere refuses the option or mark for the command when takers, the commands that take it, are some and do not
+// include the command, and is whether it does.
+function refusesTakenElsewhere(option String, takers Array with String, command String) returns bool
+	if takers.count() == 0 or takers.contains(command) then return false
+	printError("error: {option} is taken only by {joinedWords(takers)}; {command} does not take it\nUsage: {programName} {labelOf(command)}\n")
+	return true
+end 'refusesTakenElsewhere'
+
 // refusesCommandLine says, in maxon's words, why the command line of the command is refused before the command runs, and is
-// whether it is: an option that only other commands take, then the first option that no command takes or that is given an empty
-// value, then an empty word. options are the options of the line in their order and words the words after the command's.
+// whether it is: an option that only other commands take, or programArgumentsMark given to a command that runs no program, then
+// the first option that no command takes or that is given an empty value, then an empty word. options are the options of the
+// line in their order and words the words after the command's.
 export function refusesCommandLine(command String, options Array with String, words Array with String) returns bool
 	if command != "" 'command'
 		for option in options 'takenElsewhere'
-			let takers = takersOf(option)
-			if takers.count() > 0 and not takers.contains(command) 'elsewhere'
-				printError("error: {option} is taken only by {joinedWords(takers)}; {command} does not take it\nUsage: {programName} {labelOf(command)}\n")
-				return true
-			end 'elsewhere'
+			if refusesTakenElsewhere(option, takers: takersOf(option), command: command) then return true
 		end 'takenElsewhere'
+		if words.contains(programArgumentsMark) and refusesTakenElsewhere(programArgumentsMark, takers: programRunners(), command: command) then return true
 	end 'command'
 	for option in options 'unknown'
 		if takersOf(option).count() == 0 'unknownOption'

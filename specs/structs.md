@@ -27,9 +27,9 @@ Fields must use `let` (immutable) or `var` (mutable), and can be `export` for ex
 typealias Score = int(i64.min to i64.max)
 
 type Config
-	export let version as Score    // Cannot be changed after initialization, accessible externally
-	export var count as Score      // Can be modified, accessible externally
-	var internal as Score          // Private - only accessible in methods
+	export let version as Score // Cannot be changed after initialization, accessible externally
+	export var count as Score // Can be modified, accessible externally
+	var internal as Score // Private - only accessible in methods
 end 'Config'
 ```
 
@@ -38,6 +38,7 @@ end 'Config'
 Create type instances with literal syntax:
 ```maxon
 let p = Point.create(10, y: 20)
+
 let config = Config.create(1, count: 0)
 ```
 
@@ -49,7 +50,7 @@ A `var` name can be reassigned, and a `let` name cannot:
 ```maxon
 function main() returns ExitCode
 	var p = Point.create(10, y: 20)
-	p.x = 30   // OK: type is mutable, field is var
+	p.x = 30 // OK: type is mutable, field is var
 	return 0
 end 'main'
 ```
@@ -67,7 +68,7 @@ Even on a `var` type, `let` fields cannot be modified:
 ```maxon
 function main() returns ExitCode
 	var c = Config.create(1, count: 0)
-	c.count = 5     // OK: field is var
+	c.count = 5 // OK: field is var
 	// c.version = 2   // ERROR: field is let
 	return 0
 end 'main'

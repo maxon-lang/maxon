@@ -23,9 +23,9 @@ Where `value` is an `int` expression.
 ```maxon
 function main() returns ExitCode
 	let x = 42
-	print("{x}\n")        // Prints: 42
-	print("{10 + 5}\n")   // Prints: 15
-	print("{100}\n")      // Prints: 100
+	print("{x}\n") // Prints: 42
+	print("{10 + 5}\n") // Prints: 15
+	print("{100}\n") // Prints: 100
 	return 0
 end 'main'
 ```

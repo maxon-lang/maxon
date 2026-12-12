@@ -27,7 +27,7 @@ end 'compute'
 
 // Function with no return value (implicit void)
 function perform(param1 type1, param2 type2)
-	// statements
+// statements
 end 'perform'
 
 // Function with discard parameter (unused parameter)
@@ -47,8 +47,8 @@ Use `_` as a parameter name to indicate an unused parameter. This is useful when
 Multiple discard parameters can be declared using names that start with `_`:
 
 ```maxon
-
 typealias ID = int(i64.min to i64.max)
+
 typealias Weight = float(f64.min to f64.max)
 
 function callback(_a ID, _b String, value Weight) returns Weight
@@ -64,7 +64,6 @@ Discard parameters:
 ### Example
 
 ```maxon
-
 typealias Score = int(i64.min to i64.max)
 
 function add(a Score, b Score) returns Score

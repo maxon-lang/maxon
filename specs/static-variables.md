@@ -16,6 +16,7 @@ A top-level binding is a `let`. A module-level `var` and a `static var` do not e
 
 ```maxon
 let LIMIT = 100
+
 export let Greeting = "hello"
 ```
 
@@ -52,9 +53,8 @@ Types can have static fields that are shared across all instances. A static fiel
 typealias Score = int(i64.min to i64.max)
 
 type Counter
-	static let MAX = 100           // Static field
-
-	export var value as Score      // Instance field
+	static let MAX = 100 // Static field
+	export var value as Score // Instance field
 
 	static function create(value Score) returns Self
 		return Self{value: value}
@@ -73,9 +73,9 @@ end 'Counter'
 
 ```maxon
 function main() returns ExitCode
-	var c = Counter.create(10)          // Create instance
-	c.value = 20                        // Access instance field
-	print("{c.value} {Counter.MAX}")    // Access static field
+	var c = Counter.create(10) // Create instance
+	c.value = 20 // Access instance field
+	print("{c.value} {Counter.MAX}") // Access static field
 	return 0
 end 'main'
 ```

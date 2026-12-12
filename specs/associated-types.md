@@ -57,6 +57,7 @@ For interfaces with multiple associated types, list them in order:
 
 ```maxon
 typealias ID = int(i64.min to i64.max)
+
 typealias Weight = float(f64.min to f64.max)
 
 interface Pair uses First, Second
@@ -161,7 +162,8 @@ Methods are called using the method call syntax:
 
 ```maxon
 let p = IntPair.create(10, b: 32)
-let result = p.sum()    // Call sum() method on instance p
+
+let result = p.sum() // Call sum() method on instance p
 ```
 
 ### Error: Missing Type Binding
@@ -226,6 +228,7 @@ If a method's signature doesn't match the resolved associated type:
 
 ```maxon
 typealias ID = int(i64.min to i64.max)
+
 typealias Weight = float(f64.min to f64.max)
 
 interface Producer uses Output

@@ -21,13 +21,16 @@ Calculate the base-2 logarithm of a number.
 
 ```maxon
 let x = 8.0
-let y = Math.log2(x)     // 3.0 (2^3 = 8)
+
+let y = Math.log2(x) // 3.0 (2^3 = 8)
 
 let z = 16.0
-let w = Math.log2(z)     // 4.0 (2^4 = 16)
+
+let w = Math.log2(z) // 4.0 (2^4 = 16)
 
 let a = 1024.0
-let b = Math.log2(a)     // 10.0 (2^10 = 1024)
+
+let b = Math.log2(a) // 10.0 (2^10 = 1024)
 ```
 **Notes:**
 - Non-positive input answers as IEEE 754 defines it (user ruling): `log2(+0.0)` and

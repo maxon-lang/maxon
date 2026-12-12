@@ -47,7 +47,9 @@ Once defined, a function-type alias can be used anywhere a type is expected
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
+
 typealias BinaryOp = function(Integer, Integer) returns Integer
 
 function apply(f UnaryOp, x Integer) returns Integer
@@ -71,8 +73,8 @@ function double(x Score) returns Score
 end 'double'
 
 function main() returns ExitCode
-	let f = double      // f is a function reference
-	return f(21)        // calls double(21), returns 42
+	let f = double // f is a function reference
+	return f(21) // calls double(21), returns 42
 end 'main'
 ```
 ```exitcode
@@ -95,7 +97,7 @@ end 'record'
 
 function main() returns ExitCode
 	let f = record
-	f(1)                 // called as a statement; the result is discarded
+	f(1) // called as a statement; the result is discarded
 	return 0 as ExitCode
 end 'main'
 ```
@@ -110,6 +112,7 @@ Functions can be passed to other functions via a function-type alias:
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias ScoreOp = function(Score) returns Score
 
 function apply(f ScoreOp, x Score) returns Score
@@ -121,7 +124,7 @@ function triple(n Score) returns Score
 end 'triple'
 
 function main() returns ExitCode
-	return apply(triple, x: 10)  // returns 30
+	return apply(triple, x: 10) // returns 30
 end 'main'
 ```
 ```exitcode
@@ -135,6 +138,7 @@ value as a backward one:
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias ScoreOp = function(Score) returns Score
 
 function apply(f ScoreOp, x Score) returns Score
@@ -142,7 +146,7 @@ function apply(f ScoreOp, x Score) returns Score
 end 'apply'
 
 function main() returns ExitCode
-	return apply(triple, x: 10)  // triple is declared below — returns 30
+	return apply(triple, x: 10) // triple is declared below — returns 30
 end 'main'
 
 function triple(n Score) returns Score
@@ -161,6 +165,7 @@ a normal indirect call:
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
+
 typealias UnaryOp = function(Integer) returns Integer
 
 type Handler
@@ -171,7 +176,7 @@ type Handler
 	end 'create'
 
 	function run(x Integer) returns Integer
-		return self.op(x)      // call the field from inside a method
+		return self.op(x) // call the field from inside a method
 	end 'run'
 end 'Handler'
 ```
@@ -195,7 +200,7 @@ typealias Score = int(i64.min to i64.max)
 
 function main() returns ExitCode
 	let f = function(x Score) gives x * 2
-	return f(21)  // returns 42
+	return f(21) // returns 42
 end 'main'
 ```
 ```exitcode
@@ -206,6 +211,7 @@ Closures can be passed directly to higher-order functions:
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias ScoreOp = function(Score) returns Score
 
 function apply(f ScoreOp, x Score) returns Score
@@ -213,7 +219,7 @@ function apply(f ScoreOp, x Score) returns Score
 end 'apply'
 
 function main() returns ExitCode
-	return apply(function(n Score) gives n + 5, x: 10)  // returns 15
+	return apply(function(n Score) gives n + 5, x: 10) // returns 15
 end 'main'
 ```
 ```exitcode

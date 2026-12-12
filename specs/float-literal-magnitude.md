@@ -25,9 +25,11 @@ The magnitudes a literal may name run from the least positive subnormal (~`4.94e
   the exponent field pins at zero and the significand loses one bit per further halving.
 
 ```maxon
-let big = 1.0e300      // finite
-let small = 1.0e-320   // finite, subnormal
-let zero = 1.0e-400    // exactly 0.0, no diagnostic
+let big = 1.0e300 // finite
+
+let small = 1.0e-320 // finite, subnormal
+
+let zero = 1.0e-400 // exactly 0.0, no diagnostic
 ```
 
 The conversion is **correctly rounded for every input**, not merely for short ones. A literal may

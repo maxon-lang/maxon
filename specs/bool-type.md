@@ -15,6 +15,7 @@ The `bool` type stores boolean values - either `true` or `false`.
 
 ```maxon
 let flag = true
+
 let condition = false
 ```
 ### Example

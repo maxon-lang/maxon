@@ -44,7 +44,7 @@ choosing a spelling, rule or message, see how maxon does it, and follow maxon un
   formatter rewrite every program in the new layout, and check:
 
   ```powershell
-  .\tools\gate.ps1 build ; .\maxon-bin\.maxon\maxon.exe fmt tests maxon-bin runtime docs ; .\maxon-bin\.maxon\maxon.exe fmt --check tests maxon-bin runtime docs
+  .\tools\gate.ps1 build ; .\maxon-bin\.maxon\maxon.exe fmt . ; .\maxon-bin\.maxon\maxon.exe fmt --check .
   ```
 
   `fmt` reads the old layout through the lenient lexer, so a rule the lexer enforces (`E2001`) may need its lenient case

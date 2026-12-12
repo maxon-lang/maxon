@@ -54,7 +54,7 @@ function multiply(x Score, y Score) returns Score
 end 'multiply'
 
 function main() returns ExitCode
-	return add(3, b: 4)  // Called from within same file
+	return add(3, b: 4) // Called from within same file
 end 'main'
 ```
 ```exitcode

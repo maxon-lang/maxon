@@ -1,0 +1,293 @@
+// The structure of a Markdown document as the formatter, the rewrites and the spec runner read it: its fenced blocks and, in
+// a spec file (docs/SPECS.md), the cases of its `## Tests` section. It is decided here alone, by the text, so that fmt and
+// the spec runner cannot disagree on which blocks are a case's.
+
+let byteBacktick = 96 as Byte
+
+// maxonFenceTag marks a fenced block as Maxon, and in a case its source; a block with no tag is taken to be Maxon too, and
+// one with any other tag (powershell, an IR listing) is left alone.
+let maxonFenceTag = "maxon"
+
+let proseFenceTag = "text"
+
+let codeFenceLength = 3 as Count
+
+let testsHeading = "## Tests"
+
+let headingPrefix = "## "
+
+let testMarkerPrefix = "<!-- test:"
+
+let commentPrefix = "<!-- "
+
+let commentSuffix = "-->"
+
+// isAsciiSpace is whether c is white space as a Markdown fence tag leaves it out.
+function isAsciiSpace(c Byte) returns bool
+	return c == byteSpace or (c >= byteTab and c <= byteCR)
+end 'isAsciiSpace'
+
+// trimSpaceFrom is where the text from begin until until starts once its leading white space is left out.
+function trimSpaceFrom(text String, begin Count, until Count) returns Count
+	var at = begin
+	while at < until and isAsciiSpace(text.byteAt(at)) 'skip'
+		at = at + 1
+	end 'skip'
+	return at
+end 'trimSpaceFrom'
+
+// trimSpaceUntil is where the text from begin until until ends once its trailing white space is left out.
+function trimSpaceUntil(text String, begin Count, until Count) returns Count
+	var stop = until
+	while stop > begin and isAsciiSpace(text.byteAt(stop - 1)) 'trim'
+		stop = stop - 1
+	end 'trim'
+	return stop
+end 'trimSpaceUntil'
+
+// lineEndAt is where the line that holds offset at ends: the offset of its newline, or the text's length.
+function lineEndAt(text String, at Count) returns Count
+	let length = text.byteLength()
+	var stop = at
+	while stop < length and text.byteAt(stop) != byteNewline 'scan'
+		stop = stop + 1
+	end 'scan'
+	return stop
+end 'lineEndAt'
+
+// lineAfter is where the line after the one that ends at lineEnd starts, or the text's length.
+function lineAfter(text String, lineEnd Count) returns Count
+	if lineEnd < text.byteLength() then return table.successor(lineEnd)
+	return lineEnd
+end 'lineAfter'
+
+// indentEnd is where the line from begin until until starts once the spaces and tabs that indent it are left out.
+function indentEnd(text String, begin Count, until Count) returns Count
+	var at = begin
+	while at < until and (text.byteAt(at) == byteSpace or text.byteAt(at) == byteTab) 'indent'
+		at = at + 1
+	end 'indent'
+	return at
+end 'indentEnd'
+
+// backticksAt is how many backticks the text from at until until starts with.
+function backticksAt(text String, at Count, until Count) returns Count
+	var stop = at
+	while stop < until and text.byteAt(stop) == byteBacktick 'ticks'
+		stop = stop + 1
+	end 'ticks'
+	return try stop - at otherwise panic("a run of backticks ends before it starts")
+end 'backticksAt'
+
+// startsWithAt is whether the line from at until until starts with prefix.
+function startsWithAt(text String, at Count, until Count, prefix String) returns bool
+	let stop = try at + prefix.byteLength() otherwise panic("a line ends past the text")
+	if stop > until then return false
+	return text.sliceBytes(at, endPos: stop) == prefix
+end 'startsWithAt'
+
+// isMaxonTag is whether a fence's tag marks Maxon: it is empty or maxon.
+function isMaxonTag(tag String) returns bool
+	return tag == "" or tag == maxonFenceTag
+end 'isMaxonTag'
+
+// CaseBlockRole is what a fenced block of a spec case is to its test.
+export enum CaseBlockRole
+	// source is the program the test runs: a block tagged maxon, the case's last one when it has several.
+	source
+	// prose is a block with no tag or tagged text: it holds nothing of the test.
+	prose
+	// result is a block with any other tag, which says by its tag what the run must print, exit with or be refused with.
+	result
+end 'CaseBlockRole'
+
+export function caseBlockRole(tag String) returns CaseBlockRole
+	if tag == maxonFenceTag then return CaseBlockRole.source
+	if tag == "" or tag == proseFenceTag then return CaseBlockRole.prose
+	return CaseBlockRole.result
+end 'caseBlockRole'
+
+// FencedBlock is a fenced block of a Markdown document: a fence of three or more backticks after the line's indent, then the
+// block's tag, opens it, and a line of at least as many backticks and nothing else closes it; an unclosed block runs to the
+// end of the document. open is where the opening fence's line starts; begin and until hold the block's text, until being
+// where the closing fence's line starts; after is where the text after that line starts.
+export type FencedBlock
+	export var tag as String
+	export var open as Count
+	export var begin as Count
+	export var until as Count
+	export var after as Count
+	export var closed as bool
+	// inCase is whether the block belongs to a spec case: the runner reads it, and fmt keeps it as written.
+	export var inCase as bool
+
+	// unclosed is the block that a fence tagged tag opens on the line at open, until a closing fence is found.
+	static function unclosed(consumes tag String, open Count, begin Count, length Count, inCase bool) returns FencedBlock
+		return FencedBlock{tag: tag, open: open, begin: begin, until: length, after: length, closed: false, inCase: inCase}
+	end 'unclosed'
+end 'FencedBlock'
+
+export typealias FencedBlocks = Array with FencedBlock
+
+// SpecCase is a case of a spec file: a `<!-- test: name -->` line of the `## Tests` section, with the comment lines and the
+// fenced blocks that follow it up to the next marker or heading. name is the marker's text, line its line counted from 1,
+// next where the line after it starts, comments the text of each comment line, and its blocks are those of the document
+// from firstBlock until untilBlock.
+export type SpecCase
+	export var name as String
+	export var line as Count
+	export var next as Count
+	export var comments as ast.StringList
+	export var firstBlock as Count
+	export var untilBlock as Count
+
+	static function make(consumes name String, line Count, next Count, firstBlock Count) returns SpecCase
+		return SpecCase{name: name, line: line, next: next, comments: ast.StringList.create(0), firstBlock: firstBlock, untilBlock: firstBlock}
+	end 'make'
+end 'SpecCase'
+
+export typealias SpecCases = Array with SpecCase
+
+// MarkdownDocument is the structure of a Markdown document: its fenced blocks in text order, and the spec cases among them.
+export type MarkdownDocument
+	export var blocks as FencedBlocks
+	export var cases as SpecCases
+
+	static function new() returns MarkdownDocument
+		return MarkdownDocument{blocks: FencedBlocks.create(0), cases: SpecCases.create(0)}
+	end 'new'
+
+	// endCase adds the case read, whose blocks are those added since it began.
+	function endCase(mutates self, consumes read SpecCase)
+		var done = read
+		done.untilBlock = self.blocks.count()
+		self.cases.push(done)
+	end 'endCase'
+end 'MarkdownDocument'
+
+// commentText is what a comment line holds from begin until until, after its key: the text up to the closing `-->`, trimmed.
+function commentText(text String, begin Count, until Count) returns String
+	var finish = trimSpaceUntil(text, begin: begin, until: until)
+	let suffixAt = try finish - commentSuffix.byteLength() otherwise begin
+	if suffixAt >= begin and text.sliceBytes(suffixAt, endPos: finish) == commentSuffix then finish = suffixAt
+	let first = trimSpaceFrom(text, begin: begin, until: finish)
+	return text.sliceBytes(first, endPos: trimSpaceUntil(text, begin: first, until: finish)).clone()
+end 'commentText'
+
+// scanDocument reads the structure of a Markdown document. A heading or a comment line counts only outside a fenced block
+// and at the start of its line; a heading ends the case before it, and only what follows the `## Tests` heading holds cases.
+export function scanDocument(text String) returns MarkdownDocument
+	var doc = MarkdownDocument.new()
+	let length = text.byteLength()
+	var inTests = false
+	var inCase = false
+	var current = SpecCase.make("", line: 0, next: 0, firstBlock: 0)
+	var lineNumber = 1 as Count
+	var at = 0 as Count
+	while at < length 'lines'
+		let lineEnd = lineEndAt(text, at: at)
+		let next = lineAfter(text, lineEnd: lineEnd)
+		let contentEnd = trimSpaceUntil(text, begin: at, until: lineEnd)
+		let first = indentEnd(text, begin: at, until: contentEnd)
+		let ticks = backticksAt(text, at: first, until: contentEnd)
+		if ticks >= codeFenceLength 'fence'
+			let tagBegin = trimSpaceFrom(text, begin: try first + ticks otherwise panic("a fence ends past its line"), until: contentEnd)
+			var block = FencedBlock.unclosed(text.sliceBytes(tagBegin, endPos: contentEnd).clone(), open: at, begin: next, length: length, inCase: inCase)
+			at = next
+			lineNumber = table.successor(lineNumber)
+			while at < length 'body'
+				let bodyEnd = lineEndAt(text, at: at)
+				let bodyNext = lineAfter(text, lineEnd: bodyEnd)
+				let bodyContentEnd = trimSpaceUntil(text, begin: at, until: bodyEnd)
+				let bodyFirst = indentEnd(text, begin: at, until: bodyContentEnd)
+				let closing = backticksAt(text, at: bodyFirst, until: bodyContentEnd)
+				lineNumber = table.successor(lineNumber)
+				if closing >= ticks and bodyContentEnd == (try bodyFirst + closing otherwise panic("a fence ends past its line")) 'close'
+					block.until = at
+					block.after = bodyNext
+					block.closed = true
+					at = bodyNext
+					break 'body'
+				end 'close'
+				at = bodyNext
+			end 'body'
+			doc.blocks.push(block)
+			continue 'lines'
+		end 'fence'
+		if startsWithAt(text, at: at, until: contentEnd, prefix: headingPrefix) 'heading'
+			if text.sliceBytes(at, endPos: contentEnd) == testsHeading then inTests = true
+			if inCase then doc.endCase(exchange(current, value: SpecCase.make("", line: 0, next: 0, firstBlock: 0)))
+			inCase = false
+		end 'heading' else if inTests and startsWithAt(text, at: at, until: contentEnd, prefix: testMarkerPrefix) 'marker'
+			if inCase then doc.endCase(exchange(current, value: SpecCase.make("", line: 0, next: 0, firstBlock: 0)))
+			let nameBegin = at + testMarkerPrefix.byteLength()
+			current = SpecCase.make(commentText(text, begin: nameBegin, until: contentEnd), line: lineNumber, next: next, firstBlock: doc.blocks.count())
+			inCase = true
+		end 'marker' else if inCase and startsWithAt(text, at: at, until: contentEnd, prefix: commentPrefix) 'comment'
+			let commentBegin = at + commentPrefix.byteLength()
+			current.comments.push(commentText(text, begin: commentBegin, until: contentEnd))
+		end 'comment'
+		at = next
+		lineNumber = table.successor(lineNumber)
+	end 'lines'
+	if inCase then doc.endCase(current)
+	return doc
+end 'scanDocument'
+
+// CodeRange is a range of a Markdown document that holds Maxon: a fenced block, whose text is a file of its own, or with
+// block unset an inline code span, which is part of one line.
+type CodeRange
+	var span as Span
+	var block as bool
+
+	static function make(begin Count, until Count, block bool) returns CodeRange
+		return CodeRange{span: Span.make(begin, until: until), block: block}
+	end 'make'
+end 'CodeRange'
+
+typealias CodeRanges = Array with CodeRange
+
+// indexOfByte is the offset of the first c from at until until, or until when there is none.
+function indexOfByte(text String, c Byte, at Count, until Count) returns Count
+	var stop = at
+	while stop < until and text.byteAt(stop) != c 'scan'
+		stop = stop + 1
+	end 'scan'
+	return stop
+end 'indexOfByte'
+
+// scanSpans adds to ranges each non-empty inline code span of the line from begin until until.
+function scanSpans(text String, begin Count, until Count, mutates ranges CodeRanges)
+	var at = begin
+	while at < until 'spans'
+		let open = indexOfByte(text, c: byteBacktick, at: at, until: until)
+		if open == until then return
+		let spanBegin = table.successor(open)
+		let close = indexOfByte(text, c: byteBacktick, at: spanBegin, until: until)
+		if close == until then return
+		if close > spanBegin then ranges.push(CodeRange.make(spanBegin, until: close, block: false))
+		at = table.successor(close)
+	end 'spans'
+end 'scanSpans'
+
+// scanMarkdown finds the Maxon in a Markdown document, in text order: the text of each fenced block that is tagged maxon
+// or not tagged, and with spans the inline code spans of the lines outside the blocks too, as offsets into the text.
+function scanMarkdown(text String, spans bool) returns CodeRanges
+	let doc = scanDocument(text)
+	var found = CodeRanges.create(0)
+	let length = text.byteLength()
+	var next = 0 as Count
+	var at = 0 as Count
+	while at < length 'lines'
+		if next < doc.blocks.count() and doc.blocks.get(next).open == at 'block'
+			if isMaxonTag(doc.blocks.get(next).tag) then found.push(CodeRange.make(doc.blocks.get(next).begin, until: doc.blocks.get(next).until, block: true))
+			at = doc.blocks.get(next).after
+			next = table.successor(next)
+			continue 'lines'
+		end 'block'
+		let lineEnd = lineEndAt(text, at: at)
+		if spans then scanSpans(text, begin: at, until: lineEnd, ranges: found)
+		at = lineAfter(text, lineEnd: lineEnd)
+	end 'lines'
+	return found
+end 'scanMarkdown'

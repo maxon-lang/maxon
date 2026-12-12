@@ -1,0 +1,27 @@
+let WalkCaseDirName = "cli-fmt-of-a-directory-formats-every-source-below-it"
+
+let WalkGitHead = "ref: refs/heads/main\n"
+
+let WalkFormattedSummary = "5 files formatted, 0 left alone because they do not parse, 0 skipped because they test the layout rules\n"
+
+let WalkCleanSummary = "0 files formatted, 0 left alone because they do not parse, 0 skipped because they test the layout rules\n"
+
+function walkSource(name String) returns String
+	return "let    {name}=1\n"
+end 'walkSource'
+
+function walkFormatted(name String) returns String
+	return "let {name} = 1\n"
+end 'walkFormatted'
+
+test 'fmt of a directory formats every source below it, in order, and leaves the git directory alone'
+	let root = harness.freshOutsideCheckoutDir(WalkCaseDirName)
+	let tree = harness.stagingDir("{root.join("tree")}")
+	harness.stageTree(tree, files: [harness.TreeFile.make("Z.maxon", content: walkSource("z")), harness.TreeFile.make("A.maxon", content: walkSource("a")), harness.TreeFile.make("beta/deep/D.maxon", content: walkSource("d")), harness.TreeFile.make("beta/C.maxon", content: walkSource("c")), harness.TreeFile.make("alpha/B.maxon", content: walkSource("b")), harness.TreeFile.make(".git/HEAD", content: WalkGitHead)])
+	let ran = harness.spawnCompiler(["fmt", "."], staged: tree)
+	let formatted = [harness.TreeFile.make("A.maxon", content: walkFormatted("a")), harness.TreeFile.make("Z.maxon", content: walkFormatted("z")), harness.TreeFile.make("alpha/B.maxon", content: walkFormatted("b")), harness.TreeFile.make("beta/C.maxon", content: walkFormatted("c")), harness.TreeFile.make("beta/deep/D.maxon", content: walkFormatted("d")), harness.TreeFile.make(".git/HEAD", content: WalkGitHead)]
+	harness.expectRun(ran, staged: tree, exitCode: 0, stdout: "formatted  A.maxon\nformatted  Z.maxon\nformatted  alpha/B.maxon\nformatted  beta/C.maxon\nformatted  beta/deep/D.maxon\n{WalkFormattedSummary}", stderr: "", tree: formatted, what: "`maxon fmt .` of a tree of five sources")
+	let again = harness.spawnCompiler(["fmt", "."], staged: tree)
+	harness.expectRun(again, staged: tree, exitCode: 0, stdout: WalkCleanSummary, stderr: "", tree: formatted, what: "the second `maxon fmt .` of a tree of five sources")
+	harness.discardStagedDir(root)
+end 'fmt of a directory formats every source below it, in order, and leaves the git directory alone'

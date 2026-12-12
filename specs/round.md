@@ -21,13 +21,15 @@ Round a floating-point number to the nearest integer.
 
 ```maxon
 let x = 3.5
-let y = round(x)     // 4.0 (rounds to nearest)
+
+let y = round(x) // 4.0 (rounds to nearest)
 
 let z = 2.4
-let w = round(z)     // 2.0
+
+let w = round(z) // 2.0
 
 // To get an int result:
-let i = trunc(round(x))   // 4
+let i = trunc(round(x)) // 4
 ```
 **Notes:**
 - Rounds to the nearest integer

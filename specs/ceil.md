@@ -21,13 +21,15 @@ Round a floating-point number up to the nearest integer (toward positive infinit
 
 ```maxon
 let x = 3.1
-let y = ceil(x)      // 4.0
+
+let y = ceil(x) // 4.0
 
 let neg = -3.9
-let z = ceil(neg)    // -3.0 (rounds up toward positive infinity)
+
+let z = ceil(neg) // -3.0 (rounds up toward positive infinity)
 
 // To get an int result:
-let i = trunc(ceil(x))   // 4
+let i = trunc(ceil(x)) // 4
 ```
 **Notes:**
 - Always rounds toward positive infinity

@@ -27,7 +27,9 @@ A slice of a slice creates a new slice that still references the original parent
 
 ```maxon
 let s = "hello world"
-let first = s.slice(0, endIndex: 5)    // "hello" - parent is s's buffer
+
+let first = s.slice(0, endIndex: 5) // "hello" - parent is s's buffer
+
 let nested = first.slice(0, endIndex: 3) // "hel" - parent is STILL s's buffer
 ```
 

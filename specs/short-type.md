@@ -14,8 +14,9 @@ Ranged integer types whose range fits in 16 bits automatically use 2-byte storag
 This happens automatically via the ranged typealias system:
 
 ```maxon
-typealias Pixel = int(0 to 65535)     // stored as u16 (2 bytes)
-typealias Offset = int(-32768 to 32767)  // stored as i16 (2 bytes)
+typealias Pixel = int(0 to 65535) // stored as u16 (2 bytes)
+
+typealias Offset = int(-32768 to 32767) // stored as i16 (2 bytes)
 ```
 
 Values in 16-bit storage are zero-extended (unsigned) or sign-extended (signed) to 32-bit registers when loaded.

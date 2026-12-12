@@ -375,7 +375,7 @@ group that held a changed file's place before the change. A run without them (th
 its red is fixed forward, and a landing runs what no later run can fix forward and the change's own cases. It is no list of steps of
 its own: `ruleOf` in `tools/gate/check/focused.maxon` gives each step of the gate's lists, and each of its six case steps, a rule by
 its name (always, by path, or none: CI's), and a test holds every rule to a step that exists. Always: the compiler from the seed,
-`envrun`, `fmt --check maxon-bin runtime tests stdlib docs`, the programs of `tools/` and `tools/scripts`, `examples` and `bench`, `rewrite --single-line-if --check maxon-bin runtime stdlib`, the case steps
+`envrun`, `fmt --check .` (every Maxon file and Markdown document of the checkout but the directories a `.maxonignore` leaves out), `rewrite --single-line-if --check maxon-bin runtime stdlib`, the case steps
 and the proof that the compiler reproduces itself (C2 and C3 are the same bytes), which is the floor for a change of the compiler, its
 runtime or its library: C2 is built by the changed back end, linked with the changed runtime, and builds C3.
 
@@ -4810,13 +4810,15 @@ differs from Maxon" in the same change. A change to the syntax touches many prog
   expects a diagnostic writes the ends too, leaving the errors it expects (`Kept`). The same findings are what `E3919`
   reports.
 - **`maxon fmt [--check] <path>...`** is the tool for a layout change (a rule about spaces, indentation, blank
-  lines or comments): change the rule in the parser or the grammar, run `maxon fmt maxon-bin runtime tests docs README.md`,
-  then check. It rewrites every `.maxon` file under the paths, and the fenced blocks of `.md` files that are tagged
-  `maxon` or not tagged and parse as whole programs; other blocks, code spans and prose are left alone. `fmt --check`
+  lines or comments): change the rule in the parser or the grammar, run `maxon fmt .` from the checkout's root, then check.
+  It rewrites every `.maxon` file under the paths, and the fenced blocks of `.md` files that are tagged `maxon` or not
+  tagged, parse as whole programs and belong to no spec case ("Documentation Examples" in SPECS.md); a case's blocks, other
+  blocks, code spans and prose are left alone. `fmt --check`
   writes nothing and exits 1 listing the files that are not in the layout. Over a directory it skips a file that
   contains `// expect-error: E2001` or `// expect-error: E2010`: those tests are laid out wrongly on purpose, and a
   formatter would put them right. A file that does not parse is reported and left alone (over a directory, a corpus
-  holds such files on purpose; a file named on the command line that does not parse is an error and exits 1).
+  holds such files on purpose; a file named on the command line that does not parse is an error and exits 1), and a named file of another kind
+  than `.maxon`, `.maxtest` or `.md` is refused (`E1909`).
 - **`maxon qualify <dir>...`** qualifies, in each project, every bare name of another module's declaration, as a
   program must write it: it resolves each module and writes the module's path (`export` for the root's) before each
   name that the module, the standard library and its scopes do not declare and another module does. The name is taken

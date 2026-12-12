@@ -17,56 +17,89 @@ function expectsLayoutError(text String) returns bool
 	return false
 end 'expectsLayoutError'
 
-function isSourcePath(path String) returns bool
-	return project.isSourceFile(path) or path.endsWith(project.markdownExtension)
-end 'isSourcePath'
+// SourceKinds are the files that a command walking its paths reads.
+enum SourceKinds
+	// Maxon sources, files of tests and Markdown documents: fmt and rewrite --single-line-if.
+	laidOut
+	// Maxon sources and files of tests, less those a generator writes: dupescan.
+	code
+	// Maxon sources and files of tests: dupescan --include-generated.
+	codeWithGenerated
+end 'SourceKinds'
 
-// withoutCurrentDirectory is a path that a listing of the current directory gave, without the leading
-// separator-terminated dot that names the directory.
-function withoutCurrentDirectory(path String) returns borrowed String
-	if path.byteLength() > 2 and path.byteAt(0 as Count) == dotByte and FilePath.isSeparator(path.byteAt(1 as Count)) 'current'
-		return path.sliceBytes(2 as Count, endPos: path.byteLength())
-	end 'current'
-	return path
-end 'withoutCurrentDirectory'
+function readsFile(kinds SourceKinds, path String) returns bool
+	return match kinds 'kinds'
+		laidOut gives project.isSourceFile(path) or path.endsWith(project.markdownExtension)
+		code gives project.isSourceFile(path) and not project.isGeneratedFile(path)
+		codeWithGenerated gives project.isSourceFile(path)
+	end 'kinds'
+end 'readsFile'
 
-// collectSourceFiles adds to files the .maxon, .maxtest and .md files at path, a file or a directory to search, less those of a
-// directory below it that discovery leaves out of a program: one of a left-out name, or one that holds the ignore marker. A
-// directory that cannot be listed, or a place reached a second time, is refused in errs.
-function collectSourceFiles(path String, mutates files ast.StringList, mutates errs diag.ErrorList)
+// readKindsText names the kinds in the refusal of a file named that is none of them.
+function readKindsText(kinds SourceKinds) returns String
+	return match kinds 'kinds'
+		laidOut gives "a Maxon source (.maxon), a file of tests (.maxtest) or a Markdown document (.md)"
+		code or
+		codeWithGenerated gives "a Maxon source (.maxon) or a file of tests (.maxtest)"
+	end 'kinds'
+end 'readKindsText'
+
+// collectSourceFiles adds to files the files of the kinds at path, a file or a directory to search, less those of a directory
+// below it that discovery leaves out of a program: one of a left-out name, or one that holds the ignore marker. A file named as
+// path that is none of the kinds, a directory that cannot be listed, or a place reached a second time, is refused in errs.
+function collectSourceFiles(path String, kinds SourceKinds, mutates files ast.StringList, mutates errs diag.ErrorList)
 	if not project.isDirectoryPath(path) 'file'
-		if isSourcePath(path) then files.push(path.clone())
+		if readsFile(kinds, path: path) 'read'
+			files.push(path.clone())
+		end 'read' else if readsFile(SourceKinds.codeWithGenerated, path: path) 'generated'
+			diag.pushLocatedError(errs, code: diag.errNamedFileNotSource, message: diag.namedGeneratedFile(path, flag: commandline.includeGeneratedFlag), file: path.clone(), line: 1 as Count, col: 1 as Count)
+		end 'generated' else 'other'
+			diag.pushLocatedError(errs, code: diag.errNamedFileNotSource, message: diag.namedFileNotSource(path, kinds: readKindsText(kinds)), file: path.clone(), line: 1 as Count, col: 1 as Count)
+		end 'other'
 		return
 	end 'file'
 	var walk = project.Walk.new()
 	for file in project.formattedFilesUnder(path, walk: walk, errs: errs) 'walked'
-		files.push(withoutCurrentDirectory(file).clone())
+		if readsFile(kinds, path: file) then files.push(project.shownPath(file).clone())
 	end 'walked'
 end 'collectSourceFiles'
 
-// isReadable is whether path names a directory, or a file that can be read.
-function isReadable(path String) returns bool
-	if project.isDirectoryPath(path) then return true
-	return match consumes project.readTextFile(path) 'read'
+// refusesUnreadable reports path, a path of the command line, when it names neither a directory nor a file that can be read,
+// and is whether it does.
+function refusesUnreadable(path String) returns bool
+	if project.isDirectoryPath(path) then return false
+	let readable = match consumes project.readTextFile(path) 'read'
 		some(text) gives true
 		none gives false
 	end 'read'
-end 'isReadable'
+	if readable then return false
+	var errs = diag.ErrorList.create(0)
+	project.pushUnreadableSource(errs, path: path)
+	_ = report(errs)
+	return true
+end 'refusesUnreadable'
 
-// collectSourceFilesOf adds to files the .maxon and .md files at paths, each a file or a directory to search, sorted by path. It
-// says which path cannot be read and gives false when one cannot.
-function collectSourceFilesOf(paths ast.StringList, mutates files ast.StringList) returns bool
-	for i in 0 upto paths.count() 'roots'
-		if not isReadable(paths.get(i)) 'unreadable'
-			printError("cannot read {paths.get(i)}\n")
-			return false
-		end 'unreadable'
+// collectSourceFilesOf adds to files the files of the kinds at paths, each a file or a directory to search, sorted by
+// path. Paths may overlap (`. sub`), and a file is added once, under the spelling found first. It reports a path that cannot be
+// read or walked and gives false when one cannot.
+function collectSourceFilesOf(paths ast.StringList, kinds SourceKinds, mutates files ast.StringList) returns bool
+	var places as table.StringMap with Count
+	places = table.StringMap.new()
+	for path in paths 'roots'
+		if refusesUnreadable(path) then return false
+		var found = ast.StringList.create(0)
 		var errs = diag.ErrorList.create(0)
-		collectSourceFiles(paths.get(i), files: files, errs: errs)
+		collectSourceFiles(path, kinds: kinds, files: found, errs: errs)
 		if errs.count() > 0 'unlisted'
 			_ = report(errs)
 			return false
 		end 'unlisted'
+		for file in found 'files'
+			let place = project.absolutePath(file)
+			if places.has(place) then continue 'files'
+			places.insert(place, value: 0 as Count)
+			files.push(file.clone())
+		end 'files'
 	end 'roots'
 	files.sort()
 	return true
@@ -125,7 +158,7 @@ end 'formatCommand'
 // error.
 function formatFiles(paths ast.StringList, check bool) returns ExitCode
 	var files = ast.StringList.create(0)
-	if not collectSourceFilesOf(paths, files: files) then return diagnosticsExitCode
+	if not collectSourceFilesOf(paths, kinds: SourceKinds.laidOut, files: files) then return diagnosticsExitCode
 	var changed = 0 as Count
 	var refused = 0 as Count
 	var layoutTests = 0 as Count
@@ -169,7 +202,7 @@ function formatFiles(paths ast.StringList, check bool) returns ExitCode
 	end 'files'
 	var verb = "formatted"
 	if check then verb = "not formatted"
-	print("{changed} files {verb}, {refused} left alone because they do not parse, {layoutTests} skipped because they test the layout rules\n")
+	print("{counted(changed, one: "file", many: "files")} {verb}, {refused} left alone because they do not parse, {layoutTests} skipped because they test the layout rules\n")
 	if failed or (check and changed > 0) then return diagnosticsExitCode
 	return 0
 end 'formatFiles'

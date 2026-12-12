@@ -74,21 +74,15 @@ function refuseDupescanValue(arg String, wanted String) returns ExitCode
 	return usageExitCode
 end 'refuseDupescanValue'
 
-// isScannedPath is whether the scan reads the file: Maxon source, and a generator's output only when asked for.
-function isScannedPath(path String, includeGenerated bool) returns bool
-	if not project.isSourceFile(path) then return false
-	return includeGenerated or not project.isGeneratedFile(path)
-end 'isScannedPath'
-
 // dupescanPaths scans the files under the paths and prints the groups found. A file that does not lex is reported and
 // left out when a directory holds it, since a corpus holds programs refused on purpose, and is an error when it was named.
 function dupescanPaths(flags DupescanFlags) returns ExitCode
 	var found = ast.StringList.create(0)
-	if not collectSourceFilesOf(flags.paths, files: found) then return diagnosticsExitCode
+	let kinds = SourceKinds.codeWithGenerated if flags.includeGenerated else SourceKinds.code
+	if not collectSourceFilesOf(flags.paths, kinds: kinds, files: found) then return diagnosticsExitCode
 	var corpus = dupescan.Corpus.new()
 	var failed = false
 	for path in found 'files'
-		if not isScannedPath(path, includeGenerated: flags.includeGenerated) then continue 'files'
 		let text = try File.readText(try FilePath.from(path) otherwise panic("dupescan: {path} is not a path")) otherwise panic("dupescan: cannot read {path}")
 		let skippedBefore = corpus.skipped.count()
 		corpus.add(path, text: text)
@@ -129,7 +123,7 @@ function dupescanText(corpus dupescan.Corpus, groups dupescan.Groups) returns St
 			out = "{out}{detailIndent}{group.substitutions.get(s).texts.joined(separator: textSeparator)}\n"
 		end 'substitutions'
 	end 'groups'
-	return "{out}\n{groups.count()} groups of duplicated code in {corpus.files.count()} files, {corpus.skipped.count()} skipped because they do not lex\n"
+	return "{out}\n{counted(groups.count(), one: "group", many: "groups")} of duplicated code in {counted(corpus.files.count(), one: "file", many: "files")}, {corpus.skipped.count()} skipped because they do not lex\n"
 end 'dupescanText'
 
 function placeLabel(corpus dupescan.Corpus, place dupescan.Place) returns String

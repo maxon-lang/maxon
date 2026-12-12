@@ -173,12 +173,12 @@ typealias Score = int(i64.min to i64.max)
 
 function grade(score Score) returns Score
 	match score 'innerGrade'
-		90 to 100 then return 65  // 'A'
-		80 upto 90 then return 66   // 'B'
-		70 upto 80 then return 67   // 'C'
-		60 upto 70 then return 68   // 'D'
-		0 upto 60 then return 70    // 'F'
-		default then return 63   // '?'
+		90 to 100 then return 65 // 'A'
+		80 upto 90 then return 66 // 'B'
+		70 upto 80 then return 67 // 'C'
+		60 upto 70 then return 68 // 'D'
+		0 upto 60 then return 70 // 'F'
+		default then return 63 // '?'
 	end 'innerGrade'
 end 'grade'
 
@@ -201,10 +201,10 @@ typealias Score = int(i64.min to i64.max)
 
 function charType(c Character) returns Score
 	match c 'classify'
-		'a' to 'z' then return 1  // lowercase
-		'A' to 'Z' then return 2  // uppercase
-		'0' to '9' then return 3  // digit
-		default then return 0    // other
+		'a' to 'z' then return 1 // lowercase
+		'A' to 'Z' then return 2 // uppercase
+		'0' to '9' then return 3 // digit
+		default then return 0 // other
 	end 'classify'
 end 'charType'
 
@@ -223,9 +223,9 @@ typealias Score = int(i64.min to i64.max)
 
 function classify(age Score) returns Score
 	match age 'category'
-		min upto 0 then return 0       // invalid (negative)
-		0 upto 18 then return 1     // minor
-		18 to max then return 2       // adult
+		min upto 0 then return 0 // invalid (negative)
+		0 upto 18 then return 1 // minor
+		18 to max then return 2 // adult
 		default then return 0
 	end 'category'
 end 'classify'
@@ -244,10 +244,10 @@ end 'main'
 function main() returns ExitCode
 	let temp = 25
 	let category = match temp 'weather'
-		min upto 0 gives 1      // freezing
-		0 upto 15 gives 2    // cold
-		15 upto 25 gives 3   // mild
-		25 to max gives 4      // warm
+		min upto 0 gives 1 // freezing
+		0 upto 15 gives 2 // cold
+		15 upto 25 gives 3 // mild
+		25 to max gives 4 // warm
 		default gives 0
 	end 'weather'
 	return category

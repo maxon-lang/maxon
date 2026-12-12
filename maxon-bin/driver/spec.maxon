@@ -4,16 +4,6 @@
 
 let specExtension = ".md"
 
-let testsHeading = "## Tests"
-
-let headingPrefix = "## "
-
-let testMarkerPrefix = "<!-- test:"
-
-let commentPrefix = "<!-- "
-
-let commentSuffix = "-->"
-
 let skipKey = "skip"
 
 // A test that the conversion's rows name as run by hand has a `<!-- manual: reason -->` line (skips.tsv, the manual rows), which a
@@ -33,8 +23,6 @@ let positionsKey = "positions"
 
 let positionsMoved = "moved"
 
-let fenceMark = "```"
-
 // frontMatterFence opens a spec file's front matter on its first line and closes it, and featureKey names the feature the file
 // specifies there.
 let frontMatterFence = "---"
@@ -42,8 +30,6 @@ let frontMatterFence = "---"
 let featureKey = "feature"
 
 let frontMatterSeparator = ":"
-
-let sourceFence = "maxon"
 
 let exitFence = "exitcode"
 
@@ -58,8 +44,6 @@ let errorLinePrefix = "error "
 
 // The length of a diagnostic code such as E3102.
 let diagnosticCodeWidth = 5 as Count
-
-let proseFences = "text"
 
 let traceFences = "-trace"
 
@@ -120,12 +104,6 @@ let droppedPrefix = "DROPPED"
 
 // The value that a member of a set has in the map that holds the set.
 let setMember = 1 as Count
-
-let backtickByte = 96 as Byte
-
-let hashByte = 35 as Byte
-
-let angleByte = 60 as Byte
 
 let colonByte = 58 as Byte
 
@@ -331,6 +309,13 @@ type SpecTest
 		return SpecTest{name: name, line: 0, markerEnd: 0, skips: ast.StringList.create(0), directives: ast.StringList.create(0), positionsMoved: false, manual: false, native: false, longDeadline: false, hasSource: false, sourceStart: 0, sourceFinish: 0, fences: SpecFenceList.create(0), facilities: ast.StringList.create(0)}
 	end 'make'
 
+	function setSource(mutates self, text String, start Count, finish Count)
+		self.hasSource = true
+		self.sourceStart = start
+		self.sourceFinish = finish
+		self.facilities = facilitiesNamed(text.sliceBytes(start, endPos: finish))
+	end 'setSource'
+
 	function fenceAt(at Count) returns borrowed SpecFence
 		return try fences.get(at) otherwise panic("SpecTest.fences: an index past the end")
 	end 'fenceAt'
@@ -342,10 +327,6 @@ typealias SpecTests = Array with SpecTest
 function offsetBy(at Count, by Count) returns Count
 	return try at + by otherwise panic("test: a text longer than memory")
 end 'offsetBy'
-
-function isTrailingSpace(c Byte) returns bool
-	return c == spaceByte or c == tabByte or c == carriageReturnByte
-end 'isTrailingSpace'
 
 // lowerText is text with its ASCII capitals made small.
 function lowerText(text String) returns String
@@ -366,71 +347,25 @@ union SpecParse
 	malformed(line Count, reason String)
 end 'SpecParse'
 
-// parseSpec is the tests of a spec file, or the line and reason a marker is malformed. Only what follows the `## Tests` heading
-// holds tests; a bare or text fence is prose, so a marker quoted in one starts nothing.
+// parseSpec is the tests of a spec file, the cases its document holds (syntax.scanDocument), or the line and reason a
+// marker is malformed.
 function parseSpec(text String) returns SpecParse
+	let doc = syntax.scanDocument(text)
 	var tests = SpecTests.create(0)
-	var current = SpecTest.make("")
-	var reading = false
-	var inTests = false
-	var inFence = false
-	var fenceName = ""
-	var bodyStart = 0 as Count
-	let n = text.byteLength()
-	var lineStart = 0 as Count
-	var lineNumber = 1 as Count
-	while lineStart <= n 'lines'
-		var lineEnd = lineStart
-		while lineEnd < n and text.byteAt(lineEnd) != newlineByte 'scan'
-			lineEnd = offsetBy(lineEnd, by: 1)
-		end 'scan'
-		var contentEnd = lineEnd
-		while contentEnd > lineStart and isTrailingSpace(text.byteAt(contentEnd - 1)) 'trim'
-			contentEnd = contentEnd - 1
-		end 'trim'
-		let isEmpty = contentEnd == lineStart
-		var first = 0 as Byte
-		if not isEmpty then first = text.byteAt(lineStart)
-		if inFence 'fence'
-			if contentEnd == offsetBy(lineStart, by: fenceMark.byteLength()) and matchesAt(text, at: lineStart, needle: fenceMark) 'close'
-				inFence = false
-				if inTests and reading 'keep'
-					var bodyFinish = bodyStart
-					if lineStart > bodyStart then bodyFinish = lineStart - 1
-					addFence(current, name: fenceName, start: bodyStart, finish: bodyFinish)
-					if fenceName == sourceFence 'source'
-						current.facilities = facilitiesNamed(text.sliceBytes(bodyStart, endPos: bodyFinish))
-					end 'source'
-				end 'keep'
-			end 'close'
-		end 'fence' else if first == backtickByte and matchesAt(text, at: lineStart, needle: fenceMark) 'open'
-			inFence = true
-			fenceName = trimSpace(text.sliceBytes(offsetBy(lineStart, by: fenceMark.byteLength()), endPos: contentEnd)).clone()
-			bodyStart = offsetBy(lineEnd, by: 1)
-		end 'open' else if first == hashByte and matchesAt(text, at: lineStart, needle: headingPrefix) 'heading'
-			if reading 'ends'
-				tests.push(exchange(current, value: SpecTest.make("")))
-				reading = false
-			end 'ends'
-			if text.sliceBytes(lineStart, endPos: contentEnd) == testsHeading then inTests = true
-		end 'heading' else if inTests and first == angleByte and matchesAt(text, at: lineStart, needle: commentPrefix) 'comment'
-			if matchesAt(text, at: lineStart, needle: testMarkerPrefix) 'marker'
-				if reading then tests.push(exchange(current, value: SpecTest.make("")))
-				let name = commentText(text.sliceBytes(offsetBy(lineStart, by: testMarkerPrefix.byteLength()), endPos: contentEnd))
-				let problem = specresults.testNameProblem(name)
-				if problem.isSome() then return SpecParse.malformed(lineNumber, reason: problem.unwrap())
-				current = SpecTest.make(name)
-				current.markerEnd = minCount(offsetBy(lineEnd, by: 1), b: n)
-				current.line = lineNumber
-				reading = true
-			end 'marker' else if reading 'directive'
-				addComment(current, line: text.sliceBytes(offsetBy(lineStart, by: commentPrefix.byteLength()), endPos: contentEnd))
-			end 'directive'
-		end 'comment'
-		lineStart = offsetBy(lineEnd, by: 1)
-		lineNumber = offsetBy(lineNumber, by: 1)
-	end 'lines'
-	if reading then tests.push(current)
+	for c in doc.cases 'cases'
+		let problem = specresults.testNameProblem(c.name)
+		if problem.isSome() then return SpecParse.malformed(c.line, reason: problem.unwrap())
+		var test = SpecTest.make(c.name.clone())
+		test.line = c.line
+		test.markerEnd = c.next
+		for comment in c.comments 'comments'
+			addComment(test, text: comment)
+		end 'comments'
+		for b in c.firstBlock upto c.untilBlock 'blocks'
+			addFence(test, text: text, block: try doc.blocks.get(b) otherwise panic("spec: a case holds a block past the document's"))
+		end 'blocks'
+		tests.push(test)
+	end 'cases'
 	return SpecParse.ok(tests)
 end 'parseSpec'
 
@@ -505,16 +440,6 @@ union SpecFileLoad
 	refused(reason String)
 end 'SpecFileLoad'
 
-// commentText is what a comment line holds after its key: the text up to the closing `-->`, trimmed.
-function commentText(rest String) returns String
-	var finish = rest.byteLength()
-	let suffix = commentSuffix.byteLength()
-	if finish >= suffix and rest.sliceBytes(finish - suffix, endPos: finish) == commentSuffix 'closed'
-		finish = finish - suffix
-	end 'closed'
-	return trimSpace(rest.sliceBytes(0, endPos: finish)).clone()
-end 'commentText'
-
 // facilitiesNamed are the types of ast.facilityTypes that a source names as a whole word.
 function facilitiesNamed(source String) returns ast.StringList
 	let names = ast.facilityTypes()
@@ -544,25 +469,25 @@ function isWordByte(b Byte) returns bool
 	return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
 end 'isWordByte'
 
-// addFence adds a fenced block that follows a test marker. The source is the one block called maxon; prose fences hold
-// nothing of the test.
-function addFence(mutates test SpecTest, name String, start Count, finish Count)
-	if name == sourceFence 'source'
-		test.hasSource = true
-		test.sourceStart = start
-		test.sourceFinish = finish
-	end 'source' else if name != "" and name != proseFences 'result'
-		test.fences.push(SpecFence.make(name.clone(), start: start, finish: finish))
-	end 'result'
+// addFence adds a block of a test's case, whose text is the block's without the newline that ends it. A block the file
+// never closes holds nothing of the test.
+function addFence(mutates test SpecTest, text String, block syntax.FencedBlock)
+	if not block.closed then return
+	var finish = block.begin
+	if block.until > block.begin then finish = block.until - 1
+	match syntax.caseBlockRole(block.tag) 'role'
+		source then test.setSource(text, start: block.begin, finish: finish)
+		prose then return
+		result then test.fences.push(SpecFence.make(block.tag.clone(), start: block.begin, finish: finish))
+	end 'role'
 end 'addFence'
 
 // addComment adds a comment line between a test marker and its blocks: a skip of the conversion, the mark that the
 // positions of its expectation moved, or a directive.
-function addComment(mutates test SpecTest, line String)
-	let text = commentText(line)
+function addComment(mutates test SpecTest, text String)
 	let split = findText(text, needle: directiveSeparator)
 	if not split.isSome() 'bare'
-		test.directives.push(text)
+		test.directives.push(text.clone())
 		return
 	end 'bare'
 	let at = split.unwrap()
@@ -579,7 +504,7 @@ function addComment(mutates test SpecTest, line String)
 	end 'deadline' else if key == positionsKey and value == positionsMoved 'positions'
 		test.positionsMoved = true
 	end 'positions' else 'directive'
-		test.directives.push(text)
+		test.directives.push(text.clone())
 	end 'directive'
 end 'addComment'
 
@@ -1481,7 +1406,7 @@ function finishSpecs(tally SpecRun) returns ExitCode
 	if tally.options.saves() then writeResults(tally.options.savePath, lines: tally.saved)
 	if tally.options.requirePassed 'required'
 		if tally.lost > 0 'lost'
-			print("{tally.lost} tests of {passedListName} did not pass\n")
+			print("{counted(tally.lost, one: "test", many: "tests")} of {passedListName} did not pass\n")
 			return diagnosticsExitCode
 		end 'lost'
 		return 0
