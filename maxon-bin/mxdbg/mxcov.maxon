@@ -1,0 +1,154 @@
+// The `.mxcov` counter file that a coverage build writes when it ends, maxon's (maxon-bin/Compiler/Coverage/MxcovFormat.maxon),
+// ported with its names and its figures: a 40-byte header, then one little-endian word per coverage point, in the order of
+// the points. The header carries the build id of the code it counts, so a file of another build is refused rather than joined
+// to this build's points. The status is the one field the running program writes (runtime/coverage.maxon, which holds its own
+// copy of the status words and of where the status is).
+
+// MXCOV and three zero bytes, so that the header stays 8-byte aligned.
+let MxcovMagicByte0 = 77 as Byte
+
+let MxcovMagicByte1 = 88 as Byte
+
+let MxcovMagicByte2 = 67 as Byte
+
+let MxcovMagicByte3 = 79 as Byte
+
+let MxcovMagicByte4 = 86 as Byte
+
+// MxcovFormatVersion is maxon's version of what the file means; a reader refuses one it does not know.
+let MxcovFormatVersion = 1 as Count
+
+// MxcovDataExtension is appended to the executable's path with its extension still on: foo.exe -> foo.exe.mxcov.
+let MxcovDataExtension = ".mxcov"
+
+let MxcovOffVersion = 8 as Count
+
+let MxcovOffBuildId = 16 as Count
+
+let MxcovOffPointCount = 24 as Count
+
+// The status is a word alone, since the running program stores a whole word there.
+export let MxcovOffStatus = 32 as Count
+
+let MxcovHeaderSize = 40 as Count
+
+// A counter is a whole word, so a hot line in a long run never wraps into a smaller, believable number.
+let MxcovCounterSize = 8 as Count
+
+// Whether the run that wrote the file reached the exit door by main's return or Process.exit, or ended by a panic or a fault:
+// an aborted file holds every count up to the end and is read as partial. The zeros a build lays down are the aborted status,
+// so a process killed before it dumps leaves no file that claims a finished run.
+export let MxcovStatusCompleted = 1 as Count
+
+export let MxcovStatusAborted = 0 as Count
+
+// covCounterOffset is where the counter of a point is in the image: the one place a point's index becomes a byte offset.
+export function covCounterOffset(index Count) returns Count
+	return try MxcovHeaderSize + index * MxcovCounterSize otherwise panic("mxcov: a counter past memory")
+end 'covCounterOffset'
+
+// mxcovHeader is the header of the image of pointCount points, with no build id and the aborted status.
+export function mxcovHeader(pointCount Count) returns ByteArray
+	var image = mxcovMagic()
+	writeZeros(image, n: try MxcovHeaderSize - image.count() otherwise panic("mxcov: a header shorter than its magic"))
+	patchDword(image, offset: MxcovOffVersion, value: mxdbgWord(MxcovFormatVersion))
+	patchDword(image, offset: MxcovOffPointCount, value: mxdbgWord(pointCount))
+	return image
+end 'mxcovHeader'
+
+// stampMxcovBuildId writes the build id of the code into the header of the image at at, as the sidecar holds it.
+export function stampMxcovBuildId(mutates image ByteArray, at Count, buildId ByteArray)
+	patchBuildId(image, offset: sumOf(at, b: MxcovOffBuildId), buildId: buildId)
+end 'stampMxcovBuildId'
+
+// mxcovPathOf is the path of the counts of the executable at path.
+export function mxcovPathOf(path String) returns String
+	return "{path}{MxcovDataExtension}"
+end 'mxcovPathOf'
+
+let MxcovMagicBytes = 8 as Count
+
+function mxcovMagic() returns ByteArray
+	var magic = ByteArray.create(0)
+	magic.push(MxcovMagicByte0)
+	magic.push(MxcovMagicByte1)
+	magic.push(MxcovMagicByte2)
+	magic.push(MxcovMagicByte3)
+	magic.push(MxcovMagicByte4)
+	writeZeros(magic, n: try MxcovMagicBytes - magic.count() otherwise panic("mxcov: a magic longer than its bytes"))
+	return magic
+end 'mxcovMagic'
+
+// mxcovMagicMatches is whether the image is as long as a header and starts with the whole magic, its zeros included.
+function mxcovMagicMatches(image ByteArray) returns bool
+	if image.count() < MxcovHeaderSize then return false
+	let magic = mxcovMagic()
+	for i in 0 upto MxcovMagicBytes 'bytes'
+		if image.get(i) != (try magic.get(i) otherwise panic("magic: index out of range")) then return false
+	end 'bytes'
+	return true
+end 'mxcovMagicMatches'
+
+// MxcovReadError is why a .mxcov file was refused: a file this reader cannot vouch for is never partly trusted, since
+// counters read at the wrong stride name real lines with other lines' counts.
+export union MxcovReadError implements Error
+	notCoverageData
+	unsupportedVersion(version Count)
+	truncated(pointCount Count, need Count, held Count)
+
+	export function text() returns String
+		return match self 'reason'
+			notCoverageData gives "not a {MxcovDataExtension} file (bad magic)"
+			unsupportedVersion(version) gives "{MxcovDataExtension} format version {version} is not supported (this build speaks {MxcovFormatVersion})"
+			truncated(pointCount, need, held) gives "{MxcovDataExtension} is truncated: {pointCount} counters need {need} bytes, file has {held}"
+		end 'reason'
+	end 'text'
+end 'MxcovReadError'
+
+export typealias MxcovCounters = Array with Count
+
+// MxcovData is a .mxcov file read back: the build id of the code that wrote it, in the digest's order, whether the run
+// reached the exit door, and one counter per coverage point, in the order of the sidecar's points.
+export type MxcovData
+	export var buildId as ByteArray
+	var status as Count
+	export var counters as MxcovCounters
+
+	export static function parse(image ByteArray) returns MxcovData throws MxcovReadError
+		if not mxcovMagicMatches(image) then throw MxcovReadError.notCoverageData
+		let version = readDword(image, offset: MxcovOffVersion) as Count
+		if version != MxcovFormatVersion then throw MxcovReadError.unsupportedVersion(version)
+		let pointCount = readDword(image, offset: MxcovOffPointCount) as Count
+		let need = covCounterOffset(pointCount)
+		if image.count() < need then throw MxcovReadError.truncated(pointCount, need: need, held: image.count())
+		var counters = MxcovCounters.create(0)
+		for index in 0 upto pointCount 'counters'
+			counters.push(readQword(image, offset: covCounterOffset(index)))
+		end 'counters'
+		var buildId = ByteArray.create(0)
+		var b = MxcovBuildIdBytes
+		while b > 0 'buildId'
+			b = b - 1
+			buildId.push(try image.get(sumOf(MxcovOffBuildId, b: b)) otherwise panic("image: index out of range"))
+		end 'buildId'
+		return MxcovData{buildId: buildId, status: readQword(image, offset: MxcovOffStatus), counters: counters}
+	end 'parse'
+
+	// runCompleted is whether the run reached the exit door by main's return or Process.exit; the counts of one that did not
+	// stop where it died.
+	export function runCompleted() returns bool
+		return status == MxcovStatusCompleted
+	end 'runCompleted'
+
+	// isOf is whether the counts are of the build whose sidecar reader reads: the same code's build id.
+	export function isOf(reader MxdbgReader) returns bool
+		return reader.buildIdMatches(buildId)
+	end 'isOf'
+
+	// countsEvery is whether there is a counter for each of the sidecar's coverage points, and no more.
+	export function countsEvery(reader MxdbgReader) returns bool
+		return counters.count() == reader.coveragePointCount()
+	end 'countsEvery'
+end 'MxcovData'
+
+let MxcovBuildIdBytes = 8 as Count

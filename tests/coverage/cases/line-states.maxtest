@@ -1,0 +1,103 @@
+// The annotated listing tells four line states apart, each marker on the line it describes: a count, `#####` for code the
+// run never reached (a never-called function's included), `-----` for a line the optimizer emitted no code for, and blank
+// for a line with no point. A count is asked as an order, never as a number: a loop body outruns its header.
+
+let LineStatesCaseLabel = "line-states"
+
+let HotAnchor = "hot"
+
+let LoopHeaderAnchor = "loopHeader"
+
+let NeverAnchor = "never"
+
+let NeverCalledAnchor = "neverCalled"
+
+let EliminatedAnchor = "eliminated"
+
+let NoCodeAnchor = "nocode"
+
+let EliminatedSummaryKey = "eliminated:"
+
+// A listing row is `<marker> |<line>| <source>`.
+let ColumnSeparator = "|"
+
+let MarkerColumn = 0
+
+let LineNumberColumn = 1
+
+let SourceColumnStart = 2
+
+let ListingRowColumns = 3
+
+union ListingRowLookup
+	none
+	found(row String)
+end 'ListingRowLookup'
+
+test 'the four line states are told apart and each marker names its own line'
+	let staged = harness.stagedFixture(LineStatesCaseLabel, fixture: harness.StatesFixture)
+	let executable = harness.executableIn(staged, stem: harness.CoveredOutputStem)
+	harness.requireBuilt(staged, output: executable, covered: true)
+	let report = harness.requireCompletedReport(executable, dir: staged)
+	for anchor in [HotAnchor, LoopHeaderAnchor, NeverAnchor, NeverCalledAnchor, EliminatedAnchor, NoCodeAnchor] 'eachAnchor'
+		requireRowNamesItsOwnLine(report, staged: staged, anchor: anchor)
+	end 'eachAnchor'
+	Expect.equal(anchoredMarker(report, staged: staged, anchor: NeverAnchor), expected: harness.NotCoveredMarker, message: "the `{NeverAnchor}` line is code inside a condition false for the whole run. The report reads:{harness.LineFeed}{report}")
+	Expect.equal(anchoredMarker(report, staged: staged, anchor: NeverCalledAnchor), expected: harness.NotCoveredMarker, message: "the `{NeverCalledAnchor}` line is the body of a function nothing calls: code no run reached reads `{harness.NotCoveredMarker}`, whether or not the build kept it. The report reads:{harness.LineFeed}{report}")
+	Expect.equal(anchoredMarker(report, staged: staged, anchor: EliminatedAnchor), expected: harness.EliminatedMarker, message: "the `{EliminatedAnchor}` line is in a branch of a function that runs whose condition the optimizer folded away, so no code was emitted for it. The report reads:{harness.LineFeed}{report}")
+	Expect.isEmpty(anchoredMarker(report, staged: staged, anchor: NoCodeAnchor), message: "the `{NoCodeAnchor}` line is a comment, which has no point, yet the listing marked it. The report reads:{harness.LineFeed}{report}")
+	let hot = harness.decimalValue(anchoredMarker(report, staged: staged, anchor: HotAnchor))
+	let loopHeader = harness.decimalValue(anchoredMarker(report, staged: staged, anchor: LoopHeaderAnchor))
+	Expect.greaterThan(hot, than: 0, message: "the `{HotAnchor}` line runs on every round of a loop the program enters. The report reads:{harness.LineFeed}{report}")
+	Expect.greaterThan(hot, than: loopHeader, message: "the loop body (`{HotAnchor}`, {hot}) did not outrun the loop header (`{LoopHeaderAnchor}`, {loopHeader}). The report reads:{harness.LineFeed}{report}")
+	requireSummaryAgrees(report)
+	harness.discardStaged(staged)
+end 'the four line states are told apart and each marker names its own line'
+
+// requireSummaryAgrees holds the summary to the fixture: it leaves a line uncovered and has a line eliminated.
+function requireSummaryAgrees(report String) throws TestFailure
+	let lines = harness.summaryTokenAfter(report, key: harness.LinesSummaryKey)
+	try Expect.greaterThan(harness.ratioDenominator(lines), than: 0, message: "the summary reports `{harness.LinesSummaryKey} {lines}`, no line instrumented. The report reads:{harness.LineFeed}{report}")
+	try Expect.lessThan(harness.ratioNumerator(lines), than: harness.ratioDenominator(lines), message: "the summary reports `{harness.LinesSummaryKey} {lines}`, every line covered, over a fixture with a line no run reaches. The report reads:{harness.LineFeed}{report}")
+	let eliminated = harness.decimalValue(harness.summaryTokenAfter(report, key: EliminatedSummaryKey))
+	try Expect.greaterThan(eliminated, than: 0, message: "the summary reports `{EliminatedSummaryKey} {eliminated}` over a fixture with a folded branch. The report reads:{harness.LineFeed}{report}")
+end 'requireSummaryAgrees'
+
+// requireRowNamesItsOwnLine holds the row printed for an anchored line's number to that line's own text, which a listing
+// walk one row out would not print.
+function requireRowNamesItsOwnLine(report String, staged FilePath, anchor String) throws TestFailure
+	let line = harness.anchorLine(staged, anchor: anchor)
+	match listingRow(report, line: line) 'listed'
+		none then try Expect.fail("the listing prints no row for line {line}, which the fixture anchors as `{anchor}`. The report reads:{harness.LineFeed}{report}")
+		found(row) then try Expect.contains(rowSourceText(row), needle: "{harness.AnchorMarker}{anchor}", message: "the listing's row for line {line} does not print the line anchored `{anchor}`. The row reads: {row}")
+	end 'listed'
+end 'requireRowNamesItsOwnLine'
+
+function anchoredMarker(report String, staged FilePath, anchor String) returns String
+	let line = harness.anchorLine(staged, anchor: anchor)
+	return match listingRow(report, line: line) 'listed'
+		none gives panic("`{anchor}` has no listing row, which requireRowNamesItsOwnLine refuses before a marker is read")
+		found(row) gives (try row.split(ColumnSeparator).get(MarkerColumn) otherwise "").trim().clone()
+	end 'listed'
+end 'anchoredMarker'
+
+// listingRow is the row of the listing for a source line, told from the other lines of the report by spelling the column
+// separator twice.
+function listingRow(report String, line harness.PrintedNumber) returns ListingRowLookup
+	for text in harness.outputLines(report) 'eachLine'
+		let columns = text.split(ColumnSeparator)
+		if columns.count() < ListingRowColumns then continue 'eachLine'
+		if harness.decimalValue(columns.get(LineNumberColumn)) == line then return ListingRowLookup.found(text.clone())
+	end 'eachLine'
+	return ListingRowLookup.none
+end 'listingRow'
+
+// rowSourceText is everything past a row's second separator, which the source line may spell itself.
+function rowSourceText(row String) returns String
+	let columns = row.split(ColumnSeparator)
+	var rendered = ""
+	for i in SourceColumnStart upto columns.count() 'eachColumn'
+		rendered = "{rendered}{"" if i == SourceColumnStart else ColumnSeparator}{columns.get(i)}"
+	end 'eachColumn'
+	return rendered
+end 'rowSourceText'

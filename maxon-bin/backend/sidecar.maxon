@@ -42,7 +42,10 @@ export function writeSidecar(p ast.Project, lines CodeLines, out FilePath) throw
 	if local != lines.locals.count() 'apart'
 		panic("backend: the debug info's locals from {local} of {lines.locals.count()} are not in the order of their functions")
 	end 'apart'
-	writeRows(w, p: p, shells: shells, lines: lines, firstFile: firstFile)
+	var covered = CoveredSpans.new()
+	// writeRows notes the first live row of each point's span, which writeCoverage reads.
+	writeRows(w, p: p, shells: shells, lines: lines, firstFile: firstFile, covered: covered)
+	writeCoverage(w, p: p, shells: shells, firstFile: firstFile, covered: covered)
 	for s in 0 upto lines.siteCallees.count() 'sites'
 		let call = lines.siteCallAt(s)
 		let place = SourcePlace.of(p, shells: shells, span: call, origins: lines.origins, firstFile: firstFile)
@@ -136,14 +139,23 @@ type SourcePlace
 		if span == ir.noSpan then return SourcePlace.none()
 		let m = ast.modIndex(ir.spanModule(origins, s: span))
 		if m >= p.modules.count() then return SourcePlace.none()
+		return SourcePlace.at(p, shells: shells, m: m, offset: ir.spanOffset(span), firstFile: firstFile)
+	end 'of'
+
+	static function ofNode(p ast.Project, shells ShellSources, m Count, node ast.NodeID, firstFile project.CountList) returns SourcePlace
+		return SourcePlace.at(p, shells: shells, m: m, offset: p.moduleAt(m).tree.startOf(node), firstFile: firstFile)
+	end 'ofNode'
+
+	// at is the place of offset in the text of module m.
+	static function at(p ast.Project, shells ShellSources, m Count, offset diag.U32, firstFile project.CountList) returns SourcePlace
 		let first = try firstFile.get(m) otherwise panic("firstFile: index out of range")
 		match shells.slotOf(m) 'shell'
-			some(slot) then return SourcePlace.inText(shells.textAt(slot), files: shells.filesAt(slot), first: first, offset: ir.spanOffset(span))
+			some(slot) then return SourcePlace.inText(shells.textAt(slot), files: shells.filesAt(slot), first: first, offset: offset)
 			none then break
 		end 'shell'
-		if p.modules.get(m).files.count() == 0 then return SourcePlace.none()
-		return SourcePlace.inText(p.modules.get(m).tree.text, files: p.modules.get(m).files, first: first, offset: ir.spanOffset(span))
-	end 'of'
+		if p.moduleAt(m).files.count() == 0 then return SourcePlace.none()
+		return SourcePlace.inText(p.moduleAt(m).tree.text, files: p.moduleAt(m).files, first: first, offset: offset)
+	end 'at'
 
 	static function none() returns SourcePlace
 		return SourcePlace{file: mxdbg.MxdbgNoSourceFile, line: 0, column: 0}
@@ -218,8 +230,10 @@ end 'isShell'
 
 // writeRows writes the line table: a row where control enters a line is a line entry, the first of each function's too, and
 // a row that repeats the span of the row before: the unit writes one where a block that only jumps enter, one of them from
-// another statement, begins.
-function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSources, lines CodeLines, firstFile project.CountList)
+// another statement, begins. A row that carries a coverage point's span is a coverage row, and the first is that point's
+// code (covered). An arm's row is a coverage row alone, no statement and no line entry, and the row after it is compared with
+// the row before it, so an arm's counter adds no step or stop for a debugger.
+function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSources, lines CodeLines, firstFile project.CountList, mutates covered CoveredSpans)
 	var f = 0 as Count
 	var lastFunction = lines.functions.count()
 	var lastFile = mxdbg.MxdbgNoSourceFile
@@ -230,12 +244,21 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSourc
 		while f < lines.functions.count() and lines.endAt(f) <= offset 'function'
 			f = f + 1
 		end 'function'
-		let entersFunction = f != lastFunction
-		lastFunction = f
 		let span = try lines.rowSpans.get(r) otherwise panic("backend: a row without a span")
+		let role = covered.noteRow(p, span: span, origins: lines.origins, offset: offset)
 		let place = SourcePlace.of(p, shells: shells, span: span, origins: lines.origins, firstFile: firstFile)
 		if place.file == mxdbg.MxdbgNoSourceFile then continue 'rows'
-		var flags = mxdbg.MxdbgLineFlagStatement
+		var flags = match role 'role'
+			plain gives mxdbg.MxdbgLineFlagStatement
+			statement gives mxdbg.MxdbgLineFlagStatement or mxdbg.MxdbgLineFlagCoverage
+			arm gives mxdbg.MxdbgLineFlagCoverage
+		end 'role'
+		if role == ast.SpanRole.arm 'transparent'
+			w.addLine(mxdbg.mxdbgWord(offset), fileId: place.file, line: place.line, column: place.column, flags: flags)
+			continue 'rows'
+		end 'transparent'
+		let entersFunction = f != lastFunction
+		lastFunction = f
 		if entersFunction or place.file != lastFile or place.line != lastLine or span == lastSpan 'entry'
 			flags = flags or mxdbg.MxdbgLineFlagLineEntry
 		end 'entry'
@@ -307,3 +330,107 @@ function originOf(p ast.Project, module diag.ModuleID) returns mxdbg.MxdbgOrigin
 	if p.moduleAt(m).tier.isLibrary then return mxdbg.MxdbgOrigin.library
 	return mxdbg.MxdbgOrigin.authored
 end 'originOf'
+
+let spanKeyModuleShift = 32 as Count
+
+// CoveredSpans are the code of the first live row that carries each point's span, keyed by the point's module and its offset
+// there (pointKey).
+type CoveredSpans
+	var firstRows as table.IntMap with Count
+
+	static function new() returns CoveredSpans
+		return CoveredSpans{firstRows: table.IntMap.new()}
+	end 'new'
+
+	// noteRow is what the span of the row at offset is to coverage; the first row of a point's span is that point's code.
+	function noteRow(mutates self, p ast.Project, span ir.Word, origins ir.SpanOrigins, offset Count) returns ast.SpanRole
+		if span == ir.noSpan then return ast.SpanRole.plain
+		let m = ast.modIndex(ir.spanModule(origins, s: span))
+		if m >= p.modules.count() then return ast.SpanRole.plain
+		let role = p.moduleAt(m).points.roleOf(ir.spanOffset(span))
+		if role == ast.SpanRole.plain then return role
+		let key = spanKey(m, offset: ir.spanOffset(span) as Count)
+		if not firstRows.has(key) then firstRows.insert(key, value: offset)
+		return role
+	end 'noteRow'
+
+	// firstRowOf is the code of the first live row that carries the span of point, of module m, or none.
+	function firstRowOf(m Count, point ast.Point) returns Option with Count
+		var slot as Count
+		if not firstRows.find(pointKey(m, point: point), slot: slot) then return Option.none
+		return Option.some(firstRows.valueAt(slot))
+	end 'firstRowOf'
+end 'CoveredSpans'
+
+// pointKey is the key of the span that point, of module m, carries on its counter.
+function pointKey(m Count, point ast.Point) returns Count
+	return spanKey(m, offset: point.span as Count)
+end 'pointKey'
+
+function spanKey(m Count, offset Count) returns Count
+	return (try m shl spanKeyModuleShift otherwise panic("backend: a module past a span's key")) or offset
+end 'spanKey'
+
+// writeCoverage writes a record for each point of the counted modules, in module order and each module's in the order of its
+// point table, as the .mxcov image lays out their counters.
+function writeCoverage(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSources, firstFile project.CountList, covered CoveredSpans)
+	for m in 0 upto p.modules.count() 'modules'
+		if not p.moduleAt(m).tier.isCounted() then continue 'modules'
+		var codes = Array.create(0) as Array with mxdbg.MxdbgIndex
+		var live = Array.create(0) as Array with bool
+		for point in p.moduleAt(m).points.points 'live'
+			let found = covered.firstRowOf(m, point: point)
+			live.push(found.isSome())
+			let code = match consumes found 'code'
+				some(at) gives mxdbg.mxdbgWord(at)
+				none gives 0 as mxdbg.MxdbgIndex
+			end 'code'
+			codes.push(code)
+		end 'live'
+		let eliminated = eliminatedPoints(p.moduleAt(m).points.owners, live: live)
+		for i in 0 upto p.moduleAt(m).points.points.count() 'points'
+			let kind = p.moduleAt(m).points.pointAt(i).kind
+			let place = SourcePlace.at(p, shells: shells, m: m, offset: p.moduleAt(m).points.pointAt(i).place, firstFile: firstFile)
+			var branchLine = 0 as mxdbg.MxdbgIndex
+			var branchColumn = 0 as mxdbg.MxdbgIndex
+			if p.moduleAt(m).points.pointAt(i).isArm() 'arm'
+				let branch = SourcePlace.ofNode(p, shells: shells, m: m, node: p.moduleAt(m).points.pointAt(i).branch, firstFile: firstFile)
+				branchLine = branch.line
+				branchColumn = branch.column
+			end 'arm'
+			var flags = mxdbg.mxdbgCovKindFlags(covKindOf(kind))
+			if (try eliminated.get(i) otherwise panic("eliminated: index out of range")) then flags = flags or mxdbg.MxdbgCovFlagEliminated
+			let owner = p.moduleAt(m).points.pointAt(i).owner
+			w.addCoveragePoint(try codes.get(i) otherwise panic("codes: index out of range"), fileId: place.file, line: place.line, column: place.column, branchLine: branchLine, branchColumn: branchColumn, owner: p.moduleAt(m).points.ownerAt(owner).name, flags: flags)
+		end 'points'
+	end 'modules'
+end 'writeCoverage'
+
+// eliminatedPoints is which of a module's points are eliminated, by whether a live row carries each (live): one that none
+// does while one of its owner's points is live. An owner none of whose points is live is code that never ran, its function
+// gone whole, which a report shows as not covered rather than as eliminated.
+function eliminatedPoints(owners ast.PointOwnerList, live Array with bool) returns Array with bool
+	var eliminated = Array.filled(live.count(), value: false) as Array with bool
+	for owner in owners 'owners'
+		let stop = try owner.first + owner.count otherwise panic("backend: an owner's points past memory")
+		var anyLive = false
+		for i in owner.first upto stop 'any'
+			if (try live.get(i) otherwise panic("live: index out of range")) then anyLive = true
+		end 'any'
+		if not anyLive then continue 'owners'
+		for i in owner.first upto stop 'gone'
+			if not (try live.get(i) otherwise panic("live: index out of range")) then try eliminated.set(i, value: true) otherwise panic("eliminated: index out of range")
+		end 'gone'
+	end 'owners'
+	return eliminated
+end 'eliminatedPoints'
+
+function covKindOf(kind ast.PointKind) returns mxdbg.MxdbgCovKind
+	return match kind 'kind'
+		statement gives mxdbg.MxdbgCovKind.statement
+		thenArm gives mxdbg.MxdbgCovKind.thenArm
+		elseArm gives mxdbg.MxdbgCovKind.elseArm
+		implicitElse gives mxdbg.MxdbgCovKind.implicitElse
+		caseArm gives mxdbg.MxdbgCovKind.caseArm
+	end 'kind'
+end 'covKindOf'

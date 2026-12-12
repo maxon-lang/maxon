@@ -203,9 +203,9 @@ export type Selector
 
 	// fuses is whether the instruction or terminator being selected may make the value of the register r itself, in place
 	// of reading it: it is the only reader, and the instruction that defines r comes right before it in its block, or with
-	// only constants between, which read nothing and whose flags, where they write any, are dead, so nothing between
-	// writes the flags or memory and no operand of the definition lives longer. The definition is still selected at its
-	// place; the dead code removal leaves it out.
+	// only what a pairing passes over between (passedOver), so nothing between writes the flags or memory the program reads
+	// and no operand of the definition lives longer. The definition is still selected at its place; the dead code removal
+	// leaves it out.
 	function fuses(f ir.IrFunction, r ir.Reg) returns bool
 		return self.fusesBefore(f, r: r, at: irAt)
 	end 'fuses'
@@ -223,7 +223,7 @@ export type Selector
 		while k > f.blockAt(irBlock).first 'back'
 			k = k - 1
 			if k == (d as Count) then return true
-			if f.instrAt(k).op != ir.Opcode.opConst then return false
+			if not passedOver(f.instrAt(k)) then return false
 		end 'back'
 		return false
 	end 'fusesBefore'
@@ -281,28 +281,28 @@ export type Selector
 	end 'carryPaired'
 
 	// carryChained is whether the instruction being selected, a sum or a difference, takes for its carry or borrow in the
-	// one out of the pair right before it: with only constants between, which leave the flags alone where they are live,
-	// the instruction before it defines that word and pairs with the one before that, so the flags still hold it.
+	// one out of the pair right before it: with only what a pairing passes over between (passedOver), which leaves the
+	// carry alone, the instruction before it defines that word and pairs with the one before that, so the flags still hold it.
 	function carryChained(f ir.IrFunction) returns bool
-		let out = self.beforeConstants(f, at: irAt)
+		let out = self.beforePassed(f, at: irAt)
 		if out == noInstrBefore then return false
 		let carryIn = f.argAt(carryArgAt(f.instrAt(irAt), index: carryInArg))
 		let d = try defs.get(ir.regIndex(carryIn)) otherwise panic("defs: index out of range")
 		if d == noDefAt or (d as Count) != out then return false
-		let word = self.beforeConstants(f, at: out)
+		let word = self.beforePassed(f, at: out)
 		return word != noInstrBefore and carryPartner(f, defs: defs, block: irBlock, at: word).holds(out)
 	end 'carryChained'
 
-	// beforeConstants is the instruction of the block being selected before at with only constants between, or
-	// noInstrBefore where none is.
-	function beforeConstants(f ir.IrFunction, at Count) returns Count
+	// beforePassed is the instruction of the block being selected before at with only what a pairing passes over between
+	// (passedOver), or noInstrBefore where none is.
+	function beforePassed(f ir.IrFunction, at Count) returns Count
 		var k = at
 		while k > f.blockAt(irBlock).first 'back'
 			k = k - 1
-			if f.instrAt(k).op != ir.Opcode.opConst then return k
+			if not passedOver(f.instrAt(k)) then return k
 		end 'back'
 		return noInstrBefore
-	end 'beforeConstants'
+	end 'beforePassed'
 
 	// carryInZero is whether the carry or the borrow in of the carry instruction x is the constant 0.
 	function carryInZero(f ir.IrFunction, x ir.Instr) returns bool
@@ -408,7 +408,7 @@ export type Selector
 	end 'edgeTo'
 
 	function symbolRef(mutates self, name String) returns Referent
-		return Referent.make(MRef.symbol, aux: mir.addSymbol(name))
+		return Referent.make(MRef.symbol, aux: mir.addSymbol(name, addend: 0))
 	end 'symbolRef'
 
 	// textRef is the data of the bytes of a literal.
@@ -1139,6 +1139,13 @@ function emitExitProcess(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	end 'exit'
 end 'emitExitProcess'
 
+// emitTally is the counter of the word of a Tally (MKind.counter), which each target's encoder writes.
+function emitTally(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let addend = try ir.tallyIndex(ins) * wordBytes otherwise panic("backend: a counter's word past memory")
+	let symbol = sel.mir.addSymbol(ir.tallyCounter(fn, x: ins), addend: addend)
+	sel.mir.emit(newCounter(symbol))
+end 'emitTally'
+
 // emitCallImport calls the library function that the runtime names, with its words.
 function emitCallImport(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	requireSystemReach(sel.system, fn: fn, ins: ins, call: HostCall.byName)
@@ -1147,7 +1154,7 @@ end 'emitCallImport'
 
 // emitImportCall calls the library function of a name with the count words of the pool from start, by the host convention.
 function emitImportCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, name String, start Count, count Count)
-	let slot = sel.mir.addSymbol(name)
+	let slot = sel.mir.addSymbol(name, addend: 0)
 	match sel.arch 'arch'
 		x64 then emitHostCall(sel, fn: fn, ins: ins, start: start, count: count, form: X64Form.callRip, code: noMReg, ref: MRef.importSlot, aux: slot)
 		arm64 then emitArm64ImportCall(sel, fn: fn, ins: ins, name: name, slot: slot, start: start, count: count)
@@ -1332,6 +1339,13 @@ typealias PartnerAt = Option with Count
 
 // highPartner is, where instruction low of block b is a product of two words of no sign that fails on nothing, the first mulhi.u
 // after it in the block of the same two operands, in either order: the two halves of one product.
+// passedOver is whether a pairing of the instructions on either side of x passes over it: a constant, which reads nothing
+// and whose flags are dead, or a counter, which writes only its own word and keeps the carry flag (x64's inc leaves CF as it
+// is, and arm64's counter writes no flag), so that a build that counts pairs what one that does not pairs.
+function passedOver(x ir.Instr) returns bool
+	return x.op == ir.Opcode.opConst or ir.isCounter(x)
+end 'passedOver'
+
 function highPartner(f ir.IrFunction, block Count, low Count) returns PartnerAt
 	if not isUnsignedProduct(f.instrAt(low), op: ir.BinOp.binMul) or ir.binHasFail(f.instrAt(low)) 'notProduct'
 		return PartnerAt.none

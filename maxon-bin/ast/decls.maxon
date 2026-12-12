@@ -440,9 +440,13 @@ export type ModuleTier
 	// compiles a case marked `tier: stdlib/helpers/tls` as a file of that directory: the module sees that library module's
 	// unmarked declarations, as a file of it does (isVisibleFrom). It is "" for a module staged in the library's root, or none.
 	export var stagedModule as String
+	// counted is whether the module was added to a project built with coverage (Project.coverage) as one the program authored,
+	// which counts its points while it stays one (isCounted). It is false for the runtime added alone, whose unit's key the
+	// cache probes for before its compile runs (runtimeProbeInputs).
+	export var counted as bool
 
 	export static function new() returns ModuleTier
-		return ModuleTier{isRuntime: false, isLibrary: false, isCompiler: false, stagedInLibrary: false, stagedModule: ""}
+		return ModuleTier{isRuntime: false, isLibrary: false, isCompiler: false, stagedInLibrary: false, stagedModule: "", counted: false}
 	end 'new'
 
 	// stageInLibrary puts a module of the program in the library tier, in the library module at the path module or in the
@@ -451,7 +455,19 @@ export type ModuleTier
 		if isLibrary then return
 		stagedInLibrary = true
 		stagedModule = module.clone()
+		counted = false
 	end 'stageInLibrary'
+
+	// isCounted is whether the module's points are counted: a module of a coverage build that the program authored, not the
+	// runtime's or the library's.
+	export function isCounted() returns bool
+		return counted and isAuthored()
+	end 'isCounted'
+
+	// isAuthored is whether the module is the program's own, neither the runtime's nor the library's.
+	export function isAuthored() returns bool
+		return not isRuntime and not isLibrary and not stagedInLibrary
+	end 'isAuthored'
 
 	// inLibraryTier is whether the module may name maxon's raw surface (E3185).
 	export function inLibraryTier() returns bool
@@ -486,9 +502,11 @@ export type Module
 	// (indexFileScopeMembers).
 	export var fileScopeMembers as frozen with DeclIndex
 	export var tables as ModuleTables
+	// points are the coverage points of a module that is counted (ModuleTier.isCounted), which its parse mints, and none otherwise.
+	export var points as frozen with PointTable
 
 	export static function new(id diag.ModuleID, consumes path String, consumes text String, consumes files FileSpanList) returns Module
-		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: text)), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nested: freeze(NestedAliasList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new()}
+		return Module{id: id, path: path, dir: "", tier: ModuleTier.new(), sourceDigest: table.Digest.none(), filePaths: StringList.create(0), childNames: StringList.create(0), childIDs: Array.create(0), leaves: LibraryLeaves.new(), files: freeze(files), tree: freeze(Tree.new(id, text: text)), decls: freeze(DeclList.create(0)), names: freeze(DeclIndex.new()), nested: freeze(NestedAliasList.create(0)), fileScopeMembers: freeze(DeclIndex.new()), tables: ModuleTables.new(), points: freeze(PointTable.empty())}
 	end 'new'
 
 	export function display() returns String
@@ -514,7 +532,7 @@ export type Module
 	// viewOf is the module as a task sees it that waited on the stages that made tree and, where parsed, on its parse: where it
 	// is, and those products, shared, with tables, a view of its tables.
 	export function viewOf(consumes viewTree frozen with Tree, parsed bool, consumes viewTables ModuleTables) returns Module
-		var view = Module{id: id, path: path.clone(), dir: dir.clone(), tier: tier.clone(), sourceDigest: sourceDigest.clone(), filePaths: filePaths.clone(), childNames: childNames.clone(), childIDs: childIDs.clone(), leaves: leaves.clone(), files: share(files), tree: viewTree, decls: share(decls), names: share(names), nested: share(nested), fileScopeMembers: share(fileScopeMembers), tables: viewTables}
+		var view = Module{id: id, path: path.clone(), dir: dir.clone(), tier: tier.clone(), sourceDigest: sourceDigest.clone(), filePaths: filePaths.clone(), childNames: childNames.clone(), childIDs: childIDs.clone(), leaves: leaves.clone(), files: share(files), tree: viewTree, decls: share(decls), names: share(names), nested: share(nested), fileScopeMembers: share(fileScopeMembers), tables: viewTables, points: share(points)}
 		if not parsed 'unparsed'
 			view.files = freeze(FileSpanList.create(0))
 			view.decls = freeze(DeclList.create(0))
@@ -534,6 +552,7 @@ export type Module
 		names = freeze(exchange(made.names, value: DeclIndex.new()))
 		nested = freeze(exchange(made.nested, value: NestedAliasList.create(0)))
 		fileScopeMembers = freeze(exchange(made.fileScopeMembers, value: DeclIndex.new()))
+		if tier.isCounted() then points = freeze(mintPoints(tree, decls: decls))
 		sourceDigest = made.sourceDigest.clone()
 	end 'takeParsed'
 

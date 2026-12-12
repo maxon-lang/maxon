@@ -95,7 +95,7 @@ function panicWith(message String)
 	writeHandle(handle, text: panicPrefix)
 	writeHandle(handle, text: message)
 	writeHandle(handle, text: panicEnd)
-	exitProcess(panicExitCode)
+	exitProgram(panicExitCode, ending: ProgramEnd.aborted)
 end 'panicWith'
 
 // panicAt is what the program's own panic runs: the message after the file and line of the call.
@@ -106,7 +106,7 @@ function panicAt(location String, message String)
 	writeHandle(handle, text: panicAtSeparator)
 	writeHandle(handle, text: message)
 	writeHandle(handle, text: panicEnd)
-	exitProcess(panicExitCode)
+	exitProgram(panicExitCode, ending: ProgramEnd.aborted)
 end 'panicAt'
 
 // panicEmptySlot is the panic of a lent read of an empty slot of an array: the code of each such read calls it, rather
@@ -120,7 +120,7 @@ function panicEmptySlot(location String, index Count)
 	writeHandle(handle, text: itoa(index, unsigned: true))
 	writeHandle(handle, text: emptySlotSuffix)
 	writeHandle(handle, text: panicEnd)
-	exitProcess(panicExitCode)
+	exitProgram(panicExitCode, ending: ProgramEnd.aborted)
 end 'panicEmptySlot'
 
 // The runtime's aborts, maxon's (its RuntimeAbort): each writes `fatal error: runtime abort N (name)` to standard error and
@@ -145,7 +145,7 @@ function runtimeFatal(reason String)
 	writeHandle(handle, text: fatalPrefix)
 	writeHandle(handle, text: reason)
 	writeHandle(handle, text: fatalEnd)
-	exitProcess(fatalExitCode)
+	exitProgram(fatalExitCode, ending: ProgramEnd.aborted)
 end 'runtimeFatal'
 
 // runtimeAbort writes the abort of a code and its name and exits with the code.
@@ -156,7 +156,7 @@ function runtimeAbort(code Count, name String)
 	writeHandle(handle, text: abortNameStart)
 	writeHandle(handle, text: name)
 	writeHandle(handle, text: abortNameEnd)
-	exitProcess(code)
+	exitProgram(code, ending: ProgramEnd.aborted)
 end 'runtimeAbort'
 
 // panicIndex is the panic of the array entries when an index is past the end.
@@ -178,7 +178,7 @@ function checkLeaks(code Count) returns Count
 	writeHandle(handle, text: leakMessage)
 	writeHandle(handle, text: itoa(live, unsigned: true))
 	writeHandle(handle, text: lineEnd)
-	exitProcess(leakExitCode)
+	exitProgram(leakExitCode, ending: ProgramEnd.returned)
 end 'checkLeaks'
 
 // reportBoundsTests is the end of main's green thread in a build given --count-bounds-tests: it writes count, how many bounds
@@ -191,6 +191,34 @@ function reportBoundsTests(code Count, count Count) returns Count
 	writeHandle(handle, text: lineEnd)
 	return code
 end 'reportBoundsTests'
+
+// ProgramEnd is how a program ends through exitProgram: main returned (a leak report among those ends), Process.exit, or a
+// panic, a fatal error, an abort or a fault.
+enum ProgramEnd
+	returned
+	exited
+	aborted
+end 'ProgramEnd'
+
+// exitProgram is the one door a program's own end goes through. The exit claim comes first, on every system, so that two
+// threads that end the program at once run the hooks one at a time.
+function exitProgram(code Count, ending ProgramEnd)
+	takeExitClaim(__Raw.threadContext())
+	var last = code
+	if ending == ProgramEnd.exited then last = boundsTestsAtExit(code)
+	let status = match ending 'status'
+		returned or
+		exited gives coverageCompleted
+		aborted gives coverageAborted
+	end 'status'
+	coverageAtExit(status)
+	exitProcess(last)
+end 'exitProgram'
+
+// stubExit is the entry stub's end of the program: after main returned, or after a fault's panic line.
+function stubExit(code Count, faulted bool)
+	exitProgram(code, ending: ProgramEnd.aborted if faulted else ProgramEnd.returned)
+end 'stubExit'
 
 // boundsTestsAtExit is what Process.exit calls before it ends the process: it does nothing, and a build given
 // --count-bounds-tests settles it as the stub's routine that writes the count as reportBoundsTests does, since a program

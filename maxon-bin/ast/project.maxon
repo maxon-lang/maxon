@@ -1024,6 +1024,9 @@ export type Project
 	// countsBoundsTests makes the lowering count each bounds test the code runs, which a build given --count-bounds-tests
 	// reports at the end of main (driver.Options.countsBoundsTests).
 	export var countsBoundsTests as bool
+	// coverage makes the lowering count the coverage points of the modules added to the project (ModuleTier.counted), which a
+	// build given --coverage dumps at the program's exit (driver.Options.coverage).
+	export var coverage as bool
 	// preemptsFast makes the lowering settle the monitor's slice as the hundredfold shorter one that a build given
 	// --fast-preemption asks for (ir.fastPreemptionSwaps), and every other build is as if the switch did not exist.
 	export var preemptsFast as bool
@@ -1059,7 +1062,7 @@ export type Project
 		returnTypeSlot(tt, held: shared)
 		returnFuncSlot(ft, held: sharedFuncs)
 		let bp = PathModMap.new()
-		var p = Project{root: root, home: home, minted: StringList.create(0), stagedFrom: "", target: Target.host(), entry: ProgramEntry.main(), checksStrings: false, countsBoundsTests: false, preemptsFast: false, debugStream: false, keepsSpans: false, rootModule: 0 as diag.ModuleID, library: Option.none, modules: ModuleList.create(0), stdlib: std, byPath: freeze(bp), types: tt, funcs: ft, builtins: freeze(bs), resolutions: Array.create(0), typings: Array.create(0)}
+		var p = Project{root: root, home: home, minted: StringList.create(0), stagedFrom: "", target: Target.host(), entry: ProgramEntry.main(), checksStrings: false, countsBoundsTests: false, coverage: false, preemptsFast: false, debugStream: false, keepsSpans: false, rootModule: 0 as diag.ModuleID, library: Option.none, modules: ModuleList.create(0), stdlib: std, byPath: freeze(bp), types: tt, funcs: ft, builtins: freeze(bs), resolutions: Array.create(0), typings: Array.create(0)}
 		for i in 0 upto p.stdlib.decls.count() 'stdReg'
 			let ord = try i as DeclOrdinal otherwise 0 as DeclOrdinal
 			let name = p.stdlib.decls.get(i).name()
@@ -1077,8 +1080,8 @@ export type Project
 		return p
 	end 'new'
 
-	static function view(consumes root String, consumes home Home, consumes minted StringList, consumes stagedFrom String, consumes target Target, consumes entry ProgramEntry, checksStrings bool, countsBoundsTests bool, preemptsFast bool, debugStream bool, keepsSpans bool, rootModule diag.ModuleID, consumes library Option with diag.ModuleID, consumes modules ModuleList, consumes stdlib Module, consumes byPath frozen with PathModMap, consumes types TypeTable, consumes funcs FuncTable, consumes builtins frozen with Builtins, consumes resolutions Array with frozen with Resolution, consumes typings Array with frozen with Typing) returns Project
-		return Project{root: root, home: home, minted: minted, stagedFrom: stagedFrom, target: target, entry: entry, checksStrings: checksStrings, countsBoundsTests: countsBoundsTests, preemptsFast: preemptsFast, debugStream: debugStream, keepsSpans: keepsSpans, rootModule: rootModule, library: library, modules: modules, stdlib: stdlib, byPath: byPath, types: types, funcs: funcs, builtins: builtins, resolutions: resolutions, typings: typings}
+	static function view(consumes root String, consumes home Home, consumes minted StringList, consumes stagedFrom String, consumes target Target, consumes entry ProgramEntry, checksStrings bool, countsBoundsTests bool, coverage bool, preemptsFast bool, debugStream bool, keepsSpans bool, rootModule diag.ModuleID, consumes library Option with diag.ModuleID, consumes modules ModuleList, consumes stdlib Module, consumes byPath frozen with PathModMap, consumes types TypeTable, consumes funcs FuncTable, consumes builtins frozen with Builtins, consumes resolutions Array with frozen with Resolution, consumes typings Array with frozen with Typing) returns Project
+		return Project{root: root, home: home, minted: minted, stagedFrom: stagedFrom, target: target, entry: entry, checksStrings: checksStrings, countsBoundsTests: countsBoundsTests, coverage: coverage, preemptsFast: preemptsFast, debugStream: debugStream, keepsSpans: keepsSpans, rootModule: rootModule, library: library, modules: modules, stdlib: stdlib, byPath: byPath, types: types, funcs: funcs, builtins: builtins, resolutions: resolutions, typings: typings}
 	end 'view'
 
 	export function moduleAt(at Count) returns borrowed Module
@@ -1113,13 +1116,14 @@ export function baseOf(p Project, compiled CompiledSet) returns Project
 			typings.push(share(p.typingAt(a)))
 		end 'read'
 	end 'kept'
-	return Project.view(p.root.clone(), home: p.home.clone(), minted: p.minted.clone(), stagedFrom: p.stagedFrom.clone(), target: p.target.clone(), entry: p.entry.clone(), checksStrings: p.checksStrings, countsBoundsTests: p.countsBoundsTests, preemptsFast: p.preemptsFast, debugStream: p.debugStream, keepsSpans: p.keepsSpans, rootModule: p.rootModule, library: p.library.clone(), modules: modules, stdlib: stdlib, byPath: share(p.byPath), types: baseTypes(p.types, compiled: compiled), funcs: baseFuncs(p.funcs, compiled: compiled), builtins: share(p.builtins), resolutions: resolutions, typings: typings)
+	return Project.view(p.root.clone(), home: p.home.clone(), minted: p.minted.clone(), stagedFrom: p.stagedFrom.clone(), target: p.target.clone(), entry: p.entry.clone(), checksStrings: p.checksStrings, countsBoundsTests: p.countsBoundsTests, coverage: p.coverage, preemptsFast: p.preemptsFast, debugStream: p.debugStream, keepsSpans: p.keepsSpans, rootModule: p.rootModule, library: p.library.clone(), modules: modules, stdlib: stdlib, byPath: share(p.byPath), types: baseTypes(p.types, compiled: compiled), funcs: baseFuncs(p.funcs, compiled: compiled), builtins: share(p.builtins), resolutions: resolutions, typings: typings)
 end 'baseOf'
 
 export function addModule(mutates p Project, consumes m Module) returns diag.ModuleID
 	let id = try p.modules.count() as diag.ModuleID otherwise panic("too many modules")
 	var copyM = m
 	copyM.id = id
+	copyM.tier.counted = p.coverage and copyM.tier.isAuthored()
 	var tree = thaw(copyM.tree)
 	tree.module = id
 	copyM.tree = freeze(tree)

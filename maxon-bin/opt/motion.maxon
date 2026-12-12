@@ -66,6 +66,11 @@ export enum Motion
 	sharedRead
 	// quiet has an effect, but changes nothing that a read of the function sees.
 	quiet
+	// counts adds to a counter of the build that nothing the program runs reads (Tally). Every decision about the code
+	// around it passes over it as over a constant, so a build that counts makes the decisions of one that does not; it is
+	// never merged, moved or removed, and code that a decision takes off a path takes it along onto the path, so each path
+	// counts what it ran.
+	counts
 	// clobber may change what any read sees.
 	clobber
 end 'Motion'
@@ -186,8 +191,19 @@ export function motionOf(x ir.Instr) returns Motion
 		opDropAt or
 		opMoveSlot or
 		opMoveAt gives Motion.clobber
+		opTally gives Motion.counts
 	end 'op'
 end 'motionOf'
+
+// heldIn is how many instructions of block b of f a decision about the block weighs: every one but a counter
+// (ir.isCounter).
+function heldIn(f ir.IrFunction, b Count) returns Count
+	var n = 0 as Count
+	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+		if not ir.isCounter(f.instrAt(k)) then n = table.successor(n)
+	end 'instrs'
+	return n
+end 'heldIn'
 
 // lengthMotion is a read for an array's length, which a push changes, and pure for a String's, which its word holds.
 function lengthMotion(x ir.Instr) returns Motion
@@ -257,7 +273,7 @@ end 'keyed'
 
 // foldsIntoAccess is whether instruction k of f is an address that instruction selection folds into the memory operand of
 // the access that reads it: an element's address, or a sum of a register and a constant that only the access right after
-// it reads, which the access takes as its displacement. Made again at each access it costs nothing, and merged or moved it
+// it, counters aside, reads, which the access takes as its displacement. Made again at each access it costs nothing, and merged or moved it
 // holds a register across what runs between. It follows isel.maxon's Selector.fuses, which decides the fold: a change to
 // either changes both. flow describes f, and reads is how many times f reads each register.
 export function foldsIntoAccess(f ir.IrFunction, flow ir.Flow, reads Array with Count, k Count) returns bool
@@ -268,8 +284,13 @@ export function foldsIntoAccess(f ir.IrFunction, flow ir.Flow, reads Array with 
 		return false
 	end 'variable'
 	let dst = ir.regIndex(x.dst)
-	let next = table.successor(k)
-	if table.itemAt(reads, at: dst) != 1 or not flow.defs.definedAt(dst) or next >= flow.segEndAt(flow.defs.segAt(dst)) then return false
+	if table.itemAt(reads, at: dst) != 1 or not flow.defs.definedAt(dst) then return false
+	let segEnd = flow.segEndAt(flow.defs.segAt(dst))
+	var next = table.successor(k)
+	while next < segEnd and ir.isCounter(f.instrAt(next)) 'counters'
+		next = table.successor(next)
+	end 'counters'
+	if next >= segEnd then return false
 	let access = f.instrAt(next)
 	if access.op == ir.Opcode.opVecLoad then return ir.vecLoadAddr(access) == x.dst
 	if access.op == ir.Opcode.opVecStore then return ir.vecStoreAddr(access) == x.dst

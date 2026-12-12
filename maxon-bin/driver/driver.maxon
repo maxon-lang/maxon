@@ -31,6 +31,9 @@ type Options
 	var countAllocations as bool
 	// countsBoundsTests makes the executable count the bounds tests it runs and write the count on standard error after main.
 	var countsBoundsTests as bool
+	// coverage makes the executable count the coverage points of the program's own modules and write them to <output>.mxcov at its
+	// exit; it needs the debug info, whose sidecar places the points.
+	var coverage as bool
 	// honoursHashEnvironment makes the executable, or the interpreter's run, read MAXON_HASH_SEED and MAXON_HASH_TIER
 	// (--hash-env, which the runners imply); without it the program draws its hash seed and takes the processor's tier.
 	var honoursHashEnvironment as bool
@@ -140,7 +143,7 @@ type Options
 
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run).
 	static function new(consumes home ast.Home) returns Options
-		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, attachable: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build}
+		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, countAllocations: false, countsBoundsTests: false, coverage: false, honoursHashEnvironment: false, attachable: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build}
 	end 'new'
 
 	// checksTier is whether the compile checks the codes of tier, which the pass of every rule asks with its own code's tier
@@ -231,7 +234,9 @@ export function run(args Array with String) returns ExitCode
 				options.countAllocations = true
 			end 'count' else if arg == commandline.countBoundsTestsFlag 'countBounds'
 				options.countsBoundsTests = true
-			end 'countBounds' else if arg == commandline.hashEnvironmentFlag 'hashEnvironment'
+			end 'countBounds' else if arg == commandline.coverageFlag 'coverage'
+				options.coverage = true
+			end 'coverage' else if arg == commandline.hashEnvironmentFlag 'hashEnvironment'
 				options.honoursHashEnvironment = true
 			end 'hashEnvironment' else if arg == commandline.fastPreemptionFlag 'fastPreemption'
 				options.preemptsFast = true
@@ -295,6 +300,7 @@ export function run(args Array with String) returns ExitCode
 	rest.push(command.clone())
 	rest.append(words.clone())
 	options.buildsFor(command, writesDebugInfo: writesDebugInfo)
+	if options.coverage and not options.debugInfo then return refusedCoverage(false)
 	if runsAtBackgroundPriority(command) then _ = Process.enterBackgroundPriority()
 	if endsChildrenWithItself(command) then _ = __Builtins.endChildrenWithProcess()
 	if options.usesCache then warnOfUnmadeCache()
@@ -312,6 +318,7 @@ export function run(args Array with String) returns ExitCode
 	if command == commandline.cacheCommandName then return cacheCommand(rest)
 	if command == commandline.breakingChangesCommandName then return breakingChangesCommand(rest)
 	if command == commandline.debugCommandName then return debugCommand(rest)
+	if command == commandline.coverageCommandName then return coverageCommand(rest)
 	if command == commandline.monitorCommandName then return monitorCommand(rest)
 	if command == commandline.initCommandName then return projectfile.initCommand(positionals)
 	if command == commandline.helpCommandName then return commandline.helpCommand(positionals, targets: targetRoster())
@@ -436,11 +443,22 @@ function builtAndRepeated(source String, output String, debugInfo bool, rebuild 
 	built.defines = defines.clone()
 	built.defines.append(options.defines.clone())
 	built.debugInfo = built.debugInfo and debugInfo
+	if built.coverage and not built.debugInfo then return refusedCoverage(not debugInfo)
 	built.keepsRunning = rebuild
 	let code = buildPath(source, output: output, options: built, hold: Option.none).unstopped().code
 	if code != 0 or not rebuild then return code
 	return exitOf(projectfile.repeatedWithOutput(output, target: options.target))
 end 'builtAndRepeated'
+
+// refusedCoverage refuses --coverage on a build that writes no debug info: the sidecar places the points the counts are of.
+function refusedCoverage(projectTurnsOff bool) returns ExitCode
+	if projectTurnsOff 'project'
+		printError("error: {commandline.coverageFlag} requires the debug-info sidecar, which the project file's `debug_info: false` turns off: set it to true, or build without {commandline.coverageFlag}\n")
+	end 'project' else 'flag'
+		printError("error: {commandline.coverageFlag} requires the debug-info sidecar, which {commandline.noDebugInfoFlag} turns off: drop one of the two\n")
+	end 'flag'
+	return projectfile.refusedExitCode
+end 'refusedCoverage'
 
 // runCommand is `run`: the task of the working directory's file of tasks that the first word names, with the words after it
 // as its arguments, or with none the list of its tasks (maxon-bin/projectfile). The first commandline.programArgumentsMark only ends the flags.

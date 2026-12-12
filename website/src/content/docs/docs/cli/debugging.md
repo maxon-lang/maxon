@@ -1,12 +1,12 @@
 ---
 title: Debugging and Profiling
-description: The debugger on x64 Windows, debug info on every target, the memory monitor and the sampler; the rest returns in a later release.
+description: The debugger on x64 Windows, debug info on every target, coverage, the memory monitor and the sampler; the rest returns in a later release.
 sidebar:
   order: 8
 ---
 
 :::caution[Part of this returns in a later release]
-The interactive debugger runs on x64 Windows only in this release; on Linux and macOS it returns later. Coverage, the `maxon profile`
+The interactive debugger runs on x64 Windows only in this release; on Linux and macOS it returns later. The `maxon profile`
 command and the sanitizer are also not in this release.
 :::
 
@@ -23,6 +23,15 @@ command and the sanitizer are also not in this release.
   offset, and `maxon debug --dump-info <exe>` prints the sidecar's sections, on Linux and macOS as well.
 - **Completion on every host.** `maxon debug --complete=<partial line> <exe>` prints the completions of a command line, one to a
   line: the commands for its first word, and the program's functions after `break`, `clear` or `until`.
+- **Coverage.** `maxon build --coverage` builds an executable that counts the statements and the branch arms of
+  your own modules that it runs, and writes the counts beside it, as `<out>.mxcov`, when it ends: by `main` returning,
+  `Process.exit` or a panic. It needs the debug info, so it is refused with `--no-debug-info`. `maxon coverage run <exe> [-- <args>...]`
+  runs the program and prints each line of each source file with the number of times it ran, then each `if` and `match` with its arms.
+  `#####` marks code that never ran, a function that is never called among it, and `-----` code that the optimizer removed. The summary
+  counts lines and arms. A run that ended in a panic or a fault is marked `PARTIAL`, its counts stopping where it died.
+  `maxon coverage report <exe>` prints the report of a run that already happened. Both take `--json`; `run` takes `--timeout=<ms>`
+  (120000 by default) and `report` takes `--data=<file>`. The counts, the debug info and the executable must all be of one build, and
+  any mismatch is refused.
 - **The memory monitor.** A program built with `--debugstream` is run under `maxon monitor <exe>`, which prints the log events and the
   allocator's.
 - **Sampling.** `--emit-map` writes the map of a build's code, and the compiler repository's `tools/sampler/` program samples a running
@@ -36,7 +45,6 @@ See [the CLI reference](/docs/cli/) for every flag.
 - **The debugger on Linux and macOS.** Debug info is written and read there, and `--symbolize` works, but `maxon debug` does not yet
   run a program under the debugger.
 - **`maxon dap-server`**, which drives the debugger from an editor ([Editor Support](/docs/cli/editor/)).
-- **`maxon coverage run` and `maxon coverage report`**, and the `--coverage` build option.
 - **`maxon profile run <exe>`**. The library's `Sampler` it is built on is in this release.
 - **The sanitizer, and `--async-trace`, `--poison-freed`, `--census-by-tag`, `--allocations-by-tag`, `--metrics` and `--log=`** among the
   diagnostic options of `build`. `--timings` and `--trace=<file>` replace the timing ones.

@@ -1,0 +1,50 @@
+// Counting changes what a program does in no way a run can see: a program built with --coverage and without gives the same
+// verdict, and the same output, error and exit code, byte for byte, whether it waits on green threads, talks to a service,
+// ends by Process.exit or by a panic, or holds a loop exactly at its register pool, or one past it, which both refuse alike.
+
+let InvarianceCaseLabel = "invariance"
+
+test 'a program on green threads runs alike with and without coverage'
+	requireInvariant("threads")
+end 'a program on green threads runs alike with and without coverage'
+
+test 'a program with a service runs alike with and without coverage'
+	requireInvariant("service")
+end 'a program with a service runs alike with and without coverage'
+
+test 'a program that ends by Process.exit runs alike with and without coverage'
+	requireInvariant("exit")
+end 'a program that ends by Process.exit runs alike with and without coverage'
+
+test 'a program that panics runs alike with and without coverage'
+	requireInvariant("panic")
+end 'a program that panics runs alike with and without coverage'
+
+test 'a loop exactly at its register pool after a join, an if-conversion and a switch compiles and runs alike with and without coverage'
+	requireInvariant("pool")
+end 'a loop exactly at its register pool after a join, an if-conversion and a switch compiles and runs alike with and without coverage'
+
+test 'a loop one value past its register pool is refused alike with and without coverage'
+	requireInvariant("pool-past")
+end 'a loop one value past its register pool is refused alike with and without coverage'
+
+// requireInvariant builds the fixture both ways and holds the builds, and the runs of what they built, to each other.
+function requireInvariant(fixture String) throws TestFailure
+	let staged = harness.stagedFixture("{InvarianceCaseLabel}-{fixture}", fixture: fixture)
+	let plain = harness.executableIn(staged, stem: harness.PlainOutputStem)
+	let covered = harness.executableIn(staged, stem: harness.CoveredOutputStem)
+	let plainBuild = harness.built(staged, output: plain, covered: false)
+	let coveredBuild = harness.built(staged, output: covered, covered: true)
+	try requireAlike(plainBuild, covered: coveredBuild, what: "the builds of {fixture}")
+	if plainBuild.exitCode() == 0 'ran'
+		let none = StringArray.create(0)
+		try requireAlike(harness.spawned(plain, arguments: none, dir: staged), covered: harness.spawned(covered, arguments: none, dir: staged), what: "the runs of {fixture}")
+	end 'ran'
+	harness.discardStaged(staged)
+end 'requireInvariant'
+
+function requireAlike(plain MxCollectedOutput, covered MxCollectedOutput, what String) throws TestFailure
+	try Expect.equal(covered.exitCode(), expected: plain.exitCode(), message: "{what} end with {plain.exitCode()} without coverage and {covered.exitCode()} with it")
+	try Expect.equal(covered.stdout, expected: plain.stdout, message: "{what} write another output with coverage")
+	try Expect.equal(covered.stderr, expected: plain.stderr, message: "{what} write another error with coverage")
+end 'requireAlike'

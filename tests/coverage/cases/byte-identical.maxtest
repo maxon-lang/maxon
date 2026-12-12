@@ -1,0 +1,36 @@
+// Instrumenting reaches the build that asks for it and no other: two ordinary builds of one source are byte-identical and
+// leave no counters, and the build with --coverage is another image.
+
+let ByteIdenticalCaseLabel = "byte-identical"
+
+let FirstOrdinaryName = "retained-ordinary-first"
+
+test 'instrumentation reaches the flagged build and no other, and an ordinary build writes no counters'
+	let staged = harness.stagedFixture(ByteIdenticalCaseLabel, fixture: harness.StatesFixture)
+	let image = harness.executableIn(staged, stem: "image")
+	let data = harness.coverageDataPath(image)
+	harness.requireBuilt(staged, output: image, covered: false)
+	Expect.isFalse(File.exists(data), message: "the first ordinary build left {data} behind")
+	let first = staged.join(FirstOrdinaryName)
+	try File.writeBinary(first, content: bytesOf(image)) otherwise panic("the gate could not run — could not keep {image} as {first}")
+	harness.requireBuilt(staged, output: image, covered: false)
+	Expect.isFalse(File.exists(data), message: "the second ordinary build left {data} behind")
+	Expect.isTrue(sameBytes(bytesOf(first), second: bytesOf(image)), message: "two ordinary builds of one source to one output wrote different images")
+	harness.requireBuilt(staged, output: image, covered: true)
+	Expect.isFalse(sameBytes(bytesOf(first), second: bytesOf(image)), message: "the build with {harness.CoverageBuildFlag} wrote the image an ordinary build writes")
+	harness.discardStaged(staged)
+end 'instrumentation reaches the flagged build and no other, and an ordinary build writes no counters'
+
+function bytesOf(path FilePath) returns ByteArray
+	let bytes = try File.readBinary(path) otherwise panic("the gate could not run — could not read {path}")
+	if bytes.count() == 0 then panic("the gate could not run — {path} is empty, and an empty image is no control")
+	return bytes
+end 'bytesOf'
+
+function sameBytes(first ByteArray, second ByteArray) returns bool
+	if first.count() != second.count() then return false
+	for i in 0 upto first.count() 'eachByte'
+		if first.get(i) != second.get(i) then return false
+	end 'eachByte'
+	return true
+end 'sameBytes'

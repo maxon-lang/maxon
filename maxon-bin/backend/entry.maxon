@@ -53,13 +53,14 @@ end 'RuntimeOptions'
 
 // EntryCalls is the function the entry calls, by symbol: the program's entry, main or an executable of tests'
 // __maxon_test_main, whose result is the exit code. reportsBoundsTests has main's green thread write the count of the bounds
-// tests run after it (RuntimeOptions.countsBoundsTests).
+// tests run after it (RuntimeOptions.countsBoundsTests). coverage is the .mxcov image of a coverage build.
 type EntryCalls
 	var symbol as String
 	var reportsBoundsTests as bool
+	var coverage as Option with CoverageImage
 
-	static function make(consumes symbol String, reportsBoundsTests bool) returns EntryCalls
-		return EntryCalls{symbol: symbol, reportsBoundsTests: reportsBoundsTests}
+	static function make(consumes symbol String, reportsBoundsTests bool, consumes coverage Option with CoverageImage) returns EntryCalls
+		return EntryCalls{symbol: symbol, reportsBoundsTests: reportsBoundsTests, coverage: coverage}
 	end 'make'
 end 'EntryCalls'
 
@@ -130,7 +131,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 		arm64Linux then emitArm64LinuxEntry(u, count: count)
 		arm64Macos then emitArm64MacosEntry(u, count: count)
 	end 'entry'
-	emitStartRoutines(u, a: target.arch, calls: calls, count: count)
+	emitStartRoutines(u, target: target, calls: calls, count: count)
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtThreadStart))
 	match stub 'threadStart'
@@ -210,18 +211,34 @@ function emitEntry(mutates u CodeUnit, count bool)
 	let pastTheTeb = u.asm.newLabel()
 	emitTlsSetup(u, pastTheTeb: pastTheTeb)
 	emitX64HandlerAddresses(u, context: rax, handler: rcx, system: ast.TargetSystem.windows)
-	emitRunMainAndExit(u, system: ast.TargetSystem.windows, count: count)
+	emitRunMainAndExit(u, count: count)
 	emitStubPanic(u, at: pastTheTeb, message: tlsSlotPastTheTeb)
 end 'emitEntry'
 
-// emitRunMainAndExit runs main by rt.runMain and exits with what it returns. In an executable that counts its allocations,
-// the runtime's checkLeaks sees the exit code first, and exits with a leak report in its place when a box is still live.
-function emitRunMainAndExit(mutates u CodeUnit, system ast.TargetSystem, count bool)
+// emitRunMainAndExit runs main by rt.runMain and ends the program with what it returns, through the exit door. In an executable
+// that counts its allocations, the runtime's checkLeaks sees the exit code first, and exits with a leak report in its place
+// when a box is still live.
+function emitRunMainAndExit(mutates u CodeUnit, count bool)
 	u.asm.callSymbol(runMainSymbol)
 	if count then callRuntime(u, entry: ir.Rt.rtCheckLeaks, arg: resultWord())
-	u.asm.mov(x64SystemArg(system, index: 0), src: resultWord())
-	emitExit(u, system: system)
+	u.asm.mov(argWord(), src: resultWord())
+	emitStubExit(u, faulted: false)
 end 'emitRunMainAndExit'
+
+// The second word of rt.stubExit: whether the program ends after a fault's panic line, or after main returned.
+let stubExitFaulted = 1
+
+let stubExitReturned = 0
+
+function stubExitWord(faulted bool) returns FullRangeInt
+	return stubExitFaulted if faulted else stubExitReturned
+end 'stubExitWord'
+
+// emitStubExit ends the program through the exit door (rt.stubExit) with the exit code in the convention's first word.
+function emitStubExit(mutates u CodeUnit, faulted bool)
+	u.asm.movImm(x64InternalArg(1), imm: stubExitWord(faulted))
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtStubExit))
+end 'emitStubExit'
 
 // x64SystemArg is the register of a word of a call of the system that the stub makes: a DLL function's on Windows, a
 // system call's on Linux.
@@ -454,9 +471,9 @@ function emitStackGuarantee(mutates u CodeUnit)
 end 'emitStackGuarantee'
 
 // emitFaultHandler writes the vectored exception handler (Win64 ABI: the EXCEPTION_POINTERS in rcx, the answer in rax).
-// For a fault it converts it writes `panic: <what> at rip=0x<address>` to standard error and exits, as maxon's does; it
-// calls nothing but kernel32 and allocates nothing, so it works when the heap or the stack is what failed. Every other
-// exception goes on to the system.
+// For a fault it converts it writes `panic: <what> at rip=0x<address>` to standard error and exits, as maxon's does; up to
+// the exit door it calls nothing but kernel32 and allocates nothing, so the line is written when the heap or the stack is what
+// failed. Every other exception goes on to the system.
 function emitFaultHandler(mutates u CodeUnit)
 	let report = u.asm.newLabel()
 	u.asm.subImm(rsp, imm: faultFrameSize)
@@ -475,11 +492,17 @@ function emitFaultHandler(mutates u CodeUnit)
 	emitFaultExit(u, system: ast.TargetSystem.windows)
 end 'emitFaultHandler'
 
-// emitFaultExit writes the panic line whose opening rax holds and the faulting address, and ends the process with
-// faultExitCode, on Windows once it has the exit claim (emitExitClaim).
+// emitFaultExit writes the panic line whose opening rax holds and the faulting address, and ends the program with
+// faultExitCode through the exit door, which takes the exit claim first. A thread with no context yet has no runtime to run
+// the door's code, nor a monitor to wait out, and ends the process at once.
 function emitFaultExit(mutates u CodeUnit, system ast.TargetSystem)
 	emitFaultReport(u, system: system)
-	if system == ast.TargetSystem.windows then emitExitClaim(u)
+	let alone = u.asm.newLabel()
+	emitLoadContext(u, system: system, dst: rdx)
+	u.asm.jumpIfZero(rdx, label: alone)
+	u.asm.movImm(argWord(), imm: faultExitCode)
+	emitStubExit(u, faulted: true)
+	u.asm.bind(alone)
 	u.asm.movImm(x64SystemArg(system, index: 0), imm: faultExitCode)
 	emitExit(u, system: system)
 end 'emitFaultExit'
@@ -497,28 +520,6 @@ function emitFaultReport(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.movImm(length, imm: addressDigits + 1)
 	emitStderrWrite(u, system: system)
 end 'emitFaultReport'
-
-// emitExitClaim takes the exit claim of the scheduler for the faulting thread before it ends the process, as the runtime's
-// exitProcess does (runtime/monitor.maxon), waiting out a suspension the monitor has under way, so that ExitProcess never
-// meets a thread the monitor suspended, which may hold a lock of the system's that ExitProcess takes (Go's suspendLock). A
-// thread with no context yet, or a process with no scheduler, has no monitor to wait out. It works in rax, rdx and r10.
-function emitExitClaim(mutates u CodeUnit)
-	let claimed = u.asm.newLabel()
-	let retry = u.asm.newLabel()
-	emitLoadContext(u, system: ast.TargetSystem.windows, dst: rdx)
-	u.asm.jumpIfZero(rdx, label: claimed)
-	u.asm.load(r10, base: rdx, disp: imm32Of(contextSchedulerOffset))
-	u.asm.jumpIfZero(r10, label: claimed)
-	u.asm.bind(retry)
-	u.asm.movImm(rax, imm: 0)
-	u.asm.lockCmpxchg(r10, disp: imm32Of(schedExitClaimOffset), src: rdx)
-	u.asm.jcc(MCond.equal, label: claimed)
-	u.asm.cmp(rax, right: rdx)
-	u.asm.jcc(MCond.equal, label: claimed)
-	u.asm.pause()
-	u.asm.jmp(retry)
-	u.asm.bind(claimed)
-end 'emitExitClaim'
 
 // emitAddressDigits writes the faulting address, in the handler's frame, as addressDigits hexadecimal digits and a newline
 // at faultDigitsSlot, with rax, rcx, rdx, r10 and r11.

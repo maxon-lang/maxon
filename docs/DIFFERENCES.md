@@ -798,7 +798,9 @@
   record over handles, ids and byte arrays (a `DEBUG_EVENT`, a `CONTEXT`), and the debugger decodes them, where maxon's
   library holds a scratch region and decodes them into `DebugPortEvent` and `RegisterBlock`. A read has no 512-byte limit.
 - **The debug info sidecar**, which `build`, `run` and `test` write unless `--no-debug-info` (see "Debug info" in COMPILER.md),
-  is maxon's format, version 12, with the coverage points empty so far. The globals are this runtime's words
+  is maxon's format, version 12. A `--coverage` build fills its coverage points, where a point that no code carries is
+  eliminated only while code of its function is live: a function that no code is left of reads as never run, where maxon's
+  read it as eliminated. The globals are this runtime's words
   (`g.mainContext`, `g.tlsSlot`, `g.tlsOffset`, `g.processStart`, `g.pinDepth`, `g.exitCode`, `g.exitSet`, those the target
   defines and the link keeps), where maxon's had words this runtime has not (the green threads' list, the hold epoch, the
   saved frame). A constant word is four bytes of a value's layout, a word two of them, where maxon's held one field's value. A
@@ -1879,7 +1881,17 @@
   the tools are served on every target, and answer the debugger's refusal where it does not run. Not served: `env` and `maxProcs` of `debug_start` (#553),
   `rebuild` (#419) and `run_scale_test` (#415).
 - **scriptlib and `check-scriptlib`.** minimaxon has neither, and a top-level directory named `scriptlib` is refused (`E3182`, see "Modules") (#423).
-- **`coverage`.** minimaxon has neither the command nor the build option (#412).
+- **`coverage`.** `build --coverage` and `maxon coverage run|report` are here (see "Coverage" in COMPILER.md), with these
+  differences from maxon's. Code that is never called reads `#####` (never run), where maxon's report read it as having no code
+  (`-----`): a report that called untested code "no code" would hide what coverage is for, and Go's and LLVM's report such code as
+  uncovered. `-----` is left for a statement or an arm whose code the optimizer removed while other code of its function is
+  live. `--timeout=<ms>` is in milliseconds and its default 120000, where maxon's was in seconds and its default 600; `0` and
+  text are refused as `maxon test --timeout=` refuses them. A counter's symbol is of its owner, a function of its module
+  (`cov.<module>.<owner>`), where maxon numbered every point of the program, so that an edit of one module renumbered the counters
+  of every other; the `.mxcov` file and the sidecar's records are maxon's formats, with a module's counters in module order. The
+  counts are written at every end of the program by its own exit door (main's return, `Process.exit`, a leak check: completed;
+  a panic, a fatal error, a runtime abort and a fault's exit: aborted, reported `PARTIAL`), and not at the end by a signal.
+  `--coverage` is a flag of `build` alone, and is refused with `--no-debug-info` and `debug_info = false`.
 - **`profile`.** minimaxon has no `profile` command; the library's sampler is in `stdlib/system/sampler` and the repository profiles the compiler with its own `tools/sampler/` (#417).
 - **maxon's diagnostic and measurement options of `build`.** `--timings`, `--trace=<file>`, `--emit-ir`, `--reverse-modules` and `--count-allocations` exist; the others have no counterpart (#418).
 - **The up-to-date build and its locks.** `build` always compiles, linking unchanged modules from the build cache and writing the executable in place under no lock (#419).

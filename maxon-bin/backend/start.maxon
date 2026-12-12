@@ -22,28 +22,26 @@ let mainAloneSymbol = "rt.mainAlone"
 // the scheduler's counts, so asking installs the scheduler, as maxon's does, and what main does after it, a print's bracket
 // among it, is counted. A build that does not honour the hash environment (--hash-env) settles the swaps that make the
 // program read neither MAXON_HASH_SEED nor MAXON_HASH_TIER (ir.hashEnvironmentSwaps).
-export function schedulerChoice(honoursHashEnvironment bool, countsBoundsTests bool) returns SchedulerChoice
+export function schedulerChoice(honoursHashEnvironment bool, countsBoundsTests bool, covers bool) returns SchedulerChoice
 	var substitutes = SubstituteList.create(0)
 	substitutes.push(Substitute.make(runMainSymbol, alone: mainAloneSymbol))
-	for swap in ir.schedulerSwaps() 'swaps'
-		substitutes.push(Substitute.make(ir.rtSymbol(swap.replaced), alone: swap.alone.clone()))
-	end 'swaps'
+	addSubstitutes(substitutes, swaps: ir.schedulerSwaps())
 	var witnesses = ast.StringList.create(0)
 	witnesses.push(ir.rtSymbol(ir.Rt.rtStackSwitch))
 	witnesses.push(ir.rtSymbol(ir.Rt.rtSchedCounter))
 	var settled = SubstituteList.create(0)
-	if not honoursHashEnvironment 'hashEnvironment'
-		for swap in ir.hashEnvironmentSwaps() 'swaps'
-			settled.push(Substitute.make(ir.rtSymbol(swap.replaced), alone: swap.alone.clone()))
-		end 'swaps'
-	end 'hashEnvironment'
-	if countsBoundsTests 'boundsTests'
-		for swap in ir.boundsTestsSwaps() 'swaps'
-			settled.push(Substitute.make(ir.rtSymbol(swap.replaced), alone: swap.alone.clone()))
-		end 'swaps'
-	end 'boundsTests'
+	if not honoursHashEnvironment then addSubstitutes(settled, swaps: ir.hashEnvironmentSwaps())
+	if countsBoundsTests then addSubstitutes(settled, swaps: ir.boundsTestsSwaps())
+	if covers then addSubstitutes(settled, swaps: ir.coverageSwaps())
 	return SchedulerChoice.make(witnesses, substitutes: substitutes, options: linkOptions(honoursHashEnvironment), settled: settled)
 end 'schedulerChoice'
+
+// addSubstitutes adds the link's substitute of each swap.
+function addSubstitutes(mutates substitutes SubstituteList, swaps ir.LinkSwapList)
+	for swap in swaps 'swaps'
+		substitutes.push(Substitute.make(ir.rtSymbol(swap.replaced), alone: swap.alone.clone()))
+	end 'swaps'
+end 'addSubstitutes'
 
 // linkOptions are the runtime's parts that a link takes only where the live code reaches each one's witness, from the one list
 // of them (ir.linkOptions), which the inliner also reads, and in a build that honours the hash environment the making of the
@@ -54,9 +52,7 @@ function linkOptions(honoursHashEnvironment bool) returns LinkOptionList
 	if honoursHashEnvironment then all.push(ir.hashStartOption())
 	for option in all 'options'
 		var substitutes = SubstituteList.create(0)
-		for swap in option.swaps 'swaps'
-			substitutes.push(Substitute.make(ir.rtSymbol(swap.replaced), alone: swap.alone.clone()))
-		end 'swaps'
+		addSubstitutes(substitutes, swaps: option.swaps)
 		options.push(LinkOption.make(ir.rtSymbol(option.witness), substitutes: substitutes))
 	end 'options'
 	return options
@@ -95,13 +91,15 @@ end 'keepDebugStreamNames'
 // executable that counts its allocations runs main by mainRunCounted, which comes back to the entry for the count once main has
 // returned, where any other ends the process there. Besides the convention's argument and result they work in the routines'
 // work register.
-function emitStartRoutines(mutates u CodeUnit, a ast.TargetArch, calls EntryCalls, count bool)
+function emitStartRoutines(mutates u CodeUnit, target ast.Target, calls EntryCalls, count bool)
+	let a = target.arch
 	if calls.reportsBoundsTests 'bounds'
 		u.defineData(ir.rtSymbol(ir.Rt.rtBoundsTests), size: wordBytes)
 		beginLeafRoutine(u, a: a, symbol: ir.reportBoundsAtExitSymbol)
 		rLoadSymbol(u, a: a, dst: rArgWord, symbol: ir.rtSymbol(ir.Rt.rtBoundsTests))
 		rJumpSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtReportBoundsTests))
 	end 'bounds'
+	emitCoverage(u, target: target, coverage: calls.coverage)
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtMainGreen))
 	emitMainGreen(u, a: a, calls: calls)
@@ -208,3 +206,98 @@ function emitMainGreen(mutates u CodeUnit, a ast.TargetArch, calls EntryCalls)
 	rLeaveStub(u, a: a)
 	rRet(u, a: a)
 end 'emitMainGreen'
+
+// coverageImageSymbol is the .mxcov image of a coverage build in the start unit's data, and coveragePathSymbol the path of its
+// file, which follows the image's last counter, so that rt.dumpCoverage writes the image up to the path.
+let coverageImageSymbol = "rt.coverageImage"
+
+let coveragePathSymbol = "rt.coveragePath"
+
+// CoverageRun is the counters of an owner of a counted module, which the increments of its points name (ast.coverageSymbol).
+type CoverageRun
+	var symbol as String
+	var count as Count
+
+	static function make(consumes symbol String, count Count) returns CoverageRun
+		return CoverageRun{symbol: symbol, count: count}
+	end 'make'
+end 'CoverageRun'
+
+typealias CoverageRunList = Array with CoverageRun
+
+// CoverageImage is the .mxcov image of a coverage build: the owners' runs of counters side by side, the counted modules' in
+// module order and each module's in the order of its point table, so that a point's counter is its module's base and its
+// index among the module's points, as the sidecar numbers it; and the absolute path of the file the program writes at its
+// end. The counts come from the point tables, which every compile mints, so a module whose units the cache holds counts too.
+type CoverageImage
+	var runs as CoverageRunList
+	var path as String
+
+	static function of(p ast.Project, out String) returns CoverageImage
+		var runs = CoverageRunList.create(0)
+		for m in 0 upto p.modules.count() 'modules'
+			if not p.moduleAt(m).tier.isCounted() then continue 'modules'
+			for owner in p.moduleAt(m).points.owners 'owners'
+				runs.push(CoverageRun.make(ast.coverageSymbol(p.moduleAt(m).path, owner: owner.name), count: owner.count))
+			end 'owners'
+		end 'modules'
+		return CoverageImage{runs: runs, path: mxdbg.mxcovPathOf(project.absolutePath(out))}
+	end 'of'
+
+	function points() returns Count
+		var n = 0 as Count
+		for run in runs 'runs'
+			n = try n + run.count otherwise panic("backend: more coverage points than memory")
+		end 'runs'
+		return n
+	end 'points'
+end 'CoverageImage'
+
+// emitCoverage lays out the .mxcov image of a coverage build, and none in any other.
+function emitCoverage(mutates u CodeUnit, target ast.Target, coverage Option with CoverageImage)
+	match coverage 'coverage'
+		some(image) then emitCoverageImage(u, target: target, image: image)
+		none then return
+	end 'coverage'
+end 'emitCoverage'
+
+// emitCoverageImage lays out the image in one piece of the data, whose zeroed counters the increments of each owner reach by
+// its symbol, and the status of a run that never reaches the exit door says it was aborted; the link stamps the code's build id
+// in it (stampCoverageImage). rt.dumpCoverageAtExit, which the link puts in place of the exit door's rt.coverageAtExit, passes
+// the image and its path to rt.dumpCoverage with the status it was given.
+function emitCoverageImage(mutates u CodeUnit, target ast.Target, image CoverageImage)
+	let points = image.points()
+	let head = u.data.startPiece(false)
+	u.data.bytes.append(mxdbg.mxcovHeader(points))
+	u.defineDataAt(coverageImageSymbol, offset: head)
+	var base = 0 as Count
+	for run in image.runs 'runs'
+		u.defineDataAt(run.symbol, offset: sum(head, b: mxdbg.covCounterOffset(base)))
+		base = sum(base, b: run.count)
+	end 'runs'
+	for _ in 0 upto points 'counters'
+		pushU64(u.data.bytes, v: 0)
+	end 'counters'
+	u.defineDataAt(coveragePathSymbol, offset: sum(head, b: mxdbg.covCounterOffset(points)))
+	u.data.bytes.append(systemPath(image.path, system: target.system))
+	let a = target.arch
+	beginLeafRoutine(u, a: a, symbol: ir.dumpCoverageAtExitSymbol)
+	rAddress(u, a: a, dst: rArgWord, symbol: coverageImageSymbol)
+	rAddress(u, a: a, dst: rArgThird, symbol: coveragePathSymbol)
+	rJumpSymbol(u, a: a, symbol: ir.rtSymbol(ir.Rt.rtDumpCoverage))
+end 'emitCoverageImage'
+
+// systemPath is a path as the system's open takes it: NUL-terminated UTF-16LE on Windows, NUL-terminated UTF-8 elsewhere.
+function systemPath(path String, system ast.TargetSystem) returns ByteArray
+	var bytes = ByteArray.create(0)
+	if system == ast.TargetSystem.windows 'wide'
+		for unit in path.utf16() 'units'
+			pushU16(bytes, v: unit as Count)
+		end 'units'
+		pushU16(bytes, v: 0)
+		return bytes
+	end 'wide'
+	bytes.append(path.toByteArray())
+	bytes.push(0)
+	return bytes
+end 'systemPath'

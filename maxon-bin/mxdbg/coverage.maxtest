@@ -1,0 +1,105 @@
+// sidecarOfPoints is the sidecar of a writer of main, one file and two coverage points of main: a statement and an
+// eliminated implicit else, with buildId.
+function sidecarOfPoints(buildId ByteArray) returns ByteArray
+	var w = writerOfMain()
+	w.addFile("main.maxon")
+	w.addCoveragePoint(4, fileId: 0, line: 3, column: 2, branchLine: 0, branchColumn: 0, owner: "main", flags: mxdbgCovKindFlags(MxdbgCovKind.statement))
+	w.addCoveragePoint(0, fileId: 0, line: 3, column: 2, branchLine: 3, branchColumn: 2, owner: "main", flags: mxdbgCovKindFlags(MxdbgCovKind.implicitElse) or MxdbgCovFlagEliminated)
+	return w.build(buildId, targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test")
+end 'sidecarOfPoints'
+
+function readerOf(consumes image ByteArray) returns MxdbgReader
+	return match consumes MxdbgReader.parse(image) 'parsed'
+		read(reader) gives reader
+		refused(reason) gives panic("the sidecar was refused: {reason}")
+	end 'parsed'
+end 'readerOf'
+
+function sidecarRefusal(consumes image ByteArray) returns String
+	return match consumes MxdbgReader.parse(image) 'parsed'
+		read(_) gives panic("a sidecar the reader cannot vouch for was read")
+		refused(reason) gives reason
+	end 'parsed'
+end 'sidecarRefusal'
+
+function buildIdOf(first Byte) returns ByteArray
+	var id = ByteArray.create(0)
+	for i in 0 upto 8 'bytes'
+		id.push(try first + (i as Byte) otherwise panic("a build id byte past a byte"))
+	end 'bytes'
+	return id
+end 'buildIdOf'
+
+// mxcovImage is the image of the counts of a build of buildId, with a counter for each of counters and the status.
+function mxcovImage(buildId ByteArray, counters Count, status Count) returns ByteArray
+	var image = mxcovHeader(counters)
+	stampMxcovBuildId(image, at: 0, buildId: buildId)
+	writeZeros(image, n: try covCounterOffset(counters) - image.count() otherwise panic("a header past its counters"))
+	for i in 0 upto counters 'counters'
+		patchDword(image, offset: covCounterOffset(i), value: mxdbgWord(i + 1))
+	end 'counters'
+	patchDword(image, offset: MxcovOffStatus, value: mxdbgWord(status))
+	return image
+end 'mxcovImage'
+
+function mxcovRefusal(image ByteArray) returns String
+	_ = try MxcovData.parse(image) otherwise (e) 'refused'
+		return e.text()
+	end 'refused'
+	panic("a .mxcov file the reader cannot vouch for was read")
+end 'mxcovRefusal'
+
+function mxcovOf(image ByteArray) returns MxcovData
+	return try MxcovData.parse(image) otherwise (e) 'refused'
+		panic("the .mxcov file was refused: {e.text()}")
+	end 'refused'
+end 'mxcovOf'
+
+test 'a coverage point round-trips from the writer to the reader with its kind, place and owner'
+	let r = readerOf(sidecarOfPoints(buildIdOf(1)))
+	if r.coveragePointCount() != 2 then panic("the point count")
+	let statement = r.coveragePoint(0)
+	if statement.kind != MxdbgCovKind.statement or statement.eliminated or statement.file != "main.maxon" or statement.line != 3 or statement.column != 2 or statement.owner != "main" or statement.codeOffset != 4 then panic("the statement point")
+	let implicit = r.coveragePoint(1)
+	if implicit.kind != MxdbgCovKind.implicitElse or not implicit.eliminated or implicit.branchLine != 3 or implicit.branchColumn != 2 then panic("the eliminated implicit else")
+end 'a coverage point round-trips from the writer to the reader with its kind, place and owner'
+
+test 'a coverage table past the end of the sidecar is refused'
+	var image = sidecarOfPoints(buildIdOf(1))
+	patchDword(image, offset: MxdbgOffCovCount, value: 1000000)
+	expectReason(sidecarRefusal(image), want: "a table reaches past the end of the file")
+end 'a coverage table past the end of the sidecar is refused'
+
+test 'a coverage point of no kind or of a file past the file table is refused'
+	var image = sidecarOfPoints(buildIdOf(1))
+	let first = readDword(image, offset: MxdbgOffCovTableOff) as Count
+	patchDword(image, offset: first + MxdbgCovFlags, value: MxdbgCovFlagEliminated)
+	expectReason(sidecarRefusal(image), want: "coverage point 0 has flags 16, which name no kind of point this compiler reads")
+	var elsewhere = sidecarOfPoints(buildIdOf(1))
+	patchDword(elsewhere, offset: first + MxdbgCovFileId, value: 1)
+	expectReason(sidecarRefusal(elsewhere), want: "coverage point 0 names a file past the file table")
+end 'a coverage point of no kind or of a file past the file table is refused'
+
+test 'a .mxcov file round-trips its counters, its status and its build id'
+	let data = mxcovOf(mxcovImage(buildIdOf(1), counters: 2, status: MxcovStatusCompleted))
+	if data.counters.count() != 2 or data.counters.get(0) != 1 or data.counters.get(1) != 2 then panic("the counters")
+	if not data.runCompleted() then panic("the status of a completed run")
+	if mxcovOf(mxcovImage(buildIdOf(1), counters: 0, status: MxcovStatusAborted)).runCompleted() then panic("the status of an aborted run")
+	if not data.isOf(readerOf(sidecarOfPoints(buildIdOf(1)))) then panic("the counts of the sidecar's build")
+	if data.isOf(readerOf(sidecarOfPoints(buildIdOf(2)))) then panic("the counts of another build")
+	if not data.countsEvery(readerOf(sidecarOfPoints(buildIdOf(1)))) then panic("a counter for each point")
+	if mxcovOf(mxcovImage(buildIdOf(1), counters: 3, status: MxcovStatusCompleted)).countsEvery(readerOf(sidecarOfPoints(buildIdOf(1)))) then panic("a counter more than the points")
+end 'a .mxcov file round-trips its counters, its status and its build id'
+
+test 'a .mxcov file of the wrong magic, of another version or cut short is refused'
+	var magic = mxcovImage(buildIdOf(1), counters: 1, status: MxcovStatusCompleted)
+	try magic.set(5, value: 1) otherwise panic("magic: index out of range")
+	expectReason(mxcovRefusal(magic), want: "not a .mxcov file (bad magic)")
+	var short = mxcovHeader(0)
+	_ = try short.pop() otherwise panic("a header of no bytes")
+	expectReason(mxcovRefusal(short), want: "not a .mxcov file (bad magic)")
+	var version = mxcovImage(buildIdOf(1), counters: 1, status: MxcovStatusCompleted)
+	patchDword(version, offset: MxcovOffVersion, value: 2)
+	expectReason(mxcovRefusal(version), want: ".mxcov format version 2 is not supported (this build speaks 1)")
+	expectReason(mxcovRefusal(mxcovHeader(2)), want: ".mxcov is truncated: 2 counters need 56 bytes, file has 40")
+end 'a .mxcov file of the wrong magic, of another version or cut short is refused'

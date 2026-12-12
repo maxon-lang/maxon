@@ -177,6 +177,37 @@ export type Editor
 		end 'extras'
 	end 'appendedReads'
 
+	// holdsCounter is whether block b holds a counter (ir.isCounter), of its own or appended to it.
+	export function holdsCounter(f ir.IrFunction, b Count) returns bool
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'own'
+			if ir.isCounter(f.instrAt(k)) then return true
+		end 'own'
+		var link = try extraHead.get(b) otherwise panic("extraHead: index out of range")
+		while link != noChain 'extras'
+			let e = link - 1
+			if ir.isCounter(try extras.get(e) otherwise panic("extras: index out of range")) then return true
+			link = try extraNext.get(e) otherwise panic("extraNext: index out of range")
+		end 'extras'
+		return false
+	end 'holdsCounter'
+
+	// appendCounters appends to block into a copy of each counter of block from, its own and then those appended to it: a
+	// decision that takes a path past from keeps on the path what from counted, so each path counts what it ran.
+	export function appendCounters(mutates self, f ir.IrFunction, from Count, into Count)
+		for k in f.blockAt(from).first upto f.blockAt(from).endAt 'own'
+			if ir.isCounter(f.instrAt(k)) then self.append(into, x: f.instrAt(k).clone(), span: ir.spanAt(f, k: k))
+		end 'own'
+		var link = try extraHead.get(from) otherwise panic("extraHead: index out of range")
+		while link != noChain 'extras'
+			let e = link - 1
+			if ir.isCounter(try extras.get(e) otherwise panic("extras: index out of range")) 'counter'
+				let x = (try extras.get(e) otherwise panic("extras: index out of range")).clone()
+				self.append(into, x: x, span: try extraSpans.get(e) otherwise panic("extraSpans: index out of range"))
+			end 'counter'
+			link = try extraNext.get(e) otherwise panic("extraNext: index out of range")
+		end 'extras'
+	end 'appendCounters'
+
 	// renameAppended makes the instructions appended to block b read each register as names says.
 	export function renameAppended(mutates self, mutates f ir.IrFunction, b Count, names ir.RegList)
 		var link = try extraHead.get(b) otherwise panic("extraHead: index out of range")
@@ -306,6 +337,24 @@ export type Editor
 		self.lay(f)
 		self.write(f)
 	end 'finish'
+
+	// finishKeeping applies the edits to f as finish does, but keeps every block where it is, under its number, those that
+	// nothing reaches too, and numbers the added blocks after them, in the order they were added.
+	export function finishKeeping(mutates self, mutates f ir.IrFunction)
+		if not changed then return
+		let n = f.blocks.count()
+		ir.resetFlags(reached, n: n)
+		layout.clear()
+		newID.clear()
+		for b in 0 upto n 'all'
+			try reached.set(b, value: true) otherwise panic("reached: index out of range")
+			newID.push(ir.noBlock)
+		end 'all'
+		for b in 0 upto n 'numbered'
+			self.place(b)
+		end 'numbered'
+		self.write(f)
+	end 'finishKeeping'
 
 	// removesFailing is whether an instruction that goes can fail, which leaves its failure block unreached.
 	function removesFailing(f ir.IrFunction) returns bool

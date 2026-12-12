@@ -3,7 +3,9 @@
 // update computed on both ways with an amount of the constant where c holds and 0 where it does not, and a jump. A branch
 // on data the processor cannot predict (a scan that counts the bytes above a digit) costs a misprediction on every few
 // iterations and a taken branch on every other; the update costs one or two operations. A checked update keeps its check
-// and its failure block: with an amount of 0 it cannot fail, so it fails exactly when the side it came from would have.
+// and its failure block: with an amount of 0 it cannot fail, so it fails exactly when the side it came from would have. A
+// counter of the side (ir.isCounter) neither refuses the conversion nor runs on the other way: the side keeps its counters
+// alone, and the branch to it.
 
 // Converter is the state of the pass, kept from one function to the next.
 export type Converter
@@ -77,7 +79,7 @@ export type Converter
 			return false
 		end 'joins'
 		for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
-			if f.instrAt(k).op != ir.Opcode.opConst and not self.isUpdate(f, k: k, s: s) then return false
+			if f.instrAt(k).op != ir.Opcode.opConst and not ir.isCounter(f.instrAt(k)) and not self.isUpdate(f, k: k, s: s) then return false
 		end 'instrs'
 		ir.resetCounts(updates, n: otherCount)
 		var any = false
@@ -111,7 +113,23 @@ export type Converter
 		end 'args'
 		let start = f.args.count()
 		f.args.append(passed.clone())
-		editor.retarget(f, b: p, t: ir.newJumpWith(other, argsStart: ir.indexOf(start), argsCount: ir.indexOf(passed.count())))
+		let n = ir.indexOf(passed.count())
+		if editor.holdsCounter(f, b: s) 'counted'
+			// The side's counters still count the way the branch took it: the side keeps them alone, and passes on the updates
+			// that p now makes on both ways.
+			for k in f.blockAt(s).first upto f.blockAt(s).endAt 'instrs'
+				if not ir.isCounter(f.instrAt(k)) then editor.remove(k)
+			end 'instrs'
+			editor.retarget(f, b: s, t: ir.newJumpWith(other, argsStart: ir.indexOf(start), argsCount: n))
+			let cond = ir.branchCond(f.blockAt(p).term)
+			if holds 'trueSide'
+				editor.retarget(f, b: p, t: ir.newBranchWith(cond, ifTrue: side, trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(0), ifFalse: other, falseArgsCount: n))
+			end 'trueSide' else 'falseSide'
+				editor.retarget(f, b: p, t: ir.newBranchWith(cond, ifTrue: other, trueArgsStart: ir.indexOf(start), trueArgsCount: n, ifFalse: side, falseArgsCount: ir.indexOf(0)))
+			end 'falseSide'
+		end 'counted' else 'plain'
+			editor.retarget(f, b: p, t: ir.newJumpWith(other, argsStart: ir.indexOf(start), argsCount: n))
+		end 'plain'
 		try rewritten.set(p, value: true) otherwise panic("rewritten: index out of range")
 		try rewritten.set(s, value: true) otherwise panic("rewritten: index out of range")
 		converted = table.successor(converted)

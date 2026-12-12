@@ -13,9 +13,14 @@ export function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	l.fnModule = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
 	let own = l.fnModule
 	setModule(l, m: own)
+	let declared = p.moduleAt(l.mi).tree.startOf(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).nodeID)
+	// A row of an arm's span is that arm's code and loses its statement and line-entry flags, so no declaration may carry one;
+	// a statement's may, as the return a closure's body is and the function it makes share a span.
+	if p.moduleAt(l.mi).points.roleOf(declared) == ast.SpanRole.arm 'armSpan'
+		panic("lower: a declaration span is a coverage point's")
+	end 'armSpan'
 	// The code that is no statement's, the parameters taken and the return at the end, is the declaration's.
-	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: l.origin).nodeID
-	positionAt(l, p: p, node: declared)
+	positionAt(l, offset: declared)
 	l.bindParams = bindParams.clone()
 	l.bindArgs = bindArgs.clone()
 	l.bindWitnesses = bindWitnesses.clone()
@@ -342,7 +347,8 @@ end 'lowerStmt'
 function lowerOwnedStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
 	let mark = l.pending.count()
 	let around = l.b.pos
-	positionAt(l, p: p, node: s)
+	positionAt(l, offset: p.moduleAt(l.mi).tree.startOf(s))
+	countPoint(l, p: p, at: p.moduleAt(l.mi).points.statementAt(s))
 	pushScope(l, block: false)
 	visitStmt(l, p: p, ms: ms, s: s)
 	popScope(l, p: p, ms: ms)
@@ -350,12 +356,24 @@ function lowerOwnedStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 	l.b.pos = around
 end 'lowerOwnedStmt'
 
-// positionAt makes the source at node the span of the instructions emitted next, when the function keeps spans.
-function positionAt(mutates l Lowerer, p ast.Project, node ast.NodeID)
-	if l.b.keepsSpans and l.module >= 0 'kept'
-		l.b.pos = ownSpan(l.b.f.origins, module: l.module, offset: p.moduleAt(l.mi).tree.startOf(node))
-	end 'kept'
+// positionAt makes the source at offset of the module's text the span of the instructions emitted next, when the function
+// keeps spans.
+function positionAt(mutates l Lowerer, offset diag.U32)
+	if l.b.keepsSpans and l.module >= 0 then l.b.pos = ownSpan(l.b.f.origins, module: l.module, offset: offset)
 end 'positionAt'
+
+// countPoint counts the coverage point at of the module being lowered, at the point's own span; noPoint counts nothing.
+function countPoint(mutates l Lowerer, p ast.Project, at Count)
+	if at == ast.noPoint then return
+	let span = p.moduleAt(l.mi).points.pointAt(at).span
+	let local = p.moduleAt(l.mi).points.pointAt(at).local
+	let owner = p.moduleAt(l.mi).points.pointAt(at).owner
+	let counter = ast.coverageSymbol(p.moduleAt(l.mi).path, owner: p.moduleAt(l.mi).points.ownerAt(owner).name)
+	let around = l.b.pos
+	positionAt(l, offset: span)
+	tally(l, counter: counter, index: local)
+	l.b.pos = around
+end 'countPoint'
 
 function visitStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID)
 	let k = p.moduleAt(l.mi).tree.kindOf(s)
@@ -467,14 +485,18 @@ function visitIfStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleStat
 	let join = l.b.newBlock()
 	var els = join
 	let hasElse = ast.ifStmtHasElse(p.moduleAt(l.mi).tree, id: s)
-	if hasElse then els = l.b.newBlock()
+	// A counted if with no else counts its implicit else on a block of its false edge.
+	let elsePoint = p.moduleAt(l.mi).points.elseAt(s)
+	if hasElse or elsePoint != ast.noPoint then els = l.b.newBlock()
 	let cond = condition(l, p: p, ms: ms, e: ast.ifStmtCond(p.moduleAt(l.mi).tree, id: s))
 	branch(l, cond: cond, ifTrue: thenBlock, ifFalse: els, next: thenBlock)
+	countPoint(l, p: p, at: p.moduleAt(l.mi).points.thenAt(s))
 	lowerBlock(l, p: p, ms: ms, ref: ast.ifStmtThenRef(p.moduleAt(l.mi).tree, id: s))
 	goTo(l, target: join)
-	if hasElse 'else2'
+	if els != join 'else2'
 		l.cur = els
-		lowerBlock(l, p: p, ms: ms, ref: ast.ifStmtElseRef(p.moduleAt(l.mi).tree, id: s))
+		countPoint(l, p: p, at: elsePoint)
+		if hasElse then lowerBlock(l, p: p, ms: ms, ref: ast.ifStmtElseRef(p.moduleAt(l.mi).tree, id: s))
 		goTo(l, target: join)
 	end 'else2'
 	l.cur = join

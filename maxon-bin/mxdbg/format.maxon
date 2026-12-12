@@ -6,7 +6,7 @@
 //
 // minimaxon writes this version's layout whole and fills the sections it describes (docs/COMPILER.md, "Debug info"): the header,
 // the files, the functions, the line table, the types and their fields, the locals, the inline sites and their code ranges,
-// the constant words, the globals and the layout figures. The coverage points are there with no record.
+// the constant words, the globals and the layout figures, and a coverage build's points.
 
 // MXDBG and three zero bytes, so that the header stays 4- and 8-byte aligned. A reader that does not see them refuses the file.
 let MxdbgMagicByte0 = 77 as Byte
@@ -119,7 +119,28 @@ let MxdbgFieldEntrySize = 16 as Count
 
 let MxdbgLocalEntrySize = 36 as Count
 
+// A coverage point's record is the point whose counter has its index in the .mxcov image: the code of the first row that
+// carries its span (0 when none does), its place, the place of the branch it is an arm of (0 and 0 for a statement), the
+// slice of the pool that names its owner, and its flags.
 let MxdbgCovEntrySize = 36 as Count
+
+export let MxdbgCovCodeOffset = 0 as Count
+
+export let MxdbgCovFileId = 4 as Count
+
+export let MxdbgCovLine = 8 as Count
+
+export let MxdbgCovCol = 12 as Count
+
+export let MxdbgCovBranchLine = 16 as Count
+
+export let MxdbgCovBranchCol = 20 as Count
+
+let MxdbgCovOwnerNameOff = 24 as Count
+
+let MxdbgCovOwnerNameLen = 28 as Count
+
+export let MxdbgCovFlags = 32 as Count
 
 let MxdbgInlineSiteEntrySize = 28 as Count
 
@@ -151,12 +172,56 @@ export let MxdbgNoInlineSite = 4294967295 as MxdbgIndex
 export let MxdbgNoSourceFile = 4294967295 as MxdbgIndex
 
 // Line-row flag bits: every row is a statement boundary, and a line entry is where control enters the row's source line from
-// another one. coverage marks a row a --coverage build counts, which no build of this compiler is.
+// another one. coverage marks a row whose span is a coverage point's.
 export let MxdbgLineFlagStatement = 1 as MxdbgIndex
 
 export let MxdbgLineFlagCoverage = 2 as MxdbgIndex
 
 export let MxdbgLineFlagLineEntry = 4 as MxdbgIndex
+
+// A coverage point's flags, maxon's: its kind, and whether it is eliminated (no live code carries it, while code of its owner
+// is live), which a count of 0 cannot say. An implicit else is an else with no text, so it carries both bits.
+let MxdbgCovFlagStatement = 1 as MxdbgIndex
+
+let MxdbgCovFlagArmThen = 2 as MxdbgIndex
+
+let MxdbgCovFlagArmElse = 4 as MxdbgIndex
+
+let MxdbgCovFlagArmImplicit = 8 as MxdbgIndex
+
+export let MxdbgCovFlagEliminated = 16 as MxdbgIndex
+
+let MxdbgCovFlagArmCase = 32 as MxdbgIndex
+
+// MxdbgCovKind is what a coverage point counts: a statement run, or an arm of an if or a match taken.
+export enum MxdbgCovKind
+	statement
+	thenArm
+	elseArm
+	implicitElse
+	caseArm
+end 'MxdbgCovKind'
+
+// mxdbgCovKindFlags are the flags a point of the kind is written with.
+export function mxdbgCovKindFlags(kind MxdbgCovKind) returns MxdbgIndex
+	return match kind 'kind'
+		statement gives MxdbgCovFlagStatement
+		thenArm gives MxdbgCovFlagArmThen
+		elseArm gives MxdbgCovFlagArmElse
+		implicitElse gives MxdbgCovFlagArmElse or MxdbgCovFlagArmImplicit
+		caseArm gives MxdbgCovFlagArmCase
+	end 'kind'
+end 'mxdbgCovKindFlags'
+
+// mxdbgCovKindOf is the kind that a point's flags, the eliminated bit aside, are written for, or none.
+export function mxdbgCovKindOf(flags MxdbgIndex) returns Option with MxdbgCovKind
+	var kindBits = flags
+	if (flags and MxdbgCovFlagEliminated) != 0 then kindBits = try flags - MxdbgCovFlagEliminated otherwise panic("mxdbg: a flag bit set and not set")
+	for kind in MxdbgCovKind.allCases 'kinds'
+		if mxdbgCovKindFlags(kind) == kindBits then return Option.some(kind)
+	end 'kinds'
+	return Option.none
+end 'mxdbgCovKindOf'
 
 // The fields of a record, by their offset in it, which a reader names to read one (MxdbgReader.word).
 export let MxdbgFuncCodeStart = 8 as Count
@@ -457,6 +522,13 @@ function patchDword(mutates buf ByteArray, offset Count, value MxdbgIndex)
 	end 'bytes'
 end 'patchDword'
 
+// patchBuildId writes a build id, the first bytes of a digest read as a big-endian word, as the little-endian word at offset.
+function patchBuildId(mutates buf ByteArray, offset Count, buildId ByteArray)
+	for i in 0 upto buildId.count() 'buildId'
+		try buf.set(sumOf(offset, b: i), value: try buildId.get(try buildId.count() - 1 - i otherwise panic("mxdbg: a build id byte before the first")) otherwise panic("buildId: index out of range")) otherwise panic("buf: index out of range")
+	end 'buildId'
+end 'patchBuildId'
+
 function readDword(buf ByteArray, offset Count) returns MxdbgIndex
 	var v = 0 as Count
 	var i = dwordBytes
@@ -466,6 +538,13 @@ function readDword(buf ByteArray, offset Count) returns MxdbgIndex
 	end 'bytes'
 	return try v as MxdbgIndex otherwise panic("mxdbg: a word past 32 bits")
 end 'readDword'
+
+// readQword is the little-endian 64-bit word at offset.
+function readQword(buf ByteArray, offset Count) returns Count
+	let low = readDword(buf, offset: offset) as Count
+	let high = readDword(buf, offset: sumOf(offset, b: dwordBytes)) as Count
+	return (high shl wordBits) or low
+end 'readQword'
 
 // mxdbgFigureWord is the word a signed figure is stored as, and mxdbgSignedWord the figure a word holds.
 let MxdbgWordModulus = 4294967296 as Count

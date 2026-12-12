@@ -83,6 +83,18 @@ export function boundsTestsSwaps() returns LinkSwapList
 	return swaps
 end 'boundsTestsSwaps'
 
+// dumpCoverageAtExitSymbol passes the .mxcov image and its path to rt.dumpCoverage with the status it was given: the stub
+// defines it only in a build given --coverage.
+export let dumpCoverageAtExitSymbol = "rt.dumpCoverageAtExit"
+
+// coverageSwaps are the runtime's functions that a build given --coverage replaces: every end of the program through the exit
+// door then writes the counts.
+export function coverageSwaps() returns LinkSwapList
+	var swaps = LinkSwapList.create(0)
+	swaps.push(LinkSwap.make(Rt.rtCoverageAtExit, alone: dumpCoverageAtExitSymbol))
+	return swaps
+end 'coverageSwaps'
+
 // hashStartOption is the making of the hash state before main in a build given --hash-env, which the link takes only where
 // the live code reaches the hash state otherwise (rt.processHashState): a program that never hashes reads neither variable,
 // as maxon's that contains no hash runtime does not. A build not given --hash-env settles it as nothing
@@ -132,15 +144,13 @@ end 'linkOptions'
 // isLinkReplaced is whether the runtime function of a link symbol is one whose code the link must find as it is: one it may
 // replace, or the witness of an option, whose reach decides the option, and which a copy into its callers would hide.
 export function isLinkReplaced(symbol String) returns bool
-	for swap in schedulerSwaps() 'scheduler'
+	var swaps = schedulerSwaps()
+	swaps.append(hashEnvironmentSwaps())
+	swaps.append(boundsTestsSwaps())
+	swaps.append(coverageSwaps())
+	for swap in swaps 'swaps'
 		if rtSymbol(swap.replaced) == symbol then return true
-	end 'scheduler'
-	for swap in hashEnvironmentSwaps() 'hashEnvironment'
-		if rtSymbol(swap.replaced) == symbol then return true
-	end 'hashEnvironment'
-	for swap in boundsTestsSwaps() 'boundsTests'
-		if rtSymbol(swap.replaced) == symbol then return true
-	end 'boundsTests'
+	end 'swaps'
 	var options = linkOptions()
 	options.push(hashStartOption())
 	for option in options 'options'

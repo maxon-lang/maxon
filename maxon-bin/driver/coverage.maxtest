@@ -1,0 +1,157 @@
+// CovTestPoint is a point of a test sidecar: its kind, line, branch line and column (0 for a statement), whether eliminated, and its count.
+type CovTestPoint
+	var kind as mxdbg.MxdbgCovKind
+	var line as mxdbg.MxdbgIndex
+	var branchLine as mxdbg.MxdbgIndex
+	var branchColumn as mxdbg.MxdbgIndex
+	var eliminated as bool
+	var count as Byte
+
+	static function make(kind mxdbg.MxdbgCovKind, line mxdbg.MxdbgIndex, branchLine mxdbg.MxdbgIndex, branchColumn mxdbg.MxdbgIndex, eliminated bool, count Byte) returns CovTestPoint
+		return CovTestPoint{kind: kind, line: line, branchLine: branchLine, branchColumn: branchColumn, eliminated: eliminated, count: count}
+	end 'make'
+end 'CovTestPoint'
+
+let covTestBuildId = "build-id"
+
+// covTestReport is the join of a sidecar of the points, all of main.maxon, and counters of a completed run that give each
+// point its count.
+function covTestReport(points Array with CovTestPoint) returns CovReport
+	var w = mxdbg.MxdbgWriter.create()
+	w.addFunction("main", displayName: "main", origin: mxdbg.MxdbgOrigin.authored, codeStart: 0, codeEnd: 16, prologueOffset: 0, frameSize: 0, paramCount: 0)
+	w.addFile("main.maxon")
+	for p in points 'points'
+		var flags = mxdbg.mxdbgCovKindFlags(p.kind)
+		if p.eliminated then flags = flags or mxdbg.MxdbgCovFlagEliminated
+		w.addCoveragePoint(0, fileId: 0, line: p.line, column: 2, branchLine: p.branchLine, branchColumn: p.branchColumn, owner: "main", flags: flags)
+	end 'points'
+	let reader = match consumes mxdbg.MxdbgReader.parse(w.build(covTestBuildId.toByteArray(), targetTriple: "x64-linux", sourceRoot: "", compilerVersion: "test")) 'parsed'
+		read(r) gives r
+		refused(reason) gives panic("the sidecar was refused: {reason}")
+	end 'parsed'
+	var image = mxdbg.mxcovHeader(points.count())
+	mxdbg.stampMxcovBuildId(image, at: 0, buildId: covTestBuildId.toByteArray())
+	while image.count() < mxdbg.covCounterOffset(points.count()) 'counters'
+		image.push(0)
+	end 'counters'
+	for i in 0 upto points.count() 'counts'
+		try image.set(mxdbg.covCounterOffset(i), value: points.get(i).count) otherwise panic("a counter past the image")
+	end 'counts'
+	try image.set(mxdbg.MxcovOffStatus, value: mxdbg.MxcovStatusCompleted as Byte) otherwise panic("the status past the image")
+	let data = try mxdbg.MxcovData.parse(image) otherwise (e) 'refused'
+		panic("the counters were refused: {e.text()}")
+	end 'refused'
+	if not data.isOf(reader) or not data.countsEvery(reader) then panic("the counters are not of the sidecar's build")
+	return joinCoverage("main", reader: reader, data: data, target: Option.none)
+end 'covTestReport'
+
+test 'the join keeps the busiest point of a line, orders lines and arms, and the summary counts each state'
+	var points = Array.create(0) as Array with CovTestPoint
+	points.push(CovTestPoint.make(mxdbg.MxdbgCovKind.statement, line: 5, branchLine: 0, branchColumn: 0, eliminated: false, count: 2))
+	points.push(CovTestPoint.make(mxdbg.MxdbgCovKind.statement, line: 3, branchLine: 0, branchColumn: 0, eliminated: false, count: 0))
+	points.push(CovTestPoint.make(mxdbg.MxdbgCovKind.statement, line: 3, branchLine: 0, branchColumn: 0, eliminated: true, count: 9))
+	points.push(CovTestPoint.make(mxdbg.MxdbgCovKind.thenArm, line: 7, branchLine: 7, branchColumn: 2, eliminated: false, count: 4))
+	points.push(CovTestPoint.make(mxdbg.MxdbgCovKind.implicitElse, line: 7, branchLine: 7, branchColumn: 2, eliminated: false, count: 0))
+	points.push(CovTestPoint.make(mxdbg.MxdbgCovKind.caseArm, line: 4, branchLine: 4, branchColumn: 9, eliminated: false, count: 1))
+	points.push(CovTestPoint.make(mxdbg.MxdbgCovKind.statement, line: 7, branchLine: 0, branchColumn: 0, eliminated: false, count: 4))
+	points.push(CovTestPoint.make(mxdbg.MxdbgCovKind.statement, line: 9, branchLine: 0, branchColumn: 0, eliminated: true, count: 5))
+	points.push(CovTestPoint.make(mxdbg.MxdbgCovKind.caseArm, line: 6, branchLine: 4, branchColumn: 9, eliminated: true, count: 3))
+	let report = covTestReport(points)
+	var lines = ""
+	for line in report.lines 'lines'
+		lines = "{lines}{line.line}:{lineMarker(line).trim()} "
+	end 'lines'
+	table.assertEqStr(lines, expected: "3:##### 4:1 5:2 6:----- 7:4 9:----- ", label: "the lines")
+	var arms = ""
+	for arm in report.arms 'arms'
+		arms = "{arms}{arm.branchLine}:{armKindName(arm.kind)}@{arm.line}={arm.count} "
+	end 'arms'
+	table.assertEqStr(arms, expected: "4:case@4=1 4:case@6=0 7:then@7=4 7:else@7=0 ", label: "the arms")
+	let s = CovSummary.of(report)
+	table.assertEqStr("{s.linesCovered}/{s.linesInstrumented} {s.linesEliminated} {s.armsTaken}/{s.armsInstrumented}", expected: "3/4 2 2/3", label: "the summary")
+end 'the join keeps the busiest point of a line, orders lines and arms, and the summary counts each state'
+
+// foldedArmsProgram holds the folded shapes of the coverage tests' branch case: ifs whose condition and a match whose subject
+// the optimizer folds, and an if it cannot. Six of its arms keep their code: each folded branch's taken arm and both arms of
+// the live if.
+let foldedArmsProgram = "public typealias Small = int(0 to 1000)\n\nenum Mode\n\tfast\n\tslow\n\tidle\nend 'Mode'\n\nfunction main() returns ExitCode\n\tvar total = 0 as Small\n\tlet one = 1 as Small\n\tlet zero = 0 as Small\n\tif one > 0 'alwaysTaken'\n\t\ttotal = total + 1\n\tend 'alwaysTaken'\n\tif zero > 0 'neverTaken'\n\t\ttotal = total + 50\n\tend 'neverTaken' else 'otherwise'\n\t\ttotal = total + 2\n\tend 'otherwise'\n\tif one > 0 'first'\n\t\ttotal = total + 3\n\tend 'first' else if zero > 0 'second'\n\t\ttotal = total + 60\n\tend 'second' else 'third'\n\t\ttotal = total + 70\n\tend 'third'\n\tlet mode = Mode.slow\n\tmatch mode 'pick'\n\t\tfast then total = total + 80\n\t\tslow then total = total + 4\n\t\tidle then total = total + 90\n\tend 'pick'\n\tif CommandLine.args().count() > 0 'live'\n\t\ttotal = total + 5\n\tend 'live'\n\treturn total\nend 'main'\n"
+
+let foldedLiveArms = 6 as Count
+
+// coveredSidecar is the sidecar of source built with coverage for the host, in a directory of its own named for of.
+function coveredSidecar(source String, of String) returns mxdbg.MxdbgReader
+	var options = testOptions(project.findHome())
+	options.debugInfo = true
+	options.coverage = true
+	var errs = diag.ErrorList.create(0)
+	let shared = SharedRuntime.prepare(options, errs: errs)
+	if errs.count() > 0 then panic("the runtime does not compile with coverage: {joinErrors(errs)}")
+	let root = emptyTemporaryDirectory("coverage-rows", of: of)
+	let exe = FilePath.joinedSpelling(root.toString(), name: "{of}{executableExtension(hostTarget())}")
+	_ = compileSourceWith(shared, path: "{of}.maxon", text: source, output: exe, options: options, errs: errs)
+	if errs.count() > 0 then panic("the program does not compile with coverage: {joinErrors(errs)}")
+	let reader = match consumes loadSidecar(exe) 'loaded'
+		read(r) gives r
+		refused(reason) gives panic("the sidecar was refused: {reason}")
+	end 'loaded'
+	_ = project.removeAfterRun(root)
+	return reader
+end 'coveredSidecar'
+
+// probeProgram leads conditions with a closure and with a lookup, in the block and the single-line forms, and makes functions
+// at expressions: a closure that gives a spawn and one that gives a closure. Both arms of each of its four ifs keep their
+// code, as nothing folds their conditions.
+let probeProgram = "export typealias Small = int(0 to 1000)\n\nenum Color\n\tred\n\tgreen\nend 'Color'\n\nservice Counter\n\tvar n as Small\n\n\tstatic function create() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'create'\n\n\texport function get() returns Small\n\t\treturn self.n\n\tend 'get'\nend 'Counter'\n\nfunction main() returns ExitCode\n\tvar total = 0 as Small\n\tlet raw = CommandLine.args().count()\n\tif (function() gives raw > 0)() 'closureLed'\n\t\ttotal = 1\n\tend 'closureLed'\n\tif (function() gives raw > 5)() then total = 2\n\tif (try Color.fromRawValue(raw) otherwise Color.red) == Color.green 'lookupLed'\n\t\ttotal = 3\n\tend 'lookupLed'\n\tif (try Color.fromRawValue(raw) otherwise Color.red) == Color.red then total = 4\n\tlet make = function() gives spawn Counter.create()\n\tlet c = make()\n\tlet nested = function() gives function() gives 3 as Small\n\tlet inner = nested()\n\tc.handle.shutdown()\n\tc.wait()\n\treturn total + inner()\nend 'main'\n"
+
+let probeLiveArms = 8 as Count
+
+// liveArmsOf holds the line table of a coverage build of a program whose arms are all main's, and gives how many arms keep
+// their code: each live arm's first row, and every row that is a coverage row alone, is a row of main, and the first row of
+// every function is a line entry.
+function liveArmsOf(reader mxdbg.MxdbgReader) returns Count
+	var live = 0 as Count
+	for i in 0 upto reader.coveragePointCount() 'points'
+		let point = reader.coveragePoint(i)
+		if point.kind == mxdbg.MxdbgCovKind.statement or point.codeOffset == 0 then continue 'points'
+		live = table.successor(live)
+		let flags = reader.word(reader.lines, i: rowAt(reader, offset: point.codeOffset), field: mxdbg.MxdbgLineFlags)
+		if flags != mxdbg.MxdbgLineFlagCoverage then panic("the row of the arm at {point.line}:{point.column} has the flags {flags}, where an arm's row is a coverage row alone")
+		requireInOwner(reader, offset: point.codeOffset, owner: point.owner, what: "the code of the arm at {point.line}:{point.column}")
+	end 'points'
+	for r in 0 upto reader.lineCount() 'rows'
+		if reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags) != mxdbg.MxdbgLineFlagCoverage then continue 'rows'
+		requireInOwner(reader, offset: reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset), owner: armsOwner, what: "the arm's row {r}")
+	end 'rows'
+	for f in 0 upto reader.functionCount() 'functions'
+		let rows = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLineFirst, countField: mxdbg.MxdbgFuncLineCount)
+		if rows.first == rows.stop then continue 'functions'
+		if (reader.word(reader.lines, i: rows.first, field: mxdbg.MxdbgLineFlags) and mxdbg.MxdbgLineFlagLineEntry) == 0 then panic("the first row of {reader.nameOf(reader.funcs, i: f)} is no line entry")
+	end 'functions'
+	return live
+end 'liveArmsOf'
+
+let armsOwner = "main"
+
+function rowAt(reader mxdbg.MxdbgReader, offset mxdbg.MxdbgIndex) returns Count
+	for r in 0 upto reader.lineCount() 'rows'
+		if reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) == offset then return r
+	end 'rows'
+	panic("no row is at the code offset {offset}")
+end 'rowAt'
+
+let moduleSeparator = "::"
+
+// requireInOwner panics unless the code at offset is in the function owner of the program's module.
+function requireInOwner(reader mxdbg.MxdbgReader, offset mxdbg.MxdbgIndex, owner String, what String)
+	for f in 0 upto reader.functionCount() 'functions'
+		if offset < reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) or offset >= reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeEnd) then continue 'functions'
+		if not reader.nameOf(reader.funcs, i: f).endsWith("{moduleSeparator}{owner}") then panic("{what} is in {reader.nameOf(reader.funcs, i: f)}, not in its owner {owner}")
+		return
+	end 'functions'
+	panic("{what} is in no function")
+end 'requireInOwner'
+
+test 'the rows of each live arm are coverage rows alone in its owner, and every function starts with a line entry'
+	if liveArmsOf(coveredSidecar(foldedArmsProgram, of: "folded")) != foldedLiveArms then panic("the folded program does not keep the code of {foldedLiveArms} arms")
+	if liveArmsOf(coveredSidecar(probeProgram, of: "probe")) != probeLiveArms then panic("the probe does not keep the code of {probeLiveArms} arms")
+end 'the rows of each live arm are coverage rows alone in its owner, and every function starts with a line entry'

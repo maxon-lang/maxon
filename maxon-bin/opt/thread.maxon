@@ -74,9 +74,14 @@ export type Threader
 	var isHeader as Array with bool
 	// headersKnown is whether headerFree has found this round's loop headers, which isHeader marks.
 	var headersKnown as bool
+	// By block: whether the pass added it to hold the counters of a block an edge was threaded past (countAlong); and
+	// whether the pass copied any counter, which the editor holds until the rounds end. A block the pass adds has its entry
+	// in every list by block at once (madeFacts), as the rest of its round may reach it.
+	var madeEdge as Array with bool
+	var counted as bool
 
 	export static function new() returns Threader
-		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), defAt: Array.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), inCount: Array.create(0), inFrom: Array.create(0), inEdge: Array.create(0), walkable: Array.create(0), shaped: Array.create(0), mergeWith: ir.RegList.create(0), mergeOther: Array.create(0), names: ir.RegList.create(0), mergedInto: Array.create(0), cond: Condition.new(), fact: Condition.new(), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new(), isHeader: Array.create(0), headersKnown: false}
+		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), defAt: Array.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), inCount: Array.create(0), inFrom: Array.create(0), inEdge: Array.create(0), walkable: Array.create(0), shaped: Array.create(0), mergeWith: ir.RegList.create(0), mergeOther: Array.create(0), names: ir.RegList.create(0), mergedInto: Array.create(0), cond: Condition.new(), fact: Condition.new(), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new(), isHeader: Array.create(0), headersKnown: false, madeEdge: Array.create(0), counted: false}
 	end 'new'
 
 	// thread moves the edges of f and of the bodies of its closures and behaviours that pass a constant to a branch on it,
@@ -88,14 +93,19 @@ export type Threader
 		end 'bodies'
 		if f.refusals.count() > 0 or not mayForward(f) then return changed
 		ir.resetFlags(mergedInto, n: f.regs.count())
+		ir.resetFlags(madeEdge, n: f.blocks.count())
+		counted = false
 		var again = true
 		var rounds = 0 as Count
 		while again and rounds < maxThreadRounds 'rounds'
 			again = false
 			rounds = rounds + 1
 			if self.facts(f) then changed = true
-			if not self.threadsThrough(f) then return changed
-			for p in 0 upto f.blocks.count() 'blocks'
+			if not self.threadsThrough(f) then break 'rounds'
+			// A block that a threading adds stands for an edge of the block it was added for, which no round threads from.
+			let blocks = f.blocks.count()
+			for p in 0 upto blocks 'blocks'
+				if table.itemAt(madeEdge, at: p) then continue 'blocks'
 				let hoisted = self.hoist(f, p: p)
 				if self.threadEdges(f, p: p) or hoisted 'moved'
 					again = true
@@ -103,16 +113,24 @@ export type Threader
 				end 'moved'
 			end 'blocks'
 		end 'rounds'
+		// The copies of the counters are applied once the rounds end, and every block keeps its number, so that each round and
+		// the fold after the pass find the blocks of f as a build that counts nothing would.
+		if counted then editor.finishKeeping(f)
 		return changed
 	end 'thread'
 
-	// hoist gives block p, which jumps to a block u that holds nothing, takes no parameters and branches, that branch in
-	// place of its jump, so that p may become a forwarder whose edges in can be threaded. What the branch reads is defined
-	// in a block other than u that dominates u, so it dominates p too: a path to p and p's jump make a path to u.
+	// hoist gives block p, which jumps to a block u that holds nothing but counters, takes no parameters and branches, that
+	// branch in place of its jump and a copy of u's counters, so that p may become a forwarder whose edges in can be
+	// threaded. What the branch reads is defined in a block other than u that dominates u, so it dominates p too: a path to p
+	// and p's jump make a path to u.
 	function hoist(mutates self, mutates f ir.IrFunction, p Count) returns bool
 		if f.blockAt(p).term.kind != ir.TermKind.termJump or ir.jumpArgsCount(f.blockAt(p).term) != 0 then return false
 		let u = ir.blockIndex(ir.jumpTarget(f.blockAt(p).term))
 		if u == p or not table.itemAt(tests, at: u) or not self.headerFree(f, b: u) then return false
+		if self.holdsCounter(f, b: u) 'counted'
+			self.editing(f)
+			editor.appendCounters(f, from: u, into: p)
+		end 'counted'
 		f.blockAt(p).term = f.blockAt(u).term.clone()
 		// The facts of p were found for its jump, and an edge threaded through p as a block that passes would take the
 		// branch's first target as its jump's. p is no block to thread through until the next round finds its facts again.
@@ -358,7 +376,7 @@ export type Threader
 	function passesOn(f ir.IrFunction, b Count) returns bool
 		if not passShaped(f, b: b) then return false
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-			if table.itemAt(reads, at: ir.regIndex(f.instrAt(k).dst)) != 0 then return false
+			if not ir.isCounter(f.instrAt(k)) and table.itemAt(reads, at: ir.regIndex(f.instrAt(k).dst)) != 0 then return false
 		end 'instrs'
 		return true
 	end 'passesOn'
@@ -412,13 +430,20 @@ export type Threader
 
 	// shared is whether an edge of the terminator being threaded other than e enters target with other arguments than
 	// the count from start of f.args that e would pass: two edges of one branch into one block would need their arguments
-	// set apart, and two that pass the same are one jump to the fold.
+	// set apart, and two that pass the same are one jump to the fold. An edge into a block that holds its counters
+	// (countsEdge) enters where that block jumps, as it does in a build that counts nothing.
 	function shared(f ir.IrFunction, e Count, target ir.BlockID, start Count, count Count) returns bool
 		if count == 0 then return false
 		for i in 0 upto editor.edges.out.count() 'edges'
-			if i != e and editor.edges.outAt(i) == target and not sameEdgeArgs(f, a: editor.edges.argsStartAt(i), b: start, count: count) 'other'
-				return true
-			end 'other'
+			if i == e then continue 'edges'
+			var to = editor.edges.outAt(i)
+			var from = editor.edges.argsStartAt(i)
+			if to != target and self.countsEdge(f, b: ir.blockIndex(to)) 'counted'
+				let jump = f.blockAt(ir.blockIndex(to)).term.clone()
+				to = ir.jumpTarget(jump)
+				from = ir.jumpArgsStart(jump)
+			end 'counted'
+			if to == target and not sameEdgeArgs(f, a: from, b: start, count: count) then return true
 		end 'edges'
 		return false
 	end 'shared'
@@ -430,7 +455,9 @@ export type Threader
 		var changed = false
 		for e in 0 upto editor.edges.out.count() 'edges'
 			let t = ir.blockIndex(editor.edges.outAt(e))
-			if t != p and table.itemAt(passes, at: t) and self.headerFree(f, b: t) and not self.shared(f, e: e, target: ir.jumpTarget(f.blockAt(t).term), start: ir.jumpArgsStart(f.blockAt(t).term), count: ir.jumpArgsCount(f.blockAt(t).term)) 'passes'
+			// A block that holds only counters on the one edge of a block that has others is that edge's path already: an edge
+			// threaded past it would only get a copy of it.
+			if t != p and table.itemAt(passes, at: t) and not (editor.edges.out.count() > 1 and self.countsEdge(f, b: t)) and self.headerFree(f, b: t) and not self.shared(f, e: e, target: ir.jumpTarget(f.blockAt(t).term), start: ir.jumpArgsStart(f.blockAt(t).term), count: ir.jumpArgsCount(f.blockAt(t).term)) 'passes'
 				self.moveEdge(e, from: t, target: ir.jumpTarget(f.blockAt(t).term))
 				// The edge gets arguments of its own, since a pass that renames what one edge reads does not rename the other.
 				moved.clear()
@@ -440,6 +467,7 @@ export type Threader
 				table.setItemAt(editor.edges.argsStart, at: e, value: f.args.count())
 				table.setItemAt(editor.edges.argsCount, at: e, value: moved.count())
 				f.args.append(moved.clone())
+				self.countAlong(f, p: p, e: e, t: t, side: ir.jumpTarget(f.blockAt(t).term))
 				changed = true
 				continue 'edges'
 			end 'passes'
@@ -456,6 +484,17 @@ export type Threader
 				start = ir.branchTrueArgsStart(term)
 				count = ir.branchTrueArgsCount(term)
 			end 'taken'
+			// A side that a round threaded past a block of counters enters the block the pass added for them (countAlong), which
+			// passes on, in t's terms, what the side passed: the edge goes where that block goes, with what it passes, as in a build
+			// that counts nothing, and keeps its counters. A jump never enters such a block, so the other way past t needs no such
+			// step.
+			let side = target
+			if table.itemAt(madeEdge, at: ir.blockIndex(side)) 'made'
+				let jump = f.blockAt(ir.blockIndex(side)).term.clone()
+				target = ir.jumpTarget(jump)
+				start = ir.jumpArgsStart(jump)
+				count = ir.jumpArgsCount(jump)
+			end 'made'
 			if target == editor.edges.outAt(e) then continue 'edges'
 			let first = f.args.count()
 			if not self.sideArgs(f, t: t, e: e, start: start, count: count) or self.shared(f, e: e, target: target, start: first, count: count) 'apart'
@@ -465,15 +504,81 @@ export type Threader
 			self.moveEdge(e, from: t, target: target)
 			table.setItemAt(editor.edges.argsStart, at: e, value: first)
 			table.setItemAt(editor.edges.argsCount, at: e, value: count)
+			self.countAlong(f, p: p, e: e, t: t, side: side)
 			changed = true
 		end 'edges'
 		if changed then editor.storeEdges(f, b: p)
 		return changed
 	end 'threadEdges'
 
+	// editing starts the edits that copy counters, the first time a round copies one.
+	function editing(mutates self, f ir.IrFunction)
+		if counted then return
+		editor.begin(f)
+		counted = true
+	end 'editing'
+
+	// holdsCounter is whether block b holds a counter, of its own or copied to it.
+	function holdsCounter(f ir.IrFunction, b Count) returns bool
+		if counted then return editor.holdsCounter(f, b: b)
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			if ir.isCounter(f.instrAt(k)) then return true
+		end 'instrs'
+		return false
+	end 'holdsCounter'
+
+	// countsEdge is whether block b is one edge's path that holds only counters, where a build that counts nothing has the
+	// edge alone: a block the pass added for them, or one with no parameter that one edge enters and that jumps on.
+	function countsEdge(f ir.IrFunction, b Count) returns bool
+		if table.itemAt(madeEdge, at: b) then return true
+		if table.itemAt(inCount, at: b) != 1 or f.blockAt(b).paramCount != 0 or f.blockAt(b).term.kind != ir.TermKind.termJump then return false
+		return heldIn(f, b: b) == 0 and self.holdsCounter(f, b: b)
+	end 'countsEdge'
+
+	// countAlong keeps on edge e of block p, threaded past block t and the side of t it entered, the counters of t and, where
+	// the pass added side for counters, of side, which the edge no longer runs: appended to p where the edge is its only one,
+	// and otherwise in a block added on the edge, which passes on what the edge passed.
+	function countAlong(mutates self, mutates f ir.IrFunction, p Count, e Count, t Count, side ir.BlockID)
+		let past = ir.blockIndex(side)
+		let pastMade = table.itemAt(madeEdge, at: past)
+		if not pastMade and not self.holdsCounter(f, b: t) then return
+		self.editing(f)
+		var into = p
+		if editor.edges.out.count() > 1 'edge'
+			let target = editor.edges.outAt(e)
+			let jump = ir.newJumpWith(target, argsStart: ir.indexOf(editor.edges.argsStartAt(e)), argsCount: ir.indexOf(editor.edges.argsCountAt(e)))
+			into = editor.addBlock(f, before: ir.blockIndex(target), params: ir.RegList.create(0), start: 0, count: 0, t: jump)
+			self.madeFacts(p, e: e)
+			table.setItemAt(editor.edges.out, at: e, value: ir.blockOf(into))
+			table.setItemAt(editor.edges.argsStart, at: e, value: 0)
+			table.setItemAt(editor.edges.argsCount, at: e, value: 0)
+		end 'edge'
+		editor.appendCounters(f, from: t, into: into)
+		if pastMade then editor.appendCounters(f, from: past, into: into)
+	end 'countAlong'
+
+	// madeFacts gives the block countAlong added on edge e of block p its facts in every list by block: the rest of the round
+	// reads them, of the branch hoist copies from p too. One edge enters it, it is no block to thread through or hoist from
+	// until the next round, and the walk back stops at it, since an edge moved into it.
+	function madeFacts(mutates self, p Count, e Count)
+		madeEdge.push(true)
+		inCount.push(1)
+		inFrom.push(p)
+		inEdge.push(e)
+		walkable.push(false)
+		forwards.push(false)
+		passes.push(false)
+		tests.push(false)
+		shaped.push(false)
+		// Headers not found yet are found over every block, this one included.
+		if headersKnown then isHeader.push(false)
+	end 'madeFacts'
+
 	// moveEdge sends edge e, which entered block from, to target: one edge more enters target and one less from, so neither
-	// is one that a single edge enters until the next round counts again.
+	// is one that a single edge enters until the next round counts again. A block the pass added for counters passes on what
+	// the one edge it was added on passed, in the terms of that edge's block, so no other edge may enter it.
 	function moveEdge(mutates self, e Count, from Count, target ir.BlockID)
+		if table.itemAt(madeEdge, at: ir.blockIndex(target)) then panic("opt: an edge threaded into a block the pass added for counters")
 		table.setItemAt(editor.edges.out, at: e, value: target)
 		table.setItemAt(walkable, at: from, value: false)
 		table.setItemAt(walkable, at: ir.blockIndex(target), value: false)
@@ -594,34 +699,33 @@ function mayForward(f ir.IrFunction) returns bool
 	return false
 end 'mayForward'
 
-// testShaped is whether block b of f holds nothing, takes no parameters and ends in a branch, which hoist may copy.
+// testShaped is whether block b of f holds nothing but counters, takes no parameters and ends in a branch, which hoist may
+// copy. Every shape here passes over a counter (ir.isCounter), so a build that counts threads what one that does not
+// threads, and the threading takes the counters of a block along onto the edge it moves (countAlong).
 function testShaped(f ir.IrFunction, b Count) returns bool
-	return f.blockAt(b).first == f.blockAt(b).endAt and f.blockAt(b).paramCount == 0 and f.blockAt(b).term.kind == ir.TermKind.termBranch
+	return f.blockAt(b).paramCount == 0 and f.blockAt(b).term.kind == ir.TermKind.termBranch and heldIn(f, b: b) == 0
 end 'testShaped'
 
-// forwarderShaped is whether block b of f ends in a branch and holds at most maxForwarded instructions, each pure.
+// forwarderShaped is whether block b of f ends in a branch and holds at most maxForwarded instructions, each pure, and
+// counters.
 function forwarderShaped(f ir.IrFunction, b Count) returns bool
 	if f.blockAt(b).term.kind != ir.TermKind.termBranch or heldIn(f, b: b) > maxForwarded then return false
 	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 		let m = motionOf(f.instrAt(k))
-		if m != Motion.pure and m != Motion.constant and m != Motion.address then return false
+		if m != Motion.pure and m != Motion.constant and m != Motion.address and m != Motion.counts then return false
 	end 'instrs'
 	return true
 end 'forwarderShaped'
 
-// passShaped is whether block b of f takes no parameters, holds nothing but constants and jumps to another block.
+// passShaped is whether block b of f takes no parameters, holds nothing but constants and counters and jumps to another
+// block.
 function passShaped(f ir.IrFunction, b Count) returns bool
 	if f.blockAt(b).paramCount != 0 or f.blockAt(b).term.kind != ir.TermKind.termJump or ir.blockIndex(ir.jumpTarget(f.blockAt(b).term)) == b then return false
 	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-		if f.instrAt(k).op != ir.Opcode.opConst then return false
+		if f.instrAt(k).op != ir.Opcode.opConst and not ir.isCounter(f.instrAt(k)) then return false
 	end 'instrs'
 	return true
 end 'passShaped'
-
-// heldIn is how many instructions block b of f holds.
-function heldIn(f ir.IrFunction, b Count) returns Count
-	return try f.blockAt(b).endAt - f.blockAt(b).first otherwise panic("opt: a block that ends before it starts")
-end 'heldIn'
 
 // sameEdgeArgs is whether the count arguments of f.args from a are those from b.
 function sameEdgeArgs(f ir.IrFunction, a Count, b Count, count Count) returns bool

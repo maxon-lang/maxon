@@ -47,10 +47,22 @@ function emitLinuxEntry(mutates u CodeUnit, count bool)
 	emitSignalStack(u)
 	emitFaultActions(u)
 	emitX64HandlerAddresses(u, context: rax, handler: rcx, system: ast.TargetSystem.linux)
-	emitRunMainAndExit(u, system: ast.TargetSystem.linux, count: count)
-	emitStubPanic(u, at: unpublished, message: tlsUnpublished)
+	emitRunMainAndExit(u, count: count)
+	emitContextlessPanic(u, at: unpublished, message: tlsUnpublished)
 	emitStubPanic(u, at: unmapped, message: stackUnmapped)
 end 'emitLinuxEntry'
+
+// emitContextlessPanic writes, at a label, the panic of a step of the entry that failed before fs points at the main thread's
+// context, which the runtime's panic reads at its exit door: the stub writes the line itself and exits with the panic code.
+function emitContextlessPanic(mutates u CodeUnit, at LabelID, message String)
+	u.asm.bind(at)
+	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset("panic: {message}\n"))
+	u.asm.load(rdx, base: rax, disp: 0)
+	u.asm.lea(rsi, base: rax, disp: wordBytes)
+	emitStderrSyscall(u)
+	u.asm.movImm(rdi, imm: faultExitCode)
+	emitExit(u, system: ast.TargetSystem.linux)
+end 'emitContextlessPanic'
 
 // stubSyscall makes the system call of a number with the words in the registers of the system call convention.
 function stubSyscall(mutates u CodeUnit, number FullRangeInt)
@@ -207,7 +219,7 @@ end 'emitFaultAction'
 
 // emitLinuxFaultHandler writes the handler of the signals of a hardware fault (System V: the signal in rdi, the siginfo in
 // rsi, the context in rdx), on the thread's signal stack: it writes `panic: <what> at rip=0x<address>` to standard error
-// and exits with the panic code, as the Windows one does, making nothing but system calls. A memory fault is a stack
+// making nothing but system calls, and exits with the panic code (emitFaultExit), as the Windows one does. A memory fault is a stack
 // overflow when it is beside the stack pointer and the stack pointer is beside the guard of a stack the thread knows
 // (stackFaultReach).
 function emitLinuxFaultHandler(mutates u CodeUnit)

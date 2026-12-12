@@ -50,6 +50,15 @@ export type MxdbgWriter
 	var globalOffsets as Words
 	var globalBytes as Words
 	var imageBase as Count
+	// coverage points: the code of each's first row, its place and its branch's, its owner's name and its flags.
+	var covCodes as Words
+	var covFiles as Words
+	var covLines as Words
+	var covCols as Words
+	var covBranchLines as Words
+	var covBranchCols as Words
+	var covOwners as Words
+	var covFlags as Words
 	// locals and types are the tables of the locals, the types and their fields (MxdbgLocalColumns, MxdbgTypeColumns).
 	var locals as MxdbgLocalColumns
 	var types as MxdbgTypeColumns
@@ -59,7 +68,7 @@ export type MxdbgWriter
 		nameOffs.push(0)
 		var nameLens = Words.create(0)
 		nameLens.push(0)
-		return MxdbgWriter{stringPool: ByteArray.create(0), interned: table.StringMap.new(), nameOffs: nameOffs, nameLens: nameLens, fileNames: Words.create(0), funcNames: Words.create(0), funcStarts: Words.create(0), funcEnds: Words.create(0), funcPrologues: Words.create(0), funcFrames: Words.create(0), funcParams: Words.create(0), funcDisplayNames: Words.create(0), funcOrigins: Words.create(0), lineOffsets: Words.create(0), lineFiles: Words.create(0), lineLines: Words.create(0), lineCols: Words.create(0), lineFlags: Words.create(0), siteNames: Words.create(0), siteParents: Words.create(0), siteFiles: Words.create(0), siteLines: Words.create(0), siteCols: Words.create(0), siteOrigins: Words.create(0), rangeStarts: Words.create(0), rangeEnds: Words.create(0), rangeSites: Words.create(0), figureNames: Words.create(0), figures: Figures.create(0), constWords: Figures.create(0), globalNames: Words.create(0), globalOffsets: Words.create(0), globalBytes: Words.create(0), imageBase: 0, locals: MxdbgLocalColumns.create(), types: MxdbgTypeColumns.create()}
+		return MxdbgWriter{stringPool: ByteArray.create(0), interned: table.StringMap.new(), nameOffs: nameOffs, nameLens: nameLens, fileNames: Words.create(0), funcNames: Words.create(0), funcStarts: Words.create(0), funcEnds: Words.create(0), funcPrologues: Words.create(0), funcFrames: Words.create(0), funcParams: Words.create(0), funcDisplayNames: Words.create(0), funcOrigins: Words.create(0), lineOffsets: Words.create(0), lineFiles: Words.create(0), lineLines: Words.create(0), lineCols: Words.create(0), lineFlags: Words.create(0), siteNames: Words.create(0), siteParents: Words.create(0), siteFiles: Words.create(0), siteLines: Words.create(0), siteCols: Words.create(0), siteOrigins: Words.create(0), rangeStarts: Words.create(0), rangeEnds: Words.create(0), rangeSites: Words.create(0), figureNames: Words.create(0), figures: Figures.create(0), constWords: Figures.create(0), globalNames: Words.create(0), globalOffsets: Words.create(0), globalBytes: Words.create(0), imageBase: 0, covCodes: Words.create(0), covFiles: Words.create(0), covLines: Words.create(0), covCols: Words.create(0), covBranchLines: Words.create(0), covBranchCols: Words.create(0), covOwners: Words.create(0), covFlags: Words.create(0), locals: MxdbgLocalColumns.create(), types: MxdbgTypeColumns.create()}
 	end 'create'
 
 	// intern is the index of the name text: the empty one writes nothing to the pool.
@@ -193,6 +202,19 @@ export type MxdbgWriter
 		globalBytes.push(slotBytes)
 	end 'addGlobal'
 
+	// addCoveragePoint adds the coverage point whose counter is the next of the .mxcov image's.
+	export function addCoveragePoint(mutates self, codeOffset MxdbgIndex, fileId MxdbgIndex, line MxdbgIndex, column MxdbgIndex, branchLine MxdbgIndex, branchColumn MxdbgIndex, owner String, flags MxdbgIndex)
+		covCodes.push(codeOffset)
+		covFiles.push(fileId)
+		covLines.push(line)
+		covCols.push(column)
+		covBranchLines.push(branchLine)
+		covBranchCols.push(branchColumn)
+		let ownerName = self.intern(owner)
+		covOwners.push(ownerName)
+		covFlags.push(flags)
+	end 'addCoveragePoint'
+
 	// build is the file: buildId is the eight bytes of the build id in their order (the digest's first), which the header
 	// holds as maxon's writer does, the word they read as big-endian written little-endian.
 	export function build(mutates self, buildId ByteArray, targetTriple String, sourceRoot String, compilerVersion String) returns ByteArray
@@ -208,7 +230,7 @@ export type MxdbgWriter
 		let fieldTableOff = after(typeTableOff, stride: MxdbgTypeEntrySize, count: types.typeNames.count())
 		let localTableOff = after(fieldTableOff, stride: MxdbgFieldEntrySize, count: types.fieldNames.count())
 		let covTableOff = after(localTableOff, stride: MxdbgLocalEntrySize, count: locals.localNames.count())
-		let inlineSiteTableOff = after(covTableOff, stride: MxdbgCovEntrySize, count: 0)
+		let inlineSiteTableOff = after(covTableOff, stride: MxdbgCovEntrySize, count: covCodes.count())
 		let inlineRangeTableOff = after(inlineSiteTableOff, stride: MxdbgInlineSiteEntrySize, count: siteNames.count())
 		let constTableOff = after(inlineRangeTableOff, stride: MxdbgInlineRangeEntrySize, count: rangeStarts.count())
 		let globalTableOff = after(constTableOff, stride: MxdbgConstEntrySize, count: constWords.count())
@@ -219,9 +241,7 @@ export type MxdbgWriter
 		writeZeros(buf, n: try MxdbgHeaderSize - buf.count() otherwise panic("mxdbg: a header shorter than its magic"))
 		patchDword(buf, offset: MxdbgOffVersion, value: mxdbgWord(MxdbgFormatVersion))
 		patchDword(buf, offset: MxdbgOffReserved, value: 0)
-		for i in 0 upto buildId.count() 'buildId'
-			try buf.set(sumOf(MxdbgOffBuildId, b: i), value: try buildId.get(try buildId.count() - 1 - i otherwise panic("mxdbg: a build id byte before the first")) otherwise panic("buildId: index out of range")) otherwise panic("buf: index out of range")
-		end 'buildId'
+		patchBuildId(buf, offset: MxdbgOffBuildId, buildId: buildId)
 		self.patchName(buf, at: 0, offset: MxdbgOffTripleOff, length: MxdbgOffTripleLen, name: triple)
 		self.patchName(buf, at: 0, offset: MxdbgOffSourceRootOff, length: MxdbgOffSourceRootLen, name: root)
 		self.patchName(buf, at: 0, offset: MxdbgOffCompilerOff, length: MxdbgOffCompilerLen, name: compiler)
@@ -233,7 +253,7 @@ export type MxdbgWriter
 		self.patchTable(buf, at: MxdbgOffTypeTableOff, offset: typeTableOff, count: types.typeNames.count())
 		self.patchTable(buf, at: MxdbgOffFieldTableOff, offset: fieldTableOff, count: types.fieldNames.count())
 		self.patchTable(buf, at: MxdbgOffLocalTableOff, offset: localTableOff, count: locals.localNames.count())
-		self.patchTable(buf, at: MxdbgOffCovTableOff, offset: covTableOff, count: 0)
+		self.patchTable(buf, at: MxdbgOffCovTableOff, offset: covTableOff, count: covCodes.count())
 		self.patchTable(buf, at: MxdbgOffInlineSiteTableOff, offset: inlineSiteTableOff, count: siteNames.count())
 		self.patchTable(buf, at: MxdbgOffInlineRangeTableOff, offset: inlineRangeTableOff, count: rangeStarts.count())
 		self.patchTable(buf, at: MxdbgOffConstTableOff, offset: constTableOff, count: constWords.count())
@@ -272,6 +292,7 @@ export type MxdbgWriter
 		self.writeRecords(buf, stride: MxdbgLineEntrySize, count: lineOffsets.count(), names: Option.none, fields: [MxdbgLineCodeOffset, MxdbgLineFileId, MxdbgLineLine, MxdbgLineCol, MxdbgLineFlags], columns: [lineOffsets.clone(), lineFiles.clone(), lineLines.clone(), lineCols.clone(), lineFlags.clone()])
 		self.writeTypes(buf)
 		self.writeLocals(buf)
+		self.writeRecords(buf, stride: MxdbgCovEntrySize, count: covCodes.count(), names: Option.none, fields: [MxdbgCovCodeOffset, MxdbgCovFileId, MxdbgCovLine, MxdbgCovCol, MxdbgCovBranchLine, MxdbgCovBranchCol, MxdbgCovOwnerNameOff, MxdbgCovOwnerNameLen, MxdbgCovFlags], columns: [covCodes.clone(), covFiles.clone(), covLines.clone(), covCols.clone(), covBranchLines.clone(), covBranchCols.clone(), remapped(covOwners, through: nameOffs), remapped(covOwners, through: nameLens), covFlags.clone()])
 		self.writeRecords(buf, stride: MxdbgInlineSiteEntrySize, count: siteNames.count(), names: Option.some(siteNames.clone()), fields: [MxdbgInlineSiteParent, MxdbgInlineSiteCallFileId, MxdbgInlineSiteCallLine, MxdbgInlineSiteCallCol, MxdbgInlineSiteOrigin], columns: [siteParents.clone(), siteFiles.clone(), siteLines.clone(), siteCols.clone(), siteOrigins.clone()])
 		self.writeRecords(buf, stride: MxdbgInlineRangeEntrySize, count: rangeStarts.count(), names: Option.none, fields: [MxdbgInlineRangeCodeStart, MxdbgInlineRangeCodeEnd, MxdbgInlineRangeSite], columns: [rangeStarts.clone(), rangeEnds.clone(), rangeSites.clone()])
 		self.writeRecords(buf, stride: MxdbgConstEntrySize, count: constWords.count(), names: Option.none, fields: [MxdbgConstWord], columns: [figureWords(constWords)])
@@ -399,6 +420,11 @@ export type MxdbgWriter
 			end 'noSuchFile'
 		end 'sites'
 		self.requireLocalsAndTypes()
+		for i in 0 upto covFiles.count() 'points'
+			if covFiles.get(i) as Count >= fileNames.count() 'noSuchFile'
+				panic("MxdbgWriter: coverage point {i} is in file {covFiles.get(i)}, past the {fileNames.count()} files")
+			end 'noSuchFile'
+		end 'points'
 		requireDisjoint(rangeStarts, ends: rangeEnds, what: "inline range", emptyHeld: false)
 	end 'requireAscendingTables'
 end 'MxdbgWriter'
@@ -411,6 +437,16 @@ let wordBits = 32 as Count
 function after(offset Count, stride Count, count Count) returns Count
 	return try offset + stride * count otherwise panic("mxdbg: a section past memory")
 end 'after'
+
+// remapped is the word of through that each name of names indexes: a column of the pool slices of a table's names where
+// its records do not hold them at the front.
+function remapped(names Words, through Words) returns Words
+	var words = Words.create(0)
+	for name in names 'names'
+		words.push(try through.get(name as Count) otherwise panic("mxdbg: a name past the pool's"))
+	end 'names'
+	return words
+end 'remapped'
 
 // figureWords are the words the figures are stored as.
 function figureWords(figures Figures) returns Words

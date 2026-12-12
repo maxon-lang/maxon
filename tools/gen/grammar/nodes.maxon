@@ -204,8 +204,78 @@ function emitMaxonNodes(m Model) returns String throws Problem
 		end 'struct'
 		w = "{w}{emitMaxonRecord(m, node: n)}"
 	end 'nodes'
-	return w
+	return "{w}{emitMaxonChildren(m)}"
 end 'emitMaxonNodes'
+
+// statementSet is the set of nodes a block's list holds: a list of it is a block, which a walk tells from other lists.
+let statementSet = "Stmt"
+
+// emitMaxonChildren writes childrenOf, which appends the children of a record in the order of its fields, and a function
+// for each record that has any. A declaration is a struct, which keeps its children in its own fields.
+function emitMaxonChildren(m Model) returns String
+	var w = "\n// Child is a child of a record: a node, a block's list of statements, or a list of other nodes.\n"
+	w = "{w}export union Child\n\tnode(id NodeID)\n\tstatements(ref diag.U32)\n\tnodes(ref diag.U32)\nend 'Child'\n"
+	w = "{w}\nexport typealias ChildList = Array with Child\n"
+	w = "{w}\nfunction pushChild(mutates out ChildList, id NodeID)\n\tif id != 0 then out.push(Child.node(id))\nend 'pushChild'\n"
+	var arms = "\tmatch t.kindOf(id) 'kind'\n\t\tnone panic(\"childrenOf: a node of no kind\")\n"
+	var structs = ""
+	var leaves = ""
+	var helpers = ""
+	for n in 0 upto m.nodes.count() 'nodes'
+		let kind = maxonKindCase(m, node: n)
+		if not m.node(n).record 'struct'
+			structs = "{structs}\t\t{kind} or\n"
+			continue 'nodes'
+		end 'struct'
+		let body = recordChildren(m, node: n)
+		if body == "" 'leaf'
+			leaves = "{leaves}\t\t{kind} or\n"
+			continue 'nodes'
+		end 'leaf'
+		let helper = "{kind}Children"
+		arms = "{arms}\t\t{kind} then {helper}(t, id: id, out: out)\n"
+		helpers = "{helpers}\nfunction {helper}(t Tree, id NodeID, mutates out ChildList)\n{body}end '{helper}'\n"
+	end 'nodes'
+	if structs != "" then arms = "{arms}{try structs.cutSuffix(" or\n") otherwise panic("grammargen: no struct arm")} panic(\"childrenOf: a declaration keeps its children in its struct\")\n"
+	if leaves != "" then arms = "{arms}{try leaves.cutSuffix(" or\n") otherwise panic("grammargen: no leaf arm")} then return\n"
+	w = "{w}\nexport function childrenOf(t Tree, id NodeID, mutates out ChildList)\n{arms}\tend 'kind'\nend 'childrenOf'\n"
+	return "{w}{helpers}"
+end 'emitMaxonChildren'
+
+// recordChildren is the body of the function that appends the children of a record, or "" for a record with none.
+function recordChildren(m Model, node Count) returns String
+	let p = try m.plans.get(node) otherwise panic("grammargen: no plan of node {node}")
+	let prefix = lowerFirst(m.node(node).name)
+	var w = ""
+	for fp in p.fields 'fields'
+		let field = m.field(fp.f)
+		let getter = "{prefix}{field.name}"
+		match fp.place 'place'
+			flag or
+			choice then continue 'fields'
+			words(storage, _) then w = "{w}{storedChild(storage, getter: getter, typ: field.typ)}"
+		end 'place'
+	end 'fields'
+	return w
+end 'recordChildren'
+
+// storedChild is the line that appends a field kept in words, of the type typ, when it holds a child, and "" otherwise.
+function storedChild(storage WordStorage, getter String, typ String) returns String
+	return match storage 'storage'
+		text or
+		label or
+		texts or
+		i128 or
+		word gives ""
+		node gives "\tpushChild(out, id: {getter}(t, id: id))\n"
+		list gives "\tout.push(Child.{listChild(typ)}({getter}Ref(t, id: id)))\n"
+	end 'storage'
+end 'storedChild'
+
+function listChild(typ String) returns String
+	if (try typ.cutPrefix(listPrefix) otherwise typ) == statementSet then return "statements"
+	return "nodes"
+end 'listChild'
 
 // emitMaxonRecord writes a record's constructor and the accessors of its fields.
 function emitMaxonRecord(m Model, node Count) returns String

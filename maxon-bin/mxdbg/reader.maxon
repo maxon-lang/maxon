@@ -54,6 +54,7 @@ export type MxdbgReader
 	export var figures as MxdbgTable
 	export var consts as MxdbgTable
 	export var globals as MxdbgTable
+	var coverage as MxdbgTable
 
 	// parse reads a sidecar's bytes.
 	export static function parse(consumes image ByteArray) returns MxdbgParse
@@ -62,9 +63,9 @@ export type MxdbgReader
 		if version != MxdbgFormatVersion 'version'
 			return MxdbgParse.refused("it is version {version} of the format, and this compiler reads version {MxdbgFormatVersion}")
 		end 'version'
-		var r = MxdbgReader{image: ByteArray.create(0), pool: MxdbgTable.make(readDword(image, offset: MxdbgOffStringPoolOff) as Count, count: readDword(image, offset: MxdbgOffStringPoolSize) as Count, stride: byteStride), files: tableAt(image, at: MxdbgOffFileTableOff, stride: MxdbgFileEntrySize), funcs: tableAt(image, at: MxdbgOffFuncTableOff, stride: MxdbgFuncEntrySize), lines: tableAt(image, at: MxdbgOffLineTableOff, stride: MxdbgLineEntrySize), types: tableAt(image, at: MxdbgOffTypeTableOff, stride: MxdbgTypeEntrySize), fields: tableAt(image, at: MxdbgOffFieldTableOff, stride: MxdbgFieldEntrySize), locals: tableAt(image, at: MxdbgOffLocalTableOff, stride: MxdbgLocalEntrySize), sites: tableAt(image, at: MxdbgOffInlineSiteTableOff, stride: MxdbgInlineSiteEntrySize), ranges: tableAt(image, at: MxdbgOffInlineRangeTableOff, stride: MxdbgInlineRangeEntrySize), figures: tableAt(image, at: MxdbgOffLayoutTableOff, stride: MxdbgLayoutEntrySize), consts: tableAt(image, at: MxdbgOffConstTableOff, stride: MxdbgConstEntrySize), globals: tableAt(image, at: MxdbgOffGlobalTableOff, stride: MxdbgGlobalEntrySize)}
+		var r = MxdbgReader{image: ByteArray.create(0), pool: MxdbgTable.make(readDword(image, offset: MxdbgOffStringPoolOff) as Count, count: readDword(image, offset: MxdbgOffStringPoolSize) as Count, stride: byteStride), files: tableAt(image, at: MxdbgOffFileTableOff, stride: MxdbgFileEntrySize), funcs: tableAt(image, at: MxdbgOffFuncTableOff, stride: MxdbgFuncEntrySize), lines: tableAt(image, at: MxdbgOffLineTableOff, stride: MxdbgLineEntrySize), types: tableAt(image, at: MxdbgOffTypeTableOff, stride: MxdbgTypeEntrySize), fields: tableAt(image, at: MxdbgOffFieldTableOff, stride: MxdbgFieldEntrySize), locals: tableAt(image, at: MxdbgOffLocalTableOff, stride: MxdbgLocalEntrySize), sites: tableAt(image, at: MxdbgOffInlineSiteTableOff, stride: MxdbgInlineSiteEntrySize), ranges: tableAt(image, at: MxdbgOffInlineRangeTableOff, stride: MxdbgInlineRangeEntrySize), figures: tableAt(image, at: MxdbgOffLayoutTableOff, stride: MxdbgLayoutEntrySize), consts: tableAt(image, at: MxdbgOffConstTableOff, stride: MxdbgConstEntrySize), globals: tableAt(image, at: MxdbgOffGlobalTableOff, stride: MxdbgGlobalEntrySize), coverage: tableAt(image, at: MxdbgOffCovTableOff, stride: MxdbgCovEntrySize)}
 		let size = image.count()
-		if not fits(r.pool, size: size) or not fits(r.files, size: size) or not fits(r.funcs, size: size) or not fits(r.lines, size: size) or not fits(r.types, size: size) or not fits(r.fields, size: size) or not fits(r.locals, size: size) or not fits(r.sites, size: size) or not fits(r.ranges, size: size) or not fits(r.figures, size: size) or not fits(r.consts, size: size) or not fits(r.globals, size: size) 'past'
+		if not fits(r.pool, size: size) or not fits(r.files, size: size) or not fits(r.funcs, size: size) or not fits(r.lines, size: size) or not fits(r.types, size: size) or not fits(r.fields, size: size) or not fits(r.locals, size: size) or not fits(r.sites, size: size) or not fits(r.ranges, size: size) or not fits(r.figures, size: size) or not fits(r.consts, size: size) or not fits(r.globals, size: size) or not fits(r.coverage, size: size) 'past'
 			return MxdbgParse.refused("a table reaches past the end of the file")
 		end 'past'
 		r.image = image
@@ -86,12 +87,12 @@ export type MxdbgReader
 			end 'element'
 		end 'types'
 		for i in 0 upto r.fields.count 'fields'
-			if r.word(r.fields, i: i, field: MxdbgFieldTypeId) as Count >= r.types.count 'fieldType'
+			if r.pastTable(r.fields, i: i, field: MxdbgFieldTypeId, other: r.types) 'fieldType'
 				return MxdbgParse.refused("field {i} names a type past the type table")
 			end 'fieldType'
 		end 'fields'
 		for i in 0 upto r.locals.count 'locals'
-			if r.word(r.locals, i: i, field: MxdbgLocalTypeId) as Count >= r.types.count 'localType'
+			if r.pastTable(r.locals, i: i, field: MxdbgLocalTypeId, other: r.types) 'localType'
 				return MxdbgParse.refused("local {i} names a type past the type table")
 			end 'localType'
 			let kind = r.word(r.locals, i: i, field: MxdbgLocalLocKind)
@@ -107,10 +108,15 @@ export type MxdbgReader
 			end 'parent'
 		end 'sites'
 		for i in 0 upto r.ranges.count 'ranges'
-			if r.word(r.ranges, i: i, field: MxdbgInlineRangeSite) as Count >= r.sites.count 'site'
+			if r.pastTable(r.ranges, i: i, field: MxdbgInlineRangeSite, other: r.sites) 'site'
 				return MxdbgParse.refused("inline range {i} names a site past the table")
 			end 'site'
 		end 'ranges'
+		for i in 0 upto r.coverage.count 'points'
+			if r.pastTable(r.coverage, i: i, field: MxdbgCovFileId, other: r.files) then return MxdbgParse.refused("coverage point {i} names a file past the file table")
+			let flags = r.word(r.coverage, i: i, field: MxdbgCovFlags)
+			if not mxdbgCovKindOf(flags).isSome() then return MxdbgParse.refused("coverage point {i} has flags {flags}, which name no kind of point this compiler reads")
+		end 'points'
 		return MxdbgParse.read(r)
 	end 'parse'
 
@@ -126,6 +132,11 @@ export type MxdbgReader
 	export function word(t MxdbgTable, i Count, field Count) returns MxdbgIndex
 		return readDword(image, offset: try t.offset + t.stride * i + field otherwise panic("mxdbg: a record past memory"))
 	end 'word'
+
+	// pastTable is whether the index at the offset field of record i of the table t is past the records of other.
+	function pastTable(t MxdbgTable, i Count, field Count, other MxdbgTable) returns bool
+		return self.word(t, i: i, field: field) as Count >= other.count
+	end 'pastTable'
 
 	// figureAt is the signed figure that the word at the offset field of record i of the table t stores.
 	export function figureAt(t MxdbgTable, i Count, field Count) returns MxdbgRecordFigure
@@ -187,10 +198,23 @@ export type MxdbgReader
 	end 'compiler'
 
 	export function imageBase() returns Count
-		let low = readDword(image, offset: MxdbgOffImageBase) as Count
-		let high = readDword(image, offset: MxdbgOffImageBase + dwordBytes) as Count
-		return (high shl wordBits) or low
+		return readQword(image, offset: MxdbgOffImageBase)
 	end 'imageBase'
+
+	export function coveragePointCount() returns Count
+		return coverage.count
+	end 'coveragePointCount'
+
+	// coveragePoint is point i of a coverage build, whose counter is the i-th of its .mxcov file.
+	export function coveragePoint(i Count) returns MxdbgCoveragePoint
+		let flags = self.word(coverage, i: i, field: MxdbgCovFlags)
+		let kind = match consumes mxdbgCovKindOf(flags) 'kind'
+			some(k) gives k
+			none gives panic("MxdbgReader.coveragePoint: point {i} has flags {flags}, which parse refuses")
+		end 'kind'
+		let file = self.word(coverage, i: i, field: MxdbgCovFileId)
+		return MxdbgCoveragePoint.make(kind, eliminated: (flags and MxdbgCovFlagEliminated) != 0, file: self.nameOf(files, i: file as Count), line: self.word(coverage, i: i, field: MxdbgCovLine), column: self.word(coverage, i: i, field: MxdbgCovCol), branchLine: self.word(coverage, i: i, field: MxdbgCovBranchLine), branchColumn: self.word(coverage, i: i, field: MxdbgCovBranchCol), owner: self.text(self.word(coverage, i: i, field: MxdbgCovOwnerNameOff), len: self.word(coverage, i: i, field: MxdbgCovOwnerNameLen)), codeOffset: self.word(coverage, i: i, field: MxdbgCovCodeOffset))
+	end 'coveragePoint'
 
 	export function typeCount() returns Count
 		return types.count
@@ -348,6 +372,24 @@ export type MxdbgReader
 		return "{self.nameOf(files, i: file as Count)}:{line}:{column}"
 	end 'place'
 end 'MxdbgReader'
+
+// MxdbgCoveragePoint is a coverage point as a report reads it: its kind, whether it is eliminated, its place, the place of
+// the branch it is an arm of (0 and 0 for a statement), the owner whose counters hold it, and the code of its first row.
+export type MxdbgCoveragePoint
+	export var kind as MxdbgCovKind
+	export var eliminated as bool
+	export var file as String
+	export var line as MxdbgIndex
+	export var column as MxdbgIndex
+	export var branchLine as MxdbgIndex
+	export var branchColumn as MxdbgIndex
+	export var owner as String
+	export var codeOffset as MxdbgIndex
+
+	static function make(kind MxdbgCovKind, eliminated bool, consumes file String, line MxdbgIndex, column MxdbgIndex, branchLine MxdbgIndex, branchColumn MxdbgIndex, consumes owner String, codeOffset MxdbgIndex) returns MxdbgCoveragePoint
+		return MxdbgCoveragePoint{kind: kind, eliminated: eliminated, file: file, line: line, column: column, branchLine: branchLine, branchColumn: branchColumn, owner: owner, codeOffset: codeOffset}
+	end 'make'
+end 'MxdbgCoveragePoint'
 
 let buildIdLength = 8 as Count
 

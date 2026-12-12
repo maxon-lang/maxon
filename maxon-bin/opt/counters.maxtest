@@ -1,0 +1,341 @@
+// countIn appends to block a counter of the word at index of a coverage counter.
+function countIn(mutates b ir.BpFn, block ir.BlockID, index Count)
+	let at = b.b.f.strings.count()
+	b.b.f.strings.push("cov.test.f")
+	b.b.emit(block, i: ir.newTally(ir.indexOf(at), index: index))
+end 'countIn'
+
+// twoParams are the function's first two parameters, loaded in block.
+function twoParams(mutates b ir.BpFn, block ir.BlockID) returns ir.RegList
+	var params = ir.RegList.create(0)
+	for i in 0 upto 2 'params'
+		params.push(b.loadedParam(block, param: i))
+	end 'params'
+	return params
+end 'twoParams'
+
+// holdsOnlyCounters is whether block b of f holds one counter or more and nothing else.
+function holdsOnlyCounters(f ir.IrFunction, b Count) returns bool
+	if f.blockAt(b).first == f.blockAt(b).endAt then return false
+	for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+		if not ir.isCounter(f.instrAt(k)) then return false
+	end 'instrs'
+	return true
+end 'holdsOnlyCounters'
+
+// goesThrough is whether an edge of block from's terminator enters block to, or a block that holds only counters and jumps
+// to it, which a build that counts has on an edge where one that does not has the edge alone.
+function goesThrough(f ir.IrFunction, from ir.BlockID, to ir.BlockID) returns bool
+	var edges = ir.SuccessorVisitor.new()
+	ir.visitBlock(edges, f: f, b: ir.blockIndex(from))
+	for e in 0 upto edges.out.count() 'edges'
+		let t = edges.outAt(e)
+		if t == to then return true
+		let at = ir.blockIndex(t)
+		if holdsOnlyCounters(f, b: at) and f.blockAt(at).term.kind == ir.TermKind.termJump and ir.jumpTarget(f.blockAt(at).term) == to then return true
+	end 'edges'
+	return false
+end 'goesThrough'
+
+// A counter is an effect no fold removes, though nothing reads it.
+test 'the fold keeps a counter that nothing reads'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	countIn(b, block: entry, index: 0)
+	b.returnsConstant(entry, value: 1)
+	var f = b.b.finish()
+	foldedChecked(p, f: f, label: "kept")
+	expectOps(f, op: ir.Opcode.opTally, count: 1, label: "kept")
+end 'the fold keeps a counter that nothing reads'
+
+// The budgets of the inliner and the unroller weigh a counter at nothing, so a build that counts inlines and unrolls what one
+// that does not does.
+test 'a counter weighs nothing in the budgets of the inliner and the unroller'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let x = b.loadedParam(entry, param: 0)
+	countIn(b, block: entry, index: 0)
+	let twice = b.bin(entry, op: ir.BinOp.binAdd, left: x, right: x, fail: ir.noBlock)
+	countIn(b, block: entry, index: 1)
+	b.b.terminate(entry, t: ir.newRet(twice))
+	let f = b.b.finish()
+	if heldIn(f, b: 0) != 2 then panic("the unroller weighs a block of two instructions and two counters at {heldIn(f, b: 0)}")
+	for k in f.blockAt(0).first upto f.blockAt(0).endAt 'instrs'
+		if ir.isCounter(f.instrAt(k)) and instrOps(f.instrAt(k), inCold: false) != 0 then panic("the inliner weighs a counter at {instrOps(f.instrAt(k), inCold: false)}")
+	end 'instrs'
+end 'a counter weighs nothing in the budgets of the inliner and the unroller'
+
+// countSides puts a counter in each side of j, of the words 0 and 1.
+function countSides(mutates j Join)
+	countIn(j.b, block: j.onTrue, index: 0)
+	countIn(j.b, block: j.onFalse, index: 1)
+end 'countSides'
+
+// A counter of the join does not keep the edge that passes a constant from going past it, and goes along with the edge: the
+// side that jumps to the join counts what the join counted, and the edge of the entry that goes past that side counts both.
+test 'a threaded edge carries the counters of the join it goes past'
+	var p = ir.irProject()
+	var plain = ThreadedJoin.make(p, counts: false)
+	var counted = ThreadedJoin.make(p, counts: true)
+	if not plain.moved or not counted.moved then panic("join: the edge that passes 5 was not threaded")
+	if not goesTo(plain.f, from: plain.j.entry, to: plain.yes) or not goesThrough(counted.f, from: counted.j.entry, to: counted.yes) 'side'
+		panic("join: the edge that passes 5 does not go to the side 5 takes")
+	end 'side'
+	if not goesTo(counted.f, from: counted.j.onFalse, to: counted.j.join) then panic("join: the edge that passes x does not enter the join")
+	// The side that passes 5 took a copy of the join's counter, and the entry's edge then went past that side too, through a
+	// block of its two counters: what is left reached is the join's own counter, the other side's and those two.
+	foldedChecked(p, f: counted.f, label: "join")
+	expectOps(counted.f, op: ir.Opcode.opTally, count: 4, label: "join")
+end 'a threaded edge carries the counters of the join it goes past'
+
+// The entry's edge where x is 0 goes past the join to its false side with counters or without: where the join counts, the
+// edge, one of the entry's two, goes through a block that holds the copy of the join's counter; where the sides the entry
+// goes to count, they stay on its edges, and the side's edge goes on past the join.
+test 'an edge of a branch threaded past a join that counts goes through a block of its counters'
+	var p = ir.irProject()
+	var join = SideJoin.make(p, sides: false, join: true)
+	if goesTo(join.f, from: join.j.entry, to: join.no) or not goesThrough(join.f, from: join.j.entry, to: join.no) 'join'
+		panic("join: the edge where x is 0 does not go to the false side through the copy of the join's counter")
+	end 'join'
+	expectOps(join.f, op: ir.Opcode.opTally, count: 2, label: "join")
+	foldedChecked(p, f: join.f, label: "join")
+	var sides = SideJoin.make(p, sides: true, join: false)
+	if not goesTo(sides.f, from: sides.j.entry, to: sides.j.onTrue) or not goesTo(sides.f, from: sides.j.onTrue, to: sides.no) 'sides'
+		panic("sides: the side where x is 0 does not keep the entry's edge and go on past the join")
+	end 'sides'
+	expectOps(sides.f, op: ir.Opcode.opTally, count: 2, label: "sides")
+	foldedChecked(p, f: sides.f, label: "sides")
+end 'an edge of a branch threaded past a join that counts goes through a block of its counters'
+
+// ConditionalUpdate is a function whose entry branches on x < y to a side that adds 1 to x and passes the sum to the join,
+// where the other side passes x: `if x < y 'x' x = x + 1 end 'x'`, converted.
+type ConditionalUpdate
+	var f as ir.IrFunction
+	var entry as ir.BlockID
+	var side as ir.BlockID
+	var converted as Count
+
+	static function make(mutates p ast.Project, counts bool) returns ConditionalUpdate
+		var b = ir.BpFn.new(p)
+		let entry = b.block()
+		let side = b.block()
+		let join = b.block()
+		let xy = twoParams(b, block: entry)
+		let x = table.itemAt(xy, at: 0)
+		let below = b.cmp(entry, op: ir.CmpOp.cmpLt, left: x, right: table.itemAt(xy, at: 1))
+		b.branchWith(entry, cond: below, ifTrue: side, trueArgs: ir.RegList.create(0), ifFalse: join, falseArgs: ir.regs1(x))
+		if counts then countIn(b, block: side, index: 0)
+		let one = b.konst(side, value: 1)
+		let more = b.bin(side, op: ir.BinOp.binAdd, left: x, right: one, fail: ir.noBlock)
+		b.jumpTo(side, target: join, args: ir.regs1(more))
+		_ = b.returnsParam(join)
+		var f = b.b.finish()
+		var converter = Converter.new()
+		_ = converter.convert(f)
+		return ConditionalUpdate{f: f, entry: entry, side: side, converted: converter.converted}
+	end 'make'
+end 'ConditionalUpdate'
+
+// A counter of the side neither refuses the conversion nor counts on the other way: the update is made on both ways, and the
+// side keeps its counter alone, behind the branch that still goes to it.
+test 'a conditional update converts with a counter on its side, which keeps the branch to the counter'
+	var p = ir.irProject()
+	var plain = ConditionalUpdate.make(p, counts: false)
+	var counted = ConditionalUpdate.make(p, counts: true)
+	if plain.converted != 1 or counted.converted != 1 then panic("update: converted {plain.converted} without a counter and {counted.converted} with one")
+	if plain.f.blockAt(ir.blockIndex(plain.entry)).term.kind != ir.TermKind.termJump then panic("plain: the entry still branches")
+	if counted.f.blockAt(ir.blockIndex(counted.entry)).term.kind != ir.TermKind.termBranch then panic("counted: the entry no longer goes to the side")
+	foldedCounting(p, plain: plain.f, counted: counted.f, tallies: 1)
+	expectOps(counted.f, op: ir.Opcode.opBin, count: 1, label: "counted")
+	expectOps(plain.f, op: ir.Opcode.opBin, count: 1, label: "plain")
+end 'a conditional update converts with a counter on its side, which keeps the branch to the counter'
+
+// chainArms is how many tests of one value the chain of LoweredChain has, each of the next value from 1, to an arm of its own.
+let chainArms = 6 as Count
+
+// countedTest is the test of the chain of LoweredChain whose block holds a counter, the third, so that the cases from it on
+// and the fallback ran it.
+let countedTest = 2 as Count
+
+// LoweredChain is an if and else if chain of x == 1 to x == 6, each to an arm of its own that returns y plus its value, and
+// else to a fallback that returns y, lowered by the switch pass.
+type LoweredChain
+	var f as ir.IrFunction
+	var head as ir.BlockID
+
+	static function make(mutates p ast.Project, counts bool) returns LoweredChain
+		var b = ir.BpFn.new(p)
+		var tests = ir.BlockIDList.create(0)
+		for _ in 0 upto chainArms 'tests'
+			tests.push(b.block())
+		end 'tests'
+		let fallback = b.block()
+		let head = table.itemAt(tests, at: 0)
+		let xy = twoParams(b, block: head)
+		let x = table.itemAt(xy, at: 0)
+		let y = table.itemAt(xy, at: 1)
+		for i in 0 upto chainArms 'chain'
+			let at = table.itemAt(tests, at: i)
+			if counts and i == countedTest then countIn(b, block: at, index: 0)
+			let arm = b.block()
+			let next = fallback if i + 1 == chainArms else table.itemAt(tests, at: i + 1)
+			let value = (i + 1) as ir.Word
+			let tested = b.konst(at, value: value)
+			b.branchOn(at, op: ir.CmpOp.cmpEq, left: x, right: tested, ifTrue: arm, ifFalse: next)
+			let added = b.konst(arm, value: value)
+			let given = b.bin(arm, op: ir.BinOp.binAdd, left: y, right: added, fail: ir.noBlock)
+			b.b.terminate(arm, t: ir.newRet(given))
+		end 'chain'
+		b.b.terminate(fallback, t: ir.newRet(y))
+		var f = b.b.finish()
+		var switches = Switches.new()
+		switches.lower(f)
+		return LoweredChain{f: f, head: head}
+	end 'make'
+end 'LoweredChain'
+
+function expectIndexedJump(chain LoweredChain, label String)
+	let t = chain.f.blockAt(ir.blockIndex(chain.head)).term.clone()
+	if t.kind != ir.TermKind.termSwitch or not ir.switchIndexed(t) then panic("{label}: the chain is not an indexed jump")
+end 'expectIndexedJump'
+
+// A counter in a test of a chain is passed over as a constant, so the chain is lowered as it is without one, to an indexed
+// jump; the test's block is left unreached, and its counter goes onto each path that ran it: the cases from that test on and
+// the fallback, each through a block of its own that holds a copy.
+test 'a chain whose test counts is lowered as one that does not, and each path that ran the test counts it'
+	var p = ir.irProject()
+	let plain = LoweredChain.make(p, counts: false)
+	let counted = LoweredChain.make(p, counts: true)
+	expectIndexedJump(plain, label: "plain")
+	expectIndexedJump(counted, label: "counted")
+	let paths = chainArms - countedTest + 1
+	expectOps(counted.f, op: ir.Opcode.opTally, count: paths, label: "chain")
+	var folded = counted.f.clone()
+	foldedChecked(p, f: folded, label: "chain")
+	expectOps(folded, op: ir.Opcode.opTally, count: paths, label: "chain folded")
+end 'a chain whose test counts is lowered as one that does not, and each path that ran the test counts it'
+
+// foldedCounting folds plain, a function built without counters, and counted, the same built with them, holds both to the
+// verifier, and counted to tallies counters left.
+function foldedCounting(p ast.Project, mutates plain ir.IrFunction, mutates counted ir.IrFunction, tallies Count)
+	foldedChecked(p, f: plain, label: "plain")
+	foldedChecked(p, f: counted, label: "counted")
+	expectOps(counted, op: ir.Opcode.opTally, count: tallies, label: "counted")
+end 'foldedCounting'
+
+// ThreadedPath is a function whose edges were threaded, and the blocks of the edge a test holds it to: from goes to to.
+type ThreadedPath
+	var f as ir.IrFunction
+	var from as ir.BlockID
+	var to as ir.BlockID
+
+	// make is f with its edges threaded, which must move one, held to its edge from from to to.
+	static function make(consumes f ir.IrFunction, from ir.BlockID, to ir.BlockID) returns ThreadedPath
+		var g = f
+		if not threaded(g) then panic("b{ir.blockIndex(from)}: nothing was threaded")
+		return ThreadedPath{f: g, from: from, to: to}
+	end 'make'
+end 'ThreadedPath'
+
+// expectThreadedPath holds plain and counted, one function threaded as built without counters and with them, to their edge:
+// straight where nothing counts and, where something does, straight or through a block of counters; and then to the folds
+// (foldedCounting).
+function expectThreadedPath(p ast.Project, mutates plain ThreadedPath, mutates counted ThreadedPath, tallies Count)
+	if not goesTo(plain.f, from: plain.from, to: plain.to) then panic("plain: b{ir.blockIndex(plain.from)} does not go to b{ir.blockIndex(plain.to)}")
+	if not goesThrough(counted.f, from: counted.from, to: counted.to) then panic("counted: b{ir.blockIndex(counted.from)} does not go to b{ir.blockIndex(counted.to)}")
+	foldedCounting(p, plain: plain.f, counted: counted.f, tallies: tallies)
+end 'expectThreadedPath'
+
+// fiveOrNot ends block with a branch on whether v is 5, to ifTrue passing v and to ifFalse passing nothing.
+function fiveOrNot(mutates b ir.BpFn, block ir.BlockID, v ir.Reg, ifTrue ir.BlockID, ifFalse ir.BlockID)
+	let five = b.konst(block, value: 5)
+	let isFive = b.cmp(block, op: ir.CmpOp.cmpEq, left: v, right: five)
+	b.branchWith(block, cond: isFive, ifTrue: ifTrue, trueArgs: ir.regs1(v), ifFalse: ifFalse, falseArgs: ir.RegList.create(0))
+end 'fiveOrNot'
+
+// forwardedTwice is a function whose entry goes on x to a block that passes 5 to a join, and to one that goes on y to that
+// join, passing x, or to an inner join, passing y. Each join tests its parameter against 5 (fiveOrNot): the join's true side
+// is the inner join, and the inner join's a block that returns what it is passed. The inner join counts where counts. The
+// join is numbered before the blocks that enter it, so one round threads the join's true edge through the inner join, which
+// puts the inner join's counter on that edge in a block that passes the join's parameter on, and then threads the edge that
+// passes 5 through the join, past that block. Its edge is the one of the block that passes 5, to the block that returns.
+function forwardedTwice(mutates p ast.Project, counts bool) returns ThreadedPath
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let join = b.block()
+	let five = b.block()
+	let other = b.block()
+	let inner = b.block()
+	let yes = b.block()
+	let no = b.block()
+	let innerNo = b.block()
+	let xy = twoParams(b, block: entry)
+	let x = table.itemAt(xy, at: 0)
+	let y = table.itemAt(xy, at: 1)
+	branchOnNonzero(b, block: entry, x: x, ifTrue: five, ifFalse: other)
+	let fiveThere = b.konst(five, value: 5)
+	b.jumpTo(five, target: join, args: ir.regs1(fiveThere))
+	let nonzero = nonzeroIn(b, block: other, x: y)
+	b.branchWith(other, cond: nonzero, ifTrue: join, trueArgs: ir.regs1(x), ifFalse: inner, falseArgs: ir.regs1(y))
+	let v = b.param(join)
+	fiveOrNot(b, block: join, v: v, ifTrue: inner, ifFalse: no)
+	let q = b.param(inner)
+	if counts then countIn(b, block: inner, index: 0)
+	fiveOrNot(b, block: inner, v: q, ifTrue: yes, ifFalse: innerNo)
+	_ = b.returnsParam(yes)
+	b.returnsConstant(no, value: 2)
+	b.returnsConstant(innerNo, value: 3)
+	return ThreadedPath.make(b.b.finish(), from: five, to: yes)
+end 'forwardedTwice'
+
+// An edge threaded through a join whose side a round already threaded past a counter, onto a block of that counter, goes
+// where that block goes, passing what it passes there, and counts what the block counts: the block passes the join's
+// parameter on, which the edge, which does not run the join, passes as the constant it gave the join.
+test 'an edge threaded through a join whose side holds a block of counters goes past that block'
+	var p = ir.irProject()
+	var plain = forwardedTwice(p, counts: false)
+	var counted = forwardedTwice(p, counts: true)
+	// The inner join's counter: its own, which the block that goes on y still enters, the copy on the join's true edge, which
+	// that block's other edge enters, and the copy that the block that passes 5 holds.
+	expectThreadedPath(p, plain: plain, counted: counted, tallies: 3)
+end 'an edge threaded through a join whose side holds a block of counters goes past that block'
+
+// hoistedPast is a function whose entry goes on y to a block that computes what nothing reads and jumps to a test, and to the
+// test itself, a block that holds nothing and goes on x to a block that holds a constant nothing reads and, where counts, a
+// counter, and jumps on to a block that returns 1. The test is numbered before the block that jumps to it, so one round
+// threads the test's true edge past the block that counts, onto a block of its counter, and then copies the test's branch
+// into the block that jumps to it. Its edge is the one of the block that jumps to the test, to the block that returns 1.
+function hoistedPast(mutates p ast.Project, counts bool) returns ThreadedPath
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let tested = b.block()
+	let jumps = b.block()
+	let passing = b.block()
+	let done = b.block()
+	let no = b.block()
+	let xy = twoParams(b, block: entry)
+	let x = table.itemAt(xy, at: 0)
+	let y = table.itemAt(xy, at: 1)
+	let xNonzero = nonzeroIn(b, block: entry, x: x)
+	branchOnNonzero(b, block: entry, x: y, ifTrue: jumps, ifFalse: tested)
+	b.b.terminate(tested, t: ir.newBranch(xNonzero, ifTrue: passing, ifFalse: no))
+	_ = b.bin(jumps, op: ir.BinOp.binAdd, left: x, right: y, fail: ir.noBlock)
+	b.jumpTo(jumps, target: tested, args: ir.RegList.create(0))
+	if counts then countIn(b, block: passing, index: 0)
+	_ = b.konst(passing, value: 7)
+	b.jumpTo(passing, target: done, args: ir.RegList.create(0))
+	b.returnsConstant(done, value: 1)
+	b.returnsConstant(no, value: 2)
+	return ThreadedPath.make(b.b.finish(), from: jumps, to: done)
+end 'hoistedPast'
+
+// A branch that hoist copies from a test whose edge a round already threaded onto a block of counters goes, as the test's
+// does, through that block.
+test 'a branch hoisted from a test whose edge holds a block of counters goes through that block'
+	var p = ir.irProject()
+	var plain = hoistedPast(p, counts: false)
+	var counted = hoistedPast(p, counts: true)
+	expectThreadedPath(p, plain: plain, counted: counted, tallies: 1)
+end 'a branch hoisted from a test whose edge holds a block of counters goes through that block'

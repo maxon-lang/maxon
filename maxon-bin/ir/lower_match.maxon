@@ -31,14 +31,23 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		if fallen and takesApart then entry = l.b.newBlock()
 		let next = l.b.newBlock()
 		let last = a + 1 == p.moduleAt(l.mi).tree.listLen(armsRef)
+		// A counted arm counts the dispatches to it on a block of their own, which the arm before it does not fall through.
+		let casePoint = p.moduleAt(l.mi).points.caseAt(arm)
+		var dispatch = entry
+		if casePoint != ast.noPoint then dispatch = l.b.newBlock()
 		if ast.matchArmIsDefault(p.moduleAt(l.mi).tree, id: arm) or (last and closedSubject(p, ms: ms, st: st)) 'default'
-			goTo(l, target: entry)
+			goTo(l, target: dispatch)
 		end 'default' else 'patterns'
 			for i in 0 upto p.moduleAt(l.mi).tree.listLen(patternsRef) 'each'
-				testPattern(l, p: p, ms: ms, pat: p.moduleAt(l.mi).tree.listAt(patternsRef, index: i) as ast.NodeID, st: st, subject: subject, body: entry)
+				testPattern(l, p: p, ms: ms, pat: p.moduleAt(l.mi).tree.listAt(patternsRef, index: i) as ast.NodeID, st: st, subject: subject, body: dispatch)
 			end 'each'
 			goTo(l, target: next)
 		end 'patterns'
+		if dispatch != entry 'counted'
+			l.cur = dispatch
+			countPoint(l, p: p, at: casePoint)
+			goTo(l, target: entry)
+		end 'counted'
 		l.cur = entry
 		if takesApart 'takeApart'
 			pushScope(l, block: true)

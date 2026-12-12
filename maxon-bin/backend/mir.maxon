@@ -127,6 +127,11 @@ export enum MKind
 	// how big it is.
 	frameSetup
 	frameTeardown
+	// counter adds one to the word that its reference names (aux, a symbol of the function and its addend): the target's own
+	// code, which the encoder writes whole, x64's lock inc of the word and arm64's address of it in x17 and 1 in x16 and the
+	// ldaddal of them. It names no register allocation gives, and nothing allocation adds can stand inside it, so a build that
+	// counts allocates as one that does not.
+	counter
 end 'MKind'
 
 // MRef is what the 32-bit field a form ends with refers to, which the encoder turns into a label use or a fixup.
@@ -222,6 +227,14 @@ end 'newFrameSetup'
 export function newFrameTeardown() returns MInstr
 	return MInstr.make(MKind.frameTeardown, form: noForm, a: noMReg, b: noMReg, c: noMReg)
 end 'newFrameTeardown'
+
+// newCounter is a counter of the word that the function's symbol at symbol names.
+export function newCounter(symbol Imm32) returns MInstr
+	var x = MInstr.make(MKind.counter, form: noForm, a: noMReg, b: noMReg, c: noMReg)
+	x.ref = MRef.symbol
+	x.aux = symbol
+	return x
+end 'newCounter'
 
 // spillSlotOf is the slot an instruction spills to or reloads from.
 function spillSlotOf(x MInstr) returns SpillSlot
@@ -347,6 +360,9 @@ export type MirFunction
 	export var edgeArgs as MRegList
 	export var copies as MCopyList
 	export var symbols as NameList
+	// symbolAddends are, by the index of symbols, the bytes past the symbol's start that the reference reaches: a word of a
+	// counter's words.
+	export var symbolAddends as project.CountList
 	export var classes as RegClassList
 	// fixedSlots are the words below the frame pointer that selection gives what the IR keeps in the frame, its slots
 	// and frame boxes; allocation numbers the spill slots it adds from there.
@@ -397,7 +413,7 @@ export type MirFunction
 	export var holdsWide as bool
 
 	export static function new(symbol String, canThrow bool, arch ast.TargetArch) returns MirFunction
-		return MirFunction{symbol: symbol.clone(), arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false}
+		return MirFunction{symbol: symbol.clone(), arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false}
 	end 'new'
 
 	// noteBelowFrame says that the function's code takes bytes of the stack below its frame for a call.
@@ -508,9 +524,10 @@ export type MirFunction
 		return at
 	end 'addEdge'
 
-	export function addSymbol(mutates self, name String) returns Imm32
+	export function addSymbol(mutates self, name String, addend Count) returns Imm32
 		let at = try symbols.count() as Imm32 otherwise panic("backend: more symbols than an instruction names")
 		symbols.push(name.clone())
+		symbolAddends.push(addend)
 		return at
 	end 'addSymbol'
 
@@ -625,6 +642,10 @@ export type MirFunction
 	function symbolAt(at Count) returns borrowed String
 		return try symbols.get(at) otherwise panic("MirFunction.symbols: an index past the end")
 	end 'symbolAt'
+
+	function symbolAddendAt(at Count) returns Count
+		return try symbolAddends.get(at) otherwise panic("MirFunction.symbolAddends: an index past the end")
+	end 'symbolAddendAt'
 end 'MirFunction'
 
 export typealias MirFunctionList = Array with MirFunction

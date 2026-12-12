@@ -1,0 +1,51 @@
+// The dump of a coverage build's counts (maxon build --coverage): the exit door (exitProgram) calls coverageAtExit, which such a
+// build settles as the stub's routine that passes the .mxcov image and its path to dumpCoverage. The image is the start
+// unit's: the header (maxon-bin/mxdbg/mxcov.maxon), one word per point, and right after the last counter the path, which the
+// compiler wrote absolute, NUL-terminated, in UTF-16 on Windows. The dump runs on the signal stack of a fault and before the
+// scheduler exists, so it calls the system directly: it allocates nothing, takes no lock, keeps to a few words of stack, and
+// a failure is silent, since the program is ending.
+
+// The status words the dump stores, and where: mxcov.maxon's MxcovStatusCompleted, MxcovStatusAborted and MxcovOffStatus.
+let coverageCompleted = 1 as Count
+
+let coverageAborted = 0 as Count
+
+let coverageStatusOffset = 32 as Count
+
+// coverageAtExit is what the exit door calls with the run's status: it does nothing, and a build given --coverage settles it
+// as the stub's routine that calls dumpCoverage (ir.coverageSwaps).
+function coverageAtExit(status Count)
+end 'coverageAtExit'
+
+// dumpCoverage stores the status in the image and writes the image, up to its path, to the file the path names.
+function dumpCoverage(status Count, image Count, path Count)
+	__Raw.storeWord(image, offset: coverageStatusOffset, value: status)
+	writeCoverageData(path, image: image, length: __Raw.wrappingSub(path, right: image))
+end 'dumpCoverage'
+
+#if os(Windows)
+	function writeCoverageData(path Count, image Count, length Count)
+		let file = __Raw.callImport7("CreateFileW", arg1: path, arg2: genericWrite, arg3: fileShareAll, arg4: noSecurity, arg5: createAlways, arg6: fileAttributeNormal, arg7: noTemplate)
+		if file == invalidHandle then return
+		writeHandleBytes(file, data: image, length: length)
+		_ = __Raw.callImport1("CloseHandle", arg1: file)
+	end 'writeCoverageData'
+#endif
+
+#if os(Linux)
+	function writeCoverageData(path Count, image Count, length Count)
+		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: path, arg3: openReplace, arg4: newFileMode)
+		if failed(fd) then return
+		writeHandleBytes(fd, data: image, length: length)
+		closeFd(fd)
+	end 'writeCoverageData'
+#endif
+
+#if os(macOS)
+	function writeCoverageData(path Count, image Count, length Count)
+		let fd = checkedInt(__Raw.callImport3("open", arg1: path, arg2: openReplace, arg3: newFileMode))
+		if failed(fd) then return
+		writeHandleBytes(fd, data: image, length: length)
+		closeFd(fd)
+	end 'writeCoverageData'
+#endif

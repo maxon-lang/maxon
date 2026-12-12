@@ -43,22 +43,20 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 	if u.debugTypeRoots.count() > 0 then panic("backend: a unit whose locals' types are not closed is kept, which names them by their handles")
 	w.run(u.asm.code)
 	w.count(u.asm.dataFixups.count())
-	for i in 0 upto u.asm.dataFixups.count() 'data'
-		w.count(u.asm.dataFixups.get(i).kind.rawValue)
-		w.count(u.asm.dataFixups.get(i).pos)
-		w.count(u.asm.dataFixups.get(i).dataOffset)
+	for f in u.asm.dataFixups 'data'
+		writeFixupPlace(w, kind: f.kind, pos: f.pos)
+		w.count(f.dataOffset)
 	end 'data'
 	w.count(u.asm.importFixups.count())
-	for i in 0 upto u.asm.importFixups.count() 'imports'
-		w.count(u.asm.importFixups.get(i).kind.rawValue)
-		w.count(u.asm.importFixups.get(i).pos)
-		w.text(u.asm.importFixups.get(i).name)
+	for f in u.asm.importFixups 'imports'
+		writeFixupPlace(w, kind: f.kind, pos: f.pos)
+		w.text(f.name)
 	end 'imports'
 	w.count(u.asm.symbolFixups.count())
-	for i in 0 upto u.asm.symbolFixups.count() 'symbols'
-		w.count(u.asm.symbolFixups.get(i).kind.rawValue)
-		w.count(u.asm.symbolFixups.get(i).pos)
-		w.text(u.asm.symbolFixups.get(i).symbol)
+	for f in u.asm.symbolFixups 'symbols'
+		writeFixupPlace(w, kind: f.kind, pos: f.pos)
+		w.text(f.symbol)
+		w.count(f.addend)
 	end 'symbols'
 	w.run(u.data.bytes)
 	w.count(u.data.pieces.count())
@@ -95,6 +93,12 @@ export function writeUnit(u CodeUnit, mutates w table.ByteWriter, modules UnitMo
 end 'writeUnit'
 
 // writeLines lays out the rows of u, their origins and sites, and its frames and locals.
+// writeFixupPlace lays out the kind of a fixup and where it is, which readUnit reads first of each.
+function writeFixupPlace(mutates w table.ByteWriter, kind FixupKind, pos Count)
+	w.count(kind.rawValue)
+	w.count(pos)
+end 'writeFixupPlace'
+
 function writeLines(u CodeUnit, mutates w table.ByteWriter, modules UnitModules)
 	w.count(u.lineOffsets.count())
 	for i in 0 upto u.lineOffsets.count() 'rows'
@@ -232,7 +236,8 @@ export function readUnit(mutates r table.ByteReader, modules UnitModules) return
 	for _ in 0 upto r.items() 'symbols'
 		let kind = fixupKindOf(r.count())
 		let pos = r.count()
-		u.asm.symbolFixups.push(SymbolFixup.make(kind, pos: pos, symbol: r.text()))
+		let symbol = r.text()
+		u.asm.symbolFixups.push(SymbolFixup.make(kind, pos: pos, symbol: symbol, addend: r.count()))
 	end 'symbols'
 	u.data.bytes = r.run()
 	for _ in 0 upto r.items() 'pieces'

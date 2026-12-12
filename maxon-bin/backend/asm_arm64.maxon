@@ -107,8 +107,8 @@ extension Asm
 
 	// arm64NoteSymbol, arm64NoteData and arm64NoteImport note the instruction written last as a reference of a kind to a
 	// symbol, to an offset of the data section or to an import slot.
-	function arm64NoteSymbol(mutates self, kind FixupKind, symbol String)
-		self.addSymbolFixup(kind, at: arm64LastWord(code), symbol: symbol)
+	function arm64NoteSymbol(mutates self, kind FixupKind, symbol String, addend Count)
+		self.addSymbolFixup(kind, at: arm64LastWord(code), symbol: symbol, addend: addend)
 	end 'arm64NoteSymbol'
 
 	function arm64NoteData(mutates self, kind FixupKind, dataOffset Count)
@@ -285,11 +285,24 @@ extension Asm
 
 	// arm64Address puts the address of a symbol in dst, its page and then its low bits.
 	export function arm64Address(mutates self, dst Arm64Register, symbol String)
-		encodeArm64Adrp(code, dest: dst, pages: 0)
-		self.arm64NoteSymbol(FixupKind.page21, symbol: symbol)
-		encodeArm64AddPageOff(code, dest: dst, src: dst, offset: 0)
-		self.arm64NoteSymbol(FixupKind.pageOffset12, symbol: symbol)
+		self.arm64AddressPast(dst, symbol: symbol, addend: 0)
 	end 'arm64Address'
+
+	// arm64AddressPast puts in dst the address addend bytes past a symbol.
+	function arm64AddressPast(mutates self, dst Arm64Register, symbol String, addend Count)
+		encodeArm64Adrp(code, dest: dst, pages: 0)
+		self.arm64NoteSymbol(FixupKind.page21, symbol: symbol, addend: addend)
+		encodeArm64AddPageOff(code, dest: dst, src: dst, offset: 0)
+		self.arm64NoteSymbol(FixupKind.pageOffset12, symbol: symbol, addend: addend)
+	end 'arm64AddressPast'
+
+	// arm64Count adds one to the word addend bytes past a symbol, a counter (MKind.counter): its address in the address
+	// scratch register, 1 in the scratch register and their ldaddal, which writes no flag.
+	function arm64Count(mutates self, symbol String, addend Count)
+		self.arm64AddressPast(arm64AddressScratch, symbol: symbol, addend: addend)
+		encodeArm64MovzRegImm(code, dest: arm64Scratch, imm: 1, shift: 0)
+		encodeArm64Ldaddal(code, dest: arm64ZeroRegister, src: arm64Scratch, base: arm64AddressScratch)
+	end 'arm64Count'
 
 	// arm64ShrImm is lsr: the bits of src from shift up, in dst.
 	export function arm64ShrImm(mutates self, dst Arm64Register, src Arm64Register, shift Arm64Imm6)
@@ -308,28 +321,28 @@ extension Asm
 	// register.
 	export function arm64LoadSymbol(mutates self, dst Arm64Register, symbol String)
 		encodeArm64Adrp(code, dest: arm64AddressScratch, pages: 0)
-		self.arm64NoteSymbol(FixupKind.page21, symbol: symbol)
+		self.arm64NoteSymbol(FixupKind.page21, symbol: symbol, addend: 0)
 		encodeArm64Ldr64PageOff(code, dest: dst, base: arm64AddressScratch, offset: 0)
-		self.arm64NoteSymbol(FixupKind.pageOffset12Word, symbol: symbol)
+		self.arm64NoteSymbol(FixupKind.pageOffset12Word, symbol: symbol, addend: 0)
 	end 'arm64LoadSymbol'
 
 	export function arm64StoreSymbol(mutates self, symbol String, src Arm64Register)
 		if src == arm64AddressScratch then panic("backend: the stub stores the address scratch register through itself")
 		encodeArm64Adrp(code, dest: arm64AddressScratch, pages: 0)
-		self.arm64NoteSymbol(FixupKind.page21, symbol: symbol)
+		self.arm64NoteSymbol(FixupKind.page21, symbol: symbol, addend: 0)
 		encodeArm64Str64PageOff(code, src: src, base: arm64AddressScratch, offset: 0)
-		self.arm64NoteSymbol(FixupKind.pageOffset12Word, symbol: symbol)
+		self.arm64NoteSymbol(FixupKind.pageOffset12Word, symbol: symbol, addend: 0)
 	end 'arm64StoreSymbol'
 
 	// arm64CallSymbol calls, and arm64JumpSymbol jumps to, a function or a routine that this unit or another one defines.
 	export function arm64CallSymbol(mutates self, symbol String)
 		encodeArm64Bl(code, rel: 0)
-		self.arm64NoteSymbol(FixupKind.branch26, symbol: symbol)
+		self.arm64NoteSymbol(FixupKind.branch26, symbol: symbol, addend: 0)
 	end 'arm64CallSymbol'
 
 	export function arm64JumpSymbol(mutates self, symbol String)
 		encodeArm64B(code, rel: 0)
-		self.arm64NoteSymbol(FixupKind.branch26, symbol: symbol)
+		self.arm64NoteSymbol(FixupKind.branch26, symbol: symbol, addend: 0)
 	end 'arm64JumpSymbol'
 
 	export function arm64CallRegister(mutates self, reg Arm64Register)

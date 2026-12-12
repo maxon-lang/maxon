@@ -1,0 +1,273 @@
+// Branch coverage reaches the two arms a line table cannot describe: the else nobody wrote, and the match case nobody took.
+// A branch row is `<file>:<line>:<col>  <arm>  <arm>…`, an arm `<kind>[(implicit)]@<line>=<count>`; every branch and arm is
+// found by anchor, and how many cases the match has is counted out of the fixture.
+
+let BranchArmsCaseLabel = "branch-arms"
+
+let ImplicitElseAnchor = "implicitElse"
+
+let DispatchAnchor = "dispatch"
+
+let TakenArmAnchor = "takenArm"
+
+let UntakenArmAnchor = "untakenArm"
+
+let BranchesSectionHeading = "=== branches ==="
+
+let BranchesSummaryKey = "branches:"
+
+let PositionSeparator = ":"
+
+let ArmLineSeparator = "@"
+
+let ArmCountSeparator = "="
+
+let ImplicitArmSuffix = "(implicit)"
+
+let ThenArmKind = "then"
+
+let CaseArmKind = "case"
+
+let FirstArmColumn = 1
+
+// A position spells the separator at least twice, and once more for a Windows path, so its line is read from the end.
+let PositionPieces = 3
+
+let LineFromEnd = 2
+
+let MatchArmKeyword = " gives "
+
+let IfArmCount = 2
+
+let FoldedCaseLabel = "branch-arms-folded"
+
+let FoldedFixture = "folded"
+
+let ConstTrueAnchor = "constTrue"
+
+let ConstFalseAnchor = "constFalse"
+
+let ConstFalseElseAnchor = "constFalseElse"
+
+let ChainAnchor = "chain"
+
+let ChainElseIfAnchor = "chainElseIf"
+
+let ChainElseAnchor = "chainElse"
+
+let ConstMatchAnchor = "constMatch"
+
+let UntakenFastAnchor = "untakenFast"
+
+let TakenSlowAnchor = "takenSlow"
+
+let UntakenIdleAnchor = "untakenIdle"
+
+let LiveIfAnchor = "liveIf"
+
+let ClosureLedAnchor = "closureLed"
+
+let ElseArmKind = "else"
+
+let TakenOnceReading = "1"
+
+let NeverTakenReading = "0"
+
+union Lookup
+	none
+	found(text String)
+end 'Lookup'
+
+test 'every branch arm is counted, including the implicit else and the case no run reached'
+	let staged = harness.stagedFixture(BranchArmsCaseLabel, fixture: harness.StatesFixture)
+	let executable = harness.executableIn(staged, stem: harness.CoveredOutputStem)
+	harness.requireBuilt(staged, output: executable, covered: true)
+	let report = harness.requireCompletedReport(executable, dir: staged)
+	let rows = branchSectionRows(report)
+	Expect.notEqual(rows.count(), expected: 0, message: "the report has no `{BranchesSectionHeading}` rows over a fixture of two ifs and a match. The report reads:{harness.LineFeed}{report}")
+	let arms = harness.summaryTokenAfter(report, key: BranchesSummaryKey)
+	Expect.greaterThan(harness.ratioDenominator(arms), than: 0, message: "the summary reports `{BranchesSummaryKey} {arms}`, no arm instrumented. The report reads:{harness.LineFeed}{report}")
+	Expect.lessThan(harness.ratioNumerator(arms), than: harness.ratioDenominator(arms), message: "the summary reports `{BranchesSummaryKey} {arms}`, every arm taken, over a fixture whose match has a case no run reaches. The report reads:{harness.LineFeed}{report}")
+	requireIfArms(rows, staged: staged, report: report)
+	requireMatchArms(rows, staged: staged, report: report)
+	harness.discardStaged(staged)
+end 'every branch arm is counted, including the implicit else and the case no run reached'
+
+// requireIfArms holds the if with no else to two arms, both named at the if's line, the implicit one taken.
+function requireIfArms(rows StringArray, staged FilePath, report String) throws TestFailure
+	let line = harness.anchorLine(staged, anchor: ImplicitElseAnchor)
+	let row = match branchRowAt(rows, line: line) 'listed'
+		none gives panic("no branch is reported at line {line}, where the fixture writes an if with no else. The report reads:{harness.LineFeed}{report}")
+		found(text) gives text.clone()
+	end 'listed'
+	let arms = armsOf(row)
+	try Expect.equal(arms.count(), expected: IfArmCount, message: "the if at line {line} reports {arms.count()} arms. Its row reads: {row}")
+	match armWhere(arms, kind: "", suffix: ImplicitArmSuffix, line: 0) 'implicit'
+		none then try Expect.fail("the if at line {line} reports no `{ImplicitArmSuffix}` arm. Its row reads: {row}")
+		found(arm) then try requireImplicitArm(arm, line: line, row: row)
+	end 'implicit'
+	match armWhere(arms, kind: ThenArmKind, suffix: "", line: 0) 'taken'
+		none then try Expect.fail("the if at line {line} reports no `{ThenArmKind}` arm. Its row reads: {row}")
+		found(arm) then try Expect.equal(armLine(arm), expected: line, message: "the then arm of the if at line {line} names line {armLine(arm)}: an arm names the line to look at, and for an if that is the if itself. Its row reads: {row}")
+	end 'taken'
+end 'requireIfArms'
+
+function requireImplicitArm(arm String, line harness.PrintedNumber, row String) throws TestFailure
+	try Expect.equal(armLine(arm), expected: line, message: "the implicit else of the if at line {line} names line {armLine(arm)}, where it has the if's. Its row reads: {row}")
+	try Expect.greaterThan(armCount(arm), than: 0, message: "the implicit else of the if at line {line} reads as never taken over a fixture that takes it. Its row reads: {row}")
+end 'requireImplicitArm'
+
+// requireMatchArms holds the match to one case arm per case the fixture declares, the taken one positive and the untaken
+// one exactly 0.
+function requireMatchArms(rows StringArray, staged FilePath, report String) throws TestFailure
+	let line = harness.anchorLine(staged, anchor: DispatchAnchor)
+	let row = match branchRowAt(rows, line: line) 'listed'
+		none gives panic("no branch is reported at line {line}, where the fixture writes a match. The report reads:{harness.LineFeed}{report}")
+		found(text) gives text.clone()
+	end 'listed'
+	let arms = armsOf(row)
+	let declared = declaredMatchArmCount(staged)
+	try Expect.equal(arms.count() as harness.PrintedNumber, expected: declared, message: "the match at line {line} reports {arms.count()} arms where the fixture declares {declared} cases. Its row reads: {row}")
+	for arm in arms 'eachArm'
+		try Expect.equal(armKind(arm), expected: CaseArmKind, message: "an arm of the match at line {line} is not a `{CaseArmKind}`. Its row reads: {row}")
+	end 'eachArm'
+	let takenLine = harness.anchorLine(staged, anchor: TakenArmAnchor)
+	match armWhere(arms, kind: "", suffix: "", line: takenLine) 'taken'
+		none then try Expect.fail("the match at line {line} reports no arm at line {takenLine}, the case its run reaches. Its row reads: {row}")
+		found(arm) then try Expect.greaterThan(armCount(arm), than: 0, message: "the case arm at line {takenLine} reads as never taken. Its row reads: {row}")
+	end 'taken'
+	let untakenLine = harness.anchorLine(staged, anchor: UntakenArmAnchor)
+	match armWhere(arms, kind: "", suffix: "", line: untakenLine) 'untaken'
+		none then try Expect.fail("the match at line {line} reports no arm at line {untakenLine}, the case nothing reaches. Its row reads: {row}")
+		found(arm) then try Expect.equal(armCountText(arm), expected: "0", message: "the case arm at line {untakenLine}, which keeps its code and which no run reaches, does not read 0. Its row reads: {row}")
+	end 'untaken'
+end 'requireMatchArms'
+
+function declaredMatchArmCount(staged FilePath) returns harness.PrintedNumber
+	let source = try File.readText(staged.join(harness.ProgramFileName)) otherwise panic("the gate could not run — could not read the staged program")
+	var declared = 0 as harness.PrintedNumber
+	for text in harness.outputLines(source) 'eachLine'
+		if text.contains(MatchArmKeyword) then declared = try declared + 1 otherwise panic("declared: past its range")
+	end 'eachLine'
+	if declared == 0 then panic("the gate could not run — no line of the fixture spells '{MatchArmKeyword}'")
+	return declared
+end 'declaredMatchArmCount'
+
+// branchSectionRows are the rows under the branches heading, the report's last section.
+function branchSectionRows(report String) returns StringArray
+	var rows = StringArray.create(0)
+	var inSection = false
+	for rawLine in harness.outputLines(report) 'eachLine'
+		let text = rawLine.trim()
+		if text == BranchesSectionHeading 'opens'
+			inSection = true
+			continue 'eachLine'
+		end 'opens'
+		if inSection and not text.isEmpty() then rows.push(text.clone())
+	end 'eachLine'
+	return rows
+end 'branchSectionRows'
+
+function branchRowAt(rows StringArray, line harness.PrintedNumber) returns Lookup
+	for row in rows 'eachRow'
+		let tokens = harness.whitespaceTokens(row)
+		let position = try tokens.get(0) otherwise ""
+		let pieces = position.split(PositionSeparator)
+		if pieces.count() < PositionPieces then continue 'eachRow'
+		if harness.decimalValue(pieces.get(pieces.count() - LineFromEnd)) == line then return Lookup.found(row.clone())
+	end 'eachRow'
+	return Lookup.none
+end 'branchRowAt'
+
+function armsOf(row String) returns StringArray
+	var arms = StringArray.create(0)
+	let tokens = harness.whitespaceTokens(row)
+	for i in FirstArmColumn upto tokens.count() 'eachToken'
+		arms.push(tokens.get(i).clone())
+	end 'eachToken'
+	return arms
+end 'armsOf'
+
+// armWhere is the first arm of the given kind, whose kind ends with suffix, at line, each test left out when empty or 0.
+function armWhere(arms StringArray, kind String, suffix String, line harness.PrintedNumber) returns Lookup
+	for arm in arms 'eachArm'
+		if not kind.isEmpty() and armKind(arm) != kind then continue 'eachArm'
+		if not suffix.isEmpty() and not armKind(arm).endsWith(suffix) then continue 'eachArm'
+		if line != 0 and armLine(arm) != line then continue 'eachArm'
+		return Lookup.found(arm.clone())
+	end 'eachArm'
+	return Lookup.none
+end 'armWhere'
+
+function armKind(arm String) returns String
+	return (try arm.split(ArmLineSeparator).get(0) otherwise "").clone()
+end 'armKind'
+
+function armLine(arm String) returns harness.PrintedNumber
+	let halves = arm.split(ArmLineSeparator)
+	let tail = try halves.get(1) otherwise ""
+	return harness.decimalValue(try tail.split(ArmCountSeparator).get(0) otherwise "")
+end 'armLine'
+
+function armCountText(arm String) returns String
+	return (try arm.split(ArmCountSeparator).get(1) otherwise "").clone()
+end 'armCountText'
+
+function armCount(arm String) returns harness.PrintedNumber
+	return harness.decimalValue(armCountText(arm))
+end 'armCount'
+
+// ArmReading is what the report must read for one arm: the arm of the branch at branchAnchor's line of the given kind (the
+// implicit else by its suffix), named at armAnchor's line.
+type ArmReading
+	var branchAnchor as String
+	var kind as String
+	var suffix as String
+	var armAnchor as String
+	var reading as String
+
+	static function make(branchAnchor String, kind String, suffix String, armAnchor String, reading String) returns ArmReading
+		return ArmReading{branchAnchor: branchAnchor.clone(), kind: kind.clone(), suffix: suffix.clone(), armAnchor: armAnchor.clone(), reading: reading.clone()}
+	end 'make'
+end 'ArmReading'
+
+test 'a folded branch reads eliminated on its untaken arms and counts its taken one, and a live untaken implicit else reads 0'
+	let staged = harness.stagedFixture(FoldedCaseLabel, fixture: FoldedFixture)
+	let executable = harness.executableIn(staged, stem: harness.CoveredOutputStem)
+	harness.requireBuilt(staged, output: executable, covered: true)
+	let report = harness.requireCompletedReport(executable, dir: staged)
+	let rows = branchSectionRows(report)
+	var readings = Array.create(0) as Array with ArmReading
+	readings.push(ArmReading.make(ConstTrueAnchor, kind: ThenArmKind, suffix: "", armAnchor: ConstTrueAnchor, reading: TakenOnceReading))
+	readings.push(ArmReading.make(ConstTrueAnchor, kind: "", suffix: ImplicitArmSuffix, armAnchor: ConstTrueAnchor, reading: harness.EliminatedMarker))
+	readings.push(ArmReading.make(ConstFalseAnchor, kind: ThenArmKind, suffix: "", armAnchor: ConstFalseAnchor, reading: harness.EliminatedMarker))
+	readings.push(ArmReading.make(ConstFalseAnchor, kind: ElseArmKind, suffix: "", armAnchor: ConstFalseElseAnchor, reading: TakenOnceReading))
+	readings.push(ArmReading.make(ChainAnchor, kind: ThenArmKind, suffix: "", armAnchor: ChainAnchor, reading: TakenOnceReading))
+	readings.push(ArmReading.make(ChainAnchor, kind: ElseArmKind, suffix: "", armAnchor: ChainElseIfAnchor, reading: harness.EliminatedMarker))
+	readings.push(ArmReading.make(ChainElseIfAnchor, kind: ThenArmKind, suffix: "", armAnchor: ChainElseIfAnchor, reading: harness.EliminatedMarker))
+	readings.push(ArmReading.make(ChainElseIfAnchor, kind: ElseArmKind, suffix: "", armAnchor: ChainElseAnchor, reading: harness.EliminatedMarker))
+	readings.push(ArmReading.make(ConstMatchAnchor, kind: CaseArmKind, suffix: "", armAnchor: UntakenFastAnchor, reading: harness.EliminatedMarker))
+	readings.push(ArmReading.make(ConstMatchAnchor, kind: CaseArmKind, suffix: "", armAnchor: TakenSlowAnchor, reading: TakenOnceReading))
+	readings.push(ArmReading.make(ConstMatchAnchor, kind: CaseArmKind, suffix: "", armAnchor: UntakenIdleAnchor, reading: harness.EliminatedMarker))
+	readings.push(ArmReading.make(LiveIfAnchor, kind: ThenArmKind, suffix: "", armAnchor: LiveIfAnchor, reading: TakenOnceReading))
+	readings.push(ArmReading.make(LiveIfAnchor, kind: "", suffix: ImplicitArmSuffix, armAnchor: LiveIfAnchor, reading: NeverTakenReading))
+	readings.push(ArmReading.make(ClosureLedAnchor, kind: ThenArmKind, suffix: "", armAnchor: ClosureLedAnchor, reading: TakenOnceReading))
+	readings.push(ArmReading.make(ClosureLedAnchor, kind: "", suffix: ImplicitArmSuffix, armAnchor: ClosureLedAnchor, reading: NeverTakenReading))
+	for expected in readings 'readings'
+		requireArmReading(rows, staged: staged, expected: expected, report: report)
+	end 'readings'
+	harness.discardStaged(staged)
+end 'a folded branch reads eliminated on its untaken arms and counts its taken one, and a live untaken implicit else reads 0'
+
+function requireArmReading(rows StringArray, staged FilePath, expected ArmReading, report String) throws TestFailure
+	let line = harness.anchorLine(staged, anchor: expected.branchAnchor)
+	let row = match branchRowAt(rows, line: line) 'listed'
+		none gives panic("no branch is reported at line {line}, the `{expected.branchAnchor}` branch of the folded fixture. The report reads:{harness.LineFeed}{report}")
+		found(text) gives text.clone()
+	end 'listed'
+	let armLineNumber = harness.anchorLine(staged, anchor: expected.armAnchor)
+	match armWhere(armsOf(row), kind: expected.kind, suffix: expected.suffix, line: armLineNumber) 'arm'
+		none then try Expect.fail("the branch at line {line} reports no `{expected.kind}{expected.suffix}` arm at line {armLineNumber}. Its row reads: {row}")
+		found(arm) then try Expect.equal(armCountText(arm), expected: expected.reading, message: "the `{expected.kind}{expected.suffix}` arm at line {armLineNumber} of the branch at line {line} does not read `{expected.reading}`. Its row reads: {row}")
+	end 'arm'
+end 'requireArmReading'

@@ -1,0 +1,58 @@
+// How a run ends is part of its report: a panic leaves counts that stop where the program died, which the report calls
+// PARTIAL and the tool fails; Process.exit ends a run that completed, whose exit code is data in the report; and a child the
+// program runs leaves the parent's counts its own.
+
+let PanicCaseLabel = "status-panic"
+
+let ExitCaseLabel = "status-exit"
+
+let SpawnCaseLabel = "status-spawn"
+
+let ProcessExitCode = 7
+
+let ChildOnlyAnchor = "childOnly"
+
+let ParentOnlyAnchor = "parentOnly"
+
+test 'a run that panics reports PARTIAL and the tool fails'
+	let staged = harness.stagedFixture(PanicCaseLabel, fixture: "panic")
+	let executable = harness.executableIn(staged, stem: harness.CoveredOutputStem)
+	harness.requireBuilt(staged, output: executable, covered: true)
+	let run = harness.coverageRun(executable, dir: staged)
+	Expect.equal(run.exitCode(), expected: 1, message: "`coverage run` of a program that panics exited {run.exitCode()}. It wrote to stderr: {run.stderr}")
+	Expect.contains(run.stdout, needle: harness.PartialMarker, message: "the report of a run that panicked does not say it is partial: {run.stdout}")
+	Expect.contains(run.stderr, needle: "half of 3 is not taken", message: "the program's panic is not on the tool's stderr: {run.stderr}")
+	harness.discardStaged(staged)
+end 'a run that panics reports PARTIAL and the tool fails'
+
+test 'a run that ends by Process.exit reports a complete run and its exit code'
+	let staged = harness.stagedFixture(ExitCaseLabel, fixture: "exit")
+	let executable = harness.executableIn(staged, stem: harness.CoveredOutputStem)
+	harness.requireBuilt(staged, output: executable, covered: true)
+	let report = harness.requireCompletedReport(executable, dir: staged)
+	Expect.isFalse(report.contains(harness.PartialMarker), message: "a run that ended by Process.exit is reported partial: {report}")
+	Expect.contains(report, needle: "{harness.TargetExitCodeKey}{ProcessExitCode}", message: "the report does not give the program's exit code: {report}")
+	harness.discardStaged(staged)
+end 'a run that ends by Process.exit reports a complete run and its exit code'
+
+#if os(Linux)
+	test 'a covered program that runs a child reports its own counts'
+		let staged = harness.stagedFixture(SpawnCaseLabel, fixture: "spawn")
+		let executable = harness.executableIn(staged, stem: harness.CoveredOutputStem)
+		harness.requireBuilt(staged, output: executable, covered: true)
+		let report = harness.requireCompletedReport(executable, dir: staged)
+		Expect.equal(markerOf(report, line: harness.anchorLine(staged, anchor: ParentOnlyAnchor)), expected: "1", message: "the line only the parent runs is not counted once: {report}")
+		Expect.equal(markerOf(report, line: harness.anchorLine(staged, anchor: ChildOnlyAnchor)), expected: harness.NotCoveredMarker, message: "the line only the child runs is counted in the parent's report: {report}")
+		harness.discardStaged(staged)
+	end 'a covered program that runs a child reports its own counts'
+#endif
+
+// markerOf is the marker of the listing's row for line, or empty when it has none.
+function markerOf(report String, line harness.PrintedNumber) returns String
+	for text in harness.outputLines(report) 'eachLine'
+		let columns = text.split("|")
+		if columns.count() < 3 then continue 'eachLine'
+		if harness.decimalValue(columns.get(1)) == line then return columns.get(0).trim().clone()
+	end 'eachLine'
+	return ""
+end 'markerOf'

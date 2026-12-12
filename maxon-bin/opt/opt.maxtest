@@ -223,10 +223,8 @@ test 'a branch on a negation that only it reads branches on the bool with its si
 	let negated = negationOfParam(b, block: entry, param: x)
 	let ten = b.konst(entry, value: 10)
 	let twenty = b.konst(entry, value: 20)
-	let t = b.b.branchWith(negated, ifTrue: join, trueArgs: ir.regs1(ten), ifFalse: join, falseArgs: ir.regs1(twenty))
-	b.b.terminate(entry, t: t)
-	let got = b.param(join)
-	b.b.terminate(join, t: ir.newRet(got))
+	b.branchWith(entry, cond: negated, ifTrue: join, trueArgs: ir.regs1(ten), ifFalse: join, falseArgs: ir.regs1(twenty))
+	_ = b.returnsParam(join)
 	let f = foldedBlocks(p, f: b.b.finish(), count: 2, label: "only reader")
 	let swapped = f.blockAt(0).term.clone()
 	if ir.branchCond(swapped) != x then panic("only reader: the branch is on %{ir.branchCond(swapped)}, not %{x}")
@@ -658,6 +656,57 @@ function joinTesting(mutates p ast.Project, before ir.CmpOp, after ir.CmpOp, lef
 	return j.b.b.finish()
 end 'joinTesting'
 
+// ThreadedJoin is a Join whose true side passes 5 and whose join tests its parameter against 5, threaded, with its blocks.
+type ThreadedJoin
+	var f as ir.IrFunction
+	var j as Join
+	var yes as ir.BlockID
+	var moved as bool
+
+	// make is that function, with a counter in each block where counts: the sides, the join and the join's sides.
+	static function make(mutates p ast.Project, counts bool) returns ThreadedJoin
+		var j = Join.make(p, op: ir.CmpOp.cmpNe, againstZero: true)
+		if counts 'all'
+			countSides(j)
+			countIn(j.b, block: j.join, index: 2)
+		end 'all'
+		j.passes(j.onTrue, passed: Option.some(5))
+		j.passes(j.onFalse, passed: Option.none)
+		let five = j.b.konst(j.join, value: 5)
+		let yes = testsAndReturns(j.b, block: j.join, op: ir.CmpOp.cmpEq, left: j.param, right: five)
+		var f = j.b.b.finish()
+		let moved = threaded(f)
+		return ThreadedJoin{f: f, j: j, yes: yes, moved: moved}
+	end 'make'
+end 'ThreadedJoin'
+
+// SideJoin is a Join whose sides both pass x, and whose join tests x against 0 and passes its true side what it computes,
+// threaded, with its blocks: the entry's two edges both reach the join, which tests what the entry tested.
+type SideJoin
+	var f as ir.IrFunction
+	var j as Join
+	var no as ir.BlockID
+
+	// make is that function, with a counter in the sides where sides and in the join where join.
+	static function make(mutates p ast.Project, sides bool, join bool) returns SideJoin
+		var j = Join.make(p, op: ir.CmpOp.cmpEq, againstZero: true)
+		if sides then countSides(j)
+		if join then countIn(j.b, block: j.join, index: 2)
+		j.passes(j.onTrue, passed: Option.none)
+		j.passes(j.onFalse, passed: Option.none)
+		let yes = j.b.block()
+		let no = j.b.block()
+		let twice = j.b.bin(j.join, op: ir.BinOp.binAdd, left: j.param, right: j.param, fail: ir.noBlock)
+		let full = j.b.cmp(j.join, op: ir.CmpOp.cmpNe, left: j.param, right: j.zero)
+		j.b.branchWith(j.join, cond: full, ifTrue: yes, trueArgs: ir.regs1(twice), ifFalse: no, falseArgs: ir.RegList.create(0))
+		_ = j.b.returnsParam(yes)
+		j.b.returnsConstant(no, value: 2)
+		var f = j.b.b.finish()
+		if not threaded(f) then panic("side: nothing was threaded")
+		return SideJoin{f: f, j: j, no: no}
+	end 'make'
+end 'SideJoin'
+
 // A join that tests what the entry tested, the other way or of the swapped operands, is entered on each edge where that
 // test is decided, so both edges go past it and one compare is left; one whose test the entry's says nothing of is kept,
 // and the entry's, whose sides both reach the join, is the one that goes.
@@ -685,16 +734,11 @@ end 'an edge leaving a branch on the negated or the swapped comparison goes past
 // the edge that passes what the entry tested, of which its branch says nothing that decides the test, is kept.
 test 'an edge passing a constant through a block of a compare and a branch is threaded'
 	var p = ir.irProject()
-	var j = Join.make(p, op: ir.CmpOp.cmpNe, againstZero: true)
-	j.passes(j.onTrue, passed: Option.some(5))
-	j.passes(j.onFalse, passed: Option.none)
-	let five = j.b.konst(j.join, value: 5)
-	let yes = testsAndReturns(j.b, block: j.join, op: ir.CmpOp.cmpEq, left: j.param, right: five)
-	var f = j.b.b.finish()
-	if not threaded(f) then panic("constant: nothing was threaded")
-	if not goesTo(f, from: j.onTrue, to: yes) then panic("constant: the edge that passes 5 does not go to the side 5 takes")
-	if not goesTo(f, from: j.onFalse, to: j.join) then panic("constant: the edge that passes x does not enter the join")
-	foldedChecked(p, f: f, label: "constant")
+	var t = ThreadedJoin.make(p, counts: false)
+	if not t.moved then panic("constant: nothing was threaded")
+	if not goesTo(t.f, from: t.j.onTrue, to: t.yes) then panic("constant: the edge that passes 5 does not go to the side 5 takes")
+	if not goesTo(t.f, from: t.j.onFalse, to: t.j.join) then panic("constant: the edge that passes x does not enter the join")
+	foldedChecked(p, f: t.f, label: "constant")
 end 'an edge passing a constant through a block of a compare and a branch is threaded'
 
 // The sides pass x on to the join, so both are the entry's edges. The true side of the join is passed what the join
@@ -702,23 +746,10 @@ end 'an edge passing a constant through a block of a compare and a branch is thr
 // that goes to the false side is threaded.
 test 'a side argument that the block computes keeps the edge that would pass it'
 	var p = ir.irProject()
-	var j = Join.make(p, op: ir.CmpOp.cmpEq, againstZero: true)
-	j.passes(j.onTrue, passed: Option.none)
-	j.passes(j.onFalse, passed: Option.none)
-	let yes = j.b.block()
-	let no = j.b.block()
-	let twice = j.b.bin(j.join, op: ir.BinOp.binAdd, left: j.param, right: j.param, fail: ir.noBlock)
-	let full = j.b.cmp(j.join, op: ir.CmpOp.cmpNe, left: j.param, right: j.zero)
-	let t = j.b.b.branchWith(full, ifTrue: yes, trueArgs: ir.regs1(twice), ifFalse: no, falseArgs: ir.RegList.create(0))
-	j.b.b.terminate(j.join, t: t)
-	let got = j.b.param(yes)
-	j.b.b.terminate(yes, t: ir.newRet(got))
-	j.b.returnsConstant(no, value: 2)
-	var f = j.b.b.finish()
-	if not threaded(f) then panic("side: nothing was threaded")
-	if not goesTo(f, from: j.entry, to: no) then panic("side: the edge where x is 0 does not go to the false side")
-	if not goesTo(f, from: j.entry, to: j.join) then panic("side: the edge that would pass what the join computes left it")
-	foldedChecked(p, f: f, label: "side")
+	var s = SideJoin.make(p, sides: false, join: false)
+	if not goesTo(s.f, from: s.j.entry, to: s.no) then panic("side: the edge where x is 0 does not go to the false side")
+	if not goesTo(s.f, from: s.j.entry, to: s.j.join) then panic("side: the edge that would pass what the join computes left it")
+	foldedChecked(p, f: s.f, label: "side")
 end 'a side argument that the block computes keeps the edge that would pass it'
 
 // The empty side of an inlined pop that gives 0 there passes 0 where the word it tested is 0, so the join's parameter is that

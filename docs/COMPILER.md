@@ -1420,8 +1420,8 @@ every row against maxon's registry instead of writing.
 
 **The IR** has one table, `maxon-bin/ir/ops.tsv` (its header says what each kind of row holds): a row per instruction and terminator with its operands (each a name, a
 kind such as register, slot, block, flag or pool index, and the field of the record that holds it), what it gives (a register,
-an optional one or nothing), its effects (reads or writes memory, calls, allocates, frees, leaves the function; one with a
-failure block may also fail) and the template the printer writes it by, plus the small enums (`BinOp`, `CmpOp`, `GuardKind`,
+an optional one or nothing), its effects (reads or writes memory, calls, allocates, frees, leaves the function, counts for
+coverage (`tally`); one with a failure block may also fail) and the template the printer writes it by, plus the small enums (`BinOp`, `CmpOp`, `GuardKind`,
 `RawWidth`) and the flags. A row also says what the operation computes from its operands' words (its `computes` cell, in the closed forms the header lists, each of which `tools/gen/ir/eval.maxon` writes the code of): nothing (`none`: memory, calls, addresses, control), a hand-written function (`call`), or what the case of its enum operand says, each case stating its own (wrapping with the functions that say whether the exact result fits, a quotient or a remainder, a bit operation, a shift, the orders a comparison holds for, a function of doubles, a range of a bound); a row that says nothing fails the generator, and a case of an enum that an operation computes by without semantics does too. The generator, `tools/gen/ir`, writes `maxon-bin/ir/evaluate_gen.maxon` from it, and `maxon-bin/ir/ir_gen.maxon`: the `Opcode` and `TermKind` enums, the `Instr`
 and `Term` records, a constructor and a getter per operand (`binLeft(x)`), the printer (`instrText`, `termText`) and the
 visitors. The pools and the texts of a function's parts stay hand-written (`maxon-bin/ir/function.maxon`).
@@ -2470,12 +2470,15 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
 - **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`): a 160-byte header (the target, the build id, the root,
   the image base, the compiler), the files (the runtime's as `runtime/<file>`, the library's by its module's path, the
   program's relative to its root), the functions with their code ranges, frames, windows of rows and of locals and origin
-  (`authored`, `library`, `runtime`, `synthesized`), the line table (20-byte rows with the `statement` and `line-entry`
-  flags), the types and their fields, the locals (a register by its number in the target's register file, a slot by its
+  (`authored`, `library`, `runtime`, `synthesized`), the line table (20-byte rows with the `statement`, `line-entry` and
+  `coverage` flags), the types and their fields, the locals (a register by its number in the target's register file, a slot by its
   displacement from the frame pointer, `indirect` for the address of a box, a constant by its value or, with the flag
   `constantWords` (8, minimaxon's), by its first constant word, a folded aggregate by its first constant word), the inline
   sites and the disjoint code ranges under each, the constant words (4 bytes each, a value's bytes as its box or its word
-  lays them out, a word's low half first), the globals and the layout figures: `ImageTextRva` and `ImageTextBytes`, and the
+  lays them out, a word's low half first), the coverage points of a `--coverage` build (one 36-byte record each, in the order
+  of the `.mxcov` counters: the code offset of the first live row that carries its span, or 0 when none does, its file, line
+  and column, its branch's line and column, its owner's name, and flags for its kind and for Eliminated; a row of the line
+  table whose span is a point's has the `coverage` flag; see "Coverage"), the globals and the layout figures: `ImageTextRva` and `ImageTextBytes`, and the
   figures of the runtime's records that a debugger reads, each `const` row of `maxon-bin/backend/abi.tsv` whose files name
   `debugger`, under the row's name and in bytes (`mxdbg.contractFigures`, generated): a debugger reads them by name
   (`MxdbgReader.figureCountNamed`) from the sidecar of the program it debugs and never from its own build, so it reads the
@@ -2687,6 +2690,111 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   takes out of memory has no location, as any local promoted to registers: a box made a slot per field, a frame area made
   a slot per word (a tuple or a record that a copied factory fills in place), and a slot whose address only a copied
   `mutates` helper read and wrote.
+
+## Coverage
+
+`maxon build --coverage` builds an executable that counts the statements and the branch arms of the program's own modules that it
+runs, and writes the counts to `<out>.mxcov` as it ends; `maxon coverage run` and `coverage report` join them to the sidecar
+(`maxon-bin/driver/coverage.maxon`). The library's and the runtime's modules have no points. The flag needs the sidecar, which
+says where each point is, so it is refused with `--no-debug-info` and with `debug_info = false` in the project file, and only
+`build` takes it. A coverage build accepts and refuses exactly the programs a plain build does, and the program prints and exits
+what the plain build's does (the lowering and the passes see to this, below); a build without the flag is byte for byte what it
+was and writes no `.mxcov`, and every build deletes the `<out>.mxcov` of an earlier one, whose counters its points would
+misread. The flag is part of the build cache's key (`Project.coverage`, `CompileKeyInputs.coverage`).
+
+- **Points are minted from the tree.** `ast.mintPoints` (`maxon-bin/ast/points.maxon`) lists the points of a module's function
+  bodies in tree order, from the tree as its declarations are read, so a node that the checker makes after (an expansion's
+  step) has none. A statement is a point (every entry of a block's statement list but a `requires` line: the bodies of loops,
+  `try` and handler blocks, closures and match arms); so is each arm of a branch: an `if`'s (and an `if try`'s) then arm, its
+  written `else`, and, when it has none, its implicit else; an `else if` is the outer `if`'s else arm, and the nested `if` a
+  branch of its own, not a statement; and each arm of a `match`, `default` included, in a statement or an expression,
+  which counts dispatches alone: a fall-through into it is not one. A point's counter carries a span of its own (`Point.span`),
+  which no other point of the module holds (`mintPoints` panics on one that does): a statement's start, the token that opens a
+  then arm (its block's label, or the `then` of the single-line form), the `else` of a written else or an `else if`, the
+  byte after the first of its `if` for an implicit else (inside a keyword, where no node starts), and a match arm's first
+  pattern or its `default`. No statement or declaration starts at an arm's (the lowering panics on a declaration that would), so
+  a live row of an arm's span is that arm's code alone. The report names a point at its place:
+  a statement's first token, the `if` of a then arm and of an implicit else, the `else` of an else arm, a match arm's first
+  pattern or its `default`. A conditional expression, `and`, `or` and a loop have no arm
+  (a loop's own point counts entries to the loop), so they have line coverage only. A statement after one that ends its block is
+  a point that no code has. The classification is a closed match over every `NodeKind` with no default arm, so a new kind of node
+  fails the build until it says what it is, and the walk's child enumeration is generated from the grammar (`tools/gen/grammar`,
+  `ast/nodes_gen.maxon`). A module's table is a dense array from a node's id to its points (`noPoint` past the end).
+- **A point belongs to an owner**: a top-level function of its module, or a method of one of its types, named by its stable
+  declaration symbol (a name declared again takes the ordinal of its declaration after a `#`), whose closures' points are its
+  own. A point is its owner's counter at an index local to the owner, and a module's points are its owners' runs one after
+  another, in tree order, so the index in the module is the owner's first plus the local one. The increments of an owner name
+  its own array, `cov.<module>.<owner>` (`ast.coverageSymbol`), and never an index of the whole program or of the module: an
+  edit elsewhere in the module, a copy of the owner's body made by an importer (a generic's instance, an inlined leaf) and a
+  unit kept by the build cache all name the same array, so a cached unit stays valid.
+- **The `tally` operation** counts a point: `tally "<counter>"[<index>]` (`maxon-bin/ir/ops.tsv`) adds one to the word at the
+  index of the symbol's words, as one indivisible step, and gives nothing. Its counter is a string of the function, so inlining
+  and the unit files relocate it as any string. It has the effect bit `Counts` (what no program reads, which no pass may
+  remove: `opt.removable` keeps it) and the `OpEffect` `none`, so the facts and the verdicts of the lint tier are the plain
+  build's; it is not a `Writes`, so instruction selection's reads of the length of a string do not take it for a barrier. The
+  helper that makes it (`tally` in `ir/primitives.maxon`) is also the one `--count-bounds-tests`'s counter goes through, as
+  `tally "rt.boundsTests"[0]`. `lowerOwnedStmt` counts each statement at its span, each arm's block starts with its arm's
+  tally, and a coverage build gives an `if` with no `else` a block of its own on its false edge for the implicit else's. Each
+  target writes it as one instruction of the machine IR (`MKind.counter`), whose registers allocation does not assign and
+  inside which it inserts nothing: x64 `lock inc qword [rip+symbol+offset]` (a `SymbolFixup` has an addend, which the rel32
+  patch and the arm64 page patches honour, and the unit file serialises), arm64 `adrp` and `add` of the address into `x17`,
+  `movz x16, #1` and `ldaddal x16, xzr, [x17]`. The interpreter refuses it (`a coverage build is never interpreted`), and
+  nothing before it runs the interpreter.
+- **The motion class `counts`** keeps every decision of the optimizer the plain build's, so a build that counts is neither
+  slower to refuse nor quicker to accept than one that does not, E5001 included. Rule A: each test of the shape of a block or
+  of the next instruction passes over a counter as it passes over a constant: jump threading's forwarder, test and pass shapes,
+  rotation's `copyable`, the elements' `fits`, LICM's must-run prefix, if-conversion's side, a switch's `isPure`, and
+  instruction selection's fusion of an instruction with the one before it (x64's `inc` leaves the carry flag alone and arm64's
+  sequence writes none). A counter is never merged (no key), is no clobber, is never moved by LICM or lifted as a carry, and
+  costs nothing in the inliner's `instrOps` and the unroller's `blockSize`. Rule B: where honouring a decision would drop a
+  counter from a path that ran it, the pass copies the counters onto the path, each dynamic path running each once: an edge
+  threaded past a block takes that block's counters (in its predecessor when that has no other edge, else in an edge block; a
+  block that holds only counters is not threaded through on one edge of a branch), a branch that is copied into its predecessor
+  (`hoist`) takes the counters before it along, and a switch chain's arm reached through counted compare blocks is written through a block that holds the
+  copies. Where the decision cannot be the plain build's, it is made the safe way: an `if`-conversion's side that counts keeps
+  its branch, a switch's arm shared by values that reach it through different counts is several arms, and an arm whose path
+  counts is no yield.
+- **The image** is the `.mxcov` file of the run, laid out by the start unit (`emitCoverageImage`) in one piece of the data: a
+  40-byte header (`MXCOV`, the version 1, the build id, the point count, the status, which starts as aborted so a process that
+  never reaches the door leaves no file that claims a finished run), one 64-bit counter per point of the program, the modules in
+  order, each one's owners' runs in tree order (the order of the sidecar's records), and the path the dump writes, the absolute
+  `<out>.mxcov`, NUL-terminated UTF-8 (UTF-16 on Windows). Each `cov.<module>.<owner>` symbol is defined at its run's offset
+  (`CodeUnit.defineDataAt`, a symbol at an offset of a piece, which starts none: the link keeps or drops a piece whole, and the
+  exit door's reference to the head of the image keeps it). The link stamps the code's build id in the header, the first eight
+  bytes of the SHA-256 of the code that the sidecar names too (`stampCoverageImage`), so that a report joins the counts only to
+  the points of the build that counted them. The format is `maxon-bin/mxdbg/mxcov.maxon`, with `MxcovData.parse` to read it.
+- **The exit door** is `exitProgram(code, ending)` in `runtime/output.maxon`, which every end of the program but one by a signal
+  goes through: it takes the exit claim (on every system), calls `boundsTestsAtExit` when the end is `exited`, then
+  `coverageAtExit(status)`, then ends the process. `ProgramEnd` is `returned` (main's return, the stub's end after main, and the
+  leak exits), `exited` (`Process.exit`) or `aborted` (a panic, a runtime fatal error or abort, a refused hash variable, the
+  stub's fault exit after its panic line); the first two store the status COMPLETED and the last ABORTED. `dieOfSignal`, the
+  Windows Ctrl handler, the scheduler's dump, the reaper and a failed child before its `exec` (the helper processes), a fault
+  on a thread with no context and the testing stubs end the process without it. A build without `--coverage` settles
+  `coverageAtExit` to nothing, and one with it to the stub's routine that passes the image and its path to `dumpCoverage`
+  (`runtime/coverage.maxon`), which stores the status and writes the image to the path by the system's own open, write and
+  close: it allocates nothing, takes no lock, keeps to a few words of stack and fails silently, since it runs on a fault's
+  signal stack and before the scheduler exists. A program that ends by a signal, or whose dump fails, leaves no file, and
+  the report refuses it. A panic leaves counts that stop where the program died, which the report marks PARTIAL.
+- **The sidecar's coverage records** are written by `writeSidecar` (`backend/sidecar.maxon`): one for each point, in the
+  image's order, each placed by `SourcePlace` as the line rows are, and a row of the line table whose span is a point's
+  has the flag `coverage`. An arm's row has that flag alone, neither `statement` nor `line-entry`, and the row after it
+  is a line entry or not as it would be without it, so an arm's counter adds no step or stop for a debugger. A point is Eliminated (`eliminatedPoints`) when no live row carries its span while a row carries a
+  span of another point of its owner: its code was optimized away. An owner none of whose points has code (a function never
+  called, one the link dropped, a generic never instantiated) is gone whole, and its points are not Eliminated, so the report
+  reads them as never run. `MxdbgReader.coveragePoint` reads a record, and a record whose kind, file or table is out of range
+  is refused.
+- **`coverage run <exe> [args]` and `coverage report <exe>`** (`maxon-bin/driver/coverage.maxon`; see CLI_REFERENCE.md). `run`
+  deletes `<exe>.mxcov`, runs the program through the launcher of `maxon test` with a deadline in milliseconds
+  (`--timeout=`), its output on standard error, and reports; a program that outlives it is ended and the command refuses, naming
+  the deadline. A report holds the sidecar (present and of this executable's build), the points (at least one), the counters
+  (present, readable, of the sidecar's build and one for each point) to one another, and every disagreement is a refusal, since
+  a counter is an anonymous index and a join that is not exact would name lines with other lines' counts. A line is the state of
+  its busiest point: a count (greater than 0), `#####` (never run: every point of the line at 0) or `-----` (Eliminated, which
+  reads no count); an arm is listed under its branch's place with its own line. The summary counts the lines covered of
+  those with code, the arms taken of those not eliminated and the eliminated lines. Standard output is the report alone
+  (`--json` for a document); the exit code is 0 for a completed run, 1 for a partial one or a refusal and 2 for a command line
+  refused, and the program's own exit code is data in the report.
+
 ## The IR
 
 The checker works on the AST, which mirrors what the author wrote. Everything after it works on the IR in `maxon-bin/ir`, which is
@@ -2948,7 +3056,9 @@ what a later pass such as reference counting or an optimization changes.
   register and a constant that only the access right after it reads), a pure operation, a division (pure but faulting on 0), a check, a read of memory that only
   the function's own writes and calls change, a read of memory another thread may write (a runtime global, a raw word, the
   thread's context: never merged or moved), an operation that changes nothing a read sees (an allocation, a copy, a box, a
-  closure, a drop of a register, whose boxes unique ownership gives to the dropped value alone), and a clobber (a store, a
+  closure, a drop of a register, whose boxes unique ownership gives to the dropped value alone), a counter (`tally`, the class
+  `counts`: never merged, moved or lifted, no clobber, and passed over by every test of a block's or a branch's shape as a
+  constant is, so that a build that counts decides as a build that does not; see "Coverage"), and a clobber (a store, a
   move out of a place, a `dropslot` or `dropat`, an atomic operation, a frame box, and every call but of a runtime entry that only
   reads, such as `rt.streq`, which is quiet: a `mutates` argument is
   the address of the caller's place and a push or an insert is a runtime call that changes its array's length and buffer,
@@ -2959,7 +3069,9 @@ what a later pass such as reference counting or an optimization changes.
     it does not (the comparison's 0 or 1 itself for a constant of 1, else the constant and'ed with its negation), and a
     jump. A branch on data the processor cannot predict costs mispredictions and a taken branch per iteration; on
     arm64 the scan of `tests/bench/array-indexing.maxon` went from twice Go's time to Go's. A checked update keeps its
-    check, which an amount of 0 cannot fail, so it fails exactly when the side it came from would have.
+    check, which an amount of 0 cannot fail, so it fails exactly when the side it came from would have. A side that counts
+    (a `tally`, see "Coverage") keeps its branch, to a block that holds its counters alone, since a count runs only where the
+    side ran; the updates are made on both ways as above.
   - **The split of the element accesses** (`maxon-bin/opt/buffers.maxon`) makes each element read, element address and byte
     read of a byte array the read of the array's buffer (`buffer`) and the access at the index of it (`elemat`,
     `elemaddrat`, `byteat`, each with a displacement in elements, which a rule of `generic.rules` (`displaces`: as far as x64's 32-bit field holds it, and never of a sum that is itself a sum of a constant, so that a rule rewrites an access once) makes of the
@@ -4708,7 +4820,8 @@ so the code at `run` must have released and freed what the behaviour holds by th
   into kernel32 or libSystem elsewhere, so the runtime brackets it and the monitor takes the processor instead (Go's
   sysretake). On Windows it holds the exit claim
   while a thread it stopped is suspended, which a thread that ends the process takes for good first (the runtime's
-  `exitProcess`, `drainScheduler` and the stub's fault handler), so `ExitProcess` never meets a suspended thread (Go's
+  exit door `exitProgram`, which the stub's fault handler and its end after main go through too, `exitProcess` and
+  `drainScheduler`), so `ExitProcess` never meets a suspended thread (Go's
   suspendLock).
 - **Timers and the event queue.** A sleeping green thread (`greenSleep`) is on one heap under the scheduler's lock; the thread
   that waits in the event queue waits until the earliest timer, and a new earlier one breaks its wait. The event queue is a

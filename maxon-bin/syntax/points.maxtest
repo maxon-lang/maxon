@@ -1,0 +1,77 @@
+let placedProgram = "function f(a Count, b Count) returns Count\n\tvar n = a\n\tif a == 0 'zero'\n\t\tn = 1\n\tend 'zero'\n\tif a == 1 'one'\n\t\tn = 2\n\tend 'one' else if b == 2 'two'\n\t\tn = 3\n\tend 'two' else 'other'\n\t\tn = 4\n\tend 'other'\n\tlet m = match b 'pick'\n\t\t0 gives 1\n\t\tdefault gives 2\n\tend 'pick'\n\treturn n + m\nend 'f'\n"
+
+// placeText is where the byte at offset of text is, as `line:column` counted from 1 in bytes, and `-` for no offset.
+function placeText(text String, offset diag.U32) returns String
+	var line = 1 as Count
+	var column = 1 as Count
+	for i in 0 upto offset as Count 'bytes'
+		column = try column + 1 otherwise panic("placeText: a column past a Count")
+		if text.byteAt(i) == 10 'newline'
+			line = try line + 1 otherwise panic("placeText: a line past a Count")
+			column = 1
+		end 'newline'
+	end 'bytes'
+	return "{line}:{column}"
+end 'placeText'
+
+function kindText(kind ast.PointKind) returns String
+	return match kind 'kind'
+		statement gives "statement"
+		thenArm gives "then"
+		elseArm gives "else"
+		implicitElse gives "else(implicit)"
+		caseArm gives "case"
+	end 'kind'
+end 'kindText'
+
+// parsedModule is the module of one file whose text is program.
+function parsedModule(program String) returns ast.ParsedModule
+	return match consumes parsedOneFile(program, recovers: false) 'parsed'
+		ok(module) gives module
+		err(_, e) panic("the program was refused: {(try e.get(0) otherwise panic("e: index out of range")).format()}")
+		recovered(_, _) panic("a parse that does not recover recovered")
+	end 'parsed'
+end 'parsedModule'
+
+test 'an arm is placed where the report names it: a then arm and an implicit else at their if, a written else at its else'
+	let m = parsedModule(placedProgram)
+	let points = ast.mintPoints(m.tree, decls: m.decls)
+	var got = ""
+	for point in points.points 'points'
+		var branch = ""
+		if point.kind != ast.PointKind.statement then branch = " of {placeText(m.tree.text, offset: m.tree.startOf(point.branch))}"
+		got = "{got}{kindText(point.kind)}@{placeText(m.tree.text, offset: point.place)}{branch}\n"
+	end 'points'
+	let expected = "statement@2:2\nstatement@3:2\nthen@3:2 of 3:2\nstatement@4:3\nelse(implicit)@3:2 of 3:2\nstatement@6:2\nthen@6:2 of 6:2\nstatement@7:3\nelse@8:12 of 6:2\nthen@8:17 of 8:17\nstatement@9:3\nelse@10:12 of 8:17\nstatement@11:3\nstatement@13:2\ncase@14:3 of 13:10\ncase@15:3 of 13:10\nstatement@17:2\n"
+	table.assertEqStr(got, expected: expected, label: "the points' places")
+end 'an arm is placed where the report names it: a then arm and an implicit else at their if, a written else at its else'
+
+let spannedProgram = "function f(a Count, b Count) returns Count\n\tvar n = a\n\tif a == 0 then n = 1\n\tif (function() gives a > 1)() then n = 9\n\tif (a + 1) > b 'big'\n\t\tn = 2\n\tend 'big'\n\tif a == 2 'single'\n\t\treturn 9\n\tend 'single' else 'full'\n\t\tn = 5\n\tend 'full'\n\tif a == 3 'one'\n\t\tn = 3\n\tend 'one' else if b == 4 'two'\n\t\tn = 4\n\tend 'two' else if b == 5 'three'\n\t\tn = 8\n\tend 'three'\n\tif let v = try h(a) 'got'\n\t\tn = v\n\tend 'got' else (e) 'failed'\n\t\tn = 6\n\tend 'failed'\n\tif try h(b) 'ran'\n\t\tn = 7\n\tend 'ran'\n\tlet m = match b 'pick'\n\t\t0 gives 1\n\t\tdefault gives 2\n\tend 'pick'\n\treturn n + m\nend 'f'\n"
+
+// spansOf are the points of program, each as its kind and the place of its span.
+function spansOf(program String) returns String
+	let m = parsedModule(program)
+	let points = ast.mintPoints(m.tree, decls: m.decls)
+	var got = ""
+	for point in points.points 'points'
+		got = "{got}{kindText(point.kind)}@{placeText(m.tree.text, offset: point.span)}\n"
+	end 'points'
+	return got
+end 'spansOf'
+
+test 'a counter carries a span of its own: a then arm its label or its then, an else its else, an implicit else inside its if'
+	let expected = "statement@2:2\nstatement@3:2\nthen@3:12\nstatement@3:17\nelse(implicit)@3:3\nstatement@4:2\nstatement@4:23\nthen@4:32\nstatement@4:37\nelse(implicit)@4:3\nstatement@5:2\nthen@5:17\nstatement@6:3\nelse(implicit)@5:3\nstatement@8:2\nthen@8:12\nstatement@9:3\nelse@10:15\nstatement@11:3\nstatement@13:2\nthen@13:12\nstatement@14:3\nelse@15:12\nthen@15:27\nstatement@16:3\nelse@17:12\nthen@17:27\nstatement@18:3\nelse(implicit)@17:18\nstatement@20:2\nthen@20:22\nstatement@21:3\nelse@22:12\nstatement@23:3\nstatement@25:2\nthen@25:14\nstatement@26:3\nelse(implicit)@25:3\nstatement@28:2\ncase@29:3\ncase@30:3\nstatement@32:2\n"
+	table.assertEqStr(spansOf(spannedProgram), expected: expected, label: "the points' spans")
+end 'a counter carries a span of its own: a then arm its label or its then, an else its else, an implicit else inside its if'
+
+test 'no two points of a module share a span'
+	let m = parsedModule(spannedProgram)
+	let points = ast.mintPoints(m.tree, decls: m.decls)
+	var shared = ""
+	for i in 0 upto points.points.count() 'first'
+		for j in table.successor(i) upto points.points.count() 'second'
+			if points.pointAt(i).span == points.pointAt(j).span then shared = "{shared}{placeText(m.tree.text, offset: points.pointAt(i).span)}\n"
+		end 'second'
+	end 'first'
+	table.assertEqStr(shared, expected: "", label: "the spans two points share")
+end 'no two points of a module share a span'

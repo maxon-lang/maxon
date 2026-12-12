@@ -1,0 +1,388 @@
+// PointKind is what a coverage point counts: a statement run, or an arm of a branch taken.
+export enum PointKind
+	statement
+	thenArm
+	elseArm
+	implicitElse
+	caseArm
+end 'PointKind'
+
+// Point is a point of coverage of a module. span is the offset its counter carries, which no other point of the module holds
+// (mint refuses one) and which, for an arm, starts no statement, so a live row of it is this point's code: a statement's start,
+// the token that opens a then arm (its block's label, or the `then` of the line form), the `else` of a written else or an
+// else-if, the byte after the first of the if's `if` for an implicit else (inside a keyword, where no node starts), and a match
+// arm's first pattern or its `default`. place is the offset of the token a report names it at: a statement's first, the if of a then arm or an implicit
+// else, the `else` of a written else, a match arm's first pattern or its `default`; the line of a then arm is the if's, which
+// the coverage tests' branch case holds. branch is the if or the match it is an arm of, and 0 for a statement. owner indexes
+// the table's owners, and local is the point's index among its owner's.
+export type Point
+	export var kind as PointKind
+	export var span as diag.U32
+	export var place as diag.U32
+	export var branch as NodeID
+	export var owner as Count
+	export var local as Count
+
+	static function make(kind PointKind, span diag.U32, place diag.U32, branch NodeID, owner Count, local Count) returns Point
+		return Point{kind: kind, span: span, place: place, branch: branch, owner: owner, local: local}
+	end 'make'
+
+	// isArm is whether the point counts an arm of a branch, whose span no statement's row carries.
+	export function isArm() returns bool
+		return kind != PointKind.statement
+	end 'isArm'
+
+	function role() returns SpanRole
+		return SpanRole.arm if self.isArm() else SpanRole.statement
+	end 'role'
+end 'Point'
+
+export typealias PointList = Array with Point
+
+// SpanRole is what an offset of a module's text is to coverage: no point's span, a statement's, or an arm's.
+export enum SpanRole
+	plain
+	statement
+	arm
+end 'SpanRole'
+
+// PointOwner is a top-level function of a module, whose closures' points are its own: its stable declaration symbol, which
+// names its counters (coverageSymbol), and the run of the module's points it holds.
+export type PointOwner
+	export var name as String
+	export var first as Count
+	export var count as Count
+
+	export static function make(consumes name String, first Count) returns PointOwner
+		return PointOwner{name: name, first: first, count: 0}
+	end 'make'
+end 'PointOwner'
+
+export typealias PointOwnerList = Array with PointOwner
+
+// noPoint is what a lookup of a node that has no point gives: a node made past the parse, or one no point is placed at.
+export let noPoint = 4294967295 as Count
+
+// PointSlot is which of a node's points a lookup asks for: a statement's or a match arm's own, or an if's arms.
+enum PointSlot
+	own
+	thenArm
+	elseArm
+end 'PointSlot'
+
+let slotsPerNode = 3 as Count
+
+// PointTable is the coverage points of a module, in tree order, the owners' runs one after another, with a dense lookup from
+// a node to its points and, by byte of the module's text, the role of the point whose span is there.
+export type PointTable
+	export var points as PointList
+	export var owners as PointOwnerList
+	var slots as Array with Count
+	var spans as Array with SpanRole
+
+	export static function empty() returns PointTable
+		return PointTable{points: PointList.create(0), owners: PointOwnerList.create(0), slots: Array.create(0), spans: Array.create(0)}
+	end 'empty'
+
+	export function roleOf(offset diag.U32) returns SpanRole
+		let at = offset as Count
+		if at >= spans.count() then return SpanRole.plain
+		return spans.get(at)
+	end 'roleOf'
+
+	export function pointAt(at Count) returns borrowed Point
+		return try points.get(at) otherwise panic("PointTable.points: an index past the end")
+	end 'pointAt'
+
+	export function ownerAt(at Count) returns borrowed PointOwner
+		return try owners.get(at) otherwise panic("PointTable.owners: an index past the end")
+	end 'ownerAt'
+
+	export function statementAt(node NodeID) returns Count
+		return lookup(node, slot: PointSlot.own)
+	end 'statementAt'
+
+	export function caseAt(arm NodeID) returns Count
+		return lookup(arm, slot: PointSlot.own)
+	end 'caseAt'
+
+	export function thenAt(branch NodeID) returns Count
+		return lookup(branch, slot: PointSlot.thenArm)
+	end 'thenAt'
+
+	// elseAt is the else arm of an if: its written else, its else-if, or, where it has no else, its implicit else.
+	export function elseAt(branch NodeID) returns Count
+		return lookup(branch, slot: PointSlot.elseArm)
+	end 'elseAt'
+
+	function lookup(node NodeID, slot PointSlot) returns Count
+		let at = try (node as Count) * slotsPerNode + slot.ordinal otherwise panic("PointTable: a node past a Count")
+		if at >= slots.count() then return noPoint
+		return slots.get(at)
+	end 'lookup'
+end 'PointTable'
+
+// coverageSymbol names the counters of an owner's points in the module at modulePath.
+export function coverageSymbol(modulePath String, owner String) returns String
+	return "cov.{modulePath}.{owner}"
+end 'coverageSymbol'
+
+// mintPoints lists the coverage points of a module's function bodies in tree order. Its owners are its top-level functions
+// and the methods of its types, each named once: a name declared again takes the ordinal of its declaration after a '#'.
+export function mintPoints(t Tree, decls DeclList) returns PointTable
+	var w = Minter.new(t)
+	for d in decls 'decls'
+		match d 'decl'
+			funcDecl(v) then mintOwner(t, w: w, name: v.name.clone(), body: v.body)
+			typeDecl(v) then mintMethods(t, w: w, owner: v.name, methods: v.methods)
+			enumDecl(v) then mintMethods(t, w: w, owner: v.name, methods: v.methods)
+			unionDecl(v) then mintMethods(t, w: w, owner: v.name, methods: v.methods)
+			extensionDecl(v) then mintMethods(t, w: w, owner: typeRefName(t, id: v.target), methods: v.methods)
+			constDecl or
+			aliasDecl or
+			interfaceDecl then continue 'decls'
+		end 'decl'
+	end 'decls'
+	return w.table
+end 'mintPoints'
+
+type Minter
+	var table as PointTable
+	var owner as Count
+
+	static function new(t Tree) returns Minter
+		var pt = PointTable.empty()
+		pt.slots = Array.filled(t.records.count() * slotsPerNode, value: noPoint)
+		pt.spans = Array.filled(t.text.byteLength(), value: SpanRole.plain)
+		return Minter{table: pt, owner: 0}
+	end 'new'
+end 'Minter'
+
+function mintMethods(t Tree, mutates w Minter, owner String, methods FuncDeclList)
+	for m in methods 'methods'
+		mintOwner(t, w: w, name: "{owner}.{m.name}", body: m.body)
+	end 'methods'
+end 'mintMethods'
+
+function mintOwner(t Tree, mutates w Minter, consumes name String, body diag.U32)
+	var unique = name.clone()
+	var again = 1 as Count
+	while ownerNamed(w.table, name: unique) 'taken'
+		again = table.successor(again)
+		unique = "{name}#{again}"
+	end 'taken'
+	w.owner = w.table.owners.count()
+	w.table.owners.push(PointOwner.make(unique, first: w.table.points.count()))
+	mintBlock(t, w: w, ref: body)
+end 'mintOwner'
+
+function ownerNamed(pt PointTable, name String) returns bool
+	for o in pt.owners 'owners'
+		if o.name == name then return true
+	end 'owners'
+	return false
+end 'ownerNamed'
+
+// mint adds a point of the owner being minted, and makes it the node's point in slot.
+function mint(mutates w Minter, kind PointKind, span diag.U32, place diag.U32, branch NodeID, key NodeID, slot PointSlot)
+	if w.table.roleOf(span) != SpanRole.plain then panic("mintPoints: two points share a span")
+	let at = w.table.points.count()
+	let local = w.table.ownerAt(w.owner).count
+	let point = Point.make(kind, span: span, place: place, branch: branch, owner: w.owner, local: local)
+	try w.table.spans.set(span as Count, value: point.role()) otherwise panic("mintPoints: a span past the module's text")
+	w.table.points.push(point)
+	(try w.table.owners.get(w.owner) otherwise panic("mintPoints: a point with no owner")).count = table.successor(local)
+	let slotAt = try (key as Count) * slotsPerNode + slot.ordinal otherwise panic("mintPoints: a node past a Count")
+	try w.table.slots.set(slotAt, value: at) otherwise panic("mintPoints: a node past the tree")
+end 'mint'
+
+// mintOwn mints the node's own point, its span and its place its start.
+function mintOwn(t Tree, mutates w Minter, kind PointKind, node NodeID, branch NodeID)
+	mint(w, kind: kind, span: t.startOf(node), place: t.startOf(node), branch: branch, key: node, slot: PointSlot.own)
+end 'mintOwn'
+
+// mintBlock mints a block's statements, each a point but a precondition, which runs no code.
+function mintBlock(t Tree, mutates w Minter, ref diag.U32)
+	for i in 0 upto t.listLen(ref) 'each'
+		let s = t.listAt(ref, index: i) as NodeID
+		if t.kindOf(s) != NodeKind.requiresStmt then mintOwn(t, w: w, kind: PointKind.statement, node: s, branch: 0 as NodeID)
+		mintNode(t, w: w, id: s)
+	end 'each'
+end 'mintBlock'
+
+function mintNode(t Tree, mutates w Minter, id NodeID)
+	match t.kindOf(id) 'kind'
+		none panic("mintPoints: a node of no kind")
+		funcDecl or
+		param or
+		constDecl or
+		typeDecl or
+		fieldDecl or
+		extensionDecl or
+		enumDecl or
+		enumCaseDecl or
+		unionDecl or
+		unionCaseDecl or
+		aliasDecl or
+		interfaceDecl or
+		funcSig panic("mintPoints: a declaration inside a function's body")
+		matchArm panic("mintPoints: a match arm outside its match")
+		funcType or
+		funcTypeParam or
+		bound or
+		typeRef or
+		typeCount or
+		typeParam or
+		constraint or
+		endLabel or
+		bindName or
+		pattern or
+		intLit or
+		floatLit or
+		byteStrLit or
+		boolLit or
+		charLit or
+		nameExpr or
+		selfExpr or
+		typeQueryExpr or
+		closureParam or
+		breakStmt or
+		continueStmt then return
+		ifStmt then mintIf(t, w: w, id: id, parts: IfParts.ofIf(t, id: id))
+		ifTryStmt then mintIf(t, w: w, id: id, parts: IfParts.ofIfTry(t, id: id))
+		matchCore then mintMatch(t, w: w, core: id)
+		strLit then mintInterpolations(t, w: w, id: id)
+		closureExpr then mintBlock(t, w: w, ref: closureExprBodyRef(t, id: id))
+		letStmt or
+		destructStmt or
+		tupleAssignStmt or
+		assignTarget or
+		discardStmt or
+		assignStmt or
+		exprStmt or
+		requiresStmt or
+		whileStmt or
+		forStmt or
+		loopSetting or
+		tryStmt or
+		handlerBlock or
+		throwStmt or
+		returnStmt or
+		matchStmt or
+		memberExpr or
+		callExpr or
+		fromExpr or
+		unaryExpr or
+		asyncExpr or
+		awaitExpr or
+		castExpr or
+		binaryExpr or
+		rangeExpr or
+		condExpr or
+		tryExpr or
+		tupleExpr or
+		structLitExpr or
+		structField or
+		collectionLitExpr or
+		arg or
+		spawnExpr or
+		panicExpr or
+		matchExpr then mintChildren(t, w: w, id: id)
+	end 'kind'
+end 'mintNode'
+
+function mintChildren(t Tree, mutates w Minter, id NodeID)
+	var children = ChildList.create(0)
+	childrenOf(t, id: id, out: children)
+	for c in children 'children'
+		match c 'child'
+			node(n) then mintNode(t, w: w, id: n)
+			statements(ref) then mintBlock(t, w: w, ref: ref)
+			nodes(ref) then mintList(t, w: w, ref: ref)
+		end 'child'
+	end 'children'
+end 'mintChildren'
+
+function mintList(t Tree, mutates w Minter, ref diag.U32)
+	for i in 0 upto t.listLen(ref) 'each'
+		mintNode(t, w: w, id: t.listAt(ref, index: i) as NodeID)
+	end 'each'
+end 'mintList'
+
+// IfParts are the parts of an if or an if-try that its arms are minted from. An if-try has no line form.
+type IfParts
+	var cond as NodeID
+	var labelRef as diag.U32
+	var isLine as bool
+	var thenRef as diag.U32
+	var hasElse as bool
+	var elseLabelRef as diag.U32
+	var elseRef as diag.U32
+
+	static function ofIf(t Tree, id NodeID) returns IfParts
+		return IfParts{cond: ifStmtCond(t, id: id), labelRef: ifStmtLabelRef(t, id: id), isLine: ifStmtIsLine(t, id: id), thenRef: ifStmtThenRef(t, id: id), hasElse: ifStmtHasElse(t, id: id), elseLabelRef: ifStmtElseLabelRef(t, id: id), elseRef: ifStmtElseRef(t, id: id)}
+	end 'ofIf'
+
+	static function ofIfTry(t Tree, id NodeID) returns IfParts
+		return IfParts{cond: ifTryStmtCall(t, id: id), labelRef: ifTryStmtLabelRef(t, id: id), isLine: false, thenRef: ifTryStmtThenRef(t, id: id), hasElse: ifTryStmtHasElse(t, id: id), elseLabelRef: ifTryStmtElseLabelRef(t, id: id), elseRef: ifTryStmtElseRef(t, id: id)}
+	end 'ofIfTry'
+
+	function elseIsIf() returns bool
+		return elseLabelRef == 0
+	end 'elseIsIf'
+
+	// thenSpan is the token that opens the then arm: its block's label, or the `then` before the line form's one statement.
+	function thenSpan(t Tree) returns diag.U32
+		if isLine then return keywordStart(t, word: thenKeyword, after: t.startOf(t.listAt(thenRef, index: 0) as NodeID))
+		return t.labelStart(labelRef)
+	end 'thenSpan'
+end 'IfParts'
+
+// mintIf mints an if's arms: an else-if is the else arm, and no statement of the else's block.
+function mintIf(t Tree, mutates w Minter, id NodeID, parts IfParts)
+	mintNode(t, w: w, id: parts.cond)
+	mint(w, kind: PointKind.thenArm, span: parts.thenSpan(t), place: t.startOf(id), branch: id, key: id, slot: PointSlot.thenArm)
+	mintBlock(t, w: w, ref: parts.thenRef)
+	if not parts.hasElse 'implicit'
+		let insideIf = try (table.successor(t.startOf(id) as Count)) as diag.U32 otherwise panic("mintPoints: an if past a U32")
+		mint(w, kind: PointKind.implicitElse, span: insideIf, place: t.startOf(id), branch: id, key: id, slot: PointSlot.elseArm)
+		return
+	end 'implicit'
+	if parts.elseIsIf() 'elseIf'
+		let nested = t.listAt(parts.elseRef, index: 0) as NodeID
+		let elseIfAt = keywordStart(t, word: elseKeyword, after: t.startOf(nested))
+		mint(w, kind: PointKind.elseArm, span: elseIfAt, place: elseIfAt, branch: id, key: id, slot: PointSlot.elseArm)
+		mintNode(t, w: w, id: nested)
+		return
+	end 'elseIf'
+	let elseAt = keywordStart(t, word: elseKeyword, after: t.labelStart(parts.elseLabelRef))
+	mint(w, kind: PointKind.elseArm, span: elseAt, place: elseAt, branch: id, key: id, slot: PointSlot.elseArm)
+	mintBlock(t, w: w, ref: parts.elseRef)
+end 'mintIf'
+
+let thenKeyword = "then"
+
+let elseKeyword = "else"
+
+// keywordStart is where the keyword word before the part of an if that starts at after starts.
+function keywordStart(t Tree, word String, after diag.U32) returns diag.U32
+	return try wordBefore(t.text, at: after as Count, word: word) as diag.U32 otherwise panic("mintPoints: a keyword past a U32")
+end 'keywordStart'
+
+// mintMatch mints each arm of a match, the default included, as a case of the match.
+function mintMatch(t Tree, mutates w Minter, core NodeID)
+	mintNode(t, w: w, id: matchCoreSubject(t, id: core))
+	let arms = matchCoreArmsRef(t, id: core)
+	for i in 0 upto t.listLen(arms) 'arms'
+		let arm = t.listAt(arms, index: i) as NodeID
+		mintOwn(t, w: w, kind: PointKind.caseArm, node: arm, branch: core)
+		mintChildren(t, w: w, id: arm)
+	end 'arms'
+end 'mintMatch'
+
+function mintInterpolations(t Tree, mutates w Minter, id NodeID)
+	let parts = strLitPartsRef(t, id: id)
+	for i in 0 upto t.strPartCount(parts) 'parts'
+		if t.strPartIsExpr(parts, index: i) then mintNode(t, w: w, id: t.strPartExpr(parts, index: i))
+	end 'parts'
+end 'mintInterpolations'
