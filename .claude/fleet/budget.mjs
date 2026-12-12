@@ -150,7 +150,7 @@ export function planBudget({ heartbeats, histories, usages, names, now, holds = 
     const stepped = paced.startsWith(PACE.start) ? `${paced}: ${startStep(acct, workers, requested, orchestratorAccount)}` : paced;
     const action = sample && !liveSample ? `${stepped} (last sample ${sampleAgeMinutes} min old)` : stepped;
 
-    plan.push({ account: acct, name: names.get(acct) ?? null, working, available, limit, pace: paced, action, hasLiveSample: Boolean(liveSample), sampleSource: liveSample?.source ?? null, sampleAgeMinutes, windows, scoped });
+    plan.push({ account: acct, name: names.get(acct) ?? null, working, available, limit, pace: paced, step: stepped, action, hasLiveSample: Boolean(liveSample), sampleSource: liveSample?.source ?? null, sampleAgeMinutes, windows, scoped });
   }
 
   return { plan, changed };

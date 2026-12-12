@@ -1605,7 +1605,7 @@ const WAKE_CHECKS = [
   {
     name: 'budget',
     findings: context => budgetPlan(context.fleet).filter(entry => budgetAsksAction(entry.pace)).map(entry => ({
-      key: `${entry.account} ${entry.pace}`,
+      key: `${entry.account} ${entry.step}`,
       line: [`account ${accountTitle(context.fleet.names, entry.account)}: ${entry.action}`, ...(entry.pace.startsWith(STOP_ACTION) ? pauseLines(context, entry) : [])].join('; '),
     })),
   },
