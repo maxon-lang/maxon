@@ -835,6 +835,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-12 | 7da7f00f | debug info: an inlined callee's locals go with its inlined site | 244569 | 3054 | 3125 | 2961 | 10924902 | 1008.1 | 1039.1 | desky x64-windows |  | 1894 |
 | 2026-12-12 | cb9cdaec | lint: sound past a check failure, interface copies are effects, and spec cases read their results | 244631 | 4015 | 4116 | 4131 | 10926566 | 1008.3 | 1039.1 | eric-pc x64-windows | Cached +3.2% | 2708 |
 | 2026-12-12 | 3ead433b | tools/dupes: cross-maxon-bin is re-minted from a scan of the tree rebased onto main's lint fix | 243360 | 2143 | 2148 | 2133 | 10732716 | 1005.5 | — | joyces-macbook-pro.local arm64-macos | C2 +4.1% | 1237 |
+| 2026-12-12 | b14a1c24 | backend/abi.tsv: the libSystem imports of the Mach debugger host | 243372 | 2113 | 2337 | 2122 | 10733484 | 1021.0 | — | joyces-macbook-pro.local arm64-macos | C2 +3.6%, Cached +4.1% | 1273 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
