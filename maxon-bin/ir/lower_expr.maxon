@@ -29,6 +29,15 @@ end 'exprIn'
 // A value that is consumed is in flight until what takes it runs, which is the expression around it or the statement: a
 // failure before then drops it (see failure).
 function lowerExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
+	let v = exprValue(l, p: p, ms: ms, e: e)
+	if l.instances.recordsCalls 'numbers'
+		let t = appliedTypeOf(l, p: p, ms: ms, node: e)
+		noteNumber(l, p: p, ms: ms, e: e, t: t, v: v)
+	end 'numbers'
+	return v
+end 'lowerExpr'
+
+function exprValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns Reg
 	let ty = exprType(p, module: l.module, node: e)
 	let iface = ast.boxedTo(p.typingAt(l.mi), node: e)
 	let applied = applyType(l, p: p, ms: ms, t: ty)
@@ -68,7 +77,7 @@ function lowerExpr(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		l.pending.push(PendingDrop.ofReg(v, ty: dropTy))
 	end 'inFlight'
 	return v
-end 'lowerExpr'
+end 'exprValue'
 
 // settle gives the managed value v of e its owner, as far as the expression decides: a fresh value that is not consumed is
 // a temporary of the statement, and a consumed place that shares on copy is copied.
@@ -927,7 +936,7 @@ function operatorCallResult(mutates l Lowerer, p ast.Project, mutates ms ast.Mod
 		let mark = l.pending.count()
 		var args = RegList.create(0)
 		args.push(lowerExpr(l, p: p, ms: ms, e: c.orderedAt(0)))
-		let result = intrinsicCall(l, p: p, ms: ms, op: op, c: c, recv: left, args: args)
+		let result = recordedIntrinsic(l, p: p, ms: ms, op: op, c: c, recv: left, args: args)
 		popPending(l, n: mark)
 		return result
 	end 'builtIn'
@@ -952,7 +961,7 @@ function lowerBuiltinWitness(mutates l Lowerer, p ast.Project, mutates ms ast.Mo
 		args.push(l.args.get(i))
 	end 'args'
 	popPending(l, n: mark)
-	let result = intrinsicCall(l, p: p, ms: ms, op: op, c: site, recv: recv, args: args)
+	let result = recordedIntrinsic(l, p: p, ms: ms, op: op, c: site, recv: recv, args: args)
 	popArgs(l, n: base)
 	return result
 end 'lowerBuiltinWitness'
@@ -977,6 +986,11 @@ function callOn(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, c 
 		return lowerBuiltinWitness(l, p: p, ms: ms, c: c, target: target, recv: recv, base: base, mark: mark)
 	end 'builtin'
 	let dst = callResult(l, p: p, ms: ms, node: node)
+	if iface != ast.noType 'witness'
+		noteWitnessed(l, ms: ms, node: node)
+	end 'witness' else 'direct'
+		noteCalled(l, ms: ms, node: node, callee: target)
+	end 'direct'
 	var errTy = ast.noType
 	if kind == ast.CallKind.callBound 'bound'
 		errTy = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: c.info.method).errTy

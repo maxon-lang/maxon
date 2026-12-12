@@ -8,10 +8,11 @@ end 'compilePath'
 
 // goalOf is the goal of a compile with an output, an executable, and of one without, the diagnostics of a check, for which
 // it finds the instances and holds the runtime, or, where the options generate code, the units of every module, which are
-// linked with nothing.
+// linked with nothing, or, where the options check the lint tier, the lowered bodies its rules read.
 function goalOf(output String, options Options) returns Goal
 	if output != "" then return Goal.executable
 	if options.generatesCode then return Goal.units
+	if options.checksTier(diag.CodeTier.lint) then return Goal.linted
 	return Goal.instances
 end 'goalOf'
 
@@ -223,19 +224,27 @@ function runtimeFor(mutates p ast.Project, path String, output String, options O
 end 'runtimeFor'
 
 // Ready is what a compile takes from the compiles before it: the units it links with, and the runtime's products where the
-// runtime's compile made the reports of every function (freshReports), which the program's reports write first.
+// runtime's compile made the reports of every function (freshReports), which the program's reports write first, and the
+// effect facts of the modules those units were made of, where their compile checked the lint tier, which the lint's verdicts
+// on the program's discarded results read (judgeLint).
 type Ready
 	var units as frozen with backend.UnitList
 	var reported as Known
+	var effects as opt.ModuleEffectsList
 
 	static function make(consumes units frozen with backend.UnitList, consumes reported Known) returns Ready
-		return Ready{units: units, reported: reported}
+		return Ready{units: units, reported: reported, effects: opt.ModuleEffectsList.create(0)}
 	end 'make'
 
 	// linking is what a compile that reports none of the earlier compiles' functions links with.
 	static function linking(consumes units frozen with backend.UnitList) returns frozen with Ready
 		return freeze(Ready.make(units, reported: Known.create(0)))
 	end 'linking'
+
+	// judgedBy is linking, for a compile whose lint judges its program by the effect facts of the modules the units were made of.
+	static function judgedBy(consumes units frozen with backend.UnitList, consumes effects opt.ModuleEffectsList) returns frozen with Ready
+		return freeze(Ready{units: units, reported: Known.create(0), effects: effects})
+	end 'judgedBy'
 
 	// none is what a compile that links with nothing made before is given.
 	static function none() returns frozen with Ready
@@ -286,6 +295,9 @@ type SharedRuntime
 	var library as frozen with ast.Project
 	var libraryReady as frozen with backend.UnitList
 	var libraryFunctions as frozen with backend.FunctionLists
+	// libraryEffects are the effect facts of the library's modules where the options of prepare check the lint tier, which a
+	// program linted on the library judges its discarded results by.
+	var libraryEffects as frozen with opt.ModuleEffectsList
 	var sharesLibrary as bool
 	var keepsLibraryFunctions as bool
 	// verifiesIr is whether the runtime's and the library's functions passed the verifier as they were compiled (--verify-ir),
@@ -302,18 +314,20 @@ type SharedRuntime
 		var library = copyOfProject(p)
 		var libraryReady = thaw(ready)
 		var libraryFunctions = backend.FunctionLists.create(0)
-		let shares = options.sharesLibrary and errs.count() == 0 and prepareLibrary(library, ready: libraryReady, functions: libraryFunctions, options: options)
+		var libraryEffects = opt.ModuleEffectsList.create(0)
+		let shares = options.sharesLibrary and errs.count() == 0 and prepareLibrary(library, ready: libraryReady, functions: libraryFunctions, effects: libraryEffects, options: options)
 		if not shares 'unshared'
 			library = ast.Project.new("", home: options.home.clone())
 			libraryReady = backend.UnitList.create(0)
 			libraryFunctions = backend.FunctionLists.create(0)
+			libraryEffects = opt.ModuleEffectsList.create(0)
 		end 'unshared'
-		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: freeze(library), libraryReady: freeze(libraryReady), libraryFunctions: freeze(libraryFunctions), sharesLibrary: shares, keepsLibraryFunctions: shares and options.keepsLowered, verifiesIr: options.verifyIr}
+		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: freeze(library), libraryReady: freeze(libraryReady), libraryFunctions: freeze(libraryFunctions), libraryEffects: freeze(libraryEffects), sharesLibrary: shares, keepsLibraryFunctions: shares and options.keepsLowered, verifiesIr: options.verifyIr}
 	end 'prepare'
 
 	// none is the runtime of a run that compiles no executable: nothing is loaded or checked.
 	static function none() returns SharedRuntime
-		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none())), ready: noReadyUnits(), cacheDir: "", compiler: table.Digest.none(), library: freeze(ast.Project.new("", home: ast.Home.none())), libraryReady: noReadyUnits(), libraryFunctions: freeze(backend.FunctionLists.create(0)), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: false}
+		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none())), ready: noReadyUnits(), cacheDir: "", compiler: table.Digest.none(), library: freeze(ast.Project.new("", home: ast.Home.none())), libraryReady: noReadyUnits(), libraryFunctions: freeze(backend.FunctionLists.create(0)), libraryEffects: freeze(opt.ModuleEffectsList.create(0)), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: false}
 	end 'none'
 
 	// atHome is this runtime for programs whose library is the one at home's and is not shared, as a spec test that stages a
@@ -321,7 +335,7 @@ type SharedRuntime
 	function atHome(home ast.Home) returns SharedRuntime
 		var held = copyOfProject(p)
 		held.home = home.clone()
-		return SharedRuntime{p: freeze(held), ready: share(ready), cacheDir: cacheDir.clone(), compiler: compiler.clone(), library: freeze(ast.Project.new("", home: home.clone())), libraryReady: noReadyUnits(), libraryFunctions: freeze(backend.FunctionLists.create(0)), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: verifiesIr}
+		return SharedRuntime{p: freeze(held), ready: share(ready), cacheDir: cacheDir.clone(), compiler: compiler.clone(), library: freeze(ast.Project.new("", home: home.clone())), libraryReady: noReadyUnits(), libraryFunctions: freeze(backend.FunctionLists.create(0)), libraryEffects: freeze(opt.ModuleEffectsList.create(0)), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: verifiesIr}
 	end 'atHome'
 
 	// projectForProgram is a copy of the project for one program to be added to: the runtime's, or the runtime's and the
@@ -341,7 +355,7 @@ type SharedRuntime
 
 	// readyFor is the code that a program compiled on projectForProgram(options) is linked with.
 	function readyFor(options Options) returns frozen with Ready
-		if options.sharesLibrary then return Ready.linking(share(libraryReady))
+		if options.sharesLibrary then return Ready.judgedBy(share(libraryReady), effects: thaw(libraryEffects))
 		return Ready.linking(share(ready))
 	end 'readyFor'
 
@@ -365,7 +379,7 @@ end 'SharedRuntime'
 // units to ready, which holds the runtime's, and, where options keep the IR as lowered, gives it in functions, a list for each
 // module; it is whether the library was found and compiled. A library that does not compile is no error of this: the
 // programs that name its broken module meet the error in their own compile, as they would without it.
-function prepareLibrary(mutates p ast.Project, mutates ready backend.UnitList, mutates functions backend.FunctionLists, options Options) returns bool
+function prepareLibrary(mutates p ast.Project, mutates ready backend.UnitList, mutates functions backend.FunctionLists, mutates effects opt.ModuleEffectsList, options Options) returns bool
 	let dir = match consumes p.home.library.clone() 'found'
 		some(found) gives found
 		none gives ""
@@ -382,6 +396,7 @@ function prepareLibrary(mutates p ast.Project, mutates ready backend.UnitList, m
 	if errs.count() > 0 then return false
 	let generated = run.generated()
 	if options.keepsLowered then functions = generated.modules.clone()
+	effects = exchange(run.effects, value: opt.ModuleEffectsList.create(0))
 	var made = exchange(run.made, value: backend.UnitList.create(0))
 	for unit in made 'units'
 		ready.push(unit.clone())
@@ -400,6 +415,7 @@ function libraryOptionsOf(options Options) returns Options
 	libraryOptions.debugStream = options.debugStream
 	libraryOptions.keepsLowered = options.keepsLowered
 	libraryOptions.verifyIr = options.verifyIr
+	libraryOptions.checkedTier = options.checkedTier
 	carryFreshReports(libraryOptions, from: options)
 	return libraryOptions
 end 'libraryOptionsOf'

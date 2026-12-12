@@ -1,7 +1,5 @@
 let byteTab = 9 as Byte
 
-let byteNewline = 10 as Byte
-
 let byteCR = 13 as Byte
 
 let byteSpace = 32 as Byte
@@ -185,9 +183,9 @@ function holdsNoCode(text String, from Count, until Count) returns bool
 			at = at + 1
 		end 'indent'
 		let c = text.byteAt(at)
-		if c != byteNewline and not (c == byteSlash and text.byteAt(table.successor(at)) == byteSlash) then return false
+		if c != ast.byteNewline and not (c == byteSlash and text.byteAt(table.successor(at)) == byteSlash) then return false
 		while at < until 'rest'
-			let ended = text.byteAt(at) == byteNewline
+			let ended = text.byteAt(at) == ast.byteNewline
 			at = at + 1
 			if ended then break 'rest'
 		end 'rest'
@@ -242,7 +240,7 @@ type Lexer
 		limit = until
 		depth = 0 as Count
 		indent = 0 as Count
-		if from < until and src.text.byteAt(until - 1) != byteNewline 'unended'
+		if from < until and src.text.byteAt(until - 1) != ast.byteNewline 'unended'
 			throw self.fail(src, message: "the file does not end with a newline", at: until)
 		end 'unended'
 		codeFree = holdsNoCode(src.text, from: from, until: until)
@@ -281,7 +279,7 @@ type Lexer
 			end 'tabs'
 			let tabs = try pos - lineBegin otherwise panic("a line starts after its tabs")
 			let c = src.text.byteAt(pos)
-			if c == byteNewline 'blank'
+			if c == ast.byteNewline 'blank'
 				if tabs > 0 and not lenient and not codeFree 'tabbed'
 					throw self.fail(src, message: "a blank line holds tabs; remove the trailing whitespace", at: lineBegin)
 				end 'tabbed'
@@ -333,7 +331,7 @@ type Lexer
 			at = table.successor(at)
 			c = src.text.byteAt(at)
 		end 'blanks'
-		if c == byteNewline 'blank'
+		if c == ast.byteNewline 'blank'
 			pos = table.successor(at)
 			return true
 		end 'blank'
@@ -355,7 +353,7 @@ type Lexer
 			if c == byteQuote 'string'
 				i = quotedEnd(src.text, from: i + 1, limit: limit)
 			end 'string' else if c == byteSlash and table.successor(i) < limit and src.text.byteAt(table.successor(i)) == byteSlash 'comment'
-				while i < limit and src.text.byteAt(i) != byteNewline 'line'
+				while i < limit and src.text.byteAt(i) != ast.byteNewline 'line'
 					i = i + 1
 				end 'line'
 			end 'comment' else if c == byteLParen or c == byteLBrace 'opens'
@@ -381,7 +379,7 @@ type Lexer
 
 	// comment checks the comment at start, which runs to the end of its line, and returns where the line ends.
 	function comment(mutates self, src Source, start Count) returns Count throws SyntaxError
-		let stop = try textRunEnd(src, errs: errors, file: file, from: start, limit: limit, close: byteNewline)
+		let stop = try textRunEnd(src, errs: errors, file: file, from: start, limit: limit, close: ast.byteNewline)
 		let last = src.text.byteAt(table.predecessor(stop))
 		if (last == byteSpace or last == byteTab or last == byteCR) and not lenient 'trailing'
 			throw self.fail(src, message: "a comment ends with whitespace; remove it", at: table.predecessor(stop))
@@ -400,7 +398,7 @@ type Lexer
 			// whitespace goes through the DFA, whose whitespace case checks it.
 			if src.text.byteAt(start) == byteSpace and table.successor(start) < limit and not (inline and start == begin) 'oneSpace'
 				let c = src.text.byteAt(table.successor(start))
-				if c != byteSpace and c != byteTab and c != byteCR and c != byteNewline then start = table.successor(start)
+				if c != byteSpace and c != byteTab and c != byteCR and c != ast.byteNewline then start = table.successor(start)
 			end 'oneSpace'
 			var state = dfaStart
 			var i = start
@@ -458,7 +456,7 @@ type Lexer
 				start = table.successor(start)
 				i = table.predecessor(i)
 				// A test name holds no newline, so its text runs to its end.
-				if kind == TokenKind.testName then _ = try textRunEnd(src, errs: errors, file: file, from: start, limit: i, close: byteNewline)
+				if kind == TokenKind.testName then _ = try textRunEnd(src, errs: errors, file: file, from: start, limit: i, close: ast.byteNewline)
 			end 'label'
 			try self.emit(src, kind: kind, start: start, stop: i)
 		end 'tokens'
@@ -525,7 +523,7 @@ type Lexer
 				return self.fail(src, message: "a carriage return; end lines with a newline alone", at: at)
 			end 'cr'
 		end 'each'
-		if stop == limit or src.text.byteAt(stop) == byteNewline 'trailing'
+		if stop == limit or src.text.byteAt(stop) == ast.byteNewline 'trailing'
 			return self.fail(src, message: "trailing whitespace; remove it", at: start)
 		end 'trailing'
 		if inline and start == begin 'interpolation'
@@ -574,7 +572,7 @@ end 'Lexer'
 export function afterShebang(text String, from Count, until Count) returns Count
 	if table.successor(from) >= until or text.byteAt(from) != byteHash or text.byteAt(table.successor(from)) != byteBang then return from
 	var at = from
-	while at < until and text.byteAt(at) != byteNewline 'line'
+	while at < until and text.byteAt(at) != ast.byteNewline 'line'
 		at = at + 1
 	end 'line'
 	return at
@@ -588,7 +586,7 @@ function textRunEnd(src Source, mutates errs diag.ErrorList, file Count, from Co
 	while at < limit 'chars'
 		let c = src.text.byteAt(at)
 		if c < byteSpace or c >= byteDelete 'checked'
-			if c == byteNewline then return at
+			if c == ast.byteNewline then return at
 			at = try textCharacter(src, errs: errs, file: file, at: at, limit: limit)
 			continue 'chars'
 		end 'checked'
@@ -602,7 +600,7 @@ end 'textRunEnd'
 // end of its line, with an escape passing over the byte after it.
 function quotedEnd(text String, from Count, limit Count) returns Count
 	var at = from
-	while at < limit and text.byteAt(at) != byteQuote and text.byteAt(at) != byteNewline 'text'
+	while at < limit and text.byteAt(at) != byteQuote and text.byteAt(at) != ast.byteNewline 'text'
 		let escapes = text.byteAt(at) == byteBackslash
 		at = at + 1
 		if escapes and at < limit then at = at + 1
@@ -789,7 +787,7 @@ type StringReader
 		if bytes then return try self.readBytes(src, errs: errs)
 		run = pos
 		var added = false
-		while pos < limit and src.text.byteAt(pos) != byteNewline 'chars'
+		while pos < limit and src.text.byteAt(pos) != ast.byteNewline 'chars'
 			let c = src.text.byteAt(pos)
 			if c == byteQuote 'close'
 				let after = pos + 1
@@ -826,7 +824,7 @@ type StringReader
 	function readBytes(mutates self, src Source, mutates errs diag.ErrorList) returns Count throws SyntaxError
 		while pos < limit 'chars'
 			let c = src.text.byteAt(pos)
-			if c == byteNewline 'newline'
+			if c == ast.byteNewline 'newline'
 				if collect then buf.push(c)
 				pos = pos + 1
 			end 'newline' else if c == byteQuote 'close'
@@ -886,12 +884,12 @@ type StringReader
 		escaped = true
 		pos = table.successor(pos)
 		let at = pos
-		if pos >= limit or src.text.byteAt(pos) == byteNewline then throw self.unterminated(src, errs: errs)
+		if pos >= limit or src.text.byteAt(pos) == ast.byteNewline then throw self.unterminated(src, errs: errs)
 		let e = src.text.byteAt(pos)
 		pos = table.successor(pos)
 		var ch = 0 as Count
 		if e == byteLowerN 'newline'
-			ch = byteNewline as Count
+			ch = ast.byteNewline as Count
 		end 'newline' else if e == byteLowerT 'tab'
 			ch = byteTab as Count
 		end 'tab' else if e == byteLowerR 'cr'
@@ -977,7 +975,7 @@ type StringReader
 		let backslash = table.predecessor(table.predecessor(pos))
 		var shownEnd = pos
 		var shown = 0 as Count
-		while shownEnd < limit and shown < digits and src.text.byteAt(shownEnd) != byteQuote and src.text.byteAt(shownEnd) != byteNewline 'text'
+		while shownEnd < limit and shown < digits and src.text.byteAt(shownEnd) != byteQuote and src.text.byteAt(shownEnd) != ast.byteNewline 'text'
 			shownEnd = shownEnd + 1
 			shown = shown + 1
 		end 'text'
@@ -1018,7 +1016,7 @@ type StringReader
 		var nest = 0 as Count
 		var parens = 0 as FullRangeInt
 		var specified = false
-		while pos < limit and src.text.byteAt(pos) != byteNewline and not (src.text.byteAt(pos) == byteRBrace and nest == 0) 'scan'
+		while pos < limit and src.text.byteAt(pos) != ast.byteNewline and not (src.text.byteAt(pos) == byteRBrace and nest == 0) 'scan'
 			let ch = src.text.byteAt(pos)
 			if ch == byteLBrace 'open'
 				nest = table.successor(nest)

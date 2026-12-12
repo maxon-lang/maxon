@@ -307,9 +307,11 @@ export function moduleVerify(mutates state ModuleState, p ast.Project, failedBef
 	publishUnpoliced(state.checker, p: p, ms: state.unit, functions: functions)
 	var needless = diag.ErrorList.create(0)
 	let sound = not failedBefore and not failedSince(errs, mark: mark)
+	var noted = mark
 	if not sound 'unsound'
 		noteErrorSites(state, errs: errs, mark: mark)
 		noteUnsoundSites(state.checker, p: p, ms: state.unit)
+		noted = errs.count()
 	end 'unsound'
 	clock.restart()
 	var ranged = soundBodies(state.checker, p: p, ms: state.unit, functions: functions, every: sound)
@@ -323,7 +325,36 @@ export function moduleVerify(mutates state ModuleState, p ast.Project, failedBef
 	checkOwnership(state.checker, p: p, ms: state.unit, functions: owned, values: soundAfter, errs: errs)
 	if not soundAfter and not state.checker.reportsAll then diag.dropProvisionalSince(errs, mark: ownedMark)
 	if soundAfter and not failedSince(errs, mark: mark) then errs.append(needless)
+	noteUncleanBodies(state, p: p, owned: owned, errs: errs, mark: noted)
 end 'moduleVerify'
+
+// noteUncleanBodies completes Checker.unsoundBodies, which a lint lowers past a failure of the check by (bodiesFound): the
+// functions that the verify's errors since mark stand in, and every other one whose body the passes that follow values did
+// not read (owned).
+function noteUncleanBodies(mutates state ModuleState, p ast.Project, owned ast.FuncIDList, errs diag.ErrorList, mark Count)
+	if failedSince(errs, mark: mark) 'verified'
+		noteErrorSites(state, errs: errs, mark: mark)
+		noteUnsoundSites(state.checker, p: p, ms: state.unit)
+	end 'verified'
+	if owned.count() == state.functions.count() then return
+	var read = BoolIntMap.new()
+	for f in owned 'owned'
+		read.insert(f as Count, value: true)
+	end 'owned'
+	for f in state.functions 'functions'
+		if not read.has(f as Count) then state.checker.unsoundBodies.insert(f as Count, value: true)
+	end 'functions'
+end 'noteUncleanBodies'
+
+// bodiesFound is those of functions whose bodies the check of the module of state found clean: no error stands in one, of
+// its own or of what it reaches (Checker.unsoundBodies), and the passes that follow values read it.
+export function bodiesFound(state ModuleState, functions ast.FuncIDList) returns ast.FuncIDList
+	var found = ast.FuncIDList.create(0)
+	for f in functions 'functions'
+		if not state.checker.unsoundBodies.has(f as Count) then found.push(f)
+	end 'functions'
+	return found
+end 'bodiesFound'
 
 // soundBodies is functions, every one where every, and otherwise those the passes that follow values may read: a body that the
 // check, and the range analysis before the ownership pass, found no error in, of its own or a consequence of one elsewhere

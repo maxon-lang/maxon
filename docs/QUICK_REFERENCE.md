@@ -184,8 +184,8 @@ end 'main'
 
 **`let` is a read-only place; `var` is a place the function may change.** A `let` local, field or parameter is not
 reassigned and is not written through either: a store into a field of it, a `mutates` method call on it or passing it
-to a `mutates` parameter is E2013. Use `var` where the value changes. An unused name or a `var` that is never
-reassigned is not an error of the compiler (those are lint rules, which return in a later release).
+to a `mutates` parameter is E2013. Use `var` where the value changes. A `var` that is never reassigned is not an error
+of the compiler, and a local that nothing reads is a lint rule (E3219), which `maxon lint` checks and `build` leaves out.
 
 ```maxon
 typealias Coord = int(0 to 1000)
@@ -343,8 +343,8 @@ the value; a place passed there moves) or `sets` (the callee initialises it). Th
 (`mutates total Tally`). Passing a `let` to a `mutates` parameter is E2013. A parameter that is not `mutates` or
 `sets` may have a default. A default is a parameter's, never a field's.
 
-**Discarded results:** `_ = f()` discards a result; the rules that a pure function's result must be used and an impure
-one's discarded on purpose are lint rules and return in a later release.
+**Discarded results:** `_ = f()` discards a result; the rules that a pure function's result must be used (E3064) and an
+impure one's discarded on purpose (E3065) are lint rules, which `maxon lint` checks and `build` leaves out.
 
 **One declaration per name:** a function name is declared once per directory, a method name once per type, and a
 requirement name once per interface; a second declaration is E3006. Give each function its own name, or use a default
@@ -1685,6 +1685,7 @@ records one.
 maxon build <file|dir>       # Compile a file or a directory to an executable
 maxon build [target]         # Build a target of the .maxproj file in the current directory
 maxon check <file|dir>       # Report a program's diagnostics and compile no executable
+maxon lint [--fix] [file|dir] # check, with the lint rules too; --fix first repairs what has one repair
 maxon run [task]             # Run a task of the .maxtasks file in the current directory, or list them
 maxon execute <file|dir> [args] # Compile (or reuse a cached build) and run; args are the PROGRAM's
 maxon <file>.maxon [args]    # The same, with no word — what a `#!/usr/bin/env maxon` script arrives as
@@ -1696,7 +1697,7 @@ maxon spec-test              # Run spec fragment tests (the COMPILER's own suite
 ```
 
 `maxon lsp` serves the Language Server Protocol on standard input and output, and `maxon mcp` the Model Context Protocol.
-`lint`, `dap-server`, `coverage`, `profile` and the wasm target return in a later release.
+`dap-server`, `coverage`, `profile` and the wasm target return in a later release.
 See [CLI_REFERENCE.md](CLI_REFERENCE.md#commands) for every command and flag.
 
 ### Unit tests

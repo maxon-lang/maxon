@@ -6,7 +6,7 @@ let entriesPath = "maxon-bin/ir/runtime_entries.tsv"
 // EntryRowKind is a kind of row of the table of the runtime's entries, with its shape.
 enum EntryRowKind
 	unit = tsv.Shape.of(3)
-	entry = tsv.Shape.of(7)
+	entry = tsv.Shape.of(9)
 	function = tsv.Shape.of(3)
 	readable = tsv.Shape.of(3)
 end 'EntryRowKind'
@@ -28,6 +28,43 @@ let changeArrays = "change"
 
 // arrayEffects are what a call of an entry may do to an array it is given.
 let arrayEffects = [readArrays, writeArrays, changeArrays]
+
+// callEffects are what else a call of an entry may do: nothing a caller sees but its result, write what its first operand
+// reaches alone, write the arrays and strings it is given, stop the program and nothing else, or anything.
+let callEffects = ["pure", "first", "operands", "aborts", "other"]
+
+let freshResult = "fresh"
+
+let lentResult = "lent"
+
+let noResult = "-"
+
+// callResults are what the value a call of an entry gives is to the operands it was given: made by the entry, possibly one of
+// them or memory they reach, or no reference value.
+let callResults = [freshResult, lentResult, noResult]
+
+// givesFreshText is ir's givesFresh, whether a call of an entry gives a value it made, the result column of every entry.
+function givesFreshText(runtime RuntimeTable) returns String
+	var terms = StringArray.create(0)
+	for e in runtime.entries 'entries'
+		if e.result == freshResult then terms.push("symbol == Rt.rt{e.name}")
+	end 'entries'
+	if terms.count() == 0 then terms.push("false")
+	return "\n// givesFresh is whether a call of the entry symbol gives a value the entry made, which is none of its operands and reaches none of\n// their memory (the result column of the table).\nexport function givesFresh(symbol Rt) returns bool\n\treturn {output.joined(terms, separator: " or ")}\nend 'givesFresh'\n"
+end 'givesFreshText'
+
+// callEffectsText is ir's RtEffects and rtEffects, the effects column of every entry.
+function callEffectsText(runtime RuntimeTable) returns String
+	var sb = "\n// RtEffects is what else a call of an entry does (the effects column of the table).\nexport enum RtEffects\n"
+	for effect in callEffects 'cases'
+		sb = "{sb}\t{effect}\n"
+	end 'cases'
+	sb = "{sb}end 'RtEffects'\n\n// rtEffects is what else a call of the entry symbol does.\nexport function rtEffects(symbol Rt) returns RtEffects\n"
+	for e in runtime.entries 'entries'
+		sb = "{sb}\tif symbol == Rt.rt{e.name} then return RtEffects.{e.effects}\n"
+	end 'entries'
+	return "{sb}\tpanic(\"ir: rtNone is no entry\")\nend 'rtEffects'\n"
+end 'callEffectsText'
 
 let signatureOpen = "("
 
@@ -58,10 +95,12 @@ export type Entry
 	export var unit as String
 	export var role as String
 	export var arrays as String
+	export var effects as String
+	export var result as String
 	export var doc as String
 
 	static function fromRow(row tsv.Row) returns Entry
-		return Entry{name: row.column(1), symbol: row.column(2), unit: row.column(3), role: row.column(4), arrays: row.column(5), doc: row.column(6)}
+		return Entry{name: row.column(1), symbol: row.column(2), unit: row.column(3), role: row.column(4), arrays: row.column(5), effects: row.column(6), result: row.column(7), doc: row.column(8)}
 	end 'fromRow'
 end 'Entry'
 
@@ -115,6 +154,8 @@ export union EntriesError implements Error
 	unit(name String, unit String)
 	role(name String, role String)
 	arrays(name String, arrays String)
+	effects(name String, effects String)
+	result(name String, result String)
 	twoFunctions(entry String)
 	globalFunction(entry String)
 	notSignature(signature String)
@@ -131,6 +172,8 @@ export union EntriesError implements Error
 			unit(name, unit) gives "entry {name} is in unit {unit}, which the table does not have"
 			role(name, role) gives "entry {name} has the role {output.quoted(role)}"
 			arrays(name, arrays) gives "entry {name} says {output.quoted(arrays)} of the arrays it is given, which is none of {listed(arrayEffects)}"
+			effects(name, effects) gives "entry {name} says {output.quoted(effects)} of what else a call does, which is none of {listed(callEffects)}"
+			result(name, result) gives "entry {name} says {output.quoted(result)} of the value a call gives, which is none of {listed(callResults)}"
 			twoFunctions(entry) gives "entry {entry} has two runtime functions"
 			globalFunction(entry) gives "entry {entry} is a global, which no function defines"
 			notSignature(signature) gives "runtime function {output.quoted(signature)} is not 'name(param Type, ...) Result'"
@@ -161,13 +204,15 @@ export function parseEntries(src String) returns RuntimeTable throws EntriesErro
 	return t
 end 'parseEntries'
 
-// checkEntries refuses an entry in no unit of the table, of no role or of no effect on its arrays, and reads the runtime
+// checkEntries refuses an entry in no unit of the table, of no role, of no effect on its arrays or of no result, and reads the runtime
 // functions, which checkNativeDrops follows.
 export function checkEntries(types Types, t RuntimeTable) returns RtFuncs throws EntriesError
 	for e in t.entries 'entries'
 		if not t.units.containsWhere(function(u Unit) gives u.key == e.unit) then throw EntriesError.unit(e.name.clone(), unit: e.unit.clone())
 		if not roles.contains(e.role) then throw EntriesError.role(e.name.clone(), role: e.role.clone())
 		if not arrayEffects.contains(e.arrays) then throw EntriesError.arrays(e.name.clone(), arrays: e.arrays.clone())
+		if not callEffects.contains(e.effects) then throw EntriesError.effects(e.name.clone(), effects: e.effects.clone())
+		if not callResults.contains(e.result) then throw EntriesError.result(e.name.clone(), result: e.result.clone())
 	end 'entries'
 	let funcs = try runtimeFunctions(types, t: t)
 	try checkNativeDrops(types, t: t)

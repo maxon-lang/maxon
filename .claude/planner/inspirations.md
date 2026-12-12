@@ -68,6 +68,7 @@ marketing, not design evidence; where they disagree with a design page, the desi
 | Landing gate | Go's `cmd/dist test`; Bors; git ref update compare-and-swap (the landing lock's fast-forward pushes) |
 | Running a child process | Go's `os/exec` (a nil `Stdin` is the null device; one handle when `Stdout` is `Stderr`); Swift's `Subprocess` |
 | Maps (open addressing) | Go's Swiss-table `map` (Go 1.24); Abseil's Swiss tables; Rust's hashbrown |
+| Lint rules, effect facts (`maxon lint`, E3064, E3065) | Go's `golang.org/x/tools/go/analysis` (a per-package fact computed once and read by the packages that import it, here a module's effect facts joined over the call graph); `go vet`'s `unusedresult` (a hand list of functions whose result must be used, which Maxon derives from the program instead); staticcheck's `U1000` (unused code, which E3092 and E3219 take) |
 
 ## Where the sources are
 

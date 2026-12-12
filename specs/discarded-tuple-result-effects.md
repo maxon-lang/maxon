@@ -162,7 +162,6 @@ end 'main'
 ```
 
 <!-- test: refuses-a-callee-with-no-effect -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ⭐ **THE CONTROL, AND IT MUST STAY RED.** The four cases above prove the rule does not refuse things it
 should not; this one proves it still refuses what it should. A callee that only builds and returns a
 value has no reason to run when nothing takes the result.

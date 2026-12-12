@@ -110,6 +110,8 @@ type ModuleWork
 	var code as frozen with ir.IrFunctionList
 	var leaves as frozen with opt.Leaves
 	var verdicts as frozen with opt.InlineVerdicts
+	// effects are the effect facts its lower made in a compile that checks the lint tier (opt.ModuleEffects).
+	var effects as frozen with opt.ModuleEffects
 	var unit as backend.CodeUnit
 	// reach is how far the module's stages run, which the order decides.
 	var reach as Reach
@@ -159,7 +161,7 @@ type ModuleWork
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none()}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none()}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -193,7 +195,7 @@ type ModuleWork
 
 	// product is what the module's stages made, up to the first segments, which a task that waits on the last of them reads.
 	function product(segments Count) returns frozen with Product
-		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), mispredicted: mispredicted, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone()))
+		return freeze(Product.make(freeze(ast.publish(home, segments: segments)), code: share(code), restored: reach == Reach.restored, leaves: share(leaves), verdicts: share(verdicts), effects: share(effects), entry: checked.entry, tests: checked.tests.clone(), digests: digests.clone(), mispredicted: mispredicted, named: named.clone(), namesRead: namesRead, words: words.clone(), qualifiers: qualifiers.clone(), statics: statics.clone(), claims: claims.clone()))
 	end 'product'
 end 'ModuleWork'
 
@@ -300,6 +302,8 @@ type Product
 	var restored as bool
 	var leaves as frozen with opt.Leaves
 	var verdicts as frozen with opt.InlineVerdicts
+	// effects are the effect facts its lower made in a compile that checks the lint tier (opt.ModuleEffects).
+	var effects as frozen with opt.ModuleEffects
 	var entry as ast.FuncID
 	// tests are the module's tests in a compile of tests, once its check ended.
 	var tests as ast.FuncIDList
@@ -312,8 +316,8 @@ type Product
 	var statics as ast.StringList
 	var claims as DefineClaims
 
-	static function make(consumes model frozen with ast.ModuleProducts, consumes code frozen with ir.IrFunctionList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, mispredicted bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims) returns Product
-		return Product{model: model, code: code, restored: restored, leaves: leaves, verdicts: verdicts, entry: entry, tests: tests, digests: digests, mispredicted: mispredicted, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims}
+	static function make(consumes model frozen with ast.ModuleProducts, consumes code frozen with ir.IrFunctionList, restored bool, consumes leaves frozen with opt.Leaves, consumes verdicts frozen with opt.InlineVerdicts, consumes effects frozen with opt.ModuleEffects, entry ast.FuncID, consumes tests ast.FuncIDList, consumes digests ModuleDigests, mispredicted bool, consumes named project.CountList, namesRead bool, consumes words ast.StringList, consumes qualifiers ast.StringList, consumes statics ast.StringList, consumes claims DefineClaims) returns Product
+		return Product{model: model, code: code, restored: restored, leaves: leaves, verdicts: verdicts, effects: effects, entry: entry, tests: tests, digests: digests, mispredicted: mispredicted, named: named, namesRead: namesRead, words: words, qualifiers: qualifiers, statics: statics, claims: claims}
 	end 'make'
 
 	function segments() returns Count
@@ -324,6 +328,57 @@ end 'Product'
 // Known is what a task reads of each module the compile compiles, by module from first on: the product of the latest stage of
 // it that the task waited on, directly or through the tasks it waited on, or what the module held when the compile began.
 typealias Known = Array with frozen with Product
+
+// judgeLint gives the findings of the lint's rules that read the whole program, in a compile that checks their codes: the
+// verdicts on discarded results judge the program's modules, those of the library's tier where the root module is of it and
+// the others where it is not, by the effect facts of every module (everyModuleEffects) and of the modules the earlier
+// compiles' units were made of (Ready.effects).
+function judgeLint(c Compile, p ast.Project, known Known, earlier opt.ModuleEffectsList, mutates errs diag.ErrorList)
+	if not judgesDiscards(c.goal, options: c.options) then return
+	var judged = opt.ModuleEffectsList.create(0)
+	var read = earlier.clone()
+	let rootInLibrary = p.moduleAt(ast.modIndex(p.rootModule)).tier.isLibrary
+	for facts in everyModuleEffects(c, known: known) 'modules'
+		if p.moduleAt(ast.modIndex(facts.module)).tier.isLibrary == rootInLibrary 'program'
+			judged.push(share(facts))
+		end 'program' else 'library'
+			read.push(share(facts))
+		end 'library'
+	end 'modules'
+	opt.judgeDiscards(judged, earlier: read, errs: errs)
+end 'judgeLint'
+
+// everyModuleEffects are the effect facts of every module of the project, by module: of a module the compile compiles, those
+// known holds; of a kept one, those the check that kept it made (KeptChecks.factsOf), as a recheck runs no lower of it; and of
+// any other, whose stages the compile runs none of, facts that name nothing.
+function everyModuleEffects(c Compile, known Known) returns opt.ModuleEffectsList
+	var facts = opt.ModuleEffectsList.create(0)
+	for m in 0 upto c.compiled.moduleCount() 'modules'
+		if c.compiled.compiles(m) 'compiled'
+			facts.push(share((try known.get(c.compiled.slotOf(m)) otherwise panic("driver: a compiled module past the products")).effects))
+			continue 'modules'
+		end 'compiled'
+		facts.push(uncompiledFacts(c, m: m))
+	end 'modules'
+	return facts
+end 'everyModuleEffects'
+
+// uncompiledFacts are the effect facts of the module m that the compile does not compile (everyModuleEffects).
+function uncompiledFacts(c Compile, m Count) returns frozen with opt.ModuleEffects
+	let id = try m as diag.ModuleID otherwise panic("driver: a module past the handles")
+	return match c.recheck 'r'
+		some(asked) gives asked.kept.factsOf(m) if asked.kept.holds(m) else freeze(opt.ModuleEffects.empty(id))
+		none gives freeze(opt.ModuleEffects.empty(id))
+	end 'r'
+end 'uncompiledFacts'
+
+function effectsOf(products Known) returns opt.ModuleEffectsList
+	var facts = opt.ModuleEffectsList.create(0)
+	for product in products 'products'
+		facts.push(share(product.effects))
+	end 'products'
+	return facts
+end 'effectsOf'
 
 // supersedes is whether product a of a module is what a task that knows the product than of it should know instead: it has more of the
 // module's segments, or as many and a has read the names of the library module (its scan, which makes no segment).
@@ -396,11 +451,12 @@ type Outcome
 	// the compile was asked to stop (stopped), which every service reads at the task boundary, or where one of its inputs was
 	// skipped, or failed, directly or through the tasks it waited on, in an earlier phase than stage's, so that no task runs
 	// whose errors would not be reported. A stage of the check runs past a failure of the check, of its module or of one it
-	// names (checksPastFailure), in a compile for the fixes (Options.reportsAll) too, which so reaches what the verify's passes
-	// that follow values find in sound bodies beside the earliest error, as the compile reports it. A syntax error the parse
-	// recovered from stops what follows the check.
-	function opens(mutates self, stage Stage, stopped bool) returns bool
-		let skips = stopped or skipped or (recovered and stage.ordinal >= Stage.endCheck.ordinal) or (failedEarlier(stage) and not checksPastFailure(stage, failedPhase: failedPhase))
+	// names, and in a compile that judges discarded results (judges) so do the stages up to the program (runsPastFailure), in a
+	// compile for the fixes (Options.reportsAll) too, which so reaches what the verify's passes that follow values find in
+	// sound bodies beside the earliest error, as the compile reports it. A syntax error the parse recovered from stops what
+	// follows the check.
+	function opens(mutates self, stage Stage, stopped bool, judges bool) returns bool
+		let skips = stopped or skipped or (recovered and stage.ordinal >= Stage.endCheck.ordinal) or (failedEarlier(stage) and not runsPastFailure(stage, failedPhase: failedPhase, judges: judges))
 		if skips then skipped = true
 		return not skips
 	end 'opens'
@@ -531,8 +587,8 @@ function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, kn
 		verify gives checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, inputs: inputs, timing: timing, errs: errs)
 		entry panic("driver: entry is a stage of the project")
 		endCheck panic("driver: endCheck is a stage of the project")
-		lower gives lowerModule(c, work: work, known: known, inputs: inputs, timing: timing, errs: errs)
-		inline gives inlineTask(c, work: work, m: m, known: known, inputs: inputs, timing: timing)
+		lower gives lowerModule(c, work: work, known: known, inputs: inputs, failedBefore: failedBefore, timing: timing, errs: errs)
+		inline gives inlineTask(c, work: work, m: m, known: known, inputs: inputs, failedBefore: failedBefore, timing: timing)
 		program panic("driver: program is a stage of the project")
 		emit gives emitModule(c, work: work, known: known, inputs: inputs, timing: timing, errs: errs)
 		link panic("driver: link is a stage of the project")
@@ -791,7 +847,8 @@ function libraryModuleAt(c Compile, ordinal Count) returns Count
 end 'libraryModuleAt'
 
 // endLoadedCheck ends the check of a module whose unit the cache holds where its constants ended: what the link reads of its
-// check, the entry function and the tests, is what its declare found.
+// check, the entry function and the tests, is what its declare found, and its effect facts, in a compile that checks the lint
+// tier, are the entry's.
 function endLoadedCheck(c Compile, mutates work ModuleWork, known Known) returns frozen with Product
 	let module = work.home.module
 	var inputs = inputsOf(c, known: known)
@@ -799,6 +856,7 @@ function endLoadedCheck(c Compile, mutates work ModuleWork, known Known) returns
 	let unit = lendTask(c, work: work, stage: Stage.bodies, lent: ast.Lent.tables, known: known, inputs: inputs, view: view)
 	work.checkState.unit = unit
 	_ = work.endCheck(view, keepsTests: c.options.runsTests)
+	if c.options.checksTier(diag.CodeTier.lint) then work.effects = freeze(loadedEffects(work, setup: c.cache))
 	let ended = exchange(work.checkState.unit, value: ast.ModuleState.idle(module))
 	return giveTask(work, ms: ended, stage: Stage.bodies)
 end 'endLoadedCheck'
@@ -814,6 +872,7 @@ function restoredTask(c Compile, mutates work ModuleWork, stage Stage) returns f
 	end 'verify' else if stage == Stage.lower 'lower'
 		work.code = freeze(exchange(work.restored.code, value: ir.IrFunctionList.create(0)))
 		work.leaves = freeze(exchange(work.restored.leaves, value: opt.Leaves.empty()))
+		work.effects = freeze(exchange(work.restored.effects, value: opt.ModuleEffects.empty(work.home.module)))
 	end 'lower' else if stage != Stage.bodies and stage != Stage.inline 'other'
 		panic("driver: the {stage} of a restored module runs as it always does")
 	end 'other'
@@ -907,6 +966,7 @@ function checkTask(c Compile, mutates work ModuleWork, stage Stage, known Known,
 	work.checkState.checker.failedBefore = failedBefore
 	work.checkState.checker.reportsAll = c.options.reportsAll
 	work.checkState.checker.reportsOwners = c.options.reportsOwners
+	work.checkState.checker.recordsDiscards = c.options.checksTier(diag.CodeTier.lint)
 	match stage 's'
 		scan then panic("driver: the scan is no stage of the check")
 		parse then panic("driver: the parse is no stage of the check")
@@ -946,8 +1006,10 @@ end 'checkTask'
 // reads of other modules only the typings of those its calls, constants and instances reach, which its verify waited on. The
 // interpreter runs the IR as lowered (kept), with its primitives expanded as codegen's are (opt.expandModule): it tracks
 // borrows by the loads of slots, which SSA form has none of, and reports a drop of a register that holds nothing, which a
-// parameter that a moved value reaches may be.
-function lowerModule(c Compile, mutates work ModuleWork, known Known, inputs ast.Inputs, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
+// parameter that a moved value reaches may be. A lint leaves the IR as lowered, which its rules read. Past a failure of the
+// check (failedBefore), which only a lint's lower runs past (runsPastFailure), it lowers the bodies that checked clean alone
+// (check.bodiesFound), for their facts, and nothing more.
+function lowerModule(c Compile, mutates work ModuleWork, known Known, inputs ast.Inputs, failedBefore bool, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
 	var found = diag.ErrorList.create(0)
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.lower, lent: ast.Lent.tables, known: known, inputs: inputs, view: view)
@@ -957,17 +1019,31 @@ function lowerModule(c Compile, mutates work ModuleWork, known Known, inputs ast
 		appendErrors(errs, found: found)
 		return giveTask(work, ms: ms, stage: Stage.lower)
 	end 'instances'
+	if failedBefore 'clean'
+		let functions = check.bodiesFound(work.checkState, functions: work.checked.functions)
+		let callers = check.bodiesFound(work.checkState, functions: work.checked.callers)
+		work.checked.functions = functions
+		work.checked.callers = callers
+	end 'clean'
 	var copies = ir.IrFunctionList.create(0)
-	var lowered = ir.lowerModule(view, ms: ms, functions: work.checked.functions, callers: work.checked.callers, copies: copies, errs: found)
+	let lints = c.options.checksTier(diag.CodeTier.lint)
+	var calls = ir.CallRecord.new()
+	var lowered = ir.lowerModule(view, ms: ms, functions: work.checked.functions, callers: work.checked.callers, recordsCalls: lints, calls: calls, copies: copies, errs: found)
+	// The facts are of the functions as lowered, before any expansion or pass changed them.
+	if lints and found.count() == 0 then work.effects = freeze(opt.moduleEffects(view, ms: ms, fns: lowered, calls: calls, discards: view.typingAt(ast.modIndex(work.home.module)).discards, errorSites: work.checkState.checker.errorSites))
+	if failedBefore 'facts'
+		appendErrors(errs, found: found)
+		return giveTask(work, ms: ms, stage: Stage.lower)
+	end 'facts'
 	if found.count() == 0 then opt.expandCalls(lowered, copies: copies)
 	work.copies = copies
 	if c.options.keepsLowered 'keep'
 		work.kept = lowered.clone()
 		opt.expandModule(work.kept)
 	end 'keep'
-	if not makesCode(c.goal) 'interpreted'
+	if runsLowered(c.goal) 'interpreted'
 		if not c.options.keepsLowered then opt.expandModule(lowered)
-	end 'interpreted' else if found.count() == 0 'optimize'
+	end 'interpreted' else if makesCode(c.goal) and found.count() == 0 'optimize'
 		if c.options.verifyIr then verifyFunctions(view, ms: ms, fns: lowered, optimized: false)
 		var optimizer = opt.Optimizer.new()
 		optimizer.clock = exchange(timing.lower, value: table.PhaseClock.off())
@@ -982,10 +1058,12 @@ end 'lowerModule'
 
 // inlineTask runs the passes of the optimizer from leaf inlining on (inlineModule) on the functions the module's lower left,
 // which then are the module's code, so --emit-ir and --verify-ir see what codegen gets, and makes the module's summary for
-// the build cache, which reads the summaries of the modules it names.
-function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, inputs ast.Inputs, mutates timing TaskTiming) returns frozen with Product
+// the build cache, which reads the summaries of the modules it names. Past a failure of the check (failedBefore), in a lint
+// (runsPastFailure), there is no code: it passes on what the lower made.
+function inlineTask(c Compile, mutates work ModuleWork, m Count, known Known, inputs ast.Inputs, failedBefore bool, mutates timing TaskTiming) returns frozen with Product
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.inline, lent: ast.Lent.tables, known: known, inputs: inputs, view: view)
+	if failedBefore then return giveTask(work, ms: ms, stage: Stage.inline)
 	timing.lower.restart()
 	var fns = exchange(work.lowered, value: ir.IrFunctionList.create(0))
 	var optimizer = opt.Optimizer.new()
@@ -1097,7 +1175,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, inputs ast.
 			holdToEntry(work.found, unit: work.unit, setup: c.cache, path: work.home.path())
 		end 'verify' else 'write'
 			if compilesRuntimeAlone(c, p: view, m: m) then holdToRuntimeProbe(UnitKeyInputs.of(view.moduleAt(m), order: work.order))
-			writeEntry(c.cache, key: work.key, summary: work.digests.summary, unit: work.unit)
+			writeEntry(c.cache, key: work.key, summary: work.digests.summary, unit: work.unit, effects: work.effects)
 		end 'write'
 		keepChecked(c, work: work)
 	end 'keep'
@@ -1354,7 +1432,7 @@ function addCheckTasks(mutates graph TaskGraph, c Compile, ordered Ordered)
 	if c.goal == Goal.lowered then return
 	if makesCode(c.goal) then graph.addModuleTasks(Stage.inline, order: ordered.order, deps: ordered.reads, tasked: c.tasked)
 	graph.addProjectTask(Stage.program, also: ended)
-	if c.goal == Goal.instances then return
+	if endsAtProgram(c.goal) then return
 	graph.addModuleTasks(Stage.emit, order: independentOrder(c), deps: ordered.reads, tasked: c.tasked)
 	graph.addProjectTask(Stage.link, also: TaskIDs.create(0))
 end 'addCheckTasks'
@@ -1416,22 +1494,25 @@ function modulesMarked(order check.ModuleOrder, marks Placed, marked bool) retur
 	return kept
 end 'modulesMarked'
 
-// holdProgram holds the runtime's source to the functions the compiler calls in it; then a compile that makes code writes
+// holdProgram holds the runtime's source to the functions the compiler calls in it and gives the lint's findings on the whole
+// program (judgeLint), which alone it gives past a failure of the check (failedBefore); then a compile that makes code writes
 // --emit-ir and reports what only the interpreter runs. A compile that makes code verifies the IR that the emits get (--verify-ir)
 // here, before any emit runs and so before any unit is kept in the cache: units as well as an executable, since the units of
 // the runtime and of a shared library are linked into programs that never see their IR. It reads the project whole, which holds the modules' homes while it
 // runs, and the code of each module, which it knows, but a restored module's: its emit links the unit the cache holds, made
 // and verified with its code, which the cache keeps the leaves of alone. It gives the text of the IR when the options keep it
-// (keepsIrText), and nothing otherwise. The reports of every function (freshReports) write reported, the runtime's products
-// (Ready), before the program's.
-function holdProgram(c Compile, p ast.Project, known Known, reported Known, mutates errs diag.ErrorList) returns String
+// (keepsIrText), and nothing otherwise. The reports of every function (freshReports) write ready's reported, the runtime's
+// products, before the program's.
+function holdProgram(c Compile, p ast.Project, known Known, ready Ready, failedBefore bool, mutates errs diag.ErrorList) returns String
 	let mark = errs.count()
-	checkRuntimeFunctions(p, compiled: c.compiled, errs: errs)
-	if c.goal == Goal.instances or errs.count() > mark then return ""
+	if not failedBefore then checkRuntimeFunctions(p, compiled: c.compiled, errs: errs)
+	let refused = failedBefore or errs.count() > mark
+	judgeLint(c, p: p, known: known, earlier: ready.effects, errs: errs)
+	if endsAtProgram(c.goal) or refused then return ""
 	let lowered = madeCode(known)
 	var irText = ""
 	if c.goal == Goal.executable and freshReports(c.options) 'reports'
-		var reports = reported.clone()
+		var reports = ready.reported.clone()
 		for k in 0 upto known.count() 'modules'
 			reports.push(share(known.get(k)))
 		end 'modules'
@@ -1509,8 +1590,13 @@ typealias TaskStates = Array with TaskState
 // tasks of the earliest phase that has any, by the state and the errors of each task; of a phase that reports the first
 // module only, those of the first module in module order that has any. A loop that the register allocator refuses in a
 // generic is refused once, however many modules' instances meet it. The syntax errors that a parse recovered from are kept
-// beside them.
-function keepEarliestErrors(graph TaskGraph, states TaskStates, errors ErrorLists, earlier Count, mutates errs diag.ErrorList)
+// beside them. Every error is first held to the tiers that options check (requireCheckedTiers). judges is whether the compile
+// judges discarded results (runsPastFailure).
+function keepEarliestErrors(graph TaskGraph, states TaskStates, errors ErrorLists, earlier Count, options Options, judges bool, mutates errs diag.ErrorList)
+	requireCheckedTiers(errs, options: options)
+	for found in errors 'found'
+		requireCheckedTiers(found, options: options)
+	end 'found'
 	var failed = false
 	var recovered = false
 	for (i, e) in errs.enumerated() 'earlierErrors'
@@ -1533,7 +1619,7 @@ function keepEarliestErrors(graph TaskGraph, states TaskStates, errors ErrorList
 	var hasReported = false
 	var reported = 0 as Count
 	for t in 0 upto states.count() 'first'
-		if isReported(graph, states: states, task: t, phase: failedPhase) and reportsFirstModule(graph.taskAt(t).stage) 'candidate'
+		if isReported(graph, states: states, task: t, phase: failedPhase, judges: judges) and reportsFirstModule(graph.taskAt(t).stage) 'candidate'
 			if not hasReported or graph.taskAt(t).module < graph.taskAt(reported).module 'earlier'
 				hasReported = true
 				reported = t
@@ -1545,7 +1631,7 @@ function keepEarliestErrors(graph TaskGraph, states TaskStates, errors ErrorList
 		kept.push((try errs.get(i) otherwise panic("errs: index out of range")).clone())
 	end 'earlier'
 	for t in 0 upto states.count() 'tasks'
-		if not isReported(graph, states: states, task: t, phase: failedPhase) and states.get(t) != TaskState.recovered 'other'
+		if not isReported(graph, states: states, task: t, phase: failedPhase, judges: judges) and states.get(t) != TaskState.recovered 'other'
 			continue 'tasks'
 		end 'other'
 		if reportsFirstModule(graph.taskAt(t).stage) and t != reported then continue 'tasks'
@@ -1557,6 +1643,15 @@ function keepEarliestErrors(graph TaskGraph, states TaskStates, errors ErrorList
 	errs = kept
 end 'keepEarliestErrors'
 
+// requireCheckedTiers panics at an error whose code is of a tier the compile does not check: a rule's pass asks the tier of its
+// code before it runs (Options.checksTier), so such an error is a fault of the compiler, never a finding to filter out.
+function requireCheckedTiers(found diag.ErrorList, options Options)
+	for error in found 'errors'
+		let tier = diag.codeTier(error.code)
+		if not options.checksTier(tier) then panic("driver: an error {error.code} of the {tier} tier reached a compile that does not check that tier: {error.message}")
+	end 'errors'
+end 'requireCheckedTiers'
+
 // allRecovered is whether every error of found refused nothing a later stage reads (diag.CompileError.recovered).
 function allRecovered(found diag.ErrorList) returns bool
 	for e in found 'each'
@@ -1565,11 +1660,11 @@ function allRecovered(found diag.ErrorList) returns bool
 	return true
 end 'allRecovered'
 
-// isReported is whether a task failed in phase, the earliest that any did, or in a later stage of the check, which runs past a
-// failure in it (checksPastFailure).
-function isReported(graph TaskGraph, states TaskStates, task Count, phase Count) returns bool
+// isReported is whether a task failed in phase, the earliest that any did, or in a later stage that runs past a failure in it
+// (runsPastFailure, where judges says whether the compile judges discarded results).
+function isReported(graph TaskGraph, states TaskStates, task Count, phase Count, judges bool) returns bool
 	if (try states.get(task) otherwise panic("states: index out of range")) != TaskState.failed then return false
 	let stage = graph.taskAt(task).stage
 	if phaseOf(stage) == phase then return true
-	return phaseOf(stage) > phase and checksPastFailure(stage, failedPhase: phase)
+	return phaseOf(stage) > phase and runsPastFailure(stage, failedPhase: phase, judges: judges)
 end 'isReported'

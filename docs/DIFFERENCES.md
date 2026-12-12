@@ -786,7 +786,7 @@
   whole operand with its value. One that may narrow an element fails with `overflow` as the element's cast would, so it
   takes a `try` where maxon's traps at run time. A cast between `T` and `frozen with T`, at any depth, is `E3005` with the
   `freeze` or `thaw` fix. Not supported: a tuple of a type parameter read by field in a
-  generic body, a one-element target list `(x) = e`, and the `E3064` lint on a tuple assignment of nothing but `_`.
+  generic body, and a one-element target list `(x) = e`.
 - **The debugger** is maxon's batch mode and its prompt (see "Debug info" in COMPILER.md) on x64 Windows only. Its events name a function by its symbol (`export::named`), as the sidecar does, and a `stop` carries
   no `thread`: `threads` lists the green threads, by the ids the runtime gives them. The locals of an inlined body cannot be printed, as the
   sidecar describes none. Stepping finds a call by what the instruction did to the stack (it pushed the address after
@@ -1606,9 +1606,8 @@
   parameter, so a function value that holds a borrow passed where a type parameter stands is `E3925`, with the fix of
   capturing an owned clone. Passing it to a parameter of a function type (`map`, `filter`, `sortBy`) is fine.
 - **A closure's purity and capabilities are not checked beyond its writes.** maxon refuses a write to an immutable
-  value (`E3207`), a closure that does what its function type does not allow (`E3210` beyond a write to a capture), the
-  discarded result of a pure function called through a closure (`E3064`), and a closure stored into what it captures
-  (`E3183`). Here a closure owns what it captures or borrows it without escaping, so the cycle `E3183` guards against
+  value (`E3207`), a closure that does what its function type does not allow (`E3210` beyond a write to a capture), and
+  a closure stored into what it captures (`E3183`). Here a closure owns what it captures or borrows it without escaping, so the cycle `E3183` guards against
   cannot be made and a write to what it borrows is `E3210`'s write rule or a `let`'s (`E2013`); the other rules are not
   checked, and maxon's spec tests of them are skipped with this reason.
 - **A closure does not capture a promise.** A closure's body may run any number of times and a promise is awaited
@@ -1824,9 +1823,9 @@
   name (`E3012`) or typealias (`E3062`), a `var` that is never reassigned (`E3077`), a label naming the innermost block (`E2048`),
   an unneeded cast (`E3010`, so a cast to the type a value has is accepted), self-assignment (`E3067`, whose other half, a discard of a value that already exists, is checked, see "A discard takes a value something made"), a one-value range pattern
   (`E2027`), all bindings discarded (`E3081`), a `contains` before a `get` of the same key (`E3087`) and a comparison of an
-  enum's accessor (`E3097`). maxon's lint rules (`E3064`, `E3065`, `E3092`, `E3219`), which its `build` leaves to its `lint`,
-  are not checked either ("`lint`").
-- A diagnostic with a maxon code has maxon's code and position, except where the language differs; its text is
+  enum's accessor (`E3097`). maxon's lint rules (`E3064`, `E3065`, `E3092`, `E3219`) are `lint`'s, as maxon's are: `build`,
+  `check` and `fix` leave them out, and `lint`, the spec runner and the language server check them (their tier in
+  `maxon-bin/diag/codes.tsv`). `E3092` and `E3219` are not checked yet (#414).- A diagnostic with a maxon code has maxon's code and position, except where the language differs; its text is
   minimaxon's own, and the spec runner compares a diagnostic by its code, line and column alone. The text keeps
   minimaxon's own words where it names a keyword or a form that maxon spells otherwise (`mutates` for `mutable`, so a
   `let` passed to a `mutates` parameter and an assignment to a parameter say `mutates`; `default panic(...)` of an enum
@@ -1878,7 +1877,6 @@
   the tools are served on every target, and answer the debugger's refusal where it does not run. Not served: `env` and `maxProcs` of `debug_start` (#553),
   `rebuild` (#419) and `run_scale_test` (#415).
 - **scriptlib and `check-scriptlib`.** minimaxon has neither, and a top-level directory named `scriptlib` is refused (`E3182`, see "Modules") (#423).
-- **`lint`.** minimaxon has no `lint` and checks none of the four rules it adds to `build` (#414).
 - **`coverage`.** minimaxon has neither the command nor the build option (#412).
 - **`profile`.** minimaxon has no `profile` command; the library's sampler is in `stdlib/system/sampler` and the repository profiles the compiler with its own `tools/sampler/` (#417).
 - **maxon's diagnostic and measurement options of `build`.** `--timings`, `--trace=<file>`, `--emit-ir`, `--reverse-modules` and `--count-allocations` exist; the others have no counterpart (#418).

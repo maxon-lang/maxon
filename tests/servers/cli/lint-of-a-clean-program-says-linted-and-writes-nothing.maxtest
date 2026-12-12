@@ -1,0 +1,24 @@
+let LintCleanCaseDirName = "cli-lint-of-a-clean-program-says-linted-and-writes-nothing"
+
+let LintCleanProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let LintCleanCacheDirName = "cache"
+
+test 'lint of a clean program exits 0, prints one Linted line, says nothing on stderr and writes nothing, the build cache included'
+	let root = harness.freshOutsideCheckoutDir(LintCleanCaseDirName)
+	let tree = harness.stagingDir("{root.join("tree")}")
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintCleanProgram)]
+	harness.stageTree(tree, files: files)
+	let cache = tree.join(LintCleanCacheDirName)
+	let environment = Environment.inheritUpdating([harness.CacheRootVariable: "{cache}"])
+	let linted = harness.spawnCompiler(["lint", "app"], staged: tree, environment: environment)
+	harness.expectRun(linted, staged: tree, exitCode: 0, stdout: "Linted app\n", stderr: "", tree: files, what: "`maxon lint app` of a clean program")
+	let fixed = harness.spawnCompiler(["lint", "--fix", "app"], staged: tree, environment: environment)
+	harness.expectRun(fixed, staged: tree, exitCode: 0, stdout: "Linted app\n", stderr: "", tree: files, what: "`maxon lint --fix app` of a clean program")
+	if Directory.exists(cache) then panic("`maxon lint` made the build cache's root {cache}")
+	// The control: check takes the build cache at the same root, so the lint's leaving it unmade is the lint's own doing.
+	let checked = harness.spawnCompiler(["check", "app"], staged: tree, environment: environment)
+	if not checked.succeeded() then panic("`maxon check app` of a clean program failed: {checked.stdout}{checked.stderr}")
+	if not Directory.exists(cache) then panic("`maxon check app` made no build cache under the root {cache}, so the lint's making none there holds nothing")
+	harness.discardStagedDir(root)
+end 'lint of a clean program exits 0, prints one Linted line, says nothing on stderr and writes nothing, the build cache included'

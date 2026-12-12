@@ -220,6 +220,24 @@ function loadArrayOfDiagU32(mutates r table.CacheReader) returns Array with diag
 	return a
 end 'loadArrayOfDiagU32'
 
+function storeArrayOfDiscardSite(mutates w table.CacheWriter, v Array with DiscardSite)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeDiscardSite(w, v: item)
+	end 'items'
+end 'storeArrayOfDiscardSite'
+
+function loadArrayOfDiscardSite(mutates r table.CacheReader) returns Array with DiscardSite
+	let n = r.items()
+	var a as Array with DiscardSite
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(DiscardSite.cacheLoad(r))
+	end 'items'
+	return a
+end 'loadArrayOfDiscardSite'
+
 function storeArrayOfExtAlias(mutates w table.CacheWriter, v Array with ExtAlias)
 	w.word64(v.count() as Word64)
 	for item in v 'items'
@@ -923,6 +941,37 @@ extension DeclRef
 		return DeclRef{module: theModule, ordinal: theOrdinal}
 	end 'cacheLoadAt'
 end 'DeclRef'
+
+function storeDiscardSite(mutates w table.CacheWriter, v DiscardSite)
+	w.word32(v.statement as Word64)
+	w.word32(v.call as Word64)
+	w.word64(v.callee as Word64)
+	w.word8(v.door.ordinal as Word64)
+	w.word32(v.offset as Word64)
+	w.text(v.subject)
+	w.word32(v.start as Word64)
+	w.word32(v.linesBegin as Word64)
+	w.word32(v.linesUntil as Word64)
+	w.flag(v.alone)
+	w.word64(v.firstLocal as Word64)
+end 'storeDiscardSite'
+
+extension DiscardSite
+	static function cacheLoad(mutates r table.CacheReader) returns DiscardSite
+		let theStatement = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		let theCall = try (r.word32() as NodeID) otherwise panic("cache: a stored NodeID is out of its range")
+		let theCallee = try (r.word64() as FuncID) otherwise panic("cache: a stored FuncID is out of its range")
+		let theDoor = try DiscardDoor.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored DiscardDoor is out of its range")
+		let theOffset = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theSubject = r.text()
+		let theStart = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theLinesBegin = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theLinesUntil = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theAlone = r.flag()
+		let theFirstLocal = r.word64() as Count
+		return DiscardSite{statement: theStatement, call: theCall, callee: theCallee, door: theDoor, offset: theOffset, subject: theSubject, start: theStart, linesBegin: theLinesBegin, linesUntil: theLinesUntil, alone: theAlone, firstLocal: theFirstLocal}
+	end 'cacheLoad'
+end 'DiscardSite'
 
 function storeExtAlias(mutates w table.CacheWriter, v ExtAlias)
 	w.word64(v.owner as Word64)
@@ -2709,6 +2758,7 @@ function storeTyping(mutates w table.CacheWriter, v Typing)
 	storeIntMapOfCount(w, v: v.mergedBusy)
 	storeCallFacts(w, v: v.facts)
 	storeIntMapOfCountSource(w, v: v.counts)
+	storeArrayOfDiscardSite(w, v: v.discards)
 	w.flag(v.declared)
 end 'storeTyping'
 
@@ -2747,8 +2797,9 @@ extension Typing
 		let theMergedBusy = loadIntMapOfCount(r)
 		let theFacts = CallFacts.cacheLoad(r)
 		let theCounts = loadIntMapOfCountSource(r)
+		let theDiscards = loadArrayOfDiscardSite(r)
 		let theDeclared = r.flag()
-		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, lentTries: theLentTries, rebrands: theRebrands, castLiterals: theCastLiterals, boxes: theBoxes, staticInstances: theStaticInstances, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, counts: theCounts, declared: theDeclared}
+		return Typing{module: theModule, types: theTypes, arith: theArith, names: theNames, members: theMembers, calls: theCalls, structLits: theStructLits, patterns: thePatterns, arms: theArms, closures: theClosures, iterations: theIterations, hooks: theHooks, jumps: theJumps, locals: theLocals, nodeLocals: theNodeLocals, indexes: theIndexes, drains: theDrains, expansions: theExpansions, funcLocals: theFuncLocals, funcUses: theFuncUses, fieldUses: theFieldUses, consumed: theConsumed, lentTries: theLentTries, rebrands: theRebrands, castLiterals: theCastLiterals, boxes: theBoxes, staticInstances: theStaticInstances, ownerHandles: theOwnerHandles, rawReads: theRawReads, mergedStops: theMergedStops, mergedBusy: theMergedBusy, facts: theFacts, counts: theCounts, discards: theDiscards, declared: theDeclared}
 	end 'cacheLoad'
 end 'Typing'
 

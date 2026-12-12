@@ -12,10 +12,7 @@ cases below that name it).
 
 - `completion-offers-no-raw-surface-field-to-a-scriptlib-reader`: a scriptlib package is refused (E3182, #423).
 - `diagnostics-a-script-calling-a-scriptlib-package-publishes-nothing`: a scriptlib package is refused (E3182, #423).
-- `diagnostics-project-a-discarded-pure-sibling-result-is-reported`: the lint rules are not checked (#414).
 - `diagnostics-project-an-unused-variable-behind-a-sibling-call-is-reported`: the lint rules are not checked (#414).
-- `quick-fix-a-discarded-pure-result-is-deleted-only-when-its-arguments-have-no-effects`: the lint rules are not checked (#414).
-- `quick-fix-a-dropped-impure-result-is-discarded-by-its-quick-fix`: the lint rules are not checked (#414).
 - `quick-fix-an-unused-declaration-is-deleted-with-its-comment-by-its-quick-fix`: the lint rules are not checked (#414).
 - `quick-fix-an-unused-export-is-fixed-from-the-project-check`: the lint rules are not checked (#414).
 - `quick-fix-an-unused-local-bound-to-a-literal-is-deleted-by-its-quick-fix`: the lint rules are not checked (#414).

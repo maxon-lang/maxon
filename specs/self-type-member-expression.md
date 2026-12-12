@@ -467,7 +467,6 @@ error E2015: <fragment>:12:3: Unsupported: Self statement
 ```
 
 <!-- test: error.static-call-as-a-statement -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ### …and the type-named spelling is a statement whose RESULT nobody took
 The same call written `Gate.make(1)` IS claimed by the statement door, so what refuses it is the discard
 rule: `make` computes and returns without an effect, so its dropped result is E3064 — the anchor on the

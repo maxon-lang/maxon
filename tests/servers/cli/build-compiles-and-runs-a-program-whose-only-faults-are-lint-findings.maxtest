@@ -1,0 +1,24 @@
+let BuildOfLintFindingsCaseDirName = "cli-build-of-lint-findings"
+
+let BuildOfLintFindingsMain = "typealias Tally = int(0 to 1000)\n\ntypealias TallyArray = Array with Tally\n\nlet RanLine = \"dropped results ran, journal entries:\"\n\nlet FilledCount = 4\n\nlet PairedFirst = 2\n\nlet LabelWeight = 3\n\nlet RefusedRouteExit = 3\n\nenum Refusal implements Error\n\trefused\nend 'Refusal'\n\ntype Labelled\n\tlet label as String\n\tlet weight as Tally\n\n\tstatic function create(label String, weight Tally) returns Labelled\n\t\treturn Self\{label: label.clone(), weight: weight\}\n\tend 'create'\nend 'Labelled'\n\nfunction greeting(name String) returns String\n\treturn \"hello \{name\}\"\nend 'greeting'\n\nfunction filled(count Tally) returns TallyArray\n\tvar values = TallyArray.create(0)\n\tfor i in 0 upto count 'fill'\n\t\tvalues.push(i)\n\tend 'fill'\n\treturn values\nend 'filled'\n\nfunction labelled(name String) returns Labelled\n\treturn Labelled.create(\"label \{name\}\", weight: LabelWeight)\nend 'labelled'\n\nfunction paired(name String) returns (Tally, String)\n\treturn (PairedFirst, \"pair \{name\}\")\nend 'paired'\n\nfunction checked(name String) returns String throws Refusal\n\tif name.isEmpty() 'empty'\n\t\tthrow Refusal.refused\n\tend 'empty'\n\treturn \"checked \{name\}\"\nend 'checked'\n\nfunction recorded(mutates journal StringArray, entry String) returns String\n\tjournal.push(entry.clone())\n\treturn \"recorded \{entry\}\"\nend 'recorded'\n\nfunction leftover() returns String\n\treturn \"never called\"\nend 'leftover'\n\nfunction main() returns ExitCode\n\tvar journal = StringArray.create(0)\n\tgreeting(\"bare\")\n\t_ = greeting(\"discarded\")\n\tfilled(FilledCount)\n\tlabelled(\"bare\")\n\tpaired(\"bare\")\n\trecorded(journal, entry: \"bare\")\n\ttry 'routed'\n\t\tchecked(\"bare\")\n\tend 'routed' otherwise (e) 'refusedRoute'\n\t\tmatch e 'which'\n\t\t\trefused then return RefusedRouteExit\n\t\tend 'which'\n\tend 'refusedRoute'\n\tprint(\"\{RanLine\} \{journal.count()\}\\n\")\n\treturn answer()\nend 'main'\n"
+
+let BuildOfLintFindingsHelper = "let AnswerExit = 23\n\nlet UnusedExportExit = 24\n\nfunction answer() returns ExitCode\n\treturn AnswerExit\nend 'answer'\n\nexport function unusedAnswer() returns ExitCode\n\treturn UnusedExportExit\nend 'unusedAnswer'\n"
+
+let BuildOfLintFindingsPrinted = "dropped results ran, journal entries: 1\n"
+
+let BuildOfLintFindingsExit = 23
+
+let BuildOfLintFindingsReport = "error E3064: app/main.maxon:66:2: result of pure function 'greeting' must be used\nerror E3064: app/main.maxon:67:2: result of pure function 'greeting' must be used\nerror E3064: app/main.maxon:68:2: result of pure function 'filled' must be used\nerror E3064: app/main.maxon:69:2: result of pure function 'labelled' must be used\nerror E3064: app/main.maxon:70:2: result of pure function 'paired' must be used\nerror E3065: app/main.maxon:71:2: result of 'recorded' is not used (use '_ = expr' to discard)\nerror E3064: app/main.maxon:73:3: result of pure function 'checked' must be used\n"
+
+test 'build compiles a program whose only faults are lint findings, the program runs right, and lint refuses it'
+	let root = harness.freshOutsideCheckoutDir(BuildOfLintFindingsCaseDirName)
+	let tree = harness.stagingDir("{root.join("tree")}")
+	let files = [harness.TreeFile.make("app/main.maxon", content: BuildOfLintFindingsMain), harness.TreeFile.make("app/helper.maxon", content: BuildOfLintFindingsHelper)]
+	harness.stageTree(tree, files: files)
+	let executable = harness.buildStagedSource(tree.join("app"), staged: root, what: "the program whose only faults are lint findings")
+	let ran = harness.spawnCompiler(StringArray.create(0), staged: tree, binary: executable)
+	harness.expectRun(ran, staged: tree, exitCode: BuildOfLintFindingsExit, stdout: BuildOfLintFindingsPrinted, stderr: "", tree: files, what: "the built program, whose results are dropped")
+	let linted = harness.spawnCompiler(["lint", "app"], staged: tree)
+	harness.expectRun(linted, staged: tree, exitCode: 1, stdout: "", stderr: BuildOfLintFindingsReport, tree: files, what: "`maxon lint app` of the same program")
+	harness.discardStagedDir(root)
+end 'build compiles a program whose only faults are lint findings, the program runs right, and lint refuses it'

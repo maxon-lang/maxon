@@ -1,0 +1,438 @@
+function effectsOf(consumes b ir.FnBuilder) returns FunctionEffects
+	let p = ast.Project.new("", home: ast.Home.none())
+	var ms = ast.ModuleState.ofProject()
+	var refs = EffectRefs.new()
+	return functionEffects(p, ms: ms, f: b.f, calls: ir.CallRecord.new(), refs: refs)
+end 'effectsOf'
+
+function builderOf(name String, paramCount Count) returns ir.FnBuilder
+	return ir.FnBuilder.new(0 as ast.FuncID, name: name.clone(), paramCount: paramCount)
+end 'builderOf'
+
+function loadedParamOf(mutates b ir.FnBuilder, param Count) returns ir.Reg
+	let r = b.regOf(ir.IrKind.kindManaged)
+	b.emit(ir.newLoadParam(r, param: param))
+	return r
+end 'loadedParamOf'
+
+function expectOnlyParam(label String, got ParamIndexes, want Count)
+	if got.count() != 1 or got.get(0) != want then panic("{label}: not parameter {want} alone")
+end 'expectOnlyParam'
+
+function expectNoEffect(label String, facts FunctionEffects)
+	if facts.effect then panic("{label}: it has an effect of its own")
+	if facts.calls.count() != 0 then panic("{label}: it calls a function by name")
+end 'expectNoEffect'
+
+function expectNoWrites(label String, facts FunctionEffects)
+	if facts.writes.paramsAny() != 0 as Word64 then panic("{label}: it writes a parameter")
+end 'expectNoWrites'
+
+function expectWritesOnly(label String, facts FunctionEffects, param Count)
+	if facts.writes.paramsAny() != maskBit(param) then panic("{label}: it writes other than parameter {param}")
+end 'expectWritesOnly'
+
+// expectWritesAt is that the function writes the records at depth below its parameter param, and no other.
+function expectWritesAt(label String, facts FunctionEffects, param Count, depth Count)
+	if table.itemAt(facts.writes.params, at: depth) != maskBit(param) then panic("{label}: it does not write at depth {depth} of parameter {param}")
+	expectWritesOnly(label, facts: facts, param: param)
+end 'expectWritesAt'
+
+function expectPure(label String, facts FunctionEffects)
+	expectNoEffect(label, facts: facts)
+	expectNoWrites(label, facts: facts)
+end 'expectPure'
+
+// expectOwnLevel is that what the function returns holds no parameter at depth, and holds there a record it made where made, or
+// else nothing it did not make.
+function expectOwnLevel(label String, facts FunctionEffects, depth Count, made bool)
+	let level = levelAt(facts.returned, depth: depth)
+	if level.paramsAny() != 0 as Word64 then panic("{label}: what it returns at depth {depth} holds a parameter")
+	if made and not level.made then panic("{label}: what it returns at depth {depth} holds no record it made")
+	if not made and level.other then panic("{label}: what it returns at depth {depth} holds what it did not make")
+end 'expectOwnLevel'
+
+// returnedHolds is whether what the function returns holds its parameter 0 at depth below the record it returns.
+function returnedHolds(facts FunctionEffects, depth Count) returns bool
+	return inMask(table.itemAt(levelAt(facts.returned, depth: depth).params, at: 0), index: 0)
+end 'returnedHolds'
+
+function incremented(mutates b ir.FnBuilder, value ir.Reg) returns ir.Reg
+	let one = b.constant(1 as ir.Word)
+	return b.add(value, right: one)
+end 'incremented'
+
+function madeRecord(mutates b ir.FnBuilder) returns ir.Reg
+	let made = b.regOf(ir.IrKind.kindManaged)
+	b.emit(ir.newAlloc(made, bytes: 8, drop: 0))
+	return made
+end 'madeRecord'
+
+// recordHolding is a record the function makes, with value stored in its word.
+function recordHolding(mutates b ir.FnBuilder, value ir.Reg) returns ir.Reg
+	let made = madeRecord(b)
+	b.storeWord(made, offset: 0, src: value)
+	return made
+end 'recordHolding'
+
+function heldBy(mutates b ir.FnBuilder, record ir.Reg) returns ir.Reg
+	let held = b.regOf(ir.IrKind.kindManaged)
+	b.emit(ir.newLoadField(held, obj: record, offset: 0))
+	return held
+end 'heldBy'
+
+function storeSeven(mutates b ir.FnBuilder, record ir.Reg)
+	let seven = b.constant(7 as ir.Word)
+	b.storeWord(record, offset: 0, src: seven)
+end 'storeSeven'
+
+function returnZero(mutates b ir.FnBuilder)
+	let zero = b.constant(0 as ir.Word)
+	b.finish(ir.newRet(zero))
+end 'returnZero'
+
+// runtimeCallTo is the call of the runtime's entry symbol with first and second, whose result is dst.
+function runtimeCallTo(mutates b ir.FnBuilder, dst ir.Reg, symbol ir.Rt, first ir.Reg, second ir.Reg) returns ir.Instr
+	let start = b.pushArgs(ir.regs2(first, b: second))
+	return ir.newCallRuntime(dst, symbol: symbol, argsStart: start, argsCount: 2 as ir.Reg, routine: ir.noRoutine, proven: false)
+end 'runtimeCallTo'
+
+// sevenStorer is a function of paramCount parameters that loads each, stores a word into the record of its parameter target, or
+// where holding into what that record holds, and returns zero.
+function sevenStorer(paramCount Count, target Count, holding bool) returns FunctionEffects
+	var b = builderOf("storer", paramCount: paramCount)
+	var record = 0 as ir.Reg
+	for param in 0 upto paramCount 'params'
+		let loaded = loadedParamOf(b, param: param)
+		if param == target then record = loaded
+	end 'params'
+	if holding then record = heldBy(b, record: record)
+	storeSeven(b, record: record)
+	returnZero(b)
+	return effectsOf(b)
+end 'sevenStorer'
+
+// recordMaker is a function that makes a record holding its parameter, then makes records one in the next, records of them in
+// all, and returns the last.
+function recordMaker(records Count) returns FunctionEffects
+	var b = builderOf("maker", paramCount: 1)
+	var held = loadedParamOf(b, param: 0)
+	for _ in 0 upto records 'records'
+		held = recordHolding(b, value: held)
+	end 'records'
+	b.finish(ir.newRet(held))
+	return effectsOf(b)
+end 'recordMaker'
+
+test 'a function that computes from its parameter alone writes nothing and calls nothing'
+	var b = builderOf("pure", paramCount: 1)
+	let p = loadedParamOf(b, param: 0)
+	let sum = incremented(b, value: p)
+	b.finish(ir.newRet(sum))
+	let facts = effectsOf(b)
+	expectNoEffect("pure", facts: facts)
+	if facts.writes.paramsAny() != 0 as Word64 or facts.called.count() != 0 then panic("pure: it writes or calls a parameter")
+end 'a function that computes from its parameter alone writes nothing and calls nothing'
+
+test 'a store through a parameter writes that parameter and is no effect of its own'
+	let facts = sevenStorer(2, target: 1, holding: false)
+	expectNoEffect("writer", facts: facts)
+	expectWritesAt("writer", facts: facts, param: 1, depth: 0)
+end 'a store through a parameter writes that parameter and is no effect of its own'
+
+test 'a call of a closure parameter calls that parameter and is no effect of its own'
+	var b = builderOf("caller", paramCount: 1)
+	let closure = loadedParamOf(b, param: 0)
+	let start = b.pushArgs(ir.regs1(closure))
+	let dst = b.reg()
+	b.emit(ir.newCallValue(dst, argsStart: start, argsCount: 1 as ir.Reg, floatResult: false))
+	b.finish(ir.newRet(dst))
+	let facts = effectsOf(b)
+	expectNoEffect("caller", facts: facts)
+	expectOnlyParam("caller", got: facts.called, want: 0)
+end 'a call of a closure parameter calls that parameter and is no effect of its own'
+
+// runtimeCaller is a function that passes its parameter twice to the runtime's entry symbol and returns the value the call gives,
+// or where storing stores a word through that value and returns zero.
+function runtimeCaller(symbol ir.Rt, storing bool) returns FunctionEffects
+	var b = builderOf("runtime", paramCount: 1)
+	let text = loadedParamOf(b, param: 0)
+	let dst = b.regOf(ir.IrKind.kindManaged if storing else ir.IrKind.kindString)
+	let call = runtimeCallTo(b, dst: dst, symbol: symbol, first: text, second: text)
+	b.emit(call)
+	if storing 'stores'
+		storeSeven(b, record: dst)
+		returnZero(b)
+	end 'stores' else 'returns'
+		b.finish(ir.newRet(dst))
+	end 'returns'
+	return effectsOf(b)
+end 'runtimeCaller'
+
+test 'a call of a runtime entry that only reads is no effect, and of one that writes is'
+	expectNoEffect("reader", facts: runtimeCaller(ir.Rt.rtConcat, storing: false))
+	if not runtimeCaller(ir.Rt.rtWrite, storing: false).effect then panic("writer: a call of rt.write has no effect")
+end 'a call of a runtime entry that only reads is no effect, and of one that writes is'
+
+function expectWritten(label String, symbol ir.Rt, writesSecond bool)
+	var b = builderOf("written", paramCount: 2)
+	let left = loadedParamOf(b, param: 0)
+	let right = loadedParamOf(b, param: 1)
+	let dst = b.regOf(ir.IrKind.kindString)
+	let x = runtimeCallTo(b, dst: dst, symbol: symbol, first: left, second: right)
+	let written = ir.writtenArgs(b.f, x: x)
+	let wanted = 2 if writesSecond else 1
+	if written.count() != wanted then panic("{label}: it writes {written.count()} arguments, not {wanted}")
+	if written.get(0) != left then panic("{label}: it does not write its first argument")
+	if writesSecond and (try written.get(1) otherwise panic("{label}: it writes one argument")) != right then panic("{label}: it does not write its second argument")
+end 'expectWritten'
+
+test 'a call of an entry that writes only what its first operand reaches writes that argument alone, and of one that writes both writes both'
+	expectWritten("first", symbol: ir.Rt.rtBytesAppend, writesSecond: false)
+	expectWritten("operands", symbol: ir.Rt.rtArrayAppendMoved, writesSecond: true)
+end 'a call of an entry that writes only what its first operand reaches writes that argument alone, and of one that writes both writes both'
+
+test 'a call of an entry that writes nothing has no effect and writes no parameter'
+	expectPure("pure", facts: runtimeCaller(ir.Rt.rtBytesToStringSpan, storing: false))
+	let writing = runtimeCaller(ir.Rt.rtBytesAppend, storing: false)
+	if writing.effect then panic("first: a write to the operand's own reach is an effect of its own")
+	expectWritesOnly("first", facts: writing, param: 0)
+end 'a call of an entry that writes nothing has no effect and writes no parameter'
+
+test 'a runtime call fresh result is the function own, and a lent one reaches the parameter it was lent from'
+	expectPure("fresh", facts: runtimeCaller(ir.Rt.rtConcat, storing: true))
+	expectWritesOnly("lent", facts: runtimeCaller(ir.Rt.rtStrView, storing: true), param: 0)
+end 'a runtime call fresh result is the function own, and a lent one reaches the parameter it was lent from'
+
+test 'a record a function makes and returns is its own, and holds what it stores in it'
+	let facts = recordMaker(1)
+	expectNoEffect("maker", facts: facts)
+	expectOwnLevel("maker", facts: facts, depth: 0, made: false)
+	if not returnedHolds(facts, depth: 1) then panic("maker: what it returns does not hold its parameter")
+	expectNoWrites("maker", facts: facts)
+end 'a record a function makes and returns is its own, and holds what it stores in it'
+
+test 'a number computed from a parameter holds nothing of it, where the lowering recorded it as a number'
+	var b = builderOf("counter", paramCount: 1)
+	let p = loadedParamOf(b, param: 0)
+	let count = incremented(b, value: p)
+	let made = recordHolding(b, value: count)
+	b.finish(ir.newRet(made))
+	let p0 = ast.Project.new("", home: ast.Home.none())
+	var ms = ast.ModuleState.ofProject()
+	var calls = ir.CallRecord.new()
+	calls.numbers.push(ir.NumberRegs.make(0 as ast.FuncID, name: "counter", regs: ir.regs1(count)))
+	var refs = EffectRefs.new()
+	let numbered = functionEffects(p0, ms: ms, f: b.f, calls: calls, refs: refs)
+	if table.itemAt(levelAt(numbered.returned, depth: 1).params, at: 0) != 0 as Word64 then panic("counter: what it returns holds its parameter through a number")
+	if not returnedHolds(effectsOf(b), depth: 1) then panic("counter: with no record, what it returns does not hold what the word may address")
+end 'a number computed from a parameter holds nothing of it, where the lowering recorded it as a number'
+
+test 'a record a function makes to hold another it made, which holds its parameter, holds the parameter only below its own children'
+	let facts = recordMaker(2)
+	expectOwnLevel("shell", facts: facts, depth: 1, made: true)
+	if not returnedHolds(facts, depth: 2) then panic("shell: what it returns does not hold its parameter below its children")
+end 'a record a function makes to hold another it made, which holds its parameter, holds the parameter only below its own children'
+
+test 'a store into what the record of a parameter holds writes below that record'
+	let facts = sevenStorer(1, target: 0, holding: true)
+	expectWritesAt("deep", facts: facts, param: 0, depth: 1)
+end 'a store into what the record of a parameter holds writes below that record'
+
+test 'a store into a record the function made, through an address no instruction is known to give, reaches every load out of it'
+	var b = builderOf("stray", paramCount: 1)
+	let p = loadedParamOf(b, param: 0)
+	let made = madeRecord(b)
+	let zero = b.constant(0 as ir.Word)
+	let address = b.add(made, right: zero)
+	b.storeWord(address, offset: 0, src: p)
+	let inner = heldBy(b, record: made)
+	storeSeven(b, record: inner)
+	b.finish(ir.newRet(zero))
+	let facts = effectsOf(b)
+	if not inMask(table.itemAt(facts.writes.params, at: 0), index: 0) then panic("stray: a write through what its record holds does not write parameter 0")
+end 'a store into a record the function made, through an address no instruction is known to give, reaches every load out of it'
+
+// addCalling adds the facts of a function that calls the function first, passing it its parameter 0 where passing says so, and
+// passes the record that call returns to the function then. A function added is the declaration of its place in functions.
+function addCalling(mutates functions FunctionEffectsList, first Count, then Count, passing bool)
+	var f = FunctionEffects.of(functions.count())
+	var firstArgs = ArgBindings.create(0)
+	if passing then firstArgs.push(ArgBinding.reaching(Reach.param(0).levels()))
+	f.calls.push(EffectCall.make(first, args: firstArgs))
+	var thenArgs = ArgBindings.create(0)
+	thenArgs.push(ArgBinding.reaching(Reach.result(0).levels()))
+	f.calls.push(EffectCall.make(then, args: thenArgs))
+	functions.push(f)
+end 'addCalling'
+
+// madeAbove are what a function returns at each depth below it: a record it made above the depth made, and below what then
+// says.
+function madeAbove(made Count, then Reach) returns ReachLevels
+	var levels = ReachLevels.create(0)
+	for depth in 0 upto reachDepths() 'depths'
+		if depth < made 'made'
+			levels.push(Reach.madeHere())
+		end 'made' else 'below'
+			levels.push(then.copy())
+		end 'below'
+	end 'depths'
+	return levels
+end 'madeAbove'
+
+// addWriting adds the facts of a function that writes the record its parameter 0 gives at depth.
+function addWriting(mutates functions FunctionEffectsList, depth Count)
+	var f = FunctionEffects.of(functions.count())
+	f.writes = levelAt(Reach.param(0).levels(), depth: depth)
+	functions.push(f)
+end 'addWriting'
+
+// addReturning adds the facts of a function that returns levels.
+function addReturning(mutates functions FunctionEffectsList, consumes levels ReachLevels)
+	var f = FunctionEffects.of(functions.count())
+	f.returned = levels
+	functions.push(f)
+end 'addReturning'
+
+// freshJoin is the join of a module whose functions are, by name: make, which returns a record it made that holds its
+// parameter; lend, which returns its parameter; step, which writes the record of its parameter; deepStep, which writes
+// what that record holds; the callers of step or deepStep on the record that make or lend returned; shell, which returns a
+// record it made that holds another it made, which holds its parameter; deeperStep, which writes what deepStep writes holds;
+// the callers of deepStep and deeperStep on the record shell returned; global, which returns what came from outside; the
+// caller of step on what global returned; nest, which returns a record it made over two more it made, the last of which
+// holds its parameter; and the callers on the record nest returned of deeperStep and of deepestStep, which writes what
+// deeperStep writes holds.
+function freshJoin() returns EffectJoin
+	var names = ast.StringList.create(0)
+	names.push("make")
+	names.push("lend")
+	names.push("step")
+	names.push("deepStep")
+	names.push("stepsMade")
+	names.push("deepStepsMade")
+	names.push("stepsLent")
+	names.push("shell")
+	names.push("deepStepsShell")
+	names.push("deeperStep")
+	names.push("deeperStepsShell")
+	names.push("global")
+	names.push("stepsGlobal")
+	names.push("nest")
+	names.push("deeperStepsNest")
+	names.push("deepestStep")
+	names.push("deepestStepsNest")
+	var functions = FunctionEffectsList.create(0)
+	addReturning(functions, levels: madeAbove(1, then: Reach.param(0).deepened()))
+	addReturning(functions, levels: Reach.param(0).levels())
+	addWriting(functions, depth: 0)
+	addWriting(functions, depth: 1)
+	addCalling(functions, first: 0, then: 2, passing: true)
+	addCalling(functions, first: 0, then: 3, passing: true)
+	addCalling(functions, first: 1, then: 2, passing: true)
+	addReturning(functions, levels: madeAbove(2, then: Reach.param(0).deepened().union(Reach.madeHere())))
+	addCalling(functions, first: 7, then: 3, passing: true)
+	addWriting(functions, depth: 2)
+	addCalling(functions, first: 7, then: 9, passing: true)
+	addReturning(functions, levels: Reach.outside().levels())
+	addCalling(functions, first: 11, then: 2, passing: false)
+	addReturning(functions, levels: madeAbove(3, then: Reach.param(0).deepened()))
+	addCalling(functions, first: 13, then: 9, passing: true)
+	addWriting(functions, depth: 3)
+	addCalling(functions, first: 13, then: 15, passing: true)
+	let facts = ModuleEffects.make(0 as diag.ModuleID, funcNames: names, typeNames: ast.StringList.create(0), functions: functions, builtins: LoweredEffectsList.create(0), discards: DiscardFacts.create(0))
+	var modules = ModuleEffectsList.create(0)
+	modules.push(freeze(facts))
+	return EffectJoin.of(modules)
+end 'freshJoin'
+
+test 'a write to the record a fresh call returned is the caller own, and one below it reaches what the record holds'
+	let join = freshJoin()
+	if levelAt(join.summaryAt(0).returning, depth: 0).paramsAny() != 0 as Word64 or levelAt(join.summaryAt(0).returning, depth: 0).other or table.itemAt(levelAt(join.summaryAt(1).returning, depth: 0).params, at: 0) != maskBit(0) then panic("returns: make returns other than a record it made, or lend other than its parameter")
+	if not join.summaryAt(4).free() then panic("stepsMade: a write to the record make returned is not its own")
+	if join.summaryAt(5).free() then panic("deepStepsMade: a write below the record make returned, which holds its parameter, is free")
+	if join.summaryAt(6).free() then panic("stepsLent: a write to the record lend returned, its parameter, is free")
+end 'a write to the record a fresh call returned is the caller own, and one below it reaches what the record holds'
+
+test 'a write to a record that the record a call returned directly holds stays the caller own where the callee made it, and one below it does not'
+	let join = freshJoin()
+	if not join.summaryAt(8).free() then panic("deepStepsShell: a write to the record shell made and holds directly is not its caller's own")
+	if join.summaryAt(10).free() then panic("deeperStepsShell: a write below the record shell made, which holds its parameter, is free")
+end 'a write to a record that the record a call returned directly holds stays the caller own where the callee made it, and one below it does not'
+
+test 'a write to a record two below the record a call returned stays the caller own where the callee made it, and one below it does not'
+	let join = freshJoin()
+	if not join.summaryAt(14).free() then panic("deeperStepsNest: a write to the record nest made two below what it returns is not its caller's own")
+	if join.summaryAt(16).free() then panic("deepestStepsNest: a write below the records nest made, which holds its parameter, is free")
+end 'a write to a record two below the record a call returned stays the caller own where the callee made it, and one below it does not'
+
+test 'a write at the deepest depth a reach tells apart reaches every record below it'
+	var masks = noMasks()
+	try masks.set(MaxReachDepth, value: maskBit(0)) otherwise panic("saturated: no deepest depth")
+	if table.itemAt(heldMasks(masks), at: MaxReachDepth) != maskBit(0) then panic("saturated: a load below the deepest depth leaves it")
+	let below = levelAt(Reach.param(0).levels(), depth: MaxReachDepth)
+	if table.itemAt(below.params, at: MaxReachDepth) != maskBit(0) or table.itemAt(below.held().params, at: MaxReachDepth) != maskBit(0) then panic("saturated: the record of a parameter far below is not at the deepest depth")
+end 'a write at the deepest depth a reach tells apart reaches every record below it'
+
+test 'a write to what a call returned from outside is an effect'
+	let join = freshJoin()
+	if join.summaryAt(12).free() then panic("stepsGlobal: a write to the record global returned from outside is free")
+end 'a write to what a call returned from outside is an effect'
+
+// siteCalling is the statement at node 1 that discards the call at node 2 of callee.
+function siteCalling(callee ast.FuncID, subject String) returns ast.DiscardSite
+	return ast.DiscardSite.make(1 as ast.NodeID, call: 2 as ast.NodeID, callee: callee, door: ast.DiscardDoor.statement, offset: 0, subject: subject.clone(), start: 0, linesBegin: 0, linesUntil: 0, alone: false, firstLocal: 0)
+end 'siteCalling'
+
+test 'a discard is judged by the function its lowering called at the call, a call through a table as one, and else by the one its check resolved'
+	var refs = EffectRefs.new()
+	let site = siteCalling(5 as ast.FuncID, subject: "f")
+	var calls = ir.CallRecord.new()
+	calls.called.push(ir.CalledAt.of(3 as ast.NodeID, callee: 9 as ast.FuncID))
+	calls.called.push(ir.CalledAt.of(2 as ast.NodeID, callee: 7 as ast.FuncID))
+	calls.called.push(ir.CalledAt.of(2 as ast.NodeID, callee: 7 as ast.FuncID))
+	let instance = DiscardFact.of(site, calls: calls, ops: LoweredEffectsList.create(0), refs: refs)
+	if instance.callees.count() != 1 or refs.funcs.get(instance.callees.get(0)) != 7 as ast.FuncID or instance.witnessed then panic("instance: not judged by the instance called at the call alone")
+	var through = ir.CallRecord.new()
+	through.witnessed.push(2 as ast.NodeID)
+	let table = DiscardFact.of(site, calls: through, ops: LoweredEffectsList.create(0), refs: refs)
+	if not table.callees.isEmpty() or not table.witnessed then panic("table: a call through an interface value's table is not judged as one")
+	let declared = DiscardFact.of(site, calls: ir.CallRecord.new(), ops: LoweredEffectsList.create(0), refs: refs)
+	if declared.callees.count() != 1 or refs.funcs.get(declared.callees.get(0)) != 5 as ast.FuncID then panic("declared: not judged by the function the check resolved")
+end 'a discard is judged by the function its lowering called at the call, a call through a table as one, and else by the one its check resolved'
+
+// searchSite is the summary of a statement that discards a call of callee: search, which calls its parameter 0; pure; or
+// missing, which no facts give; or of one through an interface value's table where witnessed.
+function searchSite(callee ast.FuncID, witnessed bool) returns Summary
+	var names = ast.StringList.create(0)
+	names.push("search")
+	names.push("pure")
+	names.push("missing")
+	var refs = EffectRefs.new()
+	if refs.funcRef(0 as ast.FuncID) != 0 or refs.funcRef(1 as ast.FuncID) != 1 or refs.funcRef(2 as ast.FuncID) != 2 then panic("searchSite: the refs are not numbered in order")
+	var functions = FunctionEffectsList.create(0)
+	var search = FunctionEffects.of(0)
+	search.called.push(0)
+	functions.push(search)
+	functions.push(FunctionEffects.of(1))
+	let site = siteCalling(callee, subject: "search")
+	var calls = ir.CallRecord.new()
+	if witnessed then calls.witnessed.push(2 as ast.NodeID)
+	var discards = DiscardFacts.create(0)
+	discards.push(DiscardFact.of(site, calls: calls, ops: LoweredEffectsList.create(0), refs: refs))
+	let facts = ModuleEffects.make(0 as diag.ModuleID, funcNames: names, typeNames: ast.StringList.create(0), functions: functions, builtins: LoweredEffectsList.create(0), discards: discards)
+	var modules = ModuleEffectsList.create(0)
+	modules.push(freeze(facts))
+	let join = EffectJoin.of(modules)
+	let held = modules.get(0)
+	return join.siteSummary(held, site: try held.discards.get(0) otherwise panic("searchSite: no site"))
+end 'searchSite'
+
+test 'a discarded call is judged by its callee own summary, one no facts give by none, and a call through a table as an effect'
+	let search = searchSite(0 as ast.FuncID, witnessed: false)
+	if search.free() or not search.impure() then panic("search: a callee that calls its parameter is free, whatever the site binds it to")
+	if not searchSite(1 as ast.FuncID, witnessed: false).free() then panic("pure: a callee with no effect is not free")
+	let missing = searchSite(2 as ast.FuncID, witnessed: false)
+	if missing.free() or missing.impure() then panic("missing: a callee that no facts give has a verdict")
+	let table = searchSite(2 as ast.FuncID, witnessed: true)
+	if table.free() or not table.impure() then panic("table: a call through an interface value's table is not an effect")
+end 'a discarded call is judged by its callee own summary, one no facts give by none, and a call through a table as an effect'

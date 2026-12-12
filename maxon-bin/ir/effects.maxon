@@ -1,0 +1,475 @@
+// OpEffect is what an operation does that the lint tier's effect facts read (opt.functionEffects, and the record of a built-in's
+// lowering, recordedIntrinsic): an effect of its own, or what decides whether it has one: the place it writes, the function it
+// calls or the type it drops.
+export enum OpEffect
+	// none reads, computes or makes a value that only the function holds.
+	none
+	// slot writes or empties a slot of the function's own frame.
+	slot
+	// place writes the memory that its address operand reaches (writtenPlace).
+	place
+	// operands is a runtime entry that writes only what its operands reach (RtEffects.operands).
+	operands
+	// aborts is a runtime entry that stops the program and does nothing else, which is no effect but may end the call.
+	aborts
+	// call calls a function by name.
+	call
+	// callValue calls the closure that is the first of its arguments.
+	callValue
+	// drop runs the drop of its value's type (droppedType); a drop at an address also empties that place.
+	drop
+	// effect changes or observes what is outside the function: a runtime entry that may, an import or a system call, a call
+	// through an interface's witness, raw memory, an atomic, work of another green thread, or code the IR does not show.
+	effect
+end 'OpEffect'
+
+// opEffectOf is what the instruction x does that the effect facts read.
+export function opEffectOf(x Instr) returns OpEffect
+	return match x.op 'op'
+		opNone gives panic("ir: an instruction with no operation")
+		opConst or
+		opStr or
+		opDatum or
+		opLoadSlot or
+		opSlotAddr or
+		opLoadParam or
+		opLazyArg or
+		opLoadField or
+		opFieldAddr or
+		opLoadAt or
+		opLoadByteAt or
+		opLoadGlobal or
+		opGlobalAddr or
+		opCodeAddress or
+		opBodyAddress or
+		opBin or
+		opCmp or
+		opFBin or
+		opFCmp or
+		opFUnary or
+		opIntToFloat or
+		opFloatToInt or
+		opNeg or
+		opComplement or
+		opNot or
+		opTrailingZeros or
+		opByteSwap or
+		opRotateLeft or
+		opCarry or
+		opRotateLeft32 or
+		opGuard or
+		opLength or
+		opBounds or
+		opElemAddr or
+		opElemLoad or
+		opLoadByte or
+		opLoadWord or
+		opVecLoad or
+		opVecZero or
+		opVecFromWords or
+		opVecConst or
+		opVecWord or
+		opVecMatchMask or
+		opVecBin or
+		opVecShift or
+		opVecShuffleDwords or
+		opVecAlignBytes or
+		opVecBlendWords or
+		opVecBlendDwords or
+		opVecHalves or
+		opVecPermute128 or
+		opVecAes or
+		opVecAesInvMix or
+		opVecAesArm or
+		opVecAesMix or
+		opVecClmul or
+		opVecSha or
+		opVecSha1Rounds4 or
+		opCpuid or
+		opXgetbv or
+		opBuffer or
+		opElemAt or
+		opElemAddrAt or
+		opByteAt or
+		opStrPtr or
+		opStrBytes or
+		opStrWord or
+		opStrMake or
+		opStrNiche or
+		opIsStrNiche or
+		opAlloc or
+		opClosure or
+		opFuncValue or
+		opBox or
+		opFrameArea or
+		opIsType or
+		opCopy gives OpEffect.none
+		opStoreSlot or
+		opMoveSlot or
+		opFrameBox or
+		opFrameWipe gives OpEffect.slot
+		opStoreField or
+		opStoreAt or
+		opStoreByteAt or
+		opVecStore or
+		opMoveAt gives OpEffect.place
+		opCall gives OpEffect.call
+		opCallValue gives OpEffect.callValue
+		opCallRuntime gives runtimeEffect(callRuntimeSymbol(x))
+		opDrop or
+		opDropSlot or
+		opDropAt gives OpEffect.drop
+		opLazyRead or
+		opLazyRelease or
+		opLoadRaw or
+		opStoreRaw or
+		opLoadAcquire or
+		opStoreRelease or
+		opCallImport or
+		opSyscall or
+		opExitProcess or
+		opAtomicAdd or
+		opAtomicExchange or
+		opCompareExchange or
+		opSpinPause or
+		opCalleeStackDepth or
+		opThreadContext or
+		opCallCode or
+		opCallHost or
+		opWhen or
+		opAsync or
+		opCallWitness gives OpEffect.effect
+	end 'op'
+end 'opEffectOf'
+
+// runtimeEffect is what a call of the runtime entry symbol does, as its row of the entries' table says.
+function runtimeEffect(symbol Rt) returns OpEffect
+	return match rtEffects(symbol) 'effects'
+		pure gives OpEffect.none
+		first or
+		operands gives OpEffect.operands
+		aborts gives OpEffect.aborts
+		other gives OpEffect.effect
+	end 'effects'
+end 'runtimeEffect'
+
+// writtenPlace is the address whose memory x, an instruction that writes a place (OpEffect.place) or drops one, writes.
+export function writtenPlace(x Instr) returns Reg
+	if x.op == Opcode.opStoreField then return storeFieldObj(x)
+	if x.op == Opcode.opStoreAt then return storeAtAddr(x)
+	if x.op == Opcode.opStoreByteAt then return storeByteAtAddr(x)
+	if x.op == Opcode.opVecStore then return vecStoreAddr(x)
+	if x.op == Opcode.opMoveAt then return moveAtAddr(x)
+	if x.op == Opcode.opDropAt then return dropAtAddr(x)
+	panic("ir: {opcodeName(x.op)} writes no place")
+end 'writtenPlace'
+
+// droppedType is the type whose drop x, a drop (OpEffect.drop), runs.
+export function droppedType(f IrFunction, x Instr) returns ast.TypeID
+	if x.op == Opcode.opDrop then return dropTy(f, x: x)
+	if x.op == Opcode.opDropSlot then return dropSlotTy(f, x: x)
+	if x.op == Opcode.opDropAt then return dropAtTy(f, x: x)
+	panic("ir: {opcodeName(x.op)} drops nothing")
+end 'droppedType'
+
+// makesOwn is whether x gives a value that only the function holds: a new box, a copy, a closure, a function value or an
+// address in its own frame, which a write through it changes nothing outside the function.
+export function makesOwn(x Instr) returns bool
+	return x.op == Opcode.opAlloc or x.op == Opcode.opBox or x.op == Opcode.opCopy or x.op == Opcode.opClosure or x.op == Opcode.opFuncValue or x.op == Opcode.opSlotAddr or x.op == Opcode.opFrameBox or x.op == Opcode.opFrameArea
+end 'makesOwn'
+
+// derivedFrom is the register whose box or address x, an instruction that gives an address or a value held in memory, reads its
+// value from, or noReg for any other instruction: a write through what it gives writes what that register reaches.
+export function derivedFrom(x Instr) returns Reg
+	if x.op == Opcode.opFieldAddr then return fieldAddrObj(x)
+	if x.op == Opcode.opLoadField then return loadFieldObj(x)
+	if x.op == Opcode.opLoadAt then return loadAtAddr(x)
+	if x.op == Opcode.opElemAddr then return elemAddrArr(x)
+	if x.op == Opcode.opElemLoad then return elemLoadArr(x)
+	if x.op == Opcode.opElemAddrAt then return elemAddrAtData(x)
+	if x.op == Opcode.opBuffer then return bufferSrc(x)
+	if x.op == Opcode.opMoveAt then return moveAtAddr(x)
+	return noReg
+end 'derivedFrom'
+
+// LoweredOps is what the lowering of one call of a built-in, or of one statement that takes none of a call's result
+// (ast.DiscardSite), emitted, recorded in a compile that checks the lint tier, which judges a discarded result of a built-in,
+// and whether such a statement may be deleted, by this: whether any instruction of it has an effect, whether one may stop the
+// program or leave the function (fails), and the functions and the drops of types it runs, which the effect facts' join
+// judges. A built-in that lowers its own operands (ownsOperands) records theirs too.
+export type LoweredOps
+	export var node as ast.NodeID
+	export var effect as bool
+	export var fails as bool
+	export var callees as ast.FuncIDList
+	export var drops as ast.TypeIDList
+
+	export static function make(node ast.NodeID) returns LoweredOps
+		return LoweredOps{node: node, effect: false, fails: false, callees: ast.FuncIDList.create(0), drops: ast.TypeIDList.create(0)}
+	end 'make'
+end 'LoweredOps'
+
+export typealias LoweredOpsList = Array with LoweredOps
+
+// CalledAt is the function that the lowering of a call of a declared function at node called: the instance, where the call
+// names a generic one, which its check records the declaration of (ast.CallInfo.fn).
+export type CalledAt
+	export var node as ast.NodeID
+	export var callee as ast.FuncID
+
+	export static function of(node ast.NodeID, callee ast.FuncID) returns CalledAt
+		return CalledAt{node: node, callee: callee}
+	end 'of'
+end 'CalledAt'
+
+export typealias CalledAts = Array with CalledAt
+
+// NumberRegs are the registers of a function its lowering made, by the function's declaration and name, that hold a number,
+// which holds no address of memory.
+export type NumberRegs
+	export var decl as ast.FuncID
+	export var name as String
+	export var regs as RegList
+
+	export static function make(decl ast.FuncID, consumes name String, consumes regs RegList) returns NumberRegs
+		return NumberRegs{decl: decl, name: name, regs: regs}
+	end 'make'
+end 'NumberRegs'
+
+export typealias NumberRegsList = Array with NumberRegs
+
+// CallRecord is what the lowering of a module made of its calls, in a compile that checks the lint tier: the record of each
+// call of a built-in (recordedIntrinsic) and of each statement that takes none of a call's result (recordsStatement), the
+// function each call of a declared one called (noteCalled), the closures' bodies' among them, the calls made through an
+// interface value's table (witnessed, noteWitnessed), and the registers of each function that hold a number (noteNumber).
+export type CallRecord
+	export var builtins as LoweredOpsList
+	export var statements as LoweredOpsList
+	export var called as CalledAts
+	export var witnessed as ast.NodeIDList
+	export var numbers as NumberRegsList
+
+	export static function new() returns CallRecord
+		return CallRecord{builtins: LoweredOpsList.create(0), statements: LoweredOpsList.create(0), called: CalledAts.create(0), witnessed: ast.NodeIDList.create(0), numbers: NumberRegsList.create(0)}
+	end 'new'
+
+	// numbersOf are the registers of f that hold a number: those that every lowering of a function of f's declaration and name
+	// recorded, as two bodies may share both, and none where no lowering recorded f.
+	export function numbersOf(f IrFunction) returns RegList
+		var found = RegList.create(0)
+		var seen = false
+		for entry in numbers 'entries'
+			if entry.decl != f.decl or entry.name != f.name then continue 'entries'
+			if seen 'again'
+				var kept = RegList.create(0)
+				for r in found 'found'
+					if entry.regs.contains(r) then kept.push(r)
+				end 'found'
+				found = kept
+			end 'again' else 'first'
+				found = entry.regs.clone()
+				seen = true
+			end 'first'
+		end 'entries'
+		return found
+	end 'numbersOf'
+end 'CallRecord'
+
+// recordsOwn is whether the lowering records what it emits at a node (CallRecord): where the module's lowering records its
+// calls (InstanceSet.recordsCalls) and the body it lowers is of the module that ms holds. A generic body of another module that
+// this one lowers holds that module's nodes, which are no nodes of this one, and whose discards that module's facts hold.
+function recordsOwn(l Lowerer, ms ast.ModuleState) returns bool
+	return l.instances.recordsCalls and l.mi == ast.modIndex(ms.module)
+end 'recordsOwn'
+
+// noteCalled records, where the lowering records it (recordsOwn), that the call at node called callee.
+export function noteCalled(mutates l Lowerer, ms ast.ModuleState, node ast.NodeID, callee ast.FuncID)
+	if recordsOwn(l, ms: ms) then l.instances.calls.called.push(CalledAt.of(node, callee: callee))
+end 'noteCalled'
+
+// noteWitnessed records, where the lowering records it (recordsOwn), that the call at node went through an interface value's
+// table.
+export function noteWitnessed(mutates l Lowerer, ms ast.ModuleState, node ast.NodeID)
+	if recordsOwn(l, ms: ms) then l.instances.calls.witnessed.push(node)
+end 'noteWitnessed'
+
+// noteNumber notes that v, which the lowering of the expression e of the type t as applied gave, holds a number: a word of its
+// own, neither boxed as an interface value nor lent through an owner's handle. Outside the runtime's source no number is an
+// address: the raw built-ins that make one are the runtime's alone.
+function noteNumber(mutates l Lowerer, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, v Reg)
+	if v == noReg or ast.isRuntimeModule(p, modID: l.module) or regKind(l, v: v) != IrKind.kindScalar then return
+	if ast.boxedTo(p.typingAt(l.mi), node: e) != ast.noType or p.typingAt(l.mi).ownerHandles.has(e as Count) then return
+	if holdsNumber(ast.typeKind(ms.types, reads: p.types, t: t)) and not l.numbers.contains(v) then l.numbers.push(v)
+end 'noteNumber'
+
+// recordNumbers records in instances, where the module's lowering records its calls, numbers, the registers of f that its
+// lowering noted hold a number.
+function recordNumbers(mutates instances InstanceSet, consumes numbers RegList, f IrFunction)
+	if instances.recordsCalls then instances.calls.numbers.push(NumberRegs.make(f.decl, name: f.name.clone(), regs: numbers))
+end 'recordNumbers'
+
+// holdsNumber is whether a value of a type of the kind k is a number, a truth value or a case of an enum: words that are no
+// address of memory.
+function holdsNumber(k ast.TypeKind) returns bool
+	return match k 'kind'
+		primBool or
+		primVoid or
+		primNever or
+		intRange or
+		constInt or
+		floatRange or
+		constFloat or
+		enumTy gives true
+		invalid or
+		primString or
+		primCharacter or
+		primCString or
+		record or
+		unionTy or
+		builtinArray or
+		builtinSlotKey or
+		builtinLogSink or
+		builtinVector128 or
+		builtinVector256 or
+		builtinFrozen or
+		builtinCursor or
+		builtinView or
+		builtinGroups or
+		builtinPromise or
+		builtinReply or
+		builtinService or
+		builtinOwner or
+		typeParam or
+		interfaceTy or
+		funcTy gives false
+	end 'kind'
+end 'holdsNumber'
+
+// recordedIntrinsic is intrinsicCall, which every call of a built-in is lowered by, and, where the lowering records it
+// (recordsOwn), the record of the instructions it emitted (LoweredOps).
+export function recordedIntrinsic(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, op ast.Intrinsic, c CallSite, recv Reg, args RegList) returns Reg
+	if not recordsOwn(l, ms: ms) then return intrinsicCall(l, p: p, ms: ms, op: op, c: c, recv: recv, args: args)
+	let mark = EmitMark.of(l)
+	let result = intrinsicCall(l, p: p, ms: ms, op: op, c: c, recv: recv, args: args)
+	l.instances.calls.builtins.push(loweredSince(l, node: c.node, mark: mark))
+	return result
+end 'recordedIntrinsic'
+
+// recordsStatement is whether the lowering of the statement s records what it emits (LoweredOps): where the lowering records it
+// (recordsOwn) and s takes none of a call's result.
+function recordsStatement(l Lowerer, ms ast.ModuleState, s ast.NodeID) returns bool
+	return recordsOwn(l, ms: ms) and l.instances.discarding.has(s as Count)
+end 'recordsStatement'
+
+// EmitMark is where a lowering stood before it emitted what a LoweredOps records: how many instructions and blocks its function
+// had, the first of its slots that only what it emits writes, and the block it emitted into.
+type EmitMark
+	var instrs as Count
+	var blocks as Count
+	var slots as Count
+	var cur as BlockID
+
+	static function of(l Lowerer) returns EmitMark
+		return EmitMark{instrs: l.b.instrs.count(), blocks: l.b.terms.count(), slots: l.b.f.slots.count(), cur: l.cur}
+	end 'of'
+
+	// ofStatement is the mark of a statement whose first local holds the slot firstLocal (ast.DiscardSite.firstLocal). Every
+	// local's slot is made before the body is lowered, so the slots that the statement alone writes begin at its first local's.
+	static function ofStatement(l Lowerer, firstLocal Count) returns EmitMark
+		return EmitMark{instrs: l.b.instrs.count(), blocks: l.b.terms.count(), slots: firstLocal, cur: l.cur}
+	end 'ofStatement'
+end 'EmitMark'
+
+// loweredStatement is the record of the statement node, lowered since mark (EmitMark.ofStatement), with the drop of each local
+// it declares that the block around it owns: a statement deleted takes those with it.
+function loweredStatement(l Lowerer, node ast.NodeID, mark EmitMark) returns LoweredOps
+	var record = loweredSince(l, node: node, mark: mark)
+	for i in 0 upto l.scopes.count() 'scopes'
+		for drop in l.scopeAt(i).drops 'drops'
+			if drop.inSlot and drop.slot >= mark.slots then record.drops.push(drop.ty)
+		end 'drops'
+	end 'scopes'
+	return record
+end 'loweredStatement'
+
+// loweredSince is the record of what l emitted for node since mark. A slot made before mark holds what outlives the emitted
+// code, so a write to it is an effect; a block that the emitted code ended with a return, a throw or a trap leaves the
+// function or stops the program, which fails.
+function loweredSince(l Lowerer, node ast.NodeID, mark EmitMark) returns LoweredOps
+	var record = LoweredOps.make(node)
+	var own = RegList.create(0)
+	for k in mark.instrs upto l.b.instrs.count() 'emitted'
+		let x = l.b.instrs.get(k).clone()
+		noteEmitted(record, f: l.b.f, x: x, own: own, slots: mark.slots)
+		if x.dst != noReg and givesOwn(l.b.f, x: x, own: own) then own.push(x.dst)
+	end 'emitted'
+	if leavesBlock(l.b, block: mark.cur) then record.fails = true
+	for k in mark.blocks upto l.b.terms.count() 'blocks'
+		if leavesBlock(l.b, block: blockOf(k)) then record.fails = true
+	end 'blocks'
+	return record
+end 'loweredSince'
+
+// leavesBlock is whether b ended block with a return, a throw or a trap.
+function leavesBlock(b Builder, block BlockID) returns bool
+	return match (try b.terms.get(blockIndex(block)) otherwise panic("terms: index out of range")).kind 'kind'
+		termRet or
+		termThrow or
+		termTrap gives true
+		termNone or
+		termJump or
+		termBranch or
+		termSwitch gives false
+	end 'kind'
+end 'leavesBlock'
+
+// noteEmitted adds to record what x, an instruction emitted in f, does; own are the registers that hold what the emitted code
+// made itself, and slots how many slots f had before it.
+function noteEmitted(mutates record LoweredOps, f IrFunction, x Instr, own RegList, slots Count)
+	let effect = opEffectOf(x)
+	if instrCanFail(x) or effect == OpEffect.aborts then record.fails = true
+	if effect == OpEffect.call then record.callees.push(callCallee(f, x: x))
+	if effect == OpEffect.drop then record.drops.push(droppedType(f, x: x))
+	let writesPlace = effect == OpEffect.place or x.op == Opcode.opDropAt
+	if writesPlace and not own.contains(writtenPlace(x)) then record.effect = true
+	if effect == OpEffect.operands and not allOwn(writtenArgs(f, x: x), own: own) then record.effect = true
+	if effect == OpEffect.slot and instrNamesSlot(x) and instrSlot(x) < slots then record.effect = true
+	if effect == OpEffect.callValue or effect == OpEffect.effect then record.effect = true
+end 'noteEmitted'
+
+// givesOwn is whether x, an instruction of a built-in's lowering in f, gives what only the lowering holds, own being the
+// registers that do: what it made, a constant, an address into or a load out of what it made, or a value that an
+// instruction with no effect computes from such registers alone.
+function givesOwn(f IrFunction, x Instr, own RegList) returns bool
+	if makesOwn(x) or x.op == Opcode.opConst then return true
+	if derivedFrom(x) != noReg and own.contains(derivedFrom(x)) then return true
+	if opEffectOf(x) != OpEffect.none then return false
+	var reads = RegList.create(0)
+	instrReads(f, x: x, out: reads)
+	return not reads.isEmpty() and readsOnly(f, x: x, own: own)
+end 'givesOwn'
+
+// readsOnly is whether every register x, an instruction of f, reads is one of own.
+function readsOnly(f IrFunction, x Instr, own RegList) returns bool
+	var reads = RegList.create(0)
+	instrReads(f, x: x, out: reads)
+	return allOwn(reads, own: own)
+end 'readsOnly'
+
+function allOwn(regs RegList, own RegList) returns bool
+	for r in regs 'regs'
+		if not own.contains(r) then return false
+	end 'regs'
+	return true
+end 'allOwn'
+
+// writtenArgs are the arguments of x, a call of a runtime entry that writes its operands (OpEffect.operands), whose reach it
+// writes: its first alone where its entry says so (RtEffects.first), and else every one.
+export function writtenArgs(f IrFunction, x Instr) returns RegList
+	var args = RegList.create(0)
+	let count = 1 as Count if rtEffects(callRuntimeSymbol(x)) == RtEffects.first else callRuntimeArgsCount(x)
+	for i in callRuntimeArgsStart(x) upto (try callRuntimeArgsStart(x) + count otherwise panic("ir: arguments past memory")) 'args'
+		args.push(f.argAt(i))
+	end 'args'
+	return args
+end 'writtenArgs'

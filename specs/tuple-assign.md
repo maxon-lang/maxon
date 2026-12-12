@@ -111,7 +111,6 @@ end 'main'
 ```
 
 <!-- test: tuple-assign-discard-all -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

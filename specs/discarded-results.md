@@ -84,13 +84,13 @@ The variable name `_` is a special discard identifier. It does not create a bind
 ## Tests
 
 <!-- test: pure-function-discarded -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
@@ -103,13 +103,13 @@ error E3064: specs/discarded-results/pure-function-discarded.maxon:10:2: result 
 ```
 
 <!-- test: pure-function-let-discard -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
 function double(x Integer) returns Integer
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
@@ -122,7 +122,6 @@ error E3064: specs/discarded-results/pure-function-let-discard.maxon:10:2: resul
 ```
 
 <!-- test: pure-method-underscore-discard -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 A pure STDLIB method is under the same rule as a pure declaration: `_ =` does not license a discard of a
 result nobody reads.
 ```maxon
@@ -137,7 +136,6 @@ error E3064: specs/discarded-results/pure-method-underscore-discard.maxon:4:2: r
 ```
 
 <!-- test: fixed-array-create-discard -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 Creating a `FixedArray` is a pure call, as creating an `Array` is: nothing is written but the record the call
 returns, so `_ =` does not license discarding it.
@@ -156,7 +154,6 @@ error E3064: specs/discarded-results/fixed-array-create-discard.maxon:6:2: resul
 ```
 
 <!-- test: fixed-array-static-factory-discard -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 A static that returns `Self{}` of a `FixedArray` is pure for the same reason.
 ```maxon
@@ -166,7 +163,7 @@ typealias Vec3 = FixedArray with 3 Int
 
 extension FixedArray
 	static function makeOf(extra Int) returns Self
-		if (countof(Self) as Int) + extra == 0 'never'
+		if (try (countof(Self) as Int) + extra otherwise panic("out of range")) == 0 'never'
 			panic("never")
 		end 'never'
 		return Self{}
@@ -201,14 +198,13 @@ end 'main'
 ```
 
 <!-- test: impure-function-discarded -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
 
 function incrementAndGet(mutates counter Integer) returns Integer
-	counter = counter + 1
+	counter = try counter + 1 otherwise panic("out of range")
 	return counter
 end 'incrementAndGet'
 
@@ -223,7 +219,7 @@ error E3065: specs/discarded-results/impure-function-discarded.maxon:12:2: resul
 ```
 
 <!-- test: impure-method-statement-discarded -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
+<!-- positions: moved -->
 A method that writes `self` is IMPURE, so its result may not fall off a statement: E3065, the same
 cure as a free function.
 
@@ -240,8 +236,8 @@ type Counter
 		return Self{n: 0}
 	end 'create'
 
-	function bump() returns Integer
-		self.n = self.n + 1
+	function bump(mutates self) returns Integer
+		self.n = try self.n + 1 otherwise panic("out of range")
 		return self.n
 	end 'bump'
 end 'Counter'
@@ -249,7 +245,7 @@ end 'Counter'
 function main() returns ExitCode
 	var c = Counter.create()
 	c.bump()
-	return c.n as ExitCode
+	return try c.n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -265,7 +261,7 @@ correctly from one that does not. `impure-function-discarded` is the plain call,
 `impure-static-member-statement-discarded` below is the static call.
 
 <!-- test: impure-field-chain-statement-discarded -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -276,8 +272,8 @@ type Inner
 		return Self{n: 0}
 	end 'create'
 
-	function bump() returns Integer
-		self.n = self.n + 1
+	function bump(mutates self) returns Integer
+		self.n = try self.n + 1 otherwise panic("out of range")
 		return self.n
 	end 'bump'
 end 'Inner'
@@ -301,7 +297,6 @@ error E3065: specs/discarded-results/impure-field-chain-statement-discarded.maxo
 ```
 
 <!-- test: impure-static-member-statement-discarded -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 ⭐⭐ **A STATIC CALLED ON A LINE OF ITS OWN.** `Clock.tick()` is a statement, not
 `E2015: Unsupported: identifier statement` — the compiler lowers the same shape one line up in expression
@@ -314,7 +309,7 @@ typealias Integer = int(i64.min to i64.max)
 
 type Clock
 	static function tick(mutates ticks Integer) returns Integer
-		ticks = ticks + 1
+		ticks = try ticks + 1 otherwise panic("out of range")
 		return ticks
 	end 'tick'
 end 'Clock'
@@ -322,7 +317,7 @@ end 'Clock'
 function main() returns ExitCode
 	var ticks = 0 as Integer
 	Clock.tick(ticks)
-	return ticks as ExitCode
+	return try ticks as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -330,7 +325,6 @@ error E3065: specs/discarded-results/impure-static-member-statement-discarded.ma
 ```
 
 <!-- test: pure-static-member-statement-discarded -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The PURE half of the same door, and the half that says the verdict is the discard rule's rather than the
 statement door's: a static with nothing to do but compute is E3064, which admits no `_ =` opt-out at all.
 Without it the door would be provable only in its impure direction.
@@ -528,7 +522,6 @@ end 'main'
 ```
 
 <!-- test: tuple-all-discard-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 
 typealias Small = int(0 to 100)
@@ -547,7 +540,6 @@ error E3064: specs/discarded-results/tuple-all-discard-pure.maxon:10:2: result o
 ```
 
 <!-- test: math-intrinsic-discarded -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ⭐ **A MATH INTRINSIC DISCARDED IN STATEMENT POSITION IS E3064, AND IT NEEDS NO PURITY ANALYSIS TO SAY SO.**
 `round`, `floor`, `ceil`, `sqrt`, `abs`, `trunc`, `min` and `max` are compiler-owned: each IS a machine
 instruction over its arguments, reading no memory and writing none. A statement that takes none of the
@@ -565,7 +557,7 @@ error E3064: specs/discarded-results/math-intrinsic-discarded.maxon:3:2: result 
 ```
 
 <!-- test: transitive-impure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
+<!-- positions: moved -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -576,7 +568,7 @@ end 'printValue'
 
 function computeAndPrint(x Integer) returns Integer
 	printValue(x)
-	return x * 2
+	return try x * 2 otherwise panic("out of range")
 end 'computeAndPrint'
 
 function main() returns ExitCode
@@ -589,7 +581,6 @@ error E3065: specs/discarded-results/transitive-impure.maxon:15:2: result of 'co
 ```
 
 <!-- test: try-pure-let-discard -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 
 typealias Integer = int(i64.min to i64.max)
@@ -707,7 +698,6 @@ symbol — so the discarded-result site names `__managed_first` where the author
 rule is the same one door over and the SUBJECT is the member, never the symbol.
 
 <!-- test: pure-array-read-underscore-discard -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -717,7 +707,7 @@ typealias TallyArray = Array with Tally
 function main() returns ExitCode
 	var arr = TallyArray.create(0)
 	arr.push(1)
-	_ = try arr.first() otherwise 0
+	_ = arr.first()
 	return 0
 end 'main'
 ```
@@ -753,7 +743,6 @@ the members that can fill the slot — so a probe that only reads the table is p
 license dropping its answer.
 
 <!-- test: map-get-underscore-discard -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -772,7 +761,6 @@ error E3064: specs/discarded-results/map-get-underscore-discard.maxon:8:2: resul
 ```
 
 <!-- test: set-contains-underscore-discard -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -819,7 +807,6 @@ so a pure callee reached that way is refused there too. The diagnostic anchors o
 than on the receiver (at `arr.count()`, `b.ops.count()` and `utils.twice(4)` alike).
 
 <!-- test: method-call-statement-discarded -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 ```maxon
 typealias Tally = int(0 to u64.max)
@@ -1037,7 +1024,6 @@ end 'main'
 ```
 
 <!-- test: error.pure-throwing-call-statement-in-a-test-body -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 A bare call to a pure throwing function, written as a statement in a `test` body, takes the test's implied
 handler and still discards the value it produced. The discard is refused exactly as it is outside a test.
 ```maxon
@@ -1069,7 +1055,7 @@ error E3064: specs/discarded-results/error.pure-throwing-call-statement-in-a-tes
 ```
 
 <!-- test: try-pure-propagating-discard -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
+<!-- positions: moved -->
 The propagating twin of `try-pure-let-discard`: `_ = try parseNum("abc")` with no `otherwise`, inside a
 function that throws the same error, still discards a pure result.
 ```maxon
@@ -1094,7 +1080,7 @@ end 'check'
 
 function main() returns ExitCode
 	let n = try check() otherwise 1
-	return n as ExitCode
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -1102,7 +1088,6 @@ error E3064: specs/discarded-results/try-pure-propagating-discard.maxon:17:2: re
 ```
 
 <!-- test: try-block-pure-discard -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 The try-block twin: a pure throwing call routed to a block-form `try`'s handler and discarded with `_ =`.
 ```maxon
@@ -1136,7 +1121,7 @@ error E3064: specs/discarded-results/try-block-pure-discard.maxon:18:3: result o
 ```
 
 <!-- test: error.try-otherwise-return-underscore-discard-of-a-pure-function -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
+<!-- positions: moved -->
 A pure throwing function whose result is discarded is refused in every form the discard can take. A
 fallback that leaves the function (`otherwise return`, `otherwise panic(…)`) hands the value back from a
 block the failing arm never rejoins, but the call was still made for nothing but its result.
@@ -1151,7 +1136,7 @@ function find(key Integer) returns Integer throws LookupError
 	if key < 0 'missing'
 		throw LookupError.notFound
 	end 'missing'
-	return key + 1
+	return try key + 1 otherwise panic("out of range")
 end 'find'
 
 function check(key Integer) returns bool
@@ -1171,7 +1156,7 @@ error E3064: specs/discarded-results/error.try-otherwise-return-underscore-disca
 ```
 
 <!-- test: error.try-otherwise-return-underscore-discard-of-a-pure-method -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
+<!-- positions: moved -->
 A pure throwing function whose result is discarded is refused in every form the discard can take. A
 fallback that leaves the function (`otherwise return`, `otherwise panic(…)`) hands the value back from a
 block the failing arm never rejoins, but the call was still made for nothing but its result.
@@ -1193,7 +1178,7 @@ type Registry
 		if key < 0 'missing'
 			throw LookupError.notFound
 		end 'missing'
-		return key + self.base
+		return try key + self.base otherwise panic("out of range")
 	end 'lookup'
 end 'Registry'
 
@@ -1201,7 +1186,7 @@ type Holder
 	var registry as Registry
 
 	static function create(registry Registry) returns Holder
-		return Holder{registry: registry}
+		return Holder{registry: registry.clone()}
 	end 'create'
 
 	function has(key Integer) returns bool
@@ -1223,7 +1208,7 @@ error E3064: specs/discarded-results/error.try-otherwise-return-underscore-disca
 ```
 
 <!-- test: error.try-otherwise-panic-underscore-discard-of-a-pure-function -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
+<!-- positions: moved -->
 A pure throwing function whose result is discarded is refused in every form the discard can take. A
 fallback that leaves the function (`otherwise return`, `otherwise panic(…)`) hands the value back from a
 block the failing arm never rejoins, but the call was still made for nothing but its result.
@@ -1238,7 +1223,7 @@ function find(key Integer) returns Integer throws LookupError
 	if key < 0 'missing'
 		throw LookupError.notFound
 	end 'missing'
-	return key + 1
+	return try key + 1 otherwise panic("out of range")
 end 'find'
 
 function main() returns ExitCode
@@ -1318,7 +1303,6 @@ error E3064: specs/discarded-results/error.pure-map-lookup-discarded-while-anoth
 ```
 
 <!-- test: error.filepath-keyed-map-lookup-discarded-is-refused-on-every-target -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 A lookup in a `Map` keyed by `FilePath` is pure on every target. On Windows a `FilePath` compares in its lower-cased
 spelling, which `toLower` builds in a string the call created itself, so the verdict must not turn on the host.
@@ -1357,7 +1341,6 @@ error E3064: specs/discarded-results/error.filepath-keyed-map-lookup-discarded-i
 ```
 
 <!-- test: error.lowering-a-string-is-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 `toLower` writes only into the string it builds, so discarding its result is refused whatever the host.
 ```maxon
 function lowered(text String) returns String
@@ -1374,7 +1357,6 @@ error E3064: specs/discarded-results/error.lowering-a-string-is-pure.maxon:7:2: 
 ```
 
 <!-- test: error.a-builder-writing-only-its-own-array-is-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 A function that fills an array it created and returns it has no effect beyond its result.
 ```maxon
@@ -1385,7 +1367,7 @@ typealias IntArray = Array with Integer
 function squares(count Integer) returns IntArray
 	var out = IntArray.create(0)
 	for i in 0 upto count 'each'
-		out.push(i * i)
+		out.push(try i * i otherwise panic("out of range"))
 	end 'each'
 	return out
 end 'squares'
@@ -1400,7 +1382,7 @@ error E3064: specs/discarded-results/error.a-builder-writing-only-its-own-array-
 ```
 
 <!-- test: error.a-method-writing-its-receiver-is-pure-when-the-receiver-is-the-callers-own -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
+<!-- positions: moved -->
 A method that writes its receiver is an effect to a caller that was handed the receiver, and none to a caller that created it.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1412,8 +1394,8 @@ type Counter
 		return Counter{total: 0}
 	end 'create'
 
-	function bump() returns Integer
-		self.total = self.total + 1
+	function bump(mutates self) returns Integer
+		self.total = try self.total + 1 otherwise panic("out of range")
 		return self.total
 	end 'bump'
 end 'Counter'
@@ -1460,14 +1442,13 @@ end 'main'
 ```
 
 <!-- test: error.a-function-writing-an-array-it-was-handed-is-impure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
 typealias IntArray = Array with Integer
 
-function fill(target IntArray, count Integer) returns Integer
+function fill(mutates target IntArray, count Integer) returns Integer
 	for i in 0 upto count 'each'
 		target.push(i)
 	end 'each'
@@ -1529,7 +1510,6 @@ end 'main'
 ```
 
 <!-- test: error.a-search-over-a-pure-closure-literal-is-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 A call through a closure whose identity is known where it is written is judged by the closure's own body.
 ```maxon
@@ -1571,7 +1551,6 @@ error E3064: specs/discarded-results/error.a-search-over-a-pure-closure-literal-
 ```
 
 <!-- test: error.a-search-over-a-named-function-is-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 A named function passed as the predicate is as known as a closure literal.
 ```maxon
@@ -1812,7 +1791,6 @@ end 'main'
 ```
 
 <!-- test: error.a-closure-handed-down-through-two-helpers-is-still-known -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 A closure literal passed to a helper that forwards it to the search is judged by its own body at the end of the chain.
 The helper's own discard is left alone, because on its own the forwarded predicate is not known.
@@ -1903,7 +1881,6 @@ end 'main'
 ```
 
 <!-- test: error.a-search-through-a-with-iterator-loop-is-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 The iterator a `withIterator()` loop walks is created by the loop, so moving it is not an effect of the function.
 ```maxon
@@ -1918,7 +1895,7 @@ end 'SearchError'
 function positionOf(values IntArray, wanted Integer) returns Integer throws SearchError
 	for (iter, value) in values.enumerated() 'each'
 		if value == wanted 'hit'
-			return iter as Integer
+			return try iter as Integer otherwise panic("out of range")
 		end 'hit'
 	end 'each'
 	throw SearchError.absent
@@ -2004,7 +1981,6 @@ end 'main'
 ```
 
 <!-- test: error.a-with-iterator-search-stays-pure-beside-an-iterator-that-moves-records-between-its-fields -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 Another iterator type in the program that moves a record between its own fields does not make a search over an array effectful.
 ```maxon
@@ -2032,8 +2008,8 @@ type SwapIter implements Iterator with Integer
 		return self.front.number
 	end 'current'
 
-	function advance() throws IterationError
-		self.front = self.back
+	function advance(mutates self) throws IterationError
+		self.front = self.back.clone()
 		throw IterationError.exhausted
 	end 'advance'
 end 'SwapIter'
@@ -2045,7 +2021,7 @@ end 'SearchError'
 function positionOf(values IntArray, wanted Integer) returns Integer throws SearchError
 	for (iter, value) in values.enumerated() 'each'
 		if value == wanted 'hit'
-			return iter as Integer
+			return try iter as Integer otherwise panic("out of range")
 		end 'hit'
 	end 'each'
 	throw SearchError.absent
@@ -2109,7 +2085,6 @@ error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-list-is-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 The same search through a plain `for ... in` loop.
 ```maxon
@@ -2255,7 +2230,6 @@ error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-fixed-array-is-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 The same search through a plain `for ... in` loop.
 ```maxon
@@ -2406,7 +2380,6 @@ error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-set-is-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 The same search through a plain `for ... in` loop.
 ```maxon
@@ -2552,7 +2525,6 @@ error E3064: specs/discarded-results/error.a-search-through-a-with-iterator-loop
 ```
 
 <!-- test: error.a-search-through-a-for-loop-over-a-map-is-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 The same search through a plain `for (key, value) in` loop.
 ```maxon
@@ -2658,7 +2630,6 @@ end 'main'
 ```
 
 <!-- test: error.a-record-holding-a-cursor-over-an-argument-takes-a-write-to-the-cursor-for-free -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 A write to a cursor the function made is its own, even when the cursor reads an argument.
 ```maxon
@@ -2671,11 +2642,11 @@ type Cursor
 	var position as Integer
 
 	static function over(data IntArray) returns Cursor
-		return Cursor{data: data, position: 0}
+		return Cursor{data: data.clone(), position: 0}
 	end 'over'
 
-	function step()
-		self.position = self.position + 1
+	function step(mutates self)
+		self.position = try self.position + 1 otherwise panic("out of range")
 	end 'step'
 end 'Cursor'
 
@@ -2686,7 +2657,7 @@ type Walker
 		return Walker{cursor: Cursor.over(data)}
 	end 'over'
 
-	function step()
+	function step(mutates self)
 		self.cursor.step()
 	end 'step'
 end 'Walker'
@@ -2820,7 +2791,6 @@ end 'main'
 ```
 
 <!-- test: error.a-record-no-call-handed-a-foreign-record-takes-a-write-through-it-for-free -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 The same program with the argument only read: what is stored below the record is made by the function.
 ```maxon
@@ -2841,8 +2811,8 @@ type Child
 		return Child{box: Box.create(number)}
 	end 'create'
 
-	function bump()
-		self.box.number = self.box.number + 1
+	function bump(mutates self)
+		self.box.number = try self.box.number + 1 otherwise panic("out of range")
 	end 'bump'
 end 'Child'
 
@@ -3454,7 +3424,6 @@ end 'main'
 ```
 
 <!-- test: error.a-static-returning-another-instance-of-its-type-is-judged-on-its-own-body -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 A static of a generic type that returns a different instance than the one it was called on is read without the called instance.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3555,7 +3524,6 @@ end 'main'
 ```
 
 <!-- test: error.a-record-holding-only-what-the-function-made-takes-a-deep-write-for-free -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 A record that holds nothing the function was handed may be written through its fields; one that holds an argument may not.
 ```maxon
@@ -3567,10 +3535,10 @@ type Cursor
 	var data as IntArray
 
 	static function over(data IntArray) returns Cursor
-		return Cursor{data: data}
+		return Cursor{data: data.clone()}
 	end 'over'
 
-	function drop()
+	function drop(mutates self)
 		self.data.clear()
 	end 'drop'
 end 'Cursor'
@@ -3773,7 +3741,6 @@ end 'main'
 ```
 
 <!-- test: error.a-function-that-always-panics-dropped-from-a-statement -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The same call as a bare statement is E3065, with the `_ =` cure.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3827,7 +3794,6 @@ end 'main'
 ```
 
 <!-- test: error.a-wrapper-around-a-function-that-always-panics-dropped-from-a-statement -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The wrapper's bare call is E3065 like the panicking function's own, with the `_ =` cure.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3858,14 +3824,13 @@ error E3065: <fragment>:20:3: result of 'relay' is not used (use '_ = expr' to d
 ```
 
 <!-- test: error.a-function-that-advances-its-own-local-through-a-by-reference-argument-is-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 `firstWordEnd` hands its own local `var at` to a `mutable` parameter and writes nothing it was given, so it is pure and dropping its result is E3064.
 ```maxon
 typealias BytePosition = int(0 to 1000)
 
 function skipSpaces(bytes ByteArray, mutates position BytePosition)
-	while position < bytes.count() as BytePosition 'scan'
+	while position < (try bytes.count() as BytePosition otherwise panic("out of range")) 'scan'
 		let byte = try bytes.get(position as ElementIndex) otherwise return
 		if byte != 32 'notASpace'
 			return
@@ -3892,7 +3857,6 @@ error E3064: <fragment>:25:2: result of pure function 'firstWordEnd' must be use
 ```
 
 <!-- test: error.a-static-of-a-generic-type-that-moves-a-local-cursor-is-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 `Probe.move` is a static of a generic type that seeks the cursor it is handed, and `head` hands it a cursor it created itself, so `head` is pure and dropping its result is E3064.
@@ -3904,7 +3868,7 @@ typealias Counts = Array with Count
 type Probe uses Element
 	typealias Cursor = __ManagedMemoryCursor with Element
 
-	static function move(cursor Cursor, to ElementIndex)
+	static function move(mutates cursor Cursor, to ElementIndex)
 		try cursor.seek(to) otherwise panic("seek")
 	end 'move'
 end 'Probe'
@@ -3929,7 +3893,6 @@ error E3064: <fragment>:24:2: result of pure function 'head' must be used
 ```
 
 <!-- test: error.a-generic-holder-that-moves-its-own-cursor-through-a-static-is-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
 `Walker.rewind` moves the cursor it holds through a static of a generic type, and `first` builds its own `Walker`, so `first` is pure and dropping its result is E3064.
@@ -3941,7 +3904,7 @@ typealias Counts = Array with Count
 type Probe uses Element
 	typealias Cursor = __ManagedMemoryCursor with Element
 
-	static function move(cursor Cursor, to ElementIndex)
+	static function move(mutates cursor Cursor, to ElementIndex)
 		try cursor.seek(to) otherwise panic("seek")
 	end 'move'
 end 'Probe'
@@ -3956,12 +3919,12 @@ type Walker uses Element
 		return Self{cursor: try column.createCursor() otherwise panic("empty")}
 	end 'over'
 
-	function rewind()
+	function rewind(mutates self)
 		Mover.move(cursor, to: 0)
 	end 'rewind'
 
-	function head() returns Element
-		return cursor.current()
+	function head() returns Element where Element implements Copyable
+		return cursor.current().clone()
 	end 'head'
 end 'Walker'
 
@@ -3985,7 +3948,6 @@ error E3064: <fragment>:44:2: result of pure function 'first' must be used
 ```
 
 <!-- test: error.a-static-of-a-generic-type-that-clears-a-local-array-is-pure -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 `Probe.empty` clears the array it is handed, and `head` hands it an array it built itself, so `head` is pure and dropping its result is E3064 although `Probe` is generic and `empty` does not return its own instance.
 ```maxon
@@ -3996,7 +3958,7 @@ typealias Counts = Array with Count
 type Probe uses Element
 	typealias Items = Array with Element
 
-	static function empty(items Items)
+	static function empty(mutates items Items) where Element implements Droppable
 		items.clear()
 	end 'empty'
 end 'Probe'
@@ -4007,7 +3969,7 @@ function head() returns Count
 	var items = Counts.create(0)
 	items.push(3)
 	CountProbe.empty(items)
-	return items.count() as Count
+	return try items.count() as Count otherwise panic("out of range")
 end 'head'
 
 function main() returns ExitCode

@@ -83,37 +83,63 @@ end 'nominalHoldsBorrow'
 // names another service's state, which is that service's, and a type parameter holds one only at an instance.
 export function holdsReply(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	var visiting = TypeIDList.create(0)
-	return holdsKindWithin(tt, reads: reads, t: t, kind: TypeKind.builtinReply, visiting: visiting)
+	return holdsKindWithin(tt, reads: reads, t: t, held: Held.reply, visiting: visiting)
 end 'holdsReply'
 
 // holdsOwner is whether a value of the type t is or holds the owner of a service, by the parts holdsReply looks through.
 export function holdsOwner(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	var visiting = TypeIDList.create(0)
-	return holdsKindWithin(tt, reads: reads, t: t, kind: TypeKind.builtinOwner, visiting: visiting)
+	return holdsKindWithin(tt, reads: reads, t: t, held: Held.owner, visiting: visiting)
 end 'holdsOwner'
 
 // holdsView is whether a value of the type t is or holds a view of an array, by the parts holdsReply looks through: a view
 // keeps its words where it is held, among a record's or a tuple's own, and is never a box of its own.
 export function holdsView(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	var visiting = TypeIDList.create(0)
-	return holdsKindWithin(tt, reads: reads, t: t, kind: TypeKind.builtinView, visiting: visiting)
+	return holdsKindWithin(tt, reads: reads, t: t, held: Held.view, visiting: visiting)
 end 'holdsView'
 
-// holdsKindWithin is whether a value of the type t is or holds a value of the built-in kind, a Reply, an owner or a view.
-function holdsKindWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, kind TypeKind, mutates visiting TypeIDList) returns bool
+// releasesOnDrop is whether the drop of a value of the type t may do more than give memory back, by the parts holdsReply looks
+// through: it is or holds a record with a destructor or a drop of the library's own, a promise, whose drop cancels its green
+// thread, or the owner of a service.
+export function releasesOnDrop(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	var visiting = TypeIDList.create(0)
+	return holdsKindWithin(tt, reads: reads, t: t, held: Held.release, visiting: visiting)
+end 'releasesOnDrop'
+
+// Held is what holdsKindWithin looks for: a Reply, the owner of a service, a view, or what releasesOnDrop does.
+enum Held
+	reply
+	owner
+	view
+	release
+end 'Held'
+
+// isHeld is whether t, of kind, is itself what held looks for.
+function isHeld(tt TypeSlot, reads TypeTable, t TypeID, kind TypeKind, held Held) returns bool
+	return match held 'held'
+		reply gives kind == TypeKind.builtinReply
+		owner gives kind == TypeKind.builtinOwner
+		view gives kind == TypeKind.builtinView
+		release gives kind == TypeKind.builtinPromise or kind == TypeKind.builtinOwner or (kind == TypeKind.record and (typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).dropFunc != noFunc or hasNativeDrop(tt, reads: reads, t: t)))
+	end 'held'
+end 'isHeld'
+
+// holdsKindWithin is whether a value of the type t is or holds what held looks for.
+function holdsKindWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypeIDList) returns bool
 	if t == noType or holdsTypeID(visiting, t: t) then return false
 	visiting.push(t)
 	let k = typeKind(tt, reads: reads, t: t)
-	if k == kind then return true
+	if isHeld(tt, reads: reads, t: t, kind: k, held: held) then return true
 	return match k 'k'
 		builtinReply gives false
 		builtinOwner gives false
-		record gives partsHoldKind(tt, reads: reads, t: t, kind: kind, visiting: visiting)
-		unionTy gives partsHoldKind(tt, reads: reads, t: t, kind: kind, visiting: visiting)
-		builtinArray gives argsHoldKind(tt, reads: reads, t: t, kind: kind, visiting: visiting)
-		builtinGroups gives argsHoldKind(tt, reads: reads, t: t, kind: kind, visiting: visiting)
-		builtinFrozen gives argsHoldKind(tt, reads: reads, t: t, kind: kind, visiting: visiting)
-		builtinPromise gives argsHoldKind(tt, reads: reads, t: t, kind: kind, visiting: visiting)
+		record gives partsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting)
+		unionTy gives partsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting)
+		builtinArray gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting)
+		builtinGroups gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting)
+		builtinFrozen gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting)
+		builtinPromise gives argsHoldKind(tt, reads: reads, t: t, held: held, visiting: visiting)
 		builtinService gives false
 		builtinCursor gives false
 		builtinView gives false
@@ -139,24 +165,24 @@ function holdsKindWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, kind Ty
 	end 'k'
 end 'holdsKindWithin'
 
-function argsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, kind TypeKind, mutates visiting TypeIDList) returns bool
+function argsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypeIDList) returns bool
 	let args = typeArgsOf(tt, reads: reads, t: t)
 	for i in 0 upto args.count() 'each'
-		if holdsKindWithin(tt, reads: reads, t: args.get(i), kind: kind, visiting: visiting) then return true
+		if holdsKindWithin(tt, reads: reads, t: args.get(i), held: held, visiting: visiting) then return true
 	end 'each'
 	return false
 end 'argsHoldKind'
 
-function partsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, kind TypeKind, mutates visiting TypeIDList) returns bool
+function partsHoldKind(mutates tt TypeSlot, reads TypeTable, t TypeID, held Held, mutates visiting TypeIDList) returns bool
 	let orig = originOf(tt, reads: reads, t: t)
 	for fi in 0 upto typeEntry(tt, reads: reads, t: orig).fields.count() 'fields'
 		let field = fieldType(tt, reads: reads, owner: t, index: fi)
-		if holdsKindWithin(tt, reads: reads, t: field, kind: kind, visiting: visiting) then return true
+		if holdsKindWithin(tt, reads: reads, t: field, held: held, visiting: visiting) then return true
 	end 'fields'
 	for ci in 0 upto typeEntry(tt, reads: reads, t: orig).cases.count() 'cases'
 		for pi in 0 upto typeEntry(tt, reads: reads, t: orig).caseAt(ci).payload.count() 'payload'
 			let payload = payloadType(tt, reads: reads, owner: t, caseIndex: ci, index: pi)
-			if holdsKindWithin(tt, reads: reads, t: payload, kind: kind, visiting: visiting) then return true
+			if holdsKindWithin(tt, reads: reads, t: payload, held: held, visiting: visiting) then return true
 		end 'payload'
 	end 'cases'
 	return false

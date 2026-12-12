@@ -1888,6 +1888,33 @@ tests to run, or, where a module mispredicted its summary, to compile again) and
 waits for each. Which tasks run depends only on their inputs, and every product only on the inputs of the task that made it, so
 `MAXON_MAX_PROCS=1` and every number of workers give the bytes and the diagnostics that `execute` gives.
 
+### The lint tier
+
+Each code of `maxon-bin/diag/codes.tsv` has a tier, `build` or `lint`, and a compile checks the tiers its `Options` name: `maxon lint`, the spec
+runner and the language server check both, `build`, `check` and `fix` the first. A rule asks `Options.checksTier` with its own code's tier
+before it runs, so a compile that leaves the tier out pays nothing for it, and an error of a tier the compile did not check is an internal error (a panic), never a
+finding filtered out.
+
+A compile that checks the lint tier has the goal `Goal.linted`. It lowers every module's bodies unoptimized, holds the runtime and makes no
+code. The rules of E3064 (a discarded pure result) and E3065 (an impure result dropped by a bare call) judge each discarded result from the
+program's effects, which are computed in two parts:
+
+- **The facts of a module** (`opt/effects.maxon`, `opt.ModuleEffects`) are made from the module's own lowered functions, before any expansion
+  or pass of the optimizer. A function's fact holds its effect bit, the parameters it writes, the function-typed parameters it calls and its
+  call sites with what each argument is bound to; a call of a built-in holds what its lowering emitted at that call. The facts name every
+  function and type by its link name, never by a handle, so one form serves a module that was lowered, loaded from the build cache or kept by
+  the language server. They are stored in the module's cache entry (`CachedEntry.effects`) and restored with it.
+- **The program task joins them** (`opt/discards.maxon`, `opt.judgeDiscards`): the facts of the program's modules and of the earlier compiles'
+  modules are joined as a least fixpoint over the call graph, keyed by link name, and each discard site the checker recorded
+  (`ast.DiscardSite`: a bare call statement, `_ = e`, or a tuple of nothing but `_`) gets its verdict. The callee is judged by its own
+  summary, whatever the site binds its parameters to; a call through an interface value's table is an effect; a callee that no facts give
+  (a body the check did not finish) gets no verdict. A call of a built-in is judged by its recorded lowering and never earns E3065.
+
+The runtime's entries state their own effects: the `effects` column of `ir/runtime_entries.tsv` says whether a call is `pure`, writes only its
+first operand or the arrays it is given, aborts, or does anything else, and the `result` column says whether the value a call gives is fresh or
+may be an operand's own. The repair of E3064 deletes the statement's lines only where every operation it lowered is free of effects and
+cannot fail; the repair of E3065 writes `_ = ` before the statement.
+
 ### Reading a module
 
 A module's files are read into one buffer, a string allocated once at the sum of their sizes (`syntax.parseModuleFiles`):

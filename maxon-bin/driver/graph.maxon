@@ -48,6 +48,9 @@ enum Goal
 	checked
 	// instances finds the instances every module needs and holds the runtime, as a check does.
 	instances
+	// linted lowers every module's functions, unoptimized, and holds the runtime, as a check with the lint tier does: the lint
+	// rules read the lowered bodies, and no code is made.
+	linted
 	// lowered lowers every module's functions, for the interpreter.
 	lowered
 	// units lowers and emits the runtime's own project into the units every program is linked with.
@@ -279,13 +282,27 @@ function phaseOf(stage Stage) returns Count
 	return stage.ordinal
 end 'phaseOf'
 
-// checksPastFailure is whether a stage of the check of a module runs although a stage of the check before it, of the module
-// or of one it names, failed in failedPhase, as maxon goes on checking past an error: an error that leaves the checker no
-// sound state ends the check of its function or declaration (diag.codeHalts), and a use of what an error refused ends the
-// check of the body that makes it, silently, so nothing is reported only because of an error already reported.
-function checksPastFailure(stage Stage, failedPhase Count) returns bool
-	return failedPhase >= phaseOf(Stage.aliases) and stage.ordinal >= Stage.aliases.ordinal and stage.ordinal <= Stage.verify.ordinal
-end 'checksPastFailure'
+// runsPastFailure is whether a task of stage runs although a stage of the check before it, of its module or of one it names,
+// failed in failedPhase. A stage of the check does, as maxon goes on checking past an error: an error that leaves the checker
+// no sound state ends the check of its function or declaration (diag.codeHalts), and a use of what an error refused ends the
+// check of the body that makes it, silently, so nothing is reported only because of an error already reported. In a compile
+// that judges discarded results (judges, judgesDiscards) the stages from the end of the check to the program do too, as maxon
+// judged the discards of every body that checked clean: the lower lowers those bodies alone (check.bodiesFound), for their
+// facts, the inline passes them on, and nothing makes code.
+function runsPastFailure(stage Stage, failedPhase Count, judges bool) returns bool
+	if failedPhase < phaseOf(Stage.aliases) or failedPhase > phaseOf(Stage.verify) then return false
+	if stage.ordinal >= Stage.aliases.ordinal and stage.ordinal <= Stage.verify.ordinal then return true
+	return judges and stage.ordinal >= Stage.endCheck.ordinal and stage.ordinal <= Stage.program.ordinal
+end 'runsPastFailure'
+
+// judgesDiscards is whether a compile gives the verdicts on discarded results (opt.judgeDiscards): one that checks the tier of
+// their codes and lowers bodies, whose facts they read, but one whose goal is the units, which has no program: the runtime's
+// and a shared library's modules are judged only as modules of a program, and their facts go on to the programs linked with
+// them.
+function judgesDiscards(goal Goal, options Options) returns bool
+	if goal == Goal.units then return false
+	return lowersBodies(goal) and options.checksTier(diag.codeTier(diag.errDiscardedPureResult)) and options.checksTier(diag.codeTier(diag.errDiscardedImpureResult))
+end 'judgesDiscards'
 
 // reportsFirstModule is whether only the first module, in module order, that failed a stage has its errors reported: an
 // instance whose type arguments nest without end fails every module that reaches it.
@@ -299,6 +316,7 @@ function lowersBodies(goal Goal) returns bool
 		declared gives false
 		checked gives false
 		instances gives false
+		linted gives true
 		lowered gives true
 		units gives true
 		executable gives true
@@ -311,11 +329,52 @@ function makesCode(goal Goal) returns bool
 		declared gives false
 		checked gives false
 		instances gives false
+		linted gives false
 		lowered gives false
 		units gives true
 		executable gives true
 	end 'g'
 end 'makesCode'
+
+// runsLowered is whether what a compile lowers is run, by the interpreter, which runs the IR with its primitives expanded.
+function runsLowered(goal Goal) returns bool
+	return match goal 'g'
+		declared gives false
+		checked gives false
+		instances gives false
+		linted gives false
+		lowered gives true
+		units gives false
+		executable gives false
+	end 'g'
+end 'runsLowered'
+
+// endsAtProgram is whether the program task is a compile's last, which a check's is: it makes no code to emit or link, and the
+// project keeps the modules' homes from it on.
+function endsAtProgram(goal Goal) returns bool
+	return match goal 'g'
+		declared gives false
+		checked gives false
+		instances gives true
+		linted gives true
+		lowered gives false
+		units gives false
+		executable gives false
+	end 'g'
+end 'endsAtProgram'
+
+// endsInProjectTask is whether a compile's last task is one of the project, as the end of a compile of services must be.
+function endsInProjectTask(goal Goal) returns bool
+	return match goal 'g'
+		declared gives false
+		checked gives false
+		instances gives true
+		linted gives true
+		lowered gives false
+		units gives true
+		executable gives true
+	end 'g'
+end 'endsInProjectTask'
 
 // isModuleStage is whether a stage is of one module, as against a stage of the project as a whole.
 function isModuleStage(stage Stage) returns bool
@@ -390,7 +449,8 @@ type Run
 	// checksStarted is whether the order started the check of each module.
 	var checksStarted as bool
 	var checked as check.Checked
-	// generates is whether the check ended as a task, which it does when every module's verify ran and the goal goes on.
+	// generates is whether the check ended as a task with no failure before it, which it does when every module's verify ran
+	// clean and the goal goes on.
 	var generates as bool
 	// timings holds the time of each stage and module when --timings asks for it.
 	var timings as Timings
@@ -403,10 +463,13 @@ type Run
 	// reported are the products of a compile whose goal is the units and whose options ask for the reports of every function
 	// (freshReports), which the program compiled after it reports first (Ready).
 	var reported as Known
+	// effects are the effect facts of the modules of a compile whose goal is the units and whose options check the lint tier,
+	// which the programs compiled after it judge their discarded results by (Ready.effects).
+	var effects as opt.ModuleEffectsList
 
 	static function make(consumes compile Compile, modules Count) returns Run
 		let plan = check.EntryPlan.none(compile.makesProgram)
-		return Run{compile: compile, graph: TaskGraph.new(modules), work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), made: backend.UnitList.create(0), scheduled: false, irText: "", reported: Known.create(0)}
+		return Run{compile: compile, graph: TaskGraph.new(modules), work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), made: backend.UnitList.create(0), scheduled: false, irText: "", reported: Known.create(0), effects: opt.ModuleEffectsList.create(0)}
 	end 'make'
 
 	// mispredicted is whether a module of the run took a summary that its lower then did not make (mispredicted), so that the
@@ -446,6 +509,7 @@ function lowersOrFinds(goal Goal) returns bool
 		declared gives false
 		checked gives false
 		instances gives true
+		linted gives true
 		lowered gives true
 		units gives true
 		executable gives true
@@ -521,7 +585,7 @@ function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles
 	execute(run, p: p, memory: memory, ready: ready, errs: errs)
 	putHomes(run, p: p)
 	if run.timings.enabled then reportTimings(run.timings, p: p, goal: goal, compiled: compiled)
-	keepEarliestErrors(run.graph, states: run.states, errors: run.errors, earlier: run.earlierErrors, errs: errs)
+	keepEarliestErrors(run.graph, states: run.states, errors: run.errors, earlier: run.earlierErrors, options: options, judges: judgesDiscards(run.compile.goal, options: run.compile.options), errs: errs)
 	endUnchecked(run, p: p)
 	endCheck(run)
 	return run
@@ -577,7 +641,7 @@ function execute(mutates run Run, mutates p ast.Project, memory project.SourceFi
 		let stage = run.graph.tasks.get(t).stage
 		var taskErrors = diag.ErrorList.create(0)
 		var state = TaskState.skipped
-		if outcome.opens(stage, stopped: false) 'run'
+		if outcome.opens(stage, stopped: false, judges: judgesDiscards(run.compile.goal, options: run.compile.options)) 'run'
 			var timing = TaskTiming.of(run.compile.options)
 			timing.startClock()
 			runTask(run, p: p, task: t, outcome: outcome, memory: memory, timing: timing, ready: ready, errs: taskErrors)
@@ -619,8 +683,8 @@ function runTask(mutates run Run, mutates p ast.Project, task Count, mutates out
 		parsed then parsedTask(run.compile, known: outcome.known, errs: errs)
 		order then orderModules(run, known: outcome.known, refused: outcome.recovered, errs: errs)
 		entry then check.projectEntry(run.entryPlan, errs: errs)
-		endCheck then run.generates = true
-		program then programTask(run, p: p, known: outcome.known, reported: ready.reported, errs: errs)
+		endCheck then run.generates = not outcome.refusedEarlier(stage)
+		program then programTask(run, p: p, known: outcome.known, ready: ready, failedBefore: outcome.refusedEarlier(stage), errs: errs)
 		link then linkTask(run, p: p, known: outcome.known, ready: ready)
 	end 's'
 end 'runTask'
@@ -681,11 +745,12 @@ function startChecks(mutates run Run, consumes ordered Ordered)
 end 'startChecks'
 
 // programTask is holdProgram on the project, which holds the modules' homes while it runs.
-function programTask(mutates run Run, mutates p ast.Project, known Known, reported Known, mutates errs diag.ErrorList)
+function programTask(mutates run Run, mutates p ast.Project, known Known, ready Ready, failedBefore bool, mutates errs diag.ErrorList)
 	putHomes(run, p: p)
-	run.irText = holdProgram(run.compile, p: p, known: known, reported: reported, errs: errs)
+	run.irText = holdProgram(run.compile, p: p, known: known, ready: ready, failedBefore: failedBefore, errs: errs)
 	if run.compile.goal == Goal.units and freshReports(run.compile.options) then run.reported = known.clone()
-	if run.compile.goal != Goal.instances then takeHomes(run, p: p)
+	if run.compile.goal == Goal.units and run.compile.options.checksTier(diag.CodeTier.lint) then run.effects = effectsOf(known)
+	if not endsAtProgram(run.compile.goal) then takeHomes(run, p: p)
 end 'programTask'
 
 // linkTask is linkUnits on the project, which holds the modules' homes from then on, with each module's unit; a compile whose

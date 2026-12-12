@@ -242,10 +242,12 @@ type FixProgram
 	// onlyFile is the one file fix may change, of a program loaded with more files than the path named: a file of tests, checked
 	// with the source of the module whose directory holds it (testFileProgram). None where it may change every file.
 	var onlyFile as Option with String
+	// checkedTier is the widest tier of codes the program is checked for (Options.checkedTier): lint for `lint --fix`.
+	var checkedTier as diag.CodeTier
 
 	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFileList, candidates ast.TargetList, consumes home ast.Home) returns FixProgram
 		let targets = fixTargets(candidates, files: files)
-		return FixProgram{home: home, root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", inRuntime: false, targets: targets, kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none}
+		return FixProgram{home: home, root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", inRuntime: false, targets: targets, kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checkedTier: diag.CodeTier.build}
 	end 'make'
 
 	function fileIndex(path String) returns Option with Count
@@ -269,13 +271,14 @@ type FixProgram
 	end 'mayChange'
 end 'FixProgram'
 
-// FixOutcome is what fixing a program came to: its files, which files changed, the kinds of fix it applied, each once, the
-// code and the cause of the first diagnostic that is left, or nothing when it checks clean, what it says of a round it undid,
+// FixOutcome is what fixing a program came to: its files, which files changed, the findings repaired in each file, the kinds
+// of fix it applied, each once, the code and the cause of the first diagnostic that is left, or nothing when it checks clean, what it says of a round it undid,
 // and the first watched code that was the first diagnostic of a round, where fixing that halts at those codes would have
 // stopped.
 type FixOutcome
 	var files as project.SourceFileList
 	var changed as Flags
+	var fixed as project.CountList
 	var kinds as ast.StringList
 	var left as String
 	var leftCause as diag.ErrorCause
@@ -285,9 +288,20 @@ type FixOutcome
 	// rounds are the rounds that made a fix.
 	var rounds as Count
 
-	static function make(consumes files project.SourceFileList, consumes changed Flags, consumes kinds ast.StringList, consumes left String, leftCause diag.ErrorCause, broken bool, consumes said String, consumes watched Option with String, rounds Count) returns FixOutcome
-		return FixOutcome{files: files, changed: changed, kinds: kinds, left: left, leftCause: leftCause, broken: broken, said: said, watched: watched, rounds: rounds}
+	static function make(consumes files project.SourceFileList, consumes changed Flags, consumes fixed project.CountList, consumes kinds ast.StringList, consumes left String, leftCause diag.ErrorCause, broken bool, consumes said String, consumes watched Option with String, rounds Count) returns FixOutcome
+		return FixOutcome{files: files, changed: changed, fixed: fixed, kinds: kinds, left: left, leftCause: leftCause, broken: broken, said: said, watched: watched, rounds: rounds}
 	end 'make'
+
+	// undone is the outcome of fixing that leaves every file as it was.
+	static function undone(consumes files project.SourceFileList, consumes left String, leftCause diag.ErrorCause, broken bool, consumes said String, consumes watched Option with String, rounds Count) returns FixOutcome
+		var changed = Flags.create(0)
+		var fixed = project.CountList.create(0)
+		for _ in 0 upto files.count() 'files'
+			changed.push(false)
+			fixed.push(0)
+		end 'files'
+		return FixOutcome.make(files, changed: changed, fixed: fixed, kinds: ast.StringList.create(0), left: left, leftCause: leftCause, broken: broken, said: said, watched: watched, rounds: rounds)
+	end 'undone'
 
 	// haltedLeft is the code left by fixing that halts at the watched codes: the first of them that was the first diagnostic of a
 	// round, or else what is left, since such fixing goes through the very same rounds.
@@ -308,6 +322,10 @@ type FixOutcome
 	function changedAt(at Count) returns borrowed bool
 		return try changed.get(at) otherwise panic("FixOutcome.changed: an index past the end")
 	end 'changedAt'
+
+	function fixedAt(at Count) returns Count
+		return try fixed.get(at) otherwise panic("FixOutcome.fixed: an index past the end")
+	end 'fixedAt'
 
 	function fileAt(at Count) returns borrowed project.SourceFile
 		return try files.get(at) otherwise panic("FixOutcome.files: an index past the end")
@@ -416,6 +434,7 @@ function fixOptions(prog FixProgram, target ast.Target) returns Options
 	options.stagedModule = prog.stagedModule.clone()
 	options.reportsAll = true
 	options.reportsOwners = prog.endsOwners
+	options.checkedTier = prog.checkedTier
 	return options
 end 'fixOptions'
 
@@ -466,7 +485,7 @@ function qualifyFirst(prog FixProgram, libraries FixLibraries) returns Choice
 			if not holdsEdit(choice.edits, edit: edit) then choice.edits.push(edit)
 		end 'names'
 	end 'files'
-	if choice.edits.count() > 0 then addKind(choice.kinds, kind: ast.fixKindQualify)
+	if choice.edits.count() > 0 then addOnce(choice.kinds, word: ast.fixKindQualify)
 	return choice
 end 'qualifyFirst'
 
@@ -494,13 +513,15 @@ function sameEdit(a diag.FixEdit, b diag.FixEdit) returns bool
 	return a.file == b.file and a.fileBegin == b.fileBegin and a.fileUntil == b.fileUntil and a.text == b.text
 end 'sameEdit'
 
-// Choice is the edits of one round, from the fixes that can be made together, and their kinds.
+// Choice is the edits of one round, from the fixes that can be made together, their kinds, and the file of each fix, once
+// for each file a fix edits, which counts the findings repaired in a file.
 type Choice
 	var edits as diag.FixEdits
 	var kinds as ast.StringList
+	var fixedFiles as ast.StringList
 
 	static function new() returns Choice
-		return Choice{edits: diag.FixEdits.create(0), kinds: ast.StringList.create(0)}
+		return Choice{edits: diag.FixEdits.create(0), kinds: ast.StringList.create(0), fixedFiles: ast.StringList.create(0)}
 	end 'new'
 
 	// fits is whether every edit of fix is in a file of the program and meets none chosen, and the fix is the one change that
@@ -523,26 +544,26 @@ type Choice
 	end 'fits'
 
 	function add(mutates self, fix diag.Fix)
-		for i in 0 upto fix.edits.count() 'edits'
-			edits.push(fix.edits.get(i).clone())
+		var files = ast.StringList.create(0)
+		for edit in fix.edits 'edits'
+			edits.push(edit.clone())
+			addOnce(files, word: edit.file)
 		end 'edits'
-		addKind(kinds, kind: fix.kind)
+		fixedFiles.append(files)
+		addOnce(kinds, word: fix.kind)
 	end 'add'
 end 'Choice'
 
 // addKinds adds each of the kinds of a choice, each once.
 function addKinds(mutates kinds ast.StringList, added ast.StringList)
 	for kind in added 'each'
-		addKind(kinds, kind: kind)
+		addOnce(kinds, word: kind)
 	end 'each'
 end 'addKinds'
 
-function addKind(mutates kinds ast.StringList, kind String)
-	for i in 0 upto kinds.count() 'known'
-		if kinds.get(i) == kind then return
-	end 'known'
-	kinds.push(kind.clone())
-end 'addKind'
+function addOnce(mutates words ast.StringList, word String)
+	if not words.contains(word) then words.push(word.clone())
+end 'addOnce'
 
 // chooseFixes is the fixes of the diagnostics, in their order, that can be made together. A diagnostic whose code is the
 // expected one gets none: what a test expects is what it is about, whatever fix its message names. Nor does one that the
@@ -663,10 +684,11 @@ function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected O
 	let original = prog.files.clone()
 	var current = prog
 	var changed = Flags.create(0)
+	var fixed = project.CountList.create(0)
 	for i in 0 upto current.files.count() 'unchanged'
 		changed.push(false)
+		fixed.push(0)
 	end 'unchanged'
-	let unchanged = changed.clone()
 	var kinds = ast.StringList.create(0)
 	var left = ""
 	var leftCause = diag.ErrorCause.none
@@ -677,8 +699,8 @@ function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected O
 	var applied = 0 as Count
 	if current.qualifies 'qualifies'
 		let choice = qualifyFirst(current, libraries: libraries)
-		if choice.edits.count() > 0 and not applyRound(current, choice: choice, changed: changed, applied: applied, kinds: kinds, said: said) 'undone'
-			return FixOutcome.make(original, changed: unchanged, kinds: ast.StringList.create(0), left: left, leftCause: leftCause, broken: true, said: said, watched: watched, rounds: applied)
+		if choice.edits.count() > 0 and not applyRound(current, choice: choice, changed: changed, fixed: fixed, applied: applied, kinds: kinds, said: said) 'undone'
+			return FixOutcome.undone(original, left: left, leftCause: leftCause, broken: true, said: said, watched: watched, rounds: applied)
 		end 'undone'
 	end 'qualifies'
 	for round in 0 upto table.successor(rounds) 'rounds'
@@ -690,39 +712,42 @@ function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected O
 		end 'clean'
 		left = errs.get(0).code.clone()
 		leftCause = errs.get(0).cause
-		if isExpectedCode(left, expected: expected) 'reached'
-			// The ends of owners and the copies are written past the expected error too: maxon's test lets its services run on past
-			// main, and copies where it reads an element.
-			let owned = fixesPast(current, errs: errs, expected: expected, choices: choices)
-			if owned.edits.count() == 0 then break 'rounds'
-			if not applyRound(current, choice: owned, changed: changed, applied: applied, kinds: kinds, said: said) 'undoneOwners'
-				broken = true
-				break 'rounds'
-			end 'undoneOwners'
-			continue 'rounds'
-		end 'reached'
-		if not watched.isSome() and holdsKind(watches, kind: left) then watched = Option.some(left.clone())
-		if expected.isSome() and not errs.get(0).fix.isSome() then break 'rounds'
-		if round == rounds 'last'
-			said = "{said}unended  fixing {current.name}: did not converge after {rounds} rounds, so it is left as it was\n"
-			return FixOutcome.make(original, changed: unchanged, kinds: ast.StringList.create(0), left: left, leftCause: leftCause, broken: broken, said: said, watched: watched, rounds: applied)
-		end 'last'
-		let choice = chooseFixes(current, errs: errs, expected: expected, only: only, choices: choices)
+		let reached = isExpectedCode(left, expected: expected)
+		if not reached 'unreached'
+			if not watched.isSome() and watches.contains(left) then watched = Option.some(left.clone())
+			if expected.isSome() and not errs.get(0).fix.isSome() then break 'rounds'
+			if round == rounds 'last'
+				said = "{said}unended  fixing {current.name}: did not converge after {rounds} rounds, so it is left as it was\n"
+				return FixOutcome.undone(original, left: left, leftCause: leftCause, broken: broken, said: said, watched: watched, rounds: applied)
+			end 'last'
+		end 'unreached'
+		// At the expected error the ends of owners and the copies are written past it too: maxon's test lets its services run on
+		// past main, and copies where it reads an element.
+		let choice = fixesPast(current, errs: errs, expected: expected, choices: choices) if reached else chooseFixes(current, errs: errs, expected: expected, only: only, choices: choices)
 		if choice.edits.count() == 0 then break 'rounds'
-		if not applyRound(current, choice: choice, changed: changed, applied: applied, kinds: kinds, said: said) 'undone'
+		if not applyRound(current, choice: choice, changed: changed, fixed: fixed, applied: applied, kinds: kinds, said: said) 'undone'
 			broken = true
 			break 'rounds'
 		end 'undone'
 	end 'rounds'
-	return FixOutcome.make(current.files, changed: changed, kinds: kinds, left: left, leftCause: leftCause, broken: broken, said: said, watched: watched, rounds: applied)
+	return FixOutcome.make(current.files, changed: changed, fixed: fixed, kinds: kinds, left: left, leftCause: leftCause, broken: broken, said: said, watched: watched, rounds: applied)
 end 'fixProgram'
 
-// applyRound makes a round's chosen edits (applyChoice) and counts the round and its kinds of fix, or is false and leaves
-// changed as it was: applyChoice sets the flags of the files before it, and an undone round's must not stand.
-function applyRound(mutates prog FixProgram, choice Choice, mutates changed Flags, mutates applied Count, mutates kinds ast.StringList, mutates said String) returns bool
+// applyRound makes a round's chosen edits (applyChoice) and counts the round, its kinds of fix and the findings it repaired in
+// each file, or is false and leaves changed as it was: applyChoice sets the flags of the files before it, and an undone round's
+// must not stand.
+function applyRound(mutates prog FixProgram, choice Choice, mutates changed Flags, mutates fixed project.CountList, mutates applied Count, mutates kinds ast.StringList, mutates said String) returns bool
 	var roundChanged = changed.clone()
 	if not applyChoice(prog, choice: choice, changed: roundChanged, said: said) then return false
 	changed = roundChanged
+	for file in choice.fixedFiles 'findings'
+		let at = match prog.fileIndex(file) 'file'
+			some(index) gives index
+			none panic("fix: a repaired finding in {file}, which is no file of the program")
+		end 'file'
+		let count = try fixed.get(at) otherwise panic("fixed: index out of range")
+		try fixed.set(at, value: table.successor(count)) otherwise panic("fixed: index out of range")
+	end 'findings'
 	applied = table.successor(applied)
 	addKinds(kinds, added: choice.kinds)
 	return true
@@ -772,7 +797,7 @@ type FixTally
 		refused = maxCount(refused, b: other.refused)
 		rounds = offsetBy(rounds, by: other.rounds)
 		for i in 0 upto other.kinds.count() 'kinds'
-			if not holdsKind(kinds, kind: other.kinds.get(i)) then countIn(kinds, counts: kindCounts, key: other.kinds.get(i), by: other.kindCountAt(i))
+			if not kinds.contains(other.kinds.get(i)) then countIn(kinds, counts: kindCounts, key: other.kinds.get(i), by: other.kindCountAt(i))
 		end 'kinds'
 		if other.codes.count() > 0 'checked'
 			codes = other.codes.clone()
@@ -937,9 +962,9 @@ union PlacedProgram
 	refused(refusal projectfile.Refusal)
 end 'PlacedProgram'
 
-// programAt is the program at path, as its files read: a project's directory, a file of tests read in the project at testsRoot
-// (testFileProgram), or a .maxon file, which is a program of its own.
-function programAt(path String, testsRoot Option with String, home ast.Home) returns PlacedProgram
+// programAt is the program at path, as its files read: a project's directory, with its files of tests where readsTests, a file
+// of tests read in the project at testsRoot (testFileProgram), or a .maxon file, which is a program of its own.
+function programAt(path String, testsRoot Option with String, home ast.Home, readsTests bool) returns PlacedProgram
 	var files = project.SourceFileList.create(0)
 	if project.isDirectoryPath(path) 'project'
 		var names = ast.StringList.create(0)
@@ -948,7 +973,7 @@ function programAt(path String, testsRoot Option with String, home ast.Home) ret
 		if errs.count() > 0 then return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
 		names.sort()
 		for i in 0 upto names.count() 'files'
-			if project.isSourceFile(names.get(i)) then files.push(project.SourceFile.make(names.get(i).clone(), text: readText(names.get(i))))
+			if readsProgramFile(names.get(i), readsTests: readsTests) then files.push(project.SourceFile.make(names.get(i).clone(), text: readText(names.get(i))))
 		end 'files'
 		return PlacedProgram.read(FixProgram.make(path.clone(), name: path.clone(), single: false, files: files, candidates: ast.knownTargets(), home: home.clone()))
 	end 'project'
@@ -961,6 +986,21 @@ function programAt(path String, testsRoot Option with String, home ast.Home) ret
 	files.push(project.SourceFile.make(path.clone(), text: readText(path)))
 	return PlacedProgram.read(FixProgram.make(path.clone(), name: path.clone(), single: true, files: files, candidates: ast.knownTargets(), home: home.clone()))
 end 'programAt'
+
+// placedProgramAt is the program at path, as programAt reads it in the project that holds it, or the refusal of a path that
+// names no program.
+function placedProgramAt(path String, options Options, readsTests bool) returns PlacedProgram
+	return match consumes testsRootOfPath(path, options: options) 'tests'
+		found(root) gives programAt(path, testsRoot: root, home: options.home, readsTests: readsTests)
+		refused(refusal) gives PlacedProgram.refused(refusal)
+	end 'tests'
+end 'placedProgramAt'
+
+// readsProgramFile is whether a program read from its directory reads the file at path: a source file, and a file of tests only
+// where it reads its tests, as a check does with --tests.
+function readsProgramFile(path String, readsTests bool) returns bool
+	return project.endsWithMaxon(path) or (readsTests and project.endsWithMaxtest(path))
+end 'readsProgramFile'
 
 // testFileProgram is the program of the file of tests at path, as `test` compiles one: the source files of the project at root
 // (project.testFileProject) with that one file of tests, of which only the file is fixed.
@@ -977,11 +1017,7 @@ end 'testFileProgram'
 
 // fixProgramAt fixes the program at path: the files it changed are to be written, or with check named.
 function fixProgramAt(path String, libraries FixLibraries, checkOnly bool, options Options, choices bool) returns FixResult
-	let placed = match consumes testsRootOfPath(path, options: options) 'tests'
-		found(root) gives programAt(path, testsRoot: root, home: options.home)
-		refused(refusal) gives PlacedProgram.refused(refusal)
-	end 'tests'
-	return match consumes placed 'program'
+	return match consumes placedProgramAt(path, options: options, readsTests: true) 'program'
 		read(prog) gives fixReadProgram(prog, libraries: libraries, checkOnly: checkOnly, choices: choices)
 		refused(refusal) gives refusedFix(refusal)
 	end 'program'
@@ -1095,7 +1131,7 @@ function prepareSharedRuntimes(needed Flags, home ast.Home) returns SharedRuntim
 	var shared = SharedRuntimes.create(0)
 	for i in 0 upto known.count() 'targets'
 		if (try needed.get(i) otherwise panic("needed: index out of range")) 'needed'
-			shared.push(prepareCachedRuntime(known.get(i), cacheDir: "", sharesLibrary: true, keepsLowered: false, verifies: false, home: home))
+			shared.push(prepareCachedRuntime(known.get(i), cacheDir: "", sharesLibrary: true, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, home: home))
 		end 'needed' else 'unneeded'
 			shared.push(SharedRuntime.none())
 		end 'unneeded'
@@ -1456,7 +1492,7 @@ function fixSpecTest(libraries FixLibraries, home ast.Home, test SpecTest, text 
 		if outcome.left != "" then return
 	end 'unreached'
 	if not outcome.anyChanged() then return
-	if holdsKind(outcome.kinds, kind: check.fixKindTry) and expectsTrap(test, text: text) 'trap'
+	if outcome.kinds.contains(check.fixKindTry) and expectsTrap(test, text: text) 'trap'
 		result.tally.trapSkips = table.successor(result.tally.trapSkips)
 		result.edits.push(syntax.Edit.make(test.markerEnd, until: test.markerEnd, replacement: trapSkipLine))
 		return
@@ -1467,10 +1503,3 @@ function fixSpecTest(libraries FixLibraries, home ast.Home, test SpecTest, text 
 	end 'moved'
 	result.edits.push(syntax.Edit.make(test.sourceStart, until: test.sourceFinish, replacement: fixedBlock(source, sections: sections, outcome: outcome)))
 end 'fixSpecTest'
-
-function holdsKind(kinds ast.StringList, kind String) returns bool
-	for i in 0 upto kinds.count() 'each'
-		if kinds.get(i) == kind then return true
-	end 'each'
-	return false
-end 'holdsKind'

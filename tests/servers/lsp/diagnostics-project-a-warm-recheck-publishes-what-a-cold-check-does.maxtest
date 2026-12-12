@@ -35,6 +35,38 @@ test 'a warm recheck after an unsaved edit publishes what a cold check of the sa
 	end 'eachItem'
 end 'a warm recheck after an unsaved edit publishes what a cold check of the saved text does'
 
+let KeptFactsDirName = "diagnostics-project-warm-recheck-kept-facts"
+
+let KeptFactsColdDirName = "diagnostics-project-warm-recheck-kept-facts-cold"
+
+let KeptFactsDeclaringFileName = "lib/a.maxon"
+
+let KeptFactsDeclaringSource = "export typealias Percent = int(0 to 100)\n\nexport function clamp(x Percent) returns Percent\n\treturn x\nend 'clamp'\n"
+
+let KeptFactsCleanSource = "function main() returns ExitCode\n\treturn lib.clamp(1)\nend 'main'\n"
+
+let KeptFactsDiscardingSource = "function main() returns ExitCode\n\tlib.clamp(1)\n\treturn 0\nend 'main'\n"
+
+// The module lib is kept by the recheck, which lowers nothing of it: the verdict on the discard in the edited module reads the
+// effect facts its last check made.
+test 'a warm recheck judges a discard by the effect facts of a kept module, as a cold check does'
+	let warmRoot = stagedProjectDiagnosticsRoot(KeptFactsDirName)
+	harness.writeCorpusFile(warmRoot, fileName: KeptFactsDeclaringFileName, content: KeptFactsDeclaringSource)
+	harness.writeCorpusFile(warmRoot, fileName: WarmRecheckBufferFileName, content: KeptFactsCleanSource)
+	let warm = probeProjectCheckAcrossAnEdit(warmRoot, fileName: WarmRecheckBufferFileName, content: KeptFactsCleanSource, diskEdits: CorpusDiskEditArray.create(0), editedContent: KeptFactsDiscardingSource)
+	harness.discardStagedDir(warmRoot)
+	let coldRoot = stagedProjectDiagnosticsRoot(KeptFactsColdDirName)
+	harness.writeCorpusFile(coldRoot, fileName: KeptFactsDeclaringFileName, content: KeptFactsDeclaringSource)
+	harness.writeCorpusFile(coldRoot, fileName: WarmRecheckBufferFileName, content: KeptFactsDiscardingSource)
+	let cold = probeProjectCheckDiagnostics(coldRoot, fileName: WarmRecheckBufferFileName, content: KeptFactsDiscardingSource, edits: StringArray.create(0))
+	harness.discardStagedDir(coldRoot)
+	expectNoProjectDiagnostics(projectDiagnosticsPublish(warm, index: ProjectDiagnosticsAtOpen), note: "the buffer opened returning `lib.clamp(1)`, which discards nothing. This publish is the CONTROL.")
+	let warmItems = try projectDiagnosticItems(projectDiagnosticsPublish(warm, index: ProjectDiagnosticsAfterTheEdit), note: "the warm session, after an unsaved `didChange` to a bare `lib.clamp(1)`")
+	let coldItems = try projectDiagnosticItems(cold, note: "the cold session, which opened the bare `lib.clamp(1)` saved on disk")
+	try Expect.equal(renderedItems(coldItems).contains("E3064"), expected: true, message: "the cold check of a bare call of the effect-free `lib.clamp` published {renderedItems(coldItems)}, with no E3064.")
+	try Expect.equal(renderedItems(warmItems), expected: renderedItems(coldItems), message: "the warm recheck, which keeps the module lib, judged the discard otherwise than the cold check.")
+end 'a warm recheck judges a discard by the effect facts of a kept module, as a cold check does'
+
 function renderedItem(item PublishedDiagnostic) returns String
 	return "[{item.code.describe()} at {item.range.startLine}:{item.range.startCharacter}-{item.range.endLine}:{item.range.endCharacter} — {item.message}]"
 end 'renderedItem'

@@ -35,7 +35,7 @@ let moduleCacheFolder = "modules"
 // no entry.
 let entryMagic = "maxon module cache entry"
 
-let entryFormat = 4 as Count
+let entryFormat = 7 as Count
 
 let entryExtension = ".entry"
 
@@ -317,7 +317,8 @@ end 'CacheSetup'
 // names the cache's directory and keeps nothing that a module the cache holds does not make again, since such a module runs no
 // stage after its constants. That is its IR (emitIr, keepsIrText, keepsLowered), the verdicts of its inline (explainsInline),
 // and every error and every finding of the owner analysis of its check (reportsAll, reportsOwners), which an entry, made by a
-// compile that found no error and reported no finding, never holds. Its debug info is in the units an entry holds.
+// compile that found no error and reported no finding, never holds. The effect facts that the lint tier's rules read are in
+// its checked state, and its debug info is in the units an entry holds.
 function usesBuildCache(options Options) returns bool
 	return options.cacheDir != "" and not (freshReports(options) or options.keepsIrText or options.keepsLowered or options.reportsAll or options.reportsOwners)
 end 'usesBuildCache'
@@ -345,12 +346,15 @@ export type CompileKeyInputs
 	// keepsSpans is whether the compile keeps the spans of its code and the debug facts of its units, which its IR and units then
 	// carry and those of a compile that keeps none do not.
 	var keepsSpans as bool
+	// tier is the widest tier of codes the compile checks: a module of a compile that checks the lint tier keeps its effect facts
+	// (opt.ModuleEffects), which no other compile makes.
+	var tier as diag.CodeTier
 	var runtime as KeyedRuntime
 
 	static function of(p ast.Project, compiled ast.CompiledSet, options Options) returns CompileKeyInputs
 		var runtime = KeyedRuntime.compiled
 		if compiled.moduleCount() > 0 and not compiled.compiles(0) and p.moduleAt(0).tier.isRuntime then runtime = KeyedRuntime.linked(p.moduleAt(0).sourceDigest.clone())
-		return CompileKeyInputs{compiler: options.compiler.clone(), target: p.target.clone(), countAllocations: options.countAllocations, countsBoundsTests: options.countsBoundsTests, preemptsFast: options.preemptsFast, debugStream: options.debugStream, verifyIr: options.verifyIr, keepsSpans: options.debugInfo, runtime: runtime}
+		return CompileKeyInputs{compiler: options.compiler.clone(), target: p.target.clone(), countAllocations: options.countAllocations, countsBoundsTests: options.countsBoundsTests, preemptsFast: options.preemptsFast, debugStream: options.debugStream, verifyIr: options.verifyIr, keepsSpans: options.debugInfo, tier: options.checkedTier, runtime: runtime}
 	end 'of'
 end 'CompileKeyInputs'
 
@@ -813,18 +817,20 @@ function shownOf(known Known) returns Summaries
 	return shown
 end 'shownOf'
 
-// CachedEntry is an entry of the cache as a compile found it: the summary of the module it was made for and its unit's bytes,
-// with their digest.
 // FoundEntry is the entry found under a module's key, or none.
 typealias FoundEntry = Option with CachedEntry
 
+// CachedEntry is an entry of the cache as a compile found it: the summary of the module it was made for, its unit's bytes and
+// its effect facts' (opt.ModuleEffects, none but in a compile that checks the lint tier, whose keys are its own), with the
+// digest of both.
 type CachedEntry
 	var summary as table.Digest
 	var check as table.Digest
 	var payload as String
+	var effects as String
 
-	static function make(consumes summary table.Digest, consumes check table.Digest, consumes payload String) returns CachedEntry
-		return CachedEntry{summary: summary, check: check, payload: payload}
+	static function make(consumes summary table.Digest, consumes check table.Digest, consumes payload String, consumes effects String) returns CachedEntry
+		return CachedEntry{summary: summary, check: check, payload: payload, effects: effects}
 	end 'make'
 end 'CachedEntry'
 
@@ -845,27 +851,64 @@ function readEntry(setup CacheSetup, key table.Digest) returns Option with Cache
 	let summary = r.digest()
 	let check = r.digest()
 	let payload = r.text()
+	let effects = r.text()
 	if not head or r.broken or not r.atEnd() 'none'
 		dropMissed(path)
 		return Option.none
 	end 'none'
-	return Option.some(CachedEntry.make(summary, check: check, payload: payload))
+	return Option.some(CachedEntry.make(summary, check: check, payload: payload, effects: effects))
 end 'readEntry'
 
-// writeEntry keeps unit, of a module whose summary is summary, in the cache of setup under key: written whole to a file of its
-// own and moved to the entry's name (writeWhole), so that no reader meets half of it. An entry that another compile wrote first is
-// the same bytes, and is kept.
-function writeEntry(setup CacheSetup, key table.Digest, summary table.Digest, unit backend.CodeUnit)
+// writeEntry keeps unit and effects, of a module whose summary is summary, in the cache of setup under key: written whole to a
+// file of its own and moved to the entry's name (writeWhole), so that no reader meets half of it. An entry that another compile
+// wrote first is the same bytes, and is kept.
+function writeEntry(setup CacheSetup, key table.Digest, summary table.Digest, unit backend.CodeUnit, effects opt.ModuleEffects)
 	var body = table.ByteWriter.new()
 	backend.writeUnit(unit, w: body, modules: setup.modules)
+	var facts = table.CacheWriter.new()
+	opt.storeModuleEffects(facts, v: effects)
+	let factBytes = facts.finish()
 	var check = table.Hasher.new()
 	check.addBytes(body.bytes)
+	check.addBytes(factBytes)
 	var w = headWriter(entryMagic, format: entryFormat, key: key)
 	w.digest(summary)
 	w.digest(check.digest())
 	w.run(body.bytes)
+	w.run(factBytes)
 	writeWhole(entryPath(setup.dir, key: key), bytes: w.bytes)
 end 'writeEntry'
+
+// requireWhole panics where entry, found under key, does not hold the bytes it was written with: damage of the cache that no
+// compile can go on from, as the module's stages that would make what it holds did not run.
+function requireWhole(entry CachedEntry, setup CacheSetup, key table.Digest)
+	var check = table.Hasher.new()
+	check.addText(entry.payload)
+	check.addText(entry.effects)
+	if not check.digest().equals(entry.check) then panicDamaged(setup, key: key)
+end 'requireWhole'
+
+function panicDamaged(setup CacheSetup, key table.Digest)
+	panic("driver: the build cache's entry {entryPath(setup.dir, key: key)} is damaged; delete it")
+end 'panicDamaged'
+
+// loadedEffects are the effect facts that the entry found for the module of work holds: those of a module the compile does not
+// lower (Reach.loaded), named as every module's are (opt.ModuleEffects), of the module as this compile numbers it.
+function loadedEffects(work ModuleWork, setup CacheSetup) returns opt.ModuleEffects
+	return match work.found 'f'
+		some(entry) gives effectsIn(entry, setup: setup, key: work.key, module: work.home.module)
+		none panic("driver: the effect facts of an entry that was not found")
+	end 'f'
+end 'loadedEffects'
+
+function effectsIn(entry CachedEntry, setup CacheSetup, key table.Digest, module diag.ModuleID) returns opt.ModuleEffects
+	requireWhole(entry, setup: setup, key: key)
+	var r = table.CacheReader.from(entry.effects.clone(), start: 0)
+	var effects = opt.ModuleEffects.cacheLoad(r)
+	if r.broken or not r.atEnd() then panicDamaged(setup, key: key)
+	effects.module = module
+	return effects
+end 'effectsIn'
 
 // unitOf is the unit that the entry found under key in the cache of setup holds.
 function unitOf(found Option with CachedEntry, setup CacheSetup, key table.Digest) returns backend.CodeUnit
@@ -875,16 +918,12 @@ function unitOf(found Option with CachedEntry, setup CacheSetup, key table.Diges
 	end 'f'
 end 'unitOf'
 
-// unitIn is the unit that entry, found under key, holds; an entry whose bytes are not those it was written with is damage of
-// the cache that no compile can go on from, as the module's stages that would make its unit did not run.
+// unitIn is the unit that entry, found under key, holds (requireWhole).
 function unitIn(entry CachedEntry, setup CacheSetup, key table.Digest) returns backend.CodeUnit
-	var check = table.Hasher.new()
-	check.addText(entry.payload)
+	requireWhole(entry, setup: setup, key: key)
 	var r = table.ByteReader.of(entry.payload.clone())
 	let unit = backend.readUnit(r, modules: setup.modules)
-	if not check.digest().equals(entry.check) or r.broken or not r.atEnd() 'damaged'
-		panic("driver: the build cache's entry {entryPath(setup.dir, key: key)} is damaged; delete it")
-	end 'damaged'
+	if r.broken or not r.atEnd() then panicDamaged(setup, key: key)
 	return unit
 end 'unitIn'
 
@@ -1403,7 +1442,7 @@ let checkedExtension = ".checked"
 
 let checkedMagic = "maxon module cache checked state"
 
-let checkedFormat = 4 as Count
+let checkedFormat = 5 as Count
 
 // CheckedKeyBase is what the checked key of every module of one compile holds alike, made once for the compile: the places of
 // the kept modules, by their paths, which the base holds, and the source of each module, as its parse in known gave it, or
@@ -1580,6 +1619,7 @@ function checkedState(work ModuleWork) returns ByteArray
 	work.home.storeChecked(w, basis: work.basis)
 	check.storeModuleChecked(w, v: work.checked)
 	opt.storeLeaves(w, v: work.leaves)
+	opt.storeModuleEffects(w, v: work.effects)
 	w.word64(work.code.count() as Word64)
 	for i in 0 upto work.code.count() 'functions'
 		if work.leaves.holds(work.code.get(i).decl) or work.leaves.holdsSharedBody(work.code.get(i).decl) 'leaf'
@@ -1598,13 +1638,14 @@ type Restored
 	var checked as check.ModuleChecked
 	var code as ir.IrFunctionList
 	var leaves as opt.Leaves
+	var effects as opt.ModuleEffects
 
-	static function none() returns Restored
-		return Restored{checked: check.ModuleChecked.none(), code: ir.IrFunctionList.create(0), leaves: opt.Leaves.empty()}
+	static function none(module diag.ModuleID) returns Restored
+		return Restored{checked: check.ModuleChecked.none(), code: ir.IrFunctionList.create(0), leaves: opt.Leaves.empty(), effects: opt.ModuleEffects.empty(module)}
 	end 'none'
 
-	static function make(consumes checked check.ModuleChecked, consumes code ir.IrFunctionList, consumes leaves opt.Leaves) returns Restored
-		return Restored{checked: checked, code: code, leaves: leaves}
+	static function make(consumes checked check.ModuleChecked, consumes code ir.IrFunctionList, consumes leaves opt.Leaves, consumes effects opt.ModuleEffects) returns Restored
+		return Restored{checked: checked, code: code, leaves: leaves, effects: effects}
 	end 'make'
 end 'Restored'
 
@@ -1645,6 +1686,7 @@ function restoreChecked(mutates work ModuleWork) returns bool
 	end 'otherBasis'
 	let checked = check.ModuleChecked.cacheLoad(r)
 	let leaves = opt.Leaves.cacheLoad(r)
+	let effects = opt.ModuleEffects.cacheLoad(r)
 	let n = r.items()
 	var code = ir.IrFunctionList.create(0)
 	for _ in 0 upto n 'functions'
@@ -1656,7 +1698,7 @@ function restoreChecked(mutates work ModuleWork) returns bool
 		end 'other'
 	end 'functions'
 	if r.broken or not r.atEnd() then panic("driver: the build cache's entry {path} holds the bytes it was written with and does not load as a checked state")
-	work.restored = Restored.make(checked, code: code, leaves: leaves)
+	work.restored = Restored.make(checked, code: code, leaves: leaves, effects: effects)
 	return true
 end 'restoreChecked'
 

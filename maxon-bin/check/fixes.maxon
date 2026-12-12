@@ -41,6 +41,11 @@ export let fixKindUntry = "no try"
 
 let fixKindDiscard = "no discard"
 
+// fixKindDiscardResult writes '_ = ' before a call whose result its statement takes none of.
+let fixKindDiscardResult = "discard result"
+
+let discardPrefix = "_ = "
+
 let fixKindEnds = "ends"
 
 let fixKindService = "service"
@@ -1347,9 +1352,33 @@ function discardFix(t ast.Tree, s ast.NodeID, inArm bool, sole bool) returns dia
 		return fixOf(fixKindDiscard, edits: edits)
 	end 'arm'
 	if sole or not aloneOnItsLine(t, begin: begin, until: until) then return diag.Fix.none()
-	edits.push(diag.FixEdit.make(t.module, begin: at32(ast.lineBegin(t.text, at: begin)), until: at32(ast.lineAfter(t.text, at: until)), text: ""))
-	return fixOf(fixKindDiscard, edits: edits)
+	return deletedLinesFix(t.module, begin: at32(ast.lineBegin(t.text, at: begin)), until: at32(ast.lineAfter(t.text, at: until)))
 end 'discardFix'
+
+// deletedLinesFix deletes the lines of module from begin until until, which a statement that does nothing stands alone on.
+export function deletedLinesFix(module diag.ModuleID, begin diag.U32, until diag.U32) returns diag.Fix
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(module, begin: begin, until: until, text: ""))
+	return fixOf(fixKindDiscard, edits: edits)
+end 'deletedLinesFix'
+
+// discardResultFix writes '_ = ' at at in module, the start of a statement that is a call alone, which then discards the call's
+// result.
+export function discardResultFix(module diag.ModuleID, at diag.U32) returns diag.Fix
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.insert(module, at: at, text: discardPrefix))
+	return fixOf(fixKindDiscardResult, edits: edits)
+end 'discardResultFix'
+
+// discardSite is the site of call, whose result the statement s, which the expression value ends, takes none of
+// (ast.DiscardSite), with where s begins, the lines it stands on and whether nothing but blanks shares them.
+export function discardSite(t ast.Tree, statement ast.NodeID, value ast.NodeID, call ast.NodeID, callee ast.FuncID, door ast.DiscardDoor, offset diag.U32, consumes subject String, firstLocal Count) returns ast.DiscardSite
+	let begin = t.startOf(statement) as Count
+	let found = ast.exprExtent(t, e: value)
+	let until = found.clone().unwrap().until as Count if found.isSome() else begin
+	let alone = found.isSome() and aloneOnItsLine(t, begin: begin, until: until)
+	return ast.DiscardSite.make(statement, call: call, callee: callee, door: door, offset: offset, subject: subject, start: at32(begin), linesBegin: at32(ast.lineBegin(t.text, at: begin)), linesUntil: at32(ast.lineAfter(t.text, at: until)), alone: alone, firstLocal: firstLocal)
+end 'discardSite'
 
 // aloneOnItsLine is whether only blanks stand on the line of the text from begin until until, before and after it.
 function aloneOnItsLine(t ast.Tree, begin Count, until Count) returns bool
