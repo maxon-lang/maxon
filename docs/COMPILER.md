@@ -991,7 +991,7 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   maxon's `NistCurves.maxon` has the generic field alone (see "Where it differs from Maxon" in DIFFERENCES.md), and `SlotField.maxon`, with `crypto/sha2/Sha1.maxon` and
   `crypto/x509error/X509VerifyError.maxon`; every file of `services/` and of `net/tlserror`; in `net`, `net/http`'s `acceptor`, `answer`, `chunked`, `conn`,
   `exchange`, `HttpServer`, `httpTransport` and `requestHead`, `net/net`'s `managedSocket`, `resolver` and `tcpStreamReader`, `net/tls`'s `RootCertificates`, `TlsConnection`, `TlsPlatformTrust`,
-  `tlsStreamReader`, `tlsSuiteOrder` and `TlsSystemRoots`, and `net/urlsyntax`'s `urlSyntax`; in `system/`, `console/Console.maxon`, `debuggee/`'s `managedHandle` and `managedPages`,
+  `tlsStreamReader`, `tlsSuiteOrder` and `TlsSystemRoots`, and `net/urlsyntax`'s `urlSyntax`; in `system/`, `console/Console.maxon`, `debuggee/`'s `Mach`, `managedExceptionClaim`, `managedHandle` and `managedPages`,
   `environment/ProcessEnvironment.maxon`, `file/`'s `fileStamp`, `fileStreamReader` and `managedFile`, every file of `filelock/`, `machinecpu/` and `machinepin/`,
   `filepath/managedDirectory.maxon`, `process/`'s `InterruptAlarm`, `InterruptWatch`, `ProcessEntry`, `ProcessHandle`, `ProcessUse` and `Signal`, `sharedmemory/managedSegment.maxon`, every file of `stream/`, and `subprocess/`'s
   `cappedRetention`, `childOutputReader`, `childPump`, `childRun`, `childUsage`, `stdinFeed`, `streamCapture` and `Wsl`, and the log library `system/log` (see "The log library" in SUBSET.md); in `text/`, `character/Character.maxon`,
@@ -3710,7 +3710,7 @@ interpreter and native code free exactly there.
 | `%r = moveat %a` | reads the value at an address and leaves it empty: the payload that leaves the box of a union that `match consumes` takes apart, the String that leaves each element of the array `Directory.list` gives, for the `FilePath` made of it to take its place, and the value that `exchange` takes from a place |
 | `%r = copy %s T` | a deep copy of the owned value in `%s`, which stays where it is: a new box for each record, union and array inside it, a new string for each String that owns its bytes or is a view, the same two words for any other (a literal, a String held in its words), and another owner of the same box for a frozen value |
 
-The box of a record whose type the library declares with a native drop (`__ManagedPages`, `__ManagedHandle`:
+The box of a record whose type the library declares with a native drop (`__ManagedPages`, `__ManagedHandle`, `__ManagedExceptionClaim`:
 `ast.libraryNativeDrop`) is made by an `alloc` that names that drop (`alloc 16 drop 1`, `ir.nativeDropEntryOf`): native code
 ignores the number, since the type's drop routine calls the runtime's release before it frees the box (`dropNativeRecord`),
 and the interpreter runs the same release when it frees the box.

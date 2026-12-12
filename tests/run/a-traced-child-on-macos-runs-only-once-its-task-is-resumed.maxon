@@ -1,0 +1,46 @@
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+// native-only
+// A traced child on macOS is created suspended at its first instruction (POSIX_SPAWN_START_SUSPENDED): the program runs
+// itself as such a child, whose main would end at once, sees it still running well after the spawn, takes its task by the
+// child's id (the corpus signs the program it runs with get-task-allow, so the task is given) and resumes it, and the child
+// then runs to its exit, 0. A failed step ends the child's tree, so no suspended child outlives the case.
+//> held until resumed true
+//> resumed true
+//> exit 0
+let heldMs = 200 as Milliseconds
+
+function stillRunning(child StreamingSubprocess) returns bool
+	return match child.pollExit() 'poll'
+		running gives true
+		reapedElsewhere or
+		exited gives false
+	end 'poll'
+end 'stillRunning'
+
+// abandoned ends, reaps and releases a child that a failed step leaves suspended or running, and gives that step's code.
+function abandoned(mutates child StreamingSubprocess, code ExitCode) returns ExitCode
+	_ = child.endTree()
+	_ = try child.wait() otherwise 0
+	child.release()
+	return code
+end 'abandoned'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return 0
+	let own = try Process.executablePath() otherwise return 2
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(MxExecutable.path(own), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: true, standardInput: StreamingInput.none) otherwise return 3
+	let pid = try child.processId() otherwise return abandoned(child, code: 4)
+	sleep(heldMs)
+	print("held until resumed {stillRunning(child)}\n")
+	var task = try MachTask.attach(pid as DebuggeeProcessId) otherwise return abandoned(child, code: 5)
+	let resumed = task.resume()
+	task.close()
+	print("resumed {resumed}\n")
+	if not resumed then return abandoned(child, code: 6)
+	let code = try child.wait() otherwise return abandoned(child, code: 7)
+	child.release()
+	print("exit {code}\n")
+	return 0
+end 'main'

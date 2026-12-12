@@ -172,12 +172,6 @@
 
 		let MachSuccess = 0
 
-		let MachPortBytes = 4
-
-		let MachPortBits = 32
-
-		let MachPortsPerWord = 2
-
 		let MachHighHalfShift = 32
 
 		let MachLowHalfMask = 0xFFFFFFFF
@@ -185,10 +179,6 @@
 		let MachThreadBasicInfo = 3
 
 		let MachThreadBasicInfoWords = 10
-
-		let MachThreadIdentifierInfo = 4
-
-		let MachThreadIdentifierInfoWords = 6
 
 		let MachTaskDyldInfo = 17
 
@@ -326,8 +316,6 @@
 		let MachImageArrayOffset = 8
 
 		let MachImagePathOffset = 8
-
-		let MachPortWordBytes = 8
 
 		let MacosMaxPathLength = 1024
 
@@ -835,16 +823,14 @@
 					window.release()
 					throw SamplerError.noScratch
 				end 'noPages'
-				scratch.setWord(MachPortSlot, value: 0)
-				let status = __Builtins.profileMachTaskForPid(__Builtins.profileMachSelfTask(), pid, scratch.addressOf(MachPortSlot))
-				let port = scratch.word(MachPortSlot) and MachLowHalfMask
-				if status != MachSuccess or port == 0 'refused'
+				let taken = debuggee.machTaskPortOf(pid as debuggee.DebuggeeProcessId, scratch: scratch, at: MachPortSlot)
+				if not taken.isSome() 'refused'
 					scratch.release()
 					window.release()
 					if not Process.isAlive(pid) then throw SamplerError.noSuchProcess
 					throw SamplerError.accessDenied
 				end 'refused'
-				let sampled = Self{process: debuggee.__ManagedHandle.adopting(port as FullRangeInt), pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: scratch, window: window, openThreads: OpenThreadArray.create(0), watches: ThreadWatchArray.create(0), pending: PendingStop.none(), trampoline: TrampolineLocation.notYet}
+				let sampled = Self{process: debuggee.__ManagedHandle.adopting(taken.unwrap() as FullRangeInt), pid: try pid as debuggee.RegisterWord otherwise panic("out of range"), scratch: scratch, window: window, openThreads: OpenThreadArray.create(0), watches: ThreadWatchArray.create(0), pending: PendingStop.none(), trampoline: TrampolineLocation.notYet}
 				return sampled
 			#endif
 			#if os(Linux)
@@ -890,24 +876,14 @@
 				end 'eachThread'
 			#endif
 			#if os(Macos)
-				self.scratch.setWord(MachArraySlot, value: 0)
-				self.scratch.setWord(MachArrayCountSlot, value: 0)
 				let task = self.process.handle() as debuggee.RegisterWord
-				if __Builtins.profileMachTaskThreads(task, self.scratch.addressOf(MachArraySlot), self.scratch.addressOf(MachArrayCountSlot)) != MachSuccess 'listFailed'
-					return found
-				end 'listFailed'
-				let array = self.scratch.word(MachArraySlot)
-				let count = self.scratch.word(MachArrayCountSlot) and MachLowHalfMask
-				for index in 0 upto count 'eachPort'
-					let packed = __Builtins.profileReadWord(array, (index / MachPortsPerWord) * MachPortWordBytes) as debuggee.RegisterWord
-					let port = (packed shr ((index mod MachPortsPerWord) * MachPortBits)) and MachLowHalfMask
+				for port in debuggee.machThreadPortsOf(task, scratch: self.scratch, at: MachArraySlot, countAt: MachArrayCountSlot) 'eachPort'
 					if let id = try self.machThreadIdentifier(port) 'identified'
 						self.track(found, handle: port, id: id)
 					end 'identified' else 'exitedWhileListed'
 						_ = __Builtins.profileMachReleasePort(__Builtins.profileMachSelfTask(), port)
 					end 'exitedWhileListed'
 				end 'eachPort'
-				_ = __Builtins.profileMachReleaseMemory(__Builtins.profileMachSelfTask(), array, count * MachPortBytes)
 			#endif
 			#if os(Linux)
 				let directory = try FilePath.from("{debuggee.TraceProcRoot}/{self.pid}/{debuggee.TraceProcTaskDirectory}") otherwise return found
@@ -1067,11 +1043,9 @@
 			end 'readRemote'
 
 			function machThreadIdentifier(port debuggee.RegisterWord) returns SampledThreadId throws SamplerError
-				self.scratch.setWord(MachCountSlot, value: MachThreadIdentifierInfoWords)
-				if __Builtins.profileMachThreadInfo(port, MachThreadIdentifierInfo, self.scratch.addressOf(MachInfoSlot), self.scratch.addressOf(MachCountSlot)) != MachSuccess 'unidentified'
-					throw SamplerError.unknownThread
-				end 'unidentified'
-				return try self.scratch.word(MachInfoSlot) as SampledThreadId otherwise panic("out of range")
+				let identity = debuggee.machIdentityOf(port, scratch: self.scratch, countAt: MachCountSlot, infoAt: MachInfoSlot)
+				if not identity.isSome() then throw SamplerError.unknownThread
+				return identity.unwrap().threadId as SampledThreadId
 			end 'machThreadIdentifier'
 
 			function machReadBasicInfo(port debuggee.RegisterWord) returns bool

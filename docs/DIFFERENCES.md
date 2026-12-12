@@ -568,8 +568,8 @@
   `async` argument and a closure's capture of one are `E3217` (`ast.threadBound`, see "Where it differs from Maxon"). The rule
   of the sends is `ast.unsendable`'s alone, which
   reads the `osHandle` column of the `library` rows of `maxon-bin/ast/builtins_types.tsv` (set for `__ManagedPin`, and for the
-  debugger's and sampler's `__ManagedPages` and `__ManagedHandle`, so a `ProcessTrace`, a `DebugPort` or a `SampledProcess` stays
-  with its green thread too, and for `__ManagedFile` and `__ManagedDirectory`, so a `FileSource`, a `FileWriter` and a value that
+  debugger's and sampler's `__ManagedPages` and `__ManagedHandle` and the macOS debugger's `__ManagedExceptionClaim`, so a
+  `ProcessTrace`, a `DebugPort`, a `MachTask` or a `SampledProcess` stays with its green thread too, and for `__ManagedFile` and `__ManagedDirectory`, so a `FileSource`, a `FileWriter` and a value that
   holds one is refused at a send as maxon's walk refuses them, where a socket moves and a `FileLock`'s `__ManagedFileLock`, which
   maxon has no counterpart of, is minimaxon's own and is not marked). Its token is the green thread that took the pin
   (the library tiers' `__Builtins.pinToMachine()`, `rt.pinToken`, which `Scheduler.pinToMachine()`'s `rt.pin` is the boolean
@@ -2106,8 +2106,8 @@
   process group, and on Windows the traced child: the child is created with `DEBUG_ONLY_THIS_PROCESS`, so that the thread that
   started it is its debugger and receives its debug events (`DebugPort`, which waits for them on the machine that the thread's
   `MachinePin` holds, so that a program pins before its first wait and keeps to its machine from the spawn to the pin), as maxon's one
-  translation of the flag word does for both spawn rows. The other systems refuse the flag traced, as a spawn that fails with Win32's 50
-  (not supported). **The runtime decides the console of every Windows child it creates** (`createChild`, the debugger's debuggee
+  translation of the flag word does for both spawn rows. On macOS the traced child's task is created suspended at its entry
+  (`POSIX_SPAWN_START_SUSPENDED`) until its debugger takes it by the child's id (`MachTask.attach`) and resumes it. Linux refuses the flag traced, as a spawn that fails with Win32's 50 (not supported). **The runtime decides the console of every Windows child it creates** (`createChild`, the debugger's debuggee
   included): the child shares this program's console, unless the flag hidden window asks for one of its own, and a child of a
   program that has no console (`GetConsoleCP` gives 0, read at each start: a service, a GUI program, an agent's tool) always gets
   one of its own; such a console is made with `CREATE_NO_WINDOW` and has no window to show, and the console programs the child starts
@@ -2252,7 +2252,8 @@
   `Process.currentEnvironmentEntries` and its helpers (`stdlib/system/process`) build the environment block of `inheritUpdating`.
   On Windows `StreamingSubprocess.spawnTraceable` with `traced` set starts a child that the calling thread debugs, its pipes and its
   tree's job as any streaming child's (`modules()` of a held one answers `moduleListUnavailable` until the program detaches it); on
-  Linux and macOS it fails as the rows refuse the flag, with `spawnFailed`. Its trailing parameters `standardInput`
+  macOS it starts a child held suspended at its entry for a debugger to take (`MachTask`); on Linux it fails as the rows refuse the
+  flag, with `spawnFailed`. Its trailing parameters `standardInput`
   (`StreamingInput`: `pipe`, `none`, `inherit`), `standardOutput` (`StreamingOutput`: `pipe`, `inherit`) and `standardError`
   (`StreamingErrorOutput`: `pipe`, `ontoOutput`, `inherit`) are minimaxon's, an addition beyond maxon: a stream that is not a pipe
   cannot be taken (`takeStdout`, `takeStderr` throw `ioFailed` naming where it goes), reads as at its end, and `ChildPump` leaves it

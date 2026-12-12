@@ -1,0 +1,40 @@
+// minimaxon's __ManagedExceptionClaim, a claim of a Mach task's exceptions, which MachTask holds, over the claim rows of
+// __Builtins (runtime/profile.maxon). The runtime allocates the claim's record and keeps in it everything the claim holds: the
+// port the exceptions come to, a send right of its own to the task, and the exception ports the claim replaced. The last
+// owner's drop ends the claim: the compiler emits the drop, which calls the runtime's release with the record's box (a
+// nativeDrop row of maxon-bin/ast/builtins_types.tsv), and a release before it ends the claim early and leaves the word 0, which
+// the drop then finds empty. The end cannot fail in a way its owner could mend (a task that has ended keeps no ports to put
+// back), so the drop is the end of a value of it. A value of it is never copied. The type is the library tiers' (E3185).
+
+/// A claim of a Mach task's exceptions, which the last owner ends.
+public type __ManagedExceptionClaim is noncopyable
+	// record is the claim's record, 0 once the claim is ended or where the task refused it: the drop reads it at the box's
+	// first word.
+	var record as FullRangeInt
+
+	/// Have the task raise the debugger's exceptions to a port of this process; the claim holds nothing where the task
+	/// refuses.
+	public static function claim(task FullRangeInt) returns __ManagedExceptionClaim
+		return __ManagedExceptionClaim{record: __Builtins.debugMachExceptionsClaim(task)}
+	end 'claim'
+
+	/// Whether the claim holds the task's exceptions.
+	public function held() returns bool
+		return record != 0
+	end 'held'
+
+	/// The name of the port the exceptions come to, 0 once the claim is ended.
+	public function port() returns FullRangeInt
+		if record == 0 then return 0
+		return __Builtins.profileReadWord(record, 0)
+	end 'port'
+
+	/// End the claim now: the task's exception ports are put back and every right the claim holds given back. A second
+	/// release, and the drop after it, find nothing to end.
+	public function release(mutates self)
+		if record == 0 then return
+		let held = record
+		record = 0
+		_ = __Builtins.debugMachExceptionsRelease(held)
+	end 'release'
+end '__ManagedExceptionClaim'

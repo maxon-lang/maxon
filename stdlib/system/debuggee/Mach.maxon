@@ -1,0 +1,492 @@
+#if not os(Wasi)
+	// A debugger's hold on another process through Mach, macOS's interface to its tasks and threads, which the compiler's debugger
+	// drives a program through on macOS: the process's task taken by its id (task_for_pid, which the program's get-task-allow
+	// entitlement and the system's developer mode let a process of the same user do), its threads, their registers and their
+	// single step, its memory and a write of its code, and its exceptions raised to a port this process receives on, each
+	// answered once the debugger has handled it. A traced child of StreamingSubprocess starts suspended for this, at its first
+	// instruction, until its task is resumed. The calls are the runtime's Mach rows (runtime/profile.maxon) over a scratch region
+	// of this module's pages; on a system that has no Mach each panics.
+	/// Why `MachTask.attach` or `claimExceptions` failed.
+	public enum MachError implements Error
+		/// The system refused the task: the program is not signed with get-task-allow, or this user may not debug
+		/// (`DevToolsSecurity -enable` and membership of the `_developer` group).
+		refused
+		/// No pages for the scratch region could be reserved.
+		noScratch
+		/// The task's exception ports could not be set: the program has ended.
+		unclaimed
+	end 'MachError'
+
+	/// A family of a thread's registers, as `MachTask.state` reads them: each a whole number of words, in the layout of
+	/// its Mach flavor.
+	public enum MachStateFlavor
+		/// ARM_THREAD_STATE64: x0 to x28, fp, lr, sp and pc, a word each, then cpsr in the low half of the last word.
+		general
+		/// ARM_NEON_STATE64: v0 to v31, two words each, low word first, then fpsr and fpcr in the halves of one word.
+		vector
+		/// ARM_DEBUG_STATE64: the breakpoint and watchpoint registers, then mdscr_el1, whose bit 0 is the single step.
+		debug
+	end 'MachStateFlavor'
+
+	/// An exception that a thread of the task raised, as Mach names it.
+	public enum MachExceptionKind
+		/// EXC_BAD_ACCESS: a load or a store at an address that is not mapped so; `code` is the kernel's reason and
+		/// `subcode` the address.
+		badAccess
+		/// EXC_BAD_INSTRUCTION: an undefined instruction.
+		badInstruction
+		/// EXC_ARITHMETIC: an arithmetic fault.
+		arithmetic
+		/// EXC_SOFTWARE: an exception the program raised in software.
+		software
+		/// EXC_BREAKPOINT: a `brk` (`subcode` its address, the thread's pc) or the end of a single step (`subcode` 0).
+		breakpoint
+	end 'MachExceptionKind'
+
+	/// What the kernel says of a thread: its id, unique and never reused while the system runs, which names it across
+	/// messages, where its port's name in this process may change once no right to it is held; and its handle, the
+	/// base of its thread-specific data (tpidrro_el0), 0 until the thread has run libpthread's start.
+	public type MachThreadIdentity
+		public let threadId as DebuggeeThreadId
+		public let threadHandle as DebuggeeAddress
+
+		static function of(threadId DebuggeeThreadId, threadHandle DebuggeeAddress) returns MachThreadIdentity
+			return Self{threadId: threadId, threadHandle: threadHandle}
+		end 'of'
+	end 'MachThreadIdentity'
+
+	/// A thread of the task, a send right to its port that the last owner gives back.
+	public type MachThread
+		var port as __ManagedHandle
+
+		static function adopting(port RegisterWord) returns MachThread
+			return Self{port: __ManagedHandle.adopting(port as FullRangeInt)}
+		end 'adopting'
+
+		/// The name of the thread's port in this process, the same for every right this process holds to it at once.
+		public function name() returns RegisterWord
+			return self.port.handle() as RegisterWord
+		end 'name'
+	end 'MachThread'
+
+	public typealias MachThreadArray = Array with MachThread
+
+	// The call of a hold, numbered as the runtime's machHold picks it.
+	enum MachHold
+		taskSuspend
+		taskResume
+		threadSuspend
+		threadResume
+
+		function number() returns RegisterWord
+			return match self 'hold'
+				taskSuspend gives 0
+				taskResume gives 1
+				threadSuspend gives 2
+				threadResume gives 3
+			end 'hold'
+		end 'number'
+	end 'MachHold'
+
+	/// A thread's registers of one flavor, as words.
+	public typealias MachRegisterWords = Array with RegisterWord
+
+	/// An exception a thread raised, held until `MachTask.reply` answers it: the thread stays stopped until then. One
+	/// dropped unanswered gives its reply port back, which the kernel takes as a refusal and hands the exception on.
+	public type MachException
+		public var thread as MachThread
+		public let kind as MachExceptionKind
+		public let code as RegisterWord
+		public let subcode as RegisterWord
+		var reply as __ManagedHandle
+
+		static function raised(consumes thread MachThread, kind MachExceptionKind, code RegisterWord, subcode RegisterWord, reply RegisterWord) returns MachException
+			return Self{thread: thread, kind: kind, code: code, subcode: subcode, reply: __ManagedHandle.adopting(reply as FullRangeInt)}
+		end 'raised'
+	end 'MachException'
+
+	/// A handler of some of a task's exceptions, as `MachTask.exceptionPorts` reads it: the exceptions it takes (a mask of
+	/// EXC_MASK_* bits), the name in this process of the port they are raised to (0 for none, 0xFFFFFFFF for a port that has
+	/// died), how they are raised (an EXCEPTION_* behavior) and the flavor of thread state sent with them. A send right to
+	/// the port is held while the value is.
+	public type MachExceptionHandler
+		public let mask as RegisterWord
+		public let portName as RegisterWord
+		public let behavior as RegisterWord
+		public let flavor as RegisterWord
+		var right as __ManagedHandle
+
+		static function holding(mask RegisterWord, portName RegisterWord, behavior RegisterWord, flavor RegisterWord) returns MachExceptionHandler
+			let held = 0 if portName == MachPortDead else portName
+			return Self{mask: mask, portName: portName, behavior: behavior, flavor: flavor, right: __ManagedHandle.adopting(held as FullRangeInt)}
+		end 'holding'
+	end 'MachExceptionHandler'
+
+	public typealias MachExceptionHandlerArray = Array with MachExceptionHandler
+
+	typealias MachOptionalClaim = core.Option with __ManagedExceptionClaim
+
+	/// Whether this process's Mach port space holds the name. A right's name stays until its last reference is given back,
+	/// so a name still held after its owner has given everything back is a leaked right.
+	public function machPortNameHeld(name RegisterWord) returns bool
+		return __Builtins.debugMachPortNameHeld(name) != 0
+	end 'machPortNameHeld'
+
+	let MachSuccess = 0
+
+	let MachReceiveTimedOut = 0x10004003
+
+	let MachExcBadAccess = 1
+
+	let MachExcBadInstruction = 2
+
+	let MachExcArithmetic = 3
+
+	let MachExcSoftware = 5
+
+	let MachExcBreakpoint = 6
+
+	let MachThreadIdentifierInfo = 4
+
+	let MachThreadIdentifierInfoWords = 6
+
+	let MachPortBytes = 4
+
+	let MachPortBits = 32
+
+	let MachPortsPerWord = 2
+
+	let MachLowHalfMask = 0xFFFFFFFF
+
+	let MachStepBit = 1
+
+	let MachDebugControlWord = 64
+
+	// The scratch region of a MachTask: the words the calls write their results to, the record a receive writes an
+	// exception to (the thread's port, the exception, its two codes and the reply port), the record a read of the exception
+	// ports writes (their count, then MachHandlerWords words for each of at most MachExcTypesCount), a thread's state, and
+	// the window memory moves through.
+	let MachScratchBytes = 0x2000 as ScratchBytes
+
+	let MachOutSlot = 0 as ScratchOffset
+
+	let MachCountSlot = 8 as ScratchOffset
+
+	let MachThreadListSlot = 16 as ScratchOffset
+
+	let MachThreadCountSlot = 24 as ScratchOffset
+
+	let MachReadSizeSlot = 32 as ScratchOffset
+
+	let MachEventSlot = 64 as ScratchOffset
+
+	let MachEventThreadSlot = MachEventSlot
+
+	let MachEventExceptionSlot = (MachEventSlot + 8) as ScratchOffset
+
+	let MachEventCodeSlot = (MachEventSlot + 16) as ScratchOffset
+
+	let MachEventSubcodeSlot = (MachEventSlot + 24) as ScratchOffset
+
+	let MachEventReplySlot = (MachEventSlot + 32) as ScratchOffset
+
+	let MachIdentitySlot = 128 as ScratchOffset
+
+	let MachHandlersSlot = 256 as ScratchOffset
+
+	let MachHandlerWords = 4
+
+	let MachExcTypesCount = 14
+
+	let MachPortDead = 0xFFFFFFFF
+
+	let MachStateSlot = 1024 as ScratchOffset
+
+	let MachWindowSlot = 0x1000 as ScratchOffset
+
+	let MachWindowBytes = 0x1000
+
+	typealias MachStateWords = int(0 to 66)
+
+	// flavorNumber and flavorCount are a flavor's number and its count of 32-bit words, as thread_get_state takes them.
+	function flavorNumber(flavor MachStateFlavor) returns RegisterWord
+		return match flavor 'flavor'
+			general gives 6
+			vector gives 17
+			debug gives 15
+		end 'flavor'
+	end 'flavorNumber'
+
+	function flavorWords(flavor MachStateFlavor) returns MachStateWords
+		return match flavor 'flavor'
+			general gives 34
+			vector gives 66
+			debug gives 65
+		end 'flavor'
+	end 'flavorWords'
+
+	function slotAfter(slot ScratchOffset) returns ScratchOffset
+		return try (slot + WordBytes) as ScratchOffset otherwise panic("a slot of the scratch region past its end")
+	end 'slotAfter'
+
+	// handlerSlotOf is the slot of a field (its mask, port, behavior or flavor) of a handler that a read of the exception ports
+	// wrote, after their count.
+	function handlerSlotOf(index RegisterWord, field RegisterWord) returns ScratchOffset
+		return try (MachHandlersSlot + WordBytes + (index * MachHandlerWords + field) * WordBytes) as ScratchOffset otherwise panic("a handler past the scratch region")
+	end 'handlerSlotOf'
+
+	function stateSlotOf(word MachStateWords) returns ScratchOffset
+		return (MachStateSlot + word * WordBytes) as ScratchOffset
+	end 'stateSlotOf'
+
+	function exceptionKindOf(exception RegisterWord) returns MachExceptionKind
+		if exception == MachExcBadAccess then return MachExceptionKind.badAccess
+		if exception == MachExcBadInstruction then return MachExceptionKind.badInstruction
+		if exception == MachExcArithmetic then return MachExceptionKind.arithmetic
+		if exception == MachExcSoftware then return MachExceptionKind.software
+		if exception == MachExcBreakpoint then return MachExceptionKind.breakpoint
+		panic("the debugger's exception port received exception {exception}, which its claim does not take")
+	end 'exceptionKindOf'
+
+	// machTaskPortOf is the task of the process, a send right the caller holds, through the word of scratch at `at`; none
+	// where the system refuses it.
+	export function machTaskPortOf(processId DebuggeeProcessId, scratch ScratchPages, at ScratchOffset) returns core.Option with RegisterWord
+		scratch.setWord(at, value: 0)
+		let status = __Builtins.profileMachTaskForPid(__Builtins.profileMachSelfTask(), try processId as RegisterWord otherwise panic("out of range"), scratch.addressOf(at))
+		let port = scratch.word(at) and MachLowHalfMask
+		if status != MachSuccess or port == 0 then return core.Option.none
+		return core.Option.some(port)
+	end 'machTaskPortOf'
+
+	// machThreadPortsOf lists the threads of the task through the words of scratch at `at` and countAt: their ports, each a send right
+	// the caller holds, with the kernel's list of them given back. A task that cannot be listed has none.
+	export function machThreadPortsOf(task RegisterWord, scratch ScratchPages, at ScratchOffset, countAt ScratchOffset) returns MachRegisterWords
+		var ports = RegisterWordArray.create(0)
+		scratch.setWord(at, value: 0)
+		scratch.setWord(countAt, value: 0)
+		if __Builtins.profileMachTaskThreads(task, scratch.addressOf(at), scratch.addressOf(countAt)) != MachSuccess then return ports
+		let array = scratch.word(at)
+		let count = scratch.word(countAt) and MachLowHalfMask
+		for index in 0 upto count 'eachPort'
+			let packed = __Builtins.profileReadWord(array, (index / MachPortsPerWord) * WordBytes) as RegisterWord
+			ports.push((packed shr ((index mod MachPortsPerWord) * MachPortBits)) and MachLowHalfMask)
+		end 'eachPort'
+		_ = __Builtins.profileMachReleaseMemory(__Builtins.profileMachSelfTask(), array, count * MachPortBytes)
+		return ports
+	end 'machThreadPortsOf'
+
+	// machIdentityOf is what THREAD_IDENTIFIER_INFO says of the thread, through a word of scratch at countAt and six at
+	// infoAt; none for a thread that has ended.
+	export function machIdentityOf(port RegisterWord, scratch ScratchPages, countAt ScratchOffset, infoAt ScratchOffset) returns core.Option with MachThreadIdentity
+		scratch.setWord(countAt, value: MachThreadIdentifierInfoWords)
+		if __Builtins.profileMachThreadInfo(port, MachThreadIdentifierInfo, scratch.addressOf(infoAt), scratch.addressOf(countAt)) != MachSuccess then return core.Option.none
+		let threadId = try scratch.word(infoAt) as DebuggeeThreadId otherwise panic("out of range")
+		let threadHandle = try scratch.word(slotAfter(infoAt)) as DebuggeeAddress otherwise panic("out of range")
+		return core.Option.some(MachThreadIdentity.of(threadId, threadHandle: threadHandle))
+	end 'machIdentityOf'
+
+	/// The task of another process, held through a send right to its port, with a scratch region of pages of its own and
+	/// the claim of its exceptions once `claimExceptions` makes one: `close()` puts back the exception ports the claim
+	/// replaced and gives everything back early, which the last owner's drop does too.
+	public type MachTask
+		var task as __ManagedHandle
+		var scratch as ScratchPages
+		var claim as MachOptionalClaim
+
+		/// Take the task of the process. A child started traced is suspended at its first instruction until `resume`.
+		public static function attach(processId DebuggeeProcessId) returns MachTask throws MachError
+			var scratch = ScratchPages.reserve(MachScratchBytes)
+			if not scratch.held() then throw MachError.noScratch
+			let found = machTaskPortOf(processId, scratch: scratch, at: MachOutSlot)
+			if found.isSome() 'taken'
+				return Self{task: __ManagedHandle.adopting(found.unwrap() as FullRangeInt), scratch: scratch, claim: core.Option.none}
+			end 'taken'
+			scratch.release()
+			throw MachError.refused
+		end 'attach'
+
+		/// The name of the task's port in this process, the same for every right this process holds to it at once.
+		public function name() returns RegisterWord
+			return self.task.handle() as RegisterWord
+		end 'name'
+
+		/// Hold every thread of the task: suspensions count, and each needs its `resume`.
+		public function suspend() returns bool
+			return __Builtins.debugMachHold(self.name(), MachHold.taskSuspend.number()) == MachSuccess
+		end 'suspend'
+
+		public function resume() returns bool
+			return __Builtins.debugMachHold(self.name(), MachHold.taskResume.number()) == MachSuccess
+		end 'resume'
+
+		/// The task's threads as they are now; one may end at any time after, and a call on it then fails.
+		public function threads() returns MachThreadArray
+			var found = MachThreadArray.create(0)
+			for port in machThreadPortsOf(self.name(), scratch: self.scratch, at: MachThreadListSlot, countAt: MachThreadCountSlot) 'eachPort'
+				found.push(MachThread.adopting(port))
+			end 'eachPort'
+			return found
+		end 'threads'
+
+		/// What the kernel says of the thread, none where it has ended.
+		public function identity(thread MachThread) returns core.Option with MachThreadIdentity
+			return machIdentityOf(thread.name(), scratch: self.scratch, countAt: MachCountSlot, infoAt: MachIdentitySlot)
+		end 'identity'
+
+		/// Hold one thread apart from the task's hold; false where it has ended.
+		public function suspendThread(thread MachThread) returns bool
+			return __Builtins.debugMachHold(thread.name(), MachHold.threadSuspend.number()) == MachSuccess
+		end 'suspendThread'
+
+		public function resumeThread(thread MachThread) returns bool
+			return __Builtins.debugMachHold(thread.name(), MachHold.threadResume.number()) == MachSuccess
+		end 'resumeThread'
+
+		/// The thread's registers of a flavor, as words; `unreadable` where the thread has ended.
+		public function state(thread MachThread, flavor MachStateFlavor) returns MachRegisterWords throws DebuggeeError
+			let words = flavorWords(flavor)
+			self.scratch.setWord(MachCountSlot, value: words * 2)
+			if __Builtins.debugMachThreadGetState(thread.name(), flavorNumber(flavor), self.scratch.addressOf(MachStateSlot), self.scratch.addressOf(MachCountSlot)) != MachSuccess 'unread'
+				throw DebuggeeError.unreadable
+			end 'unread'
+			var read = RegisterWordArray.create(0)
+			for word in 0 upto words 'eachWord'
+				read.push(self.scratch.word(stateSlotOf(word)))
+			end 'eachWord'
+			return read
+		end 'state'
+
+		/// Set the thread's registers of a flavor to words that `state` gave, changed; `outOfBounds` for words of another
+		/// count, and `unwritable` where the thread has ended.
+		public function setState(thread MachThread, flavor MachStateFlavor, words MachRegisterWords) throws DebuggeeError
+			let count = flavorWords(flavor)
+			if words.count() != (count as ElementIndex) then throw DebuggeeError.outOfBounds
+			for word in 0 upto count 'eachWord'
+				self.scratch.setWord(stateSlotOf(word), value: try words.get(word as ElementIndex) otherwise panic("a state of {count} words was asked for word {word}"))
+			end 'eachWord'
+			if __Builtins.debugMachThreadSetState(thread.name(), flavorNumber(flavor), self.scratch.addressOf(MachStateSlot), count * 2) != MachSuccess 'unwritten'
+				throw DebuggeeError.unwritable
+			end 'unwritten'
+		end 'setState'
+
+		/// Arm or disarm the thread's single step (mdscr_el1.SS): once armed, the next instruction it runs ends in a
+		/// `breakpoint` exception whose `subcode` is 0.
+		public function setSingleStep(thread MachThread, stepping bool) throws DebuggeeError
+			var words = try self.state(thread, flavor: MachStateFlavor.debug)
+			let control = try words.get(MachDebugControlWord) otherwise panic("a debug state has its control word")
+			let stepped = (control or MachStepBit) if stepping else (control and not MachStepBit)
+			try words.set(MachDebugControlWord, value: stepped) otherwise panic("a debug state has its control word")
+			try self.setState(thread, flavor: MachStateFlavor.debug, words: words)
+		end 'setSingleStep'
+
+		/// Bytes of the task's memory; `unreadable` where any of them cannot be read.
+		public function readMemory(address DebuggeeAddress, count DebuggeeByteCount) returns ByteArray throws DebuggeeError
+			var bytes = ByteArray.create(0)
+			var done = 0 as DebuggeeByteCount
+			while done < count 'chunks'
+				let remaining = (count - done) as DebuggeeByteCount
+				let want = MachWindowBytes if remaining > MachWindowBytes else remaining
+				let start = try address + (done as DebuggeeAddress) otherwise throw DebuggeeError.unreadable
+				let from = try start as RegisterWord otherwise throw DebuggeeError.unreadable
+				if __Builtins.profileMachReadMemory(self.name(), from, want, self.scratch.addressOf(MachWindowSlot), self.scratch.addressOf(MachReadSizeSlot)) != MachSuccess 'unread'
+					throw DebuggeeError.unreadable
+				end 'unread'
+				bytes.append(self.scratch.bytesAt(MachWindowSlot, count: want))
+				done = try done + want otherwise panic("a read moves no more than its count")
+			end 'chunks'
+			return bytes
+		end 'readMemory'
+
+		/// Write over the task's code: the pages are made private writable copies, written, made executable again and the
+		/// instruction caches flushed over them, so that every thread runs what was written. `unwritable` where the write
+		/// fails; only code may be written so, since its pages end executable.
+		public function writeCode(address DebuggeeAddress, content ByteArray) throws DebuggeeError
+			var done = 0 as ElementIndex
+			while done < content.count() 'chunks'
+				var chunk = ByteArray.create(0)
+				while chunk.count() < MachWindowBytes and done + chunk.count() < content.count() 'eachByte'
+					chunk.push(try content.get(done + chunk.count()) otherwise panic("a byte below the count"))
+				end 'eachByte'
+				self.scratch.fill(MachWindowSlot, content: chunk)
+				let start = try address + (done as DebuggeeAddress) otherwise throw DebuggeeError.unwritable
+				let at = try start as RegisterWord otherwise throw DebuggeeError.unwritable
+				if __Builtins.debugMachWriteCode(self.name(), at, self.scratch.addressOf(MachWindowSlot), chunk.count()) != MachSuccess 'unwritten'
+					throw DebuggeeError.unwritable
+				end 'unwritten'
+				done = done + chunk.count()
+			end 'chunks'
+		end 'writeCode'
+
+		/// Have the task raise its faults, undefined instructions, arithmetic and software exceptions and breakpoints to a
+		/// port this process receives on (`receive`), keeping the ports it replaces for `close`, or the drop, to put back.
+		public function claimExceptions(mutates self) throws MachError
+			if self.claim.isSome() then return
+			let made = __ManagedExceptionClaim.claim(self.task.handle())
+			if not made.held() then throw MachError.unclaimed
+			self.claim = core.Option.some(made)
+		end 'claimExceptions'
+
+		/// The task's handlers of the exceptions `claimExceptions` takes, as they are now: the claim's port while it holds
+		/// them. A task that has ended has none.
+		public function exceptionPorts() returns MachExceptionHandlerArray
+			var handlers = MachExceptionHandlerArray.create(0)
+			if __Builtins.debugMachExceptionPorts(self.name(), self.scratch.addressOf(MachHandlersSlot)) != MachSuccess then return handlers
+			let count = self.scratch.word(MachHandlersSlot)
+			if count > MachExcTypesCount then panic("task_get_exception_ports gave {count} handlers of at most {MachExcTypesCount}")
+			for index in 0 upto count 'eachHandler'
+				let mask = self.scratch.word(handlerSlotOf(index, field: 0))
+				let portName = self.scratch.word(handlerSlotOf(index, field: 1))
+				let behavior = self.scratch.word(handlerSlotOf(index, field: 2))
+				handlers.push(MachExceptionHandler.holding(mask, portName: portName, behavior: behavior, flavor: self.scratch.word(handlerSlotOf(index, field: 3))))
+			end 'eachHandler'
+			return handlers
+		end 'exceptionPorts'
+
+		/// Wait at most budgetMs milliseconds for an exception, none where none came; 0 takes only one already raised.
+		/// The thread that raised it stays stopped until `reply`. A task with no claim has none.
+		public function receive(budgetMs DebuggeeWaitMs) returns core.Option with MachException
+			return match self.claim 'claim'
+				some(held) gives self.receiveOn(held.port() as RegisterWord, budgetMs: budgetMs)
+				none gives core.Option.none
+			end 'claim'
+		end 'receive'
+
+		function receiveOn(port RegisterWord, budgetMs DebuggeeWaitMs) returns core.Option with MachException
+			let status = __Builtins.debugMachExceptionReceive(port, self.scratch.addressOf(MachEventSlot), budgetMs)
+			if status == MachReceiveTimedOut then return core.Option.none
+			if status != MachSuccess then panic("the receive of an exception failed with {status}")
+			let thread = MachThread.adopting(self.scratch.word(MachEventThreadSlot))
+			return core.Option.some(MachException.raised(thread, kind: exceptionKindOf(self.scratch.word(MachEventExceptionSlot)), code: self.scratch.word(MachEventCodeSlot), subcode: self.scratch.word(MachEventSubcodeSlot), reply: self.scratch.word(MachEventReplySlot)))
+		end 'receiveOn'
+
+		/// Answer an exception: handled resumes its thread as the debugger left it; otherwise the exception is handed on,
+		/// and the kernel raises its signal in the program, whose own handler may take it. False where the answer could not
+		/// be sent, which a task that has ended gives.
+		public function reply(consumes exception MachException, handled bool) returns bool
+			var held = exception
+			let port = held.reply.surrender()
+			if __Builtins.debugMachExceptionReply(port, 1 if handled else 0) == MachSuccess then return true
+			// A send that failed moved no right: the reply port, now a dead name, is still this process's to give back.
+			_ = __Builtins.profileMachReleasePort(__Builtins.profileMachSelfTask(), port)
+			return false
+		end 'reply'
+
+		/// End the claim of the task's exceptions, if there is one: the exception ports it replaced are put back and every
+		/// right of the claim given back, while the task stays held. An exception raised to the claim and not yet received
+		/// is handed on.
+		public function releaseExceptions(mutates self)
+			var claimed = exchange(self.claim, value: MachOptionalClaim.none)
+			if claimed.isSome() 'claim'
+				var held = claimed.unwrap()
+				held.release()
+			end 'claim'
+		end 'releaseExceptions'
+
+		/// End the claim (`releaseExceptions`), and give back the task and the scratch region.
+		public function close(mutates self)
+			self.releaseExceptions()
+			self.task.release()
+			self.scratch.release()
+		end 'close'
+	end 'MachTask'
+#endif

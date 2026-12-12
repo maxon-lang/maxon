@@ -1,0 +1,80 @@
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+// native-only
+// A MachTask that claimed its task's exceptions and is dropped without close() ends the claim in its drop: the program runs
+// itself as a traced child, takes its task, reads the task's exception handlers, claims them (every handler is then the claim's
+// port) and lets the MachTask go. Afterwards this process holds neither the claim's port nor the task's right (the claim took
+// one of its own), and the child's handlers, read through a second MachTask, are the ones read before the claim. Resumed, the
+// child runs to its exit, 0. A failed step ends the child's tree, so no suspended child outlives the case.
+//> claimed true
+//> the claim's port given back true
+//> the task's right given back true
+//> the original handlers again true
+//> exit 0
+
+// What a dropped MachTask left to check: the names its task and its claim's port had in this process, whether every handler
+// was the claim's port while it held them, and the handlers read before the claim.
+type Claimed
+	let taskName as RegisterWord
+	let claimPort as RegisterWord
+	let everyHandler as bool
+	var before as MachExceptionHandlerArray
+
+	static function of(taskName RegisterWord, claimPort RegisterWord, everyHandler bool, consumes before MachExceptionHandlerArray) returns Claimed
+		return Self{taskName: taskName, claimPort: claimPort, everyHandler: everyHandler, before: before}
+	end 'of'
+end 'Claimed'
+
+// claimThenDrop attaches to the process, claims its exceptions and lets the MachTask go at its return, without close().
+function claimThenDrop(processId DebuggeeProcessId) returns Claimed throws MachError
+	var debugger = try MachTask.attach(processId)
+	var before = debugger.exceptionPorts()
+	try debugger.claimExceptions()
+	let during = debugger.exceptionPorts()
+	if during.count() == 0 then throw MachError.unclaimed
+	let claimPort = during.get(0).portName
+	var every = claimPort != 0
+	for index in 0 upto during.count() 'handlers'
+		if during.get(index).portName != claimPort then every = false
+	end 'handlers'
+	return Claimed.of(debugger.name(), claimPort: claimPort, everyHandler: every, before: before)
+end 'claimThenDrop'
+
+function sameHandlers(a MachExceptionHandlerArray, b MachExceptionHandlerArray) returns bool
+	if a.count() != b.count() then return false
+	for index in 0 upto a.count() 'handlers'
+		let x = a.get(index)
+		let y = b.get(index)
+		if x.mask != y.mask or x.portName != y.portName or x.behavior != y.behavior or x.flavor != y.flavor then return false
+	end 'handlers'
+	return true
+end 'sameHandlers'
+
+// abandoned ends, reaps and releases a child that a failed step leaves suspended, and gives that step's code.
+function abandoned(mutates child StreamingSubprocess, code ExitCode) returns ExitCode
+	_ = child.endTree()
+	_ = try child.wait() otherwise 0
+	child.release()
+	return code
+end 'abandoned'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return 0
+	let own = try Process.executablePath() otherwise return 2
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(MxExecutable.path(own), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: true, standardInput: StreamingInput.none) otherwise return 3
+	let pid = try child.processId() otherwise return abandoned(child, code: 4)
+	let claimed = try claimThenDrop(pid as DebuggeeProcessId) otherwise return abandoned(child, code: 5)
+	print("claimed {claimed.everyHandler}\n")
+	print("the claim's port given back {not machPortNameHeld(claimed.claimPort)}\n")
+	print("the task's right given back {not machPortNameHeld(claimed.taskName)}\n")
+	var observer = try MachTask.attach(pid as DebuggeeProcessId) otherwise return abandoned(child, code: 6)
+	print("the original handlers again {sameHandlers(claimed.before, b: observer.exceptionPorts())}\n")
+	let resumed = observer.resume()
+	observer.close()
+	if not resumed then return abandoned(child, code: 7)
+	let code = try child.wait() otherwise return abandoned(child, code: 8)
+	child.release()
+	print("exit {code}\n")
+	return 0
+end 'main'

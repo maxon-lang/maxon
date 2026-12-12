@@ -83,6 +83,23 @@ function handleDrop(box Count)
 	handleClose(__Raw.loadWord(box, offset: handleWordOffset))
 end 'handleDrop'
 
+// The word of the box of a __ManagedExceptionClaim (stdlib/system/debuggee/managedExceptionClaim.maxon): the claim's record,
+// 0 once it is released.
+let claimWordOffset = 0 as Count
+
+// claimDrop is the drop of a __ManagedExceptionClaim: the claim its box still holds is ended as its release ends it
+// (releaseExceptions), the task's exception ports put back before any right is given back. A release before it left the word
+// 0; the drop routine frees the box after.
+function claimDrop(box Count)
+	let record = __Raw.loadWord(box, offset: claimWordOffset)
+	if record == 0 then return
+	#if os(macOS)
+		_ = releaseExceptions(record)
+	#else
+		panic("a claim of a Mach task's exceptions was dropped on a system that has no Mach")
+	#endif
+end 'claimDrop'
+
 // profileReadWord is the word at an address and a byte offset, unscaled: a record of the system's that the caller lays out.
 function profileReadWord(base Count, offset Count) returns Count
 	return __Raw.loadWord(__Raw.wrappingAdd(base, right: offset), offset: 0)
@@ -488,7 +505,118 @@ end 'profileMachSample'
 
 #if os(macOS)
 	let machSuccessCode = 0 as Count
+
+	let machHoldTaskSuspend = 0 as Count
+
+	let machHoldTaskResume = 1 as Count
+
+	let machHoldThreadSuspend = 2 as Count
+
+	let machHoldThreadResume = 3 as Count
 #endif
+
+// The Mach calls of the debugger's macOS host beyond the sampler's (maxon's library drives a Mach task through stdlib's
+// MachTask over these and the profileMach* rows): each gives the kern_return_t of its call, and the routines of more than one
+// call are macos_debuggee.maxon's.
+// machHold is a0's hold or release, the call a1 picks: the numbers are stdlib's MachHold, in its order.
+function machHold(a0 Count, a1 Count) returns Count
+	#if os(macOS)
+		if a1 == machHoldTaskSuspend then return machResult(__Raw.callImport1("task_suspend", arg1: a0))
+		if a1 == machHoldTaskResume then return machResult(__Raw.callImport1("task_resume", arg1: a0))
+		if a1 == machHoldThreadSuspend then return machResult(__Raw.callImport1("thread_suspend", arg1: a0))
+		if a1 == machHoldThreadResume then return machResult(__Raw.callImport1("thread_resume", arg1: a0))
+		panic("a hold of a Mach task or thread names no call")
+	#else
+		panic("a Mach call was asked of a system that has none")
+	#endif
+end 'machHold'
+
+// machThreadGetState is thread_get_state(a0 thread, a1 flavor, a2 state, a3 the address of its count of 32-bit words).
+function machThreadGetState(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+	#if os(macOS)
+		return machResult(__Raw.callImport4("thread_get_state", arg1: a0, arg2: a1, arg3: a2, arg4: a3))
+	#else
+		panic("a Mach call was asked of a system that has none")
+	#endif
+end 'machThreadGetState'
+
+// machThreadSetState is thread_set_state(a0 thread, a1 flavor, a2 state, a3 its count of 32-bit words).
+function machThreadSetState(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+	#if os(macOS)
+		return machResult(__Raw.callImport4("thread_set_state", arg1: a0, arg2: a1, arg3: a2, arg4: a3))
+	#else
+		panic("a Mach call was asked of a system that has none")
+	#endif
+end 'machThreadSetState'
+
+// machWriteCode writes a3 bytes at a2 over the code of the task a0 at a1 (writeTaskCode).
+function machWriteCode(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
+	#if os(macOS)
+		return writeTaskCode(a0, address: a1, data: a2, count: a3)
+	#else
+		panic("a Mach call was asked of a system that has none")
+	#endif
+end 'machWriteCode'
+
+// machExceptionsClaim has the task a0 raise the debugger's exceptions to a port of this process, and gives the claim's record,
+// or 0 where the task refused (claimExceptions).
+function machExceptionsClaim(a0 Count) returns Count
+	#if os(macOS)
+		return claimExceptions(a0)
+	#else
+		panic("a Mach call was asked of a system that has none")
+	#endif
+end 'machExceptionsClaim'
+
+// machExceptionsRelease ends the claim whose record is a0: what it replaced is put back, and its rights and record given
+// back (releaseExceptions).
+function machExceptionsRelease(a0 Count) returns Count
+	#if os(macOS)
+		return releaseExceptions(a0)
+	#else
+		panic("a Mach call was asked of a system that has none")
+	#endif
+end 'machExceptionsRelease'
+
+// machExceptionPorts writes the exception ports of the task a0 to the record at a1 (readExceptionPorts).
+function machExceptionPorts(a0 Count, a1 Count) returns Count
+	#if os(macOS)
+		return readExceptionPorts(a0, out: a1)
+	#else
+		panic("a Mach call was asked of a system that has none")
+	#endif
+end 'machExceptionPorts'
+
+// machPortNameHeld gives 1 where this process's port space holds the name a0, a right's name staying until its last reference
+// is given back, else 0. A change of a right's count by nothing finds the name without changing it, and fails with
+// KERN_INVALID_NAME for a name the space does not hold, whichever rights a held name has.
+function machPortNameHeld(a0 Count) returns Count
+	#if os(macOS)
+		let probed = machResult(__Raw.callImport4("mach_port_mod_refs", arg1: machResult(__Raw.callImport0("mach_task_self")), arg2: a0, arg3: macosMachPortRightSend, arg4: 0))
+		return 0 if probed == macosKernInvalidName else 1
+	#else
+		panic("a Mach call was asked of a system that has none")
+	#endif
+end 'machPortNameHeld'
+
+// machExceptionReceive waits at most a2 milliseconds for an exception on the port a0 and writes it to the record at a1
+// (receiveException).
+function machExceptionReceive(a0 Count, a1 Count, a2 Count) returns Count
+	#if os(macOS)
+		return receiveException(a0, event: a1, timeoutMs: a2)
+	#else
+		panic("a Mach call was asked of a system that has none")
+	#endif
+end 'machExceptionReceive'
+
+// machExceptionReply answers the exception whose reply port is a0, handled where a1 is not 0 (replyException).
+function machExceptionReply(a0 Count, a1 Count) returns Count
+	#if os(macOS)
+		return replyException(a0, handled: a1)
+	#else
+		panic("a Mach call was asked of a system that has none")
+	#endif
+end 'machExceptionReply'
 
 // profileSleepMicros sleeps the calling thread for a number of microseconds, in the blocking bracket, on macOS and Linux:
 // the pause of Linux's poll for a traced thread's stop, inside one ptrace operation, which keeps its strand throughout.

@@ -1050,7 +1050,7 @@ request after request. A read or a wait parks the calling green thread, so its s
 | `StreamingSubprocess.spawn(executable, arguments:)` | `StreamingSubprocess` | `MxSubprocessError` | Spawn in the parent's working directory. |
 | `StreamingSubprocess.spawnWithCwd(executable, arguments:, workingDirectory WorkingDirectory)` | `StreamingSubprocess` | `MxSubprocessError` | With a working directory. |
 | `StreamingSubprocess.spawnWithEnvironment(executable, arguments:, workingDirectory WorkingDirectory, environment Environment)` | `StreamingSubprocess` | `MxSubprocessError` | With a working directory and an environment. |
-| `StreamingSubprocess.spawnTraceable(executable, arguments:, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe)` | `StreamingSubprocess` | `MxSubprocessError` | As `spawnWithEnvironment`, each standard stream a pipe unless the last three say otherwise (below). With `traced`, the child is created for a debugger, which this process becomes: served on Windows only, where it is the calling thread's debuggee; on Linux and macOS `traced` throws `spawnFailed`. The three stream choices work on every host. |
+| `StreamingSubprocess.spawnTraceable(executable, arguments:, workingDirectory WorkingDirectory, environment Environment, traced bool, standardInput StreamingInput = StreamingInput.pipe, standardOutput StreamingOutput = StreamingOutput.pipe, standardError StreamingErrorOutput = StreamingErrorOutput.pipe)` | `StreamingSubprocess` | `MxSubprocessError` | As `spawnWithEnvironment`, each standard stream a pipe unless the last three say otherwise (below). With `traced`, the child is created for a debugger, which this process becomes: on Windows it is the calling thread's debuggee, and on macOS its task is created suspended at its entry until a debugger takes it (`MachTask.attach`) and resumes it; on Linux `traced` throws `spawnFailed`. The three stream choices work on every host. |
 | `processId()` | `Pid` | `MxSubprocessError` | The child's operating-system process id. Throws once the handle is released. |
 | `writeStdinLine(line String)` | — | `MxSubprocessError` | Write `line` and a newline, NUL bytes included. Throws `ioFailed` when the write fails, including a write to a child that has exited or closed its stdin. |
 | `writeStdin(text String)` | — | `MxSubprocessError` | Write `text` exactly as given, NUL bytes included, for a framed protocol. Throws as `writeStdinLine`. |
@@ -1219,10 +1219,11 @@ Output: `docs-demo-segment 42 8`.
 
 ## Debuggee
 
-The debugger surface: `DebugPort` drives a debuggee through the Win32 debug API on Windows, and
-`ProcessTrace` drives one through `ptrace` on Linux. Both types compile on every target; an operation that
-reaches the debug channel of the other host panics. Each owns a scratch region it reserves at `create()`
-(`isReady()` reports whether it did) and releases at `close()`; an operation after `close()` panics.
+The debugger surface: `DebugPort` drives a debuggee through the Win32 debug API on Windows,
+`ProcessTrace` drives one through `ptrace` on Linux, and `MachTask` drives one through its Mach task on macOS.
+The types compile on every native target; an operation that reaches the debug channel of another host panics.
+`DebugPort` and `ProcessTrace` each own a scratch region they reserve at `create()` (`isReady()` reports whether
+they did) and release at `close()`; an operation after `close()` panics. `MachTask` reserves its region at `attach`.
 
 A transfer through `readMemory` or `writeCode` moves at most `DebugTransferBytes` (512) bytes. A longer one
 throws `unreadable` or `unwritable` before the debuggee is touched, and a transfer of 0 bytes returns at once.
@@ -1349,6 +1350,48 @@ as byte offsets for the architecture the program is built for:
 `hasLeft()` is true for `absent` and for a thread that is a zombie (`Z`) or dead (`X`).
 `isIn(state TraceProcessState)` is true for a present thread in that state: `running` (state `R`), `uninterruptible`
 (state `D`) or `traceStopped` (state `t`, a thread stopped for its tracer).
+
+### MachTask
+
+`MachTask` holds a send right to another process's task and a scratch region. A child that
+`StreamingSubprocess.spawnTraceable` starts with `traced` is suspended at its first instruction until its task
+is resumed. The task is given only for a program signed with the `get-task-allow` entitlement, which every
+program the compiler builds to run itself carries, and to a user who may debug (`sudo DevToolsSecurity -enable`
+and the `_developer` group). A `MachThread` is a send right to a thread's port, which the last owner gives back.
+Every right a `MachTask` holds is given back by its last owner's drop, the claim of its exceptions included: the drop
+puts the task's exception ports back first. `close()` does the same early.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `MachTask.attach(processId DebuggeeProcessId)` | `MachTask` | `MachError.refused`, `.noScratch` | Take the task of the process. |
+| `name()` | `RegisterWord` | — | The name of the task's port in this process, the same for every right this process holds to it at once. |
+| `suspend()`, `resume()` | `bool` | — | Hold or release every thread of the task; holds count, and each needs its `resume`. |
+| `threads()` | `MachThreadArray` | — | The task's threads now; the kernel's list is given back. |
+| `identity(thread MachThread)` | `Option with MachThreadIdentity` | — | The thread's `threadId`, unique while the system runs, and `threadHandle`, the base of its thread-specific data (0 until libpthread has started it); none for a thread that has ended. A thread is named by its id across exceptions: its port's name may change once no right to it is held. |
+| `suspendThread(thread MachThread)`, `resumeThread(thread MachThread)` | `bool` | — | Hold or release one thread apart from the task; false for a thread that has ended. |
+| `state(thread MachThread, flavor MachStateFlavor)` | `MachRegisterWords` | `DebuggeeError.unreadable` | The thread's registers of the flavor, as words: `general` (`ARM_THREAD_STATE64`: `x0` to `x28`, `fp`, `lr`, `sp`, `pc`, then `cpsr`), `vector` (`ARM_NEON_STATE64`: `v0` to `v31`, two words each, then `fpsr` and `fpcr`) or `debug` (`ARM_DEBUG_STATE64`, `mdscr_el1` last). |
+| `setState(thread MachThread, flavor MachStateFlavor, words MachRegisterWords)` | — | `DebuggeeError.outOfBounds`, `.unwritable` | Set them from words of the flavor's count. |
+| `setSingleStep(thread MachThread, stepping bool)` | — | `DebuggeeError.unreadable`, `.unwritable` | Arm or disarm the single step (`mdscr_el1.SS`): the next instruction the thread runs ends in a `breakpoint` exception whose `subcode` is 0. |
+| `readMemory(address DebuggeeAddress, count DebuggeeByteCount)` | `ByteArray` | `DebuggeeError.unreadable` | `count` bytes of the task's memory. |
+| `writeCode(address DebuggeeAddress, content ByteArray)` | — | `DebuggeeError.unwritable` | Write `content` over code: the pages become private writable copies, are written, are made executable again, and the instruction caches over them are flushed. Only code is written so. |
+| `claimExceptions()` | — | `MachError.unclaimed` | Have the task raise its bad accesses, bad instructions, arithmetic and software exceptions and breakpoints to a port this process receives on, keeping the ports it replaces. The claim holds a right of its own to the task. |
+| `exceptionPorts()` | `MachExceptionHandlerArray` | — | The task's handlers of those exceptions now, the claim's port while it holds them; none for a task that has ended. |
+| `receive(budgetMs DebuggeeWaitMs)` | `Option with MachException` | — | Wait up to `budgetMs` for an exception; 0 takes only one already raised. Its thread stays stopped until `reply`. |
+| `reply(exception MachException, handled bool)` | `bool` | — | Answer the exception: `handled` resumes its thread as the debugger left it; otherwise the exception is handed on and the program gets its signal. False when the answer could not be sent. |
+| `releaseExceptions()` | — | — | End the claim, if there is one: the exception ports it replaced are put back and every right of the claim given back, while the task stays held. An exception raised to the claim and not yet received is handed on. |
+| `close()` | — | — | End the claim, and give back the task and the scratch region. |
+
+A `MachException` has `thread` (`MachThread`), `kind` (`MachExceptionKind`: `badAccess`, `badInstruction`,
+`arithmetic`, `software` or `breakpoint`), and the two 64-bit codes `code` and `subcode`. A breakpoint's
+`subcode` is the address of its `brk`, where the thread's `pc` stands; a finished single step's is 0. A
+`MachException` dropped without a `reply` hands the exception on. `MachError` is `refused` (the system refused
+the task), `noScratch` or `unclaimed` (the task's exception ports could not be set).
+
+A `MachExceptionHandler` has `mask` (the `EXC_MASK_*` bits of the exceptions it takes), `portName` (the name in
+this process of the port they are raised to: 0 for none, `0xFFFFFFFF` for a port that has died), `behavior` (an
+`EXCEPTION_*` behavior) and `flavor` (the thread state sent with them); it holds a send right to the port while it is
+held. `machPortNameHeld(name RegisterWord)` returns whether this process's port space holds the name: a right's name
+stays until its last reference is given back, so a name still held once its owner gave everything back is a leaked right.
 
 | Type | Definition |
 |------|------------|

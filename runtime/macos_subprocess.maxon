@@ -2,7 +2,8 @@
 // of a pipe that the run writes the input into as the child reads it, a file, the null device, or the run's own, every other fd
 // closed in it (POSIX_SPAWN_CLOEXEC_DEFAULT), and says itself whether the program could be executed. The child's environment is the
 // run's own or a block of the caller's, and it leads a process group of its own (POSIX_SPAWN_SETPGROUP), which ends the tree it
-// starts (subprocess.maxon: endTree). The run reads the output pipes, writes
+// starts (subprocess.maxon: endTree); a traced child is created suspended (POSIX_SPAWN_START_SUSPENDED) until its debugger resumes its
+// task. The run reads the output pipes, writes
 // the input and watches for the child's exit (the kqueue's
 // EVFILT_PROC with NOTE_EXIT, eventProcessNew) through the event queue (subprocess.maxon), and then waits for the child, which
 // returns at once.
@@ -113,7 +114,9 @@
 		if isDetached(request) 'detached'
 			failure = firstFailure(failure, result: __Raw.callImport2("posix_spawnattr_setflags", arg1: attributes, arg2: macosSpawnCloexecDefault or macosSpawnSetSid or macosSpawnSetSigdef))
 		end 'detached' else 'attached'
-			failure = firstFailure(failure, result: __Raw.callImport2("posix_spawnattr_setflags", arg1: attributes, arg2: macosSpawnCloexecDefault or macosSpawnSetPgroup or macosSpawnSetSigdef))
+			var flags = (macosSpawnCloexecDefault or macosSpawnSetPgroup or macosSpawnSetSigdef) as Count
+			if (wordAt(request, offset: requestFlagsOffset) and spawnFlagTraced) != 0 then flags = flags or macosSpawnStartSuspended
+			failure = firstFailure(failure, result: __Raw.callImport2("posix_spawnattr_setflags", arg1: attributes, arg2: flags))
 			failure = firstFailure(failure, result: __Raw.callImport2("posix_spawnattr_setpgroup", arg1: attributes, arg2: 0))
 		end 'attached'
 		// posix_spawnattr_setsigdefault reads a sigset_t, 32 bits, from the word's lower half.

@@ -1,0 +1,140 @@
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+// native-only
+// One round trip of a debugger through Mach, as the compiler's debugger drives a program on macOS: the program runs itself as
+// a traced child, suspended at its first instruction, takes its task, claims its exceptions, and plants a `brk #0` at the
+// entry of the child's image, which it finds from the word at the suspended thread's sp (the image's mach_header) and the
+// header's LC_MAIN. Resumed, the child raises EXC_BREAKPOINT with its pc at the trap and the trap's address as the subcode;
+// the debugger puts the instruction back, arms the single step (mdscr_el1.SS) and answers; the step raises EXC_BREAKPOINT
+// with subcode 0 past the instruction, by the same thread (its id); the debugger disarms the step, plants the trap again and
+// answers, and the child runs to its exit, 0. A failed step ends the child's tree, so no child outlives the case.
+//> one thread at the entry true
+//> hit the trap true
+//> stepped past it true
+//> the same thread true
+//> exit 0
+typealias ByteIndex = int(0 to 0xFFFFFFFF)
+
+let receiveBudgetMs = 5000 as DebuggeeWaitMs
+
+let trap = [0x00, 0x00, 0x20, 0xD4]
+
+let instructionBytes = 4
+
+let stackPointerWord = 31
+
+let programCounterWord = 32
+
+let headerBytes = 32
+
+let commandCountAt = 16
+
+let commandBytesAt = 20
+
+let mainCommand = 0x80000028
+
+let mainEntryAt = 8
+
+// littleEndian is the value of count bytes of bytes from at, least significant first.
+function littleEndian(bytes ByteArray, at ByteIndex, count ByteIndex) returns DebuggeeAddress
+	var value = 0 as DebuggeeAddress
+	var lane = count
+	while lane > 0 'lanes'
+		lane = lane - 1
+		let byte = try bytes.get((at + lane) as ElementIndex) otherwise panic("a field past the bytes read")
+		value = try value * 256 + (byte as DebuggeeAddress) otherwise panic("a field of at most eight bytes")
+	end 'lanes'
+	return value
+end 'littleEndian'
+
+// entryOf is the address of the image's entry: its header's address plus LC_MAIN's entryoff.
+function entryOf(task MachTask, header DebuggeeAddress) returns DebuggeeAddress throws DebuggeeError
+	let head = try task.readMemory(header, count: headerBytes)
+	let commands = littleEndian(head, at: commandCountAt, count: 4)
+	let commandBytes = try littleEndian(head, at: commandBytesAt, count: 4) as DebuggeeByteCount otherwise throw DebuggeeError.outOfBounds
+	let table = try task.readMemory(try header + headerBytes otherwise throw DebuggeeError.outOfBounds, count: commandBytes)
+	var at = 0 as ByteIndex
+	for _ in 0 upto commands 'commands'
+		let kind = littleEndian(table, at: at, count: 4)
+		if kind == mainCommand then return try header + littleEndian(table, at: at + mainEntryAt, count: 8) otherwise throw DebuggeeError.outOfBounds
+		at = try at + (littleEndian(table, at: at + 4, count: 4) as ByteIndex) otherwise throw DebuggeeError.outOfBounds
+	end 'commands'
+	throw DebuggeeError.outOfBounds
+end 'entryOf'
+
+function wordOf(words MachRegisterWords, at ElementIndex) returns RegisterWord
+	return try words.get(at) otherwise panic("a general state has {words.count()} words")
+end 'wordOf'
+
+function threadIdOf(task MachTask, thread MachThread) returns DebuggeeThreadId
+	let identity = task.identity(thread)
+	if not identity.isSome() then return 0
+	return identity.unwrap().threadId
+end 'threadIdOf'
+
+// abandoned ends, reaps and releases a child that a failed step leaves suspended or stopped, and gives that step's code.
+function abandoned(mutates child StreamingSubprocess, mutates task MachTask, code ExitCode) returns ExitCode
+	task.close()
+	_ = child.endTree()
+	_ = try child.wait() otherwise 0
+	child.release()
+	return code
+end 'abandoned'
+
+function trapBytes() returns ByteArray
+	var bytes = ByteArray.create(0)
+	for byte in trap 'bytes'
+		bytes.push(byte as Byte)
+	end 'bytes'
+	return bytes
+end 'trapBytes'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return 0
+	let own = try Process.executablePath() otherwise return 2
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	var child = try StreamingSubprocess.spawnTraceable(MxExecutable.path(own), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: true, standardInput: StreamingInput.none) otherwise return 3
+	let pid = try child.processId() otherwise panic("a child just spawned has a process id")
+	var task = try MachTask.attach(pid as DebuggeeProcessId) otherwise (e) 'attach'
+		_ = child.endTree()
+		_ = try child.wait() otherwise 0
+		child.release()
+		return 4
+	end 'attach'
+	try task.claimExceptions() otherwise return abandoned(child, task: task, code: 5)
+	let threads = task.threads()
+	print("one thread at the entry {threads.count() == 1}\n")
+	if threads.count() != 1 then return abandoned(child, task: task, code: 6)
+	let entryState = try task.state(threads.get(0), flavor: MachStateFlavor.general) otherwise return abandoned(child, task: task, code: 7)
+	let stack = try wordOf(entryState, at: stackPointerWord) as DebuggeeAddress otherwise return abandoned(child, task: task, code: 8)
+	let headerWord = try task.readMemory(stack, count: 8) otherwise return abandoned(child, task: task, code: 9)
+	let header = littleEndian(headerWord, at: 0, count: 8)
+	let entry = try entryOf(task, header: header) otherwise return abandoned(child, task: task, code: 11)
+	let original = try task.readMemory(entry, count: instructionBytes) otherwise return abandoned(child, task: task, code: 12)
+	try task.writeCode(entry, content: trapBytes()) otherwise return abandoned(child, task: task, code: 13)
+	if not task.resume() then return abandoned(child, task: task, code: 14)
+	let hit = task.receive(receiveBudgetMs)
+	if not hit.isSome() then return abandoned(child, task: task, code: 15)
+	var stop = hit.unwrap()
+	let hitState = try task.state(stop.thread, flavor: MachStateFlavor.general) otherwise return abandoned(child, task: task, code: 16)
+	let entryWord = try entry as RegisterWord otherwise panic("an address of user space is below the sign bit")
+	print("hit the trap {stop.kind == MachExceptionKind.breakpoint and stop.subcode == entryWord and wordOf(hitState, at: programCounterWord) == entryWord}\n")
+	let hitThread = threadIdOf(task, thread: stop.thread)
+	try task.writeCode(entry, content: original) otherwise return abandoned(child, task: task, code: 17)
+	try task.setSingleStep(stop.thread, stepping: true) otherwise return abandoned(child, task: task, code: 18)
+	if not task.reply(stop, handled: true) then return abandoned(child, task: task, code: 19)
+	let stepped = task.receive(receiveBudgetMs)
+	if not stepped.isSome() then return abandoned(child, task: task, code: 20)
+	var step = stepped.unwrap()
+	let stepState = try task.state(step.thread, flavor: MachStateFlavor.general) otherwise return abandoned(child, task: task, code: 21)
+	print("stepped past it {step.kind == MachExceptionKind.breakpoint and step.subcode == 0 and wordOf(stepState, at: programCounterWord) != entryWord}\n")
+	print("the same thread {hitThread != 0 and threadIdOf(task, thread: step.thread) == hitThread}\n")
+	try task.setSingleStep(step.thread, stepping: false) otherwise return abandoned(child, task: task, code: 22)
+	try task.writeCode(entry, content: trapBytes()) otherwise return abandoned(child, task: task, code: 23)
+	if not task.reply(step, handled: true) then return abandoned(child, task: task, code: 24)
+	let code = try child.wait() otherwise return abandoned(child, task: task, code: 25)
+	task.close()
+	child.release()
+	print("exit {code}\n")
+	return 0
+end 'main'
