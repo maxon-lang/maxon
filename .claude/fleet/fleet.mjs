@@ -837,12 +837,26 @@ function commandSend(options) {
   const to = required(options, 'to');
   const text = readFileSync(required(options, 'file'), 'utf8').trim();
   const [kind, task] = text.split(/\s+/, 2);
-  if (kind === ASSIGN_KIND) {
+  const assigning = kind === ASSIGN_KIND;
+  if (assigning) {
     if (!/^\d+$/.test(task ?? '')) fail('an ASSIGN names its task number first: ASSIGN <task> …');
     requireAssignable(to, Number(task));
     requireBudgetRoom(to, options);
   }
   console.log(`sent ${postMessage(from, to, text).id} to ${to}`);
+
+  if (assigning) {
+    const fleet = readFleet();
+    recordAssignStart(fleet, to, recipient(to, options, fleet));
+  }
+}
+
+// Every ASSIGN starts a worker on its account, whichever command sends it; a requested cloud worker's start was recorded when
+// it was requested.
+function recordAssignStart(fleet, to, acct) {
+  const request = fleet.clouds.find(entry => entry.key === to);
+  if (request) api('DELETE', `repos/${repo()}/issues/comments/${request.comment.id}`, { repeat: REPEAT.safe });
+  else recordStart(fleet, acct);
 }
 
 const HOLD_RELEASE_OPTION = 'release';
@@ -976,11 +990,7 @@ function commandAssign(options) {
   const trailer = readFileSync(ASSIGN_TRAILER, 'utf8').trim().replaceAll('{task}', String(task.number));
   const message = `${ASSIGN_KIND} ${task.number} /${process} maxon-lang/maxon#${numbers[0]} — ${goal}\n\n${taskBody}\n\n${trailer}`;
   const sent = postMessage(ORCHESTRATOR_ID, to, message);
-
-  // A requested cloud worker's start was recorded when it was requested.
-  const request = fleet.clouds.find(entry => entry.key === to);
-  if (request) api('DELETE', `repos/${repo()}/issues/comments/${request.comment.id}`, { repeat: REPEAT.safe });
-  else recordStart(fleet, acct);
+  recordAssignStart(fleet, to, acct);
   console.log(`task ${task.number} opened for ${to}: ${task.html_url}; ${references} claimed; ASSIGN ${sent.id} sent`);
 }
 
@@ -1005,6 +1015,7 @@ function recordStart(fleet, acct) {
 function commandCloud(options) {
   const acct = required(options, 'account');
   if (!ACCOUNT_LABEL_PATTERN.test(acct)) fail(`the account label must be ${ACCOUNT_LABEL_LENGTH} lowercase hex digits`);
+  if (acct === accountLabel(PROVIDER.agy)) fail(`account ${acct} runs in the agy CLI, which has no cloud sessions: ask the user to start another session there`);
   const fleet = readFleet();
   const id = nextCloudId(fleet);
   const prompt = CLOUD_PROMPT(id);
@@ -1164,7 +1175,7 @@ function budgetPlan(fleet = readFleet()) {
   const open = new Set(openIssues(LABELS.task).map(task => String(task.number)));
   const current = heartbeats.map(entry => entry.data)
     .map(data => data.state === STATE.working && data.task !== undefined && !open.has(String(data.task)) ? { ...data, state: STATE.idle } : data);
-  const { plan, changed } = planBudget({ heartbeats: current, histories, usages, names, holds, clouds, starts, now: nowSeconds() });
+  const { plan, changed } = planBudget({ heartbeats: current, histories, usages, names, holds, clouds, starts, localOnly: [accountLabel(PROVIDER.agy)], now: nowSeconds() });
   for (const { account, comment, history } of changed) upsertComment(issue, comment, 'history', account, history);
   return plan;
 }

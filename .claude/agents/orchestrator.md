@@ -268,10 +268,10 @@ account. Nothing is tracked per worker or per model.
 
 - **`start 1`** — the account has no worker on a task, or the projection at the reset is at or under
   the account's limit, or no burn rate is measured yet. The action names the step: `assign <idle workers>`;
-  every session busy, `fleet.mjs cloud --account <label>`; a cloud worker already requested, its `READY`; no
-  session at all, a question to the user. With no planned task ready, plan one at once (a planner on
+  every session busy, `fleet.mjs cloud --account <label>` (on the agy account, which has no cloud sessions, a question to
+  the user); a cloud worker already requested, its `READY`; no session at all, a question to the user. With no planned task ready, plan one at once (a planner on
   `fleet.mjs next`), then do the step: a `start` is never left waiting for a task to appear.
-- **`wait`** — a session was started on the account (`assign` to a session not on a task, or `cloud`), and the burn
+- **`wait`** — a session was started on the account (any `ASSIGN` to a session not on a task, whether `assign` or `send` carries it, or `cloud`), and the burn
   rate read only from samples taken since then does not yet span 20 minutes. Start nothing more there; a requested
   cloud worker is still assigned on its `READY`. Once measured, the rate since that start decides `start` or `pause`.
 - **`pause 1`** — the projection passes the limit, and a worker is on a task. Start

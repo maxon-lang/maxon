@@ -72,11 +72,13 @@ function paceAction(pace, working, spent) {
 }
 
 // A `start` names who takes the task, so the step never rests on the orchestrator remembering it: an idle session there,
-// else a cloud worker (`fleet.mjs cloud`, which knows who can start one on the account), else the user.
-function startStep(acct, workers, requested, orchestratorAccount) {
+// else a cloud worker (`fleet.mjs cloud`, which knows who can start one on the account), else the user. A `localOnly` account
+// has no cloud sessions, so only the user can add one there.
+function startStep(acct, workers, requested, orchestratorAccount, localOnly) {
   const idle = workers.filter(row => row.state !== STATE.working).map(row => row.id).sort();
   if (idle.length > 0) return `assign ${idle.join(' or ')} (fleet.mjs next, then fleet.mjs assign)`;
   if (requested.length > 0) return `cloud worker ${requested.join(', ')} requested: assign it on its READY`;
+  if (localOnly.includes(acct)) return workers.length > 0 ? 'every session is busy, and this account runs no cloud sessions: ask the user to start another' : 'no session runs on this account: ask the user to start one';
   if (workers.length > 0 || acct === orchestratorAccount) return `every session is busy: plan the next task now (fleet.mjs next, then a planner), then run fleet.mjs cloud --account ${acct}`;
   return 'no session runs on this account: ask the user to start one';
 }
@@ -91,7 +93,7 @@ function slowest(paces) {
 // `holds` are the user's rulings that keep an account off work until a time, and `clouds` the cloud workers requested and not
 // yet heard from, both `{ key, data }` entries; the fleet panel passes neither.
 // `starts` holds, per account, the time of the last session started on it (`{ key: account, data: { at } }`).
-export function planBudget({ heartbeats, histories, usages, names, now, holds = [], clouds = [], starts = [] }) {
+export function planBudget({ heartbeats, histories, usages, names, now, holds = [], clouds = [], starts = [], localOnly = [] }) {
   const ageMinutes = at => (now - at) / SECONDS_PER_MINUTE;
   const live = heartbeats.filter(row => ageMinutes(row.at) < LIVE_HEARTBEAT_MINUTES);
   const heard = heartbeats.flatMap(row => row.usage ? [row.account, usageAccount(row)] : [row.account]);
@@ -153,7 +155,7 @@ export function planBudget({ heartbeats, histories, usages, names, now, holds = 
         : windows.length === 0 ? 'hold (no open account-wide window)'
           : paceAction(slowest(windows.map(window => window.pace)), working, windows.some(window => window.used >= limit));
     const sampleAgeMinutes = sample ? Math.round(ageMinutes(sample.at)) : null;
-    const stepped = paced.startsWith(PACE.start) ? `${paced}: ${startStep(acct, workers, requested, orchestratorAccount)}` : paced;
+    const stepped = paced.startsWith(PACE.start) ? `${paced}: ${startStep(acct, workers, requested, orchestratorAccount, localOnly)}` : paced;
     const action = sample && !liveSample ? `${stepped} (last sample ${sampleAgeMinutes} min old)` : stepped;
 
     plan.push({ account: acct, name: names.get(acct) ?? null, working, available, limit, pace: paced, step: stepped, action, hasLiveSample: Boolean(liveSample), sampleSource: liveSample?.source ?? null, sampleAgeMinutes, windows, scoped });
