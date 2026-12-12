@@ -13,8 +13,8 @@ end 'takenSide'
 
 // sideJump is the jump to target with the arguments that the side of the branch t taken where its condition is holds passes.
 function sideJump(t ir.Term, holds bool, target ir.BlockID) returns ir.Term
-	if holds then return ir.newJumpWith(target, argsStart: ir.indexOf(ir.branchTrueArgsStart(t)), argsCount: ir.indexOf(ir.branchTrueArgsCount(t)))
-	return ir.newJumpWith(target, argsStart: ir.indexOf(ir.branchFalseArgsStart(t)), argsCount: ir.indexOf(ir.branchFalseArgsCount(t)))
+	if holds then return ir.withSpan(ir.newJumpWith(target, argsStart: ir.indexOf(ir.branchTrueArgsStart(t)), argsCount: ir.indexOf(ir.branchTrueArgsCount(t))), span: t.span)
+	return ir.withSpan(ir.newJumpWith(target, argsStart: ir.indexOf(ir.branchFalseArgsStart(t)), argsCount: ir.indexOf(ir.branchFalseArgsCount(t))), span: t.span)
 end 'sideJump'
 
 // swappedBranch is the branch on cond that goes to the false side of the branch t where cond holds and to its true side where
@@ -24,7 +24,7 @@ function swappedBranch(mutates f ir.IrFunction, t ir.Term, cond ir.Reg) returns 
 	let start = f.args.count()
 	appendArgs(f, from: ir.branchFalseArgsStart(t), count: ir.branchFalseArgsCount(t))
 	appendArgs(f, from: ir.branchTrueArgsStart(t), count: ir.branchTrueArgsCount(t))
-	return ir.newBranchWith(cond, ifTrue: ir.branchIfFalse(t), trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(ir.branchFalseArgsCount(t)), ifFalse: ir.branchIfTrue(t), falseArgsCount: ir.indexOf(ir.branchTrueArgsCount(t)))
+	return ir.withSpan(ir.newBranchWith(cond, ifTrue: ir.branchIfFalse(t), trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(ir.branchFalseArgsCount(t)), ifFalse: ir.branchIfTrue(t), falseArgsCount: ir.indexOf(ir.branchTrueArgsCount(t))), span: t.span)
 end 'swappedBranch'
 
 // appendArgs appends to f's arguments the count of them from from.
@@ -110,7 +110,7 @@ export type Editor
 
 	// retarget puts t, which goes to fewer blocks, in place of the terminator of block b.
 	export function retarget(mutates self, mutates f ir.IrFunction, b Count, consumes t ir.Term)
-		f.blockAt(b).term = t
+		f.blockAt(b).term = ir.withSpan(t, span: f.blockAt(b).term.span)
 		changed = true
 		lostEdge = true
 	end 'retarget'
@@ -250,7 +250,7 @@ export type Editor
 	export function storeEdges(mutates self, mutates f ir.IrFunction, b Count)
 		let kind = f.blockAt(b).term.kind
 		if kind == ir.TermKind.termJump 'jump'
-			f.blockAt(b).term = ir.newJumpWith(edges.outAt(0), argsStart: ir.indexOf(edges.argsStartAt(0)), argsCount: ir.indexOf(edges.argsCountAt(0)))
+			f.blockAt(b).term = ir.withSpan(ir.newJumpWith(edges.outAt(0), argsStart: ir.indexOf(edges.argsStartAt(0)), argsCount: ir.indexOf(edges.argsCountAt(0))), span: f.blockAt(b).term.span)
 		end 'jump' else if kind == ir.TermKind.termBranch 'branch'
 			// The false edge's arguments come right after the true edge's, so both are copied.
 			let start = f.args.count()
@@ -258,7 +258,7 @@ export type Editor
 			let middle = f.args.count()
 			self.copyArgs(f, i: 1)
 			let falseCount = try f.args.count() - middle otherwise panic("opt: arguments out of order")
-			f.blockAt(b).term = ir.newBranchWith(ir.branchCond(f.blockAt(b).term), ifTrue: edges.outAt(0), trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(try middle - start otherwise panic("opt: arguments out of order")), ifFalse: edges.outAt(1), falseArgsCount: ir.indexOf(falseCount))
+			f.blockAt(b).term = ir.withSpan(ir.newBranchWith(ir.branchCond(f.blockAt(b).term), ifTrue: edges.outAt(0), trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(try middle - start otherwise panic("opt: arguments out of order")), ifFalse: edges.outAt(1), falseArgsCount: ir.indexOf(falseCount)), span: f.blockAt(b).term.span)
 		end 'branch' else if kind == ir.TermKind.termSwitch 'switch'
 			let first = ir.switchCasesStart(f.blockAt(b).term)
 			let count = ir.switchCasesCount(f.blockAt(b).term)
@@ -268,7 +268,7 @@ export type Editor
 				f.caseAt(at).args = ir.indexOf(edges.argsStartAt(i))
 				f.caseAt(at).argCount = ir.indexOf(edges.argsCountAt(i))
 			end 'cases'
-			f.blockAt(b).term = ir.newSwitchWith(ir.switchIndexed(f.blockAt(b).term), value: ir.switchValue(f.blockAt(b).term), casesFirst: ir.indexOf(first), casesCount: ir.indexOf(count), fallback: edges.outAt(count), fallbackArgsStart: ir.indexOf(edges.argsStartAt(count)), fallbackArgsCount: ir.indexOf(edges.argsCountAt(count)))
+			f.blockAt(b).term = ir.withSpan(ir.newSwitchWith(ir.switchIndexed(f.blockAt(b).term), value: ir.switchValue(f.blockAt(b).term), casesFirst: ir.indexOf(first), casesCount: ir.indexOf(count), fallback: edges.outAt(count), fallbackArgsStart: ir.indexOf(edges.argsStartAt(count)), fallbackArgsCount: ir.indexOf(edges.argsCountAt(count))), span: f.blockAt(b).term.span)
 		end 'switch' else if kind == ir.TermKind.termRet or kind == ir.TermKind.termTrap or kind == ir.TermKind.termThrow 'exits'
 			return
 		end 'exits' else 'none'

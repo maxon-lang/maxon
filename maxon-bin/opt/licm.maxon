@@ -440,7 +440,7 @@ export type Licm
 
 	// chainGuards makes the preheader chain of loop l from its preheader ph: each guard that moved ends the block before
 	// it, going on to a new block laid out before the header that ends as ph did, and the loop's own branch of it becomes
-	// a jump on.
+	// a jump on. A guard that moved keeps the span of the statement whose branch it was.
 	function chainGuards(mutates self, mutates f ir.IrFunction, l Count, ph Count, analysis Analysis, facts LoopFacts)
 		let hb = analysis.flow.segBlockAt(facts.loops.headerAt(l))
 		try chainStart.set(l, value: chainBlock.count()) otherwise panic("chainStart: index out of range")
@@ -451,8 +451,11 @@ export type Licm
 			let next = editor.addBlock(f, before: hb, params: params, start: 0, count: 0, t: f.blockAt(last).term.clone())
 			let on = ir.blockOf(next)
 			let branch = ir.newBranch(try guardCond.get(g) otherwise panic("guardCond: index out of range"), ifTrue: on, ifFalse: try guardFail.get(g) otherwise panic("guardFail: index out of range")) if (try guardContTrue.get(g) otherwise panic("guardContTrue: index out of range")) else ir.newBranch(try guardCond.get(g) otherwise panic("guardCond: index out of range"), ifTrue: try guardFail.get(g) otherwise panic("guardFail: index out of range"), ifFalse: on)
+			let guarded = try guardBlock.get(g) otherwise panic("guardBlock: index out of range")
+			let span = f.blockAt(guarded).term.span
 			editor.retarget(f, b: last, t: branch)
-			editor.retarget(f, b: try guardBlock.get(g) otherwise panic("guardBlock: index out of range"), t: ir.newJumpWith(try guardCont.get(g) otherwise panic("guardCont: index out of range"), argsStart: ir.indexOf(try guardArgsStart.get(g) otherwise panic("guardArgsStart: index out of range")), argsCount: ir.indexOf(try guardArgsCount.get(g) otherwise panic("guardArgsCount: index out of range"))))
+			f.blockAt(last).term.span = span
+			editor.retarget(f, b: guarded, t: ir.newJumpWith(try guardCont.get(g) otherwise panic("guardCont: index out of range"), argsStart: ir.indexOf(try guardArgsStart.get(g) otherwise panic("guardArgsStart: index out of range")), argsCount: ir.indexOf(try guardArgsCount.get(g) otherwise panic("guardArgsCount: index out of range"))))
 			chainBlock.push(next)
 			last = next
 		end 'guards'

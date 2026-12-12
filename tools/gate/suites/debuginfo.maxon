@@ -1590,7 +1590,7 @@ end 'leafSessions'
 
 // motionProgram adds in a loop of main and shows the total; given one argument it first spins in a loop that never ends, and
 // given two it first sleeps past every session's budget.
-let motionProgram = "typealias Small = int(0 to 1000)\n\nfunction shown(total Small)\n\tprint(\"\{total\}\\n\")\nend 'shown'\n\nfunction spin() returns Count\n\tvar n = 1 as Count\n\twhile n mod 2 == 1 'turns'\n\t\tn = (try n + 2 otherwise 0) mod 65536\n\tend 'turns'\n\treturn n\nend 'spin'\n\nfunction main() returns ExitCode\n\tlet words = CommandLine.args().count()\n\tif words == 2 then print(\"\{spin()\}\\n\")\n\tif words == 3 then sleep(600000)\n\tvar total = 0 as Small\n\tfor i in 0 upto words + 3 'add'\n\t\ttotal = try (total + i) as Small otherwise 0\n\tend 'add'\n\tshown(total)\n\treturn 0\nend 'main'\n"
+let motionProgram = "typealias Small = int(0 to 1000)\n\nfunction shown(total Small)\n\tprint(\"\{total\}\\n\")\nend 'shown'\n\nfunction spin() returns Count\n\tvar n = 1 as Count\n\twhile n mod 2 == 1 'turns'\n\t\tn = (try n + 2 otherwise 0) mod 65536\n\tend 'turns'\n\treturn n\nend 'spin'\n\nfunction main() returns ExitCode\n\tlet words = CommandLine.args().count()\n\tlet late = words > 3\n\tif words == 2 then print(\"\{spin()\}\\n\")\n\tif words == 3 then sleep(600000)\n\tif late then sleep(1)\n\tvar total = 0 as Small\n\tfor i in 0 upto words + 3 'add'\n\t\ttotal = try (total + i) as Small otherwise 0\n\tend 'add'\n\tshown(total)\n\treturn 0\nend 'main'\n"
 
 let motionFile = "motion.maxon"
 
@@ -1636,7 +1636,16 @@ function motionSessions(suite Suite, root String) throws sys.Failure
 	toFunction.push(stopAt("until shown", reason: "step", owner: "shown", line: lineOf(motionProgram, marker: "print(\"\{total\}"), file: motionFile))
 	var onTarget = brokenAt(body, owner: "main", cleared: true)
 	pushBreak(onTarget, command: "until {back}", line: back, owner: "main", file: motionFile)
-	for steps in [past, toFunction, onTarget] 'held'
+	// A line that begins with a branch has a row at its test: on a comparison it computes (if words == 2, whose inlined call
+	// follows) and on a value an earlier line computed (if late), where the breakpoint stops though the test fails.
+	let condition = lineOf(motionProgram, marker: "if words == 2")
+	let sleeper = lineOf(motionProgram, marker: "if words == 3")
+	let flag = lineOf(motionProgram, marker: "if late")
+	let onCondition = nextFrom(lineOf(motionProgram, marker: "let late"), to: condition)
+	let fromCondition = nextFrom(condition, to: sleeper)
+	let onFlag = nextFrom(sleeper, to: flag)
+	let fromFlag = nextFrom(flag, to: lineOf(motionProgram, marker: "var total"))
+	for steps in [past, toFunction, onTarget, onCondition, fromCondition, onFlag, fromFlag] 'held'
 		_ = try exitedSession(suite, exe: exe, steps: steps)
 	end 'held'
 	var spinning = spunBy(turn, command: "continue", waitingFor: "a stop")
@@ -1690,6 +1699,13 @@ function brokenAt(line Count, owner String, cleared bool, file String = motionFi
 	if cleared then steps.push(breakAt(line, owner: owner, file: file, clearing: true))
 	return steps
 end 'brokenAt'
+
+// nextFrom is a session on the motion program that breaks in main at line from and steps over it to line to.
+function nextFrom(from Count, to Count) returns SessionSteps
+	var steps = brokenAt(from, owner: "main", cleared: true)
+	steps.push(stopAt("next", reason: "step", owner: "main", line: to, file: motionFile))
+	return steps
+end 'nextFrom'
 
 // pushBreak adds a breakpoint at the line and the command that runs to it.
 function pushBreak(mutates steps SessionSteps, command String, line Count, owner String, file String)
