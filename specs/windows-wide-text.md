@@ -283,7 +283,7 @@ end 'removeTree'
 function main() returns ExitCode
 	let base = Directory.currentPath().join("wide_text_maxon_names_a_file")
 	removeTree(base)
-	_ = Directory.create(base)
+	try Directory.createAll(base) otherwise panic("cannot make the directory")
 	try File.writeText(base.join("日本.txt"), content: "ok") otherwise 'writeFailed'
 		print("write failed\n")
 	end 'writeFailed'
@@ -419,7 +419,7 @@ function main() returns ExitCode
 	let base = Directory.currentPath().join("wide_text_maxon_names_a_directory")
 	removeTree(base)
 	let directory = base.join("日本")
-	_ = Directory.create(directory)
+	try Directory.createAll(directory) otherwise panic("cannot make the directory")
 	let original = directory.join("日本.txt")
 	let renamed = directory.join("本日.txt")
 	try File.writeText(original, content: "ok") otherwise 'writeFailed'

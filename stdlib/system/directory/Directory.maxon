@@ -23,10 +23,24 @@ public type DoublingPause
 	end 'take'
 end 'DoublingPause'
 
-/// Why `Directory.temporary` names no directory: `unnamed` is a system that gives none.
+/// Why `Directory.createTemporary` or `Directory.temporary` names no directory: `unnamed` is a system that gives no directory of
+/// temporary files, `badPattern` a pattern that holds a path separator, and `createFailed` a directory that could not be made
+/// (a parent that is missing or refuses it, or 10000 names all taken).
 public enum TemporaryDirectoryError implements Error
 	unnamed
+	badPattern
+	createFailed
 end 'TemporaryDirectoryError'
+
+/// Why `Directory.createAll` made no directory: `notADirectory` carries the path of an entry that is there and is not a
+/// directory, and `createFailed` the path of a directory that the system refused to make and that no other creator made.
+public union DirectoryCreateError implements Error
+	notADirectory(path FilePath)
+	createFailed(path FilePath)
+end 'DirectoryCreateError'
+
+// How many names createTemporary tries before it gives up, as Go's os.MkdirTemp does.
+let TemporaryNameTries = 10000
 
 enum RemovalScope
 	tree
@@ -48,6 +62,68 @@ extension Directory
 	public static function temporary() returns FilePath throws TemporaryDirectoryError
 		return try Directory.systemTemporaryPath() otherwise throw TemporaryDirectoryError.unnamed
 	end 'temporary'
+
+	/// Make the directory `path` and the parents it is missing, as Go's `os.MkdirAll` does: a directory that is there already
+	/// answers at once, and an entry there that is not a directory (a file, or the parent that a path runs through) throws
+	/// `notADirectory` with its path. A parent is made first; the root and a one-name relative path have none to make. A
+	/// directory that another creator makes while this call does is accepted, and one that the system refuses throws
+	/// `createFailed` with its path.
+	public static function createAll(path FilePath) throws DirectoryCreateError
+		if Directory.isDirectory(path) then return
+		if File.exists(path) then throw DirectoryCreateError.notADirectory(path.clone())
+		let parent = try path.parent() otherwise 'rootless'
+			try Directory.createHere(path)
+			return
+		end 'rootless'
+		try Directory.createAll(parent)
+		try Directory.createHere(path)
+	end 'createAll'
+
+	/// Make a new directory in `parent`, as Go's `os.MkdirTemp` does, and answer its path. The name is `pattern` with a
+	/// part that no other directory of `parent` has put at its last `*`, or after it where there is none; the directory is
+	/// made by one exclusive call, so two callers never get one. An empty `parent`, the default, is `Directory.temporary()`.
+	/// A pattern with a path separator throws `badPattern`; a name that is taken is replaced by another, up to
+	/// 10000 times, and a directory that cannot be made for any other reason, a `parent` that is not a directory
+	/// among them, throws `createFailed`.
+	public static function createTemporary(pattern String, parent FilePath = FilePath.empty()) returns FilePath throws TemporaryDirectoryError
+		if Directory.holdsSeparator(pattern) then throw TemporaryDirectoryError.badPattern
+		var base = parent.clone()
+		if base.toString() == "" then base = try Directory.temporary()
+		for attempt in 0 upto TemporaryNameTries 'names'
+			let made = base.join(Directory.temporaryName(pattern, unique: "{Process.id()}-{Clock.nowNanos()}-{attempt}"))
+			if Directory.create(made) then return made
+			if not Directory.entryAt(made) then throw TemporaryDirectoryError.createFailed
+		end 'names'
+		throw TemporaryDirectoryError.createFailed
+	end 'createTemporary'
+
+	// The one directory of createAll, taken as made when another creator got there first.
+	static function createHere(path FilePath) throws DirectoryCreateError
+		if Directory.create(path) or Directory.isDirectory(path) then return
+		throw DirectoryCreateError.createFailed(path.clone())
+	end 'createHere'
+
+	// Whether anything is at the path, a link that names nothing included, which File.exists does not see.
+	static function entryAt(path FilePath) returns bool
+		_ = try File.linkMode(path) otherwise return false
+		return true
+	end 'entryAt'
+
+	static function holdsSeparator(pattern String) returns bool
+		for at in 0 upto pattern.byteLength() 'bytes'
+			if FilePath.isSeparator(pattern.byteAtOrPanic(at)) then return true
+		end 'bytes'
+		return false
+	end 'holdsSeparator'
+
+	static function temporaryName(pattern String, unique String) returns String
+		let star = try pattern.findLast("*") otherwise 'unstarred'
+			return "{pattern}{unique}"
+		end 'unstarred'
+		let before = star.bytePos()
+		let after = try before + 1 otherwise panic("Directory.temporaryName: a match lies inside the pattern")
+		return "{pattern.sliceBytes(0, endPos: before)}{unique}{pattern.sliceBytes(after, endPos: pattern.byteLength())}"
+	end 'temporaryName'
 
 	/// Remove `path` and everything below it, and answer the entries that could not be removed; an empty
 	/// answer means nothing is left. A path that does not exist answers empty. A link is removed as one

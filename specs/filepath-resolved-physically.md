@@ -29,7 +29,7 @@ through a link does not matter.
 function main() returns ExitCode
 	let base = (FilePath from "resolved-physically-links").resolve(Directory.currentPath())
 	let inner = base.join("real").join("inner")
-	if not Directory.create(inner) 'noDirectory'
+	try Directory.createAll(inner) otherwise 'noDirectory'
 		return 1
 	end 'noDirectory'
 	try File.writeText(inner.join("f.txt"), content: "x") otherwise return 2
@@ -74,7 +74,7 @@ a drive letter and no `\\?\` prefix. The junction is made with `mklink /J`, whic
 function main() returns ExitCode
 	let base = (FilePath from "resolved-physically-junction").resolve(Directory.currentPath())
 	let inner = base.join("real").join("inner")
-	if not Directory.create(inner) 'noDirectory'
+	try Directory.createAll(inner) otherwise 'noDirectory'
 		return 1
 	end 'noDirectory'
 	try File.writeText(inner.join("f.txt"), content: "x") otherwise return 2
@@ -123,7 +123,7 @@ begins a resolve passes stack arguments, and the frame has to reserve room for t
 function main() returns ExitCode
 	let base = Directory.currentPath().join("resolved-physically-registers")
 	let inner = base.join("inner")
-	if not Directory.create(inner) 'noDirectory'
+	try Directory.createAll(inner) otherwise 'noDirectory'
 		return 1
 	end 'noDirectory'
 	let root = try base.resolvedPhysically() otherwise return 2

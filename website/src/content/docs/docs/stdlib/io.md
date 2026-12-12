@@ -83,7 +83,7 @@ or `failed` (`partialFileLeft` gives `failed`) — so one `match` handles the ca
 ```maxon
 function main() returns ExitCode
 	let dir = FilePath from "scratch"
-	_ = Directory.create(dir)
+	try Directory.createAll(dir) otherwise panic("cannot make {dir}")
 	let notes = dir.join("notes.txt")
 	try File.writeText(notes, content: "hello") otherwise panic("cannot write {notes}")
 	let text = try File.readText(notes) otherwise ""
@@ -208,7 +208,8 @@ Every method takes a [FilePath](#filepath) of any length on Windows, as `File` d
 | `Directory.exists(path FilePath)` | `bool` | — | True when `path` is an existing directory. |
 | `Directory.isDirectory(path FilePath)` | `bool` | — | The same as `exists`. |
 | `Directory.temporary()` | `FilePath` | `TemporaryDirectoryError` | The directory of temporary files, as Go's `os.TempDir` names it: on Windows what `GetTempPathW` gives, elsewhere `TMPDIR`, or `/tmp` where it is unset or empty. Throws `unnamed` where the system names none. |
-| `Directory.create(path FilePath)` | `bool` | — | Create the directory and any missing parents. True when the directory exists afterwards. |
+| `Directory.createAll(path FilePath)` | — | `DirectoryCreateError` | Create the directory and any missing parents, as Go's `os.MkdirAll` does. A directory that is there already is no error, and neither is one that another creator makes while this call runs. Throws `notADirectory(path)` where an entry that is not a directory is at `path` or at a parent it runs through, and `createFailed(path)` where the system refuses a directory. The root and a relative path of one name have no parent to make. |
+| `Directory.createTemporary(pattern String, parent FilePath = FilePath.empty())` | `FilePath` | `TemporaryDirectoryError` | Create a new directory in `parent` and answer its path, as Go's `os.MkdirTemp` does: the name is `pattern` with a part no other directory of `parent` has put at the last `*` of the pattern, or after it where there is none, and the directory is made by one exclusive call, so two callers never get one. An empty `parent`, the default, is `Directory.temporary()`. Throws `badPattern` for a pattern with a path separator (`/`, and `\` on Windows), and `createFailed` where no directory can be made: a `parent` that is missing or is not a directory, a refusal of the system, or 10000 names all taken. |
 | `Directory.delete(path FilePath)` | — | `DirectoryDeleteError` | Remove an empty directory. A directory that still holds an entry throws `notEmpty`. A file or a link at `path`, a dangling link included, throws `deleteFailed`; `notFound` means nothing is at `path`. |
 | `Directory.removeTree(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove `path` and everything below it, and answer the entries that could not be removed; an empty answer means nothing is left, and a path that does not exist answers empty. A symbolic link or junction is removed as one entry, and what it points at stays as it was. With `waitForBusy` `none`, the removal is one pass. With `within(timeoutMs)` (`WaitDeadline`, see [Subprocess](#subprocess)), a file refused as `busy` — on Windows, a process holds it open without sharing its deletion — is asked again, at once and then after pauses that start at 1 ms and double up to 100 ms, and once the busy files are gone the directories that stayed only for them are removed. Any other reason an entry stays ends the wait at once. The deadline covers the whole call, and the answer is what stays at return. A POSIX host unlinks a file that is held open, so there the wait seldom applies. |
 | `Directory.removeContents(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove everything inside the directory `path` and keep the directory, answering what could not be removed and waiting for busy files as `removeTree` does. |
@@ -235,14 +236,20 @@ end 'DirectoryDeleteError'
 | `DirectoryDeleteError` | `notFound` | Nothing exists at `path` |
 | `DirectoryDeleteError` | `notEmpty` | The directory still holds an entry |
 | `DirectoryDeleteError` | `deleteFailed` | `path` holds a file or a link (a dangling one included), or the removal fails for any other reason |
+| `DirectoryCreateError` | `notADirectory(path)` | An entry that is not a directory is at `path`, or at a parent that `createAll` had to make through |
+| `DirectoryCreateError` | `createFailed(path)` | The system refused to make the directory at `path`, and no other creator made it |
+| `TemporaryDirectoryError` | `unnamed` | The system names no directory of temporary files |
+| `TemporaryDirectoryError` | `badPattern` | The pattern of `createTemporary` holds a path separator |
+| `TemporaryDirectoryError` | `createFailed` | `createTemporary` could not make a directory in `parent` |
 
-On every target a path holding a NUL byte is a missing directory: `Directory.create` answers false, and the
+On every target a path holding a NUL byte is a missing directory: `Directory.createAll` throws `createFailed`, and the
 other methods answer as they do for a directory that is not there.
 
 ```maxon
 function main() returns ExitCode
 	let dir = FilePath from "listing-demo"
-	print("{Directory.create(dir.join("nested"))} {Directory.exists(dir)}\n")
+	try Directory.createAll(dir.join("nested")) otherwise panic("cannot make the directory")
+	print("{Directory.exists(dir)}\n")
 	try File.writeText(dir.join("a.txt"), content: "a") otherwise panic("write")
 	for entry in try Directory.list(dir) otherwise panic("list") 'each'
 		print("{entry.filename()} {Directory.isDirectory(entry)}\n")
@@ -252,7 +259,7 @@ function main() returns ExitCode
 end 'main'
 ```
 
-It prints `true true`, then `a.txt false` and `nested true` in the order the OS lists them, then `true`.
+It prints `true`, then `a.txt false` and `nested true` in the order the OS lists them, then `true`.
 `Directory.list` does not report `.` or `..`.
 
 ## Console

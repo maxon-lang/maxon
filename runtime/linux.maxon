@@ -843,33 +843,19 @@
 		return flag
 	end 'storeCreatedTime'
 
-	// osCreateDirectory makes a directory and the parents it is missing, each prefix that ends before a separator first,
-	// and gives whether the directory is there after it. A directory that is there already fails to be made, which is no
-	// matter.
+	// osCreateDirectory makes the one directory path names, in a single call, and gives whether this call made it: a path that
+	// is there already, or whose parent is not, is false.
 	function osCreateDirectory(path String) returns bool
 		let cPath = cPathOf(path)
-		let length = cLength(cPath)
 		enterBlocking()
-		for i in 1 upto length 'prefixes'
-			let byte = __Raw.loadByte(cPath, offset: i)
-			if isPathSeparator(byte as Count) 'separator'
-				__Raw.storeByte(cPath, offset: i, value: terminatorByte)
-				#if arch(arm64)
-					_ = __Raw.syscall3(linuxSysMkdirat, arg1: atCwd(), arg2: cPath, arg3: linuxDirectoryMode)
-				#else
-					_ = __Raw.syscall2(linuxSysMkdir, arg1: cPath, arg2: linuxDirectoryMode)
-				#endif
-				__Raw.storeByte(cPath, offset: i, value: byte)
-			end 'separator'
-		end 'prefixes'
 		#if arch(arm64)
-			_ = __Raw.syscall3(linuxSysMkdirat, arg1: atCwd(), arg2: cPath, arg3: linuxDirectoryMode)
+			let result = __Raw.syscall3(linuxSysMkdirat, arg1: atCwd(), arg2: cPath, arg3: linuxDirectoryMode)
 		#else
-			_ = __Raw.syscall2(linuxSysMkdir, arg1: cPath, arg2: linuxDirectoryMode)
+			let result = __Raw.syscall2(linuxSysMkdir, arg1: cPath, arg2: linuxDirectoryMode)
 		#endif
 		exitBlocking()
 		freeUncounted(cPath)
-		return osIsDirectory(path)
+		return not failed(result)
 	end 'osCreateDirectory'
 
 	// osList is the path joined to the name of each entry of a directory, `.` and `..` left out, in the order the kernel
