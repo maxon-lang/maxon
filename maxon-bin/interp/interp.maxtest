@@ -284,6 +284,13 @@ function runMain(p ast.Project, main ir.IrFunction) returns Outcome
 	return runWith(p, main: main, others: ir.IrFunctionList.create(0), seed: 0, deadlineMs: noDeadlineMs, wantFrees: false)
 end 'runMain'
 
+// runFreeing runs main with the values it frees listed, in a run that breaks no rule.
+function runFreeing(p ast.Project, main ir.IrFunction) returns Outcome
+	let out = runWith(p, main: main, others: ir.IrFunctionList.create(0), seed: 0, deadlineMs: noDeadlineMs, wantFrees: true)
+	if out.violations.count() != 0 then panic("{out.violations.get(0)}")
+	return out
+end 'runFreeing'
+
 function runAlone(p ast.Project, main ir.IrFunction, other ir.IrFunction) returns Outcome
 	return runWith(p, main: main, others: others1(other), seed: 0, deadlineMs: noDeadlineMs, wantFrees: false)
 end 'runAlone'
@@ -947,12 +954,24 @@ test 'a frozen value is freed with its last owner'
 	let other = b.share(frozen)
 	b.drop(frozen)
 	b.drop(other)
-	let out = runWith(p, main: b.idle(), others: ir.IrFunctionList.create(0), seed: 0, deadlineMs: noDeadlineMs, wantFrees: true)
-	if out.violations.count() != 0 then panic("{out.violations.get(0)}")
+	let out = runFreeing(p, main: b.idle())
 	if out.frees.count() != 3 or out.frees.get(0) != "frozen value" or out.frees.get(1) != "record" or out.frees.get(2) != "record" 'order'
 		panic("freed {out.frees.count()} values, the first {out.freeAt(0)}")
 	end 'order'
 end 'a frozen value is freed with its last owner'
+
+// A freed string is named by its text as Go's strconv.Quote writes it: a tab, a return, a bell, a delete, a no-break space and a
+// byte that is no UTF-8 are escaped, and a printable letter beyond ASCII is kept.
+test 'a freed string is named by its text quoted as Go quotes it'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let literal = b.text(String.from(try Hex.decode("61090d077fc2a0ffc3a9225c0a") otherwise panic("the test's bytes are hexadecimal")))
+	let empty = b.text("")
+	let joined = b.runtime(ir.Rt.rtConcat, kind: ir.IrKind.kindManaged, args: ir.regs2(literal, b: empty))
+	b.drop(joined)
+	let out = runFreeing(p, main: b.idle())
+	if out.frees.count() != 1 or out.freeAt(0) != "string \"a\\t\\r\\a\\x7f\\u00a0\\xffé\\\"\\\\\\n\"" then panic("the freed string is {out.freeAt(0)}")
+end 'a freed string is named by its text quoted as Go quotes it'
 
 test 'a frozen value is still there while an owner holds it'
 	var p = ir.irProject()
