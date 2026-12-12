@@ -3,8 +3,6 @@ let OutputCapBytes = 4194304 as Count
 
 let CompactAfterLines = 1024 as Count
 
-let DefaultStepKind = "step"
-
 let EventKey = "event"
 
 let StateKey = "state"
@@ -122,15 +120,32 @@ function commandPlan(command debugger.DebugCommand, deadlineMs DurationMs) retur
 	return CallPlan.debug(DebugAsk.command(debugger.commandLine(command)), deadlineMs: deadlineMs)
 end 'commandPlan'
 
+// stepKinds are the commands debug_step's kind names, the first its default.
+function stepKinds() returns Array with debugger.CommandName
+	return [debugger.CommandName.stepInto, debugger.CommandName.stepOver, debugger.CommandName.finish]
+end 'stepKinds'
+
+function defaultStepKind() returns debugger.CommandName
+	return try stepKinds().get(0) otherwise panic("defaultStepKind: debug_step has no kind")
+end 'defaultStepKind'
+
+// stepKindsText names the step kinds as debug_step's description and its refusal spell them: `step`, `next` or `finish`.
+function stepKindsText() returns String
+	var spelled = StringArray.create(0)
+	for name in stepKinds() 'kinds'
+		spelled.push("`{debugger.spelling(name)}`")
+	end 'kinds'
+	let last = try spelled.pop() otherwise panic("stepKindsText: debug_step has no kind")
+	return "{spelled.joined(separator: ", ")} or {last}"
+end 'stepKindsText'
+
 function stepPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
-	var kind = DefaultStepKind
-	if doc.hasChild(given, key: StepKindArgument) then kind = textOf(doc, given: given, name: StepKindArgument)
-	return match kind 'kind'
-		"step" gives commandPlan(debugger.DebugCommand.stepInto, deadlineMs: deadlineMs)
-		"next" gives commandPlan(debugger.DebugCommand.stepOver, deadlineMs: deadlineMs)
-		"finish" gives commandPlan(debugger.DebugCommand.finish, deadlineMs: deadlineMs)
-		default gives CallPlan.refused("'{StepKindArgument}' is not `step`, `next` or `finish`")
-	end 'kind'
+	if not doc.hasChild(given, key: StepKindArgument) then return commandPlan(debugger.commandOf(defaultStepKind(), argument: ""), deadlineMs: deadlineMs)
+	let kind = textOf(doc, given: given, name: StepKindArgument)
+	for name in stepKinds() 'kinds'
+		if debugger.spelling(name) == kind then return commandPlan(debugger.commandOf(name, argument: ""), deadlineMs: deadlineMs)
+	end 'kinds'
+	return CallPlan.refused("'{StepKindArgument}' is not {stepKindsText()}")
 end 'stepPlanOf'
 
 // startPlanOf is a debug_start: exactly one of an executable, a path or a source names what it runs.

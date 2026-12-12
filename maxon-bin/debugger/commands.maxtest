@@ -1,31 +1,60 @@
-// A front end that builds commands sends them as commandLine writes them, so every name and alias of the command table must
-// parse to a command whose line parses back to itself.
-test 'commandLine is the inverse of parseCommand over every row of the command table'
-	let rows = commandRows()
-	for r in 0 upto rows.count() 'rows'
-		let canonical = rows.get(r).get(0).clone()
-		for a in 0 upto rows.get(r).count() 'names'
-			let line = "{rows.get(r).get(a)} x"
-			let rendered = match consumes parseCommand(line) 'parsed'
-				command(parsed) gives commandLine(parsed)
-				unknown(word) gives panic("'{line}' parses as the unknown word '{word}'")
-				blank gives panic("'{line}' parses as a blank line")
-			end 'parsed'
-			if rendered != canonical and rendered != "{canonical} x" then panic("'{line}' renders as '{rendered}', not as the row '{canonical}'")
-			let again = match consumes parseCommand(rendered) 'again'
-				command(parsed) gives commandLine(parsed)
-				unknown(word) gives panic("'{rendered}' parses as the unknown word '{word}'")
-				blank gives panic("'{rendered}' parses as a blank line")
-			end 'again'
+// A front end that builds commands sends them as commandLine writes them, so every spelling and alias of every command must
+// parse to that command, whose line parses back to itself.
+test 'commandLine is the inverse of parseCommand over every command'
+	for name in CommandName.allCases 'names'
+		let argument = "" if argumentShape(name) == ArgumentShape.nothing else "x"
+		var words = [spelling(name)]
+		words.append(aliases(name))
+		for word in words 'words'
+			let line = "{word} {argument}"
+			let parsed = parsedCommand(line)
+			if parsed.name() != name then panic("'{line}' parses as '{spelling(parsed.name())}', not as '{spelling(name)}'")
+			let rendered = commandLine(parsed)
+			let again = commandLine(parsedCommand(rendered))
 			if again != rendered then panic("'{rendered}' renders back as '{again}'")
-		end 'names'
-	end 'rows'
-end 'commandLine is the inverse of parseCommand over every row of the command table'
+		end 'words'
+	end 'names'
+end 'commandLine is the inverse of parseCommand over every command'
+
+function parsedCommand(line String) returns DebugCommand
+	return match consumes parseCommand(line) 'parsed'
+		command(parsed) gives parsed
+		unknown(word) gives panic("'{line}' parses as the unknown word '{word}'")
+		strayArgument(word, argument) gives panic("'{line}' parses as '{word}' with the stray argument '{argument}'")
+		blank gives panic("'{line}' parses as a blank line")
+	end 'parsed'
+end 'parsedCommand'
+
+test 'a command whose shape takes no argument refuses one'
+	for name in CommandName.allCases 'names'
+		if argumentShape(name) == ArgumentShape.nothing 'nothing'
+			let refused = match consumes parseCommand("{spelling(name)} foo") 'parsed'
+				strayArgument(word, argument) gives word == spelling(name) and argument == "foo"
+				command or
+				unknown or
+				blank gives false
+			end 'parsed'
+			if not refused then panic("'{spelling(name)} foo' is not refused for its argument")
+		end 'nothing'
+	end 'names'
+end 'a command whose shape takes no argument refuses one'
+
+test 'a command the debugger does not answer is an unknown word'
+	for word in ["until", "u", "pause", "detach", "threads", "gt-backtrace", "gt", "gt-park", "gt-resume", "trace"] 'words'
+		let unknown = match consumes parseCommand("{word} 3") 'parsed'
+			unknown(named) gives named == word
+			command or
+			strayArgument or
+			blank gives false
+		end 'parsed'
+		if not unknown then panic("'{word}' is not refused as an unknown word")
+	end 'words'
+end 'a command the debugger does not answer is an unknown word'
 
 test 'eventLine writes a JSON object for every reply'
 	var replies = DebugReplies.create(0)
 	replies.push(DebugReply.breakpoint(BreakAnswer.make("set", functionName: "main", file: "a.maxon", line: 3, offsets: project.CountList.create(0))))
-	replies.push(DebugReply.stopped(StopReport.make("breakpoint", fault: "", functionName: "main", file: "a.maxon", line: 3, column: 1, offset: 0, machine: 0, source: SourceLines.create(0), frames: FrameList.create(0))))
+	replies.push(DebugReply.stopped(StopReport.make(StopReason.breakpoint, fault: "", functionName: "main", file: "a.maxon", line: 3, column: 1, offset: 0, machine: 0, source: SourceLines.create(0), frames: FrameList.create(0))))
 	replies.push(DebugReply.walked(FrameList.create(0)))
 	replies.push(DebugReply.locals("main", values: ValueTree.new()))
 	var tree = ValueTree.new()

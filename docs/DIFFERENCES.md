@@ -775,8 +775,8 @@
   `freeze` or `thaw` fix. Not supported: a tuple of a type parameter read by field in a
   generic body, a one-element target list `(x) = e`, and the `E3064` lint on a tuple assignment of nothing but `_`.
 - **The debugger** is maxon's batch mode and its prompt (see "Debug info" in COMPILER.md) on x64 Windows only; `until`, `pause`, `detach`, the green-thread
-  commands (`threads`, `gt`, `gt-backtrace`, `gt-park`, `gt-resume`), `trace` and conditional breakpoints answer an `error`
-  until they are built. Its events name a function by its symbol (`export::named`), as the sidecar does, and a `stop` carries
+  commands (`threads`, `gt`, `gt-backtrace`, `gt-park`, `gt-resume`) and `trace` are words that name no command, and answer
+  the `error` any such word does, and the target of a conditional breakpoint names no function. Its events name a function by its symbol (`export::named`), as the sidecar does, and a `stop` carries
   no `thread` (the runtime publishes no roster of green threads yet). The locals of an inlined body cannot be printed, as the
   sidecar describes none. Stepping finds a call by what the instruction did to the stack (it pushed the address after
   itself), where maxon decodes it with its x64 classifier, whose conversion needs maxon's own code shapes.

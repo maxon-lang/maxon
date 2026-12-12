@@ -1,65 +1,144 @@
 // The commands of a session, maxon's DebugCommands: their names and aliases, what a break target names, and each
 // command's answers.
 
-// commandRows are maxon's commands, each its name and aliases.
-function commandRows() returns Array with StringArray
-	var rows = Array.create(0) as Array with StringArray
-	rows.push(row("break", b: "b", c: ""))
-	rows.push(row("clear", b: "", c: ""))
-	rows.push(row("run", b: "r", c: ""))
-	rows.push(row("continue", b: "c", c: ""))
-	rows.push(row("step", b: "s", c: ""))
-	rows.push(row("next", b: "n", c: ""))
-	rows.push(row("finish", b: "", c: ""))
-	rows.push(row("until", b: "u", c: ""))
-	rows.push(row("backtrace", b: "bt", c: "where"))
-	rows.push(row("print", b: "p", c: ""))
-	rows.push(row("locals", b: "", c: ""))
-	rows.push(row("pause", b: "", c: ""))
-	rows.push(row("detach", b: "", c: ""))
-	rows.push(row("help", b: "?", c: "commands"))
-	rows.push(row("quit", b: "q", c: "exit"))
-	rows.push(row("threads", b: "", c: ""))
-	rows.push(row("gt-backtrace", b: "", c: ""))
-	rows.push(row("gt", b: "", c: ""))
-	rows.push(row("gt-park", b: "", c: ""))
-	rows.push(row("gt-resume", b: "", c: ""))
-	rows.push(row("trace", b: "", c: ""))
-	return rows
-end 'commandRows'
+// CommandName is every command the debugger answers: the table each of a command's properties is one match over, and the
+// order `help` lists them in.
+export enum CommandName
+	breakAt
+	clearAt
+	run
+	resume
+	stepInto
+	stepOver
+	finish
+	backtrace
+	printPath
+	locals
+	help
+	quit
+end 'CommandName'
 
-function row(a String, b String, c String) returns StringArray
-	var names = StringArray.create(0)
-	names.push(a.clone())
-	if b != "" then names.push(b.clone())
-	if c != "" then names.push(c.clone())
-	return names
-end 'row'
+// spelling is the word a command line names a command by, and the one commandLine writes.
+export function spelling(name CommandName) returns String
+	return match name 'name'
+		breakAt gives "break"
+		clearAt gives "clear"
+		run gives "run"
+		resume gives "continue"
+		stepInto gives "step"
+		stepOver gives "next"
+		finish gives "finish"
+		backtrace gives "backtrace"
+		printPath gives "print"
+		locals gives "locals"
+		help gives "help"
+		quit gives "quit"
+	end 'name'
+end 'spelling'
 
-// canonicalCommand is the name of the command a word names, or none.
-function canonicalCommand(word String) returns Option with String
-	let rows = commandRows()
-	for i in 0 upto rows.count() 'rows'
-		if rows.get(i).contains(word) then return Option.some((try rows.get(i).get(0) otherwise panic("rows: index out of range")).clone())
-	end 'rows'
+// aliases are the other words a command line may name a command by.
+export function aliases(name CommandName) returns StringArray
+	return match name 'name'
+		breakAt gives ["b"]
+		run gives ["r"]
+		resume gives ["c"]
+		stepInto gives ["s"]
+		stepOver gives ["n"]
+		backtrace gives ["bt", "where"]
+		printPath gives ["p"]
+		help gives ["?", "commands"]
+		quit gives ["q", "exit"]
+		clearAt or
+		finish or
+		locals gives StringArray.create(0)
+	end 'name'
+end 'aliases'
+
+// ArgumentShape is what a command line may write after a command's word.
+enum ArgumentShape
+	nothing
+	target
+	path
+end 'ArgumentShape'
+
+function argumentShape(name CommandName) returns ArgumentShape
+	return match name 'name'
+		breakAt or
+		clearAt gives ArgumentShape.target
+		printPath gives ArgumentShape.path
+		run or
+		resume or
+		stepInto or
+		stepOver or
+		finish or
+		backtrace or
+		locals or
+		help or
+		quit gives ArgumentShape.nothing
+	end 'name'
+end 'argumentShape'
+
+// completesFunctionName is whether a command's argument may name a function, so that completion offers the program's.
+export function completesFunctionName(name CommandName) returns bool
+	return match name 'name'
+		breakAt or
+		clearAt gives true
+		run or
+		resume or
+		stepInto or
+		stepOver or
+		finish or
+		backtrace or
+		printPath or
+		locals or
+		help or
+		quit gives false
+	end 'name'
+end 'completesFunctionName'
+
+// Requirement is what state of the program a command needs before it is answered.
+enum Requirement
+	nothing
+	live
+	stopped
+end 'Requirement'
+
+function requirement(name CommandName) returns Requirement
+	return match name 'name'
+		quit or
+		help gives Requirement.nothing
+		breakAt or
+		clearAt or
+		run or
+		resume gives Requirement.live
+		stepInto or
+		stepOver or
+		finish or
+		backtrace or
+		printPath or
+		locals gives Requirement.stopped
+	end 'name'
+end 'requirement'
+
+// commandNamed is the command a word names, by its spelling or an alias, or none.
+function commandNamed(word String) returns Option with CommandName
+	for name in CommandName.allCases 'names'
+		if spelling(name) == word or aliases(name).contains(word) then return Option.some(name)
+	end 'names'
 	return Option.none
-end 'canonicalCommand'
+end 'commandNamed'
 
 function helpLines() returns StringArray
-	let rows = commandRows()
 	var lines = StringArray.create(0)
-	for i in 0 upto rows.count() 'rows'
-		var spelling = (try rows.get(i).get(0) otherwise panic("rows: index out of range")).clone()
-		for k in 1 upto rows.get(i).count() 'aliases'
-			spelling = "{spelling}, {rows.get(i).get(k)}"
-		end 'aliases'
-		lines.push(spelling)
-	end 'rows'
+	for name in CommandName.allCases 'names'
+		var words = [spelling(name)]
+		words.append(aliases(name))
+		lines.push(words.joined(separator: ", "))
+	end 'names'
 	return lines
 end 'helpLines'
 
-// DebugCommand is a command line parsed once, a case for each supported row of commandRows; an unsupported row keeps its
-// name and argument, which commandLine writes back.
+// DebugCommand is a command line parsed once, a case for each member of CommandName.
 export union DebugCommand
 	breakAt(target String)
 	clearAt(target String)
@@ -73,56 +152,83 @@ export union DebugCommand
 	locals
 	help
 	quit
-	unsupported(name String, argument String)
+
+	export function name() returns CommandName
+		return match self 'which'
+			breakAt gives CommandName.breakAt
+			clearAt gives CommandName.clearAt
+			run gives CommandName.run
+			resume gives CommandName.resume
+			stepInto gives CommandName.stepInto
+			stepOver gives CommandName.stepOver
+			finish gives CommandName.finish
+			backtrace gives CommandName.backtrace
+			printPath gives CommandName.printPath
+			locals gives CommandName.locals
+			help gives CommandName.help
+			quit gives CommandName.quit
+		end 'which'
+	end 'name'
+
+	// argument is what the command's line writes after its word, empty for none.
+	function argument() returns String
+		return match self 'which'
+			breakAt(target) gives target.clone()
+			clearAt(target) gives target.clone()
+			printPath(path) gives path.clone()
+			run or
+			resume or
+			stepInto or
+			stepOver or
+			finish or
+			backtrace or
+			locals or
+			help or
+			quit gives ""
+		end 'which'
+	end 'argument'
 end 'DebugCommand'
+
+// commandOf is the command a name and the argument its shape allows make; a name whose shape takes nothing makes its command
+// from no argument.
+export function commandOf(name CommandName, argument String) returns DebugCommand
+	return match name 'name'
+		breakAt gives DebugCommand.breakAt(argument.clone())
+		clearAt gives DebugCommand.clearAt(argument.clone())
+		run gives DebugCommand.run
+		resume gives DebugCommand.resume
+		stepInto gives DebugCommand.stepInto
+		stepOver gives DebugCommand.stepOver
+		finish gives DebugCommand.finish
+		backtrace gives DebugCommand.backtrace
+		printPath gives DebugCommand.printPath(argument.clone())
+		locals gives DebugCommand.locals
+		help gives DebugCommand.help
+		quit gives DebugCommand.quit
+	end 'name'
+end 'commandOf'
 
 export union CommandParse
 	command(parsed DebugCommand)
 	unknown(word String)
+	// strayArgument is a command whose shape takes no argument, written with one.
+	strayArgument(word String, argument String)
 	blank
 end 'CommandParse'
 
-// parseCommand is a command line's command: its first word, a name or alias of commandRows, and the rest its argument.
+// parseCommand is a command line's command: its first word, a command's spelling or alias, and the rest its argument.
 export function parseCommand(line String) returns CommandParse
 	let trimmed = table.blankTrimmed(line, fromStart: true, fromEnd: true)
 	let split = lengthBefore(trimmed, byte: spaceByte)
 	let word = trimmed.sliceBytes(0, endPos: split)
 	let argument = table.blankTrimmed(trimmed.sliceBytes(split, endPos: trimmed.byteLength()), fromStart: true, fromEnd: true)
 	if word == "" then return CommandParse.blank
-	let named = canonicalCommand(word)
+	let named = commandNamed(word)
 	if not named.isSome() then return CommandParse.unknown(word.clone())
-	return CommandParse.command(commandNamed(named.unwrap(), argument: argument))
+	let name = named.unwrap()
+	if argumentShape(name) == ArgumentShape.nothing and argument != "" then return CommandParse.strayArgument(word.clone(), argument: argument.clone())
+	return CommandParse.command(commandOf(name, argument: argument))
 end 'parseCommand'
-
-function commandNamed(name String, argument String) returns DebugCommand
-	return match name 'named'
-		"break" gives DebugCommand.breakAt(argument.clone())
-		"clear" gives DebugCommand.clearAt(argument.clone())
-		"print" gives DebugCommand.printPath(argument.clone())
-		default gives commandWithoutArgument(name, argument: argument)
-	end 'named'
-end 'commandNamed'
-
-// commandWithoutArgument is the command of a row that takes no argument, or an unsupported row, which keeps its argument.
-function commandWithoutArgument(name String, argument String) returns DebugCommand
-	return match name 'named'
-		"run" gives DebugCommand.run
-		"continue" gives DebugCommand.resume
-		"step" gives DebugCommand.stepInto
-		"next" gives DebugCommand.stepOver
-		"finish" gives DebugCommand.finish
-		"backtrace" gives DebugCommand.backtrace
-		"locals" gives DebugCommand.locals
-		"help" gives DebugCommand.help
-		"quit" gives DebugCommand.quit
-		default gives unsupportedCommand(name, argument: argument)
-	end 'named'
-end 'commandWithoutArgument'
-
-function unsupportedCommand(name String, argument String) returns DebugCommand
-	if not unsupportedCommands().contains(name) then panic("debugger: the command table names '{name}', which no command answers")
-	return DebugCommand.unsupported(name.clone(), argument: argument.clone())
-end 'unsupportedCommand'
 
 // lengthBefore is the length of the text before its first byte equal to byte, the whole text when it has none.
 export function lengthBefore(text String, byte Byte) returns Count
@@ -132,64 +238,14 @@ export function lengthBefore(text String, byte Byte) returns Count
 	return text.byteLength()
 end 'lengthBefore'
 
-// unsupportedCommands are the rows of commandRows that this debugger does not answer yet.
-function unsupportedCommands() returns StringArray
-	var names = StringArray.create(0)
-	for name in ["until", "pause", "detach", "threads", "gt-backtrace", "gt", "gt-park", "gt-resume", "trace"] 'names'
-		names.push(name.clone())
-	end 'names'
-	return names
-end 'unsupportedCommands'
-
 // commandLine is the line parseCommand reads as the command: the inverse of parseCommand, which a front end that builds
 // commands sends.
 export function commandLine(command DebugCommand) returns String
-	return match command 'which'
-		breakAt(target) gives withArgument("break", argument: target)
-		clearAt(target) gives withArgument("clear", argument: target)
-		run gives "run"
-		resume gives "continue"
-		stepInto gives "step"
-		stepOver gives "next"
-		finish gives "finish"
-		backtrace gives "backtrace"
-		printPath(path) gives withArgument("print", argument: path)
-		locals gives "locals"
-		help gives "help"
-		quit gives "quit"
-		unsupported(name, argument) gives withArgument(name, argument: argument)
-	end 'which'
+	let word = spelling(command.name())
+	let argument = command.argument()
+	if argument == "" then return word
+	return "{word} {argument}"
 end 'commandLine'
-
-function withArgument(name String, argument String) returns String
-	if argument == "" then return name.clone()
-	return "{name} {argument}"
-end 'withArgument'
-
-// Requirement is what state of the program a command needs before it is answered.
-enum Requirement
-	nothing
-	live
-	stopped
-end 'Requirement'
-
-function requirement(command DebugCommand) returns Requirement
-	return match command 'which'
-		quit or
-		help gives Requirement.nothing
-		breakAt or
-		clearAt or
-		run or
-		resume or
-		unsupported gives Requirement.live
-		stepInto or
-		stepOver or
-		finish or
-		backtrace or
-		printPath or
-		locals gives Requirement.stopped
-	end 'which'
-end 'requirement'
 
 function oneReply(consumes reply DebugReply) returns DebugReplies
 	var replies = DebugReplies.create(0)
@@ -232,6 +288,7 @@ export type DebugSession
 		return match consumes parseCommand(line) 'parsed'
 			command(parsed) gives self.perform(parsed)
 			unknown(word) gives oneReply(DebugReply.failed("'{word}' is not a debugger command"))
+			strayArgument(word, argument) gives oneReply(DebugReply.failed("'{word}' takes no argument, and was given '{argument}'"))
 			blank gives DebugReplies.create(0)
 		end 'parsed'
 	end 'run'
@@ -248,9 +305,8 @@ export type DebugSession
 			clearAt(target) then replies.push(self.arm(target, clearing: true))
 			run or
 			resume then replies.push(engine.resume())
-			unsupported(name, _) then replies.push(DebugReply.failed("'{name}' is not supported by this debugger yet"))
-			stepInto then replies.push(self.walk(commandLine(command), into: true))
-			stepOver then replies.push(self.walk(commandLine(command), into: false))
+			stepInto then replies.push(self.walk(command.name(), into: true))
+			stepOver then replies.push(self.walk(command.name(), into: false))
 			finish then replies.push(engine.finish())
 			backtrace then replies.push(DebugReply.walked(engine.stopReport().frames.clone()))
 			printPath(path) then replies.push(self.printPath(path))
@@ -261,7 +317,7 @@ export type DebugSession
 
 	// refusal is the answer of a command that the program's state does not allow, or none.
 	function refusal(command DebugCommand) returns Option with DebugReply
-		let needs = requirement(command)
+		let needs = requirement(command.name())
 		if needs == Requirement.nothing then return Option.none
 		if engine.state == ProgramState.ended then return Option.some(DebugReply.failed(programGoneMessage))
 		if needs == Requirement.live then return Option.none
@@ -270,8 +326,8 @@ export type DebugSession
 		return Option.none
 	end 'refusal'
 
-	function walk(mutates self, name String, into bool) returns DebugReply
-		if engine.reason == faultReason then return DebugReply.failed("'{name}' is refused: fault-is-terminal")
+	function walk(mutates self, name CommandName, into bool) returns DebugReply
+		if engine.stoppedFor(StopReason.fault) then return DebugReply.failed("'{spelling(name)}' is refused: fault-is-terminal")
 		return engine.walk(into)
 	end 'walk'
 
@@ -353,7 +409,7 @@ export type DebugSession
 			if refusal.isSome() then return DebugReply.breakpoint(refusal.unwrap())
 		end 'address'
 		for i in 0 upto resolved.offsets.count() 'plant'
-			let done = engine.lift(resolved.offsets.get(i), temporary: false) if clearing else engine.plant(resolved.offsets.get(i), temporary: false)
+			let done = engine.lift(resolved.offsets.get(i), purpose: TrapPurpose.breakpoint) if clearing else engine.plant(resolved.offsets.get(i), purpose: TrapPurpose.breakpoint)
 			if not done and not clearing then return DebugReply.breakpoint(refused(resolved, reason: unwritableReason, instruction: Option.none))
 		end 'plant'
 		resolved.action = "cleared" if clearing else "set"

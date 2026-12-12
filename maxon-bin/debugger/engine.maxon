@@ -5,34 +5,56 @@
 
 let int3 = 0xCC as Byte
 
-// The stop reasons of maxon's events.
-export let breakpointReason = "breakpoint"
+// StopReason is why the program stopped, as maxon's events name it.
+export enum StopReason
+	breakpoint
+	step
+	trap
+	fault
+end 'StopReason'
 
-export let stepReason = "step"
+// reasonName is a stop reason as the `stop` event spells it.
+export function reasonName(reason StopReason) returns String
+	return match reason 'reason'
+		breakpoint gives "breakpoint"
+		step gives "step"
+		trap gives "trap"
+		fault gives "fault"
+	end 'reason'
+end 'reasonName'
 
-export let trapReason = "trap"
+// TrapPurpose is what holds a trap: a breakpoint, or the return point a step runs to.
+export enum TrapPurpose
+	breakpoint
+	returnPoint
+end 'TrapPurpose'
 
-export let faultReason = "fault"
-
-// Trap is a byte of the program's code the engine wrote int3 over: its offset, the byte it saved, and whether a
-// breakpoint or a step's return point holds it.
+// Trap is a byte of the program's code the engine wrote int3 over: its offset, the byte it saved, and the purposes that
+// hold it; it is lifted when none does.
 type Trap
 	var offset as Count
 	var saved as Byte
-	var user as bool
-	var temporary as bool
+	var purposes as Array with TrapPurpose
 
-	static function make(offset Count, saved Byte, temporary bool) returns Trap
-		return Trap{offset: offset, saved: saved, user: not temporary, temporary: temporary}
+	static function make(offset Count, saved Byte, purpose TrapPurpose) returns Trap
+		return Trap{offset: offset, saved: saved, purposes: [purpose]}
 	end 'make'
 
-	function hold(mutates self, returnPoint bool, held bool)
-		if returnPoint 'returnPoint'
-			temporary = held
-		end 'returnPoint' else 'breakpoint'
-			user = held
-		end 'breakpoint'
+	function holds(purpose TrapPurpose) returns bool
+		return purposes.contains(purpose)
+	end 'holds'
+
+	function hold(mutates self, purpose TrapPurpose)
+		if not self.holds(purpose) then purposes.push(purpose)
 	end 'hold'
+
+	function release(mutates self, purpose TrapPurpose)
+		var kept = Array.create(0) as Array with TrapPurpose
+		for held in purposes 'purposes'
+			if held != purpose then kept.push(held)
+		end 'purposes'
+		purposes = kept
+	end 'release'
 end 'Trap'
 
 export enum ProgramState
@@ -45,7 +67,7 @@ end 'ProgramState'
 // Outcome is how a run or a step of the program ended: a stop of a thread at an address for a reason, the arrival at
 // the return point of a step, its end, or the wait's budget.
 union Outcome
-	stopped(thread Count, reason String, fault Count, address Count)
+	stopped(thread Count, reason StopReason, fault Count, address Count)
 	arrived(thread Count)
 	exited(code Count)
 	timedOut
@@ -58,7 +80,8 @@ export type DebugEngine
 	var traps as Array with Trap
 	export var state as ProgramState
 	export var thread as Count
-	export var reason as String
+	// reason is why the program last stopped, none before its first stop.
+	export var reason as Option with StopReason
 	export var faultCode as Count
 	var passFault as bool
 	export var budgetMs as Count
@@ -69,7 +92,7 @@ export type DebugEngine
 
 	export static function make(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count) returns DebugEngine
 		let base = plus(host.imageBase, by: textRva)
-		return DebugEngine{host: host, reader: reader, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: "", faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, returnOffset: 0, returnSp: 0}
+		return DebugEngine{host: host, reader: reader, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, returnOffset: 0, returnSp: 0}
 	end 'make'
 
 	// waitLoader takes the loader's breakpoint, before any of the program's code runs, where the session parks it.
@@ -106,31 +129,28 @@ export type DebugEngine
 		return Option.none
 	end 'trapAt'
 
-	// plant writes int3 at an offset for a breakpoint or a return point, saving the byte it covers, and gives whether it
-	// could.
-	export function plant(mutates self, offset Count, temporary bool) returns bool
+	// plant writes int3 at an offset for a purpose, saving the byte it covers, and gives whether it could.
+	export function plant(mutates self, offset Count, purpose TrapPurpose) returns bool
 		let held = self.trapAt(offset)
 		if held.isSome() 'already'
-			let i = held.unwrap()
-			(try traps.get(i) otherwise panic("traps: index out of range")).hold(temporary, held: true)
+			(try traps.get(held.unwrap()) otherwise panic("traps: index out of range")).hold(purpose)
 			return true
 		end 'already'
 		let address = plus(textBase, by: offset)
 		let original = host.readMemory(address, count: 1)
 		if not original.isSome() then return false
 		if not host.writeMemory(address, bytes: trapBytes()) then return false
-		traps.push(Trap.make(offset, saved: try original.unwrap().get(0) otherwise panic("unwrap: index out of range"), temporary: temporary))
+		traps.push(Trap.make(offset, saved: try original.unwrap().get(0) otherwise panic("unwrap: index out of range"), purpose: purpose))
 		return true
 	end 'plant'
 
-	// lift takes a breakpoint's or a return point's hold off the trap at an offset, and writes its byte back when nothing
-	// holds it.
-	export function lift(mutates self, offset Count, temporary bool) returns bool
+	// lift takes a purpose's hold off the trap at an offset, and writes its byte back when no purpose holds it.
+	export function lift(mutates self, offset Count, purpose TrapPurpose) returns bool
 		let held = self.trapAt(offset)
 		if not held.isSome() then return false
 		let i = held.unwrap()
-		(try traps.get(i) otherwise panic("traps: index out of range")).hold(temporary, held: false)
-		if (try traps.get(i) otherwise panic("traps: index out of range")).user or (try traps.get(i) otherwise panic("traps: index out of range")).temporary then return true
+		(try traps.get(i) otherwise panic("traps: index out of range")).release(purpose)
+		if (try traps.get(i) otherwise panic("traps: index out of range")).purposes.count() > 0 then return true
 		var original = ByteArray.create(0)
 		original.push((try traps.get(i) otherwise panic("traps: index out of range")).saved)
 		_ = host.writeMemory(plus(textBase, by: offset), bytes: original)
@@ -142,18 +162,26 @@ export type DebugEngine
 	export function clearEveryBreakpoint(mutates self)
 		var standing = project.CountList.create(0)
 		for i in 0 upto traps.count() 'traps'
-			if traps.get(i).user then standing.push(traps.get(i).offset)
+			if traps.get(i).holds(TrapPurpose.breakpoint) then standing.push(traps.get(i).offset)
 		end 'traps'
 		for i in 0 upto standing.count() 'lift'
-			_ = self.lift(standing.get(i), temporary: false)
+			_ = self.lift(standing.get(i), purpose: TrapPurpose.breakpoint)
 		end 'lift'
 	end 'clearEveryBreakpoint'
 
-	// isUserTrap is whether a breakpoint stands at an offset.
-	export function isUserTrap(offset Count) returns bool
+	// isBreakpointAt is whether a breakpoint stands at an offset.
+	function isBreakpointAt(offset Count) returns bool
 		let held = self.trapAt(offset)
-		return held.isSome() and (try traps.get(held.unwrap()) otherwise panic("traps: index out of range")).user
-	end 'isUserTrap'
+		return held.isSome() and (try traps.get(held.unwrap()) otherwise panic("traps: index out of range")).holds(TrapPurpose.breakpoint)
+	end 'isBreakpointAt'
+
+	// stoppedFor is whether the program's last stop was for a reason.
+	export function stoppedFor(why StopReason) returns bool
+		return match reason 'reason'
+			some(r) gives r == why
+			none gives false
+		end 'reason'
+	end 'stoppedFor'
 
 	// codeOf is a function's code as the compiler wrote it: the program's bytes with the byte each trap covers put back. It is
 	// the one read of code that decoding and unwinding make, since an int3 of a breakpoint is not the instruction it covers.
@@ -218,7 +246,7 @@ export type DebugEngine
 		while waiting 'events'
 			let event = host.wait(budgetMs)
 			outcome = self.classify(event)
-			waiting = outcomeThread(outcome) != t and outcomeReason(outcome) == breakpointReason and self.putBack(outcomeThread(outcome), address: outcomeAddress(outcome))
+			waiting = outcomeThread(outcome) != t and outcomeStoppedFor(outcome, why: StopReason.breakpoint) and self.putBack(outcomeThread(outcome), address: outcomeAddress(outcome))
 		end 'events'
 		if standing and not host.ended then _ = host.writeMemory(pc, bytes: trapBytes())
 		host.letOthersGo()
@@ -247,9 +275,9 @@ export type DebugEngine
 		return match event 'event'
 			timedOut gives Outcome.timedOut
 			exited(code) gives Outcome.exited(code)
-			loader(t, address) gives Outcome.stopped(t, reason: trapReason, fault: 0, address: address)
-			singleStep(t, address) gives Outcome.stopped(t, reason: stepReason, fault: 0, address: address)
-			fault(t, code, address) gives Outcome.stopped(t, reason: faultReason, fault: code, address: address)
+			loader(t, address) gives Outcome.stopped(t, reason: StopReason.trap, fault: 0, address: address)
+			singleStep(t, address) gives Outcome.stopped(t, reason: StopReason.step, fault: 0, address: address)
+			fault(t, code, address) gives Outcome.stopped(t, reason: StopReason.fault, fault: code, address: address)
 			breakpoint(t, address) gives self.trapStop(t, address: address)
 		end 'event'
 	end 'classify'
@@ -257,10 +285,10 @@ export type DebugEngine
 	function trapStop(mutates self, t Count, address Count) returns Outcome
 		let offset = minus(address, by: textBase)
 		if not self.trapAt(offset).isSome() 'notOurs'
-			return Outcome.stopped(t, reason: trapReason, fault: 0, address: address)
+			return Outcome.stopped(t, reason: StopReason.trap, fault: 0, address: address)
 		end 'notOurs'
 		_ = host.setProgramCounter(t, address: address)
-		return Outcome.stopped(t, reason: breakpointReason, fault: 0, address: address)
+		return Outcome.stopped(t, reason: StopReason.breakpoint, fault: 0, address: address)
 	end 'trapStop'
 
 	// runFree lets the program run, every thread, from where it stands until a stop, the return point, its end or the
@@ -274,9 +302,7 @@ export type DebugEngine
 			self.releaseFault()
 			let event = host.wait(budgetMs)
 			let outcome = self.classify(event)
-			if not self.isPassedReturnPoint(outcomeThread(outcome), why: outcomeReason(outcome), address: outcomeAddress(outcome)) 'arrived'
-				return self.arrivalOf(outcome)
-			end 'arrived'
+			if not self.isPassedReturnPoint(outcome) then return self.arrivalOf(outcome)
 			t = outcomeThread(outcome)
 		end 'run'
 		return Outcome.timedOut
@@ -290,27 +316,30 @@ export type DebugEngine
 		end 'read'
 		if not self.trapAt(minus(pc, by: textBase)).isSome() then return Option.none
 		let outcome = self.stepInstruction(t)
-		if outcomeReason(outcome) == stepReason then return Option.none
+		if outcomeStoppedFor(outcome, why: StopReason.step) then return Option.none
 		return Option.some(outcome)
 	end 'stepOffTrap'
 
 	// isPassedReturnPoint is whether a stop is the return point reached by another frame than the step's, which the run
 	// goes on from; no breakpoint stands there.
-	function isPassedReturnPoint(st Count, why String, address Count) returns bool
-		if why != breakpointReason or returnSp == 0 then return false
-		let offset = minus(address, by: textBase)
-		if offset != returnOffset or self.isUserTrap(offset) then return false
-		return self.stackPointerOf(st) != returnSp
+	function isPassedReturnPoint(outcome Outcome) returns bool
+		if not self.isAtReturnPoint(outcome) then return false
+		let offset = minus(outcomeAddress(outcome), by: textBase)
+		if self.isBreakpointAt(offset) then return false
+		return self.stackPointerOf(outcomeThread(outcome)) != returnSp
 	end 'isPassedReturnPoint'
 
 	// arrivalOf is a stop at the return point by the frame the step returns from, which is an arrival.
 	function arrivalOf(outcome Outcome) returns Outcome
 		let st = outcomeThread(outcome)
-		if returnSp != 0 and outcomeReason(outcome) == breakpointReason and minus(outcomeAddress(outcome), by: textBase) == returnOffset and self.stackPointerOf(st) == returnSp 'arrival'
-			return Outcome.arrived(st)
-		end 'arrival'
+		if self.isAtReturnPoint(outcome) and self.stackPointerOf(st) == returnSp then return Outcome.arrived(st)
 		return outcome.clone()
 	end 'arrivalOf'
+
+	// isAtReturnPoint is whether an outcome is a stop at the trap of the return point a step runs to, by whatever frame.
+	function isAtReturnPoint(outcome Outcome) returns bool
+		return returnSp != 0 and outcomeStoppedFor(outcome, why: StopReason.breakpoint) and minus(outcomeAddress(outcome), by: textBase) == returnOffset
+	end 'isAtReturnPoint'
 
 	function stackPointerOf(t Count) returns Count
 		return match consumes host.context(t) 'read'
@@ -323,23 +352,23 @@ export type DebugEngine
 	function settle(mutates self, outcome Outcome) returns DebugReply
 		return match outcome 'which'
 			stopped(st, why, fault, address) gives self.stopAt(st, why: why, fault: fault)
-			arrived(st) gives self.stopAt(st, why: stepReason, fault: 0)
+			arrived(st) gives self.stopAt(st, why: StopReason.step, fault: 0)
 			exited(code) gives self.ended(code)
 			timedOut gives self.timedOut()
 		end 'which'
 	end 'settle'
 
-	function stopAt(mutates self, st Count, why String, fault Count) returns DebugReply
+	function stopAt(mutates self, st Count, why StopReason, fault Count) returns DebugReply
 		thread = st
 		state = ProgramState.stopped
-		reason = why.clone()
+		reason = Option.some(why)
 		faultCode = fault
-		passFault = why == faultReason
+		passFault = why == StopReason.fault
 		return DebugReply.stopped(self.stopReport())
 	end 'stopAt'
 
 	function ended(mutates self, code Count) returns DebugReply
-		let crashed = reason == faultReason
+		let crashed = self.stoppedFor(StopReason.fault)
 		state = ProgramState.ended
 		if crashed 'crash'
 			failedSession = true
@@ -364,7 +393,7 @@ export type DebugEngine
 	function clearReturnPoint(mutates self)
 		if returnSp != 0 'set'
 			let at = returnOffset
-			_ = self.lift(at, temporary: true)
+			_ = self.lift(at, purpose: TrapPurpose.returnPoint)
 			returnSp = 0
 		end 'set'
 	end 'clearReturnPoint'
@@ -374,9 +403,9 @@ export type DebugEngine
 		let at = minus(address, by: textBase)
 		returnOffset = at
 		returnSp = sp
-		if not self.plant(at, temporary: true) 'unwritable'
+		if not self.plant(at, purpose: TrapPurpose.returnPoint) 'unwritable'
 			returnSp = 0
-			return Outcome.stopped(thread, reason: trapReason, fault: 0, address: address)
+			return Outcome.stopped(thread, reason: StopReason.trap, fault: 0, address: address)
 		end 'unwritable'
 		let outcome = self.runFree()
 		self.clearReturnPoint()
@@ -434,7 +463,7 @@ export type DebugEngine
 			let beforePc = self.programCounter()
 			let t = thread
 			let outcome = self.stepInstruction(t)
-			if outcomeReason(outcome) != stepReason or outcomeThread(outcome) != t then return self.settle(outcome)
+			if not outcomeStoppedFor(outcome, why: StopReason.step) or outcomeThread(outcome) != t then return self.settle(outcome)
 			let sp = self.stackPointerOf(thread)
 			let pc = self.programCounter()
 			let offset = minus(pc, by: textBase)
@@ -499,7 +528,11 @@ export type DebugEngine
 		if context.count() > 0 'walk'
 			frames = logicalFrames(reader, textBase: textBase, physical: physicalFrames(self, context: context))
 		end 'walk'
-		return StopReport.make(reason.clone(), fault: faultText(faultCode) if reason == faultReason else "", functionName: innermostName(reader, offset: offset), file: fileLabel(reader, file: p.file), line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(reader, file: p.file, line: p.line), frames: frames)
+		let why = match reason 'reason'
+			some(r) gives r
+			none gives panic("debugger: a stop report before the program's first stop")
+		end 'reason'
+		return StopReport.make(why, fault: faultText(faultCode) if why == StopReason.fault else "", functionName: innermostName(reader, offset: offset), file: fileLabel(reader, file: p.file), line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(reader, file: p.file, line: p.line), frames: frames)
 	end 'stopReport'
 
 	// terminate ends the program at the session's end, waiting for its end so that nothing is left running, and releases
@@ -527,7 +560,7 @@ end 'DebugEngine'
 
 let nanosPerMilli = 1000000 as Count
 
-// The thread, reason and address of an outcome, none for an arrival's reason and address, and for an end's thread.
+// The thread and address of an outcome, none for an arrival's address, and for an end's thread.
 function outcomeThread(outcome Outcome) returns Count
 	return match outcome 'which'
 		stopped(st, why, fault, address) gives st
@@ -537,14 +570,15 @@ function outcomeThread(outcome Outcome) returns Count
 	end 'which'
 end 'outcomeThread'
 
-function outcomeReason(outcome Outcome) returns String
+// outcomeStoppedFor is whether an outcome is a stop for a reason; an arrival, an end and a timeout are none.
+function outcomeStoppedFor(outcome Outcome, why StopReason) returns bool
 	return match outcome 'which'
-		stopped(st, why, fault, address) gives why.clone()
+		stopped(st, reason, fault, address) gives reason == why
 		arrived or
 		exited or
-		timedOut gives ""
+		timedOut gives false
 	end 'which'
-end 'outcomeReason'
+end 'outcomeStoppedFor'
 
 function outcomeAddress(outcome Outcome) returns Count
 	return match outcome 'which'
