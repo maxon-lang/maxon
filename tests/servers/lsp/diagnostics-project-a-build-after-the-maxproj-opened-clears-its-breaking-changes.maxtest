@@ -1,0 +1,56 @@
+let RebuiltRecordDirName = "diagnostics-project-build-after-maxproj-opened"
+
+let EditedMainSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n\nfunction unused() returns ExitCode\n\treturn 0\nend 'unused'\n"
+
+type ManifestAcrossABuild
+	let before as PublishedDiagnosticArray
+	let after as StashedPublish
+
+	static function of(before PublishedDiagnosticArray, after StashedPublish) returns ManifestAcrossABuild
+		return Self{before: before.clone(), after: after.clone()}
+	end 'of'
+end 'ManifestAcrossABuild'
+
+test 'project diagnostics: a build after the .maxproj opened clears its breaking-change notices on the next publish'
+	let staged = harness.freshOutsideCheckoutDir(RebuiltRecordDirName)
+	let recorded = harness.RecordedProject.stagedIn(staged)
+	_ = try recorded.plantedRecord(harness.OlderRelease)
+	var client = LspClient.start(environment: recorded.environment())
+	if let across = try manifestAcrossABuild(client, recorded: recorded) 'answered'
+		client.release()
+		harness.discardStagedDir(staged)
+		try expectBreakingChangeNotices(across.before)
+		try expectNoStaleNotices(across.after)
+	end 'answered' else (e) 'failed'
+		abandonedStagedSession(client, staged: staged, failure: e, doing: "the session did not complete")
+	end 'failed'
+end 'project diagnostics: a build after the .maxproj opened clears its breaking-change notices on the next publish'
+
+function manifestAcrossABuild(mutates client LspClient, recorded harness.RecordedProject) returns ManifestAcrossABuild throws LspClientError
+	let before = try recordedManifestDiagnostics(client, project: recorded.dir)
+	let manifestUri = fileUriOf(recorded.dir.join(harness.RecordedManifestFileName))
+	let mainUri = fileUriOf(recorded.dir.join(harness.StagedProgramFileName))
+	try client.openDocument(mainUri, content: harness.RecordedMainSource)
+	// Every pre-build `.maxproj` publish is drained once the project check settles: the re-send after
+	// resolution could otherwise land after the build and pass this case without the record watch.
+	_ = try client.awaitSettledProjectCheckSet(mainUri)
+	try client.discardPublishes(manifestUri)
+	recorded.rebuild()
+	try client.changeDocument(mainUri, content: EditedMainSource, version: InitialDocumentVersion + 1)
+	let after = try client.awaitPublishWhilePolling(manifestUri, polled: mainUri, wanted: function(published) gives carriesNoBreakingChangeNotice(published.items))
+	return ManifestAcrossABuild.of(before, after: after)
+end 'manifestAcrossABuild'
+
+function expectNoStaleNotices(after StashedPublish) throws TestFailure
+	match after 'arrived'
+		none then try Expect.fail("after `maxon {harness.BuildCommandName}` rewrote the project's compiler-version record to this release, an edit of the open `{harness.StagedProgramFileName}` brought no publish for the open `{harness.RecordedManifestFileName}` free of a `{harness.LastBuiltWording}` notice within {ProjectCheckPublishFailureBoundMs} ms, so the breaking-change notices of maxon {harness.OlderRelease} stay on it.")
+		found then return
+	end 'arrived'
+end 'expectNoStaleNotices'
+
+function carriesNoBreakingChangeNotice(items PublishedDiagnosticArray) returns bool
+	for item in items 'eachItem'
+		if item.message.startsWith(harness.LastBuiltWording) then return false
+	end 'eachItem'
+	return true
+end 'carriesNoBreakingChangeNotice'

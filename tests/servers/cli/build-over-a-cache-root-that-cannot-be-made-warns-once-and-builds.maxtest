@@ -1,0 +1,28 @@
+let UnmadeRootCaseDirName = "cli-build-over-a-cache-root-that-cannot-be-made"
+
+let PlainFileName = "plain"
+
+let BelowPlainFileName = "below"
+
+let UnmadeCacheWarning = "warning: the build cache is off: cannot make "
+
+test 'a build whose cache root cannot be made warns once on standard error, naming the root, its variable and why, and builds'
+	let caseDir = harness.freshOutsideCheckoutDir(UnmadeRootCaseDirName)
+	let project = harness.RecordedProject.stagedIn(caseDir)
+	let plain = caseDir.join(PlainFileName)
+	harness.writeStagedFile(plain, content: "")
+	let unmadeRoot = plain.join(BelowPlainFileName)
+	let environment = Environment.inheritUpdating([harness.CacheRootVariable: "{unmadeRoot}"])
+	let what = "`maxon {harness.BuildCommandName}` with {harness.CacheRootVariable} naming {unmadeRoot}, below the file {plain}"
+	let built = harness.spawnCompiler([harness.BuildCommandName], staged: project.dir, what: what, environment: environment)
+	let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
+	try Expect.equal(built.exitCode(), expected: 0, message: "{what} exited {built.exitCode()}: a cache that cannot be made leaves a build without it. {said}")
+	let stderr = harness.withoutCarriageReturns(built.stderr)
+	let lines = harness.outputLines(stderr)
+	let warning = try lines.get(0) otherwise panic("{what}: the lines of its standard error have a first")
+	try Expect.equal(stderr, expected: "{warning}{harness.LineFeed}", message: "{what} did not write exactly one line on standard error, though its runner's build, its own build and its record each take the cache. {said}")
+	let root = unmadeRoot.join(harness.CacheVendorDirName)
+	try Expect.isTrue(warning.startsWith("{UnmadeCacheWarning}{root}"), message: "{what} did not warn `{UnmadeCacheWarning}{root}`. {said}")
+	try Expect.contains(warning, needle: "(from {harness.CacheRootVariable}): {plain} ", message: "{what} did not name the variable the root came from and the file that keeps it from being made. {said}")
+	harness.discardStagedDir(caseDir)
+end 'a build whose cache root cannot be made warns once on standard error, naming the root, its variable and why, and builds'

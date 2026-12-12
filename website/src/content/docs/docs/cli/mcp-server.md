@@ -1,6 +1,6 @@
 ---
 title: MCP Server
-description: "maxon mcp serves the Model Context Protocol to an agent: tools that build, run, test, format, check and debug a project, look up an error code and report the compiler's version."
+description: "maxon mcp serves the Model Context Protocol to an agent: tools that build, run, test, format, check and debug a project, look up an error code, and report the compiler's version and the breaking changes since a project's last build."
 sidebar:
   order: 7
 ---
@@ -67,6 +67,7 @@ calls' process trees (`204`). Calls across all sessions run concurrently.
 | `dump_ir` | `maxon build --emit-ir`: the IR a program compiles to |
 | `lookup_error_code` | what an error code means (`E3014` or `3014`), from the table of the compiler's own codes |
 | `version` | `maxon version` |
+| `breaking_changes` | `maxon breaking-changes --json`: the breaking changes, each with its fix, since the release that last built the project at `path` (or since the release `since` names), answered as `report`; it writes nothing |
 | `debug_start` | opens the client's debug session on an `executable` built without `--no-debug-info`, or on a `path` or `source` it builds first, with the program's `arguments` and a `stopTimeoutSeconds` (`0.001` to `3600`, default `10`) the debugger waits for a resumed program to stop |
 | `debug_break` | `break <target>`: `file.maxon:LINE`, a bare `LINE` of the file of `main`, a function's name or `*0x<offset>` |
 | `debug_clear` | `clear <target>` |
@@ -126,6 +127,6 @@ serving.
 
 ## What returns in a later release
 
-The `breaking_changes`, `rebuild` and `run_scale_test` tools, and the debug tools that need the debugger's missing commands
+The `rebuild` and `run_scale_test` tools, and the debug tools that need the debugger's missing commands
 (`debug_pause`, `debug_threads`, `debug_gt` and `debug_trace`), are not served yet. See
 [Returns in a Later Release](/docs/cli/later-releases/).

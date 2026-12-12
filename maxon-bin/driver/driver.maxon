@@ -85,7 +85,9 @@ type Options
 	// cacheDir is the build cache's directory, or nothing for a compile that uses none; compiler is the digest of the compiler
 	// that every key holds; verifiesCache compiles every module and holds what it makes to the entries the cache has.
 	var cacheDir as String
-	// usesCache makes a build take the build cache that the environment names as it is prepared (withCache).
+	// usesCache is whether the command's programs take the build cache that the environment names, as each is prepared
+	// (withCache): its row of the roster says so (commandline.takesBuildCache), and every compile of the command, the runner
+	// of a project file's run included, carries it from the command's options.
 	var usesCache as bool
 	var compiler as table.Digest
 	var verifiesCache as bool
@@ -124,6 +126,9 @@ type Options
 	// productVersion is the version's components that a described build stamps its executable with (backend.ImageStamp), none for an
 	// unversioned build; it changes only the link, so no key of the cache holds it.
 	var productVersion as project.CountList
+	// recordedProject is the project directory whose record of the compiler release a build that succeeds writes (releases.maxon),
+	// where it ends (finishCompile): a build that does not keep running exits there.
+	var recordedProject as ProjectRecord
 	// defines are the defines of the build, in order, a described build's before the command line's, so that a later one of a
 	// name wins (bindDefines).
 	var defines as projectfile.Defines
@@ -132,15 +137,8 @@ type Options
 
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run).
 	static function new(consumes home ast.Home) returns Options
-		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, attachable: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0)}
+		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, attachable: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept}
 	end 'new'
-
-	// cached is these options for a build that uses the build cache (usesCache).
-	function cached() returns Options
-		var taking = self.clone()
-		taking.usesCache = true
-		return taking
-	end 'cached'
 
 	// timesTasks is whether a compile reads the clock around each task, for --timings or --trace.
 	function timesTasks() returns bool
@@ -150,8 +148,9 @@ type Options
 	// buildsFor makes these the options of the programs that command builds: a runner and execute build theirs to run them
 	// themselves (buildsToRun); build and run deliver theirs, whatever they then run, and no other command runs what it builds.
 	// Build, run and test write the debug info of the program they build unless writesDebugInfo is false (--no-debug-info);
-	// no other command writes any.
+	// no other command writes any. They take the build cache where the command's row of the roster says (usesCache).
 	function buildsFor(mutates self, command String, writesDebugInfo bool)
+		usesCache = commandline.takesBuildCache(command)
 		debugInfo = writesDebugInfo and (command == commandline.buildCommandName or command == commandline.runCommandName or command == commandline.testCommandName)
 		if isRunner(command) then buildsToRun(RunImage.runner)
 		if command == commandline.executeCommandName then buildsToRun(RunImage.executed)
@@ -286,18 +285,20 @@ export function run(args Array with String) returns ExitCode
 	options.buildsFor(command, writesDebugInfo: writesDebugInfo)
 	if runsAtBackgroundPriority(command) then _ = Process.enterBackgroundPriority()
 	if endsChildrenWithItself(command) then _ = __Builtins.endChildrenWithProcess()
+	if options.usesCache then warnOfUnmadeCache()
 	if command == commandline.corpusCommandName then return testCommand(rest, given: options, mode: TestMode.corpus)
 	if command == commandline.specTestCommandName then return testCommand(rest, given: options, mode: TestMode.specs)
 	if command == commandline.testCommandName then return testCommand(rest, given: options, mode: TestMode.projectTests)
 	if command == commandline.selftestCommandName then return selftestCommand(rest, given: options)
 	if command == commandline.fuzzCommandName then return fuzzCommand(rest, home: options.home)
 	if command == commandline.rewriteCommandName then return rewriteCommand(rest, home: options.home)
-	if command == commandline.fixCommandName then return fixCommand(rest, home: options.home)
+	if command == commandline.fixCommandName then return fixCommand(rest, options: options)
 	if command == commandline.dupescanCommandName then return dupescanCommand(rest)
-	if command == commandline.qualifyCommandName then return qualifyCommand(rest, home: options.home)
-	if command == commandline.renameCommandName then return renameCommand(rest, home: options.home)
+	if command == commandline.qualifyCommandName then return qualifyCommand(rest, options: options)
+	if command == commandline.renameCommandName then return renameCommand(rest, options: options)
 	if command == commandline.ircountCommandName then return irCountCommand(rest)
 	if command == commandline.cacheCommandName then return cacheCommand(rest)
+	if command == commandline.breakingChangesCommandName then return breakingChangesCommand(rest)
 	if command == commandline.debugCommandName then return debugCommand(rest)
 	if command == commandline.monitorCommandName then return monitorCommand(rest)
 	if command == commandline.initCommandName then return projectfile.initCommand(positionals)
@@ -345,7 +346,7 @@ end 'buildCommand'
 // buildThroughSteps compiles and runs the program of each run of a project file until one describes the build, and builds it
 // to output, the executable that --output= names or "".
 function buildThroughSteps(consumes step projectfile.Step, output String, options Options) returns ExitCode
-	return match consumes describedThroughSteps(step, home: options.home, streams: forwardedStreams(), hold: Option.none) 'step'
+	return match consumes describedThroughSteps(step, options: options, streams: forwardedStreams(), hold: Option.none) 'step'
 		resolved(described) gives buildDescribed(described, output: output, options: options)
 		ended(code) gives code
 		refused(refusal, _) gives printRefusal(refusal)
@@ -368,10 +369,11 @@ function forwardedStreams() returns projectfile.ProgramStreams
 end 'forwardedStreams'
 
 // describedThroughSteps compiles and runs the program of each run of a project file, with its standard streams where streams
-// says, until one describes a build or the runs end; hold holds each runner's build (buildPath).
-function describedThroughSteps(consumes step projectfile.Step, home ast.Home, streams projectfile.ProgramStreams, hold Option with BuildHold) returns StepsEnd
+// says, until one describes a build or the runs end; hold holds each runner's build (buildPath). Each runner is built with the
+// home of the command's options and their build cache (Options.usesCache), and with none of their other options.
+function describedThroughSteps(consumes step projectfile.Step, options Options, streams projectfile.ProgramStreams, hold Option with BuildHold) returns StepsEnd
 	return match consumes step 'step'
-		run(request) gives describedAfterRunner(request, home: home, streams: streams, hold: hold)
+		run(request) gives describedAfterRunner(request, options: options, streams: streams, hold: hold)
 		resolved(described) gives StepsEnd.resolved(described)
 		ended(code) gives StepsEnd.ended(code)
 		refused(refusal, basis) gives StepsEnd.refused(refusal, basis: basis)
@@ -381,41 +383,44 @@ end 'describedThroughSteps'
 // describedAfterRunner compiles the program of the run, with its target as the function it starts in, runs it, and goes on
 // through the steps after it, or ends stopped where hold stopped the build. The compile gives its errors back, as the
 // refusal of a program that could not be built.
-function describedAfterRunner(request projectfile.RunRequest, home ast.Home, streams projectfile.ProgramStreams, hold Option with BuildHold) returns StepsEnd
+function describedAfterRunner(request projectfile.RunRequest, options Options, streams projectfile.ProgramStreams, hold Option with BuildHold) returns StepsEnd
 	let runner = projectfile.runnerPath(request, extension: executableExtension(hostTarget()))
-	var options = Options.new(home.clone())
-	options.entry = ast.ProgramEntry.ofProjectFile(request.entry.clone())
-	options.keepsRunning = true
-	options.answersErrors = true
-	options.usesCache = true
+	var runnerOptions = Options.new(options.home.clone())
+	runnerOptions.entry = ast.ProgramEntry.ofProjectFile(request.entry.clone())
+	runnerOptions.keepsRunning = true
+	runnerOptions.answersErrors = true
+	runnerOptions.usesCache = options.usesCache
 	var built as PathBuild
-	match consumes buildPath(request.manifest, output: runner, options: options, hold: hold) 'built'
+	match consumes buildPath(request.manifest, output: runner, options: runnerOptions, hold: hold) 'built'
 		built(ended) then built = ended
 		stopped then return StepsEnd.stopped
 	end 'built'
-	if built.code != 0 then return describedThroughSteps(projectfile.unbuiltRunner(request, diagnostics: exchange(built.errors, value: diag.ErrorList.create(0))), home: home, streams: streams, hold: hold)
-	return describedThroughSteps(projectfile.stepAfterRun(request, runner: runner, streams: streams), home: home, streams: streams, hold: hold)
+	if built.code != 0 then return describedThroughSteps(projectfile.unbuiltRunner(request, diagnostics: exchange(built.errors, value: diag.ErrorList.create(0))), options: options, streams: streams, hold: hold)
+	return describedThroughSteps(projectfile.stepAfterRun(request, runner: runner, streams: streams), options: options, streams: streams, hold: hold)
 end 'describedAfterRunner'
 
-// buildDescribed compiles the build a project file described. Either side can turn the debug info off and neither can force it
-// on: a project file that says false never wants it.
+// buildDescribed compiles the build a project file described, in the project of the directory that holds it. Either side can
+// turn the debug info off and neither can force it on: a project file that says false never wants it.
 function buildDescribed(described projectfile.DescribedBuild, output String, options Options) returns ExitCode
+	let projectDir = projectfile.projectDirOf(described)
 	return match consumes projectfile.buildOf(described, requested: output, target: options.target) 'build'
-		ready(source, exe, debugInfo, rebuild, version, defines) gives builtAndRepeated(source, output: exe, debugInfo: debugInfo, rebuild: rebuild, version: version, defines: defines, options: options)
+		ready(source, exe, debugInfo, rebuild, version, defines) gives builtAndRepeated(source, output: exe, debugInfo: debugInfo, rebuild: rebuild, version: version, defines: defines, projectDir: projectDir, options: options)
 		refused(refusal) gives printRefusal(refusal)
 	end 'build'
 end 'buildDescribed'
 
 // builtAndRepeated compiles the source root to output, stamped with version and with the described defines before those of the
-// command line, and where the description asks, builds again with the program it wrote.
-function builtAndRepeated(source String, output String, debugInfo bool, rebuild bool, version project.CountList, defines projectfile.Defines, options Options) returns ExitCode
+// command line, and where the description asks, builds again with the program it wrote. The breaking changes since the release
+// that last built the project at projectDir are reported first, and the compile writes its record once it succeeds.
+function builtAndRepeated(source String, output String, debugInfo bool, rebuild bool, version project.CountList, defines projectfile.Defines, projectDir String, options Options) returns ExitCode
+	if reportBreakingChanges(projectDir) == RecordVerdict.refused then return commandline.refusedExitCode
 	var built = options.clone()
+	built.recordedProject = ProjectRecord.keptFor(projectDir.clone())
 	built.productVersion = version.clone()
 	built.defines = defines.clone()
 	built.defines.append(options.defines.clone())
 	built.debugInfo = built.debugInfo and debugInfo
 	built.keepsRunning = rebuild
-	built.usesCache = true
 	let code = buildPath(source, output: output, options: built, hold: Option.none).unstopped().code
 	if code != 0 or not rebuild then return code
 	return exitOf(projectfile.repeatedWithOutput(output, target: options.target))
@@ -445,7 +450,7 @@ end 'runCommand'
 function checkPath(path String, options Options) returns ExitCode
 	var checked = options.clone()
 	checked.entry = projectfile.checkedEntryOf(path, files: project.SourceFiles.disk())
-	match consumes testsRootOfPath(path, home: options.home) 'tests'
+	match consumes testsRootOfPath(path, options: options) 'tests'
 		found(root) then checked.testsRoot = root
 		refused(refusal) then return printRefusal(refusal)
 	end 'tests'
@@ -471,7 +476,7 @@ function buildPaths(words ast.StringList, output String, options Options) return
 		return commandline.refusedExitCode
 	end 'several'
 	return match consumes projectfile.pathOutput(path, requested: output, target: options.target) 'output'
-		named(exe) gives buildPath(path, output: exe, options: options.cached(), hold: Option.none).unstopped().code
+		named(exe) gives buildPath(path, output: exe, options: options, hold: Option.none).unstopped().code
 		refused(refusal) gives printRefusal(refusal)
 	end 'output'
 end 'buildPaths'

@@ -366,6 +366,7 @@ commands of the previous compiler are not in this release and return in a later 
 - `min` and `max` of two integers are an integer, not a float.
   Fix: delete the `trunc` and the cast back.
 - A range that names no alias is a type, so a `let` of a number whose range only the analysis gives is accepted without a cast.
+  Fix: none; a cast the program writes there still compiles.
 - `ParseError` has the case `outOfRange`, for a well-formed number the type cannot hold; `invalidFormat` is for text that is not one.
   Fix: a `match` over `ParseError` names both.
 - An explicit `try ... otherwise` covers every throwing call of its expression, and a `throws` names an enum or a union, never the
@@ -393,14 +394,17 @@ commands of the previous compiler are not in this release and return in a later 
   Fix: make the setting a service.
 - `Scheduler.processorCount()` is a `WorkerCount` (at least 1), and the default count is the processors available to the process, as
   Go's GOMAXPROCS is: the affinity mask and a control group's CPU quota.
+  Fix: name the type `WorkerCount` where the program wrote `SchedulerProcessorCount`, and set `MAXON_MAX_PROCS` where a run needs a fixed count.
 - An async call lends its coroutine what it passes: the caller may read it but not change, move or pass it `mutates` until the promise
   is awaited (`E3943`). A value bound to its green thread reaches no other. A promise leaves an array only by a door that removes it.
   Fix: await the promise first, or pass a copy.
 - `async` may start a function that never waits (`E3073` is not reported).
+  Fix: none; a program that compiled still does.
 - `Process.exit(code)` ends the process at once, as Go's `os.Exit` does: nothing is dropped and no service finishes.
   Fix: end the services the program owns before calling it.
 - `parallel i in a upto b` and `parallel x in xs` are statements that run their body once for each index or element across the
   processors. They are new, and `parallel` is a reserved word.
+  Fix: rename a variable, field or function named `parallel`.
 
 #### Modules and projects
 
@@ -411,10 +415,12 @@ commands of the previous compiler are not in this release and return in a later 
 - A project file's build names one source root, and a `.maxproj` target with several `sources` is refused.
   Fix: name the one directory that holds them all.
 - A define names a constant of the program's own modules only: `--define=NAME=VALUE` of a library constant is `E3149`.
+  Fix: declare the constant in the program's own module, use it there, and define that one.
 - The standard library's modules sit in group directories, and a program names the public declarations of every library module bare.
   The names that maxon's `stdlib/helpers/` declared public are library-internal here.
   Fix: use the public API; open a request for one that a program needs.
 - A top-level directory named `scriptlib` is refused (`E3182`).
+  Fix: rename the directory.
 - The compiler reports a member a type lacks as `E2015` for the types it provides and `E4006` otherwise, and it checks only the rules the
   generated code depends on: the style rules (`E3012` unused names, `E3062`, `E3077`, `E2048`, `E3010`, `E3081`, `E3087`, `E3097`) are not
   checked, and nor are the lint rules (`E3064`, `E3065`, `E3092`, `E3219`).
@@ -445,9 +451,12 @@ commands of the previous compiler are not in this release and return in a later 
   and a handler is `handle(consumes exchange HttpExchange) returns HttpAnswered`. The field names and values are unions.
   Fix: port a handler to the exchange; see the Networking page.
 - A `Character` is two words and a `String` is two words in place; `cstring` costs a copy in each row that takes one.
+  Fix: none; what a program computes is the same.
 - `HeapStats` and `Scheduler.counters()` give only what the runtime counts; the slab, census and raw allocation
   figures and `timerScanSteps` have no counterpart.
+  Fix: delete the reads of the figures that have no counterpart.
 - `TraceCapture` is not brought over from maxon. `Table with (K, T)`, `TableKey`, `KeyRange with K` and `SideTable with (K, V)` are new.
+  Fix: delete the uses of `TraceCapture`.
 
 #### Commands and build
 
@@ -455,10 +464,15 @@ commands of the previous compiler are not in this release and return in a later 
   Fix: add `--debug-info` to a build that is debugged.
 - `test` runs the processes of its files at once, and prints each file's report in the order of the files. A file of tests with a line
   `// runs: alone` runs after the others, one process at a time.
+  Fix: add a line `// runs: alone` to a file of tests that needs the machine to itself.
 - `maxon build` keeps each module's code in the build cache's `modules` directory, found as before (`MAXON_RUN_CACHE_ROOT`).
+  Fix: none; `MAXON_RUN_CACHE_ROOT=off` builds without the cache, and `maxon cache clear` empties it.
 - `MAXON_HASH_SEED` and `MAXON_HASH_TIER` are read only by a program built with `--hash-env`.
+  Fix: build a program whose runs set them with `--hash-env`.
 - A diagnostic with a maxon code has maxon's code and position; its text is the new compiler's own.
+  Fix: a script that reads a diagnostic matches its code, not its text.
 - `--debugstream` writes the log family of the debug stream only: there is no per-allocation or scheduler trace.
+  Fix: none; the allocations and the scheduler have no trace.
 
 #### Rules the previous compiler gained since 0.5.0
 

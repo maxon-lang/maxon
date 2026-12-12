@@ -56,10 +56,11 @@ function addFinding(mutates findings Findings, consumes finding Finding)
 end 'addFinding'
 
 // projectFileFindings are the findings of the server's runs of a project file on its document: each refusal's text, uncoded,
-// at the byte it is shown at, and its compiler diagnostics that lie in the file at theirs; and, where the workspace is
-// untrusted and the project file would run a target, the note that its source list waits for trust. Each is added to
-// findings unless the check of the file found it already.
-export function addProjectFileFindings(mutates findings Findings, refusals PlacedRefusals, untrustedRunner bool, document Document, mutates places project.Places)
+// at the byte it is shown at, and its compiler diagnostics that lie in the file at theirs; where the workspace is untrusted and
+// the project file would run a target, the note that its source list waits for trust; and what its project's record says,
+// at the file's start, each breaking change a notice and a record that cannot be used an error. Each is added to findings
+// unless the check of the file found it already.
+export function addProjectFileFindings(mutates findings Findings, refusals PlacedRefusals, untrustedRunner bool, record RecordFindings, document Document, mutates places project.Places)
 	let lines = document.lines()
 	let lexed = lexedTokens(document.text)
 	for placed in refusals 'refusals'
@@ -71,8 +72,19 @@ export function addProjectFileFindings(mutates findings Findings, refusals Place
 			end 'shown'
 		end 'diagnostics'
 	end 'refusals'
-	if untrustedRunner then addFinding(findings, finding: Finding.uncoded(0, until: tokenEndAt(document.text, lexed: lexed, at: 0), message: UntrustedNote, severity: InformationSeverity))
+	let startEnd = tokenEndAt(document.text, lexed: lexed, at: 0)
+	if untrustedRunner then addFinding(findings, finding: Finding.uncoded(0, until: startEnd, message: UntrustedNote, severity: InformationSeverity))
+	match record 'record'
+		notices(texts) then addNotices(findings, texts: texts, until: startEnd)
+		refused(text) then addFinding(findings, finding: Finding.uncoded(0, until: startEnd, message: text, severity: ErrorSeverity))
+	end 'record'
 end 'addProjectFileFindings'
+
+function addNotices(mutates findings Findings, texts StringArray, until Count)
+	for text in texts 'texts'
+		addFinding(findings, finding: Finding.uncoded(0, until: until, message: text, severity: InformationSeverity))
+	end 'texts'
+end 'addNotices'
 
 // outsideFilesOf are the files, none of them open, that the snapshot's diagnostics lie in, and the sources the check read below a
 // directory one lies at, each once, in the snapshot's order.

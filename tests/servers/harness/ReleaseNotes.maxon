@@ -6,6 +6,9 @@ let ReleaseHeadingPrefix = "## "
 
 let SubsectionHeadingPrefix = "### "
 
+// HeadingMark starts every heading: one deeper than a subsection groups its breaking changes and ends the entry before it.
+let HeadingMark = "#"
+
 let ReleaseHeadingDateSeparator = " — "
 
 let UnreleasedHeading = "Unreleased"
@@ -13,8 +16,6 @@ let UnreleasedHeading = "Unreleased"
 let BreakingChangesHeading = "Breaking changes"
 
 let ChangeBulletPrefix = "- "
-
-let ContinuationIndent = "  "
 
 let FixLabel = "Fix:"
 
@@ -58,79 +59,70 @@ type NotesReader
 	var inFix = false
 	var draftChange = ""
 	var draftFix = ""
-	var draftLine = 0 as ElementIndex
 
 	static function create() returns NotesReader
 		return Self{}
 	end 'create'
 
-	function read(mutates self, line String, lineNumber ElementIndex) throws TestFailure
+	function read(mutates self, line String)
 		if line.startsWith(ReleaseHeadingPrefix) 'aRelease'
-			try finishEntry()
-			try openRelease(line.replaceFirst(ReleaseHeadingPrefix, with: ""), lineNumber: lineNumber)
+			finishEntry()
+			openRelease(line.replaceFirst(ReleaseHeadingPrefix, with: ""))
 			return
 		end 'aRelease'
 		if line.startsWith(SubsectionHeadingPrefix) 'aSubsection'
-			try finishEntry()
+			finishEntry()
 			self.inBreakingChanges = line.replaceFirst(SubsectionHeadingPrefix, with: "") == BreakingChangesHeading
 			return
 		end 'aSubsection'
 		if not self.inBreakingChanges then return
-		if line.trim().isEmpty() 'blank'
-			try finishEntry()
+		if line.trim().isEmpty() or line.startsWith(HeadingMark) 'endsTheEntry'
+			finishEntry()
 			return
-		end 'blank'
+		end 'endsTheEntry'
 		if line.startsWith(ChangeBulletPrefix) 'aBullet'
-			try finishEntry()
+			finishEntry()
 			self.drafting = true
 			self.inFix = false
 			self.draftChange = line.replaceFirst(ChangeBulletPrefix, with: "").trim().clone()
 			self.draftFix = ""
-			self.draftLine = lineNumber
 			return
 		end 'aBullet'
-		try continueEntry(line, lineNumber: lineNumber)
+		continueEntry(line)
 	end 'read'
 
-	function continueEntry(mutates self, line String, lineNumber ElementIndex) throws TestFailure
-		let rest = line.replaceFirst(ContinuationIndent, with: "")
-		if not self.drafting or not line.startsWith(ContinuationIndent) or rest.isEmpty() or rest.trimStart() != rest 'malformed'
-			try Expect.fail("the gate could not run — {ReleaseNotesDocument}:{lineNumber} is neither a `{ChangeBulletPrefix}` breaking change nor a line of one indented `{ContinuationIndent}`: `{line}`")
-			return
-		end 'malformed'
-		let text = rest.trim()
+	// continueEntry reads a line of the entry being drafted. The notes' generator (tools/gen/releases) refuses a line of any
+	// other shape, so this oracle reads every line as it would read a well-formed one.
+	function continueEntry(mutates self, line String)
+		if not self.drafting then return
+		let text = line.trim()
 		if text == FixLabel or text.startsWith("{FixLabel}{Space}") 'opensTheFix'
-			try Expect.isFalse(self.inFix, message: "the gate could not run — the breaking change on {ReleaseNotesDocument}:{self.draftLine} has a second `{FixLabel}` line, on line {lineNumber}.")
 			self.inFix = true
 			self.draftFix = text.replaceFirst(FixLabel, with: "").trim().clone()
 			return
 		end 'opensTheFix'
 		if self.inFix 'fixWraps'
-			self.draftFix = "{self.draftFix}{Space}{text}"
+			self.draftFix = "{self.draftFix}{Space}{text}".trim().clone()
 		end 'fixWraps' else 'changeWraps'
 			self.draftChange = "{self.draftChange}{Space}{text}"
 		end 'changeWraps'
 	end 'continueEntry'
 
-	function openRelease(mutates self, heading String, lineNumber ElementIndex) throws TestFailure
+	// openRelease opens the release of a `## ` heading, which the notes' generator holds to `Unreleased` or X.Y.Z and a date.
+	function openRelease(mutates self, heading String)
 		self.inBreakingChanges = false
 		if heading == UnreleasedHeading 'unreleased'
 			self.version = heading.clone()
 			return
 		end 'unreleased'
 		let release = (try heading.split(ReleaseHeadingDateSeparator).get(0) otherwise panic("the gate could not run — a split always yields a first part")).clone()
-		if not heading.contains(ReleaseHeadingDateSeparator) or not isDottedRelease(release) 'malformed'
-			try Expect.fail("the gate could not run — {ReleaseNotesDocument}:{lineNumber} `{ReleaseHeadingPrefix}{heading}` is neither `{ReleaseHeadingPrefix}{UnreleasedHeading}` nor `{ReleaseHeadingPrefix}X.Y.Z{ReleaseHeadingDateSeparator}<date>`.")
-			return
-		end 'malformed'
 		self.version = release.clone()
 		self.releases.push(release.clone())
 	end 'openRelease'
 
-	function finishEntry(mutates self) throws TestFailure
+	function finishEntry(mutates self)
 		if not self.drafting then return
 		self.drafting = false
-		try Expect.isTrue(self.inFix and not self.draftFix.isEmpty(), message: "the gate could not run — the breaking change on {ReleaseNotesDocument}:{self.draftLine} has no `{ContinuationIndent}{FixLabel} …` line, or an empty one.")
 		self.changes.push(NotedBreakingChange.of(self.version, change: self.draftChange, fix: self.draftFix))
 	end 'finishEntry'
 
@@ -155,6 +147,15 @@ type NotesReader
 	end 'changesSince'
 end 'NotesReader'
 
+// expectedRecordedRelease is the release the tested compiler records for a project it built: its own, or for a compiler of no
+// release the newest one the notes name.
+public function expectedRecordedRelease() returns String throws TestFailure
+	return match compilerRelease() 'release'
+		released(text) gives text.clone()
+		unreleased gives try (try readReleaseNotes()).newestRelease()
+	end 'release'
+end 'expectedRecordedRelease'
+
 public function expectedBreakingChangesSince(since String) returns NotedBreakingChangeArray throws TestFailure
 	let compiler = compilerRelease()
 	let notes = try readReleaseNotes()
@@ -172,10 +173,10 @@ function readReleaseNotes() returns NotesReader throws TestFailure
 	let notes = try FilePath.from(ReleaseNotesDocument) otherwise panic("the gate could not run — '{ReleaseNotesDocument}' is not a spellable path")
 	try Expect.isTrue(File.exists(notes), message: "the gate could not run — the checkout holds no {ReleaseNotesDocument}, which names the releases and their breaking changes.")
 	var reader = NotesReader.create()
-	for (iter, line) in outputLines(checkoutDocumentText(ReleaseNotesDocument)).enumerated() 'eachLine'
-		try reader.read(line, lineNumber: try iter + 1 otherwise panic("out of range"))
+	for line in outputLines(checkoutDocumentText(ReleaseNotesDocument)) 'eachLine'
+		reader.read(line)
 	end 'eachLine'
-	try reader.finishEntry()
+	reader.finishEntry()
 	return reader
 end 'readReleaseNotes'
 

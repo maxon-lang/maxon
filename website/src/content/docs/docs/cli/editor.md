@@ -75,6 +75,12 @@ running the project file's targets, so the project is the one source root a targ
   diagnostics cleared. A target that describes no build, a project file that does not lex or compile, one that cannot be read
   (`E1904`) and one below another project's (`E2074`, at the start of the file) are refused. The project file's own code is
   checked first, and no target runs while that finds an error.
+- **The breaking changes since the compiler release that last built the project** are on the project file, each a
+  diagnostic of severity Information at its first character, as `maxon build` reports them (see
+  [Breaking changes since the last build](/docs/cli/project-structure/#breaking-changes-since-the-last-build)); a record that
+  cannot be read or names no release is an error there instead. The server reads the record in a trusted and an untrusted
+  workspace alike and never writes it, so the notices stay until a build of the project succeeds, and the next change or
+  request after that build clears them.
 - **A project file opened on its own** lists and loads the project it describes (the first root its run names, or its
   directory where the workspace is untrusted, no target runs or no root is named), and `maxon/listProjects` names that
   project, never the file. Its own diagnostics come from its check. A project file the disk does not hold, such as an unsaved

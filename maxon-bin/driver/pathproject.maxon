@@ -41,14 +41,14 @@ end 'ProjectRoots'
 typealias ProjectRootsList = Array with ProjectRoots
 
 // RootDecisions decides the projects of many paths, running each project file once: what each project file decided, by its
-// directory.
+// directory, with the options of the command that asks, whose home and build cache its runners take (describedThroughSteps).
 type RootDecisions
-	var home as ast.Home
+	var options as Options
 	var decided as ProjectRootsList
 	var byDir as table.StringMap with Count
 
-	static function make(home ast.Home) returns RootDecisions
-		return RootDecisions{home: home.clone(), decided: ProjectRootsList.create(0), byDir: table.StringMap.new()}
+	static function make(options Options) returns RootDecisions
+		return RootDecisions{options: options.clone(), decided: ProjectRootsList.create(0), byDir: table.StringMap.new()}
 	end 'make'
 
 	// projectOf is the one decision of the project a path is part of. Below the outermost directory at or above it that holds a
@@ -71,7 +71,7 @@ type RootDecisions
 		if byDir.find(dir, slot: at) 'known'
 			index = byDir.valueAt(at)
 		end 'known' else 'decided'
-			decided.push(projectRootsIn(dir, home: home))
+			decided.push(projectRootsIn(dir, options: options))
 			byDir.insert(dir.clone(), value: index)
 		end 'decided'
 		return rootOfPath(path, roots: try decided.get(index) otherwise panic("projectOfPath: a decision past the list"), dir: dir)
@@ -79,26 +79,26 @@ type RootDecisions
 end 'RootDecisions'
 
 // projectOfPath is the project of one path (RootDecisions.projectOf).
-function projectOfPath(path String, home ast.Home) returns PathProject
-	var decisions = RootDecisions.make(home)
+function projectOfPath(path String, options Options) returns PathProject
+	var decisions = RootDecisions.make(options)
 	return decisions.projectOf(path)
 end 'projectOfPath'
 
 // projectRootsIn is what the project file of dir decides: it runs the sources step of each target, in their order.
-function projectRootsIn(dir String, home ast.Home) returns ProjectRoots
+function projectRootsIn(dir String, options Options) returns ProjectRoots
 	return match consumes projectfile.rosterIn(dir, extension: project.projectFileExtension) 'roster'
-		declared(projectFile, targets) gives describedRoots(projectFile, targets: targets, home: home)
+		declared(projectFile, targets) gives describedRoots(projectFile, targets: targets, options: options)
 		refused(refusal) gives ProjectRoots.refused(refusal)
 		noProjectFile panic("projectOfPath: {dir} holds no project file, where the climb found one")
 	end 'roster'
 end 'projectRootsIn'
 
-function describedRoots(projectFile String, targets projectfile.DeclaredTargets, home ast.Home) returns ProjectRoots
+function describedRoots(projectFile String, targets projectfile.DeclaredTargets, options Options) returns ProjectRoots
 	let dir = project.parentDir(projectFile)
 	var roots = ast.StringList.create(0)
 	if targets.isEmpty() then roots.push(dir.clone())
 	for target in targets 'targets'
-		match consumes describedThroughSteps(projectfile.sourcesStep(projectFile, target: target.name, dir: dir), home: home, streams: forwardedStreams(), hold: Option.none) 'step'
+		match consumes describedThroughSteps(projectfile.sourcesStep(projectFile, target: target.name, dir: dir), options: options, streams: forwardedStreams(), hold: Option.none) 'step'
 			resolved(described) then roots.push(project.absolutePath(projectfile.sourceOf(described)))
 			refused(refusal, _) then return ProjectRoots.refused(refusal)
 			ended(_) then panic("projectOfPath: the runs of a build's sources describe a build or are refused, and never end as a task does")
@@ -162,8 +162,8 @@ typealias GroupOfDir = table.StringMap with Count
 
 // testsByProject are the files of tests grouped by the project each is part of (RootDecisions.projectOf of its directory), in
 // the order the files first meet each project, and each project's files in their order.
-function testsByProject(files ast.StringList, home ast.Home) returns ProjectTestsList
-	var decisions = RootDecisions.make(home)
+function testsByProject(files ast.StringList, options Options) returns ProjectTestsList
+	var decisions = RootDecisions.make(options)
 	var projects = PathProjects.create(0)
 	var groupOfDir = GroupOfDir.new()
 	var groupOfFile = Indices.create(0)
@@ -211,9 +211,9 @@ union TestsRootOfPath
 	refused(refusal projectfile.Refusal)
 end 'TestsRootOfPath'
 
-function testsRootOfPath(path String, home ast.Home) returns TestsRootOfPath
+function testsRootOfPath(path String, options Options) returns TestsRootOfPath
 	if not project.endsWithMaxtest(path) then return TestsRootOfPath.found(Option.none)
-	return match consumes projectOfPath(path, home: home) 'project'
+	return match consumes projectOfPath(path, options: options) 'project'
 		rooted(root) gives TestsRootOfPath.found(Option.some(root))
 		refused(refusal, _) gives TestsRootOfPath.refused(refusal)
 	end 'project'

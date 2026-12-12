@@ -52,11 +52,12 @@ type FixBench
 	var scratch as Scratch
 	var window as Count
 	var board as FixBoard.handle
-	// home is where the compiler's runtime and library are, which every program of the run is checked with (ast.Home).
-	var home as ast.Home
+	// options are the command's: their home is where the compiler's runtime and library are, which every program of the run is
+	// checked with, and a project file's runners take their build cache (describedThroughSteps).
+	var options as Options
 
-	static function make(consumes home ast.Home, consumes shared SharedRuntimes, consumes libraries FixLibraries, consumes skips CodeSkips, consumes files FixFiles, consumes jobs FixJobs, checkOnly bool, choices bool, consumes unit String, consumes scratch Scratch, window Count, consumes board FixBoard.handle) returns FixBench
-		return FixBench{home: home, shared: shared, libraries: libraries, skips: skips, files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board}
+	static function make(consumes options Options, consumes shared SharedRuntimes, consumes libraries FixLibraries, consumes skips CodeSkips, consumes files FixFiles, consumes jobs FixJobs, checkOnly bool, choices bool, consumes unit String, consumes scratch Scratch, window Count, consumes board FixBoard.handle) returns FixBench
+		return FixBench{options: options, shared: shared, libraries: libraries, skips: skips, files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board}
 	end 'make'
 end 'FixBench'
 
@@ -187,7 +188,7 @@ end 'FixBoard'
 // runFixes fixes the programs and the tests of the spec files at paths, in their order, on the lanes of a parallel loop, and
 // gives the code the process exits with, which the last result the board took in left, once every lane and the board have
 // ended.
-function runFixes(paths ast.StringList, checkOnly bool, home ast.Home, choices bool) returns ExitCode
+function runFixes(paths ast.StringList, checkOnly bool, options Options, choices bool) returns ExitCode
 	var files = FixFiles.create(0)
 	var jobs = FixJobs.create(0)
 	var unit = "programs"
@@ -218,7 +219,7 @@ function runFixes(paths ast.StringList, checkOnly bool, home ast.Home, choices b
 	window = try runWorkers() * testsPerWorker otherwise panic("fix: more workers than memory")
 	let scratch = Scratch.make("fix", suffix: executableExtension(hostTarget()))
 	let board = spawn FixBoard.create(jobs.count(), scratch: scratch.clone())
-	let bench = freeze(FixBench.make(home.clone(), shared: prepareSharedRuntimes(needed, home: home), libraries: prepareFixLibraries(checked, home: home), skips: codeSkipTable(), files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board.handle))
+	let bench = freeze(FixBench.make(options.clone(), shared: prepareSharedRuntimes(needed, home: options.home), libraries: prepareFixLibraries(checked, home: options.home), skips: codeSkipTable(), files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board.handle))
 	try board.start(share(bench)) otherwise panic("fix: the board ended before the run")
 	parallel _ in 0 upto window 'lanes'
 		runFixLane(bench)
@@ -257,8 +258,8 @@ end 'settleFix'
 // fixJob is what the job at index comes to.
 function fixJob(bench frozen with FixBench, index Count) returns FixResult
 	return match (try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'job'
-		spec(value) gives fixSpecTestAt(bench.shared, libraries: bench.libraries, home: bench.home, exe: bench.scratch.executableAt(index), skips: bench.skips, display: (try bench.files.get(value.file) otherwise panic("files: index out of range")).display, text: (try bench.files.get(value.file) otherwise panic("files: index out of range")).text, test: value.test, checkOnly: bench.checkOnly, choices: bench.choices)
-		program(path) gives fixProgramAt(path, libraries: bench.libraries, checkOnly: bench.checkOnly, home: bench.home, choices: bench.choices)
+		spec(value) gives fixSpecTestAt(bench.shared, libraries: bench.libraries, home: bench.options.home, exe: bench.scratch.executableAt(index), skips: bench.skips, display: (try bench.files.get(value.file) otherwise panic("files: index out of range")).display, text: (try bench.files.get(value.file) otherwise panic("files: index out of range")).text, test: value.test, checkOnly: bench.checkOnly, choices: bench.choices)
+		program(path) gives fixProgramAt(path, libraries: bench.libraries, checkOnly: bench.checkOnly, options: bench.options, choices: bench.choices)
 	end 'job'
 end 'fixJob'
 

@@ -160,10 +160,37 @@ export interface Resolver
 	function resolve(projectFile String, target String, stop projectfile.StopRequest.handle) returns ResolveEnd
 end 'Resolver'
 
-// Compiler is the compiler the server runs in: a checker of each project it holds, a generator of a program's IR, and a
-// resolver of the project files it runs, each run beside the session.
+// RecordFindings is what the record of the compiler release that last built a project says on its project file: a notice of
+// each breaking change since that release, or the refusal of a record that cannot be read or names no release.
+export union RecordFindings
+	notices(texts StringArray)
+	refused(text String)
+end 'RecordFindings'
+
+// RecordReading is what a project's record says, and the reading of the record taken before its text was read, which the
+// session holds to see a build rewrite it.
+export type RecordReading
+	export var findings as RecordFindings
+	export var kept as frozen with project.DiskRecord
+
+	export static function make(consumes findings RecordFindings, consumes kept frozen with project.DiskRecord) returns RecordReading
+		return RecordReading{findings: findings, kept: kept}
+	end 'make'
+
+	// unkept is the reading of a project that has no record: none is kept where there is no cache, or the project's directory
+	// has no physical identity.
+	export static function unkept() returns RecordReading
+		return RecordReading{findings: RecordFindings.notices(StringArray.create(0)), kept: freeze(project.DiskRecord.new())}
+	end 'unkept'
+end 'RecordReading'
+
+// Compiler is the compiler the server runs in: a checker of each project it holds, a generator of a program's IR, a resolver
+// of the project files it runs, each run beside the session, and the reader of the record of the release that last built the
+// project of projectDir, which reads through records and touches no file on the session's strand. The server never writes a
+// record.
 export interface Compiler
 	function checkerOf(root ProjectRoot) returns Checker
 	function generator() returns Generator
 	function resolver() returns Resolver
+	function recordReading(projectDir String, records DiskRecords.handle, event Count) returns RecordReading
 end 'Compiler'

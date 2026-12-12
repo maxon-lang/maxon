@@ -152,9 +152,4 @@ Literals the current language refuses as written:
 
 - `hover-capability-a-move-in-one-branch-names-the-line-of-the-move`, `hover-capability-a-moved-isolated-value-says-where`, `hover-capability-a-partial-move-names-the-line-of-the-match`, `hover-capability-a-tied-promise-must-be-drained`, `hover-capability-an-awaited-promise-is-no-longer-tied`: the state of a value at a read is the check's flow state, which the snapshot does not hold (#473).
 - `hover-capability-a-may-wait-function-names-its-chain`, `hover-capability-an-inferred-read-only-parameter-lists-its-call-sites`: the chain to a wait and the capabilities call sites pass are facts of the whole program, which the snapshot does not hold (#473).
-- `diagnostics-project-a-malformed-version-record-is-an-error-on-the-maxproj`,
-  `diagnostics-project-an-older-release-record-lists-breaking-changes-on-the-maxproj`,
-  `diagnostics-project-a-build-after-the-maxproj-opened-clears-its-breaking-changes`,
-  `diagnostics-project-a-project-opened-through-a-link-lists-the-breaking-changes-of-its-physical-record`: a project file
-  keeps no compiler-version record (#413).
 - `hover-builtins`, `hover shows math builtin signature and help text` and `hover shows trunc builtin with help text`: a built-in function has no help text to render (#474).

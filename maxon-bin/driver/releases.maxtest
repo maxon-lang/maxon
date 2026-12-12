@@ -1,0 +1,93 @@
+function rankOf(text String) returns ReleaseRank
+	return try ReleaseRank.ofRelease(text) otherwise (e) 'notARelease'
+		panic("a release was refused: {e.text()}")
+	end 'notARelease'
+end 'rankOf'
+
+function releasedAt(text String) returns CompilerRelease
+	return CompilerRelease.released(text.clone(), rank: rankOf(text))
+end 'releasedAt'
+
+function notedUnder(version String) returns Count
+	var count = 0 as Count
+	for change in notedBreakingChanges() 'changes'
+		if change.version == version then count = try count + 1 otherwise panic("more changes than a Count")
+	end 'changes'
+	return count
+end 'notedUnder'
+
+test 'a release ranks by its numbers, and the release being prepared after every release'
+	if not rankOf("0.10.0").isAfter(rankOf("0.9.9")) then panic("0.10.0 is not after 0.9.9")
+	if not rankOf("1.0.0").isAfter(rankOf("0.99.99")) then panic("1.0.0 is not after 0.99.99")
+	if rankOf("0.4.0").isAfter(rankOf("0.4.0")) then panic("0.4.0 is after itself")
+	if rankOf("0.4.0").isAfter(rankOf("0.4.1")) then panic("0.4.0 is after 0.4.1")
+	if not ReleaseRank.afterEveryRelease().isAfter(rankOf("99.0.0")) then panic("the release being prepared is not after 99.0.0")
+	if rankOf("99.0.0").isAfter(ReleaseRank.afterEveryRelease()) then panic("99.0.0 is after the release being prepared")
+	if ReleaseRank.afterEveryRelease().isAfter(ReleaseRank.afterEveryRelease()) then panic("the release being prepared is after itself")
+end 'a release ranks by its numbers, and the release being prepared after every release'
+
+test 'text that is not three numbers separated by dots names no release'
+	for text in ["banana", "1.2", "1.2.3.4", "1.x.3", "", "1..3"] 'texts'
+		_ = try ReleaseRank.ofRelease(text) otherwise (e) 'refused'
+			if e.text() != "'{text}' is not a release version, X.Y.Z" then panic("the refusal of '{text}' says {e.text()}")
+			continue 'texts'
+		end 'refused'
+		panic("'{text}' was taken for a release")
+	end 'texts'
+end 'text that is not three numbers separated by dots names no release'
+
+test 'a released compiler reports the changes after the recorded release up to its own, and none after a downgrade'
+	let changes = changesAfter(rankOf("0.4.0"), release: releasedAt("0.5.0"))
+	if changes.count() == 0 or changes.count() != notedUnder("0.5.0") then panic("0.5.0 after 0.4.0 reports {changes.count()} changes, not the {notedUnder("0.5.0")} of 0.5.0")
+	for change in changes 'changes'
+		if change.version != "0.5.0" then panic("0.5.0 after 0.4.0 reports a change of {change.version}")
+	end 'changes'
+	if changesAfter(rankOf("0.5.0"), release: releasedAt("0.5.0")).count() != 0 then panic("a compiler of the recorded release reports changes")
+	if changesAfter(rankOf("0.6.0"), release: releasedAt("0.5.0")).count() != 0 then panic("a downgrade reports changes")
+end 'a released compiler reports the changes after the recorded release up to its own, and none after a downgrade'
+
+test 'an unreleased compiler reports the changes after the recorded release with those being prepared first, and none after the newest release'
+	let newest = newestRelease()
+	if changesAfter(rankOf(newest), release: CompilerRelease.unreleased).count() != 0 then panic("a project an unreleased compiler built reports changes")
+	let changes = changesAfter(rankOf("0.5.0"), release: CompilerRelease.unreleased)
+	let prepared = notedUnder(unreleasedVersion)
+	if changes.count() != (try prepared + notedUnder("0.6.0") otherwise panic("more changes than a Count")) then panic("an unreleased compiler after 0.5.0 reports {changes.count()} changes")
+	for (i, change) in changes.enumerated() 'changes'
+		let wanted = unreleasedVersion if i < prepared else "0.6.0"
+		if change.version != wanted then panic("change {i} after 0.5.0 is of {change.version}, not {wanted}")
+	end 'changes'
+end 'an unreleased compiler reports the changes after the recorded release with those being prepared first, and none after the newest release'
+
+test 'the report and the notices write each change with its fix'
+	var changes = BreakingChanges.create(0)
+	changes.push(BreakingChange.make("Unreleased", change: "A first change.", fix: "do this."))
+	changes.push(BreakingChange.make("0.2.0", change: "A second change.", fix: "do that."))
+	let entries = "Unreleased: A first change.\n  Fix: do this.\n0.2.0: A second change.\n  Fix: do that.\n\n"
+	let report = changesReport("0.1.0", changes: changes, head: ReportHead.lastBuilt)
+	if report != "This project was last built with maxon 0.1.0. Breaking changes since then:\n{entries}" then panic("the report is:\n{report}")
+	let named = changesReport("0.1.0", changes: changes, head: ReportHead.namedRelease)
+	if named != "Breaking changes since maxon 0.1.0:\n{entries}" then panic("the report since a named release is:\n{named}")
+	if changesReport("0.1.0", changes: BreakingChanges.create(0), head: ReportHead.namedRelease) != "" then panic("a report of no changes says something")
+	let notices = noticesOf("0.1.0", changes: changes)
+	if notices.count() != 2 then panic("{notices.count()} notices of two changes")
+	if notices.get(1) != "This project was last built with maxon 0.1.0. 0.2.0: A second change. Fix: do that." then panic("the notice is: {notices.get(1)}")
+end 'the report and the notices write each change with its fix'
+
+test 'a record that cannot be used is refused naming it and the cure'
+	let unreadable = RecordError.unreadable("c/k.mxpv").text()
+	if unreadable != "the compiler-version record c/k.mxpv could not be read. Delete it, or run `maxon cache clear`." then panic("the refusal says {unreadable}")
+	let malformed = RecordError.malformed("c/k.mxpv", held: "banana").text()
+	if malformed != "the compiler-version record c/k.mxpv holds 'banana', which is not a release version, X.Y.Z. Delete it, or run `maxon cache clear`." then panic("the refusal says {malformed}")
+end 'a record that cannot be used is refused naming it and the cure'
+
+test 'records past the most kept are the least recently written'
+	var files = CacheFiles.create(0)
+	files.push(CacheFile.make("r/c.mxpv", written: 30))
+	files.push(CacheFile.make("r/a.mxpv", written: 10))
+	files.push(CacheFile.make("r/e.mxpv", written: 50))
+	files.push(CacheFile.make("r/b.mxpv", written: 20))
+	files.push(CacheFile.make("r/b2.mxpv", written: 20))
+	let oldest = oldestRecords(files, most: 3)
+	if oldest.count() != 2 or oldest.get(0) != "r/a.mxpv" or oldest.get(1) != "r/b.mxpv" then panic("the records past the most are {oldest.count()}, not a and one of the two of time 20")
+	if oldestRecords(files, most: 5).count() != 0 then panic("records are deleted where there are no more than the most")
+end 'records past the most kept are the least recently written'

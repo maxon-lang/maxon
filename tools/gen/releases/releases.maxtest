@@ -1,0 +1,82 @@
+// The release notes' format on small documents, and the history generated from them.
+
+let goodNotes = "# Release notes\n\nIntro.\n\n## Unreleased\n\n### Breaking changes\n\n- A first change\n  that wraps.\n  Fix: do this\n  and that.\n\n### Fixed\n\n- Not a breaking change, with no fix.\n\n## 0.2.0 — 2026-02-01\n\n### Breaking changes\n\n#### Syntax\n\n- A second change.\n  Fix: the second fix.\n- A third change.\n  Fix:\n  the third fix.\n\n#### Commands\n\n- A fourth change.\n  Fix: the fourth fix.\n\n## 0.1.10 — 2026-01-02\n\n### Added\n\n- Something.\n"
+
+function notesOf(src String) returns Notes
+	return try readNotes(src) otherwise (error) 'refused'
+		panic("good notes were refused: {error.text()}")
+	end 'refused'
+end 'notesOf'
+
+// expectRefused holds the notes src to a refusal whose text is wanted.
+function expectRefused(src String, wanted String) throws TestFailure
+	_ = try readNotes(src) otherwise (error) 'refused'
+		try Expect.equal(error.text(), expected: wanted)
+		return
+	end 'refused'
+	panic("{output.quoted(src)} was taken")
+end 'expectRefused'
+
+test 'the releases are read newest first and each breaking change with its release and its fix'
+	let notes = notesOf(goodNotes)
+	Expect.equal(notes.releases.joined(separator: ","), expected: "0.2.0,0.1.10")
+	Expect.equal(notes.changes.count(), expected: 4)
+	let first = notes.changes.get(0)
+	Expect.equal(first.version, expected: "Unreleased")
+	Expect.equal(first.change, expected: "A first change that wraps.")
+	Expect.equal(first.fix, expected: "do this and that.")
+	let third = notes.changes.get(2)
+	Expect.equal(third.version, expected: "0.2.0")
+	Expect.equal(third.change, expected: "A third change.")
+	Expect.equal(third.fix, expected: "the third fix.")
+	Expect.equal(notes.changes.get(3).change, expected: "A fourth change.")
+end 'the releases are read newest first and each breaking change with its release and its fix'
+
+test 'carriage returns are read as line ends'
+	let notes = notesOf(goodNotes.replace("\n", with: "\r\n"))
+	Expect.equal(notes.changes.count(), expected: 4)
+	Expect.equal(notes.changes.get(1).fix, expected: "the second fix.")
+end 'carriage returns are read as line ends'
+
+test 'a heading that is no release, or a release out of order, is refused at its line'
+	try expectRefused("## 1.0 — 2026-01-01\n", wanted: "RELEASE_NOTES.md:1: \"## 1.0 — 2026-01-01\" is neither \"## Unreleased\" nor a release, \"## X.Y.Z — <date>\"")
+	try expectRefused("## 1.0.0\n", wanted: "RELEASE_NOTES.md:1: \"## 1.0.0\" is neither \"## Unreleased\" nor a release, \"## X.Y.Z — <date>\"")
+	try expectRefused("## 1.0.0 — \n", wanted: "RELEASE_NOTES.md:1: \"## 1.0.0 —\" is neither \"## Unreleased\" nor a release, \"## X.Y.Z — <date>\"")
+	try expectRefused("## 1.0.x — 2026-01-01\n", wanted: "RELEASE_NOTES.md:1: \"## 1.0.x — 2026-01-01\" is neither \"## Unreleased\" nor a release, \"## X.Y.Z — <date>\"")
+	try expectRefused("## 0.9.0 — 2026-01-01\n\n## 0.10.0 — 2026-02-01\n", wanted: "RELEASE_NOTES.md:3: release 0.10.0 is not older than 0.9.0 above it: the releases are newest first, each once")
+	try expectRefused("## 0.9.0 — 2026-01-01\n## 0.9.0 — 2026-01-01\n", wanted: "RELEASE_NOTES.md:2: release 0.9.0 is not older than 0.9.0 above it: the releases are newest first, each once")
+	try expectRefused("## 0.9.0 — 2026-01-01\n## Unreleased\n", wanted: "RELEASE_NOTES.md:2: \"## Unreleased\" is not the first release heading: it holds the release being prepared, newer than every release")
+	try expectRefused("## Unreleased\n## Unreleased\n", wanted: "RELEASE_NOTES.md:2: \"## Unreleased\" is not the first release heading: it holds the release being prepared, newer than every release")
+end 'a heading that is no release, or a release out of order, is refused at its line'
+
+test 'a breaking change with no fix, an empty fix or a second one is refused at its line'
+	try expectRefused("## 0.1.0 — d\n### Breaking changes\n- A change.\n\n", wanted: "RELEASE_NOTES.md:3: the breaking change has no \"  Fix: …\" line, or an empty one: every breaking change carries its fix")
+	try expectRefused("## 0.1.0 — d\n### Breaking changes\n- A change.\n  Fix:\n### Added\n", wanted: "RELEASE_NOTES.md:3: the breaking change has no \"  Fix: …\" line, or an empty one: every breaking change carries its fix")
+	try expectRefused("## 0.1.0 — d\n### Breaking changes\n- A change.\n  Fix: one.\n  Fix: two.\n", wanted: "RELEASE_NOTES.md:5: the breaking change on line 3 has a second \"Fix:\" line")
+	try expectRefused("## 0.1.0 — d\n### Breaking changes\n- A change.\n#### Group\n", wanted: "RELEASE_NOTES.md:3: the breaking change has no \"  Fix: …\" line, or an empty one: every breaking change carries its fix")
+	try expectRefused("## 0.1.0 — d\n### Breaking changes\n-  \n", wanted: "RELEASE_NOTES.md:3: the breaking change says nothing after \"- \"")
+end 'a breaking change with no fix, an empty fix or a second one is refused at its line'
+
+test 'a line under the breaking changes that is neither a bullet nor indented two spaces is refused at its line'
+	try expectRefused("## 0.1.0 — d\n### Breaking changes\nA paragraph.\n", wanted: "RELEASE_NOTES.md:3: \"A paragraph.\" under \"### Breaking changes\" is neither a breaking change, \"- \", nor a line of one indented \"  \"")
+	try expectRefused("## 0.1.0 — d\n### Breaking changes\n- A change.\n    Fix: deep.\n", wanted: "RELEASE_NOTES.md:4: \"    Fix: deep.\" under \"### Breaking changes\" is neither a breaking change, \"- \", nor a line of one indented \"  \"")
+	try expectRefused("## 0.1.0 — d\n### Breaking changes\n- A change.\n  Fix: the fix.\n\n  after a blank line.\n", wanted: "RELEASE_NOTES.md:6: \"  after a blank line.\" under \"### Breaking changes\" is neither a breaking change, \"- \", nor a line of one indented \"  \"")
+end 'a line under the breaking changes that is neither a bullet nor indented two spaces is refused at its line'
+
+test 'notes that name no release are refused'
+	try expectRefused("# Release notes\n\n## Unreleased\n\n### Breaking changes\n\n- A change.\n  Fix: the fix.\n", wanted: "RELEASE_NOTES.md names no release in a \"## X.Y.Z — <date>\" heading")
+end 'notes that name no release are refused'
+
+test 'the history holds the releases and one push of each change, an unreleased one under the unreleased version'
+	let text = emitReleases(notesOf(goodNotes))
+	if not text.startsWith("// Code generated by tools/gen/releases from RELEASE_NOTES.md; DO NOT EDIT.\n") then panic("the header:\n{text}")
+	if not text.contains("\nlet unreleasedVersion = \"Unreleased\"\n") then panic("the unreleased version:\n{text}")
+	if not text.contains("\nlet releasedVersions = [\"0.2.0\", \"0.1.10\"]\n") then panic("the releases:\n{text}")
+	if not text.contains("\tchanges.push(BreakingChange.make(unreleasedVersion.clone(), change: \"A first change that wraps.\", fix: \"do this and that.\"))\n") then panic("the unreleased change:\n{text}")
+	if not text.contains("\tchanges.push(BreakingChange.make(\"0.2.0\", change: \"A fourth change.\", fix: \"the fourth fix.\"))\n") then panic("a released change:\n{text}")
+end 'the history holds the releases and one push of each change, an unreleased one under the unreleased version'
+
+test 'a brace in a change is no interpolation'
+	let text = emitReleases(notesOf("## 0.1.0 — d\n### Breaking changes\n- `s = \"\{s\}\"` appends.\n  Fix: write `\{x\}`.\n"))
+	if not text.contains("change: \"`s = \\\"\\\{s\\\}\\\"` appends.\", fix: \"write `\\\{x\\\}`.\"") then panic("the braces:\n{text}")
+end 'a brace in a change is no interpolation'
