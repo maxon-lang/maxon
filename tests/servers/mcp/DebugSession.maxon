@@ -241,7 +241,7 @@ public function httpDebugStart(mutates server HttpMcpServer, argumentsJson Strin
 	let started = try httpToolCall(server.address, sessionId: sessionId, id: 2, tool: DebugStartTool, argumentsJson: argumentsJson) otherwise (e) 'unanswered'
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: cleanupDirs)
 	end 'unanswered'
-	let runs = sessionsRun()
+	let runs = harness.sessionsRun()
 	if runs and not toolCallIsError(started) then return Option.some(HttpDebugClient.make(sessionId, started: started))
 	let code = try stopHttpServer(server, cleanupDirs: cleanupDirs)
 	try expectHostStart(started, runs: runs, serverExit: code)
@@ -426,45 +426,12 @@ function continueHeld(mutates session McpSession, continueId RequestId, argument
 	return try tryRecordedPid(pidFile)
 end 'continueHeld'
 
-let DebugCommandName = "debug"
-
-let BatchFlag = "--batch"
-
-let QuitCommands = "--commands=quit"
-
-let NoProgramName = "no-program"
-
-let HostRefusalPrefix = "debug: a debug session runs on x64-windows only, and this compiler runs on "
-
-let TargetOpen = "("
-
-let TargetClose = ")"
-
 let RefusedExitCode = 1
-
-// sessionsRun is whether the compiler under test runs a debug session on its host. Its debugger decides that from the host
-// alone, and `debug` writes its refusal before it reads the program it names, so naming none asks it.
-public function sessionsRun() returns bool
-	let asked = harness.spawnCompiler([DebugCommandName, BatchFlag, QuitCommands, "{harness.testScratchDir().join(NoProgramName)}"])
-	return not asked.stderr.startsWith(HostRefusalPrefix)
-end 'sessionsRun'
-
-// hostTarget is the target `maxon version` names last, in parentheses: the host the compiler under test runs on.
-public function hostTarget() returns String
-	let printed = harness.spawnCompiler([VersionTool]).stdout.trim().clone()
-	if not printed.endsWith(TargetClose) or not printed.contains(TargetOpen) then panic("`{VersionTool}` does not end in its target: {printed}")
-	var named = ""
-	for part in printed.split(TargetOpen) 'parts'
-		named = part.clone()
-	end 'parts'
-	let nameEnd = try named.byteLength() - TargetClose.byteLength() otherwise panic("`{VersionTool}` does not end in its target: {printed}")
-	return named.sliceBytes(0, endPos: nameEnd).clone()
-end 'hostTarget'
 
 // expectHostRefusal holds a debug_start to the debugger's refusal of the host, whole: debug_start's own error, from a child that
 // exited 1 and wrote it alone to its standard error, with no session left.
 public function expectHostRefusal(started JsonDoc) throws TestFailure
-	let refusal = "{HostRefusalPrefix}{hostTarget()}"
+	let refusal = harness.hostRefusal()
 	try Expect.equal(toolRefusal(started), expected: refusal, message: "the debugger's refusal of the host must be `{DebugStartTool}`'s error: {toolCallText(started)}")
 	try Expect.equal(structuredText(started, key: StderrKey), expected: "{refusal}\n", message: "the debugger writes its refusal of the host alone: {toolCallText(started)}")
 	try Expect.equal(structuredInt(started, key: ExitCodeKey), expected: RefusedExitCode, message: "the debugger exits {RefusedExitCode} when it refuses the host: {toolCallText(started)}")
@@ -483,7 +450,7 @@ end 'expectHostStart'
 // session a launch goes on. Anything else ends the case, with the session closed and cleanupDirs discarded before the answer is
 // held to the host (expectHostStart), so a failure leaves nothing running.
 public function endsAtStart(mutates session McpSession, started JsonDoc, cleanupDirs FilePaths) returns bool throws TestFailure
-	let runs = sessionsRun()
+	let runs = harness.sessionsRun()
 	if runs and not toolCallIsError(started) then return false
 	let code = session.close()
 	discardStagedDirs(cleanupDirs)

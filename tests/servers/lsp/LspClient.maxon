@@ -526,36 +526,6 @@ public typealias LspRequestIdNumber = int(1 to i64.max)
 
 let FirstRequestId = 1
 
-// How many messages addressed to somebody else may arrive before this client stops waiting. Server
-// notifications are legitimate and unbounded in principle; a budget turns a server that answers nothing
-// into a named failure instead of a hang.
-typealias SkippedMessageTally = int(0 to i64.max)
-
-let UnaddressedMessageBudget = 64 as SkippedMessageTally
-
-// How long the client waits for the server's next message: well under `maxon test`'s deadline of a process of tests, and well
-// over a cold check of a project against the whole library.
-let FrameSilenceBoundMs = 60000 as DurationMs
-
-let FramePollPauseMs = 1
-
-typealias HeldReader = Option with ChildOutputReader
-
-// FrameOutcome is what one read of a framed message gave: its body, or why there was none.
-union FrameOutcome
-	read(body String)
-	failed(detail String)
-end 'FrameOutcome'
-
-// framedFrom reads one framed message with reader, and gives the reader back with what the read gave.
-function framedFrom(consumes reader ChildOutputReader) returns (ChildOutputReader, FrameOutcome)
-	var owned = reader
-	let body = try owned.readContentLengthFrame() otherwise (failure) 'unframed'
-		return (owned, FrameOutcome.failed(failure.displayReason()))
-	end 'unframed'
-	return (owned, FrameOutcome.read(body))
-end 'framedFrom'
-
 public type WatchRegistration
 	public let baseUri as String
 	public let pattern as String
@@ -582,7 +552,7 @@ end 'WatchedFileChange'
 
 public type LspClient
 	var server as StreamingSubprocess
-	var replies as HeldReader
+	var replies as harness.FramedReader
 	var nextRequestId as LspRequestIdNumber
 	var watchesFiles as bool
 	// Every server-initiated request seen and not yet taken, in arrival order. Each is answered with a
@@ -606,7 +576,7 @@ public type LspClient
 		let what = "`{binary} {LspServerCommandName}`"
 		var spawned = harness.spawnServer(binary, arguments: argv, environment: environment, what: what)
 		let replies = harness.serverOutput(spawned, what: what)
-		return Self{server: spawned, replies: HeldReader.some(replies), nextRequestId: FirstRequestId, watchesFiles: true, serverRequests: StringArray.create(0), notifications: StringArray.create(0)}
+		return Self{server: spawned, replies: harness.FramedReader.over(replies), nextRequestId: FirstRequestId, watchesFiles: true, serverRequests: StringArray.create(0), notifications: StringArray.create(0)}
 	end 'start'
 
 	public function declareNoFileWatching(mutates self)
@@ -833,8 +803,8 @@ public type LspClient
 	// ⚠ The wait is bounded by the same budget `awaitReply` uses, and for the same reason: a server that
 	// never publishes must become a named failure rather than a hang the harness reports as a timeout.
 	public function awaitPublishedDiagnostics(mutates self, uri String) returns PublishedDiagnostics throws LspClientError
-		var waited = 0 as SkippedMessageTally
-		while waited < UnaddressedMessageBudget 'awaitPublish'
+		var waited = 0 as harness.SkippedMessageTally
+		while waited < harness.UnaddressedMessageBudget 'awaitPublish'
 			let stashed = try self.takeStashedPublish(uri)
 			match stashed 'arrived'
 				found(published) then return published.clone()
@@ -842,7 +812,7 @@ public type LspClient
 			end 'arrived'
 			waited = waited + 1
 		end 'awaitPublish'
-		throw LspClientError.transportFailed("no textDocument/publishDiagnostics for {uri} arrived within {UnaddressedMessageBudget} messages")
+		throw LspClientError.transportFailed("no textDocument/publishDiagnostics for {uri} arrived within {harness.UnaddressedMessageBudget} messages")
 	end 'awaitPublishedDiagnostics'
 
 	public function awaitPublishWhilePolling(mutates self, uri String, polled String, wanted AwaitedPublishTest) returns StashedPublish throws LspClientError
@@ -1328,48 +1298,23 @@ public type LspClient
 	end 'stashFrame'
 
 	function writeFrame(body String) throws LspClientError
-		try self.server.writeStdin(contentLengthFrame(body)) otherwise (e) 'writeFailed'
-			throw LspClientError.transportFailed("writing a {body.byteLength()}-byte message failed: {e.displayReason()}")
+		try harness.writeFramed(self.server, body: body) otherwise (e) 'writeFailed'
+			throw LspClientError.transportFailed(e.explained())
 		end 'writeFailed'
 	end 'writeFrame'
 
-	// readFrame is the server's next message, read beside this strand so that a server that falls silent fails the wait here,
-	// within FrameSilenceBoundMs, rather than by the runner's kill of the whole process. A read that outlives the bound is
-	// abandoned with the reader, and every later read fails.
 	function readFrame(mutates self) returns String throws LspClientError
-		var reader as ChildOutputReader
-		match consumes exchange(self.replies, value: HeldReader.none) 'held'
-			some(held) then reader = held
-			none then throw LspClientError.transportFailed("an earlier read outlived {FrameSilenceBoundMs} ms and was abandoned")
-		end 'held'
-		let pending = async framedFrom(reader)
-		let started = Clock.nowMs()
-		var silent = false
-		while not pending.isComplete() 'awaitFrame'
-			if Clock.elapsedMs(started) >= FrameSilenceBoundMs 'silent'
-				silent = true
-				break 'awaitFrame'
-			end 'silent'
-			sleep(FramePollPauseMs)
-		end 'awaitFrame'
-		if silent 'abandoned'
-			pending.cancel()
-			throw LspClientError.transportFailed("no message arrived from the server within {FrameSilenceBoundMs} ms")
-		end 'abandoned'
-		let (kept, outcome) = await pending
-		self.replies = HeldReader.some(kept)
-		match consumes outcome 'outcome'
-			read(body) then return body
-			failed(detail) then throw LspClientError.transportFailed(detail)
-		end 'outcome'
+		return try self.replies.next() otherwise (e) 'readFailed'
+			throw LspClientError.transportFailed(e.explained())
+		end 'readFailed'
 	end 'readFrame'
 
 	// Read messages until the one addressed to `id` arrives. Anything else — a notification, or a reply
 	// to some other request — is skipped, under a budget so that a server answering nothing becomes a
 	// named failure rather than a hang.
 	function awaitReply(mutates self, id LspRequestIdNumber) returns (JsonDoc, JsonNodeId) throws LspClientError
-		var skipped = 0 as SkippedMessageTally
-		while skipped < UnaddressedMessageBudget 'correlate'
+		var skipped = 0 as harness.SkippedMessageTally
+		while skipped < harness.UnaddressedMessageBudget 'correlate'
 			let body = try self.readFrame()
 			var doc = try Json.parse(body) otherwise 'notJson'
 				throw LspClientError.malformedResponse("a message body is not valid JSON: {body}")
@@ -1380,7 +1325,7 @@ public type LspClient
 			try self.admit(body, doc: doc)
 			skipped = skipped + 1
 		end 'correlate'
-		throw LspClientError.transportFailed("no reply to request {id} arrived within {UnaddressedMessageBudget} messages addressed elsewhere")
+		throw LspClientError.transportFailed("no reply to request {id} arrived within {harness.UnaddressedMessageBudget} messages addressed elsewhere")
 	end 'awaitReply'
 
 	// A message carrying no id at all is a NOTIFICATION and is kept for whoever asks; one carrying an id
@@ -1417,8 +1362,8 @@ public type LspClient
 	end 'answerServerRequest'
 
 	public function awaitWatchRegistration(mutates self) returns WatchRegistration throws LspClientError
-		var waited = 0 as SkippedMessageTally
-		while waited < UnaddressedMessageBudget 'untilRegistered'
+		var waited = 0 as harness.SkippedMessageTally
+		while waited < harness.UnaddressedMessageBudget 'untilRegistered'
 			match try self.takeWatchRegistration() 'search'
 				found(registration) then return registration.clone()
 				none then break
@@ -1430,7 +1375,7 @@ public type LspClient
 			try self.admit(body, doc: doc)
 			waited = waited + 1
 		end 'untilRegistered'
-		throw LspClientError.transportFailed("no client/registerCapability request for a file watcher arrived within {UnaddressedMessageBudget} messages")
+		throw LspClientError.transportFailed("no client/registerCapability request for a file watcher arrived within {harness.UnaddressedMessageBudget} messages")
 	end 'awaitWatchRegistration'
 
 	function takeWatchRegistration(mutates self) returns WatchRegistrationSearch throws LspClientError

@@ -1,0 +1,84 @@
+public typealias SkippedMessageTally = int(0 to i64.max)
+
+// How many messages addressed to somebody else may arrive before a client stops waiting. Server notifications are legitimate
+// and unbounded in principle; a budget turns a server that answers nothing into a named failure instead of a hang.
+public let UnaddressedMessageBudget = 64 as SkippedMessageTally
+
+// How long a client waits for the server's next message: well under `maxon test`'s deadline of a process of tests, and well
+// over a cold check of a project against the whole library.
+public let FrameSilenceBoundMs = 60000 as DurationMs
+
+let FramePollPauseMs = 1
+
+typealias HeldReader = Option with ChildOutputReader
+
+public union FramedStreamError implements Error
+	broken(detail String)
+
+	public function explained() returns String
+		return match self 'error'
+			broken(detail) gives detail.clone()
+		end 'error'
+	end 'explained'
+end 'FramedStreamError'
+
+// FrameOutcome is what one read of a framed message gave: its body, or why there was none.
+union FrameOutcome
+	read(body String)
+	failed(detail String)
+end 'FrameOutcome'
+
+// framedFrom reads one framed message with reader, and gives the reader back with what the read gave.
+function framedFrom(consumes reader ChildOutputReader) returns (ChildOutputReader, FrameOutcome)
+	var owned = reader
+	let body = try owned.readContentLengthFrame() otherwise (failure) 'unframed'
+		return (owned, FrameOutcome.failed(failure.displayReason()))
+	end 'unframed'
+	return (owned, FrameOutcome.read(body))
+end 'framedFrom'
+
+// FramedReader reads the Content-Length framed messages of a server under test from its standard output.
+public type FramedReader
+	var held as HeldReader
+
+	public static function over(consumes reader ChildOutputReader) returns FramedReader
+		return Self{held: HeldReader.some(reader)}
+	end 'over'
+
+	// next is the server's next message, read beside this strand so that a server that falls silent fails the wait here,
+	// within FrameSilenceBoundMs, rather than by the runner's kill of the whole process. A read that outlives the bound is
+	// abandoned with the reader, and every later read fails.
+	public function next(mutates self) returns String throws FramedStreamError
+		var reader as ChildOutputReader
+		match consumes exchange(self.held, value: HeldReader.none) 'held'
+			some(kept) then reader = kept
+			none then throw FramedStreamError.broken("an earlier read outlived {FrameSilenceBoundMs} ms and was abandoned")
+		end 'held'
+		let pending = async framedFrom(reader)
+		let started = Clock.nowMs()
+		var silent = false
+		while not pending.isComplete() 'awaitFrame'
+			if Clock.elapsedMs(started) >= FrameSilenceBoundMs 'silent'
+				silent = true
+				break 'awaitFrame'
+			end 'silent'
+			sleep(FramePollPauseMs)
+		end 'awaitFrame'
+		if silent 'abandoned'
+			pending.cancel()
+			throw FramedStreamError.broken("no message arrived from the server within {FrameSilenceBoundMs} ms")
+		end 'abandoned'
+		let (kept, outcome) = await pending
+		self.held = HeldReader.some(kept)
+		match consumes outcome 'outcome'
+			read(body) then return body
+			failed(detail) then throw FramedStreamError.broken(detail)
+		end 'outcome'
+	end 'next'
+end 'FramedReader'
+
+public function writeFramed(server StreamingSubprocess, body String) throws FramedStreamError
+	try server.writeStdin(contentLengthFrame(body)) otherwise (e) 'writeFailed'
+		throw FramedStreamError.broken("writing a {body.byteLength()}-byte message failed: {e.displayReason()}")
+	end 'writeFailed'
+end 'writeFramed'
