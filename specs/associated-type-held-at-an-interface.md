@@ -1148,7 +1148,6 @@ end 'main'
 <!-- test: error.held-binding-whose-conformer-holds-a-function-value-is-frozen -->
 <!-- skip: language difference: maxon refuses to freeze a value that holds an interface value whose conformer holds a function value (E3171), and this compiler lets such an interface value cross (D5), so the program compiles (docs/DIFFERENCES.md: Interface values) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi answers E3104 for the `spawn` before any share door is judged, and the door is judged for this cause only in a program that spawns a service.
 
 `StepBag` binds `Bag`'s associated type to `StepCursor`, so its `Bag` table carries `StepCursor` to `Cursor` without any widening in a body; a freeze of a value holding a `Cursor` is refused because no share walk can mark `StepCursor`'s function value.

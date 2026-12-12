@@ -98,7 +98,7 @@ error E3036: <fragment>:3:36: '__Builtins.processNamespace' takes exactly 0 argu
 ```
 
 <!-- test: process-namespace.rejected-on-wasm -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 A wasm32-wasi component has no pid space to name, so the call is refused at the span the program wrote.
 ```maxon
 function main() returns ExitCode

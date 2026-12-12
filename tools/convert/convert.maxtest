@@ -49,6 +49,31 @@ test 'a test of TraceCapture is left out whole'
 	if res.tests.count() != 2 or res.warnings.count() != 0 then panic("{res.tests.count()} tests and {res.warnings.count()} warnings")
 end 'a test of TraceCapture is left out whole'
 
+function targetsCase(name String, targets String) returns String
+	let line = "" if targets == "" else "<!-- unsupported-targets: {targets} -->\n"
+	return "<!-- test: {name} -->\n{line}```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n"
+end 'targetsCase'
+
+test 'a line that excludes wasm32-wasi alone is dropped, and wasm32-wasi leaves a list of others'
+	let bare = targetsCase("alone", targets: "")
+	let alone = specConverted("## Tests\n\n{targetsCase("alone", targets: "wasm32-wasi")}")
+	expectText(alone.text, want: "## Tests\n\n{bare}", what: "the case that excludes wasm32-wasi alone")
+	let wasmLists = "{targetsCase("listed", targets: "x64-windows, wasm32-wasi")}\n{targetsCase("amid", targets: "x64-linux, wasm32-wasi, arm64-macos")}"
+	let nativeLists = "{targetsCase("listed", targets: "x64-windows")}\n{targetsCase("amid", targets: "x64-linux, arm64-macos")}"
+	expectText(specConverted("## Tests\n\n{wasmLists}").text, want: "## Tests\n\n{nativeLists}", what: "the cases whose lists name wasm32-wasi")
+	let kept = "## Tests\n\n{targetsCase("native", targets: "x64-windows")}\n{bare}"
+	expectText(specConverted(kept).text, want: kept, what: "the cases that name no wasm32-wasi")
+end 'a line that excludes wasm32-wasi alone is dropped, and wasm32-wasi leaves a list of others'
+
+test 'a list of every native target is the skip of a case that only wasm32-wasi runs, and the skip survives a conversion'
+	let skip = "<!-- test: wasm -->\n<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->\n```maxon\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n```\n```exitcode\n0\n```\n"
+	let res = specConverted("## Tests\n\n{targetsCase("wasm", targets: "x64-windows, x64-linux, arm64-macos, arm64-linux")}")
+	expectText(res.text, want: "## Tests\n\n{skip}", what: "the case that only wasm32-wasi runs")
+	expectText(specConverted(res.text).text, want: res.text, what: "the conversion of that case again")
+	let withWasm = specConverted("## Tests\n\n{targetsCase("wasm", targets: "x64-windows, x64-linux, arm64-linux, arm64-macos, wasm32-wasi")}")
+	expectText(withWasm.text, want: res.text, what: "the case whose list names wasm32-wasi too")
+end 'a list of every native target is the skip of a case that only wasm32-wasi runs, and the skip survives a conversion'
+
 test 'a file without tests is not a spec'
 	if specConverted("Work here is compiler work.\n").tests.count() != 0 then panic("a file without tests has tests")
 end 'a file without tests is not a spec'
@@ -58,8 +83,9 @@ test 'only an error test whose block moved is marked, and the conversion reads i
 	let moved = "<!-- test: moved -->\n```maxon\nfunction main() returns ExitCode\n\t\tlet x = 1\n\n\t\treturn x\nend 'main'\n```\n```maxoncstderr\nerror E3005: <fragment>:5:10: oops\n```\n\n"
 	let runs = "<!-- test: runs -->\n```maxon\nfunction main() returns ExitCode\n\t\tlet x = 1\n\n\t\treturn x\nend 'main'\n```\n```exitcode\n1\n```\n"
 	let res = specConverted("## Tests\n\n{kept}{moved}{runs}")
-	if res.text.countOccurrences(specPositionsMarker) != 1 then panic("not one positions mark:\n{res.text}")
-	expectHolds(res.text, part: "<!-- test: moved -->\n{specPositionsMarker}\n```maxon", what: "the moved test")
+	let positions = Markdown.commentText("{specPositionsKey}: {specPositionsValue}")
+	if res.text.countOccurrences(positions) != 1 then panic("not one positions mark:\n{res.text}")
+	expectHolds(res.text, part: "<!-- test: moved -->\n{positions}\n```maxon", what: "the moved test")
 	expectText(specConverted(res.text).text, want: res.text, what: "the converted spec converted again")
 end 'only an error test whose block moved is marked, and the conversion reads its own output'
 

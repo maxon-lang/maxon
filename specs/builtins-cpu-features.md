@@ -152,7 +152,7 @@ error E3185: <fragment>:3:26: call to '__Builtins.cpuHasAes' from outside the li
 
 <!-- test: builtins-cpu-features.error.rejected-on-wasm -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 WASI has no way to ask the CPU what it can do, so this lane refuses the call at its own span with `E3104`,
 naming the runtime entry that has no lowering there. It never answers `false` for a question it cannot ask.
 ```maxon
@@ -168,7 +168,7 @@ error E3104: <fragment>:3:26: this construct lowers to the runtime entry '__cpuf
 
 <!-- test: builtins-cpu-features.error.rejected-on-wasm-when-unreached -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 The refusal does not depend on the program reaching the call: `probe` is never called and is still refused,
 for the reason `builtins-cpu-parallel.cpu-count-rejected-on-wasm-when-unreached` gives.
 ```maxon
@@ -223,7 +223,7 @@ error E3036: <fragment>:3:20: '__Builtins.cpuHasSha' takes exactly 0 arguments, 
 
 <!-- test: builtins-cpu-features.error.sha-rejected-on-wasm -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 WASI cannot ask the CPU for its SHA instructions either, so this lane refuses the call with `E3104`, naming
 the runtime entry that has no lowering there.
 ```maxon

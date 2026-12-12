@@ -572,21 +572,24 @@ type CorpusOptions
 	var compilesOnly as bool
 	// interprets has each spec test that passes run under the interpreter too, as the corpus's programs always are.
 	var interprets as bool
-	// workerCounts are the worker counts each executable runs under, and envRunner the program that sets one for it alone: none
-	// of them leaves the executables the environment of the runner.
+	// workerCounts are the worker counts each executable runs under, each set for it alone (MAXON_MAX_PROCS).
 	var workerCounts as project.CountList
-	var envRunner as String
+	// pins are the hash seed and tier drawn once for the run, which every program it starts is given.
+	var pins as HashPins
 	// workingDirectory is where the spec tests' programs run (specRunDirectory); the corpus's run in the runner's own
 	// (inheritedDirectory).
 	var workingDirectory as String
-	// honours is what the run can honour of what its cases ask for: the environment (envRunner), the cases that reach a real external
+	// interpretingDirectory is where the interpreter runs the spec tests (specInterpretedPrefix), and the corpus's programs in
+	// the runner's own (inheritedDirectory).
+	var interpretingDirectory as String
+	// honours is what the run can honour of what its cases ask for: the cases that reach a real external
 	// host (commandline.networkFlag), which a run leaves out by default, and the capabilities of the host that the run found.
 	var honours as RunHonours
 	// home is where the compiler's runtime and library are, which every program of the run is compiled with (ast.Home).
 	var home as ast.Home
 
 	static function new(consumes home ast.Home) returns CorpusOptions
-		return CorpusOptions{home: home, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, preemptsFast: false, compilesOnly: false, interprets: false, workerCounts: project.CountList.create(0), envRunner: "", workingDirectory: inheritedDirectory, honours: RunHonours.nothing()}
+		return CorpusOptions{home: home, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, preemptsFast: false, compilesOnly: false, interprets: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, interpretingDirectory: inheritedDirectory, honours: RunHonours.nothing()}
 	end 'new'
 end 'CorpusOptions'
 
@@ -634,9 +637,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 				corpus.workerCounts.push(count)
 			end 'counts'
 			corpusFlags = true
-		end 'workerCounts' else if rest.get(i).startsWith(commandline.envRunnerFlag) 'envRunner'
-			corpus.envRunner = afterPrefix(rest.get(i), prefix: commandline.envRunnerFlag).clone()
-		end 'envRunner' else if rest.get(i) == commandline.verboseFlag 'verbose'
+		end 'workerCounts' else if rest.get(i) == commandline.verboseFlag 'verbose'
 			options.verbose = true
 		end 'verbose' else if rest.get(i) == commandline.updatePositionsFlag 'positions'
 			corpus.updatePositions = true
@@ -713,7 +714,6 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			paths.push(rest.get(i).clone())
 		end 'positional'
 	end 'arguments'
-	corpus.honours.setsEnvironment = corpus.envRunner != ""
 	if mode == TestMode.specs and paths.count() == 0 'nearest'
 		let nearest = given.home.specs.clone()
 		if not nearest.isSome() 'none'
@@ -788,10 +788,6 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		printError("test: {commandline.interpretFlag} is for the spec files, and the corpus always runs under the interpreter: name the specs directory\n")
 		return usageExitCode
 	end 'interpretCorpus'
-	if corpus.workerCounts.count() > 0 and corpus.envRunner == "" 'envRunnerMissing'
-		printError("test: {commandline.workerCountsFlag} needs {commandline.envRunnerFlag}, the program that sets the worker count of one executable\n")
-		return usageExitCode
-	end 'envRunnerMissing'
 	corpus.verbose = options.verbose
 	corpus.target = given.target.clone()
 	corpus.verifiesIr = given.verifyIr
@@ -1028,7 +1024,7 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 	let shared = prepareCachedRuntime(options.target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: options.verifiesIr, tier: diag.CodeTier.build, home: options.home)
 	var corpus = options.clone()
 	corpus.honours = probedHonours(options, jobs: jobs, shared: shared)
-	let tally = CorpusTally.make(tests, slowest: options.slowest, copies: options.copies, honours: corpus.honours.clone())
+	let tally = CorpusTally.make(tests, slowest: options.slowest, copies: options.copies, honours: corpus.honours.clone(), pins: options.pins.clone())
 	return runJobs(shared, host: SharedRuntime.none(), jobs: jobs, files: SpecFiles.create(0), corpus: corpus, verbose: options.verbose, scratch: Scratch.make("test", suffix: executableExtension(options.target)), width: width, tally: Tally.corpus(tally))
 end 'runTests'
 
@@ -1123,24 +1119,24 @@ end 'mayScheduleBehaviours'
 function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe String, options CorpusOptions) returns Staged
 	// Before the target's skip, since the tally counts a program skipped for the host apart by the same test (CorpusTally.take).
 	let lacked = options.honours.hostSkipOf(job.expect.hosts)
-	if lacked.isSome() then return Staged.done(Finished.make(TestResult.unsupported(lacked.unwrap())))
+	if lacked.isSome() then return Staged.done(TestResult.unsupported(lacked.unwrap()))
 	if listsTarget(job.expect.unsupportedTargets, target: options.target.name()) 'unsupported'
-		return Staged.done(Finished.make(TestResult.unsupported("unsupported on {options.target.name()}")))
+		return Staged.done(TestResult.unsupported("unsupported on {options.target.name()}"))
 	end 'unsupported'
 	if job.expect.irTier and options.target.name() != hostTarget().name() 'foreign'
-		return Staged.done(Finished.make(TestResult.unsupported("the IR expectations are held to the host's IR: {hostTarget().name()}, not {options.target.name()}")))
+		return Staged.done(TestResult.unsupported("the IR expectations are held to the host's IR: {hostTarget().name()}, not {options.target.name()}"))
 	end 'foreign'
 	if job.file.endsWith(fixCaseExtension) 'fix'
 		let stem = withoutSuffix(job.file, suffix: fixCaseExtension)
 		if job.file.endsWith(specFixCaseExtension) 'spec'
-			if options.target.name() != hostTarget().name() then return Staged.done(Finished.make(TestResult.unsupported("a spec file's fix case runs the host's fix: {hostTarget().name()}, not {options.target.name()}")))
-			return Staged.done(Finished.make(runSpecFixTest(job.file, expected: "{stem}{fixedExtension}", exe: exe, home: shared.p.home)))
+			if options.target.name() != hostTarget().name() then return Staged.done(TestResult.unsupported("a spec file's fix case runs the host's fix: {hostTarget().name()}, not {options.target.name()}"))
+			return Staged.done(runSpecFixTest(job.file, expected: "{stem}{fixedExtension}", exe: exe, home: shared.p.home))
 		end 'spec'
-		return Staged.done(Finished.make(runFixTest(job.file, expected: "{stem}{fixedExtension}", home: shared.p.home)))
+		return Staged.done(runFixTest(job.file, expected: "{stem}{fixedExtension}", home: shared.p.home))
 	end 'fix'
 	if job.expect.buildCase 'build'
-		if options.target.name() != hostTarget().name() then return Staged.done(Finished.make(TestResult.unsupported("a build case runs the host's build: {hostTarget().name()}, not {options.target.name()}")))
-		return Staged.done(Finished.make(runBuildCase(job.file, expect: job.expect, index: index)))
+		if options.target.name() != hostTarget().name() then return Staged.done(TestResult.unsupported("a build case runs the host's build: {hostTarget().name()}, not {options.target.name()}"))
+		return Staged.done(runBuildCase(job.file, expect: job.expect, index: index, pins: options.pins))
 	end 'build'
 	var errs = diag.ErrorList.create(0)
 	var compiled as CompiledProgram
@@ -1206,14 +1202,14 @@ end 'checkTest'
 // runNativeRuns runs the executable runs times, and each run must give what the program expects; a failure says which run
 // it was and under what worker count, since a program that schedules behaviours runs under another schedule each time. A
 // pass says how long the runs took and how many they were. The first run that fails ends the runs.
-function runNativeRuns(exe String, expect Expectation, runs Count, options CorpusOptions) returns TestResult
+function runNativeRuns(exe String, expect Expectation, runs Count, options CorpusOptions, serial Count) returns TestResult
 	var counts = options.workerCounts.clone()
 	if counts.count() == 0 then counts.push(0)
 	let started = Clock.nowNanos() as Count
 	for at in 0 upto counts.count() 'counts'
 		let workers = counts.get(at)
 		for run in 0 upto runs 'runs'
-			let result = runNative(exe, expect: expect, runner: options.runner, workers: workers, envRunner: options.envRunner)
+			let result = runNative(exe, expect: expect, runner: options.runner, workers: workers, pins: options.pins, serial: serial)
 			if result.outcome == TestOutcome.testFailed then return failedRun(result, number: run + 1, runs: runs, workers: workers)
 		end 'runs'
 	end 'counts'
@@ -1309,122 +1305,30 @@ end 'exitCodeText'
 // test that starts a slow tool has the longer slowToolDeadlineMs on Windows (specRunDeadlineMs).
 let testRunDeadlineMs = 10000 as Count
 
+// programReportSubject is what a program of the corpus is called in the report of the processes it left running.
+let programReportSubject = "program"
+
 // How many schedules of its behaviours a program that schedules any is run under: the seeds from 0 up to this.
 let scheduleSeeds = 20 as Count
-
-// ExecutableRun is how running an executable ended: with its output and exit code, by not starting, with the case of the error
-// that the start failed with, or by outliving the deadline, which ended its process tree: the report says how long it had, how many
-// processors the machine has, the worker count it ran under and what it wrote until it was ended.
-union ExecutableRun
-	ran(out MxCollectedOutput)
-	cannotStart(reason String)
-	timedOut(report String)
-end 'ExecutableRun'
 
 // signalExitBase is what a child that a signal ended exits with below its signal's number, as a POSIX shell reports it.
 let signalExitBase = 128 as ExitCode
 
 // programExitCode is the exit code of a run, a child that a signal ended exiting with signalExitBase and its signal's number, so
 // that no signal reads as an exit code a test expects.
-function programExitCode(out MxCollectedOutput) returns ExitCode
+function programExitCode(out ProgramOutput) returns ExitCode
 	return match out.status 'status'
 		exited(code) gives code as ExitCode
 		signalled(signal) gives try signalExitBase + (signal as ExitCode) otherwise panic("test: a signal past an exit code's range")
 	end 'status'
 end 'programExitCode'
 
-// streamsNote is what a failure's report adds of a program's two output streams: its standard error and the end of its standard
-// output.
-function streamsNote(stdout String, stderr String) returns String
-	return "; stderr: {trimSpace(stderr)}{stdoutNote(stdout)}"
-end 'streamsNote'
-
-// timedOutReport is what a failure says of a program that outlived deadlineMs and was ended with its process tree, so that a hang
-// costs one test's deadline and is named by its test with the counts it hung under: the machine's processors, the runner's own
-// (what the process may use, or MAXON_MAX_PROCS: runWorkers), and the worker count (MAXON_MAX_PROCS) of its environment, or the
-// runner's own where the environment sets none; and with what it wrote until it was ended, which says where it stalled. survivors is
-// what a tree that the end did not wholly end adds.
-function timedOutReport(deadlineMs Count, environment StringArray, survivors String, stdout String, stderr String) returns String
-	var workers = workerCountText()
-	for assignment in environment 'each'
-		if assignment.startsWith("{ir.maxProcsVariable}=") then workers = assignment.clone()
-	end 'each'
-	return "timed out: the program ran past its deadline of {deadlineMs} ms and its process tree was ended{survivors}; the machine has {Scheduler.machineCpuCount()} processors and the runner counts {runWorkers()} available to it, {workers}{streamsNote(stdout, stderr: stderr)}"
-end 'timedOutReport'
-
-// inheritedDirectory is the directory of runExecutable that starts the executable in the runner's working directory.
-let inheritedDirectory = ""
-
-// StandardInput is what an executable reads: the bytes of text, which then end, or, for a spec test's stdin line, a pipe that
-// stays empty until the executable's standard output shows the line anchor and then gets fedLine (maxon's `stdin: after`),
-// which tools/envrun/ does.
-union StandardInput
-	text(bytes String)
-	fedAfter(anchor String, fedLine String)
-end 'StandardInput'
-
-// runExecutable runs the executable at exe with the arguments and the standard input, through the runner of its target, in
-// directory, or in the runner's working directory for inheritedDirectory, for no longer than deadlineMs. An environment of
-// assignments (NAME=VALUE), and a fed standard input, are given to the executable alone by envRunner, tools/envrun/; with
-// neither it inherits the runner's environment. The deadline asks the executable for the dump of its runtime's state first
-// (dumpGraceMs), so a program that hangs is reported with it.
-function runExecutable(exe String, runner TargetRunner, directory String, environment StringArray, envRunner String, arguments StringArray, input StandardInput, deadlineMs Count) returns ExecutableRun
-	let exePath = try FilePath.from(exe) otherwise return ExecutableRun.cannotStart("{exe} is not a path")
-	var started = runnerExecutable(runner, exe: exePath)
-	var startArguments = runnerArguments(runner, exe: exe, arguments: arguments)
-	var text = ""
-	var feed = StringArray.create(0)
-	match input 'input'
-		text(bytes) then text = bytes.clone()
-		fedAfter(anchor, fedLine) then feed = envRunnerFeed(anchor, fedLine: fedLine)
-	end 'input'
-	var dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
-	var throughEnvRunner = false
-	if environment.count() > 0 or feed.count() > 0 'envRunner'
-		let endsAtMs = try deadlineMs - envRunnerGraceMs otherwise return ExecutableRun.cannotStart("the deadline of {deadlineMs} ms is no longer than the {envRunnerGraceMs} ms by which tools/envrun/ ends the executable sooner")
-		startArguments = envRunnerArguments(environment, feed: feed, started: started, arguments: startArguments, endsAtMs: endsAtMs)
-		started = MxExecutable.name(envRunner.clone())
-		throughEnvRunner = true
-		// The program's own parent, envrun, asks it for the dump; envrun itself is ended without one.
-		dumpGrace = MxWaitDeadline.none
-	end 'envRunner'
-	var config = Configuration.create(started, workingDirectory: startDirectory(directory, input: text))
-	config.arguments = startArguments
-	config.standardInput = InputSource.bytes(text) if directory == inheritedDirectory else InputSource.inherit
-	config.deadline = MxWaitDeadline.within(try deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"))
-	config.dumpGrace = dumpGrace
-	try 'run'
-		return ExecutableRun.ran(config.run())
-	end 'run' otherwise (e) 'failed'
-		match e 'kind'
-			timeout(_, stdout, stderr) then return ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: "", stdout: stdout, stderr: stderr))
-			treeNotEnded(_, stdout, stderr, osError) then return ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: ", but part of it outlived the end (os error {osError})", stdout: stdout, stderr: stderr))
-			executableNotFound then return ExecutableRun.cannotStart(notFoundReport(envRunner, throughEnvRunner: throughEnvRunner))
-			spawnFailed(reason) then return ExecutableRun.cannotStart("SubprocessError.spawnFailed: the system refused to start the program ({reason})")
-			busy then return ExecutableRun.cannotStart("SubprocessError.busy: the system found the file busy (ETXTBSY or EBUSY, a sharing violation on Windows)")
-			ioFailed(reason) then return ExecutableRun.cannotStart("SubprocessError.ioFailed: the pipes to the program could not be made or read ({reason})")
-			detachRefused then return ExecutableRun.cannotStart("SubprocessError.detachRefused")
-			inputTooLarge then return ExecutableRun.cannotStart("SubprocessError.inputTooLarge")
-			statusLost then return ExecutableRun.cannotStart("SubprocessError.statusLost: the program's exit status was lost")
-		end 'kind'
-	end 'failed'
-	panic("test: the run of {exe} ended in no case of its error")
-end 'runExecutable'
-
-// notFoundReport is what a run says when the system found no program to start. A run through the env runner starts only
-// the env runner itself, which reports a program of its own that it cannot find, so the program missing is the env runner:
-// the built tools/envrun/, not its source directory.
-function notFoundReport(envRunner String, throughEnvRunner bool) returns String
-	if throughEnvRunner then return "SubprocessError.executableNotFound: the system found no program {envRunner} to start the executable through; {commandline.envRunnerFlag} takes the built tools/envrun/ (the gate builds it as bin/envrun), not its source directory"
-	return "SubprocessError.executableNotFound: the system found no such program"
-end 'notFoundReport'
-
 // runSource writes a program's source into the directory dir as name, compiles it on the shared runtime for target, and runs it
-// through runner, in the runner's working directory with no input, for no longer than deadlineMs. A program that does not
-// compile is a fault of the runner's, which panics naming it as what.
-function runSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, runner TargetRunner, deadlineMs Count, what String) returns ExecutableRun
+// through runner, in the runner's working directory with no input, for no longer than deadlineMs, as the program the run numbers
+// serial. A program that does not compile is a fault of the runner's, which panics naming it as what.
+function runSource(shared SharedRuntime, dir String, name String, source String, target ast.Target, runner TargetRunner, deadlineMs Count, what String, pins HashPins, serial Count) returns ExecutableRun
 	let exe = compileSource(shared, dir: dir, name: name, source: source, target: target, what: what)
-	return runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), envRunner: "", arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: deadlineMs)
+	return runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: deadlineMs, pins: pins, serial: serial)
 end 'runSource'
 
 // compileSource writes a program's source into the directory dir as name and compiles it on the shared runtime for target, giving
@@ -1445,21 +1349,14 @@ function compileFile(shared SharedRuntime, file String, dir String, name String,
 	return exe
 end 'compileFile'
 
-// startDirectory is the working directory of a run in directory, or in the runner's for inheritedDirectory. A child that starts in
-// a directory inherits the runner's standard input, so it is given no input of its own.
-function startDirectory(directory String, input String) returns WorkingDirectory
-	if directory == inheritedDirectory then return WorkingDirectory.inherit
-	if input != "" then panic("test: a program that starts in the directory {directory} cannot be given standard input")
-	return WorkingDirectory.at(try FilePath.from(directory) otherwise panic("test: the working directory {directory} is not a path"))
-end 'startDirectory'
-
 // runNative runs the executable and checks its output and exit code against what the program expects. The memory limit
 // of the directive is not enforced.
-function runNative(exe String, expect Expectation, runner TargetRunner, workers Count, envRunner String) returns TestResult
+function runNative(exe String, expect Expectation, runner TargetRunner, workers Count, pins HashPins, serial Count) returns TestResult
 	var environment = StringArray.create(0)
 	if workers > 0 then environment.push("{ir.maxProcsVariable}={workers}")
-	match consumes runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: environment, envRunner: envRunner, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs) 'run'
+	match consumes runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: pins, serial: serial) 'run'
 		ran(out) then return checkProgramOutput(out, exe: exe, expect: expect)
+		leftRunning(running) then return TestResult.failed(leftRunningReport(programReportSubject, entries: running))
 		cannotStart(reason) then return TestResult.failed("cannot run {exe}: {reason}")
 		timedOut(report) then return TestResult.failed(report)
 	end 'run'
@@ -1467,44 +1364,13 @@ end 'runNative'
 
 // checkProgramOutput is whether a program's native run exited as the test expects, wrote its standard output, and wrote
 // the text of each expect-stderr line to its standard error, which the interpreter's run is not held to.
-function checkProgramOutput(out MxCollectedOutput, exe String, expect Expectation) returns TestResult
+function checkProgramOutput(out ProgramOutput, exe String, expect Expectation) returns TestResult
 	let verdict = checkNativeOutput(out, exe: exe, expect: expect)
 	if verdict.outcome != TestOutcome.testPassed then return verdict
 	return checkStderrHolds(out, expect: expect)
 end 'checkProgramOutput'
 
-// stdoutTailLines and stdoutTailBytes bound how much of a failed program's standard output its report shows.
-let stdoutTailLines = 20 as Count
-
-let stdoutTailBytes = 2000 as Count
-
-// stdoutTail is the end of a failed program's standard output for its report: its last stdoutTailLines lines and at most
-// stdoutTailBytes bytes, cut at a character's first byte, with "..." before it where more came first, or "" for none.
-function stdoutTail(text String) returns String
-	let stop = text.byteLength()
-	var at = stop
-	var lines = 0 as Count
-	while at > 0 'back'
-		let c = text.byteAt(at - 1)
-		if c == newlineByte and at < stop 'line'
-			lines = try lines + 1 otherwise panic("test: a tail of more lines than stdoutTailLines")
-			if lines == stdoutTailLines then break 'back'
-		end 'line'
-		if (try stop - at otherwise panic("test: a tail past the end of its output")) >= stdoutTailBytes and not isContinuationByte(text.byteAt(at)) then break 'back'
-		at = at - 1
-	end 'back'
-	let tail = trimSpace(text.sliceBytes(at, endPos: stop))
-	if tail.byteLength() == 0 then return ""
-	return "{"..." if at > 0 else ""}{tail}"
-end 'stdoutTail'
-
-// stdoutNote is what an exit's report adds of the program's standard output: its tail, or nothing where it wrote none.
-function stdoutNote(text String) returns String
-	let tail = stdoutTail(text)
-	return "" if tail.byteLength() == 0 else "; stdout, its end:\n{tail}"
-end 'stdoutNote'
-
-function checkNativeOutput(out MxCollectedOutput, exe String, expect Expectation) returns TestResult
+function checkNativeOutput(out ProgramOutput, exe String, expect Expectation) returns TestResult
 	let verdict = checkNativeExit(out, expect: expect)
 	if verdict.outcome != TestOutcome.testPassed then return verdict
 	let actual = withoutCarriageReturns(out.stdout, loneToo: false)
@@ -1515,7 +1381,7 @@ function checkNativeOutput(out MxCollectedOutput, exe String, expect Expectation
 end 'checkNativeOutput'
 
 // checkNativeExit is whether a program exited with the code the test expects.
-function checkNativeExit(out MxCollectedOutput, expect Expectation) returns TestResult
+function checkNativeExit(out ProgramOutput, expect Expectation) returns TestResult
 	let code = programExitCode(out)
 	if code != expect.exit 'exit'
 		var limit = ""

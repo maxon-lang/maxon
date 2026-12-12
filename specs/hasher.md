@@ -346,7 +346,6 @@ end 'main'
 ```
 
 <!-- test: the-process-seed-differs-between-processes -->
-<!-- unsupported-targets: wasm32-wasi -->
 Each process draws its own seed at startup, so the digest of one message differs from one process to the
 next. The program re-executes itself three times and each child prints the digest of a fixed message under
 its process seed, which a program can observe where it cannot read the seed. The child's `Hasher` answers 32
@@ -401,7 +400,6 @@ not all equal: true
 
 <!-- test: each-tier-is-its-own-hash -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: wasm32-wasi -->
 `MAXON_HASH_TIER` forces the tier, so every tier is exercised on every host. The parent draws one seed and
 re-executes itself twice per tier with the seed's bytes in `SEED`; each child folds one message from that
 seed with `KeyedHasher`. A tier the host can run answers the same digest twice, a tier it cannot run is refused before `main`
@@ -526,7 +524,6 @@ an empty tier is the best tier: true
 ```
 
 <!-- test: an-unknown-tier-is-refused -->
-<!-- unsupported-targets: wasm32-wasi -->
 A `MAXON_HASH_TIER` that names no tier is refused before `main`: the child writes nothing to stdout, one
 line to stderr and exits 1. Silently falling back to the best tier would hide a misspelt setting. The program
 re-executes itself with `fast` as the value and prints what the child did. Not on `wasm32-wasi`, where the
@@ -564,7 +561,6 @@ child exit=1
 ```
 
 <!-- test: a-pinned-seed-is-the-process-seed-in-every-process -->
-<!-- unsupported-targets: wasm32-wasi -->
 `MAXON_HASH_SEED` set to 16 hexadecimal digits is the process seed instead of a random draw: the digits are
 read as the seed's 8 bytes in order, upper case as well as lower. The program re-executes itself with the
 seed pinned, and each child prints its `Hasher` fold of `"abc"` under its process seed, which a program can
@@ -621,7 +617,6 @@ another seed, another hash: true
 ```
 
 <!-- test: a-malformed-seed-is-refused -->
-<!-- unsupported-targets: wasm32-wasi -->
 A `MAXON_HASH_SEED` that is not exactly 16 hexadecimal digits is refused before `main`: the child writes
 nothing to stdout, one line to stderr and exits 1. Reading a short value as a partial seed would pin a seed
 the setting does not spell. The program re-executes itself with `0123` as the value and prints what the
@@ -819,7 +814,7 @@ seeded fold: aad21b3d9e3c1ee5
 ```
 
 <!-- test: the-aes-tier-is-refused-on-wasm -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 <!-- env: MAXON_HASH_TIER=aes -->
 The best tier on `wasm32-wasi` is software, so forcing `aes` there names a tier the host cannot run: `main`
 never runs, stderr holds the one line naming the best tier, and the exit code is 1. Only `wasm32-wasi` is
@@ -1043,7 +1038,6 @@ a-bc=true
 
 <!-- test: a-folded-word-never-forgets-the-state -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: wasm32-wasi -->
 `KeyedHasher.combined(state, value)` is a digest of both, on every tier: no word folded into a state may erase it. The
 parent re-executes itself once per tier the host runs, with `MAXON_HASH_TIER` forcing it, and each child
 folds ten words into 64 states drawn from `HashSeed.random()`. The words are the ones a multiply-and-fold
@@ -1154,7 +1148,6 @@ all tiers keep the state: true
 ```
 
 <!-- test: the-software-tier-has-no-seed-independent-collision -->
-<!-- unsupported-targets: wasm32-wasi -->
 No message may cancel the state the software tier has folded so far. The software tier keys each 16-byte
 pair's first word with a public constant before the multiply-and-fold, so a word equal to that constant
 with its low bit flipped would make one operand 1, and the fold of 1 and anything is the same constant:
@@ -1461,7 +1454,6 @@ error E3036: <fragment>:3:26: 'KeyedHasher.empty' expects 1 argument(s) but 0 we
 ```
 
 <!-- test: a-pinned-process-draws-the-same-random-seeds-on-every-run -->
-<!-- unsupported-targets: wasm32-wasi -->
 Under a pinned `MAXON_HASH_SEED`, the n-th `HashSeed.random()` of a process is the same on every run: the pin
 fixes the whole sequence a process draws, not one value. The program re-executes itself twice with one pin,
 and each child prints the 8 bytes of four successive draws. The two children print the same four lines. A
@@ -1520,7 +1512,6 @@ the two runs drew one sequence: true
 
 <!-- test: one-pin-draws-the-same-random-seeds-on-every-tier -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: wasm32-wasi -->
 The sequence a pin fixes does not depend on the hash tier: one pin draws the same `HashSeed.random()` seeds under
 `MAXON_HASH_TIER=aes` and `MAXON_HASH_TIER=software`, though the two tiers are different hashes. The program
 re-executes itself under one pin once per tier, and each child prints the 8 bytes of four successive draws. On a
@@ -1589,7 +1580,6 @@ the tiers drew one sequence: true
 ```
 
 <!-- test: two-pins-draw-different-random-seeds -->
-<!-- unsupported-targets: wasm32-wasi -->
 Two pins fix two sequences: a process pinned to `0123456789abcdef` and one pinned to `fedcba9876543210` draw
 different `HashSeed.random()` seeds, the first draw already. The program re-executes itself once per pin, and
 each child prints the 8 bytes of four successive draws. How a pin maps to its seeds is unspecified, so only
@@ -1652,7 +1642,6 @@ the sequences differ: true
 ```
 
 <!-- test: every-random-seed-call-is-a-draw -->
-<!-- unsupported-targets: wasm32-wasi -->
 Every `HashSeed.random()` call is a draw, so the compiler neither merges two calls nor drops one whose result
 is discarded. The program re-executes itself three times. Two children run under one pin: the first prints
 draws 1, 2 and 3, then whether draws 4 and 5, written in one expression, are equal; the second makes the same

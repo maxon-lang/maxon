@@ -63,7 +63,7 @@ a `String` HAS; every other member is served by `stdlib/String.maxon` through th
 by the two `__ManagedMemory` members that keep synthesized arms. Gated on `isStdlibSource` instead,
 `maxon build stdlib/URL.maxon` — the command that checks whether a module compiles standalone
 — would be told `stdlib\URL.maxon` "is not stdlib source". The spec suite cannot reach that case
-(it stages every test's sources under `specs/.spec-tmp/`, and the multi-file marker deliberately
+(it compiles every test's sources from memory, as `<fragment>` or under `<project>`, and the multi-file marker deliberately
 refuses the `..` that would escape), so the cases below pin the USER half only; the stdlib half is
 pinned by every `url` case, which compiles `stdlib/URL.maxon` through the loader.
 

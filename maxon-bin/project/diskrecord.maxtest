@@ -230,3 +230,70 @@ test 'a view of no record reads everything and learns nothing'
 	requireReads(reads, listings: 2, contents: 2, what: "a view of no record")
 	if learned != 0 then panic("a view of no record learned {learned} readings")
 end 'a view of no record reads everything and learns nothing'
+
+// namesListed are the names of the entries listed, each followed by a space, or the refusal of the listing.
+function namesListed(consumes listed EntriesListed) returns String
+	let entries = match consumes listed 'listed'
+		listed(found) gives found
+		unlistable(refusal) panic("the listing is refused at {refusal.path}: {refusal.reason}")
+	end 'listed'
+	var names = ""
+	for entry in entries 'entries'
+		names = "{names}{entry.name} "
+	end 'entries'
+	return names
+end 'namesListed'
+
+function followedAs(consumes followed LinkFollowed) returns String
+	return match consumes followed 'followed'
+		followed gives "followed"
+		gone gives "gone"
+		refused gives "refused"
+	end 'followed'
+end 'followedAs'
+
+// A listing that names an entry no longer there is the hold point of a removal between the listing and the read of the entry's
+// kind, which another process makes when it removes what it made in a directory the walk lists.
+test 'an entry removed after its directory was listed is left out, and a link that names nothing still refuses its listing'
+	let base = linkScratch("diskrecord-gone")
+	let kept = base.join("Kept.maxon")
+	writtenFile(kept, text: "let a = 1\n")
+	let dangling = base.join("dangling")
+	plantedLink(dangling, target: base.join("nothing"))
+	var listed = FilePathArray.create(0)
+	listed.push(kept.clone())
+	listed.push(base.join("Gone.maxon"))
+	listed.push(base.join("goneDirectory"))
+	let names = namesListed(entriesNamed(base.toString(), listed: listed, names: EntryNames.every))
+	let goneLink = followedAs(followedLink(base.join("goneLink").toString()))
+	let danglingLink = followedAs(followedLink(dangling.toString()))
+	removedLink(dangling)
+	_ = Directory.removeTree(base)
+	if names != "Kept.maxon " then panic("a listing of a file and two entries removed since lists '{names}', not the file alone")
+	if goneLink != "gone" then panic("a link removed since its directory was listed is {goneLink}, not gone")
+	if danglingLink != "refused" then panic("a link that names nothing is {danglingLink}, not refused")
+end 'an entry removed after its directory was listed is left out, and a link that names nothing still refuses its listing'
+
+// refusalsOf is how many errors the walk's decision on the listing of dir, reached as reached, pushes, and whether it lists it.
+function refusalsOf(dir FilePath, reached DirectoryReached) returns String
+	var walk = Walk.new()
+	var errs = diag.ErrorList.create(0)
+	let listed = listingOrRefused(DirectoryListing.of(dir.toString(), walk: walk), reached: reached, errs: errs).isSome()
+	return "listed {listed}, {errs.count()} refused"
+end 'refusalsOf'
+
+// A directory that names no place stands for a module directory removed after the listing above it named it, which scanDirectory
+// and listedUnder then list; a directory their caller gives is refused, as is a link that names nothing.
+test 'a directory removed after the listing above it is left out with no refusal, and a given one or a link that names nothing is refused'
+	let base = linkScratch("diskrecord-gone-directory")
+	let dangling = base.join("dangling")
+	plantedLink(dangling, target: base.join("nothing"))
+	let removed = refusalsOf(base.join("removed"), reached: DirectoryReached.listed)
+	let given = refusalsOf(base.join("removed"), reached: DirectoryReached.given)
+	let danglingListed = refusalsOf(dangling, reached: DirectoryReached.listed)
+	removedLink(dangling)
+	_ = Directory.removeTree(base)
+	if removed != "listed false, 0 refused" then panic("a directory removed after the listing above it is {removed}")
+	if given != "listed false, 1 refused" then panic("a given directory that is not there is {given}")
+	if danglingListed != "listed false, 1 refused" then panic("a link to nothing named by a listing is {danglingListed}")
+end 'a directory removed after the listing above it is left out with no refusal, and a given one or a link that names nothing is refused'

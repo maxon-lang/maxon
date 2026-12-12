@@ -1,0 +1,45 @@
+let ResultsCaseDirName = "cli-spec-test-save-results-keeps-each-test-s-result"
+
+let ResultsKeptDirName = "cli-spec-test-save-results-keeps-each-test-s-result-kept"
+
+let ResultsFileName = "results.txt"
+
+let ResultsHeader = "minimaxon-spec-results 1"
+
+let ResultsHoldsKey = "results.md: results.holds"
+
+let ResultsBreaksKey = "results.md: results.breaks"
+
+let ResultsBreaksReason = "wrong stdout: line 1: expected `this expectation is deliberately wrong`, got `noise`"
+
+let ResultsEnd = "end 2"
+
+// What a program prints that looks like the verdict of a test the run does not hold.
+let ForgedVerdict = "FAIL ghost/phantom: not a verdict"
+
+function savedResultsCases() returns StringArray
+	let holds = harness.printingCase("results.holds", text: "kept", code: 0)
+	let breaks = harness.programCase("results.breaks", statements: ["print(\"noise\\n\")", "print(\"{ForgedVerdict}\\n\")", "return 0"], blocks: [harness.stdoutBlock("this expectation is deliberately wrong")])
+	return [holds, breaks]
+end 'savedResultsCases'
+
+test 'a run saves its result for each test: a line per test with its verdict and reason, and the count it ends on'
+	let staged = harness.StagedSpecs.stage(ResultsCaseDirName, files: [harness.specFile("results", cases: savedResultsCases())])
+	let kept = harness.freshOutsideCheckoutDir(ResultsKeptDirName)
+	let saved = kept.join(ResultsFileName)
+	let ran = harness.ranSpecTest(staged, arguments: ["{SaveResultsFlagPrefix}{saved}"])
+	let text = harness.fileText(saved)
+	harness.discardStagedDir(kept)
+	staged.discard()
+	let lines = harness.outputLines(text)
+	try Expect.equal(lines.count(), expected: 5, message: "the file holds the header, a line per test, the end line and the newline that ends it, and the line a program printed is no result: {text}")
+	try Expect.equal(try lines.get(0) otherwise panic("the file has a first line"), expected: ResultsHeader, message: "the file opens with its header: {text}")
+	try Expect.equal(try lines.get(1) otherwise panic("the file has a second line"), expected: "P\t{ResultsHoldsKey}\t", message: "a passing test is kept with no reason: {text}")
+	let broken = try lines.get(2) otherwise panic("the file has a third line")
+	try Expect.startsWith(broken, needle: "F\t{ResultsBreaksKey}\t{ResultsBreaksReason}", message: "a failing test is kept with its reason: {text}")
+	try Expect.equal(try lines.get(3) otherwise panic("the file has a fourth line"), expected: ResultsEnd, message: "the file ends with the count of the tests it holds: {text}")
+	let breaksPrefix = "F\t{ResultsBreaksKey}\t"
+	let reason = try broken.cutPrefix(breaksPrefix) otherwise panic("the failing test's line starts as it was just required to")
+	try Expect.contains(ran.stdout, needle: "FAIL {ResultsBreaksKey}: {reason}", message: "the run printed the reason the file keeps: {ran.stdout}")
+	try Expect.equal(ran.exitCode(), expected: 1, message: "the run holds a failing test and exits 1: {ran.stdout}{ran.stderr}")
+end 'a run saves its result for each test: a line per test with its verdict and reason, and the count it ends on'

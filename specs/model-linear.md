@@ -7962,7 +7962,6 @@ error E3223: <fragment>:26:2: this drops a linear value that was never consumed:
 <!-- test: model-hand-ac-ub-send-operand-temp -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `ub-send-operand-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -8011,7 +8010,6 @@ error E3223: <fragment>:39:8: this drops a linear value that was never consumed:
 <!-- test: model-hand-ac-ub-await-operand-temp -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `ub-await-operand-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -8060,7 +8058,6 @@ error E3223: <fragment>:39:22: this drops a linear value that was never consumed
 <!-- test: model-hand-ac-ub-spawn-operand-temp -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `ub-spawn-operand-temp` of redteamAC.hand_ac1, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -9040,7 +9037,6 @@ error E3223: <fragment>:35:11: this drops 't', a linear value that was never con
 <!-- test: model-hand-ac-wc-send-linear-without-handback -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `wc-send-linear-without-handback` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -9085,7 +9081,6 @@ error E3223: <fragment>:35:2: this drops a linear value that was never consumed:
 <!-- test: model-hand-ac-wc-spawn-linear-arg -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `wc-spawn-linear-arg` of redteamAC.hand_ac11, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -10006,7 +10001,6 @@ error E3102: <fragment>:42:2: use of moved value 'r': its ownership moved to ano
 <!-- test: model-hand-ac-hb-iso-refill-no-use -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `hb-iso-refill-no-use` of redteamAC.hand_ac2, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -11910,7 +11904,6 @@ end 'main'
 <!-- test: model-hand-ac-sh-handler-name-shadow-live-outer-dropped -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `sh-handler-name-shadow-live-outer-dropped` of redteamAC.hand_ac6, in capmodel `reggio/REPORTRTAC.txt`.
 
 ```maxon
@@ -15891,7 +15884,6 @@ error E3102: <fragment>:17:10: use of moved value 'self': its ownership moved to
 <!-- test: model-hand-ad-n-handler-shadows-outer -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `n-handler-shadows-outer` of redteamAD.hand_ad4, in capmodel `reggio/REPORTRTAD.txt`.
 
 ```maxon
@@ -20237,7 +20229,6 @@ error E3102: <fragment>:49:8: use of moved value 'u': its ownership moved to ano
 <!-- test: model-hand-af-m1-param-union-match-fin -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `m1-param-union-match-fin` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -20303,7 +20294,6 @@ error E3223: <fragment>:56:2: this drops a linear value that was never consumed:
 <!-- test: model-hand-af-m5-param-union-two-matches-in-two-behaviours -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `m5-param-union-two-matches-in-two-behaviours` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -20565,7 +20555,6 @@ end 'main'
 <!-- test: model-hand-af-m10-behaviour-param-union-iso-fn -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `m10-behaviour-param-union-iso-fn` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -20635,7 +20624,6 @@ error E3223: <fragment>:60:2: this drops a linear value that was never consumed:
 <!-- test: model-hand-af-m12-behaviour-param-mixed-store-assign -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `m12-behaviour-param-mixed-store-assign` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -20710,7 +20698,6 @@ error E3223: <fragment>:65:2: this drops a linear value that was never consumed:
 <!-- test: model-hand-af-m13-behaviour-param-plain-store -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `m13-behaviour-param-plain-store` of redteamAF.hand_af9, in capmodel `reggio/REPORTRTAF.txt`.
 
 ```maxon
@@ -22117,7 +22104,6 @@ end 'main'
 <!-- test: model-hand-ag-h9-handback-overwrite-vacant -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `h9-handback-overwrite-vacant` of redteamAG.hand_ag18, in capmodel `reggio/REPORTRTAG.txt`.
 
 ```maxon
@@ -29374,7 +29360,6 @@ error E3102: <fragment>:18:3: use of moved value 'self': its ownership moved to 
 <!-- test: model-hand-fa14-l-self-no-handback -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-SEND`; the compiler refuses it with E3223. Model program `l-self-no-handback` of redteamFA14.hand_fa14b, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -30117,7 +30102,6 @@ error E3102: <fragment>:40:10: use of moved value 'r': its ownership moved to an
 <!-- test: model-hand-fa14-a-lp-param-assigned-then-sent -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-DROP`; the compiler refuses it with E3223. Model program `a-lp-param-assigned-then-sent` of redteamFA14.hand_fa14d, in capmodel `reggio/REPORTFA14.txt`.
 
 ```maxon
@@ -34035,7 +34019,6 @@ error E3223: <fragment>:40:24: this drops a linear value that was never consumed
 <!-- test: model-hand-fa25-a-cond-linear-temp-beside-nested-sent -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The model (`core-m3w-fa25`) refuses it by `R-LIN-COND`; the compiler refuses it with E3223. Model program `a-cond-linear-temp-beside-nested-sent` of redteamFA25.hand_fa25, in capmodel `reggio/REPORTFA25.txt`.
 
 ```maxon

@@ -151,7 +151,7 @@ It is built from the gate's own step list (`tools/gate/check`), each step having
 a step added to the gate is either left out of the landing or given its rule there, never listed a second time. It holds a
 change to what no later run can fix forward, and runs the change's own cases; everything else is CI's, fixed forward.
 
-**Always:** build from the seed, `envrun`, `layout` (`fmt --check`), `single-line ifs`, the six case steps below and the chain
+**Always:** build from the seed, `layout` (`fmt --check`), `single-line ifs`, the six case steps below and the chain
 (C2 identical to C3). For a change to `maxon-bin/`, `runtime/` or `stdlib/` the build and the chain are the floor: C2 is built by
 the changed back end, linked with the changed runtime, and builds a byte-identical C3. Nothing is inferred from a source file's text; a library module's change selects the cases whose resolved graph reaches it (below), and `maxon-bin/` and `runtime/` select nothing that way.
 

@@ -1591,7 +1591,6 @@ first=500 second=200 body=remembered
 <!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (docs/DIFFERENCES.md: the HTTP server) -->
 <!-- procs: 1 -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 let ResetPath = "/reset"
 

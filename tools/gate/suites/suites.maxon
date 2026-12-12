@@ -205,7 +205,6 @@ end 'armLinuxLanes'
 
 // Work is what a step does.
 union Work
-	envrun
 	realGit
 	selftest
 	checkRuntime
@@ -279,7 +278,6 @@ export type Suite
 	// that no phase has).
 	export function steps() returns Steps
 		var all = Steps.create(0)
-		all.push(Step.make("envrun", lane: preludeLane, work: Work.envrun))
 		// The tests of the landing that run git are a manual file of tools/gate/land, which the gate's tests leave out for their time.
 		all.push(Step.make(realGitStep, lane: checksLane, work: Work.realGit))
 		all.push(Step.make(selftestStep, lane: checksLane, work: Work.selftest))
@@ -380,7 +378,6 @@ export type Suite
 	// perform does the work of a step.
 	function perform(work Work) throws sys.Failure
 		match work 'work'
-			envrun then try self.buildEnvRunner()
 			realGit then try self.runTestFiles(words(realGitTests))
 			selftest then try self.compile(words("selftest"))
 			checkRuntime then try self.eachCheckedTarget(try runtimeUnit().command())
@@ -461,13 +458,6 @@ export type Suite
 		return off
 	end 'cacheOffEnvironment'
 
-	// buildEnvRunner builds tools/envrun/ with the compiler, for the host, at envRunnerPath, when what it is built from changed.
-	function buildEnvRunner() throws sys.Failure
-		let exe = try sys.absolute(try programs.program(compiler, source: programs.envRunnerSource, env: sys.noEnvironment()))
-		let want = try sys.absolute(envRunnerPath())
-		if exe != want then throw sys.fail("envrun: built {exe}, where the runners are given {want}")
-	end 'buildEnvRunner'
-
 	// runTestFiles runs the named files of tests (testFileRuns), each that declares a test in any branch filtered to its own, as
 	// the compiler lists them.
 	export function runTestFiles(files StringArray) throws sys.Failure
@@ -485,13 +475,11 @@ export type Suite
 	end 'eachCheckedTarget'
 
 	// behaviours runs the programs that schedule behaviours again under each of behaviourWorkers: they are compiled once for all
-	// counts and each executable is run under each count in turn, tools/envrun/ giving it its count for itself alone (and having WSL
-	// pass it on).
+	// counts and each executable is run under each count in turn, the runner giving it its count for itself alone.
 	function behaviours(target String) throws sys.Failure
 		var args = words("corpus --behaviours")
 		if target != "" then args.push("--target={target}")
 		args.push("--worker-counts={behaviourWorkers}")
-		args.push("--env-runner={try sys.absolute(envRunnerPath())}")
 		try self.compile(self.withTestArgs(args))
 	end 'behaviours'
 
@@ -590,12 +578,10 @@ export type Suite
 	// own library and holds the listed tests to pass, for the tests that expect a compile error, where a module the reach lacks
 	// shows as an error that is missing or changed. Its results are not kept.
 	function specsUnshared() throws sys.Failure
-		try self.buildEnvRunner()
 		var args = StringArray.create(0)
 		args.push("spec-test")
 		args.push(try sys.absolute("specs"))
 		args.append(words("--require-passed --no-shared-library"))
-		args.push("--env-runner={try sys.absolute(envRunnerPath())}")
 		args.push("--only-errors")
 		let out = try specs.inScratch(compiler, args: args, env: env)
 		let counts = specs.countsOf(out.output)

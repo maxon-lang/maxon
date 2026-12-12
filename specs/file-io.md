@@ -375,7 +375,7 @@ end 'main'
 ```
 
 <!-- test: write-text-over-the-running-executable-throws-busy -->
-<!-- unsupported-targets: arm64-macos, wasm32-wasi -->
+<!-- unsupported-targets: arm64-macos -->
 A file a running program's image keeps from being written — which Windows refuses with a sharing violation and
 Linux with `ETXTBSY` — is `FileWriteError.busy`, distinct from a permission refusal. The program writes over a COPY
 of itself that it keeps running, so a host that lets the write through truncates only the copy. macOS lets it

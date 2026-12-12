@@ -37,7 +37,6 @@ being recorded: two generations of ended processes between this process and it.
 
 <!-- test: process-descendants.a-detached-sleeper-is-listed-ended-and-named -->
 <!-- process: own -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 let EndsWithinMs = 30000
 
@@ -83,7 +82,7 @@ armed=0 alive=true listed=true named=true onlyOne=true ended=true
 
 <!-- test: process-descendants.a-name-holding-a-newline-is-one-listed-descendant -->
 <!-- process: own -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A POSIX executable name may hold a newline, and the host reports that name as the process's name. The program
 copies itself to a file named so, runs the copy detached and lists its descendants: the report has one entry,
 and the newline is a `?` in its name.
@@ -151,7 +150,6 @@ armed=0 removed=0 named=true onlyOne=true ended=true
 
 <!-- test: process-descendants.a-waited-child-is-not-listed -->
 <!-- process: own -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
@@ -182,7 +180,6 @@ armed=0 ran=true found=0
 
 <!-- test: process-descendants.a-child-that-has-signalled-is-a-descendant-until-it-ends -->
 <!-- process: own -->
-<!-- unsupported-targets: wasm32-wasi -->
 A child that removes a flag file and only then lingers has signalled, not ended: it is still running and still
 a descendant. `Process.endDescendants()` lists it and answers once it has ended.
 ```maxon
@@ -233,7 +230,6 @@ armed=0 aliveAtSignal=true listed=true ended=true
 
 <!-- test: process-descendants.an-ended-detached-child-is-not-listed -->
 <!-- process: own -->
-<!-- unsupported-targets: wasm32-wasi -->
 A detached child nobody waits for stays an entry of the process table once it ends, so it is a zombie under
 POSIX. It has ended all the same, and it is not listed.
 ```maxon
@@ -273,7 +269,6 @@ armed=0 ended=true found=0
 
 <!-- test: process-descendants.an-orphaned-detached-grandchild-is-found -->
 <!-- process: own -->
-<!-- unsupported-targets: wasm32-wasi -->
 The program runs itself as a child. The child detaches a long sleeper, names its id on stdout and exits, so
 the sleeper outlives the only process that was its parent. Under Linux the sleeper is reparented to the
 nearest subreaper, which is the process that asked to track its descendants; under Windows it stays in the
@@ -339,7 +334,6 @@ armed=0 alive=true listed=true named=true onlyOne=true ended=true
 
 <!-- test: process-descendants.a-first-call-lists-everything-the-program-started-before-it -->
 <!-- process: own -->
-<!-- unsupported-targets: wasm32-wasi -->
 The program runs itself as a probe whose environment carries no armed token, the shape of a program run outside
 the harness. The probe starts a detached sleeper, then runs itself as an orphaner that detaches a second sleeper
 and exits. Only then does the probe call `Process.endDescendants()` for the first time: it lists the first
@@ -431,7 +425,6 @@ exit=0 found=2 direct=true orphan=true ended=true
 
 <!-- test: process-descendants.an-armed-case-that-leaves-a-sleeper-reports-it-in-a-framed-line -->
 <!-- process: own -->
-<!-- unsupported-targets: wasm32-wasi -->
 The program runs itself as a child with `MAXON_TRACK_DESCENDANTS=A<token>`. The child detaches a long sleeper
 and returns 0. Its exit gate finds the sleeper, ends it, and writes one framed line to its stderr naming it and
 ending with a tab and the token the child was armed with; the exit code stays 0.
@@ -539,7 +532,6 @@ exit=0 framed=1 listed=true tokened=true ended=true
 
 <!-- test: process-descendants.an-armed-case-that-waits-for-its-child-reports-nothing -->
 <!-- process: own -->
-<!-- unsupported-targets: wasm32-wasi -->
 The armed child starts a short detached process and polls it until it has ended, so nothing is left to find at
 its exit gate. It also reports the token it sees in its own environment: arming turned the first byte from `A`
 into `D`.
@@ -600,7 +592,6 @@ exit=0 childSaid=sawD=true ended=true framed=false
 
 <!-- test: process-descendants.the-children-of-an-armed-case-do-not-arm -->
 <!-- process: own -->
-<!-- unsupported-targets: wasm32-wasi -->
 The armed child runs the program a second time, as a grandchild that inherits the token. The grandchild leaves a
 sleeper and returns; its first byte reads `D`, so it does not arm and reports nothing. Only the child's exit
 gate finds the sleeper, so exactly one framed line reaches the parent.
@@ -709,7 +700,7 @@ exit=0 framed=1 listed=true grandchildInert=true ended=true
 
 <!-- test: process-descendants.a-shell-that-is-forking-when-the-audit-finds-it-leaves-nothing-behind -->
 <!-- process: own -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A detached shell runs `sleep` as a command of its own, so the shell forks while the audit stops it. The
 audit ends the shell and whatever the shell forked, whichever side of the stop the fork fell on: a second
 audit right after each first one finds nothing, over a hundred shells started and audited back to back.
@@ -743,7 +734,7 @@ armed=0 laps=100 foundEveryShell=true missed=0
 
 <!-- test: process-descendants.rejected-on-wasm -->
 <!-- positions: moved -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ```maxon
 function main() returns ExitCode
 	let found = Process.endDescendants()

@@ -300,7 +300,7 @@ error E3009: <fragment>:3:2: argument 'milliseconds': cannot implicitly convert 
 ```
 
 <!-- test: async-sleep.runs-on-wasm -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 On wasm32-wasi `sleep` is a blocking wait on a WASI `monotonic-clock` pollable, so the monotonic clock
 has moved at least the requested 20 ms when it returns.
 ```maxon
@@ -318,7 +318,7 @@ end 'main'
 ```
 
 <!-- test: async-sleep.taken-as-a-value-runs-on-wasm -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 Taking `sleep`'s ADDRESS reaches its body exactly as a call does, through the `functionRef` rather than a
 call op, and on wasm32-wasi the function it takes runs: the program sleeps through the value and exits.
 ```maxon
@@ -350,7 +350,7 @@ awake
 ```
 
 <!-- test: async-sleep.unreached-call-compiles-on-wasm -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 A `sleep(1)` in a function nothing calls compiles for wasm32-wasi: the target gate visits the program's
 own calls whether or not `main` reaches them, and `__gt_sleep` has a wasm lowering, so it has nothing to
 refuse.

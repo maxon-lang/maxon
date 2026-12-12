@@ -835,7 +835,6 @@ error E3200: <fragment>:19:22: 'live.clone()' is used as mutable; freeze a copy:
 <!-- test: a-function-value-clone-of-a-capturing-closure-is-not-a-fresh-copy -->
 <!-- skip: language difference: a function value that borrows does not stand for a type parameter, so a clone of a closure that borrows what it captures, given to a coroutine, is refused for the borrow it holds before the promise it ties (docs/DIFFERENCES.md: A function value that borrows does not stand for a type parameter) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 `measure.clone()` holds the same closure, which captured the caller's `counter`, so the coroutine started over it still holds the caller's data and its promise is tied.
 
 ```maxon
@@ -879,7 +878,6 @@ error E3212: <fragment>:23:2: the promise of this `async` call is tied to the mu
 <!-- test: a-closure-over-the-callers-data-handed-to-a-coroutine-ties-its-promise -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The closure reads the caller's `counter`, which is not a clean input, so the promise of the `async` call is tied and may not be returned.
 
 ```maxon
@@ -921,7 +919,6 @@ error E3212: <fragment>:21:2: the promise of this `async` call is tied to the mu
 
 <!-- test: a-closure-over-a-value-handed-to-a-coroutine-stays-untied -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-<!-- unsupported-targets: wasm32-wasi -->
 The closure captures only a value, so nothing the caller can write reaches the coroutine, and the promise may be returned.
 
 ```maxon
@@ -1205,7 +1202,6 @@ error E3208: <fragment>:18:15: 'pick' returns 'a' or 'b'; they must both be muta
 <!-- test: a-declared-clone-result-given-to-a-coroutine-ties-its-promise -->
 <!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 `Ledger.clone` is declared by the author and shares `items`, so a coroutine started over its result still holds the data `live` writes: the promise is tied and may not be stored.
 
 ```maxon
@@ -1251,7 +1247,6 @@ error E3212: <fragment>:28:11: the promise of this `async` call is tied to the m
 
 <!-- test: a-function-parameter-forwarded-to-a-coroutine-ties-its-promise -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 `start` cannot tell what `measure` captured, so a function value that is not a closure literal or a named function is not a clean input and the promise is tied.
 
 ```maxon
@@ -1292,7 +1287,6 @@ error E3212: <fragment>:21:2: the promise of this `async` call is tied to the mu
 
 <!-- test: a-named-function-handed-to-a-coroutine-stays-untied -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-<!-- unsupported-targets: wasm32-wasi -->
 `seven` captures nothing, so the coroutine holds nothing the caller can write and the promise may be returned.
 
 ```maxon
@@ -1440,7 +1434,6 @@ error E3207: <fragment>:34:20: 'bump' needs a writable receiver at line 12; the 
 <!-- test: the-clone-of-a-type-parameter-value-is-not-a-clean-input -->
 <!-- skip: language difference: maxon's Cloneable is met by the clone() every Copyable type has, and no type declares a clone() of its own (E3006), so a conformer's or an extension's clone is refused (docs/DIFFERENCES.md: maxon's Cloneable) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 `relay` is checked once for every `T`, and what the `clone` of a `T` hands back is not known to be a copy, so the promise of the `async` call over it is tied.
 
 ```maxon

@@ -18,7 +18,6 @@ is closed, not when the last child that could have held a copy of it exits.
 ## Tests
 
 <!-- test: socket-inheritance.an-accepted-socket-closes-while-a-spawned-child-lives -->
-<!-- unsupported-targets: wasm32-wasi -->
 The server accepts a connection, spawns a child that lives until the server closes the child's standard
 input, then closes the accepted socket. The client, reading to the end of the connection, must see that end
 while the child is still alive: the child leaves only after the client has been heard from, so a child
@@ -89,7 +88,6 @@ ended=true child=0
 ```
 
 <!-- test: socket-inheritance.a-connected-socket-closes-while-a-spawned-child-lives -->
-<!-- unsupported-targets: wasm32-wasi -->
 The mirror of the case above, for the socket `TcpClient.connect` creates rather than the one `accept`
 answers. The server spawns a child that lives until the server closes the child's standard input and signals
 the client, which closes its socket; the server, reading to the end of the connection, must see that end while

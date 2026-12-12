@@ -333,3 +333,46 @@ end 'main'
 ```
 
 Output: `"tab\there \"é\""`, `"a\xff\u00a0"` and `'\'' '😀' '\U000e0001'`.
+
+## Markdown
+
+`Markdown` reads the comment lines of a Markdown document and the white space around a line's content, so that
+every reader of a document's comment lines (the compiler's formatter, its spec runner and the converter) reads
+them the same way. A comment line is a line that opens with `<!--`; the spec files' `<!-- test: name -->` and
+`<!-- env: NAME=VALUE -->` lines are such.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Markdown.commentAt(text String, at Count, until Count)` | `Option with MarkdownComment` | The comment that the line of `text` from byte `at` until byte `until` holds, or none when the line, with its trailing white space left out, does not start with `<!--`. |
+| `Markdown.commentKey(body String)` | `String` | The word a comment's body starts with, before its first `:`, or the whole body when it has none, with the white space at both ends left out. |
+| `Markdown.commentValue(body String)` | `String` | The text after the body's first `:`, with the white space at both ends left out; empty where the body has no `:`. |
+| `Markdown.commentText(body String)` | `String` | The comment line that holds `body`: `<!-- body -->`. |
+| `Markdown.commentOpener()` | `String` | What opens a comment, `<!--`. |
+| `Markdown.commentCloser()` | `String` | What closes a comment, `-->`. |
+| `Markdown.trimStart(text String, begin Count, until Count)` | `Count` | Where the text from `begin` until `until` starts once its leading white space (a space, a tab, a line feed, a vertical tab, a form feed and a carriage return) is left out. |
+| `Markdown.trimEnd(text String, begin Count, until Count)` | `Count` | Where the text from `begin` until `until` ends once its trailing white space is left out. |
+| `Markdown.startsWithAt(text String, at Count, until Count, prefix String)` | `bool` | Whether the text from `at` until `until` starts with `prefix`. |
+| `Markdown.indexOfByte(text String, c Byte, at Count, until Count)` | `Count` | Where the first byte `c` of the text from `at` until `until` is, or `until` when there is none. |
+
+A `MarkdownComment` is what `commentAt` finds:
+
+| Member | Type | Description |
+|--------|------|-------------|
+| `body` | `String` | The text between `<!--` and the `-->` that ends the line, with the white space at both ends left out, so that `<!--  test: x -->` and `<!-- test: x<TAB>-->` read alike. Where the line has no `-->`, the rest of the line. |
+| `closed` | `bool` | Whether the line ends with `-->`. |
+| `opensCase()` | `bool` | Whether the comment is the marker that opens a spec case: its key is `test`. |
+| `caseName()` | `String` | The name the marker gives its case: the text after its `test:`. |
+
+```maxon
+function main() returns ExitCode
+	let line = "<!--  test: counts in order\t-->"
+	let found = Markdown.commentAt(line, at: 0, until: line.byteLength())
+	if not found.isSome() then return 1
+	let comment = found.unwrap()
+	print("{comment.body}|{comment.closed}|{comment.opensCase()}|{comment.caseName()}\n")
+	print("{Markdown.commentText(Markdown.commentKey("env: A=1"))}\n")
+	return 0
+end 'main'
+```
+
+Output: `test: counts in order|true|true|counts in order` and `<!-- env -->`.

@@ -423,7 +423,6 @@ status 200 exit 0
 <!-- test: a-responder-the-handler-never-answers-is-refused -->
 <!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (docs/DIFFERENCES.md: the HTTP server) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
 type ForgetfulHandler implements HttpHandler
@@ -457,7 +456,6 @@ error E3012: <fragment>:10:7: unused variable: 'responder'
 <!-- test: a-responder-left-by-an-early-return-is-refused -->
 <!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (docs/DIFFERENCES.md: the HTTP server) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
 type HastyHandler implements HttpHandler
@@ -498,7 +496,6 @@ error E3223: <fragment>:13:4: this drops 'responder', a linear value that was ne
 <!-- test: ignoring-a-failed-answer-drops-the-responder -->
 <!-- skip: language difference: the HTTP server is minimaxon's own design, where a handler answers a linear HttpExchange and returns the HttpAnswered its answer gives, throws nothing and has no faulted, with no 500 answered in its place and no run-time stage check, and serve takes the frozen handler and gives an HttpServing, with no accept(), HttpServerLimits or HttpServeEnd (docs/DIFFERENCES.md: the HTTP server) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
 type CarelessHandler implements HttpHandler

@@ -1,16 +1,26 @@
-// Scratch is where a run of tests builds the executables of its programs: files in the temporary directory, named after the
-// process and a count, so that two runs at once never meet and no test waits for the file of the one before it. Windows may
-// keep the image of a program that just ended undeletable for a while (project.removeAfterRun), so a
-// test deletes its executable only when it can and the run tries the rest again when it is over.
+// Scratch is where a run of tests builds the executables of its programs, and whatever else the run makes for them: one
+// directory in the temporary directory, named after the process, so that two runs at once never meet and no test waits for the
+// file of the one before it. A run that was killed leaves its directory, and the next run of the kind removes it once its
+// process has ended (removeEndedScratchIn).
 type Scratch
-	var prefix as String
+	var kind as String
+	var directory as String
 	var suffix as String
 	var made as Count
-	var left as ast.StringList
 
-	// make is the scratch of a run of a kind of tests whose executables' names end with suffix, their target's.
+	// make is the scratch of a run of a kind of tests whose executables' names end with suffix, their target's: an empty
+	// directory of its own, made after the directories that runs of the kind which have ended left are removed.
 	static function make(kind String, suffix String) returns Scratch
-		return Scratch{prefix: ast.temporaryPath("minimaxon-{kind}-{Process.id()}-"), suffix: suffix.clone(), made: 0, left: ast.StringList.create(0)}
+		let prefix = "minimaxon-{kind}-"
+		let own = try FilePath.from(ast.temporaryPath(scratch.ownName(prefix))) otherwise panic("test: the scratch directory of {kind} is no path")
+		removeEndedScratchIn(try FilePath.from(project.parentDir(own.toString())) otherwise panic("test: the directory of temporary files is no path"), prefix: prefix, command: kind)
+		var directory as String
+		let problem = scratch.fresh(own, made: directory)
+		if problem.isSome() 'unmade'
+			ast.unwritableOutput(own.toString(), reason: problem.unwrap())
+			panic("unwritableOutput ends the compiler")
+		end 'unmade'
+		return Scratch{kind: kind.clone(), directory: directory, suffix: suffix.clone(), made: 0}
 	end 'make'
 
 	// nextExecutable is the path of an executable that no other test of this run, and no other run, builds to.
@@ -22,32 +32,13 @@ type Scratch
 	// executableAt is the path of the executable of the test numbered n, which no other test of this run, and no other run,
 	// builds to.
 	function executableAt(n Count) returns String
-		return "{prefix}{n}{suffix}"
+		return FilePath.joinedSpelling(directory, name: "{n}{suffix}")
 	end 'executableAt'
 
-	// discard deletes the executable of a finished test if the system lets it, and leaves it for finish if not.
-	function discard(mutates self, exe String)
-		match consumes discarded(exe) 'kept'
-			some(path) then left.push(path)
-			none then return
-		end 'kept'
-	end 'discard'
-
-	// finish tries again for each executable that discard could not delete, and says in one line on standard error how many
-	// it could not. That never changes the exit code of the run.
-	function finish(mutates self)
-		var remaining = 0 as Count
-		var first = ""
-		for i in 0 upto left.count() 'each'
-			let path = try FilePath.from(left.get(i)) otherwise panic("test: the executable {left.get(i)} is not a path")
-			if project.removeAfterRun(path).count() > 0 'stuck'
-				if remaining == 0 then first = left.get(i).clone()
-				remaining = offsetBy(remaining, by: 1)
-			end 'stuck'
-		end 'each'
-		if remaining > 0 'report'
-			printError("test: could not delete {remaining} temporary executables, the first {first}\n")
-		end 'report'
+	// finish removes the run's directory, naming each entry that stays on standard error, and is how many stayed: what a run
+	// leaves in its own directory fails it.
+	function finish() returns Count
+		return removeNamingStuck(FilePath.init(directory), command: kind, where: "in the run's temporary directory").count()
 	end 'finish'
 end 'Scratch'
 
@@ -56,3 +47,72 @@ function discarded(exe String) returns Option with String
 	if project.deleteFile(exe) then return Option.none
 	return Option.some(exe.clone())
 end 'discarded'
+
+let leftoverEntryPrefix = "left "
+
+// leftoverPathSeparator is the separator of the entry after its label in the report of an entry left in a scratch directory,
+// the same on every system, maxon's PortablePathSeparator.
+let leftoverPathSeparator = "/"
+
+// removeNamingStuck removes the directory and what it holds (project.removeAfterRun), says on standard error under command's
+// name which entries stayed and where they were, and is those entries.
+function removeNamingStuck(directory FilePath, command String, where String) returns FilePathArray
+	let stuck = project.removeAfterRun(directory)
+	for entry in stuck 'stuck'
+		printError(stuckNotice(entry, command: command, where: where))
+	end 'stuck'
+	return stuck
+end 'removeNamingStuck'
+
+// stuckNotice is the line of standard error that names an entry a removal could not remove.
+function stuckNotice(entry FilePath, command String, where String) returns String
+	return "{command}: could not remove {entry.toString()}, {where}\n"
+end 'stuckNotice'
+
+let madeDirectoryWhere = "in a directory a test made"
+
+// removeMadeTree removes a directory that a test or a case made for itself, naming on standard error what stays, so that no
+// caller drops what the removal could not remove. What it names is a leak that a run's own sweep removes again, and fails nothing.
+function removeMadeTree(directory FilePath)
+	_ = removeNamingStuck(directory, command: commandline.testCommandName, where: madeDirectoryWhere)
+end 'removeMadeTree'
+
+// discardScratchDirectory adds what is left in the directory to left, a line each, and removes it, saying what it could not,
+// which it answers.
+function discardScratchDirectory(directory FilePath, label String, command String, mutates left ast.StringList) returns FilePathArray
+	for leftover in leftoversIn(directory, label: label) 'leftovers'
+		left.push(leftover.clone())
+	end 'leftovers'
+	return removeNamingStuck(directory, command: command, where: "in a test's scratch directory")
+end 'discardScratchDirectory'
+
+// leftoversIn are the entries of the directory, sorted by name, each `left <label>/<name>`, maxon's; a directory that is not
+// there has none, and one that cannot be listed says so.
+function leftoversIn(directory FilePath, label String) returns ast.StringList
+	var lines = ast.StringList.create(0)
+	let entries = try Directory.list(directory) otherwise (e) 'unlistable'
+		match e 'why'
+			notFound then return lines
+			accessDenied then lines.push("could not list {directory.toString()}: access was denied")
+			listFailed then lines.push("could not list {directory.toString()}: the operating system failed the listing")
+		end 'why'
+		return lines
+	end 'unlistable'
+	var names = ast.StringList.create(0)
+	for entry in entries 'entries'
+		names.push(entry.filename())
+	end 'entries'
+	names.sort()
+	for name in names 'names'
+		lines.push("{leftoverEntryPrefix}{label}{leftoverPathSeparator}{name}")
+	end 'names'
+	return lines
+end 'leftoversIn'
+
+// removeEndedScratchIn removes the scratch directories of prefix in parent that runs which have ended left, saying under
+// command's name what it could not. What an ended run left is no fault of this one, so it never changes the exit code.
+function removeEndedScratchIn(parent FilePath, prefix String, command String)
+	for problem in scratch.removeEndedIn(parent, prefix: prefix) 'problems'
+		printError("{command}: {problem}\n")
+	end 'problems'
+end 'removeEndedScratchIn'

@@ -101,7 +101,6 @@ error E3005: <fragment>:20:17: argument type mismatch for 'n': expected 'Wide', 
 
 <!-- test: a-narrow-variable-at-a-wider-mutable-parameter-of-an-async-callee-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The coroutine writes the variable itself, so the same rule holds.
 
 ```maxon
@@ -129,7 +128,6 @@ error E3005: <fragment>:14:25: argument type mismatch for 'n': expected 'Wide', 
 
 <!-- test: a-narrow-variable-at-a-wider-mutable-parameter-of-a-generic-async-callee-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The generic instance a coroutine runs is checked as a direct call's is: `bumpWide` writes any `Wide` into the caller's variable.
 
 ```maxon
@@ -179,7 +177,6 @@ error E3005: <fragment>:4:26: Cannot use bare 'int' as a type. Define a typealia
 ```
 
 <!-- test: a-variable-of-the-parameters-own-type-at-a-generic-async-callee-is-accepted -->
-<!-- unsupported-targets: wasm32-wasi -->
 The control: a `Wide` variable at the generic coroutine's `mutable Wide` parameter.
 
 ```maxon
@@ -293,7 +290,6 @@ end 'main'
 <!-- test: a-write-through-a-type-parameter-by-reference-is-refused-in-the-generic-body-async -->
 <!-- skip: language difference: a mutates parameter may be replaced, whatever its type, where maxon refuses a record parameter and a type parameter, which may be a record (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 A generic body cannot rebind a `mutable T` parameter, and the instance's own formal is `T` bound to its argument, so a variable handed there has exactly that type.
 
 ```maxon
@@ -343,7 +339,6 @@ error E2013: <fragment>:5:2: 'slot' is a generic parameter and cannot be reassig
 
 <!-- test: a-narrow-variable-at-a-type-parameter-by-reference-of-a-wider-instance-is-refused-async -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The other arguments make `T` `Wide`, and the instance may overwrite the `Narrow` variable with any `Wide`.
 
 ```maxon
@@ -395,7 +390,6 @@ error E3005: <fragment>:12:15: argument type mismatch for 'slot': expected 'Wide
 ```
 
 <!-- test: a-variable-of-the-instances-own-type-at-a-type-parameter-by-reference-is-accepted-async -->
-<!-- unsupported-targets: wasm32-wasi -->
 The control: the variable and the value are both `Narrow`, so `T` is `Narrow`.
 
 ```maxon
@@ -481,7 +475,6 @@ error E3005: <fragment>:11:15: argument type mismatch for 'slot': expected 'Wide
 
 <!-- test: a-narrow-variable-in-a-generic-body-at-a-nested-generic-by-reference-is-refused-async -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The coroutine twin of the nested instance above.
 
 ```maxon
@@ -543,7 +536,6 @@ error E3005: <fragment>:16:7: argument type mismatch for 'slot': expected 'Wide'
 <!-- test: a-mutable-type-parameter-handed-on-to-a-wider-formal-is-refused-at-the-caller-async -->
 <!-- skip: language difference: a generic body is checked once against its bounds, never per instance, so what its bounds do not give is refused in the body (docs/DIFFERENCES.md: Generics are checked once against their bounds, never per instantiation) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The coroutine twin of the relay above.
 
 ```maxon

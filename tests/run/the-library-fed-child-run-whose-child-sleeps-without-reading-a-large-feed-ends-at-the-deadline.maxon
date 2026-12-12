@@ -1,0 +1,56 @@
+// The library's runChildFedAfterLine, fed a line of one mebibyte that its child, this program run again, never reads because it
+// sleeps, ends at its deadline and not when the child's sleep does: the run's end is the deadline, which ends the child's tree.
+// native-only
+//> deadline true, after the deadline true, before the child's sleep ends true
+
+let ChildRole = "sleeping-child"
+
+let AnchorLine = "anchor"
+
+let FeedChunk = "0123456789abcdef"
+
+let FeedDoublings = 16
+
+let SleepMs = 90000
+
+let DeadlineMs = 4000
+
+let GraceMs = 3000
+
+let PromptBoundMs = 30000
+
+function largeFeed() returns String
+	var feed = FeedChunk
+	for _ in 0 upto FeedDoublings 'doublings'
+		feed = "{feed}{feed}"
+	end 'doublings'
+	return feed
+end 'largeFeed'
+
+function endedAtTheDeadline(ending ChildEnd) returns bool
+	return match ending 'ending'
+		deadline gives true
+		exited or
+		reapedElsewhere or
+		waitFailed gives false
+	end 'ending'
+end 'endedAtTheDeadline'
+
+function main() returns ExitCode
+	let me = try Process.executablePath() otherwise return 2
+	if (try CommandLine.args().get(1) otherwise "") == ChildRole 'asTheChild'
+		print("{AnchorLine}\n")
+		sleep(SleepMs)
+		return 0
+	end 'asTheChild'
+	let outcome = try runChildFedAfterLine(MxExecutable.path(me), argv: [ChildRole], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: DeadlineMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: largeFeed()) otherwise (e) 'failed'
+		print("the run threw: {e.displayReason()}\n")
+		return 1
+	end 'failed'
+	let report = match consumes outcome 'outcome'
+		ran(r) gives r
+		outputBroken(_, _, r) gives r
+	end 'outcome'
+	print("deadline {endedAtTheDeadline(report.ending)}, after the deadline {report.elapsedMs >= DeadlineMs}, before the child's sleep ends {report.elapsedMs < PromptBoundMs}\n")
+	return 0
+end 'main'

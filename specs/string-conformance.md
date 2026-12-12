@@ -484,7 +484,6 @@ end 'main'
 ```
 
 <!-- test: string-conformance.hash-differs-between-processes -->
-<!-- unsupported-targets: wasm32-wasi -->
 ### A String's hash differs from one process to the next
 `String.hash` starts from the process seed, so a String-keyed `Map` or `Set` is laid out differently in every
 run and no program can come to depend on one hash value. The program re-executes itself three times and each

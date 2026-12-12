@@ -1,73 +1,8 @@
-let denyEveryone = "*S-1-1-0:(RD)"
-
-function pathOf(text String) returns FilePath
-	return try FilePath.from(text) otherwise panic("{text} is not a path")
-end 'pathOf'
-
-function writeFile(path FilePath)
-	try File.writeText(path, content: "x") otherwise panic("{path.toString()} cannot be written")
-end 'writeFile'
-
-// cleanupScratch is an empty scratch directory of the test that holds a file called beside, and one called file in the
-// directories named below.
-function cleanupScratch(test String, below StringArray) returns FilePath
-	let root = emptyTemporaryDirectory("spec-cleanup", of: test)
-	var at = root.toString()
-	for name in below 'below'
-		at = FilePath.joinedSpelling(at, name: name)
-	end 'below'
-	try Directory.createAll(pathOf(at)) otherwise panic("the directory {at} cannot be made")
-	writeFile(pathOf(FilePath.joinedSpelling(at, name: "file")))
-	writeFile(pathOf(FilePath.joinedSpelling(root.toString(), name: "beside")))
-	return root
-end 'cleanupScratch'
-
-test 'the cleanup of a run removes a directory that a test left unlistable'
-	let root = cleanupScratch("unlistable", below: ["denied", "inner"])
-	let denied = pathOf(FilePath.joinedSpelling(root.toString(), name: "denied"))
-	// Everyone loses the right to list it, as the spec test of listing an unreadable directory takes it.
-	if not runAccessTool("icacls", windowsArguments: [denied.toString(), "/deny", denyEveryone], chmodArguments: ["000", denied.toString()]) 'denied'
-		panic("the listing of {denied.toString()} cannot be denied")
-	end 'denied'
-	removeTree(root.toString())
-	if Directory.isDirectory(root) 'left'
-		panic("the cleanup left {root.toString()}, which holds a directory that its test denied itself")
-	end 'left'
-end 'the cleanup of a run removes a directory that a test left unlistable'
-
-test 'the cleanup of a run that cannot remove an entry names it and removes the rest'
-	let root = cleanupScratch("stuck", below: ["stuck"])
-	let stuckDirectory = pathOf(FilePath.joinedSpelling(root.toString(), name: "stuck"))
-	let stuck = pathOf(FilePath.joinedSpelling(stuckDirectory.toString(), name: "file"))
-	// On Windows a read-only file is one that DeleteFileW refuses and that restoring its list of access does not change.
-	// Elsewhere a directory its owner may not write is one whose files cannot be deleted, and restoring a file's access does not
-	// change it.
-	if not runAccessTool("attrib", windowsArguments: ["+R", stuck.toString()], chmodArguments: ["555", stuckDirectory.toString()]) 'held'
-		panic("the hold on {stuck.toString()} cannot be taken")
-	end 'held'
-	removeTree(root.toString())
-	// A hold that the user running the tests may go past (root deletes a file of a directory that is not writable) leaves nothing
-	// that the cleanup could not remove, so there is nothing to release and nothing to say of the removal that failed.
-	if not Directory.isDirectory(root) 'unheld'
-		print("the hold on {stuck.toString()} did not take (running as root): the cleanup removed it\n")
-		return
-	end 'unheld'
-	let besideGone = not File.exists(pathOf(FilePath.joinedSpelling(root.toString(), name: "beside")))
-	if not runAccessTool("attrib", windowsArguments: ["-R", stuck.toString()], chmodArguments: ["755", stuckDirectory.toString()]) 'released'
-		panic("the hold on {stuck.toString()} cannot be released")
-	end 'released'
-	removeTree(root.toString())
-	if not besideGone then panic("the cleanup left the file beside the one it could not remove")
-	if Directory.isDirectory(root) 'left'
-		panic("the cleanup left {root.toString()} when what held {stuck.toString()} was released")
-	end 'left'
-end 'the cleanup of a run that cannot remove an entry names it and removes the rest'
-
 let ipv6Lacked = "needs a host with IPv6 (host: ipv6), which this host lacks"
 
 // honouring is a run that honours the capabilities present and no flag.
 function honouring(present HostCapabilities) returns RunHonours
-	return RunHonours.make(false, includesNetwork: false, present: present.clone())
+	return RunHonours.make(false, present: present.clone())
 end 'honouring'
 
 function skipText(reason Option with String) returns String
@@ -145,7 +80,7 @@ test 'a program of the corpus that names a capability of the host is skipped for
 	requireSkip(honouring(HostCapabilities.create(0)).hostSkipOf(needs.hosts), want: ipv6Lacked, what: "the program's skip on a host without IPv6")
 	requireSkip(honouring([HostCapability.ipv6]).hostSkipOf(needs.hosts), want: "none", what: "the program's skip on a host with IPv6")
 	if hostCapabilityNamed("ipv7").isSome() then panic("a host line may name ipv7, which is no capability")
-	var tally = CorpusTally.make(2, slowest: 0, copies: 1, honours: honouring(HostCapabilities.create(0)))
+	var tally = CorpusTally.make(2, slowest: 0, copies: 1, honours: honouring(HostCapabilities.create(0)), pins: HashPins.forRun())
 	tally.take(corpusJob(needs.clone()), result: TestResult.unsupported(ipv6Lacked))
 	tally.take(corpusJob(corpusExpectation("// unsupported-targets: x64-linux")), result: TestResult.unsupported("unsupported on x64-linux"))
 	if tally.unsupported != 1 or tally.forHost.joined(separator: ", ") != "p ({ipv6Lacked})" 'counts'
@@ -169,7 +104,7 @@ end 'probeVerdictText'
 
 test 'the probe of ipv6 through the host runner finds IPv6 exactly where this process binds ::1'
 	let shared = prepareSharedRuntime(hostTarget(), home: project.findHome())
-	let found = probedCapabilities([HostCapability.ipv6], compilesOnly: false, shared: shared, runner: TargetRunner.native, target: hostTarget())
+	let found = probedCapabilities([HostCapability.ipv6], compilesOnly: false, shared: shared, runner: TargetRunner.native, target: hostTarget(), pins: HashPins.forRun())
 	let binds = bindsIpv6Loopback()
 	if found.contains(HostCapability.ipv6) != binds then panic("the probe found IPv6: {found.contains(HostCapability.ipv6)}, and a bind of ::1 here succeeds: {binds}")
 end 'the probe of ipv6 through the host runner finds IPv6 exactly where this process binds ::1'
@@ -185,7 +120,7 @@ test 'a probe that ends other than present or absent fails the run, and is never
 end 'a probe that ends other than present or absent fails the run, and is never read as absent'
 
 test 'a run that only compiles compiles no probe and holds every capability present'
-	let found = probedCapabilities([HostCapability.ipv6], compilesOnly: true, shared: SharedRuntime.none(), runner: TargetRunner.native, target: hostTarget())
+	let found = probedCapabilities([HostCapability.ipv6], compilesOnly: true, shared: SharedRuntime.none(), runner: TargetRunner.native, target: hostTarget(), pins: HashPins.forRun())
 	if found.count() != HostCapability.allCases.count() then panic("a run that only compiles holds {found.count()} capabilities present")
 end 'a run that only compiles compiles no probe and holds every capability present'
 

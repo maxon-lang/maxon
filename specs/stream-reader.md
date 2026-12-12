@@ -42,7 +42,6 @@ stream reads through.
 ## Tests
 
 <!-- test: a-child-stdout-is-read-line-by-line-then-ended -->
-<!-- unsupported-targets: wasm32-wasi -->
 A taken stdout reader answers each line without its terminator: a blank line is empty text, a CRLF terminator loses its CR too, and the read after the last line answers `ended` rather than throwing.
 ```maxon
 function shown(read LineOrEnd) returns String
@@ -81,7 +80,6 @@ one|0|three|5|ended
 ```
 
 <!-- test: a-child-stderr-is-read-by-exact-count -->
-<!-- unsupported-targets: wasm32-wasi -->
 A taken stderr reader answers exactly the count asked while the child has that many bytes, the remainder when it has fewer, and an empty array after the last byte.
 ```maxon
 function main() returns ExitCode
@@ -113,7 +111,6 @@ abcd|efgh|ij|0
 ```
 
 <!-- test: a-line-longer-than-the-cap-is-refused-and-consumes-nothing -->
-<!-- unsupported-targets: wasm32-wasi -->
 A line read whose cap passes before an LF answers `pastTheCap` and leaves every byte buffered: the exact-count read after it gets the twenty bytes of the long line and its LF, and the line after it reads whole.
 ```maxon
 function shown(read LineRead) returns String
@@ -274,7 +271,6 @@ one|tail|ended|ended
 ```
 
 <!-- test: a-child-stdout-is-read-by-line-and-by-count-from-one-buffer -->
-<!-- unsupported-targets: wasm32-wasi -->
 Line reads and exact-count reads of one child stream share the reader's one buffer. The line read pulls more
 than its line off the pipe, and the four-byte read after it answers the four bytes right after the line's LF
 rather than waiting on a pipe that has nothing left to deliver; the next line read answers the rest of the
@@ -316,7 +312,6 @@ first|abcd|efghij|ended
 ```
 
 <!-- test: a-child-output-read-after-release-answers-closed -->
-<!-- unsupported-targets: wasm32-wasi -->
 A reader taken from a child that is then released has no stream left to read: its next read throws
 `StreamError.closed`, although the child wrote a line nothing read, and so does the read after that, so a
 caller cannot mistake the released stream for one that ended.
@@ -366,7 +361,6 @@ line=closed bytes=closed
 
 <!-- test: releasing-a-child-whose-grandchild-holds-stdout-does-not-strand-the-reader -->
 <!-- process: own -->
-<!-- unsupported-targets: wasm32-wasi -->
 A child that exits while a grandchild it started still holds its output pipes leaves the pump's reads parked: the
 streams do not end when the child does. The program pumps the child's output until the child has exited, with
 both streams still open and a read parked on each, then releases the child and stops the pump. That must return
@@ -443,7 +437,6 @@ child exited, streams closed before the release: 0
 ```
 
 <!-- test: a-stdin-feed-whose-childs-stdin-the-owner-closed-settles-without-writing -->
-<!-- unsupported-targets: wasm32-wasi -->
 A `StdinFeed` waits for an anchor line on the child's stdout and then queues its own line for the child's stdin. The
 owner may close that stdin first, which it is free to do at any time. The feed then has nothing it can deliver: the
 anchor settles it as spent, nothing is written, and the program goes on.
@@ -479,7 +472,6 @@ feed settled
 ```
 
 <!-- test: a-feed-larger-than-the-pipe-reaches-a-child-that-reads-late -->
-<!-- unsupported-targets: wasm32-wasi -->
 A feed larger than the pipe's buffer cannot be written at once, and the child here reads nothing for a second after its
 anchor. The owner parks until the pipe is writable and then pushes on, so the whole feed arrives and the child counts
 every byte of it. The child is this program, so the count is the same on every OS.
@@ -519,7 +511,6 @@ ready
 ```
 
 <!-- test: a-tail-reads-the-output-that-is-left-when-the-stdin-watch-finishes-first -->
-<!-- unsupported-targets: wasm32-wasi -->
 A feed the child never reads leaves the owner watching for the pipe to become writable. The watch finishes
 long before the child, which exits without reading, writes its last line. The tail that follows must keep
 reading until both streams end, so the line arrives and the tail reports `drained`: a finished watch is not a
@@ -570,7 +561,6 @@ drained late
 
 <!-- test: a-reader-in-a-service-answers-while-the-owner-waits-on-a-timer -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- unsupported-targets: wasm32-wasi -->
 Each of a child's output streams is read by a service of its own, so a read that parks holds only its
 service. The owner keeps an `async` call awaiting each service's next line beside a 200 ms timer in one array
 and takes whichever arrives first. The child writes nothing on stderr and one stdout line after a second, then
@@ -669,7 +659,6 @@ timer out:late the process tree ended err:ended out:ended
 ```
 
 <!-- test: a-blank-line-passes-through-the-child-pump -->
-<!-- unsupported-targets: wasm32-wasi -->
 The compiler forwards a child's output through `ChildPump`, one reader service per stream. A blank line the
 child prints arrives as a `said` event with empty text, in order between its neighbours, and each stream
 ends with `closed` before the pump answers `exhausted`.
@@ -712,7 +701,6 @@ end 'main'
 ```
 
 <!-- test: a-line-past-the-child-pumps-cap-arrives-in-pieces -->
-<!-- unsupported-targets: wasm32-wasi -->
 A line longer than the pump's `lineCap` arrives as `said` pieces of at most the cap, each cut at the last UTF-8
 character boundary at or below it, and the stream is read on: the lines after it arrive, and the child is never
 left blocked on a pipe nobody reads. Here the cap is 8 bytes and the eighth byte of the long line starts a

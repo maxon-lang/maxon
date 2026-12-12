@@ -212,7 +212,7 @@ aggregate=80 last=1
 
 <!-- test: a-blocking-subprocess-wait-does-not-stall-a-sibling -->
 <!-- skip: language difference: a promise has one owner, which awaits it, so one that a read of a collection only lends is not awaited, where maxon's read hands back the shared promise (docs/SUBSET.md, Coroutines: async and await) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 <!-- procs: 2 -->
 **THE SAME SHAPE ON THE WAIT THAT COSTS THE MOST.** `Subprocess.run` is the surface the timing paragraph at
 the head of this file measures: eight `cmd /c exit 0` children, all eight sends posted before any reply is
@@ -610,7 +610,6 @@ retaken=yes
 <!-- test: an-async-child-wait-leaves-the-sleeping-coroutine-running -->
 <!-- manual: runs 2.3 s: the sleeping coroutine outlives a child that ends after seconds, which is waiting -->
 <!-- procs: 1 -->
-<!-- unsupported-targets: wasm32-wasi -->
 Two `async` coroutines share one strand: a streaming child's `wait` in the first and a `sleep` in the second.
 The child ends on its own about two seconds after it starts and the sleep is a tenth of that. The wait parks its
 coroutine rather than holding the machine, so the sleep ends while the child is still running and prints ahead of
@@ -675,7 +674,6 @@ slept=true exited=true
 
 <!-- test: a-child-wait-parks-instead-of-holding-a-processor -->
 <!-- procs: 1 -->
-<!-- unsupported-targets: wasm32-wasi -->
 A streaming child's `wait` parks its green thread until the child exits. The child ends on its own about two
 seconds after it starts, and the sentinel it pinged answers at once, so the sentinel must run while the waiter is
 parked and its line prints ahead of the wait's return. With one processor a wait that held it would leave the

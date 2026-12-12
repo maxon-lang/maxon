@@ -87,7 +87,6 @@ end 'main'
 ```
 
 <!-- test: process-environment-variable.value-keeps-everything-past-the-first-separator -->
-<!-- unsupported-targets: wasm32-wasi -->
 ⭐⭐ The split keeps the WHOLE remainder. This program spawns ITSELF with one variable whose value
 contains an `=`, and the child echoes what it read back: a split that stopped at the first separator
 would answer `a` where the whole value is `a=b`.

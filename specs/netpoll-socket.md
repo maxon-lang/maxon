@@ -1535,7 +1535,6 @@ heard=after shutdown after close threw connectionClosed
 <!-- test: netpoll-socket.a-connection-reset-before-it-is-accepted-leaves-the-listener-serving -->
 <!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
 <!-- procs: 1 -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 typealias AcceptRound = int(0 to 8)
 
@@ -1614,7 +1613,7 @@ reset=true served greeted=true
 
 <!-- test: netpoll-socket.an-accept-out-of-descriptors-is-retriable -->
 <!-- procs: 1 -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 ```maxon
 typealias HeldCount = int(0 to 256)
 

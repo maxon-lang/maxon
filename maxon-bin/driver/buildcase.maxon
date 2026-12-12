@@ -71,8 +71,12 @@ function applyBuildDirective(mutates expect Expectation, line String) returns bo
 	return false
 end 'applyBuildDirective'
 
-// runBuildCase runs the command of the case at dir, test index of the run, and holds what it gives to what the case expects.
-function runBuildCase(dir String, expect Expectation, index Count) returns TestResult
+// buildCaseReportSubject is what the compiler a build case runs is called in the report of the processes it left running.
+let buildCaseReportSubject = "compiler"
+
+// runBuildCase runs the command of the case at dir, test index of the run, under the run's pins, and holds what it gives to what the
+// case expects.
+function runBuildCase(dir String, expect Expectation, index Count, pins HashPins) returns TestResult
 	// The case is copied a directory below one of its own, which holds no source, so that the project around it is the case
 	// alone (project.sourceRootOf) whatever source the temporary directory holds: a run of `test` copies the whole project.
 	// The case runs at its directory's physical path, which is how a run spells its working directory (macOS's temporary
@@ -87,16 +91,17 @@ function runBuildCase(dir String, expect Expectation, index Count) returns TestR
 	for word in expect.build.words 'words'
 		arguments.push(word.clone())
 	end 'words'
-	let result = match consumes runExecutable(compiler.toString(), runner: TargetRunner.native, directory: staged, environment: StringArray.create(0), envRunner: "", arguments: arguments, input: StandardInput.text(""), deadlineMs: buildCaseDeadlineMs) 'run'
+	let result = match consumes runExecutable(compiler.toString(), runner: TargetRunner.native, directory: staged, environment: StringArray.create(0), arguments: arguments, input: StandardInput.text(""), deadlineMs: buildCaseDeadlineMs, pins: pins, serial: index) 'run'
 		ran(out) gives checkBuildOutput(out, staged: staged, expect: expect)
+		leftRunning(running) gives TestResult.failed("the {expect.build.command}: {leftRunningReport(buildCaseReportSubject, entries: running)}")
 		cannotStart(reason) gives TestResult.failed("cannot run {compiler.toString()}: {reason}")
 		timedOut(report) gives TestResult.failed("the {expect.build.command}: {report}")
 	end 'run'
-	removeTree(holder)
+	removeMadeTree(FilePath.init(holder))
 	return result
 end 'runBuildCase'
 
-function checkBuildOutput(out MxCollectedOutput, staged String, expect Expectation) returns TestResult
+function checkBuildOutput(out ProgramOutput, staged String, expect Expectation) returns TestResult
 	let verdict = checkNativeExit(out, expect: expect) if expect.build.stdoutHolds.count() > 0 else checkNativeOutput(out, exe: expect.build.command, expect: expect)
 	if verdict.outcome != TestOutcome.testPassed then return verdict
 	let stdout = withoutCarriageReturns(out.stdout, loneToo: false)
@@ -116,7 +121,7 @@ end 'checkBuildOutput'
 
 // checkStderrHolds is whether the standard error of a run holds the text of each expect-stderr line, of a command case or of
 // a program's native run.
-function checkStderrHolds(out MxCollectedOutput, expect Expectation) returns TestResult
+function checkStderrHolds(out ProgramOutput, expect Expectation) returns TestResult
 	let stderr = withoutCarriageReturns(out.stderr, loneToo: false)
 	for wanted in expect.build.stderrHolds 'stderr'
 		if not findText(stderr, needle: wanted).isSome() then return TestResult.failed("stderr holds no `{wanted}`; stderr:\n{stderr}")

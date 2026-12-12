@@ -74,7 +74,6 @@ procs=64
 ```
 
 <!-- test: scheduler-processor-count.a-request-beyond-32-bits-is-ignored -->
-<!-- unsupported-targets: wasm32-wasi -->
 `18446744073709551621` is `2^64 + 5`: a decimal walk that wraps in 64 bits reads it as 5, and a count is only
 a count when it fits a positive 32-bit signed integer, so the value is ignored and the machine's count
 applies. The `procs:` marker takes only a count the harness can read as one, so the program re-executes
@@ -113,7 +112,6 @@ child exit=0
 ```
 
 <!-- test: scheduler-processor-count.a-count-with-trailing-text-is-ignored -->
-<!-- unsupported-targets: wasm32-wasi -->
 `12abc` starts with a count and is not one: the whole value must be a decimal, so a trailing suffix makes it
 ignored rather than read as 12, and the machine's count applies. The same re-execution as its sibling
 above, with this text as `MAXON_MAX_PROCS`.
@@ -149,7 +147,6 @@ child exit=0
 ```
 
 <!-- test: scheduler-processor-count.a-count-with-a-leading-plus-is-taken -->
-<!-- unsupported-targets: wasm32-wasi -->
 `+4` is a decimal, as Go's `strconv.ParseInt` reads one: a leading `+` is part of the number, so the count
 is 4. The same re-execution as the siblings above, with this text as `MAXON_MAX_PROCS`.
 ```maxon
@@ -183,7 +180,6 @@ child exit=0
 ```
 
 <!-- test: scheduler-processor-count.a-count-longer-than-thirty-two-bytes-is-read-whole -->
-<!-- unsupported-targets: wasm32-wasi -->
 Forty `0`s and a `4` are 41 bytes of one decimal whose value is 4. The length of the text is not what makes a
 count; its value is, so a value longer than any first read's buffer is read whole and the count is 4. The
 same re-execution as the siblings above, with this text as `MAXON_MAX_PROCS`.
@@ -257,7 +253,7 @@ end 'main'
 ```
 
 <!-- test: scheduler-processor-count.rejected-on-wasm -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 A WASI component has no green-thread scheduler, so the call is refused at the span the user wrote, naming
 the stdlib function rather than a line inside `stdlib/`.
 ```maxon

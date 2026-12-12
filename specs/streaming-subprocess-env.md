@@ -33,7 +33,7 @@ reader parks its green thread until the Windows I/O completion port answers, and
 ## Tests
 
 <!-- test: streaming-subprocess-env.inherit-updating-reaches-the-streaming-child -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A streaming child is spawned with `Environment.inheritUpdating` naming ONE variable that does not
 exist in this process. The child is `cmd /c echo %MAXON_STREAM_ENV_PROBE%`, which expands the name
 from the environment it was actually given and writes the result to the stdout pipe; the parent reads

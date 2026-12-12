@@ -53,7 +53,6 @@ has no process spawning (E3074) and is excluded.
 
 <!-- test: tls-interop.client-against-openssl-s_server-tls13 -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- unsupported-targets: wasm32-wasi -->
 A `TlsClient` handshakes with a live `openssl s_server` over loopback in TLS 1.3 under each of the three suites, the server restricted to one with `-ciphersuites`. The client sends `ping`, the server (`-rev`) answers the line reversed, and the client ends the stream with `shutdownWrite`. A line prints the answer, what the client negotiated and what the server's own output reports: its protocol and cipher suite, the client's close_notify (`-msg` prints the alert it read) and its exit code. The server listens on a port the kernel chose and the client dials once the server has printed it on its `ACCEPT` line. `MAXON_OPENSSL` names the `openssl` binary when it is not the one on `PATH`; the case fails when OpenSSL cannot be started.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -381,7 +380,6 @@ TLS_CHACHA20_POLY1305_SHA256: reply=gnip protocol=tls13 suite=tls13/chaCha20Poly
 
 <!-- test: tls-interop.client-against-openssl-s_server-tls12 -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- unsupported-targets: wasm32-wasi -->
 The same against `openssl s_server` in TLS 1.2 under each of the six suites the client offers: ECDHE with an ECDSA certificate (P-256) for AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305, and with an RSA certificate for the same three.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -722,7 +720,6 @@ ECDHE-RSA-CHACHA20-POLY1305: reply=gnip protocol=tls12 suite=tls12/ecdheRsaChaCh
 
 <!-- test: tls-interop.client-against-openssl-s_server-mutual-tls -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- unsupported-targets: wasm32-wasi -->
 Mutual TLS against `openssl s_server -Verify 1`: the server requires a client certificate under the client root, verified at the case's fixed time (`-attime`), and the client presents its P-256 leaf in TLS 1.3 and in TLS 1.2. The server reports the certificate it received.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -1056,7 +1053,6 @@ tls12: reply=gnip protocol=tls12 suite=tls12/ecdheEcdsaChaCha20Poly1305Sha256 th
 
 <!-- test: tls-interop.openssl-s_server-sees-close-notify-only-from-close -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- unsupported-targets: wasm32-wasi -->
 `shutdownWrite` sends close_notify, which `openssl s_server -msg` reports as the alert it read; a client that drops its stream without closing sends none and the server reports none. The assertion that the first reaches the server is meaningful because the second does not.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -1389,7 +1385,6 @@ tls12 dropped: reply=gnip protocol=tls12 suite=tls12/ecdheEcdsaChaCha20Poly1305S
 ```
 
 <!-- test: tls-interop.listener-against-openssl-s_client-tls13 -->
-<!-- unsupported-targets: wasm32-wasi -->
 A `TlsListener` accepts a live `openssl s_client` over loopback in TLS 1.3 under each of the three suites, the client restricted to one with `-ciphersuites`. `s_client` verifies the server's chain and name (`-verify_return_error`, `-verify_hostname`, at the case's fixed time) and prints the line the listener sends first; the listener ends its stream with `shutdownWrite` and reads the client's close_notify as the end of the stream. `s_client` is given no input, and `-ign_eof` keeps the end of that empty input from ending the connection before the listener's line arrives. A line prints what the listener negotiated and sent, how its stream ended, and the client's exit code, verification, negotiated suite and whether it printed the line.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -1679,7 +1674,6 @@ TLS_CHACHA20_POLY1305_SHA256: server[sent=hello protocol=tls13 suite=tls13/chaCh
 ```
 
 <!-- test: tls-interop.listener-against-openssl-s_client-tls12 -->
-<!-- unsupported-targets: wasm32-wasi -->
 The same in TLS 1.2 under each of the six suites: the listener holds the P-256 identity for the ECDSA suites and the RSA identity for the RSA ones.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -1982,7 +1976,6 @@ ECDHE-RSA-CHACHA20-POLY1305: server[sent=hello protocol=tls12 suite=tls12/ecdheR
 ```
 
 <!-- test: tls-interop.listener-against-openssl-s_client-mutual-tls -->
-<!-- unsupported-targets: wasm32-wasi -->
 Mutual TLS with the listener requiring a client certificate under the client root and `openssl s_client` presenting its P-256 leaf (`-cert`, `-key`), in TLS 1.3 and in TLS 1.2: the listener sees one peer certificate.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -2279,7 +2272,6 @@ tls12: server[sent=hello protocol=tls12 suite=tls12/ecdheEcdsaChaCha20Poly1305Sh
 
 <!-- test: tls-interop.http-client-against-openssl-s_server -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 `HttpClient` fetches `https://localhost:<port>/` from a live `openssl s_server`, verifying its chain (the case's root, the name `localhost` taken from the URL) in TLS 1.3 and in TLS 1.2. `-www` answers with its status page, which has no `Content-Length` and ends with the connection, so the body is read to the server's close_notify; `-WWW` serves a staged file the same way and the body must arrive byte for byte. A client that trusts another root refuses the chain with the typed `HttpError.tlsFailed`.
 ```maxon
@@ -2603,7 +2595,6 @@ untrusted root: error tlsFailed(certificateRejected(unknownAuthority))
 
 <!-- test: tls-interop.http-server-against-openssl-s_client -->
 <!-- skip: language difference: HttpHandler's one requirement is handle(consumes exchange HttpExchange) returns HttpAnswered, where maxon's is handle(exchange mutable HttpExchange) throws HttpServerError beside faulted(fault), so a handler written for maxon's does not implement it (docs/DIFFERENCES.md: A handler answers through a linear exchange) -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 `HttpServer.bindTls` answers a live `openssl s_client` that sends a raw request, in TLS 1.3 and TLS 1.2, with a POST, with and without ALPN `http/1.1`, and with a client that offers only `h2` (the handshake is refused and the server goes on). A server that requires client certificates reads the chain `s_client` presents from `exchange.security()`, refuses the client that has none, and serves the next one. `s_client` verifies the server's chain and the name `localhost`.
 ```maxon

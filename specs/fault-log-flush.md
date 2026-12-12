@@ -29,7 +29,6 @@ there. A fault raised after the stack has grown dispatches within it and is the 
 <!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-<!-- unsupported-targets: wasm32-wasi -->
 One processor and no preemption keep the handler from running before the recursion overflows, so the record is still
 queued when the overflow is reported. The record is written first, then the panic line and the trace.
 ```maxon
@@ -165,7 +164,6 @@ Stack trace:
 <!-- tier: stdlib -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
-<!-- unsupported-targets: wasm32-wasi -->
 The same holds on a hardware fault raised from a grown stack: on x64-windows the fault runs on the thread's stack, and the
 vectored handler leaves for the system stack and flushes before it reports; the POSIX signal handlers already run on the
 thread's signal stack and flush there before they report. The program recurses first, so the stack has grown by the time the

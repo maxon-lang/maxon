@@ -1,0 +1,127 @@
+/// The comment lines of a Markdown document and the white space around a line's content, as the compiler's formatter, its spec
+/// runner and the converter read them, so that every reader of a document's comment lines reads them the same way.
+/// @category Text
+
+let spaceByte = 32 as Byte
+
+let tabByte = 9 as Byte
+
+let carriageReturnByte = 13 as Byte
+
+let colonByte = 58 as Byte
+
+let commentOpenerText = "<!--"
+
+let commentCloserText = "-->"
+
+let caseMarkerKey = "test"
+
+/// A line that opens with `<!--`. `body` is the text after it, up to the `-->` that ends the line where `closed`, with the
+/// white space at both ends left out, so that `<!--  test: x -->` and `<!-- test: x<TAB>-->` read as `<!-- test: x -->`.
+public type MarkdownComment
+	public let body as String
+	public let closed as bool
+
+	static function make(consumes body String, closed bool) returns MarkdownComment
+		return MarkdownComment{body: body, closed: closed}
+	end 'make'
+
+	/// Whether the comment is the marker that opens a spec case, `<!-- test: name -->`.
+	public function opensCase() returns bool
+		return Markdown.commentKey(body) == caseMarkerKey
+	end 'opensCase'
+
+	/// The name a spec case's marker gives it: the text after its `test:`.
+	public function caseName() returns String
+		return Markdown.commentValue(body)
+	end 'caseName'
+end 'MarkdownComment'
+
+public type Markdown
+	/// The comment that the line of `text` from `at` until `until` holds, or nothing when the line does not start with `<!--`.
+	public static function commentAt(text String, at Count, until Count) returns core.Option with MarkdownComment
+		let stop = Markdown.trimEnd(text, begin: at, until: until)
+		if not Markdown.startsWithAt(text, at: at, until: stop, prefix: commentOpenerText) then return core.Option.none
+		let open = try at + commentOpenerText.byteLength() otherwise panic("a comment opens past its line")
+		var finish = stop
+		var closed = false
+		if stop >= (try open + commentCloserText.byteLength() otherwise panic("a comment ends past its line")) 'closable'
+			let closerAt = try stop - commentCloserText.byteLength() otherwise panic("a comment's closer starts before its line")
+			closed = text.sliceBytes(closerAt, endPos: stop) == commentCloserText
+			if closed then finish = closerAt
+		end 'closable'
+		let first = Markdown.trimStart(text, begin: open, until: finish)
+		let body = text.sliceBytes(first, endPos: Markdown.trimEnd(text, begin: first, until: finish)).clone()
+		return core.Option.some(MarkdownComment.make(body, closed: closed))
+	end 'commentAt'
+
+	/// The word a comment's body starts with, before its first `:`, or the whole body when it has none, with the white space at
+	/// both ends left out.
+	public static function commentKey(body String) returns String
+		let split = Markdown.indexOfByte(body, c: colonByte, at: 0, until: body.byteLength())
+		return body.sliceBytes(0, endPos: Markdown.trimEnd(body, begin: 0, until: split)).clone()
+	end 'commentKey'
+
+	/// The text after a comment body's first `:`, with the white space at both ends left out; empty where there is no `:`.
+	public static function commentValue(body String) returns String
+		let split = Markdown.indexOfByte(body, c: colonByte, at: 0, until: body.byteLength())
+		if split == body.byteLength() then return ""
+		let after = try split + 1 otherwise panic("a colon ends past its body")
+		let first = Markdown.trimStart(body, begin: after, until: body.byteLength())
+		return body.sliceBytes(first, endPos: body.byteLength()).clone()
+	end 'commentValue'
+
+	/// The comment line that holds `body`: `<!-- body -->`.
+	public static function commentText(body String) returns String
+		return "{commentOpenerText} {body} {commentCloserText}"
+	end 'commentText'
+
+	/// What opens a comment, `<!--`.
+	public static function commentOpener() returns String
+		return commentOpenerText
+	end 'commentOpener'
+
+	/// What closes a comment, `-->`.
+	public static function commentCloser() returns String
+		return commentCloserText
+	end 'commentCloser'
+
+	/// Where the text of `text` from `begin` until `until` starts once its leading white space (a space, a tab, a line feed, a
+	/// vertical tab, a form feed and a carriage return) is left out.
+	public static function trimStart(text String, begin Count, until Count) returns Count
+		var at = begin
+		while at < until and isSpace(text.byteAt(at)) 'skip'
+			at = at + 1
+		end 'skip'
+		return at
+	end 'trimStart'
+
+	/// Where the text of `text` from `begin` until `until` ends once its trailing white space is left out.
+	public static function trimEnd(text String, begin Count, until Count) returns Count
+		var stop = until
+		while stop > begin and isSpace(text.byteAt(stop - 1)) 'trim'
+			stop = stop - 1
+		end 'trim'
+		return stop
+	end 'trimEnd'
+
+	/// Whether the text from `at` until `until` starts with `prefix`.
+	public static function startsWithAt(text String, at Count, until Count, prefix String) returns bool
+		let stop = try at + prefix.byteLength() otherwise panic("a line ends past the text")
+		if stop > until then return false
+		return text.sliceBytes(at, endPos: stop) == prefix
+	end 'startsWithAt'
+
+	/// Where the first byte `c` of `text` from `at` until `until` is, or `until` when there is none.
+	public static function indexOfByte(text String, c Byte, at Count, until Count) returns Count
+		var stop = at
+		while stop < until and text.byteAt(stop) != c 'scan'
+			stop = stop + 1
+		end 'scan'
+		return stop
+	end 'indexOfByte'
+
+	static function isSpace(c Byte) returns bool
+		return c == spaceByte or (c >= tabByte and c <= carriageReturnByte)
+	end 'isSpace'
+end 'Markdown'

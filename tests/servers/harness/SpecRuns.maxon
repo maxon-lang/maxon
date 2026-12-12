@@ -1,0 +1,432 @@
+public let SpecTestCommandWord = "spec-test"
+
+public let SpecsDirName = "specs"
+
+public let HashSeedVariable = "MAXON_HASH_SEED"
+
+public let HashTierVariable = "MAXON_HASH_TIER"
+
+public let PaddingSkipReason = "padding"
+
+let MaxonTag = "maxon"
+
+let ExitCodeTag = "exitcode"
+
+let StdoutTag = "stdout"
+
+let StderrTag = "stderr"
+
+let CompileStderrTag = "maxoncstderr"
+
+let PaddingSpecName = "padding"
+
+let LinkTargetDirName = "real"
+
+public let SkippedByReasonHeading = "skipped by reason:"
+
+let ReasonCountGap = "  "
+
+// A failure line ends with the pair its run was given, so a run whose environment names the pair has a fixed line.
+public let PinnedHashSeed = "0123456789abcdef"
+
+public let PinnedHashTier = "software"
+
+let StatementIndent = "\t"
+
+public function pinnedHashOverrides() returns EnvMap
+	var overrides = EnvMap.create()
+	overrides.upsert(HashSeedVariable, value: PinnedHashSeed)
+	overrides.upsert(HashTierVariable, value: PinnedHashTier)
+	return overrides
+end 'pinnedHashOverrides'
+
+public function pinnedHashEnvironment() returns Environment
+	return Environment.inheritUpdating(pinnedHashOverrides())
+end 'pinnedHashEnvironment'
+
+// The lanes of the host: its own, one it has a runner for, and one it has none for. A run for a lane with no runner is
+// refused, naming the host's lane.
+#if os(Windows)
+	public let HostLane = "x64-windows"
+
+	public let LaneWithRunner = "x64-linux"
+
+	public let LaneWithoutRunner = "arm64-linux"
+#else
+	#if os(macOS)
+		public let HostLane = "arm64-macos"
+
+		public let LaneWithRunner = "arm64-macos"
+
+		public let LaneWithoutRunner = "arm64-linux"
+	#else
+		#if arch(arm64)
+			public let HostLane = "arm64-linux"
+
+			public let LaneWithRunner = "arm64-linux"
+
+			public let LaneWithoutRunner = "x64-linux"
+		#else
+			public let HostLane = "x64-linux"
+
+			public let LaneWithRunner = "x64-linux"
+
+			public let LaneWithoutRunner = "arm64-linux"
+		#endif
+	#endif
+#endif
+
+function fencedBlock(tag String, body String) returns String
+	return "```{tag}\n{body}\n```\n"
+end 'fencedBlock'
+
+public function exitCodeBlock(code Count) returns String
+	return fencedBlock(ExitCodeTag, body: "{code}")
+end 'exitCodeBlock'
+
+public function stdoutBlock(text String) returns String
+	return fencedBlock(StdoutTag, body: text)
+end 'stdoutBlock'
+
+public function stderrBlock(text String) returns String
+	return fencedBlock(StderrTag, body: text)
+end 'stderrBlock'
+
+public function compileErrorBlock(text String) returns String
+	return fencedBlock(CompileStderrTag, body: text)
+end 'compileErrorBlock'
+
+public function sourceText(lines StringArray) returns String
+	return joined(lines, separator: LineFeed)
+end 'sourceText'
+
+// mainSource is a program whose `main` holds the statements, one to a line; a statement that opens a block carries the
+// tabs of the lines it holds.
+public function mainSource(statements StringArray) returns String
+	var source = "function main() returns ExitCode\n"
+	for statement in statements 'eachStatement'
+		source = "{source}{StatementIndent}{statement}\n"
+	end 'eachStatement'
+	return "{source}end 'main'"
+end 'mainSource'
+
+// specCase is a case with the directives, its program and its result blocks, in this order.
+public function specCase(name String, directives StringArray, source String, blocks StringArray) returns String
+	var text = "<!-- test: {name} -->\n"
+	for directive in directives 'eachDirective'
+		text = "{text}<!-- {directive} -->\n"
+	end 'eachDirective'
+	text = "{text}\n{fencedBlock(MaxonTag, body: source)}"
+	for block in blocks 'eachBlock'
+		text = "{text}\n{block}"
+	end 'eachBlock'
+	return text
+end 'specCase'
+
+// programCase is a case with no directive whose program is a `main` of the statements.
+public function programCase(name String, statements StringArray, blocks StringArray) returns String
+	return specCase(name, directives: StringArray.create(0), source: mainSource(statements), blocks: blocks)
+end 'programCase'
+
+// printingCase is a case whose program prints the text and exits with the code, and which pins both.
+public function printingCase(name String, text String, code Count) returns String
+	return programCase(name, statements: ["print(\"{text}\\n\")", "return {code}"], blocks: [exitCodeBlock(code), stdoutBlock(text)])
+end 'printingCase'
+
+public function specFile(specName String, cases StringArray) returns TreeFile
+	return TreeFile.make("{SpecsDirName}/{specName}{SpecFileExtension}", content: specFileText(specName, cases: cases))
+end 'specFile'
+
+// paddingSpecFile is a spec of that many cases a run skips, which take a run past the count of tests from which it
+// compiles the standard library once for all of them.
+public function paddingSpecFile(count Count) returns TreeFile
+	var cases = StringArray.create(0)
+	for index in 0 upto count 'eachCase'
+		cases.push(skippedSpecCase("{PaddingSpecName}.{index}", reason: PaddingSkipReason))
+	end 'eachCase'
+	return specFile(PaddingSpecName, cases: cases)
+end 'paddingSpecFile'
+
+// StagedSpecs is the directory of a case with its spec files below `specs/`: a run's own directory lands beside
+// `specs/`, so a tree check of the case's directory sees what a run leaves. `files` is what a walk of the directory finds,
+// which holds a spec file twice when `specs/` is a link to the directory that holds it.
+public type StagedSpecs
+	public let dir as FilePath
+	public let specs as FilePath
+	public let files as TreeFileArray
+	let linked as bool
+
+	public static function stage(caseDirName String, files TreeFileArray) returns StagedSpecs
+		let dir = freshOutsideCheckoutDir(caseDirName)
+		stageTree(dir, files: files)
+		return Self{dir: dir.clone(), specs: dir.join(SpecsDirName), files: files.clone(), linked: false}
+	end 'stage'
+
+	// stageLinked stages the spec files in a directory that `specs/` is a link to.
+	public static function stageLinked(caseDirName String, files TreeFileArray) returns StagedSpecs
+		let dir = freshOutsideCheckoutDir(caseDirName)
+		var seen = TreeFileArray.create(0)
+		for file in files 'eachFile'
+			let target = TreeFile.make(file.path.replaceFirst(SpecsDirName, with: LinkTargetDirName), content: file.content)
+			stageTree(dir, files: [target.clone()])
+			seen.push(target)
+			seen.push(file.clone())
+		end 'eachFile'
+		plantedDirectoryLink(dir.join(SpecsDirName), target: LinkTargetDirName)
+		return Self{dir: dir.clone(), specs: dir.join(SpecsDirName), files: seen, linked: true}
+	end 'stageLinked'
+
+	// discard removes the staged directory, and a link in it without what it names.
+	public function discard()
+		if self.linked then removedDirectoryLink(self.specs)
+		discardStagedDir(self.dir)
+	end 'discard'
+end 'StagedSpecs'
+
+// ranSpecTest runs `spec-test` over the staged specs with the arguments, under the environment, which names the hash pair
+// a failure line ends with unless a case needs to name more, with the standard input of the run itself.
+public function ranSpecTest(staged StagedSpecs, arguments StringArray, environment Environment = pinnedHashEnvironment(), standardInput InputSource = InputSource.none) returns MxCollectedOutput
+	var command = [SpecTestCommandWord, "{staged.specs}"]
+	command.append(arguments.clone())
+	return spawnCompiler(command, staged: staged.dir, what: "`maxon {joined(command, separator: Space)}`", environment: environment, standardInput: standardInput)
+end 'ranSpecTest'
+
+// expectSpecRun holds a run to its exit code and both streams, and the case's directory to the spec files it was staged
+// with.
+public function expectSpecRun(staged StagedSpecs, ran MxCollectedOutput, exitCode Count, stdout String, stderr String)
+	expectRun(ran, staged: staged.dir, exitCode: exitCode, stdout: stdout, stderr: stderr, tree: staged.files, what: "the spec-test run over {staged.specs}")
+end 'expectSpecRun'
+
+// specRunEnds stages the spec files, runs `spec-test` over them with the arguments, holds the run to its exit code and
+// standard output with nothing on standard error, and removes what it staged.
+public function specRunEnds(caseDirName String, files TreeFileArray, arguments StringArray, exitCode Count, stdout String)
+	let staged = StagedSpecs.stage(caseDirName, files: files)
+	expectSpecRun(staged, ran: ranSpecTest(staged, arguments: arguments), exitCode: exitCode, stdout: stdout, stderr: "")
+	staged.discard()
+end 'specRunEnds'
+
+// specRunRefused is specRunEnds for a run that is refused: it prints nothing on standard output and says why on standard
+// error.
+public function specRunRefused(caseDirName String, files TreeFileArray, arguments StringArray, exitCode Count, stderr String)
+	let staged = StagedSpecs.stage(caseDirName, files: files)
+	expectSpecRun(staged, ran: ranSpecTest(staged, arguments: arguments), exitCode: exitCode, stdout: "", stderr: stderr)
+	staged.discard()
+end 'specRunRefused'
+
+public function failedLine(specName String, testName String, why String) returns String
+	return "FAIL {specName}{SpecFileExtension}: {testName}: {why}; {HashSeedVariable}={PinnedHashSeed} {HashTierVariable}={PinnedHashTier}\n"
+end 'failedLine'
+
+// A compile that fails has no run, so its line carries no pair: the pins are the run's.
+public function failedCompileLine(specName String, testName String, why String) returns String
+	return "FAIL {specName}{SpecFileExtension}: {testName}: {why}\n"
+end 'failedCompileLine'
+
+// streamsNote is what a failed run's reason adds of the program's streams: its standard error, and the end of its standard
+// output where it wrote any, on lines of its own.
+public function streamsNote(stderr String, stdout String) returns String
+	let stdoutEnd = "" if stdout == "" else "; stdout, its end:\n{stdout}"
+	return "stderr: {stderr}{stdoutEnd}"
+end 'streamsNote'
+
+// summaryText is what a run prints at its end: the counts, and the tests it skipped by reason, each a line of a count, two
+// spaces and the reason.
+public function summaryText(passed Count, failed Count, skipped Count, reasons StringArray) returns String
+	var text = "\n{passed} passed, {failed} failed, {skipped} skipped\n"
+	if reasons.isEmpty() then return text
+	text = "{text}{SkippedByReasonHeading}\n"
+	for reason in reasons 'eachReason'
+		text = "{text}{reason}\n"
+	end 'eachReason'
+	return text
+end 'summaryText'
+
+public function passedSummary(passed Count) returns String
+	return summaryText(passed, failed: 0, skipped: 0, reasons: StringArray.create(0))
+end 'passedSummary'
+
+public function skippedByReason(count Count, reason String) returns String
+	return "{count}{ReasonCountGap}{reason}"
+end 'skippedByReason'
+
+// expectSpecRunLeaving is expectSpecRun for a run that changes the directory it was staged in: the directory is held to
+// `tree`.
+public function expectSpecRunLeaving(staged StagedSpecs, ran MxCollectedOutput, exitCode Count, stdout String, stderr String, tree TreeFileArray)
+	expectRun(ran, staged: staged.dir, exitCode: exitCode, stdout: stdout, stderr: stderr, tree: tree, what: "the spec-test run over {staged.specs}")
+end 'expectSpecRunLeaving'
+
+public let RunDirectoryPrefix = ".spec-run-"
+
+public let RunDirectoryLabel = ".spec-run"
+
+public let LeftEntryPrefix = "left "
+
+public let LeftRunningAdvice = "wait for every process it starts before it ends"
+
+public let SurvivorPidFileName = "survivor.pid"
+
+// The program a case leaves running when it does not wait for it, and the name the host gives that process.
+#if os(Windows)
+	let SleeperName = "ping"
+
+	let LongSleeperArguments = ["-n", "60", "127.0.0.1"]
+
+	let BriefSleeperArguments = ["-n", "2", "127.0.0.1"]
+
+	public let SleeperImageName = "PING.EXE"
+
+	// BackgroundCommand is a command of the host's shell that starts the sleeper in the background and returns.
+	public let BackgroundShell = "cmd"
+
+	public let BackgroundCommand = ["/c", "start /b ping -n 61 127.0.0.1 >nul"]
+#else
+	let SleeperName = "sleep"
+
+	let LongSleeperArguments = ["60"]
+
+	let BriefSleeperArguments = ["0.5"]
+
+	public let SleeperImageName = "sleep"
+
+	public let BackgroundShell = "sh"
+
+	public let BackgroundCommand = ["-c", "sleep 61 >/dev/null 2>&1 &"]
+#endif
+
+public enum SleeperLife
+	brief
+	lasting
+end 'SleeperLife'
+
+// The statements of a case that start a detached process of the sleeper, which lives for a minute or, when `brief`, for a
+// moment, and name its id `pid`.
+public function startedSleeperStatements(life SleeperLife) returns StringArray
+	var statements = ["var config = Configuration.create(MxExecutable.name(\"{SleeperName}\"))"]
+	let arguments = match life 'life'
+		brief gives BriefSleeperArguments.clone()
+		lasting gives LongSleeperArguments.clone()
+	end 'life'
+	for argument in arguments 'eachArgument'
+		statements.push("config.arguments.push(\"{argument}\")")
+	end 'eachArgument'
+	statements.push("let pid = try config.runDetached() otherwise return 1")
+	return statements
+end 'startedSleeperStatements'
+
+// The statement that writes the id `pid` to `fileName` beside the specs directory, which is where `..` leads from the run's
+// directory.
+public function pidRecordedStatement(fileName String) returns String
+	return "try File.writeText(try FilePath.from(\"../{fileName}\") otherwise return 3, content: \"\{pid\}\") otherwise return 2"
+end 'pidRecordedStatement'
+
+// The statements of a case that start the sleeper as a child that shares the case's output pipes, name its id `pid` and let go of
+// it without waiting: a process that holds the case's pipes open after the case has ended.
+public function pipeHoldingSleeperStatements() returns StringArray
+	var statements = ["var arguments = StringArray.create(0)"]
+	for argument in LongSleeperArguments 'eachArgument'
+		statements.push("arguments.push(\"{argument}\")")
+	end 'eachArgument'
+	statements.push("var child = try StreamingSubprocess.spawnTraceable(MxExecutable.name(\"{SleeperName}\"), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 1")
+	statements.push("let pid = try child.processId() otherwise return 2")
+	statements.push("child.release()")
+	return statements
+end 'pipeHoldingSleeperStatements'
+
+// functionSource is a function that returns an ExitCode, with the statements, one to a line, in its body.
+public function functionSource(name String, statements StringArray) returns String
+	var source = "function {name}() returns ExitCode\n"
+	for statement in statements 'eachStatement'
+		source = "{source}{StatementIndent}{statement}\n"
+	end 'eachStatement'
+	return "{source}end '{name}'"
+end 'functionSource'
+
+// detachingCase is a case that starts the sleeper, records its id in `pidFile`, and returns without waiting for it.
+public function detachingCase(name String, directives StringArray, pidFile String) returns String
+	var statements = startedSleeperStatements(SleeperLife.lasting)
+	statements.push(pidRecordedStatement(pidFile))
+	statements.push("print(\"started\\n\")")
+	statements.push("return 0")
+	return specCase(name, directives: directives, source: mainSource(statements), blocks: [exitCodeBlock(0), stdoutBlock("started")])
+end 'detachingCase'
+
+// recordedPid is the id a case wrote to `fileName` beside the specs directory, and removes the file. A case that did not run
+// wrote none, and the run's report says why.
+public function recordedPid(staged StagedSpecs, fileName String, ran MxCollectedOutput) returns Pid
+	let path = staged.dir.join(fileName)
+	if not File.exists(path) then panic("the gate could not run — the case wrote no {path}, so it did not run to there. The run said: {ran.stdout}{ran.stderr}")
+	let spelled = fileText(path).trim().clone()
+	try File.delete(path) otherwise panic("the gate could not run — could not remove {path}.")
+	return try Pid.fromString(spelled) otherwise panic("the gate could not run — {path} holds '{spelled}', which is not a process id.")
+end 'recordedPid'
+
+// requireEnded holds a process to having ended by the time a run returned, and ends it before it says it had not.
+public function requireEnded(pid Pid, what String)
+	if not Process.isAlive(pid) then return
+	let handle = try Process.open(pid) otherwise panic("{what}: the process {pid} was still running after the run.")
+	try handle.kill() otherwise panic("{what}: the process {pid} was still running after the run, and could not be ended.")
+	panic("{what}: the process {pid} was still running after the run.")
+end 'requireEnded'
+
+// leftRunningReason is why a case that left the processes running fails, each as `<pid> <image name>`.
+public function leftRunningReason(entries StringArray) returns String
+	let noun = "process" if entries.count() == 1 else "processes"
+	return "the case left {entries.count()} {noun} running: {joined(entries, separator: ", ")}; {LeftRunningAdvice}"
+end 'leftRunningReason'
+
+// endedProcessId is the id of a process that has ended, which no run of this host can be going under.
+public function endedProcessId() returns Pid
+	#if os(Windows)
+		let ran = spawnIn(MxExecutable.name("cmd"), arguments: ["/c", "exit"], staged: Directory.currentPath(), what: "a process that ends at once")
+	#else
+		let ran = spawnIn(MxExecutable.name("true"), arguments: StringArray.create(0), staged: Directory.currentPath(), what: "a process that ends at once")
+	#endif
+	return ran.pid
+end 'endedProcessId'
+
+#if os(Windows)
+	let HolderShellName = "powershell"
+
+	let HolderAnnouncement = "holding"
+
+	// How long past the run's removal of the marker the holder lets go: inside the wait a run's removal makes for a held file.
+	let HolderReleaseAfterRemovalMs = 600
+
+	let HolderMarkerPollMs = 20
+
+	// fileHeld starts a process that holds `path` open against deletion and returns once it holds it, which is the hold point: no
+	// clock is waited on before the run starts. `releasedWhen` is the rest of its script, what it waits for before it lets go.
+	function fileHeld(path FilePath, releasedWhen String) returns StreamingSubprocess
+		let opened = "[System.IO.File]::Open('{path}', [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::Read)"
+		let script = "$ErrorActionPreference = 'Stop'; $held = {opened}; [Console]::Out.WriteLine('{HolderAnnouncement}'); [Console]::Out.Flush(); {releasedWhen}; $held.Dispose()"
+		var holder = try StreamingSubprocess.spawn(MxExecutable.name(HolderShellName), arguments: ["-NoProfile", "-Command", script]) otherwise (e) 'notStarted'
+			panic("{spawnFailureMessage("the file holder", failure: e)}")
+		end 'notStarted'
+		var announcements = serverOutput(holder, what: "the file holder")
+		let announced = try announcements.readLine() otherwise (e) 'unread'
+			panic("the gate could not run — the file holder announced nothing ({e.displayReason()}).")
+		end 'unread'
+		let said = match announced 'announced'
+			line(text) gives withoutCarriageReturns(text)
+			ended gives ""
+		end 'announced'
+		if said != HolderAnnouncement then panic("the gate could not run — the file holder announced '{said}', not '{HolderAnnouncement}', so it may not hold {path}.")
+		return holder
+	end 'fileHeld'
+
+	// fileHeldUntilReleased holds `path` until releasedFile ends the holder, which a test does after the run.
+	public function fileHeldUntilReleased(path FilePath) returns StreamingSubprocess
+		return fileHeld(path, releasedWhen: "[void][Console]::In.ReadToEnd()")
+	end 'fileHeldUntilReleased'
+
+	// fileHeldPastRemovalOf holds `path` until the run has removed `marker`, a file beside it that nothing holds, and then for a
+	// moment longer: the entry a run's removal must wait for.
+	public function fileHeldPastRemovalOf(path FilePath, marker FilePath) returns StreamingSubprocess
+		return fileHeld(path, releasedWhen: "while (Test-Path -LiteralPath '{marker}') \{ Start-Sleep -Milliseconds {HolderMarkerPollMs} \}; Start-Sleep -Milliseconds {HolderReleaseAfterRemovalMs}")
+	end 'fileHeldPastRemovalOf'
+
+	public function releasedFile(mutates holder StreamingSubprocess)
+		_ = holder.endTree()
+		holder.release()
+	end 'releasedFile'
+#endif

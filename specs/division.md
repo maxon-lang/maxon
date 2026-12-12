@@ -406,7 +406,7 @@ typealias Integer = int(i64.min to i64.max)
 ```
 
 <!-- test: divide-a-value-whose-declared-type-is-narrower-than-a-machine-word -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⚠ **A WINDOWS-LANE READING.** `return 4000000000` is E3005 on every other target —
 `ExitCode` is `int(0 to 255)` there — so those lanes cannot express this program, which is what the
 `unsupported-targets:` restriction says. It cannot be re-pinned on wasm through any other type, and the reason it

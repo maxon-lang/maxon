@@ -86,9 +86,10 @@ export type LinkTarget
 	end 'make'
 end 'LinkTarget'
 
-// LinkFollowed is what a link names, or why the walk cannot follow it.
+// LinkFollowed is what a link names, that the link is no longer there, or why the walk cannot follow it.
 union LinkFollowed
 	followed(target LinkTarget)
+	gone
 	refused(refusal Unlistable)
 end 'LinkFollowed'
 
@@ -96,23 +97,34 @@ end 'LinkFollowed'
 function followedLink(path String) returns LinkFollowed
 	let at = try FilePath.from(path) otherwise panic("project: the link {path} is not a path")
 	let named = try File.mode(at) otherwise (e) 'refused'
-		return LinkFollowed.refused(Unlistable.make(path.clone(), reason: listFailureOfInfo(e)))
+		return linkRefused(Unlistable.make(path.clone(), reason: listFailureOfInfo(e)))
 	end 'refused'
 	let physical = try at.resolvedPhysically() otherwise (e) 'refused'
-		return LinkFollowed.refused(Unlistable.make(path.clone(), reason: listFailureOfResolve(e)))
+		return linkRefused(Unlistable.make(path.clone(), reason: listFailureOfResolve(e)))
 	end 'refused'
 	return LinkFollowed.followed(LinkTarget.make(absolutePath(physical.toString()), kind: named.kind))
 end 'followedLink'
 
-// listEntries is the entries of the directory dir on disk that names admits. An entry's name is tested first, then its own kind
-// is read (File.linkMode), and only an entry that may name another place (mayNameAnotherPlace) and whose name the walk does not
-// leave out is followed. A link that cannot be followed refuses the listing at its own spelling, as a directory that cannot be
-// listed does at its: the walk would otherwise compile less than the directory holds.
+function linkRefused(consumes refusal Unlistable) returns LinkFollowed
+	if refusal.vanished() then return LinkFollowed.gone
+	return LinkFollowed.refused(refusal)
+end 'linkRefused'
+
+// listEntries is the entries of the directory dir on disk that names admits (entriesNamed).
 function listEntries(dir String, names EntryNames) returns EntriesListed
 	let dirPath = try FilePath.from(dir) otherwise panic("project: the walk's directory {dir} is not a path")
 	let listed = try Directory.list(dirPath) otherwise (e) 'refused'
 		return EntriesListed.unlistable(Unlistable.make(dir.clone(), reason: listFailureOfListing(e)))
 	end 'refused'
+	return entriesNamed(dir, listed: listed, names: names)
+end 'listEntries'
+
+// entriesNamed is the entries of the directory dir that its listing listed names and that names admits. An entry's name is
+// tested first, then its own kind is read (File.linkMode), and only an entry that may name another place (mayNameAnotherPlace)
+// and whose name the walk does not leave out is followed. A link that cannot be followed refuses the listing at its own
+// spelling, as a directory that cannot be listed does at its: the walk would otherwise compile less than the directory holds.
+// An entry that has vanished by the time its kind or its link is read is left out (Unlistable.vanished).
+function entriesNamed(dir String, listed FilePathArray, names EntryNames) returns EntriesListed
 	var entries = Entries.create(0)
 	for i in 0 upto listed.count() 'entries'
 		let name = ast.lastComponent(listed.get(i).toString()).clone()
@@ -120,7 +132,9 @@ function listEntries(dir String, names EntryNames) returns EntriesListed
 		let full = FilePath.joinedSpelling(dir, name: name)
 		let entryPath = try FilePath.from(full) otherwise panic("project: the entry {full} that Directory.list gave is not a path")
 		let own = try File.linkMode(entryPath) otherwise (e) 'refused'
-			return EntriesListed.unlistable(Unlistable.make(full.clone(), reason: listFailureOfInfo(e)))
+			let refusal = Unlistable.make(full.clone(), reason: listFailureOfInfo(e))
+			if refusal.vanished() then continue 'entries'
+			return EntriesListed.unlistable(refusal)
 		end 'refused'
 		if not mayNameAnotherPlace(own.kind) 'plain'
 			entries.push(Entry.make(name, kind: own.kind, link: Option.none))
@@ -129,11 +143,12 @@ function listEntries(dir String, names EntryNames) returns EntriesListed
 		if isLeftOutDirectoryName(name) then continue 'entries'
 		match consumes followedLink(full) 'link'
 			followed(target) then entries.push(Entry.make(name, kind: own.kind, link: Option.some(target)))
+			gone then continue 'entries'
 			refused(refusal) then return EntriesListed.unlistable(refusal)
 		end 'link'
 	end 'entries'
 	return EntriesListed.listed(entries)
-end 'listEntries'
+end 'entriesNamed'
 
 // admitted are the entries whose names names admits.
 function admitted(entries Entries, names EntryNames) returns Entries
@@ -654,6 +669,7 @@ export type DiskView
 			self.reads.links = table.successor(self.reads.links)
 			match consumes followedLink(FilePath.joinedSpelling(dir, name: entry.name)) 'link'
 				followed(target) then now.push(Entry.make(entry.name.clone(), kind: entry.kind, link: Option.some(target)))
+				gone then continue 'entries'
 				refused(refusal) then return EntriesListed.unlistable(refusal)
 			end 'link'
 		end 'entries'

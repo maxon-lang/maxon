@@ -83,41 +83,16 @@ let outsideScratchDirPrefix = "maxon-test-"
 
 let projectScratchDirPrefix = "scratch-"
 
-let leftoverEntryPrefix = "left "
-
-// leftoverPathSeparator is the separator of the entry after its variable in the report of an entry left in a scratch directory,
-// the same on every system, maxon's PortablePathSeparator.
-let leftoverPathSeparator = "/"
-
 let runningTogetherText = "these tests passed, but the process that ran them left processes running after its last test ended, and no single test left them when run alone; look for a test whose processes outlive it, and wait for every process a test starts before it ends:"
-
-let leftRunningAdvice = "wait for every process it starts before it ends"
 
 let testReportSubject = "test"
 
 let testBinaryName = "the test binary"
 
-// descendantsFramePrefix starts the line by which the executable of tests names a process it ended, and
-// descendantsFrameTokenSeparator comes before the token of the run that started it: the frame that the runtime's end of the
-// process writes too (runtime/process.maxon, framePrefix and frameTokenSeparator), maxon's.
-let descendantsFramePrefix = "@@maxon-spec@@!"
-
-let descendantsFrameTokenSeparator = "\t"
-
-let descendantsFrameTokenSeparatorInSource = "\\t"
-
 // descendantTokenOption names the option by which the executable of tests is given the token its frames carry.
 let descendantTokenOption = "descendant-token"
 
-// armedDescendantsMark starts the value of trackDescendantsVariable that arms a process's tracking of its descendants; the
-// rest is the token.
-let armedDescendantsMark = "A"
-
 let noDescendantTokenText = "the harness passed no --descendant-token, so a process left running could not be reported in a form the harness trusts"
-
-let hashTierAes = "aes"
-
-let hashTierSoftware = "software"
 
 let passMark = "✓"
 
@@ -1061,7 +1036,7 @@ end 'writeStagedFile'
 function stageTests(subject TestSubject, groups TestGroups, staged String, flags TestFlags, mutates errs diag.ErrorList) returns Option with String
 	let stagedPath = try FilePath.from(staged) otherwise return Option.some("could not create the staging directory {staged}")
 	try Directory.createAll(stagedPath) otherwise return Option.some("could not create the staging directory {staged}")
-	let stuck = Directory.removeContents(stagedPath, waitForBusy: WaitDeadline.within(project.afterRunWaitMs))
+	let stuck = Directory.removeContents(stagedPath, waitForBusy: Directory.afterRunWait)
 	if stuck.count() > 0 'stuck'
 		var names = ast.StringList.create(0)
 		for entry in stuck 'each'
@@ -1315,11 +1290,11 @@ type RunScratch
 	// prepare makes the run's scratch directories, empty, after removing those that runs which have ended left.
 	static function prepare(buildDirectory String) returns RunScratch
 		let inProject = (try FilePath.from(buildDirectory) otherwise panic("test: the build directory {buildDirectory} is not a path")).anchoredAt(Directory.currentPath())
-		removeEndedScratchIn(inProject, prefix: projectScratchDirPrefix)
+		removeEndedScratchIn(inProject, prefix: projectScratchDirPrefix, command: commandline.testCommandName)
 		let area = try Directory.temporary() otherwise 'refused'
 			return RunScratch{outside: "", inside: "", problem: ast.noTemporaryDirectoryProblem()}
 		end 'refused'
-		removeEndedScratchIn(area, prefix: outsideScratchDirPrefix)
+		removeEndedScratchIn(area, prefix: outsideScratchDirPrefix, command: commandline.testCommandName)
 		var outside as String
 		var inside as String
 		let problem = freshPair(area.join(scratch.ownName(outsideScratchDirPrefix)), insideDir: inProject.join(scratch.ownName(projectScratchDirPrefix)), outside: outside, inside: inside)
@@ -1331,8 +1306,8 @@ type RunScratch
 	function end()
 		if problem != "" then return
 		var ignored = ast.StringList.create(0)
-		discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, left: ignored)
-		discardScratchDirectory(FilePath.init(inside), label: TestScratch.insideProjectVariable, left: ignored)
+		_ = discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, command: commandline.testCommandName, left: ignored)
+		_ = discardScratchDirectory(FilePath.init(inside), label: TestScratch.insideProjectVariable, command: commandline.testCommandName, left: ignored)
 	end 'end'
 end 'RunScratch'
 
@@ -1347,51 +1322,10 @@ function freshPair(outsideDir FilePath, insideDir FilePath, sets outside String,
 	let insideProblem = scratch.fresh(insideDir, made: inside)
 	if insideProblem.isSome() 'noProjectScratch'
 		var ignored = ast.StringList.create(0)
-		discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, left: ignored)
+		_ = discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, command: commandline.testCommandName, left: ignored)
 	end 'noProjectScratch'
 	return insideProblem
 end 'freshPair'
-
-// discardScratchDirectory adds what is left in the directory to left, a line each, and removes it, saying what it could not.
-function discardScratchDirectory(directory FilePath, label String, mutates left ast.StringList)
-	for leftover in leftoversIn(directory, label: label) 'leftovers'
-		left.push(leftover.clone())
-	end 'leftovers'
-	for stuck in project.removeAfterRun(directory) 'stuck'
-		printError("{commandline.testCommandName}: could not remove {stuck.toString()}, in a test's scratch directory\n")
-	end 'stuck'
-end 'discardScratchDirectory'
-
-// leftoversIn are the entries of the directory, sorted by name, each `left <label>/<name>`, maxon's; a directory that is not
-// there has none, and one that cannot be listed says so.
-function leftoversIn(directory FilePath, label String) returns ast.StringList
-	var lines = ast.StringList.create(0)
-	let entries = try Directory.list(directory) otherwise (e) 'unlistable'
-		match e 'why'
-			notFound then return lines
-			accessDenied then lines.push("could not list {directory.toString()}: access was denied")
-			listFailed then lines.push("could not list {directory.toString()}: the operating system failed the listing")
-		end 'why'
-		return lines
-	end 'unlistable'
-	var names = ast.StringList.create(0)
-	for entry in entries 'entries'
-		names.push(entry.filename())
-	end 'entries'
-	names.sort()
-	for name in names 'names'
-		lines.push("{leftoverEntryPrefix}{label}{leftoverPathSeparator}{name}")
-	end 'names'
-	return lines
-end 'leftoversIn'
-
-// removeEndedScratchIn removes the scratch directories of prefix in parent that runs which have ended left, saying what it
-// could not.
-function removeEndedScratchIn(parent FilePath, prefix String)
-	for problem in scratch.removeEndedIn(parent, prefix: prefix) 'problems'
-		printError("{commandline.testCommandName}: {problem}\n")
-	end 'problems'
-end 'removeEndedScratchIn'
 
 function scratchLeftoverReport(headline String, leftovers ast.StringList) returns String
 	var report = headline.clone()
@@ -1400,25 +1334,6 @@ function scratchLeftoverReport(headline String, leftovers ast.StringList) return
 	end 'entries'
 	return report
 end 'scratchLeftoverReport'
-
-// HashPins are the hash seed and tier of a run, which every process of it is given and each failure names, maxon's: the seed
-// that MAXON_HASH_SEED pins or one drawn for the run, and the tier that MAXON_HASH_TIER names or the best the host runs.
-type HashPins
-	var seed as String
-	var tier as String
-
-	static function forRun() returns HashPins
-		var seed = try Process.environmentVariable(interp.hashSeedVariable) otherwise ""
-		if seed == "" then seed = Hex.encode(HashSeed.random().toBytes())
-		var tier = try Process.environmentVariable(interp.hashTierVariable) otherwise ""
-		if tier == "" then tier = hashTierAes if aesHardwareAvailable() else hashTierSoftware
-		return HashPins{seed: seed, tier: tier}
-	end 'forRun'
-
-	function reportLine() returns String
-		return "{interp.hashSeedVariable}={seed} {interp.hashTierVariable}={tier}"
-	end 'reportLine'
-end 'HashPins'
 
 // launchTests starts the executable of tests once for the tests at indices, maxon's launchSelected: with the selection, the
 // token its frames carry, the hash pins, and the variable that arms the tracking of its descendants with that token, so that
@@ -1430,15 +1345,15 @@ function launchTests(plan LaunchPlan, indices Indices) returns Launch
 		select = "{select}{index}{testSelectBracket}"
 	end 'each'
 	let serial = await (try plan.board.clone().launchSerial() otherwise panic("test: the board ended before the run"))
-	let token = "{trackingTokenOwner()}{serial}"
+	let token = trackingToken(serial)
 	if plan.scratch.problem != "" then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{plan.scratch.problem}")
 	var outside as String
 	var inside as String
 	let problem = freshPair(FilePath.init(plan.scratch.outside).join("{serial}"), insideDir: FilePath.init(plan.scratch.inside).join("{serial}"), outside: outside, inside: inside)
 	if problem.isSome() then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{problem.unwrap()}")
 	var launch = runLaunch(plan, select: select, token: token, outside: outside, inside: inside)
-	discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, left: launch.leftovers)
-	discardScratchDirectory(FilePath.init(inside), label: TestScratch.insideProjectVariable, left: launch.leftovers)
+	_ = discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, command: commandline.testCommandName, left: launch.leftovers)
+	_ = discardScratchDirectory(FilePath.init(inside), label: TestScratch.insideProjectVariable, command: commandline.testCommandName, left: launch.leftovers)
 	return launch
 end 'launchTests'
 
@@ -1448,10 +1363,7 @@ function runLaunch(plan LaunchPlan, select String, token String, outside String,
 	var arguments = StringArray.create(0)
 	arguments.push("--{testSelectOption}={select}")
 	arguments.push("--{descendantTokenOption}={token}")
-	var overrides = EnvMap.create()
-	overrides.upsert(interp.hashSeedVariable.clone(), value: plan.pins.seed.clone())
-	overrides.upsert(interp.hashTierVariable.clone(), value: plan.pins.tier.clone())
-	overrides.upsert(trackDescendantsVariable.clone(), value: "{armedDescendantsMark}{token}")
+	var overrides = launchOverrides(plan.pins, token: token)
 	overrides.upsert(TestScratch.outsideCheckoutVariable.clone(), value: outside.clone())
 	overrides.upsert(TestScratch.insideProjectVariable.clone(), value: inside.clone())
 	overrides.upsert(TestCompiler.variable.clone(), value: checkout.runningImage().toString())
@@ -1581,46 +1493,6 @@ type StreamWalk
 		end 'stray'
 	end 'line'
 end 'StreamWalk'
-
-// withoutOwnFrames is a line of the executable's standard error without the frames of this run that it holds, maxon's
-// StderrAudit: each such frame names a process left running, which is pushed to frames. A frame that carries no token, or another
-// run's, is a child's standard error that a test echoed, and stays output.
-function withoutOwnFrames(text String, mutates frames ast.StringList) returns String
-	let pieces = text.split(descendantsFramePrefix)
-	var kept = ""
-	var first = true
-	for piece in pieces 'pieces'
-		if first 'beforeTheFirstFrame'
-			kept = piece.clone()
-			first = false
-			continue 'pieces'
-		end 'beforeTheFirstFrame'
-		let at = findText(piece, needle: descendantsFrameTokenSeparator)
-		if not at.isSome() 'noToken'
-			kept = "{kept}{descendantsFramePrefix}{piece}"
-			continue 'pieces'
-		end 'noToken'
-		let cut = at.unwrap()
-		let token = piece.sliceBytes(table.successor(cut), endPos: piece.byteLength()).trim()
-		if not token.startsWith(trackingTokenOwner()) 'someoneElses'
-			kept = "{kept}{descendantsFramePrefix}{piece}"
-			continue 'pieces'
-		end 'someoneElses'
-		frames.push(piece.sliceBytes(0, endPos: cut).trim().clone())
-	end 'pieces'
-	return kept
-end 'withoutOwnFrames'
-
-// trackingTokenOwner starts every token of this run's launches: a frame whose token starts with it is this run's.
-function trackingTokenOwner() returns String
-	return "{Process.id()}-"
-end 'trackingTokenOwner'
-
-// leftRunningReport says what processes the subject left running, maxon's.
-function leftRunningReport(subject String, entries ast.StringList) returns String
-	let noun = "process" if entries.count() == 1 else "processes"
-	return "the {subject} left {entries.count()} {noun} running: {entries.joined(separator: ", ")}; {leftRunningAdvice}"
-end 'leftRunningReport'
 
 function walkStream(stderr String) returns StreamWalk
 	var walk = StreamWalk.new()
@@ -1844,10 +1716,7 @@ end 'entriesLeftAlone'
 
 function leftWhenRunAlone(launch Launch) returns Option with ProcessFault
 	if launch.exitCode != everySelectedTestPassedExit as Count then return Option.none
-	var frames = ast.StringList.create(0)
-	for line in launch.stderr.split("\n") 'lines'
-		_ = withoutOwnFrames(line, frames: frames)
-	end 'lines'
+	let frames = framesTakenOut(launch.stderr).left.clone()
 	if frames.count() == 0 then return Option.none
 	return Option.some(ProcessFault.leftProcesses(frames))
 end 'leftWhenRunAlone'

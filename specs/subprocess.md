@@ -64,7 +64,6 @@ streams at once — plus the streaming handle, the async spawn, and the
 byte-transparency of both capture paths.
 
 <!-- test: subprocess-run-collect -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
@@ -103,7 +102,6 @@ end 'main'
 ```
 
 <!-- test: subprocess-run-path -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
@@ -132,7 +130,6 @@ end 'main'
 ```
 
 <!-- test: subprocess-cwd -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 function main() returns ExitCode
 	let cwd = Directory.currentPath()
@@ -166,7 +163,6 @@ end 'main'
 ```
 
 <!-- test: subprocess-stdin-bytes -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 function main() returns ExitCode
 	// `findstr .` (Windows) / `grep .` (POSIX) echoes any line containing at
@@ -199,7 +195,6 @@ end 'main'
 ```
 
 <!-- test: subprocess-streaming-roundtrip -->
-<!-- unsupported-targets: wasm32-wasi -->
 `StreamingSubprocess` keeps the child's pipes open and drives stdio
 by hand, line by line. We spawn a line-echo child (`findstr "x*"` on
 Windows / `/bin/cat` on POSIX — both copy every stdin line straight
@@ -273,7 +268,6 @@ gamma
 ```
 
 <!-- test: subprocess-streaming-a-blank-line-is-not-the-end-of-the-stream -->
-<!-- unsupported-targets: wasm32-wasi -->
 A child's own BLANK line and the end of its stream are different answers, and `readLine` gives
 them differently: the blank line is `LineOrEnd.line("")`, and the end of the stream is `LineOrEnd.ended`.
 The line-echo child of the case above is handed `alpha`, an empty line and `gamma`; the three come back as
@@ -324,7 +318,6 @@ then: ended
 ```
 
 <!-- test: subprocess-streaming-a-direct-write-is-refused-while-a-payload-is-queued -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- tier: stdlib -->
 A payload queued for a child's stdin is pushed in chunks through a write end that is not allowed to block, so a
 direct `writeStdin` while it is pending would interleave with it and could meet a full pipe it cannot wait on. The
@@ -366,7 +359,6 @@ I/O failed: a payload is already queued for the child's stdin
 ```
 
 <!-- test: subprocess-streaming-a-second-queued-payload-is-refused-while-the-first-is-pending -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- tier: stdlib -->
 A queued payload is copied into a buffer the handle owns, with a cursor and a count, so a second `queueStdin`
 while the first is pending would replace what has not been pushed. It is refused the same way a direct write
@@ -407,7 +399,6 @@ I/O failed: a payload is already queued for the child's stdin
 ```
 
 <!-- test: subprocess-streaming-an-empty-queued-payload-still-refuses-a-direct-write -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- tier: stdlib -->
 An empty payload is still a queued payload: it is pushed, spends no bytes and closes stdin, so until then a direct
 `writeStdin` would interleave with the push. The write is refused the way it is for a payload with bytes.
@@ -447,7 +438,6 @@ I/O failed: a payload is already queued for the child's stdin
 ```
 
 <!-- test: subprocess-streaming-spawn-from-green-thread -->
-<!-- unsupported-targets: wasm32-wasi -->
 The case above spawns from `main`, i.e. from the OS thread's own stack. This
 one spawns the identical child from inside an `async` body, i.e. from a GREEN
 THREAD — and that is a genuinely different code path, not a restatement.
@@ -515,7 +505,6 @@ step=0
 ```
 
 <!-- test: subprocess-timeout-kill -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 function main() returns ExitCode
 	// `ping 127.0.0.1 -n 30` (Windows) / `sleep 30` (POSIX) waits ~30 seconds;
@@ -560,7 +549,6 @@ end 'main'
 
 <!-- test: subprocess-timeout-carries-the-partial-output -->
 <!-- manual: runs 2.2 s: a deadline of seconds on a child that writes and then sleeps, which is waiting -->
-<!-- unsupported-targets: wasm32-wasi -->
 ⭐⭐ **A DEADLINE DOES NOT DESTROY WHAT THE CHILD ALREADY SAID.** The runtime hands back the bytes it
 collected before the kill exactly as it does on a clean exit, so `SubprocessError.timeout` carries them:
 `timeout(elapsedMs, stdout, stderr)`. Without that payload the collected buffers would be decoded and then
@@ -616,7 +604,6 @@ end 'main'
 
 <!-- test: subprocess-a-deadline-ends-the-grandchild-the-child-started -->
 <!-- manual: runs 6.1 s alone on x64 Windows: a deadline of seconds on a child whose grandchild outlives it, which is waiting -->
-<!-- unsupported-targets: wasm32-wasi -->
 ⭐⭐ **A DEADLINE ENDS THE CHILD'S WHOLE PROCESS TREE, A GRANDCHILD THAT LEADS ITS OWN PROCESS GROUP
 INCLUDED.** On Linux and macOS every Maxon program leads a process group
 of its own, so a child that is itself a Maxon program starts its grandchild outside the group the child leads. A kill that reaches only the child's group leaves that grandchild running,
@@ -735,7 +722,6 @@ deadline: timed out true, grandchild ended true
 ```
 
 <!-- test: subprocess-endtree-ends-the-grandchild-the-child-started -->
-<!-- unsupported-targets: wasm32-wasi -->
 **`endTree()` ENDS THE CHILD'S WHOLE PROCESS TREE AT ONCE, THE KILL A DEADLINE SENDS WITHOUT WAITING FOR ONE.**
 The case runs itself three ways. The child starts a grandchild that sleeps far past the case, prints the
 grandchild's process id and waits for it. The parent reads the id, calls `endTree()` on the still-running child, and
@@ -833,7 +819,7 @@ tree ended true, child exited true, grandchild ended true
 
 <!-- test: subprocess-a-deadline-ends-the-sleep-the-shell-was-forking -->
 <!-- process: own -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A deadline can fall while the child's shell is forking its `sleep`. The case runs a hundred shells, each
 under a deadline of a different number of milliseconds so that the kill lands at every stage of the shell's
 start, and after each deadline asks for the live descendants of the program: the shell and the `sleep` it
@@ -875,7 +861,7 @@ armed=0 laps=100 timedOut=100 leaked=0
 <!-- test: subprocess-a-tree-end-stops-a-shell-waiting-on-its-sleep-before-it-ends-the-sleep -->
 <!-- manual: runs 3.3 s on a quiet machine of twelve processors, 8.0 s under WSL and 12 to 18 s on CI's loaded ones, past the ten seconds a test's executable has: it ends the process trees of two hundred shells while busy shells keep every core taken, which is waiting -->
 <!-- process: own -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A shell that has forked its `sleep` and waits on it runs its next command the moment that `sleep` dies,
 unless the tree end has stopped the shell first. The case ends the tree of two hundred such shells at every
 stage of their start, while busy shells keep every core taken. A shell whose next command records that it
@@ -947,7 +933,7 @@ armed=0 laps=200 ended=200 ranOn=0 leaked=0
 <!-- test: subprocess-the-tree-end-awaits-a-process-the-shell-left-in-its-group -->
 <!-- manual: runs past the ten seconds a test's executable has under WSL (it was ended at the deadline): fifty laps that each end a tree and wait for the sleep a shell left in its group, which is waiting -->
 <!-- process: own -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A shell that backgrounds a `sleep` and exits leaves it in the group the shell led, with no live parent. The
 tree end finds it through the group and awaits its end as it does a child's, so asking for the program's
 live descendants right after each tree end finds none.
@@ -996,7 +982,7 @@ armed=0 laps=50 endedCleanly=50 leaked=0
 
 <!-- test: subprocess-the-tree-end-of-a-reaped-child-awaits-what-its-group-left -->
 <!-- process: own -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 `the-tree-end-awaits-a-process-the-shell-left-in-its-group`'s subject with the shell already reaped. Its
 pid is no longer a process, but the group it led still holds the backgrounded `sleep`, so the tree end
 finds that `sleep` through the group and awaits its end, and asking for the program's live descendants
@@ -1044,7 +1030,7 @@ armed=0 laps=50 endedCleanly=50 leaked=0
 
 <!-- test: subprocess-the-tree-end-of-a-reaped-child-ends-the-group-members-own-group-children -->
 <!-- process: own -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 `the-tree-end-of-a-reaped-child-awaits-what-its-group-left`'s subject with a member of the reaped shell's group
 that has started a child of its own. Every Maxon child leads a process group of its own, so that child is in
 no group the shell led, but it belongs to the session and descends from the member. The tree end ends it
@@ -1110,7 +1096,6 @@ armed=0 ready=ready endedCleanly=true leaked=0
 ```
 
 <!-- test: subprocess-a-deadline-ends-the-process-the-child-started-detached -->
-<!-- unsupported-targets: wasm32-wasi -->
 **A DEADLINE ENDS THE PROCESS THE CHILD STARTED DETACHED.** Detaching is stated at the spawn, with `runDetached()`. A
 process that a run's child starts detached belongs to the run's tree: on Windows it leaves the job that holds the child
 but stays in the run's outer job, which nothing leaves, and whose members are the tree; on Linux the run's reaper holds
@@ -1210,7 +1195,6 @@ timed out true, detached grandchild ended with the child's tree true
 ```
 
 <!-- test: subprocess-a-detached-launch-of-a-directory-is-access-denied-not-a-job-refusal -->
-<!-- unsupported-targets: wasm32-wasi -->
 A detached launch whose executable is a directory is refused by the operating system as access denied, and
 `runDetached()` throws `spawnFailed` with that refusal as its reason. Only a job that does not allow breakaway
 throws `detachRefused`; a launch the operating system itself refuses never does.
@@ -1304,7 +1288,6 @@ osError 5
 ```
 
 <!-- test: subprocess-run-bare-name-found-on-path -->
-<!-- unsupported-targets: wasm32-wasi -->
 ⭐⭐ **A BARE NAME IS FOUND THROUGH `PATH` ON EVERY LANE.** Every other case here spawns a POSIX tool by
 absolute path (`/bin/echo`), so this is the case that sees a Windows-only resolver: on Linux one would
 read the whole `:`-separated `PATH` as one directory, miss, and hand a bare name to `execve`, which never
@@ -1334,7 +1317,7 @@ end 'main'
 ```
 
 <!-- test: subprocess-bare-name-is-never-found-in-the-working-directory -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 ⛔ **A BARE NAME MUST NOT RESOLVE AGAINST THE WORKING DIRECTORY ON POSIX.** Trying the name
 "exactly as given" first is correct on Windows, where the current directory is part of the search, and a
 hole on POSIX, where it lets a file in the working directory shadow the real tool: an executable
@@ -1373,7 +1356,7 @@ end 'main'
 ```
 
 <!-- test: subprocess-environment-names-fold-case-on-windows -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **ON WINDOWS AN OVERRIDE REPLACES THE INHERITED VARIABLE UNDER ANY SPELLING.** Windows reads an
 environment variable name without regard to case, so `MAXON_SPEC_ENV_FOLD` and `Maxon_Spec_Env_Fold` are
 one variable. `Environment.inheritUpdating` compares an override's name with each inherited name the same
@@ -1439,7 +1422,7 @@ spawn failed: two names in the environment are the variable 'maxon_spec_env_fold
 ```
 
 <!-- test: subprocess-pathext-shim-a-name-with-no-extension-is-tried-only-with-pathext -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **ON WINDOWS A NAME WITH NO EXTENSION IS TRIED ONLY WITH EACH `PATHEXT` EXTENSION.** Windows never runs
 an extensionless file by name: `CreateProcessW` appends `.exe` to a name that has no extension, and `cmd`'s
 search tries only the `PATHEXT` extensions. Tools such as `npm`, `npx` and `yarn` install an extensionless
@@ -1507,7 +1490,7 @@ name with another extension: executable not found: maxon-spec-pathext-shim.bat
 <!-- test: subprocess-a-bare-name-is-searched-in-createprocess-order-on-windows -->
 <!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐⭐ **ON WINDOWS A BARE NAME IS SEARCHED IN `CreateProcessW`'s ORDER, AND THE ANSWER IS AN ABSOLUTE PATH TO
 THE FILE THAT RUNS.** `CreateProcessW` looks for a name with no path in the directory the application
 loaded from, then the working directory, the 32-bit system directory, the 16-bit system directory
@@ -1668,7 +1651,6 @@ rooted: executable not found: \maxon-spec-order-rooted
 ```
 
 <!-- test: subprocess-not-found -->
-<!-- unsupported-targets: wasm32-wasi -->
 ⭐ **A MISSING BINARY IS `executableNotFound` ON EVERY OS.** POSIX's spawn searches nothing, so a bare name
 the `PATH` walk misses is known not to exist before any spawn. Windows cannot know that from the walk —
 `CreateProcessW` searches further — so it learns it from the OS error code the spawn leaves behind
@@ -1703,7 +1685,6 @@ end 'main'
 ```
 
 <!-- test: subprocess-a-path-to-a-missing-file-is-not-found -->
-<!-- unsupported-targets: wasm32-wasi -->
 ⭐ **`Executable.path` NAMING A FILE THAT DOES NOT EXIST IS `executableNotFound` TOO.** No search is
 involved — the path is taken as given — so the only evidence is the spawn's own failure, and the answer
 must not depend on which road reached it. The path is absolute, under the working directory, so no
@@ -1739,7 +1720,6 @@ end 'main'
 ```
 
 <!-- test: subprocess-a-spawn-of-an-executable-open-for-writing-follows-the-operating-systems-answer -->
-<!-- unsupported-targets: wasm32-wasi -->
 A spawn reports what the operating system answers for an executable that is still open for writing. Windows
 and Linux refuse to start it, and the spawn throws `busy`; macOS starts it, and the spawn runs the child. The
 program prints `as the operating system answers` when the spawn did what its OS does, and the outcome it
@@ -1805,7 +1785,6 @@ as the operating system answers
 ```
 
 <!-- test: subprocess-a-missing-redirect-file-is-spawn-failed -->
-<!-- unsupported-targets: wasm32-wasi -->
 ⭐ **A STANDARD STREAM THAT CANNOT BE OPENED IS `spawnFailed`, NOT `executableNotFound`, ON EVERY OS.** The
 spawn opens a `file` redirect before it launches anything, and a missing file fails with the same
 file-not-found code a missing executable does, so only the runtime can say which step failed. The
@@ -1863,7 +1842,6 @@ control=ran stdin=spawnFailed stdout=spawnFailed
 ```
 
 <!-- test: subprocess-a-relative-executable-resolves-against-the-working-directory -->
-<!-- unsupported-targets: wasm32-wasi -->
 ⭐ **A RELATIVE `Executable.path` IS RELATIVE TO THE CHILD'S `workingDirectory` ON EVERY OS.** Hosts
 disagree on whether a launch path is read before or after the child enters its directory —
 `CreateProcessW` and macOS 15's `posix_spawn` read it first, against the PARENT's directory — so the
@@ -1948,7 +1926,6 @@ name parent-cwd-only=executableNotFound name child-cwd-only=ran name relative-di
 ```
 
 <!-- test: subprocess-a-missing-working-directory-is-spawn-failed -->
-<!-- unsupported-targets: wasm32-wasi -->
 ⭐ **A `workingDirectory` THAT DOES NOT EXIST IS `spawnFailed` ON EVERY OS, AND THE CHILD NEVER RUNS.** It
 fails with a not-found code on POSIX, so it too is a step only the runtime can tell apart from the launch.
 The executable is one every lane finds, so `executableNotFound` would be a wrong answer about it.
@@ -1991,7 +1968,6 @@ spawnFailed
 ```
 
 <!-- test: subprocess-an-empty-working-directory-is-spawn-failed-and-names-the-inherit-case -->
-<!-- unsupported-targets: wasm32-wasi -->
 An empty path names no directory, so `WorkingDirectory.at` of one is refused as `spawnFailed` before the spawn, and the
 message names `WorkingDirectory.inherit`, the way to start the child in the parent's working directory.
 ```maxon
@@ -2018,7 +1994,6 @@ spawnFailed names inherit true
 ```
 
 <!-- test: subprocess-exit-code -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
@@ -2054,7 +2029,7 @@ end 'main'
 ```
 
 <!-- test: subprocess-a-child-a-signal-killed-is-signalled -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A child that a signal ends is reported as `signalled` with the signal's number, never as `exited` with
 `128 + signal`: the shell below kills itself with SIGKILL, so the status is `signalled 9`. A runtime that
 reported only exit codes answers `exited 137` here.
@@ -2081,7 +2056,6 @@ signalled 9
 ```
 
 <!-- test: subprocess-streaming-poll-termination-reports-how-the-child-ended -->
-<!-- unsupported-targets: wasm32-wasi -->
 `pollTermination()` answers how a streaming child ended once it has: on Windows the child exits 42 and is
 `exited 42`; on a POSIX host the shell kills itself with SIGKILL and is `signalled 9`, where `pollExit()`
 can only say `exited 137`.
@@ -2135,7 +2109,6 @@ ended as expected
 ```
 
 <!-- test: subprocess-stderr-collect -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 function main() returns ExitCode
 	// `echo err 1>&2` writes "err" to stderr only (shell redirection works the
@@ -2171,7 +2144,6 @@ end 'main'
 ```
 
 <!-- test: subprocess-collect-exceeds-pipe-buffer -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 function main() returns ExitCode
 	// A child writing FAR more than one OS pipe buffer (65,536 bytes on macOS,
@@ -2222,7 +2194,6 @@ end 'main'
 ```
 
 <!-- test: subprocess-process-execute -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
@@ -2249,7 +2220,6 @@ end 'main'
 
 <!-- test: subprocess-async-await -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-<!-- unsupported-targets: wasm32-wasi -->
 Async round-trip: spawn `cmd /c echo hello` as a green thread via
 `async Subprocess.run(...)` and consume the result through `try await`.
 The fact that this compiles proves the function passes the async-yield
@@ -2291,7 +2261,6 @@ end 'main'
 
 <!-- test: subprocess-async-multi -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-<!-- unsupported-targets: wasm32-wasi -->
 Spawn four `async Subprocess.run(...)` calls back-to-back, store the
 promises in an array, then drain them in order. Each child is a
 trivial `cmd /c echo` so the test stays well under the harness's
@@ -2353,7 +2322,6 @@ end 'main'
 
 <!-- test: subprocess-async-parallel -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-<!-- unsupported-targets: wasm32-wasi -->
 Spawn four `async Subprocess.run(...)` calls that each sleep ~1 second
 (`ping 127.0.0.1 -n 2` does one ping immediately, waits ~1s, then a
 second ping for ~1050ms total). With the local-queue length crossing
@@ -2441,7 +2409,6 @@ end 'main'
 ```
 
 <!-- test: subprocess-collected-output-keeps-an-embedded-nul -->
-<!-- unsupported-targets: wasm32-wasi -->
 **A CHILD'S OUTPUT IS BYTES, AND A ZERO BYTE IS ONE OF THEM.** Every reader in this API answers a
 `String` built over a `__ManagedMemory`, and that record carries an explicit length — so the byte
 `0x00` is ordinary content in the middle of a capture, not a terminator. A compiler that recovered
@@ -2511,7 +2478,6 @@ stderr len=3 [119 0 120]
 ```
 
 <!-- test: subprocess-streaming-readers-keep-an-embedded-nul -->
-<!-- unsupported-targets: wasm32-wasi -->
 `subprocess-collected-output-keeps-an-embedded-nul`'s subject on the STREAMING path, where the three
 reads are separate code and could each lose the byte on their own. All three are exercised against
 one child, because they are three different questions about the same stream:
@@ -2609,7 +2575,6 @@ errline len=4 [119 0 120 121]
 ```
 
 <!-- test: subprocess-an-argument-holding-a-nul-is-refused-before-the-spawn -->
-<!-- unsupported-targets: wasm32-wasi -->
 An argument holding a NUL cannot reach a child intact on any OS, so the spawn is refused as `spawnFailed`
 before anything starts, and the child never runs. The child is this case's own executable, which prints
 every argument it was given, so a spawn that went ahead shows exactly how the argument list arrived.
@@ -2651,7 +2616,6 @@ refused spawnFailed
 ```
 
 <!-- test: subprocess-an-environment-entry-holding-a-nul-is-refused-before-the-spawn -->
-<!-- unsupported-targets: wasm32-wasi -->
 An environment variable whose name or value holds a NUL cannot reach a child intact on any OS, so the spawn
 is refused as `spawnFailed` before anything starts, for every arm that hands the child variables of its own.
 ```maxon
@@ -2702,7 +2666,6 @@ custom: refused spawnFailed
 ```
 
 <!-- test: subprocess-a-working-directory-holding-a-nul-is-refused-before-the-spawn -->
-<!-- unsupported-targets: wasm32-wasi -->
 A working directory holding a NUL names no directory, never the one named by the bytes before the NUL — so
 the spawn is refused as `spawnFailed` and the child never runs, even when that prefix is a directory that
 exists.
@@ -2736,7 +2699,6 @@ refused spawnFailed
 ```
 
 <!-- test: subprocess-a-program-path-holding-a-nul-is-refused-before-the-spawn -->
-<!-- unsupported-targets: wasm32-wasi -->
 A program path holding a NUL names no program, never the one named by the bytes before the NUL — so the
 spawn is refused as `spawnFailed` and nothing runs, even when that prefix is this case's own executable.
 ```maxon
@@ -2766,7 +2728,6 @@ refused spawnFailed
 ```
 
 <!-- test: subprocess-a-redirect-file-path-holding-a-nul-is-refused-before-the-spawn -->
-<!-- unsupported-targets: wasm32-wasi -->
 A redirect file whose path holds a NUL names no file, never the one named by the bytes before the NUL — so
 a spawn that reads stdin from one, or writes stdout or stderr to one, is refused as `spawnFailed` and the
 child never runs. The prefix is a file that exists, and it is neither read from nor written to.
@@ -2821,7 +2782,6 @@ prefix holds x
 
 <!-- test: subprocess-stdin-bytes-holding-a-nul-reach-the-child-whole -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
-<!-- unsupported-targets: wasm32-wasi -->
 A stdin payload is bytes, and a zero byte is one of them: every door that feeds a child's stdin delivers a
 payload holding a NUL whole, never cut at the NUL. The child is this case's own executable, which reads its
 stdin to the end and prints the count and the value of every byte it received.
@@ -2882,7 +2842,7 @@ streamed: 4 bytes [97 0 98 10]
 
 <!-- test: subprocess-a-spawn-whose-pipes-cannot-be-made-fails-instead-of-panicking -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A spawn whose stdin or stdout pipe cannot be made fails as `spawnFailed`, and nothing panics. The case runs
 itself under `/bin/sh` with `ulimit -n` lowered, and that child opens its own executable until the open
 fails, so every descriptor the process may hold is in use; then it spawns once feeding stdin and once
@@ -2956,7 +2916,7 @@ child exit 0
 
 <!-- test: subprocess-a-stdin-pipe-that-cannot-be-created-reports-the-creations-own-error -->
 <!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 <!-- process: own -->
 A spawn whose stdin pipe cannot be created fails with the error the creation itself reported, not one from a
 later call made on the handle that was never created. A Windows pipe is named `mx` followed by sixteen digits
@@ -3005,7 +2965,7 @@ fed: refused spawn failed: os error 231
 ```
 
 <!-- test: subprocess-a-program-started-with-its-stdin-closed-reads-and-hands-on-the-null-device -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A program started with its standard input closed reads its standard input as the null device, and a child that
 inherits it does too. Such a program's first new descriptor is 0, so unless the runtime reopens a closed standard
 descriptor on the null device at start-up, whatever it opens first — the poller, or the first pipe of a spawn —
@@ -3070,7 +3030,6 @@ child exit 0
 ```
 
 <!-- test: subprocess-a-child-that-writes-before-it-reads-gets-its-whole-stdin -->
-<!-- unsupported-targets: wasm32-wasi -->
 A collected run feeds a child's stdin and drains its stdout together, so a child that writes more than a pipe
 holds before it reads anything still receives its whole input. The child is this case's own executable: it
 writes one mebibyte to stdout, then reads its stdin to the end and reports the count on stderr. The payload is
@@ -3146,7 +3105,7 @@ child read 262144 bytes
 
 <!-- test: subprocess-a-child-inherits-no-other-spawns-pipe-ends -->
 <!-- manual: runs 2.2 s alone on x64 Windows: it waits for a child that sleeps for seconds, which is waiting -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A child inherits only the three standard handles its own spawn gives it, never the pipe ends another spawn is
 setting up at the same moment. A service starts thirty detached `ping` children back to back, each living about
 two seconds, while `main` collects `cmd /c echo hi` thirty times. A collected child's stdout ends when the last
@@ -3260,7 +3219,6 @@ end 'main'
 pings=30 collects=30 answered=30 slow=0 running=0
 ```
 <!-- test: subprocess-take-stdout-moves-the-stdout-side-out-of-the-child -->
-<!-- unsupported-targets: wasm32-wasi -->
 `takeStdout` hands the child's stdout side to a `ChildOutputReader` that reads while the child keeps its stdin and its lifetime. The side is handed out once: a second `takeStdout` throws `SubprocessError.ioFailed`, and the reader taken first goes on reading.
 ```maxon
 function textOf(read LineOrEnd) returns String
@@ -3324,7 +3282,6 @@ alpha beta
 
 <!-- test: subprocess-a-reader-moved-into-a-coroutine-drains-to-the-end-before-the-child-is-released -->
 <!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-<!-- unsupported-targets: wasm32-wasi -->
 A coroutine drains a taken reader, moved into it through an `isolated` parameter, to the end of the stream; the child is waited for and released once the drain has been awaited, on the error path and the plain path alike. The lines are written and the child's stdin closed before the coroutine starts, so every read the coroutine makes has its answer on the way.
 ```maxon
 typealias Lines = int(0 to 1000)
@@ -3377,7 +3334,6 @@ end 'main'
 
 <!-- test: subprocess-a-taken-reader-handed-to-a-coroutine-leaves-its-promise-storable -->
 <!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-<!-- unsupported-targets: wasm32-wasi -->
 A taken reader moved into a coroutine through an `isolated` parameter leaves the caller nothing the coroutine holds, so the promise of the coroutine that drains it may be stored and awaited later.
 ```maxon
 typealias Lines = int(0 to 1000)
@@ -3435,7 +3391,6 @@ end 'main'
 ```
 
 <!-- test: subprocess-stdout-reader-read-bytes-yields-the-written-bytes-in-chunks -->
-<!-- unsupported-targets: wasm32-wasi -->
 `ChildOutputReader.readBytes(count)` answers exactly `count` bytes while the child has that many to give, so reads smaller than the total return the child's bytes in order, and the last short read returns what remained.
 ```maxon
 function main() returns ExitCode
@@ -3466,7 +3421,6 @@ abcd|efgh|ij
 ```
 
 <!-- test: subprocess-stdout-reader-read-bytes-at-end-of-stream-answers-what-remained -->
-<!-- unsupported-targets: wasm32-wasi -->
 At end of stream `readBytes` does not throw: a read that finds fewer bytes than asked returns the remainder, a read after the last byte returns an empty array, and a count of 0 returns an empty array.
 ```maxon
 function main() returns ExitCode
@@ -3498,7 +3452,6 @@ whole=abcd remainder=ef atEnd=0 none=0
 ```
 
 <!-- test: subprocess-stdout-reader-read-bytes-and-read-line-share-one-stream -->
-<!-- unsupported-targets: wasm32-wasi -->
 `readLine` and `readBytes` read one stream in order: a header read by line, the body read by count, and the line that follows the body read by line again, with no byte lost or repeated between them.
 ```maxon
 function textOf(read LineOrEnd) returns String
@@ -3539,7 +3492,6 @@ Length: 4|WXYZ|0|last|0
 ```
 
 <!-- test: subprocess-stdout-reader-read-bytes-after-the-child-is-released-is-refused -->
-<!-- unsupported-targets: wasm32-wasi -->
 A reader kept past `release` names a child that no longer exists, so once its buffered bytes are spent `readBytes` throws `StreamError.closed` rather than reading a closed handle. The first read takes every byte the child wrote without meeting the end of the stream, so the read after the release has nothing buffered and must ask the stream.
 ```maxon
 function readAfterRelease(mutates reader ChildOutputReader) returns String
@@ -3575,7 +3527,6 @@ abcdefghij closed
 ```
 
 <!-- test: subprocess-take-stderr-moves-the-stderr-side-out-of-the-child -->
-<!-- unsupported-targets: wasm32-wasi -->
 `takeStderr` hands the child's stderr side to a `ChildOutputReader` that reads while the child keeps its stdin and its lifetime. The side is handed out once: a second `takeStderr` throws `SubprocessError.ioFailed`, and the reader taken first goes on reading the next line.
 ```maxon
 function textOf(read LineOrEnd) returns String
@@ -3622,7 +3573,6 @@ beta
 ```
 
 <!-- test: subprocess-stderr-reader-read-line-yields-each-line-then-ends-the-stream -->
-<!-- unsupported-targets: wasm32-wasi -->
 A stderr reader's `readLine` answers each line the child wrote to stderr without its terminator: a blank line is an empty line, a CRLF terminator loses its CR too, and a read after the last line answers `LineOrEnd.ended` rather than an empty line.
 ```maxon
 function shown(read LineOrEnd) returns String
@@ -3661,7 +3611,6 @@ one|0|three|5|ended
 ```
 
 <!-- test: subprocess-stderr-reader-read-line-after-the-child-is-released-is-refused -->
-<!-- unsupported-targets: wasm32-wasi -->
 A stderr reader kept past `release` names a child that no longer exists, so once its buffered line is spent `readLine` throws `StreamError.closed` rather than reading a closed handle. The child writes one line, so the read after the release has nothing buffered and must ask the stream.
 ```maxon
 function textOf(read LineOrEnd) returns String
@@ -3704,7 +3653,6 @@ alpha closed
 ```
 
 <!-- test: subprocess-the-stdout-and-stderr-readers-are-out-independently -->
-<!-- unsupported-targets: wasm32-wasi -->
 Both readers can be out at once, each reading its own stream: a second take of either stream throws `SubprocessError.ioFailed` while both readers go on reading, and neither stream's lines reach the other's reader.
 ```maxon
 function textOf(read LineOrEnd) returns String
@@ -3764,7 +3712,6 @@ out-2
 
 <!-- test: subprocess-a-stderr-reader-moved-into-a-coroutine-drains-to-the-end-before-the-child-is-released -->
 <!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-<!-- unsupported-targets: wasm32-wasi -->
 A coroutine drains a taken stderr reader, moved into it through an `isolated` parameter, to the end of the stream; the child is waited for and released once the drain has been awaited, on the error path and the plain path alike.
 ```maxon
 typealias Lines = int(0 to 1000)
@@ -3812,7 +3759,6 @@ end 'main'
 
 <!-- test: subprocess-a-taken-stderr-reader-handed-to-a-coroutine-leaves-its-promise-storable -->
 <!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-<!-- unsupported-targets: wasm32-wasi -->
 A taken stderr reader moved into a coroutine through an `isolated` parameter leaves the caller nothing the coroutine holds, so the promise of the coroutine that drains it may be stored and awaited later.
 ```maxon
 typealias Lines = int(0 to 1000)
@@ -3866,7 +3812,6 @@ end 'main'
 
 <!-- test: a-reader-moved-into-a-coroutine-comes-back-with-its-line-and-its-promise-is-storable -->
 <!-- skip: language difference: a let, a let field, a let parameter and a match binding are read-only places, where maxon's let only forbids rebinding the name (docs/DIFFERENCES.md: A `let` is a read-only place) -->
-<!-- unsupported-targets: wasm32-wasi -->
 A taken reader moves into its read coroutine through an `isolated` parameter and comes back in an `isolated` field of the coroutine's `returns isolated` result with the line it read, so the promise is untied and storable, and the reader handed back reads the next line where the coroutine left off.
 ```maxon
 typealias CarriedPromise = Promise with (Carried, StreamError)
@@ -3928,7 +3873,6 @@ alpha beta
 ```
 
 <!-- test: subprocess-a-redirect-file-path-past-the-legacy-windows-limit-is-opened -->
-<!-- unsupported-targets: wasm32-wasi -->
 A redirect file is opened by the parent before the child starts, and its path is held to the same rule as every other
 path: a layout past the legacy Windows limit opens. The child is this case's own executable; the parent redirects its
 standard output into a file at the end of a path past 260 units and reads it back through the same path.
@@ -3976,7 +3920,6 @@ unremoved 0
 ```
 
 <!-- test: subprocess-an-exit-poll-says-whether-the-child-is-known-gone -->
-<!-- unsupported-targets: wasm32-wasi -->
 `ExitPoll.childIsKnownGone()` is `true` only for a child whose exit this process observed: a child still
 running is not known to be gone, and neither would be one whose exit status went to another process.
 ```maxon
@@ -4006,7 +3949,6 @@ after it exits: gone true
 ```
 
 <!-- test: subprocess-a-write-after-the-stdin-pipe-is-closed-is-refused -->
-<!-- unsupported-targets: wasm32-wasi -->
 A child's stdin is closed by `closeStdin()`, and a later write is refused as `ioFailed` rather than reaching
 whatever descriptor the closed end used to be.
 ```maxon
@@ -4036,7 +3978,6 @@ refused ioFailed
 ```
 
 <!-- test: subprocess-a-megabyte-fed-to-a-child-that-exits-unread-ends-in-the-childs-own-exit -->
-<!-- unsupported-targets: wasm32-wasi -->
 A collected run feeds a payload larger than a pipe holds to a child that exits at once without reading a byte. On
 a POSIX host a write to a pipe whose read end is closed raises SIGPIPE, whose default action ends the writer, so
 the parent must not die of it: the feed ends, the child's own exit status is the answer, and the program goes on.
@@ -4088,7 +4029,7 @@ parent continues
 ```
 
 <!-- test: subprocess-a-megabyte-fed-to-a-child-that-closes-its-stdin-after-a-pause-ends-in-the-childs-own-exit -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 The first part of the payload fills the pipe and the push waits for room; the child then closes its standard input
 without having read it. The wait ends with the pipe broken, the push stops, and the run reports the child's exit
 status instead of ending the parent with SIGPIPE.
@@ -4135,7 +4076,6 @@ parent continues
 ```
 
 <!-- test: subprocess-a-short-payload-fed-to-a-child-that-exits-unread-ends-in-the-childs-own-exit -->
-<!-- unsupported-targets: wasm32-wasi -->
 A payload that fits in the pipe may be accepted or refused depending on whether the child has already gone, and
 the run answers the same either way: the child's exit status.
 ```maxon
@@ -4168,7 +4108,7 @@ parent continues
 ```
 
 <!-- test: subprocess-a-run-keeps-the-output-of-a-child-that-exits-without-reading-its-fed-payload -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 The output a child wrote before it exited without reading its input is collected whole when the feed of a payload
 larger than a pipe is cut short.
 ```maxon
@@ -4212,7 +4152,6 @@ child exit 4 stdout bye
 ```
 
 <!-- test: subprocess-streaming-a-write-to-a-child-that-has-exited-is-refused-as-ioFailed -->
-<!-- unsupported-targets: wasm32-wasi -->
 A write to the stdin of a child that has exited, whose pipe has no reader left, is refused as `ioFailed`. The
 parent is not ended by SIGPIPE, and the child's exit status is still there to be read.
 ```maxon
@@ -4243,7 +4182,6 @@ child exit 7
 ```
 
 <!-- test: subprocess-streaming-a-megabyte-written-to-a-child-that-has-exited-is-refused-as-ioFailed -->
-<!-- unsupported-targets: wasm32-wasi -->
 The same refusal for a write of more than a pipe holds: the first chunk meets the broken pipe, the write stops there,
 and the parent is not ended.
 ```maxon
@@ -4289,7 +4227,6 @@ child exit 7
 ```
 
 <!-- test: subprocess-streaming-every-write-to-a-child-that-has-exited-is-refused -->
-<!-- unsupported-targets: wasm32-wasi -->
 A broken pipe is not used up by the write that finds it: a second line written to the same child is refused the same
 way, and neither write ends the parent.
 ```maxon
@@ -4326,7 +4263,7 @@ first ioFailed second ioFailed child exit 7
 
 <!-- test: subprocess-streaming-a-write-to-a-child-that-closed-its-stdin-and-went-on-running-is-refused -->
 <!-- skip-on: arm64-macos: on macOS a write to a pipe whose reader closed its end is now and then accepted under load (the same with Python's subprocess and /bin/sh) -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A child may close its standard input and keep running. Once it has said so, the pipe has no reader and a write is
 refused as `ioFailed`; the child is still alive and ends on its own.
 ```maxon
@@ -4358,7 +4295,6 @@ child exit 6
 ```
 
 <!-- test: subprocess-streaming-a-stdin-feed-to-a-child-that-has-exited-settles -->
-<!-- unsupported-targets: wasm32-wasi -->
 A `StdinFeed` queues its line once its anchor has been seen and pushes it into the child's stdin pipe. The child has
 exited, so the pipe has no reader: the push meets the broken pipe, the feed is spent, and the program goes on.
 ```maxon
@@ -4390,7 +4326,6 @@ feed settled, child exit 7
 
 <!-- test: subprocess-streaming-a-megabyte-stdin-feed-to-a-child-that-has-exited-settles -->
 <!-- native: it builds its megabyte feed a byte at a time before it starts the child, which the interpreter runs past the 10 s run deadline where the executable takes a fraction of a second -->
-<!-- unsupported-targets: wasm32-wasi -->
 The same feed with a line larger than a pipe holds: the first push meets the broken pipe and the feed is spent.
 ```maxon
 function main() returns ExitCode
@@ -4426,7 +4361,6 @@ feed settled, child exit 7
 ```
 
 <!-- test: subprocess-a-fed-child-run-that-exits-before-reading-ends-with-the-output-it-wrote -->
-<!-- unsupported-targets: wasm32-wasi -->
 `runChildFedAfterLine` queues its feed when the anchor line arrives. The child here prints the anchor and exits at
 once without reading, so the feed meets a pipe with no reader (or fills the pipe and finds it broken) and the run
 ends with the output the child wrote.
@@ -4463,7 +4397,7 @@ parent continues
 ```
 
 <!-- test: subprocess-a-program-whose-stdout-is-a-closed-pipe-still-ends-of-sigpipe -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A write to standard output or standard error whose pipe has no reader still ends the program the way SIGPIPE
 does, whatever the runtime does with SIGPIPE on any other descriptor. The child here is this case's own executable
 writing standard output until `head` has read its first line and gone; the shell reports how the child ended:
@@ -4496,7 +4430,7 @@ child=141
 ```
 
 <!-- test: subprocess-a-program-whose-stderr-is-a-closed-pipe-still-ends-of-sigpipe -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 The same for standard error: the child's standard error is a pipe whose reader has gone, and its next write ends it
 with SIGPIPE.
 ```maxon
@@ -4527,7 +4461,7 @@ child=141
 ```
 
 <!-- test: subprocess-a-child-the-program-starts-keeps-the-default-sigpipe-action -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A program whose own SIGPIPE is handled leaves the children it starts with the default action: a signal that is
 ignored when a process starts stays ignored for everything that process starts, so a runtime that ignored SIGPIPE
 would hand every child a SIGPIPE it cannot die of. The child here is a shell that sends itself SIGPIPE; a shell
@@ -4551,7 +4485,6 @@ status=141
 ```
 
 <!-- test: subprocess-a-streaming-child-reads-no-input-and-writes-its-errors-onto-its-output -->
-<!-- unsupported-targets: wasm32-wasi -->
 A streaming child spawned with `standardInput: StreamingInput.none` reads end of input at once, and one with
 `standardError: StreamingErrorOutput.ontoOutput` writes its stderr into its stdout's pipe, so its lines arrive on
 stdout in the order written. Its stderr has no pipe: `takeStderr` throws `ioFailed` naming where it goes, a write

@@ -1670,7 +1670,6 @@ error E3224: <fragment>:38:4: a linear value is never passed to an interface met
 <!-- test: a-linear-value-live-across-an-await-is-refused -->
 <!-- skip: language difference: a wait never drops a frame, so a linear value may be live across one, where maxon refuses it (E3223) (docs/DIFFERENCES.md: A wait never drops a frame, so a linear value may be live across one) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1712,7 +1711,6 @@ error E3223: <fragment>:29:10: the linear value 'r' is live across this wait: a 
 <!-- test: a-send-with-a-timeout-is-a-wait-a-live-linear-value-may-not-cross -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1760,7 +1758,6 @@ error E3223: <fragment>:36:6: the linear value 'r' is live across this wait: a w
 <!-- test: a-linear-temporary-live-across-an-await-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1888,7 +1885,6 @@ error E3223: <fragment>:22:2: this drops a linear value that was never consumed:
 <!-- test: a-send-with-a-throwing-operand-while-a-linear-value-is-live-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -1954,7 +1950,6 @@ error E3223: <fragment>:47:23: this drops 'r', a linear value that was never con
 <!-- test: otherwise-ignore-on-a-failed-send-drops-the-linear-argument -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -2352,7 +2347,6 @@ error E3223: <fragment>:25:2: this drops 'cell', a linear value that was never c
 <!-- test: a-linear-value-live-across-an-acquire-is-refused -->
 <!-- skip: language difference: maxon's acquire block, which takes the states of several services at once, is dropped: states that share an invariant are one service (docs/DIFFERENCES.md: there is no acquire) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 
 ```maxon
 typealias Code = int(0 to 999)
@@ -4526,7 +4520,6 @@ fin 2
 <!-- test: dropped-promises-and-linear-values-are-reported-in-the-order-of-the-drops -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 A linear value and a promise are each dropped twice, by an overwrite in the middle of the function and at its end. The four refusals come in the order the drops happen, whichever kind each is.
 ```maxon
 typealias Code = int(0 to 999)

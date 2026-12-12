@@ -33,8 +33,6 @@ let saveFlag = "--save-results="
 
 let replayFlag = "--replay-results="
 
-let envRunnerFlag = "--env-runner="
-
 // replayRefusedCode is the runner's code when it refuses results that are not those of its tests (replayRefusedExitCode in
 // maxon-bin/driver).
 let replayRefusedCode = 3 as ExitInt
@@ -242,12 +240,6 @@ function stampOf(compiler String, runFlags StringArray, env EnvMap) returns Stri
 	return "compiler {compilerDigest}\ninputs {inputsDigest}\nflags {runFlags.joined(separator: " ")}\nenvironment {values.joined(separator: " ")}"
 end 'stampOf'
 
-// envRunner is tools/envrun/ built by the compiler, which sets the environment a test's directives ask for (procs, preempt) for its
-// program alone.
-function envRunner(compiler String) returns String throws sys.Failure
-	return try programs.program(compiler, source: programs.envRunnerSource, env: sys.noEnvironment())
-end 'envRunner'
-
 // removeTestOutputs removes what the spec tests wrote beside the compiler that ran them, in its directory.
 export function removeTestOutputs()
 	let listed = try Directory.list(try sys.pathOf(compilers.compilerDirectory) otherwise return) otherwise return
@@ -287,7 +279,6 @@ end 'inScratch'
 // again by every gate). The run keeps the results of every test again (--save-results=).
 function specRun(compiler String, interpret bool, classifying StringArray) returns SpecRun throws sys.Failure
 	let env = environment()
-	let runner = try envRunner(compiler)
 	var runFlags = StringArray.create(0)
 	if interpret then runFlags.push(interpretFlag.clone())
 	let stampText = try stampOf(compiler, runFlags: runFlags, env: env)
@@ -298,7 +289,6 @@ function specRun(compiler String, interpret bool, classifying StringArray) retur
 	args.append(runFlags.clone())
 	args.push("{saveFlag}{results}")
 	args.append(classifying.clone())
-	args.push("{envRunnerFlag}{runner}")
 	if File.exists(try sys.pathOf(resultsPath())) and stamp.stampHolds(resultsStampPath(), stamp: stampText) 'replay'
 		// The stamp goes while the run rewrites the results, so that a run that is killed leaves nothing to replay.
 		sys.remove(resultsStampPath())
@@ -423,6 +413,14 @@ export function noCount(out sys.Ran) returns sys.Failure
 	return sys.fail("{out.output}\nthe spec runner printed no count: {out.endText()}")
 end 'noCount'
 
+// failedRun is the failure of a spec runner that printed its count and did not succeed: the tests of the list that did not
+// pass, or, when none is lost, what it printed, which says why it failed (an entry a case left, a removal that stuck).
+export function failedRun(output String, ending String, counts String) returns sys.Failure
+	let lost = lostLines(output)
+	if lost.count() == 0 then return sys.fail("{output}\nspecs: {counts}; the spec runner failed with no test of the list lost: {ending}")
+	return sys.fail("{lost.joined(separator: "\n")}\nspecs: {counts}")
+end 'failedRun'
+
 // scopedCount is the count of the scoped rows of specs/passed.txt as it is.
 function scopedCount() returns String throws sys.Failure
 	return passedrows.scopedCount(try passedrows.read(passedPath()))
@@ -451,7 +449,7 @@ function requiredOf(run SpecRun, compiler String, set SpecSet, recording bool, n
 	if tools != "" then print("{tools}\n")
 	let counts = countsOf(out)
 	if counts == "" then throw noCount(run.ran)
-	if not run.ran.succeeded then throw sys.fail("{lostLines(out).joined(separator: "\n")}\nspecs: {counts}")
+	if not run.ran.succeeded then throw failedRun(out, ending: run.ran.endText(), counts: counts)
 	let news = linesStarting(out, prefix: "NEW ").count()
 	if recording then try recordOnLinux(compiler, set: set)
 	let rows = try passedrows.read(passedPath())
@@ -491,14 +489,12 @@ end 'setRun'
 
 function selectedRun(compiler String, set SpecSet, interpret bool, classifying StringArray) returns sys.Ran throws sys.Failure
 	let env = environment()
-	let runner = try envRunner(compiler)
 	var args = StringArray.create(0)
 	args.push("spec-test")
 	args.push(try sys.absolute(specsDirectory))
 	if interpret then args.push(interpretFlag.clone())
 	args.append(classifying.clone())
 	args.append(set.flags())
-	args.push("{envRunnerFlag}{runner}")
 	return try inScratch(compiler, args: args, env: env)
 end 'selectedRun'
 
@@ -558,13 +554,11 @@ function recordOnLinux(compiler String, set SpecSet) throws sys.Failure
 		return
 	end 'noWsl'
 	let env = environment()
-	let runner = try envRunner(compiler)
 	var args = StringArray.create(0)
 	args.push("spec-test")
 	args.push(try sys.absolute(specsDirectory))
 	args.append(["--target={linuxTarget}", recordPassedFlag, onlyScopedElsewhereFlag])
 	args.append(set.flags())
-	args.push("{envRunnerFlag}{runner}")
 	let out = try inScratch(compiler, args: args, env: env)
 	if not out.succeeded then throw sys.fail("{out.output}\n{linuxStep}: {sys.commandText(compiler, args: args)}: {out.ending}")
 	let after = try passedrows.read(passedPath())

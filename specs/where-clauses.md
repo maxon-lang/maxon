@@ -625,7 +625,7 @@ end 'main'
 ```
 
 <!-- test: where-clauses.witness-exitcode-return-high -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⚠ **THIS CASE RUNS ON WINDOWS ONLY, WHICH LOSES THE ONE LANE ITS DEFECT LIVES ON (wasm).**
 `return 4000000000` is E3005 on every other target — `ExitCode` is `int(0 to 255)` there — so those lanes
 cannot express this program, which is what the `unsupported-targets:` restriction says. It cannot be re-pinned on
@@ -4186,7 +4186,6 @@ end 'main'
 ```
 
 <!-- test: where-clauses.a-static-with-conditional-witnesses-that-carries-nothing-is-spawned -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 type Holder uses T where T implements Hashable and Equatable
 	var v as T
@@ -4218,7 +4217,6 @@ end 'main'
 <!-- test: where-clauses.error.a-static-reading-its-types-parameter-is-not-spawned -->
 <!-- skip: language difference: maxon refuses the program for one of its implementation limits (E2015), which this compiler's layout does not share: its argument slots, type arguments, byte strings, struct backings, try blocks and generic dispatch have no such bound (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 type Holder uses T where T implements Hashable and Equatable
 	var v as T
@@ -4245,7 +4243,6 @@ error E2015: <fragment>:16:23: Unsupported: `async Holder.width(…)` reads the 
 ```
 
 <!-- test: where-clauses.a-spawned-function-looks-up-a-signed-enum-key-in-a-shared-map-body -->
-<!-- unsupported-targets: wasm32-wasi -->
 A function spawned onto a green thread runs the shared `Map` body over an opaque key. A key from a signed narrow enum is
 stored at its one-byte stride and read back sign-extended inside that body, so the lookup `map.get(Signal.minus)` finds
 the key the spawned function inserted, exactly as the same lookup over a word key does.
@@ -4297,7 +4294,6 @@ end 'main'
 <!-- test: where-clauses.error.a-spawned-method-reading-an-opaque-arrays-elements-has-no-receiver -->
 <!-- skip: language difference: a generic body that copies a value of its type parameter needs the bound `where T implements Copyable` (docs/DIFFERENCES.md: A generic body copies or drops a value of its type parameter only under a bound), which the test does not write, so the body is refused too -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 A method of a generic type that reads an element of an `Array with T` takes the instance as its receiver, and a spawn
 carries no receiver: the refusal is the one every method spawn gets, and reading an opaque element makes no method
 spawnable that was not.

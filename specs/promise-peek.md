@@ -382,7 +382,7 @@ error E3005: <fragment>:3:24: '__Builtins.gtIsComplete' requires an argument of 
 
 <!-- test: promise-peek.rejected-on-wasm -->
 <!-- positions: moved -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ⭐ **THE REFUSAL NAMES THE YIELD POINT, NOT THE PEEK.** `__gt_is_complete` is a load and a compare and
 lowers on every backend, so it is not in the Win32-substrate set; what a peeking program cannot have on
 another target is a THUNK, because the only yield primitive is `__gt_resched`. This case

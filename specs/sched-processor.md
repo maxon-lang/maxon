@@ -446,7 +446,7 @@ error E3036: <fragment>:3:20: '__Builtins.schedIdleProcessorCount' takes exactly
 
 <!-- test: sched-processor.error.idle-processor-count-is-refused-on-wasm -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 The count is a fact about processors, and a WASI component has none to count, so the query is refused where
 the green-thread substrate is: at the call's own span, with E3104.
 ```maxon
@@ -472,7 +472,7 @@ error E3036: <fragment>:3:20: '__Builtins.schedGtRecordsCarved' takes exactly 0 
 
 <!-- test: sched-processor.error.gt-records-carved-is-refused-on-wasm -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 The count is a fact about the scheduler's record arena, and a WASI component has no green threads to carve
 records for, so the query is refused where the green-thread substrate is: at the call's own span, with E3104.
 ```maxon

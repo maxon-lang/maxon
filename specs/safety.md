@@ -1141,7 +1141,6 @@ Stack trace:
 
 <!-- test: unbounded-recursion-panics-with-stack-overflow -->
 <!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-<!-- unsupported-targets: wasm32-wasi -->
 ### Unbounded recursion panics `stack overflow`
 A recursion with no base case outgrows its thread's stack. The program stops with the standard fault
 shape — the panic line, the innermost 100 frames and the elision line — and exits 1. `wasm32-wasi` is
@@ -1270,7 +1269,6 @@ Stack trace:
 
 <!-- test: unbounded-recursion-on-a-green-thread-panics-with-stack-overflow -->
 <!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- runs: alone -->
 ### Unbounded recursion on a green thread panics `stack overflow` too
 The `sleep` runs the scheduler, which puts `main` on a green thread, whose stack grows on demand instead of

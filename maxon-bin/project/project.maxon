@@ -412,16 +412,52 @@ export function deleteFile(path String) returns bool
 	return true
 end 'deleteFile'
 
-// afterRunWaitMs is how long removeAfterRun asks a busy file again, maxon's JustRunFileBusyWaitMs.
-export let afterRunWaitMs = 2000 as Count
+// accessToolDeadlineMs is how long the tool that changes an entry's access may run.
+let accessToolDeadlineMs = 30000 as Count
 
-// removeAfterRun removes the file at path, or the directory and everything in it, which a program that has just ended may have
-// run from, and is what it could not remove. Windows may keep an ended process's image mapped, and its file busy to a delete,
-// for a moment after the process's handle is signalled and its job holds no process, and gives no signal of the release: so
-// a busy file is asked again until afterRunWaitMs has passed.
+// removeAfterRun removes the file at path, or the directory and everything in it, and is what it could not remove: the one
+// removal of everything a run made, which a program that has just ended may have run from, or a test may have locked. Windows
+// may keep an ended process's image mapped, and its file busy to a delete, for a moment after the process's handle is
+// signalled and its job holds no process, and gives no signal of the release: so a busy file is asked again until
+// Directory.afterRunWait has passed. An entry that stays is given its access back once (restoreAccess), as a test that denied itself a
+// directory needs, and what the system then lets go is removed; only that retry skips the wait, since waiting again for what
+// is still held would double the cost of a failure.
 export function removeAfterRun(path FilePath) returns FilePathArray
-	return Directory.removeTree(path, waitForBusy: WaitDeadline.within(afterRunWaitMs))
+	var restored = StringArray.create(0)
+	var stuck = Directory.removeTree(path, waitForBusy: Directory.afterRunWait)
+	var gaveBack = true
+	while gaveBack 'passes'
+		gaveBack = false
+		for entry in stuck 'entries'
+			let spelling = entry.toString()
+			if restored.contains(spelling) then continue 'entries'
+			restored.push(spelling.clone())
+			if restoreAccess(entry) then gaveBack = true
+		end 'entries'
+		if gaveBack then stuck = Directory.removeTree(path)
+	end 'passes'
+	return stuck
 end 'removeAfterRun'
+
+// restoreAccess is whether the owner of the entry has every right to it again: icacls resets its access control list to the one
+// it inherits, which takes the denial of a test away, and chmod gives the owner every right.
+function restoreAccess(entry FilePath) returns bool
+	return runAccessTool("icacls", windowsArguments: [entry.toString(), "/reset"], chmodArguments: ["u+rwx", entry.toString()])
+end 'restoreAccess'
+
+// runAccessTool is whether the tool that changes an entry's access ran and succeeded: on Windows the windowsTool with the
+// windowsArguments, elsewhere chmod with the chmodArguments.
+export function runAccessTool(windowsTool String, windowsArguments StringArray, chmodArguments StringArray) returns bool
+	#if os(Windows)
+		let tool = windowsTool.clone()
+		let arguments = windowsArguments.clone()
+	#else
+		let tool = "chmod"
+		let arguments = chmodArguments.clone()
+	#endif
+	let out = try Subprocess.runWithDeadline(Executable.name(tool), arguments: arguments, deadline: WaitDeadline.within(accessToolDeadlineMs)) otherwise return false
+	return out.exitCode() == 0
+end 'runAccessTool'
 
 // isLeftOutDirectoryName is whether a directory of this name is left out of what discovers a program and of what a command
 // walks below the path it is given: one whose name starts with a dot (the products of a build, a tool's own files), and bin
@@ -598,14 +634,29 @@ union DirectoryListed
 	unlistable(refusal Unlistable)
 end 'DirectoryListed'
 
-// listingOrRefused is the listing of listed, or none once errs refuses the directory it could not list.
-function listingOrRefused(consumes listed DirectoryListed, mutates errs diag.ErrorList) returns Option with DirectoryListing
+// DirectoryReached is how a walk came to a directory: given by its caller, or named by the listing of the directory above it.
+enum DirectoryReached
+	given
+	listed
+end 'DirectoryReached'
+
+// listingOrRefused is the listing of listed, or none once errs refuses the directory it could not list. A directory that a
+// listing named and that has vanished since (Unlistable.vanished) is left out with no refusal; a given one is always refused.
+function listingOrRefused(consumes listed DirectoryListed, reached DirectoryReached, mutates errs diag.ErrorList) returns Option with DirectoryListing
 	match consumes listed 'listed'
 		listed(listing) then return Option.some(listing)
-		unlistable(refusal) then refusal.push(errs)
+		unlistable(refusal) then pushUnlessVanished(refusal, reached: reached, errs: errs)
 	end 'listed'
 	return Option.none
 end 'listingOrRefused'
+
+function pushUnlessVanished(refusal Unlistable, reached DirectoryReached, mutates errs diag.ErrorList)
+	let vanished = match reached 'reached'
+		given gives false
+		listed gives refusal.vanished()
+	end 'reached'
+	if not vanished then refusal.push(errs)
+end 'pushUnlessVanished'
 
 // Link is an entry of a directory that names another place, by its name, and the identity of what it names (Places).
 type Link
@@ -747,6 +798,18 @@ export type Unlistable
 	export function push(mutates errs diag.ErrorList)
 		diag.pushLocatedError(errs, code: diag.errDirectoryUnlistable, message: diag.directoryUnlistable(path, reason: reasonPhrase(reason)), file: path.clone(), line: 1 as Count, col: 1 as Count)
 	end 'push'
+
+	// vanished is whether the place was removed after a listing named it: nothing is there now, not even a link that names
+	// nothing, which still refuses. Another process may remove what it made in any directory a walk lists (a build's cache
+	// beside the library), and the walk leaves such a place out, as a listing a moment later would.
+	function vanished() returns bool
+		if reason != ListingFailure.notFound then return false
+		let at = try FilePath.from(path) otherwise panic("project: the place {path} is not a path")
+		_ = try File.linkMode(at) otherwise (e) 'read'
+			return listFailureOfInfo(e) == ListingFailure.notFound
+		end 'read'
+		return false
+	end 'vanished'
 end 'Unlistable'
 
 // sameStrings is whether a and b hold the same texts in the same order.
@@ -788,8 +851,9 @@ end 'listedUnder'
 
 function addListedUnder(reach Reach, consumes above Option with Count, given String, mutates walk Walk, mutates claims Claims, mutates found ListedDirectories, mutates errs diag.ErrorList)
 	walk.reached(reach.dir, identity: reach.identity)
+	let reached = DirectoryReached.listed if above.isSome() else DirectoryReached.given
 	var listing as DirectoryListing
-	match consumes listingOrRefused(DirectoryListing.of(reach.dir, walk: walk), errs: errs) 'listed'
+	match consumes listingOrRefused(DirectoryListing.of(reach.dir, walk: walk), reached: reached, errs: errs) 'listed'
 		some(here) then listing = here
 		none then return
 	end 'listed'
@@ -995,7 +1059,7 @@ function scanDirectory(mutates nodes DiscDirList, reach Reach, consumes modPath 
 	// callers read a root with no module as that refusal.
 	if (not isRoot) and not memory.isDirectory(dir, walk: walk) then return Option.none
 	var listing as DirectoryListing
-	match consumes listingOrRefused(listDirectory(dir, memory: memory, walk: walk), errs: errs) 'listed'
+	match consumes listingOrRefused(listDirectory(dir, memory: memory, walk: walk), reached: DirectoryReached.given if isRoot else DirectoryReached.listed, errs: errs) 'listed'
 		some(here) then listing = here
 		none then return Option.none
 	end 'listed'
@@ -1086,7 +1150,7 @@ end 'filesEndingIn'
 export function filesListedIn(dir String, suffix String, mutates errs diag.ErrorList) returns ast.StringList
 	var found = ast.StringList.create(0)
 	var walk = Walk.new()
-	match consumes listingOrRefused(DirectoryListing.of(dir, walk: walk), errs: errs) 'listed'
+	match consumes listingOrRefused(DirectoryListing.of(dir, walk: walk), reached: DirectoryReached.given, errs: errs) 'listed'
 		some(listing) then found = listing.filesEndingIn(suffix)
 		none then break
 	end 'listed'
@@ -1950,7 +2014,7 @@ end 'testFilesOf'
 
 function testFilesOverDisk(dir String, memory SourceFileList, includesManual bool, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList
 	var found as ast.StringList
-	match consumes listingOrRefused(DirectoryListing.of(dir, walk: walk), errs: errs) 'listed'
+	match consumes listingOrRefused(DirectoryListing.of(dir, walk: walk), reached: DirectoryReached.given, errs: errs) 'listed'
 		some(listing) then found = listing.testFiles(includesManual)
 		none then return ast.StringList.create(0)
 	end 'listed'

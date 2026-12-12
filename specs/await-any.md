@@ -882,7 +882,7 @@ error E3005: <fragment>:8:25: '__Builtins.awaitAny' requires a promise array —
 <!-- test: await-any.error.rejected-on-wasm -->
 <!-- skip: language difference: maxon's parallelBoundary marker is dropped: async starts only a function that may wait, and CPU work goes to a parallel loop or a service (docs/DIFFERENCES.md: there is no parallelBoundary) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 A WASI component has no addressable call stack for a context switch to move, so it has no green-thread
 scheduler and a program that selects over promises is refused at its own source span with `E3104` naming
 `__gt_await_any` — never a panic from inside a backend.

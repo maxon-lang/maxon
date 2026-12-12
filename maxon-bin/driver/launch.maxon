@@ -1,0 +1,419 @@
+// The one start of a program by a runner of tests: spec-test, the corpus, fuzz, a build case and `maxon test` give every program it
+// starts the run's hash pins and arm the tracking of its descendants with a token of the run, so that what the program leaves
+// running is ended when it ends, named in frames on its standard error, taken out of what the program is compared on, and fails
+// it.
+
+// descendantsFramePrefix starts the line by which a program names a process it left running and ended, and
+// descendantsFrameTokenSeparator comes before the token of the run that started it: the frame that the runtime's end of the
+// process writes too (runtime/process.maxon, framePrefix and frameTokenSeparator), maxon's.
+let descendantsFramePrefix = "@@maxon-spec@@!"
+
+let descendantsFrameTokenSeparator = "\t"
+
+let descendantsFrameTokenSeparatorInSource = "\\t"
+
+// trackDescendantsVariable arms a program's tracking of its descendants when its value starts with armedDescendantsMark; the
+// rest is the token its frames carry.
+let trackDescendantsVariable = "MAXON_TRACK_DESCENDANTS"
+
+let armedDescendantsMark = "A"
+
+let leftRunningAdvice = "wait for every process it starts before it ends"
+
+let hashTierAes = "aes"
+
+let hashTierSoftware = "software"
+
+// wslForwardedVariable names the variables that wsl.exe passes on to the Linux program it starts, apart by wslForwardedSeparator;
+// an entry is a name, then flags after wslForwardedFlags.
+let wslForwardedVariable = "WSLENV"
+
+let wslForwardedSeparator = ":"
+
+let wslForwardedFlags = "/"
+
+let assignedValueSeparator = "="
+
+// dumpGraceMs is how long a run's deadline waits for the program, once asked for the dump of its runtime's state, to write it and
+// end, before its tree is ended (Configuration.dumpGrace).
+let dumpGraceMs = 500 as Count
+
+// The tail of a fed program's output after it exits, maxon's harness's (tests/support/FedProcess.maxon): how long its streams may be
+// silent, and how long the tail may last, before what still holds them open is ended.
+let fedTailSilenceMs = 1000 as DurationMs
+
+let fedTailCapMs = 10000 as DurationMs
+
+// streamTailLines and streamTailBytes bound how much of each of a failed program's output streams its report shows.
+let streamTailLines = 20 as Count
+
+let streamTailBytes = 2000 as Count
+
+// HashPins are the hash seed and tier of a run, which every program of it is given and each failure names, maxon's: the seed
+// that MAXON_HASH_SEED pins or one drawn for the run, and the tier that MAXON_HASH_TIER names or the best the host runs.
+type HashPins
+	var seed as String
+	var tier as String
+
+	static function forRun() returns HashPins
+		var seed = try Process.environmentVariable(interp.hashSeedVariable) otherwise ""
+		if seed == "" then seed = Hex.encode(HashSeed.random().toBytes())
+		var tier = try Process.environmentVariable(interp.hashTierVariable) otherwise ""
+		if tier == "" then tier = hashTierAes if aesHardwareAvailable() else hashTierSoftware
+		return HashPins{seed: seed, tier: tier}
+	end 'forRun'
+
+	// under is the pins of a program given the assignments (NAME=VALUE), which replace the run's.
+	function under(assignments StringArray) returns HashPins
+		var pinned = HashPins{seed: seed.clone(), tier: tier.clone()}
+		for assignment in assignments 'assignments'
+			let named = assignedName(assignment)
+			if named == interp.hashSeedVariable then pinned.seed = assignedValue(assignment).clone()
+			if named == interp.hashTierVariable then pinned.tier = assignedValue(assignment).clone()
+		end 'assignments'
+		return pinned
+	end 'under'
+
+	function reportLine() returns String
+		return "{interp.hashSeedVariable}={seed} {interp.hashTierVariable}={tier}"
+	end 'reportLine'
+end 'HashPins'
+
+// assignedName and assignedValue are the two sides of an assignment NAME=VALUE, which every caller writes with its `=`.
+function assignedName(assignment String) returns String
+	return assignment.sliceBytes(0, endPos: assignmentSplit(assignment)).clone()
+end 'assignedName'
+
+function assignedValue(assignment String) returns String
+	return assignment.sliceBytes(table.successor(assignmentSplit(assignment)), endPos: assignment.byteLength()).clone()
+end 'assignedValue'
+
+function assignmentSplit(assignment String) returns Count
+	return match consumes findText(assignment, needle: assignedValueSeparator) 'split'
+		some(at) gives at
+		none gives panic("test: the assignment {assignment} of a program's environment names no variable")
+	end 'split'
+end 'assignmentSplit'
+
+// trackingTokenOwner starts every token of this run's programs: a frame whose token starts with it is this run's.
+function trackingTokenOwner() returns String
+	return "{Process.id()}-"
+end 'trackingTokenOwner'
+
+// trackingToken is the token of the program the run numbers serial, `<runner pid>-<serial>`, maxon's.
+function trackingToken(serial Count) returns String
+	return "{trackingTokenOwner()}{serial}"
+end 'trackingToken'
+
+// launchOverrides are what every program a runner starts has over the runner's environment: the run's hash pins, and the
+// tracking of its descendants armed with token.
+function launchOverrides(pins HashPins, token String) returns EnvMap
+	var overrides = EnvMap.create()
+	overrides.upsert(interp.hashSeedVariable.clone(), value: pins.seed.clone())
+	overrides.upsert(interp.hashTierVariable.clone(), value: pins.tier.clone())
+	overrides.upsert(trackDescendantsVariable.clone(), value: "{armedDescendantsMark}{token}")
+	return overrides
+end 'launchOverrides'
+
+// programOverrides are launchOverrides for the program the run numbers serial, then the assignments (NAME=VALUE) of the program
+// alone, which come last and so replace a pin; through WSL, WSLENV names them all too, since wsl.exe passes the Linux program
+// only the variables it names.
+function programOverrides(pins HashPins, serial Count, assignments StringArray, runner TargetRunner) returns EnvMap
+	var overrides = launchOverrides(pins, token: trackingToken(serial))
+	var names = StringArray.create(0)
+	names.push(interp.hashSeedVariable.clone())
+	names.push(interp.hashTierVariable.clone())
+	names.push(trackDescendantsVariable.clone())
+	for assignment in assignments 'assignments'
+		let name = assignedName(assignment).clone()
+		overrides.upsert(name.clone(), value: assignedValue(assignment).clone())
+		if not names.contains(name) then names.push(name)
+	end 'assignments'
+	match runner 'runner'
+		native then break
+		wsl then overrides.upsert(wslForwardedVariable.clone(), value: forwardedToWsl(try Process.environmentVariable(wslForwardedVariable) otherwise "", names: names))
+	end 'runner'
+	return overrides
+end 'programOverrides'
+
+// forwardedToWsl is the value of WSLENV with names added to those it already forwards.
+function forwardedToWsl(current String, names StringArray) returns String
+	var forwarded = StringArray.create(0)
+	if current != "" then forwarded = current.split(wslForwardedSeparator)
+	var held = StringArray.create(0)
+	for entry in forwarded 'entries'
+		held.push(try entry.split(wslForwardedFlags).get(0).clone() otherwise panic("test: a split of {entry} with no first part"))
+	end 'entries'
+	for name in names 'names'
+		if not held.contains(name) then forwarded.push(name.clone())
+	end 'names'
+	return forwarded.joined(separator: wslForwardedSeparator)
+end 'forwardedToWsl'
+
+// withoutOwnFrames is a line of a program's standard error without the frames of this run that it holds, maxon's StderrAudit:
+// each such frame names a process left running, which is pushed to frames. A frame that carries no token, or another run's, is a
+// child's standard error that the program echoed, and stays output.
+function withoutOwnFrames(text String, mutates frames ast.StringList) returns String
+	let pieces = text.split(descendantsFramePrefix)
+	var kept = ""
+	var first = true
+	for piece in pieces 'pieces'
+		if first 'beforeTheFirstFrame'
+			kept = piece.clone()
+			first = false
+			continue 'pieces'
+		end 'beforeTheFirstFrame'
+		let at = findText(piece, needle: descendantsFrameTokenSeparator)
+		if not at.isSome() 'noToken'
+			kept = "{kept}{descendantsFramePrefix}{piece}"
+			continue 'pieces'
+		end 'noToken'
+		let cut = at.unwrap()
+		let token = piece.sliceBytes(table.successor(cut), endPos: piece.byteLength()).trim()
+		if not token.startsWith(trackingTokenOwner()) 'someoneElses'
+			kept = "{kept}{descendantsFramePrefix}{piece}"
+			continue 'pieces'
+		end 'someoneElses'
+		frames.push(piece.sliceBytes(0, endPos: cut).trim().clone())
+	end 'pieces'
+	return kept
+end 'withoutOwnFrames'
+
+// FramedStream is a program's standard error with the frames of this run taken out, a line that held nothing else with them, and
+// the processes they name.
+type FramedStream
+	var text as String
+	var left as ast.StringList
+
+	static function make(consumes text String, consumes left ast.StringList) returns FramedStream
+		return FramedStream{text: text, left: left}
+	end 'make'
+end 'FramedStream'
+
+function framesTakenOut(stderr String) returns FramedStream
+	var left = ast.StringList.create(0)
+	var kept = ast.StringList.create(0)
+	for line in stderr.split(newlineText) 'lines'
+		let before = left.count()
+		let rest = withoutOwnFrames(line, frames: left)
+		if left.count() > before and rest == "" then continue 'lines'
+		kept.push(rest.clone())
+	end 'lines'
+	return FramedStream.make(kept.joined(separator: newlineText), left: left)
+end 'framesTakenOut'
+
+// leftRunningReport says what processes the subject left running, maxon's.
+function leftRunningReport(subject String, entries ast.StringList) returns String
+	let noun = "process" if entries.count() == 1 else "processes"
+	return "the {subject} left {entries.count()} {noun} running: {entries.joined(separator: ", ")}; {leftRunningAdvice}"
+end 'leftRunningReport'
+
+// inheritedDirectory is the directory of runExecutable that starts the executable in the runner's working directory.
+let inheritedDirectory = ""
+
+// StandardInput is what an executable reads: the bytes of text, which then end (the null device for no text: a runner's own
+// standard input never reaches a program), or, for a spec test's stdin line, a pipe that
+// stays empty until the executable's standard output shows the line anchor and then gets fedLine, and ends (maxon's `stdin:
+// after`).
+union StandardInput
+	text(bytes String)
+	fedAfter(anchor String, fedLine String)
+end 'StandardInput'
+
+// ProgramOutput is what a program that ended by itself gave: how it ended and its two output streams, its standard error without
+// the frames of this run.
+type ProgramOutput
+	var status as TerminationStatus
+	var stdout as String
+	var stderr as String
+
+	static function make(consumes status TerminationStatus, consumes stdout String, consumes stderr String) returns ProgramOutput
+		return ProgramOutput{status: status, stdout: stdout, stderr: stderr}
+	end 'make'
+end 'ProgramOutput'
+
+// ExecutableRun is how running an executable ended: with its output, by leaving processes running, which the run ended and which
+// fail it whatever else it did, by not starting, with the case of the error that the start failed with, or by outliving the
+// deadline, which ended its process tree: the report says how long it had, how many processors the machine has, the worker count
+// it ran under and what it wrote until it was ended.
+union ExecutableRun
+	ran(out ProgramOutput)
+	leftRunning(running ast.StringList)
+	cannotStart(reason String)
+	timedOut(report String)
+end 'ExecutableRun'
+
+// runExecutable runs the executable at exe with the arguments and the standard input, through the runner of its target, in
+// directory, or in the runner's working directory for inheritedDirectory, for no longer than deadlineMs, in the runner's
+// environment with programOverrides of the run's pins, the token of serial and the assignments (NAME=VALUE) of environment. The
+// deadline asks the executable for the dump of its runtime's state first (dumpGraceMs), so a program that hangs is reported with
+// it.
+function runExecutable(exe String, runner TargetRunner, directory String, environment StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, serial Count) returns ExecutableRun
+	let exePath = try FilePath.from(exe) otherwise return ExecutableRun.cannotStart("{exe} is not a path")
+	let started = runnerExecutable(runner, exe: exePath)
+	let startArguments = runnerArguments(runner, exe: exe, arguments: arguments)
+	let overrides = programOverrides(pins, serial: serial, assignments: environment, runner: runner)
+	return match input 'input'
+		text(bytes) gives collectedRun(started, arguments: startArguments, directory: directory, overrides: overrides, text: bytes, deadlineMs: deadlineMs, environment: environment)
+		fedAfter(anchor, fedLine) gives fedRun(started, arguments: startArguments, directory: directory, overrides: overrides, anchor: anchor, fedLine: fedLine, deadlineMs: deadlineMs, environment: environment)
+	end 'input'
+end 'runExecutable'
+
+// collectedRun runs what started starts, given text as its standard input, and collects its output.
+function collectedRun(started MxExecutable, arguments StringArray, directory String, overrides EnvMap, text String, deadlineMs Count, environment StringArray) returns ExecutableRun
+	var config = Configuration.create(started.clone(), workingDirectory: startDirectory(directory))
+	config.arguments = arguments.clone()
+	config.environment = Environment.inheritUpdating(overrides.clone())
+	config.standardInput = InputSource.none if text == "" else InputSource.bytes(text.clone())
+	config.deadline = MxWaitDeadline.within(try deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"))
+	config.dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
+	let out = try config.run() otherwise (e) 'failed'
+		return unranOf(e, deadlineMs: deadlineMs, environment: environment)
+	end 'failed'
+	return programRan(out.status, stdout: out.stdout, stderr: out.stderr, held: ast.StringList.create(0))
+end 'collectedRun'
+
+// fedRun runs what started starts with a standard input that gets fedLine once its standard output shows the line anchor, until
+// its output ends and it exits (the library's runChildFedAfterLine, as maxon's harness runs such a case).
+function fedRun(started MxExecutable, arguments StringArray, directory String, overrides EnvMap, anchor String, fedLine String, deadlineMs Count, environment StringArray) returns ExecutableRun
+	let dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
+	let outcome = try runChildFedAfterLine(started, argv: arguments, workingDirectory: startDirectory(directory), environment: Environment.inheritUpdating(overrides.clone()), deadlineMs: deadlineMs as DurationMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: fedTailSilenceMs, tailCapMs: fedTailCapMs, anchor: anchor, feed: fedLine, dumpGrace: dumpGrace) otherwise (e) 'unstarted'
+		return unranOf(e, deadlineMs: deadlineMs, environment: environment)
+	end 'unstarted'
+	return match consumes outcome 'outcome'
+		ran(report) gives fedEnded(report, deadlineMs: deadlineMs, environment: environment)
+		outputBroken(stream, reason, _) gives ExecutableRun.cannotStart("SubprocessError.ioFailed: the program's {streamName(stream)} could not be read ({reason})")
+	end 'outcome'
+end 'fedRun'
+
+function streamName(stream StdioStream) returns String
+	return match stream 'stream'
+		stdout gives "standard output"
+		stderr gives "standard error"
+	end 'stream'
+end 'streamName'
+
+// fedEnded is how a fed run that report tells of ended.
+function fedEnded(report ChildRunReport, deadlineMs Count, environment StringArray) returns ExecutableRun
+	return match report.ending 'ending'
+		exited(code) gives programRan(TerminationStatus.exited(code), stdout: report.stdout, stderr: report.stderr, held: heldOpen(report.survivors))
+		deadline gives ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: survivorsNote(report.survivors), stdout: report.stdout, stderr: report.stderr))
+		reapedElsewhere gives ExecutableRun.cannotStart(statusLostReason)
+		waitFailed(refusal) gives refusedWait(refusal, deadlineMs: deadlineMs, environment: environment, stdout: report.stdout, stderr: report.stderr)
+	end 'ending'
+end 'fedEnded'
+
+function refusedWait(refusal WaitRefusal, deadlineMs Count, environment StringArray, stdout String, stderr String) returns ExecutableRun
+	return match refusal 'refusal'
+		treeNotEnded(osError) gives ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr))
+		ioFailed(reason) gives ExecutableRun.cannotStart(ioFailedReason(reason))
+	end 'refusal'
+end 'refusedWait'
+
+// heldOpen is what held a fed program's output open after it exited, which the end of the run ended: a process it left running.
+function heldOpen(survivors SurvivorEnd) returns ast.StringList
+	var held = ast.StringList.create(0)
+	match survivors 'survivors'
+		noneHeld then break
+		ended(tree) then held.push("a process that held its output open after it exited ({tree.displayReason()})")
+	end 'survivors'
+	return held
+end 'heldOpen'
+
+// survivorsNote is what a deadline's end of a fed program's tree adds to the report: nothing where it ended the whole tree.
+function survivorsNote(survivors SurvivorEnd) returns String
+	return match survivors 'survivors'
+		noneHeld gives ""
+		ended(tree) gives treeEndNote(tree)
+	end 'survivors'
+end 'survivorsNote'
+
+function treeEndNote(tree TreeEnd) returns String
+	return match tree 'tree'
+		ended gives ""
+		survived(osError) gives outlivedNote(osError)
+		unconfirmed(reason) gives ", but no end of it was confirmed ({reason})"
+	end 'tree'
+end 'treeEndNote'
+
+function outlivedNote(osError OsErrorCode) returns String
+	return ", but part of it outlived the end (os error {osError})"
+end 'outlivedNote'
+
+let statusLostReason = "SubprocessError.statusLost: the program's exit status was lost"
+
+function ioFailedReason(reason String) returns String
+	return "SubprocessError.ioFailed: the pipes to the program could not be made or read ({reason})"
+end 'ioFailedReason'
+
+// programRan is the run of a program that ended by itself: one whose standard error holds frames of this run, or whose output a
+// process held open after it (held), left those processes running, and any other ran.
+function programRan(status TerminationStatus, stdout String, stderr String, held ast.StringList) returns ExecutableRun
+	var framed = framesTakenOut(stderr)
+	for entry in held 'held'
+		framed.left.push(entry.clone())
+	end 'held'
+	if framed.left.count() > 0 then return ExecutableRun.leftRunning(framed.left)
+	return ExecutableRun.ran(ProgramOutput.make(status.clone(), stdout: stdout.clone(), stderr: framed.text.clone()))
+end 'programRan'
+
+// unranOf is the run of a program whose start or wait failed with e.
+function unranOf(e MxSubprocessError, deadlineMs Count, environment StringArray) returns ExecutableRun
+	return match e 'kind'
+		timeout(_, stdout, stderr) gives ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: "", stdout: stdout, stderr: stderr))
+		treeNotEnded(_, stdout, stderr, osError) gives ExecutableRun.timedOut(timedOutReport(deadlineMs, environment: environment, survivors: outlivedNote(osError), stdout: stdout, stderr: stderr))
+		executableNotFound gives ExecutableRun.cannotStart("SubprocessError.executableNotFound: the system found no such program")
+		spawnFailed(reason) gives ExecutableRun.cannotStart("SubprocessError.spawnFailed: the system refused to start the program ({reason})")
+		busy gives ExecutableRun.cannotStart("SubprocessError.busy: the system found the file busy (ETXTBSY or EBUSY, a sharing violation on Windows)")
+		ioFailed(reason) gives ExecutableRun.cannotStart(ioFailedReason(reason))
+		detachRefused gives ExecutableRun.cannotStart("SubprocessError.detachRefused")
+		inputTooLarge gives ExecutableRun.cannotStart("SubprocessError.inputTooLarge")
+		statusLost gives ExecutableRun.cannotStart(statusLostReason)
+	end 'kind'
+end 'unranOf'
+
+// startDirectory is the working directory of a run in directory, or in the runner's for inheritedDirectory.
+function startDirectory(directory String) returns WorkingDirectory
+	if directory == inheritedDirectory then return WorkingDirectory.inherit
+	return WorkingDirectory.at(try FilePath.from(directory) otherwise panic("test: the working directory {directory} is not a path"))
+end 'startDirectory'
+
+// timedOutReport is what a failure says of a program that outlived deadlineMs and was ended with its process tree, so that a hang
+// costs one test's deadline and is named by its test with the counts it hung under: the machine's processors, the runner's own
+// (what the process may use, or MAXON_MAX_PROCS: runWorkers), and the worker count (MAXON_MAX_PROCS) of its environment, or the
+// runner's own where the environment sets none; and with what it wrote until it was ended, which says where it stalled. survivors is
+// what a tree that the end did not wholly end adds.
+function timedOutReport(deadlineMs Count, environment StringArray, survivors String, stdout String, stderr String) returns String
+	var workers = workerCountText()
+	for assignment in environment 'each'
+		if assignment.startsWith("{ir.maxProcsVariable}{assignedValueSeparator}") then workers = assignment.clone()
+	end 'each'
+	return "timed out: the program ran past its deadline of {deadlineMs} ms and its process tree was ended{survivors}; the machine has {Scheduler.machineCpuCount()} processors and the runner counts {runWorkers()} available to it, {workers}{streamsNote(stdout, stderr: stderr)}"
+end 'timedOutReport'
+
+// streamsNote is what a failure's report adds of a program's two output streams: the end of each.
+function streamsNote(stdout String, stderr String) returns String
+	let stdoutEnd = streamTail(stdout)
+	return "; stderr: {streamTail(stderr)}{"" if stdoutEnd.byteLength() == 0 else "; stdout, its end:\n{stdoutEnd}"}"
+end 'streamsNote'
+
+// streamTail is the end of a failed program's output stream for its report: its last streamTailLines lines and at most
+// streamTailBytes bytes, cut at a character's first byte, with "..." before it where more came first, or "" for none. No report
+// shows a stream's head, since a panic is at the end of standard error.
+function streamTail(text String) returns String
+	let stop = text.byteLength()
+	var at = stop
+	var lines = 0 as Count
+	while at > 0 'back'
+		let c = text.byteAt(at - 1)
+		if c == newlineByte and at < stop 'line'
+			lines = try lines + 1 otherwise panic("test: a tail of more lines than streamTailLines")
+			if lines == streamTailLines then break 'back'
+		end 'line'
+		if (try stop - at otherwise panic("test: a tail past the end of its output")) >= streamTailBytes and not isContinuationByte(text.byteAt(at)) then break 'back'
+		at = at - 1
+	end 'back'
+	let tail = trimSpace(text.sliceBytes(at, endPos: stop))
+	if tail.byteLength() == 0 then return ""
+	return "{"..." if at > 0 else ""}{tail}"
+end 'streamTail'

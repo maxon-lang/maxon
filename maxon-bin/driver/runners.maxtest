@@ -33,15 +33,28 @@ let stallSource = "function main() returns ExitCode\n\tprint(\"before the stall\
 
 let stallDeadlineMs = 750 as Count
 
-test 'a program that outlives its deadline is reported with what it wrote until it was ended'
+// runOnce compiles source as name in a temporary directory of its own, runs it natively for no longer than deadlineMs, and removes
+// the directory.
+function runOnce(name String, source String, deadlineMs Count, what String) returns ExecutableRun
 	let shared = prepareSharedRuntime(hostTarget(), home: project.findHome())
-	let root = emptyTemporaryDirectory("runner-deadline", of: "stall")
-	let report = match consumes runSource(shared, dir: root.toString(), name: "stall", source: stallSource, target: hostTarget(), runner: TargetRunner.native, deadlineMs: stallDeadlineMs, what: "the stalling program") 'run'
-		ran(out) gives panic("runners: the stalling program ended by itself, exit {programExitCode(out)}")
-		cannotStart(reason) gives panic("runners: the stalling program did not start: {reason}")
+	let root = emptyTemporaryDirectory("runner-runs", of: name)
+	let run = runSource(shared, dir: root.toString(), name: name, source: source, target: hostTarget(), runner: TargetRunner.native, deadlineMs: deadlineMs, what: what, pins: HashPins.forRun(), serial: 0)
+	removeMadeTree(root)
+	return run
+end 'runOnce'
+
+// timedOutOf is the report of a run of what that the deadline ended, which the run must be.
+function timedOutOf(consumes run ExecutableRun, what String) returns String
+	return match consumes run 'run'
+		ran(out) gives panic("runners: {what} ended by itself, exit {programExitCode(out)}")
+		leftRunning(running) gives panic("runners: {what} left {running.joined(separator: ", ")} running")
+		cannotStart(reason) gives panic("runners: {what} did not start: {reason}")
 		timedOut(report) gives report
 	end 'run'
-	_ = project.removeAfterRun(root)
+end 'timedOutOf'
+
+test 'a program that outlives its deadline is reported with what it wrote until it was ended'
+	let report = timedOutOf(runOnce("stall", source: stallSource, deadlineMs: stallDeadlineMs, what: "the stalling program"), what: "the stalling program")
 	for wanted in ["timed out: ", "stderr: on the error stream", "stdout, its end:\nbefore the stall"] 'wanted'
 		if not findText(report, needle: wanted).isSome() then panic("runners: the report of a stalled program holds no `{wanted}`: {report}")
 	end 'wanted'
@@ -51,9 +64,6 @@ end 'a program that outlives its deadline is reported with what it wrote until i
 // acceptSource parks on the event entry of a listener that nothing connects to, so only the deadline ends it.
 let acceptSource = "function main() returns ExitCode\n\tvar listener = try TcpListener.bind(\"127.0.0.1\", port: 0) otherwise return 1\n\tprint(\"listening\\n\")\n\tvar server = try listener.accept() otherwise (e) 'unaccepted'\n\t\ttry listener.close() otherwise ignore\n\t\treturn 2\n\tend 'unaccepted'\n\ttry server.close() otherwise ignore\n\ttry listener.close() otherwise ignore\n\treturn 0\nend 'main'\n"
 
-// The deadline of a run through tools/envrun/, which ends the program envRunnerGraceMs sooner.
-let envRunDeadlineMs = envRunnerGraceMs + stallDeadlineMs
-
 // requireDump holds the report of a program that the deadline ended while it was parked on an event entry to the dump of its
 // runtime's state that the deadline asked it for: its first and last lines and the line of the parked entry.
 function requireDump(report String, route String)
@@ -62,52 +72,45 @@ function requireDump(report String, route String)
 	end 'wanted'
 end 'requireDump'
 
-// timedOutOf is the report of a run that the deadline ended, which the run must be.
-function timedOutOf(consumes run ExecutableRun, route String) returns String
-	return match consumes run 'run'
-		ran(out) gives panic("runners: the parked program, run {route}, ended by itself, exit {programExitCode(out)}")
-		cannotStart(reason) gives panic("runners: the parked program, run {route}, did not start: {reason}")
-		timedOut(report) gives report
-	end 'run'
-end 'timedOutOf'
-
 test 'a program parked at its deadline is reported with the dump of its runtime state'
-	let shared = prepareSharedRuntime(hostTarget(), home: project.findHome())
-	let root = emptyTemporaryDirectory("runner-deadline", of: "dump")
-	let report = timedOutOf(runSource(shared, dir: root.toString(), name: "parked", source: acceptSource, target: hostTarget(), runner: TargetRunner.native, deadlineMs: stallDeadlineMs, what: "the parked program"), route: "by the runner")
-	_ = project.removeAfterRun(root)
+	let report = timedOutOf(runOnce("parked", source: acceptSource, deadlineMs: stallDeadlineMs, what: "the parked program"), what: "the parked program")
 	requireDump(report, route: "by the runner")
 end 'a program parked at its deadline is reported with the dump of its runtime state'
 
-test 'tools/envrun asks the program it runs for the dump at its own deadline'
+test 'a fed program parked at its deadline is reported with the dump of its runtime state'
 	let shared = prepareSharedRuntime(hostTarget(), home: project.findHome())
-	let root = emptyTemporaryDirectory("runner-deadline", of: "envrun-dump")
-	let runtimeDir = match shared.p.home.runtime 'runtime'
-		some(dir) gives dir.clone()
-		none gives panic("runners: no runtime directory, beside which tools/ lies")
-	end 'runtime'
-	let envRunSource = FilePath.joinedSpelling(project.parentDir(runtimeDir), name: "tools/envrun/main.maxon")
-	let envRun = compileFile(shared, file: envRunSource, dir: root.toString(), name: "envrun", target: hostTarget(), what: "tools/envrun")
+	let root = emptyTemporaryDirectory("runner-runs", of: "fed-parked")
 	let exe = compileSource(shared, dir: root.toString(), name: "parked", source: acceptSource, target: hostTarget(), what: "the parked program")
 	var environment = StringArray.create(0)
 	environment.push("{ir.maxProcsVariable}=2")
-	let report = timedOutOf(runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: environment, envRunner: envRun, arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: envRunDeadlineMs), route: "through tools/envrun")
-	_ = project.removeAfterRun(root)
-	requireDump(report, route: "through tools/envrun")
-end 'tools/envrun asks the program it runs for the dump at its own deadline'
+	let run = runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: StandardInput.fedAfter("never shown", fedLine: "hello"), deadlineMs: stallDeadlineMs, pins: HashPins.forRun(), serial: 0)
+	removeMadeTree(root)
+	let report = timedOutOf(run, what: "the fed parked program")
+	requireDump(report, route: "with a fed standard input")
+	if not findText(report, needle: "{ir.maxProcsVariable}=2").isSome() then panic("runners: the report of a fed program names no worker count of its environment: {report}")
+end 'a fed program parked at its deadline is reported with the dump of its runtime state'
 
-test 'an env runner that is not a program is named as the one the system found none of'
-	let root = emptyTemporaryDirectory("runner-deadline", of: "envrun-absent")
-	let sourceDirectory = "{root.join("envrun").toString()}/"
-	var environment = StringArray.create(0)
-	environment.push("{ir.maxProcsVariable}=2")
-	let reason = match consumes runExecutable(root.join("program").toString(), runner: TargetRunner.native, directory: inheritedDirectory, environment: environment, envRunner: sourceDirectory, arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: envRunDeadlineMs) 'run'
-		ran(out) gives panic("runners: a run through {sourceDirectory}, which is no program, ended with exit {programExitCode(out)}")
-		cannotStart(why) gives why
-		timedOut(report) gives panic("runners: a run through {sourceDirectory}, which is no program, timed out: {report}")
+// leaverSource starts a sleeper detached and ends without waiting for it.
+let leaverSource = "function main() returns ExitCode\n\t#if os(Windows)\n\t\tvar config = Configuration.create(MxExecutable.name(\"ping\"))\n\t\tconfig.arguments.push(\"-n\")\n\t\tconfig.arguments.push(\"60\")\n\t\tconfig.arguments.push(\"127.0.0.1\")\n\t#else\n\t\tvar config = Configuration.create(MxExecutable.path(try FilePath.from(\"/bin/sleep\") otherwise panic(\"/bin/sleep is not a path\")))\n\t\tconfig.arguments.push(\"60\")\n\t#endif\n\t_ = try config.runDetached() otherwise return 1\n\treturn 0\nend 'main'\n"
+
+// leaverDeadlineMs is long enough for the program to start its sleeper and for the tracking to end it.
+let leaverDeadlineMs = 10000 as Count
+
+test 'a program that leaves a process running is reported naming it, and the process has ended'
+	let running = match consumes runOnce("leaver", source: leaverSource, deadlineMs: leaverDeadlineMs, what: "the program that leaves a sleeper") 'run'
+		leftRunning(running) gives running
+		ran or
+		cannotStart or
+		timedOut gives panic("runners: a program that left a sleeper running is not reported as leaving it")
 	end 'run'
-	_ = project.removeAfterRun(root)
-	for wanted in ["executableNotFound", "no program {sourceDirectory} to start the executable through", "takes the built tools/envrun/"] 'wanted'
-		if not findText(reason, needle: wanted).isSome() then panic("runners: the report of an env runner that is no program holds no `{wanted}`: {reason}")
-	end 'wanted'
-end 'an env runner that is not a program is named as the one the system found none of'
+	if running.count() != 1 then panic("runners: a program that left one sleeper is reported leaving {running.count()}: {running.joined(separator: ", ")}")
+	let entry = running.get(0)
+	let pidEnd = match consumes findText(entry, needle: " ") 'space'
+		some(at) gives at
+		none gives panic("runners: the entry {entry} names no process")
+	end 'space'
+	let pid = try Count.fromString(entry.sliceBytes(0, endPos: pidEnd)) otherwise panic("runners: the entry {entry} starts with no process id")
+	if Process.isAlive(pid as Pid) then panic("runners: the sleeper {entry} is still running after the run that left it")
+	let report = leftRunningReport(caseReportSubject, entries: running)
+	if not report.startsWith("the case left 1 process running: {entry}; ") then panic("runners: the report of a left sleeper is {report}")
+end 'a program that leaves a process running is reported naming it, and the process has ended'

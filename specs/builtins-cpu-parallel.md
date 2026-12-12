@@ -316,7 +316,7 @@ error E3036: <fragment>:3:20: '__Builtins.cpuCount' takes exactly 0 arguments, b
 
 <!-- test: builtins-cpu-parallel.cpu-count-rejected-on-wasm -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 WASI has no processor-count primitive at all, so this lane is a refusal of the permanent kind rather
 than of the not-yet kind. The call is refused at its source span with `E3104`, naming the runtime
 entry that has no lowering there — never a panic from inside the wasm backend, and never a
@@ -333,7 +333,7 @@ error E3104: <fragment>:3:24: this construct lowers to the runtime entry '__cpu_
 
 <!-- test: builtins-cpu-parallel.cpu-count-rejected-on-wasm-when-unreached -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 The gate is REACHABILITY-BLIND for the program's own source — a library-tier case's files included, because a project rooted under `stdlib/` keeps its own files as the program's rather than recording them as library source (`StdlibLoader.setAsideTheUsersOwnLibraryFiles`): `probe` is never called, yet its intrinsic is still
 refused. `SemanticCheck` visits every function and dead-function elimination runs two tiers later,
 so this is the same rule that reports a type error in an unreached function — the half
@@ -352,7 +352,7 @@ error E3104: <fragment>:3:20: this construct lowers to the runtime entry '__cpu_
 ```
 
 <!-- test: builtins-cpu-parallel.a-machine-pin-is-refused-on-wasm -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 WASI has no green threads, so there is no machine to bind one to. `MachinePin.acquire()` is refused at its source span
 with `E3104`, never by a panic from inside the wasm backend.
 ```maxon
@@ -369,7 +369,7 @@ error E3104: <fragment>:4:6: 'MachinePin.release' lowers to the runtime entry '_
 
 <!-- test: builtins-cpu-parallel.the-raw-pin-pair-is-refused-on-wasm -->
 <!-- positions: moved -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 `Scheduler.pinToMachine()`, `Scheduler.unpinFromMachine()` and `Scheduler.currentMachine()` are refused on WASI at their
 own spans for the same reason.
 ```maxon
@@ -479,7 +479,7 @@ error E3036: <fragment>:3:20: '__Builtins.schedMaxActiveWorkers' takes exactly 0
 
 <!-- test: builtins-cpu-parallel.sched-max-active-workers-runs-on-wasm -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 **THE OTHER HALF OF THE TARGET PAIR, AND IT IS AN ACCEPTANCE.** The scheduler query reaches no OS —
 its whole body is one `.data` load and a `ret` — so it lowers on every target the compiler emits and is
 refused nowhere. ⭐ It is also the one case that proves the counter's `.data` slot is laid out for a
@@ -504,7 +504,7 @@ end 'main'
 <!-- skip: language difference: maxon's currentStackBytes is dropped: a green thread's stack is fixed and never moves, so it has no size to read (docs/DIFFERENCES.md: there is no currentStackBytes) -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ⛔⛔ **THE PER-PROCESSOR COUNTERS ARE REFUSED WITH `E3104`, NOT LEFT TO THE BACKEND.** Off its substrate a
 counter reaches `SchedRuntime.tlsSlotArrayBase`, which has no per-OS-thread slot on `wasm32-wasi`. **A panic
 is the worst answer a compiler can give**: no span, no code, and it names a runtime emitter rather than the
@@ -640,7 +640,6 @@ on a machine true, stayed true
 ```
 
 <!-- test: builtins-cpu-parallel.an-unpin-by-a-thread-that-holds-no-pin-aborts -->
-<!-- unsupported-targets: wasm32-wasi -->
 `Scheduler.unpinFromMachine()` releases a pin the calling green thread holds. A thread that holds none has
 nothing to release, and an unpin there is a fatal error rather than a silent no-op, because it would release a
 pin that another owner of the same thread took.

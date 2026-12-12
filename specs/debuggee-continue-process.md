@@ -22,7 +22,7 @@ Only Linux and macOS have POSIX signals. On Windows and wasm32-wasi a call panic
 ## Tests
 
 <!-- test: a-continue-answers-true-for-a-live-process-and-false-for-a-reaped-one -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 The program continues itself, which is running, and then a short child it has spawned and waited for, which is ended
 and reaped. Windows and wasm32-wasi are excluded because they have no POSIX signals to send, so the call panics
 there; wasm32-wasi also cannot spawn the child.
@@ -49,7 +49,7 @@ reaped false
 ```
 
 <!-- test: a-stop-answers-true-for-a-live-child-and-false-for-a-reaped-one -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 The program spawns a child that waits on its stdin, stops it, continues it, then closes its stdin so it ends, waits
 for it and releases it, so the child is reaped. Stopping the program itself would stop the test. Windows and wasm32-wasi
 are excluded because they have no POSIX signals to send, so the call panics there; wasm32-wasi also cannot spawn the

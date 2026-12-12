@@ -1093,7 +1093,6 @@ Stack trace:
 
 <!-- test: a-signed-counter-into-an-async-unsigned-quantity-parameter-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 On wasm32-wasi this case's expected diagnostic is displaced by the E3104 its `async` call earns (wasm32-wasi has no green threads), so the lane is excluded.
 
 ### …and at an `async` call, where the call site checks it

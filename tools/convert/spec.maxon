@@ -2,9 +2,16 @@
 // fenced blocks after it, up to the next test or `## ` heading, and only a ```maxon block is source. Everything else in the
 // file is copied as it is.
 
-let specTestMarker = "<!-- test:"
+// A case's `unsupported-targets` line names the lanes that cannot serve it. wasm32-wasi is no target of this compiler, so the
+// name excludes nothing here and is left out of the line, and a case that only wasm32-wasi runs on (its line names every
+// native target) is skipped instead, the one reason a case of that kind has.
+let specTargetsKey = "unsupported-targets"
 
-let specCommentClose = "-->"
+let wasmTarget = "wasm32-wasi"
+
+let nativeTargets = "x64-windows x64-linux arm64-linux arm64-macos"
+
+let wasmOnlyReason = "runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release"
 
 let specTestsHeading = "## Tests"
 
@@ -19,12 +26,14 @@ let specSourceInfo = "maxon"
 // A test that converted with warnings carries one `<!-- skip: kind -->` line after its test marker for each distinct warning
 // message in the test, sorted. The runner skips and counts such a test. A line each, because a message holds any punctuation
 // a separator could be.
-let specSkipMarker = "<!-- skip: "
+let specSkipKey = "skip"
 
 // A test that expects a compiler error (its expectation names positions of the source as maxon laid it out) and whose
 // converted block is laid out differently carries this line after its test marker, so that the runner compares the codes and
 // messages of the errors and not their positions.
-let specPositionsMarker = "<!-- positions: moved -->"
+let specPositionsKey = "positions"
+
+let specPositionsValue = "moved"
 
 // The kind of a test whose converted source minimaxon does not parse with no construct to blame (a warning explains the
 // rest): a syntax maxon accepts and minimaxon lacks, or a layout the tool does not fix yet. It is followed by the parser's
@@ -116,15 +125,15 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 			i = try close + 1 otherwise panic("out of range")
 			continue 'lines'
 		end 'fence'
-		if c.open and line.startsWith(specSkipMarker) 'skip'
+		if c.open and holdsDirective(line, key: specSkipKey) and line != wasmOnlySkip() 'skip'
 			// Regenerated from this conversion's own warnings.
 			i = i + 1
 			continue 'lines'
 		end 'skip'
-		if c.open and line == specPositionsMarker 'positions'
+		if c.open and holdsDirective(line, key: specPositionsKey) and directiveValue(line) == specPositionsValue 'positions'
 			// The original's layout is gone from converted text, so the mark it carries stays.
 			c.moved = true
-		end 'positions' else if line.startsWith(specTestMarker) 'test'
+		end 'positions' else if opensCase(line) 'test'
 			c.closeTest()
 			c.startTest(line)
 			let fences = caseFences(lines, from: i + 1)
@@ -134,7 +143,9 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 			names.parseErrorLines = caseErrorLines(lines, fences: fences, parserOnly: true)
 			names.keepsLines = caseOutputNamesLines(lines, fences: fences)
 			c.names = names
-		end 'test' else if line.startsWith(specHeadingPrefix) 'heading'
+		end 'test' else if c.open and holdsDirective(line, key: specTargetsKey) 'targets'
+			c.out.append(targetsLineHere(line, list: directiveValue(line)))
+		end 'targets' else if line.startsWith(specHeadingPrefix) 'heading'
 			c.closeTest()
 			if trimRightBlanks(line) == specTestsHeading then inTests = true
 			c.out.push(line.clone())
@@ -149,6 +160,62 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 	let changed = out != text
 	return FileResult.make(out, warnings: c.warnings.clone(), changed: changed, tests: c.tests.clone())
 end 'convertSpec'
+
+// holdsDirective is whether the line is a comment with the key key.
+function holdsDirective(line String, key String) returns bool
+	let comment = Markdown.commentAt(line, at: 0, until: line.byteLength())
+	if not comment.isSome() then return false
+	return Markdown.commentKey(comment.unwrap().body) == key
+end 'holdsDirective'
+
+// directiveValue is the value of the comment that a line holds, which holdsDirective said it does.
+function directiveValue(line String) returns String
+	let comment = Markdown.commentAt(line, at: 0, until: line.byteLength())
+	if not comment.isSome() then panic("convert: a line that holds a directive")
+	return Markdown.commentValue(comment.unwrap().body)
+end 'directiveValue'
+
+// opensCase is whether the line is the marker of a case, `<!-- test: name -->`.
+function opensCase(line String) returns bool
+	let comment = Markdown.commentAt(line, at: 0, until: line.byteLength())
+	if not comment.isSome() then return false
+	return comment.unwrap().opensCase()
+end 'opensCase'
+
+// wasmOnlySkip is the skip line of a case that only wasm32-wasi runs.
+function wasmOnlySkip() returns String
+	return Markdown.commentText("{specSkipKey}: {wasmOnlyReason}")
+end 'wasmOnlySkip'
+
+// targetsLineHere is the lines that a case's `unsupported-targets` line becomes: the line as it is when it names no
+// wasm32-wasi and leaves a native target to run on, the line without wasm32-wasi when something else remains, no line when
+// nothing does, and the skip of a case that no native target runs when the list names every native target. line is the
+// line as written and list the comma separated targets it holds.
+function targetsLineHere(line String, list String) returns StringArray
+	var kept = StringArray.create(0)
+	var wasm = false
+	for name in list.split(",") 'names'
+		let target = name.trim()
+		if target == wasmTarget 'wasm'
+			wasm = true
+		end 'wasm' else if target != "" 'named'
+			kept.push(target.clone())
+		end 'named'
+	end 'names'
+	var lines = StringArray.create(0)
+	var everyNative = true
+	for native in nativeTargets.split(" ") 'natives'
+		if not kept.contains(native) then everyNative = false
+	end 'natives'
+	if everyNative 'skip'
+		lines.push(wasmOnlySkip())
+	end 'skip' else if not wasm 'unchanged'
+		lines.push(line.clone())
+	end 'unchanged' else if kept.count() > 0 'without'
+		lines.push(Markdown.commentText("{specTargetsKey}: {kept.joined(separator: ", ")}"))
+	end 'without'
+	return lines
+end 'targetsLineHere'
 
 // SpecConverter holds the state of one spec file's conversion.
 type SpecConverter
@@ -190,8 +257,7 @@ type SpecConverter
 	end 'of'
 
 	function startTest(mutates self, marker String)
-		let title = (try marker.cutPrefix(specTestMarker) otherwise panic("convert: a test marker that starts with its prefix")).trim()
-		let name = (try title.cutSuffix(specCommentClose) otherwise title).trim().clone()
+		let name = directiveValue(marker)
 		tests.push(SpecTest.make(name, skips: StringArray.create(0)))
 		open = true
 		markerAt = out.count()
@@ -245,10 +311,10 @@ type SpecConverter
 		tests.push(test)
 		var at = try markerAt + 1 otherwise panic("out of range")
 		for kind in kinds 'marks'
-			out.insert(at, value: "{specSkipMarker}{kind} {specCommentClose}")
+			out.insert(at, value: Markdown.commentText("{specSkipKey}: {kind}"))
 			at = try at + 1 otherwise panic("out of range")
 		end 'marks'
-		if moved and expectsError then out.insert(at, value: specPositionsMarker)
+		if moved and expectsError then out.insert(at, value: Markdown.commentText("{specPositionsKey}: {specPositionsValue}"))
 	end 'closeTest'
 
 	// convertBlock converts the lines of one ```maxon block into block. firstLine is the 1-based line of the file that the
@@ -350,7 +416,7 @@ end 'moveLibraryListing'
 
 // endsCase is whether a line ends the lines of a test's case: the next test, or a heading.
 function endsCase(line String) returns bool
-	return line.startsWith(specTestMarker) or line.startsWith(specHeadingPrefix)
+	return opensCase(line) or line.startsWith(specHeadingPrefix)
 end 'endsCase'
 
 // Fence is a fenced block of a test's case: the line that opens it, the line that closes it (the count of the lines when the

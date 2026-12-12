@@ -636,7 +636,6 @@ mm_free Cells #8
 
 <!-- test: a-sized-memory-is-one-allocation -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- tier: stdlib -->
 `__ManagedMemory.create(capacity, elementSize)` is the sized creation the standard library's own buffers use.
 ```maxon

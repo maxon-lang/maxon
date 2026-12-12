@@ -236,7 +236,7 @@ end 'main'
 ```
 
 <!-- test: both-bounds-are-reachable-values -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 On wasm32-wasi the wide exit value this case computes is outside ExitCode (int(0 to 255)): refused at compile time (E3005) or a range-check panic at run time.
 
 ⭐ **THE CLAIM IS "BOTH ENDS ARE ORDINARY VALUES", AND THE TOP END IS A DIFFERENT NUMBER PER
@@ -399,7 +399,7 @@ Stack trace:
 
 <!-- test: computed-argument-is-guarded-on-a-narrowing-abi -->
 <!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ⭐⭐ **THE wasm TWIN OF THE CASE ABOVE, AND IT NEEDS NO MECHANISM OF ITS OWN.** The identical program;
 only the lane differs, and on this lane the ABI narrows the argument to `i32` before the callee's guard
 ever sees it. An unguarded answer here is exit **251** — `-5` truncated to `u32` and then masked to a byte

@@ -37,7 +37,7 @@ end 'main'
 | Page | Sections |
 |------|----------|
 | [Core](#overview) | [Core Functions](#core-functions) |
-| [Text](#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv |
+| [Text](#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv, Markdown |
 | [Collections](#array) | Array, List, Map, Set, Cell, Option, FixedArray, Range, Iterators, Interfaces |
 | [I/O and processes](#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Debuggee, Sampler |
 | [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
@@ -637,6 +637,49 @@ end 'main'
 ```
 
 Output: `"tab\there \"é\""`, `"a\xff\u00a0"` and `'\'' '😀' '\U000e0001'`.
+
+## Markdown
+
+`Markdown` reads the comment lines of a Markdown document and the white space around a line's content, so that
+every reader of a document's comment lines (the compiler's formatter, its spec runner and the converter) reads
+them the same way. A comment line is a line that opens with `<!--`; the spec files' `<!-- test: name -->` and
+`<!-- env: NAME=VALUE -->` lines are such.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Markdown.commentAt(text String, at Count, until Count)` | `Option with MarkdownComment` | The comment that the line of `text` from byte `at` until byte `until` holds, or none when the line, with its trailing white space left out, does not start with `<!--`. |
+| `Markdown.commentKey(body String)` | `String` | The word a comment's body starts with, before its first `:`, or the whole body when it has none, with the white space at both ends left out. |
+| `Markdown.commentValue(body String)` | `String` | The text after the body's first `:`, with the white space at both ends left out; empty where the body has no `:`. |
+| `Markdown.commentText(body String)` | `String` | The comment line that holds `body`: `<!-- body -->`. |
+| `Markdown.commentOpener()` | `String` | What opens a comment, `<!--`. |
+| `Markdown.commentCloser()` | `String` | What closes a comment, `-->`. |
+| `Markdown.trimStart(text String, begin Count, until Count)` | `Count` | Where the text from `begin` until `until` starts once its leading white space (a space, a tab, a line feed, a vertical tab, a form feed and a carriage return) is left out. |
+| `Markdown.trimEnd(text String, begin Count, until Count)` | `Count` | Where the text from `begin` until `until` ends once its trailing white space is left out. |
+| `Markdown.startsWithAt(text String, at Count, until Count, prefix String)` | `bool` | Whether the text from `at` until `until` starts with `prefix`. |
+| `Markdown.indexOfByte(text String, c Byte, at Count, until Count)` | `Count` | Where the first byte `c` of the text from `at` until `until` is, or `until` when there is none. |
+
+A `MarkdownComment` is what `commentAt` finds:
+
+| Member | Type | Description |
+|--------|------|-------------|
+| `body` | `String` | The text between `<!--` and the `-->` that ends the line, with the white space at both ends left out, so that `<!--  test: x -->` and `<!-- test: x<TAB>-->` read alike. Where the line has no `-->`, the rest of the line. |
+| `closed` | `bool` | Whether the line ends with `-->`. |
+| `opensCase()` | `bool` | Whether the comment is the marker that opens a spec case: its key is `test`. |
+| `caseName()` | `String` | The name the marker gives its case: the text after its `test:`. |
+
+```maxon
+function main() returns ExitCode
+	let line = "<!--  test: counts in order\t-->"
+	let found = Markdown.commentAt(line, at: 0, until: line.byteLength())
+	if not found.isSome() then return 1
+	let comment = found.unwrap()
+	print("{comment.body}|{comment.closed}|{comment.opensCase()}|{comment.caseName()}\n")
+	print("{Markdown.commentText(Markdown.commentKey("env: A=1"))}\n")
+	return 0
+end 'main'
+```
+
+Output: `test: counts in order|true|true|counts in order` and `<!-- env -->`.
 
 ## Array
 
@@ -1468,6 +1511,7 @@ Every method takes a [FilePath](#filepath) of any length on Windows, as `File` d
 | `Directory.createAll(path FilePath)` | — | `DirectoryCreateError` | Create the directory and any missing parents, as Go's `os.MkdirAll` does. A directory that is there already is no error, and neither is one that another creator makes while this call runs. Throws `notADirectory(path)` where an entry that is not a directory is at `path` or at a parent it runs through, and `createFailed(path)` where the system refuses a directory. The root and a relative path of one name have no parent to make. |
 | `Directory.createTemporary(pattern String, parent FilePath = FilePath.empty())` | `FilePath` | `TemporaryDirectoryError` | Create a new directory in `parent` and answer its path, as Go's `os.MkdirTemp` does: the name is `pattern` with a part no other directory of `parent` has put at the last `*` of the pattern, or after it where there is none, and the directory is made by one exclusive call, so two callers never get one. An empty `parent`, the default, is `Directory.temporary()`. Throws `badPattern` for a pattern with a path separator (`/`, and `\` on Windows), and `createFailed` where no directory can be made: a `parent` that is missing or is not a directory, a refusal of the system, or 10000 names all taken. |
 | `Directory.delete(path FilePath)` | — | `DirectoryDeleteError` | Remove an empty directory. A directory that still holds an entry throws `notEmpty`. A file or a link at `path`, a dangling link included, throws `deleteFailed`; `notFound` means nothing is at `path`. |
+| `Directory.afterRunWait` | `WaitDeadline` | — | A `public static let`: `WaitDeadline.within(2000)`, the bound for removing what a program has just run or been. `Directory.removeTree(path, waitForBusy: Directory.afterRunWait)` asks an entry refused as `busy` again until it goes or 2 seconds have passed, and any other reason an entry stays ends the wait at once, as `waitForBusy` documents below. On Windows a process's image stays busy to a delete for a moment after the process has ended, with no signal of its release, so removing the executable of a child that has just exited needs it; a POSIX host unlinks a file that is held open, so there it seldom does. |
 | `Directory.removeTree(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove `path` and everything below it, and answer the entries that could not be removed; an empty answer means nothing is left, and a path that does not exist answers empty. A symbolic link or junction is removed as one entry, and what it points at stays as it was. With `waitForBusy` `none`, the removal is one pass. With `within(timeoutMs)` (`WaitDeadline`, see [Subprocess](#subprocess)), a file refused as `busy` — on Windows, a process holds it open without sharing its deletion — is asked again, at once and then after pauses that start at 1 ms and double up to 100 ms, and once the busy files are gone the directories that stayed only for them are removed. Any other reason an entry stays ends the wait at once. The deadline covers the whole call, and the answer is what stays at return. A POSIX host unlinks a file that is held open, so there the wait seldom applies. |
 | `Directory.removeContents(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none)` | `FilePathArray` | — | Remove everything inside the directory `path` and keep the directory, answering what could not be removed and waiting for busy files as `removeTree` does. |
 | `Directory.currentPath()` | `FilePath` | — | The working directory. |

@@ -2706,7 +2706,6 @@ end 'main'
 <!-- test: a-negative-value-sent-to-a-service-handler-is-refused-at-the-send -->
 <!-- skip: language difference: signed arithmetic past the range of its type fails with overflow into the try around it, where maxon's overflow is no throw and panics past the try, so the try's fallback runs where maxon reports the range check (docs/DIFFERENCES.md: Signed arithmetic does not wrap) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 On wasm32-wasi this case's expected diagnostic is displaced by E3104 ('spawn' lowers to the runtime entry '__cown_spawn', which has no wasm32-wasi implementation), so the lane is excluded.
 
 `i - 1` is arithmetic over a counted loop's counter, so the `-1` it reaches is known at compile time and

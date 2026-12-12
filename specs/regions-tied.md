@@ -57,7 +57,6 @@ error E3212: <fragment>:20:2: the promise of this `async` call is tied to the mu
 
 <!-- test: a-tied-promise-never-awaited-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The promise is tied to `row`, so the function must await it before it returns.
 
 ```maxon
@@ -363,7 +362,6 @@ error E3212: <fragment>:23:10: the promise of this `async` call is tied to the m
 <!-- test: a-conditional-await-does-not-drain-a-tied-promise -->
 <!-- skip: language difference: a let parameter is a read-only place, so the converted callee takes the row as mutates, and the caller's read of it while the coroutine holds it is E3102 before the exit that maxon refuses (docs/DIFFERENCES.md: a let is read-only) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The `await` runs in one `cond` arm only, so on the other path the function returns with the coroutine still holding `row`.
 
 ```maxon
@@ -832,7 +830,6 @@ error E3212: <fragment>:21:2: the promise of this `async` call is tied to the mu
 
 <!-- test: an-await-in-one-match-arm-does-not-drain-a-tied-promise -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The `await` is the whole body of the `loud` arm, which opens no scope of its own, so only the control flow shows that the `quiet` path leaves the function with the coroutine still holding `row`.
 
 ```maxon
@@ -874,7 +871,6 @@ error E3212: <fragment>:28:2: this exit leaves the tied promise of the `async` c
 
 <!-- test: an-early-return-without-an-await-or-cancel-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The `return 0` leaves `leave` while the coroutine still holds `row`, so it must `await` or `.cancel()` the promise first.
 
 ```maxon
@@ -915,7 +911,6 @@ error E3212: <fragment>:22:3: this exit leaves 'later' neither awaited nor cance
 
 <!-- test: a-propagating-try-between-the-async-and-the-await-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The failed `try` leaves `leave` with the coroutine still holding `row`, so the exit must `await` or `.cancel()` the promise first.
 
 ```maxon
@@ -1354,7 +1349,6 @@ error E3212: <fragment>:46:8: the promise of this `async` call is tied to the mu
 <!-- test: cancelling-a-joined-tied-promise-reports-the-borrow-alone -->
 <!-- skip: modify blocks are not supported in minimaxon -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 `settle` cancels the join of two tied promises, which is refused as a borrow of a promise no frame owns. The refused body is unknown, so no wait is reported about the call to `settle` inside the window.
 
 ```maxon
@@ -1439,7 +1433,6 @@ error E2004: <fragment>:11:11: Cannot operate on Tally and String
 
 <!-- test: a-generic-callee-given-to-async-ties-its-promise -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 `work` is generic, so the call is to an instance of it, and the promise of `async work(1, row: row)` is tied to `row` as the promise of a plain callee is.
 
 ```maxon
@@ -1477,7 +1470,6 @@ error E3212: <fragment>:20:2: the promise of this `async` call is tied to the mu
 ```
 
 <!-- test: an-isolated-two-field-reader-handed-to-a-coroutine-stays-untied -->
-<!-- unsupported-targets: wasm32-wasi -->
 `Reader.create` declares `returns isolated` and `drain` takes it as an `isolated` parameter, which moves it, so the coroutine holds nothing the caller can write whatever the record's layout, and the promise may be stored.
 
 ```maxon
@@ -1526,7 +1518,6 @@ end 'main'
 <!-- test: overwriting-a-tied-promise-in-a-loop-without-an-await-is-refused -->
 <!-- skip: language difference: a tied promise is bound by the declaration of a local that ends inside the scope of what it borrows, so the assignment of one to a variable declared before it is E3212 beside the overwrite that maxon refuses (docs/DIFFERENCES.md: A tied promise is bound by the declaration of a local) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The assignment drops the promise the loop header carries, so every overwrite of an unawaited tied promise is refused as an exit is.
 
 ```maxon
@@ -1563,7 +1554,6 @@ error E3212: <fragment>:16:3: this exit leaves the tied promise of the `async` c
 
 <!-- test: a-tied-promise-reassigned-through-a-branch-is-awaited-after-the-join -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
-<!-- unsupported-targets: wasm32-wasi -->
 The promise `await` reads is the join of the two the branch chose, and it is the one the scope's drop reaches too.
 
 ```maxon

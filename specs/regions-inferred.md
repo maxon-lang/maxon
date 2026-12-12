@@ -4731,7 +4731,6 @@ error E3207: <fragment>:42:2: 'run' writes its receiver (it calls 'bump', which 
 <!-- test: a-generic-call-that-may-yield-inside-modify-is-refused -->
 <!-- skip: modify blocks are not supported in minimaxon -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 `settle` is generic and awaits a coroutine, so the call is to an instance that may yield, and no call inside the block may.
 
 ```maxon

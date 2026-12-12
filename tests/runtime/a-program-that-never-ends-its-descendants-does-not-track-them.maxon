@@ -3,7 +3,8 @@
 // as 0, and the children it starts are its runs' to wait for, each run giving its child's exit code. Before the tracking was
 // decided at start from the link's choice, the inliner folded the answer that every program tracks its descendants into
 // the decision, so every program on Linux was a subreaper that held a lock across each start, and starts on green threads
-// at once deadlocked.
+// at once deadlocked. A runner arms every program it starts with a token, so the program runs itself again as its subject, with
+// an environment whose MAXON_TRACK_DESCENDANTS is inert (`D`), on this program's standard output, and ends as the subject does.
 // unsupported-targets: x64-windows, arm64-macos
 //> subreaper: 0
 //> runs: 8 of 8 exited with 0
@@ -13,7 +14,48 @@ let prGetChildSubreaper = 37 as Count
 
 let childRuns = 8 as Count
 
+// trueProgram is named by its path, since the subject's environment has no PATH.
+let trueProgram = "/bin/true"
+
+// subjectArgument is the argument that makes a run of this program the subject, and untrackedEnvironment the whole environment of
+// that run, an entry and the block's end.
+let subjectArgument = "subject"
+
+let untrackedEnvironment = "MAXON_TRACK_DESCENDANTS=D\0\0"
+
 function main() returns ExitCode
+	let argument = osCommandLineArg(1)
+	let isSubject = collectionLength(argument) > 0
+	freeBlob(argument)
+	if isSubject then return subject()
+	let argv = osExecutablePathBytes()
+	if collectionLength(argv) == 0 then panic("this program's path is unknown")
+	let nul = collectionExtend(argv, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(nul, offset: 0, value: 0)
+	let tail = "{subjectArgument}\0"
+	appendBytesOf(argv, address: __Raw.stringBytes(tail), length: __Raw.stringLength(tail))
+	let block = bytesNew()
+	appendBytesOf(block, address: __Raw.stringBytes(untrackedEnvironment), length: __Raw.stringLength(untrackedEnvironment))
+	let handle = subprocessSpawn(argv, argc: 2, cwd: "", env: block, envInherit: spawnEnvironmentBlock, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputInherit, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputInherit, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	freeBlob(argv)
+	freeBlob(block)
+	if handle == noHandle then panic("the subject did not start")
+	let result = subprocessWaitCollect(handle, ms: 0)
+	if result == noHandle or subprocessResultStatusKind(result) != 0 then panic("the subject did not exit")
+	let code = subprocessResultStatusCode(result)
+	freeBlob(subprocessResultStdout(result))
+	freeBlob(subprocessResultStderr(result))
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(handle)
+	return try code as ExitCode otherwise panic("the subject exited {code}, past an exit code")
+end 'main'
+
+function freeBlob(blob Count)
+	free(collectionData(blob))
+	free(blob)
+end 'freeBlob'
+
+function subject() returns ExitCode
 	var ran = 0 as Count
 	for _ in 0 upto childRuns 'runs'
 		let out = alloc(__Raw.stringSize())
@@ -21,7 +63,7 @@ function main() returns ExitCode
 		let failure = alloc(wordBytes)
 		__Raw.storeWord(failure, offset: 0, value: 0)
 		let arguments = arrayNew()
-		let code = osRun("true", arguments: arguments, deadlineMs: 0, stdout: out, stderr: err, errorAddress: failure)
+		let code = osRun(trueProgram, arguments: arguments, deadlineMs: 0, stdout: out, stderr: err, errorAddress: failure)
 		if __Raw.loadWord(failure, offset: 0) == 0 and code == 0 then ran = ran + 1
 		free(failure)
 		dropRunString(out)
@@ -36,7 +78,7 @@ function main() returns ExitCode
 	print("runs: {ran} of {childRuns} exited with 0\n")
 	free(answer)
 	return 0
-end 'main'
+end 'subject'
 
 // dropRunString frees a string that a run stored at an address, and the address.
 function dropRunString(slot Count)

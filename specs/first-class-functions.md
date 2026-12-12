@@ -5916,7 +5916,7 @@ end 'main'
 ```
 
 <!-- test: first-class-function.exitcode-return-through-alias-high -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⚠ **A WINDOWS-LANE READING, WHICH IS A REAL LOSS ON WASM.**
 `return 4000000000` is E3005 on every other target — `ExitCode` is `int(0 to 255)` there — so those lanes
 cannot express this program, which is what the `unsupported-targets:` restriction says. It cannot be re-pinned on
@@ -5964,7 +5964,7 @@ alias=4000000000
 
 <!-- test: first-class-function.exitcode-through-alias-computes-at-machine-width -->
 <!-- skip: language difference: a shift whose result is past the range of its type fails with overflow, where maxon's gives 0 (docs/DIFFERENCES.md: A shift past the width overflows) -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⚠ **A WINDOWS-LANE READING, WHICH IS A REAL LOSS ON WASM.**
 `return 4000000000` is E3005 on every other target — `ExitCode` is `int(0 to 255)` there — so those lanes
 cannot express this program, which is what the `unsupported-targets:` restriction says. It cannot be re-pinned on

@@ -58,7 +58,6 @@ error E3207: <fragment>:5:25: 'close' writes its receiver; the receiver is immut
 ```
 
 <!-- test: a-let-pin-is-released -->
-<!-- unsupported-targets: wasm32-wasi -->
 A `MachinePin` owns the binding of a green thread to its machine, and `release()` hands it back. A `let` pin is never reassigned, so the call that unpins it is accepted.
 wasm32-wasi has no green threads, so it answers `E3104` for `MachinePin`; the case is pinned on the native lanes.
 ```maxon
@@ -110,7 +109,6 @@ false
 ```
 
 <!-- test: a-let-sample-timer-is-closed -->
-<!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi declares no SampleTimer, so the call is refused with E3004 (call to undefined function 'SampleTimer.create'), not E3104.
 
 A `SampleTimer`'s `close()` writes it — it marks the timer closed — and a `let` timer is never reassigned, so `close()`

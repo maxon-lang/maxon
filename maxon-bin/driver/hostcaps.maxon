@@ -46,6 +46,9 @@ let probeFailedExit = 2 as ExitCode
 // hostProbeDeadlineMs is how long a probe program may run, the deadline of any test's program.
 let hostProbeDeadlineMs = testRunDeadlineMs
 
+// probeReportSubject is what a probe program is called in the report of the processes it left running.
+let probeReportSubject = "probe"
+
 // ProbeVerdict is what the run of a capability's probe program says: the host has it, lacks it, or the probe failed, which
 // stops the run.
 union ProbeVerdict
@@ -59,6 +62,7 @@ function probeVerdictOf(capability HostCapability, runner TargetRunner, consumes
 	let what = "the probe of {hostDirective}: {capability.directiveValue()} through {runnerName(runner)}"
 	return match consumes ran 'ran'
 		ran(out) gives exitVerdict(programExitCode(out), what: what, stderr: out.stderr)
+		leftRunning(running) gives ProbeVerdict.failed("{what}: {leftRunningReport(probeReportSubject, entries: running)}")
 		cannotStart(reason) gives ProbeVerdict.failed("{what} did not start: {reason}")
 		timedOut(report) gives ProbeVerdict.failed("{what} timed out: {report}")
 	end 'ran'
@@ -71,15 +75,14 @@ function exitVerdict(code ExitCode, what String, stderr String) returns ProbeVer
 end 'exitVerdict'
 
 // probesPresent is whether the host where the run's cases run has the capability: its probe program is compiled on the run's
-// runtime for target and started once through runner. A probe that fails stops the run.
-function probesPresent(capability HostCapability, shared SharedRuntime, runner TargetRunner, target ast.Target) returns bool
+// runtime for target and started once through runner, as the program the run numbers serial, with its pins. A probe that fails
+// stops the run.
+function probesPresent(capability HostCapability, shared SharedRuntime, runner TargetRunner, target ast.Target, pins HashPins, serial Count) returns bool
 	let what = capability.directiveValue()
 	let root = emptyTemporaryDirectory("minimaxon-host-probe", of: what)
-	let ran = runSource(shared, dir: root.toString(), name: what, source: capability.probeSource(), target: target, runner: runner, deadlineMs: hostProbeDeadlineMs, what: "the probe of {hostDirective}: {what}")
+	let ran = runSource(shared, dir: root.toString(), name: what, source: capability.probeSource(), target: target, runner: runner, deadlineMs: hostProbeDeadlineMs, what: "the probe of {hostDirective}: {what}", pins: pins, serial: serial)
 	let verdict = probeVerdictOf(capability, runner: runner, ran: ran)
-	for stuck in project.removeAfterRun(root) 'stuck'
-		printError("test: cannot remove {stuck.toString()}, left by the probe of {hostDirective}: {what}\n")
-	end 'stuck'
+	_ = removeNamingStuck(root, command: commandline.testCommandName, where: "left by the probe of {hostDirective}: {what}")
 	return match consumes verdict 'verdict'
 		present gives true
 		absent gives false
@@ -104,21 +107,19 @@ function hostCapabilityValues() returns String
 	return values.joined(separator: ", ")
 end 'hostCapabilityValues'
 
-// RunHonours is what a run of tests can honour of what a case asks for: setting its program's environment through
-// tools/envrun/ (commandline.envRunnerFlag), reaching a real external host (commandline.networkFlag), and the capabilities of
-// the host that the run holds present. A case that asks for what the run does not honour is unsupported in it.
+// RunHonours is what a run of tests can honour of what a case asks for: reaching a real external host (commandline.networkFlag),
+// and the capabilities of the host that the run holds present. A case that asks for what the run does not honour is unsupported in it.
 type RunHonours
-	var setsEnvironment as bool
 	var includesNetwork as bool
 	var present as HostCapabilities
 
-	static function make(setsEnvironment bool, includesNetwork bool, consumes present HostCapabilities) returns RunHonours
-		return RunHonours{setsEnvironment: setsEnvironment, includesNetwork: includesNetwork, present: present}
+	static function make(includesNetwork bool, consumes present HostCapabilities) returns RunHonours
+		return RunHonours{includesNetwork: includesNetwork, present: present}
 	end 'make'
 
 	// nothing is what a run honours that no flag asks for more and that has probed the host for no capability.
 	static function nothing() returns RunHonours
-		return RunHonours.make(false, includesNetwork: false, present: HostCapabilities.create(0))
+		return RunHonours.make(false, present: HostCapabilities.create(0))
 	end 'nothing'
 
 	// hostSkip is why a case that needs the capability does not run, or nothing when the run holds it present.
@@ -139,11 +140,11 @@ end 'RunHonours'
 
 // probedCapabilities are the capabilities of needed that the host where the run's cases run has, each probed once through the
 // run's runner (probesPresent). A run that only compiles holds every one present, since it runs no program and so probes none.
-function probedCapabilities(needed HostCapabilities, compilesOnly bool, shared SharedRuntime, runner TargetRunner, target ast.Target) returns HostCapabilities
+function probedCapabilities(needed HostCapabilities, compilesOnly bool, shared SharedRuntime, runner TargetRunner, target ast.Target, pins HashPins) returns HostCapabilities
 	if compilesOnly then return HostCapability.allCases
 	var present = HostCapabilities.create(0)
-	for capability in needed 'needed'
-		if probesPresent(capability, shared: shared, runner: runner, target: target) then present.push(capability)
+	for (serial, capability) in needed.enumerated() 'needed'
+		if probesPresent(capability, shared: shared, runner: runner, target: target, pins: pins, serial: serial as Count) then present.push(capability)
 	end 'needed'
 	return present
 end 'probedCapabilities'

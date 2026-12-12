@@ -147,7 +147,6 @@ typealias Integer = int(i64.min to i64.max)
 
 <!-- test: runtime-scratch-reclaim.every-spawn-door-returns-its-scratch -->
 <!-- skip: language difference: minimaxon's heap is Go's page heap with per-thread size classes, so maxon's slab, census and raw-allocation figures have no counterpart (docs/DIFFERENCES.md: HeapStats reads only what the heap counts) -->
-<!-- unsupported-targets: wasm32-wasi -->
 **THE PUBLIC SPAWN DOORS, AND EVERY ROAD OUT OF THEM.** A `Subprocess.run` takes scratch in three
 places the program cannot see: the stdlib's `PATH` walk (its state, the variables it reads and the
 candidate path), the request the spawn entry fills (the request record, the argument vector or command

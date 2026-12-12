@@ -612,7 +612,7 @@ end 'main'
 
 <!-- test: error.a-tls-slot-read-is-refused-where-the-lane-has-no-thread-local -->
 <!-- positions: moved -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ⛔⛔ **A `__Raw` ROW'S HOST FACILITY REACHES A REFUSABLE SITE, AND THE SITE IS THE CROSSING.** A
 `rawIntrinsic` op names no callee, so the door that meets a runtime entry BY NAME
 (`TargetFacilities.calleeHostFacility`) can never meet one — which alone would leave a lane missing the

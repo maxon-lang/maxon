@@ -2822,7 +2822,6 @@ typealias Integer = int(i64.min to i64.max)
 <!-- test: error.a-capacity-out-of-range-is-refused -->
 <!-- skip: language difference: a mailbox has no capacity, so a spawn names none, no send fails mailboxFull or waits with sendTimeout:, and the runtime slows a sender of a service that is behind instead (docs/DIFFERENCES.md: Services) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 A capacity is a `MailboxCapacity`, `int(1 to 2^31)`, so a literal outside it is the ordinary ranged-literal
 refusal.
 wasm32-wasi has no services, so it answers `E3104` for the `spawn` and the sends before it reaches this refusal; the case is pinned on the native lanes.
@@ -4530,7 +4529,7 @@ end 'main'
 <!-- test: error.a-handle-clone-and-shutdown-are-rejected-on-wasm -->
 <!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 A `.clone()` or `.shutdown()` written on a service handle, or on an interface handle, lowers to an entry of the
 green-thread substrate, so on a target with none each call is refused with `E3104` at its own span. A clone that
 only an array's clone reaches is not refused.
@@ -5656,7 +5655,7 @@ error E3197: <fragment>:18:3: cannot write 'n' through 'c', which is immutable
 
 <!-- test: error.a-service-is-rejected-on-wasm -->
 <!-- positions: moved -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ⭐ On a target with no service substrate, BOTH ops are refused at their own source span with `E3104`,
 naming the runtime entry that has no lowering there — never a panic from inside a backend.
 
@@ -18059,7 +18058,7 @@ end 'main'
 <!-- test: error.a-library-spawn-is-rejected-at-its-crossing-on-wasm -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 A library body that spawns reaches the green-thread substrate exactly as a `spawn` in the program does, so on a
 target with none the call that crosses into it is refused with `E3104` at its own span, naming the entry the
 spawn lowers to. The scheduler install is never reached.
@@ -18097,7 +18096,7 @@ error E3104: <fragment>:25:10: 'startProbe' lowers to the runtime entry '__cown_
 <!-- test: error.a-library-send-is-rejected-at-its-crossing-on-wasm -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 A library body that sends a message to a service it was handed reaches the substrate the same way, so the call
 into it is refused with `E3104` naming the reply cell the awaited send mints, beside the `spawn` the program itself writes.
 ```maxon

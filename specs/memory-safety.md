@@ -665,7 +665,6 @@ error E2015: <fragment>:41:12: Unsupported: `clone` on `Holder`, whose field `sh
 
 <!-- test: error.clone-of-a-record-holding-an-interface-whose-conformer-owns-a-machine-pin-is-refused -->
 <!-- skip: language difference: clone() of a record that holds an interface value needs the interface to extend Copyable (E3918), where maxon clones the value the interface holds (docs/DIFFERENCES.md) -->
-<!-- unsupported-targets: wasm32-wasi -->
 ### The clone is admitted only if EVERY conformer can be copied
 The conformer a field holds is not known until it runs, so the gate is the whole program's roster of
 conformers. One that cannot be duplicated refuses the clone at compile time, naming the field, the

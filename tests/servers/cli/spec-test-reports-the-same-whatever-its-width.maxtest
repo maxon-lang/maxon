@@ -1,0 +1,35 @@
+let WidthCaseDirName = "cli-spec-test-reports-the-same-whatever-its-width"
+
+let ExecutablesFlagPrefix = "--executables="
+
+let NarrowWidth = 1
+
+let WideWidth = 8
+
+// How long the first spec's first case holds its program, so that at a wide run the specs after it end before it.
+// The report is judged equal at every width, so the wait decides only whether the test can see an order that follows the end of a program.
+let LongWaitMilliseconds = 400
+
+let NoWaitMilliseconds = 0
+
+function waitingCase(specName String, waitMilliseconds Count) returns String
+	return harness.programCase("{specName}.waits", statements: ["sleep({waitMilliseconds})", "print(\"{specName} waited\\n\")", "return 0"], blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("{specName} waited")])
+end 'waitingCase'
+
+function widthSpecFiles() returns harness.TreeFileArray
+	let exitsTwo = harness.programCase("alpha.exits-two", statements: ["print(\"alpha exits\\n\")", "return 2"], blocks: [harness.exitCodeBlock(3), harness.stdoutBlock("alpha exits")])
+	let failsOnStdout = harness.programCase("bravo.fails-on-its-stdout", statements: ["print(\"bravo said this\\n\")", "return 0"], blocks: [harness.stdoutBlock("this expectation is deliberately wrong")])
+	let refused = harness.programCase("charlie.refused", statements: ["return missing()"], blocks: [harness.compileErrorBlock("error E3004: <fragment>:3:9: call to undefined function 'missing'")])
+	let alone = harness.specCase("delta.alone", directives: ["process: own"], source: harness.mainSource(["print(\"delta alone\\n\")", "return 0"]), blocks: [harness.stdoutBlock("delta alone")])
+	return [harness.specFile("alpha", cases: [waitingCase("alpha", waitMilliseconds: LongWaitMilliseconds), exitsTwo]), harness.specFile("bravo", cases: [waitingCase("bravo", waitMilliseconds: NoWaitMilliseconds), failsOnStdout]), harness.specFile("charlie", cases: [waitingCase("charlie", waitMilliseconds: NoWaitMilliseconds), refused]), harness.specFile("delta", cases: [waitingCase("delta", waitMilliseconds: NoWaitMilliseconds), alone])]
+end 'widthSpecFiles'
+
+test 'spec-test prints the same report at one executable and at several, in the order of the spec files and their cases'
+	let staged = harness.StagedSpecs.stage(WidthCaseDirName, files: widthSpecFiles())
+	let narrow = harness.ranSpecTest(staged, arguments: ["{ExecutablesFlagPrefix}{NarrowWidth}"])
+	let wide = harness.ranSpecTest(staged, arguments: ["{ExecutablesFlagPrefix}{WideWidth}"])
+	let reportedExpectation = "{harness.failedLine("alpha", testName: "alpha.exits-two", why: "wrong exit code: 2, expected 3; {harness.streamsNote("", stdout: "alpha exits")}")}{harness.failedLine("bravo", testName: "bravo.fails-on-its-stdout", why: "wrong stdout: line 1: expected `this expectation is deliberately wrong`, got `bravo said this`")}{harness.summaryText(6, failed: 2, skipped: 0, reasons: StringArray.create(0))}"
+	harness.expectSpecRun(staged, ran: narrow, exitCode: 1, stdout: reportedExpectation, stderr: "")
+	harness.expectSpecRun(staged, ran: wide, exitCode: 1, stdout: reportedExpectation, stderr: "")
+	staged.discard()
+end 'spec-test prints the same report at one executable and at several, in the order of the spec files and their cases'

@@ -210,7 +210,7 @@ end 'main'
 ```
 
 <!-- test: process-background-priority.rejected-on-wasm -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 wasm32-wasi has no scheduler-priority substrate, so the call is refused at the span the program wrote
 with `E3104`, naming the library function and the runtime entry that has no lowering there — never a
 panic from inside the wasm backend.

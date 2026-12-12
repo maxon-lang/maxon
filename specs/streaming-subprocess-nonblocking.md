@@ -50,7 +50,7 @@ output and the asserted text would no longer be the text the case names.
 ## Tests
 
 <!-- test: streaming-subprocess-nonblocking.poll-exit-running-then-exited -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `pollExit()` answers `running` for a live child and `exited(code)` once it is gone, carrying the child's
 REAL code. The child waits for a line on its standard input and then exits **42**, so the poll that follows
 the spawn lands while it is unambiguously alive, whatever the host is doing: nothing but the parent's own
@@ -97,7 +97,7 @@ before=running after=exited 42
 ```
 
 <!-- test: streaming-subprocess-nonblocking.poll-exit-leaves-the-child-alive -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **THE CASE THE DOOR EXISTS FOR: polling must not be a way of ending the thing being polled.** The same
 child, which waits for a line on its standard input, is polled FIVE times — every answer must be `running`,
 which is deterministic because the child cannot finish before the parent's own line — and is then allowed to
@@ -157,7 +157,7 @@ runningSeen=5 exitedSeen=-1
 <!-- test: streaming-subprocess-nonblocking.a-read-in-a-service-leaves-the-owner-running -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: 'service' is a keyword in minimaxon and cannot be used as a name; rename it -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A stdout reader handed to a service of its own parks there while the child has written nothing, and the owner
 runs on: it waits for the first of the service's next line and a 50 ms timer, the timer arrives first, and only
 then does the owner send the line the child waits for. The service's read then answers the child's line.
@@ -247,7 +247,7 @@ first=timer line=latehello code=0
 <!-- test: streaming-subprocess-nonblocking.a-parked-read-keeps-a-partial-line -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- skip: 'service' is a keyword in minimaxon and cannot be used as a name; rename it -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **A READ WAITING FOR THE REST OF A LINE MUST NOT LOSE WHAT IS ALREADY BUFFERED.** The child writes `abc`
 with NO newline (`set /p=abc<nul`), then announces on stderr that it has, and `echo def` supplies the
 terminator only after the child has read a line from its standard input. So once the parent has read the
@@ -344,7 +344,7 @@ first=timer line=abcdef code=0
 ```
 
 <!-- test: streaming-subprocess-nonblocking.the-two-readers-do-not-cross -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `takeStderr()`'s reader reads the child's STDERR, `takeStdout()`'s its stdout, and the two streams stay apart.
 The child writes `errline` to stderr and `outline` to stdout — same length, different text, so a case that
 read one pipe twice would still be reporting seven bytes and only the TEXT betrays it. Both are asserted by
@@ -389,7 +389,7 @@ out=outline err=errline extra=ended code=0
 ```
 
 <!-- test: streaming-subprocess-nonblocking.after-release-poll-exit-answers-running-and-a-read-answers-closed -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 A handle `release()` has given back is answered, not faulted on: `pollExit` answers `running`, because there
 is no child left to report an exit for, and a read through either reader taken before the release throws
 `StreamError.closed`, because there is no pipe left to read.
@@ -450,7 +450,7 @@ line=hello code=0 afterPoll=running afterOut=closed afterErr=closed
 ```
 
 <!-- test: streaming-subprocess-nonblocking.a-blank-line-is-a-line-and-not-the-end -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **THE CASE `LineOrEnd` EXISTS FOR.** The child writes `first`, then a BLANK line (`echo.`), then `last`,
 and the four reads must answer `line[first]`, `line[]`, `line[last]` and `ended` in that order. The middle one
 is a line whose text is the empty string; the end of the stream is a different answer, so the blank line is
@@ -502,7 +502,7 @@ line[first] line[] line[last] ended code=0
 ```
 
 <!-- test: streaming-subprocess-nonblocking.the-ends-of-both-streams-are-latched-by-the-readers -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ⭐ **`streamHasEnded` ANSWERS WITHOUT A READ ONCE A READ HAS MET THE END.** `streamHasEnded(StdioStream.stdout)`
 and `streamHasEnded(StdioStream.stderr)` answer `false` while a read of that stream may still produce bytes and
 `true` once a read has found its end, so a parent can ask about a stream another coroutine reads.
@@ -564,7 +564,7 @@ openAtStart=true seen=first|second|tail| endedAfter=true
 ```
 
 <!-- test: streaming-subprocess-nonblocking.posix-the-ends-of-both-streams-are-latched-by-the-readers -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 `the-ends-of-both-streams-are-latched-by-the-readers` on a POSIX lane, with the child a shell that writes
 `first`, `second` and an unterminated `tail`.
 ```maxon

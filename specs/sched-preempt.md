@@ -1036,7 +1036,6 @@ preempted=true ran=true sum=9999900000
 ```
 
 <!-- test: sched-preempt.a-switch-value-that-is-neither-off-nor-on-is-refused-at-start -->
-<!-- unsupported-targets: wasm32-wasi -->
 **A VALUE THAT IS NEITHER `off` NOR `on` ABORTS THE PROGRAM AT START WITH `RuntimeAbort.schedulerPreemptSwitchUnreadable`, EXIT 116.**
 `MAXON_MAX_PROCS` has a numeric floor to fall under and falls through to the machine's count; this switch
 has none, and a value silently read as its default would run a program pinned to preemption-off under

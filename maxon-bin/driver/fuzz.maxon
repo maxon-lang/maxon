@@ -350,13 +350,17 @@ function compareNative(shared SharedRuntime, source String, outcome GeneratedRun
 	return check
 end 'compareNative'
 
+// executableReportSubject is what a generated program's executable is called in the report of the processes it left running.
+let executableReportSubject = "executable"
+
 // nativeRuns runs the executable of a generated program as many times as its outcome asks, and is how the first run that
 // differs from the interpreter's outcome differs, or the agreement of them all.
 function nativeRuns(exe String, outcome GeneratedRun) returns NativeCheck
+	let pins = HashPins.forRun()
 	var runs = 1 as Count
 	if outcome.behaviours > 0 or outcome.everySchedule then runs = nativeBehaviourRuns
 	for run in 0 upto runs 'runs'
-		let check = compareExecutable(exe, outcome: outcome)
+		let check = compareExecutable(exe, outcome: outcome, pins: pins, serial: run)
 		if check.mismatch != "" 'mismatch'
 			if runs == 1 then return check
 			return NativeCheck.differs("run {run + 1} of {runs}, {workerCountText()}: {check.mismatch}", ran: check.ran)
@@ -366,17 +370,19 @@ function nativeRuns(exe String, outcome GeneratedRun) returns NativeCheck
 end 'nativeRuns'
 
 // compareExecutable runs the executable of a generated program under the deadline of every program the driver runs (runExecutable),
-// and compares it with the interpreter's outcome: a program that outlives it is a difference that says so.
-function compareExecutable(exe String, outcome GeneratedRun) returns NativeCheck
-	return match consumes runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), envRunner: "", arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: testRunDeadlineMs) 'run'
+// as the run numbered serial under pins, and compares it with the interpreter's outcome: a program that outlives it, or that leaves a
+// process running, is a difference that says so.
+function compareExecutable(exe String, outcome GeneratedRun, pins HashPins, serial Count) returns NativeCheck
+	return match consumes runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: StringArray.create(0), arguments: StringArray.create(0), input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: pins, serial: serial) 'run'
 		ran(out) gives compareRun(out, outcome: outcome)
+		leftRunning(running) gives NativeCheck.differs("{exe}: {leftRunningReport(executableReportSubject, entries: running)}", ran: true)
 		cannotStart(reason) gives NativeCheck.differs("cannot run {exe}: {reason}", ran: false)
 		timedOut(report) gives NativeCheck.differs("{exe}: {report}", ran: false)
 	end 'run'
 end 'compareExecutable'
 
 // compareRun is how one run of the executable compares with the interpreter's outcome.
-function compareRun(out MxCollectedOutput, outcome GeneratedRun) returns NativeCheck
+function compareRun(out ProgramOutput, outcome GeneratedRun) returns NativeCheck
 	if findText(out.stderr, needle: leakMessage).isSome() 'leaked'
 		// The interpreter found no leak, so a box the executable still holds is one that it did not free.
 		return NativeCheck.differs("the executable ended with live heap boxes: {out.stderr}", ran: true)

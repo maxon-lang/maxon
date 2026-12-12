@@ -1,0 +1,55 @@
+// The library's runChildFedAfterLine, fed a line of one mebibyte that its child, this program run again, never reads, is judged by
+// the child's own outcome: the child prints its anchor and its last line and exits 0, and the run reports that exit promptly, with
+// what the child wrote, and neither waits on the feed nor fails for it.
+// native-only
+//> exit 0, stdout anchor|done|, prompt true
+
+let ChildRole = "deaf-child"
+
+let AnchorLine = "anchor"
+
+let FeedChunk = "0123456789abcdef"
+
+let FeedDoublings = 16
+
+let DeadlineMs = 60000
+
+let GraceMs = 3000
+
+let PromptBoundMs = 30000
+
+function unreadFeed() returns String
+	var feed = FeedChunk
+	for _ in 0 upto FeedDoublings 'doublings'
+		feed = "{feed}{feed}"
+	end 'doublings'
+	return feed
+end 'unreadFeed'
+
+function endingText(ending ChildEnd) returns String
+	return match ending 'ending'
+		exited(code) gives "exit {code}"
+		reapedElsewhere gives "reaped elsewhere"
+		deadline gives "deadline"
+		waitFailed(refusal) gives "wait failed ({refusal.displayReason()})"
+	end 'ending'
+end 'endingText'
+
+function main() returns ExitCode
+	let me = try Process.executablePath() otherwise return 2
+	if (try CommandLine.args().get(1) otherwise "") == ChildRole 'asTheChild'
+		print("{AnchorLine}\n")
+		print("done\n")
+		return 0
+	end 'asTheChild'
+	let outcome = try runChildFedAfterLine(MxExecutable.path(me), argv: [ChildRole], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: DeadlineMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: unreadFeed()) otherwise (e) 'failed'
+		print("the run threw: {e.displayReason()}\n")
+		return 1
+	end 'failed'
+	let report = match consumes outcome 'outcome'
+		ran(r) gives r
+		outputBroken(_, _, r) gives r
+	end 'outcome'
+	print("{endingText(report.ending)}, stdout {report.stdout.replace("\n", with: "|")}, prompt {report.elapsedMs < PromptBoundMs}\n")
+	return 0
+end 'main'

@@ -173,19 +173,9 @@ end 'Bench'
 // LeftExecutable is the executable of a test that the system kept from being deleted.
 typealias LeftExecutable = Option with String
 
-// Finished is what became of a test: its result, and its executable when the system kept it from being deleted.
-type Finished
-	var result as TestResult
-	var left as LeftExecutable
-
-	static function make(consumes result TestResult) returns Finished
-		return Finished{result: result, left: Option.none}
-	end 'make'
-end 'Finished'
-
 // Staged is what the compile of a test gave: what became of it, or the run of its executable that it waits for.
 union Staged
-	done(value Finished)
+	done(value TestResult)
 	needsRun(value PendingRun)
 end 'Staged'
 
@@ -341,12 +331,14 @@ type CorpusTally
 	var byHand as ast.StringList
 	var forHost as ast.StringList
 	var honours as RunHonours
+	// pins are the run's hash pins, which every program of it is given and each failure names.
+	var pins as HashPins
 	var slowest as Slowest
 	// copies is how many runs of each program the run was asked for (--repeat=N), or 1 when it was not.
 	var copies as Count
 
-	static function make(tests Count, slowest Count, copies Count, consumes honours RunHonours) returns CorpusTally
-		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forHost: ast.StringList.create(0), honours: honours, slowest: Slowest.make(slowest), copies: copies}
+	static function make(tests Count, slowest Count, copies Count, consumes honours RunHonours, consumes pins HashPins) returns CorpusTally
+		return CorpusTally{tests: tests, failures: ast.StringList.create(0), unsupported: 0, leftOut: 0, byHand: ast.StringList.create(0), forHost: ast.StringList.create(0), honours: honours, pins: pins, slowest: Slowest.make(slowest), copies: copies}
 	end 'make'
 
 	// take counts the result of the test of job and prints its line, unless the run left it out.
@@ -362,7 +354,7 @@ type CorpusTally
 		var status = "PASS"
 		if result.outcome == TestOutcome.testFailed 'failed'
 			status = "FAIL"
-			failures.push("{job.name}{hashPinNote(job.file)}: {result.detail}")
+			failures.push("{job.name}{hashPinNote(job.file, pins: pins)}: {result.detail}")
 		end 'failed' else if result.outcome == TestOutcome.testUnsupported 'unsupported'
 			status = "SKIP"
 			let lacked = honours.hostSkipOf(job.expect.hosts)
@@ -395,14 +387,11 @@ type CorpusTally
 	end 'finish'
 end 'CorpusTally'
 
-// hashPinNote is what the line of a failed program says of the hash pins in the runner's environment, which it hands every
-// program it starts, with the command that runs the program again under them: nothing where neither is set.
-function hashPinNote(file String) returns String
-	let seed = try Process.environmentVariable(interp.hashSeedVariable) otherwise ""
-	let tier = try Process.environmentVariable(interp.hashTierVariable) otherwise ""
-	if seed == "" and tier == "" then return ""
-	let pins = "{interp.hashSeedVariable}={seed} {interp.hashTierVariable}={tier}"
-	return " ({pins}; rerun: {pins} maxon --hash-env execute {file})"
+// hashPinNote is what the line of a failed program says of the run's hash pins, with the command that runs the program again
+// under them.
+function hashPinNote(file String, pins HashPins) returns String
+	let pinned = pins.reportLine()
+	return " ({pinned}; rerun: {pinned} maxon --hash-env execute {file})"
 end 'hashPinNote'
 
 let overTwoSeconds = 2000000000 as Count
@@ -564,7 +553,7 @@ service Board
 	// staged takes in what the compile of the test at index gave.
 	export function staged(mutates self, bench frozen with Bench, index Count, consumes staged Staged)
 		match consumes staged 'stagedValue'
-			done(value) then self.stagedDone(bench, index: index, finished: value)
+			done(value) then self.stagedDone(bench, index: index, result: value)
 			needsRun(value) then self.stagedRun(bench, index: index, pending: value)
 		end 'stagedValue'
 	end 'staged'
@@ -576,8 +565,8 @@ service Board
 	end 'released'
 
 	// settle takes in what became of the test at index, and starts the next.
-	export function settle(mutates self, bench frozen with Bench, index Count, consumes finished Finished)
-		self.settled(bench, index: index, finished: finished)
+	export function settle(mutates self, bench frozen with Bench, index Count, consumes result TestResult)
+		self.settled(bench, index: index, result: result)
 	end 'settle'
 
 	// exitCode is the code the process exits with, once the run has ended.
@@ -704,7 +693,7 @@ service Board
 			return
 		end 'others'
 		_ = sharing.remove(first)
-		scratch.discard(scratch.executableAt(first))
+		_ = project.deleteFile(scratch.executableAt(first))
 	end 'endCopy'
 
 	function sayStart(bench frozen with Bench, index Count)
@@ -712,9 +701,9 @@ service Board
 	end 'sayStart'
 
 	// stagedDone takes in a test that ended with its compile: the copies of the program after the first end the same way.
-	function stagedDone(mutates self, bench frozen with Bench, index Count, consumes finished Finished)
-		self.shareEnded(bench, index: index, result: finished.result)
-		self.settled(bench, index: index, finished: finished)
+	function stagedDone(mutates self, bench frozen with Bench, index Count, consumes result TestResult)
+		self.shareEnded(bench, index: index, result: result)
+		self.settled(bench, index: index, result: result)
 	end 'stagedDone'
 
 	// stagedRun queues the run of a compiled test, and with it the runs of the copies of its program after the first.
@@ -732,13 +721,8 @@ service Board
 	end 'queueRun'
 
 	// settled takes in what became of the test at index, and starts the next.
-	function settled(mutates self, bench frozen with Bench, index Count, consumes finished Finished)
-		var held = finished
-		match consumes exchange(held.left, value: LeftExecutable.none) 'left'
-			some(path) then scratch.left.push(path)
-			none then break
-		end 'left'
-		self.store(index, result: exchange(held.result, value: TestResult.of(TestOutcome.testPassed)))
+	function settled(mutates self, bench frozen with Bench, index Count, consumes result TestResult)
+		self.store(index, result: result)
 		self.endCopy(bench, index: index)
 		underWay = table.predecessor(underWay)
 		fill(bench)
@@ -767,15 +751,15 @@ service Board
 		end 'tally'
 	end 'takeResult'
 
-	// finishRun prints the summary, deletes what executables it can that the tests could not, keeps the code the process exits
-	// with, and wakes every lane that rests, which then ends.
+	// finishRun prints the summary, removes the run's scratch directory, keeps the code the process exits with, which a run
+	// that could not remove its own directory ends with an error, and wakes every lane that rests, which then ends.
 	function finishRun(mutates self)
 		match consumes exchange(tally, value: Tally.none) 'tally'
 			none then panic("test: the run ends with its tally out")
 			corpus(value) then code = value.finish()
 			spec(value) then code = finishSpecs(value)
 		end 'tally'
-		scratch.finish()
+		if scratch.finish() > 0 then code = diagnosticsExitCode
 		resting.wakeAll()
 	end 'finishRun'
 end 'Board'
@@ -874,7 +858,7 @@ function probedHonours(options CorpusOptions, jobs Jobs, shared SharedRuntime) r
 		end 'needs'
 	end 'jobs'
 	var honours = options.honours.clone()
-	honours.present = probedCapabilities(needed, compilesOnly: options.compilesOnly, shared: shared, runner: options.runner, target: options.target)
+	honours.present = probedCapabilities(needed, compilesOnly: options.compilesOnly, shared: shared, runner: options.runner, target: options.target, pins: options.pins)
 	return honours
 end 'probedHonours'
 
@@ -926,9 +910,9 @@ function releaseExecutable(bench frozen with Bench)
 	try board.released(share(bench)) otherwise panic("test: the board ended before the run")
 end 'releaseExecutable'
 
-function settleJob(bench frozen with Bench, index Count, consumes finished Finished)
+function settleJob(bench frozen with Bench, index Count, consumes result TestResult)
 	let board = bench.board.clone()
-	try board.settle(share(bench), index: index, finished: finished) otherwise panic("test: the board ended before the run")
+	try board.settle(share(bench), index: index, result: result) otherwise panic("test: the board ended before the run")
 end 'settleJob'
 
 // stageJob compiles the test at index, and checks what can be checked before its executable runs.
@@ -950,14 +934,13 @@ end 'runPending'
 // runCompiledProgram runs the executable of a program of the corpus, lets another executable run, and then runs the program under the
 // interpreter when it is to.
 function runCompiledProgram(bench frozen with Bench, consumes pending CorpusPending)
-	var result = runNativeRuns(pending.exe, expect: pending.expect, runs: pending.runs, options: bench.corpus)
+	var result = runNativeRuns(pending.exe, expect: pending.expect, runs: pending.runs, options: bench.corpus, serial: pending.index)
 	releaseExecutable(bench)
 	if result.outcome != TestOutcome.testFailed and pending.interprets 'interpreted'
 		result = interpretedAfter(result, compiled: pending.compiled, expect: pending.expect)
 	end 'interpreted'
-	var finished = Finished.make(result)
-	if not pending.shared then finished.left = discarded(pending.exe)
-	settleJob(bench, index: pending.index, finished: finished)
+	if not pending.shared then _ = project.deleteFile(pending.exe)
+	settleJob(bench, index: pending.index, result: result)
 end 'runCompiledProgram'
 
 function runSpecPending(bench frozen with Bench, consumes pending SpecPending)
@@ -970,12 +953,11 @@ function runSpecPending(bench frozen with Bench, consumes pending SpecPending)
 	releaseExecutable(bench)
 	if result.outcome != TestOutcome.testFailed and pending.interprets 'interpreted'
 		let started = Clock.nowNanos() as Count
-		result = keepingTimes(interpretedViolations(pending.compiled, directory: bench.corpus.workingDirectory), earlier: result)
+		result = keepingTimes(interpretedViolations(pending.compiled, directory: bench.corpus.interpretingDirectory), earlier: result)
 		result.interpretedNanos = elapsedSince(started)
 	end 'interpreted'
-	var finished = Finished.make(result)
-	finished.left = discarded(pending.exe)
-	settleJob(bench, index: pending.index, finished: finished)
+	_ = project.deleteFile(pending.exe)
+	settleJob(bench, index: pending.index, result: result)
 end 'runSpecPending'
 
 // interpretedAfter is the result of the interpreter's run of a program whose native runs ended in native, with the time of
@@ -997,7 +979,6 @@ end 'keepingTimes'
 
 // doneBuilt is a test that is done once compiled, whose executable at exe is deleted where the compile made it (built).
 function doneBuilt(consumes result TestResult, exe String, built bool) returns Staged
-	var finished = Finished.make(result)
-	if built then finished.left = discarded(exe)
-	return Staged.done(finished)
+	if built then _ = project.deleteFile(exe)
+	return Staged.done(result)
 end 'doneBuilt'

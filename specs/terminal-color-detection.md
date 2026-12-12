@@ -142,7 +142,7 @@ end 'main'
 ```
 
 <!-- test: terminal-color-detection.degrades-to-false-on-a-lane-with-no-terminal-notion -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ⭐⭐ **THE DEGRADATION, PINNED ON THE ONE LANE THAT CAN NEVER HAVE THE FACILITY.** A WASI component
 cannot ask what is on the other end of its `output-stream`, so this program must still BUILD and must
 answer `false` — the conservative half — rather than being refused at its own span. A refusal here

@@ -3678,8 +3678,7 @@ it cannot read or whose table of names is cut short, before the program starts; 
 format does not allow (an entry shorter than its header or past the write cursor, a log entry shorter than its fields, a negative
 count in the header), which stops the draining, once the program has ended. Only the log family is decoded, so `mm` and `sched` print no event. The spec runner runs a test that reads the
 log family (`<!-- LogTrace -->`, a `log-trace` block) as maxon's capture mode does: built with `--debugstream`, run natively
-with a segment of its own that `tools/envrun/` names to the program (so it needs `--env-runner`, as a test that sets its
-environment does), and held to its block by maxon's normalization, the log lines alone without their stamp and their
+with a segment of its own that the runner's launch names to the program, and held to its block by maxon's normalization, the log lines alone without their stamp and their
 `gt=0x... P..` identity.
 
 ### Conditional compilation, tests and annotations

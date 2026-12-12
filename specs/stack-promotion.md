@@ -165,7 +165,6 @@ end 'main'
 ```
 
 <!-- test: a-var-handed-to-a-mutable-value-parameter-costs-no-allocation -->
-<!-- unsupported-targets: wasm32-wasi -->
 `bump` reassigns its parameter, so `count` lives in a parameter cell. The cell never outlives the call and nothing captures it, so it is frame storage: the thread makes no allocation at all.
 
 ```maxon

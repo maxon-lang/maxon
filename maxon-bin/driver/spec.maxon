@@ -45,8 +45,6 @@ let errorLinePrefix = "error "
 // The length of a diagnostic code such as E3102.
 let diagnosticCodeWidth = 5 as Count
 
-let traceFences = "-trace"
-
 // A test that reads the debug stream's log family: the directive `<!-- LogTrace -->` or its result block, which the runner builds
 // with --debugstream and runs with a segment it publishes, holding the block to the decoded events (tracesLog).
 let logTraceDirective = "LogTrace"
@@ -342,33 +340,6 @@ function lowerText(text String) returns String
 	return String.from(out)
 end 'lowerText'
 
-union SpecParse
-	ok(tests SpecTests)
-	malformed(line Count, reason String)
-end 'SpecParse'
-
-// parseSpec is the tests of a spec file, the cases its document holds (syntax.scanDocument), or the line and reason a
-// marker is malformed.
-function parseSpec(text String) returns SpecParse
-	let doc = syntax.scanDocument(text)
-	var tests = SpecTests.create(0)
-	for c in doc.cases 'cases'
-		let problem = specresults.testNameProblem(c.name)
-		if problem.isSome() then return SpecParse.malformed(c.line, reason: problem.unwrap())
-		var test = SpecTest.make(c.name.clone())
-		test.line = c.line
-		test.markerEnd = c.next
-		for comment in c.comments 'comments'
-			addComment(test, text: comment)
-		end 'comments'
-		for b in c.firstBlock upto c.untilBlock 'blocks'
-			addFence(test, text: text, block: try doc.blocks.get(b) otherwise panic("spec: a case holds a block past the document's"))
-		end 'blocks'
-		tests.push(test)
-	end 'cases'
-	return SpecParse.ok(tests)
-end 'parseSpec'
-
 // frontMatterField is the value of the field key of the front matter that opens text: the `key: value` lines between a first
 // line of frontMatterFence and the next one.
 function frontMatterField(text String, key String) returns Option with String
@@ -458,80 +429,15 @@ function holdsWord(text String, word String) returns bool
 	for at in 0 upto table.successor(length - width) 'starts'
 		let after = try at + width otherwise length
 		if text.sliceBytes(at, endPos: after) != word then continue 'starts'
-		let before = at == 0 or not isWordByte(text.byteAt(at - 1))
-		if before and (after == length or not isWordByte(text.byteAt(after))) then return true
+		let before = at == 0 or not isNameByte(text.byteAt(at - 1))
+		if before and (after == length or not isNameByte(text.byteAt(after))) then return true
 	end 'starts'
 	return false
 end 'holdsWord'
 
-// isWordByte is whether a byte may be part of a name.
-function isWordByte(b Byte) returns bool
-	return (b >= 48 and b <= 57) or (b >= 65 and b <= 90) or (b >= 97 and b <= 122) or b == 95
-end 'isWordByte'
-
-// addFence adds a block of a test's case, whose text is the block's without the newline that ends it. A block the file
-// never closes holds nothing of the test.
-function addFence(mutates test SpecTest, text String, block syntax.FencedBlock)
-	if not block.closed then return
-	var finish = block.begin
-	if block.until > block.begin then finish = block.until - 1
-	match syntax.caseBlockRole(block.tag) 'role'
-		source then test.setSource(text, start: block.begin, finish: finish)
-		prose then return
-		result then test.fences.push(SpecFence.make(block.tag.clone(), start: block.begin, finish: finish))
-	end 'role'
-end 'addFence'
-
-// addComment adds a comment line between a test marker and its blocks: a skip of the conversion, the mark that the
-// positions of its expectation moved, or a directive.
-function addComment(mutates test SpecTest, text String)
-	let split = findText(text, needle: directiveSeparator)
-	if not split.isSome() 'bare'
-		test.directives.push(text.clone())
-		return
-	end 'bare'
-	let at = split.unwrap()
-	let key = trimSpace(text.sliceBytes(0, endPos: at)).clone()
-	let value = trimSpace(text.sliceBytes(offsetBy(at, by: 1), endPos: text.byteLength())).clone()
-	if key == skipKey 'skip'
-		test.skips.push(value)
-	end 'skip' else if key == manualKey 'manual'
-		test.manual = true
-	end 'manual' else if key == nativeKey 'native'
-		test.native = true
-	end 'native' else if key == deadlineKey 'deadline'
-		test.longDeadline = true
-	end 'deadline' else if key == positionsKey and value == positionsMoved 'positions'
-		test.positionsMoved = true
-	end 'positions' else 'directive'
-		test.directives.push(text.clone())
-	end 'directive'
-end 'addComment'
-
-// directiveKey is the name a directive comment starts with.
-function directiveKey(directive String) returns String
-	let split = findText(directive, needle: directiveSeparator)
-	if not split.isSome() then return directive.clone()
-	return trimSpace(directive.sliceBytes(0, endPos: split.unwrap())).clone()
-end 'directiveKey'
-
-function directiveValue(directive String) returns String
-	let split = findText(directive, needle: directiveSeparator)
-	if not split.isSome() then return ""
-	return trimSpace(directive.sliceBytes(offsetBy(split.unwrap(), by: 1), endPos: directive.byteLength())).clone()
-end 'directiveValue'
-
 // listsTarget is whether a comma separated list of targets names target.
 function listsTarget(list String, target String) returns bool
-	var start = 0 as Count
-	let n = list.byteLength()
-	for i in 0 upto offsetBy(n, by: 1) 'scan'
-		if i == n or list.byteAt(i) == commaByte 'cut'
-			if trimSpace(list.sliceBytes(start, endPos: i)) == target then return true
-			start = i + 1
-		end 'cut'
-	end 'scan'
-	return false
+	return targetList(list).contains(target)
 end 'listsTarget'
 
 let commaByte = 44 as Byte
@@ -544,39 +450,64 @@ let libraryTier = "stdlib"
 
 // libraryTierPrefix starts the tier of a directory of maxon's library, `stdlib/helpers/tls`, which a case marked with it is
 // compiled in as a file of that directory: here, of the library module that stdlib/files.txt maps the directory to
-// (libraryModuleOfDirectory, which tools/gen/library writes from the listing).
+// (libraryDirectory, which tools/gen/library writes from the listing).
 let libraryTierPrefix = "stdlib/"
+
+// TierPlace is where a tier directive stages its case: the library's root, a module of the library (`stdlib.net.tls`), a
+// directory of maxon's library whose files go to several modules, which is no tier here, a directory the listing does not
+// have, or a value that names no tier; unstaged is a case with no tier directive.
+union TierPlace
+	unstaged
+	root
+	module(path String)
+	spread(dir String)
+	absent(dir String)
+	unrecognized
+end 'TierPlace'
+
+function tierPlaceOf(value String) returns TierPlace
+	if value == libraryTier then return TierPlace.root
+	if not value.startsWith(libraryTierPrefix) then return TierPlace.unrecognized
+	let dir = (try value.cutPrefix(libraryTierPrefix) otherwise panic("spec: the tier begins with the library tier prefix")).clone()
+	return match consumes libraryDirectory(dir) 'directory'
+		module(path) gives TierPlace.module("{ast.stdlibQualifier}.{path.replace("/", with: ".")}")
+		spread gives TierPlace.spread(dir)
+		absent gives TierPlace.absent(dir)
+	end 'directory'
+end 'tierPlaceOf'
+
+// tierPlace is where the case's tier directive stages it.
+function tierPlace(test SpecTest) returns TierPlace
+	for directive in test.directives 'directives'
+		if Markdown.commentKey(directive) == tierDirective then return tierPlaceOf(Markdown.commentValue(directive))
+	end 'directives'
+	return TierPlace.unstaged
+end 'tierPlace'
 
 // stagedInLibrary is whether a case is compiled in the library tier: in its root, or in a module of it.
 function stagedInLibrary(test SpecTest) returns bool
-	for directive in test.directives 'directives'
-		if directiveKey(directive) == tierDirective and isLibraryTier(directiveValue(directive)) then return true
-	end 'directives'
-	return false
+	return match tierPlace(test) 'place'
+		root gives true
+		module(_) gives true
+		unstaged or
+		unrecognized gives false
+		spread(_) gives false
+		absent(_) gives false
+	end 'place'
 end 'stagedInLibrary'
 
-// stagedModule is the path of the library module a case is staged in (ast.ModuleTier.stagedModule), "" for none or the root.
+// stagedModule is the path of the library module a case is staged in (ast.ModuleTier.stagedModule), "" for the root or a case
+// staged in no module of the library.
 function stagedModule(test SpecTest) returns String
-	for directive in test.directives 'directives'
-		if directiveKey(directive) == tierDirective then return tierModulePath(directiveValue(directive))
-	end 'directives'
-	return ""
+	return match consumes tierPlace(test) 'place'
+		module(path) gives path
+		unstaged or
+		root or
+		unrecognized gives ""
+		spread(_) gives ""
+		absent(_) gives ""
+	end 'place'
 end 'stagedModule'
-
-// isLibraryTier is whether the value of a tier directive is the library's root or a directory of maxon's library that the
-// listing maps to a module.
-function isLibraryTier(tier String) returns bool
-	return tier == libraryTier or tierModulePath(tier) != ""
-end 'isLibraryTier'
-
-// tierModulePath is the path of the library module (`stdlib.net.tls`) that the tier `stdlib/<maxon's directory>` stages a case in,
-// or "" for any other tier.
-function tierModulePath(tier String) returns String
-	if not tier.startsWith(libraryTierPrefix) then return ""
-	let module = libraryModuleOfDirectory(try tier.cutPrefix(libraryTierPrefix) otherwise panic("spec: the tier begins with the library tier prefix"))
-	if module == "" then return ""
-	return "{ast.stdlibQualifier}.{module.replace("/", with: ".")}"
-end 'tierModulePath'
 
 // debugInfoDirective has the runner build the test with debug info and walk its sidecar before the run, as maxon's does
 // (sidecarWalkFault).
@@ -585,7 +516,7 @@ let debugInfoDirective = "DebugInfo"
 // buildsDebugInfo is whether the test carries the debugInfoDirective.
 function buildsDebugInfo(test SpecTest) returns bool
 	for i in 0 upto test.directives.count() 'directives'
-		if directiveKey(test.directives.get(i)) == debugInfoDirective then return true
+		if Markdown.commentKey(test.directives.get(i)) == debugInfoDirective then return true
 	end 'directives'
 	return false
 end 'buildsDebugInfo'
@@ -596,10 +527,9 @@ function discardSidecar(exe String)
 	try File.delete(path) otherwise ignore
 end 'discardSidecar'
 
-// procsDirective, preemptDirective and envDirective set a variable for the test's program alone (environmentOf), which the
-// runner does through tools/envrun/; argsDirective gives the program its arguments (programArgumentsOf); stdinDirective feeds its
-// standard input a line once its output shows another (stdinAnchorOf); processDirective keeps a test out of a process that
-// runs others, as every test's program here is already; runsDirective runs it with no other test's program beside it
+// procsDirective, preemptDirective and envDirective set a variable for the test's program alone (environmentOf); argsDirective
+// gives the program its arguments (programArgumentsOf); stdinDirective feeds its standard input a line once its output shows
+// another (stdinAnchorOf); processDirective keeps a test out of a process that runs others, as every test's program here is already; runsDirective runs it with no other test's program beside it
 // (runsAloneSpec); networkDirective marks a test that reaches a real external host, which a run includes only when asked to.
 let procsDirective = "procs"
 
@@ -623,8 +553,6 @@ let networkLiveValue = "live"
 
 let preemptVariable = "MAXON_PREEMPT"
 
-let trackDescendantsVariable = "MAXON_TRACK_DESCENDANTS"
-
 // stdinAfterPrefix starts the one form of stdinDirective that a test can assert on, `after "<line>"`: maxon's `hold`, a pipe
 // that is never written, ends only at the deadline.
 let stdinAfterPrefix = "after \""
@@ -634,75 +562,74 @@ let stdinAfterSuffix = "\""
 // stdinFedLine is what the runner writes to the program's standard input once its output shows the anchor, maxon's word.
 let stdinFedLine = "hello"
 
-let assignmentSeparator = "="
-
 // directiveSkip is why a directive keeps this runner from running the test, or nothing when the run can honour it (honours): a
-// directive that sets the program's environment only when the runner can set it, one that reaches a real external host only
-// in a run that includes those, and one that names a capability of the host only where the host has it. Each other reason
-// names a feature of maxon's runtime or of its runner that this compiler does not have.
+// directive that reaches a real external host only in a run that includes those, and one that names a capability of the host
+// only where the host has it. Each other reason names a feature of maxon's runtime or of its runner that this compiler does not
+// have.
 function directiveSkip(directive String, honours RunHonours) returns Option with String
-	let key = directiveKey(directive)
-	let value = directiveValue(directive)
-	if key == targetsDirective or key == skipOnDirective or key == processDirective or key == argsDirective or key == debugInfoDirective then return Option.none
-	if key == tierDirective 'tier'
-		if isLibraryTier(value) then return Option.none
-		return Option.some("stages the program in a module of the library (tier)")
-	end 'tier'
-	if key == procsDirective or key == preemptDirective or key == envDirective 'environment'
-		if key == envDirective and setsOwnVariable(value) then return Option.some("its env line sets a variable the runner sets itself ({value})")
-		if honours.setsEnvironment then return Option.none
-		return Option.some("needs tools/envrun/ to set the program's environment ({commandline.envRunnerFlag}) ({key})")
-	end 'environment'
-	if key == runsDirective 'runs'
-		if value == runsAloneValue then return Option.none
-		return Option.some("unknown value of runs: {value}")
-	end 'runs'
-	if key == stdinDirective 'stdin'
-		if not stdinAnchor(value).isSome() then return Option.some("a stdin line that feeds the program nothing, which ends only at the deadline: {value}")
-		if honours.setsEnvironment then return Option.none
-		return Option.some("needs tools/envrun/ to feed the program's standard input ({commandline.envRunnerFlag}) ({key})")
-	end 'stdin'
-	if key == networkDirective 'network'
-		if value != networkLiveValue then return Option.some("unknown value of network: {value}")
-		if honours.includesNetwork then return Option.none
-		return Option.some("reaches a real external host (network: live), which a run includes only with {commandline.networkFlag}")
-	end 'network'
-	if key == hostDirective 'host'
-		return match hostCapabilityNamed(value) 'capability'
-			some(capability) gives honours.hostSkip(capability)
-			none gives Option.some("unknown value of host: {value}")
-		end 'capability'
-	end 'host'
-	if key == logTraceDirective 'logTrace'
-		if honours.setsEnvironment then return Option.none
-		return Option.some("needs tools/envrun/ to name the debug stream's segment to the program ({commandline.envRunnerFlag}) ({key})")
-	end 'logTrace'
-	if key == "MmTrace" or key == "AsyncTrace" then return Option.some(perAllocationTraceReason(key))
-	return Option.some("unknown directive {key}")
+	let value = Markdown.commentValue(directive)
+	return match directiveOf(directive) 'directive'
+		args or
+		unsupportedTargets or
+		skipOn or
+		logTrace or
+		debugInfo or
+		procs or
+		preempt or
+		env or
+		runs or
+		process gives Option.none
+		mmTrace or
+		asyncTrace gives Option.some(perAllocationTraceReason(Markdown.commentKey(directive)))
+		poisonFreed gives Option.some(emittedCodeReason(poisonFreedDirective))
+		tier gives tierSkip(tierPlaceOf(value))
+		stdin gives Option.some("a stdin line that feeds the program nothing, which ends only at the deadline: {value}") if value == stdinHoldValue else Option.none
+		network gives Option.none if honours.includesNetwork else Option.some("reaches a real external host (network: live), which a run includes only with {commandline.networkFlag}")
+		host gives hostSkip(value, honours: honours)
+	end 'directive'
 end 'directiveSkip'
+
+// tierSkip is why a case staged at a place is not run: a directory whose files go to several modules is no tier here.
+function tierSkip(place TierPlace) returns Option with String
+	return match place 'place'
+		spread(dir) gives Option.some("a directory of the library whose files go to several modules is no tier ({libraryTierPrefix}{dir})")
+		unstaged or
+		root gives Option.none
+		module(_) gives Option.none
+		absent(dir) gives panic("spec: the tier {libraryTierPrefix}{dir}, which the strict read refuses, reached a run")
+		unrecognized gives panic("spec: a tier the strict read refuses reached a run")
+	end 'place'
+end 'tierSkip'
+
+// hostSkip is why a case that names a capability of the host with value is not run, or nothing where the run holds it present.
+function hostSkip(value String, honours RunHonours) returns Option with String
+	return match hostCapabilityNamed(value) 'capability'
+		some(capability) gives honours.hostSkip(capability)
+		none gives Option.some("unknown value of host: {value}")
+	end 'capability'
+end 'hostSkip'
 
 // setsOwnVariable is whether an env line (NAME=VALUE) names a variable that the runner sets itself, which maxon's runner
 // refuses: one of the two would overrule the other without a word.
 function setsOwnVariable(assignment String) returns bool
-	let split = findText(assignment, needle: assignmentSeparator)
-	if not split.isSome() then return false
-	let name = assignment.sliceBytes(0, endPos: split.unwrap())
+	let name = assignedName(assignment)
 	return name == ir.maxProcsVariable or name == preemptVariable or name == trackDescendantsVariable
 end 'setsOwnVariable'
 
 // environmentOf is the assignments (NAME=VALUE) that the test's directives make for its program alone: maxon's runner sets
 // MAXON_MAX_PROCS for procs and MAXON_PREEMPT for preempt, with the directive's value, and each env line's assignment as it
-// is written. They are the one list that tools/envrun/ is given, so no variable is set twice.
+// is written. They are the one list of the program's own assignments that the launch is given (runExecutable), so no variable is
+// set twice.
 function environmentOf(test SpecTest) returns StringArray
 	var environment = StringArray.create(0)
 	for directive in test.directives 'directives'
-		let key = directiveKey(directive)
+		let key = Markdown.commentKey(directive)
 		if key == procsDirective 'procs'
-			environment.push("{ir.maxProcsVariable}={directiveValue(directive)}")
+			environment.push("{ir.maxProcsVariable}={Markdown.commentValue(directive)}")
 		end 'procs' else if key == preemptDirective 'preempt'
-			environment.push("{preemptVariable}={directiveValue(directive)}")
+			environment.push("{preemptVariable}={Markdown.commentValue(directive)}")
 		end 'preempt' else if key == envDirective 'env'
-			environment.push(directiveValue(directive))
+			environment.push(Markdown.commentValue(directive))
 		end 'env'
 	end 'directives'
 	return environment
@@ -712,7 +639,7 @@ end 'environmentOf'
 // separates, a run in double quotes is one argument and may be empty, and an unterminated quote runs to the end.
 function programArgumentsOf(test SpecTest) returns StringArray
 	for directive in test.directives 'directives'
-		if directiveKey(directive) == argsDirective then return splitProgramArguments(directiveValue(directive))
+		if Markdown.commentKey(directive) == argsDirective then return splitProgramArguments(Markdown.commentValue(directive))
 	end 'directives'
 	return StringArray.create(0)
 end 'programArgumentsOf'
@@ -752,7 +679,7 @@ end 'splitProgramArguments'
 // has a stdin line.
 function stdinAnchorOf(test SpecTest) returns Option with String
 	for directive in test.directives 'directives'
-		if directiveKey(directive) == stdinDirective then return stdinAnchor(directiveValue(directive))
+		if Markdown.commentKey(directive) == stdinDirective then return stdinAnchor(Markdown.commentValue(directive))
 	end 'directives'
 	return Option.none
 end 'stdinAnchorOf'
@@ -767,7 +694,7 @@ end 'stdinAnchor'
 // runsAloneSpec is whether the test's program runs with no other test's program beside it (runs: alone).
 function runsAloneSpec(test SpecTest) returns bool
 	for directive in test.directives 'directives'
-		if directiveKey(directive) == runsDirective and directiveValue(directive) == runsAloneValue then return true
+		if Markdown.commentKey(directive) == runsDirective and Markdown.commentValue(directive) == runsAloneValue then return true
 	end 'directives'
 	return false
 end 'runsAloneSpec'
@@ -777,8 +704,8 @@ end 'runsAloneSpec'
 function hostNeeds(test SpecTest) returns HostCapabilities
 	var needs = HostCapabilities.create(0)
 	for directive in test.directives 'directives'
-		if directiveKey(directive) != hostDirective then continue 'directives'
-		match hostCapabilityNamed(directiveValue(directive)) 'capability'
+		if Markdown.commentKey(directive) != hostDirective then continue 'directives'
+		match hostCapabilityNamed(Markdown.commentValue(directive)) 'capability'
 			some(capability) then needs.push(capability)
 			none then continue 'directives'
 		end 'capability'
@@ -799,10 +726,6 @@ function fenceTarget(name String) returns borrowed String
 	return name.sliceBytes(offsetBy(split.unwrap(), by: 1), endPos: name.byteLength())
 end 'fenceTarget'
 
-function isKnownFence(base String) returns bool
-	return base == exitFence or base == stdoutFence or base == stderrFence or base == compilerErrorFence or base == logTraceFence
-end 'isKnownFence'
-
 // perAllocationTraceReason is why a test that pins a trace of maxon's memory manager or scheduler is skipped: the debug stream
 // writes the log family alone here.
 function perAllocationTraceReason(what String) returns String
@@ -811,10 +734,10 @@ end 'perAllocationTraceReason'
 
 // fenceSkip is why a block of the test keeps this runner from running it, or nothing.
 function fenceSkip(fence SpecFence) returns Option with String
-	let base = fenceBase(fence.name)
-	if base != logTraceFence and endsWith(base, suffix: traceFences) then return Option.some(perAllocationTraceReason(base))
-	if not isKnownFence(base) then return Option.some("unknown result block {fence.name}")
-	return Option.none
+	return match fenceKindOf(fenceBase(fence.name)) 'kind'
+		some(kind) gives kind.unreadReason(fence.name)
+		none gives panic("spec: the block {fence.name}, which the strict read refuses, reached a run")
+	end 'kind'
 end 'fenceSkip'
 
 // targetSkip is why the test does not run for a target: its directive excludes the target, or its source names a type of the
@@ -827,12 +750,12 @@ function targetSkip(test SpecTest, target ast.Target) returns Option with String
 		if not why.isEmpty() then return Option.some("unsupported on {name}: {why}")
 	end 'facilities'
 	for i in 0 upto test.directives.count() 'directives'
-		if directiveKey(test.directives.get(i)) == targetsDirective and listsTarget(directiveValue(test.directives.get(i)), target: name) 'excluded'
+		if Markdown.commentKey(test.directives.get(i)) == targetsDirective and listsTarget(Markdown.commentValue(test.directives.get(i)), target: name) 'excluded'
 			return Option.some("unsupported on {name}")
 		end 'excluded'
-		if directiveKey(test.directives.get(i)) == skipOnDirective 'skipOn'
-			let value = directiveValue(test.directives.get(i))
-			if listsTarget(directiveKey(value), target: name) then return Option.some("skipped on {name}: {directiveValue(value)}")
+		if Markdown.commentKey(test.directives.get(i)) == skipOnDirective 'skipOn'
+			let value = Markdown.commentValue(test.directives.get(i))
+			if listsTarget(Markdown.commentKey(value), target: name) then return Option.some("skipped on {name}: {Markdown.commentValue(value)}")
 		end 'skipOn'
 	end 'directives'
 	return Option.none
@@ -1391,36 +1314,56 @@ type SpecRun
 	end 'reasonAt'
 end 'SpecRun'
 
-// finishSpecs prints the counts of a run over spec files, writes the list of the tests that passed when the run renews it,
-// and gives the code the run exits with: a run that requires the list fails when a test of it did not pass, and any other
-// that does not record fails when a test failed.
+// finishSpecs prints the counts of a run over spec files, then what its cases left in the run's directory, writes the list of the
+// tests that passed when the run renews it, and gives the code the run exits with: a run that requires the list fails when a
+// test of it did not pass, any other that does not record fails when a test failed, and any fails when a case left an entry
+// in the run's directory, which is removed once named, or when what a directory of the run held could not be removed.
 function finishSpecs(tally SpecRun) returns ExitCode
-	removeTree(specRunDirectory(project.parentDir(tally.listPath)))
+	let root = project.parentDir(tally.listPath)
 	print("\n")
 	printSummary(tally)
 	if tally.toolRuns.count() > 0 then print("{toolRunsPrefix}{tally.toolRuns.joined(separator: "; ")}\n")
 	tally.slowest.report()
+	var left = ast.StringList.create(0)
+	var stuck = discardScratchDirectory(FilePath.init(specRunDirectory(root, prefix: specRunPrefix)), label: specRunLabel, command: commandline.specTestCommandName, left: left)
+	stuck.append(removeNamingStuck(FilePath.init(specRunDirectory(root, prefix: specInterpretedPrefix)), command: commandline.specTestCommandName, where: specInterpretedWhere))
+	for entry in left 'left'
+		print("{entry}\n")
+	end 'left'
 	if tally.options.record then writePassedList(tally.listPath, tally: tally)
 	if tally.options.saves() then writeResults(tally.options.savePath, lines: tally.saved)
-	if tally.options.requirePassed 'required'
-		if tally.lost > 0 'lost'
-			print("{counted(tally.lost, one: "test", many: "tests")} of {passedListName} did not pass\n")
-			return diagnosticsExitCode
-		end 'lost'
-		return 0
-	end 'required'
-	if tally.failed == 0 or tally.options.record then return 0
-	return diagnosticsExitCode
+	var code = 0 as ExitCode
+	if tally.options.requirePassed and tally.lost > 0 'lost'
+		print("{counted(tally.lost, one: "test", many: "tests")} of {passedListName} did not pass\n")
+		code = diagnosticsExitCode
+	end 'lost'
+	if not tally.options.requirePassed and tally.failed > 0 and not tally.options.record then code = diagnosticsExitCode
+	if left.count() > 0 or stuck.count() > 0 then code = diagnosticsExitCode
+	return code
 end 'finishSpecs'
 
 // specRunDirectory is the directory every program of a run of the spec tests at root runs in, as maxon's runner runs them:
 // .spec-run-<pid> in the directory that holds the specs directory, the checkout's root, since the tests' relative paths are
 // written against that depth (`../stdlib` is the checkout's library), whether the run is of the directory or of one file
-// of it. It is the run's own, named for its process, so two runs never share one, and it is made empty at the start of the
-// run and removed at its end.
-function specRunDirectory(root String) returns String
-	return FilePath.joinedSpelling(project.parentDir(specsDirectory(root)), name: "{specRunPrefix}{Process.id()}")
+// of it. It is the run's own, named for its process, so two runs never share one, it holds what its cases make and nothing
+// of the run's (the build cache is in the run's Scratch), and it is made empty at the start of the run and removed at its end.
+// The prefix is specRunPrefix for the executables' directory and specInterpretedPrefix for the interpreter's.
+function specRunDirectory(root String, prefix String) returns String
+	return FilePath.joinedSpelling(specRunsParent(root), name: scratch.ownName(prefix))
 end 'specRunDirectory'
+
+// madeRunDirectory removes the directories of the prefix that ended runs left beside the specs directory at root, makes the
+// run's own empty (specRunDirectory) and sets made to its physical path, or is the problem.
+function madeRunDirectory(root String, prefix String, sets made String) returns Option with String
+	removeEndedScratchIn(try FilePath.from(specRunsParent(root)) otherwise panic("test: the directory of the specs {root} is not a path"), prefix: prefix, command: commandline.specTestCommandName)
+	let directory = specRunDirectory(root, prefix: prefix)
+	return scratch.fresh(try FilePath.from(directory) otherwise panic("test: the run's directory {directory} is not a path"), made: made)
+end 'madeRunDirectory'
+
+// specRunsParent is the directory that holds the run directories of the spec tests at root, the ended runs' among them.
+function specRunsParent(root String) returns String
+	return project.parentDir(specsDirectory(root))
+end 'specRunsParent'
 
 // specsDirectory is the directory of the spec files at root: root, or the directory of the one file it is.
 function specsDirectory(root String) returns String
@@ -1428,122 +1371,41 @@ function specsDirectory(root String) returns String
 	return project.parentDir(root)
 end 'specsDirectory'
 
+// specRunLabel is the name a report gives the run's directory, the same for every run, and specRunPrefix what a directory is
+// named with before the id of its run.
+let specRunLabel = ".spec-run"
+
 let specRunPrefix = ".spec-run-"
 
-// specCacheDirectory is the build cache of the run's compiles: a directory in the run's own, so that it starts empty and goes
-// with it, and the stdlib's modules, which every test names and which are the most of each compile, are compiled once for each
-// variant of the library and options the tests have rather than once for each test. It is nothing when the cache is off
-// (cacheIsOff).
-function specCacheDirectory(runDirectory String) returns String
+// specInterpretedPrefix names the directory the interpreter runs the tests in, apart from the executables': the interpreter
+// ends a run at what it does not model, before the program removes what it made, so what that directory holds at the end
+// is no case's fault and is removed unnamed.
+let specInterpretedPrefix = ".spec-interpreted-"
+
+let specInterpretedWhere = "in the directory of the interpreter's runs"
+
+// specCacheDirectory is the build cache of the run's compiles: a directory in the run's scratch, so that it starts empty and
+// goes with it and no case can reach it, and the stdlib's modules, which every test names and which are the most of each
+// compile, are compiled once for each variant of the library and options the tests have rather than once for each test. It is
+// nothing when the cache is off (cacheIsOff).
+function specCacheDirectory(run Scratch) returns String
 	if cacheIsOff() then return ""
-	let dir = FilePath.joinedSpelling(runDirectory, name: specCacheName)
+	let dir = FilePath.joinedSpelling(run.directory, name: specCacheName)
 	try project.makeDirectories(dir) otherwise return ""
 	return dir
 end 'specCacheDirectory'
 
 let specCacheName = ".build-cache"
 
-// removeTree deletes the directory at path and everything in it, when it is there. An entry the system refuses to list or delete
-// is given its access back (removeAfterRestoring) and tried again, and one that stays is named on standard error with why, in one line,
-// and left: a test that its deadline ended, or that failed, may leave a directory it denied itself, as the test of listing an
-// unreadable directory does between its denial and its restore, and a cleanup that stopped the run for it would end the run
-// before it printed its counts.
-function removeTree(path String)
-	let at = try FilePath.from(path) otherwise return
-	_ = removeEntry(at, restored: false)
-end 'removeTree'
-
 // emptyTemporaryDirectory is a directory of the temporary files, made empty, whose name is the use's, the process's and the
 // one a use tells its directories apart by: what an earlier process of that id left there is removed.
 function emptyTemporaryDirectory(use String, of String) returns FilePath
 	let root = try FilePath.from(ast.temporaryPath("{use}-{Process.id()}-{of}")) otherwise panic("the temporary directory of {use} for {of} is not a path")
-	removeTree(root.toString())
-	try Directory.createAll(root) otherwise panic("the directory {root.toString()} cannot be made")
-	return root
+	var made as String
+	let problem = scratch.fresh(root, made: made)
+	if problem.isSome() then panic("{problem.unwrap()}")
+	return try FilePath.from(made) otherwise panic("the temporary directory {made} is not a path")
 end 'emptyTemporaryDirectory'
-
-// removeEntry is whether nothing is left at entry once it has been deleted, or emptied and removed when it is a directory. A
-// link is deleted as one entry and never entered, so what it points at stays. restored is whether the entry has been given its
-// access back already, so that it is given it once.
-function removeEntry(entry FilePath, restored bool) returns bool
-	try File.delete(entry) otherwise (notAFile) 'notDeletedAsAFile'
-		match notAFile 'why'
-			notFound then return true
-			accessDenied or
-			busy or
-			failed then return removeDirectory(entry, restored: restored)
-		end 'why'
-	end 'notDeletedAsAFile'
-	return true
-end 'removeEntry'
-
-function removeDirectory(directory FilePath, restored bool) returns bool
-	try Directory.delete(directory) otherwise (refusal) 'notDeletedAsADirectory'
-		match refusal 'why'
-			notFound then return true
-			notEmpty then return removeFilledDirectory(directory, restored: restored)
-			deleteFailed then return removeAfterRestoring(directory, restored: restored, action: "remove", why: refusal.name)
-		end 'why'
-	end 'notDeletedAsADirectory'
-	return true
-end 'removeDirectory'
-
-function removeFilledDirectory(directory FilePath, restored bool) returns bool
-	let entries = try Directory.list(directory) otherwise (refusal) 'unlistable'
-		match refusal 'why'
-			notFound then return true
-			accessDenied or
-			listFailed then return removeAfterRestoring(directory, restored: restored, action: "list", why: refusal.name)
-		end 'why'
-	end 'unlistable'
-	var emptied = true
-	for entry in entries 'eachEntry'
-		if not removeEntry(entry, restored: false) then emptied = false
-	end 'eachEntry'
-	if not emptied then return false
-	try Directory.delete(directory) otherwise (refusal) 'stays'
-		match refusal 'why'
-			notFound then return true
-			notEmpty then return stays(directory, action: "remove", why: refusal.name)
-			deleteFailed then return removeAfterRestoring(directory, restored: restored, action: "remove", why: refusal.name)
-		end 'why'
-	end 'stays'
-	return true
-end 'removeFilledDirectory'
-
-// removeAfterRestoring is removeEntry of an entry that the system refused (action, why), after its access is given back, or
-// stays when it was given back already or cannot be.
-function removeAfterRestoring(entry FilePath, restored bool, action String, why String) returns bool
-	if restored then return stays(entry, action: action, why: why)
-	// icacls resets the entry's access control list to the one it inherits, which takes the denial of a test away, and chmod gives
-	// the owner every right, as the test of listing an unreadable directory restores what it denied (specs/directory.md).
-	if not runAccessTool("icacls", windowsArguments: [entry.toString(), "/reset"], chmodArguments: ["u+rwx", entry.toString()]) 'unrestored'
-		return stays(entry, action: action, why: "{why}, and its access could not be given back")
-	end 'unrestored'
-	return removeEntry(entry, restored: true)
-end 'removeAfterRestoring'
-
-// stays says on standard error that the entry at path was not removed, as the cleanup of a run goes on, and is false.
-function stays(path FilePath, action String, why String) returns bool
-	printError("test: cannot {action} {path.toString()} to remove it: {why}\n")
-	return false
-end 'stays'
-
-// runAccessTool is whether the tool that changes an entry's access ran and succeeded: on Windows the windowsTool with the
-// windowsArguments, elsewhere chmod with the chmodArguments.
-function runAccessTool(windowsTool String, windowsArguments StringArray, chmodArguments StringArray) returns bool
-	var tool = "chmod"
-	var arguments = chmodArguments.clone()
-	if hostTarget().system == ast.TargetSystem.windows 'windows'
-		tool = windowsTool.clone()
-		arguments = windowsArguments.clone()
-	end 'windows'
-	let out = try Subprocess.runWithDeadline(Executable.name(tool), arguments: arguments, deadline: WaitDeadline.within(accessToolDeadlineMs)) otherwise return false
-	return out.exitCode() == 0
-end 'runAccessTool'
-
-// How long the tool that changes an entry's access may run, in milliseconds.
-let accessToolDeadlineMs = 30000 as Count
 
 // passedListText is the list of the next run, sorted by test: the tests this run found passing, the listed ones that it keeps
 // and the rows outside its part, each with the scope it has in the list (passedlist.maxon).
@@ -1722,16 +1584,24 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	end 'replayed'
 	if options.lists then return listSpecs(specsDirectory(root), jobs: jobs, files: files, tally: tally)
 	if leavesNoneToRun(jobs) then return takenWithoutRun(tally, jobs: jobs)
-	let directory = specRunDirectory(root)
-	let made = try FilePath.from(directory) otherwise panic("test: the run's directory {directory} is not a path")
-	removeTree(directory)
-	try Directory.createAll(made) otherwise 'unmade'
-		printError("test: cannot make the run's directory {directory}\n")
+	var runDirectory as String
+	let unmade = madeRunDirectory(root, prefix: specRunPrefix, made: runDirectory)
+	if unmade.isSome() 'unmade'
+		printError("{commandline.specTestCommandName}: {unmade.unwrap()}\n")
 		return diagnosticsExitCode
 	end 'unmade'
+	var interpretingDirectory as String
+	let unmadeInterpreting = madeRunDirectory(root, prefix: specInterpretedPrefix, made: interpretingDirectory)
+	if unmadeInterpreting.isSome() 'unmadeInterpreting'
+		printError("{commandline.specTestCommandName}: {unmadeInterpreting.unwrap()}\n")
+		_ = removeNamingStuck(FilePath.init(runDirectory), command: commandline.specTestCommandName, where: "in the run's directory")
+		return diagnosticsExitCode
+	end 'unmadeInterpreting'
 	var corpus = compiling.clone()
-	corpus.workingDirectory = directory.clone()
-	let cacheDir = specCacheDirectory(directory)
+	corpus.workingDirectory = runDirectory.clone()
+	corpus.interpretingDirectory = interpretingDirectory.clone()
+	let runScratch = Scratch.make("spec", suffix: executableExtension(corpus.target))
+	let cacheDir = specCacheDirectory(runScratch)
 	var host = SharedRuntime.none()
 	if corpus.target.name() != hostTarget().name() 'foreign'
 		host = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, home: corpus.home)
@@ -1741,7 +1611,7 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	let shared = prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, keepsLowered: corpus.interprets, verifies: corpus.verifiesIr, tier: diag.CodeTier.lint, home: corpus.home)
 	corpus.honours = probedHonours(compiling, jobs: jobs, shared: shared)
 	tally.honours = corpus.honours.clone()
-	return runJobs(shared, host: host, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: Scratch.make("spec", suffix: executableExtension(target)), width: width, tally: Tally.spec(tally))
+	return runJobs(shared, host: host, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.spec(tally))
 end 'runSpecs'
 
 // onlyNameFault is why the spec files that the run names (SpecOptions.only) are no files of the directory root, whose spec files
@@ -2075,8 +1945,8 @@ end 'fileStem'
 // A run that only compiles stops there (compiledOnly).
 function stageSpecTest(shared SharedRuntime, host SharedRuntime, job SpecJob, file SpecFile, index Count, exe String, options CorpusOptions) returns Staged
 	let reason = skipReasonFor(job.test, text: file.text, target: options.target, honours: options.honours)
-	if reason.isSome() then return Staged.done(Finished.make(TestResult.unsupported(reason.unwrap())))
-	if not job.test.hasSource then return Staged.done(Finished.make(TestResult.failed("the test has no maxon block")))
+	if reason.isSome() then return Staged.done(TestResult.unsupported(reason.unwrap()))
+	if not job.test.hasSource then return Staged.done(TestResult.failed("the test has no maxon block"))
 	let source = file.text.sliceBytes(job.test.sourceStart, endPos: job.test.sourceFinish)
 	let sections = splitSections(source)
 	var errs = diag.ErrorList.create(0)
@@ -2144,7 +2014,7 @@ function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, sour
 	var compiled = CompiledProgram.nothing()
 	if errs.count() == 0 then compiled = compileOnRuntime(onTiers, exe: exe, test: test, source: source, sections: sections, verifies: verifies, preemptsFast: preemptsFast, keepsLowered: keepsLowered, errs: errs)
 	tiers.relocateErrors(errs)
-	removeTree(tiers.root)
+	removeMadeTree(FilePath.init(tiers.root))
 	return compiled
 end 'compileSpecSource'
 
@@ -2274,22 +2144,40 @@ function specRunDeadlineMs(test SpecTest) returns Count
 	return testRunDeadlineMs
 end 'specRunDeadlineMs'
 
+// caseReportSubject is what a spec test is called in the report of the processes its program left running.
+let caseReportSubject = "case"
+
 // checkSpecRun runs the compiled program through the runner of the run's target, in the run's directory (specRunDirectory), with
-// the arguments, the standard input and the environment its directives give it (environmentOf) through the run's envRunner, and checks its exit code, when the test gives
-// one, and its output, which must be what the blocks of the run's target say or else nothing.
+// the arguments, the standard input and the environment its directives give it (environmentOf), as the program the run numbers
+// serial, and checks its exit code, when the test gives one, and its output, which must be what the blocks of the run's target say
+// or else nothing. A failure ends with the hash pins the program ran under.
 function checkSpecRun(test SpecTest, text String, exe String, serial Count, options CorpusOptions) returns TestResult
-	if tracesLog(test) then return checkTracedRun(test, text: text, exe: exe, serial: serial, options: options)
-	match consumes runExecutable(exe, runner: options.runner, directory: options.workingDirectory, environment: environmentOf(test), envRunner: options.envRunner, arguments: programArgumentsOf(test), input: specInput(test), deadlineMs: specRunDeadlineMs(test)) 'run'
-		ran(out) then return checkSpecOutput(test, text: text, out: out, target: options.target)
+	let environment = environmentOf(test)
+	var result = checkTracedRun(test, text: text, exe: exe, serial: serial, options: options, environment: environment) if tracesLog(test) else checkedSpecRun(test, text: text, run: runSpecProgram(test, exe: exe, serial: serial, options: options, environment: environment), options: options, traced: TestResult.of(TestOutcome.testPassed))
+	if result.outcome == TestOutcome.testFailed then result.detail = "{result.detail}; {options.pins.under(environment).reportLine()}"
+	return result
+end 'checkSpecRun'
+
+// runSpecProgram runs the test's program with the assignments of environment.
+function runSpecProgram(test SpecTest, exe String, serial Count, options CorpusOptions, environment StringArray) returns ExecutableRun
+	return runExecutable(exe, runner: options.runner, directory: options.workingDirectory, environment: environment, arguments: programArgumentsOf(test), input: specInput(test), deadlineMs: specRunDeadlineMs(test), pins: options.pins, serial: serial)
+end 'runSpecProgram'
+
+// checkedSpecRun is the result of the test whose program ran as run says: a program that ended by itself is held to traced, the
+// result of its trace, and then to the test's blocks.
+function checkedSpecRun(test SpecTest, text String, consumes run ExecutableRun, options CorpusOptions, traced TestResult) returns TestResult
+	match consumes run 'run'
+		ran(out) then return traced.clone() if traced.outcome == TestOutcome.testFailed else checkSpecOutput(test, text: text, out: out, target: options.target)
+		leftRunning(running) then return TestResult.failed(leftRunningReport(caseReportSubject, entries: running))
 		cannotStart(reason) then return TestResult.failed("cannot run the executable: {reason}")
 		timedOut(report) then return TestResult.failed(report)
 	end 'run'
-end 'checkSpecRun'
+end 'checkedSpecRun'
 
 // tracesLog is whether a test reads the debug stream's log family: its LogTrace directive or its log-trace block.
 function tracesLog(test SpecTest) returns bool
 	for directive in test.directives 'directives'
-		if directiveKey(directive) == logTraceDirective then return true
+		if Markdown.commentKey(directive) == logTraceDirective then return true
 	end 'directives'
 	for fence in test.fences 'fences'
 		if fenceBase(fence.name) == logTraceFence then return true
@@ -2301,36 +2189,30 @@ end 'tracesLog'
 // its own, named by serial (the test's place in the run), runs the program with MAXON_DEBUGSTREAM naming it, decodes the log
 // family's events the ring holds once the program has ended, and holds the log-trace block to them, both as maxon's runner
 // normalizes them (normalizedLogTrace); then the program's exit code and output as any run's.
-function checkTracedRun(test SpecTest, text String, exe String, serial Count, options CorpusOptions) returns TestResult
+function checkTracedRun(test SpecTest, text String, exe String, serial Count, options CorpusOptions, environment StringArray) returns TestResult
 	let name = debugger.traceSegmentName(serial)
 	var segment = try debugger.publishTraceSegment(name) otherwise (e) 'noRing'
 		return TestResult.failed("the debug stream's segment {name} could not be published ({e})")
 	end 'noRing'
-	var environment = environmentOf(test)
-	environment.push("{debugger.debugStreamVariable}={name}")
+	var tracing = environment.clone()
+	tracing.push("{debugger.debugStreamVariable}={name}")
 	let names = try traceNamesOrNone(exe) otherwise (e) 'noNames'
 		return TestResult.failed(e.text())
 	end 'noNames'
-	match consumes runExecutable(exe, runner: options.runner, directory: options.workingDirectory, environment: environment, envRunner: options.envRunner, arguments: programArgumentsOf(test), input: specInput(test), deadlineMs: specRunDeadlineMs(test)) 'run'
-		ran(out) then return checkTracedOutput(test, text: text, out: out, segment: segment, names: names, options: options)
-		cannotStart(reason) then return TestResult.failed("cannot run the executable: {reason}")
-		timedOut(report) then return TestResult.failed(report)
-	end 'run'
+	let run = runSpecProgram(test, exe: exe, serial: serial, options: options, environment: tracing)
+	return checkedSpecRun(test, text: text, run: run, options: options, traced: tracedResult(test, text: text, segment: segment, names: names, options: options))
 end 'checkTracedRun'
 
-// checkTracedOutput holds a traced run's log-trace block to the events the ring holds once the program has ended, then its exit
-// code and output as any run's.
-function checkTracedOutput(test SpecTest, text String, out MxCollectedOutput, mutates segment SharedSegment, names StringArray, options CorpusOptions) returns TestResult
+// tracedResult holds a traced run's log-trace block to the events the ring holds once the program has ended.
+function tracedResult(test SpecTest, text String, mutates segment SharedSegment, names StringArray, options CorpusOptions) returns TestResult
 	let drain = try debugger.drainTrace(segment, names: names, ended: true) otherwise (e) 'unread'
 		return TestResult.failed(e.text())
 	end 'unread'
 	let block = fenceText(test, text: text, base: logTraceFence, target: options.target)
 	var wanted = ""
 	if block.isSome() then wanted = debugger.normalizedLogTrace(block.unwrap())
-	let traced = compareStream(logTraceFence, wanted: wanted, actual: debugger.normalizedLogTrace(drain.lines.joined(separator: newlineText)))
-	if traced.outcome == TestOutcome.testFailed then return traced
-	return checkSpecOutput(test, text: text, out: out, target: options.target)
-end 'checkTracedOutput'
+	return compareStream(logTraceFence, wanted: wanted, actual: debugger.normalizedLogTrace(drain.lines.joined(separator: newlineText)))
+end 'tracedResult'
 
 // specInput is the standard input of the test's program: empty, or the line maxon's runner feeds after the anchor of its stdin
 // line.
@@ -2340,7 +2222,7 @@ function specInput(test SpecTest) returns StandardInput
 	return StandardInput.text("")
 end 'specInput'
 
-function checkSpecOutput(test SpecTest, text String, out MxCollectedOutput, target ast.Target) returns TestResult
+function checkSpecOutput(test SpecTest, text String, out ProgramOutput, target ast.Target) returns TestResult
 	let code = programExitCode(out)
 	let exitText = fenceText(test, text: text, base: exitFence, target: target)
 	if exitText.isSome() 'pinned'
@@ -2348,10 +2230,8 @@ function checkSpecOutput(test SpecTest, text String, out MxCollectedOutput, targ
 		if not parsed.isSome() then return TestResult.failed("the exitcode block is not a number")
 		let want = parsed.unwrap()
 		if want != (code as Count) 'differs'
-			if code >= signBit 'crash'
-				return TestResult.failed("crash: exit {exitCodeText(code)}, expected {want}; stderr: {oneLine(trimSpace(out.stderr), limit: detailLimit)}; stdout: {oneLine(stdoutTail(out.stdout), limit: detailLimit)}")
-			end 'crash'
-			return TestResult.failed("wrong exit code: {exitCodeText(code)}, expected {want}; stderr: {oneLine(trimSpace(out.stderr), limit: detailLimit)}; stdout: {oneLine(stdoutTail(out.stdout), limit: detailLimit)}")
+			let how = "crash: exit" if code >= signBit else "wrong exit code:"
+			return TestResult.failed("{how} {exitCodeText(code)}, expected {want}{streamsNote(out.stdout, stderr: out.stderr)}")
 		end 'differs'
 	end 'pinned'
 	let stdoutResult = checkStream(test, text: text, base: stdoutFence, target: target, actual: withoutCarriageReturns(out.stdout, loneToo: false))
@@ -2510,7 +2390,7 @@ end 'compareStream'
 // skipsOnTargets is whether the test holds a skip-on line already.
 function skipsOnTargets(test SpecTest) returns bool
 	for directive in test.directives 'directives'
-		if directiveKey(directive) == skipOnDirective then return true
+		if Markdown.commentKey(directive) == skipOnDirective then return true
 	end 'directives'
 	return false
 end 'skipsOnTargets'

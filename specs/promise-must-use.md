@@ -17,7 +17,6 @@ compile error. A promise inside a container or a field is cancelled when its hol
 ## Tests
 
 <!-- test: a-promise-dropped-at-the-end-of-its-scope-is-refused -->
-<!-- unsupported-targets: wasm32-wasi -->
 `later` is never awaited, cancelled, stored or returned, so the end of `main` drops it.
 
 ```maxon
@@ -40,7 +39,6 @@ error E3213: <fragment>:13:2: this drops 'later', which was never awaited, cance
 ```
 
 <!-- test: a-promise-overwritten-before-it-is-consumed-is-refused -->
-<!-- unsupported-targets: wasm32-wasi -->
 Re-arming `later` drops the first promise before anything consumed it.
 
 ```maxon
@@ -63,7 +61,6 @@ error E3213: <fragment>:11:2: this drops a promise that was never awaited, cance
 ```
 
 <!-- test: a-discarded-promise-is-refused -->
-<!-- unsupported-targets: wasm32-wasi -->
 `_ =` discards the promise at once, which is a drop.
 
 ```maxon
@@ -85,7 +82,6 @@ error E3213: <fragment>:10:2: this drops a promise that was never awaited, cance
 
 <!-- test: a-promise-awaited-on-one-path-only-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The `await` sits in one branch, so the other path reaches the end of `main` with the promise still held.
 
 ```maxon
@@ -114,7 +110,6 @@ error E3213: <fragment>:16:2: this drops a promise that was never awaited, cance
 
 <!-- test: an-early-return-before-the-await-of-a-promise-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The early `return 1` leaves with the promise held.
 
 ```maxon
@@ -298,7 +293,6 @@ sent
 
 <!-- test: a-service-reply-held-in-a-local-and-never-consumed-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 Binding the reply makes it a promise in a local, so the end of `main` drops it.
 
 ```maxon

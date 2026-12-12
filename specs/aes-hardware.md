@@ -474,7 +474,7 @@ error E3185: <fragment>:5:13: call to '__Builtins.aesExpandKey' from outside the
 <!-- test: aes-hardware.error.rejected-on-wasm -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 WASI has no AES instructions, so this lane refuses the call at its own span with `E3104`.
 ```maxon
 function init(keyBlock ByteArray, schedule ByteArray)

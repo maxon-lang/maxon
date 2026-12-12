@@ -123,7 +123,6 @@ end 'main'
 ```
 
 <!-- test: process-id.differs-from-a-child -->
-<!-- unsupported-targets: wasm32-wasi -->
 The only oracle a program can reach: run a child and read ITS id off the spawn (`CollectedOutput.pid`).
 This process is alive for the whole case, so its id belongs to no other process — a constant, an answer
 that was the child's id, or the same id for every process cannot pass. wasm32-wasi cannot host a child process
@@ -176,7 +175,7 @@ error E3036: <fragment>:3:20: '__Builtins.currentProcessId' takes exactly 0 argu
 ```
 
 <!-- test: process-id.rejected-on-wasm -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 wasm32-wasi has no process-introspection substrate, so the call is refused at the span the program wrote
 with `E3104`, naming the library function and the runtime entry that has no lowering there — never a
 panic from inside the wasm backend.

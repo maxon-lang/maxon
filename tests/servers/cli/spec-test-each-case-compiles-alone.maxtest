@@ -1,0 +1,102 @@
+let AloneCaseDirName = "cli-spec-test-each-case-compiles-alone"
+
+let NoSharedLibraryFlag = "--no-shared-library"
+
+// A run of this many tests or more compiles the library once for all of them, skipped tests counted.
+let SharedLibraryTestCount = 100
+
+let NoMainDiagnostic = "unexpected compile error: E3001 No 'main' function found"
+
+let MissingFunctionDiagnostic = "E3004 call to undefined function 'missing'"
+
+let MissingFunctionPin = "error E3004: <fragment>:3:9: call to undefined function 'missing'"
+
+let CrashMessage = "panic at <fragment>:4: planted"
+
+function contestedLibraryFunctionCases() returns StringArray
+	let first = harness.sourceText(["typealias Ms = int(0 to 1000000)", "", "function sleep(milliseconds Ms)", "\tprint(\"first \{milliseconds\}\\n\")", "end 'sleep'", "", harness.mainSource(["sleep(41)", "return 0"])])
+	let second = harness.sourceText(["typealias Ms = int(0 to 1000)", "", "function sleep(milliseconds Ms) returns Ms", "\treturn milliseconds", "end 'sleep'", "", harness.mainSource(["let kept = sleep(1)", "print(\"second \{kept\}\\n\")", "return 0"])])
+	return [harness.specCase("contested.first-declares-sleep", directives: StringArray.create(0), source: first, blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("first 41")]), harness.specCase("contested.second-declares-sleep", directives: StringArray.create(0), source: second, blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("second 1")])]
+end 'contestedLibraryFunctionCases'
+
+function libraryFunctionCaller() returns StringArray
+	return [harness.programCase("caller.calls-the-librarys-sleep", statements: ["sleep(1)", "print(\"library\\n\")", "return 0"], blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("library")])]
+end 'libraryFunctionCaller'
+
+test 'cases that declare their own sleep and a case that calls the library sleep each compile alone, on the shared library and on their own'
+	let files = [harness.specFile("contested", cases: contestedLibraryFunctionCases()), harness.specFile("caller", cases: libraryFunctionCaller()), harness.paddingSpecFile(SharedLibraryTestCount)]
+	let ended = harness.summaryText(3, failed: 0, skipped: SharedLibraryTestCount, reasons: [harness.skippedByReason(SharedLibraryTestCount, reason: harness.PaddingSkipReason)])
+	harness.specRunEnds(AloneCaseDirName, files: files, arguments: StringArray.create(0), exitCode: 0, stdout: ended)
+	harness.specRunEnds(AloneCaseDirName, files: files, arguments: [NoSharedLibraryFlag], exitCode: 0, stdout: ended)
+end 'cases that declare their own sleep and a case that calls the library sleep each compile alone, on the shared library and on their own'
+
+test 'a case that runs a service keeps the output of the service as its own'
+	let serviceSource = harness.sourceText(["typealias Integer = int(i64.min to i64.max)", "", "service Plot", "\tvar n as Integer", "", "\tstatic function create() returns Self", "\t\treturn Self\{n: 0\}", "\tend 'create'", "", "\texport function at(mutates self, x Integer, y Integer)", "\t\tself.n = try self.n + 1 otherwise panic(\"the count overflowed\")", "\t\tprint(\"at \{x\},\{y\} (\{self.n\})\\n\")", "\tend 'at'", "end 'Plot'", "", harness.mainSource(["let plot = spawn Plot.create()", "try plot.at(1, y: 2) otherwise panic(\"a fresh plot refused a message\")", "try plot.at(3, y: 4) otherwise panic(\"a fresh plot refused a message\")", "plot.handle.shutdown()", "plot.wait()", "return 0"])])
+	let cases = [harness.printingCase("service.before", text: "before", code: 0), harness.specCase("service.spawns", directives: StringArray.create(0), source: serviceSource, blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("at 1,2 (1)\nat 3,4 (2)")]), harness.printingCase("service.after", text: "after", code: 5)]
+	harness.specRunEnds(AloneCaseDirName, files: [harness.specFile("service", cases: cases)], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(3))
+end 'a case that runs a service keeps the output of the service as its own'
+
+test 'a case that does not compile fails with its own diagnostic and the cases beside it pass'
+	let broken = harness.programCase("named.calls-a-missing-function", statements: ["return missing()"], blocks: [harness.exitCodeBlock(0)])
+	let cases = [harness.printingCase("named.first", text: "first", code: 0), broken, harness.printingCase("named.second", text: "second", code: 0)]
+	let ended = "{harness.failedCompileLine("named", testName: "named.calls-a-missing-function", why: "unexpected compile error: {MissingFunctionDiagnostic}")}{harness.summaryText(2, failed: 1, skipped: 0, reasons: StringArray.create(0))}"
+	harness.specRunEnds(AloneCaseDirName, files: [harness.specFile("named", cases: cases)], arguments: StringArray.create(0), exitCode: 1, stdout: ended)
+end 'a case that does not compile fails with its own diagnostic and the cases beside it pass'
+
+test 'a case whose main is in a conditional section no target takes fails with its own diagnostic and the cases beside it pass'
+	let source = harness.sourceText(["#if os(Windows) and os(Linux)", "\tfunction main() returns ExitCode", "\t\treturn 0", "\tend 'main'", "#endif"])
+	let hidden = harness.specCase("no-main.declares-no-main", directives: StringArray.create(0), source: source, blocks: [harness.exitCodeBlock(0)])
+	let cases = [harness.printingCase("no-main.first", text: "first", code: 0), hidden, harness.printingCase("no-main.second", text: "second", code: 0)]
+	let ended = "{harness.failedCompileLine("no-main", testName: "no-main.declares-no-main", why: NoMainDiagnostic)}{harness.summaryText(2, failed: 1, skipped: 0, reasons: StringArray.create(0))}"
+	harness.specRunEnds(AloneCaseDirName, files: [harness.specFile("no-main", cases: cases)], arguments: StringArray.create(0), exitCode: 1, stdout: ended)
+end 'a case whose main is in a conditional section no target takes fails with its own diagnostic and the cases beside it pass'
+
+test 'a case staged below a directory that holds the ignore marker still compiles its file of tests'
+	let source = harness.sourceText(["// --- file: example.maxtest", "test 'adds two numbers'", "\tprint(\"ran\")", "end 'adds three numbers'", "", "// --- file: main.maxon", "function main() returns ExitCode", "\treturn 0", "end 'main'"])
+	let compileError = harness.specCase("below-ignored.mismatched-end-label", directives: StringArray.create(0), source: source, blocks: [harness.compileErrorBlock("error E2008: <fragment>:5:1: Mismatched end label: expected 'adds two numbers', got 'adds three numbers'")])
+	let files = [harness.TreeFile.make(".maxonignore", content: ""), harness.specFile("below-ignored", cases: [compileError])]
+	harness.specRunEnds(AloneCaseDirName, files: files, arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(1))
+end 'a case staged below a directory that holds the ignore marker still compiles its file of tests'
+
+function crashingCase(name String) returns String
+	return harness.programCase(name, statements: ["print(\"two\\n\")", "panic(\"planted\")"], blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("two")])
+end 'crashingCase'
+
+test 'a case that crashes fails alone, naming the crash, and the cases beside it pass'
+	let cases = [harness.printingCase("crash.one", text: "one", code: 0), crashingCase("crash.two"), harness.printingCase("crash.three", text: "three", code: 4)]
+	let ended = "{harness.failedLine("crash", testName: "crash.two", why: "wrong exit code: 1, expected 0; {harness.streamsNote(CrashMessage, stdout: "two")}")}{harness.summaryText(2, failed: 1, skipped: 0, reasons: StringArray.create(0))}"
+	harness.specRunEnds(AloneCaseDirName, files: [harness.specFile("crash", cases: cases)], arguments: StringArray.create(0), exitCode: 1, stdout: ended)
+end 'a case that crashes fails alone, naming the crash, and the cases beside it pass'
+
+test 'a wrong expectation of a case after a crash fails only that case'
+	let wrong = harness.programCase("crash.three", statements: ["print(\"three\\n\")", "return 4"], blocks: [harness.exitCodeBlock(5), harness.stdoutBlock("three")])
+	let cases = [harness.printingCase("crash.one", text: "one", code: 0), crashingCase("crash.two"), wrong]
+	let crashed = harness.failedLine("crash", testName: "crash.two", why: "wrong exit code: 1, expected 0; {harness.streamsNote(CrashMessage, stdout: "two")}")
+	let mismatched = harness.failedLine("crash", testName: "crash.three", why: "wrong exit code: 4, expected 5; {harness.streamsNote("", stdout: "three")}")
+	harness.specRunEnds(AloneCaseDirName, files: [harness.specFile("crash", cases: cases)], arguments: StringArray.create(0), exitCode: 1, stdout: "{crashed}{mismatched}{harness.summaryText(1, failed: 2, skipped: 0, reasons: StringArray.create(0))}")
+end 'a wrong expectation of a case after a crash fails only that case'
+
+test 'an exit code that differs from the pinned one fails the case with the program output on both streams, and a matching one passes'
+	let short = harness.programCase("streams.short", statements: ["print(\"stdout-marker\\n\")", "printError(\"stderr-marker\\n\")", "return 3"], blocks: [harness.exitCodeBlock(1)])
+	let cases = [short, harness.printingCase("streams.agrees", text: "stdout-marker", code: 3)]
+	let ended = "{harness.failedLine("streams", testName: "streams.short", why: "wrong exit code: 3, expected 1; {harness.streamsNote("stderr-marker", stdout: "stdout-marker")}")}{harness.summaryText(1, failed: 1, skipped: 0, reasons: StringArray.create(0))}"
+	harness.specRunEnds(AloneCaseDirName, files: [harness.specFile("streams", cases: cases)], arguments: StringArray.create(0), exitCode: 1, stdout: ended)
+end 'an exit code that differs from the pinned one fails the case with the program output on both streams, and a matching one passes'
+
+test 'a failure shows the end of a long standard error, where a crash is, and not its start'
+	let long = harness.programCase("streams.long", statements: ["for line in 10 to 59 'eachLine'", "\tprintError(\"tail-line-\{line\}\\n\")", "end 'eachLine'", "return 3"], blocks: [harness.exitCodeBlock(1)])
+	let staged = harness.StagedSpecs.stage(AloneCaseDirName, files: [harness.specFile("streams", cases: [long])])
+	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
+	staged.discard()
+	try Expect.equal(ran.exitCode(), expected: 1, message: "the run exits 1 for the failed case: {ran.stdout}{ran.stderr}")
+	try Expect.contains(ran.stdout, needle: "tail-line-59", message: "the failure carries the last line the program wrote: {ran.stdout}")
+	try Expect.contains(ran.stdout, needle: "tail-line-58", message: "the failure carries the line before the last: {ran.stdout}")
+	try Expect.isFalse(ran.stdout.contains("tail-line-10"), message: "the failure leaves out the first line the program wrote: {ran.stdout}")
+	try Expect.isFalse(ran.stdout.contains("tail-line-11"), message: "the failure leaves out the second line the program wrote: {ran.stdout}")
+end 'a failure shows the end of a long standard error, where a crash is, and not its start'
+
+test 'a run writes no directory of fragments and says nothing of a golden file'
+	let refused = harness.programCase("fragments.refused", statements: ["return missing()"], blocks: [harness.compileErrorBlock(MissingFunctionPin)])
+	let cases = [harness.printingCase("fragments.runs", text: "ran", code: 0), refused]
+	harness.specRunEnds(AloneCaseDirName, files: [harness.specFile("fragments", cases: cases)], arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(2))
+end 'a run writes no directory of fragments and says nothing of a golden file'

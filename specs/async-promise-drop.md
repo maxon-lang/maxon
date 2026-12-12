@@ -561,7 +561,7 @@ typealias Integer = int(i64.min to i64.max)
 <!-- test: async-promise-drop.posix-a-dropped-child-is-reaped-when-it-exits -->
 <!-- skip: language difference: p.cancel() and the drop of a promise wait for a coroutine that has started, where maxon's return at once and let the coroutine run on behind them, so a coroutine that waits for what the caller does after the cancel never ends (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A dropped promise abandons the child's wait, and the child must still be reaped when it exits. Three coroutines each
 park on a child that exits only once a flag file exists, and are dropped while it runs; the program then creates the
 flag and asks `ps` for the children it still has, a zombie among them, until there are none. The wait has no bound: a
@@ -639,7 +639,7 @@ zombies=0
 
 <!-- test: async-promise-drop.posix-children-cancelled-around-their-exit-are-all-reaped -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 Sixty children each live about ten milliseconds, and each is cancelled after a different delay, so the cancellations land
 before, during and after the exits. Whichever side of the exit a cancel falls on, the child is reaped, so the program asks
 `ps` for the children it still has, a zombie among them, until there are none. The wait has no bound: a child that is never
@@ -4755,7 +4755,6 @@ error E3102: <fragment>:20:16: use of moved value 'p': it was moved in an earlie
 
 <!-- test: async-promise-drop.error.a-promise-given-away-inside-a-loop-that-may-not-run-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 A promise declared outside a loop and handed to a callee that takes it inside the loop is still held on the path where the loop does not run, so the loop is refused.
 ```maxon
 typealias Integer = int(i64.min to i64.max)

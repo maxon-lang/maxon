@@ -23,7 +23,6 @@ coroutine owns it, the promise is not tied, and the caller's binding is gone.
 ## Tests
 
 <!-- test: the-coroutine-writes-the-callers-variable-and-the-await-shows-it -->
-<!-- unsupported-targets: wasm32-wasi -->
 `bump` writes its `mutable` parameter, which is the caller's own `n`: after the await `n` is 6.
 
 ```maxon
@@ -51,7 +50,6 @@ end 'main'
 ```
 
 <!-- test: the-coroutine-writes-a-string-variable-and-the-await-shows-it -->
-<!-- unsupported-targets: wasm32-wasi -->
 A `String` variable is the coroutine's cell as well.
 
 ```maxon
@@ -79,7 +77,6 @@ replaced 1
 ```
 
 <!-- test: cancelling-the-promise-waits-and-the-write-is-visible -->
-<!-- unsupported-targets: wasm32-wasi -->
 `.cancel()` of a tied promise waits for the coroutine to stop, so the caller's variable holds the write.
 
 ```maxon
@@ -108,7 +105,6 @@ end 'main'
 ```
 
 <!-- test: cancelling-a-coroutine-that-never-started-leaves-the-variable-alone -->
-<!-- unsupported-targets: wasm32-wasi -->
 A coroutine cancelled before it starts never runs, so the variable keeps its value.
 
 ```maxon
@@ -136,7 +132,6 @@ end 'main'
 ```
 
 <!-- test: a-field-of-a-local-handed-by-reference-is-written-by-the-coroutine -->
-<!-- unsupported-targets: wasm32-wasi -->
 The by-reference argument is the field cell `holder.f`.
 
 ```maxon
@@ -173,7 +168,6 @@ replaced 1
 ```
 
 <!-- test: each-lap-lends-the-variable-until-its-own-await -->
-<!-- unsupported-targets: wasm32-wasi -->
 The variable is lent for one lap and free again after its await, so three laps count to eight.
 
 ```maxon
@@ -206,7 +200,6 @@ end 'main'
 
 <!-- test: a-read-between-the-async-and-the-await-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The variable is lent to the coroutine until `promise` is awaited, so reading it before is refused.
 
 ```maxon
@@ -233,7 +226,6 @@ error E3102: <fragment>:14:10: use of moved value 'n': it is lent to the corouti
 
 <!-- test: a-write-between-the-async-and-the-await-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 Assigning the lent variable before the await is refused.
 
 ```maxon
@@ -260,7 +252,6 @@ error E3102: <fragment>:14:2: use of moved value 'n': it is lent to the coroutin
 
 <!-- test: passing-the-lent-variable-before-the-await-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 Handing the lent variable to another call before the await is refused.
 
 ```maxon
@@ -291,7 +282,6 @@ error E3102: <fragment>:18:22: use of moved value 'n': it is lent to the corouti
 
 <!-- test: a-sibling-field-of-the-lent-local-is-refused-before-the-await -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The lend is per variable: reading `holder.g` while `holder.f` is lent is refused.
 
 ```maxon
@@ -326,7 +316,6 @@ error E3102: <fragment>:23:10: use of moved value 'holder': it is lent to the co
 ```
 
 <!-- test: a-read-after-the-cancel-is-accepted -->
-<!-- unsupported-targets: wasm32-wasi -->
 The lend ends at the cancel.
 
 ```maxon
@@ -358,7 +347,6 @@ end 'main'
 <!-- test: a-read-in-the-statement-that-starts-the-coroutine-is-refused -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 Every read in the statement that starts the coroutine counts: the coroutine's write is not ordered against them.
 
 ```maxon
@@ -384,7 +372,6 @@ error E3186: <fragment>:13:27: argument 'n' is read by another operand of this s
 
 <!-- test: a-literal-at-a-by-reference-position-of-an-async-call-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 A by-reference position takes a variable, not a literal.
 
 ```maxon
@@ -409,7 +396,6 @@ error E2013: <fragment>:12:22: cannot pass a literal to a function that writes p
 
 <!-- test: a-loop-that-reassigns-the-lent-holder-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The lend belongs to the variable, not to the value it holds at the moment: a loop that assigns `holder` would free the record whose field cell the coroutine still holds, so the assignment is refused.
 
 ```maxon
@@ -449,7 +435,6 @@ error E3102: <fragment>:25:3: use of moved value 'holder': it is lent to the cor
 <!-- test: a-read-in-a-loop-that-reassigns-the-lent-holder-is-refused -->
 <!-- skip: language difference: a value has one owner, so binding, storing or passing it moves it, where maxon shares it by a reference count (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 Inside a loop that assigns the lent variable, a read before the assignment is refused as well.
 
 ```maxon
@@ -488,7 +473,6 @@ error E3102: <fragment>:25:11: use of moved value 'holder': it is lent to the co
 ```
 
 <!-- test: a-holder-reassigned-after-its-await-in-a-loop-is-accepted -->
-<!-- unsupported-targets: wasm32-wasi -->
 Each lap awaits its own promise, which ends the lend, so the holder may be replaced afterwards.
 
 ```maxon
@@ -532,7 +516,6 @@ original
 ```
 
 <!-- test: a-shadow-of-the-lent-holder-in-an-inner-scope-is-accepted -->
-<!-- unsupported-targets: wasm32-wasi -->
 An inner `holder` is another variable: only the outer one is lent.
 
 ```maxon
@@ -576,7 +559,6 @@ replaced 1
 
 <!-- test: the-lent-holder-is-refused-again-when-its-shadow-ends -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The outer `holder` comes back at the end of the inner scope, still lent.
 
 ```maxon
@@ -617,7 +599,6 @@ error E3102: <fragment>:30:10: use of moved value 'holder': it is lent to the co
 
 <!-- test: a-lent-variable-reassigned-in-a-try-body-is-refused -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 A `try` body is no exception to the lend: the assignment is refused before the await.
 
 ```maxon
@@ -660,7 +641,6 @@ error E3102: <fragment>:27:3: use of moved value 'n': it is lent to the coroutin
 ```
 
 <!-- test: a-unique-local-handed-to-async-is-usable-after-the-await -->
-<!-- unsupported-targets: wasm32-wasi -->
 `token` is lent to the coroutine of `inspect` until `promise` is awaited, and it is the caller's again afterwards: the read after the await sees the same `Token` that the coroutine read.
 
 ```maxon
@@ -743,7 +723,6 @@ error E3102: <fragment>:24:15: use of moved value 'token': it is lent to the cor
 <!-- test: closing-a-unique-local-before-the-await-is-refused -->
 <!-- skip: language difference: ownership is refused by another rule (docs/DIFFERENCES.md: A value has one owner) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 `close()` is a use like any other: it is refused while `token` is lent to the coroutine, so nothing can close a value under the coroutine that holds it.
 
 ```maxon
@@ -784,7 +763,6 @@ error E3102: <fragment>:29:2: use of moved value 'token': it is lent to the coro
 ```
 
 <!-- test: a-unique-parameter-is-usable-and-closable-after-the-await -->
-<!-- unsupported-targets: wasm32-wasi -->
 Once `promise` is awaited the lend has ended: `over` reads `token` and closes it, and `after` is the value the coroutine saw, so the sum is 11.
 
 ```maxon
@@ -833,7 +811,6 @@ end 'main'
 ```
 
 <!-- test: a-unique-isolated-value-moves-into-an-async-isolated-parameter-and-is-released-once -->
-<!-- unsupported-targets: wasm32-wasi -->
 An `isolated` parameter of an `async` callee takes the unique region by move, so the coroutine holds the one reference and the run ends with nothing left allocated.
 
 ```maxon
@@ -872,7 +849,6 @@ end 'main'
 ```
 
 <!-- test: a-unique-isolated-value-moved-into-an-async-call-pushed-into-an-array-is-released-once -->
-<!-- unsupported-targets: wasm32-wasi -->
 The promise of the same call is pushed into an array and awaited in a loop.
 
 ```maxon

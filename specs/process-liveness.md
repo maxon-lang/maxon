@@ -81,7 +81,7 @@ end 'main'
 ```
 
 <!-- test: process-liveness.a-windows-id-off-the-granule-is-not-alive -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ```maxon
 function main() returns ExitCode
 	let pid = Process.id()
@@ -99,7 +99,7 @@ end 'main'
 
 <!-- test: process-liveness.an-exited-child-still-held-is-not-alive -->
 <!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 ```maxon
 function main() returns ExitCode
 	var argv = StringArray.create(0)
@@ -130,7 +130,6 @@ end 'main'
 ```
 
 <!-- test: process-liveness.a-reaped-child-is-gone -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 function main() returns ExitCode
 	#if os(Windows)
@@ -160,7 +159,6 @@ end 'main'
 ```
 
 <!-- test: process-liveness.a-running-child-is-alive -->
-<!-- unsupported-targets: wasm32-wasi -->
 ```maxon
 let ChildEndsWithinMs = 30000
 
@@ -197,7 +195,6 @@ end 'main'
 ```
 
 <!-- test: process-liveness.a-detached-child-that-ended-reads-ended-though-unreaped -->
-<!-- unsupported-targets: wasm32-wasi -->
 A detached child is one nobody waits for, so under POSIX it stays an unreaped zombie after it ends. It reads as ended all the same: the id still names an entry in the process table, and `isAlive` answers about the process.
 ```maxon
 let ChildEndsWithinMs = 30000
@@ -316,7 +313,7 @@ error E3036: <fragment>:3:16: '__Builtins.processIsAlive' takes exactly 1 argume
 ```
 
 <!-- test: process-liveness.rejected-on-wasm -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ```maxon
 function main() returns ExitCode
 	if Process.isAlive(1) 'alive'

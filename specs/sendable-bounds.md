@@ -595,7 +595,6 @@ end 'main'
 <!-- test: freezing-a-record-whose-interface-field-reaches-a-function-value-is-refused-at-the-freeze -->
 <!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 In a program that spawns a service, the `freeze` that makes a `Holder` shared judges what its `Shape` field may
 hold, and a `Stepper` holds a function value, so the `freeze` is refused. `Pool with immutable Holder` still
 meets the bound: the refusal is the `freeze`'s, and the bound reports nothing.
@@ -736,7 +735,6 @@ end 'main'
 <!-- test: freezing-a-record-whose-interface-field-reaches-an-os-handle-is-refused-at-the-freeze -->
 <!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 In a program that spawns a service, the `freeze` that makes a `Holder` shared judges what its `Shape` field may
 hold, and a `Port` holds an OS handle, so the `freeze` is refused. `Pool with immutable Holder` still meets the
 bound: the refusal is the `freeze`'s, and the bound reports nothing.

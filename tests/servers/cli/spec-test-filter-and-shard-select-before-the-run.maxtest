@@ -1,0 +1,85 @@
+let SelectionCaseDirName = "cli-spec-test-filter-and-shard-select-before-the-run"
+
+let SelectionSpecNames = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"]
+
+let LiveSpecName = "india"
+
+let LiveCaseName = "india.live"
+
+let UnmatchedPattern = "nosuch"
+
+let UnmatchedRefusal = "spec-test: no test matched nosuch\n"
+
+let EmptyFilterRefusal = "error: invalid option value: --filter=\n"
+
+let LiveSkipReason = "reaches a real external host (network: live), which a run includes only with --network"
+
+let ShardParts = 3
+
+let LiveShardParts = 2
+
+let GenericRefusalExitCode = 1
+
+function selectionSpecFiles() returns harness.TreeFileArray
+	var files = harness.TreeFileArray.create(0)
+	for name in SelectionSpecNames 'eachSpec'
+		files.push(harness.specFile(name, cases: [harness.passingSpecCase("{name}.selected")]))
+	end 'eachSpec'
+	return files
+end 'selectionSpecFiles'
+
+function labelPattern(specName String) returns String
+	return "{FilterFlagPrefix}{specName}/"
+end 'labelPattern'
+
+function shardOf(index Count, parts Count) returns String
+	return "{ShardFlagPrefix}{index}/{parts}"
+end 'shardOf'
+
+test 'repeated --filter runs the union of its patterns'
+	harness.specRunEnds(SelectionCaseDirName, files: selectionSpecFiles(), arguments: [labelPattern("alpha"), labelPattern("bravo")], exitCode: 0, stdout: harness.passedSummary(2))
+end 'repeated --filter runs the union of its patterns'
+
+test 'a --filter that selects no test refuses the run, naming it, and runs nothing'
+	harness.specRunRefused(SelectionCaseDirName, files: selectionSpecFiles(), arguments: ["{FilterFlagPrefix}{UnmatchedPattern}", labelPattern("alpha")], exitCode: RefusedExitCode, stderr: UnmatchedRefusal)
+end 'a --filter that selects no test refuses the run, naming it, and runs nothing'
+
+test 'an empty --filter= refuses the run'
+	harness.specRunRefused(SelectionCaseDirName, files: selectionSpecFiles(), arguments: [FilterFlagPrefix], exitCode: GenericRefusalExitCode, stderr: EmptyFilterRefusal)
+end 'an empty --filter= refuses the run'
+
+test '--shard=1/1 runs every spec'
+	harness.specRunEnds(SelectionCaseDirName, files: selectionSpecFiles(), arguments: [shardOf(1, parts: 1)], exitCode: 0, stdout: harness.passedSummary(SelectionSpecNames.count()))
+end '--shard=1/1 runs every spec'
+
+test 'a --filter that selects only specs of other shards does not refuse a run of a shard, and one shard runs them'
+	let staged = harness.StagedSpecs.stage(SelectionCaseDirName, files: selectionSpecFiles())
+	var shardsThatRanIt = 0 as Count
+	for index in 1 to ShardParts 'eachShard'
+		let ran = harness.ranSpecTest(staged, arguments: [labelPattern("alpha"), shardOf(index, parts: ShardParts)])
+		let ranIt = ran.stdout == harness.passedSummary(1)
+		if ranIt then shardsThatRanIt = shardsThatRanIt + 1
+		harness.expectSpecRun(staged, ran: ran, exitCode: 0, stdout: harness.passedSummary(1) if ranIt else harness.passedSummary(0), stderr: "")
+	end 'eachShard'
+	staged.discard()
+	try Expect.equal(shardsThatRanIt, expected: 1, message: "exactly one of the {ShardParts} shards holds the spec the pattern names")
+end 'a --filter that selects only specs of other shards does not refuse a run of a shard, and one shard runs them'
+
+test 'a --filter that selects no test anywhere refuses a run of a shard'
+	harness.specRunRefused(SelectionCaseDirName, files: selectionSpecFiles(), arguments: [shardOf(1, parts: ShardParts), "{FilterFlagPrefix}{UnmatchedPattern}"], exitCode: RefusedExitCode, stderr: UnmatchedRefusal)
+end 'a --filter that selects no test anywhere refuses a run of a shard'
+
+test 'a shard whose only selected test reaches the network counts it skipped by its reason and ends well'
+	let live = harness.specCase(LiveCaseName, directives: ["network: live"], source: harness.mainSource(["return 0"]), blocks: [harness.exitCodeBlock(0)])
+	let staged = harness.StagedSpecs.stage(SelectionCaseDirName, files: [harness.specFile(LiveSpecName, cases: [live])])
+	var shardsThatCountedIt = 0 as Count
+	for index in 1 to LiveShardParts 'eachShard'
+		let ran = harness.ranSpecTest(staged, arguments: [labelPattern(LiveSpecName), shardOf(index, parts: LiveShardParts)])
+		let counted = harness.summaryText(0, failed: 0, skipped: 1, reasons: [harness.skippedByReason(1, reason: LiveSkipReason)])
+		let holdsIt = ran.stdout == counted
+		if holdsIt then shardsThatCountedIt = shardsThatCountedIt + 1
+		harness.expectSpecRun(staged, ran: ran, exitCode: 0, stdout: counted if holdsIt else harness.passedSummary(0), stderr: "")
+	end 'eachShard'
+	staged.discard()
+	try Expect.equal(shardsThatCountedIt, expected: 1, message: "exactly one of the {LiveShardParts} shards holds the live test")
+end 'a shard whose only selected test reaches the network counts it skipped by its reason and ends well'

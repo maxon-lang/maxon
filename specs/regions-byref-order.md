@@ -451,7 +451,6 @@ ok
 
 <!-- test: async-argument-before -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 An `async` call takes the local and the by-reference call's result. The read runs before the write.
 
 ```maxon
@@ -484,7 +483,6 @@ error E3186: <fragment>:21:41: argument 'label' is read by another operand of th
 ```
 
 <!-- test: async-argument-after -->
-<!-- unsupported-targets: wasm32-wasi -->
 An `async` call takes the local and the by-reference call's result. The read runs after the write.
 
 ```maxon
@@ -2707,7 +2705,6 @@ ok
 ```
 
 <!-- test: async-split-await -->
-<!-- unsupported-targets: wasm32-wasi -->
 An `async` started in one statement, the local read beside the await of another statement.
 
 ```maxon
@@ -2743,7 +2740,6 @@ ok
 ```
 
 <!-- test: async-start-reads-before-the-wait -->
-<!-- unsupported-targets: wasm32-wasi -->
 An `async` whose later operand reads the local.
 
 ```maxon
@@ -2780,7 +2776,6 @@ ok
 <!-- test: async-holds-the-cell-by-reference -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 The `async` call hands the local by reference, and a reading operand precedes it in the statement: the coroutine's write is not ordered against any read of the statement.
 
 ```maxon
@@ -2847,7 +2842,6 @@ error E3186: <fragment>:23:15: argument 'label' is read by another operand of th
 <!-- test: await-of-an-async-then-a-read -->
 <!-- skip: language difference: an operand is evaluated to a value before a later operand's `mutates` access begins, left to right, where maxon refuses a read of the place that a hold cannot protect (docs/DIFFERENCES.md: An operand read before a write in the same statement is a value) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 An `async` started and awaited inside one operand, the local read by the next operand of the same statement.
 
 ```maxon

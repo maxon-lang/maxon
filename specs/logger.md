@@ -19,7 +19,6 @@ nothing; a record is handed to the handler without waiting, and a panic or the p
 
 <!-- test: log-info-needs-no-setup -->
 <!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
-<!-- unsupported-targets: wasm32-wasi -->
 The program runs itself as a child whose only statement is `Log.info("test")`, and checks the SHAPE of the
 child's stderr: the timestamp varies, so each digit is read as a digit and every other byte is pinned.
 ```maxon
@@ -672,7 +671,6 @@ collected 2: INFO fromWorker
 
 <!-- test: an-error-logged-before-the-program-exits-is-written -->
 <!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
-<!-- unsupported-targets: wasm32-wasi -->
 The child logs three records, then `Log.error`, then returns a failing exit code. The program's exit lets the
 handler write what was handed to it, so all four lines reach the child's stderr and the child's exit code is
 the one it returned.
@@ -728,7 +726,6 @@ ok
 
 <!-- test: an-error-logged-before-a-panic-is-written -->
 <!-- skip: language difference: logging has no program-wide default; the log library is minimaxon's own (docs/DIFFERENCES.md) -->
-<!-- unsupported-targets: wasm32-wasi -->
 The child logs three records, then `Log.error`, then panics. The panic first lets the handler write what was
 handed to it, and the handler's mailbox is FIFO, so all four lines precede the panic on the child's stderr.
 ```maxon

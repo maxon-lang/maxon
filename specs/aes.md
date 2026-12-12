@@ -927,7 +927,6 @@ end 'main'
 ```
 
 <!-- test: aes.hardware-key-setup-allocates-the-schedule-once -->
-<!-- unsupported-targets: wasm32-wasi -->
 On a host with AES instructions the key schedule is a fixed array of 352 bytes for a 128-bit key, so it is ONE
 allocation: the cipher costs its schedule, the backing box and the `Aes` record after the 16-byte key, three
 allocations where a growable schedule would cost four. **If an `ElementBuffer` line appears here, the schedule has

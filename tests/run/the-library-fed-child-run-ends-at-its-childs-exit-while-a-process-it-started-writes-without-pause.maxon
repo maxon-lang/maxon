@@ -1,0 +1,114 @@
+// The library's runChildFedAfterLine, run to the exit of its child (RunEndsWhen.childExits), sees that exit while a process the
+// child started goes on writing to the pipes it shares with the child, and ends that process. The child is this program run
+// again: it starts a survivor, which is this program run once more, that writes without pause, prints its anchor and, once it is fed
+// its line, exits; the run reports the exit, ends the survivor, and does so within a bound that the survivor's own life, ninety
+// seconds, is far above.
+// native-only
+//> ending exited 0, survivors ended, survivor gone true, prompt true
+
+let ChildRole = "chatty-child"
+
+let SurvivorRole = "chatty-survivor"
+
+let SurvivorLine = "survivor "
+
+let AnchorLine = "anchor"
+
+let FeedLine = "hello"
+
+let NoiseLine = "noise"
+
+let SurvivorLifeMs = 90000
+
+let DeadlineMs = 4000
+
+let GraceMs = 3000
+
+let PromptBoundMs = 30000
+
+let PollMs = 20
+
+function survivorIdIn(stdout String) returns Pid
+	for line in stdout.split("\n") 'eachLine'
+		if line.startsWith(SurvivorLine) then return try Pid.fromString(line.sliceBytes(SurvivorLine.byteLength(), endPos: line.byteLength()).trim()) otherwise panic("the survivor named no process id: {line}")
+	end 'eachLine'
+	panic("the survivor named no process id: {stdout}")
+end 'survivorIdIn'
+
+function endsWithinGrace(pid Pid) returns bool
+	var waited = 0 as DurationMs
+	while waited < GraceMs 'poll'
+		if not Process.isAlive(pid) then return true
+		sleep(PollMs)
+		waited = waited + PollMs
+	end 'poll'
+	return not Process.isAlive(pid)
+end 'endsWithinGrace'
+
+function writeNoise() returns ExitCode
+	print("{SurvivorLine}{Process.id()}\n")
+	let begun = Clock.nowMs()
+	while Clock.elapsedMs(begun) < SurvivorLifeMs 'noise'
+		print("{NoiseLine}\n")
+	end 'noise'
+	return 0
+end 'writeNoise'
+
+// startSurvivor starts this program as the survivor, which shares the pipes of the child that starts it, and lets go of it.
+function startSurvivor(me FilePath) returns ExitCode
+	var survivor = try StreamingSubprocess.spawnTraceable(MxExecutable.path(me.clone()), arguments: [SurvivorRole], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
+	survivor.release()
+	return 0
+end 'startSurvivor'
+
+function runChild(me FilePath) returns ExitCode
+	let started = startSurvivor(me)
+	if started != 0 then return started
+	print("{AnchorLine}\n")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise LineOrEnd.ended
+	print("done\n")
+	return 0
+end 'runChild'
+
+function treeEnded(tree TreeEnd) returns bool
+	return match tree 'tree'
+		ended gives true
+		survived or
+		unconfirmed gives false
+	end 'tree'
+end 'treeEnded'
+
+function endingText(ending ChildEnd) returns String
+	return match ending 'ending'
+		exited(code) gives "exited {code}"
+		reapedElsewhere gives "reaped elsewhere"
+		deadline gives "deadline"
+		waitFailed(refusal) gives "wait failed ({refusal.displayReason()})"
+	end 'ending'
+end 'endingText'
+
+function survivorsEnded(survivors SurvivorEnd) returns bool
+	return match survivors 'survivors'
+		noneHeld gives false
+		ended(tree) gives treeEnded(tree)
+	end 'survivors'
+end 'survivorsEnded'
+
+function main() returns ExitCode
+	let me = try Process.executablePath() otherwise return 2
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	if mode == SurvivorRole then return writeNoise()
+	if mode == ChildRole then return runChild(me)
+	let outcome = try runChildFedAfterLine(MxExecutable.path(me), argv: [ChildRole], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: DeadlineMs, endsWhen: RunEndsWhen.childExits, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: FeedLine) otherwise (e) 'failed'
+		print("the run threw: {e.displayReason()}\n")
+		return 1
+	end 'failed'
+	let report = match consumes outcome 'outcome'
+		ran(r) gives r
+		outputBroken(_, _, r) gives r
+	end 'outcome'
+	let ended = "survivors ended" if survivorsEnded(report.survivors) else "survivors not ended"
+	print("ending {endingText(report.ending)}, {ended}, survivor gone {endsWithinGrace(survivorIdIn(report.stdout))}, prompt {report.elapsedMs < PromptBoundMs}\n")
+	return 0
+end 'main'

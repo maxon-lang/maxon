@@ -1828,7 +1828,6 @@ error E3102: <fragment>:30:10: use of moved value 'u': its ownership moved to th
 <!-- test: ternary-expression.error.condition-lends-then-arm-reads-scalar -->
 <!-- skip: language difference: an async call lends its coroutine what it passes instead of sharing it, so it takes a local by reference, no temporary at a let parameter and a promise only at a consumes parameter, and its promise is tied to what it lent (docs/DIFFERENCES.md: An async call lends its coroutine what it passes, instead of sharing it) -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 ### A lend made in the CONDITION is seen by a scalar read in the TRUE arm
 The condition starts a coroutine that writes `n`, so `n` is lent until the promise is drained, and the true arm
 reads it.
@@ -2439,7 +2438,6 @@ end 'main'
 <!-- test: ternary-expression.error.condition-lends-then-arm-statement-reads -->
 <!-- skip: a block inside brackets is not supported in minimaxon: a line break inside parentheses is a syntax error; bind the block's value on a line of its own -->
 <!-- positions: moved -->
-<!-- unsupported-targets: wasm32-wasi -->
 ### A lend made in the CONDITION is seen by a read in a statement nested in the TRUE arm
 The condition starts a coroutine that writes `n`, so `n` is lent until the promise is drained, and the `print` in the
 true arm's handler block reads it.

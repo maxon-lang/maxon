@@ -1206,7 +1206,7 @@ error E3057: <fragment>:3:24: throwing subprocess call requires try: wrap `__Bui
 
 <!-- test: async-subprocess.error.rejected-on-wasm -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 The other half: it spawns a Windows child through `__gt_process_run`, so a program that reaches it
 on any other target is refused at the call's own span with **E3104**. ⚠ Outside that gate the same program
 dies as a BACKEND PANIC three tiers down rather than as a diagnostic, which is what the gate buys.
@@ -1223,7 +1223,7 @@ error E3104: <fragment>:3:28: this construct lowers to the runtime entry '__gt_p
 <!-- test: async-subprocess.rejected-on-wasm-when-unreached -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 **An unreached call is refused too, and that is the half worth pinning.** `spawner` is never called,
 yet its intrinsic is refused: `__Builtins.runProcess` emits `__gt_process_run` in the program's own source — a library-tier case's files included, because a project rooted under `stdlib/` keeps its own files as the program's rather than recording them as library source (`StdlibLoader.setAsideTheUsersOwnLibraryFiles`), where
 `SemanticCheck.requireTargetSupportsCallee` is reachability-BLIND — it visits every function, and

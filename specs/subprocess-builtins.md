@@ -631,7 +631,6 @@ kind=0 code=0 echoed=true outLen=7
 <!-- test: subprocess-builtins.stdin-bytes-holding-a-nul-are-delivered-whole -->
 <!-- skip: 'merge' region expressions are not supported in minimaxon -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: wasm32-wasi -->
 `StdinKind.bytes` takes the payload's length from `stdinLength`, so a zero byte is one of its bytes and
 not the end of it: the child, this case's own executable, reads its stdin to the end and prints the count
 and the value of every byte it received. A runtime that measured the payload as a `cstring` would deliver
@@ -1136,7 +1135,7 @@ kind=2 code=3 memberEnded=true
 <!-- test: subprocess-builtins.posix-a-zombie-group-leader-keeps-its-own-code-when-the-deadline-kills-its-group -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 **A DEADLINE KILL OF A GROUP WHOSE LEADER HAS EXITED UNREAPED REPORTS THE LEADER'S OWN CODE.** The shell exits
 with `3` and the `sleep` it left in the background holds the stdout pipe, so the collect cannot finish before
 the deadline. The program asks `/bin/ps -o stat= -p <pid>` until the shell's state starts with `Z`, which
@@ -1232,7 +1231,6 @@ kind=2 code=3 memberEnded=true
 <!-- test: subprocess-builtins.a-release-under-a-parked-collect-is-a-named-stop -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 **RELEASING A HANDLE WHILE ANOTHER GREEN THREAD IS PARKED COLLECTING IT IS A PROGRAM ERROR, AND IT STOPS WITH A
@@ -1335,7 +1333,6 @@ fatal error: runtime abort 117 (subpCollectSlotReleased)
 <!-- test: subprocess-builtins.a-second-collect-on-a-held-slot-is-a-named-stop -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- procs: 1 -->
 <!-- preempt: off -->
 **A SECOND COLLECT ON A SLOT ONE COLLECT ALREADY HOLDS IS THE SAME PROGRAM ERROR, AND THE SAME STOP.** A collect
@@ -2665,7 +2662,7 @@ wrote=0 before=open errBefore=open outLen=7 after=atEof errLen=0 errAfter=atEof 
 ```
 
 <!-- test: subprocess-builtins.streaming-read-after-release-throws -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The stdlib half of the case above. A `ChildOutputReader` tells the end of the stream from a refusal: a short
 `readBytes` at the end returns what remained, a `readLine` at the end answers `LineOrEnd.ended`, and nothing
 else ends a read. After `release()` the reader `takeStderr()` handed out before it throws `StreamError.closed`,
@@ -2940,7 +2937,7 @@ spawned=true echoed=true len=17
 <!-- test: subprocess-builtins.rejected-on-wasm -->
 <!-- positions: moved -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 The subprocess substrate is gated on `HostFacility.subprocess`, which every native lane provides
 and wasm does not. On a target that does not, the call is refused at its source span
 with `E3104`, naming the runtime entry that has no lowering there — never a panic from inside the
@@ -2968,7 +2965,7 @@ error E3104: <fragment>:9:21: this construct lowers to the runtime entry '__gt_s
 ```
 
 <!-- test: subprocess-builtins.streaming-rejected-off-its-substrate -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-macos, arm64-linux -->
+<!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 The bare-name streaming builtin is gated by the same band and names its own entry. ⚠ Outside that gate it
 dies on such a target as a BACKEND PANIC rather than as a diagnostic.
 
@@ -3003,7 +3000,7 @@ error E3104: <fragment>:3:10: this construct lowers to the runtime entry '__gt_s
 ```
 
 <!-- test: subprocess-builtins.the-stdlib-api-compiles-on-arm64 -->
-<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows, x64-linux, arm64-linux -->
 ⛔⛔ **A `Subprocess` PROGRAM CROSS-COMPILED TO arm64-macOS.** `--target=arm64-macos` on a
 `Configuration.create` + `runConfiguration` with the DEFAULT `Environment.inherit` must compile and run.
 `TargetFacilities` answers `subprocess gives true` for arm64-macOS, so the whole `__gt_subp_` family is
@@ -3040,7 +3037,7 @@ exit=0 out=ok
 ```
 
 <!-- test: subprocess-builtins.the-stdlib-api-runs-on-windows -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The host-lane twin of `the-stdlib-api-compiles-on-arm64`, and the reason both exist: the arm64 case
 pins the cross-compile, and this one is the same door with its ANSWER checked on a lane this box can
 execute. Between them the stdlib's `Configuration` + `runConfiguration` path — which nothing else in
@@ -3065,7 +3062,7 @@ exit=0 out=ok
 <!-- test: subprocess-builtins.posix-a-released-handle-cannot-release-the-spawn-that-reuses-its-slot -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A released handle stays dead while a new spawn is still being set up in the slot it named. The first spawn
 makes a FIFO, is collected and released, so the second spawn takes the same slot. The second spawn reads its
 child's stdin from that FIFO, and opening a FIFO for reading waits until something opens it for writing, so the
@@ -3149,7 +3146,7 @@ second: kind=0 code=0 out=through the fifo
 <!-- test: subprocess-builtins.posix-a-file-open-in-the-parent-is-not-inherited-by-the-child -->
 <!-- skip: language difference: maxon's raw memory surface is mapped onto Array where an operation has a counterpart and is otherwise not provided, because its safety rests on run-time reference counts and shared buffers that minimaxon's ownership model replaced (docs/DIFFERENCES.md: Maxon's raw memory surface is mapped onto `Array` where an operation has a counterpart, and is otherwise not provided) -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows, arm64-macos -->
 A descriptor the parent holds open when it spawns is not the child's. Here the parent writes 1 MiB into the FIFO
 the child reads as its stdin; that is more than a pipe buffers, so the parent's write end is still open when the
 reader's spawn runs. The child drains the payload and counts the descriptors it holds on that FIFO: only its

@@ -21,7 +21,7 @@ look up throws `accessDenied`; any other refusal (a link loop, a name too long f
 ## Tests
 
 <!-- test: filepath-resolved-physically-follows-links-and-dotdot -->
-<!-- unsupported-targets: x64-windows, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows -->
 A link, a link whose target runs through another link, and a `..` taken after a link all resolve to the one
 physical file. The directory holding the case is resolved first, so a working directory that is itself reached
 through a link does not matter.
@@ -67,7 +67,7 @@ true
 ```
 
 <!-- test: filepath-resolved-physically-follows-a-junction -->
-<!-- unsupported-targets: arm64-macos, arm64-linux, x64-linux, wasm32-wasi -->
+<!-- unsupported-targets: arm64-macos, arm64-linux, x64-linux -->
 A Windows directory junction, and a file reached through one, resolve to the one physical file, spelled with
 a drive letter and no `\\?\` prefix. The junction is made with `mklink /J`, which needs no elevation.
 ```maxon

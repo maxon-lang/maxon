@@ -309,7 +309,7 @@ ready false
 ```
 
 <!-- test: a-debug-port-with-no-debuggee-times-out -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 On wasm32-wasi the debug-port call panics (windowsDebugCall asks a host with no Win32 debug port), so the run exits 1 where the case pins 0.
 
 On Windows a port with nothing attached has no event to wait for.
@@ -361,7 +361,6 @@ Stack trace:
 ```
 
 <!-- test: a-sampled-process-that-does-not-exist-throws-no-such-process -->
-<!-- unsupported-targets: wasm32-wasi -->
 There is no process 4000000000, so opening it throws.
 
 ```maxon
@@ -381,7 +380,7 @@ noSuchProcess
 ```
 
 <!-- test: a-sampled-process-lists-its-threads-and-modules -->
-<!-- unsupported-targets: x64-linux, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-linux -->
 The program samples itself: it has threads and modules, a thread it releases is no longer known to the sample, and
 `close` releases the rest. Linux refuses a process the right to trace its own threads, so that lane samples a child
 instead, in the cases below.
@@ -412,7 +411,6 @@ unknownThread
 ```
 
 <!-- test: a-sample-timer-ticks-and-closes -->
-<!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi declares no SampleTimer, so the call is refused with E3004 (call to undefined function 'SampleTimer.create'), not E3104.
 
 A timer waits for its next deadline, and a second `close` finds it closed already.
@@ -436,7 +434,6 @@ closed
 ```
 
 <!-- test: a-closed-sample-timer-panics-when-it-waits -->
-<!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi declares no SampleTimer, so the call is refused with E3004 (call to undefined function 'SampleTimer.create'), not E3104.
 
 A wait on a closed timer is a bug in the caller, so it panics.
@@ -462,7 +459,6 @@ Stack trace:
 ```
 
 <!-- test: a-sampled-child-yields-its-threads-and-a-stack -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- process: own -->
 The program runs itself as a child that waits, opens the child, and lists its threads; a capture of the first
 thread answers the program counter and the stack bytes it copied, and `close` releases the sample.
@@ -506,7 +502,7 @@ captured true true
 ```
 
 <!-- test: a-just-spawned-childs-module-list-holds-the-system-library -->
-<!-- unsupported-targets: x64-linux, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-linux -->
 <!-- process: own -->
 The program runs itself as a child that sleeps, opens the child the moment it is spawned, without waiting for it to
 say it is ready, and lists its modules at once. The list holds every image the loader maps before the program's entry
@@ -564,7 +560,6 @@ system library listed true
 ```
 
 <!-- test: a-stack-window-outlives-a-sampled-process-dropped-without-close -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- process: own -->
 A `SampledProcess` dropped without `close` releases its scratch pages, so a `StackWindow` it handed out holds the
 bytes it copied and not the pages: reading a word after the drop answers a word and touches no freed memory.
@@ -624,7 +619,7 @@ a word at an unaligned offset ends where the next word begins true
 ```
 
 <!-- test: a-child-held-inside-its-loader-has-no-module-list-until-it-is-released -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 <!-- process: own -->
 The program runs itself as a traced child and holds it at its second library-load event. The first is `ntdll.dll`,
 mapped before the loader runs; the second is the first library the loader maps, before the loader has finished
@@ -718,7 +713,7 @@ system library listed true
 ```
 
 <!-- test: a-process-cannot-sample-its-own-threads-on-linux -->
-<!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows, arm64-macos -->
 Linux refuses a process the right to trace a thread of its own group, so opening the program's own id throws
 `accessDenied`.
 
@@ -741,7 +736,7 @@ accessDenied
 <!-- test: a-dropped-seized-set-detaches-the-threads-it-holds -->
 <!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows, arm64-macos -->
 <!-- process: own -->
 The program runs itself as a child that waits, seizes the child's thread under a pin, records it in a
 `SeizedThreads` that takes the pin over, and drops the set without releasing it. The drop detaches the thread and
@@ -807,7 +802,7 @@ pin depth after the drop 0
 <!-- test: a-dropped-seized-set-kills-the-process-whose-thread-it-cannot-detach -->
 <!-- skip: language difference: modules are Go's, so an unmarked declaration is its module's alone and an export reaches the tree of its module's parent, where maxon's unmarked declaration reaches its directory's subtree and its export the whole project (docs/DIFFERENCES.md: Modules are Go's, not Maxon's) -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-windows, arm64-macos, wasm32-wasi -->
+<!-- unsupported-targets: x64-windows, arm64-macos -->
 <!-- process: own -->
 A thread the set holds that was never seized cannot be detached when the set is dropped, and a thread must not be
 left held: the drop kills the process it belongs to, which ends with the kill signal's status, and says on stderr
@@ -862,7 +857,6 @@ ended 137
 <!-- test: a-dropped-machine-pin-unpins-its-green-thread -->
 <!-- skip: language difference: a MachinePin has a destructor, release, so it has no drop: a pin left to the end of its scope is E3919, where maxon's drop unpins the green thread (docs/DIFFERENCES.md: MachinePin) -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: wasm32-wasi -->
 A `MachinePin` that is never released is dropped like any record, and the drop unpins the green thread that took
 it: the pin depth is one while the pin lives and zero after.
 
@@ -888,7 +882,7 @@ depth after the drop 0
 
 <!-- test: a-process-sampling-its-own-threads-never-suspends-its-caller -->
 <!-- skip: language difference: a discard of a value that already exists is E3067, and the block whose one statement it is may not be empty (docs/DIFFERENCES.md: A discard takes a value something made) -->
-<!-- unsupported-targets: x64-linux, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-linux -->
 <!-- procs: 4 -->
 <!-- process: own -->
 The program opens itself on one green thread and hands the sampler to another, which the scheduler runs on a
@@ -942,7 +936,6 @@ survived true
 
 <!-- test: a-dropped-page-reservation-releases-its-pages -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: wasm32-wasi -->
 The box a `__ManagedPages` reservation lives in frees its pages when the last reference drops, with no `release`
 call: the base address read back after the drop is unmapped, so touching it faults.
 wasm32-wasi has no unmapped addresses, so a read of freed linear memory does not fault there and the run exits 0.
@@ -1093,7 +1086,6 @@ ready true
 ```
 
 <!-- test: a-sample-timer-dropped-without-close-leaks-nothing -->
-<!-- unsupported-targets: wasm32-wasi -->
 wasm32-wasi declares no SampleTimer, so the call is refused with E3004 (call to undefined function 'SampleTimer.create'), not E3104.
 
 A `SampleTimer` that is never closed is dropped like any record, and the leak gate finds nothing.
@@ -1114,7 +1106,6 @@ created
 
 <!-- test: a-sampled-process-dropped-without-close-leaks-nothing -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- process: own -->
 A `SampledProcess` that is never closed is dropped like any record: its process handle, every thread handle it
 opened and both scratch reservations are released with it, and the leak gate finds nothing. On Linux the drop
@@ -1158,7 +1149,6 @@ caller pin depth 0
 ```
 
 <!-- test: a-sampled-process-with-a-released-thread-dropped-leaks-nothing -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- process: own -->
 A thread released early closes its handle once; the drop that follows releases only the handles still open.
 
@@ -1201,7 +1191,6 @@ released true
 ```
 
 <!-- test: a-closed-sampled-process-dropped-leaks-nothing -->
-<!-- unsupported-targets: wasm32-wasi -->
 <!-- process: own -->
 `close` is an early release, so the drop after it has only the boxes left to free.
 
@@ -1244,7 +1233,7 @@ closed
 
 <!-- test: an-adopted-handle-reads-as-empty-once-released -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 `adopting` puts an existing handle under the box's ownership: it reads back as given, `release` closes it early and
 is idempotent, and the drop that follows frees only the box.
 `__ManagedHandle.adopting` closes a Win32 handle, which only x64-windows provides, so the other lanes do not run the program.
@@ -1269,7 +1258,7 @@ true
 
 <!-- test: a-dropped-adopted-handle-closes-the-handle-it-held -->
 <!-- tier: stdlib -->
-<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux, wasm32-wasi -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
 The box an adopted process handle lives in closes the handle when the last reference drops, with no `release` call:
 the process answers a thread walk while the box is alive and answers none through the handle word after the drop.
 `__ManagedHandle.adopting` closes a Win32 handle, which only x64-windows provides, so the other lanes do not run the program.

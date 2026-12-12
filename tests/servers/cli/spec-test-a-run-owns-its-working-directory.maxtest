@@ -1,0 +1,136 @@
+let OwnDirCaseDirName = "cli-spec-test-a-run-owns-its-working-directory"
+
+let OwnDirSpecName = "owned"
+
+let OwnDirNameFile = "run-directory-name.txt"
+
+let StrayFileName = "stray-file.txt"
+
+let LiveRunFileName = "kept.txt"
+
+let EndedRunFileName = "stale.txt"
+
+let HaltedDirName = "made-before-the-halt"
+
+let InterpretFlag = "--interpret"
+
+// An entry the case of a nested run reports, apart from the inner run's, so each names its own directory.
+let InnerCaseDirName = "cli-spec-test-a-run-owns-its-working-directory-inner"
+
+let NestedCompilerVariable = "NESTED_COMPILER"
+
+let NestedSpecsVariable = "NESTED_SPECS"
+
+let InnerNameFile = "inner-run-directory-name.txt"
+
+function writtenNameStatement(fileName String) returns String
+	return "try File.writeText(try FilePath.from(\"../{fileName}\") otherwise return 3, content: Directory.currentPath().filename()) otherwise return 2"
+end 'writtenNameStatement'
+
+// runDirectoryNameRecorded is the name of the run's directory that a case wrote to `fileName` beside the specs directory, and
+// removes the file.
+function runDirectoryNameRecorded(staged harness.StagedSpecs, fileName String) returns String
+	let path = staged.dir.join(fileName)
+	let name = harness.fileText(path).clone()
+	try File.delete(path) otherwise panic("the gate could not run — could not remove {path}.")
+	return name
+end 'runDirectoryNameRecorded'
+
+test 'a run gives its cases a working directory named for the run, beside the specs directory'
+	let statements = [writtenNameStatement(OwnDirNameFile), "let here = Directory.currentPath().filename()", "let owned = here.startsWith(\"{harness.RunDirectoryPrefix}\") and Directory.isDirectory(try FilePath.from(\"../{harness.SpecsDirName}\") otherwise return 4)", "print(\"owned\\n\" if owned else \"shared \{here\}\\n\")", "return 0"]
+	let owned = harness.specCase("owned.is-named-for-the-run", directives: StringArray.create(0), source: harness.mainSource(statements), blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("owned")])
+	let staged = harness.StagedSpecs.stage(OwnDirCaseDirName, files: [harness.specFile(OwnDirSpecName, cases: [owned])])
+	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
+	let named = runDirectoryNameRecorded(staged, fileName: OwnDirNameFile)
+	harness.expectSpecRun(staged, ran: ran, exitCode: 0, stdout: harness.passedSummary(1), stderr: "")
+	staged.discard()
+	try Expect.equal(named, expected: "{harness.RunDirectoryPrefix}{ran.pid}", message: "the directory of the cases is named for the process of the run")
+end 'a run gives its cases a working directory named for the run, beside the specs directory'
+
+test 'a spec-test run that a case starts gets a working directory of its own, not the one the case runs in'
+	let inner = [harness.programCase("inner.records-its-directory", statements: [writtenNameStatement(InnerNameFile), "return 0"], blocks: [harness.exitCodeBlock(0)])]
+	let innerStaged = harness.StagedSpecs.stage(InnerCaseDirName, files: [harness.specFile("inner", cases: inner)])
+	let outerStatements = [writtenNameStatement(OwnDirNameFile), "let compiler = try Process.environmentVariable(\"{NestedCompilerVariable}\") otherwise return 5", "let specs = try Process.environmentVariable(\"{NestedSpecsVariable}\") otherwise return 6", "let ran = try MxSubprocess.run(MxExecutable.path(try FilePath.from(compiler) otherwise return 7), arguments: [\"{harness.SpecTestCommandWord}\", specs]) otherwise return 8", "return ran.exitCode() as ExitCode"]
+	let outer = harness.specCase("owned.starts-a-run", directives: StringArray.create(0), source: harness.mainSource(outerStatements), blocks: [harness.exitCodeBlock(0)])
+	let outerStaged = harness.StagedSpecs.stage(OwnDirCaseDirName, files: [harness.specFile(OwnDirSpecName, cases: [outer])])
+	var overrides = harness.pinnedHashOverrides()
+	overrides.upsert(NestedCompilerVariable, value: "{harness.testedCompilerPath()}")
+	overrides.upsert(NestedSpecsVariable, value: "{innerStaged.specs}")
+	let ran = harness.ranSpecTest(outerStaged, arguments: StringArray.create(0), environment: Environment.inheritUpdating(overrides))
+	let outerName = runDirectoryNameRecorded(outerStaged, fileName: OwnDirNameFile)
+	let innerName = runDirectoryNameRecorded(innerStaged, fileName: InnerNameFile)
+	harness.expectSpecRun(outerStaged, ran: ran, exitCode: 0, stdout: harness.passedSummary(1), stderr: "")
+	outerStaged.discard()
+	innerStaged.discard()
+	try Expect.equal(outerName, expected: "{harness.RunDirectoryPrefix}{ran.pid}", message: "the outer run's cases run in the directory named for the outer run")
+	try Expect.isTrue(innerName.startsWith(harness.RunDirectoryPrefix), message: "the inner run's case runs in a directory of a run: {innerName}")
+	try Expect.isFalse(innerName == outerName, message: "the inner run's case runs in the directory of the outer run: {innerName}")
+end 'a spec-test run that a case starts gets a working directory of its own, not the one the case runs in'
+
+test 'a case that passes but leaves a file in its working directory fails the run, naming the file'
+	let leaving = harness.programCase("owned.leaves-a-file", statements: ["try File.writeText(try FilePath.from(\"{StrayFileName}\") otherwise return 3, content: \"left behind\\n\") otherwise return 1", "print(\"wrote\\n\")", "return 0"], blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("wrote")])
+	let ended = "{harness.passedSummary(1)}{harness.LeftEntryPrefix}{harness.RunDirectoryLabel}/{StrayFileName}\n"
+	harness.specRunEnds(OwnDirCaseDirName, files: [harness.specFile(OwnDirSpecName, cases: [leaving])], arguments: StringArray.create(0), exitCode: 1, stdout: ended)
+end 'a case that passes but leaves a file in its working directory fails the run, naming the file'
+
+// The interpreter ends its run at the removal of the directory, which it does not model, after the directory is made.
+test 'a case whose run under the interpreter ends before it removes what it made leaves nothing in the run'
+	let statements = ["let dir = try FilePath.from(\"{HaltedDirName}\") otherwise return 3", "try Directory.createAll(dir) otherwise return 1", "try Directory.delete(dir) otherwise return 2", "return 0"]
+	let halting = harness.programCase("owned.removes-what-it-made", statements: statements, blocks: [harness.exitCodeBlock(0)])
+	harness.specRunEnds(OwnDirCaseDirName, files: [harness.specFile(OwnDirSpecName, cases: [halting])], arguments: [InterpretFlag], exitCode: 0, stdout: harness.passedSummary(1))
+end 'a case whose run under the interpreter ends before it removes what it made leaves nothing in the run'
+
+test 'a run removes the working directory of a run that has ended and leaves that of a run still going'
+	let ended = "{harness.RunDirectoryPrefix}{harness.endedProcessId()}"
+	let live = "{harness.RunDirectoryPrefix}{Process.id()}"
+	let spec = harness.specFile(OwnDirSpecName, cases: [harness.printingCase("owned.passes", text: "passes", code: 0)])
+	let kept = harness.TreeFile.make("{live}/{LiveRunFileName}", content: "belongs to a run still going\n")
+	let files = [spec.clone(), harness.TreeFile.make("{ended}/{EndedRunFileName}", content: "left by a run that ended\n"), kept.clone()]
+	let staged = harness.StagedSpecs.stage(OwnDirCaseDirName, files: files)
+	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
+	harness.expectSpecRunLeaving(staged, ran: ran, exitCode: 0, stdout: harness.passedSummary(1), stderr: "", tree: [spec, kept])
+	staged.discard()
+end 'a run removes the working directory of a run that has ended and leaves that of a run still going'
+
+#if os(Windows)
+	let HeldRunFileName = "held.txt"
+
+	let HeldRunMarkerName = "first-pass.txt"
+
+	function nonEmptyLines(text String) returns Count
+		var found = 0 as Count
+		for line in harness.outputLines(text) 'eachLine'
+			if not line.isEmpty() then found = try found + 1 otherwise panic("a count of lines overflowed")
+		end 'eachLine'
+		return found
+	end 'nonEmptyLines'
+
+	test 'a run removes the working directory of an ended run whose file another process holds for a moment past the sweep'
+		let ended = "{harness.RunDirectoryPrefix}{harness.endedProcessId()}"
+		let spec = harness.specFile(OwnDirSpecName, cases: [harness.printingCase("owned.passes", text: "passes", code: 0)])
+		let held = harness.TreeFile.make("{ended}/{HeldRunFileName}", content: "a process holds this file without delete sharing\n")
+		let marker = harness.TreeFile.make("{ended}/{HeldRunMarkerName}", content: "nothing holds this file\n")
+		let staged = harness.StagedSpecs.stage(OwnDirCaseDirName, files: [spec.clone(), held.clone(), marker.clone()])
+		var holder = harness.fileHeldPastRemovalOf(staged.dir.join(held.path), marker: staged.dir.join(marker.path))
+		let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
+		harness.releasedFile(holder)
+		harness.expectSpecRunLeaving(staged, ran: ran, exitCode: 0, stdout: harness.passedSummary(1), stderr: "", tree: [spec])
+		staged.discard()
+	end 'a run removes the working directory of an ended run whose file another process holds for a moment past the sweep'
+
+	test 'a run names the working directory of an ended run that a file held past the wait keeps, and its own verdict stands'
+		let ended = "{harness.RunDirectoryPrefix}{harness.endedProcessId()}"
+		let spec = harness.specFile(OwnDirSpecName, cases: [harness.printingCase("owned.passes", text: "passes", code: 0)])
+		let held = harness.TreeFile.make("{ended}/{HeldRunFileName}", content: "a process holds this file without delete sharing for the whole run\n")
+		let marker = harness.TreeFile.make("{ended}/{HeldRunMarkerName}", content: "nothing holds this file\n")
+		let staged = harness.StagedSpecs.stage(OwnDirCaseDirName, files: [spec.clone(), held.clone(), marker.clone()])
+		var holder = harness.fileHeldUntilReleased(staged.dir.join(held.path))
+		let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
+		harness.releasedFile(holder)
+		harness.expectSpecRunLeaving(staged, ran: ran, exitCode: 0, stdout: harness.passedSummary(1), stderr: harness.normalizedOutput(ran.stderr, staged: staged.dir), tree: [spec, held])
+		try Expect.equal(nonEmptyLines(ran.stderr), expected: 1, message: "the run names what it could not remove in one line of standard error: {ran.stderr}")
+		try Expect.contains(ran.stderr, needle: ended, message: "the line names the directory of the ended run: {ran.stderr}")
+		try Expect.contains(ran.stderr, needle: HeldRunFileName, message: "the line names the file that stayed: {ran.stderr}")
+		staged.discard()
+	end 'a run names the working directory of an ended run that a file held past the wait keeps, and its own verdict stands'
+#endif
