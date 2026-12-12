@@ -203,18 +203,27 @@ end 'printLines'
 
 // runSession debugs the executable, which the reader describes, with the front end's commands, and gives the session's exit
 // code: 0 when it completed, the program's own code being data of its exit event, and 1 for a session that was refused, ended
-// with the program running, saw it crash, timed out in a step, failed to detach, or outlived a detached program's bound.
-export function runSession(exe String, consumes reader mxdbg.MxdbgReader, arguments StringArray, budgetMs Count, consumes front FrontEnd) returns ExitCode
+// with the program running, saw it crash, timed out in a step, failed to detach, or outlived a detached program's bound. A traced
+// session runs the program with the debug stream on, and is refused before the launch where the program cannot write it.
+export function runSession(exe String, consumes reader mxdbg.MxdbgReader, arguments StringArray, budgetMs Count, traced bool, consumes front FrontEnd) returns ExitCode
 	let textRva = match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
 		some(rva) gives rva
 		none gives 0
 	end 'rva'
+	var ring as Option with TraceRing
+	ring = Option.none
+	if traced 'traced'
+		match consumes openTrace(exe) 'opened'
+			opened(r) then ring = Option.some(r)
+			refused(reason) then return refusedSession(exe, reason: reason)
+		end 'opened'
+	end 'traced'
 	if not Scheduler.pinToMachine() 'unpinned'
 		printError("debug: no machine to drive the program from\n")
 		return sessionFailed
 	end 'unpinned'
 	let output = front.output.clone()
-	let code = match consumes WindowsHost.launch(exe, arguments: arguments, output: output) 'launched'
+	let code = match consumes WindowsHost.launch(exe, arguments: arguments, output: output, ring: ring) 'launched'
 		launched(host) gives drive(host, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
 		refused(reason) gives refusedSession(exe, reason: reason)
 	end 'launched'

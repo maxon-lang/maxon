@@ -37,13 +37,15 @@ union DebugSubject
 	built(subject Subject)
 end 'DebugSubject'
 
-// DebugRun is how the debugger runs a program: how long it waits for a stop, and the program's command line.
+// DebugRun is how the debugger runs a program: how long it waits for a stop, whether with the debug stream on, and the program's
+// command line.
 type DebugRun
 	var stopTimeout as String
+	var traced as bool
 	var programArguments as StringArray
 
-	static function make(consumes stopTimeout String, consumes programArguments StringArray) returns DebugRun
-		return Self{stopTimeout: stopTimeout, programArguments: programArguments}
+	static function make(consumes stopTimeout String, traced bool, consumes programArguments StringArray) returns DebugRun
+		return Self{stopTimeout: stopTimeout, traced: traced, programArguments: programArguments}
 	end 'make'
 
 	// arguments is the command line of the debug child: a batch whose commands are the lines the server writes.
@@ -53,6 +55,7 @@ type DebugRun
 		words.push(commandline.batchFlag)
 		words.push("{commandline.commandsPrefix}{debugger.commandsFromInput}")
 		words.push("{commandline.stopTimeoutPrefix}{self.stopTimeout}")
+		if self.traced then words.push(commandline.traceSessionFlag)
 		words.push(executable.clone())
 		words.push(commandline.programArgumentsMark)
 		words.append(self.programArguments.clone())
@@ -109,6 +112,7 @@ function debugPlanOf(which DebugTool, doc JsonDoc, given JsonNodeId) returns Cal
 		locals gives commandPlan(debugger.DebugCommand.locals, deadlineMs: deadlineMs)
 		eval gives commandPlan(debugger.DebugCommand.printPath(textOf(doc, given: given, name: ExpressionArgument)), deadlineMs: deadlineMs)
 		pause gives commandPlan(debugger.DebugCommand.pause, deadlineMs: deadlineMs)
+		trace gives tracePlanOf(doc, given: given, deadlineMs: deadlineMs)
 		stop gives CallPlan.debug(DebugAsk.stop, deadlineMs: deadlineMs)
 	end 'tool'
 end 'debugPlanOf'
@@ -123,6 +127,15 @@ function breakPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) retur
 		none gives CallPlan.refused("'{ConditionArgument}' is not {debugger.conditionShapeText()}")
 	end 'condition'
 end 'breakPlanOf'
+
+// tracePlanOf is a debug_trace: `trace` of its count of lines, or of the debugger's default where it names none.
+function tracePlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
+	let count = "{trunc(numberOf(doc, given: given, name: LinesArgument)) as JsonInt}" if doc.hasChild(given, key: LinesArgument) else ""
+	return match consumes debugger.commandOf(debugger.CommandName.trace, argument: count) 'command'
+		some(command) gives commandPlan(command, deadlineMs: deadlineMs)
+		none gives panic("debug_trace: a count of lines its schema allows was refused")
+	end 'command'
+end 'tracePlanOf'
 
 function hasLineBreak(text String) returns bool
 	return text.contains("\n") or text.contains("\r")
@@ -184,7 +197,7 @@ end 'startPlanOf'
 function startPlan(consumes subject DebugSubject, doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
 	var stopTimeoutMs = debugger.defaultStopTimeoutMs as JsonInt
 	if doc.hasChild(given, key: StopTimeoutArgument) then stopTimeoutMs = trunc(round(numberOf(doc, given: given, name: StopTimeoutArgument) * (MillisecondsPerSecond as JsonFloat))) as JsonInt
-	return CallPlan.debug(DebugAsk.start(DebugLaunch.make(subject, run: DebugRun.make(secondsText(stopTimeoutMs), programArguments: listOf(doc, given: given, name: ArgumentsArgument)))), deadlineMs: deadlineMs)
+	return CallPlan.debug(DebugAsk.start(DebugLaunch.make(subject, run: DebugRun.make(secondsText(stopTimeoutMs), traced: flagOf(doc, given: given, name: TraceArgument), programArguments: listOf(doc, given: given, name: ArgumentsArgument)))), deadlineMs: deadlineMs)
 end 'startPlan'
 
 // secondsText is milliseconds as seconds, the spelling `--stop-timeout=` reads.

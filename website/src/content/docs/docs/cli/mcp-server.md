@@ -68,7 +68,7 @@ calls' process trees (`204`). Calls across all sessions run concurrently.
 | `lookup_error_code` | what an error code means (`E3014` or `3014`), from the table of the compiler's own codes |
 | `version` | `maxon version` |
 | `breaking_changes` | `maxon breaking-changes --json`: the breaking changes, each with its fix, since the release that last built the project at `path` (or since the release `since` names), answered as `report`; it writes nothing |
-| `debug_start` | opens the client's debug session on an `executable` built without `--no-debug-info`, or on a `path` or `source` it builds first, with the program's `arguments` and a `stopTimeoutSeconds` (`0.001` to `3600`, default `10`) the debugger waits for a resumed program to stop |
+| `debug_start` | opens the client's debug session on an `executable` built without `--no-debug-info`, or on a `path` or `source` it builds first, with the program's `arguments`, a `stopTimeoutSeconds` (`0.001` to `3600`, default `10`) the debugger waits for a resumed program to stop, and `trace` to run a program built with `--debugstream` with its debug stream on |
 | `debug_break` | `break <target>`: `file.maxon:LINE`, a bare `LINE` of the file of `main`, a function's name or `*0x<offset>`; with a `condition` (`<path> <op> <literal>`, such as `i == 3` or `p.on != false`), `break <target> if <condition>`, which stops only at a hit where it holds, or where its value cannot be read |
 | `debug_clear` | `clear <target>` |
 | `debug_continue` | `continue`: runs the program to its next stop or its end |
@@ -77,6 +77,7 @@ calls' process trees (`204`). Calls across all sessions run concurrently.
 | `debug_locals` | `locals`: the locals of the stopped function |
 | `debug_eval` | `print <expression>`: a local, or a dotted path of fields from one |
 | `debug_pause` | `pause`: stops the running program in the first thread that stands in its own code |
+| `debug_trace` | `trace [<lines>]`: the latest `lines` of the debug stream of a session started with `trace` (default 20, at most 4096), and how many events the program dropped |
 | `debug_stop` | ends the session: the program is ended and the answer holds its last output and the debugger's `exitCode` |
 
 Every tool also takes `timeoutSeconds`, from 1 to 3600 (default 600). An argument a tool does not take, one of the wrong kind, or
@@ -129,5 +130,5 @@ serving.
 ## What returns in a later release
 
 The `rebuild` and `run_scale_test` tools, and the debug tools that need the debugger's missing commands
-(`debug_threads`, `debug_gt` and `debug_trace`), are not served yet. See
+(`debug_threads` and `debug_gt`), are not served yet. See
 [Returns in a Later Release](/docs/cli/later-releases/).

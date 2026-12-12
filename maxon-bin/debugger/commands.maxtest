@@ -2,7 +2,7 @@
 // parse to that command, whose line parses back to itself.
 test 'commandLine is the inverse of parseCommand over every command'
 	for name in CommandName.allCases 'names'
-		let argument = "" if argumentShape(name) == ArgumentShape.nothing else "x"
+		let argument = sampleArgument(argumentShape(name))
 		var words = [spelling(name)]
 		words.append(aliases(name))
 		for word in words 'words'
@@ -15,6 +15,17 @@ test 'commandLine is the inverse of parseCommand over every command'
 		end 'words'
 	end 'names'
 end 'commandLine is the inverse of parseCommand over every command'
+
+// sampleArgument is an argument that a command of the shape takes.
+function sampleArgument(shape ArgumentShape) returns String
+	return match shape 'shape'
+		nothing gives ""
+		target or
+		conditionalTarget or
+		path gives "x"
+		lineCount gives "5"
+	end 'shape'
+end 'sampleArgument'
 
 function parsedCommand(line String) returns DebugCommand
 	return match consumes parseCommand(line) 'parsed'
@@ -61,7 +72,7 @@ test 'a break whose condition writes none is refused with the shape a condition 
 end 'a break whose condition writes none is refused with the shape a condition takes'
 
 test 'a command the debugger does not answer is an unknown word'
-	for word in ["threads", "gt-backtrace", "gt", "gt-park", "gt-resume", "trace"] 'words'
+	for word in ["threads", "gt-backtrace", "gt", "gt-park", "gt-resume"] 'words'
 		let unknown = match consumes parseCommand("{word} 3") 'parsed'
 			unknown(named) gives named == word
 			command or
@@ -88,6 +99,7 @@ test 'eventLine writes a JSON object for every reply'
 	replies.push(DebugReply.failed("no"))
 	replies.push(DebugReply.help(helpLines()))
 	replies.push(DebugReply.detached)
+	replies.push(DebugReply.traced(["[+0000.001] log hello"], dropped: 0))
 	for i in 0 upto replies.count() 'replies'
 		let line = eventLine(replies.get(i))
 		if not line.startsWith("\{\"event\":\"") or not line.endsWith("\}") then panic("reply {i} writes '{line}', not an event object")
@@ -126,6 +138,23 @@ function stopLine(reason StopReason, outsideProgram bool, conditionUnreadable bo
 	stop.conditionUnreadable = conditionUnreadable
 	return eventLine(DebugReply.stopped(stop))
 end 'stopLine'
+
+test 'trace takes a count of lines up to the bound of the store, and its event holds them and the dropped count'
+	if parsedCommand("trace").argument() != "{defaultTraceLines}" then panic("trace with no count asks for '{parsedCommand("trace").argument()}' lines")
+	if parsedCommand("trace {traceLinesKept}").argument() != "{traceLinesKept}" then panic("trace of the store's bound is refused")
+	for count in ["0", "{traceLinesKept + 1}", "-3", "ten"] 'counts'
+		let refused = match consumes parseCommand("trace {count}") 'parsed'
+			misshapen(_, name, argument) gives name == CommandName.trace and argument == count
+			command or
+			unknown or
+			blank gives false
+		end 'parsed'
+		if not refused then panic("'trace {count}' is not refused for its count")
+	end 'counts'
+	if not shapeText(argumentShape(CommandName.trace)).endsWith("1 to {traceLinesKept}") then panic("trace's shape does not name the store's bound")
+	let line = eventLine(DebugReply.traced(["[+0000.001] log a", "[+0000.002] log \"b\""], dropped: 4))
+	if line != "\{\"event\":\"trace\",\"lines\":[\"[+0000.001] log a\",\"[+0000.002] log \\\"b\\\"\"],\"dropped\":4\}" then panic("trace writes '{line}'")
+end 'trace takes a count of lines up to the bound of the store, and its event holds them and the dropped count'
 
 test 'a pause outside the program names where it stopped, and detach answers an event'
 	let line = stopLine(StopReason.pause, outsideProgram: true, conditionUnreadable: false)

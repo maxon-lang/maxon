@@ -17,6 +17,7 @@ export enum CommandName
 	locals
 	pause
 	detach
+	trace
 	help
 	quit
 end 'CommandName'
@@ -37,6 +38,7 @@ export function spelling(name CommandName) returns String
 		locals gives "locals"
 		pause gives "pause"
 		detach gives "detach"
+		trace gives "trace"
 		help gives "help"
 		quit gives "quit"
 	end 'name'
@@ -59,17 +61,19 @@ export function aliases(name CommandName) returns StringArray
 		finish or
 		locals or
 		pause or
-		detach gives StringArray.create(0)
+		detach or
+		trace gives StringArray.create(0)
 	end 'name'
 end 'aliases'
 
 // ArgumentShape is what a command line may write after a command's word: nothing, a target (which until may leave out), a
-// target and then a condition after `if`, or a path of fields.
+// target and then a condition after `if`, a path of fields, or a count of lines that may be left out.
 enum ArgumentShape
 	nothing
 	target
 	conditionalTarget
 	path
+	lineCount
 end 'ArgumentShape'
 
 function argumentShape(name CommandName) returns ArgumentShape
@@ -78,6 +82,7 @@ function argumentShape(name CommandName) returns ArgumentShape
 		clearAt or
 		runUntil gives ArgumentShape.target
 		printPath gives ArgumentShape.path
+		trace gives ArgumentShape.lineCount
 		run or
 		resume or
 		stepInto or
@@ -98,7 +103,8 @@ export function completesFunctionName(name CommandName) returns bool
 		target or
 		conditionalTarget gives true
 		nothing or
-		path gives false
+		path or
+		lineCount gives false
 	end 'shape'
 end 'completesFunctionName'
 
@@ -109,6 +115,7 @@ function shapeText(shape ArgumentShape) returns String
 		target gives "a target"
 		conditionalTarget gives "a target, then optionally `if` and a condition, {conditionShapeText()}"
 		path gives "a local's name or a path of fields from one"
+		lineCount gives "no argument, or a count of lines from 1 to {traceLinesKept}"
 	end 'shape'
 end 'shapeText'
 
@@ -124,7 +131,8 @@ end 'Requirement'
 function requirement(name CommandName) returns Requirement
 	return match name 'name'
 		quit or
-		help gives Requirement.nothing
+		help or
+		trace gives Requirement.nothing
 		breakAt or
 		clearAt or
 		run or
@@ -175,6 +183,8 @@ export union DebugCommand
 	locals
 	pause
 	detach
+	// trace's count is how many of the latest lines of the debug stream it answers.
+	trace(lines Count)
 	help
 	quit
 
@@ -193,6 +203,7 @@ export union DebugCommand
 			locals gives CommandName.locals
 			pause gives CommandName.pause
 			detach gives CommandName.detach
+			trace gives CommandName.trace
 			help gives CommandName.help
 			quit gives CommandName.quit
 		end 'which'
@@ -205,6 +216,7 @@ export union DebugCommand
 			clearAt(target) gives target.clone()
 			runUntil(target) gives target.clone()
 			printPath(path) gives path.clone()
+			trace(lines) gives "{lines}"
 			run or
 			resume or
 			stepInto or
@@ -246,10 +258,21 @@ export function commandOf(name CommandName, argument String) returns Option with
 		locals gives Option.some(DebugCommand.locals)
 		pause gives Option.some(DebugCommand.pause)
 		detach gives Option.some(DebugCommand.detach)
+		trace gives traceCommand(argument)
 		help gives Option.some(DebugCommand.help)
 		quit gives Option.some(DebugCommand.quit)
 	end 'name'
 end 'commandOf'
+
+// traceCommand is `trace` of an argument: the default count of lines for none, and else a count the store of lines can hold.
+function traceCommand(argument String) returns Option with DebugCommand
+	if argument == "" then return Option.some(DebugCommand.trace(defaultTraceLines))
+	let count = parseNumber(argument)
+	if not count.isSome() then return Option.none
+	let lines = count.unwrap()
+	if lines == 0 or lines > traceLinesKept then return Option.none
+	return Option.some(DebugCommand.trace(lines))
+end 'traceCommand'
 
 // breakCommand is `break` of an argument: its target, and the condition after `if`, none where that writes no condition.
 function breakCommand(argument String) returns Option with DebugCommand
@@ -327,6 +350,9 @@ let faultIsTerminalReason = "fault-is-terminal"
 
 let pausedOutsideProgramReason = "paused-in-no-program-code"
 
+// notTracedReason is why `trace` is refused in a session started without --trace.
+let notTracedReason = "not-traced"
+
 let spaceByte = 32 as Byte
 
 let colonByte = 58 as Byte
@@ -382,6 +408,7 @@ export type DebugSession
 			locals then replies.push(self.locals())
 			pause then replies.push(engine.pause())
 			detach then replies.push(engine.detach())
+			trace(lines) then replies.push(self.traced(lines))
 		end 'which'
 		return replies
 	end 'perform'
@@ -420,6 +447,7 @@ export type DebugSession
 			locals or
 			pause or
 			detach or
+			trace or
 			help or
 			quit gives panic("debugger: '{spelling(name)}' does not move the stopped program")
 		end 'which'
@@ -433,6 +461,14 @@ export type DebugSession
 		let why = resolved.reason if resolved.action == refusedAction else resolved.action
 		return DebugReply.failed("'{spelling(CommandName.runUntil)}' cannot run to '{target}': {why}")
 	end 'runUntil'
+
+	// traced answers `trace`: the latest lines of the debug stream of a session started with --trace.
+	function traced(mutates self, lines Count) returns DebugReply
+		return match consumes engine.host.traceAnswer(lines) 'answer'
+			some(reply) gives reply
+			none gives DebugReply.failed("'{spelling(CommandName.trace)}' is refused: {notTracedReason}: the session was started without --trace")
+		end 'answer'
+	end 'traced'
 
 	// stoppedFunction is the function the stopped thread stands in, at stoppedOffset; its values are read with readingOf its
 	// registers.
@@ -498,7 +534,8 @@ export type DebugSession
 				crashed or
 				failed or
 				help or
-				detached gives false
+				detached or
+				traced gives false
 			end 'which'
 			replies.push(reply)
 			if timedOut then break 'untilItEnds'

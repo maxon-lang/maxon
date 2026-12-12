@@ -1,0 +1,345 @@
+// The words of a log entry's header and fields, as the producer packs them.
+let entrySizeShift = 65536 as Count
+
+let fieldLevelShift = 256 as Count
+
+let fieldLengthShift = 65536 as Count
+
+// A log_text entry of the 8-byte word of its text after its fixed bytes, and that word: "hi\n", the low byte first.
+let textEntryBytes = 40 as Count
+
+let textWord = 0x0A6968
+
+let traceGt = 42
+
+let tracePid = 3
+
+function ring(serial Count) returns SharedSegment
+	var segment = try publishTraceSegment(traceSegmentName(serial)) otherwise (e) 'noRing'
+		panic("stream test: the segment could not be published ({e})")
+	end 'noRing'
+	return segment
+end 'ring'
+
+function putSegmentWord(mutates segment SharedSegment, at Count, value SegmentWord)
+	let offset = try at as SegmentOffset otherwise panic("stream test: an offset past the segment")
+	try segment.writeWord(offset, value: value) otherwise panic("stream test: a word past the segment")
+end 'putSegmentWord'
+
+// The bytes of a log text, a 16-bit field of its entry.
+typealias LogTextBytes = int(0 to 65535)
+
+// putLogText writes a log_text entry at the start of the ring whose fields give its text length bytes, and moves the write cursor
+// past it.
+function putLogText(mutates segment SharedSegment, length LogTextBytes, committed bool)
+	var header = textEntryBytes * entrySizeShift + traceLogText
+	if committed then header = header + traceCommittedBit
+	let fields = 1 + 2 * fieldLevelShift + length as Count * fieldLengthShift
+	putSegmentWord(segment, at: traceHeaderBytes, value: header as SegmentWord)
+	putSegmentWord(segment, at: traceHeaderBytes + traceLogOffGt, value: traceGt)
+	putSegmentWord(segment, at: traceHeaderBytes + traceLogOffPid, value: tracePid)
+	putSegmentWord(segment, at: traceHeaderBytes + traceLogOffFields, value: fields as SegmentWord)
+	putSegmentWord(segment, at: traceHeaderBytes + traceLogOffArg0, value: textWord)
+	putSegmentWord(segment, at: traceOffWriteCursor, value: textEntryBytes as SegmentWord)
+end 'putLogText'
+
+function drainRefusal(mutates segment SharedSegment) returns String
+	_ = try drainTrace(segment, names: StringArray.create(0), ended: false) otherwise (e) 'refused'
+		return e.text()
+	end 'refused'
+	panic("stream test: a drain of a ring its wire format does not allow is not refused")
+end 'drainRefusal'
+
+function expectRefusal(mutates segment SharedSegment, fault TraceFault)
+	let refusal = drainRefusal(segment)
+	if refusal != fault.text() then panic("stream test: the drain is refused with\n{refusal}\nwhen it should be with\n{fault.text()}")
+end 'expectRefusal'
+
+function namesRefusal(image ByteArray) returns String
+	_ = try namesTableAt(image, at: 0) otherwise (e) 'refused'
+		return e.text()
+	end 'refused'
+	panic("stream test: a table of names cut short is not refused")
+end 'namesRefusal'
+
+function summaryRefusal(segment SharedSegment) returns String
+	_ = try traceSummary(segment, abandoned: 0) otherwise (e) 'refused'
+		return e.text()
+	end 'refused'
+	panic("stream test: a summary of a header its wire format does not allow is not refused")
+end 'summaryRefusal'
+
+function readCursor(segment SharedSegment) returns SegmentWord
+	return try segment.readWord(traceOffReadCursor) otherwise panic("stream test: the read cursor past the segment")
+end 'readCursor'
+
+// drained is the drain of the ring, which must give that many lines and abandoned entries and leave the read cursor at cursor.
+function drained(mutates segment SharedSegment, ended bool, lines Count, abandoned Count, cursor SegmentWord) returns TraceDrain
+	let drain = try drainTrace(segment, names: StringArray.create(0), ended: ended) otherwise (e) 'refused'
+		panic("stream test: the drain is refused with\n{e.text()}")
+	end 'refused'
+	if drain.lines.count() != lines or drain.abandoned != abandoned then panic("stream test: a ring drains {drain.lines.count()} lines and {drain.abandoned} abandoned, not {lines} and {abandoned}")
+	if readCursor(segment) != cursor then panic("stream test: the read cursor is {readCursor(segment)} after the drain, not {cursor}")
+	return drain
+end 'drained'
+
+test 'the stream drains a committed log text and gives the read cursor back'
+	var segment = ring(1)
+	putLogText(segment, length: 3, committed: true)
+	let drain = drained(segment, ended: false, lines: 1, abandoned: 0, cursor: textEntryBytes as SegmentWord)
+	let want = "[+0000.000] log_text cat=1 lvl=2 gt=0x2a P3 unit=0 hi"
+	if drain.lines.get(0) != want then panic("stream test: the log text drains as\n{drain.lines.get(0)}\nwhen it should as\n{want}")
+end 'the stream drains a committed log text and gives the read cursor back'
+
+test 'the stream waits for an uncommitted entry while the program runs and steps over it once it ended'
+	var segment = ring(2)
+	putLogText(segment, length: 3, committed: false)
+	_ = drained(segment, ended: false, lines: 0, abandoned: 0, cursor: 0)
+	_ = drained(segment, ended: true, lines: 0, abandoned: 1, cursor: textEntryBytes as SegmentWord)
+end 'the stream waits for an uncommitted entry while the program runs and steps over it once it ended'
+
+test 'the stream refuses a ring its wire format does not allow'
+	var sizeless = ring(3)
+	putSegmentWord(sizeless, at: traceHeaderBytes, value: traceLogText + traceCommittedBit)
+	putSegmentWord(sizeless, at: traceOffWriteCursor, value: 8)
+	expectRefusal(sizeless, fault: TraceFault.malformed("an entry of 0 bytes at 0, of a ring written up to 8"))
+	var overlong = ring(4)
+	putLogText(overlong, length: 3, committed: true)
+	putSegmentWord(overlong, at: traceOffWriteCursor, value: 32)
+	expectRefusal(overlong, fault: TraceFault.malformed("an entry of 40 bytes at 0, of a ring written up to 32"))
+	var negative = ring(5)
+	putSegmentWord(negative, at: traceOffWriteCursor, value: -8)
+	expectRefusal(negative, fault: TraceFault.malformed("a write cursor of -8"))
+	var behind = ring(6)
+	putSegmentWord(behind, at: traceOffReadCursor, value: 16)
+	putSegmentWord(behind, at: traceOffWriteCursor, value: 8)
+	expectRefusal(behind, fault: TraceFault.malformed("a write cursor of 8 behind the read cursor of 16"))
+	var otherSchema = ring(7)
+	putSegmentWord(otherSchema, at: traceOffProducerVersion, value: 3)
+	expectRefusal(otherSchema, fault: TraceFault.otherSchema(3))
+	var shortEvent = ring(8)
+	let shortHeader = traceLogFixedBytes * entrySizeShift + traceLogEvent + traceCommittedBit
+	putSegmentWord(shortEvent, at: traceHeaderBytes, value: shortHeader as SegmentWord)
+	putSegmentWord(shortEvent, at: traceOffWriteCursor, value: traceLogFixedBytes as SegmentWord)
+	expectRefusal(shortEvent, fault: TraceFault.malformed("a log entry of type {traceLogEvent} of {traceLogFixedBytes} bytes, short of the {traceLogEventBytes} its fields take"))
+	var longText = ring(9)
+	putLogText(longText, length: 9, committed: true)
+	expectRefusal(longText, fault: TraceFault.malformed("a log text of 9 bytes in an entry of 40"))
+end 'the stream refuses a ring its wire format does not allow'
+
+test 'the summary of a ring is none for a program that never attached and refuses a peak past the ring'
+	var segment = ring(10)
+	let quiet = try traceSummary(segment, abandoned: 0) otherwise panic("stream test: the summary of an untouched ring is refused")
+	if quiet.isSome() then panic("stream test: an untouched ring has a summary")
+	putSegmentWord(segment, at: traceOffTotalEvents, value: 5)
+	putSegmentWord(segment, at: traceOffPeakUsed, value: 1048576)
+	let summary = try traceSummary(segment, abandoned: 0) otherwise panic("stream test: the summary of a whole header is refused")
+	let want = "[debugstream] 5 events, 0 dropped, peak buffer: 1048576 bytes / 2097152 bytes (50%)"
+	let summarized = match summary 'summary'
+		some(text) gives text == want
+		none gives false
+	end 'summary'
+	if not summarized then panic("stream test: the summary of a ring of 5 events is not\n{want}")
+	putSegmentWord(segment, at: traceOffPeakUsed, value: 2097160)
+	let overPeak = TraceFault.malformed("a peak use of 2097160 bytes of a ring of 2097152").text()
+	if summaryRefusal(segment) != overPeak then panic("stream test: a peak past the ring is refused with {summaryRefusal(segment)}")
+	putSegmentWord(segment, at: traceOffTotalEvents, value: -1)
+	let negative = TraceFault.malformed("a count of events of -1").text()
+	if summaryRefusal(segment) != negative then panic("stream test: a negative count of events is refused with {summaryRefusal(segment)}")
+end 'the summary of a ring is none for a program that never attached and refuses a peak past the ring'
+
+function listedNames() returns ast.StringList
+	var listed = ast.StringList.create(0)
+	listed.push("alpha")
+	listed.push("beta")
+	return listed
+end 'listedNames'
+
+test 'the table of names reads its names by id and refuses one cut short'
+	var image = "junk".toByteArray()
+	image.append(ir.debugStreamNameBlob(listedNames()).toByteArray())
+	let names = try namesTableAt(image, at: 4) otherwise panic("stream test: a whole table of names is refused")
+	if names.count() != 3 or names.get(0) != "" or names.get(1) != "alpha" or names.get(2) != "beta" then panic("stream test: the table of names reads {names.count()} names")
+	var cutName = ir.debugStreamNameBlob(listedNames()).toByteArray()
+	_ = cutName.pop()
+	_ = cutName.pop()
+	let pastName = TraceFault.malformed("a table of names whose name of 4 bytes at 23 runs past the executable's 25").text()
+	if namesRefusal(cutName) != pastName then panic("stream test: a name cut short is refused with {namesRefusal(cutName)}")
+	var cutField = ir.debugStreamNameBlob(listedNames()).toByteArray()
+	for _ in 0 upto 5 'cut'
+		_ = cutField.pop()
+	end 'cut'
+	let pastField = TraceFault.malformed("a table of names cut short at 21 of the executable's 22 bytes").text()
+	if namesRefusal(cutField) != pastField then panic("stream test: a field cut short is refused with {namesRefusal(cutField)}")
+	_ = try traceNamesOf("no/such/executable") otherwise (e) 'unread'
+		let named = match e 'fault'
+			unreadable(path, reason) gives path == "no/such/executable" and not reason.isEmpty()
+			malformed(_) gives false
+			otherSchema(_) gives false
+		end 'fault'
+		if not named then panic("stream test: an executable that does not exist is refused with {e.text()}")
+		return
+	end 'unread'
+	panic("stream test: an executable that does not exist is read")
+end 'the table of names reads its names by id and refuses one cut short'
+
+// The images below are as the compiler's writers lay one out, cut down to what the places are read from: the code at codeAt,
+// whose first instruction is the entry, and the table of names, or its magic alone, at tableAt.
+let codeAt = 0x200 as Count
+
+let tableAt = 0x300 as Count
+
+let imageBytes = 0x400 as Count
+
+function zeroed(count Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto count 'bytes'
+		bytes.push(0)
+	end 'bytes'
+	return bytes
+end 'zeroed'
+
+function putBlob(mutates image ByteArray, at Count, blob ByteArray)
+	for i in 0 upto blob.count() 'bytes'
+		let place = try at + i otherwise panic("stream test: a table past memory")
+		try image.set(place, value: blob.get(i)) otherwise panic("stream test: a table past the image")
+	end 'bytes'
+end 'putBlob'
+
+let peAddressOfCode = 0x1000 as Count
+
+// peImage is an x64 PE image of one section, loaded at peAddressOfCode from codeAt, its entry the section's start.
+function peImage() returns ByteArray
+	var image = zeroed(imageBytes)
+	putBytes(image, at: 0, value: 0x5A4D, width: 2)
+	let pe = 0x40 as Count
+	putDword(image, at: 0x3C, value: pe)
+	putDword(image, at: pe, value: 0x4550)
+	putBytes(image, at: pe + 4, value: 0x8664, width: 2)
+	putBytes(image, at: pe + 6, value: 1, width: 2)
+	let optionalBytes = 0xF0 as Count
+	putBytes(image, at: pe + 20, value: optionalBytes, width: 2)
+	putDword(image, at: pe + 24 + 16, value: peAddressOfCode)
+	let section = pe + 24 + optionalBytes
+	putDword(image, at: section + 12, value: peAddressOfCode)
+	putDword(image, at: section + 16, value: imageBytes - codeAt)
+	putDword(image, at: section + 20, value: codeAt)
+	return image
+end 'peImage'
+
+// putLeaRax writes x64's `lea rax, [rip+disp32]` at the entry, taking the address of the table.
+function putLeaRax(mutates image ByteArray, entryAddress Count, tableAddress Count)
+	putBytes(image, at: codeAt, value: 0x058D48, width: 3)
+	putDword(image, at: codeAt + 3, value: minus(tableAddress, by: plus(entryAddress, by: 7)) and 0xFFFFFFFF)
+end 'putLeaRax'
+
+let elfBase = 0x400000 as Count
+
+// elfImage is an arm64 ELF image of one load of the whole file at elfBase, its entry at codeAt.
+function elfImage() returns ByteArray
+	var image = zeroed(imageBytes)
+	putDword(image, at: 0, value: 0x464C457F)
+	putBytes(image, at: 18, value: 0xB7, width: 2)
+	putWord(image, at: 24, value: elfBase + codeAt)
+	putWord(image, at: 32, value: 64)
+	putBytes(image, at: 54, value: 56, width: 2)
+	putBytes(image, at: 56, value: 1, width: 2)
+	putDword(image, at: 64, value: 1)
+	putWord(image, at: 64 + 8, value: 0)
+	putWord(image, at: 64 + 16, value: elfBase)
+	putWord(image, at: 64 + 32, value: imageBytes)
+	return image
+end 'elfImage'
+
+let machoBase = 0x100000000 as Count
+
+// machoImage is an arm64 Mach-O image of __PAGEZERO, a __TEXT segment of the whole file at machoBase and LC_MAIN at codeAt.
+function machoImage() returns ByteArray
+	var image = zeroed(imageBytes)
+	putDword(image, at: 0, value: 0xFEEDFACF)
+	putDword(image, at: 4, value: 0x0100000C)
+	putDword(image, at: 16, value: 3)
+	var command = 32 as Count
+	putDword(image, at: command, value: 0x19)
+	putDword(image, at: command + 4, value: 72)
+	putWord(image, at: command + 32, value: machoBase)
+	command = command + 72
+	putDword(image, at: command, value: 0x19)
+	putDword(image, at: command + 4, value: 72)
+	putWord(image, at: command + 24, value: machoBase)
+	putWord(image, at: command + 48, value: imageBytes)
+	command = command + 72
+	putDword(image, at: command, value: 0x80000028)
+	putDword(image, at: command + 4, value: 24)
+	putWord(image, at: command + 8, value: codeAt)
+	return image
+end 'machoImage'
+
+// putAdrpAdd writes arm64's `adrp x9` and `add x9, x9` at the entry, taking the address of the table.
+function putAdrpAdd(mutates image ByteArray, entryAddress Count, tableAddress Count)
+	let pages = minus(tableAddress / 4096, by: entryAddress / 4096) and 0x1FFFFF
+	putDword(image, at: codeAt, value: 0x90000009 or ((pages and 3) shl 29) or ((pages shr 2) shl 5))
+	putDword(image, at: codeAt + 4, value: 0x91000129 or ((tableAddress mod 4096) shl 10))
+end 'putAdrpAdd'
+
+function namesOf(image ByteArray) returns Option with StringArray
+	return try traceNamesIn(image) otherwise (e) 'refused'
+		panic("stream test: an image's table of names is refused with {e.text()}")
+	end 'refused'
+end 'namesOf'
+
+function expectNames(image ByteArray, format String)
+	let names = namesOf(image)
+	if not names.isSome() then panic("stream test: the {format} image's table is not found through its entry")
+	let found = names.unwrap()
+	if found.count() != 3 or found.get(2) != "beta" then panic("stream test: the {format} image's table reads {found.count()} names")
+end 'expectNames'
+
+function expectNoNames(image ByteArray, what String)
+	if namesOf(image).isSome() then panic("stream test: {what} reads as a table of names")
+end 'expectNoNames'
+
+test 'the table of names is where the entry takes its address, in each format'
+	let blob = ir.debugStreamNameBlob(listedNames()).toByteArray()
+	var pe = peImage()
+	putLeaRax(pe, entryAddress: peAddressOfCode, tableAddress: peAddressOfCode + tableAt - codeAt)
+	putBlob(pe, at: tableAt, blob: blob)
+	expectNames(pe, format: "PE")
+	var elf = elfImage()
+	putAdrpAdd(elf, entryAddress: elfBase + codeAt, tableAddress: elfBase + tableAt)
+	putBlob(elf, at: tableAt, blob: blob)
+	expectNames(elf, format: "ELF")
+	var macho = machoImage()
+	putAdrpAdd(macho, entryAddress: machoBase + codeAt, tableAddress: machoBase + tableAt)
+	putBlob(macho, at: tableAt, blob: blob)
+	expectNames(macho, format: "Mach-O")
+end 'the table of names is where the entry takes its address, in each format'
+
+test 'a program whose data holds the table magic carries no table of names'
+	let blob = ir.debugStreamNameBlob(listedNames()).toByteArray()
+	var plain = peImage()
+	putBlob(plain, at: tableAt, blob: blob)
+	expectNoNames(plain, what: "a table whose address the entry does not take")
+	var elsewhere = peImage()
+	putLeaRax(elsewhere, entryAddress: peAddressOfCode, tableAddress: peAddressOfCode + tableAt - codeAt + 16)
+	putBlob(elsewhere, at: tableAt, blob: blob)
+	expectNoNames(elsewhere, what: "an entry that takes the address of no table")
+	expectNoNames("no table".toByteArray(), what: "a file that is no executable")
+end 'a program whose data holds the table magic carries no table of names'
+
+test 'the store of trace lines keeps the latest, oldest first'
+	var lines = TraceLines.holding(3)
+	if lines.latest(5).count() != 0 then panic("stream test: an empty store answers lines")
+	for i in 1 upto 3 'some'
+		lines.add("line {i}")
+	end 'some'
+	let partial = lines.latest(5)
+	if partial.count() != 2 or partial.get(0) != "line 1" or partial.get(1) != "line 2" then panic("stream test: a store of two lines answers {partial.joined(separator: ", ")}")
+	for i in 3 upto 9 'more'
+		lines.add("line {i}")
+	end 'more'
+	let full = lines.latest(3)
+	if full.joined(separator: ", ") != "line 6, line 7, line 8" then panic("stream test: a full store answers {full.joined(separator: ", ")}")
+	let last = lines.latest(1)
+	if last.count() != 1 or last.get(0) != "line 8" then panic("stream test: the latest line of a full store is {last.joined(separator: ", ")}")
+end 'the store of trace lines keeps the latest, oldest first'

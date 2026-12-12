@@ -70,6 +70,8 @@ typealias Handles = Array with Count
 
 typealias PumpCell = Cell with ChildPump
 
+typealias TraceCell = Cell with TraceRing
+
 export type WindowsHost implements ProgramMemory
 	var processId as Count
 	var process as Count
@@ -94,11 +96,20 @@ export type WindowsHost implements ProgramMemory
 	var output as ProgramOutput
 	var endedBySession as bool
 	export var outputFailed as bool
+	// The debug stream of a session started with --trace, drained where the output is pumped; empty for one started without.
+	var trace as TraceCell
 
-	// launch starts the executable with the arguments as the debugger's traced child and takes the events up to its creation.
-	export static function launch(executable String, arguments StringArray, output ProgramOutput) returns HostLaunch
+	// launch starts the executable with the arguments as the debugger's traced child, with the debug stream on where a ring
+	// is given, and takes the events up to its creation.
+	export static function launch(executable String, arguments StringArray, output ProgramOutput, consumes ring Option with TraceRing) returns HostLaunch
 		let path = try FilePath.from(executable) otherwise return HostLaunch.refused("'{executable}' is not a path")
-		var child = try StreamingSubprocess.spawnTraceable(MxExecutable.path(path), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: true, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
+		var trace = TraceCell.create("the session's debug stream")
+		match consumes ring 'ring'
+			some(r) then trace.fill(r)
+			none then break
+		end 'ring'
+		let environment = streamEnvironment(trace.held().name) if trace.isFull() else Environment.inherit
+		var child = try StreamingSubprocess.spawnTraceable(MxExecutable.path(path), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: environment, traced: true, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
 			return HostLaunch.refused("the program cannot be started: {e.name}")
 		end 'spawn'
 		let id = try child.processId() otherwise panic("debugger: a child just spawned has no process id")
@@ -109,7 +120,7 @@ export type WindowsHost implements ProgramMemory
 		end 'pumped'
 		var pump = PumpCell.create("the program's output pump")
 		pump.fill(made)
-		var host = WindowsHost{processId: id as Count, process: 0, imageBase: 0, threadIds: Handles.create(0), threadHandles: Handles.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, held: Option.none, sawLoader: false, suspended: Handles.create(0), ended: false, detached: false, child: child, pump: pump, output: output.clone(), endedBySession: false, outputFailed: false}
+		var host = WindowsHost{processId: id as Count, process: 0, imageBase: 0, threadIds: Handles.create(0), threadHandles: Handles.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, held: Option.none, sawLoader: false, suspended: Handles.create(0), ended: false, detached: false, child: child, pump: pump, output: output.clone(), endedBySession: false, outputFailed: false, trace: trace}
 		while host.process == 0 'created'
 			let event = host.waitEvent(sessionEventWaitMs)
 			if event.count() == 0 'none'
@@ -408,13 +419,30 @@ export type WindowsHost implements ProgramMemory
 	end 'waitEvent'
 
 	// pumpOutput writes what the program has written since the last turn, at most a turn's bytes, so a program that floods its
-	// output cannot hold the debugger out of its event wait.
+	// output cannot hold the debugger out of its event wait, and keeps what a traced one wrote to its debug stream: drained
+	// only at `trace`, a running program would fill the ring, and its producer drops the newest events of a full one.
 	export function pumpOutput(mutates self)
+		self.drainStream()
 		if pump.isEmpty() then return
 		let turning = pump.take()
 		let turned = self.turned(turning)
 		pump.fill(turned)
 	end 'pumpOutput'
+
+	function drainStream(mutates self)
+		if trace.isEmpty() then return
+		var ring = trace.take()
+		ring.drain(ended)
+		trace.fill(ring)
+	end 'drainStream'
+
+	// traceAnswer is `trace`'s answer of the latest count lines of the debug stream, or none for a session started without
+	// --trace.
+	export function traceAnswer(mutates self, count Count) returns Option with DebugReply
+		if trace.isEmpty() then return Option.none
+		self.drainStream()
+		return Option.some(trace.held().answer(count))
+	end 'traceAnswer'
 
 	function turned(mutates self, consumes turning ChildPump) returns ChildPump
 		var pumping = turning
@@ -434,8 +462,9 @@ export type WindowsHost implements ProgramMemory
 		return pumping
 	end 'turned'
 
-	// drainTail delivers what the program left in its pipe after its exit, then releases the child.
+	// drainTail delivers what the program left in its pipe and its debug stream after its exit, then releases the child.
 	function drainTail(mutates self)
+		self.drainStream()
 		if pump.isFull() then self.drainAndRelease(pump.take())
 	end 'drainTail'
 

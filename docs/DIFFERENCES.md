@@ -1873,7 +1873,7 @@
   missing `Mcp-Session-Id` is refused `400` rather than `404`, a duplicate in-flight request `id` within the same session is refused
   `400`, `POST` requires `Content-Type: application/json` (`415`), a foreign `MCP-Protocol-Version` on a non-initialize request is
   `400`, and session ids are 32 lowercase hex characters minted from `Random.bytes(16)`. The tools are `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `lookup_error_code` and
-  `version` (maxon's `info`), `breaking_changes`, and ten `debug_*` tools that drive the debugger of `maxon debug --batch`. Each client's debug session is a child
+  `version` (maxon's `info`), `breaking_changes`, and eleven `debug_*` tools that drive the debugger of `maxon debug --batch`. Each client's debug session is a child
   process `maxon debug --batch --commands=-`, kept between calls and ended by the same paths as any call's child (a deadline,
   `notifications/cancelled`, the end of the client or of the server), where maxon ran its debugger inside the server; one command is
   in flight at a time, and a second is refused at once rather than queued, `debug_stop` and `debug_start` ending the one in flight;

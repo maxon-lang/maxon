@@ -1,0 +1,272 @@
+// Where an executable of this compiler's writers (backend's pe.maxon, elf.maxon and macho.maxon) puts what its loader maps,
+// read back from the file's headers: the processor, the entry and the spans of the file that the image's addresses are
+// loaded from. An address here is an offset from the image's base, the address the first byte of its file is loaded at, as a
+// PE image's RVA is. The bases the ELF and Mach-O writers load at are page-aligned, so the 4 KiB page of such an offset is the
+// page of the address less the base, which arm64's page-relative addressing reads.
+
+// ImageSpan is a run of the image's addresses loaded from bytes of the file, from a file offset on.
+type ImageSpan
+	var address as Count
+	var fileOffset as Count
+	var bytes as Count
+
+	static function make(address Count, fileOffset Count, bytes Count) returns ImageSpan
+		return ImageSpan{address: address, fileOffset: fileOffset, bytes: bytes}
+	end 'make'
+end 'ImageSpan'
+
+typealias ImageSpans = Array with ImageSpan
+
+// ImagePlaces is what an executable's headers say of where its parts are.
+export type ImagePlaces
+	export var arch as ast.TargetArch
+	// entry is the address of the first instruction the loader runs.
+	export var entry as Count
+	var spans as ImageSpans
+
+	static function make(arch ast.TargetArch, entry Count, consumes spans ImageSpans) returns ImagePlaces
+		return ImagePlaces{arch: arch, entry: entry, spans: spans}
+	end 'make'
+
+	// fileOffsetOf is the file offset of the count bytes at an address, or none where no span of the file holds them all.
+	export function fileOffsetOf(address Count, count Count) returns Option with Count
+		for span in spans 'spans'
+			if address < span.address then continue 'spans'
+			let into = address - span.address
+			if into > span.bytes then continue 'spans'
+			if count > span.bytes - into then continue 'spans'
+			let at = try span.fileOffset + into otherwise continue 'spans'
+			return Option.some(at)
+		end 'spans'
+		return Option.none
+	end 'fileOffsetOf'
+end 'ImagePlaces'
+
+// UnplacedImage is why a file's headers place no executable's parts: they are no headers of one, they name a processor the
+// compiler does not target, or they run past the file or their own bounds.
+enum UnplacedImage implements Error
+	notAnImage
+	otherProcessor
+	cutShort
+end 'UnplacedImage'
+
+// imagePlacesOf is where the parts of an executable's file are, by the headers of its format, or none for a file that is no
+// PE, ELF or Mach-O executable of a processor the compiler targets, or whose headers are cut short.
+export function imagePlacesOf(image ByteArray) returns Option with ImagePlaces
+	let places = try placesOf(image) otherwise return Option.none
+	return Option.some(places)
+end 'imagePlacesOf'
+
+function placesOf(image ByteArray) returns ImagePlaces throws UnplacedImage
+	if image.count() >= 2 and image.get(0) == dosMagic0 and image.get(1) == dosMagic1 then return try pePlaces(image)
+	let magic = try field(image, at: 0, width: 4)
+	if magic == elfMagic then return try elfPlaces(image)
+	if magic == machoMagic64 then return try machoPlaces(image)
+	throw UnplacedImage.notAnImage
+end 'placesOf'
+
+// archOf is the processor a format's code for it names.
+function archOf(code Count, x64 Count, arm64 Count) returns ast.TargetArch throws UnplacedImage
+	if code == x64 then return ast.TargetArch.x64
+	if code == arm64 then return ast.TargetArch.arm64
+	throw UnplacedImage.otherProcessor
+end 'archOf'
+
+let fieldWidth16 = 2 as Count
+
+let fieldWidth32 = 4 as Count
+
+let fieldWidth64 = 8 as Count
+
+// field is the little-endian field of a width at an offset of the image, which must hold it.
+function field(image ByteArray, at Count, width Count) returns Count throws UnplacedImage
+	if width == fieldWidth16 then return (try image.readWord16(at) otherwise throw UnplacedImage.cutShort) as Count
+	if width == fieldWidth32 then return (try image.readWord32(at) otherwise throw UnplacedImage.cutShort) as Count
+	if width == fieldWidth64 then return (try image.readWord64(at) otherwise throw UnplacedImage.cutShort) as Count
+	panic("debugger: a header field of {width} bytes")
+end 'field'
+
+// offsetPast is a place in the file a header names, past another by some bytes.
+function offsetPast(at Count, bytes Count) returns Count throws UnplacedImage
+	return try at + bytes otherwise throw UnplacedImage.cutShort
+end 'offsetPast'
+
+let dosMagic0 = 77 as Byte
+
+let dosMagic1 = 90 as Byte
+
+// The PE fields of the places: the offset of the PE header, and in it the machine, the section count, the optional header's
+// size and where it starts, the entry's address in the optional header; in a section's header, its address, the bytes the file
+// holds of it and their file offset.
+let peSignatureOffsetAt = 60 as Count
+
+let peMachineAt = 4 as Count
+
+let peSectionCountAt = 6 as Count
+
+let peOptionalSizeAt = 20 as Count
+
+let peOptionalHeaderAt = 24 as Count
+
+let peEntryAt = 16 as Count
+
+let peSectionHeaderBytes = 40 as Count
+
+let peSectionAddressAt = 12 as Count
+
+let peSectionFileBytesAt = 16 as Count
+
+let peSectionFileOffsetAt = 20 as Count
+
+let peMachineX64 = 0x8664 as Count
+
+let peMachineArm64 = 0xAA64 as Count
+
+function pePlaces(image ByteArray) returns ImagePlaces throws UnplacedImage
+	let pe = try field(image, at: peSignatureOffsetAt, width: fieldWidth32)
+	let arch = try archOf(try field(image, at: try offsetPast(pe, bytes: peMachineAt), width: fieldWidth16), x64: peMachineX64, arm64: peMachineArm64)
+	let sections = try field(image, at: try offsetPast(pe, bytes: peSectionCountAt), width: fieldWidth16)
+	let optional = try field(image, at: try offsetPast(pe, bytes: peOptionalSizeAt), width: fieldWidth16)
+	let optionalAt = try offsetPast(pe, bytes: peOptionalHeaderAt)
+	let entry = try field(image, at: try offsetPast(optionalAt, bytes: peEntryAt), width: fieldWidth32)
+	var header = try offsetPast(optionalAt, bytes: optional)
+	var spans = ImageSpans.create(0)
+	for _ in 0 upto sections 'sections'
+		let address = try field(image, at: try offsetPast(header, bytes: peSectionAddressAt), width: fieldWidth32)
+		let bytes = try field(image, at: try offsetPast(header, bytes: peSectionFileBytesAt), width: fieldWidth32)
+		let fileOffset = try field(image, at: try offsetPast(header, bytes: peSectionFileOffsetAt), width: fieldWidth32)
+		spans.push(ImageSpan.make(address, fileOffset: fileOffset, bytes: bytes))
+		header = try offsetPast(header, bytes: peSectionHeaderBytes)
+	end 'sections'
+	return ImagePlaces.make(arch, entry: entry, spans: spans)
+end 'pePlaces'
+
+// The ELF fields of the places: the magic, read as a little-endian word; the machine, the entry and the program headers' place,
+// size and count in the file's header; in a program header, its type and where its file bytes are loaded.
+let elfMagic = 0x464C457F as Count
+
+let elfMachineAt = 18 as Count
+
+let elfEntryAt = 24 as Count
+
+let elfProgramHeadersAt = 32 as Count
+
+let elfProgramHeaderSizeAt = 54 as Count
+
+let elfProgramHeaderCountAt = 56 as Count
+
+let elfSegmentFileOffsetAt = 8 as Count
+
+let elfSegmentAddressAt = 16 as Count
+
+let elfSegmentFileBytesAt = 32 as Count
+
+let elfProgramLoad = 1 as Count
+
+let elfMachineX64 = 0x3E as Count
+
+let elfMachineArm64 = 0xB7 as Count
+
+function elfPlaces(image ByteArray) returns ImagePlaces throws UnplacedImage
+	let arch = try archOf(try field(image, at: elfMachineAt, width: fieldWidth16), x64: elfMachineX64, arm64: elfMachineArm64)
+	let entry = try field(image, at: elfEntryAt, width: fieldWidth64)
+	var header = try field(image, at: elfProgramHeadersAt, width: fieldWidth64)
+	let headerBytes = try field(image, at: elfProgramHeaderSizeAt, width: fieldWidth16)
+	let count = try field(image, at: elfProgramHeaderCountAt, width: fieldWidth16)
+	var loads = ImageSpans.create(0)
+	for _ in 0 upto count 'headers'
+		let kind = try field(image, at: header, width: fieldWidth32)
+		if kind == elfProgramLoad 'load'
+			let fileOffset = try field(image, at: try offsetPast(header, bytes: elfSegmentFileOffsetAt), width: fieldWidth64)
+			let address = try field(image, at: try offsetPast(header, bytes: elfSegmentAddressAt), width: fieldWidth64)
+			let bytes = try field(image, at: try offsetPast(header, bytes: elfSegmentFileBytesAt), width: fieldWidth64)
+			loads.push(ImageSpan.make(address, fileOffset: fileOffset, bytes: bytes))
+		end 'load'
+		header = try offsetPast(header, bytes: headerBytes)
+	end 'headers'
+	let base = try baseOf(loads)
+	return ImagePlaces.make(arch, entry: try addressPast(entry, base: base), spans: try rebased(loads, base: base))
+end 'elfPlaces'
+
+// The Mach-O fields of the places: the 64-bit magic, the processor, the count of the load commands and where they start; in a
+// command, its kind and size; in a segment's command, where its file bytes are loaded; in LC_MAIN, the entry's file offset.
+let machoMagic64 = 0xFEEDFACF as Count
+
+let machoCpuTypeAt = 4 as Count
+
+let machoCommandCountAt = 16 as Count
+
+let machoCommandsAt = 32 as Count
+
+let machoCommandSizeAt = 4 as Count
+
+let machoSegmentAddressAt = 24 as Count
+
+let machoSegmentFileOffsetAt = 40 as Count
+
+let machoSegmentFileBytesAt = 48 as Count
+
+let machoEntryFileOffsetAt = 8 as Count
+
+let lcSegment64 = 0x19 as Count
+
+let lcMain = 0x80000028 as Count
+
+let machoCpuX64 = 0x01000007 as Count
+
+let machoCpuArm64 = 0x0100000C as Count
+
+function machoPlaces(image ByteArray) returns ImagePlaces throws UnplacedImage
+	let arch = try archOf(try field(image, at: machoCpuTypeAt, width: fieldWidth32), x64: machoCpuX64, arm64: machoCpuArm64)
+	let count = try field(image, at: machoCommandCountAt, width: fieldWidth32)
+	var loads = ImageSpans.create(0)
+	var entryOffsets = project.CountList.create(0)
+	var command = machoCommandsAt
+	for _ in 0 upto count 'commands'
+		let kind = try field(image, at: command, width: fieldWidth32)
+		let size = try field(image, at: try offsetPast(command, bytes: machoCommandSizeAt), width: fieldWidth32)
+		if kind == lcSegment64 'segment'
+			let address = try field(image, at: try offsetPast(command, bytes: machoSegmentAddressAt), width: fieldWidth64)
+			let fileOffset = try field(image, at: try offsetPast(command, bytes: machoSegmentFileOffsetAt), width: fieldWidth64)
+			let bytes = try field(image, at: try offsetPast(command, bytes: machoSegmentFileBytesAt), width: fieldWidth64)
+			// __PAGEZERO reserves addresses and loads no byte of the file.
+			if bytes > 0 then loads.push(ImageSpan.make(address, fileOffset: fileOffset, bytes: bytes))
+		end 'segment' else if kind == lcMain 'main'
+			entryOffsets.push(try field(image, at: try offsetPast(command, bytes: machoEntryFileOffsetAt), width: fieldWidth64))
+		end 'main'
+		if size == 0 then throw UnplacedImage.cutShort
+		command = try offsetPast(command, bytes: size)
+	end 'commands'
+	if entryOffsets.count() != 1 then throw UnplacedImage.cutShort
+	let spans = try rebased(loads, base: try baseOf(loads))
+	let entryOffset = entryOffsets.get(0)
+	for span in spans 'spans'
+		if entryOffset < span.fileOffset then continue 'spans'
+		let into = entryOffset - span.fileOffset
+		if into < span.bytes then return ImagePlaces.make(arch, entry: try offsetPast(span.address, bytes: into), spans: spans.clone())
+	end 'spans'
+	throw UnplacedImage.cutShort
+end 'machoPlaces'
+
+// baseOf is the address the load of the file's first byte puts it at.
+function baseOf(loads ImageSpans) returns Count throws UnplacedImage
+	for load in loads 'loads'
+		if load.fileOffset == 0 then return load.address
+	end 'loads'
+	throw UnplacedImage.cutShort
+end 'baseOf'
+
+// rebased are the loads with their addresses made offsets from the base.
+function rebased(loads ImageSpans, base Count) returns ImageSpans throws UnplacedImage
+	var spans = ImageSpans.create(0)
+	for load in loads 'loads'
+		spans.push(ImageSpan.make(try addressPast(load.address, base: base), fileOffset: load.fileOffset, bytes: load.bytes))
+	end 'loads'
+	return spans
+end 'rebased'
+
+// addressPast is an absolute address as an offset from the base, which it may not lie below.
+function addressPast(address Count, base Count) returns Count throws UnplacedImage
+	if address < base then throw UnplacedImage.cutShort
+	return address - base
+end 'addressPast'
