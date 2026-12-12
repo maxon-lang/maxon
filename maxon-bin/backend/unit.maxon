@@ -527,9 +527,11 @@ export type CodeUnit
 	// debugConstWords are the constant words of the values of the locals whose kind holds them (mxdbg.mxdbgHoldsConstantWords),
 	// which such a local's value indexes.
 	export var debugConstWords as ConstWords
-	// originBase is where the origins of the function being written start among lineOrigins; opensRows says that the next row
-	// starts the function, at rowStart, so that its prologue is the code of its first statement.
+	// originBase and siteBase are where the origins and the inline sites of the function being written start among
+	// lineOrigins and siteCallees; opensRows says that the next row starts the function, at rowStart, so that its prologue is
+	// the code of its first statement.
 	var originBase as Count
+	var siteBase as Count
 	var opensRows as bool
 	var rowStart as Count
 	var blockOpens as bool
@@ -540,18 +542,24 @@ export type CodeUnit
 	var tableEnds as bool
 
 	export static function new() returns CodeUnit
-		return CodeUnit{asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), sections: CodeSectionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugConstWords: ConstWords.create(0), originBase: 0, opensRows: false, rowStart: 0, blockOpens: false, tableEnd: 0, tableEnds: false}
+		return CodeUnit{asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), sections: CodeSectionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugConstWords: ConstWords.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, blockOpens: false, tableEnd: 0, tableEnds: false}
 	end 'new'
 
 	// addSites makes the inline sites and the origins of the function to be written next, whose callees' link names are
 	// callees, the unit's.
 	export function addSites(mutates self, callees ast.StringList, sites ir.InlineSiteList, origins ir.SpanOrigins)
-		originBase = ir.appendOrigins(lineOrigins, from: origins, siteBase: siteCallees.count(), copySite: ir.ownBody)
+		siteBase = siteCallees.count()
+		originBase = ir.appendOrigins(lineOrigins, from: origins, siteBase: siteBase, copySite: ir.ownBody)
 		for s in 0 upto sites.count() 'sites'
 			siteCallees.push((try callees.get(s) otherwise panic("callees: index out of range")).clone())
 			siteCalls.push(ir.movedSpan(sites.get(s).call, base: originBase))
 		end 'sites'
 	end 'addSites'
+
+	// unitBody is the body body of the function being written, ownBody or s + 1 for its inline site s, as the unit's.
+	function unitBody(body Count) returns Count
+		return ir.movedSite(body, siteBase: siteBase, copySite: ir.ownBody)
+	end 'unitBody'
 
 	// debugTypeOf is the place of the type t among the unit's debugTypeRoots, which a local of that type names.
 	export function debugTypeOf(mutates self, t ast.TypeID) returns Count

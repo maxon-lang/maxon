@@ -2652,11 +2652,11 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   parameter taken by value, `mutates`, `sets` and `consumes` and a result hold. The values are asserted, so a change of how a
   holder keeps a value that the debug info does not follow fails the step. The debugger drives x64 Windows alone; the sidecar
   of the other three targets is held by the dump alone. The sidecar is the only debug info any target writes (no PDB or
-  CodeView, no DWARF); a closure's capture, and the locals and parameters of an inlined callee, are not described. The
-  locals of a function copied into its caller, at the copy (a function every call of which was copied has no locals of its
-  own in the sidecar), and a record whose box became a slot per field, which is optimized out, are described after the
-  cutover ("debug info for an inlined callee's locals and a box split into slots" in "Where it differs
-  from Maxon"). A local the optimizer
+  CodeView, no DWARF); a closure's capture is not described. The parameters and locals of a function copied into its
+  caller are described at each copy, each naming the inline site whose body declares it (`ir.carryLocals`), so a stop
+  in a copy reads the callee's and the frame of the function it was copied into reads that one's. A record whose box
+  became a slot per field, which is optimized out, is described after the cutover ("debug info for a box split into
+  slots" in "Where it differs from Maxon"). A local the optimizer
   takes out of memory has no location, as any local promoted to registers: a box made a slot per field, a frame area made
   a slot per word (a tuple or a record that a copied factory fills in place), and a slot whose address only a copied
   `mutates` helper read and wrote.

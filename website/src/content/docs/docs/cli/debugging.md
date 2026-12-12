@@ -40,4 +40,4 @@ See [the CLI reference](/docs/cli/) for every flag.
 - **`maxon profile run <exe>`**. The library's `Sampler` it is built on is in this release.
 - **The sanitizer, and `--async-trace`, `--poison-freed`, `--census-by-tag`, `--allocations-by-tag`, `--metrics` and `--log=`** among the
   diagnostic options of `build`. `--timings` and `--trace=<file>` replace the timing ones.
-- **Debug info for the locals of an inlined callee**, and of a record whose box the optimizer split into slots, which read as optimized out.
+- **Debug info for a record whose box the optimizer split into slots**, which reads as optimized out.

@@ -1,6 +1,7 @@
 // The debug list of a function, which a build that writes debug info keeps (docs/COMPILER.md, "Debug info"): its inline sites and the
 // names of its source. A site is a call that leaf inlining replaced by a copy of its callee (spans.maxon). A name is a local
-// or parameter the function declares, by name and type, with what holds it as the passes go: the registers a local's values
+// or parameter the function or a copy of a callee in it declares (carryLocals), by name, type and the body that declares
+// it, with what holds it as the passes go: the registers a local's values
 // are in, once SSA construction has made registers of its slot, or the slot that stays in the frame, which each construction
 // renumbers with the slots it keeps. It is one list beside
 // the instructions (IrFunction.debug), never in one, so a build without debug info keeps nothing in it, makes no more of it
@@ -20,8 +21,9 @@ end 'DebugKind'
 
 // DebugEntry is an entry of the list: for debugSite, the callee and the span of the call, whose origin's site is the site the
 // call itself is in; for debugLocal, the name, the type, the place of the parameter it is (or noBinding) and the slot
-// that holds it (or noBinding once its values are registers) and whether the caller's place holds it (a parameter taken by
-// mutates or sets, byRef); for debugValue, the binding and the register.
+// that holds it (or noBinding once its values are registers), whether the caller's place holds it (a parameter taken by
+// mutates or sets, byRef) and the body that declares it (ownBody, or s + 1 for the inline site s); for debugValue, the
+// binding and the register.
 export type DebugEntry
 	export var kind as DebugKind
 	export var callee as ast.FuncID
@@ -33,17 +35,36 @@ export type DebugEntry
 	export var slot as Count
 	export var reg as Reg
 	export var byRef as bool
+	export var body as Count
+
+	// unset is an entry of the kind whose fields say nothing, which each kind's constructor sets its own of.
+	static function unset(kind DebugKind) returns DebugEntry
+		return DebugEntry{kind: kind, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false, body: ownBody}
+	end 'unset'
 
 	export static function site(callee ast.FuncID, call Word) returns DebugEntry
-		return DebugEntry{kind: DebugKind.debugSite, callee: callee, call: call, name: "", ty: ast.noType, binding: noBinding, param: noBinding, slot: noBinding, reg: noReg, byRef: false}
+		var entry = DebugEntry.unset(DebugKind.debugSite)
+		entry.callee = callee
+		entry.call = call
+		return entry
 	end 'site'
 
-	export static function local(consumes name String, ty ast.TypeID, param Count, slot Count, byRef bool) returns DebugEntry
-		return DebugEntry{kind: DebugKind.debugLocal, callee: ast.noFunc, call: noSpan, name: name, ty: ty, binding: noBinding, param: param, slot: slot, reg: noReg, byRef: byRef}
+	export static function local(consumes name String, ty ast.TypeID, param Count, slot Count, byRef bool, body Count) returns DebugEntry
+		var entry = DebugEntry.unset(DebugKind.debugLocal)
+		entry.name = name
+		entry.ty = ty
+		entry.param = param
+		entry.slot = slot
+		entry.byRef = byRef
+		entry.body = body
+		return entry
 	end 'local'
 
 	export static function value(binding Count, reg Reg) returns DebugEntry
-		return DebugEntry{kind: DebugKind.debugValue, callee: ast.noFunc, call: noSpan, name: "", ty: ast.noType, binding: binding, param: noBinding, slot: noBinding, reg: reg, byRef: false}
+		var entry = DebugEntry.unset(DebugKind.debugValue)
+		entry.binding = binding
+		entry.reg = reg
+		return entry
 	end 'value'
 end 'DebugEntry'
 
@@ -101,3 +122,42 @@ export function renameBound(mutates f IrFunction, repl RegList)
 		if f.debug.get(i).kind == DebugKind.debugValue then f.debug.get(i).reg = renamedReg(repl, r: f.debug.get(i).reg)
 	end 'entries'
 end 'renameBound'
+
+// CarriedBindings are, by each entry of a callee's debug list, the binding of f its local became when a copy of the callee
+// carried it into f, or noBinding for an entry that is no local.
+typealias CarriedBindings = Array with Count
+
+// carryLocals appends to f's debug list the locals of callee, whose copy at relocates into f as the inline site of copy: each
+// is declared by the body that its own body or inline site became in f, stays in the slot that the copy's slot of it is, and
+// holds its values in the registers that stand for them. A parameter of callee is no parameter of f: its values are the
+// arguments the call passes, which the copy's reads of it stand for.
+export function carryLocals(mutates f IrFunction, callee IrFunction, at Relocation, copy InlineCopy)
+	var carried = CarriedBindings.create(0)
+	for i in 0 upto callee.debug.count() 'locals'
+		if callee.debugAt(i).kind != DebugKind.debugLocal 'other'
+			carried.push(noBinding)
+			continue 'locals'
+		end 'other'
+		carried.push(f.debug.count())
+		var slot = noBinding
+		if callee.debugAt(i).slot != noBinding then slot = try at.slots + callee.debugAt(i).slot otherwise panic("ir: a slot past memory")
+		let body = movedSite(callee.debugAt(i).body, siteBase: copy.site, copySite: copy.site)
+		f.debug.push(DebugEntry.local(callee.debugAt(i).name.clone(), ty: callee.debugAt(i).ty, param: noBinding, slot: slot, byRef: callee.debugAt(i).byRef, body: body))
+	end 'locals'
+	for i in 0 upto callee.debug.count() 'values'
+		if callee.debugAt(i).kind == DebugKind.debugValue then holdIn(f, binding: carriedBinding(carried, binding: callee.debugAt(i).binding), r: renamedReg(at.names, r: callee.debugAt(i).reg))
+	end 'values'
+	for k in 0 upto callee.instrs.count() 'params'
+		if callee.instrAt(k).op != Opcode.opLoadParam then continue 'params'
+		let param = loadParamParam(callee.instrAt(k))
+		for i in 0 upto callee.debug.count() 'named'
+			if callee.debugAt(i).kind == DebugKind.debugLocal and callee.debugAt(i).param == param then holdIn(f, binding: carriedBinding(carried, binding: i), r: renamedReg(at.names, r: callee.instrAt(k).dst))
+		end 'named'
+	end 'params'
+end 'carryLocals'
+
+function carriedBinding(carried CarriedBindings, binding Count) returns Count
+	let moved = try carried.get(binding) otherwise panic("ir: a debug value of a binding past the callee's list")
+	if moved == noBinding then panic("ir: a debug value of an entry that is no local")
+	return moved
+end 'carriedBinding'

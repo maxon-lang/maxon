@@ -788,9 +788,9 @@
   `freeze` or `thaw` fix. Not supported: a tuple of a type parameter read by field in a
   generic body, and a one-element target list `(x) = e`.
 - **The debugger** is maxon's batch mode and its prompt (see "Debug info" in COMPILER.md) on x64 Windows only. Its events name a function by its symbol (`export::named`), as the sidecar does, and a `stop` carries
-  no `thread`: `threads` lists the green threads, by the ids the runtime gives them. The locals of an inlined body cannot be printed, as the
-  sidecar describes none. Stepping finds a call by what the instruction did to the stack (it pushed the address after
-  itself), where maxon decodes it with its x64 classifier, whose conversion needs maxon's own code shapes.
+  no `thread`: `threads` lists the green threads, by the ids the runtime gives them. Stepping finds a call by what the instruction did to
+  the stack (it pushed the address after itself), where maxon decodes it with its x64 classifier, whose conversion needs
+  maxon's own code shapes.
 - **The debug port is the built-in `Debuggee`**, where maxon's is its library's `DebugPort` (`stdlib/Debuggee.maxon`) over
   `__Builtins.debug*`: the compiler, which is no library tier, calls it, so its Win32 verbs are static functions of a built-in
   record over handles, ids and byte arrays (a `DEBUG_EVENT`, a `CONTEXT`), and the debugger decodes them, where maxon's
@@ -807,8 +807,8 @@
   place, so a String local has two records, the second with the flag `secondWord` (2, minimaxon's) for its word (the length and its bits), and
   the kind `string` is not indirect; an enum's and a union's cases are at their case index, not a raw tag; every integer is
   8 bytes. A register is numbered as the target's register file numbers it (the general registers, then the vector ones),
-  and a type is named as the checker spells it. The locals of an inlined body are not described yet (maxon's carry their
-  inline site), and a local's records say where it is held, not its lexical scope. A local is a constant where its type is
+  and a type is named as the checker spells it. A local carries the inline site whose body declares it, as maxon's do,
+  and its records say where it is held, not its lexical scope. A local is a constant where its type is
   a constant type, and a constant or a folded record
   where its one register is a constant's, a constant past the record's figure in two constant words (the flag
   `constantWords`, 8, minimaxon's) where maxon's is optimized out.
@@ -1858,7 +1858,7 @@
 - **A `PendingView`'s `age(i)`.** It is not provided; a policy reads a waiting message's place, size and hops (#431).
 - **Naming a message's compiler-made error in a type.** A program cannot; it keeps an array of such replies only as `[first]` and `push` infer its type (#432).
 - **The request union of a generic service.** A service has one only when it has no type parameters, and naming a generic service's `Box.request` in a type is refused (`E2015`, `check.requestTypeOf`) (#433).
-- **Debug info for an inlined callee's locals and a box split into slots.** The sidecar writes no record of an inlined callee's parameters and locals, so `locals` and `print` at a stop inside an inlined function do not see them; a record whose box became a slot per field reads as optimized out (see "Debug info" in COMPILER.md) (#434).
+- **Debug info for a box split into slots.** A record whose box became a slot per field reads as optimized out (see "Debug info" in COMPILER.md) (#434).
 - **`lsp-server`.** The language server is `maxon lsp`; there is no `lsp-server` command (#405).
 - **`dap-server`.** minimaxon has no Debug Adapter Protocol server (#411).
 - **`mcp-server`.** The MCP server is `maxon mcp`; there is no `mcp-server` command (#407). It has no `--dev` and no `repoRoot`:

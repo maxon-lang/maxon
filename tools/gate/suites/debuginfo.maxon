@@ -337,7 +337,7 @@ let exitEvent = "\{\"event\":\"exit\",\"code\":0\}"
 function sessionSteps() returns SessionSteps
 	var all = SessionSteps.create(0)
 	all.push(breakAt(20, owner: "across", file: "locals.maxon"))
-	all.push(SessionStep.make("break named", event: Expect.lineStarts("{breakpointEvent("set", owner: "named", file: "locals.maxon")}\"line\":32,")))
+	all.push(breakSetAt("named", owner: "named", file: "locals.maxon", line: 32))
 	all.push(SessionStep.make("run", event: startsLine(["{stopped("breakpoint", owner: "across")}\"file\":\"locals.maxon\",\"line\":20,", "\"current\":true", "\"backtrace\":[\{\"frame\":0,\"function\":\"export::across\"", "\{\"frame\":1,\"function\":\"export::main\""])))
 	all.push(SessionStep.make("print a", event: value("a", typeName: "", kind: "IntRanged", display: "6")))
 	all.push(SessionStep.make("next", event: Expect.lineStarts("{stopped("step", owner: "across")}\"file\":\"locals.maxon\",\"line\":21,")))
@@ -425,6 +425,19 @@ end 'breakAt'
 function breakIn(owner String, file String) returns SessionStep
 	return SessionStep.make("break {owner}", event: Expect.lineStarts(breakpointEvent("set", owner: owner, file: file)))
 end 'breakIn'
+
+// breakSetAt is `break <target>` set in owner at line of file.
+function breakSetAt(target String, owner String, file String, line Count) returns SessionStep
+	return SessionStep.make("break {target}", event: Expect.lineStarts("{breakpointEvent("set", owner: owner, file: file)}\"line\":{line},"))
+end 'breakSetAt'
+
+// ranToBreak are the steps that set `break <target>` there and run the program to it.
+function ranToBreak(target String, owner String, file String, line Count) returns SessionSteps
+	var steps = SessionSteps.create(0)
+	steps.push(breakSetAt(target, owner: owner, file: file, line: line))
+	steps.push(stopAt("run", reason: "breakpoint", owner: owner, line: line, file: file))
+	return steps
+end 'ranToBreak'
 
 function stopIn(command String, owner String) returns SessionStep
 	return SessionStep.make(command, event: Expect.lineStarts(stopped("breakpoint", owner: owner)))
@@ -571,6 +584,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try launchSessions(suite, root: root)
 			try steppedSession(suite, root: root)
 			try downSessions(suite, root: root)
+			try inlinedSessions(suite, root: root)
 			try leafSessions(suite, root: root)
 			try motionSessions(suite, root: root)
 			try conditionSessions(suite, root: root)
@@ -662,10 +676,10 @@ type ParamCheck
 	end 'new'
 
 	// line takes a line of the dump: a function's, `    <name>  [0x<start>, 0x<end>)  prologue=+0x<hex>  …  params=<n>  …`, or
-	// a local's, `        <name>  [0x<lo>, 0x<hi>)  <place>[ (second word)]  : <type>`.
+	// a local's, `        <name>  [0x<lo>, 0x<hi>)  <place>[ (second word)][  in [<site>]]  : <type>`.
 	function line(mutates self, text String)
 		if text.startsWith(localIndent) 'local'
-			if held and text.contains(optimizedOutMark) then return
+			if text.contains(inlinedBodyMark) or (held and text.contains(optimizedOutMark)) then return
 			let range = lineRange(text, indent: localIndent, what: "local")
 			let typeAt = pastMark(text, mark: typeSeparator, from: range.nameEnd, what: "local")
 			words.push(DumpedWord.make(text.sliceBytes(localIndent.byteLength(), endPos: range.nameEnd).clone(), second: text.contains(secondWordMark), lo: range.lo, hi: range.hi, ty: text.sliceBytes(typeAt, endPos: text.byteLength()).clone()))
@@ -751,6 +765,9 @@ end 'functionBreakpoint'
 let localIndent = "        "
 
 let optimizedOutMark = "  optimized-out"
+
+// inlinedBodyMark is the mark of a local an inlined body declares, which is no parameter of the function its copy is in.
+let inlinedBodyMark = "  in ["
 
 let functionIndent = "    "
 
@@ -1559,6 +1576,23 @@ function pushDepthAndCaller(mutates stops SessionSteps, depth String, caller Str
 	stops.push(frameSelected(1, owner: caller, file: "down.maxon", line: line))
 end 'pushDepthAndCaller'
 
+// inlinedProgram's scaled is a leaf that main's call of it is copied into, whose parameter is still live at its print.
+let inlinedProgram = "function scaled(k Count) returns Count\n\tlet twice = try k * 2 otherwise 0\n\tprint(\"\{twice\}\\n\")\n\treturn try twice + k otherwise 0\nend 'scaled'\n\nfunction main() returns ExitCode\n\tlet base = CommandLine.args().count()\n\tlet total = scaled(base)\n\tprint(\"\{total\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// inlinedSessions stop in the copy of scaled in main, where `locals` reads the copy's own parameter and local, and `frame 1`
+// selects main, whose locals are its own and which has no local of the copy's.
+function inlinedSessions(suite Suite, root String) throws sys.Failure
+	let exe = try debugBuilt(suite, root: root, name: "inlined", source: inlinedProgram)
+	var stops = ranToBreak("inlined.maxon:3", owner: "scaled", file: "inlined.maxon", line: 3)
+	stops.push(SessionStep.make("backtrace", event: startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::scaled\",\"file\":\"inlined.maxon\",\"line\":3,", "\"inlined\":true\}"])))
+	stops.push(SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::scaled\",\"locals\":[\{\"name\":\"twice\",", "\"display\":\"2\"\},\{\"name\":\"k\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"1\"\}]\}"])))
+	stops.push(frameSelected(1, owner: "main", file: "inlined.maxon", line: 9))
+	stops.push(SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::main\",\"locals\":[\{\"name\":\"base\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"1\"\},\{\"name\":\"total\",", "\}]\}"])))
+	stops.push(refusedWith("print k", message: "no local or field named 'k' at this stop"))
+	stops.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	try batchEvents(suite, session: exe, steps: stops)
+end 'inlinedSessions'
+
 // leafProgram's mix is a leaf with no frame that keeps more values than the registers a call may overwrite, so its prologue
 // pushes registers, the first with one byte; what the command line says decides its arguments, so it is not copied into main.
 let leafProgram = "typealias Small = int(0 to 1000)\n\nfunction mix(a Small, b Small, c Small, d Small) returns Small\n\tvar x = a\n\tvar y = b\n\tvar z = c\n\tvar w = d\n\tvar u = a\n\tvar v = b\n\tvar p = c\n\tvar q = d\n\tvar r = a\n\tvar s = b\n\tfor i in 0 upto d 'turns'\n\t\tlet t = x\n\t\tx = y\n\t\ty = z\n\t\tz = w\n\t\tw = u\n\t\tu = v\n\t\tv = p\n\t\tp = q\n\t\tq = r\n\t\tr = s\n\t\ts = t\n\t\tif x > y then x = y\n\t\tif z > w then z = w\n\t\tif u > v then u = v\n\t\tif p > q then p = q\n\t\tif r > s then r = s\n\t\tif y > z then y = z\n\t\tif w > u then w = u\n\t\tif v > p then v = p\n\t\tif q > r then q = r\n\t\tif s > x then s = x\n\tend 'turns'\n\tif x > y then return y\n\tif z > w then return w\n\tif u > v then return v\n\tif p > q then return q\n\tif r > s then return s\n\treturn x\nend 'mix'\n\nfunction main() returns ExitCode\n\tlet k = try CommandLine.args().count() as Small otherwise 0\n\tlet j = try (k + 5) as Small otherwise 0\n\tprint(\"\{mix(k, b: j, c: k, d: j)\}\\n\")\n\tprint(\"\{mix(j, b: k, c: j, d: k)\}\\n\")\n\treturn 0\nend 'main'\n"
@@ -1777,9 +1811,7 @@ function pathSessions(suite Suite, root String) throws sys.Failure
 	let exe = try debugBuilt(suite, root: dir, name: "conditions", source: conditionsProgram)
 	let source = FilePath.joinedSpelling(dir, name: conditionsFile)
 	let hot = lineOf(conditionsProgram, marker: "let weight")
-	var full = SessionSteps.create(0)
-	full.push(SessionStep.make("break {source.toUpper()}:{hot}", event: Expect.lineStarts("{breakpointEvent("set", owner: "weighed", file: conditionsFile)}\"line\":{hot},")))
-	full.push(stopAt("run", reason: "breakpoint", owner: "weighed", line: hot, file: conditionsFile))
+	var full = ranToBreak("{source.toUpper()}:{hot}", owner: "weighed", file: conditionsFile, line: hot)
 	full.push(SessionStep.make("clear {source}:{hot}", event: Expect.lineStarts("{breakpointEvent("cleared", owner: "weighed", file: conditionsFile)}\"line\":{hot},")))
 	full.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	var conditioned = SessionSteps.create(0)
@@ -1813,11 +1845,12 @@ let workerFrame = 8 as Count
 
 // threadSessions hold `threads` and the `gt` commands, with one processor so the green threads' ids and statuses are the
 // program's own: the workers program lists main running and both workers waiting; a worker's backtrace walks from its switch
-// record to its sleep; a selection's `frame` selects the worker's own frame, whose register local is unavailable, and the
-// selection refuses a step by naming `gt` and is cleared; a hold of a waiting worker keeps its line from the output until it
-// is let go, a second hold answers held, and a running thread, a thread not held and an unknown id are refused; a detach
-// lifts every hold, so the program ends. The preempted spinner's backtrace walks through rt.asyncPreempt into its loop, and a
-// program with no green thread lists none.
+// record to its sleep; a selection reads the copy of the library's sleep inlined into the worker, its parameter a constant,
+// and its `frame` selects the worker's own frame, whose register local is unavailable, and the selection refuses a step by
+// naming `gt` and is cleared; a hold of a waiting worker keeps its line from the output until it is let go, a second hold
+// answers held, and a running thread, a thread not held and an unknown id are refused; a detach lifts every hold, so the
+// program ends. The preempted spinner's backtrace walks through rt.asyncPreempt into its loop, and a program with no green
+// thread lists none.
 function threadSessions(suite Suite, root String) throws sys.Failure
 	var one = suite.clone()
 	one.env.upsert(maxProcsVariable.clone(), value: "1")
@@ -1830,6 +1863,7 @@ function threadSessions(suite Suite, root String) throws sys.Failure
 	listed.push(SessionStep.make("threads", event: wholeLine(["\{\"event\":\"threads\",\"scheduler\":true,\"os\":[", "\"green\":1,\"stopped\":true,\"function\":\"export::main\",\"file\":\"{workersFile}\",\"line\":{mainPrint}\}", "\"green\":[\{\"id\":1,\"status\":\"running\",\"held\":false,\"os\":", "\{\"id\":2,\"status\":\"waiting\",\"held\":false,", "\{\"id\":3,\"status\":\"waiting\",\"held\":false,", "],\"truncated\":false\}"])))
 	listed.push(SessionStep.make("gt-backtrace 2", event: walked2.clone()))
 	listed.push(SessionStep.make("gt 2", event: wholeLine(["\{\"event\":\"gt\",\"result\":\"selected\",\"id\":2\}"])))
+	listed.push(SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"stdlib.system.sleep::sleep\",\"locals\":[\{\"name\":\"milliseconds\",\"type\":\"Milliseconds\",\"kind\":\"IntRanged\",\"display\":\"300\"\}]\}"])))
 	listed.push(frameSelected(workerFrame, owner: "work", file: workersFile, line: lineOf(workersProgram, marker: "sleep(300)")))
 	listed.push(SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::work\",\"locals\":[\{\"name\":\"n\",\"type\":\"Count\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"in-register\"\}", "]\}"])))
 	listed.push(SessionStep.make("backtrace", event: walked2.clone()))

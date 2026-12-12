@@ -45,11 +45,8 @@ export function writeSidecar(p ast.Project, lines CodeLines, out FilePath) throw
 	writeRows(w, p: p, shells: shells, lines: lines, firstFile: firstFile)
 	for s in 0 upto lines.siteCallees.count() 'sites'
 		let call = lines.siteCallAt(s)
-		let field = ir.spanSite(lines.origins, s: call)
-		var parent = mxdbg.MxdbgNoInlineSite
-		if field != ir.ownBody then parent = mxdbg.mxdbgWord(field - 1)
 		let place = SourcePlace.of(p, shells: shells, span: call, origins: lines.origins, firstFile: firstFile)
-		w.addInlineSite(lines.siteCallees.get(s), parent: parent, callFileId: place.file, callLine: place.line, callColumn: place.column, origin: originOf(p, module: try siteModules.get(s) otherwise panic("siteModules: index out of range")))
+		w.addInlineSite(lines.siteCallees.get(s), parent: sidecarSite(ir.spanSite(lines.origins, s: call)), callFileId: place.file, callLine: place.line, callColumn: place.column, origin: originOf(p, module: try siteModules.get(s) otherwise panic("siteModules: index out of range")))
 	end 'sites'
 	writeRanges(w, lines: lines)
 	for word in lines.constWords 'constants'
@@ -76,15 +73,22 @@ function addFiles(mutates w mxdbg.MxdbgWriter, p ast.Project, m Count, files ast
 end 'addFiles'
 
 // writeLocal adds a local of the function added last: indirect where the layout table says a variable of its type holds an
-// address and it has a place, by reference where the caller's place holds it, and the second word of a String as such.
+// address and it has a place, by reference where the caller's place holds it, and the second word of a String as such, in
+// the inline site whose copy of a callee declares it.
 function writeLocal(mutates w mxdbg.MxdbgWriter, types UnitDebugTypes, ids project.CountList, local DebugLocal)
 	var flags = 0 as mxdbg.MxdbgIndex
 	if isPlaced(local.kind) and types.entryAt(local.ty).address then flags = flags or mxdbg.MxdbgLocalFlagIndirect
 	if local.byRef then flags = flags or mxdbg.MxdbgLocalFlagByRef
 	if local.second then flags = flags or mxdbg.MxdbgLocalFlagSecondWord
 	if local.kind == mxdbg.MxdbgLocKind.constant and local.words > 0 then flags = flags or mxdbg.MxdbgLocalFlagConstantWords
-	w.addLocal(local.name, locKind: local.kind, locValue: local.value, typeId: idOf(ids, at: local.ty), scopeStart: mxdbg.mxdbgWord(local.start), scopeEnd: mxdbg.mxdbgWord(local.stop), flags: flags, site: mxdbg.MxdbgNoInlineSite)
+	w.addLocal(local.name, locKind: local.kind, locValue: local.value, typeId: idOf(ids, at: local.ty), scopeStart: mxdbg.mxdbgWord(local.start), scopeEnd: mxdbg.mxdbgWord(local.stop), flags: flags, site: sidecarSite(local.body))
 end 'writeLocal'
+
+// sidecarSite is the description's site, ownBody or s + 1 for its inline site s, as the sidecar names it.
+function sidecarSite(site Count) returns mxdbg.MxdbgIndex
+	if site == ir.ownBody then return mxdbg.MxdbgNoInlineSite
+	return mxdbg.mxdbgWord(site - 1)
+end 'sidecarSite'
 
 // isPlaced is whether a local of the kind is at a place of the stopped program, which may hold the address of its value.
 function isPlaced(kind mxdbg.MxdbgLocKind) returns bool

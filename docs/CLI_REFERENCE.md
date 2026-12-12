@@ -513,9 +513,9 @@ as one stream) since the previous answer of the session, and the program's stand
 position for a line relative to a stop: a line written before a stop may arrive in a later answer, and the answer that reports
 `ended` holds everything that is left.
 
-**Inlined functions.** The debug info records no parameters or locals of a function the build inlined (#434): at a stop inside
-one, `debug_locals` answers the locals of the function it was inlined into, and `debug_eval` of a name of the inlined function answers
-the error the debugger gives for a name it cannot find at that stop.
+**Inlined functions.** The debug info records the parameters and locals of a function the build inlined at each copy of it: at a
+stop inside one, `debug_locals` and `debug_eval` read the inlined function's own, and after `debug_frame` selects the frame of the
+function it was inlined into, that function's.
 
 **Other hosts.** The `debug_*` tools are served on every target. On a host where the debugger does not run, `debug_start` starts
 its child as everywhere, the child exits 1 with the debugger's refusal, `debug: a debug session runs on x64-windows only, and

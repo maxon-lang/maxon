@@ -109,8 +109,8 @@ Every answer of a debug tool, a refusal included, holds the `tool`, the `state` 
   `debug_stop` is not an error: it answers `ended`, the program's remaining output and the debugger's `exitCode`.
 - Over stdio a session lasts until `debug_stop`, a new `debug_start` or the end of the server. Over HTTP it also ends on `DELETE`
   and when its client expires, which an open debug session does not prevent.
-- At a stop inside a function the build inlined, `debug_locals` answers the locals of the function it was inlined into: the debug info
-  holds none of the inlined function's own (#434).
+- At a stop inside a function the build inlined, `debug_locals` and `debug_eval` read the inlined function's own parameters and
+  locals, which the debug info records at each copy of it; `debug_frame` selects the function it was inlined into to read that one's.
 
 ## Which compiler answers
 
