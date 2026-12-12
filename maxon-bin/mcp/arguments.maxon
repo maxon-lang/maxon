@@ -136,10 +136,22 @@ function valueProblem(argument Argument, doc JsonDoc, value JsonNodeId) returns 
 		fractionalSeconds gives kind == JsonKind.jsonNumber and isStopTimeout(doc.get(value).numberValue)
 		lineCount gives kind == JsonKind.jsonNumber and isLineCount(doc.get(value).numberValue)
 		threadId gives kind == JsonKind.jsonNumber and isThreadId(doc.get(value).numberValue)
+		environment gives kind == JsonKind.jsonObject and isTextObject(doc, object: value)
+		workerCount gives kind == JsonKind.jsonNumber and isWorkerCount(doc.get(value).numberValue)
 	end 'kind'
+	if fits and argument.kind == ArgumentKind.environment then return environmentProblem(argument, doc: doc, object: value)
 	if fits then return Option.none
 	return Option.some("'{argument.name}' is not {kindPhrase(argument.kind)}")
 end 'valueProblem'
+
+// environmentProblem is why the variables an object names cannot be set for the program, by the first name the debugger refuses.
+function environmentProblem(argument Argument, doc JsonDoc, object JsonNodeId) returns Option with String
+	for name in doc.get(object).keys 'names'
+		let refusal = debugger.additionRefusal(name, value: textOf(doc, given: object, name: name))
+		if refusal.isSome() then return Option.some("'{argument.name}': {refusal.unwrap()}")
+	end 'names'
+	return Option.none
+end 'environmentProblem'
 
 function kindPhrase(kind ArgumentKind) returns String
 	return match kind 'kind'
@@ -150,8 +162,22 @@ function kindPhrase(kind ArgumentKind) returns String
 		fractionalSeconds gives "a number of seconds, {FewestStopTimeoutSeconds}-{MostStopTimeoutSeconds}"
 		lineCount gives "a whole number of lines, 1-{debugger.traceLinesKept}"
 		threadId gives "a green thread's id, a whole number from 1"
+		environment gives "an object whose values are text"
+		workerCount gives "a whole number of processors, {debugger.fewestWorkers}-{debugger.mostWorkers}"
 	end 'kind'
 end 'kindPhrase'
+
+function isTextObject(doc JsonDoc, object JsonNodeId) returns bool
+	for name in doc.get(object).keys 'names'
+		let member = try doc.getChild(object, key: name) otherwise panic("isTextObject: a key of the object names no member")
+		if doc.get(member).kind != JsonKind.jsonString then return false
+	end 'names'
+	return true
+end 'isTextObject'
+
+function isWorkerCount(value JsonFloat) returns bool
+	return value == trunc(value) and value >= debugger.fewestWorkers as JsonFloat and value <= debugger.mostWorkers as JsonFloat
+end 'isWorkerCount'
 
 function isTextList(doc JsonDoc, list JsonNodeId) returns bool
 	let count = try doc.arrayLength(list) otherwise panic("isTextList: an array has a length")

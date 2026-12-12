@@ -18,7 +18,7 @@ let millisPerSecond = 1000 as Count
 
 // debugCommand runs `debug --symbolize <exe> <offset>...`, `debug --dump-info <exe> [section]...`, `debug --complete=<partial
 // line> <exe>` or a session: a batch,
-// `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] [--trace] <exe> [-- <program args>...]`, or a conversation,
+// `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] [--trace] [--env=NAME=VALUE]... [--cwd=<dir>] <exe> [-- <program args>...]`, or a conversation,
 // the same without --batch and --commands, whose commands are read from standard input.
 function debugCommand(args StringArray) returns ExitCode
 	if args.count() >= 2 and args.get(1) == commandline.batchFlag then return debugSession(args, from: 2, batch: true)
@@ -67,13 +67,13 @@ function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 	var budgetMs = debugger.defaultStopTimeoutMs
 	var traced = false
 	var exe = ""
-	var programArgs = StringArray.create(0)
+	var program = debugger.ProgramLaunch.make("", arguments: StringArray.create(0))
 	var i = from
 	while i < args.count() 'options'
 		let a = args.get(i).clone()
 		if a == commandline.programArgumentsMark 'rest'
 			for k in sumCounts(i, b: 1) upto args.count() 'program'
-				programArgs.push(args.get(k).clone())
+				program.arguments.push(args.get(k).clone())
 			end 'program'
 			i = args.count()
 			continue 'options'
@@ -86,7 +86,14 @@ function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 				some(ms) then budgetMs = ms
 				none then return refuseOption(a)
 			end 'seconds'
-		end 'timeout' else if a == commandline.traceSessionFlag 'trace'
+		end 'timeout' else if hasPrefix(a, prefix: commandline.envPrefix) 'env'
+			let refusal = program.assign(a.sliceBytes(commandline.envPrefix.byteLength(), endPos: a.byteLength()))
+			if refusal.isSome() then return refuseLaunchOption(a, reason: refusal.unwrap())
+		end 'env' else if hasPrefix(a, prefix: commandline.cwdPrefix) 'cwd'
+			let directory = a.sliceBytes(commandline.cwdPrefix.byteLength(), endPos: a.byteLength()).clone()
+			if not isDirectory(directory) then return refuseLaunchOption(a, reason: "it is not a directory")
+			program.workingDirectory = Option.some(directory)
+		end 'cwd' else if a == commandline.traceSessionFlag 'trace'
 			traced = true
 		end 'trace' else if exe == "" 'exe'
 			exe = a
@@ -104,6 +111,12 @@ function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 		printError(testFile.unwrap())
 		return debugFailureExit
 	end 'testFile'
+	let launched = absolutePath(exe)
+	if not launched.isSome() 'path'
+		printError("debug: '{exe}' is not a path\n")
+		return debugFailureExit
+	end 'path'
+	program.executable = launched.unwrap()
 	var front = debugger.FrontEnd.conversation()
 	if batch and commands == debugger.commandsFromInput 'fromInput'
 		front = debugger.FrontEnd.batch(Option.none)
@@ -121,7 +134,7 @@ function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 		return debugFailureExit
 	end 'host'
 	return match consumes loadSidecar(exe) 'loaded'
-		read(reader) gives debugger.runSession(exe, reader: reader, arguments: programArgs, budgetMs: budgetMs, traced: traced, front: front)
+		read(reader) gives debugger.runSession(program, reader: reader, budgetMs: budgetMs, traced: traced, front: front)
 		refused(reason) gives refuseDebug(exe, reason: reason)
 	end 'loaded'
 end 'debugSession'
@@ -130,6 +143,23 @@ function refuseOption(option String) returns ExitCode
 	printError("debug: '{option}' is not an option of a session, or is not a number of seconds from 0.001\n")
 	return debugFailureExit
 end 'refuseOption'
+
+// refuseLaunchOption names the option that describes how the program starts, and what makes it unusable.
+function refuseLaunchOption(option String, reason String) returns ExitCode
+	printError("debug: {option}: {reason}\n")
+	return debugFailureExit
+end 'refuseLaunchOption'
+
+function isDirectory(path String) returns bool
+	return Directory.isDirectory(try FilePath.from(path) otherwise return false)
+end 'isDirectory'
+
+// absolutePath is the path taken against the debugger's own working directory, none for a spelling that is no path: the
+// program starts in its own, which a relative executable would otherwise be read against.
+function absolutePath(spelled String) returns Option with String
+	let path = try FilePath.from(spelled) otherwise return Option.none
+	return Option.some(path.resolve(Directory.currentPath()).toString())
+end 'absolutePath'
 
 let decimalPoint = 46 as Byte
 

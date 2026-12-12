@@ -1,0 +1,75 @@
+let EnvironmentCaseDirName = "mcp-debug-environment"
+
+let ProbeVariable = "MAXON_MCP_PROBE"
+
+let WorkerVariable = "MAXON_MAX_PROCS"
+
+// ProbeValue holds spaces and an `=`, which the command line the server writes must carry whole.
+let ProbeValue = "a=b c"
+
+let AskedWorkers = "2"
+
+let OverriddenWorkers = "3"
+
+let NoStreamVariable = "MAXON_DEBUGSTREAM"
+
+// ProbeSource writes the variable the case sets and the worker count the runtime ended up with.
+let ProbeSource = "function main() returns ExitCode\n\tlet probe = try Process.environmentVariable(\"MAXON_MCP_PROBE\") otherwise \"unset\"\n\tprint(\"probe=\{probe\}\\n\")\n\tprint(\"workers=\{Scheduler.processorCount()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// unbuilt names an executable no case builds: a refusal of the arguments comes before the executable is read.
+function unbuilt() returns FilePath
+	return harness.testScratchDir().join("{EnvironmentCaseDirName}-unbuilt")
+end 'unbuilt'
+
+// startOf is the answer to a debug_start of the unbuilt executable with one more argument.
+function startOf(mutates session McpSession, id RequestId, member String) returns JsonDoc
+	return session.call(id, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(unbuilt()), member.clone()]))
+end 'startOf'
+
+// expectRefusedBy holds an answer to be a refusal that names the argument and ran no child.
+function expectRefusedBy(answer JsonDoc, argument String, what String) throws TestFailure
+	try Expect.isTrue(toolCallIsError(answer), message: "{what} was answered as a success: {toolCallText(answer)}")
+	try Expect.contains(toolRefusal(answer), needle: argument, message: "the refusal of {what} must name '{argument}'; it said: {toolRefusal(answer)}")
+	try Expect.isFalse(structuredHas(answer, key: ExitCodeKey), message: "the refused {what} ran a child: {toolCallText(answer)}")
+end 'expectRefusedBy'
+
+test 'debug_start sets the variables env names and the worker count maxProcs asks for in the program alone'
+	let executable = debuggeeIn(EnvironmentCaseDirName, source: ProbeSource)
+	var session = McpSession.start()
+	session.handshake()
+	let variables = [variableMember(ProbeVariable, value: ProbeValue), variableMember(WorkerVariable, value: OverriddenWorkers)]
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds), environmentMember(variables), maxProcsMember(AskedWorkers)]))
+	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(EnvironmentCaseDirName)])) then return
+	let ran = session.call(3, tool: DebugContinueTool)
+	_ = session.call(4, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(EnvironmentCaseDirName))
+	let lines = debugOutputLines(ran)
+	try Expect.isTrue(lines.contains("probe={ProbeValue}"), message: "the program must see the variable `env` names, whole: {toolCallText(ran)}")
+	try Expect.isTrue(lines.contains("workers={AskedWorkers}"), message: "`maxProcs` must give the program that many workers, over an `env` entry for {WorkerVariable}: {toolCallText(ran)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_start sets the variables env names and the worker count maxProcs asks for in the program alone'
+
+test 'debug_start refuses an env or a maxProcs the program cannot be given, by the argument'
+	var session = McpSession.start()
+	session.handshake()
+	let emptyName = startOf(session, id: 2, member: environmentMember([variableMember("", value: "v")]))
+	let equalsInName = startOf(session, id: 3, member: environmentMember([variableMember("A=B", value: "v")]))
+	let debugStream = startOf(session, id: 4, member: environmentMember([variableMember(NoStreamVariable.toLower(), value: "v")]))
+	let notText = startOf(session, id: 5, member: environmentMember(["\"A\":1"]))
+	let notObject = startOf(session, id: 6, member: "\"{EnvironmentArgument}\":[\"A=1\"]")
+	let noWorkers = startOf(session, id: 7, member: maxProcsMember("0"))
+	let tooMany = startOf(session, id: 8, member: maxProcsMember("2147483648"))
+	let fractional = startOf(session, id: 9, member: maxProcsMember("1.5"))
+	let code = session.close()
+	try expectRefusedBy(emptyName, argument: EnvironmentArgument, what: "an env variable with an empty name")
+	try expectRefusedBy(equalsInName, argument: EnvironmentArgument, what: "an env variable whose name has an `=`")
+	try expectRefusedBy(debugStream, argument: EnvironmentArgument, what: "an env variable that names {NoStreamVariable}")
+	try Expect.contains(toolRefusal(equalsInName), needle: "A=B", message: "the refusal must name the variable: {toolRefusal(equalsInName)}")
+	try expectRefusedBy(notText, argument: EnvironmentArgument, what: "an env value that is not text")
+	try expectRefusedBy(notObject, argument: EnvironmentArgument, what: "an env that is not an object")
+	try expectRefusedBy(noWorkers, argument: MaxProcsArgument, what: "a maxProcs of 0")
+	try expectRefusedBy(tooMany, argument: MaxProcsArgument, what: "a maxProcs past the runtime's worker range")
+	try expectRefusedBy(fractional, argument: MaxProcsArgument, what: "a fractional maxProcs")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_start refuses an env or a maxProcs the program cannot be given, by the argument'

@@ -1,0 +1,84 @@
+// How the debugger starts the program it debugs: the executable and its arguments, the variables a front end adds to the
+// debugger's own environment, and the directory it starts in. Every front end builds one ProgramLaunch, and the host's
+// launch reads nothing else, so what a program inherits is decided here and nowhere else.
+
+// fewestWorkers and mostWorkers bound the worker counts the runtime honours for MAXON_MAX_PROCS, which it ignores outside
+// them. Every front end asks isRequestedWorkers before it builds an assignment, and states the bounds from these two.
+export let fewestWorkers = 1 as Count
+
+export let mostWorkers = i32.max as Count
+
+let nameSeparator = 61 as Byte
+
+let nulByte = 0 as Byte
+
+// EnvironmentAddition is a variable set for the program on top of the environment it inherits.
+export type EnvironmentAddition
+	export var name as String
+	export var value as String
+
+	static function make(consumes name String, consumes value String) returns EnvironmentAddition
+		return EnvironmentAddition{name: name, value: value}
+	end 'make'
+end 'EnvironmentAddition'
+
+export typealias EnvironmentAdditions = Array with EnvironmentAddition
+
+export type ProgramLaunch
+	export var executable as String
+	export var arguments as StringArray
+	export var additions as EnvironmentAdditions
+	// workingDirectory is where the program starts, the debugger's own where none.
+	export var workingDirectory as Option with String
+
+	export static function make(consumes executable String, consumes arguments StringArray) returns ProgramLaunch
+		return ProgramLaunch{executable: executable, arguments: arguments, additions: EnvironmentAdditions.create(0), workingDirectory: Option.none}
+	end 'make'
+
+	// assign adds the variable that the spelling NAME=VALUE sets, the value being everything after the first `=`, and gives
+	// why it cannot where it names none.
+	export function assign(mutates self, spelling String) returns Option with String
+		let split = lengthBefore(spelling, byte: nameSeparator)
+		if split == spelling.byteLength() then return Option.some("it has no '=': spell a variable NAME=VALUE")
+		let name = spelling.sliceBytes(0, endPos: split).clone()
+		let value = spelling.sliceBytes(table.successor(split), endPos: spelling.byteLength()).clone()
+		let refusal = additionRefusal(name, value: value)
+		if refusal.isSome() then return refusal
+		additions.push(EnvironmentAddition.make(name, value: value))
+		return Option.none
+	end 'assign'
+end 'ProgramLaunch'
+
+// additionRefusal is why a variable cannot be set for the program, or none where it can: the name is what the system keys the
+// environment by, and the debug stream's is the debugger's own.
+export function additionRefusal(name String, value String) returns Option with String
+	if name == "" then return Option.some("an environment variable's name is empty")
+	if lengthBefore(name, byte: nameSeparator) != name.byteLength() then return Option.some("the environment variable name '{name}' has a '=' in it")
+	if lengthBefore(name, byte: nulByte) != name.byteLength() or lengthBefore(value, byte: nulByte) != value.byteLength() then return Option.some("the environment variable '{name}' has a NUL byte in its name or value")
+	if name.toLower() == debugStreamVariable.toLower() then return Option.some("the environment variable '{name}' is set by the debugger itself, for a session that traces")
+	return Option.none
+end 'additionRefusal'
+
+export function isRequestedWorkers(count Count) returns bool
+	return count >= fewestWorkers and count <= mostWorkers
+end 'isRequestedWorkers'
+
+// maxProcsAddition is the assignment, NAME=VALUE, that gives the program's runtime that many workers: a count the
+// runtime would ignore is a defect of the caller, which checked isRequestedWorkers.
+export function maxProcsAddition(count Count) returns String
+	if not isRequestedWorkers(count) then panic("maxProcsAddition: {count} workers is a count the runtime ignores")
+	return "{ir.maxProcsVariable}={count}"
+end 'maxProcsAddition'
+
+// environmentOf is the environment the program starts with: the debugger's own, the launch's additions, and, where the
+// session traces, the segment the program writes its debug stream to. It is the one place the additions meet the debug
+// stream's variable, which an addition may not name.
+export function environmentOf(launch ProgramLaunch, traceSegment Option with String) returns Environment
+	if launch.additions.count() == 0 and not traceSegment.isSome() then return Environment.inherit
+	var variables = EnvMap.create()
+	for addition in launch.additions 'additions'
+		variables.upsert(addition.name.clone(), value: addition.value.clone())
+	end 'additions'
+	if traceSegment.isSome() then variables.upsert(debugStreamVariable, value: traceSegment.clone().unwrap())
+	return Environment.inheritUpdating(variables)
+end 'environmentOf'

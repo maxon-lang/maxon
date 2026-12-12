@@ -546,10 +546,6 @@ end 'isCorpusProgram'
 // hundreds.
 let behaviourRuns = 2 as Count
 
-// The environment variable the runtime reads its worker count from, which a failure of a program that schedules
-// behaviours names.
-let workerCountVariable = "MAXON_MAX_PROCS"
-
 // CorpusOptions are how a run of the corpus goes. A run with behavioursOnly runs only the programs that schedule
 // behaviours, and only natively: it is the run under another worker count, which the environment of the runner sets for
 // every executable it starts, after a full run has held the programs to the interpreter, which the count does not reach.
@@ -1232,7 +1228,7 @@ end 'runNativeRuns'
 // result: the result itself for the one run of a program under no count, and else what names the run and the count.
 function failedRun(consumes result TestResult, number Count, runs Count, workers Count) returns TestResult
 	if runs == 1 and workers == 0 then return result
-	let count = "{workerCountVariable}={workers}" if workers > 0 else workerCountText()
+	let count = "{ir.maxProcsVariable}={workers}" if workers > 0 else workerCountText()
 	return TestResult.failed("run {number} of {runs}, {count}: {result.detail}")
 end 'failedRun'
 
@@ -1243,8 +1239,8 @@ end 'elapsedSince'
 
 // workerCountText says what worker count the executables the runner starts run with.
 function workerCountText() returns String
-	let count = try Process.environmentVariable(workerCountVariable) otherwise return "{workerCountVariable} unset"
-	return "{workerCountVariable}={count}"
+	let count = try Process.environmentVariable(ir.maxProcsVariable) otherwise return "{ir.maxProcsVariable} unset"
+	return "{ir.maxProcsVariable}={count}"
 end 'workerCountText'
 
 // runInterpreted runs a program under the tracking interpreter, which must give what the program expects and break no rule of
@@ -1352,7 +1348,7 @@ end 'streamsNote'
 function timedOutReport(deadlineMs Count, environment StringArray, survivors String, stdout String, stderr String) returns String
 	var workers = workerCountText()
 	for assignment in environment 'each'
-		if hasPrefix(assignment, prefix: "{workerCountVariable}=") then workers = assignment.clone()
+		if hasPrefix(assignment, prefix: "{ir.maxProcsVariable}=") then workers = assignment.clone()
 	end 'each'
 	return "timed out: the program ran past its deadline of {deadlineMs} ms and its process tree was ended{survivors}; the machine has {Scheduler.machineCpuCount()} processors and the runner counts {runWorkers()} available to it, {workers}{streamsNote(stdout, stderr: stderr)}"
 end 'timedOutReport'
@@ -1462,7 +1458,7 @@ end 'startDirectory'
 // of the directive is not enforced.
 function runNative(exe String, expect Expectation, runner TargetRunner, workers Count, envRunner String) returns TestResult
 	var environment = StringArray.create(0)
-	if workers > 0 then environment.push("{workerCountVariable}={workers}")
+	if workers > 0 then environment.push("{ir.maxProcsVariable}={workers}")
 	match consumes runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: environment, envRunner: envRunner, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs) 'run'
 		ran(out) then return checkProgramOutput(out, exe: exe, expect: expect)
 		cannotStart(reason) then return TestResult.failed("cannot run {exe}: {reason}")

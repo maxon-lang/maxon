@@ -567,6 +567,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try batchEvents(suite, session: FilePath.joinedSpelling(root, name: "holdings-x64-windows.exe"), steps: holdingsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "holdings.maxon"))))
 			try batchEvents(suite, session: FilePath.joinedSpelling(root, name: "params-x64-windows.exe"), steps: paramsSteps())
 			try outputSessions(suite, root: root)
+			try launchSessions(suite, root: root)
 			try steppedSession(suite, root: root)
 			try downSessions(suite, root: root)
 			try leafSessions(suite, root: root)
@@ -1128,13 +1129,53 @@ function outputSessions(suite Suite, root String) throws sys.Failure
 		if events.count() == 0 then throw Difference.make("the last line of {session}", expected: endedReady, actual: "no line").failure(out.standardOutput)
 		let last = events.get(events.count() - 1)
 		if last != endedReady then throw Difference.make("the last line of {session}", expected: endedReady, actual: last).failure(out.standardOutput)
-		var said = StringArray.create(0)
-		for event in events 'events'
-			if event.startsWith(outputEventPrefix) then said.push(event.clone())
-		end 'events'
+		let said = outputEventsOf(events)
 		if said.joined(separator: "\n") != expected.joined(separator: "\n") then throw Difference.make("the output events of {session}, in order", expected: shownLines(expected), actual: shownLines(said)).failure(out.standardOutput)
 	end 'sessions'
 end 'outputSessions'
+
+// outputEventsOf are the output events among the lines of a session's standard output, in order.
+function outputEventsOf(events StringArray) returns StringArray
+	var said = StringArray.create(0)
+	for event in events 'events'
+		if event.startsWith(outputEventPrefix) then said.push(event.clone())
+	end 'events'
+	return said
+end 'outputEventsOf'
+
+// launchProgram says whether the variable the launch sessions set is in its environment and whether the file marker.txt is in
+// its working directory.
+let launchProgram = "function main() returns ExitCode\n\tlet value = try Process.environmentVariable(\"MAXON_SUITE_VARIABLE\") otherwise \"unset\"\n\tprint(\"variable \{value\}\\n\")\n\tlet marker = try FilePath.from(\"marker.txt\") otherwise return 2\n\tprint(\"marker \{File.exists(marker)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let launchVariable = "MAXON_SUITE_VARIABLE"
+
+let launchHome = "launch-home"
+
+// launchSessions run the launch program under the batch from the scratch directory, given by a name relative to it, with the
+// options that describe its launch: a variable set twice takes its later value, and a working directory named relative to the
+// debugger's own holds marker.txt, which the debugger's own does not.
+function launchSessions(suite Suite, root String) throws sys.Failure
+	_ = try debugBuilt(suite, root: root, name: "launch", source: launchProgram)
+	let home = FilePath.joinedSpelling(root, name: launchHome)
+	try sys.makeDirectories(home)
+	try sys.writeText(FilePath.joinedSpelling(home, name: "marker.txt"), text: "here")
+	try launchRan(suite, root: root, flags: ["--env={launchVariable}=first", "--env={launchVariable}=from=the debugger", "--cwd={launchHome}"], said: ["variable from=the debugger", "marker true"])
+	try launchRan(suite, root: root, flags: StringArray.create(0), said: ["variable unset", "marker false"])
+end 'launchSessions'
+
+function launchRan(suite Suite, root String, flags Array with String, said Array with String) throws sys.Failure
+	var args = debugArgs(["--batch", "--commands=continue"])
+	for flag in flags 'flags'
+		args.push(flag.clone())
+	end 'flags'
+	args.push("launch.exe")
+	let out = try sys.ran(root, env: suite.env, name: try sys.absolute(suite.compiler), args: args)
+	let session = "the batch session of the launch program from {root} with {flags.joined(separator: " ")}"
+	if not out.succeeded then throw sys.fail("debug info: {session} fails ({out.ending}): {out.output}")
+	let expected = outputEvents(lines(said))
+	let heard = outputEventsOf(outputLines(out.standardOutput))
+	if heard.joined(separator: "\n") != expected.joined(separator: "\n") then throw Difference.make("the output events of {session}", expected: shownLines(expected), actual: shownLines(heard)).failure(out.standardOutput)
+end 'launchRan'
 
 // debugBuilt writes source as the program name under root and builds it with debug info, and is its executable.
 function debugBuilt(suite Suite, root String, name String, source String, flags StringArray = StringArray.create(0)) returns String throws sys.Failure
@@ -1798,11 +1839,27 @@ function refusals(suite Suite, root String) throws sys.Failure
 	buildArgs.push("--output={FilePath.joinedSpelling(root, name: "tests.exe")}")
 	let built = try sys.ran("", env: suite.env, name: suite.compiler, args: buildArgs)
 	if built.succeeded or not built.output.contains("is a file of tests, not a program") then throw sys.fail("debug info: build of a file of tests is not refused by name: {built.output}")
+	try launchRefusals(suite, root: root)
 	if suite.host.windows() then return
 	let session = try debugRan(suite, rest: ["--batch", "--commands=help", FilePath.joinedSpelling(root, name: "locals-{suite.host.target}.exe")], input: "")
 	let refusal = "debug: a debug session runs on x64-windows only, and this compiler runs on {suite.host.target}"
 	if session.succeeded or not session.output.contains(refusal) then throw sys.fail("debug info: a batch session on {suite.host.target} is not refused by name: {session.output}")
 end 'refusals'
+
+// launchRefusals holds the options that describe the program's launch to their refusals, by name and before any sidecar is read: a
+// variable with no `=` or no name, the debug stream's own, and a working directory that is none.
+function launchRefusals(suite Suite, root String) throws sys.Failure
+	let missing = FilePath.joinedSpelling(root, name: "no-such-directory")
+	try launchRefused(suite, root: root, option: "--env=NOEQUALS", said: "debug: --env=NOEQUALS: it has no '='")
+	try launchRefused(suite, root: root, option: "--env==value", said: "debug: --env==value: an environment variable's name is empty")
+	try launchRefused(suite, root: root, option: "--env=MAXON_DEBUGSTREAM=x", said: "debug: --env=MAXON_DEBUGSTREAM=x: the environment variable 'MAXON_DEBUGSTREAM' is set by the debugger itself")
+	try launchRefused(suite, root: root, option: "--cwd={missing}", said: "debug: --cwd={missing}: it is not a directory")
+end 'launchRefusals'
+
+function launchRefused(suite Suite, root String, option String, said String) throws sys.Failure
+	let out = try debugRan(suite, rest: ["--batch", "--commands=help", option.clone(), FilePath.joinedSpelling(root, name: "locals-x64-windows.exe")], input: "")
+	if out.succeeded or not out.output.contains(said) then throw sys.fail("debug info: {option} is not refused by name ({said}): {out.output}")
+end 'launchRefused'
 
 // FaultRunner is the command that runs the overflowing program built for a target on the host, or why the host cannot run it.
 type FaultRunner

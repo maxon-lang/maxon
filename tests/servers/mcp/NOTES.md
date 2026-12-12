@@ -97,7 +97,7 @@ wait outlasts the case (`holdSession`):
   `not-traced` of a session started without `trace`, and the refusal of a traced start of a program built without
   `--debugstream` before its launch, which on a host that runs no session is the host's refusal.
 - `debug-threads-and-debug-gt-act-on-green-threads` has no old counterpart: the old cases did not ask `debug_threads` or
-  `debug_gt`. The program runs on one processor (`MAXON_MAX_PROCS=1` in the server's environment), so at main's print its two
+  `debug_gt`. The program runs on one processor (`debug_start`'s `maxProcs: 1`), so at main's print its two
   coroutines wait in their sleeps; the case tells them apart by their backtraces, not by their ids. A held coroutine never runs,
   so its line coming after the stop that the other one's end lets main reach is deterministic. Its second test holds a program
   that starts no scheduler to `scheduler:false` and the refusal `no-scheduler`.

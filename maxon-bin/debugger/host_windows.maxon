@@ -107,17 +107,25 @@ export type WindowsHost implements ProgramMemory
 	// The debug stream of a session started with --trace, drained where the output is pumped; empty for one started without.
 	var trace as TraceCell
 
-	// launch starts the executable with the arguments as the debugger's traced child, with the debug stream on where a ring
-	// is given, and takes the events up to its creation.
-	export static function launch(executable String, arguments StringArray, output ProgramOutput, consumes ring Option with TraceRing) returns HostLaunch
-		let path = try FilePath.from(executable) otherwise return HostLaunch.refused("'{executable}' is not a path")
+	// launch starts the launch's executable as the debugger's traced child, in its environment and working directory, with the
+	// debug stream on where a ring is given, and takes the events up to its creation.
+	export static function launch(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing) returns HostLaunch
+		let path = try FilePath.from(program.executable) otherwise return HostLaunch.refused("'{program.executable}' is not a path")
+		var directory = WorkingDirectory.inherit
+		if program.workingDirectory.isSome() 'directory'
+			let named = program.workingDirectory.clone().unwrap()
+			directory = WorkingDirectory.at(try FilePath.from(named) otherwise return HostLaunch.refused("'{named}' is not a path"))
+		end 'directory'
 		var trace = TraceCell.create("the session's debug stream")
 		match consumes ring 'ring'
 			some(r) then trace.fill(r)
 			none then break
 		end 'ring'
-		let environment = streamEnvironment(trace.held().name) if trace.isFull() else Environment.inherit
-		var child = try StreamingSubprocess.spawnTraceable(MxExecutable.path(path), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: environment, traced: true, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
+		var segment as Option with String
+		segment = Option.none
+		if trace.isFull() then segment = Option.some(trace.held().name.clone())
+		let environment = environmentOf(program, traceSegment: segment)
+		var child = try StreamingSubprocess.spawnTraceable(MxExecutable.path(path), arguments: program.arguments, workingDirectory: directory, environment: environment, traced: true, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
 			return HostLaunch.refused("the program cannot be started: {e.name}")
 		end 'spawn'
 		let id = try child.processId() otherwise panic("debugger: a child just spawned has no process id")

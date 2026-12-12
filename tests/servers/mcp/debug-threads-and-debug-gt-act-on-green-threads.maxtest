@@ -8,7 +8,9 @@ let GreenSource = "function first() returns Count\n\tsleep(300)\n\tprint(\"first
 
 let ProgramExitCode = 3
 
-let MaxProcsVariable = "MAXON_MAX_PROCS"
+// OneProcessor is the `maxProcs` that runs the program on one processor, so its coroutines are each the waiting thread its
+// source makes it at main's print.
+let OneProcessor = "1"
 
 let ThreadsEvent = "threads"
 
@@ -122,19 +124,13 @@ function schedulerOf(doc JsonDoc, event JsonNodeId) returns bool
 	return try doc.getBool(event, key: SchedulerKey) otherwise panic("a threads event has no `{SchedulerKey}`: {Json.stringify(doc)}")
 end 'schedulerOf'
 
-// oneProcessor runs the server, its debugger and the program on one processor, so the program's coroutines are each the
-// waiting thread its source makes it at main's print.
-function oneProcessor() returns Environment
-	return Environment.inheritUpdating([MaxProcsVariable: "1"])
-end 'oneProcessor'
-
 test 'debug_threads lists the green threads by id, and debug_gt walks, selects, holds and lets go of one'
 	let executable = debuggeeIn(GreenCaseDirName, source: GreenSource)
 	let mainPrint = lineStartingWith(GreenSource, text: "print(\"main")
 	let secondAwaited = lineStartingWith(GreenSource, text: "let x = await a")
-	var session = McpSession.start(environment: oneProcessor())
+	var session = McpSession.start()
 	session.handshake()
-	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds), maxProcsMember(OneProcessor)]))
 	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(GreenCaseDirName)])) then return
 	_ = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(lineTarget(mainPrint)))
 	let stopped = session.call(4, tool: DebugContinueTool)

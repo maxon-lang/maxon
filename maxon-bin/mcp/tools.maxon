@@ -44,6 +44,10 @@ let ExpressionArgument = "expression"
 
 let TraceArgument = "trace"
 
+let EnvironmentArgument = "env"
+
+let MaxProcsArgument = "maxProcs"
+
 let LinesArgument = "lines"
 
 let ActionArgument = "action"
@@ -119,6 +123,8 @@ enum ArgumentKind
 	fractionalSeconds
 	lineCount
 	threadId
+	environment
+	workerCount
 
 	// schemaType is the JSON Schema type that says what the value is.
 	function schemaType() returns String
@@ -126,9 +132,11 @@ enum ArgumentKind
 			text gives "string"
 			flag gives "boolean"
 			textList gives "array"
+			environment gives "object"
 			seconds or
 			lineCount or
-			threadId gives "integer"
+			threadId or
+			workerCount gives "integer"
 			fractionalSeconds gives "number"
 		end 'kind'
 	end 'schemaType'
@@ -197,7 +205,7 @@ export function toolRoster() returns Tools
 	tools.push(Tool.make(ToolKind.child(ChildCommand.breakingChanges), name: "breaking_changes", description: "List the breaking changes, each with its fix, since the compiler release that last built a project, as `maxon build` reports them, with `maxon breaking-changes --json`, answering its document as `report`. Writes nothing.", arguments: [text(PathArgument, description: "The project directory, or a file in it, whose record of the compiler release that last built it is read; the working directory of the server when absent."), text(SinceArgument, description: "A release, X.Y.Z, to list the changes since instead of the release the project's record holds (`--since=<release>`); no project is needed.")]))
 	// The debug tools share the client's one `maxon debug --batch --commands=-` child, which each call but debug_start sends
 	// one command.
-	tools.push(Tool.make(ToolKind.debug(DebugTool.start), name: DebugStartToolName, description: "Start the client's debug session: build `path` or `source` with debug info, or take an `executable` built with it, and launch it parked before its first line. A session already open is ended first, and its last output leads this answer's `output`.", arguments: [text(ExecutableArgument, description: "An executable built without `--no-debug-info`, whose `.mxdbg` sidecar lies beside it."), text(PathArgument, description: "Source file or project directory to build with debug info and debug."), text(SourceArgument, description: "Inline Maxon source to build with debug info and debug."), textList(ArgumentsArgument, description: "The program's command line, each argument passed untouched."), Argument.make(StopTimeoutArgument, kind: ArgumentKind.fractionalSeconds, description: "Seconds the debugger waits for the program to stop (default {secondsText(debugger.defaultStopTimeoutMs as JsonInt)}, {FewestStopTimeoutSeconds}-{MostStopTimeoutSeconds}).", required: false), flag(TraceArgument, description: "Run the program with the debug stream on (`--trace`), which `debug_trace` answers from: the program must be built with `--debugstream`, so this takes an `executable`.")]))
+	tools.push(Tool.make(ToolKind.debug(DebugTool.start), name: DebugStartToolName, description: "Start the client's debug session: build `path` or `source` with debug info, or take an `executable` built with it, and launch it parked before its first line. A session already open is ended first, and its last output leads this answer's `output`.", arguments: [text(ExecutableArgument, description: "An executable built without `--no-debug-info`, whose `.mxdbg` sidecar lies beside it."), text(PathArgument, description: "Source file or project directory to build with debug info and debug."), text(SourceArgument, description: "Inline Maxon source to build with debug info and debug."), textList(ArgumentsArgument, description: "The program's command line, each argument passed untouched."), Argument.make(StopTimeoutArgument, kind: ArgumentKind.fractionalSeconds, description: "Seconds the debugger waits for the program to stop (default {secondsText(debugger.defaultStopTimeoutMs as JsonInt)}, {FewestStopTimeoutSeconds}-{MostStopTimeoutSeconds}).", required: false), flag(TraceArgument, description: "Run the program with the debug stream on (`--trace`), which `debug_trace` answers from: the program must be built with `--debugstream`, so this takes an `executable`."), Argument.make(EnvironmentArgument, kind: ArgumentKind.environment, description: "Variables the program starts with besides those the debugger inherits (`--env=NAME=VALUE` each): an object whose values are text. A name that is empty or holds `=` or a NUL byte is refused, and so is `MAXON_DEBUGSTREAM`, which the debugger sets itself for a session that traces.", required: false), Argument.make(MaxProcsArgument, kind: ArgumentKind.workerCount, description: "How many processors the program's runtime runs green threads on, which sets `MAXON_MAX_PROCS` for the program alone and wins over an `env` entry that names it ({debugger.fewestWorkers}-{debugger.mostWorkers}).", required: false)]))
 	tools.push(Tool.make(ToolKind.debug(DebugTool.breakAt), name: "debug_break", description: "Set a breakpoint: `break <target>`, or `break <target> if <condition>`.", arguments: [text(TargetArgument, description: "Where to stop: `file.maxon:LINE`, a bare `LINE` of main's file, a function's name, or `*0x<offset>`.", required: true), text(ConditionArgument, description: "Stop only where this holds, judged at each hit and checked against the types when the breakpoint is set: {debugger.conditionShapeText()}. A hit where its value cannot be read stops, and its `stop` event says `\"condition\":\"unreadable\"`.")]))
 	tools.push(Tool.make(ToolKind.debug(DebugTool.clearAt), name: "debug_clear", description: "Clear a breakpoint: `clear <target>`.", arguments: [text(TargetArgument, description: "The target the breakpoint was set at.", required: true)]))
 	tools.push(Tool.make(ToolKind.debug(DebugTool.resume), name: "debug_continue", description: "Run the program until its next stop or its end: `continue`.", arguments: Arguments.create(0)))
@@ -247,11 +255,13 @@ function propertySchema(argument Argument, mutates doc JsonDoc) returns JsonNode
 	var schema = jsonrpc.ObjectBuilder.create()
 	schema.putText(doc, key: SchemaKey.valueType.rawValue, text: argument.kind.schemaType())
 	match argument.kind 'kind'
-		textList then schema.putNode(SchemaKey.items.rawValue, node: textItemsSchema(doc))
+		textList then schema.putNode(SchemaKey.items.rawValue, node: textValueSchema(doc))
 		seconds then putSecondsBounds(schema, doc: doc)
 		fractionalSeconds then putStopTimeoutBounds(schema, doc: doc)
 		lineCount then putLineCountBounds(schema, doc: doc)
 		threadId then schema.putNumber(doc, key: SchemaKey.minimum.rawValue, number: 1)
+		environment then schema.putNode(SchemaKey.additionalProperties.rawValue, node: textValueSchema(doc))
+		workerCount then putWorkerCountBounds(schema, doc: doc)
 		text or
 		flag then break
 	end 'kind'
@@ -259,11 +269,17 @@ function propertySchema(argument Argument, mutates doc JsonDoc) returns JsonNode
 	return schema.finish(doc)
 end 'propertySchema'
 
-function textItemsSchema(mutates doc JsonDoc) returns JsonNodeId
-	var items = jsonrpc.ObjectBuilder.create()
-	items.putText(doc, key: SchemaKey.valueType.rawValue, text: ArgumentKind.text.schemaType())
-	return items.finish(doc)
-end 'textItemsSchema'
+// textValueSchema is the schema of what a list holds and an object maps its names to: text.
+function textValueSchema(mutates doc JsonDoc) returns JsonNodeId
+	var value = jsonrpc.ObjectBuilder.create()
+	value.putText(doc, key: SchemaKey.valueType.rawValue, text: ArgumentKind.text.schemaType())
+	return value.finish(doc)
+end 'textValueSchema'
+
+function putWorkerCountBounds(mutates schema jsonrpc.ObjectBuilder, mutates doc JsonDoc)
+	schema.putNumber(doc, key: SchemaKey.minimum.rawValue, number: debugger.fewestWorkers as JsonInt)
+	schema.putNumber(doc, key: SchemaKey.maximum.rawValue, number: debugger.mostWorkers as JsonInt)
+end 'putWorkerCountBounds'
 
 function putStopTimeoutBounds(mutates schema jsonrpc.ObjectBuilder, mutates doc JsonDoc)
 	schema.put(doc, key: SchemaKey.minimum.rawValue, node: JsonNode.numberNode(FewestStopTimeoutSeconds))

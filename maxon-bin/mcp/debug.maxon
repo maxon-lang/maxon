@@ -37,15 +37,16 @@ union DebugSubject
 	built(subject Subject)
 end 'DebugSubject'
 
-// DebugRun is how the debugger runs a program: how long it waits for a stop, whether with the debug stream on, and the program's
-// command line.
+// DebugRun is how the debugger runs a program: how long it waits for a stop, whether with the debug stream on, the variables
+// it sets for the program, each spelled NAME=VALUE where a later one of a name wins, and the program's command line.
 type DebugRun
 	var stopTimeout as String
 	var traced as bool
+	var additions as StringArray
 	var programArguments as StringArray
 
-	static function make(consumes stopTimeout String, traced bool, consumes programArguments StringArray) returns DebugRun
-		return Self{stopTimeout: stopTimeout, traced: traced, programArguments: programArguments}
+	static function make(consumes stopTimeout String, traced bool, consumes additions StringArray, consumes programArguments StringArray) returns DebugRun
+		return Self{stopTimeout: stopTimeout, traced: traced, additions: additions, programArguments: programArguments}
 	end 'make'
 
 	// arguments is the command line of the debug child: a batch whose commands are the lines the server writes.
@@ -56,6 +57,9 @@ type DebugRun
 		words.push("{commandline.commandsPrefix}{debugger.commandsFromInput}")
 		words.push("{commandline.stopTimeoutPrefix}{self.stopTimeout}")
 		if self.traced then words.push(commandline.traceSessionFlag)
+		for addition in self.additions 'additions'
+			words.push("{commandline.envPrefix}{addition}")
+		end 'additions'
 		words.push(executable.clone())
 		words.push(commandline.programArgumentsMark)
 		words.append(self.programArguments.clone())
@@ -237,8 +241,25 @@ end 'startPlanOf'
 function startPlan(consumes subject DebugSubject, doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
 	var stopTimeoutMs = debugger.defaultStopTimeoutMs as JsonInt
 	if doc.hasChild(given, key: StopTimeoutArgument) then stopTimeoutMs = trunc(round(numberOf(doc, given: given, name: StopTimeoutArgument) * (MillisecondsPerSecond as JsonFloat))) as JsonInt
-	return CallPlan.debug(DebugAsk.start(DebugLaunch.make(subject, run: DebugRun.make(secondsText(stopTimeoutMs), traced: flagOf(doc, given: given, name: TraceArgument), programArguments: listOf(doc, given: given, name: ArgumentsArgument)))), deadlineMs: deadlineMs)
+	return CallPlan.debug(DebugAsk.start(DebugLaunch.make(subject, run: DebugRun.make(secondsText(stopTimeoutMs), traced: flagOf(doc, given: given, name: TraceArgument), additions: additionsOf(doc, given: given), programArguments: listOf(doc, given: given, name: ArgumentsArgument)))), deadlineMs: deadlineMs)
 end 'startPlan'
+
+// additionsOf are the variables a debug_start sets for the program, as `--env=` takes them: those of `env` in the order it
+// writes them, then `maxProcs`, so that it wins over an `env` entry for the same variable.
+function additionsOf(doc JsonDoc, given JsonNodeId) returns StringArray
+	var additions = StringArray.create(0)
+	if doc.hasChild(given, key: EnvironmentArgument) 'env'
+		let object = try doc.getChild(given, key: EnvironmentArgument) otherwise panic("additionsOf: '{EnvironmentArgument}' was just found")
+		for name in doc.get(object).keys 'names'
+			additions.push("{name}={textOf(doc, given: object, name: name)}")
+		end 'names'
+	end 'env'
+	if doc.hasChild(given, key: MaxProcsArgument) 'maxProcs'
+		let count = trunc(numberOf(doc, given: given, name: MaxProcsArgument)) as JsonInt
+		additions.push(debugger.maxProcsAddition(try count as Count otherwise panic("additionsOf: '{MaxProcsArgument}' was checked to be a count the runtime honours")))
+	end 'maxProcs'
+	return additions
+end 'additionsOf'
 
 // secondsText is milliseconds as seconds, the spelling `--stop-timeout=` reads.
 function secondsText(ms JsonInt) returns String
