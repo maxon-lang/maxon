@@ -185,20 +185,12 @@ function boxValue(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 	return true
 end 'boxValue'
 
-// frozenHoldable is whether a frozen value of the type src may be in a value of iface that owns it: the box holds the
-// frozen value, one owner of it, and its table reads the contents for each requirement (ir.witnessTable), so every
-// requirement must read its receiver (E3197). A frozen String is not held, since its table would read two words.
+// frozenHoldable is whether a frozen value of the type src may be in a value of iface that owns it (ast.frozenBoxRefusal).
 function frozenHoldable(c Checker, p ast.Project, ms ast.ModuleState, at diag.U32, src ast.TypeID, iface ast.TypeID, mutates errs diag.ErrorList) returns bool
-	let ifaceName = nameOfType(p, ms: ms, t: iface)
-	if typeHasKind(p, ms: ms, t: ast.contentType(ms.types, reads: p.types, t: src), kind: ast.TypeKind.primString) 'string'
-		checkFail(c.modID, off: at, code: diag.errUnsupportedFeature, msg: ast.frozenStringBoxText(ifaceName), errs: errs)
-		return false
-	end 'string'
-	let writer = ast.writingRequirement(ms.funcs, funcReads: p.funcs, tt: ms.types, reads: p.types, iface: iface)
-	if writer == ast.noFunc then return true
-	let method = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: writer).name.clone()
-	let conv = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: writer).selfConv.keyword()
-	checkFail(c.modID, off: at, code: diag.errFrozenChange, msg: ast.frozenBoxWritesText(gotName(p, ms: ms, t: src), iface: ifaceName, method: method, conv: conv), errs: errs)
+	let refusal = ast.frozenBoxRefusal(ms.types, reads: p.types, ft: ms.funcs, funcReads: p.funcs, src: src, srcName: gotName(p, ms: ms, t: src), iface: iface)
+	if not refusal.isSome() then return true
+	let refused = refusal.unwrap()
+	checkFail(c.modID, off: at, code: refused.code.clone(), msg: refused.message.clone(), errs: errs)
 	return false
 end 'frozenHoldable'
 

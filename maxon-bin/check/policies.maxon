@@ -115,15 +115,9 @@ end 'PostedKind'
 
 export typealias PostedKindList = Array with PostedKind
 
-// declaredFunc is the function a generic instance was made of, or f itself.
-function declaredFunc(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns ast.FuncID
-	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).genericOrigin
-	return origin if origin != ast.noFunc else f
-end 'declaredFunc'
-
 // noteSend notes a send of the function being checked, of a kind whose declaration names no policy.
 function noteSend(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, kind ast.FuncID)
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: declaredFunc(p, ms: ms, f: kind)).policyWritten then return
+	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: kind)).policyWritten then return
 	c.waitSends.push(UnpolicedSend.make(call, kind: kind, via: ast.noFunc))
 	c.sendsUnpoliced = true
 end 'noteSend'
@@ -131,7 +125,7 @@ end 'noteSend'
 // noteForeignSends notes a call of another module's function, which may send kinds with no policy: what its module publishes
 // says, which the verify of this module reads, once that module's verify has published it.
 function noteForeignSends(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, callee ast.FuncID)
-	let fid = declaredFunc(p, ms: ms, f: callee)
+	let fid = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: callee)
 	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).module
 	if module == c.modID or module == diag.stdlibID then return
 	c.waitSends.push(UnpolicedSend.make(call, kind: ast.noFunc, via: fid))
@@ -175,7 +169,7 @@ end 'walkFirstHops'
 // its body and the functions of the module it calls: each with its kind, and for a call of another module's function that
 // sends one, the function called, by what its module published.
 function unpolicedSendsOf(c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncID, mutates visited BoolIntMap, mutates found UnpolicedSends)
-	let fid = declaredFunc(p, ms: ms, f: f)
+	let fid = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: f)
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).module != c.modID or visited.has(fid as Count) then return
 	visited.insert(fid as Count, value: true)
 	var slot as Count

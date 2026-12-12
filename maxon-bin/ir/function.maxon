@@ -342,8 +342,8 @@ export type IrFunction
 
 	// floatsAt is the mask of the call whose arguments start at start, 0 for one that passes no float.
 	export function floatsAt(start Count) returns FloatMask
-		let i = startIndex(floatStarts, start: start)
-		if i < floatStarts.count() and floatStarts.get(i) == start then return try floatMasks.get(i) otherwise panic("ir: a float signature past the pool")
+		let (i, found) = floatStarts.binarySearch(start)
+		if found then return try floatMasks.get(i) otherwise panic("ir: a float signature past the pool")
 		return 0 as FloatMask
 	end 'floatsAt'
 
@@ -357,8 +357,8 @@ export type IrFunction
 
 	// failureAt is the failure of the entry whose arguments start at start, noFailure for one that has none.
 	export function failureAt(start Count) returns Index
-		let i = startIndex(failStarts, start: start)
-		if i < failStarts.count() and failStarts.get(i) == start then return try failTexts.get(i) otherwise panic("ir: a failure past the pool")
+		let (i, found) = failStarts.binarySearch(start)
+		if found then return try failTexts.get(i) otherwise panic("ir: a failure past the pool")
 		return noFailure
 	end 'failureAt'
 
@@ -654,26 +654,10 @@ export function whenServiceRecord(f IrFunction, x Instr) returns Reg
 	return f.argAt(whenServiceStart(x))
 end 'whenServiceRecord'
 
-// keepStart adds start, the start of a call's arguments, to the start column of a pool, which startIndex searches: the
+// keepStart adds start, the start of a call's arguments, to the start column of a pool, which floatsAt and failureAt search: the
 // column stays sorted only while calls are kept in the order their arguments start.
 function keepStart(mutates starts Array with Count, start Count, what String)
 	let kept = starts.count()
 	if kept > 0 and starts.get(kept - 1) >= start then panic("ir: {what} kept before one whose arguments start later")
 	starts.push(start)
 end 'keepStart'
-
-// startIndex is the index of the first start of the sorted column starts that is not below start.
-function startIndex(starts Array with Count, start Count) returns Count
-	var low = 0 as Count
-	var high = starts.count()
-	while low < high 'search'
-		let mid = low + (high - low) / 2
-		let at = try starts.get(mid) otherwise panic("ir: a start past the pool")
-		if at < start 'above'
-			low = mid + 1
-		end 'above' else 'below'
-			high = mid
-		end 'below'
-	end 'search'
-	return low
-end 'startIndex'
