@@ -47,9 +47,14 @@ DeployJob="deploy"
 DeployStep="Deploy to Cloudflare Pages"
 DeploySuccessMarker="Deployment complete"
 DeployNoCredentialMarker="::notice::no CLOUDFLARE_API_TOKEN"
-# vscode-extension is held, its publish job disabled, until the extension is updated for this compiler (#406); it
-# joins this list again with that release.
-DownstreamWorkflows="homebrew docker website install-script"
+
+MarketplaceQueryUrl="https://marketplace.visualstudio.com/_apis/public/gallery/extensionquery"
+MarketplaceQueryAccept="application/json;api-version=3.0-preview.1"
+# The gallery's filter on `<publisher>.<name>`, and its flags IncludeVersions | IncludeLatestVersionOnly,
+# which make the one version listed the one it serves.
+MarketplaceFilterByName=7
+MarketplaceLatestVersionFlags=513
+OpenVsxApiUrl="https://open-vsx.org/api"
 
 version=""
 
@@ -96,8 +101,13 @@ printf 'release-postflight.sh: %s\n\n' "$tag"
 # `-L` because every URL here is behind at least one redirect; the body is kept so a check can read it.
 # A transport failure prints `000` rather than nothing, so the reason a check gives always names a
 # status a reader can act on.
+#
+# Usage: http_status_into <url> <body file> [curl arguments...]
 http_status_into() {
-	http_status_code="$(curl -sSL --proto '=https' --tlsv1.2 -o "$2" -w '%{http_code}' "$1" 2>"$work/curl.err" || true)"
+	http_url="$1"
+	http_body="$2"
+	shift 2
+	http_status_code="$(curl -sSL --proto '=https' --tlsv1.2 "$@" -o "$http_body" -w '%{http_code}' "$http_url" 2>"$work/curl.err" || true)"
 
 	if [ -z "$http_status_code" ]; then
 		http_status_code="000"
@@ -229,6 +239,70 @@ for name in $InstallScripts; do
 	fi
 done
 
+# ── the VS Code extension on its two registries ───────────────────────────────────────────────────
+
+# ⛔ **A GREEN `vscode-extension` RUN IS NOT EVIDENCE EITHER.** What users install is what each registry
+# answers, so each is asked which version it serves, and it must be the tag's own manifest version
+# whenever the gate at the tag says the release publishes the extension.
+ExtensionRegistries="marketplace openvsx"
+
+extension_skip_all() {
+	for registry in $ExtensionRegistries; do
+		check_skip "extension-$registry" "$1"
+	done
+}
+
+if ! command -v jq >/dev/null 2>&1; then
+	extension_skip_all "jq is not on PATH, so neither the manifest nor a registry's answer can be read"
+elif ! git rev-parse -q --verify "refs/tags/$tag^{commit}" >/dev/null 2>&1; then
+	extension_skip_all "no tag $tag here to ask the extension gate at — run: git fetch origin --tags"
+elif ! extension_decision="$(tools/scripts/extension-release-gate.sh --at="$tag" 2>"$work/extension.err")"; then
+	for registry in $ExtensionRegistries; do
+		check_fail "extension-$registry" "the extension gate refuses $tag, so it cannot have published the extension it changed"
+	done
+	check_detail "$work/extension.err"
+elif [ "$extension_decision" != publish ]; then
+	extension_skip_all "the gate at $tag answers '$extension_decision': this release publishes no extension"
+else
+	extension_version="$(extension_manifest_field "$tag" version)"
+	extension_id="$(extension_manifest_field "$tag" publisher).$(extension_manifest_field "$tag" name)"
+
+	for registry in $ExtensionRegistries; do
+		label="extension-$registry"
+		answer="$work/$registry.json"
+
+		case "$registry" in
+			marketplace)
+				registry_url="$MarketplaceQueryUrl"
+				registry_status="$(http_status_into "$registry_url" "$answer" -X POST \
+					-H "Content-Type: application/json" -H "Accept: $MarketplaceQueryAccept" \
+					--data "{\"filters\":[{\"criteria\":[{\"filterType\":$MarketplaceFilterByName,\"value\":\"$extension_id\"}]}],\"flags\":$MarketplaceLatestVersionFlags}")"
+				served="$(jq -r '.results[0].extensions[0].versions[0].version // empty' "$answer" 2>/dev/null || true)"
+				;;
+			openvsx)
+				registry_url="$OpenVsxApiUrl/$(printf '%s' "$extension_id" | tr '.' '/')"
+				registry_status="$(http_status_into "$registry_url" "$answer")"
+				served="$(jq -r '.version // empty' "$answer" 2>/dev/null || true)"
+				;;
+			*)
+				echo "release-postflight.sh: no query for the registry '$registry'" >&2
+				exit 2
+				;;
+		esac
+
+		if [ "$registry_status" != 200 ]; then
+			check_fail "$label" "$registry_url returns $registry_status"
+			check_detail "$work/curl.err"
+		elif [ -z "$served" ]; then
+			check_fail "$label" "$registry_url serves no version of $extension_id"
+		elif [ "$served" = "$extension_version" ]; then
+			check_pass "$label" "serves $extension_id $extension_version, the manifest's at $tag"
+		else
+			check_fail "$label" "serves $extension_id $served, not $extension_version — the manifest's at $tag"
+		fi
+	done
+fi
+
 # ── the workflows the tag started ─────────────────────────────────────────────────────────────────
 
 # Newest run of one workflow at the tag's commit, as `<status> <conclusion> <databaseId> <url>`. Empty
@@ -297,10 +371,10 @@ else
 fi
 
 # ⛔ **A MISSING RUN IS A FAILURE HERE, NOT AN ABSENCE.** A release created with `GITHUB_TOKEN` fires no
-# `release: published` event, so nothing downstream starts by itself — `publish` dispatches all five at
-# the tag. Nothing having run means that step did not do its job, and Homebrew, the image, the
-# extension, the site and the install-script lint are all still describing the previous release.
-for workflow in $DownstreamWorkflows; do
+# `release: published` event, so nothing downstream starts by itself — `publish` dispatches every one
+# of them at the tag. Nothing having run means that step did not do its job, and Homebrew, the image,
+# the extension, the site and the install-script lint are all still describing the previous release.
+for workflow in $ReleaseDownstreamWorkflows; do
 	label="workflow-$workflow"
 
 	if [ -n "$gh_unavailable" ]; then

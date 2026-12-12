@@ -42,6 +42,8 @@ union Expect
 	// line is a line that starts with the first part and holds the others after it in order, the last of them ending it when
 	// ends.
 	line(parts StringArray, ends bool)
+	// lineThen is a line that starts with the first part, holds the others after it in order and then one of the choices.
+	lineThen(parts StringArray, choices StringArray)
 	// block is a line `    [<number>] <header>` and then the lines following.
 	block(header String, following StringArray)
 	// inRegister is a local of the name in a register, inSlot one of the names in a frame slot.
@@ -58,6 +60,7 @@ union Expect
 			lineStarts or
 			lineEnds or
 			line or
+			lineThen or
 			inRegister or
 			inSlot or
 			placedGlobal gives anyLine(all, expect: self)
@@ -72,6 +75,7 @@ union Expect
 			lineStarts(prefix) gives text.startsWith(prefix)
 			lineEnds(suffix) gives text.endsWith(suffix)
 			line(parts, ends) gives partsMatch(text, parts: parts, ends: ends)
+			lineThen(parts, choices) gives anyChoiceMatches(text, parts: parts, choices: choices)
 			block gives false
 			inRegister(name) gives inRegisterLine(text, name: name)
 			inSlot(names) gives inSlotLine(text, names: names)
@@ -86,6 +90,7 @@ union Expect
 			lineStarts(prefix) gives "a line that starts {prefix}"
 			lineEnds(suffix) gives "a line that ends {suffix}"
 			line(parts, ends) gives "a line {parts.joined(separator: " … ")}{" (end)" if ends else ""}"
+			lineThen(parts, choices) gives "a line {parts.joined(separator: " … ")} … one of {choices.joined(separator: " | ")}"
 			block(header, following) gives "the lines [n] {header} / {following.joined(separator: " / ")}"
 			inRegister(name) gives "the local {name} in a register"
 			inSlot(names) gives "one of the locals {names} in a frame slot"
@@ -251,6 +256,16 @@ function blockHeld(all StringArray, header String, following StringArray) return
 	return false
 end 'blockHeld'
 
+// anyChoiceMatches is whether the line holds the parts in order and then one of the choices.
+function anyChoiceMatches(text String, parts StringArray, choices StringArray) returns bool
+	for choice in choices 'choices'
+		var wanted = parts.clone()
+		wanted.push(choice.clone())
+		if partsMatch(text, parts: wanted, ends: false) then return true
+	end 'choices'
+	return false
+end 'anyChoiceMatches'
+
 function parts(text Array with String) returns StringArray
 	var out = StringArray.create(0)
 	for part in text 'each'
@@ -262,6 +277,10 @@ end 'parts'
 function startsLine(text Array with String) returns Expect
 	return Expect.line(parts(text), ends: false)
 end 'startsLine'
+
+function startsLineThen(text Array with String, consumes choices StringArray) returns Expect
+	return Expect.lineThen(parts(text), choices: choices)
+end 'startsLineThen'
 
 function wholeLine(text Array with String) returns Expect
 	return Expect.line(parts(text), ends: true)
@@ -1475,7 +1494,8 @@ function threadSessions(suite Suite, root String) throws sys.Failure
 	let preempted = try debugBuilt(suite, root: root, name: "preempted", source: preemptedProgram)
 	let woke = lineOf(preemptedProgram, marker: "print(\"woke")
 	var spun = brokenAt(woke, owner: "main", cleared: false, file: preemptedFile)
-	spun.push(SessionStep.make("gt-backtrace 3", event: startsLine(["\{\"event\":\"backtrace\",\"green\":3,\"frames\":[", "\"function\":\"rt.asyncPreempt\"", "\"function\":\"export::Spinner.spin\",\"file\":\"{preemptedFile}\",\"line\":{lineOf(preemptedProgram, marker: "total = (try")}"])))
+	let inLoop = framePlaces("export::Spinner.spin", file: preemptedFile, first: lineOf(preemptedProgram, marker: "for i in 0 upto rounds"), last: lineOf(preemptedProgram, marker: "end 'rounds'"))
+	spun.push(SessionStep.make("gt-backtrace 3", event: startsLineThen(["\{\"event\":\"backtrace\",\"green\":3,\"frames\":[", "\"function\":\"rt.asyncPreempt\""], choices: inLoop)))
 	_ = try motionSession(one, exe: preempted, steps: spun, run: MotionRun.held())
 	let unscheduled = try debugBuilt(suite, root: root, name: "unscheduled", source: conditionsProgram)
 	var plain = brokenAt(lineOf(conditionsProgram, marker: "let weight"), owner: "weighed", cleared: true, file: "unscheduled.maxon")
@@ -1483,6 +1503,16 @@ function threadSessions(suite Suite, root String) throws sys.Failure
 	plain.push(holdStep("gt-park 1", event: "gt-park", id: 1, result: "refused\",\"reason\":\"no-scheduler"))
 	_ = try exitedSession(one, exe: unscheduled, steps: plain)
 end 'threadSessions'
+
+// framePlaces are the places a backtrace gives a frame of the function in the file at each line from first to last: an
+// asynchronous preemption lands at any instruction of a loop, so any of its lines is where the frame is.
+function framePlaces(owner String, file String, first Count, last Count) returns StringArray
+	var places = StringArray.create(0)
+	for line in first upto try last + 1 otherwise panic("gate: a line past the count") 'lines'
+		places.push("\"function\":\"{owner}\",\"file\":\"{file}\",\"line\":{line},")
+	end 'lines'
+	return places
+end 'framePlaces'
 
 // holdStep is a command of gt-park or gt-resume and its event, whose result may carry a reason.
 function holdStep(command String, event String, id Count, result String) returns SessionStep

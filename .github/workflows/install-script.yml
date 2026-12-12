@@ -215,32 +215,106 @@ jobs:
           count="$(grep -c 'Added by the Maxon installer' "$profile")"
           [ "$count" = 1 ] || { echo "::error::$profile has $count installer lines"; exit 1; }
 
-      - name: With Claude Code on PATH, the installer does not run it, and --claude-plugin and --no-claude-plugin are still accepted
+      # The plugin's name and marketplace are the ones `.claude-plugin/marketplace.json` publishes, and the
+      # fake claude records every argument list it is run with.
+      - name: With Claude Code on PATH, the Maxon plugin is offered, installed when accepted or by --claude-plugin, skipped by --no-claude-plugin, and not offered once installed
         run: |
           set -euo pipefail
+          plugin="$(sed -n 's/^[[:space:]]*"name": "\(maxon-lsp\)",$/\1/p' .claude-plugin/marketplace.json)"
+          [ "$plugin" = maxon-lsp ] || { echo "::error::.claude-plugin/marketplace.json lists no maxon-lsp plugin"; exit 1; }
           fake="$(mktemp -d)"
           {
             printf '%s\n' '#!/bin/sh'
             # The fake claude's own text: it expands its arguments and path when it runs, not here.
             # shellcheck disable=SC2016
             printf '%s\n' 'echo "$*" >> "$(dirname "$0")/calls"'
+            # shellcheck disable=SC2016
+            printf '%s\n' '[ "$1 $2" != "plugin list" ] || cat "$(dirname "$0")/list"'
           } > "$fake/claude"
           chmod +x "$fake/claude"
+          install_line="claude plugin install $plugin --marketplace maxon-lang/maxon"
+          install_args="plugin install $plugin --marketplace maxon-lang/maxon"
+          # The answer is typed once the prompt is on the terminal: input sent earlier can arrive after
+          # macOS's `script` has already passed on its end-of-file, and the read sees nothing.
+          on_a_terminal() {
+            python3 -c '
+          import os, pty, sys
+          answer = sys.argv[1].encode() + b"\n"
+          pid, fd = pty.fork()
+          if pid == 0:
+              os.execvp(sys.argv[2], sys.argv[2:])
+          seen = b""
+          while True:
+              try:
+                  chunk = os.read(fd, 1024)
+              except OSError:
+                  break
+              if not chunk:
+                  break
+              sys.stdout.buffer.write(chunk)
+              sys.stdout.flush()
+              if b"[Y/n] " not in seen and b"[Y/n] " in seen + chunk:
+                  os.write(fd, answer)
+              seen += chunk
+          _, status = os.waitpid(pid, 0)
+          sys.exit(os.waitstatus_to_exitcode(status))
+          ' "$1" sh website/public/install.sh "${@:2}"
+          }
 
-          out="$(env PATH="$fake:$SYSTEM_PATH" sh -s -- --claude-plugin < website/public/install.sh)"
-          echo "$out"
-          case "$out" in
-            *"returns in a later release"*) ;;
-            *) echo "::error::--claude-plugin did not say the plugin returns in a later release"; exit 1 ;;
-          esac
-          env PATH="$fake:$SYSTEM_PATH" sh -s -- --no-claude-plugin < website/public/install.sh
-          env PATH="$fake:$SYSTEM_PATH" sh -s -- --claude-plugin --no-claude-plugin < website/public/install.sh
+          echo '[]' > "$fake/list"
           out="$(env PATH="$fake:$SYSTEM_PATH" sh < website/public/install.sh)"
           echo "$out"
           case "$out" in
-            *maxon-lsp*) echo "::error::the install mentioned the plugin unasked"; exit 1 ;;
+            *"$install_line"*) ;;
+            *) echo "::error::without a terminal, the install did not print the plugin's install command"; exit 1 ;;
           esac
-          [ ! -e "$fake/calls" ] || { echo "::error::the install ran claude: $(cat "$fake/calls")"; exit 1; }
+          if grep -q 'plugin install' "$fake/calls"; then echo "::error::the plugin was installed without being asked"; exit 1; fi
+
+          : > "$fake/calls"
+          out="$(PATH="$fake:$SYSTEM_PATH" on_a_terminal n)"
+          echo "$out"
+          case "$out" in
+            *"[Y/n]"*"$install_line"*) ;;
+            *) echo "::error::a declined offer did not print the plugin's install command"; exit 1 ;;
+          esac
+          if grep -q 'plugin install' "$fake/calls"; then echo "::error::a declined offer installed the plugin"; exit 1; fi
+
+          : > "$fake/calls"
+          PATH="$fake:$SYSTEM_PATH" on_a_terminal y
+          grep -qx "$install_args" "$fake/calls" || { echo "::error::an accepted offer did not install the plugin"; exit 1; }
+
+          : > "$fake/calls"
+          env PATH="$fake:$SYSTEM_PATH" sh -s -- --claude-plugin < website/public/install.sh
+          grep -qx "$install_args" "$fake/calls" || { echo "::error::--claude-plugin did not install the plugin"; exit 1; }
+
+          : > "$fake/calls"
+          out="$(PATH="$fake:$SYSTEM_PATH" on_a_terminal y --no-claude-plugin)"
+          echo "$out"
+          case "$out" in
+            *maxon-lsp*) echo "::error::--no-claude-plugin mentioned the plugin"; exit 1 ;;
+          esac
+          [ ! -s "$fake/calls" ] || { echo "::error::--no-claude-plugin ran claude: $(cat "$fake/calls")"; exit 1; }
+
+          if env PATH="$fake:$SYSTEM_PATH" sh -s -- --claude-plugin --no-claude-plugin < website/public/install.sh; then
+            echo "::error::--claude-plugin with --no-claude-plugin was accepted"
+            exit 1
+          fi
+
+          echo '[{"id": "maxon-lsp@maxon"}]' > "$fake/list"
+          : > "$fake/calls"
+          out="$(PATH="$fake:$SYSTEM_PATH" on_a_terminal y)"
+          echo "$out"
+          case "$out" in
+            *maxon-lsp*) echo "::error::the plugin was offered although it is installed"; exit 1 ;;
+          esac
+          if grep -q 'plugin install' "$fake/calls"; then echo "::error::the plugin was installed although it is installed"; exit 1; fi
+
+          out="$(env PATH="$SYSTEM_PATH" sh -s -- --claude-plugin < website/public/install.sh 2>&1)"
+          echo "$out"
+          case "$out" in
+            *"--claude-plugin: claude is not on PATH"*) ;;
+            *) echo "::error::--claude-plugin without claude on PATH did not warn"; exit 1 ;;
+          esac
 
       # `curl | sh` cannot reach its caller's PATH, so a personal bin directory the caller's PATH already
       # holds is the only place `maxon` becomes runnable in that terminal at once. The compile goes
@@ -604,26 +678,53 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $out -notmatch 'already installed') { throw 'a rerun did not report the install as current' }
           if ([Environment]::GetEnvironmentVariable('Path', 'User') -ne $before) { throw 'a rerun changed the user Path' }
 
-      - name: With Claude Code on PATH, the installer does not run it, and -ClaudePlugin and -NoClaudePlugin are still accepted
+      # The plugin's name and marketplace are the ones `.claude-plugin/marketplace.json` publishes, and the
+      # fake claude records every argument list it is run with.
+      - name: With Claude Code on PATH, the Maxon plugin install command is printed, -ClaudePlugin installs it, -NoClaudePlugin skips it, and nothing is printed once it is installed
         run: |
+          $plugin = (Get-Content -Raw .claude-plugin/marketplace.json | ConvertFrom-Json).plugins[0].name
+          if ($plugin -ne 'maxon-lsp') { throw ".claude-plugin/marketplace.json lists '$plugin', not maxon-lsp" }
           $fake = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'fake-claude')).FullName
           Set-Content -Encoding ascii -Path "$fake\claude.cmd" -Value @(
             '@echo off'
             'echo %*>> "%~dp0calls"'
+            'if "%1 %2"=="plugin list" type "%~dp0list"'
           )
+          $installArgs = "plugin install $plugin --marketplace maxon-lang/maxon"
+          $installLine = "claude $installArgs"
+          $withoutClaude = $env:Path
           $env:Path = "$fake;$env:Path"
 
-          $out = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) -ClaudePlugin 6>&1 | Out-String -Width 4096
-          $out
-          if ($LASTEXITCODE -ne 0 -or -not $out.Contains('returns in a later release')) { throw '-ClaudePlugin did not say the plugin returns in a later release' }
-          $null = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) -NoClaudePlugin 6>&1
-          if ($LASTEXITCODE -ne 0) { throw '-NoClaudePlugin was refused' }
-          $null = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) -ClaudePlugin -NoClaudePlugin 6>&1
-          if ($LASTEXITCODE -ne 0) { throw '-ClaudePlugin with -NoClaudePlugin was refused' }
+          Set-Content -Encoding ascii -Path "$fake\list" -Value '[]'
           $out = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) 6>&1 | Out-String -Width 4096
           $out
-          if ($LASTEXITCODE -ne 0 -or $out.Contains('maxon-lsp')) { throw 'the install mentioned the plugin unasked' }
-          if (Test-Path "$fake\calls") { throw "the install ran claude: $(Get-Content "$fake\calls")" }
+          if ($LASTEXITCODE -ne 0 -or -not $out.Contains($installLine)) { throw 'the install did not print the plugin install command' }
+          if ((Get-Content "$fake\calls") -match 'plugin install') { throw 'the plugin was installed without being asked' }
+
+          Remove-Item "$fake\calls"
+          $out = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) -ClaudePlugin 6>&1 | Out-String -Width 4096
+          $out
+          if ($LASTEXITCODE -ne 0 -or -not ((Get-Content "$fake\calls") -contains $installArgs)) { throw '-ClaudePlugin did not install the plugin' }
+
+          Remove-Item "$fake\calls"
+          $out = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) -NoClaudePlugin 6>&1 | Out-String -Width 4096
+          $out
+          if ($LASTEXITCODE -ne 0 -or $out.Contains('maxon-lsp')) { throw '-NoClaudePlugin mentioned the plugin' }
+          if (Test-Path "$fake\calls") { throw "-NoClaudePlugin ran claude: $(Get-Content "$fake\calls")" }
+
+          $null = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) -ClaudePlugin -NoClaudePlugin 6>&1
+          if ($LASTEXITCODE -ne 1) { throw '-ClaudePlugin with -NoClaudePlugin was accepted' }
+
+          Set-Content -Encoding ascii -Path "$fake\list" -Value '[{"id": "maxon-lsp@maxon"}]'
+          $out = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) -ClaudePlugin 6>&1 | Out-String -Width 4096
+          $out
+          if ($LASTEXITCODE -ne 0 -or $out.Contains('maxon-lsp')) { throw 'the plugin was offered although it is installed' }
+          if ((Get-Content "$fake\calls") -match 'plugin install') { throw 'the plugin was installed although it is installed' }
+
+          $env:Path = $withoutClaude
+          $out = & ([scriptblock]::Create((Get-Content -Raw website/public/install.ps1))) -ClaudePlugin 6>&1 | Out-String -Width 4096
+          $out
+          if ($LASTEXITCODE -ne 0 -or -not $out.Contains('-ClaudePlugin: claude is not on PATH')) { throw '-ClaudePlugin without claude on PATH did not warn' }
 
       # Exactly as the install page prints it, in the session it is typed into. It is the published copy it
       # fetches, not this checkout's.

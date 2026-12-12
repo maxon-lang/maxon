@@ -10,14 +10,16 @@
 # install script, which installs the newest published release — so publishing the extension before its
 # release exists would install the compiler before it.
 #
-# ⛔ NEITHER SECRET IS CREATED BY THIS FILE, AND IT FAILS CLEANLY WITHOUT THEM. `VSCE_PAT` is being
-# deprecated in favour of Entra federated credentials (Microsoft removes global PATs on 2026-12-01), so
-# the marketplace step prefers `--azure-credential` when the repo is configured for it.
+# ⛔ NO CREDENTIAL IS CREATED BY THIS FILE, AND IT FAILS CLEANLY WITHOUT ONE. `publish` runs in the
+# GitHub environment `extension-publish`, which holds them: the Marketplace takes a federated Entra login
+# (the variables `AZURE_CLIENT_ID` and `AZURE_TENANT_ID`, over this run's OIDC token), Open VSX the
+# secret `OVSX_PAT`. `docs/RELEASING.md` says how each is set up.
 
 name: vscode-extension
 
-# Off until the extension starts `maxon lsp` (it still starts `lsp-server`): it runs only when started by hand, and every job but `verdict` is skipped.
 on:
+  release:
+    types: [published]
   workflow_dispatch:
     inputs:
       # From a ref past the release that carries an extension change, the default baseline already
@@ -33,8 +35,10 @@ permissions:
 
 jobs:
   publish:
-    if: false
     runs-on: ubuntu-latest
+    # ⛔ THE CREDENTIALS EXIST ONLY IN THIS ENVIRONMENT, and the Entra app's federated credential trusts
+    # this run's OIDC token only for a job in it.
+    environment: extension-publish
     defaults:
       run:
         shell: bash
@@ -47,9 +51,10 @@ jobs:
       # ⭐⭐ **A RELEASE THAT DID NOT CHANGE THE EXTENSION PUBLISHES NOTHING.** This workflow fires on
       # every published release, and `vsce` refuses to republish an existing version — so without this
       # the ordinary case (measured: 0 of the 21 commits since v0.1.0 touch `vscode-extension/`) is a
-      # red mark on a release that did nothing wrong. The gate refuses the genuinely broken case
-      # instead: changed, but the version was not bumped. `release.yml`'s `guard` asks the same
-      # question before any runner starts, so reaching here with that answer should be impossible.
+      # red mark on a release that did nothing wrong. The gate refuses the genuinely broken cases
+      # instead: changed, but the version was not bumped or it and the CHANGELOG are not ready to ship.
+      # `release.yml`'s `guard` asks the same question before any runner starts, so reaching here with
+      # that answer should be impossible.
       #
       # ⚠ `fetch-depth: 0` is what lets it compare against the previous tag at all.
       - name: Does this release publish the extension?
@@ -62,9 +67,34 @@ jobs:
           decision="$(./tools/scripts/extension-release-gate.sh ${SINCE:+"$SINCE"})"
           echo "decision=$decision" >> "$GITHUB_OUTPUT"
 
+      # ⛔ A MISSING CREDENTIAL IS A FAILURE HERE, NOT A WARNING, and every missing one is named before
+      # anything is built. These steps run only when the gate has decided the extension MUST be
+      # published, so skipping one would silently leave a registry on an old version of an extension
+      # whose install flow points at a release that has moved on.
+      - name: The environment holds every publishing credential
+        if: steps.gate.outputs.decision == 'publish'
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in AZURE_CLIENT_ID AZURE_TENANT_ID; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error title=No $name::the extension must be published, but the environment extension-publish has no variable $name, which the Marketplace's Entra login needs."
+              missing=1
+            fi
+          done
+          if [ -z "${OVSX_PAT:-}" ]; then
+            echo "::error title=No OVSX_PAT::the extension must be published, but the environment extension-publish has no secret OVSX_PAT. VSCodium, Cursor and Windsurf install from Open VSX and would stay on the old version."
+            missing=1
+          fi
+          exit "$missing"
+
       - uses: actions/setup-node@v5
         with:
-          node-version: 20
+          node-version-file: vscode-extension/.node-version
 
       - if: steps.gate.outputs.decision == 'publish'
         run: npm ci
@@ -72,7 +102,7 @@ jobs:
       # ⚠ PACKAGED ONCE, PUBLISHED TWICE. Both registries get the identical file.
       - name: Package
         if: steps.gate.outputs.decision == 'publish'
-        run: npx @vscode/vsce package --no-dependencies --out extension.vsix
+        run: npm run package
 
       - uses: actions/upload-artifact@v6
         if: steps.gate.outputs.decision == 'publish'
@@ -81,21 +111,20 @@ jobs:
           path: vscode-extension/extension.vsix
           overwrite: true
 
+      # ⛔ THE LOGIN GOES RIGHT BEFORE THE PUBLISH. It leaves `az` signed in with this run's OIDC token as
+      # its assertion, which lasts minutes, and `vsce --azure-credential` asks `az account
+      # get-access-token` for the Marketplace's token only when it publishes. `allow-no-subscriptions`
+      # because the app has no Azure subscription; it needs none to publish.
+      - uses: azure/login@v3
+        if: steps.gate.outputs.decision == 'publish'
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
       - name: Publish to the VS Code Marketplace
         if: steps.gate.outputs.decision == 'publish'
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: |
-          set -euo pipefail
-          # ⛔ A MISSING SECRET IS A FAILURE HERE, NOT A WARNING. This step runs only when the gate has
-          # already decided the extension MUST be published, so skipping it would silently leave the
-          # marketplace on an old version of an extension whose install flow points at a release that
-          # has moved on.
-          if [ -z "${VSCE_PAT:-}" ]; then
-            echo "::error title=No VSCE_PAT::the extension changed and must be published, but there is no VSCE_PAT secret. Set one, or publish by hand with: npx @vscode/vsce publish --azure-credential --packagePath extension.vsix"
-            exit 1
-          fi
-          npx @vscode/vsce publish --packagePath extension.vsix
+        run: npx --no-install vsce publish --azure-credential --packagePath extension.vsix
 
       - name: Publish to Open VSX
         if: steps.gate.outputs.decision == 'publish'
@@ -103,11 +132,7 @@ jobs:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           set -euo pipefail
-          if [ -z "${OVSX_PAT:-}" ]; then
-            echo "::error title=No OVSX_PAT::the extension changed and must be published, but there is no OVSX_PAT secret. VSCodium, Cursor and Windsurf install from Open VSX and would stay on the old version."
-            exit 1
-          fi
-          npx ovsx publish extension.vsix -p "$OVSX_PAT"
+          npx --no-install ovsx publish extension.vsix -p "$OVSX_PAT"
 
   verdict:
     if: always()

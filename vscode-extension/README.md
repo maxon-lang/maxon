@@ -8,28 +8,23 @@ Visual Studio Code extension that provides syntax highlighting and Language Serv
 - Language Server Protocol support (completion, diagnostics, go-to-definition, etc.) from the compiler's own `maxon lsp`
 - **Go to definition and hover across files, and into their members**: F12 on a name declared in another
   file of your project, or in the standard library, opens that file, and hovering one renders its
-  declaration, whether top-level or a field or method of such a type. The project is the nearest
-  directory above the file that holds a `.maxproj` file, searched up to the workspace folder that
-  contains the file; failing that, the file is a single file, resolved against the standard library
-  and itself. A file of the standard library's `stdlib/` or `runtime/` belongs to that directory's
-  project. In a multi-root window every folder caps the search for its own files, and a folder added to
-  the window does so at once. Hover and completion also resolve a
-  receiver typed by `self`, by a call, by a `try … otherwise`, by a field of the enclosing type, by a
-  `for … in` loop variable, by a chain of any of these (`a.b.c`, `a.m().n()`), by a generic-instance type alias, by
-  an element taken out of a generic container, or by a service handle, which offers its service's messages
-  plus `shutdown` and `clone`. A directory-qualified name (`sub.Calc.make()`) hovers and goes to definition
-  as the compiler resolves it.
-- **Diagnostics that know about your other files**: a name a sibling file of the project declares
-  counts as declared. Each buffer is checked on its own at once; in a project with a `.maxproj`, the
-  whole project is then compiled with your unsaved text, a moment after you stop typing, and the file
-  shows the errors `maxon build`'s checks report on it. Outside `stdlib/` and `runtime/`, a file with no
-  `.maxproj` in or above its directory is checked alone. Each project check writes an outcome line to the
+  declaration as written, the comment above it and what the compiler made of it (a variable's type, a
+  parameter's convention). A member resolves on the type of its receiver, as the compiler typed it.
+  **Completion** after a `.` offers the members of the receiver that the file may name.
+- **Which project a file is in**: the nearest directory above the file, searched up to the workspace
+  folder that contains it, that holds a `.maxproj` file, or that is the `stdlib/` or `runtime/` of a Maxon
+  checkout. In a trusted workspace a `.maxproj` that declares targets is run, as `maxon test` runs it, and
+  the project is the source root its build describes. A file that no such directory holds, an unsaved
+  buffer among them, is a program of its own, checked with the standard library. In a multi-root window
+  every folder caps the search for its own files, and a folder added to the window does so at once.
+- **Diagnostics that know about your other files**: a project is checked as a whole with your unsaved
+  text, and each file shows what `maxon check` reports on it. Typing stops the check that is running and
+  checks again from the text as it is. Each project check writes an outcome line to the
   **Maxon Language Server** output channel.
-- **Quick fixes**: a diagnostic the compiler has one mechanical repair for — a dropped result, an unneeded
-  cast, a `var` never reassigned, an unused declaration or `export`, among others — carries a lightbulb
-  that applies it to the unsaved buffer, and **Apply all *n* quick fixes in this file** applies every one
-  at once. These are the repairs `maxon lint --fix` writes from the command line, and only a quick fix you
-  pick edits the file.
+- **Quick fixes**: a diagnostic that names a fix carries a lightbulb that applies it to the unsaved
+  buffer. The fix is the one `maxon fix` makes from the command line, and where a file has several
+  that are each the only change, **Fix every problem of this file that has one repair** applies them all
+  at once. Only a quick fix you pick edits the file.
 - **Breaking changes on the `.maxproj`**: a project's `.maxproj` shows one information diagnostic for each
   breaking change made since the compiler release that last built the project, each with its fix.
 - Language configuration: comment support, bracket pairing, and auto-closing pairs
@@ -100,7 +95,7 @@ npm run compile
 3. Package and install it, from the repository root:
 
 ```powershell
-./maxon-bin/.maxon/maxon run build-extension     # vscode-extension/maxon-lsp-client.vsix
+./maxon-bin/.maxon/maxon run build-extension     # vscode-extension/extension.vsix
 ./maxon-bin/.maxon/maxon run install-extension   # packages it, then installs it into VS Code
 ```
 
@@ -110,10 +105,11 @@ installed copy; VS Code puts `code` on `PATH` (on macOS, through **Shell Command
 in PATH**).
 
 ## Usage
-- Open a `.maxon` file in VS Code. If the LSP server binary is available and runs correctly, you should get diagnostics, code completion, and basic navigation features.
+- Open a `.maxon` file in VS Code. Once the extension has found a compiler, you get diagnostics, completion and navigation from its language server.
 - `.maxproj`, `.maxtasks` and `.maxtest` files are Maxon documents too. A `.maxtest` file is checked with its project's other test files in view, and a `.maxon` file with the production sources only.
 - A `.test` file (a spec fragment in the Maxon checkout) is highlighted as Maxon and sent to the language server whole, exactly like a `.maxon` file.
-- If you only want syntax highlighting, no LSP server is required.
+- An unsaved buffer whose language is Maxon is served too, as a program of its own.
+- Syntax highlighting needs no compiler.
 
 ## Restricted Mode
 
@@ -143,7 +139,8 @@ npm run watch
 
 ### Extension build and packaging
 - `npm run compile` — compile TypeScript to JavaScript (output is `out/`)
-- `npm run package` — build a `.vsix` package using `vsce`
+- `npm run package` — build `extension.vsix` with `vsce`, the one packaging command: CI and the publish
+  workflow run it too, on the Node version `.node-version` names
 - `maxon run build-extension` and `maxon run install-extension`, at the repository root — package the
   extension, and package then install it into VS Code
 
@@ -186,7 +183,7 @@ The layout is `maxon fmt`'s, which indents with tabs: the editor's `editor.inser
 
 ## Compiler Explorer
 
-The Compiler Explorer panel shows the Target IR the compiler lowers a program to — the same text `maxon build --emit-ir` writes, for your program's own functions. It compiles for the machine VS Code runs on, and nothing is written to disk.
+The Compiler Explorer panel shows the Target IR the compiler lowers a program to — the same text `maxon build --emit-ir` writes: every function of the program, the runtime's and the standard library's among them. Nothing is written to disk.
 
 ### Opening the Compiler Explorer
 
@@ -302,8 +299,8 @@ with what `spec-test` printed. The run's output is shown, never read.
 
 Licensed under either of:
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](../LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
-- MIT license ([LICENSE-MIT](../LICENSE-MIT) or http://opensource.org/licenses/MIT)
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/maxon-lang/maxon/blob/main/LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
+- MIT license ([LICENSE-MIT](https://github.com/maxon-lang/maxon/blob/main/LICENSE-MIT) or http://opensource.org/licenses/MIT)
 
 at your option.
 
@@ -312,7 +309,7 @@ at your option.
   item turns red while the server is stopped. If the server fails to start, that channel says which
   compiler it found, or that it found none. See [Finding the compiler](#finding-the-compiler).
 - The status bar item turns yellow while the server loads a project, which happens when a document of
-  that project opens. A project is a directory holding a `.maxproj`, `stdlib/` or `runtime/`. Its tooltip shows the compiler's version (as `maxon version` prints it, reported by
+  that project opens (see the project rule above). Its tooltip shows the compiler's version (as `maxon version` prints it, reported by
   the server when it starts) and its location, lists the projects loading and loaded, and ends with **Restart** and **Show Output** links (also the commands
   **Maxon: Restart Language Server** and **Maxon: Show Language Server Output**).
 - For LSP server issues, the server's code is in `maxon-bin/lsp/`.

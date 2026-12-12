@@ -63,6 +63,14 @@ breaking change without a `Fix:` line, and `tools/scripts/release-notes.sh --sec
 has `## Unreleased`. The compiler reports these entries to a project an older release last built (`build`, `test`, the
 language server and `maxon breaking-changes`), so a vague fix fails that project's author.
 
+⛔ **THE VS CODE EXTENSION SHIPS UNDER ITS OWN VERSION, SET HERE.** Run `tools/scripts/extension-release-gate.sh`.
+`skip` means nothing under `vscode-extension/` but its CHANGELOG changed, and there is nothing to do. Otherwise set
+`"version"` in `vscode-extension/package.json` to the year and month the release ships, `YEAR.MONTH.0` (PATCH one past
+the last if a version already shipped that month; no leading zeros), and rename `vscode-extension/CHANGELOG.md`'s
+`## Unreleased` to `## YEAR.MONTH.PATCH`, the same version, so the gate answers `publish`. It refuses a version that did not
+move or is malformed, a newest heading that is not that version and a `## Unreleased` left anywhere, and `guard` asks it
+again at the tag.
+
 ⚠ **THE REST OF THE ENTRY STATES WHAT CHANGED.** No install steps, no "click More info", no warnings
 about how to use the product. Those belong on the website's installation page and in each archive's
 `INSTALL.md`, which already carry them; an instruction elsewhere in the notes is either stale or
@@ -180,8 +188,10 @@ under the `write-self` skill — invoke it first — and a change to compiler so
 then green before it goes on: the tagged run is a battery, not an acceptance. Then, where they apply:
 
 - ⛔ **The VS Code extension, if the failed attempt published it** — its `vscode-extension` run logs
-  `Published maxon-lang.maxon-lsp-client v<version>`. That version is spent: bump PATCH, with a line in
-  `vscode-extension/CHANGELOG.md`, or the retry publishes the compiler and then fails on the extension.
+  `Published maxon-lang.maxon-lsp-client v<version>`. That version is spent: bump PATCH and add its
+  `## YEAR.MONTH.PATCH` heading above the spent one in `vscode-extension/CHANGELOG.md`, with a line saying what the
+  retry changed, or the retry publishes the compiler and then fails on the extension. The gate cannot see a spent
+  version; it refuses only a newest heading that is not the manifest's.
 - **The release notes entry** gains what the fix changed, and its heading takes the retry's date.
 - **The website material**: `announce.sh` refuses an existing post, so remove
   `website/src/content/docs/blog/maxon-X-Y-Z.md` and run §3 again.
