@@ -7,8 +7,13 @@ Versions are `YEAR.MONTH.PATCH`, the month a release shipped, and are independen
 ### Added
 
 - Restricted Mode: in an untrusted workspace the language server reads each project as its directory and
-  runs no `.maxproj`, the Test Explorer lists and runs no test, and a `maxon.serverPath` set in the
-  workspace is ignored. Trusting the workspace tells the running server, which reads each project again.
+  runs no `.maxproj`, the Test Explorer lists and runs no test, debugging is refused, and a `maxon.serverPath`
+  set in the workspace is ignored. Trusting the workspace tells the running server, which reads each project again.
+- Debugging through the compiler's Debug Adapter Protocol server, `maxon dap`, started from the session's
+  compiler (`maxon/compiler`): the `maxon` debugger type (`program`, `args`, `env`, `cwd`, `stopOnEntry`,
+  `trace`, `stopTimeoutSeconds`, `maxProcs`), breakpoints for `maxon`, initial configurations, and a **Debug**
+  profile in the Test Explorer (**Debug Test**, delegating test launch and verdict to `maxon dap`'s `test`
+  target and `maxonTestVerdict` event).
 - **Install** names the directory it installs the compiler into, before, during and after the install,
   and, when `claude` is on `PATH`, asks whether to install Claude Code's `maxon-lsp` plugin too.
 - The capability word `frozen` and block labels have colours of their own, from the language server's
@@ -32,8 +37,6 @@ Versions are `YEAR.MONTH.PATCH`, the month a release shipped, and are independen
 
 ### Removed
 
-- Debugging, the launch configurations, breakpoints and **Debug Test**, until the compiler's debug
-  adapter returns.
 - The `maxon.formatting.insertSpaces` and `maxon.formatting.tabSize` settings: formatting is
   `maxon fmt`'s layout, which reads no editor option.
 

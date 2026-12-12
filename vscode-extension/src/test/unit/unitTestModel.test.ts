@@ -101,10 +101,10 @@ suite('parseTestListDocument', () => {
 		const one = listed(parseTestListDocument(written(WORKSPACE_LISTING, WORKSPACE), WORKSPACE), ONE);
 
 		assert.deepStrictEqual(one.kind === 'listed' && one.tests, [
-			{ file: CALC, name: 'doubles two', line: 5, leftOut: false },
-			{ file: CALC, name: 'helper fails', line: 9, leftOut: false },
-			{ file: CALC, name: 'another error is thrown', line: 22, leftOut: false },
-			{ file: path.join(ONE, 'sub', 'inner.maxtest'), name: 'inner one', line: 1, leftOut: false }
+			{ file: CALC, name: 'doubles two', line: 5, leftOut: false, select: '|0|' },
+			{ file: CALC, name: 'helper fails', line: 9, leftOut: false, select: '|1|' },
+			{ file: CALC, name: 'another error is thrown', line: 22, leftOut: false, select: '|2|' },
+			{ file: path.join(ONE, 'sub', 'inner.maxtest'), name: 'inner one', line: 1, leftOut: false, select: '|3|' }
 		]);
 	});
 

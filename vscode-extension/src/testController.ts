@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { NoCompilerMessage } from './compilerLocator';
+import { debugTestToVerdict } from './debugAdapter';
 import { log } from './logger';
 import { SessionCompiler, SessionCompilerSource } from './sessionCompiler';
 import { appendRunOutput, childList, CompilerExit, compilerSaid, runCompiler } from './testItems';
@@ -38,6 +39,8 @@ interface DeclaredTest {
 	line: number;
 	/** The root `maxon test` compiles the test from, as the listing reported it. */
 	root: string;
+	/** The `--select=` token `maxon test --list --json` reported. */
+	select: string;
 }
 
 /** What the last listing of one workspace folder reported, or why it reported nothing. */
@@ -53,6 +56,7 @@ interface ShownRoot {
 export interface UnitTestController {
 	controller: vscode.TestController;
 	runProfile: vscode.TestRunProfile;
+	debugProfile: vscode.TestRunProfile;
 	/** Lists every workspace folder again, through the compiler the session names. */
 	discover(): Promise<void>;
 }
@@ -155,7 +159,8 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 
 					entry.ids.add(id);
 					const tests = entry.files.get(test.file) ?? [];
-					tests.push({ file: test.file, name: test.name, line: test.line, root: listed.root });
+					if (test.select === undefined) throw new Error(`showListings: selectable test '${test.name}' has no select token`);
+					tests.push({ file: test.file, name: test.name, line: test.line, root: listed.root, select: test.select });
 					entry.files.set(test.file, tests);
 				}
 			}
@@ -273,6 +278,7 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 
 	const rootCommands = new Map<string, Promise<void>>();
 	const runProfile = controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, (request, token) => startTestRun(request, token), true);
+	const debugProfile = controller.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, (request, token) => startTestDebug(request, token), false);
 
 	// Every `maxon test` of one root writes the same `.maxon/test/` tree, so two run one after the other.
 	function exclusivelyInRoot<T>(root: string, work: () => Promise<T>): Promise<T> {
@@ -324,6 +330,68 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 		} catch (err) {
 			log(`Test run failed: ${err}`);
 			run.appendOutput(`Test run failed: ${err}\r\n`);
+		} finally {
+			run.end();
+		}
+	}
+
+	async function startTestDebug(request: vscode.TestRunRequest, token: vscode.CancellationToken): Promise<void> {
+		const run = controller.createTestRun(request);
+
+		try {
+			const requested = requestedTests(request);
+			if (requested.length === 0) return;
+
+			const refusal = untrustedRefusal(vscode.workspace.isTrusted);
+			if (refusal) {
+				erroredAll(run, requested, refusal);
+				return;
+			}
+
+			let session: SessionCompiler | undefined;
+			try {
+				session = await sessionCompiler();
+			} catch (err) {
+				erroredAll(run, requested, `Could not learn which compiler debugs the tests: ${err instanceof Error ? err.message : err}`);
+				return;
+			}
+
+			if (!session) {
+				erroredAll(run, requested, NoCompilerMessage);
+				return;
+			}
+
+			for (const item of requested) run.enqueued(item);
+
+			for (const item of requested) {
+				if (token.isCancellationRequested) break;
+				const test = declaredTest(item);
+				const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(test.root));
+				run.started(item);
+
+				const outcome = await exclusivelyInRoot(test.root, () => debugTestToVerdict(
+					folder,
+					{ name: `Debug ${test.name}`, path: test.root, select: test.select, cwd: test.root },
+					{ testRun: run },
+					token
+				));
+
+				switch (outcome.kind) {
+					case 'cancelled':
+						return;
+					case 'ended':
+						run.errored(item, new vscode.TestMessage(outcome.reason));
+						break;
+					case 'verdict':
+						applyDebugVerdict(run, item, outcome.verdict);
+						break;
+					default:
+						throw new Error(`startTestDebug: unhandled debug outcome ${JSON.stringify(outcome)}`);
+				}
+			}
+		} catch (err) {
+			log(`Debug test run failed: ${err}`);
+			run.appendOutput(`Debug test run failed: ${err}\r\n`);
 		} finally {
 			run.end();
 		}
@@ -475,7 +543,33 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 		folderChanges,
 		{ dispose: () => { if (changeTimer) clearTimeout(changeTimer); } }
 	];
-	return { controller, runProfile, discover: discoverAll, registration: new vscode.Disposable(() => disposables.forEach(d => d.dispose())) };
+	return { controller, runProfile, debugProfile, discover: discoverAll, registration: new vscode.Disposable(() => disposables.forEach(d => d.dispose())) };
+}
+
+function applyDebugVerdict(run: vscode.TestRun, item: vscode.TestItem, verdict: 'passed' | 'failed' | 'leaked' | 'errored'): void {
+	const location = itemLocation(item);
+	const messageWithLocation = (text: string): vscode.TestMessage => {
+		const msg = new vscode.TestMessage(text);
+		msg.location = location;
+		return msg;
+	};
+
+	switch (verdict) {
+		case 'passed':
+			run.passed(item);
+			return;
+		case 'failed':
+			run.failed(item, messageWithLocation('Test failed'));
+			return;
+		case 'leaked':
+			run.failed(item, messageWithLocation('Leaked: the test held an allocation at exit.'));
+			return;
+		case 'errored':
+			run.errored(item, messageWithLocation('Test errored or crashed during debugging.'));
+			return;
+		default:
+			throw new Error(`applyDebugVerdict: unhandled verdict ${String(verdict)}`);
+	}
 }
 
 function itemLocation(item: vscode.TestItem): vscode.Location | undefined {

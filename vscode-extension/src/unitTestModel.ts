@@ -39,6 +39,8 @@ export interface ListedTest {
 	line: number;
 	/** `#if` leaves the test out of this target's build, so no run can select it. */
 	leftOut: boolean;
+	/** The `--select=` token `maxon test --list --json` reported, absent when `leftOut`. */
+	select?: string;
 }
 
 /** One entry of the listing's `roots`: a project whose files of tests the listed directory holds. */
@@ -81,7 +83,13 @@ function listedTest(listed: unknown, listedIn: string): ListedTest {
 		throw new Error(`${ListCommand} listed a test that is neither selectable nor left out: ${JSON.stringify(listed)}`);
 	}
 
-	return { file: path.resolve(listedIn, listed.file), name: listed.name, line: listed.line, leftOut };
+	return {
+		file: path.resolve(listedIn, listed.file),
+		name: listed.name,
+		line: listed.line,
+		leftOut,
+		select: leftOut ? undefined : listed.select as string
+	};
 }
 
 /**

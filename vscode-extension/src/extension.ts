@@ -26,6 +26,7 @@ import { contributedLanguage, documentSelector, watchedFilesGlob } from './langu
 import { log, initLogger } from './logger';
 import { RestartCoordinator } from './restartCoordinator';
 import { CompilerExplorerViewProvider } from './compilerExplorerPanel';
+import { registerDebugging } from './debugAdapter';
 import { requestSessionCompiler, SessionCompiler } from './sessionCompiler';
 import { registerSpecTestController, SpecTestController } from './specTestController';
 import { registerUnitTestController, UnitTestController } from './testController';
@@ -814,6 +815,9 @@ export function registerCompilerIndependentFeatures(ctx: vscode.ExtensionContext
 		const registered = registerUnitTestController(sessionCompiler);
 		ctx.subscriptions.push(registered.registration);
 		unitTests = registered;
+	});
+	registerGuarded('the debugger', () => {
+		ctx.subscriptions.push(registerDebugging(sessionCompiler));
 	});
 }
 

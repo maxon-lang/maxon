@@ -7,6 +7,13 @@ import { activateMaxonExtension } from './fixtures';
 interface ContributingManifest {
 	contributes: {
 		commands: { command: string; }[];
+		breakpoints?: { language: string; }[];
+		debuggers?: {
+			type: string;
+			languages?: string[];
+			configurationAttributes?: { launch?: { properties?: Record<string, unknown>; }; };
+			initialConfigurations?: { type: string; request: string; }[];
+		}[];
 		semanticTokenTypes?: { id: string; }[];
 		semanticTokenScopes?: { language?: string; scopes: Record<string, string[]>; }[];
 	};
@@ -57,5 +64,21 @@ suite('What the manifest contributes', () => {
 		const uncoloured = legend.tokenTypes.filter(tokenType => !StandardTokenTypes.has(tokenType) && !(contributed.has(tokenType) && scoped.has(tokenType)));
 
 		assert.deepStrictEqual(uncoloured, [], `the legend names token types no theme can colour: ${uncoloured.join(', ')}`);
+	});
+
+	test('the manifest contributes the maxon debugger, breakpoints and launch properties', () => {
+		const breakpoints = manifest.contributes.breakpoints ?? [];
+		assert.ok(breakpoints.some(one => one.language === 'maxon'), 'the manifest must contribute breakpoints for maxon');
+
+		const maxonDebugger = (manifest.contributes.debuggers ?? []).find(one => one.type === 'maxon');
+		assert.ok(maxonDebugger, 'the manifest must contribute the maxon debugger');
+
+		const properties = Object.keys(maxonDebugger.configurationAttributes?.launch?.properties ?? {});
+		for (const expected of ['program', 'args', 'env', 'cwd', 'stopOnEntry', 'trace', 'stopTimeoutSeconds', 'maxProcs']) {
+			assert.ok(properties.includes(expected), `launch configuration must declare '${expected}'`);
+		}
+
+		assert.ok((maxonDebugger.initialConfigurations ?? []).some(one => one.type === 'maxon' && one.request === 'launch'),
+			'the manifest must contribute an initial launch configuration for maxon');
 	});
 });
