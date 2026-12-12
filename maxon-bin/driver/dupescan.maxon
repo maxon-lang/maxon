@@ -43,19 +43,19 @@ function dupescanCommand(rest StringArray) returns ExitCode
 			flags.json = true
 		end 'json' else if arg == commandline.includeGeneratedFlag 'generated'
 			flags.includeGenerated = true
-		end 'generated' else if hasPrefix(arg, prefix: commandline.minTokensFlagPrefix) 'tokens'
-			match consumes parseCount(arg.sliceBytes(commandline.minTokensFlagPrefix.byteLength(), endPos: arg.byteLength())) 'count'
+		end 'generated' else if arg.startsWith(commandline.minTokensFlagPrefix) 'tokens'
+			match consumes parseCount((try arg.cutPrefix(commandline.minTokensFlagPrefix) otherwise panic("dupescan: the flag begins with its prefix"))) 'count'
 				some(n) then flags.minTokens = n
 				none then return refuseDupescanValue(arg, wanted: "a count of tokens")
 			end 'count'
-		end 'tokens' else if hasPrefix(arg, prefix: commandline.similarityFlagPrefix) 'similarity'
-			match consumes parseCount(arg.sliceBytes(commandline.similarityFlagPrefix.byteLength(), endPos: arg.byteLength())) 'percent'
+		end 'tokens' else if arg.startsWith(commandline.similarityFlagPrefix) 'similarity'
+			match consumes parseCount((try arg.cutPrefix(commandline.similarityFlagPrefix) otherwise panic("dupescan: the flag begins with its prefix"))) 'percent'
 				some(n) then flags.similarity = n
 				none then return refuseDupescanValue(arg, wanted: "a percentage from 1 to 100")
 			end 'percent'
 			if flags.similarity == 0 or flags.similarity > mostSimilarity then return refuseDupescanValue(arg, wanted: "a percentage from 1 to 100")
-		end 'similarity' else if hasPrefix(arg, prefix: commandline.workersFlagPrefix) 'workers'
-			let given = parseCount(arg.sliceBytes(commandline.workersFlagPrefix.byteLength(), endPos: arg.byteLength()))
+		end 'similarity' else if arg.startsWith(commandline.workersFlagPrefix) 'workers'
+			let given = parseCount((try arg.cutPrefix(commandline.workersFlagPrefix) otherwise panic("dupescan: the flag begins with its prefix")))
 			if not given.isSome() then return refuseDupescanValue(arg, wanted: "a count of threads from 1")
 			flags.workers = try given.unwrap() as WorkerCount otherwise return refuseDupescanValue(arg, wanted: "a count of threads from 1")
 		end 'workers' else 'path'
@@ -83,10 +83,10 @@ function dupescanPaths(flags DupescanFlags) returns ExitCode
 	var corpus = dupescan.Corpus.new()
 	var failed = false
 	for path in found 'files'
-		let text = try File.readText(try FilePath.from(path) otherwise panic("dupescan: {path} is not a path")) otherwise panic("dupescan: cannot read {path}")
+		let text = readText(path)
 		let skippedBefore = corpus.skipped.count()
 		corpus.add(path, text: text)
-		if corpus.skipped.count() > skippedBefore and containsPath(flags.paths, path: path) then failed = true
+		if corpus.skipped.count() > skippedBefore and flags.paths.contains(path) then failed = true
 	end 'files'
 	let groups = dupescan.findGroups(corpus, options: dupescan.Options.make(flags.minTokens, similarity: flags.similarity), workers: flags.workers)
 	if flags.json 'json'

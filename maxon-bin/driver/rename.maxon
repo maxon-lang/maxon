@@ -148,7 +148,7 @@ function parseRenameRule(text String) returns Option with RenameRule
 			rule.free = true
 			rule.old = call.head.clone()
 			if call.tail != "" 'suffixed'
-				if not hasPrefix(call.tail, prefix: memberSeparator) then return Option.none
+				if not call.tail.startsWith(memberSeparator) then return Option.none
 				rule.suffix = call.tail.sliceBytes(1, endPos: call.tail.byteLength()).clone()
 			end 'suffixed'
 			if call.head != "" and rule.template != "" then return Option.some(rule)
@@ -301,12 +301,6 @@ end 'Segment'
 
 typealias Segments = Array with Segment
 
-// readSourceText is the text of the file at path.
-function readSourceText(path String) returns String
-	let file = try FilePath.from(path) otherwise panic("rename: {path} is not a path")
-	return try File.readText(file) otherwise panic("rename: cannot read {path}")
-end 'readSourceText'
-
 // isNameByte is whether c may be in a name.
 function isNameByte(c Byte) returns bool
 	return c == underscoreByte or (c >= lowerAByte and c <= lowerZByte) or (c >= upperAByte and c <= upperZByte) or (c >= zeroByte and c <= nineByte)
@@ -326,23 +320,15 @@ function hasName(src String, at Count, name String) returns bool
 	return matchesAt(src, at: at, needle: name) and skipName(src, at: at) == (try at + name.byteLength() otherwise panic("rename: a name past memory"))
 end 'hasName'
 
-function isOpenBracket(c Byte) returns bool
-	return c == openParenByte or c == openBracketByte or c == openBraceByte
-end 'isOpenBracket'
-
-function isCloseBracket(c Byte) returns bool
-	return c == closeParenByte or c == closeBracketByte or c == closeBraceByte
-end 'isCloseBracket'
-
 // skipGroup is the offset after the bracket that closes the one at at, past strings and the groups inside.
 function skipGroup(src String, at Count) returns Count
 	var depth = 0 as Count
 	var stop = at
 	while stop < src.byteLength() 'scan'
 		let c = src.byteAt(stop)
-		if isOpenBracket(c) 'open'
+		if ast.isOpening(c) 'open'
 			depth = table.successor(depth)
-		end 'open' else if isCloseBracket(c) 'close'
+		end 'open' else if ast.isClosing(c) 'close'
 			if depth > 0 'inside'
 				depth = depth - 1
 				if depth == 0 then return table.successor(stop)
@@ -379,7 +365,7 @@ function skipPrimary(src String, at Count) returns Count
 	if at >= src.byteLength() then return at
 	let c = src.byteAt(at)
 	if c == quoteByte then return skipString(src, at: at)
-	if isOpenBracket(c) then return skipGroup(src, at: at)
+	if ast.isOpening(c) then return skipGroup(src, at: at)
 	return skipName(src, at: at)
 end 'skipPrimary'
 
@@ -392,7 +378,7 @@ function chainEnd(src String, start Count, mutates names project.CountList) retu
 		if c == dotByte and table.successor(at) < src.byteLength() and isNameByte(src.byteAt(table.successor(at))) 'member'
 			names.push(table.successor(at))
 			at = skipName(src, at: table.successor(at))
-		end 'member' else if isOpenBracket(c) 'group'
+		end 'member' else if ast.isOpening(c) 'group'
 			at = skipGroup(src, at: at)
 		end 'group' else 'end'
 			return at
@@ -432,7 +418,7 @@ function splitArgs(src String, begin Count, until Count) returns SpanList
 	var at = begin
 	while at < until 'scan'
 		let c = src.byteAt(at)
-		if isOpenBracket(c) 'group'
+		if ast.isOpening(c) 'group'
 			at = skipGroup(src, at: at)
 			continue 'scan'
 		end 'group'
@@ -896,7 +882,7 @@ end 'Renamer'
 
 // report lists a place that was not renamed.
 function reportMissed(file String, at Count, name String)
-	let src = readSourceText(file)
+	let src = readText(file)
 	var line = 1 as Count
 	var lineStart = 0 as Count
 	for i in 0 upto at 'lines'
@@ -969,7 +955,7 @@ function textOfModule(m ast.Module, virtualFile String, virtualText String) retu
 		if virtualFile != "" and m.files.get(i).path == virtualFile 'virtual'
 			text.texts.push(virtualText.clone())
 		end 'virtual' else 'disk'
-			text.texts.push(readSourceText(m.files.get(i).path))
+			text.texts.push(readText(m.files.get(i).path))
 		end 'disk'
 	end 'files'
 	return text
@@ -1034,7 +1020,7 @@ function renameProgram(mutates r Renamer, path String, preludes StringArray) ret
 	let isDirectory = project.isDirectoryPath(path)
 	if not isDirectory and refusesUnreadable(path) then return diagnosticsExitCode
 	var text = ""
-	if not isDirectory then text = readSourceText(path)
+	if not isDirectory then text = readText(path)
 	if isDirectory or (not text.contains(caseMarker) and preludes.count() == 0) 'whole'
 		match consumes testsRootOfPath(path, options: r.options) 'tests'
 			found(root) then checkProgram(r, path: path, virtualText: "", segments: Segments.create(0), mapped: false, testsRoot: root)
@@ -1046,7 +1032,7 @@ function renameProgram(mutates r Renamer, path String, preludes StringArray) ret
 	var segments = Segments.create(0)
 	for i in 0 upto preludes.count() 'preludes'
 		if refusesUnreadable(preludes.get(i)) then return diagnosticsExitCode
-		let prelude = readSourceText(preludes.get(i))
+		let prelude = readText(preludes.get(i))
 		segments.push(Segment.make(preludes.get(i).clone(), begin: head.byteLength(), length: prelude.byteLength(), origin: 0))
 		head = "{head}{prelude}\n"
 	end 'preludes'
@@ -1110,7 +1096,7 @@ end 'renderEdits'
 // readRuleFile adds the rules that the file holds, one to a line, to ruleTexts.
 function readRuleFile(path String, mutates ruleTexts ast.StringList) returns bool
 	if refusesUnreadable(path) then return false
-	let lines = readSourceText(path).split(newlineText)
+	let lines = readText(path).split(newlineText)
 	for i in 0 upto lines.count() 'lines'
 		let line = trimSpace(lines.get(i))
 		if line != "" then ruleTexts.push(line.clone())
@@ -1124,11 +1110,11 @@ function renameCommand(rest StringArray, options Options) returns ExitCode
 	var preludes = StringArray.create(0)
 	var programs = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
-		if hasPrefix(rest.get(i), prefix: commandline.rulesFlagPrefix) 'rules'
+		if rest.get(i).startsWith(commandline.rulesFlagPrefix) 'rules'
 			if not readRuleFile(rest.get(i).sliceBytes(commandline.rulesFlagPrefix.byteLength(), endPos: rest.get(i).byteLength()), ruleTexts: ruleTexts) 'unreadable'
 				return diagnosticsExitCode
 			end 'unreadable'
-		end 'rules' else if hasPrefix(rest.get(i), prefix: commandline.preludeFlagPrefix) 'prelude'
+		end 'rules' else if rest.get(i).startsWith(commandline.preludeFlagPrefix) 'prelude'
 			preludes.append(rest.get(i).sliceBytes(commandline.preludeFlagPrefix.byteLength(), endPos: rest.get(i).byteLength()).split(commaText))
 		end 'prelude' else if rest.get(i).contains(ruleSeparator) 'rule'
 			ruleTexts.push(rest.get(i).clone())
@@ -1156,7 +1142,7 @@ function renameCommand(rest StringArray, options Options) returns ExitCode
 	end 'programs'
 	var changed = 0 as Count
 	for entry in r.slots.byPath() 'files'
-		let text = readSourceText(entry.file)
+		let text = readText(entry.file)
 		let out = renderEdits(text, edits: r.editAt(entry.slot))
 		if out != text 'differs'
 			ast.writeOutputText(entry.file, content: out)

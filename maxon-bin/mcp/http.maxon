@@ -26,12 +26,6 @@ let AsciiDigitNine = 57 as Byte
 
 let DecimalRadix = 10 as Count
 
-let HexDigits = "0123456789abcdef"
-
-let HighNibbleShift = 4 as Count
-
-let LowNibbleMask = 15 as Count
-
 let SessionIdFieldName = HttpFieldName from "Mcp-Session-Id"
 
 let ProtocolVersionFieldName = HttpFieldName from "MCP-Protocol-Version"
@@ -83,7 +77,7 @@ end 'markOptionSeen'
 
 function parseHttpPortWord(word String) returns Option with NetworkPort
 	if word == commandline.mcpHttpFlag then return Option.some(EphemeralPort)
-	let raw = sliceAfterPrefix(word, prefix: commandline.mcpHttpFlagPrefix)
+	let raw = (try word.cutPrefix(commandline.mcpHttpFlagPrefix) otherwise panic("mcp: the flag begins with its prefix")).clone()
 	if looksLikeHostSpelling(raw) then return Option.none
 	let parsed = parseBoundedDecimal(raw, low: commandline.mcpMinPort, high: commandline.mcpMaxPort)
 	if not parsed.isSome() then return Option.none
@@ -111,7 +105,7 @@ function parseMcpOptions(words StringArray) returns McpStart
 		end 'httpOpt' else if kind == McpOptionKind.idleTimeout or kind == McpOptionKind.maxSessions 'bounded'
 			noteHttpOnly(firstHttpOnly, word: word)
 			let option = BoundedOption.idleTimeout() if kind == McpOptionKind.idleTimeout else BoundedOption.maxSessions()
-			let parsed = parseBoundedDecimal(sliceAfterPrefix(word, prefix: option.prefix), low: option.low, high: option.high)
+			let parsed = parseBoundedDecimal(try word.cutPrefix(option.prefix) otherwise panic("mcp: the flag begins with its prefix"), low: option.low, high: option.high)
 			if not parsed.isSome() then return McpStart.refused("{word} is invalid: expected a whole number{option.unit} from {option.low} to {option.high}")
 			if kind == McpOptionKind.idleTimeout 'idle'
 				idleTimeoutSeconds = parsed.unwrap()
@@ -152,10 +146,6 @@ type BoundedOption
 		return Self{prefix: commandline.mcpMaxSessionsFlagPrefix.clone(), low: commandline.mcpMinMaxSessions, high: commandline.mcpMaxMaxSessions, unit: ""}
 	end 'maxSessions'
 end 'BoundedOption'
-
-function sliceAfterPrefix(word String, prefix String) returns String
-	return word.sliceBytes(prefix.byteLength(), endPos: word.byteLength()).clone()
-end 'sliceAfterPrefix'
 
 function looksLikeHostSpelling(raw String) returns bool
 	return raw.contains(":") or raw.contains(".") or raw.contains("/") or raw.toLower() == LocalhostName
@@ -608,18 +598,8 @@ function isJsonMediaType(value String) returns bool
 end 'isJsonMediaType'
 
 function mintSessionId() returns String throws RandomError
-	return lowerHexOf(try Random.bytes(SessionIdRandomBytes))
+	return Hex.encode(try Random.bytes(SessionIdRandomBytes))
 end 'mintSessionId'
-
-function lowerHexOf(bytes ByteArray) returns String
-	var out = ""
-	for b in bytes 'bytes'
-		let high = ((b as Count) shr HighNibbleShift) and LowNibbleMask
-		let low = (b as Count) and LowNibbleMask
-		out = "{out}{HexDigits.sliceBytes(high, endPos: high + 1)}{HexDigits.sliceBytes(low, endPos: low + 1)}"
-	end 'bytes'
-	return out
-end 'lowerHexOf'
 
 function failureOfRefusal(refusal jsonrpc.Refusal) returns jsonrpc.Failure
 	return match refusal 'refusal'

@@ -72,11 +72,11 @@ function rewriteCommand(rest StringArray, home ast.Home) returns ExitCode
 		if paths.count() == 0 then return usageFailure()
 		return rewriteSingleLineIfs(paths, check: check)
 	end 'lineIf'
-	if rest.count() < 3 or not hasPrefix(rest.get(1), prefix: commandline.keywordFlagPrefix) 'usage'
+	if rest.count() < 3 or not rest.get(1).startsWith(commandline.keywordFlagPrefix) 'usage'
 		printError(usage(commandline.rewriteCommandName))
 		return usageExitCode
 	end 'usage'
-	let spelled = rest.get(1).sliceBytes(commandline.keywordFlagPrefix.byteLength(), endPos: rest.get(1).byteLength())
+	let spelled = try rest.get(1).cutPrefix(commandline.keywordFlagPrefix) otherwise panic("rewrite: the argument begins with the keyword flag")
 	var paths = ast.StringList.create(0)
 	for i in 2 upto rest.count() 'paths'
 		paths.push(rest.get(i).clone())
@@ -101,6 +101,13 @@ function usageFailure() returns ExitCode
 	return usageExitCode
 end 'usageFailure'
 
+// writeRewritten writes the file the command read and rewrote; one that cannot be written stops the command.
+function writeRewritten(file String, content String)
+	try File.writeText(try FilePath.from(file) otherwise panic("rewrite: {file} is not a path"), content: content) otherwise (e) 'refused'
+		ast.unwritableOutput(file, reason: ast.writeRefusal(e))
+	end 'refused'
+end 'writeRewritten'
+
 // renameKeyword renames the keyword in every .maxon and .md file under paths, and reports the files it could not lex, which
 // it leaves alone.
 function renameKeyword(rename Rename, paths ast.StringList) returns ExitCode
@@ -117,8 +124,7 @@ function renameKeyword(rename Rename, paths ast.StringList) returns ExitCode
 	var skipped = 0 as Count
 	for i in 0 upto files.count() 'files'
 		let file = files.get(i).clone()
-		let filePath = try FilePath.from(file) otherwise panic("rewrite: {file} is not a path")
-		let text = try File.readText(filePath) otherwise panic("rewrite: cannot read {file}")
+		let text = readText(file)
 		var edits = syntax.Edits.create(0)
 		if file.endsWith(project.markdownExtension) 'markdown'
 			let found = syntax.markdownKeywordEdits(file, text: text, old: rename.old, replacement: rename.replacement)
@@ -145,9 +151,7 @@ function renameKeyword(rename Rename, paths ast.StringList) returns ExitCode
 			end 'unlexed'
 		end 'maxon'
 		if edits.count() == 0 then continue 'files'
-		try File.writeText(filePath, content: syntax.applyEdits(text, edits: edits)) otherwise (e) 'refused'
-			ast.unwritableOutput(file, reason: ast.writeRefusal(e))
-		end 'refused'
+		writeRewritten(file, content: syntax.applyEdits(text, edits: edits))
 		renamed = try renamed + edits.count() otherwise panic("rewrite: more edits than memory")
 		changedFiles = table.successor(changedFiles)
 	end 'files'
@@ -190,16 +194,13 @@ function rewriteAttributes(paths ast.StringList) returns ExitCode
 	var moved = 0 as Count
 	var changedFiles = 0 as Count
 	for file in files 'files'
-		let filePath = try FilePath.from(file) otherwise panic("rewrite: {file} is not a path")
-		let text = try File.readText(filePath) otherwise panic("rewrite: cannot read {file}")
+		let text = readText(file)
 		var count as Count
 		let written = attributesOnOwnLines(text, count: count)
 		if count == 0 then continue 'files'
 		moved = try moved + count otherwise panic("rewrite: more edits than memory")
 		changedFiles = table.successor(changedFiles)
-		try File.writeText(filePath, content: written) otherwise (e) 'refused'
-			ast.unwritableOutput(file, reason: ast.writeRefusal(e))
-		end 'refused'
+		writeRewritten(file, content: written)
 	end 'files'
 	print("moved {counted(moved, one: "attribute to a line of its own", many: "attributes to lines of their own")} in {counted(changedFiles, one: "file", many: "files")}\n")
 	return 0
@@ -325,8 +326,7 @@ function rewriteSingleLineIfs(paths ast.StringList, check bool) returns ExitCode
 	var changedFiles = 0 as Count
 	var skipped = 0 as Count
 	for file in files 'files'
-		let filePath = try FilePath.from(file) otherwise panic("rewrite: {file} is not a path")
-		let text = try File.readText(filePath) otherwise panic("rewrite: cannot read {file}")
+		let text = readText(file)
 		let edits = singleLineIfEditsOfFile(file, text: text, skipped: skipped)
 		if edits.count() == 0 then continue 'files'
 		rewritten = try rewritten + edits.count() otherwise panic("rewrite: more edits than memory")
@@ -337,9 +337,7 @@ function rewriteSingleLineIfs(paths ast.StringList, check bool) returns ExitCode
 			end 'lines'
 			continue 'files'
 		end 'listed'
-		try File.writeText(filePath, content: syntax.applyEdits(text, edits: edits)) otherwise (e) 'refused'
-			ast.unwritableOutput(file, reason: ast.writeRefusal(e))
-		end 'refused'
+		writeRewritten(file, content: syntax.applyEdits(text, edits: edits))
 	end 'files'
 	if check 'checked'
 		print("{counted(rewritten, one: "block if", many: "block ifs")} in {counted(changedFiles, one: "file", many: "files")} would be written as single-line ifs; {unparsedText(skipped)}\n")
@@ -443,7 +441,7 @@ function headerOf(m ast.Module, id ast.NodeID, name String) returns Option with 
 	end 'files'
 	if file == "" then return Option.none
 	let local = try (nameAt as Count) - (start as Count) otherwise panic("rewrite: a declaration before its file")
-	let word = headerWordBefore(readSourceText(file), nameAt: local)
+	let word = headerWordBefore(readText(file), nameAt: local)
 	if not word.isSome() then return Option.none
 	return Option.some(ServiceTarget.make(file.clone(), offset: word.unwrap(), name: name.clone()))
 end 'headerOf'
@@ -511,7 +509,7 @@ end 'collectSpawns'
 // filesMention is whether one of the files holds the text needle.
 function filesMention(files ast.StringList, needle String) returns bool
 	for file in files 'files'
-		if readSourceText(file).contains(needle) then return true
+		if readText(file).contains(needle) then return true
 	end 'files'
 	return false
 end 'filesMention'
@@ -659,7 +657,7 @@ function writeServices(file String, offsets project.CountList) returns Count
 	for offset in sorted 'edits'
 		edits.push(syntax.Edit.make(offset, until: try offset + typeKeyword.byteLength() otherwise panic("rewrite: a header past memory"), replacement: serviceKeyword.clone()))
 	end 'edits'
-	ast.writeOutputText(file, content: syntax.applyEdits(readSourceText(file), edits: edits))
+	ast.writeOutputText(file, content: syntax.applyEdits(readText(file), edits: edits))
 	return edits.count()
 end 'writeServices'
 
@@ -703,7 +701,7 @@ function rewriteServices(roots ast.StringList, home ast.Home) returns ExitCode
 		var next = 0 as Count
 		for file in written 'written'
 			let holder = rootOf(roots, file: file)
-			if holder.isSome() and holder.unwrap() == at 'inRoot'
+			if holder.holds(at) 'inRoot'
 				types = try types + (try writtenTypes.get(next) otherwise panic("rewrite: a file without its count")) otherwise panic("rewrite: more types than memory")
 				inFiles = table.successor(inFiles)
 			end 'inRoot'

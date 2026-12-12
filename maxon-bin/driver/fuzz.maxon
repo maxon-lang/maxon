@@ -79,10 +79,8 @@ let fuzzDirName = "fuzz"
 
 // fuzzFlagValue is what a flag with a value gives, when the argument is that flag.
 function fuzzFlagValue(arg String, prefix String) returns Option with String
-	if hasPrefix(arg, prefix: prefix) 'flag'
-		return Option.some(arg.sliceBytes(prefix.byteLength(), endPos: arg.byteLength()).clone())
-	end 'flag'
-	return Option.none
+	let value = try arg.cutPrefix(prefix) otherwise return Option.none
+	return Option.some(value.clone())
 end 'fuzzFlagValue'
 
 // fuzzNumber is the number a flag's value writes, or a usage error.
@@ -388,7 +386,7 @@ function compareRun(out MxCollectedOutput, outcome GeneratedRun) returns NativeC
 	end 'exit'
 	if out.stdout == outcome.stdout then return NativeCheck.agreed(true)
 	let trappedBeside = outcome.behaviours > 0 and outcome.exitCode != 0
-	if trappedBeside and (hasPrefix(out.stdout, prefix: outcome.stdout) or hasPrefix(outcome.stdout, prefix: out.stdout)) 'cutShort'
+	if trappedBeside and (out.stdout.startsWith(outcome.stdout) or outcome.stdout.startsWith(out.stdout)) 'cutShort'
 		return NativeCheck.agreed(true)
 	end 'cutShort'
 	return NativeCheck.differs("standard output differs", ran: true)
@@ -759,13 +757,13 @@ function runChunk(options FuzzOptions, first Count, count Count, mutates tally F
 		if text.byteAt(i) == newlineByte 'line'
 			let line = text.sliceBytes(start, endPos: i)
 			start = i + 1
-			if hasPrefix(line, prefix: workerMarker) 'marker'
-				let number = parseSeed(line.sliceBytes(workerMarker.byteLength(), endPos: line.byteLength()))
+			if line.startsWith(workerMarker) 'marker'
+				let number = parseSeed(try line.cutPrefix(workerMarker) otherwise panic("fuzz: the line begins with the marker"))
 				if number.isSome() 'seed'
 					current = number.unwrap()
 					started = true
 				end 'seed'
-			end 'marker' else if hasPrefix(line, prefix: workerTally) 'counts'
+			end 'marker' else if line.startsWith(workerTally) 'counts'
 				counted = tally.add(line)
 			end 'counts' else 'echo'
 				print("{line}\n")
