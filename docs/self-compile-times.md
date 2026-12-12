@@ -841,6 +841,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-12 | 964354ff | runtime: a macOS run's tree end waits for each process it kills outside the child's group | 243733 | 2246 | 2186 | 2159 | 10739500 | 1010.5 | — | joyces-macbook-pro.local arm64-macos |  | 1246 |
 | 2026-12-12 | ec12063d | debuggee: the Mach surface of the debugger's macOS host, and a traced child on macOS started suspended | 244055 | 2175 | 2217 | 2170 | 10750892 | 1020.3 | — | joyces-macbook-pro.local arm64-macos |  | 1249 |
 | 2026-12-12 | bc0818ed | check: range analysis and the ownership merges cost what changes, not every local | 244464 | 5646 | 5641 | 5666 | 10957052 | 971.1 | — | vm x64-linux | C2 +14.1% | 2674 |
+| 2026-12-12 | d2d558da | regalloc: a bracket lends its value's home only when the value is in it | 245117 | 5379 | 5454 | 5655 | 10995964 | 965.9 | — | vm x64-linux | C2 +10.1%, Cached +11.8% | 2988 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
