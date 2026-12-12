@@ -89,7 +89,7 @@ export type Repo
 	end 'out'
 
 	export function git(text String) returns String throws sys.Failure
-		return try self.out(sys.fields(text))
+		return try self.out(text.splitOn())
 	end 'git'
 
 	// currentBranch is the checked out branch, "" when HEAD is detached.
@@ -100,7 +100,7 @@ export type Repo
 	// trackedChanges is git's porcelain status of the tracked files that differ from their commit, "" when there are none: the first
 	// line starts with the status column that a worktree-only change leaves a space in.
 	export function trackedChanges() returns String throws sys.Failure
-		var said = try self.outRaw(sys.fields("status --porcelain --untracked-files=no"))
+		var said = try self.outRaw("status --porcelain --untracked-files=no".splitOn())
 		while said.endsWith("\n") or said.endsWith("\r") 'ends'
 			said = said.sliceBytes(0, endPos: try said.byteLength() - 1 otherwise 0).clone()
 		end 'ends'
@@ -111,7 +111,7 @@ export type Repo
 	export function tip() returns StringArray throws sys.Failure
 		var args = StringArray.create(0)
 		args.append(["log", "-1", "--abbrev={tipAbbrev}", "--format=%h%n%s"])
-		let lines = sys.lines(try self.out(args))
+		let lines = (try self.out(args)).lines()
 		if lines.count() < 2 then throw sys.fail("git log says no tip")
 		return lines
 	end 'tip'
@@ -127,7 +127,7 @@ export type Repo
 
 	// mainInHead is whether origin/main is part of the history of HEAD.
 	export function mainInHead() returns bool throws sys.Failure
-		let out = try self.ran(sys.fields("merge-base --is-ancestor {main} {head}"), env: sys.noEnvironment())
+		let out = try self.ran("merge-base --is-ancestor {main} {head}".splitOn(), env: sys.noEnvironment())
 		if out.succeeded then return true
 		if out.exitedWith(1) then return false
 		throw sys.fail("git merge-base --is-ancestor: {out.ending}: {out.output.trim()}")
@@ -135,7 +135,7 @@ export type Repo
 
 	// changedPaths are the files that differ between the commit base and to (HEAD or origin/main), which descend from it.
 	export function changedPaths(base String, to String) returns StringArray throws sys.Failure
-		return sys.fields(try self.git("diff --name-only --no-renames {base} {to}"))
+		return (try self.git("diff --name-only --no-renames {base} {to}")).splitOn()
 	end 'changedPaths'
 
 	// changedSinceBase are the files that the commits from the merge base to the revision change.
@@ -157,21 +157,21 @@ export type Repo
 	// stops on any other file it is aborted and names every file that conflicted.
 	export function rebase() returns Rebased throws sys.Failure
 		var resolved = StringArray.create(0)
-		var out = try self.ran(sys.fields("rebase --quiet {main}"), env: sys.noEnvironment())
+		var out = try self.ran("rebase --quiet {main}".splitOn(), env: sys.noEnvironment())
 		while not out.succeeded 'stops'
-			let files = sys.fields(try self.git("diff --name-only --diff-filter=U"))
+			let files = (try self.git("diff --name-only --diff-filter=U")).splitOn()
 			var mechanical = files.count() > 0
 			for path in files 'files'
 				if resolutionOf(path) == Resolution.byHand then mechanical = false
 			end 'files'
 			if mechanical 'resolve'
 				mechanical = try self.resolveConflicts(files) otherwise (error) 'unresolved'
-					_ = try self.ran(sys.fields("rebase --abort"), env: sys.noEnvironment())
+					_ = try self.ran("rebase --abort".splitOn(), env: sys.noEnvironment())
 					throw sys.fail("the conflicts in {files.joined(separator: ", ")} could not be resolved: {error.text()}")
 				end 'unresolved'
 			end 'resolve'
 			if not mechanical 'abort'
-				_ = try self.ran(sys.fields("rebase --abort"), env: sys.noEnvironment())
+				_ = try self.ran("rebase --abort".splitOn(), env: sys.noEnvironment())
 				if files.count() == 0 then throw sys.fail("git rebase {main}: {out.ending}: {out.output.trim()}")
 				return Rebased.conflicted(files)
 			end 'abort'
@@ -179,7 +179,7 @@ export type Repo
 			// The commit's message is kept as it is.
 			var editor = EnvMap.create()
 			editor.upsert("GIT_EDITOR", value: "true")
-			out = try self.ran(sys.fields("rebase --continue"), env: editor)
+			out = try self.ran("rebase --continue".splitOn(), env: editor)
 		end 'stops'
 		return Rebased.clean(resolved)
 	end 'rebase'
@@ -207,8 +207,8 @@ export type Repo
 		end 'regenerate'
 		let listed = try self.out(words("ls-files --unmerged --", then: path))
 		var stages = StringArray.create(0)
-		for line in sys.lines(listed) 'lines'
-			let fields = sys.fields(line)
+		for line in listed.lines() 'lines'
+			let fields = line.splitOn()
 			if fields.count() >= 3 then stages.push(fields.get(2).clone())
 		end 'lines'
 		if not stages.contains(mainStage) or not stages.contains(landingStage) then return false
@@ -253,7 +253,7 @@ export type Repo
 	// lockRef is the commit that the lock's ref on origin points at, "" when there is none.
 	export function lockRef() returns String throws sys.Failure
 		let listed = try self.git("ls-remote {remote} {lockRefName}")
-		let fields = sys.fields(listed)
+		let fields = listed.splitOn()
 		if fields.count() == 0 then return ""
 		return fields.get(0).clone()
 	end 'lockRef'
@@ -264,7 +264,7 @@ export type Repo
 		let sha = try self.git("rev-parse {lockTrackingRef}")
 		var args = StringArray.create(0)
 		args.append(["log", "-1", "--format=%ct%n%s", sha.clone()])
-		let lines = sys.lines(try self.out(args))
+		let lines = (try self.out(args)).lines()
 		if lines.count() < 2 then throw sys.fail("the lock's commit {sha} has no time")
 		let seconds = try Count.fromString(lines.get(0)) otherwise throw sys.fail("the lock's commit {sha} has no time")
 		return Holder.of(sha, text: lines.get(1).clone(), at: seconds)
@@ -299,7 +299,7 @@ end 'Repo'
 
 // words are the words of the text, then one more, which may hold spaces.
 function words(text String, then String) returns StringArray
-	var all = sys.fields(text)
+	var all = text.splitOn()
 	all.push(then.clone())
 	return all
 end 'words'

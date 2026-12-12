@@ -114,27 +114,6 @@ end 'main'
 
 	typealias Pairs = Map with Count, Count
 
-	// hexValue is the text as a hexadecimal number.
-	function hexValue(text String) returns Option with Count
-		if text == "" then return Option.none
-		var value = 0 as Count
-		for i in 0 upto text.byteLength() 'digits'
-			let c = text.byteAt(i)
-			var digit = 0 as Count
-			if c >= 48 and c <= 57 'decimal'
-				digit = (c - 48) as Count
-			end 'decimal' else if c >= 97 and c <= 102 'lower'
-				digit = (c - 87) as Count
-			end 'lower' else if c >= 65 and c <= 70 'upper'
-				digit = (c - 55) as Count
-			end 'upper' else 'other'
-				return Option.none
-			end 'other'
-			value = try value * 16 + digit otherwise return Option.none
-		end 'digits'
-		return Option.some(value)
-	end 'hexValue'
-
 	// readMap reads the map that --emit-map writes, a line `<rva> <size> <symbol>` for each function in address order.
 	function readMap(path String) returns Symbols throws Failure
 		let at = try FilePath.from(path) otherwise throw Failure.failed("{path} is not a path")
@@ -145,11 +124,10 @@ end 'main'
 			if trimmed == "" then continue 'lines'
 			let fields = trimmed.split(" ")
 			if fields.count() < 3 then throw Failure.failed("{path}:{n}: expected <rva> <size> <symbol>")
-			let rva = hexValue(fields.get(0))
-			let size = hexValue(fields.get(1))
-			if not rva.isSome() or not size.isSome() then throw Failure.failed("{path}:{n}: the RVA and the size are hexadecimal")
+			let rva = try Count.fromString(fields.get(0), base: 16) otherwise throw Failure.failed("{path}:{n}: the RVA and the size are hexadecimal")
+			let size = try Count.fromString(fields.get(1), base: 16) otherwise throw Failure.failed("{path}:{n}: the RVA and the size are hexadecimal")
 			let name = trimmed.sliceBytes(fields.get(0).byteLength() + fields.get(1).byteLength() + 2, endPos: trimmed.byteLength())
-			symbols.push(Symbol.make(rva.unwrap(), size: size.unwrap(), name: name.clone()))
+			symbols.push(Symbol.make(rva, size: size, name: name.clone()))
 		end 'lines'
 		return symbols
 	end 'readMap'
@@ -179,17 +157,7 @@ end 'main'
 			let unknown = symbols.count()
 			if address < base then return unknown
 			let rva = try (address - base) as Count otherwise return unknown
-			var low = 0 as Count
-			var high = symbols.count()
-			while low < high 'search'
-				let middle = low + (high - low) / 2
-				let entry = try symbols.get(middle) otherwise panic("sampler: a search past the map")
-				if entry.rva > rva 'above'
-					high = middle
-				end 'above' else 'below'
-					low = middle + 1
-				end 'below'
-			end 'search'
+			let (low, _) = symbols.binarySearchBy(function(entry Symbol) gives Ordering.greaterThan if entry.rva > rva else Ordering.lessThan)
 			if low == 0 then return unknown
 			let entry = try symbols.get(low - 1) otherwise panic("sampler: a search past the map")
 			if rva >= (try entry.rva + entry.size otherwise return unknown) then return unknown
