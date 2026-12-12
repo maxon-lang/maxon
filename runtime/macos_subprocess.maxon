@@ -242,7 +242,9 @@
 
 	// endTree ends the child and every process of its group, which is every one it started that did not leave it, and every
 	// process that descends from a member of the group by parent but leads a group of its own (endOwnGroupsBelow), as maxon's
-	// tree end walks the session; it gives the errno of a kill that was refused, or 0. The processes are ending when it returns (treeEnded).
+	// tree end walks the session; it gives the errno of a kill that was refused, or 0. The processes of the group are ending when it
+	// returns (treeEnded); those outside it have ended, or the wait says that one had not by the bound (waitSweptOffset), since no
+	// look after the group's end finds them by parent.
 	//
 	// A process that is inside a fork when a signal is sent to its group can leave the process that the fork makes out of it (macOS
 	// does), and that one would outlive the kill and hold what the tree holds, the child's pipes. So the kill is sent again, as long
@@ -264,13 +266,14 @@
 	// between that look and a signal, which an id needs the system's counter to wrap to be taken in.
 	function endTree(wait Count) returns Count
 		let pid = wordAt(wait, offset: waitPidOffset)
-		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: treeEndBoundMs * nanosPerMilli)
+		__Raw.storeWord(wait, offset: waitSweptOffset, value: unset)
 		var leaderEnded = false
 		while true 'ending'
 			reapAdoptedOrphans(true)
 			if (leaderEnded or isReaped(wait)) and reapedIdTaken(pid) then return 0
 			// What descends from a member but leads a group of its own is ended first, while its parent is still the member.
-			endOwnGroupsBelow(pid, signal: killSignal)
+			if not endOwnGroupsBelow(pid, deadline: deadline) then __Raw.storeWord(wait, offset: waitSweptOffset, value: set)
 			let refused = killChild(pid)
 			if leaderEnded and refused == 0 then return 0
 			if not leaderEnded and exitedNow(wait) 'leader'
@@ -278,7 +281,7 @@
 				leaderEnded = true
 				continue 'ending'
 			end 'leader'
-			if osClockMillis() >= bound then return refused
+			if monotonicNanos() > deadline then return refused
 			sleepMs(treePollMs)
 		end 'ending'
 		panic("the end of a child's tree left the loop that only its answers leave")
@@ -309,14 +312,15 @@
 	// treeEnded waits, as long as treeEndBoundMs, until the child has been waited for and its group has no member, and says whether it
 	// came to: a group outlives its leader, and a member that has ended stays in it until its parent has waited for it. A process that
 	// has the child's id once the child was waited for is another's, which no member of the group lets take it (reapedIdTaken), so the
-	// group is gone, and a group of that id is not the child's to wait for.
+	// group is gone, and a group of that id is not the child's to wait for. A process outside the group that the end (endTree) saw
+	// still running after its bound leaves the tree not ended.
 	function treeEnded(wait Count) returns bool
 		let pid = wordAt(wait, offset: waitPidOffset)
 		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
 		while true 'poll'
 			reapAdoptedOrphans(true)
 			if exitedNow(wait) and (reapedIdTaken(pid) or noSuchProcess(signalGroup(pid, signal: noSignal))) 'gone'
-				return true
+				return wordAt(wait, offset: waitSweptOffset) == unset
 			end 'gone'
 			if osClockMillis() >= bound then return false
 			sleepMs(treePollMs)

@@ -2564,9 +2564,10 @@ end reaches it. What holds the tree is the host's.
   string that begins with the control byte 0x01, is reserved for the reaper, and a program started with such an
   argument and without both of the reaper's descriptors open exits with 127 and a message that names the reserved argument.
 - **macOS:** the tree is the child's process group and every process that descends by parent from a member of the
-  groups the end reaches, found round after round, each stopped as it is found, the search repeating until a pass finds
-  no new process, and then killed, newest first, together with the groups; a session leader (a detach made inside the
-  tree) is ended like any other member. A process whose parent ended before the end began and that is in none of the
+  group, found round after round from one listing of the processes: each one outside the group is opened by its unique
+  id, killed (with the group it leads, where it leads one) and waited for before the child's group is killed, and the
+  rounds repeat until the child has ended and once after it; a session leader (a detach made inside the tree) is ended
+  like any other member. A process whose parent ended before the end began and that is in none of the
   groups the end reaches is left, so a grandchild that leads a group of its own is ended only while its parent lives.
   The group of a child that has been waited for is not signalled where another process has taken its id (the id is
   free once no member holds it), the microseconds between that look and a signal being the host's window. The child's

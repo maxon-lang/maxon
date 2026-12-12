@@ -1246,14 +1246,19 @@ end 'foundReport'
 	#if os(macOS)
 		// endOwnGroupsBelow ends what an end of a group by its kill would leave: every process that descends by parent from a member
 		// of the group but is in no group of it, as a member's child that leads a group of its own is. It walks the processes the host
-		// lists, from the group's members down by their parents, as maxon's tree end walks the session, and sends the signal to each
+		// lists, from the group's members down by their parents, as maxon's tree end walks the session, and sends the kill to each
 		// that it finds outside the group, to the group it leads where it leads one: a process that descends from the child is never
 		// this one, and leads no group that this one is in. It runs before the group's kill, while the members it walks from have not
 		// ended and the parents it walks by are theirs. Only macOS ends a run's tree by its group: a Linux run's is its reaper's descendants.
-		function endOwnGroupsBelow(group Count, signal Count)
+		//
+		// Each is opened, killed and waited for by its identity (memberEnded), at most until the deadline (the event queue's clock, in
+		// nanoseconds), and it says whether every one had ended by then: no later look finds one whose parent has ended since, so the
+		// end that reports the tree ended must see each end here. A listing the host could not give, and a process that was there but
+		// could not be opened, are ends it did not see.
+		function endOwnGroupsBelow(group Count, deadline Count) returns bool
 			var count = 0 as Count
 			let table = hostListProcesses(__Raw.addressOf(count))
-			if table == 0 then return
+			if table == 0 then return false
 			let marks = allocUncounted(__Raw.wrappingAdd(count, right: 1))
 			for i in 0 upto count 'seed'
 				let member = __Raw.loadWord(listedAt(table, index: i), offset: listedGroupOffset) == group
@@ -1270,20 +1275,32 @@ end 'foundReport'
 				end 'processes'
 			end 'walk'
 			let own = osProcessId()
+			var killed = idsNew(wordBytes)
+			var complete = true
 			for i in 0 upto count 'end'
 				let listed = listedAt(table, index: i)
 				let pid = __Raw.loadWord(listed, offset: listedPidOffset)
 				let itsGroup = __Raw.loadWord(listed, offset: listedGroupOffset)
 				if __Raw.loadByte(marks, offset: i) != 0 and itsGroup != group and pid != own and __Raw.loadWord(listed, offset: listedEndedOffset) == 0 'outside'
-					if itsGroup == pid 'leads'
-						_ = signalProcess(__Raw.wrappingSub(0, right: pid), signal: signal)
-					end 'leads' else 'alone'
-						_ = signalProcess(pid, signal: signal)
-					end 'alone'
+					var opened = 0 as Count
+					let member = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
+					if member == noMember 'unopened'
+						if opened != processOpenNotFound then complete = false
+					end 'unopened' else 'opened'
+						killRoot(member, leads: itsGroup == pid)
+						killed = idsWithWord(killed, value: member)
+					end 'opened'
 				end 'outside'
 			end 'end'
 			freeUncounted(marks)
 			freeUncounted(table)
+			for k in 0 upto idsCount(killed) 'await'
+				let member = __Raw.loadWord(idsAt(killed, index: k, each: wordBytes), offset: 0)
+				if not memberEnded(member, deadline: deadline, greenThread: true) then complete = false
+				memberRelease(member)
+			end 'await'
+			freeUncounted(killed)
+			return complete
 		end 'endOwnGroupsBelow'
 
 		// listedMarked is whether the process of an id is one the walk has marked.
@@ -1401,6 +1418,13 @@ end 'foundReport'
 		return grown
 	end 'idsGrown'
 
+	// idsWithWord is a list of words with one more, the value, moved where it grew.
+	function idsWithWord(list Count, value Count) returns Count
+		let grown = idsGrown(list, each: wordBytes)
+		__Raw.storeWord(idsAt(grown, index: __Raw.wrappingSub(idsCount(grown), right: 1), each: wordBytes), offset: 0, value: value)
+		return grown
+	end 'idsWithWord'
+
 	// candidatesPut adds a listed process to a list of candidates, and gives the list, moved where it grew.
 	function candidatesPut(list Count, pid Count, parent Count, group Count, ended bool, leader bool, name Count, nameLength Count) returns Count
 		let grown = idsGrown(list, each: listedBytes)
@@ -1435,9 +1459,7 @@ end 'foundReport'
 	function walkNote(walk Count, pid Count)
 		let seen = __Raw.loadWord(walk, offset: walkSeenOffset)
 		if wordsHas(idsAt(seen, index: 0, each: wordBytes), count: idsCount(seen), value: pid) then return
-		let grown = idsGrown(seen, each: wordBytes)
-		__Raw.storeWord(idsAt(grown, index: __Raw.wrappingSub(idsCount(grown), right: 1), each: wordBytes), offset: 0, value: pid)
-		__Raw.storeWord(walk, offset: walkSeenOffset, value: grown)
+		__Raw.storeWord(walk, offset: walkSeenOffset, value: idsWithWord(seen, value: pid))
 	end 'walkNote'
 
 	// walkRoundBegin readies a round of a walk: a walk by the listing lists every process and indexes them by parent. It says whether the
@@ -1644,11 +1666,17 @@ end 'foundReport'
 		end 'kill'
 	end 'killFound'
 
-	// foundRunning is whether the process of an entry has not ended, by its record's identity, which an id that another process has
-	// taken is not.
-	function foundRunning(found Count, index Count) returns bool
-		return not hostEnded(foundRecord(found, index: index))
-	end 'foundRunning'
+	// memberEnded waits until the process of a record has ended, by the record's identity, which an id that another process has taken
+	// is not, at most until the deadline (the event queue's clock, in nanoseconds), and says whether it has. Ended is what hostEnded
+	// says, as every later open's details say it: on macOS the exit's event comes before the process is a zombie, so an end that
+	// answered from the event would report a process that an open still finds running.
+	function memberEnded(record Count, deadline Count, greenThread bool) returns bool
+		while not hostEnded(record) 'running'
+			if monotonicNanos() > deadline then return false
+			descendantPause(greenThread)
+		end 'running'
+		return true
+	end 'memberEnded'
 
 	// foundAwaited waits until each process of the list from an index on has ended, at most until the deadline (the event queue's
 	// clock, in nanoseconds), noting the first that had not, and says whether all had.
@@ -1656,14 +1684,10 @@ end 'foundReport'
 		var complete = true
 		for k in from upto foundCount(found) 'await'
 			if foundRoleIs(found, index: k, role: rolePassed) then continue 'await'
-			while foundRunning(found, index: k) 'running'
-				if monotonicNanos() > deadline 'late'
-					complete = false
-					noteUnended(unendedAddress, pid: foundPid(found, index: k))
-					break 'running'
-				end 'late'
-				descendantPause(greenThread)
-			end 'running'
+			if not memberEnded(foundRecord(found, index: k), deadline: deadline, greenThread: greenThread) 'late'
+				complete = false
+				noteUnended(unendedAddress, pid: foundPid(found, index: k))
+			end 'late'
 		end 'await'
 		return complete
 	end 'foundAwaited'
@@ -1853,8 +1877,8 @@ end 'foundReport'
 	end 'leadsGroup'
 
 	// killRoot sends the kill to the root of an open tree: to the group it leads where it leads one, which holds what it started and
-	// left in its group, and else to the process, by the identity its record keeps. The root has been stopped, so it is alive here, and
-	// its id is its own while it is: no other process has taken it, nor the group's.
+	// left in its group, and else to the process, by the identity its record keeps. The root has not ended (hostEnded is asked first),
+	// and its id is its own while it has not: no other process has taken it, nor the group's.
 	function killRoot(record Count, leads bool)
 		if leads and not hostEnded(record) 'group'
 			_ = signalProcess(__Raw.wrappingSub(0, right: wordAt(record, offset: openPidOffset)), signal: killSignal)
