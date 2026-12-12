@@ -1052,6 +1052,7 @@ function waitHeartbeat(id, options) {
   const model = options.model ?? last?.model;
   if (model === undefined) fail(`wait heartbeats while it waits and needs --model: ${id} has no earlier heartbeat to take it from`);
   return {
+    ...options,
     as: id,
     model,
     state: options.state ?? last?.state ?? STATE.idle,
