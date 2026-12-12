@@ -1,0 +1,105 @@
+/// Text between quotes with Go's escapes, as Go's strconv quotes a string or a rune.
+/// @category Text
+
+// The bytes the quoting writes. Each raw value is the byte's ASCII code, so a case is a `Byte` where a number is expected.
+enum QuoteByte
+	doubleQuote = 0x22
+	singleQuote = 0x27
+	backslash = 0x5C
+	upperU = 0x55
+	lowerU = 0x75
+	lowerX = 0x78
+end 'QuoteByte'
+
+// Go's one-letter escapes, for the controls BEL to CR in order: \a \b \t \n \v \f \r.
+let ShortEscapeLetters = "abtnvfr"
+
+let ShortEscapeFirst = 0x07
+
+let ShortEscapeLast = 0x0D
+
+let ControlLast = 0x1F
+
+let Delete = 0x7F
+
+let BasicPlaneEnd = 0x10000
+
+let ByteEscapeDigits = 2
+
+let BasicEscapeDigits = 4
+
+let SupplementaryEscapeDigits = 8
+
+let ReplacementCharacter = 0xFFFD
+
+let QuotesAroundBytes = 2
+
+let EscapeLeadBytes = 2
+
+public type Strconv
+	/// `text` between double quotes as Go's `strconv.Quote` writes it. A `"` or a `\` gets a backslash; a codepoint that
+	/// prints (`Unicode.isPrint`) is kept; BEL, BS, FF, LF, CR, HT and VT are `\a \b \f \n \r \t \v`; any other control
+	/// byte and DEL are `\xNN`, and any other codepoint that does not print is `\uNNNN`, or `\UNNNNNNNN` past U+FFFF. A
+	/// byte that starts no well-formed UTF-8 sequence (a stray continuation byte, an overlong form, a surrogate, a value
+	/// past U+10FFFF or a sequence the text ends inside) is `\xNN` alone, and the next byte is read afresh. Hex digits are
+	/// lower case.
+	public static function quote(text String) returns String
+		var out = ByteArray.create(text.byteLength() + QuotesAroundBytes, zeroed: false)
+		Strconv.appendQuote(text, into: out)
+		return String.from(out)
+	end 'quote'
+
+	/// `quote(text)` written after the bytes of `into`, with no String made.
+	public static function appendQuote(text String, mutates into ByteArray)
+		into.push(QuoteByte.doubleQuote)
+		var position = 0 as BytePos
+		while position < text.byteLength() 'eachSequence'
+			let width = json.utf8SequenceWidth(text, pos: position)
+			if width == 0 'malformed'
+				appendEscape(QuoteByte.lowerX, value: text.byteAt(position as Count) as Codepoint, digits: ByteEscapeDigits, into: into)
+				position = position + 1
+			end 'malformed' else 'scalar'
+				appendRune(json.utf8DecodeAt(text, pos: position), quote: QuoteByte.doubleQuote, into: into)
+				position = position + (width as BytePos)
+			end 'scalar'
+		end 'eachSequence'
+		into.push(QuoteByte.doubleQuote)
+	end 'appendQuote'
+
+	/// `rune` between single quotes as Go's `strconv.QuoteRune` writes it: escaped as `quote` escapes a codepoint, with
+	/// `'` in place of `"` as the quote that gets a backslash. A surrogate, which is no Unicode scalar value, is written as
+	/// U+FFFD.
+	public static function quoteRune(rune Codepoint) returns String
+		var out = ByteArray.create(QuotesAroundBytes + EscapeLeadBytes + SupplementaryEscapeDigits, zeroed: false)
+		out.push(QuoteByte.singleQuote)
+		var scalar = rune
+		if character.codepointIsSurrogate(rune) then scalar = ReplacementCharacter
+		appendRune(scalar, quote: QuoteByte.singleQuote, into: out)
+		out.push(QuoteByte.singleQuote)
+		return String.from(out)
+	end 'quoteRune'
+
+	static function appendRune(rune Codepoint, quote QuoteByte, mutates into ByteArray)
+		if rune == quote or rune == QuoteByte.backslash 'backslashed'
+			into.push(QuoteByte.backslash)
+			into.push(try rune as Byte otherwise panic("Strconv: a quote and a backslash are bytes"))
+		end 'backslashed' else if unicode.Unicode.isPrint(rune) 'printed'
+			json.utf8AppendCodepoint(rune, out: into)
+		end 'printed' else if rune >= ShortEscapeFirst and rune <= ShortEscapeLast 'short'
+			into.push(QuoteByte.backslash)
+			into.push(ShortEscapeLetters.byteAt(rune - ShortEscapeFirst))
+		end 'short' else if rune <= ControlLast or rune == Delete 'control'
+			appendEscape(QuoteByte.lowerX, value: rune, digits: ByteEscapeDigits, into: into)
+		end 'control' else if rune < BasicPlaneEnd 'basic'
+			appendEscape(QuoteByte.lowerU, value: rune, digits: BasicEscapeDigits, into: into)
+		end 'basic' else 'supplementary'
+			appendEscape(QuoteByte.upperU, value: rune, digits: SupplementaryEscapeDigits, into: into)
+		end 'supplementary'
+	end 'appendRune'
+
+	static function appendEscape(letter QuoteByte, value Codepoint, digits hex.HexDigitCount, mutates into ByteArray)
+		into.push(QuoteByte.backslash)
+		into.push(letter)
+		hex.Hex.appendDigits(value as hex.HexDigitsValue, count: digits, into: into)
+	end 'appendEscape'
+end 'Strconv'

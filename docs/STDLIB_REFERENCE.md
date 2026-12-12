@@ -37,7 +37,7 @@ end 'main'
 | Page | Sections |
 |------|----------|
 | [Core](#overview) | [Core Functions](#core-functions) |
-| [Text](#string) | String, Character, Ascii, Unicode, CharacterSet |
+| [Text](#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv |
 | [Collections](#array) | Array, List, Map, Set, Cell, Option, FixedArray, Range, Iterators, Interfaces |
 | [I/O and processes](#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Debuggee, Sampler |
 | [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
@@ -550,15 +550,17 @@ Output: `true false true true`.
 | Function | Returns | Description |
 |----------|---------|-------------|
 | `Unicode.isWhitespace(cp Codepoint)` | `bool` | True for every codepoint with the Unicode `White_Space` property: tab through carriage return, space, NEL, no-break space, the U+2000 space block, line and paragraph separators, and the other spaces. |
+| `Unicode.isPrint(cp Codepoint)` | `bool` | True for a codepoint that prints, as Go's `unicode.IsPrint` decides it: a letter, mark, number, punctuation or symbol by Unicode 16's general categories, or the space U+0020. No other space, no control or format character, surrogate, private-use or unassigned codepoint prints. |
 
 ```maxon
 function main() returns ExitCode
 	print("{Unicode.isWhitespace(32)} {Unicode.isWhitespace(160)} {Unicode.isWhitespace(65)}\n")
+	print("{Unicode.isPrint(32)} {Unicode.isPrint(160)} {Unicode.isPrint(0x4E2D)}\n")
 	return 0
 end 'main'
 ```
 
-Output: `true true false`.
+Output: `true true false` and `true false true`.
 
 ## CharacterSet
 
@@ -598,6 +600,43 @@ end 'main'
 ```
 
 Output: `[hi] [abc]` and `true true`.
+
+## Strconv
+
+`Strconv` writes text between quotes with Go's escapes, as Go's `strconv` package quotes a string or a rune: the form
+Go's `%q` prints and a Go program reads back. It is not the quoting of a Maxon literal, which `"{text:q}"` writes.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Strconv.quote(text String)` | `String` | `text` between double quotes, as Go's `strconv.Quote` writes it. |
+| `Strconv.appendQuote(text String, mutates into ByteArray)` | — | The same, written after the bytes of `into` with no String made, as Go's `strconv.AppendQuote`. |
+| `Strconv.quoteRune(rune Codepoint)` | `String` | `rune` between single quotes, as Go's `strconv.QuoteRune` writes it. A surrogate is written as U+FFFD. |
+
+What each codepoint is written as:
+
+| Codepoint | Written as |
+|-----------|------------|
+| The quote (`"`, or `'` in `quoteRune`) and `\` | Itself after a backslash. |
+| One that prints (`Unicode.isPrint`) | Itself. |
+| BEL, BS, FF, LF, CR, HT and VT | `\a`, `\b`, `\f`, `\n`, `\r`, `\t` and `\v`. |
+| Any other control below U+0020, and DEL | `\xNN`. |
+| Any other below U+10000 | `\uNNNN`. |
+| Any other | `\UNNNNNNNN`. |
+| A byte of `text` that starts no well-formed UTF-8 sequence | `\xNN`, that byte alone; the next byte is read afresh. |
+
+The hex digits are lower case. A byte that starts no well-formed sequence is a continuation byte, an overlong form, a
+surrogate, a value past U+10FFFF or the start of a sequence the text ends inside.
+
+```maxon
+function main() returns ExitCode
+	print("{Strconv.quote("tab\there \"é\"")}\n")
+	print("{Strconv.quote(String.from(ByteArray from [0x61, 0xFF, 0xC2, 0xA0]))}\n")
+	print("{Strconv.quoteRune(0x27)} {Strconv.quoteRune(0x1F600)} {Strconv.quoteRune(0xE0001)}\n")
+	return 0
+end 'main'
+```
+
+Output: `"tab\there \"é\""`, `"a\xff\u00a0"` and `'\'' '😀' '\U000e0001'`.
 
 ## Array
 

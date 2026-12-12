@@ -88,7 +88,7 @@ const SOURCES = [
     source: 'docs/STDLIB_REFERENCE.md',
     pages: [
       { page: 'stdlib/index.md', sections: ['Overview', 'Core Functions'] },
-      { page: 'stdlib/text.md', sections: ['String', 'Character', 'Ascii', 'Unicode', 'CharacterSet'] },
+      { page: 'stdlib/text.md', sections: ['String', 'Character', 'Ascii', 'Unicode', 'CharacterSet', 'Strconv'] },
       {
         page: 'stdlib/collections.md',
         sections: ['Array', 'List', 'Map', 'Set', 'Cell', 'Option', 'FixedArray', 'Range', 'Iterators', 'Interfaces'],

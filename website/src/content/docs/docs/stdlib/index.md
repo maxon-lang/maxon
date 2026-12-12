@@ -42,7 +42,7 @@ end 'main'
 | Page | Sections |
 |------|----------|
 | [Core](#overview) | [Core Functions](#core-functions) |
-| [Text](/docs/stdlib/text/#string) | String, Character, Ascii, Unicode, CharacterSet |
+| [Text](/docs/stdlib/text/#string) | String, Character, Ascii, Unicode, CharacterSet, Strconv |
 | [Collections](/docs/stdlib/collections/#array) | Array, List, Map, Set, Cell, Option, FixedArray, Range, Iterators, Interfaces |
 | [I/O and processes](/docs/stdlib/io/#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Debuggee, Sampler |
 | [Network](/docs/stdlib/network/#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
