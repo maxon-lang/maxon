@@ -46,7 +46,7 @@ end 'main'
 | [Collections](/docs/stdlib/collections/#array) | Array, List, Map, Set, Cell, Option, FixedArray, Range, Iterators, Interfaces |
 | [I/O and processes](/docs/stdlib/io/#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Debuggee, Sampler |
 | [Network](/docs/stdlib/network/#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
-| [Data](/docs/stdlib/data/#json) | Json, Base64, Pem, Der, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
+| [Data](/docs/stdlib/data/#json) | Json, Base64, Hex, Pem, Der, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
 | [System](/docs/stdlib/runtime/#clock) | Clock, Scheduler, HeapStats, Reply, Random, Math, Primitive Extensions |
 | [Testing](/docs/stdlib/testing/) | Testing |
 | [Build](/docs/stdlib/build/) | Build |
@@ -303,6 +303,12 @@ end 'main'
 ```
 
 Output: `42 3.25 true 255 -1` and `5.5 -4.0 2.0 -3 3.0` on stdout, `done` on stderr.
+
+An integer type's `fromString` takes a second argument, `base:`, from 2 to 36 (default 10): `Count.fromString("fF",
+base: 16)` is 255, the digits past 9 being the letters `a` to `z` in either case. A `-` is read as the sign of the
+number even for a type with no negative member (`"-0"` is 0 there). `fromDigits(input, base:)` reads digits alone, as
+Go's `strconv.ParseUint` does, so a `-` is `ParseError.invalidFormat` even before a zero: it is how a chunk size or a
+group of an IP address is read.
 
 Interpolation also takes format specifiers — `"{255:x}"` is `ff`, `"{7:04}"` is `0007`, `"{3.14159:.2}"`
 is `3.14`, and `"{name:q}"` prints a `String` or `Character` between quotes with the escapes of a literal. See string

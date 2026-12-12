@@ -1,0 +1,36 @@
+// A certificate whose subjectAltName holds the IPv6 address 2001:db8::1 verifies for that host written in either case: a
+// hextet's digits are read in either case, as Go's net.ParseIP reads them, so an upper-case host is the same address. A hextet
+// of more than four digits, one with a sign or one that is no number names no address, and neither does a host of the wrong
+// value. The leaf and the root are the verify-013 certificates of specs/x509.md (valid at 2026-01-01).
+let leafHex = "3082019330820139a0030201020202013f300a06082a8648ce3d040302300f310d300b06035504030c04526f6f74301e170d3235303630313030303030305a170d3236303630313030303030305a30003059301306072a8648ce3d020106082a8648ce3d03010703420004771cc1b68e3412d3276c26f1f6fcca053f3246266312ea14829cf5866087f433acf65904d04a280a623f058f075701b753f48c39e35c21dd68edf68f14641426a3819330819030130603551d25040c300a06082b0601050507030130580603551d110101ff044e304c820b6578616d706c652e636f6d82122a2e77696c642e6578616d706c652e636f6d82114d697865642e4578616d706c652e4f52478704c0000201871020010db8000000000000000000000001301f0603551d23041830168014c49855a53a42d9f97ad771fa15cb268fcd2ffc70300a06082a8648ce3d0403020348003045022058af02a1cfd71232ab20ee3f8dbb0858f85b32cf3a0e5cbcf7f1c5b5ae5dc7f0022100d7ee8199ac99877337b269716334ea1c38111212cbb87b08b3f274725cd10513"
+
+let rootHex = "3082014f3081f6a00302010202020101300a06082a8648ce3d040302300f310d300b06035504030c04526f6f74301e170d3234303130313030303030305a170d3334303130313030303030305a300f310d300b06035504030c04526f6f743059301306072a8648ce3d020106082a8648ce3d0301070342000440cf184c069d2a887a5f5240a938feef98ba2531cdfbb925c5365c649d1e6c5b26c97080049b665496476dbd16310466b2e15d529d1cbe303afbb1318c31b266a3423040300f0603551d130101ff040530030101ff300e0603551d0f0101ff040403020106301d0603551d0e04160414c49855a53a42d9f97ad771fa15cb268fcd2ffc70300a06082a8648ce3d0403020348003045022024b7654f3efb83c575e9248ea7d2461561d67155a9115f443f52809d89b37990022100ea5f711f43e05ea78f948cbbc3edc5a300f0906206f07a77fefd6d0aebcaec84"
+
+function fromHex(hex String) returns ByteArray
+	return try Hex.decode(hex) otherwise panic("the certificate is written in hexadecimal")
+end 'fromHex'
+
+function outcome(host String) returns String
+	let chain = try X509.verify(fromHex(leafHex), intermediates: ByteArrays.create(0), roots: ByteArrays from [fromHex(rootHex)], host: X509VerifyHost.named(host.clone()), now: 1767225600) otherwise (error) 'refused'
+		return "[{host}] refused: {error}"
+	end 'refused'
+	return "[{host}] verified, {chain.count()} certificates"
+end 'outcome'
+
+function main() returns ExitCode
+	for host in ["2001:db8::1", "2001:DB8::1", "2001:0DB8:0:0:0:0:0:1", "2001:0Db8::0001", "2001:db8::2", "2001:db8::+1", "2001:db8::-1", "2001:db8::00001", "2001:db8::g", "192.0.2.1"] 'eachHost'
+		print("{outcome(host)}\n")
+	end 'eachHost'
+	return 0
+end 'main'
+
+//> [2001:db8::1] verified, 2 certificates
+//> [2001:DB8::1] verified, 2 certificates
+//> [2001:0DB8:0:0:0:0:0:1] verified, 2 certificates
+//> [2001:0Db8::0001] verified, 2 certificates
+//> [2001:db8::2] refused: hostnameMismatch
+//> [2001:db8::+1] refused: hostnameMismatch
+//> [2001:db8::-1] refused: hostnameMismatch
+//> [2001:db8::00001] refused: hostnameMismatch
+//> [2001:db8::g] refused: hostnameMismatch
+//> [192.0.2.1] verified, 2 certificates

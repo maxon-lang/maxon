@@ -1,0 +1,73 @@
+/// Hexadecimal text of bytes, two digits to a byte, as Go's encoding/hex writes and reads it.
+/// @category Text
+
+/// Why `Hex.decode` refused its input.
+public enum HexError implements Error
+	invalidLength // an odd number of digits
+	invalidSymbol // a byte that is no hexadecimal digit
+end 'HexError'
+
+typealias HexValue = int(0 to 15)
+
+let HexDigitBase = 16
+
+let HexLetterFirstValue = 10
+
+let HexDigitZero = 0x30
+
+let HexDigitNine = 0x39
+
+let HexLowerA = 0x61
+
+let HexLowerF = 0x66
+
+let HexUpperA = 0x41
+
+let HexUpperF = 0x46
+
+let HexNibbleBits = 4
+
+let HexNibbleMask = 15
+
+public type Hex
+	/// The digits of `data`, two to a byte, the high digit first, in lower case.
+	public static function encode(data ByteArray) returns String
+		var digits = ByteArray.create(data.count() * 2, zeroed: false)
+		for byte in data 'eachByte'
+			digits.push(digitOf(((byte shr HexNibbleBits) and HexNibbleMask) as HexValue))
+			digits.push(digitOf((byte and HexNibbleMask) as HexValue))
+		end 'eachByte'
+		return String.from(digits)
+	end 'encode'
+
+	/// The bytes `text` spells, two digits to a byte, the high digit first, each in either case. A byte that is no digit
+	/// is `invalidSymbol` wherever it stands, and an odd number of digits, where every byte is one, is `invalidLength`.
+	public static function decode(text String) returns ByteArray throws HexError
+		var bytes = ByteArray.create(text.byteLength() / 2, zeroed: false)
+		var high = 0 as HexValue
+		var atHigh = true
+		for symbol in text.bytes() 'eachSymbol'
+			let value = try valueOf(symbol)
+			if atHigh 'high'
+				high = value
+			end 'high' else 'low'
+				bytes.push((high * HexDigitBase + value) as Byte)
+			end 'low'
+			atHigh = not atHigh
+		end 'eachSymbol'
+		if not atHigh then throw HexError.invalidLength
+		return bytes
+	end 'decode'
+
+	static function digitOf(value HexValue) returns Byte
+		if value < HexLetterFirstValue then return (HexDigitZero + value) as Byte
+		return (HexLowerA + value - HexLetterFirstValue) as Byte
+	end 'digitOf'
+
+	static function valueOf(symbol Byte) returns HexValue throws HexError
+		if symbol >= HexDigitZero and symbol <= HexDigitNine then return (symbol - HexDigitZero) as HexValue
+		if symbol >= HexLowerA and symbol <= HexLowerF then return (symbol - HexLowerA + HexLetterFirstValue) as HexValue
+		if symbol >= HexUpperA and symbol <= HexUpperF then return (symbol - HexUpperA + HexLetterFirstValue) as HexValue
+		throw HexError.invalidSymbol
+	end 'valueOf'
+end 'Hex'

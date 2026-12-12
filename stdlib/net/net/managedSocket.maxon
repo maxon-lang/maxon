@@ -99,7 +99,10 @@ let ipv4Bytes = 4 as Count
 
 let ipv6Bytes = 16 as Count
 
-let noHexDigit = 16 as Count
+let groupRadix = 16 as parsable.Radix
+
+function parsableAnchor(anchored parsable.ParseError)
+end 'parsableAnchor'
 
 // hostAddress is the 4 or 16 bytes of the address a host names, its most significant first.
 function hostAddress(host __ManagedMemory with Byte) returns ByteArray throws __ManagedSocketError
@@ -147,14 +150,6 @@ function ipv4Literal(host __ManagedMemory with Byte, from Count, to Count) retur
 	return quad
 end 'ipv4Literal'
 
-// hexValue is the value of a hex digit, of either case, or noHexDigit.
-function hexValue(b Byte) returns Count
-	if b >= 48 and b <= 57 then return (b as Count) - 48
-	if b >= 97 and b <= 102 then return (b as Count) - 87
-	if b >= 65 and b <= 70 then return (b as Count) - 55
-	return noHexDigit
-end 'hexValue'
-
 // ipv6Literal is the 16 bytes of the IPv6 address a host spells: eight groups of one to four hex digits between colons, a run
 // of zero groups written once as `::`, and the last two groups as a dotted quad where it ends with one, as Go's parseIPv6 reads
 // them.
@@ -169,16 +164,15 @@ function ipv6Literal(host __ManagedMemory with Byte) returns ByteArray throws __
 	end 'leading'
 	while at < length and groups.count() < ipv6Bytes 'groups'
 		let start = at
-		var value = 0 as Count
-		var digits = 0 as Count
+		var digits = ByteArray.create(0)
 		while at < length 'digits'
-			let digit = hexValue(try host.byteAt(at) otherwise nulByte)
-			if digit == noHexDigit then break 'digits'
-			value = try value * 16 + digit otherwise throw __ManagedSocketError.resolveFailed
-			digits = try digits + 1 otherwise throw __ManagedSocketError.resolveFailed
+			let b = try host.byteAt(at) otherwise nulByte
+			if b == colonByte or b == dotByte then break 'digits'
+			digits.push(b)
 			at = at + 1
 		end 'digits'
-		if digits == 0 or digits > 4 then throw __ManagedSocketError.resolveFailed
+		if digits.isEmpty() or digits.count() > 4 then throw __ManagedSocketError.resolveFailed
+		let value = try Count.fromDigits(String.from(digits), base: groupRadix) otherwise throw __ManagedSocketError.resolveFailed
 		if at < length and (try host.byteAt(at) otherwise nulByte) == dotByte 'quad'
 			if (ellipsis == ipv6Bytes and groups.count() != 12) or groups.count() > 12 'misplaced'
 				throw __ManagedSocketError.resolveFailed
