@@ -1658,6 +1658,144 @@ test 'the stretches by alignment of a hand corpus are those a brute-force enumer
 	if scanned != oracle or periodic.stretches.count() < 5 then panic("dupescan: the scan finds the stretches{scanned} and the oracle{oracle}")
 end 'the stretches by alignment of a hand corpus are those a brute-force enumeration of its sibling statements finds'
 
+// memberChain is a function whose one statement tests k against each of the members, an or-chain of one operand a member.
+function memberChain(name String, members StringArray) returns String
+	var terms = StringArray.create(0)
+	for m in members 'members'
+		terms.push("k == Kind.{m}")
+	end 'members'
+	return "function {name}(k Kind) returns bool\n\treturn {terms.joined(separator: " or ")}\nend '{name}'\n"
+end 'memberChain'
+
+// memberNames is count names, each prefix and its number.
+function memberNames(prefix String, count Count) returns StringArray
+	var names = StringArray.create(0)
+	for i in 0 upto count 'names'
+		names.push("{prefix}{i}")
+	end 'names'
+	return names
+end 'memberNames'
+
+test 'two one-line or-chains of different members, of nine and eleven terms, are no group'
+	let groups = scannedDefault([memberChain("isFirst", members: memberNames("alpha", count: 9)), memberChain("isSecond", members: memberNames("beta", count: 11))])
+	if groups.count() != 0 then panic("dupescan: the groups are{shownGroups(groups)}")
+end 'two one-line or-chains of different members, of nine and eleven terms, are no group'
+
+test 'an or-chain written word for word in two functions is a group'
+	let members = memberNames("alpha", count: 11)
+	requireGroup(scannedDefault([memberChain("isFirst", members: members), memberChain("isSecond", members: members)]), first: "1-3", second: "1-3")
+end 'an or-chain written word for word in two functions is a group'
+
+// chainCopy is a function whose statements but one are another's renamed, the one an or-chain of its own members.
+function chainCopy(name String, values String, members StringArray) returns String
+	var terms = StringArray.create(0)
+	for m in members 'members'
+		terms.push("k == Kind.{m}")
+	end 'members'
+	return "function {name}({values} Array with Count, limit Count, k Kind) returns Count\n\tvar total = 0 as Count\n\tfor v in {values} 'each'\n\t\tif v > limit then continue 'each'\n\t\ttotal = try total + v otherwise panic(\"sum overflows\")\n\t\tprint(\"added \{v\}\\n\")\n\tend 'each'\n\tlet scale = try limit * 3 + total otherwise panic(\"scale overflows\")\n\treport(total, scale: scale, label: \"total\")\n\tif {terms.joined(separator: " or ")} then return total\n\treturn try total * 2 otherwise panic(\"double overflows\")\nend '{name}'\n"
+end 'chainCopy'
+
+test 'a copy whose bulk is not its or-chain is a group though the chains test other members'
+	let first = chainCopy("sumFirst", values: "values", members: memberNames("alpha", count: 6))
+	let second = chainCopy("sumSecond", values: "items", members: memberNames("beta", count: 9))
+	requireGroup(scannedDefault([first, second]), first: "1-12", second: "1-12")
+end 'a copy whose bulk is not its or-chain is a group though the chains test other members'
+
+// argumentCopy is a function of two calls whose unlabelled arguments are each alike the one after it, under names of the
+// prefix.
+function argumentCopy(name String, prefix String) returns String
+	let args = memberNames(prefix, count: 12).joined(separator: ", ")
+	return "function {name}() returns Count\n\tlet total = combine({args})\n\treturn spread(total, {args})\nend '{name}'\n"
+end 'argumentCopy'
+
+test 'an argument list is no chain of operands: a copy of calls whose arguments are alike keeps its whole size'
+	requireGroup(scannedDefault([argumentCopy("first", prefix: "alpha"), argumentCopy("second", prefix: "beta")]), first: "1-4", second: "1-4")
+end 'an argument list is no chain of operands: a copy of calls whose arguments are alike keeps its whole size'
+
+// chainsShown is the operand chains of the texts' statements, each as its operands' tokens, the operands apart by `|`.
+function chainsShown(texts StringArray) returns String
+	var c = corpusOf(numberedPaths(texts), texts: texts)
+	c.lay()
+	var shown = StringArray.create(0)
+	for ch in c.scopes.chains 'chains'
+		var operands = StringArray.create(0)
+		for k in ch.first upto ch.limit 'operands'
+			var words = StringArray.create(0)
+			for at in c.scopes.operandAt(k).start upto c.scopes.operandAt(k).limit 'tokens'
+				if not c.isLayout(at) then words.push(c.textAt(at))
+			end 'tokens'
+			operands.push(words.joined(separator: " "))
+		end 'operands'
+		shown.push(operands.joined(separator: " | "))
+	end 'chains'
+	return shown.joined(separator: "; ")
+end 'chainsShown'
+
+test 'a chain of operands is one operator at one level, a parenthesized operand one operand, and no chain is in a string'
+	let text = "function f(a bool, b bool, c bool, d bool, n Count) returns bool\n\tprint(\"\{n + 1\}\")\n\treturn a or (b or c) or d and (a) or not b\nend 'f'\n"
+	let shown = chainsShown([text])
+	if shown != "a | ( b or c ) | d and ( a ) | not b; b | c; d | ( a )" then panic("dupescan: the chains are {shown}")
+end 'a chain of operands is one operator at one level, a parenthesized operand one operand, and no chain is in a string'
+
+// oracleOperandStretches is the stretches of the operands of the corpus's chains, found by brute force: every run of
+// operands of a chain, at every period, each alike the one a period after it, that holds two periods and is maximal, but
+// one that a run of a period dividing its holds. Each is shown as its operands and its period, in the scan's order.
+function oracleOperandStretches(c Corpus, options Options) returns String
+	var scratch = Scratch.new()
+	var shown = ""
+	for ch in c.scopes.chains 'chains'
+		var found = Stretches.create(0)
+		for period in 1 upto backward(ch.limit, by: ch.first) 'periods'
+			for i in ch.first upto ch.limit 'starts'
+				for j in i upto ch.limit 'ends'
+					if forward(j, by: period) > ch.limit or backward(j, by: i) < period then continue 'ends'
+					var all = true
+					for k in i upto j 'pairs'
+						if not oracleOperandsAlike(c, a: k, b: forward(k, by: period), options: options, scratch: scratch) then all = false
+					end 'pairs'
+					if not all then continue 'ends'
+					if i > ch.first and oracleOperandsAlike(c, a: backward(i, by: 1), b: backward(forward(i, by: period), by: 1), options: options, scratch: scratch) then continue 'ends'
+					if forward(j, by: period) < ch.limit and oracleOperandsAlike(c, a: j, b: forward(j, by: period), options: options, scratch: scratch) then continue 'ends'
+					found.push(Stretch.make(i, limit: forward(j, by: period), period: period))
+				end 'ends'
+			end 'starts'
+		end 'periods'
+		var kept = Stretches.create(0)
+		for st in found 'found'
+			var held = false
+			for other in found 'others'
+				if other.period < st.period and other.first <= st.first and st.limit <= other.limit and (try st.period mod other.period otherwise panic("dupescan: a stretch of no period")) == 0 then held = true
+			end 'others'
+			if not held then kept.push(st.clone())
+		end 'found'
+		kept.sortBy(stretchOrder)
+		shown = "{shown}{shownStretches(kept)}"
+	end 'chains'
+	return shown
+end 'oracleOperandStretches'
+
+function oracleOperandsAlike(c Corpus, a Count, b Count, options Options, mutates scratch Scratch) returns bool
+	return align(c, a: c.scopes.operandAt(a), b: c.scopes.operandAt(b), threshold: options.similarity, scratch: scratch).similarity() >= options.similarity
+end 'oracleOperandsAlike'
+
+test 'the stretches of the operands of a hand corpus are those a brute-force enumeration of its chains finds'
+	let members = memberChain("isMember", members: memberNames("alpha", count: 11))
+	let mixed = "function mixed(x Count, y Count, z Count, w Count) returns Count\n\treturn x + y + 2 * z + w + table.at(x, y: y) + table.at(z, y: w) + 1\nend 'mixed'\n"
+	let alternate = "function alternate(a Items, b bool, d bool, e Items, h bool) returns bool\n\treturn a.has(b, at: 1) or d or e.has(b, at: 2) or h or a.has(d, at: 3) or b or e.has(h, at: 4) or a.isEmpty()\nend 'alternate'\n"
+	let nested = "function nested(a Count, b Count, c Count) returns bool\n\treturn a * b == b * c and a < b and b < c and (a + b + c) * 2 > c * c * c\nend 'nested'\n"
+	let texts = [members, mixed, alternate, nested]
+	var c = corpusOf(numberedPaths(texts), texts: texts)
+	let options = Options.make(defaultTokens, similarity: alikeEnough)
+	let periodic = periodicIn(c, options: options)
+	let scanned = shownStretches(periodic.operandStretches)
+	let oracle = oracleOperandStretches(c, options: options)
+	var periods = Flags.create(3)
+	for st in periodic.operandStretches 'periods'
+		if st.period < 3 then table.setItemAt(periods, at: st.period, value: true)
+	end 'periods'
+	if scanned != oracle or periodic.operandStretches.count() < 6 or not table.itemAt(periods, at: 1) or not table.itemAt(periods, at: 2) then panic("dupescan: the scan finds the operand stretches{scanned} and the oracle{oracle}")
+end 'the stretches of the operands of a hand corpus are those a brute-force enumeration of its chains finds'
+
 let handStatements = 30 as Count
 
 // handCorpus is count functions of one file, each statement of a body of a shape of its own, so that no stretch repeats
