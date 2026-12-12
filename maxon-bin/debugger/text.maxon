@@ -18,7 +18,9 @@ export function textLines(reply DebugReply) returns StringArray
 		help(commands) then lines.append(commands.clone())
 		breakpoint(answer) then lines.push(breakpointText(answer))
 		stopped(stop) then appendStop(lines, stop: stop)
-		walked(frames) then appendFrames(lines, frames: frames)
+		walked(frames, green, reason) then appendWalk(lines, frames: frames, green: green, reason: reason)
+		threads(view) then appendThreads(lines, view: view)
+		greenThread(answer) then lines.push(greenText(answer))
 		locals(functionName, values) then appendLocals(lines, functionName: functionName, values: values)
 		value(tree) then appendRoots(lines, tree: tree, indent: "")
 		exited(code) then lines.push("the program exited with code {code}")
@@ -30,6 +32,42 @@ export function textLines(reply DebugReply) returns StringArray
 	end 'which'
 	return lines
 end 'textLines'
+
+function appendWalk(mutates lines StringArray, frames FrameList, green Option with Count, reason String)
+	if green.isSome() then lines.push("green thread {green.clone().unwrap()}:")
+	if reason != "" then lines.push("no frames: {reason}")
+	appendFrames(lines, frames: frames)
+end 'appendWalk'
+
+function appendThreads(mutates lines StringArray, view ThreadsView)
+	for t in view.os 'os'
+		let green = " running green thread {t.green.clone().unwrap()}" if t.green.isSome() else ""
+		let stop = " (stopped)" if t.stopped else ""
+		lines.push("os thread {t.id}{stop}{green}{placeText(t.place)}")
+	end 'os'
+	if not view.scheduler then lines.push("no green thread: the program has made none")
+	for g in view.green 'green'
+		let held = " held" if g.held else ""
+		lines.push("green thread {g.id} {g.status}{held}{placeText(g.place)}")
+	end 'green'
+	if view.truncated then lines.push("more green threads live than are listed")
+end 'appendThreads'
+
+function placeText(place Option with ThreadPlace) returns String
+	return match place 'place'
+		some(p) gives " at {p.file}:{p.line}{namePhrase(p.functionName, lead: inFunctionLead)}"
+		none gives ""
+	end 'place'
+end 'placeText'
+
+function greenText(answer GreenAnswer) returns String
+	let thread = match answer.id 'id'
+		some(n) gives "green thread {n}"
+		none gives "the selection"
+	end 'id'
+	if answer.reason != "" then return "{thread}: {answer.result} ({answer.reason})"
+	return "{thread}: {answer.result}"
+end 'greenText'
 
 function appendTrace(mutates lines StringArray, traced StringArray, dropped Count)
 	if traced.count() == 0 then lines.push("the debug stream holds no line yet")

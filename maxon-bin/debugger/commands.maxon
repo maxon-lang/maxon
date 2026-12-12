@@ -15,6 +15,11 @@ export enum CommandName
 	backtrace
 	printPath
 	locals
+	threads
+	greenBacktrace
+	greenSelect
+	greenPark
+	greenResume
 	pause
 	detach
 	trace
@@ -36,6 +41,11 @@ export function spelling(name CommandName) returns String
 		backtrace gives "backtrace"
 		printPath gives "print"
 		locals gives "locals"
+		threads gives "threads"
+		greenBacktrace gives "gt-backtrace"
+		greenSelect gives "gt"
+		greenPark gives "gt-park"
+		greenResume gives "gt-resume"
 		pause gives "pause"
 		detach gives "detach"
 		trace gives "trace"
@@ -60,6 +70,11 @@ export function aliases(name CommandName) returns StringArray
 		clearAt or
 		finish or
 		locals or
+		threads or
+		greenBacktrace or
+		greenSelect or
+		greenPark or
+		greenResume or
 		pause or
 		detach or
 		trace gives StringArray.create(0)
@@ -67,13 +82,16 @@ export function aliases(name CommandName) returns StringArray
 end 'aliases'
 
 // ArgumentShape is what a command line may write after a command's word: nothing, a target (which until may leave out), a
-// target and then a condition after `if`, a path of fields, or a count of lines that may be left out.
+// target and then a condition after `if`, a path of fields, a count of lines that may be left out, a green thread's id that
+// may be left out, or one that may not.
 enum ArgumentShape
 	nothing
 	target
 	conditionalTarget
 	path
 	lineCount
+	optionalThread
+	thread
 end 'ArgumentShape'
 
 function argumentShape(name CommandName) returns ArgumentShape
@@ -83,6 +101,10 @@ function argumentShape(name CommandName) returns ArgumentShape
 		runUntil gives ArgumentShape.target
 		printPath gives ArgumentShape.path
 		trace gives ArgumentShape.lineCount
+		greenBacktrace or
+		greenSelect gives ArgumentShape.optionalThread
+		greenPark or
+		greenResume gives ArgumentShape.thread
 		run or
 		resume or
 		stepInto or
@@ -90,6 +112,7 @@ function argumentShape(name CommandName) returns ArgumentShape
 		finish or
 		backtrace or
 		locals or
+		threads or
 		pause or
 		detach or
 		help or
@@ -104,7 +127,9 @@ export function completesFunctionName(name CommandName) returns bool
 		conditionalTarget gives true
 		nothing or
 		path or
-		lineCount gives false
+		lineCount or
+		optionalThread or
+		thread gives false
 	end 'shape'
 end 'completesFunctionName'
 
@@ -116,6 +141,8 @@ function shapeText(shape ArgumentShape) returns String
 		conditionalTarget gives "a target, then optionally `if` and a condition, {conditionShapeText()}"
 		path gives "a local's name or a path of fields from one"
 		lineCount gives "no argument, or a count of lines from 1 to {traceLinesKept}"
+		optionalThread gives "no argument, or a green thread's id"
+		thread gives "a green thread's id"
 	end 'shape'
 end 'shapeText'
 
@@ -144,7 +171,12 @@ function requirement(name CommandName) returns Requirement
 		runUntil or
 		backtrace or
 		printPath or
-		locals gives Requirement.stopped
+		locals or
+		threads or
+		greenBacktrace or
+		greenSelect or
+		greenPark or
+		greenResume gives Requirement.stopped
 		pause gives Requirement.running
 	end 'name'
 end 'requirement'
@@ -181,6 +213,12 @@ export union DebugCommand
 	backtrace
 	printPath(path String)
 	locals
+	threads
+	// The green-thread commands name a thread by its id; gt-backtrace and gt may leave it out.
+	greenBacktrace(id Option with Count)
+	greenSelect(id Option with Count)
+	greenPark(id Count)
+	greenResume(id Count)
 	pause
 	detach
 	// trace's count is how many of the latest lines of the debug stream it answers.
@@ -201,6 +239,11 @@ export union DebugCommand
 			backtrace gives CommandName.backtrace
 			printPath gives CommandName.printPath
 			locals gives CommandName.locals
+			threads gives CommandName.threads
+			greenBacktrace gives CommandName.greenBacktrace
+			greenSelect gives CommandName.greenSelect
+			greenPark gives CommandName.greenPark
+			greenResume gives CommandName.greenResume
 			pause gives CommandName.pause
 			detach gives CommandName.detach
 			trace gives CommandName.trace
@@ -217,6 +260,10 @@ export union DebugCommand
 			runUntil(target) gives target.clone()
 			printPath(path) gives path.clone()
 			trace(lines) gives "{lines}"
+			greenBacktrace(id) gives idText(id)
+			greenSelect(id) gives idText(id)
+			greenPark(id) gives "{id}"
+			greenResume(id) gives "{id}"
 			run or
 			resume or
 			stepInto or
@@ -224,6 +271,7 @@ export union DebugCommand
 			finish or
 			backtrace or
 			locals or
+			threads or
 			pause or
 			detach or
 			help or
@@ -231,6 +279,14 @@ export union DebugCommand
 		end 'which'
 	end 'argument'
 end 'DebugCommand'
+
+// idText is a green thread's id as a command line writes it, nothing for none.
+function idText(id Option with Count) returns String
+	return match id 'id'
+		some(n) gives "{n}"
+		none gives ""
+	end 'id'
+end 'idText'
 
 // breakArgument is what `break` writes after its word: the target, and `if` and the condition's text after it.
 function breakArgument(target String, condition Option with BreakCondition) returns String
@@ -243,7 +299,10 @@ end 'breakArgument'
 // commandOf is the command a name and its argument make, or none where the argument does not fit the name's shape: one
 // given to a command that takes none, or a condition after `if` that writes none.
 export function commandOf(name CommandName, argument String) returns Option with DebugCommand
-	if argumentShape(name) == ArgumentShape.nothing and argument != "" then return Option.none
+	let shape = argumentShape(name)
+	if shape == ArgumentShape.nothing and argument != "" then return Option.none
+	let takesThread = shape == ArgumentShape.thread or shape == ArgumentShape.optionalThread
+	if takesThread and (argument != "" or shape == ArgumentShape.thread) and not parseNumber(argument).isSome() then return Option.none
 	return match name 'name'
 		breakAt gives breakCommand(argument)
 		clearAt gives Option.some(DebugCommand.clearAt(argument.clone()))
@@ -256,6 +315,11 @@ export function commandOf(name CommandName, argument String) returns Option with
 		backtrace gives Option.some(DebugCommand.backtrace)
 		printPath gives Option.some(DebugCommand.printPath(argument.clone()))
 		locals gives Option.some(DebugCommand.locals)
+		threads gives Option.some(DebugCommand.threads)
+		greenBacktrace gives Option.some(DebugCommand.greenBacktrace(parseNumber(argument)))
+		greenSelect gives Option.some(DebugCommand.greenSelect(parseNumber(argument)))
+		greenPark gives Option.some(DebugCommand.greenPark(parseNumber(argument).unwrap()))
+		greenResume gives Option.some(DebugCommand.greenResume(parseNumber(argument).unwrap()))
 		pause gives Option.some(DebugCommand.pause)
 		detach gives Option.some(DebugCommand.detach)
 		trace gives traceCommand(argument)
@@ -327,12 +391,6 @@ export function commandLine(command DebugCommand) returns String
 	return "{word} {argument}"
 end 'commandLine'
 
-function oneReply(consumes reply DebugReply) returns DebugReplies
-	var replies = DebugReplies.create(0)
-	replies.push(reply)
-	return replies
-end 'oneReply'
-
 let notStartedMessage = "the program is parked before its first line: `continue` starts it"
 
 let programGoneMessage = "the program is no longer running"
@@ -350,6 +408,9 @@ let faultIsTerminalReason = "fault-is-terminal"
 
 let pausedOutsideProgramReason = "paused-in-no-program-code"
 
+// noContractMessage is why `threads` is refused for a program whose sidecar carries no figure of the green threads' records.
+let noContractMessage = "the program's sidecar does not describe the runtime's green threads: build it again with this compiler"
+
 // notTracedReason is why `trace` is refused in a session started without --trace.
 let notTracedReason = "not-traced"
 
@@ -360,13 +421,14 @@ let colonByte = 58 as Byte
 // finishRounds is how many stops a program that is let finish may still make, maxon's DetachRoundCap.
 let finishRounds = 64 as Count
 
-// DebugSession is a session's engine and whether the reader has quit.
+// DebugSession is a session's engine, whether the reader has quit, and the green thread `gt` selected, none for none.
 export type DebugSession
 	export var engine as DebugEngine
 	export var over as bool
+	var selected as Option with Count
 
 	export static function make(consumes engine DebugEngine) returns DebugSession
-		return DebugSession{engine: engine, over: false}
+		return DebugSession{engine: engine, over: false, selected: Option.none}
 	end 'make'
 
 	// answered performs a line's command and then takes what the program wrote while it ran, so that output is written before
@@ -381,8 +443,8 @@ export type DebugSession
 	export function run(mutates self, line String) returns DebugReplies
 		return match consumes parseCommand(line) 'parsed'
 			command(parsed) gives self.perform(parsed)
-			unknown(word) gives oneReply(DebugReply.failed("'{word}' is not a debugger command"))
-			misshapen(word, name, argument) gives oneReply(DebugReply.failed("'{word}' takes {shapeText(argumentShape(name))}, and was given '{argument}'"))
+			unknown(word) gives [DebugReply.failed("'{word}' is not a debugger command")]
+			misshapen(word, name, argument) gives [DebugReply.failed("'{word}' takes {shapeText(argumentShape(name))}, and was given '{argument}'")]
 			blank gives DebugReplies.create(0)
 		end 'parsed'
 	end 'run'
@@ -390,7 +452,7 @@ export type DebugSession
 	// perform answers a command: quit with no answer, every other with one.
 	export function perform(mutates self, command DebugCommand) returns DebugReplies
 		let refused = self.refusal(command)
-		if refused.isSome() then return oneReply(refused.unwrap())
+		if refused.isSome() then return [refused.unwrap()]
 		var replies = DebugReplies.create(0)
 		match command 'which'
 			quit then over = true
@@ -398,16 +460,21 @@ export type DebugSession
 			breakAt(target, condition) then replies.push(self.arm(target, condition: condition))
 			clearAt(target) then replies.push(self.clear(target))
 			run or
-			resume then replies.push(engine.resume())
+			resume then replies.push(self.resumed())
 			stepInto or
 			stepOver or
 			finish or
 			runUntil then replies.push(self.moved(command))
-			backtrace then replies.push(DebugReply.walked(engine.stopReport().frames.clone()))
+			backtrace then replies.push(self.backtrace())
 			printPath(path) then replies.push(self.printPath(path))
 			locals then replies.push(self.locals())
-			pause then replies.push(engine.pause())
-			detach then replies.push(engine.detach())
+			threads then replies.push(self.threads())
+			greenBacktrace(id) then replies.push(self.greenBacktrace(id))
+			greenSelect(id) then replies.push(self.select(id))
+			greenPark(id) then replies.push(self.hold(id, holding: true))
+			greenResume(id) then replies.push(self.hold(id, holding: false))
+			pause then replies.push(self.paused())
+			detach then replies.push(self.detached())
 			trace(lines) then replies.push(self.traced(lines))
 		end 'which'
 		return replies
@@ -431,6 +498,7 @@ export type DebugSession
 	// pause that stopped no thread in the program's code can be moved from.
 	function moved(mutates self, command DebugCommand) returns DebugReply
 		let name = command.name()
+		if selected.isSome() then return DebugReply.failed("'{spelling(name)}' is refused while green thread {idText(selected)} is selected: `{spelling(CommandName.greenSelect)}` with no id clears the selection")
 		if engine.stoppedFor(StopReason.fault) then return DebugReply.failed("'{spelling(name)}' is refused: {faultIsTerminalReason}")
 		if engine.stopReport().outsideProgram then return DebugReply.failed("'{spelling(name)}' is refused: {pausedOutsideProgramReason}")
 		return match command 'which'
@@ -445,6 +513,11 @@ export type DebugSession
 			backtrace or
 			printPath or
 			locals or
+			threads or
+			greenBacktrace or
+			greenSelect or
+			greenPark or
+			greenResume or
 			pause or
 			detach or
 			trace or
@@ -470,42 +543,95 @@ export type DebugSession
 		end 'answer'
 	end 'traced'
 
-	// stoppedFunction is the function the stopped thread stands in, at stoppedOffset; its values are read with readingOf its
-	// registers.
-	function stoppedFunction() returns Option with Count
-		return engine.reader.functionAt(self.stoppedOffset())
-	end 'stoppedFunction'
-
-	function stoppedOffset() returns Count
-		return minus(engine.programCounter(engine.thread), by: engine.textBase)
-	end 'stoppedOffset'
+	// focus is where print and locals read values: the selected green thread's innermost frame in the program's own code, or
+	// the stopped thread's top frame, read with its registers; none where that is in no function.
+	function focus() returns Option with FrameFocus
+		if selected.isSome() then return greenFocus(engine, id: selected.clone().unwrap())
+		let offset = minus(engine.programCounter(engine.thread), by: engine.textBase)
+		let f = engine.reader.functionAt(offset)
+		if not f.isSome() then return Option.none
+		return Option.some(FrameFocus.make(f.unwrap(), offset: offset, reading: readingOf(engine.context())))
+	end 'focus'
 
 	function locals() returns DebugReply
-		let f = self.stoppedFunction()
-		if not f.isSome() then return DebugReply.locals("", values: ValueTree.new())
-		let fi = f.unwrap()
-		let offset = self.stoppedOffset()
-		return DebugReply.locals(engine.reader.nameOf(engine.reader.funcs, i: fi), values: renderLocals(engine.host, reader: engine.reader, f: fi, offset: offset, reading: readingOf(engine.context())))
+		let found = self.focus()
+		if not found.isSome() then return DebugReply.locals("", values: ValueTree.new())
+		let at = found.unwrap()
+		return DebugReply.locals(engine.reader.nameOf(engine.reader.funcs, i: at.func), values: renderLocals(engine.host, reader: engine.reader, f: at.func, offset: at.offset, reading: at.reading))
 	end 'locals'
 
 	function printPath(path String) returns DebugReply
-		let f = self.stoppedFunction()
-		if path == "" or not f.isSome() 'nothing'
+		let found = self.focus()
+		if path == "" or not found.isSome() 'nothing'
 			return DebugReply.failed("'print' needs the name of a local, or a path of fields from one")
 		end 'nothing'
-		let offset = self.stoppedOffset()
-		return match consumes renderPath(engine.host, reader: engine.reader, f: f.unwrap(), offset: offset, reading: readingOf(engine.context()), path: path) 'rendered'
+		let at = found.unwrap()
+		return match consumes renderPath(engine.host, reader: engine.reader, f: at.func, offset: at.offset, reading: at.reading, path: path) 'rendered'
 			some(tree) gives DebugReply.value(tree)
 			none gives DebugReply.failed("no local or field named '{path}' at this stop")
 		end 'rendered'
 	end 'printPath'
+
+	// resumed, paused and detached run, pause and detach the program, each ending the selection: the selected green thread may
+	// run, or be gone, by the next stop.
+	function resumed(mutates self) returns DebugReply
+		selected = Option.none
+		return engine.resume()
+	end 'resumed'
+
+	function paused(mutates self) returns DebugReply
+		selected = Option.none
+		return engine.pause()
+	end 'paused'
+
+	function detached(mutates self) returns DebugReply
+		selected = Option.none
+		return engine.detach()
+	end 'detached'
+
+	// backtrace walks the selected green thread, or the stopped thread where none is selected.
+	function backtrace() returns DebugReply
+		if selected.isSome() then return walkGreen(engine, id: selected.clone().unwrap())
+		return DebugReply.walked(engine.stopReport().frames.clone(), green: Option.none, reason: "")
+	end 'backtrace'
+
+	function threads() returns DebugReply
+		return match consumes programThreads(engine) 'read'
+			some(t) gives DebugReply.threads(threadsView(engine, threads: t))
+			none gives DebugReply.failed(noContractMessage)
+		end 'read'
+	end 'threads'
+
+	// greenBacktrace walks the green thread an id names, or the selected one where the command names none.
+	function greenBacktrace(id Option with Count) returns DebugReply
+		let named = id.clone() if id.isSome() else selected.clone()
+		if not named.isSome() then return DebugReply.failed("'{spelling(CommandName.greenBacktrace)}' needs a green thread's id, or one selected with `{spelling(CommandName.greenSelect)} <id>`")
+		return walkGreen(engine, id: named.unwrap())
+	end 'greenBacktrace'
+
+	// select selects the green thread an id names, or clears the selection where the command names none.
+	function select(mutates self, id Option with Count) returns DebugReply
+		if not id.isSome() 'clear'
+			selected = Option.none
+			return DebugReply.greenThread(clearedSelection())
+		end 'clear'
+		let answer = selectionOf(engine, id: id.clone().unwrap())
+		if answer.reason == "" then selected = id.clone()
+		return DebugReply.greenThread(answer)
+	end 'select'
+
+	function hold(mutates self, id Count, holding bool) returns DebugReply
+		let answer = changeHold(engine, id: id, holding: holding)
+		if holding and answer.reason == "" then engine.holdsPlaced = true
+		return DebugReply.greenThread(answer)
+	end 'hold'
 
 	// ending answers the end of the commands: a detached program is awaited to its own end, within as many stop waits as a
 	// program let finish may make; a held one is let finish where the front end lets it, and is otherwise left to the session's
 	// end, which ends it.
 	export function ending(mutates self, letFinish bool) returns DebugReplies
 		return match engine.state 'state'
-			detached gives oneReply(engine.awaitDetachedEnd(try finishRounds * engine.budgetMs otherwise panic("debugger: a detached program's bound past a count")))
+			detached gives [engine.awaitDetachedEnd(try finishRounds * engine.budgetMs otherwise panic("debugger: a detached program's bound past a count"))]
 			parked or
 			stopped or
 			running gives self.letItFinish() if letFinish else DebugReplies.create(0)
@@ -519,6 +645,7 @@ export type DebugSession
 	function letItFinish(mutates self) returns DebugReplies
 		var replies = DebugReplies.create(0)
 		engine.clearEveryBreakpoint()
+		engine.liftHolds()
 		var rounds = 0 as Count
 		while engine.state != ProgramState.ended and rounds < finishRounds 'untilItEnds'
 			rounds = rounds + 1
@@ -535,7 +662,9 @@ export type DebugSession
 				failed or
 				help or
 				detached or
-				traced gives false
+				traced or
+				threads or
+				greenThread gives false
 			end 'which'
 			replies.push(reply)
 			if timedOut then break 'untilItEnds'

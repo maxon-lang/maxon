@@ -290,10 +290,16 @@ function callerReturn(host WindowsHost, fp Count) returns Option with Return
 	return Option.some(Return.make(address.unwrap(), sp: plus(fp, by: frameRecordBytes), fp: saved.unwrap()))
 end 'callerReturn'
 
-// physicalFrames are the frames of a stopped thread, from its registers down while each return lands in a function.
-export function physicalFrames(engine DebugEngine, context ByteArray) returns PhysicalFrames
+// contextSeed is the frame a thread's registers stand in, where its walk starts.
+export function contextSeed(context ByteArray) returns PhysicalFrame
+	return PhysicalFrame.make(contextProgramCounter(context), sp: contextRegister(context, number: stackPointerNumber), fp: contextRegister(context, number: framePointerNumber), top: true)
+end 'contextSeed'
+
+// physicalFrames are the frames of a thread from the frame its walk starts at, a running thread's registers or a parked green
+// thread's switch record, down while each return lands in a function.
+export function physicalFrames(engine DebugEngine, seed PhysicalFrame) returns PhysicalFrames
 	var frames = PhysicalFrames.create(0)
-	var frame = PhysicalFrame.make(contextProgramCounter(context), sp: contextRegister(context, number: stackPointerNumber), fp: contextRegister(context, number: framePointerNumber), top: true)
+	var frame = seed.clone()
 	while frames.count() < mostFrames 'walk'
 		if not engine.reader.functionAt(lookupOffset(frame, textBase: engine.textBase)).isSome() then return frames
 		frames.push(frame.clone())
@@ -301,10 +307,19 @@ export function physicalFrames(engine DebugEngine, context ByteArray) returns Ph
 		if not back.isSome() then return frames
 		let r = back.unwrap()
 		if r.sp <= frame.sp then return frames
-		frame = PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, top: false)
+		frame = PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, top: isPreemptStub(engine, frame: frame))
 	end 'walk'
 	return frames
 end 'physicalFrames'
+
+// isPreemptStub is whether a frame is rt.asyncPreempt's, whose frame record holds the address the thread was stopped at: the
+// frame it returns into stands at that instruction, as a top frame does, not after a call.
+function isPreemptStub(engine DebugEngine, frame PhysicalFrame) returns bool
+	return match consumes engine.reader.functionAt(lookupOffset(frame, textBase: engine.textBase)) 'stub'
+		some(f) gives engine.reader.nameOf(engine.reader.funcs, i: f) == ir.rtSymbol(ir.Rt.rtAsyncPreempt)
+		none gives false
+	end 'stub'
+end 'isPreemptStub'
 
 // lookupOffset is the code offset a frame's position is read at: its instruction's at the top, and in a caller the call's,
 // the byte before the return address.

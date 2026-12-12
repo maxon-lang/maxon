@@ -1,0 +1,218 @@
+let GreenCaseDirName = "mcp-debug-green"
+
+let NoSchedulerCaseDirName = "mcp-debug-no-scheduler"
+
+// GreenSource starts two coroutines that sleep far longer than main does, so at main's print both wait; main awaits the second
+// first, so a hold of the first keeps its line from the output until it is let go.
+let GreenSource = "function first() returns Count\n\tsleep(300)\n\tprint(\"first\\n\")\n\treturn 1\nend 'first'\n\nfunction second() returns Count\n\tsleep(300)\n\tprint(\"second\\n\")\n\treturn 2\nend 'second'\n\nfunction main() returns ExitCode\n\tlet a = async first()\n\tlet b = async second()\n\tsleep(20)\n\tprint(\"main\\n\")\n\tlet y = await b\n\tlet x = await a\n\tprint(\"\{x\} \{y\}\\n\")\n\treturn 3\nend 'main'\n"
+
+let ProgramExitCode = 3
+
+let MaxProcsVariable = "MAXON_MAX_PROCS"
+
+let ThreadsEvent = "threads"
+
+let ExitEvent = "exit"
+
+let GreenKey = "green"
+
+let IdKey = "id"
+
+let StatusKey = "status"
+
+let HeldKey = "held"
+
+let ResultKey = "result"
+
+let SchedulerKey = "scheduler"
+
+let FirstFunction = "export::first"
+
+let SecondFunction = "export::second"
+
+let RunningStatus = "running"
+
+let WaitingStatus = "waiting"
+
+let BacktraceAction = "backtrace"
+
+let SelectAction = "select"
+
+let ParkAction = "park"
+
+let ResumeAction = "resume"
+
+let UnknownId = 99 as JsonInt
+
+// ListedThread is one green thread a `threads` event lists.
+type ListedThread
+	var id as JsonInt
+	var status as String
+	var held as bool
+
+	static function make(id JsonInt, consumes status String, held bool) returns ListedThread
+		return Self{id: id, status: status, held: held}
+	end 'make'
+end 'ListedThread'
+
+typealias ListedThreads = Array with ListedThread
+
+typealias ThreadIds = Array with JsonInt
+
+// greenThreads are the green threads of the one `threads` event of an answer.
+function greenThreads(doc JsonDoc) returns ListedThreads
+	let events = eventsNamed(doc, kind: ThreadsEvent)
+	if events.count() != 1 then panic("an answer of `{DebugThreadsTool}` holds {events.count()} threads events: {Json.stringify(doc)}")
+	let green = try doc.getChild(events.get(0), key: GreenKey) otherwise panic("a threads event has no `{GreenKey}`: {Json.stringify(doc)}")
+	let count = try doc.arrayLength(green) otherwise panic("a threads event's `{GreenKey}` is no list: {Json.stringify(doc)}")
+	var listed = ListedThreads.create(0)
+	for at in 0 upto count 'threads'
+		let entry = try doc.arrayAt(green, index: at) otherwise panic("a threads event's thread {at} is past its list")
+		let id = try doc.getInt(entry, key: IdKey) otherwise panic("a green thread has no `{IdKey}`: {Json.stringify(doc)}")
+		let status = try doc.getString(entry, key: StatusKey) otherwise panic("a green thread has no `{StatusKey}`: {Json.stringify(doc)}")
+		let held = try doc.getBool(entry, key: HeldKey) otherwise panic("a green thread has no `{HeldKey}`: {Json.stringify(doc)}")
+		listed.push(ListedThread.make(id, status: status, held: held))
+	end 'threads'
+	return listed
+end 'greenThreads'
+
+function idsWith(listed ListedThreads, status String) returns ThreadIds
+	var ids = ThreadIds.create(0)
+	for thread in listed 'threads'
+		if thread.status == status then ids.push(thread.id)
+	end 'threads'
+	return ids
+end 'idsWith'
+
+function idAt(ids ThreadIds, at Count) returns JsonInt
+	return try ids.get(at) otherwise panic("no thread id at {at}")
+end 'idAt'
+
+function greenArgument(action String, id JsonInt) returns String
+	return argumentsOf(["\"action\":{Json.quote(action)}", "\"id\":{id}"])
+end 'greenArgument'
+
+function actionArgument(action String) returns String
+	return argumentsOf(["\"action\":{Json.quote(action)}"])
+end 'actionArgument'
+
+function heldIn(listed ListedThreads, id JsonInt) returns bool
+	for thread in listed 'threads'
+		if thread.id == id then return thread.held
+	end 'threads'
+	return false
+end 'heldIn'
+
+// greenAnswer is the one event of kind an answer of debug_gt holds, as its result and, for a refusal, its reason.
+function greenAnswer(doc JsonDoc, kind String) returns String
+	let events = eventsNamed(doc, kind: kind)
+	if events.count() != 1 then panic("an answer of `{DebugGtTool}` holds {events.count()} `{kind}` events: {Json.stringify(doc)}")
+	let result = try doc.getString(events.get(0), key: ResultKey) otherwise panic("a `{kind}` event has no `{ResultKey}`: {Json.stringify(doc)}")
+	let reason = try doc.getString(events.get(0), key: ReasonKey) otherwise ""
+	return result if reason.isEmpty() else "{result} {reason}"
+end 'greenAnswer'
+
+function exitCodeOf(doc JsonDoc) returns JsonInt
+	let events = eventsNamed(doc, kind: ExitEvent)
+	if events.count() != 1 then panic("the answer holds {events.count()} exit events: {Json.stringify(doc)}")
+	return try doc.getInt(events.get(0), key: CodeKey) otherwise panic("an exit event has no `{CodeKey}`: {Json.stringify(doc)}")
+end 'exitCodeOf'
+
+function schedulerOf(doc JsonDoc, event JsonNodeId) returns bool
+	return try doc.getBool(event, key: SchedulerKey) otherwise panic("a threads event has no `{SchedulerKey}`: {Json.stringify(doc)}")
+end 'schedulerOf'
+
+// oneProcessor runs the server, its debugger and the program on one processor, so the program's coroutines are each the
+// waiting thread its source makes it at main's print.
+function oneProcessor() returns Environment
+	return Environment.inheritUpdating([MaxProcsVariable: "1"])
+end 'oneProcessor'
+
+test 'debug_threads lists the green threads by id, and debug_gt walks, selects, holds and lets go of one'
+	let executable = debuggeeIn(GreenCaseDirName, source: GreenSource)
+	let mainPrint = lineStartingWith(GreenSource, text: "print(\"main")
+	let secondAwaited = lineStartingWith(GreenSource, text: "let x = await a")
+	var session = McpSession.start(environment: oneProcessor())
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
+	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(GreenCaseDirName)])) then return
+	_ = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(lineTarget(mainPrint)))
+	let stopped = session.call(4, tool: DebugContinueTool)
+	let listedAnswer = session.call(5, tool: DebugThreadsTool)
+	let listed = greenThreads(listedAnswer)
+	let runningIds = idsWith(listed, status: RunningStatus)
+	let waitingIds = idsWith(listed, status: WaitingStatus)
+	if listed.count() != 3 or runningIds.count() != 1 or waitingIds.count() != 2 'unlisted'
+		_ = session.call(6, tool: DebugStopTool)
+		_ = session.close()
+		harness.discardStagedDir(harness.testScratchDir().join(GreenCaseDirName))
+		try Expect.fail("main, running, and its two sleeping coroutines, waiting, must be the green threads: {toolCallText(listedAnswer)}")
+		return
+	end 'unlisted'
+	let walkedA = session.call(6, tool: DebugGtTool, argumentsJson: greenArgument(BacktraceAction, id: idAt(waitingIds, at: 0)))
+	let walkedB = session.call(7, tool: DebugGtTool, argumentsJson: greenArgument(BacktraceAction, id: idAt(waitingIds, at: 1)))
+	let aIsFirst = frameFunctions(walkedA).contains(FirstFunction)
+	let firstId = idAt(waitingIds, at: 0 if aIsFirst else 1)
+	let secondId = idAt(waitingIds, at: 1 if aIsFirst else 0)
+	let running = session.call(8, tool: DebugGtTool, argumentsJson: greenArgument(ParkAction, id: idAt(runningIds, at: 0)))
+	let selected = session.call(9, tool: DebugGtTool, argumentsJson: greenArgument(SelectAction, id: firstId))
+	let selectedFrames = session.call(10, tool: DebugBacktraceTool)
+	let refusedStep = session.call(11, tool: DebugStepTool, argumentsJson: stepArgument("next"))
+	let cleared = session.call(12, tool: DebugGtTool, argumentsJson: actionArgument(SelectAction))
+	let parked = session.call(13, tool: DebugGtTool, argumentsJson: greenArgument(ParkAction, id: firstId))
+	let notHeld = session.call(14, tool: DebugGtTool, argumentsJson: greenArgument(ResumeAction, id: secondId))
+	let noId = session.call(15, tool: DebugGtTool, argumentsJson: actionArgument(ParkAction))
+	let unknown = session.call(16, tool: DebugGtTool, argumentsJson: greenArgument(ParkAction, id: UnknownId))
+	let heldList = greenThreads(session.call(17, tool: DebugThreadsTool))
+	_ = session.call(18, tool: DebugBreakTool, argumentsJson: targetArgument(lineTarget(secondAwaited)))
+	let awaited = session.call(19, tool: DebugContinueTool)
+	let released = session.call(20, tool: DebugGtTool, argumentsJson: greenArgument(ResumeAction, id: firstId))
+	let finished = session.call(21, tool: DebugContinueTool)
+	_ = session.call(22, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(GreenCaseDirName))
+	try Expect.isTrue(stopLines(stopped).contains("{mainPrint}"), message: "the stop must be at main's print, line {mainPrint}: {toolCallText(stopped)}")
+	try Expect.isTrue(frameFunctions(walkedA).contains(FirstFunction if aIsFirst else SecondFunction), message: "`backtrace` walks a waiting thread from its switch record into its coroutine: {toolCallText(walkedA)}")
+	try Expect.isTrue(frameFunctions(walkedB).contains(SecondFunction if aIsFirst else FirstFunction), message: "`backtrace` walks each waiting thread into its own coroutine: {toolCallText(walkedB)}")
+	try Expect.equal(greenAnswer(running, kind: "gt-park"), expected: "refused thread-is-running", message: "a running thread cannot be held: {toolCallText(running)}")
+	try Expect.equal(greenAnswer(selected, kind: "gt"), expected: "selected", message: "`select` with an id selects it: {toolCallText(selected)}")
+	try Expect.contains(harness.joined(frameFunctions(selectedFrames), separator: " "), needle: FirstFunction, message: "`{DebugBacktraceTool}` answers about the selected thread: {toolCallText(selectedFrames)}")
+	try Expect.equal(stopLines(refusedStep).count(), expected: 0, message: "a step under a selection runs nothing: {toolCallText(refusedStep)}")
+	try Expect.contains(toolCallText(refusedStep), needle: "`gt`", message: "the refusal of a step under a selection names `gt`, which clears it")
+	try Expect.equal(greenAnswer(cleared, kind: "gt"), expected: "cleared", message: "`select` with no id clears the selection: {toolCallText(cleared)}")
+	try Expect.equal(greenAnswer(parked, kind: "gt-park"), expected: "held", message: "a waiting thread is held: {toolCallText(parked)}")
+	try Expect.equal(greenAnswer(notHeld, kind: "gt-resume"), expected: "refused not-held", message: "a thread that is not held cannot be let go: {toolCallText(notHeld)}")
+	try Expect.isTrue(toolCallIsError(noId), message: "`park` with no id is refused: {toolCallText(noId)}")
+	try Expect.contains(toolRefusal(noId), needle: "'id' is required", message: "the refusal names the missing id")
+	try Expect.equal(greenAnswer(unknown, kind: "gt-park"), expected: "refused no-such-thread", message: "an id no thread has is refused: {toolCallText(unknown)}")
+	try Expect.isTrue(heldIn(heldList, id: firstId), message: "`{DebugThreadsTool}` lists the held thread as held")
+	try Expect.isTrue(stopLines(awaited).contains("{secondAwaited}"), message: "main runs past the second coroutine's end to line {secondAwaited}: {toolCallText(awaited)}")
+	try Expect.isTrue(debugOutputLines(awaited).contains("second"), message: "the thread not held prints its line: {toolCallText(awaited)}")
+	try Expect.isFalse(debugOutputLines(awaited).contains("first"), message: "a held thread never runs, so its line is not yet printed: {toolCallText(awaited)}")
+	try Expect.equal(greenAnswer(released, kind: "gt-resume"), expected: "released", message: "a held thread is let go: {toolCallText(released)}")
+	try Expect.isTrue(debugOutputLines(finished).contains("first"), message: "the thread let go runs to its print: {toolCallText(finished)}")
+	try Expect.equal(exitCodeOf(finished), expected: ProgramExitCode, message: "the program ends with its own exit code: {toolCallText(finished)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_threads lists the green threads by id, and debug_gt walks, selects, holds and lets go of one'
+
+test 'a program with no green thread lists none, and debug_gt park is refused as having no scheduler'
+	let executable = debuggeeIn(NoSchedulerCaseDirName, source: LoopProgramSource)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
+	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(NoSchedulerCaseDirName)])) then return
+	_ = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(anchorTarget()))
+	_ = session.call(4, tool: DebugContinueTool)
+	let listedAnswer = session.call(5, tool: DebugThreadsTool)
+	let parked = session.call(6, tool: DebugGtTool, argumentsJson: greenArgument(ParkAction, id: 1 as JsonInt))
+	_ = session.call(7, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(NoSchedulerCaseDirName))
+	let events = eventsNamed(listedAnswer, kind: ThreadsEvent)
+	try Expect.equal(events.count(), expected: 1, message: "`{DebugThreadsTool}` answers one threads event: {toolCallText(listedAnswer)}")
+	let scheduled = schedulerOf(listedAnswer, event: events.get(0))
+	try Expect.isFalse(scheduled, message: "a program that starts no green thread has no scheduler: {toolCallText(listedAnswer)}")
+	try Expect.equal(greenThreads(listedAnswer).count(), expected: 0, message: "a program with no scheduler lists no green thread: {toolCallText(listedAnswer)}")
+	try Expect.equal(greenAnswer(parked, kind: "gt-park"), expected: "refused no-scheduler", message: "a hold needs the scheduler: {toolCallText(parked)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a program with no green thread lists none, and debug_gt park is refused as having no scheduler'

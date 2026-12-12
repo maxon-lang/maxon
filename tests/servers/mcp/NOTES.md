@@ -40,7 +40,7 @@ Counts per issue: #414: 1, #415: 5, #419: 8, #407's ruling: 5.
 
 Forms the server answers another way:
 
-- `standard`: the roster is the nine tools of the ruling, `breaking_changes` and the eleven `debug_*` tools, and the protocol revision is `2025-11-25` for any version asked;
+- `standard`: the roster is the nine tools of the ruling, `breaking_changes` and the thirteen `debug_*` tools, and the protocol revision is `2025-11-25` for any version asked;
   `info` is `version`; a refused argument is an error answer that names it (not a protocol error), and a tool that is not
   served is protocol error `-32602`.
 - `spec-test-incomplete-results-answers-error` (`run-spec-test-lists-a-harness-error-raised-outside-every-case`): a run that ends
@@ -96,5 +96,10 @@ wait outlasts the case (`holdSession`):
   of lines `debug_trace` is given, the refusal of a count past the debugger's bound by the argument's name, the refusal
   `not-traced` of a session started without `trace`, and the refusal of a traced start of a program built without
   `--debugstream` before its launch, which on a host that runs no session is the host's refusal.
+- `debug-threads-and-debug-gt-act-on-green-threads` has no old counterpart: the old cases did not ask `debug_threads` or
+  `debug_gt`. The program runs on one processor (`MAXON_MAX_PROCS=1` in the server's environment), so at main's print its two
+  coroutines wait in their sleeps; the case tells them apart by their backtraces, not by their ids. A held coroutine never runs,
+  so its line coming after the stop that the other one's end lets main reach is deterministic. Its second test holds a program
+  that starts no scheduler to `scheduler:false` and the refusal `no-scheduler`.
 - The debuggee half of `http-idle-sweep-needs-no-traffic`: the client's session is stopped at the program's sleep with no request
   in flight, and the idle sweep ends its tree.

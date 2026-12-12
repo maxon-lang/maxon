@@ -24,6 +24,8 @@ function sampleArgument(shape ArgumentShape) returns String
 		conditionalTarget or
 		path gives "x"
 		lineCount gives "5"
+		optionalThread or
+		thread gives "2"
 	end 'shape'
 end 'sampleArgument'
 
@@ -71,23 +73,39 @@ test 'a break whose condition writes none is refused with the shape a condition 
 	if not shape.startsWith("a target, then optionally `if` and a condition, `<path> <op> <literal>`") then panic("break's shape is said as '{shape}'")
 end 'a break whose condition writes none is refused with the shape a condition takes'
 
-test 'a command the debugger does not answer is an unknown word'
-	for word in ["threads", "gt-backtrace", "gt", "gt-park", "gt-resume"] 'words'
-		let unknown = match consumes parseCommand("{word} 3") 'parsed'
-			unknown(named) gives named == word
+test 'a word that names no command is an unknown word'
+	let unknown = match consumes parseCommand("bogus 3") 'parsed'
+		unknown(named) gives named == "bogus"
+		command or
+		misshapen or
+		blank gives false
+	end 'parsed'
+	if not unknown then panic("'bogus' is not refused as an unknown word")
+end 'a word that names no command is an unknown word'
+
+test 'the green-thread commands take an id, which gt and gt-backtrace may leave out'
+	for line in ["gt 3", "gt", "gt-backtrace 3", "gt-backtrace", "gt-park 3", "gt-resume 3", "threads"] 'taken'
+		_ = parsedCommand(line)
+	end 'taken'
+	if parsedCommand("gt 3").argument() != "3" or parsedCommand("gt").argument() != "" or parsedCommand("gt-park 3").argument() != "3" then panic("a green thread's id is not the argument of its command")
+	for line in ["gt-park", "gt-resume", "gt-park x", "gt x", "gt-backtrace -1", "threads 3"] 'refused'
+		let misshapen = match consumes parseCommand(line) 'parsed'
+			misshapen gives true
 			command or
-			misshapen or
+			unknown or
 			blank gives false
 		end 'parsed'
-		if not unknown then panic("'{word}' is not refused as an unknown word")
-	end 'words'
-end 'a command the debugger does not answer is an unknown word'
+		if not misshapen then panic("'{line}' is not refused for its argument")
+	end 'refused'
+end 'the green-thread commands take an id, which gt and gt-backtrace may leave out'
 
 test 'eventLine writes a JSON object for every reply'
 	var replies = DebugReplies.create(0)
 	replies.push(DebugReply.breakpoint(BreakAnswer.make("set", functionName: "main", file: "a.maxon", line: 3, offsets: project.CountList.create(0))))
 	replies.push(DebugReply.stopped(StopReport.make(StopReason.breakpoint, fault: "", functionName: "main", file: "a.maxon", line: 3, column: 1, offset: 0, machine: 0, source: SourceLines.create(0), frames: FrameList.create(0))))
-	replies.push(DebugReply.walked(FrameList.create(0)))
+	replies.push(DebugReply.walked(FrameList.create(0), green: Option.none, reason: ""))
+	replies.push(DebugReply.walked(FrameList.create(0), green: Option.some(2), reason: "not-walkable"))
+	replies.push(DebugReply.greenThread(clearedSelection()))
 	replies.push(DebugReply.locals("main", values: ValueTree.new()))
 	var tree = ValueTree.new()
 	let root = tree.add(ValueNode.make("a", typeName: "Count", kind: "int", display: "1", unavailable: "", children: project.CountList.create(0)))

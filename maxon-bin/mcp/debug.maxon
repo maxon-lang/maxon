@@ -113,6 +113,8 @@ function debugPlanOf(which DebugTool, doc JsonDoc, given JsonNodeId) returns Cal
 		eval gives commandPlan(debugger.DebugCommand.printPath(textOf(doc, given: given, name: ExpressionArgument)), deadlineMs: deadlineMs)
 		pause gives commandPlan(debugger.DebugCommand.pause, deadlineMs: deadlineMs)
 		trace gives tracePlanOf(doc, given: given, deadlineMs: deadlineMs)
+		threads gives commandPlan(debugger.DebugCommand.threads, deadlineMs: deadlineMs)
+		green gives greenPlanOf(doc, given: given, deadlineMs: deadlineMs)
 		stop gives CallPlan.debug(DebugAsk.stop, deadlineMs: deadlineMs)
 	end 'tool'
 end 'debugPlanOf'
@@ -156,13 +158,51 @@ end 'defaultStepKind'
 
 // stepKindsText names the step kinds as debug_step's description and its refusal spell them: `step`, `next`, `finish` or `until`.
 function stepKindsText() returns String
-	var spelled = StringArray.create(0)
+	var words = StringArray.create(0)
 	for name in stepKinds() 'kinds'
-		spelled.push("`{debugger.spelling(name)}`")
+		words.push(debugger.spelling(name))
 	end 'kinds'
-	let last = try spelled.pop() otherwise panic("stepKindsText: debug_step has no kind")
-	return "{spelled.joined(separator: ", ")} or {last}"
+	return choicesText(words)
 end 'stepKindsText'
+
+// choicesText names the words an argument may hold, as a description and a refusal spell them: `a`, `b` or `c`.
+function choicesText(words StringArray) returns String
+	var spelled = StringArray.create(0)
+	for word in words 'words'
+		spelled.push("`{word}`")
+	end 'words'
+	let last = try spelled.pop() otherwise panic("choicesText: no word to choose")
+	return "{spelled.joined(separator: ", ")} or {last}"
+end 'choicesText'
+
+// greenActionWords are the actions debug_gt names, each the action of the command of greenActionCommands at its index.
+function greenActionWords() returns StringArray
+	return ["backtrace", "select", "park", "resume"]
+end 'greenActionWords'
+
+function greenActionCommands() returns Array with debugger.CommandName
+	return [debugger.CommandName.greenBacktrace, debugger.CommandName.greenSelect, debugger.CommandName.greenPark, debugger.CommandName.greenResume]
+end 'greenActionCommands'
+
+function greenActionsText() returns String
+	return choicesText(greenActionWords())
+end 'greenActionsText'
+
+// greenPlanOf is a debug_gt: the command of its action, of its id where it names one, which park and resume need.
+function greenPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
+	let action = textOf(doc, given: given, name: ActionArgument)
+	let id = "{trunc(numberOf(doc, given: given, name: IdArgument)) as JsonInt}" if doc.hasChild(given, key: IdArgument) else ""
+	let words = greenActionWords()
+	let commands = greenActionCommands()
+	for i in 0 upto commands.count() 'actions'
+		if (try words.get(i) otherwise panic("debug_gt: an action with no word")) != action then continue 'actions'
+		return match consumes debugger.commandOf(commands.get(i), argument: id) 'command'
+			some(command) gives commandPlan(command, deadlineMs: deadlineMs)
+			none gives CallPlan.refused("'{IdArgument}' is required for the action `{action}`")
+		end 'command'
+	end 'actions'
+	return CallPlan.refused("'{ActionArgument}' is not {greenActionsText()}")
+end 'greenPlanOf'
 
 // stepPlanOf is a debug_step: its kind, and the target that only `until` takes.
 function stepPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan

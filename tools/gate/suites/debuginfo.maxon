@@ -554,6 +554,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try motionSessions(suite, root: root)
 			try conditionSessions(suite, root: root)
 			try traceSessions(suite, root: root)
+			try threadSessions(suite, root: root)
 		end 'session'
 		try refusals(suite, root: root)
 		try monitoredMagic(suite, root: root)
@@ -1290,10 +1291,20 @@ type MotionRun
 	var flags as StringArray
 	var programArgs as StringArray
 	var succeeds as bool
+	var ending as Expects
 
 	static function make(flags StringArray, programArgs StringArray, succeeds bool) returns MotionRun
-		return MotionRun{flags: flags.clone(), programArgs: programArgs.clone(), succeeds: succeeds}
+		return MotionRun{flags: flags.clone(), programArgs: programArgs.clone(), succeeds: succeeds, ending: Expects.create(0)}
 	end 'make'
+
+	static function held() returns MotionRun
+		return MotionRun.make(StringArray.create(0), programArgs: StringArray.create(0), succeeds: true)
+	end 'held'
+
+	// timed is a run whose session waits at most a second for a stop of a program that does not stop.
+	static function timed(programArgs StringArray, succeeds bool) returns MotionRun
+		return MotionRun.make(lines([oneSecondStops]), programArgs: programArgs, succeeds: succeeds)
+	end 'timed'
 end 'MotionRun'
 
 // motionSessions hold until, pause and detach on the motion program: until runs a loop out, or to a line or a function,
@@ -1306,7 +1317,6 @@ function motionSessions(suite Suite, root String) throws sys.Failure
 	let body = lineOf(motionProgram, marker: "total = try")
 	let back = lineOf(motionProgram, marker: "return 0")
 	let turn = lineOf(motionProgram, marker: "n = (try")
-	let held = MotionRun.make(StringArray.create(0), programArgs: StringArray.create(0), succeeds: true)
 	var past = brokenAt(body, owner: "main", cleared: false)
 	past.push(refusedWith("pause", message: "the program is already stopped"))
 	past.push(stopAt("until {back}", reason: "breakpoint", owner: "main", line: body, file: motionFile))
@@ -1315,44 +1325,63 @@ function motionSessions(suite Suite, root String) throws sys.Failure
 	var toFunction = brokenAt(body, owner: "main", cleared: true)
 	toFunction.push(stopAt("until shown", reason: "step", owner: "shown", line: lineOf(motionProgram, marker: "print(\"\{total\}"), file: motionFile))
 	var onTarget = brokenAt(body, owner: "main", cleared: true)
-	onTarget.push(breakAt(back, owner: "main", file: motionFile))
-	onTarget.push(stopAt("until {back}", reason: "breakpoint", owner: "main", line: back, file: motionFile))
+	pushBreak(onTarget, command: "until {back}", line: back, owner: "main", file: motionFile)
 	for steps in [past, toFunction, onTarget] 'held'
-		var toEnd = steps.clone()
-		toEnd.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
-		try motionSession(suite, exe: exe, steps: toEnd, run: held, ending: Expects.create(0))
+		_ = try exitedSession(suite, exe: exe, steps: steps)
 	end 'held'
 	let timedOut = wholeLine(["\{\"event\":\"timeout\",\"waitingFor\":\"a stop\"\}"])
 	var spinning = brokenAt(turn, owner: "spin", cleared: true)
 	spinning.push(SessionStep.make("continue", event: timedOut.clone()))
-	try motionSession(suite, exe: exe, steps: spinning, run: MotionRun.make(lines([oneSecondStops]), programArgs: lines(["spin"]), succeeds: false), ending: Expects.create(0))
-	spinning.push(SessionStep.make("pause", event: Expect.lineStarts(stopped("pause", owner: "spin"))))
-	try motionSession(suite, exe: exe, steps: spinning, run: MotionRun.make(lines([oneSecondStops]), programArgs: lines(["spin"]), succeeds: true), ending: Expects.create(0))
+	for paused in [false, true] 'spinning'
+		if paused then spinning.push(SessionStep.make("pause", event: Expect.lineStarts(stopped("pause", owner: "spin"))))
+		_ = try motionSession(suite, exe: exe, steps: spinning, run: MotionRun.timed(lines(["spin"]), succeeds: paused))
+	end 'spinning'
 	var sleeping = SessionSteps.create(0)
 	sleeping.push(SessionStep.make("run", event: timedOut.clone()))
 	sleeping.push(SessionStep.make("pause", event: Expect.lineStarts("\{\"event\":\"stop\",\"reason\":\"pause\",\"location\":\"paused-in-no-program-code\",")))
 	sleeping.push(refusedWith("next", message: "'next' is refused: paused-in-no-program-code"))
-	try motionSession(suite, exe: exe, steps: sleeping, run: MotionRun.make(lines([oneSecondStops]), programArgs: lines(["sleep", "long"]), succeeds: true), ending: Expects.create(0))
-	let detachedMessage = "the session has detached from the program, so it runs on by itself and can no longer be inspected or controlled: only `quit` remains"
-	var detached = brokenAt(body, owner: "main", cleared: false)
-	detached.push(SessionStep.make("detach", event: wholeLine(["\{\"event\":\"detached\"\}"])))
-	detached.push(refusedWith("backtrace", message: detachedMessage))
-	detached.push(refusedWith("pause", message: detachedMessage))
-	var exits = Expects.create(0)
-	exits.push(wholeLine([exitEvent]))
-	try motionSession(suite, exe: exe, steps: detached, run: held, ending: exits)
+	_ = try motionSession(suite, exe: exe, steps: sleeping, run: MotionRun.timed(lines(["sleep", "long"]), succeeds: true))
+	try detachedSession(suite, exe: exe, steps: brokenAt(body, owner: "main", cleared: false), refused: lines(["backtrace", "pause"]))
 end 'motionSessions'
 
 // oneSecondStops is the stop budget of a session that waits for a program that does not stop.
 let oneSecondStops = "--stop-timeout=1"
 
-function brokenAt(line Count, owner String, cleared bool) returns SessionSteps
+let detachedMessage = "the session has detached from the program, so it runs on by itself and can no longer be inspected or controlled: only `quit` remains"
+
+// exitedSession runs steps and then command, after which the program meets no stop, and holds it to its exit; it is the
+// session's output.
+function exitedSession(suite Suite, exe String, steps SessionSteps, command String = "continue") returns String throws sys.Failure
+	var toEnd = steps.clone()
+	toEnd.push(SessionStep.make(command, event: wholeLine([exitEvent])))
+	return try motionSession(suite, exe: exe, steps: toEnd, run: MotionRun.held())
+end 'exitedSession'
+
+// detachedSession runs steps, then a detach and each command of refused, which a detached session refuses, and holds the
+// program to its own end after the session's.
+function detachedSession(suite Suite, exe String, steps SessionSteps, refused StringArray) throws sys.Failure
+	var detached = steps.clone()
+	detached.push(SessionStep.make("detach", event: wholeLine(["\{\"event\":\"detached\"\}"])))
+	for command in refused 'refused'
+		detached.push(refusedWith(command, message: detachedMessage))
+	end 'refused'
+	var run = MotionRun.held()
+	run.ending.push(wholeLine([exitEvent]))
+	_ = try motionSession(suite, exe: exe, steps: detached, run: run)
+end 'detachedSession'
+
+function brokenAt(line Count, owner String, cleared bool, file String = motionFile) returns SessionSteps
 	var steps = SessionSteps.create(0)
-	steps.push(breakAt(line, owner: owner, file: motionFile))
-	steps.push(stopAt("run", reason: "breakpoint", owner: owner, line: line, file: motionFile))
-	if cleared then steps.push(breakAt(line, owner: owner, file: motionFile, clearing: true))
+	pushBreak(steps, command: "run", line: line, owner: owner, file: file)
+	if cleared then steps.push(breakAt(line, owner: owner, file: file, clearing: true))
 	return steps
 end 'brokenAt'
+
+// pushBreak adds a breakpoint at the line and the command that runs to it.
+function pushBreak(mutates steps SessionSteps, command String, line Count, owner String, file String)
+	steps.push(breakAt(line, owner: owner, file: file))
+	steps.push(stopAt(command, reason: "breakpoint", owner: owner, line: line, file: file))
+end 'pushBreak'
 
 function stopAt(command String, reason String, owner String, line Count, file String) returns SessionStep
 	return SessionStep.make(command, event: Expect.lineStarts("{stopped(reason, owner: owner)}\"file\":\"{file}\",\"line\":{line},"))
@@ -1385,11 +1414,93 @@ function conditionSessions(suite Suite, root String) throws sys.Failure
 	sessions.push(sharedOffset(hot))
 	sessions.push(replacedCondition(hot))
 	sessions.push(unreadableCondition(hot))
-	let held = MotionRun.make(StringArray.create(0), programArgs: StringArray.create(0), succeeds: true)
 	for steps in sessions 'sessions'
-		try motionSession(suite, exe: exe, steps: steps, run: held, ending: Expects.create(0))
+		_ = try motionSession(suite, exe: exe, steps: steps, run: MotionRun.held())
 	end 'sessions'
 end 'conditionSessions'
+
+// workersProgram makes two coroutines of main that sleep far longer than main does, so at main's print both wait, and awaits
+// the second first: a hold of the first keeps its line from the output until it is let go.
+let workersProgram = "function work(n Count) returns Count\n\tsleep(300)\n\tlet total = try n * 10 otherwise 0\n\tprint(\"worker \{n\}\\n\")\n\treturn total\nend 'work'\n\nfunction main() returns ExitCode\n\tlet a = async work(1)\n\tlet b = async work(2)\n\tsleep(20)\n\tprint(\"main\\n\")\n\tlet y = await b\n\tlet x = await a\n\tprint(\"\{x\} \{y\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let workersFile = "workers.maxon"
+
+// preemptedProgram's service spins far longer than any session lasts while main sleeps, so with one processor main runs again
+// only once the spinner is preempted.
+let preemptedProgram = "service Spinner implements StopsNow\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\texport function spin(rounds Count) returns Count\n\t\tvar total = 0 as Count\n\t\tfor i in 0 upto rounds 'rounds'\n\t\t\ttotal = (try total + i otherwise 0) mod 1000003\n\t\tend 'rounds'\n\t\treturn total\n\tend 'spin'\nend 'Spinner'\n\nfunction ask(spinner Spinner.handle, rounds Count) returns Count\n\treturn try await spinner.spin(rounds) otherwise 0\nend 'ask'\n\nfunction main() returns ExitCode\n\tlet s = spawn Spinner.create()\n\tlet h = s.handle\n\tlet long = async ask(h, rounds: 4000000000)\n\tsleep(10)\n\tprint(\"woke\\n\")\n\tlong.cancel()\n\ts.stopNow()\n\treturn 0\nend 'main'\n"
+
+let preemptedFile = "preempted.maxon"
+
+let maxProcsVariable = "MAXON_MAX_PROCS"
+
+// threadSessions hold `threads` and the `gt` commands, with one processor so the green threads' ids and statuses are the
+// program's own: the workers program lists main running and both workers waiting; a worker's backtrace walks from its switch
+// record to its sleep; a selection reads the worker's frame, its register local unavailable, refuses a step by naming `gt` and
+// is cleared; a hold of a waiting worker keeps its line from the output until it is let go, a second hold answers held, and a
+// running thread, a thread not held and an unknown id are refused; a detach lifts every hold, so the program ends. The
+// preempted spinner's backtrace walks through rt.asyncPreempt into its loop, and a program with no green thread lists none.
+function threadSessions(suite Suite, root String) throws sys.Failure
+	var one = suite.clone()
+	one.env.upsert(maxProcsVariable.clone(), value: "1")
+	let workers = try debugBuilt(suite, root: root, name: "workers", source: workersProgram)
+	let mainPrint = lineOf(workersProgram, marker: "print(\"main")
+	let awaitA = lineOf(workersProgram, marker: "let x = await a")
+	let workerAt = "\"function\":\"export::work\",\"file\":\"{workersFile}\",\"line\":{lineOf(workersProgram, marker: "sleep(300)")}"
+	let walked2 = startsLine(["\{\"event\":\"backtrace\",\"green\":2,\"frames\":[\{\"frame\":0,\"function\":\"runtime::switchStacks\"", workerAt])
+	var listed = brokenAt(mainPrint, owner: "main", cleared: false, file: workersFile)
+	listed.push(SessionStep.make("threads", event: wholeLine(["\{\"event\":\"threads\",\"scheduler\":true,\"os\":[", "\"green\":1,\"stopped\":true,\"function\":\"export::main\",\"file\":\"{workersFile}\",\"line\":{mainPrint}\}", "\"green\":[\{\"id\":1,\"status\":\"running\",\"held\":false,\"os\":", "\{\"id\":2,\"status\":\"waiting\",\"held\":false,", "\{\"id\":3,\"status\":\"waiting\",\"held\":false,", "],\"truncated\":false\}"])))
+	listed.push(SessionStep.make("gt-backtrace 2", event: walked2.clone()))
+	listed.push(SessionStep.make("gt 2", event: wholeLine(["\{\"event\":\"gt\",\"result\":\"selected\",\"id\":2\}"])))
+	listed.push(SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::work\",\"locals\":[\{\"name\":\"n\",\"type\":\"Count\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"in-register\"\}", "]\}"])))
+	listed.push(SessionStep.make("backtrace", event: walked2.clone()))
+	listed.push(refusedWith("next", message: "'next' is refused while green thread 2 is selected: `gt` with no id clears the selection"))
+	listed.push(SessionStep.make("gt", event: wholeLine(["\{\"event\":\"gt\",\"result\":\"cleared\"\}"])))
+	listed.push(SessionStep.make("gt 99", event: wholeLine(["\{\"event\":\"gt\",\"result\":\"refused\",\"id\":99,\"reason\":\"no-such-thread\"\}"])))
+	listed.push(refusedWith("gt-backtrace", message: "'gt-backtrace' needs a green thread's id, or one selected with `gt <id>`"))
+	listed.push(stopAt("next", reason: "step", owner: "main", line: lineOf(workersProgram, marker: "let y = await b"), file: workersFile))
+	_ = try exitedSession(one, exe: workers, steps: listed)
+	var parked = brokenAt(mainPrint, owner: "main", cleared: false, file: workersFile)
+	parked.push(holdStep("gt-park 1", event: "gt-park", id: 1, result: "refused\",\"reason\":\"thread-is-running"))
+	parked.push(holdStep("gt-park 2", event: "gt-park", id: 2, result: "held"))
+	parked.push(holdStep("gt-park 2", event: "gt-park", id: 2, result: "held"))
+	parked.push(holdStep("gt-resume 3", event: "gt-resume", id: 3, result: "refused\",\"reason\":\"not-held"))
+	parked.push(SessionStep.make("threads", event: wholeLine(["\{\"event\":\"threads\",", "\{\"id\":2,\"status\":\"waiting\",\"held\":true,", "\{\"id\":3,\"status\":\"waiting\",\"held\":false,", "\}"])))
+	pushBreak(parked, command: "continue", line: awaitA, owner: "main", file: workersFile)
+	parked.push(holdStep("gt-resume 2", event: "gt-resume", id: 2, result: "released"))
+	let output = try exitedSession(one, exe: workers, steps: parked)
+	try heldInOrder(output, lines: ["\{\"event\":\"output\",\"text\":\"worker 2\"\}", "\{\"event\":\"stop\",\"reason\":\"breakpoint\"", "\{\"event\":\"gt-resume\",\"id\":2,\"result\":\"released\"\}", "\{\"event\":\"output\",\"text\":\"worker 1\"\}"])
+	var detached = brokenAt(mainPrint, owner: "main", cleared: false, file: workersFile)
+	detached.push(holdStep("gt-park 2", event: "gt-park", id: 2, result: "held"))
+	try detachedSession(one, exe: workers, steps: detached, refused: StringArray.create(0))
+	let preempted = try debugBuilt(suite, root: root, name: "preempted", source: preemptedProgram)
+	let woke = lineOf(preemptedProgram, marker: "print(\"woke")
+	var spun = brokenAt(woke, owner: "main", cleared: false, file: preemptedFile)
+	spun.push(SessionStep.make("gt-backtrace 3", event: startsLine(["\{\"event\":\"backtrace\",\"green\":3,\"frames\":[", "\"function\":\"rt.asyncPreempt\"", "\"function\":\"export::Spinner.spin\",\"file\":\"{preemptedFile}\",\"line\":{lineOf(preemptedProgram, marker: "total = (try")}"])))
+	_ = try motionSession(one, exe: preempted, steps: spun, run: MotionRun.held())
+	let unscheduled = try debugBuilt(suite, root: root, name: "unscheduled", source: conditionsProgram)
+	var plain = brokenAt(lineOf(conditionsProgram, marker: "let weight"), owner: "weighed", cleared: true, file: "unscheduled.maxon")
+	plain.push(SessionStep.make("threads", event: wholeLine(["\{\"event\":\"threads\",\"scheduler\":false,\"os\":[", "],\"green\":[],\"truncated\":false\}"])))
+	plain.push(holdStep("gt-park 1", event: "gt-park", id: 1, result: "refused\",\"reason\":\"no-scheduler"))
+	_ = try exitedSession(one, exe: unscheduled, steps: plain)
+end 'threadSessions'
+
+// holdStep is a command of gt-park or gt-resume and its event, whose result may carry a reason.
+function holdStep(command String, event String, id Count, result String) returns SessionStep
+	return SessionStep.make(command, event: wholeLine(["\{\"event\":\"{event}\",\"id\":{id},\"result\":\"{result}\"\}"]))
+end 'holdStep'
+
+// heldInOrder fails where a session's output does not hold the lines that start with each of lines, in their order.
+function heldInOrder(output String, lines Array with String) throws sys.Failure
+	var at = 0 as Count
+	let all = outputLines(output)
+	for want in lines 'lines'
+		while at < all.count() and not all.get(at).startsWith(want) 'seek'
+			at = at + 1
+		end 'seek'
+		if at == all.count() then throw sys.fail("debug info: the session's output holds no line starting `{want}` after the lines before it: {output}")
+		at = try at + 1 otherwise panic("gate: a line past the count")
+	end 'lines'
+end 'heldInOrder'
 
 // streamProgram writes three events of the log family to the debug stream, and prints a text that opens with the magic of the
 // table of names a build with --debugstream carries: a reader that took the magic's first bytes in an image for the table would
@@ -1413,17 +1524,15 @@ function traceSessions(suite Suite, root String) throws sys.Failure
 	let phaseEnd = lineOf(streamProgram(), marker: "__DebugStream.phaseEnd")
 	var traced = SessionSteps.create(0)
 	traced.push(SessionStep.make("trace", event: wholeLine(["\{\"event\":\"trace\",\"lines\":[],\"dropped\":0\}"])))
-	traced.push(breakAt(phaseEnd, owner: "main", file: "streamed.maxon"))
-	traced.push(stopAt("run", reason: "breakpoint", owner: "main", line: phaseEnd, file: "streamed.maxon"))
+	pushBreak(traced, command: "run", line: phaseEnd, owner: "main", file: "streamed.maxon")
 	traced.push(SessionStep.make("trace", event: wholeLine(["\{\"event\":\"trace\",\"lines\":[\"[+", "] log_phase_begin compile gt=", " unit=7\",\"[+", "] log_text cat=1 lvl=2 gt=", " unit=7 hello ring\"],\"dropped\":0\}"])))
 	traced.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	traced.push(SessionStep.make("trace 2", event: wholeLine(["\{\"event\":\"trace\",\"lines\":[\"[+", "] log_text cat=1 lvl=2 gt=", " unit=7 hello ring\",\"[+", "] log_phase_end compile gt=", " unit=7\"],\"dropped\":0\}"])))
 	traced.push(SessionStep.make("trace 4097", event: wholeLine(["\{\"event\":\"error\",\"message\":\"'trace' takes no argument, or a count of lines from 1 to 4096, and was given '4097'\"\}"])))
-	try motionSession(suite, exe: streamed, steps: traced, run: MotionRun.make([traceSessionFlag], programArgs: StringArray.create(0), succeeds: true), ending: Expects.create(0))
+	_ = try motionSession(suite, exe: streamed, steps: traced, run: MotionRun.make([traceSessionFlag], programArgs: StringArray.create(0), succeeds: true))
 	var untraced = SessionSteps.create(0)
 	untraced.push(SessionStep.make("trace", event: wholeLine(["\{\"event\":\"error\",\"message\":\"'trace' is refused: not-traced: the session was started without --trace\"\}"])))
-	untraced.push(SessionStep.make("run", event: wholeLine([exitEvent])))
-	try motionSession(suite, exe: streamed, steps: untraced, run: MotionRun.make(StringArray.create(0), programArgs: StringArray.create(0), succeeds: true), ending: Expects.create(0))
+	_ = try exitedSession(suite, exe: streamed, steps: untraced, command: "run")
 	let plain = try debugBuilt(suite, root: root, name: "unstreamed", source: streamProgram())
 	let refused = try debugRan(suite, rest: ["--batch", "--commands=run", traceSessionFlag, plain.clone()], input: "")
 	let reason = "the program was not built with --debugstream, so it writes no trace (program-not-built-with-debugstream): build it with `maxon build --debugstream`"
@@ -1519,9 +1628,9 @@ function conditionRefused(line Count, condition String, action String, reason St
 	return SessionStep.make("break {line} if {condition}", event: wholeLine(["{breakpointEvent(action, owner: "weighed", file: conditionsFile)}\"line\":{line},", ",\"reason\":\"{reason}\",\"condition\":\"{condition}\"\}"]))
 end 'conditionRefused'
 
-// motionSession runs the batch session of a program with the steps' commands as run says, and holds its exit to run's and
-// its standard output to the steps and the ending.
-function motionSession(suite Suite, exe String, steps SessionSteps, run MotionRun, ending Expects) throws sys.Failure
+// motionSession runs the batch session of a program with the steps' commands as run says, holds its exit to run's and its
+// standard output to the steps and run's ending, and is that output.
+function motionSession(suite Suite, exe String, steps SessionSteps, run MotionRun) returns String throws sys.Failure
 	let commands = commandsArgument(steps)
 	var args = StringArray.create(0)
 	args.push("debug")
@@ -1536,8 +1645,9 @@ function motionSession(suite Suite, exe String, steps SessionSteps, run MotionRu
 	let session = "{commands} of {exe} {run.programArgs.joined(separator: " ")}"
 	let out = try sys.ran("", env: suite.env, name: suite.compiler, args: args)
 	if out.succeeded != run.succeeds then throw sys.fail("debug info: the batch session {session} {"succeeds" if out.succeeded else "fails"} ({out.ending}): {out.standardOutput}")
-	let difference = sessionDifference(out.standardOutput, session: session, steps: steps, ending: ending)
+	let difference = sessionDifference(out.standardOutput, session: session, steps: steps, ending: run.ending)
 	if difference.isSome() then throw difference.unwrap().failure(out.standardOutput)
+	return out.standardOutput.clone()
 end 'motionSession'
 
 function dumpedPart(suite Suite, exe String, parts Array with String) returns String throws sys.Failure

@@ -1,6 +1,7 @@
 // Every green thread's record is on the list of every record (schedAllGreensOffset, linked through greenAllNextOffset) from its
 // carve on, which a debugger walks, with an id of its own above noGreenId: main's green thread, the first made, has the first id,
-// a finished green thread's record reads greenDead, and a record that is reused gets a new id.
+// a finished green thread's record reads greenDead, a record that is reused gets a new id, and an awaited cell, which holds no
+// green thread, keeps noGreenId.
 //> 16 green threads on the list of records, each with an id of its own
 
 let workers = 16 as Count
@@ -35,6 +36,11 @@ function main() returns ExitCode
 	greenReady(again)
 	_ = greenAwait(again)
 	checkIdsDistinct(scheduler)
+	let cell = newCell(__Raw.threadContext())
+	if not listed(scheduler, g: cell) then panic("an awaited cell is not on the list of records")
+	if idOf(cell) != noGreenId then panic("an awaited cell took the id {idOf(cell)}")
+	if __Raw.loadWord(cell, offset: greenCodeOffset) != noGreenCode then panic("an awaited cell runs code")
+	checkIdsDistinct(scheduler)
 	free(made)
 	testWrite("{workers} green threads on the list of records, each with an id of its own\n")
 	return 0
@@ -54,14 +60,16 @@ function listed(scheduler Count, g Count) returns bool
 	return false
 end 'listed'
 
-// checkIdsDistinct holds every record on the list to an id above noGreenId that no other record has: none is carved before a
-// green thread needs it, so each has held one.
+// checkIdsDistinct holds every record on the list but an awaited cell, which holds no green thread, to an id above noGreenId
+// that no other record has: none is carved before a green thread or a cell needs it, so each has held one.
 function checkIdsDistinct(scheduler Count)
 	var record = __Raw.loadWord(scheduler, offset: schedAllGreensOffset)
 	while record != noGreen 'records'
-		if idOf(record) == noGreenId then panic("a record on the list has held no green thread")
+		let isCell = __Raw.loadWord(record, offset: greenCodeOffset) == noGreenCode
+		if idOf(record) == noGreenId and not isCell then panic("a record on the list has held no green thread")
+		if isCell and idOf(record) != noGreenId then panic("an awaited cell on the list has the id {idOf(record)}")
 		var other = __Raw.loadWord(record, offset: greenAllNextOffset)
-		while other != noGreen 'others'
+		while other != noGreen and not isCell 'others'
 			if idOf(other) == idOf(record) then panic("two records on the list have id {idOf(record)}")
 			other = __Raw.loadWord(other, offset: greenAllNextOffset)
 		end 'others'

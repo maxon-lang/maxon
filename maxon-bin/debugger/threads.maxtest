@@ -1,0 +1,74 @@
+// contractSidecar is the sidecar of main that carries every figure of the contract but the one named left out.
+function contractSidecar(leftOut String) returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	for f in mxdbg.contractFigures() 'contract'
+		if f.name != leftOut then w.addLayoutFigure(f.name, figure: f.figure)
+	end 'contract'
+	return readSidecar(w)
+end 'contractSidecar'
+
+function contractLayout() returns GreenLayout
+	return GreenLayout.read(contractSidecar("")).unwrap()
+end 'contractLayout'
+
+// greenBytes is a green thread's record at the layout's figures: its id, status, hold and stack, and its switch record's
+// stack and frame pointers.
+function greenBytes(layout GreenLayout, id Count, status Count, sp Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for i in 0 upto layout.recordBytes 'zero'
+		bytes.push(0)
+	end 'zero'
+	putWord(bytes, at: layout.id, value: id)
+	putWord(bytes, at: layout.status, value: status)
+	putWord(bytes, at: layout.hold, value: layout.held)
+	putWord(bytes, at: layout.stack, value: 0x7000)
+	putWord(bytes, at: plus(layout.switchRecord, by: layout.switchSp), value: sp)
+	putWord(bytes, at: plus(layout.switchRecord, by: layout.switchRbp), value: plus(sp, by: 0x40))
+	return bytes
+end 'greenBytes'
+
+test 'a sidecar that lacks the first or the last figure a green layout reads has none, and one with every figure has one'
+	if not GreenLayout.read(contractSidecar("")).isSome() then panic("a sidecar with every figure of the contract has no green layout")
+	for name in [mxdbg.ContextSchedulerOffsetFigureName, mxdbg.NoGreenIdFigureName] 'lacking'
+		if GreenLayout.read(contractSidecar(name)).isSome() then panic("a sidecar that lacks the figure {name} has a green layout")
+	end 'lacking'
+end 'a sidecar that lacks the first or the last figure a green layout reads has none, and one with every figure has one'
+
+test 'threads names a new, ready or waiting green thread by its status word, and a dead or unknown word unknown'
+	let layout = contractLayout()
+	if layout.statusName(layout.idle) != newStatus then panic("an idle green thread is {layout.statusName(layout.idle)}")
+	if layout.statusName(layout.runnable) != readyStatus then panic("a runnable green thread is {layout.statusName(layout.runnable)}")
+	if layout.statusName(layout.notified) != readyStatus then panic("a notified green thread is {layout.statusName(layout.notified)}")
+	if layout.statusName(layout.waiting) != waitingStatus then panic("a waiting green thread is {layout.statusName(layout.waiting)}")
+	if layout.statusName(layout.running) != runningStatus then panic("a running green thread is {layout.statusName(layout.running)}")
+	if layout.statusName(layout.dead) != unknownStatus then panic("a dead green thread is {layout.statusName(layout.dead)}")
+	let unknown = plus(plus(plus(layout.idle, by: layout.runnable), by: plus(layout.running, by: layout.waiting)), by: plus(plus(layout.notified, by: layout.dead), by: 1))
+	if layout.statusName(unknown) != unknownStatus then panic("the status word {unknown} is {layout.statusName(unknown)}")
+end 'threads names a new, ready or waiting green thread by its status word, and a dead or unknown word unknown'
+
+test 'a green thread record reads its id, status, hold, stack and switch record at the contract figures'
+	let layout = contractLayout()
+	let record = GreenRecord.at(0x5000, bytes: greenBytes(layout, id: 9, status: layout.waiting, sp: 0x6000), layout: layout)
+	if record.address != 0x5000 or record.id != 9 or record.status != layout.waiting then panic("the record reads {record.address} {record.id} {record.status}")
+	if record.hold != layout.held or record.stack != 0x7000 or record.sp != 0x6000 or record.fp != 0x6040 then panic("the record reads {record.hold} {record.stack} {record.sp} {record.fp}")
+end 'a green thread record reads its id, status, hold, stack and switch record at the contract figures'
+
+test 'a green thread is found by its id and its record, and run by the OS thread whose context names it'
+	let layout = contractLayout()
+	var greens = GreenRecords.create(0)
+	greens.push(GreenRecord.at(0x100, bytes: greenBytes(layout, id: 1, status: layout.running, sp: 0), layout: layout))
+	greens.push(GreenRecord.at(0x200, bytes: greenBytes(layout, id: 2, status: layout.waiting, sp: 0x6000), layout: layout))
+	var os = OsGreens.create(0)
+	os.push(OsGreen.make(7, green: 0x100))
+	os.push(OsGreen.make(8, green: 0))
+	let threads = ProgramThreads.make(layout.clone(), scheduler: 0x900, os: os, greens: greens)
+	let runner = threads.runner(0x100)
+	if not runner.isSome() or runner.unwrap() != 7 then panic("the running green thread has no runner 7")
+	if threads.runner(0x200).isSome() then panic("a waiting green thread has a runner")
+	let found = threads.recordWithId(2)
+	if not found.isSome() or found.unwrap().address != 0x200 then panic("the green thread 2 is not found at its record")
+	if threads.recordWithId(3).isSome() then panic("an id no green thread has is found")
+	let id = threads.idOfRecord(0x200)
+	if not id.isSome() or id.unwrap() != 2 then panic("the record of green thread 2 has no id 2")
+	if threads.idOfRecord(0x300).isSome() then panic("an address no green thread's record is at has an id")
+end 'a green thread is found by its id and its record, and run by the OS thread whose context names it'

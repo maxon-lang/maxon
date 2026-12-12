@@ -2541,9 +2541,18 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
     argument completes a function's name (`break`, `clear`, `until`) the functions a target names, by the spellings
     `functionTarget` matches whole (`targetSpellings`), of which the partial word starts one. A break target names no code
     of the runtime or that the compiler synthesized, neither a function's body nor an inlined copy of it (`isRuntimeSite`). A word that names no command answers `error`
-    (`'<word>' is not a debugger command`), as maxon's `threads`, `gt-backtrace`, `gt`, `gt-park` and `gt-resume` do here; a
+    (`'<word>' is not a debugger command`); a
     command given an argument not of the shape it takes (none, a target, a target with a condition after `if`, a path, or a
     count of lines) answers `error` (`'<word>' takes <the shape>, and was given '<argument>'`) and runs nothing.
+  - **Green threads.** `threads.maxon` reads the runtime's list of green threads through the contract the sidecar carries
+    (`mxdbg/contract_gen.maxon`): an OS thread's green thread is its TEB's slot at `g.tlsOffset`, then the context's
+    `contextGreenOffset`. `physicalFrames` walks from a frame seed (pc, sp, fp, top), an OS thread's registers for a green thread
+    it runs, and otherwise the record's switch record (sp at `switchSpOffset`, the return address there, fp at `switchRbpOffset`);
+    `rt.asyncPreempt` keeps a frame record on every target, so a preempted thread's walk passes through it into its program
+    frames. A selection (`gt <id>`) reads its thread's innermost program frame from that frame's fp, and a register local is
+    `unavailable` (`in-register`) unless the frame is the top of a stopped OS thread. A hold writes `greenHeld` into the record
+    and counts it in `schedHoldsOffset` ("Green threads" of the runtime); the engine lets every hold go (`liftHolds`) before a
+    detach, a kill and the session's end.
   - **The debug stream.** `--trace` runs the program with the debug stream on, as `maxon monitor` does ("The debug stream"
     in SUBSET.md): the session publishes the segment (`stream.maxon`, the one reader of the ring and decoder of the log
     family, the monitor's) and launches the program with `MAXON_DEBUGSTREAM` naming it, the debugger's own environment
@@ -4661,7 +4670,8 @@ so the code at `run` must have released and freed what the behaviour holds by th
   (`greenIdOffset`) is new each time `newGreen` gives it a green thread, stored before its status: ids start at 1
   (`noGreenId`, 0, is a record that has held none), from a batch of `greenIdBatch` (16) that each processor takes with one
   atomic add on the scheduler's counter (Go's `goidcache`), or one at a time by a thread that holds no processor. A finished
-  green thread's record, and every free record, a reply's cell among them, reads `greenDead`. A debugger holds a green thread
+  green thread's record, and every free record, reads `greenDead`. An awaited cell (`newCell`: a reply's, a stop watch's) holds
+  no green thread: it runs no code (`noGreenCode`) and keeps `noGreenId`, so a debugger lists none. A debugger holds a green thread
   by writing `greenHeld` into its record (`greenHoldOffset`) and counting it in the scheduler's `schedHoldsOffset`, while the
   program is stopped: `execute`, the one place a green thread is switched onto (whatever brought it there: a run queue,
   runnext, a steal, a timer, a wake, a pinned green thread's hand-off), puts a held green thread back at the tail of the global

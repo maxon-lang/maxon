@@ -230,6 +230,7 @@ let vectorRegisters = 16
 // word below the one it stopped at: the word is the return address, which the code it calls writes (runtime's
 // asyncPreempted), on this thread, once the pushes here have grown the stack below it. The stopped code is in the middle of
 // whatever it was doing and may be using any register, so this saves the flags and every register but the stack pointer,
+// rbp first as a frame record over the return address, so that a walk of the frames goes on through it to the stopped code,
 // calls the code that contextPreemptCodeOffset of the thread's context names with the context, which parks the green
 // thread and comes back when it runs again, perhaps on another thread, and returns to where it was stopped with every
 // register as it was. Nothing writes below the stack pointer, so the return address's word holds nothing of the code's.
@@ -239,9 +240,11 @@ function emitAsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	let vectorBytes = imm32Of(try vectorRegisters * xmmSlotBytes otherwise panic("backend: a frame past 2 GiB"))
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtAsyncPreempt))
+	u.asm.push(X64Register.rbp)
+	u.asm.mov(X64Register.rbp, src: X64Register.rsp)
 	u.asm.pushFlags()
 	for r in 0 upto x64FirstVector 'push'
-		if x64RegisterOf(regNumOfCount(r)) != X64Register.rsp then u.asm.push(x64RegisterOf(regNumOfCount(r)))
+		if isFrameKept(x64RegisterOf(regNumOfCount(r))) then u.asm.push(x64RegisterOf(regNumOfCount(r)))
 	end 'push'
 	u.asm.subImm(X64Register.rsp, imm: vectorBytes)
 	for n in 0 upto vectorRegisters 'saveVectors'
@@ -258,11 +261,18 @@ function emitAsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	var r = x64FirstVector as Count
 	while r > 0 'pop'
 		r = r - 1
-		if x64RegisterOf(regNumOfCount(r)) != X64Register.rsp then u.asm.pop(x64RegisterOf(regNumOfCount(r)))
+		if isFrameKept(x64RegisterOf(regNumOfCount(r))) then u.asm.pop(x64RegisterOf(regNumOfCount(r)))
 	end 'pop'
 	u.asm.popFlags()
+	u.asm.pop(X64Register.rbp)
 	u.asm.ret()
 end 'emitAsyncPreempt'
+
+// isFrameKept is whether rt.asyncPreempt pushes a register after its frame record: every one but the stack pointer and rbp,
+// which the record holds.
+function isFrameKept(r X64Register) returns bool
+	return r != X64Register.rsp and r != X64Register.rbp
+end 'isFrameKept'
 
 // emitLoadContext reads the running thread's context into a register, as a read of __Raw.threadContext does
 // (x64.rules).
