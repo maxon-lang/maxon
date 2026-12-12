@@ -5001,12 +5001,19 @@ function id(consumes x UT) returns UT
 	return x
 end 'id'
 
+function isNone(v UT) returns bool
+	match v 'v'
+		none then return true
+		have then return false
+	end 'v'
+end 'isNone'
+
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let w = UT.have(Tk.create(2))
 	match id(u) 'x1'
 		none then break
-		have then break
+		have then return 1 if isNone(w) else 0
 	end 'x1'
 	return 0
 end 'main'
@@ -5073,12 +5080,19 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
+function isNone(v UT) returns bool
+	match v 'v'
+		none then return true
+		have then return false
+	end 'v'
+end 'isNone'
+
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let w = UT.none
 	match u 'x1'
 		none then break
-		have then break
+		have then return 0 if isNone(w) else 1
 	end 'x1'
 	return 0
 end 'main'
@@ -5468,19 +5482,19 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
-function bothR(x UT, y Tk)
+function bothR(x UT, y Tk) returns ExitCode
 	match x 'x1'
 		none then break
 		have(z) then break
 	end 'x1'
-	let ignored1 = y.n
+	return 0 if y.n == 1 else 1
 end 'bothR'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
 		none then break
-		have(t) then bothR(u, y: t)
+		have(t) then return bothR(u, y: t)
 	end 'x1'
 	return 0
 end 'main'
@@ -10108,7 +10122,6 @@ type Mt
 			u0 then break
 			u1(o) then takeB(o.clone())
 		end 'x1'
-		let ignored1 = 1 as Num
 	end 'eatTwice'
 end 'Mt'
 
@@ -15670,8 +15683,16 @@ type Tk is noncopyable
 	end 'create'
 end 'Tk'
 
+function isNone(v UT) returns bool
+	match v 'v'
+		none then return true
+		have then return false
+	end 'v'
+end 'isNone'
+
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
+	if isNone(u) then return 1
 	return 0
 end 'main'
 ```

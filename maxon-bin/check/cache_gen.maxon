@@ -21,6 +21,60 @@ function loadArrayOfAstFuncID(mutates r table.CacheReader) returns Array with as
 	return a
 end 'loadArrayOfAstFuncID'
 
+function storeArrayOfTopDecl(mutates w table.CacheWriter, v Array with TopDecl)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeTopDecl(w, v: item)
+	end 'items'
+end 'storeArrayOfTopDecl'
+
+function loadArrayOfTopDecl(mutates r table.CacheReader) returns Array with TopDecl
+	let n = r.items()
+	var a as Array with TopDecl
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(TopDecl.cacheLoad(r))
+	end 'items'
+	return a
+end 'loadArrayOfTopDecl'
+
+function storeArrayOfTopRef(mutates w table.CacheWriter, v Array with TopRef)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeTopRef(w, v: item)
+	end 'items'
+end 'storeArrayOfTopRef'
+
+function loadArrayOfTopRef(mutates r table.CacheReader) returns Array with TopRef
+	let n = r.items()
+	var a as Array with TopRef
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(TopRef.cacheLoad(r))
+	end 'items'
+	return a
+end 'loadArrayOfTopRef'
+
+function storeArrayOfUnreadLocal(mutates w table.CacheWriter, v Array with UnreadLocal)
+	w.word64(v.count() as Word64)
+	for item in v 'items'
+		storeUnreadLocal(w, v: item)
+	end 'items'
+end 'storeArrayOfUnreadLocal'
+
+function loadArrayOfUnreadLocal(mutates r table.CacheReader) returns Array with UnreadLocal
+	let n = r.items()
+	var a as Array with UnreadLocal
+	a = Array.create(0)
+	a.reserve(n)
+	for _ in 0 upto n 'items'
+		a.push(UnreadLocal.cacheLoad(r))
+	end 'items'
+	return a
+end 'loadArrayOfUnreadLocal'
+
 export function storeModuleChecked(mutates w table.CacheWriter, v ModuleChecked)
 	storeArrayOfAstFuncID(w, v: v.functions)
 	storeArrayOfAstFuncID(w, v: v.callers)
@@ -37,3 +91,95 @@ extension ModuleChecked
 		return ModuleChecked{functions: theFunctions, callers: theCallers, entry: theEntry, tests: theTests}
 	end 'cacheLoad'
 end 'ModuleChecked'
+
+export function storeModuleReferences(mutates w table.CacheWriter, v ModuleReferences)
+	w.word64(v.module as Word64)
+	w.text(v.path)
+	storeArrayOfTopDecl(w, v: v.decls)
+	storeArrayOfTopRef(w, v: v.refs)
+	storeArrayOfUnreadLocal(w, v: v.unread)
+end 'storeModuleReferences'
+
+extension ModuleReferences
+	export static function cacheLoad(mutates r table.CacheReader) returns ModuleReferences
+		let theModule = try (r.int64() as diag.ModuleID) otherwise panic("cache: a stored diag.ModuleID is out of its range")
+		let thePath = r.text()
+		let theDecls = loadArrayOfTopDecl(r)
+		let theRefs = loadArrayOfTopRef(r)
+		let theUnread = loadArrayOfUnreadLocal(r)
+		return ModuleReferences{module: theModule, path: thePath, decls: theDecls, refs: theRefs, unread: theUnread}
+	end 'cacheLoad'
+end 'ModuleReferences'
+
+function storeTopDecl(mutates w table.CacheWriter, v TopDecl)
+	w.text(v.name)
+	w.word8(v.kind.ordinal as Word64)
+	w.word8(v.level.ordinal as Word64)
+	w.flag(v.entered)
+	w.word32(v.nameAt as Word64)
+	w.word32(v.exportBegin as Word64)
+	w.word32(v.exportUntil as Word64)
+	w.word32(v.linesBegin as Word64)
+	w.word32(v.linesUntil as Word64)
+end 'storeTopDecl'
+
+extension TopDecl
+	static function cacheLoad(mutates r table.CacheReader) returns TopDecl
+		let theName = r.text()
+		let theKind = try ast.DeclKind.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ast.DeclKind is out of its range")
+		let theLevel = try ast.Visibility.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored ast.Visibility is out of its range")
+		let theEntered = r.flag()
+		let theNameAt = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theExportBegin = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theExportUntil = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theLinesBegin = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theLinesUntil = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		return TopDecl{name: theName, kind: theKind, level: theLevel, entered: theEntered, nameAt: theNameAt, exportBegin: theExportBegin, exportUntil: theExportUntil, linesBegin: theLinesBegin, linesUntil: theLinesUntil}
+	end 'cacheLoad'
+end 'TopDecl'
+
+function storeTopRef(mutates w table.CacheWriter, v TopRef)
+	w.flag(v.hasFrom)
+	w.word64(v.from as Word64)
+	w.text(v.module)
+	w.text(v.name)
+	w.word8(v.surface.ordinal as Word64)
+end 'storeTopRef'
+
+extension TopRef
+	static function cacheLoad(mutates r table.CacheReader) returns TopRef
+		let theHasFrom = r.flag()
+		let theFrom = r.word64() as Count
+		let theModule = r.text()
+		let theName = r.text()
+		let theSurface = try Exposure.fromRawValue(r.word8() as Count) otherwise panic("cache: a stored Exposure is out of its range")
+		return TopRef{hasFrom: theHasFrom, from: theFrom, module: theModule, name: theName, surface: theSurface}
+	end 'cacheLoad'
+end 'TopRef'
+
+function storeUnreadLocal(mutates w table.CacheWriter, v UnreadLocal)
+	w.text(v.name)
+	w.word32(v.nameAt as Word64)
+	w.word32(v.statement as Word64)
+	w.flag(v.releasesNothing)
+	w.word32(v.bindBegin as Word64)
+	w.word32(v.valueBegin as Word64)
+	w.flag(v.alone)
+	w.word32(v.linesBegin as Word64)
+	w.word32(v.linesUntil as Word64)
+end 'storeUnreadLocal'
+
+extension UnreadLocal
+	static function cacheLoad(mutates r table.CacheReader) returns UnreadLocal
+		let theName = r.text()
+		let theNameAt = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theStatement = try (r.word32() as ast.NodeID) otherwise panic("cache: a stored ast.NodeID is out of its range")
+		let theReleasesNothing = r.flag()
+		let theBindBegin = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theValueBegin = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theAlone = r.flag()
+		let theLinesBegin = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		let theLinesUntil = try (r.word32() as diag.U32) otherwise panic("cache: a stored diag.U32 is out of its range")
+		return UnreadLocal{name: theName, nameAt: theNameAt, statement: theStatement, releasesNothing: theReleasesNothing, bindBegin: theBindBegin, valueBegin: theValueBegin, alone: theAlone, linesBegin: theLinesBegin, linesUntil: theLinesUntil}
+	end 'cacheLoad'
+end 'UnreadLocal'

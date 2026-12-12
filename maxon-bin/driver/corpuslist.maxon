@@ -61,7 +61,8 @@ end 'printCases'
 // casesReaching is the cases that the paths take (corpusEntriesOf) whose resolved module graph holds one of the modules, each
 // named by its directory below the library's root (`net/http`). The library is parsed and resolved once, and each case is added to
 // a copy of it and resolved, and compiled no further. A case that does not parse reaches nothing, and neither does a program of the
-// runtime's tier, which is compiled without the library.
+// runtime's tier, which is compiled without the library. A case that a run of the paths leaves out as run by hand is not listed: the
+// gate runs the listing's cases by their paths, which would run it.
 function casesReaching(paths ast.StringList, modules ast.StringList, options Options) returns ReachListing
 	let dir = match consumes options.home.library.clone() 'library'
 		some(found) gives found
@@ -91,7 +92,11 @@ function casesReaching(paths ast.StringList, modules ast.StringList, options Opt
 	var cases = ast.StringList.create(0)
 	for entry in taken 'cases'
 		if entry.file.startsWith(tierPrefix(entry.root, tier: runtimeTierDir)) then continue 'cases'
-		if caseReaches(frozenBase, entry: entry, targets: targets) then cases.push(casePath(entry.file))
+		var walkErrs = diag.ErrorList.create(0)
+		let expect = readExpectation(entry.file, errs: walkErrs)
+		if walkErrs.count() > 0 then return ReachListing.refused(refusedWalkText(walkErrs))
+		if entry.leftForHand(expect, includesManual: false) then continue 'cases'
+		if caseReaches(frozenBase, entry: entry, targets: targets, libraryDir: dir, options: options) then cases.push(casePath(entry.file))
 	end 'cases'
 	return ReachListing.listed(cases)
 end 'casesReaching'
@@ -105,15 +110,31 @@ function libraryModuleNamed(p ast.Project, name String) returns Option with Coun
 	return Option.none
 end 'libraryModuleNamed'
 
-// caseReaches is whether the case, added to a copy of the resolved library and resolved, names one of the targets, directly or
-// through the modules it names. A program of the library's tier is staged in the library, as the corpus compiles it.
-function caseReaches(base ast.Project, entry CorpusEntry, targets ast.SlotList) returns bool
-	var p = copyOfProject(base)
-	let first = p.modules.count()
+// caseReaches is whether the case, added to the resolved library at libraryDir and resolved, names one of the targets, directly or
+// through the modules it names. A program of the library's tier is staged in the library, in the module its tier line names, as the
+// corpus compiles it (stageInLibrary): on a copy of base, or, where that module has files of tests, which base was resolved
+// without, on a library of its own, discovered as base was, so that its modules are in base's places.
+function caseReaches(base ast.Project, entry CorpusEntry, targets ast.SlotList, libraryDir String, options Options) returns bool
+	let staged = entry.file.startsWith(tierPrefix(entry.root, tier: libraryTierDir))
+	var module = ""
+	if staged then module = corpusStagedModule(entry.file)
+	let ownsLibrary = holdsStagedTests(base, module: module)
+	var p = projectFor(options)
+	if not ownsLibrary then p = copyOfProject(base)
+	let resolvedFrom = p.modules.count()
 	var errs = diag.ErrorList.create(0)
-	if not project.loadProjectInto(p, rootPath: entry.file, testsRoot: Option.none, errs: errs) or errs.count() > 0 then return false
-	if entry.file.startsWith(tierPrefix(entry.root, tier: libraryTierDir)) then stageInLibrary(p, first: first, module: "")
-	resolve.resolveFrom(p, first: first, errs: errs)
+	var walk = project.Walk.new()
+	if ownsLibrary and not project.discoverProjectInto(p, rootPath: libraryDir, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs).isSome() then return false
+	let first = p.modules.count()
+	var memory = project.SourceFiles.disk()
+	match consumes project.discoverProjectInto(p, rootPath: entry.file, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'program'
+		some(found) then memory = found
+		none then return false
+	end 'program'
+	if staged then stageInLibrary(p, first: first, module: module, memory: memory, errs: errs)
+	project.parseModules(p, first: resolvedFrom, memory: memory, errs: errs)
+	if errs.count() > 0 then return false
+	resolve.resolveFrom(p, first: resolvedFrom, errs: errs)
 	var reached = Placed.filled(p.modules.count(), value: false)
 	var pending = ast.SlotList.create(0)
 	for m in first upto p.modules.count() 'program'

@@ -137,7 +137,7 @@ service BuildWork
 		var irOptions = options.clone()
 		irOptions.keepsIrText = true
 		irOptions.keepsRunning = true
-		let shared = SharedRuntime.prepare(irOptions, errs: errs)
+		let shared = SharedRuntime.prepare(irOptions, staging: ast.StringList.create(0), errs: errs)
 		if errs.count() > 0 then return IrStep.answered(lsp.IrAnswer.refused(errs))
 		let output = ast.temporaryPath("maxon-lsp-ir-{Process.id()}-{serial}{executableExtension(hostTarget())}")
 		let compiled = compileSourceWith(shared, path: path, text: text, output: output, options: irOptions, errs: errs)
@@ -289,46 +289,48 @@ type SharedRuntime
 	// the compiler that its keys hold, which the run reads once.
 	var cacheDir as String
 	var compiler as table.Digest
-	// library is p with the library's modules after the runtime, libraryReady the code of the runtime and of those modules,
-	// and libraryFunctions the IR of those modules as the interpreter runs it, kept only where the run interprets
-	// (Options.keepsLowered); sharesLibrary is whether the run has the library, which it has not where the options of prepare did
-	// not ask, or where the library did not compile, and keepsLibraryFunctions whether it has the IR.
-	var library as frozen with ast.Project
-	var libraryReady as frozen with backend.UnitList
-	var libraryFunctions as frozen with backend.FunctionLists
-	// libraryEffects are the effect summaries of the library's modules, settled once from their facts where the options of
-	// prepare check the lint tier, which a program linted on the library judges its discarded results by.
-	var libraryEffects as frozen with opt.SettledEffects
+	// library is the library that the programs compiled on the runtime share, and staged the library again for each module whose
+	// staged programs the run compiles and that has files of tests, compiled with that module's (project.addStagedTestFiles), as a
+	// program staged there compiles with them, which every program staged there shares; sharesLibrary is whether the run has the
+	// library, which it has not where the options of prepare did not ask, or where the library did not compile, and
+	// keepsLibraryFunctions whether it has the IR.
+	var library as LibraryBuild
+	var staged as LibraryBuilds
 	var sharesLibrary as bool
 	var keepsLibraryFunctions as bool
 	// verifiesIr is whether the runtime's and the library's functions passed the verifier as they were compiled (--verify-ir),
 	// which a program compiled with it may then link with in place of compiling them again.
 	var verifiesIr as bool
 
-	// prepare is the runtime of the options' target, with the library where options.sharesLibrary asks for it, and with
-	// the library's IR where options.keepsLowered does too.
-	static function prepare(options Options, mutates errs diag.ErrorList) returns SharedRuntime
+	// prepare is the runtime of the options' target, with the library where options.sharesLibrary asks for it, with the
+	// library's IR where options.keepsLowered does too, and with the library of each module of staging that has files of tests.
+	static function prepare(options Options, staging ast.StringList, mutates errs diag.ErrorList) returns SharedRuntime
 		var p = projectFor(options)
 		let prepared = prepareRuntime(p, options: options, errs: errs)
 		let ready = share(prepared.units)
 		ast.dropBody(p, module: runtimeModule)
-		var library = copyOfProject(p)
-		var libraryReady = thaw(ready)
-		var libraryFunctions = backend.FunctionLists.create(0)
-		var libraryEffects = opt.ModuleEffectsList.create(0)
-		let shares = options.sharesLibrary and errs.count() == 0 and prepareLibrary(library, ready: libraryReady, functions: libraryFunctions, effects: libraryEffects, options: options)
-		if not shares 'unshared'
-			library = ast.Project.new("", home: options.home.clone())
-			libraryReady = backend.UnitList.create(0)
-			libraryFunctions = backend.FunctionLists.create(0)
-			libraryEffects = opt.ModuleEffectsList.create(0)
-		end 'unshared'
-		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: freeze(library), libraryReady: freeze(libraryReady), libraryFunctions: freeze(libraryFunctions), libraryEffects: freeze(opt.SettledEffects.of(libraryEffects)), sharesLibrary: shares, keepsLibraryFunctions: shares and options.keepsLowered, verifiesIr: options.verifyIr}
+		var library = LibraryBuild.none(options.home)
+		var staged = LibraryBuilds.create(0)
+		if options.sharesLibrary and errs.count() == 0 'shares'
+			match consumes LibraryBuild.prepare(p, runtimeReady: ready, module: "", options: options) 'library'
+				some(built) then library = built
+				none then break
+			end 'library'
+			for module in staging 'staging'
+				if not library.compiled or module == "" or holdsBuildOf(staged, module: module) or not holdsStagedTests(library.p, module: module) then continue 'staging'
+				match consumes LibraryBuild.prepare(p, runtimeReady: ready, module: module, options: options) 'build'
+					some(built) then staged.push(built)
+					none then break
+				end 'build'
+			end 'staging'
+		end 'shares'
+		let shares = library.compiled
+		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: library, staged: staged, sharesLibrary: shares, keepsLibraryFunctions: shares and options.keepsLowered, verifiesIr: options.verifyIr}
 	end 'prepare'
 
 	// none is the runtime of a run that compiles no executable: nothing is loaded or checked.
 	static function none() returns SharedRuntime
-		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none())), ready: noReadyUnits(), cacheDir: "", compiler: table.Digest.none(), library: freeze(ast.Project.new("", home: ast.Home.none())), libraryReady: noReadyUnits(), libraryFunctions: freeze(backend.FunctionLists.create(0)), libraryEffects: freeze(opt.SettledEffects.none()), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: false}
+		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none())), ready: noReadyUnits(), cacheDir: "", compiler: table.Digest.none(), library: LibraryBuild.none(ast.Home.none()), staged: LibraryBuilds.create(0), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: false}
 	end 'none'
 
 	// atHome is this runtime for programs whose library is the one at home's and is not shared, as a spec test that stages a
@@ -336,8 +338,27 @@ type SharedRuntime
 	function atHome(home ast.Home) returns SharedRuntime
 		var held = copyOfProject(p)
 		held.home = home.clone()
-		return SharedRuntime{p: freeze(held), ready: share(ready), cacheDir: cacheDir.clone(), compiler: compiler.clone(), library: freeze(ast.Project.new("", home: home.clone())), libraryReady: noReadyUnits(), libraryFunctions: freeze(backend.FunctionLists.create(0)), libraryEffects: freeze(opt.SettledEffects.none()), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: verifiesIr}
+		return SharedRuntime{p: freeze(held), ready: share(ready), cacheDir: cacheDir.clone(), compiler: compiler.clone(), library: LibraryBuild.none(home), staged: LibraryBuilds.create(0), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: verifiesIr}
 	end 'atHome'
+
+	// compilesOnLibrary is whether a program compiled with options can be compiled on the shared library: one that is not staged
+	// in a module that has files of tests, which library was compiled without, or one staged in a module the run compiled the
+	// library again for (staged).
+	function compilesOnLibrary(options Options) returns bool
+		if not options.stagesInLibrary or holdsBuildOf(staged, module: options.stagedModule) then return true
+		return not holdsStagedTests(library.p, module: options.stagedModule)
+	end 'compilesOnLibrary'
+
+	// libraryFor is the library that a program compiled with options on the shared library compiles on: the one compiled with
+	// the files of tests of the module it is staged in, where the run has it (staged), and library otherwise.
+	function libraryFor(options Options) returns LibraryBuild
+		if options.stagesInLibrary 'staged'
+			for build in staged 'builds'
+				if build.module == options.stagedModule then return build.clone()
+			end 'builds'
+		end 'staged'
+		return library.clone()
+	end 'libraryFor'
 
 	// projectForProgram is a copy of the project for one program to be added to: the runtime's, or the runtime's and the
 	// library's where the program's options ask for the library (Options.sharesLibrary). The shared project was made for no build
@@ -345,7 +366,7 @@ type SharedRuntime
 	function projectForProgram(options Options) returns ast.Project
 		var program as ast.Project
 		if options.sharesLibrary 'library'
-			program = copyOfProject(library)
+			program = copyOfProject(libraryFor(options).p)
 		end 'library' else 'runtime'
 			program = copyOfProject(p)
 		end 'runtime'
@@ -357,16 +378,17 @@ type SharedRuntime
 
 	// readyFor is the code that a program compiled on projectForProgram(options) is linked with.
 	function readyFor(options Options) returns frozen with Ready
-		if options.sharesLibrary then return Ready.judgedBy(share(libraryReady), effects: share(libraryEffects))
-		return Ready.linking(share(ready))
+		if not options.sharesLibrary then return Ready.linking(share(ready))
+		let build = libraryFor(options)
+		return Ready.judgedBy(share(build.ready), effects: share(build.effects))
 	end 'readyFor'
 
 	// withLibraryFunctions is compiled with the IR of the library's modules before its own, as the interpreter runs a program
-	// that was compiled on the library (Options.sharesLibrary) and kept its IR (Options.keepsLowered).
-	function withLibraryFunctions(consumes compiled CompiledProgram) returns CompiledProgram
+	// that was compiled with options on the library (Options.sharesLibrary) and kept its IR (Options.keepsLowered).
+	function withLibraryFunctions(consumes compiled CompiledProgram, options Options) returns CompiledProgram
 		var held = compiled
 		var modules = backend.FunctionLists.create(0)
-		for functions in libraryFunctions 'library'
+		for functions in libraryFor(options).functions 'library'
 			modules.push(functions.clone())
 		end 'library'
 		for functions in held.generated.modules 'program'
@@ -377,34 +399,64 @@ type SharedRuntime
 	end 'withLibraryFunctions'
 end 'SharedRuntime'
 
-// prepareLibrary adds the standard library's modules to p, which holds the runtime alone, compiles them all, adds their
-// units to ready, which holds the runtime's, and, where options keep the IR as lowered, gives it in functions, a list for each
-// module; it is whether the library was found and compiled. A library that does not compile is no error of this: the
-// programs that name its broken module meet the error in their own compile, as they would without it.
-function prepareLibrary(mutates p ast.Project, mutates ready backend.UnitList, mutates functions backend.FunctionLists, mutates effects opt.ModuleEffectsList, options Options) returns bool
-	let dir = match consumes p.home.library.clone() 'found'
-		some(found) gives found
-		none gives ""
-	end 'found'
-	if dir == "" then return false
-	var errs = diag.ErrorList.create(0)
-	let first = p.modules.count()
-	var walk = project.Walk.new()
-	let memory = match consumes project.discoverProjectInto(p, rootPath: dir, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'discovered'
-		some(found) gives found
-		none gives project.SourceFiles.disk()
-	end 'discovered'
-	var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.modules.count()), goal: Goal.units, makesProgram: false, output: "", options: libraryOptionsOf(options), ready: Ready.linking(freeze(ready.clone())), errs: errs)
-	if errs.count() > 0 then return false
-	let generated = run.generated()
-	if options.keepsLowered then functions = generated.modules.clone()
-	effects = exchange(run.effects, value: opt.ModuleEffectsList.create(0))
-	var made = exchange(run.made, value: backend.UnitList.create(0))
-	for unit in made 'units'
-		ready.push(unit.clone())
-	end 'units'
-	return true
-end 'prepareLibrary'
+// LibraryBuild is the standard library as SharedRuntime shares it: the project of the runtime and the library's modules after
+// it, compiled with the files of tests of the library module at the path module where it is not "" (project.addStagedTestFiles);
+// the code of the runtime and of those modules; their IR as the interpreter runs it, kept only where the run interprets
+// (Options.keepsLowered); and their effect summaries, settled once from their facts where the options check the lint tier, which a
+// program linted on the library judges its discarded results by. compiled is whether it holds a library that compiled.
+type LibraryBuild
+	var module as String
+	var p as frozen with ast.Project
+	var ready as frozen with backend.UnitList
+	var functions as frozen with backend.FunctionLists
+	var effects as frozen with opt.SettledEffects
+	var compiled as bool
+
+	// none is no library, for a run that shares none.
+	static function none(home ast.Home) returns LibraryBuild
+		return LibraryBuild{module: "", p: freeze(ast.Project.new("", home: home.clone())), ready: noReadyUnits(), functions: freeze(backend.FunctionLists.create(0)), effects: freeze(opt.SettledEffects.none()), compiled: false}
+	end 'none'
+
+	// prepare is the library compiled on the project of the runtime alone, runtime, whose code is runtimeReady, with the files of
+	// tests of module where it is not "", or none where it was not found or does not compile. A library that does not compile is no
+	// error of this: the programs that name its broken module meet the error in their own compile, as they would without it.
+	static function prepare(runtime ast.Project, runtimeReady frozen with backend.UnitList, module String, options Options) returns Option with LibraryBuild
+		let dir = match consumes runtime.home.library.clone() 'found'
+			some(found) gives found
+			none gives ""
+		end 'found'
+		if dir == "" then return Option.none
+		var p = copyOfProject(runtime)
+		var errs = diag.ErrorList.create(0)
+		let first = p.modules.count()
+		var walk = project.Walk.new()
+		let memory = match consumes project.discoverProjectInto(p, rootPath: dir, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'discovered'
+			some(found) gives found
+			none gives project.SourceFiles.disk()
+		end 'discovered'
+		_ = project.addStagedTestFiles(p, module: module, files: memory, walk: walk, errs: errs)
+		var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.modules.count()), goal: Goal.units, makesProgram: false, output: "", options: libraryOptionsOf(options), ready: Ready.linking(share(runtimeReady)), errs: errs)
+		if errs.count() > 0 then return Option.none
+		var functions = backend.FunctionLists.create(0)
+		if options.keepsLowered then functions = run.generated().modules.clone()
+		var ready = thaw(runtimeReady)
+		let made = exchange(run.made, value: backend.UnitList.create(0))
+		for unit in made 'units'
+			ready.push(unit.clone())
+		end 'units'
+		return Option.some(LibraryBuild{module: module.clone(), p: freeze(p), ready: freeze(ready), functions: freeze(functions), effects: freeze(opt.SettledEffects.of(run.effects)), compiled: true})
+	end 'prepare'
+end 'LibraryBuild'
+
+typealias LibraryBuilds = Array with LibraryBuild
+
+// holdsBuildOf is whether builds hold the library compiled with the files of tests of the module at the path module.
+function holdsBuildOf(builds LibraryBuilds, module String) returns bool
+	for build in builds 'builds'
+		if build.module == module then return true
+	end 'builds'
+	return false
+end 'holdsBuildOf'
 
 // libraryOptionsOf are the options of the compile of the library on the shared runtime: those that its code depends on, which
 // are the same as every program's that is compiled on it, and no cache; and --verify-ir, so that the library's functions are
@@ -641,16 +693,29 @@ end 'runtimeUnits'
 // that p started with, from their parse, and gives back what the generate stage lowered. memory holds the files that the
 // parse reads from memory rather than disk; ready are the units the program is linked with.
 function compileDiscovered(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList) returns Generated
+	if options.stagesInLibrary then stageInLibrary(p, first: first, module: options.stagedModule, memory: memory, errs: errs)
 	return compileFrom(p, from: Stage.parse, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
 end 'compileDiscovered'
 
 // stageInLibrary puts the program's modules from first on in the library tier, in the library module at the path module, or
-// in the library's root where it is "".
-function stageInLibrary(mutates p ast.Project, first Count, module String)
+// in the library's root where it is "", and adds to that module its files of tests (project.addStagedTestFiles). Every
+// program staged in the library is staged here, after its discovery and before its parse, so that what a listing of the
+// corpus resolves (caseReaches) is what its compile compiles.
+function stageInLibrary(mutates p ast.Project, first Count, module String, memory project.SourceFiles, mutates errs diag.ErrorList)
 	for m in first upto p.modules.count() 'modules'
 		p.modules.get(m).tier.stageInLibrary(module)
 	end 'modules'
+	var walk = project.Walk.new()
+	_ = project.addStagedTestFiles(p, module: module, files: memory, walk: walk, errs: errs)
 end 'stageInLibrary'
+
+// holdsStagedTests is whether the library module of library at the path module has files of tests that a program staged in it
+// compiles with (stageInLibrary), so that the program cannot be compiled on library, which was compiled without them.
+function holdsStagedTests(library ast.Project, module String) returns bool
+	var walk = project.Walk.new()
+	var errs = diag.ErrorList.create(0)
+	return project.stagedTestFilesOf(library, module: module, files: project.SourceFiles.disk(), walk: walk, errs: errs).count() > 0
+end 'holdsStagedTests'
 
 // compileLoaded is compileDiscovered for modules that are parsed already.
 function compileLoaded(mutates p ast.Project, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList)
@@ -662,7 +727,6 @@ end 'compileLoaded'
 // A compile that mispredicted a summary linked nothing, and is done again from the project as it was, taking no summary
 // before it is made, as buildPath does a build.
 function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList) returns Generated
-	if options.stagesInLibrary then stageInLibrary(p, first: first, module: options.stagedModule)
 	// A compile from the parse that fails may be compiled once more, from the project as it was (hiddenModules).
 	let retries = from == Stage.parse and options.reachesAlso.isEmpty() and errs.count() == 0
 	let redoes = options.speculates and usesBuildCache(options)

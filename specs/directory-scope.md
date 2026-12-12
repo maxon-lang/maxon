@@ -277,7 +277,6 @@ error E2001: <fragment>:2:8: Expected function declaration, got 'module'
 ```
 
 <!-- test: error.an-export-read-only-inside-its-directory-is-reported -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 `helper` is read by `lib/b.maxon` alone, which an unmarked `helper` would serve as well.
 ```maxon
 // --- file: lib/a.maxon
@@ -287,12 +286,12 @@ end 'helper'
 
 // --- file: lib/b.maxon
 export function bridge() returns ExitCode
-	return helper() + 2
+	return try helper() + 2 otherwise panic("out of range")
 end 'bridge'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return bridge()
+	return lib.bridge()
 end 'main'
 ```
 ```maxoncstderr
@@ -300,7 +299,6 @@ error E3092: lib/<fragment>:3:17: exported function 'lib.helper' is never refere
 ```
 
 <!-- test: error.an-unmarked-function-nothing-in-its-directory-names-is-unused -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 // --- file: lib/a.maxon
 function helper() returns ExitCode
@@ -314,7 +312,7 @@ end 'answer'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return answer()
+	return lib.answer()
 end 'main'
 ```
 ```maxoncstderr
@@ -362,7 +360,7 @@ function twice(module Integer) returns Integer
 end 'twice'
 
 function main() returns ExitCode
-	let h = Holder.create(16)
+	let h = Holder.create(module + 11)
 	var module = 5 as Integer
 	module = module + 1
 	return try (twice(module) + h.module + module) as ExitCode otherwise panic("out of range")

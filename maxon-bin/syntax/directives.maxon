@@ -29,14 +29,15 @@ let hashElseText = "#else"
 
 let hashEndifText = "#endif"
 
-// Resolved is the tokens of a module once its directives are resolved, and the text of each directive line in the order of
-// the source, which a formatting parser writes back.
+// Resolved is the tokens of a module once its directives are resolved, the text of each directive line in the order of
+// the source, which a formatting parser writes back, and the names written in the branches the target leaves out (inactive).
 export type Resolved
 	export var toks as Tokens
 	export var lines as ast.StringList
+	export var inactive as ast.NameUses
 
 	export static function make(consumes toks Tokens, consumes lines ast.StringList) returns Resolved
-		return Resolved{toks: toks, lines: lines}
+		return Resolved{toks: toks, lines: lines, inactive: ast.NameUses.create(0)}
 	end 'make'
 end 'Resolved'
 
@@ -87,6 +88,7 @@ type DirectiveWalker
 	var raw as Tokens
 	var out as Tokens
 	var lines as ast.StringList
+	var inactive as ast.NameUses
 	var frames as DirectiveFrames
 	var pos as Count
 	var file as Count
@@ -97,7 +99,7 @@ type DirectiveWalker
 	var errors as diag.ErrorList
 
 	static function make(src Source, consumes raw Tokens, target ast.Target, formatting bool) returns DirectiveWalker
-		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), frames: DirectiveFrames.create(0), pos: 0 as Count, file: 0 as Count, target: target.clone(), formatting: formatting, debugStream: false, errors: diag.ErrorList.create(0)}
+		return DirectiveWalker{src: src.clone(), raw: raw, out: Tokens.create(0), lines: ast.StringList.create(0), inactive: ast.NameUses.create(0), frames: DirectiveFrames.create(0), pos: 0 as Count, file: 0 as Count, target: target.clone(), formatting: formatting, debugStream: false, errors: diag.ErrorList.create(0)}
 	end 'make'
 
 	function kindAt(at Count) returns TokenKind
@@ -205,7 +207,12 @@ type DirectiveWalker
 				pos = pos + 1
 			end 'branchEnd' else 'token'
 				let here = pos
-				if self.live() then self.keep(here)
+				if self.live() 'live'
+					self.keep(here)
+				end 'live' else 'inactive'
+					let token = raw.get(here).clone()
+					try self.addInactive(token)
+				end 'inactive'
 				if kind == TokenKind.fileEnd 'file'
 					if frames.count() > 0 'unterminated'
 						let openAt = frames.get(frames.count() - 1).at
@@ -217,6 +224,30 @@ type DirectiveWalker
 			end 'token'
 		end 'tokens'
 	end 'walk'
+
+	// addInactive records the names of token, in a branch the target leaves out: the token's own where it is a name, and those of
+	// the interpolations of a string, which is one token until the parser lexes its interpolations.
+	function addInactive(mutates self, token Token) throws SyntaxError
+		if token.kind == TokenKind.name 'name'
+			inactive.push(ast.NameUse.make(token.start, length: token.length))
+		end 'name' else if token.kind == TokenKind.string 'string'
+			var reader = stringReaderAt(src, file: file, open: token.start as Count, collect: true)
+			_ = try reader.read(src, errs: errors)
+			for part in reader.parts 'parts'
+				match part 'part'
+					text(_, _, _) then continue 'parts'
+					expr(begin, until, _, _) then try self.addInterpolation(begin, until: until)
+				end 'part'
+			end 'parts'
+		end 'string'
+	end 'addInactive'
+
+	function addInterpolation(mutates self, begin Count, until Count) throws SyntaxError
+		let toks = try lexInterpolation(src, errs: errors, file: file, begin: begin, until: until, lenient: formatting)
+		for token in toks 'tokens'
+			try self.addInactive(token)
+		end 'tokens'
+	end 'addInterpolation'
 
 	function open(mutates self) throws SyntaxError
 		let at = pos
@@ -356,5 +387,7 @@ export function resolveBuildDirectives(src Source, consumes toks Tokens, target 
 		errs.push(w.errors.pop())
 	end 'errors'
 	if failed then throw SyntaxError.refused
-	return Resolved.make(exchange(w.out, value: Tokens.create(0)), lines: exchange(w.lines, value: ast.StringList.create(0)))
+	var resolved = Resolved.make(exchange(w.out, value: Tokens.create(0)), lines: exchange(w.lines, value: ast.StringList.create(0)))
+	resolved.inactive = exchange(w.inactive, value: ast.NameUses.create(0))
+	return resolved
 end 'resolveBuildDirectives'

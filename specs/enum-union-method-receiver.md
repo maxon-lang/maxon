@@ -606,6 +606,10 @@ end 'Sib'
 type Later
 	export var n as Integer
 
+	static function make() returns Later
+		return Later{n: 0}
+	end 'make'
+
 	function helper() returns Integer
 		return 99
 	end 'helper'
@@ -617,7 +621,7 @@ end 'helper'
 
 function main() returns ExitCode
 	let a = Sib.alpha
-	return try a.outer() as ExitCode otherwise panic("out of range")
+	return try (a.outer() + Later.make().n) as ExitCode otherwise panic("out of range")
 end 'main'
 
 typealias Integer = int(i64.min to i64.max)

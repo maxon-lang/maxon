@@ -68,64 +68,6 @@ type Staged
 	end 'remove'
 end 'Staged'
 
-// refusalFor is what compilers says to a tree with the pin at pinFile, asked for its seed for the target when the repository's seed
-// has the record, which it must refuse, and gives the tree no seed.
-function refusalFor(pinFile String, rootRecord String, target String) returns String
-	let staged = Staged.make(pinFile, rootRecord: rootRecord, ownRecord: "")
-	_ = try seedCopiedInto(staged.tree, target: target, rootSeed: staged.rootSeed) otherwise (error) 'refused'
-		let copied = File.exists(try sys.pathOf(FilePath.joinedSpelling(staged.tree, name: ".bootstrap")) otherwise panic("no path"))
-		staged.remove()
-		if copied then panic("the repository's seed was copied into a tree it was refused for")
-		return error.text().clone()
-	end 'refused'
-	staged.remove()
-	panic("a tree was given the seed that it must be refused")
-end 'refusalFor'
-
-// givesOwnSeed holds that the staged tree is given the seed in its own .bootstrap/, and leaves the tree for the test to read.
-function givesOwnSeed(staged Staged)
-	let given = try seedCopiedInto(staged.tree, target: stagedTarget, rootSeed: staged.rootSeed) otherwise (error) 'refused'
-		staged.remove()
-		panic("the tree was refused: {error.text()}")
-	end 'refused'
-	let want = try sys.absolute(staged.own) otherwise panic("no absolute path")
-	if given == want then return
-	staged.remove()
-	panic("the seed is {given}, want {want}")
-end 'givesOwnSeed'
-
-test 'a tree that pins the repository seed is given a copy of it and its record'
-	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: "")
-	givesOwnSeed(staged)
-	let copy = try sys.readText(staged.own) otherwise panic("the seed was not copied")
-	let record = try sys.readText("{staged.own}{seedRecordSuffix}") otherwise panic("the record was not copied")
-	staged.remove()
-	if copy != standInContent then panic("the copy holds {copy}")
-	if record != recordOf(pinnedRelease) then panic("the record holds {record}")
-end 'a tree that pins the repository seed is given a copy of it and its record'
-
-test 'a tree whose own seed is of the pinned release keeps it'
-	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: recordOf(pinnedRelease))
-	givesOwnSeed(staged)
-	staged.remove()
-end 'a tree whose own seed is of the pinned release keeps it'
-
-test 'a tree that pins another seed than the repository one is refused and told the fix'
-	let said = refusalFor(seedPinFile, rootRecord: recordOf("seed-b"), target: stagedTarget)
-	if not said.contains(fetchSeedScript) or not said.contains("--base-compiler") then panic("the refusal does not name the fix: {said}")
-	if not said.contains("seed-b") then panic("the refusal does not name the repository's seed: {said}")
-end 'a tree that pins another seed than the repository one is refused and told the fix'
-
-test 'a seed of the pinned release for another target is not the repository seed'
-	let said = refusalFor(seedPinFile, rootRecord: "{pinnedRelease} no-such-target\n", target: stagedTarget)
-	if not said.contains(fetchSeedScript) then panic("the refusal does not name the fix: {said}")
-end 'a seed of the pinned release for another target is not the repository seed'
-
-test 'a tree with no pin at the path of tools is refused'
-	let said = refusalFor("scripts/seed-tag", rootRecord: recordOf(pinnedRelease), target: stagedTarget)
-	if not said.contains("--base-compiler") then panic("the refusal does not name the fix: {said}")
-end 'a tree with no pin at the path of tools is refused'
-
 // StagedFetch stands for tools/scripts/fetch-seed.sh in a staged tree: it writes a seed of the release that the tree pins, with its
 // record, and counts its fetches.
 type StagedFetch implements SeedFetcher
@@ -141,6 +83,104 @@ type StagedFetch implements SeedFetcher
 		_ = try seedWithRecord(FilePath.joinedSpelling(tree, name: try hosts.seedPath(stagedTarget)), record: recordOf(pin))
 	end 'fetch'
 end 'StagedFetch'
+
+let unpublishedCause = "fetch-seed.sh: the release is not published in this repository"
+
+// UnpublishedFetch stands for fetch-seed.sh meeting a release that is not published: it fails and writes nothing.
+type UnpublishedFetch implements SeedFetcher
+	static function make() returns UnpublishedFetch
+		return UnpublishedFetch{}
+	end 'make'
+
+	function fetch(mutates self, tree String) throws sys.Failure
+		throw sys.fail(unpublishedCause)
+	end 'fetch'
+end 'UnpublishedFetch'
+
+// refusalFor is what compilers says to a tree with the pin at pinFile, asked for its seed for the target when the repository's seed
+// has the record, which it must refuse, and gives the tree no seed.
+function refusalFor(pinFile String, rootRecord String, target String) returns String
+	let staged = Staged.make(pinFile, rootRecord: rootRecord, ownRecord: "")
+	var fetcher = StagedFetch.make()
+	_ = try treeSeed(staged.tree, target: target, rootSeed: staged.rootSeed, fetcher: fetcher) otherwise (error) 'refused'
+		let seeded = File.exists(try sys.pathOf(FilePath.joinedSpelling(staged.tree, name: ".bootstrap")) otherwise panic("no path"))
+		staged.remove()
+		if seeded or fetcher.fetches != 0 then panic("a tree it was refused for was given a seed")
+		return error.text().clone()
+	end 'refused'
+	staged.remove()
+	panic("a tree was given the seed that it must be refused")
+end 'refusalFor'
+
+// seedOf is the staged tree's seed, which must be its own after the fetches the fetcher counts; it leaves the tree for the test.
+function seedOf(staged Staged, mutates fetcher StagedFetch, fetches Count)
+	let given = try treeSeed(staged.tree, target: stagedTarget, rootSeed: staged.rootSeed, fetcher: fetcher) otherwise (error) 'refused'
+		staged.remove()
+		panic("the tree was refused: {error.text()}")
+	end 'refused'
+	let want = try sys.absolute(staged.own) otherwise panic("no absolute path")
+	if given == want and fetcher.fetches == fetches then return
+	staged.remove()
+	panic("the seed is {given} after {fetcher.fetches} fetches, want {want} after {fetches}")
+end 'seedOf'
+
+// seedsPinned has the tree of staged take its seed after the number of fetches, and fails unless its seed's record then
+// names the pinned release.
+function seedsPinned(staged Staged, fetches Count)
+	var fetcher = StagedFetch.make()
+	seedOf(staged, fetcher: fetcher, fetches: fetches)
+	let record = try sys.readText("{staged.own}{seedRecordSuffix}") otherwise panic("the seed's record was not written")
+	if record == recordOf(pinnedRelease) then return
+	staged.remove()
+	panic("the record holds {record}")
+end 'seedsPinned'
+
+test 'a tree that pins the repository seed is given a copy of it and its record, not a fetch'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: "")
+	seedsPinned(staged, fetches: 0)
+	let copy = try sys.readText(staged.own) otherwise panic("the seed was not copied")
+	staged.remove()
+	if copy != standInContent then panic("the copy holds {copy}")
+end 'a tree that pins the repository seed is given a copy of it and its record, not a fetch'
+
+test 'a tree whose own seed is of the pinned release keeps it'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: recordOf(pinnedRelease))
+	var fetcher = StagedFetch.make()
+	seedOf(staged, fetcher: fetcher, fetches: 0)
+	staged.remove()
+end 'a tree whose own seed is of the pinned release keeps it'
+
+test 'a tree that pins another seed than the repository one is fetched its own'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: "")
+	seedsPinned(staged, fetches: 1)
+	staged.remove()
+end 'a tree that pins another seed than the repository one is fetched its own'
+
+test 'a repository seed of the pinned release for another target is not the tree seed'
+	let staged = Staged.make(seedPinFile, rootRecord: "{pinnedRelease} no-such-target\n", ownRecord: "")
+	var fetcher = StagedFetch.make()
+	seedOf(staged, fetcher: fetcher, fetches: 1)
+	staged.remove()
+end 'a repository seed of the pinned release for another target is not the tree seed'
+
+test 'a seed that cannot be fetched is refused with the cause, and the tree is given none'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: "")
+	var fetcher = UnpublishedFetch.make()
+	let said = try treeSeed(staged.tree, target: stagedTarget, rootSeed: staged.rootSeed, fetcher: fetcher) otherwise (error) 'refused'
+		let seeded = File.exists(try sys.pathOf(staged.own) otherwise panic("no path"))
+		staged.remove()
+		if seeded then panic("a tree whose seed could not be fetched was given one")
+		if not error.text().contains(unpublishedCause) then panic("the refusal does not name the cause: {error.text()}")
+		return
+	end 'refused'
+	staged.remove()
+	panic("a tree whose seed could not be fetched was given {said}")
+end 'a seed that cannot be fetched is refused with the cause, and the tree is given none'
+
+test 'a tree with no pin at the path of tools is refused'
+	let said = refusalFor("scripts/seed-tag", rootRecord: recordOf(pinnedRelease), target: stagedTarget)
+	if not said.contains("--base-compiler") then panic("the refusal does not name the fix: {said}")
+end 'a tree with no pin at the path of tools is refused'
 
 // pinnedSeedOf is the staged tree's seed, which must be its own, after the fetches the fetcher counts; it leaves the tree for the test.
 function pinnedSeedOf(staged Staged, mutates fetcher StagedFetch, fetches Count)
@@ -214,16 +254,13 @@ test 'the repository is built by its own seed, however its path is spelled'
 	if byDot != want or byPath != want then panic("the seeds are {byDot} and {byPath}, want {want}")
 end 'the repository is built by its own seed, however its path is spelled'
 
-test 'a tree that is not the repository is not built by the repository seed'
+test 'a tree on a host with no seed is refused'
+	if hosts.hasSeed(hosts.target()) then return
 	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: "")
 	let said = seedForRefusal(staged.tree)
 	staged.remove()
-	if not hosts.hasSeed(hosts.target()) 'unseeded'
-		if said != noSeedRefusal(hosts.target()) then panic("a tree on a host with no seed is told {said}")
-		return
-	end 'unseeded'
-	if not said.contains(fetchSeedScript) then panic("the refusal does not name the fix: {said}")
-end 'a tree that is not the repository is not built by the repository seed'
+	if said != noSeedRefusal(hosts.target()) then panic("a tree on a host with no seed is told {said}")
+end 'a tree on a host with no seed is refused'
 
 test 'a target with no seed is refused, and no tree is given one for it'
 	if hosts.hasSeed(unseededTarget) then panic("{unseededTarget} has a seed")

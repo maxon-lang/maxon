@@ -40,7 +40,10 @@ visibility:
 | `public` | every file |
 
 The checks for unused declarations (E3219 and E3092) are lint rules: `maxon lint`, the spec runner and the language
-server report them, and `build`, `check` and `fix` accept a program that holds an unused declaration.
+server's check of the project report them, and `build`, `check` and `fix` accept a program that holds an unused declaration.
+In the standard library an `export` is a name another directory of the library writes. A module's files of tests use its
+declarations as its source does where the lint reads them (`maxon lint --tests`, and always in a lint of the standard library),
+and so does, in the library, a spec case staged in the module (`<!-- tier: stdlib/<module> -->`).
 
 ```text
 project/
@@ -119,7 +122,7 @@ Calling `privateHelper` from a file outside the declaring directory's subtree is
 `.maxtasks` file declares are exempt, because the driver calls them by name. A type an exported surface names —
 a signature, a binding, a field, a payload, a typealias's target or a clause — is exempt while that declaration
 is itself referenced from outside its directory, or while the type owning the surface is itself exempt at that
-tier: the surface requires the wider tier Every typealias form — ranged, function,
+tier: the surface requires the wider tier. Every typealias form — ranged, function,
 generic-instance and tuple — is audited, and a use credits exactly the declaration it means, a use reached only
 through a called function's signature included.
 

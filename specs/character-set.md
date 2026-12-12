@@ -227,6 +227,7 @@ two drops.
 function main() returns ExitCode
 	let members = CharSet from ['x']
 	let adopted = CharacterSet.from(members)
+	if not adopted.contains('x') then return 1
 	print("{members.count()}")
 	return 0
 end 'main'
@@ -488,6 +489,7 @@ end 'Trimmer'
 
 function main() returns ExitCode
 	let trimmer = Trimmer.init(freeze(CharacterSet.whitespaces))
+	if not trimmer.chars.contains(' ') then return 1
 	return 0
 end 'main'
 ```

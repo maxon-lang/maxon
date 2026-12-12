@@ -2029,14 +2029,14 @@ library's `map` result is still an `Array`.
 export extension Array
 	export typealias ElementArray = List with Element
 
-	export function firstTwo() returns ElementArray
+	function firstTwo() returns ElementArray
 		return ElementArray.create()
 	end 'firstTwo'
 end 'Array'
 
 // --- file: second.maxon
 export extension Array
-	export function spare() returns ElementArray
+	function spare() returns ElementArray
 		return ElementArray.create()
 	end 'spare'
 end 'Array'
@@ -2076,7 +2076,7 @@ takes one parameter, and `sort` still takes the library's two.
 export extension Array
 	export typealias SortComparator = function(Element) returns Ordering
 
-	export function rank(key SortComparator) returns Ordering throws ArrayError
+	function rank(key SortComparator) returns Ordering throws ArrayError
 		return key(try self.get(0))
 	end 'rank'
 end 'Array'
@@ -2188,7 +2188,7 @@ with two parameters: `combine` takes the program's, and the library's `map` keep
 export extension Iterable
 	export typealias ElementTransform = function(Element, Element) returns Element
 
-	export function combine(transform ElementTransform, consumes seed Element) returns Element where Element implements Droppable
+	function combine(transform ElementTransform, consumes seed Element) returns Element where Element implements Droppable
 		var total = seed
 		for item in self 'each'
 			total = transform(total, item)
@@ -2229,7 +2229,7 @@ and `combine` the program's two.
 export extension Iterable
 	export typealias ElementTransform = function(Element, Element) returns Element
 
-	export function combine(transform ElementTransform, consumes seed Element) returns Element where Element implements Droppable
+	function combine(transform ElementTransform, consumes seed Element) returns Element where Element implements Droppable
 		var total = seed
 		for item in self 'each'
 			total = transform(total, item)
@@ -2287,7 +2287,7 @@ every library conformer, and a plain `Array` is the receiver of `map` and of `co
 export extension Iterable
 	export typealias ElementTransform = function(Element, Element) returns Element
 
-	export function combine(transform ElementTransform, consumes seed Element) returns Element where Element implements Droppable
+	function combine(transform ElementTransform, consumes seed Element) returns Element where Element implements Droppable
 		var total = seed
 		for item in self 'each'
 			total = transform(total, item)

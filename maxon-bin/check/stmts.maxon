@@ -20,7 +20,7 @@ function endsInEndlessLoop(c Checker, tree ast.Tree, body diag.U32) returns bool
 	let cond = ast.whileStmtCond(tree, id: loop)
 	if tree.kindOf(cond) != ast.NodeKind.boolLit or not ast.boolLitValue(tree, id: cond) then return false
 	for i in 0 upto c.typing.jumps.capacity() 'jumps'
-		if table.mapSlotOccupied(c.typing.jumps.stateAt(i)) and c.typing.jumps.valueAt(i) == loop and tree.kindOf(try c.typing.jumps.keyAt(i) as ast.NodeID otherwise panic("a jump is recorded at a node")) == ast.NodeKind.breakStmt 'leaves'
+		if table.mapSlotOccupied(c.typing.jumps.stateAt(i)) and c.typing.jumps.valueAt(i) == loop and tree.kindOf(ast.nodeOf(c.typing.jumps.keyAt(i))) == ast.NodeKind.breakStmt 'leaves'
 			return false
 		end 'leaves'
 	end 'jumps'
@@ -128,7 +128,7 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if t != ast.noType and not failedSince(errs, mark: mark) and ms.tree().kindOf(value) == ast.NodeKind.spawnExpr 'oneShot'
 		noteOneShot(c, p: p, ms: ms, spawn: value, owner: t, errs: errs)
 	end 'oneShot'
-	if t != ast.noType and not failedSince(errs, mark: mark) then noteDiscard(c, p: p, ms: ms, statement: s, value: value, door: ast.DiscardDoor.explicit, offset: offsetOf(c, p: p, ms: ms, node: s))
+	if t != ast.noType and not failedSince(errs, mark: mark) then noteDiscard(c, p: p, ms: ms, statement: s, value: value, door: ast.DiscardDoor.explicit, at: s)
 	if c.acts != acts or t == ast.noType or failedSince(errs, mark: mark) then return
 	var fix = diag.Fix.none()
 	if not lacksCap(c, p: p, ms: ms, wantCopy: true, t: t).missing 'plain'
@@ -137,31 +137,45 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: s), code: diag.errDiscardOfExistingValue, msg: discardText(), fix: fix, errs: errs)
 end 'checkDiscard'
 
-// noteDiscard records, where the check records them (Checker.recordsDiscards), the call value whose result the statement
-// takes none of through door, its finding standing at offset; a value under a try is its call. A value that is no call of a
+// noteDiscard records, where the check records them (Checker.lints), the call value whose result the statement
+// takes none of through door, its finding standing where at starts; a value under a try is its call. A value that is no call of a
 // function is not recorded, nor a call of one that returns nothing or of a chainable method, its receiver in and the
 // receiver's type out, whose result is never refused.
-function noteDiscard(mutates c Checker, p ast.Project, ms ast.ModuleState, statement ast.NodeID, value ast.NodeID, door ast.DiscardDoor, offset diag.U32)
-	if not c.recordsDiscards then return
-	var call = value
-	if ms.tree().kindOf(call) == ast.NodeKind.tryExpr then call = ast.tryExprE(ms.tree(), id: call)
-	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return
-	let resolved = resolvedCallee(c, call: call)
-	if not resolved.isSome() then return
-	let callee = resolved.unwrap()
-	// A call that names no function, of a closure or a named function through a value among them, is no site: maxon files one
-	// only for a call that names its callee (directCallDefining), and its call through a value is an indirect call it never judges.
-	if callee == ast.noFunc then return
-	if keepsNoResult(p, ms: ms, f: callee) then return
-	c.typing.discards.push(discardSite(ms.tree(), statement: statement, value: value, call: call, callee: callee, door: door, offset: offset, subject: funcTitle(p, ms: ms, f: callee), firstLocal: c.firstStmtLocal))
+function noteDiscard(mutates c Checker, p ast.Project, ms ast.ModuleState, statement ast.NodeID, value ast.NodeID, door ast.DiscardDoor, at ast.NodeID)
+	if not c.lints then return
+	let call = calledNode(ms.tree(), value: value)
+	let callee = recordedCallee(c, t: ms.tree(), call: call)
+	if callee == ast.noFunc or keepsNoResult(p, ms: ms, f: callee) then return
+	c.typing.discards.push(discardSite(ms.tree(), statement: statement, value: value, call: call, callee: callee, door: door, offset: offsetOf(c, p: p, ms: ms, node: at), subject: funcTitle(p, ms: ms, f: callee), firstLocal: c.firstStmtLocal, acts: true))
 end 'noteDiscard'
 
-// resolvedCallee is the function the check recorded for the call node, or none where it recorded no call there.
-function resolvedCallee(c Checker, call ast.NodeID) returns Option with ast.FuncID
+// noteBinding records, where the check records them (Checker.lints), the value that the `let` s binds, which acts where its check
+// counted an act (Checker.acts): a site through the door bound (ast.DiscardDoor) where the value is a call of a named function,
+// and boundValue, of the value, otherwise. pruneReadBindings keeps those of the locals that nothing reads.
+function noteBinding(mutates c Checker, p ast.Project, ms ast.ModuleState, s ast.NodeID, value ast.NodeID, acts bool)
+	if not c.lints then return
+	let node = calledNode(ms.tree(), value: value)
+	let callee = recordedCallee(c, t: ms.tree(), call: node)
+	let named = callee != ast.noFunc
+	let subject = funcTitle(p, ms: ms, f: callee) if named else ""
+	c.typing.discards.push(discardSite(ms.tree(), statement: s, value: value, call: node if named else value, callee: callee, door: ast.DiscardDoor.bound if named else ast.DiscardDoor.boundValue, offset: offsetOf(c, p: p, ms: ms, node: s), subject: subject, firstLocal: c.firstStmtLocal, acts: acts))
+end 'noteBinding'
+
+// calledNode is the call that value is, a value under a try being its call, or value where it is none.
+function calledNode(t ast.Tree, value ast.NodeID) returns ast.NodeID
+	if t.kindOf(value) == ast.NodeKind.tryExpr then return ast.tryExprE(t, id: value)
+	return value
+end 'calledNode'
+
+// recordedCallee is the function the call node names, or noFunc where the check recorded no call of a named function there. A
+// call of a closure or of a named function through a value is no site: maxon files one only for a call that names its callee
+// (directCallDefining), and its call through a value is an indirect call it never judges.
+function recordedCallee(c Checker, t ast.Tree, call ast.NodeID) returns ast.FuncID
+	if t.kindOf(call) != ast.NodeKind.callExpr then return ast.noFunc
 	var slot as Count
-	if not c.typing.calls.find(call as Count, slot: slot) then return Option.none
-	return Option.some(c.typing.calls.valueAt(slot).fn)
-end 'resolvedCallee'
+	if not c.typing.calls.find(call as Count, slot: slot) then return ast.noFunc
+	return c.typing.calls.valueAt(slot).fn
+end 'recordedCallee'
 
 function keepsNoResult(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
@@ -306,7 +320,7 @@ function checkExprStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		// inferDiverging marked the statement by the function the callee's name is bound to, which the typed call must be.
 		if inferred and not never then panic("check: a call that inferDiverging found never comes back calls a function that does")
 		if never then ast.setExprStmtDiverges(ms.ownTree, id: s)
-		if not catches then noteDiscard(c, p: p, ms: ms, statement: s, value: e, door: ast.DiscardDoor.statement, offset: offsetOf(c, p: p, ms: ms, node: e))
+		if not catches then noteDiscard(c, p: p, ms: ms, statement: s, value: e, door: ast.DiscardDoor.statement, at: e)
 	end 'typed'
 end 'checkExprStmt'
 
@@ -1153,6 +1167,7 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		bindLet(c, p: p, ms: ms, s: s, name: name, t: declared, isVar: isVar, off: off, errs: errs)
 		return
 	end 'declaredOnly'
+	let acts = c.acts
 	let checked = checkExpr(c, p: p, ms: ms, e: initNode, errs: errs)
 	if checked == ast.noType 'badInit'
 		bindLet(c, p: p, ms: ms, s: s, name: name, t: ast.noType, isVar: isVar, off: off, errs: errs)
@@ -1186,6 +1201,7 @@ function checkLet(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return
 	end 'bareNumber'
 	let local = declareLet(c, p: p, ms: ms, s: s, name: name, t: t, isVar: isVar, off: off, errs: errs)
+	if local != ast.noLocal and not isVar then noteBinding(c, p: p, ms: ms, s: s, value: initNode, acts: c.acts != acts)
 	let literal = ast.through(ms.tree(), e: initNode)
 	if wide and local != ast.noLocal and ms.tree().kindOf(literal) == ast.NodeKind.intLit then c.wideLets.push(WideLet.make(local, literal: literal))
 	if local != ast.noLocal and (bindsLent(c, p: p, ms: ms, e: initNode, t: t) or (not isVar and lendsConstant(c, p: p, ms: ms, e: initNode, t: t))) 'lent'

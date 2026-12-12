@@ -142,7 +142,7 @@ function rechecked(mutates client LspClient, uri String, recheck QuickFixRecheck
 end 'rechecked'
 
 union QuickFixProjectSession
-	recorded(buffer PublishedDiagnosticArray, checked QuickFixRecord)
+	recorded(checked QuickFixRecord)
 	broke(detail String)
 end 'QuickFixProjectSession'
 
@@ -165,11 +165,10 @@ function projectQuickFixSession(mutates client LspClient, root FilePath, uri Str
 	_ = try client.initializeAtRoot(root)
 	try client.initialized()
 	try client.openDocument(uri, content: text)
-	let buffer = try client.awaitPublishedDiagnostics(uri)
-	let checked = buffer.clone()
-	let asked = try askedAtEachDiagnostic(client, uri: uri, published: checked.items)
+	let checked = (try client.awaitPublishedDiagnostics(uri)).items.clone()
+	let asked = try askedAtEachDiagnostic(client, uri: uri, published: checked)
 	let applied = try appliedQuickFix(client, uri: uri, text: text, asked: asked, apply: apply, version: InitialDocumentVersion + 1, recheck: QuickFixRecheck.project)
-	return QuickFixProjectSession.recorded(buffer.items, checked: QuickFixRecord.create(checked.items, asked: asked, applied: applied))
+	return QuickFixProjectSession.recorded(QuickFixRecord.create(checked, asked: asked, applied: applied))
 end 'projectQuickFixSession'
 
 function runProjectBufferQuickFixSession(root FilePath, uri String, text String) returns QuickFixSession
@@ -196,13 +195,13 @@ function projectBufferQuickFixSession(mutates client LspClient, root FilePath, u
 	return QuickFixRecord.create(published, asked: asked, applied: QuickFixApplied.notApplied(QuickFixNothingAppliedReason))
 end 'projectBufferQuickFixSession'
 
-function projectQuickFixRecords(session QuickFixProjectSession, note String) returns (PublishedDiagnosticArray, QuickFixRecord) throws TestFailure
+function projectQuickFixRecord(session QuickFixProjectSession, note String) returns QuickFixRecord throws TestFailure
 	match session 'session'
-		recorded(buffer, checked) then return (buffer.clone(), checked.clone())
+		recorded(checked) then return checked.clone()
 		broke(detail) then try Expect.fail("{note} The session broke before the quick fix could be observed: {detail}")
 	end 'session'
-	panic("projectQuickFixRecords: the `broke` arm always throws")
-end 'projectQuickFixRecords'
+	panic("projectQuickFixRecord: the `broke` arm always throws")
+end 'projectQuickFixRecord'
 
 union QuickFixSearch
 	found(fix CodeActionItem)

@@ -1263,12 +1263,17 @@ the same spelling the synchronous call accepts.
 ```maxon
 type Range
 	export var y as Count
+
+	static function make() returns Range
+		return Range{y: 1}
+	end 'make'
 end 'Range'
 
 function main() returns ExitCode
 	let bound = await async stdlib.Range.create(1, finish: 4)
 	let doubled = bound.map(function(x) gives try x * 2 otherwise panic("out of range"))
-	return 0 if doubled.count() > 0 else 1
+	let own = Range.make()
+	return 0 if doubled.count() > 0 and own.y == 1 else 1
 end 'main'
 ```
 ```exitcode

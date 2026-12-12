@@ -201,6 +201,7 @@ end 'main'
 function main() returns ExitCode
 	if true 'check'
 		let x = 10
+		if x != 10 then return 1
 	end 'check'
 	let x = 42
 	return x

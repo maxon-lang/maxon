@@ -33,6 +33,17 @@ export function textRef(offset diag.U32) returns diag.U32
 	return try offset + 1 otherwise panic("a text offset exceeds U32")
 end 'textRef'
 
+// textOffset is at, an offset in a module's text, as the records and diagnostics hold one: a module's text is at most 4 GB
+// (the lexer refuses a larger one).
+export function textOffset(at Count) returns diag.U32
+	return try at as diag.U32 otherwise panic("an offset past the end of a module's text")
+end 'textOffset'
+
+// nodeOf is the node at, an index among a tree's nodes or a map by node's key, names.
+export function nodeOf(at Count) returns NodeID
+	return try at as NodeID otherwise panic("ast: an index past a tree's node handles")
+end 'nodeOf'
+
 // textStart is the offset that a record's name or label starts at, none where the record holds none.
 export function textStart(ref diag.U32) returns Option with Count
 	if ref == 0 then return Option.none
@@ -140,13 +151,16 @@ export type Tree
 	export var refusedBodies as NodeIDList
 	export var abandoned as NodeIDList
 	export var refusedMembers as NodeIDList
+	// inactiveNames are the names written in the branches of `#if` that the target leaves out, which no stage reads but the
+	// audits of unused declarations (check.moduleReferences): a name spelled there still keeps what it names.
+	export var inactiveNames as NameUses
 
 	export static function new(module diag.ModuleID, consumes text String) returns Tree
 		var recs = RecordList.create(0)
 		recs.push(Record.make(NodeKind.none, start: 0 as diag.U32))
 		var ls = U32List.create(0)
 		ls.push(0 as diag.U32)
-		return Tree{module: module, text: text, records: recs, lists: ls, strings: StringList.create(0), refusedBodies: NodeIDList.create(0), abandoned: NodeIDList.create(0), refusedMembers: NodeIDList.create(0)}
+		return Tree{module: module, text: text, records: recs, lists: ls, strings: StringList.create(0), refusedBodies: NodeIDList.create(0), abandoned: NodeIDList.create(0), refusedMembers: NodeIDList.create(0), inactiveNames: NameUses.create(0)}
 	end 'new'
 
 	// rewind drops the records, list words and strings made after the tree held as many as the counts: what the parse of a
@@ -166,7 +180,7 @@ export type Tree
 	end 'isAbandoned'
 
 	export function alloc(mutates self, kind NodeKind, start diag.U32) returns NodeID
-		let id = try records.count() as NodeID otherwise panic("AST node count exceeded U32")
+		let id = nodeOf(records.count())
 		records.push(Record.make(kind, start: start))
 		return id
 	end 'alloc'
@@ -276,7 +290,7 @@ export type Tree
 			at = skipSpace(text, at: after)
 			after = wordEnd(text, at: at)
 		end 'leaders'
-		return try at as diag.U32 otherwise panic("a declaration starts past the end of its module")
+		return textOffset(at)
 	end 'declNameStart'
 
 	// aliasTypeStart is where the type that a typealias names starts, after its name and the `=`: a fault of that type is
@@ -409,7 +423,7 @@ export type Tree
 	// newCaptureRefs makes the names, one for each closure level of depth, that a capture of a variable no name writes reads it
 	// by at the offset start (check.useHiddenLocal), and gives the first; a name reads as the word at start.
 	export function newCaptureRefs(mutates self, start diag.U32, depth Count) returns NodeID
-		let first = try records.count() as NodeID otherwise panic("AST node count overflow")
+		let first = nodeOf(records.count())
 		var name = Record.make(NodeKind.nameExpr, start: start)
 		name.a = try start + 1 otherwise panic("AST name offset overflow")
 		for _ in 0 upto depth 'cap'

@@ -1381,13 +1381,17 @@ function viaB(source HeldB) returns Tally
 	return 0
 end 'viaB'
 
+function viaHolder(holder Holder) returns ExitCode
+	return 0
+end 'viaHolder'
+
 function main() returns ExitCode
 	let door = spawn Door.create()
 	door.handle.shutdown()
 	door.wait()
 	let frozen = freeze(Holder.create(TextNest.create(1)))
 	print("{viaA(TextNest.create(1))} {viaB(TextNest.create(2))}\n")
-	return 0
+	return viaHolder(frozen)
 end 'main'
 ```
 ```exitcode
@@ -1510,13 +1514,17 @@ function viaJ(source HeldJ) returns Tally
 	return 0
 end 'viaJ'
 
+function viaHolder(holder Holder) returns ExitCode
+	return 0
+end 'viaHolder'
+
 function main() returns ExitCode
 	let door = spawn Door.create()
 	door.handle.shutdown()
 	door.wait()
 	let frozen = freeze(Holder.create(TextFoo.create("held", n: 1)))
 	print("{viaI(TextFoo.create("held", n: 1))} {viaJ(Other.create(2))}\n")
-	return 0
+	return viaHolder(frozen)
 end 'main'
 ```
 ```exitcode
@@ -1611,13 +1619,17 @@ function viaA(source HeldA) returns Tally
 	return 0
 end 'viaA'
 
+function viaHolder(holder Holder) returns ExitCode
+	return 0
+end 'viaHolder'
+
 function main() returns ExitCode
 	let door = spawn Door.create()
 	door.handle.shutdown()
 	door.wait()
 	let frozen = freeze(Holder.create(TextP.create(1)))
 	print("{viaA(TextP.create(1))}\n")
-	return 0
+	return viaHolder(frozen)
 end 'main'
 ```
 ```exitcode

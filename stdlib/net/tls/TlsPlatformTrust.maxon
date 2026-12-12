@@ -46,17 +46,12 @@ typealias TlsChainList = Array with ByteArrays
 
 // tlsPlatformVerify verifies the chain by the platform for the host at the time (0 for the platform's clock), then holds
 // the chains the platform passed to Go's checks after it, which differ by the system (tlsPlatformChecks).
-// A certificate the peer sent that does not parse is refused here, before the platform is asked, as Go's handshake parses
-// every certificate it is sent before it verifies them: the peer is told bad_certificate, whatever the platform would say.
-function tlsPlatformVerify(leaf ByteArray, intermediates ByteArrays, host x509.X509VerifyHost, time UnixSeconds, purpose x509.X509Purpose) throws TlsPlatformOutcome
-	_ = try x509.X509.parse(leaf) otherwise throw TlsPlatformOutcome.refused(x509error.X509VerifyError.invalidCertificate)
-	for intermediate in intermediates 'eachParsed'
-		_ = try x509.X509.parse(intermediate) otherwise throw TlsPlatformOutcome.refused(x509error.X509VerifyError.invalidCertificate)
-	end 'eachParsed'
+// The platform is given each certificate's raw DER, as Go's root_windows.go passes leaf.Raw and each intermediate's.
+function tlsPlatformVerify(leaf x509.Certificate, intermediates TlsCertificateList, host x509.X509VerifyHost, time UnixSeconds, purpose x509.X509Purpose) throws TlsPlatformOutcome
 	var given = ByteArray.create(0)
-	tlsAppendDer(given, der: leaf)
+	tlsAppendDer(given, der: leaf.raw)
 	for intermediate in intermediates 'eachIntermediate'
-		tlsAppendDer(given, der: intermediate)
+		tlsAppendDer(given, der: intermediate.raw)
 	end 'eachIntermediate'
 	var built = ByteArray.create(0)
 	let status = __Builtins.platformVerifyChain(built, given, tlsPlatformHostBytes(host), try time as Count otherwise 0)

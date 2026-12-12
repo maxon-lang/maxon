@@ -15,8 +15,6 @@ let p256HalfBits = 32
 
 let p256HalfMask = 0xFFFFFFFF as WorkspaceLimb
 
-let p256TopBit = 63
-
 let p256Zero = 0 as WorkspaceLimb
 
 let p256One = 1 as WorkspaceLimb
@@ -84,9 +82,6 @@ let p256LookedSlot = p256PointCSlot + p256Coordinates
 
 let p256TableSlot = p256LookedSlot + p256Coordinates
 
-// A workspace of a field's operations alone, its values from p256FieldSlots: a test's or a bench's.
-let p256FieldWorkspaceSlots = 20
-
 // 2^256 mod p and mod n, a field's one in Montgomery form; 2^512 mod p and mod n, by which a value is taken into it.
 let p256FieldOne = WorkspaceLimbs from [0x1, 0xFFFFFFFF00000000, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFE]
 
@@ -97,10 +92,6 @@ let p256OrderOne = WorkspaceLimbs from [0xC46353D039CDAAF, 0x4319055258E8617B, 0
 let p256OrderSquared = WorkspaceLimbs from [0x83244C95BE79EEA2, 0x4699799C49BD6FA6, 0x2845B2392B6BEC59, 0x66E12D94F3D95620]
 
 let p256CurveB = WorkspaceLimbs from [0x3BCE3C3E27D2604B, 0x651D06B0CC53B0F6, 0xB3EBBD55769886BC, 0x5AC635D8AA3A93E7]
-
-let p256GeneratorX = WorkspaceLimbs from [0xF4A13945D898C296, 0x77037D812DEB33A0, 0xF8BCE6E563A440F2, 0x6B17D1F2E12C4247]
-
-let p256GeneratorY = WorkspaceLimbs from [0xCBB6406837BF51F5, 0x2BCE33576B315ECE, 0x8EE7EB4A7C0F9E16, 0x4FE342E2FE1A7F9B]
 
 function p256Slots() returns LimbSlots
 	return LimbSlots.create(p256WordCount, limbCount: p256WordCount)
@@ -190,7 +181,6 @@ function p256SubtractModulo(mutates ws WorkspaceLimbs, dst Count, a Count, b Cou
 	let sum11 = p256SumWithCarry(difference3, b: (q1 and mask), carry: carry10)
 	let carry14 = p256CarryOut(difference5, b: (q2 and mask), carry: carry12)
 	let sum13 = p256SumWithCarry(difference5, b: (q2 and mask), carry: carry12)
-	let carry16 = p256CarryOut(difference7, b: (q3 and mask), carry: carry14)
 	let sum15 = p256SumWithCarry(difference7, b: (q3 and mask), carry: carry14)
 	let dstBase = try dst * p256WordCount otherwise panic("out of range")
 	if ws.count() < p256WordCount or dstBase > ws.count() - p256WordCount then panic("limb workspace: index past the operand")
@@ -962,9 +952,9 @@ function p256ReadPlain(mutates ws WorkspaceLimbs, field F, slot Count) uses F re
 	return p256Slots().read(ws, slot: slot)
 end 'p256ReadPlain'
 
-function p256LoadPoint(mutates ws WorkspaceLimbs, slot Count, x WorkspaceLimbs, y WorkspaceLimbs)
-	p256LoadMontgomery(ws, field: P256Prime.modulus, slot: slot, words: x)
-	p256LoadMontgomery(ws, field: P256Prime.modulus, slot: try slot + 1 otherwise panic("out of range"), words: y)
+function p256LoadPoint(mutates ws WorkspaceLimbs, slot Count, point NistAffinePoint)
+	p256LoadMontgomery(ws, field: P256Prime.modulus, slot: slot, words: p256Words(point.0))
+	p256LoadMontgomery(ws, field: P256Prime.modulus, slot: try slot + 1 otherwise panic("out of range"), words: p256Words(point.1))
 	p256Slots().copy(ws, dst: try slot + 2 otherwise panic("out of range"), src: p256OneSlot)
 end 'p256LoadPoint'
 
@@ -1018,8 +1008,6 @@ let p256WindowEntries = 16
 
 let p256WindowBits = 4
 
-let p256WindowsPerLimb = 8
-
 let p256WindowsPerLimbShift = 3
 
 let p256WindowInLimbMask = 7 as WorkspaceLimb
@@ -1030,25 +1018,6 @@ let p256WindowMask = 0xF as WorkspaceLimb
 let p256EntryWords = p256Coordinates * p256WordCount
 
 let p256TableWords = p256WindowEntries * p256EntryWords
-
-// p256BuildGeneratorTable is the 64 window tables, one after another, as CombTables.maxon holds them: each built from its
-// window's base 16^w G, which four doublings take to the next window's.
-function p256BuildGeneratorTable() returns WorkspaceLimbs
-	let comb = p256Comb()
-	var ws = p256Workspace(try p256TableSlot + comb.tableSlots() otherwise panic("out of range"))
-	p256LoadPoint(ws, slot: p256PointBSlot, x: p256GeneratorX, y: p256GeneratorY)
-	var packed = WorkspaceLimbs.create(p256WindowCount * p256TableWords, zeroed: false)
-	for _ in 0 upto p256WindowCount 'eachWindow'
-		comb.buildTable(ws, points: P256Points.create(), table: p256TableSlot, base: p256PointBSlot)
-		for slot in 0 upto comb.tableSlots() 'eachSlot'
-			packed.append(p256Slots().read(ws, slot: try p256TableSlot + slot otherwise panic("out of range")))
-		end 'eachSlot'
-		for _ in 0 upto p256WindowBits 'eachDoubling'
-			completeDouble(ws, field: P256Prime.modulus, result: p256PointBSlot, p: p256PointBSlot)
-		end 'eachDoubling'
-	end 'eachWindow'
-	return packed
-end 'p256BuildGeneratorTable'
 
 // p256GeneratorDigit is window w's 4 bits of a scalar of eight 32-bit limbs, the lowest first.
 function p256GeneratorDigit(scalar WorkspaceLimbs, window Count) returns WorkspaceLimb
@@ -1121,7 +1090,7 @@ end 'p256BaseMultiple'
 function p256Multiple(scalar WorkspaceLimbs, point NistAffinePoint) returns NistAffinePoint
 	let comb = p256Comb()
 	var ws = p256Workspace(try p256TableSlot + comb.tableSlots() otherwise panic("out of range"))
-	p256LoadPoint(ws, slot: p256PointBSlot, x: p256Words(point.0), y: p256Words(point.1))
+	p256LoadPoint(ws, slot: p256PointBSlot, point: point)
 	comb.buildTable(ws, points: P256Points.create(), table: p256TableSlot, base: p256PointBSlot)
 	comb.multiply(ws, points: P256Points.create(), table: p256TableSlot, scalars: CombScalars from [scalar.clone()], looked: p256LookedSlot, result: p256PointASlot)
 	let (_, multiple) = p256Affine(ws, point: p256PointASlot)
@@ -1320,14 +1289,13 @@ end 'p256WindowDigits'
 // doubling's time; the sum is taken to projective coordinates and added to u1 G by the complete addition. The scalars are
 // eight 32-bit limbs, the lowest first.
 function p256DoubleMultiple(first WorkspaceLimbs, second WorkspaceLimbs, point NistAffinePoint) returns (bool, NistAffinePoint)
-	let points = P256Points.create()
 	let windowTable = p256TableSlot
 	let twice = windowTable + p256VerifyEntries * p256Coordinates
 	let negated = twice + p256Coordinates
 	let zero = negated + p256Coordinates
 	var ws = p256Workspace(zero + 1)
 	p256BaseMultiplyPublicInto(ws, scalar: first, result: p256PointASlot)
-	p256LoadPoint(ws, slot: windowTable, x: p256Words(point.0), y: p256Words(point.1))
+	p256LoadPoint(ws, slot: windowTable, point: point)
 	p256JacobianDouble(ws, result: twice, p: windowTable)
 	for entry in 1 upto p256VerifyEntries 'eachEntry'
 		let slot = windowTable + entry * p256Coordinates
@@ -1361,66 +1329,3 @@ function p256DoubleMultiple(first WorkspaceLimbs, second WorkspaceLimbs, point N
 	end 'sum'
 	return p256Affine(ws, point: p256PointASlot)
 end 'p256DoubleMultiple'
-
-// p256FieldApply is one operation of the field of p, or of n with order, on two 32-byte big-endian values below 2^256,
-// each taken into Montgomery form, for the test that holds these fields to the generic one they replaced (tests/library).
-export function p256FieldApply(order bool, op FieldApplyOp, a ByteArray, b ByteArray) returns ByteArray
-	var ws = p256FieldWorkspace(p256FieldWorkspaceSlots, order: order)
-	if order then return p256FieldApplied(ws, field: P256Order.modulus, base: p256FieldSlots, op: op, a: a, b: b)
-	return p256FieldApplied(ws, field: P256Prime.modulus, base: p256FieldSlots, op: op, a: a, b: b)
-end 'p256FieldApply'
-
-// p256FieldApplied is p256FieldApply in a workspace of the field whose slots from base are free, P-256's own or the
-// generic reference.
-function p256FieldApplied(mutates ws WorkspaceLimbs, field F, base Count, op FieldApplyOp, a ByteArray, b ByteArray) uses F returns ByteArray where F implements SlotField
-	let x = base
-	let y = try base + 1 otherwise panic("out of range")
-	let r = try base + 2 otherwise panic("out of range")
-	field.loadMontgomery(ws, slot: x, value: nistLimbsFromBytes(a, start: 0, count: p256ScalarBytes))
-	field.loadMontgomery(ws, slot: y, value: nistLimbsFromBytes(b, start: 0, count: p256ScalarBytes))
-	applyFieldOp(ws, field: field, op: op, result: r, x: x, y: y)
-	return nistBytesFromLimbs(field.readPlain(ws, slot: r))
-end 'p256FieldApplied'
-
-// p256FieldTimes is the nanoseconds of times multiplications and then times squarings in the field of p, or of n with
-// order, for the manual bench of the fields (tests/library).
-export function p256FieldTimes(order bool, times Count) returns (Count, Count)
-	var ws = p256FieldWorkspace(p256FieldWorkspaceSlots, order: order)
-	if order then return p256FieldTimed(ws, field: P256Order.modulus, times: times)
-	return p256FieldTimed(ws, field: P256Prime.modulus, times: times)
-end 'p256FieldTimes'
-
-function p256FieldTimed(mutates ws WorkspaceLimbs, field F, times Count) uses F returns (Count, Count) where F implements SlotField
-	let x = p256FieldSlots
-	let y = p256FieldSlots + 1
-	p256LoadMontgomery(ws, field: field, slot: x, words: p256GeneratorX)
-	p256LoadMontgomery(ws, field: field, slot: y, words: p256GeneratorY)
-	let start = Clock.nowNanos()
-	for _ in 0 upto times 'multiplications'
-		field.multiply(ws, dst: y, a: y, b: x)
-	end 'multiplications'
-	let middle = Clock.nowNanos()
-	for _ in 0 upto times 'squarings'
-		field.square(ws, dst: y, a: y)
-	end 'squarings'
-	let finish = Clock.nowNanos()
-	return (curveBenchNanos(start, finish: middle), curveBenchNanos(middle, finish: finish))
-end 'p256FieldTimed'
-
-// p256PointTimes is the nanoseconds of times complete additions and then times complete doublings, each on the result of
-// the one before, for the manual bench of the points (tests/library).
-export function p256PointTimes(times Count) returns (Count, Count)
-	var ws = p256Workspace(p256TableSlot)
-	p256LoadPoint(ws, slot: p256PointASlot, x: p256GeneratorX, y: p256GeneratorY)
-	p256LoadPoint(ws, slot: p256PointBSlot, x: p256GeneratorX, y: p256GeneratorY)
-	let start = Clock.nowNanos()
-	for _ in 0 upto times 'additions'
-		completeAdd(ws, field: P256Prime.modulus, result: p256PointASlot, p: p256PointASlot, q: p256PointBSlot)
-	end 'additions'
-	let middle = Clock.nowNanos()
-	for _ in 0 upto times 'doublings'
-		completeDouble(ws, field: P256Prime.modulus, result: p256PointASlot, p: p256PointASlot)
-	end 'doublings'
-	let finish = Clock.nowNanos()
-	return (curveBenchNanos(start, finish: middle), curveBenchNanos(middle, finish: finish))
-end 'p256PointTimes'

@@ -282,6 +282,9 @@ project's modules as the project's build names them. The compiler finds the root
   error E1905: /home/me/app/app.maxproj:1:1: 'tools' lies in no source root of app.maxproj, whose targets build '/home/me/app/src': name a path below one of them, or make a target build a root that holds it
   ```
 
+- A path in the standard library, the compiler's own `stdlib/` or a copy staged in its place, is rooted at the library, so
+  `maxon test stdlib/net/tls` compiles that module's tests with every library module, and they may name a sibling module
+  (`net.NoDeadlineMs`) as the library's own code does.
 - With no project file above the path, the root is the highest directory of an unbroken run of directories, from the path's
   upward, that hold source.
 

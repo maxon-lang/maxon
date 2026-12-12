@@ -3100,6 +3100,10 @@ type Cell uses T
 	static function create(item T) returns Self where T implements Copyable
 		return Self{item: item.clone()}
 	end 'create'
+
+	function weigh() returns Tally
+		return 0
+	end 'weigh'
 end 'Cell'
 
 type Phantom uses U
@@ -3116,7 +3120,7 @@ type Froze uses T
 
 	static function run(x T) returns Tally where T implements Copyable
 		let f = freeze(TCell.create(x).clone())
-		return try 1 + Wider.touch() otherwise panic("out of range")
+		return try 1 + Wider.touch() + f.weigh() otherwise panic("out of range")
 	end 'run'
 
 	static function touch() returns Tally

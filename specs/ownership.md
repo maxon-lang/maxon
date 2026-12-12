@@ -1768,7 +1768,7 @@ end 'main'
 ```
 
 <!-- test: a-discard-moved-out-of-an-isolated-local-after-an-alias-releases-it -->
-`let _ = h` moves `h` into the discard, which releases the record, in a function that also made an alias.
+`release(h)` moves `h` into a parameter, which releases the record, in a function that also made an alias.
 
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -1781,10 +1781,14 @@ type Box
 	end 'create'
 end 'Box'
 
+function release(consumes b Box)
+end 'release'
+
 function main() returns ExitCode
 	let h = Box.create(1) as Box
 	let r = Box.create(2)
 	let a = r
+	release(h)
 	print("{a.value}\n")
 	return 0
 end 'main'

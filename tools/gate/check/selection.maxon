@@ -6,7 +6,7 @@
 // a case of the corpus. A changed module of the library (reachedModule) selects the cases whose module graph after resolve reaches
 // it, which the changed compiler lists once it is built (addReached): Maxon has no imports, and that graph is the record of what a
 // program uses of the library. The compiler and the runtime select nothing that way, nor does the library's base, which every
-// module depends on and tests/library holds.
+// module depends on and tests/library holds. Each of them, and the library, selects the native check of every spec file instead (specInput).
 
 let debugInfoPrefix = "tests/check/debug-info-"
 
@@ -26,6 +26,12 @@ let fixedExtension = ".fixed"
 
 let libraryDirectory = "stdlib/"
 
+let compilerDirectory = "maxon-bin/"
+
+let runtimeDirectory = "runtime/"
+
+let everySpecCheck = "every spec file, native check"
+
 // libraryCoreModule and libraryHelpersModule are the library's base, the directories of the modules every other module depends on.
 let libraryCoreModule = "core"
 
@@ -37,6 +43,10 @@ export enum PathKind
 	// debugInfo is a program of the debug info step, or the step itself: the step runs, and a program is a case of the corpus too.
 	debugInfo
 	project
+	// libraryTest is a file of tests of a module of the library, a manual one apart, a deleted one included: the step `stdlib's tests`
+	// runs every such file of the library in one run (a module of only helpers is fine there, where `test files` refuses a directory
+	// with no test), so it is no case of `test files`.
+	libraryTest
 	// testFile is a file of tests, or a source of a project of tests of its own below tests/, which any file of tests of the project
 	// may call: the runs of named files (suites.testFileRuns) say which tests each selects.
 	testFile
@@ -61,6 +71,7 @@ export function classify(path String) returns PathKind
 		if present(projectOf(path)) then return PathKind.project
 		return PathKind.noCase
 	end 'project'
+	if path.startsWith(libraryDirectory) and path.endsWith(suites.testFileExtension) and not path.endsWith(suites.manualTestFileSuffix) then return PathKind.libraryTest
 	if path.endsWith(suites.testFileExtension) 'testFile'
 		if present(path) then return PathKind.testFile
 		return PathKind.noCase
@@ -85,6 +96,16 @@ export function classify(path String) returns PathKind
 	if path.startsWith(gateDirectory) then return PathKind.gateSource
 	return PathKind.noCase
 end 'classify'
+
+// specInput is whether the path, a deleted one included, is of what a spec test's verdict follows besides its spec file and its row of
+// the list: the compiler, the runtime and the library it compiles against, whose change can fail a spec file the diff does not touch.
+// A file of tests of the compiler or the runtime is compiled into no spec test; a spec test staged in a module of the library is
+// compiled with that module's files of tests.
+function specInput(path String) returns bool
+	if path.startsWith(libraryDirectory) then return true
+	if path.endsWith(suites.testFileExtension) then return false
+	return path.startsWith(compilerDirectory) or path.startsWith(runtimeDirectory)
+end 'specInput'
 
 function present(path String) returns bool
 	let p = try sys.pathOf(path) otherwise return false
@@ -130,6 +151,8 @@ export type Selection
 	export var testFiles as StringArray
 	// specFiles are names of files of specs/.
 	export var specFiles as StringArray
+	// everySpec is whether a changed path is a spec input (specInput), which selects the check of every spec file beside specFiles.
+	export var everySpec as bool
 	// units are the units of the table of every target that hold a changed path, whatever its kind.
 	export var units as suites.TargetUnits
 	// reaching are the modules of the library that changed (reachedModule), each once, whose reach addReached adds.
@@ -139,7 +162,7 @@ export type Selection
 	// of is the selection of the changed paths on the host; the list of passes as it was at the change's base and as it is now
 	// give the rows that changed, read only when the list is a changed path.
 	export static function of(changed StringArray, host String, passedBefore String, passedAfter String) returns Selection throws sys.Failure
-		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), units: suites.TargetUnits.create(0), reaching: StringArray.create(0), host: host.clone()}
+		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), everySpec: false, units: suites.TargetUnits.create(0), reaching: StringArray.create(0), host: host.clone()}
 		for path in changed 'paths'
 			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter)
 		end 'paths'
@@ -159,6 +182,7 @@ export type Selection
 
 	function add(mutates self, path String, passedBefore String, passedAfter String) throws sys.Failure
 		self.addUnitOf(path)
+		if specInput(path) then everySpec = true
 		match reachedModule(path) 'module'
 			some(m) then once(reaching, path: m)
 			none then break
@@ -171,6 +195,7 @@ export type Selection
 			testFile then once(testFiles, path: path)
 			specFile then once(specFiles, path: try path.cutPrefix(specsPrefix) otherwise panic("gate: a spec file starts with its directory"))
 			passedRows then specFiles.append(try changedRowFiles(passedBefore, after: passedAfter, selected: specFiles))
+			libraryTest or
 			gateSource or
 			noCase then return
 		end 'kind'
@@ -243,6 +268,14 @@ export type Selection
 		return out
 	end 'unitRoots'
 
+	// specCases are the spec cases: the check of every spec file, then the named ones, which are recorded.
+	function specCases() returns StringArray
+		var out = StringArray.create(0)
+		if everySpec then out.push(everySpecCheck.clone())
+		out.append(specFiles.clone())
+		return out
+	end 'specCases'
+
 	// lines are the cases, each its kind and its path.
 	export function lines() returns StringArray
 		var out = StringArray.create(0)
@@ -250,7 +283,7 @@ export type Selection
 		addLines(out, kind: "corpus but the host", paths: hostSkipped)
 		addLines(out, kind: "benchmark", paths: benchmarks)
 		addLines(out, kind: "test", paths: testFiles)
-		addLines(out, kind: "spec", paths: specFiles)
+		addLines(out, kind: "spec", paths: self.specCases())
 		addLines(out, kind: "unit", paths: self.unitRoots())
 		return out
 	end 'lines'

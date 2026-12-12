@@ -1,10 +1,12 @@
-// resolvedProgram is the project of the program whose text is given, with the library beside it, every module resolved.
-function resolvedProgram(text String) returns ast.Project
+// resolvedProgram is the project of the program whose text is given, with the library beside it, every module resolved: the
+// program staged in the library module at the path stagedIn, or in none where it is "".
+function resolvedProgram(text String, stagedIn String) returns ast.Project
 	var errs = diag.ErrorList.create(0)
 	var p = ast.Project.new("alias-receiver.maxon", home: project.homeFrom(Directory.currentPath().toString()))
 	project.loadSourceInto(p, path: "alias-receiver.maxon", text: text, errs: errs)
 	if errs.count() > 0 then panic("load error: {errs.get(0).format()}")
 	if not p.library.isSome() then panic("the program was loaded without the library")
+	if stagedIn != "" then p.moduleAt(0).tier.stageInLibrary(stagedIn)
 	resolveProject(p, errs: errs)
 	if errs.count() > 0 then panic("resolve error: {errs.get(0).format()}")
 	return p
@@ -36,7 +38,7 @@ let aliasReceiverProgram = "typealias Names = Array with String\n\nfunction main
 // stands for that member (`from`, which the array module adds to Array), and no module that gives another type a static of
 // that name (`create`, which the file, clock and filepath modules give their own types).
 test 'a static call on a typealias reaches the modules of its target type alone'
-	let p = resolvedProgram(aliasReceiverProgram)
+	let p = resolvedProgram(aliasReceiverProgram, stagedIn: "")
 	if not programDependsOn(p, module: "array") then panic("Names.from and ByteArray.from do not reach the array module, which adds from to Array")
 	expectNoCreateReach(p, receiver: "ByteArray")
 end 'a static call on a typealias reaches the modules of its target type alone'
@@ -46,7 +48,16 @@ let qualifiedReceiverProgram = "function main() returns ExitCode\n\tlet bound = 
 // A static member written after a qualified name of a type reaches the module of that type, and no module that gives another
 // type a static of that name.
 test 'a static call on a qualified type reaches the modules of that type alone'
-	let p = resolvedProgram(qualifiedReceiverProgram)
+	let p = resolvedProgram(qualifiedReceiverProgram, stagedIn: "")
 	if not programDependsOn(p, module: "range") then panic("stdlib.Range.create does not reach the range module, which declares Range")
 	expectNoCreateReach(p, receiver: "stdlib.Range")
 end 'a static call on a qualified type reaches the modules of that type alone'
+
+let stagedProgram = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// A program staged in a module of the library depends on that module whatever it names, as a file of the module does, so that
+// it sees the unexported members that the module's extensions add (the library's table of members leaves them out).
+test 'a program staged in a module of the library depends on that module'
+	let p = resolvedProgram(stagedProgram, stagedIn: "stdlib.collections.array")
+	if not programDependsOn(p, module: "array") then panic("a program staged in the array module does not depend on it")
+end 'a program staged in a module of the library depends on that module'

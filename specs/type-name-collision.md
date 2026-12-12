@@ -1764,7 +1764,7 @@ end 'Array_Foo'
 function main() returns ExitCode
 	let xs = [Bar.create(1), Bar.create(2)]
 	let m = Array_Foo.create(7)
-	return try ((xs.count() as Num) + m.tag) as ExitCode otherwise panic("out of range")
+	return try ((xs.count() as Num) + m.tag + Foo.create(0).n) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```exitcode
@@ -3096,7 +3096,6 @@ end 'main'
 
 
 <!-- test: error.crossfile-a-contested-name-does-not-credit-the-other-declaration -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ⭐ **THE UNUSED-EXPORT AUDIT MUST NOT COUNT A REFERENCE TO ONE DECLARATION AS A REFERENCE TO ANOTHER OF THE
 SAME NAME.** `alpha/` and `beta/` each export `typealias Integer` over one range, so the two claimants are
 the same kind. `main.maxon` names only `alpha.Integer`, so `beta`'s export is named by nobody outside its
@@ -3114,7 +3113,7 @@ function seed() returns ExitCode
 end 'seed'
 
 export function pickB() returns ExitCode
-	let two = seed() as beta.Integer
+	let two = try seed() as beta.Integer otherwise panic("out of range")
 	return two as ExitCode
 end 'pickB'
 
@@ -3124,8 +3123,8 @@ function seed() returns ExitCode
 end 'seed'
 
 function main() returns ExitCode
-	let forty = seed() as alpha.Integer
-	return (forty as ExitCode) + pickB()
+	let forty = try seed() as alpha.Integer otherwise panic("out of range")
+	return try (forty as ExitCode) + beta.pickB() otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -3133,7 +3132,6 @@ error E3092: beta/<fragment>:6:18: exported typealias 'Integer' is never referen
 ```
 
 <!-- test: error.an-unused-exported-alias-beside-a-nominal-of-its-name-is-reported -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The same audit when the two claimants are of different KINDS. `ranks/` exports `typealias Score` and `kinds/`
 exports `type Score`; `main.maxon` names only `kinds.Score`, so the alias is named by nobody outside its own
 file and earns E3092.
@@ -3146,7 +3144,7 @@ function seed() returns ExitCode
 end 'seed'
 
 export function grade() returns ExitCode
-	let score = seed() as ranks.Score
+	let score = try seed() as ranks.Score otherwise panic("out of range")
 	return score as ExitCode
 end 'grade'
 
@@ -3161,7 +3159,7 @@ end 'Score'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return kinds.Score.make().v + grade()
+	return try kinds.Score.make().v + ranks.grade() otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -3225,7 +3223,6 @@ end 'main'
 ```
 
 <!-- test: error.an-unused-alias-beside-an-enum-used-through-a-field-is-reported -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 <!-- positions: moved -->
 The same audit when the only use is the element type of a field. `levels/` exports `enum Level` and `tags/`
 exports `typealias Level`. `Journal`, beside the enum, holds an `Array with levels.Level`, and `main.maxon`
@@ -3253,13 +3250,13 @@ export typealias Level = int(0 to 9)
 // --- file: main.maxon
 function main() returns ExitCode
 	var n = 0 as FullRangeInt
-	for e in Journal.make().entries 'each'
+	for e in levels.Journal.make().entries 'each'
 		match e 'pick'
-			high then n = n + 40
-			low then n = n + 2
+			high then n = try n + 40 otherwise panic("out of range")
+			low then n = try n + 2 otherwise panic("out of range")
 		end 'pick'
 	end 'each'
-	return n as ExitCode
+	return try n as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -3267,7 +3264,6 @@ error E3092: tags/<fragment>:19:18: exported typealias 'Level' is never referenc
 ```
 
 <!-- test: error.an-unused-function-alias-export-beside-another-directorys-is-reported -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The same audit over two FUNCTION aliases. `a/` and `b/` each export `typealias Handler`; `a/use.maxon` names
 `a.Handler`, and nobody names `b.Handler`, so `b/`'s export earns E3092.
 ```maxon
@@ -3275,23 +3271,23 @@ The same audit over two FUNCTION aliases. `a/` and `b/` each export `typealias H
 export typealias Integer = int(i64.min to i64.max)
 
 // --- file: a/handler.maxon
-export typealias Handler = function(Integer) returns Integer
+export typealias Handler = function(num.Integer) returns num.Integer
 
 // --- file: a/use.maxon
-export function apply(h a.Handler, v Integer) returns Integer
+export function apply(h a.Handler, v num.Integer) returns num.Integer
 	return h(v)
 end 'apply'
 
 // --- file: b/handler.maxon
-export typealias Handler = function(Integer) returns Integer
+export typealias Handler = function(num.Integer) returns num.Integer
 
 // --- file: main.maxon
-function double(n Integer) returns Integer
-	return n * 2
+function double(n num.Integer) returns num.Integer
+	return try n * 2 otherwise panic("out of range")
 end 'double'
 
 function main() returns ExitCode
-	return apply(double, v: 21) as ExitCode
+	return try a.apply(double, v: 21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -3299,7 +3295,6 @@ error E3092: b/<fragment>:14:18: exported typealias 'Handler' is never reference
 ```
 
 <!-- test: error.an-unused-generic-alias-export-beside-another-directorys-is-reported -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The same audit over two GENERIC-INSTANCE aliases of one instance: `a/use.maxon` names `a.Rows`, nobody names
 `b.Rows`, so `b/`'s export earns E3092.
 ```maxon
@@ -3307,19 +3302,19 @@ The same audit over two GENERIC-INSTANCE aliases of one instance: `a/use.maxon` 
 export typealias Integer = int(i64.min to i64.max)
 
 // --- file: a/rows.maxon
-export typealias Rows = Array with Integer
+export typealias Rows = Array with num.Integer
 
 // --- file: a/use.maxon
 export function total(rows a.Rows) returns ExitCode
-	return rows.count() as ExitCode
+	return try rows.count() as ExitCode otherwise panic("out of range")
 end 'total'
 
 // --- file: b/rows.maxon
-export typealias Rows = Array with Integer
+export typealias Rows = Array with num.Integer
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return total([1, 2, 3])
+	return a.total([1, 2, 3])
 end 'main'
 ```
 ```maxoncstderr
@@ -3327,7 +3322,6 @@ error E3092: b/<fragment>:14:18: exported typealias 'Rows' is never referenced o
 ```
 
 <!-- test: error.a-reached-signature-does-not-credit-the-other-directorys-same-named-alias -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The same audit when the only use of `alpha.Integer` is a SIGNATURE the program reaches: `main.maxon` calls
 `alpha`'s `f`, whose parameter is `alpha.Integer`, and names no `Integer` itself. The call credits the
 declaration the signature means, so `beta`'s export, which nobody names, earns E3092.
@@ -3344,7 +3338,7 @@ export typealias Integer = int(0 to 1000)
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return f(42)
+	return alpha.f(42)
 end 'main'
 ```
 ```maxoncstderr
@@ -3352,7 +3346,6 @@ error E3092: beta/<fragment>:10:18: exported typealias 'Integer' is never refere
 ```
 
 <!-- test: error.an-instance-argument-reached-through-an-alias-credits-its-own-files-declaration -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The same audit when the use is an alias's instance ARGUMENT. `main.maxon` names the library's `ByteArray`,
 which is `Array with Byte` in the library's own file, where `Byte` is the library's. In `main.maxon` a bare
 `Byte` would mean `c/`'s export, but `ByteArray`'s argument is not read there, so `c/`'s `Byte` is named by
@@ -3368,11 +3361,11 @@ end 'widen'
 
 // --- file: main.maxon
 function total(xs ByteArray) returns ExitCode
-	return xs.count() as ExitCode
+	return try xs.count() as ExitCode otherwise panic("out of range")
 end 'total'
 
 function main() returns ExitCode
-	return total("hi".toByteArray()) + widen()
+	return try total("hi".toByteArray()) + c.widen() otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -3380,7 +3373,6 @@ error E3092: c/<fragment>:3:18: exported typealias 'Byte' is never referenced ou
 ```
 
 <!-- test: error.an-inner-alias-use-does-not-credit-a-file-scope-alias-of-its-name -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The same audit when one claimant is an INNER alias. `w/`'s `Wrapper` declares `export typealias Idx`, and
 `main.maxon` names it as `Wrapper.Idx`; `x/` exports a file-scope `Idx` that nobody names, so it earns E3092.
 ```maxon
@@ -3401,13 +3393,13 @@ export type Wrapper
 end 'Wrapper'
 
 // --- file: main.maxon
-function seed() returns Wrapper.Idx
+function seed() returns w.Wrapper.Idx
 	return 7
 end 'seed'
 
 function main() returns ExitCode
 	let i = seed()
-	return Wrapper.make().at(i)
+	return w.Wrapper.make().at(i)
 end 'main'
 ```
 ```maxoncstderr
@@ -3415,7 +3407,6 @@ error E3092: x/<fragment>:3:18: exported typealias 'Idx' is never referenced out
 ```
 
 <!-- test: error.an-unused-type-beside-a-function-alias-reached-through-a-field-is-reported -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The unused-declaration audit answers the same way when one claimant is a NOMINAL type and the use is a call
 through a struct FIELD. `a/` exports
 the function alias `Handler` and a `Box` whose field holds one; `k/` declares an unmarked `type Handler` that
@@ -3426,10 +3417,10 @@ nothing in `k/` names. `main.maxon` calls through `Box`'s field, which reaches `
 export typealias Integer = int(i64.min to i64.max)
 
 // --- file: a/handler.maxon
-export typealias Handler = function(Integer) returns Integer
+export typealias Handler = function(num.Integer) returns num.Integer
 
-function double(n Integer) returns Integer
-	return n * 2
+function double(n num.Integer) returns num.Integer
+	return try n * 2 otherwise panic("out of range")
 end 'double'
 
 export type Box
@@ -3447,8 +3438,8 @@ end 'Handler'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	let b = Box.make()
-	return b.h(21) as ExitCode
+	let b = a.Box.make()
+	return try b.h(21) as ExitCode otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -4068,10 +4059,14 @@ type Doc implements lib.Parsable
 	export function parse() returns bool
 		return true
 	end 'parse'
+
+	static function create() returns Self
+		return Self{}
+	end 'create'
 end 'Doc'
 
 function main() returns ExitCode
-	return 0
+	return 0 if Doc.create().parse() else 1
 end 'main'
 ```
 ```exitcode

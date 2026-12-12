@@ -448,19 +448,16 @@ let tierDirective = "tier"
 
 let libraryTier = "stdlib"
 
-// libraryTierPrefix starts the tier of a directory of maxon's library, `stdlib/helpers/tls`, which a case marked with it is
-// compiled in as a file of that directory: here, of the library module that stdlib/files.txt maps the directory to
-// (libraryDirectory, which tools/gen/library writes from the listing).
+// libraryTierPrefix starts the tier of a module of the library, `stdlib/net/tls`, which a case or a program of tests/library
+// marked with it is compiled in as a file of that module (isLibraryModule, which tools/gen/library writes from the listing).
 let libraryTierPrefix = "stdlib/"
 
 // TierPlace is where a tier directive stages its case: the library's root, a module of the library (`stdlib.net.tls`), a
-// directory of maxon's library whose files go to several modules, which is no tier here, a directory the listing does not
-// have, or a value that names no tier; unstaged is a case with no tier directive.
+// directory the listing names no module of, or a value that names no tier; unstaged is a case with no tier directive.
 union TierPlace
 	unstaged
 	root
 	module(path String)
-	spread(dir String)
 	absent(dir String)
 	unrecognized
 end 'TierPlace'
@@ -469,11 +466,8 @@ function tierPlaceOf(value String) returns TierPlace
 	if value == libraryTier then return TierPlace.root
 	if not value.startsWith(libraryTierPrefix) then return TierPlace.unrecognized
 	let dir = (try value.cutPrefix(libraryTierPrefix) otherwise panic("spec: the tier begins with the library tier prefix")).clone()
-	return match consumes libraryDirectory(dir) 'directory'
-		module(path) gives TierPlace.module("{ast.stdlibQualifier}.{path.replace("/", with: ".")}")
-		spread gives TierPlace.spread(dir)
-		absent gives TierPlace.absent(dir)
-	end 'directory'
+	if not isLibraryModule(dir) then return TierPlace.absent(dir)
+	return TierPlace.module("{ast.stdlibQualifier}.{dir.replace("/", with: ".")}")
 end 'tierPlaceOf'
 
 // tierPlace is where the case's tier directive stages it.
@@ -491,7 +485,6 @@ function stagedInLibrary(test SpecTest) returns bool
 		module(_) gives true
 		unstaged or
 		unrecognized gives false
-		spread(_) gives false
 		absent(_) gives false
 	end 'place'
 end 'stagedInLibrary'
@@ -504,7 +497,6 @@ function stagedModule(test SpecTest) returns String
 		unstaged or
 		root or
 		unrecognized gives ""
-		spread(_) gives ""
 		absent(_) gives ""
 	end 'place'
 end 'stagedModule'
@@ -578,28 +570,16 @@ function directiveSkip(directive String, honours RunHonours) returns Option with
 		preempt or
 		env or
 		runs or
+		tier or
 		process gives Option.none
 		mmTrace or
 		asyncTrace gives Option.some(perAllocationTraceReason(Markdown.commentKey(directive)))
 		poisonFreed gives Option.some(emittedCodeReason(poisonFreedDirective))
-		tier gives tierSkip(tierPlaceOf(value))
 		stdin gives Option.some("a stdin line that feeds the program nothing, which ends only at the deadline: {value}") if value == stdinHoldValue else Option.none
 		network gives Option.none if honours.includesNetwork else Option.some("reaches a real external host (network: live), which a run includes only with {commandline.networkFlag}")
 		host gives hostSkip(value, honours: honours)
 	end 'directive'
 end 'directiveSkip'
-
-// tierSkip is why a case staged at a place is not run: a directory whose files go to several modules is no tier here.
-function tierSkip(place TierPlace) returns Option with String
-	return match place 'place'
-		spread(dir) gives Option.some("a directory of the library whose files go to several modules is no tier ({libraryTierPrefix}{dir})")
-		unstaged or
-		root gives Option.none
-		module(_) gives Option.none
-		absent(dir) gives panic("spec: the tier {libraryTierPrefix}{dir}, which the strict read refuses, reached a run")
-		unrecognized gives panic("spec: a tier the strict read refuses reached a run")
-	end 'place'
-end 'tierSkip'
 
 // hostSkip is why a case that names a capability of the host with value is not run, or nothing where the run holds it present.
 function hostSkip(value String, honours RunHonours) returns Option with String
@@ -1604,11 +1584,11 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	let cacheDir = specCacheDirectory(runScratch)
 	var host = SharedRuntime.none()
 	if corpus.target.name() != hostTarget().name() 'foreign'
-		host = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, home: corpus.home)
+		host = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), home: corpus.home)
 	end 'foreign'
 	let target = corpus.target.clone()
 	let sharesLibrary = options.sharesLibraryFor(jobs.count())
-	let shared = prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, keepsLowered: corpus.interprets, verifies: corpus.verifiesIr, tier: diag.CodeTier.lint, home: corpus.home)
+	let shared = prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, keepsLowered: corpus.interprets, verifies: corpus.verifiesIr, tier: diag.CodeTier.lint, staging: stagedModulesOf(jobs), home: corpus.home)
 	corpus.honours = probedHonours(compiling, jobs: jobs, shared: shared)
 	tally.honours = corpus.honours.clone()
 	return runJobs(shared, host: host, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.spec(tally))
@@ -1649,6 +1629,75 @@ function holdsSpecFile(paths ast.StringList, name String) returns bool
 	end 'paths'
 	return false
 end 'holdsSpecFile'
+
+// stagedModulesOf are the library modules that the spec tests of jobs are staged in, each once, in the order of the jobs, for
+// which the run's shared library is compiled again with the module's files of tests (SharedRuntime.staged).
+function stagedModulesOf(jobs Jobs) returns ast.StringList
+	var modules = ast.StringList.create(0)
+	for job in jobs 'jobs'
+		let module = match job 'job'
+			corpus(_) gives ""
+			spec(value) gives stagedModule(value.test)
+		end 'job'
+		if module != "" and not modules.contains(module) then modules.push(module)
+	end 'jobs'
+	return modules
+end 'stagedModulesOf'
+
+// loadStagedCases adds to p, the library's lint, a module for each case of home's spec files that stages it in a module of the
+// library (stagedModule) and that the runner compiles on target expecting no compile error, parsed. Each is compiled as the
+// runner compiles it, a file of that module, so that what it names counts as a use of that module's declarations; it is in no
+// tier the library's lint judges (LintScope), so it gets no finding of its own. Its module's path is below the module it is
+// staged in, as a file of that directory is.
+function loadStagedCases(mutates p ast.Project, home ast.Home, target ast.Target, mutates errs diag.ErrorList)
+	let dir = match consumes home.specs.clone() 'specs'
+		some(found) gives found
+		none gives ""
+	end 'specs'
+	if dir == "" then return
+	let first = p.modules.count()
+	var files = project.SourceFileList.create(0)
+	for specPath in specFiles(dir) 'files'
+		let text = readText(specPath)
+		let tests = match consumes parseSpec(text) 'parsed'
+			ok(found) gives found
+			malformed(_, _) gives SpecTests.create(0) // the spec step refuses the file, naming the line
+		end 'parsed'
+		for test in tests 'tests'
+			let module = stagedModule(test)
+			if module == "" or not test.hasSource or skipReasonFor(test, text: text, target: target, honours: gateHonours).isSome() or fenceText(test, text: text, base: compilerErrorFence, target: target).isSome() then continue 'tests'
+			let source = text.sliceBytes(test.sourceStart, endPos: test.sourceFinish)
+			let sections = splitSections(source)
+			let root = "{specPath}{stagedCaseSeparator}{test.name}"
+			var caseFiles = project.SourceFileList.create(0)
+			if sections.count() == 0 'single'
+				caseFiles.push(project.SourceFile.make(root.clone(), text: fragmentText(test, source: source)))
+			end 'single' else 'sections'
+				caseFiles = sectionFilesIn(root, sections: sections)
+			end 'sections'
+			var paths = ast.StringList.create(0)
+			for file in caseFiles 'paths'
+				paths.push(file.path.clone())
+				files.push(file.clone())
+			end 'paths'
+			let m = project.addFilesModule(p, paths: paths, modulePath: "{module}.{stagedCaseModule}{p.modules.count()}")
+			p.moduleAt(m).tier.stageInLibrary(module)
+			p.moduleAt(m).tier.addsUsesOnly = true
+		end 'tests'
+	end 'files'
+	project.parseModules(p, first: first, memory: project.SourceFiles.whole(files), errs: errs)
+end 'loadStagedCases'
+
+// stagedCaseSeparator joins a spec file's path and a case's name into the path of the case's source as the library's lint reads
+// it (loadStagedCases), and stagedCaseModule starts the name of the module it is.
+let stagedCaseSeparator = ": "
+
+let stagedCaseModule = "specCase"
+
+// fragmentText is the file that a case's one block of source makes, as the runner compiles it.
+function fragmentText(test SpecTest, source String) returns String
+	return "{fragmentHeader}{test.name}\n{source}\n"
+end 'fragmentText'
 
 // sharedLibraryFromTests is how many tests a run names from which it compiles the standard library once for all of them
 // (SharedRuntime): that compile takes about half a second, which a test that is compiled on it saves some fifteen milliseconds
@@ -2033,8 +2082,9 @@ function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, sourc
 	// that writes debug info, whose spans the library was not compiled with, and none whose IR is verified unless the library's
 	// was as it was compiled (SharedRuntime.verifiesIr), so that each of its functions is verified once for the run; one that
 	// the interpreter runs needs the library's IR as well (SharedRuntime.keepsLibraryFunctions). A runtime of a test's own tiers
-	// shares no library (StagedTiers.runtimeFrom).
-	let onLibrary = shared.sharesLibrary and not options.debugInfo and not options.debugStream and (shared.verifiesIr or not verifies) and (shared.keepsLibraryFunctions or not keepsLowered)
+	// shares no library (StagedTiers.runtimeFrom), and one staged in a library module that has files of tests shares the library
+	// compiled with them, which the run compiles once for that module (SharedRuntime.compilesOnLibrary).
+	let onLibrary = shared.sharesLibrary and not options.debugInfo and not options.debugStream and (shared.verifiesIr or not verifies) and (shared.keepsLibraryFunctions or not keepsLowered) and shared.compilesOnLibrary(options)
 	if onLibrary 'shared'
 		options.sharesLibrary = true
 	end 'shared' else 'cached'
@@ -2042,13 +2092,13 @@ function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, sourc
 	end 'cached'
 	var compiled as CompiledProgram
 	if sections.count() == 0 'single'
-		let fragment = "{fragmentHeader}{test.name}\n{source}\n"
+		let fragment = fragmentText(test, source: source)
 		compiled = compileSourceWith(shared, path: fragmentToken, text: fragment, output: exe, options: options, errs: errs)
 	end 'single' else 'project'
 		compiled = compileFilesWith(shared, path: projectRoot, files: project.SourceFiles.whole(sectionFiles(sections)), output: exe, options: options, errs: errs)
 	end 'project'
 	if not keepsLowered then return CompiledProgram.linkedOnly(exchange(compiled.generated, value: Generated.nothing()))
-	if options.sharesLibrary then return shared.withLibraryFunctions(compiled)
+	if options.sharesLibrary then return shared.withLibraryFunctions(compiled, options: options)
 	return compiled
 end 'compileOnRuntime'
 

@@ -158,9 +158,13 @@ function slow() returns Tally
 	return 1
 end 'slow'
 
+function release(consumes pending Pending)
+end 'release'
+
 function main() returns ExitCode
 	let held = Pending.of(async slow())
 	print("stored\n")
+	release(held)
 	return 0
 end 'main'
 ```

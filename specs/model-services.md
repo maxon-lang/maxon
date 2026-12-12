@@ -7924,12 +7924,14 @@ function main() returns ExitCode
 	var a = TkArray.create(0)
 	a.push(Tk.create(1))
 	let t = spawn SaT.create(0)
+	var last = 0 as Num
 	for e in a 'f1'
-		let ignored1 = e.n
+		last = e.n
 	end 'f1'
 	try t.take(a) otherwise ignore
 	t.handle.shutdown()
 	t.wait()
+	if last != 1 then return 1
 	return 0
 end 'main'
 ```

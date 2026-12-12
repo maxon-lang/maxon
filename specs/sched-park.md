@@ -349,7 +349,7 @@ end 'S'
 function startAndStopAService()
 	let s = spawn S.create()
 	let t = s.handle
-	s.handle.shutdown()
+	t.shutdown()
 	s.wait()
 end 'startAndStopAService'
 

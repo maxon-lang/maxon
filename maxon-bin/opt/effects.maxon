@@ -122,7 +122,7 @@ export typealias LoweredEffectsList = Array with LoweredEffects
 // (ir.CalledAt) named among the facts: an instance where the call names a generic function, one for each lowering of a generic
 // body that holds the call. witnessed is whether a lowering of it called through an interface value's table (ir.noteWitnessed),
 // which is an effect. Where no lowering of the module called at it, a call in a body the module does not lower, it is the
-// function the check resolved, whose facts judge it if it has any. start, the lines and alone are its statement's
+// function the check resolved, whose facts judge it if it has any. start, the lines, alone and acts are its site's
 // (ast.DiscardSite), and ops the record of each lowering of the statement the module made.
 export type DiscardFact
 	export var statement as ast.NodeID
@@ -137,17 +137,19 @@ export type DiscardFact
 	export var linesUntil as diag.U32
 	export var alone as bool
 	export var ops as LoweredEffectsList
+	export var acts as bool
 
 	static function of(site ast.DiscardSite, calls ir.CallRecord, consumes ops LoweredEffectsList, mutates refs EffectRefs) returns DiscardFact
+		let named = site.door != ast.DiscardDoor.boundValue
 		var callees = FuncRefs.create(0)
 		for at in calls.called 'called'
-			if at.node != site.call then continue 'called'
+			if not named or at.node != site.call then continue 'called'
 			let ref = refs.funcRef(at.callee)
 			if not callees.contains(ref) then callees.push(ref)
 		end 'called'
-		let witnessed = calls.witnessed.contains(site.call)
-		if callees.isEmpty() and not witnessed then callees.push(refs.funcRef(site.callee))
-		return DiscardFact{statement: site.statement, call: site.call, callees: callees, witnessed: witnessed, door: site.door, offset: site.offset, subject: site.subject.clone(), start: site.start, linesBegin: site.linesBegin, linesUntil: site.linesUntil, alone: site.alone, ops: ops}
+		let witnessed = named and calls.witnessed.contains(site.call)
+		if named and callees.isEmpty() and not witnessed then callees.push(refs.funcRef(site.callee))
+		return DiscardFact{statement: site.statement, call: site.call, callees: callees, witnessed: witnessed, door: site.door, offset: site.offset, subject: site.subject.clone(), start: site.start, linesBegin: site.linesBegin, linesUntil: site.linesUntil, alone: site.alone, ops: ops, acts: site.acts}
 	end 'of'
 end 'DiscardFact'
 
@@ -531,12 +533,6 @@ end 'Reach'
 
 typealias ReachList = Array with Reach
 
-// loadsThrough is whether x gives what is held in the memory that its operands address, or an address in a buffer that
-// they hold, rather than a value computed from them or an address into the same record.
-function loadsThrough(x ir.Instr) returns bool
-	return x.op == ir.Opcode.opLoadField or x.op == ir.Opcode.opLoadAt or x.op == ir.Opcode.opLoadByteAt or x.op == ir.Opcode.opLoadByte or x.op == ir.Opcode.opLoadWord or x.op == ir.Opcode.opVecLoad or x.op == ir.Opcode.opElemLoad or x.op == ir.Opcode.opElemAt or x.op == ir.Opcode.opElemAddr or x.op == ir.Opcode.opByteAt or x.op == ir.Opcode.opBuffer or x.op == ir.Opcode.opMoveAt
-end 'loadsThrough'
-
 typealias SlotStores = Array with Option with ir.Reg
 
 typealias Roots = Array with Option with Count
@@ -575,7 +571,8 @@ typealias ContentsList = Array with ReachLevels
 // register or an address into it, widens by the stored value one depth down (heldLevels). A store into a record the function
 // made or a call returned, through an address whose record no instruction is known to have made, widens stray at every
 // depth, which a load out of any such record gives too; a load through such an address gives what any record the function
-// made holds (anyHeld).
+// made holds (anyHeld). The record that a slot's address addresses is the slot: a load through it gives what the slot holds,
+// as a load of the slot gives what a store through it put there, which is how a callee's lent place reaches its parameter.
 type Reaches
 	var regs as ReachList
 	var slots as ReachList
@@ -694,8 +691,15 @@ type Reaches
 		let x = f.instrAt(k)
 		var grew = false
 		if ir.opEffectOf(x) == ir.OpEffect.place 'store'
-			grew = self.widenStored(ir.writtenPlace(x), by: heldLevels(self.readsLevels(f, x: x, reads: reads, deepest: MaxReachDepth)))
+			let stored = heldLevels(self.readsLevels(f, x: x, reads: reads, deepest: MaxReachDepth))
+			grew = self.widenStored(ir.writtenPlace(x), by: stored)
+			grew = self.widenAddressedSlot(f, place: ir.writtenPlace(x), by: levelAt(stored, depth: 1)) or grew
 		end 'store'
+		if x.op == ir.Opcode.opSlotAddr 'slotAddress'
+			var held = noLevels()
+			try held.set(0, value: self.slot(ir.slotAddrSlot(x))) otherwise panic("opt: no depth 0")
+			grew = self.widenStored(x.dst, by: heldLevels(held)) or grew
+		end 'slotAddress'
 		let area = (try areas.get(k) otherwise panic("opt: an instruction past the function's")).clone()
 		if area.isSome() 'area'
 			var held = self.given(f, k: k, x: x, reads: reads).levels()
@@ -725,7 +729,7 @@ type Reaches
 			if place < trackedCalls then return Reach.result(place)
 			return self.readsAt(f, x: x, reads: reads, depth: 0).deepened()
 		end 'call'
-		if loadsThrough(x) then return self.readsAt(f, x: x, reads: reads, depth: 1)
+		if ir.loadsThrough(x) then return self.readsAt(f, x: x, reads: reads, depth: 1)
 		if x.op == ir.Opcode.opCallRuntime and ir.givesFresh(ir.callRuntimeSymbol(x)) then return Reach.madeHere()
 		if x.op == ir.Opcode.opCallValue or x.op == ir.Opcode.opCallRuntime then return self.readsAt(f, x: x, reads: reads, depth: 0).deepened()
 		return self.readsAt(f, x: x, reads: reads, depth: 0)
@@ -737,6 +741,16 @@ type Reaches
 		try regs.set(ir.regIndex(r), value: wider) otherwise panic("opt: a register past the function's")
 		return true
 	end 'widenReg'
+
+	// widenAddressedSlot widens the slot whose address place is, where one is, by what a store through place puts in it, which a
+	// load of the slot gives.
+	function widenAddressedSlot(mutates self, f ir.IrFunction, place ir.Reg, by Reach) returns bool
+		let root = (try roots.get(ir.regIndex(place)) otherwise panic("opt: a register past the function's")).clone()
+		if not root.isSome() then return false
+		let made = f.instrAt(root.unwrap())
+		if made.op != ir.Opcode.opSlotAddr then return false
+		return self.widenSlot(ir.slotAddrSlot(made), by: by)
+	end 'widenAddressedSlot'
 
 	function widenSlot(mutates self, s Count, by Reach) returns bool
 		let wider = self.slot(s).union(by)

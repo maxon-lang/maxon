@@ -1,0 +1,34 @@
+let LintTestsApplicationCaseDirName = "cli-lint-with-tests-of-an-application-exempts-its-main"
+
+let LintTestsApplicationMain = "function main() returns ExitCode\n\treturn supportAnswer()\nend 'main'\n"
+
+let LintTestsApplicationSupport = "let SupportAnswer = 0\n\nfunction supportAnswer() returns ExitCode\n\treturn SupportAnswer\nend 'supportAnswer'\n"
+
+let LintTestsApplicationLeftover = "let SupportAnswer = 0\n\nfunction supportAnswer() returns ExitCode\n\treturn SupportAnswer\nend 'supportAnswer'\n\nfunction leftover() returns ExitCode\n\treturn 1\nend 'leftover'\n"
+
+let LintTestsApplicationUse = "let ExpectedSupportAnswer = 0\n\ntest 'the support answer is reached'\n\tExpect.equal(supportAnswer(), expected: ExpectedSupportAnswer)\nend 'the support answer is reached'\n"
+
+let LintTestsApplicationFinding = "error E3219: app/support.maxon:7:10: unused function: 'leftover' is not exported and nothing live in its directory names it; delete it\n"
+
+test 'lint --tests of an application with tests exempts its main as the entry, as maxon test passes it'
+	let root = harness.freshOutsideCheckoutDir(LintTestsApplicationCaseDirName)
+	let clean = harness.stagingDir("{root.join("clean")}")
+	let cleanFiles = [harness.TreeFile.make("app/main.maxon", content: LintTestsApplicationMain), harness.TreeFile.make("app/support.maxon", content: LintTestsApplicationSupport), harness.TreeFile.make("app/use.maxtest", content: LintTestsApplicationUse)]
+	harness.stageTree(clean, files: cleanFiles)
+	harness.expectRun(harness.spawnCompiler(["lint", "app"], staged: clean), staged: clean, exitCode: 0, stdout: "Linted app\n", stderr: "", tree: cleanFiles, what: "`maxon lint app` of a clean application with tests")
+	harness.expectRun(harness.spawnCompiler(["lint", "--tests", "app"], staged: clean), staged: clean, exitCode: 0, stdout: "Linted app\n", stderr: "", tree: cleanFiles, what: "`maxon lint --tests app` of a clean application with tests")
+	requireApplicationTestedClean(clean)
+	let unused = harness.stagingDir("{root.join("unused")}")
+	let unusedFiles = [harness.TreeFile.make("app/main.maxon", content: LintTestsApplicationMain), harness.TreeFile.make("app/support.maxon", content: LintTestsApplicationLeftover), harness.TreeFile.make("app/use.maxtest", content: LintTestsApplicationUse)]
+	harness.stageTree(unused, files: unusedFiles)
+	harness.expectRun(harness.spawnCompiler(["lint", "--tests", "app"], staged: unused), staged: unused, exitCode: 1, stdout: "", stderr: LintTestsApplicationFinding, tree: unusedFiles, what: "`maxon lint --tests app` of an application with tests and a function nothing names")
+	requireApplicationTestedClean(unused)
+	harness.discardStagedDir(root)
+end 'lint --tests of an application with tests exempts its main as the entry, as maxon test passes it'
+
+// requireApplicationTestedClean holds `maxon test app` to passing, so that the lint's verdicts are no artefact of a program
+// that fails anyway: the lint rules stay out of `maxon test`.
+function requireApplicationTestedClean(staged FilePath)
+	let tested = harness.spawnCompiler(["test", "app"], staged: staged)
+	if not tested.succeeded() then panic("`maxon test app` of an application with tests failed, so it is no control: {tested.stdout}{tested.stderr}")
+end 'requireApplicationTestedClean'

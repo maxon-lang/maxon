@@ -3811,10 +3811,12 @@ function main() returns ExitCode
 	var a = BoxArray.create(0)
 	a.push(Box.create(1))
 	let r = Resp.create(0)
+	var ran = false
 	for _ in a 'f1'
-		let ignored1 = 0 as Num
+		ran = true
 	end 'f1'
 	r.fin(1)
+	if not ran then return 1
 	return 0
 end 'main'
 ```
@@ -4138,9 +4140,11 @@ function ckr(consumes r Resp) returns Num
 end 'ckr'
 
 function main() returns ExitCode
+	var ran = false
 	while ckr(Resp.create(0)) != 0 'w1'
-		let ignored1 = 0 as Num
+		ran = true
 	end 'w1'
+	if ran then return 1
 	return 0
 end 'main'
 ```

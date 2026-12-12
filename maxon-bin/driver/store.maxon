@@ -25,23 +25,25 @@ end 'KeptTask'
 typealias KeptStages = Array with KeptTask
 
 // KeptChecks are what the tasks of a compile found, by module, the order part of each module whose check ran whole
-// (OrderParts) and the effect facts of each module (everyModuleEffects): what a later compile that keeps a module gives in
-// place of its tasks, holds its order part to, and judges the discards of the program by. A module is kept only while none
+// (OrderParts) and the effect facts and the references of each module (everyModuleEffects, everyModuleReferences): what a later
+// compile that keeps a module gives in place of its tasks, holds its order part to, and judges the discards and the unused
+// declarations of the program by. A module is kept only while none
 // of the modules it reaches changed, so its facts, which name the functions it calls in them, still hold.
 type KeptChecks
 	var tasks as Array with KeptStages
 	var orderParts as OrderParts
 	var effects as opt.ModuleEffectsList
+	var references as check.ModuleReferencesList
 
 	static function none() returns KeptChecks
 		var tasks as Array with KeptStages
 		tasks = Array.create(0)
-		return KeptChecks{tasks: tasks, orderParts: OrderParts.create(0), effects: opt.ModuleEffectsList.create(0)}
+		return KeptChecks{tasks: tasks, orderParts: OrderParts.create(0), effects: opt.ModuleEffectsList.create(0), references: check.ModuleReferencesList.create(0)}
 	end 'none'
 
 	// of is what the tasks of graph found, as states and errors hold them by task, of a project of the count modules, with the
 	// order parts the order decided.
-	static function of(graph TaskGraph, states TaskStates, errors ErrorLists, modules Count, consumes orderParts OrderParts, consumes effects opt.ModuleEffectsList) returns KeptChecks
+	static function of(graph TaskGraph, states TaskStates, errors ErrorLists, modules Count, consumes orderParts OrderParts, consumes effects opt.ModuleEffectsList, consumes references check.ModuleReferencesList) returns KeptChecks
 		var tasks as Array with KeptStages
 		tasks = Array.create(0)
 		for _ in 0 upto modules 'modules'
@@ -59,7 +61,7 @@ type KeptChecks
 			end 'first'
 			try tasks.get(m).set(stage.ordinal, value: KeptTask.make(states.get(t), errors: (try errors.get(t) otherwise panic("errors: index out of range")).clone())) otherwise panic("driver: a stage past the stages")
 		end 'tasks'
-		return KeptChecks{tasks: tasks, orderParts: orderParts, effects: effects}
+		return KeptChecks{tasks: tasks, orderParts: orderParts, effects: effects, references: references}
 	end 'of'
 
 	// holds is whether the tasks of module m are kept.
@@ -84,6 +86,11 @@ type KeptChecks
 		return share(try effects.get(m) otherwise panic("driver: module {m} is past the effect facts kept"))
 	end 'factsOf'
 
+	// referencesOf are the references of module m as the check that kept it last made them.
+	function referencesOf(m Count) returns frozen with check.ModuleReferences
+		return share(try references.get(m) otherwise panic("driver: module {m} is past the references kept"))
+	end 'referencesOf'
+
 	function orderPartOf(m Count) returns table.Digest
 		if not ran(m) then panic("driver: module {m} is kept, and its check did not run whole")
 		return (try orderParts.get(m) otherwise panic("driver: module {m} is past the order parts")).clone()
@@ -95,18 +102,22 @@ type KeptChecks
 		held = Array.create(0)
 		var parts = OrderParts.create(0)
 		var facts = opt.ModuleEffectsList.create(0)
+		var refs = check.ModuleReferencesList.create(0)
 		for (m, keeps) in kept.enumerated() 'modules'
 			if keeps 'kept'
 				held.push((try tasks.get(m as Count) otherwise panic("driver: a kept module with no tasks")).clone())
 				parts.push(orderPartOf(m as Count))
 				facts.push(factsOf(m as Count))
+				refs.push(referencesOf(m as Count))
 			end 'kept' else 'compiled'
 				held.push(KeptStages.create(0))
 				parts.push(table.Digest.none())
-				facts.push(freeze(opt.ModuleEffects.empty(try m as diag.ModuleID otherwise panic("driver: a module past the handles"))))
+				let id = try m as diag.ModuleID otherwise panic("driver: a module past the handles")
+				facts.push(freeze(opt.ModuleEffects.empty(id)))
+				refs.push(freeze(check.ModuleReferences.empty(id)))
 			end 'compiled'
 		end 'modules'
-		return KeptChecks{tasks: held, orderParts: parts, effects: facts}
+		return KeptChecks{tasks: held, orderParts: parts, effects: facts, references: refs}
 	end 'keeping'
 end 'KeptChecks'
 

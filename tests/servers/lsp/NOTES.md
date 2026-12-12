@@ -12,11 +12,6 @@ cases below that name it).
 
 - `completion-offers-no-raw-surface-field-to-a-scriptlib-reader`: a scriptlib package is refused (E3182, #423).
 - `diagnostics-a-script-calling-a-scriptlib-package-publishes-nothing`: a scriptlib package is refused (E3182, #423).
-- `diagnostics-project-an-unused-variable-behind-a-sibling-call-is-reported`: the lint rules are not checked (#414).
-- `quick-fix-an-unused-declaration-is-deleted-with-its-comment-by-its-quick-fix`: the lint rules are not checked (#414).
-- `quick-fix-an-unused-export-is-fixed-from-the-project-check`: the lint rules are not checked (#414).
-- `quick-fix-an-unused-local-bound-to-a-literal-is-deleted-by-its-quick-fix`: the lint rules are not checked (#414).
-- `quick-fix-fix-all-in-this-file-applies-every-quick-fix-of-the-document`: every fix it applies is a lint finding (#414).
 - `quick-fix-an-unneeded-cast-and-a-var-never-reassigned-have-quick-fixes`: the style rules E3010 and E3077 are not checked.
 - `diagnostics-project-an-extension-edited-to-stop-storing-a-binding-clears-the-conformer-in-another-file`: no diagnostic refuses an extension that stores an associated type.
 - `diagnostics-project-an-extension-edited-to-store-a-binding-reports-at-the-conformer-in-another-file`: no diagnostic refuses an extension that stores an associated type.

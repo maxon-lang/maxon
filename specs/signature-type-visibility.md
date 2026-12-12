@@ -1053,7 +1053,6 @@ end 'main'
 ```
 
 <!-- test: error.a-reached-unmarked-demand-does-not-excuse-an-export -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ⚠ **A REACHED DEMAND EXCUSES ONLY THE TIER IT ASKS FOR.** `hold` is unmarked and `pkg/sub/user.maxon`
 reaches it, so the demand on `Item` is reached — but what an unmarked function needs is an unmarked type.
 `Item` is `export`, nothing outside `pkg/` names it, and E3092 is the verdict the audit gives without the
@@ -1072,14 +1071,18 @@ function hold(it Item) returns ExitCode
 	return it.n
 end 'hold'
 
-// --- file: pkg/sub/user.maxon
-export function entry() returns ExitCode
+public function run() returns ExitCode
 	return hold(Item.create(7))
+end 'run'
+
+// --- file: pkg/sub/user.maxon
+public function entry() returns ExitCode
+	return pkg.run()
 end 'entry'
 
 // --- file: main.maxon
 function main() returns ExitCode
-	return entry()
+	return pkg.sub.entry()
 end 'main'
 ```
 ```maxoncstderr

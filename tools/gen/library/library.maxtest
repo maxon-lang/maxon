@@ -7,22 +7,6 @@ function listingProblem(text String) returns String
 	panic("the listing was accepted, where a test expects a refusal")
 end 'listingProblem'
 
-test 'a directory whose files go to one module is its module, one whose files go to several is spread, and any other is absent'
-	let text = "helpers/tls/A.maxon net/tls\nhelpers/tls/B.maxon net/tls graduated\nhelpers/crypto/C.maxon _helpers\nhelpers/crypto/D.maxon crypto/d D2.maxon\nRoot.maxon core\nOther.maxon math\n\n"
-	let got = try generate(text) otherwise panic("a good listing was refused")
-	if not got.contains("if dir == \"helpers/tls\" 'helperstls'\n\t\treturn LibraryDirectory.module(\"net/tls\")") then panic("helpers/tls is not its module: {got}")
-	if not got.contains("if dir == \"helpers/crypto\" 'helperscrypto'\n\t\treturn LibraryDirectory.spread") then panic("helpers/crypto, split over two modules, is not spread: {got}")
-	if got.contains("dir == \".\"") then panic("the root, whose tier is the library's own, is in the table: {got}")
-	if not got.contains("\treturn LibraryDirectory.absent\nend 'libraryDirectory'") then panic("a directory the listing does not have is not absent: {got}")
-end 'a directory whose files go to one module is its module, one whose files go to several is spread, and any other is absent'
-
-test 'the directories are in sorted order'
-	let got = try generate("b/B.maxon m2\na/A.maxon m1\n") otherwise panic("a good listing was refused")
-	let a = try got.findFirst("\"a\"") otherwise panic("a is missing: {got}")
-	let b = try got.findFirst("\"b\"") otherwise panic("b is missing: {got}")
-	if a.bytePos() > b.bytePos() then panic("b comes before a: {got}")
-end 'the directories are in sorted order'
-
 test 'a line that says no file and module is refused'
 	if not listingProblem("A.maxon\n").contains("names no module") then panic("a line of one word was taken")
 	if not listingProblem("A.maxon .\n").contains("library's root") then panic("a file of the root was taken")
@@ -31,3 +15,14 @@ test 'a line that says no file and module is refused'
 		panic("a renamed graduated file was refused: {error.text()}")
 	end 'refused'
 end 'a line that says no file and module is refused'
+
+test 'each listed module is in the table once, in sorted order, and no directory of maxon is'
+	let got = try generate("helpers/tls/A.maxon net/tls\nB.maxon crypto/aes\nhelpers/tls/C.maxon net/tls\nD.maxon math\n\n") otherwise panic("a good listing was refused")
+	if not got.contains("\tif dir == \"crypto/aes\" then return true\n") then panic("crypto/aes is no module: {got}")
+	if got.contains("helpers/tls") then panic("a directory of maxon's library is a module: {got}")
+	let tls = try got.findFirst("\"net/tls\"") otherwise panic("net/tls is missing: {got}")
+	if (try got.findLast("\"net/tls\"") otherwise panic("net/tls is missing: {got}")).bytePos() != tls.bytePos() then panic("net/tls is in the table twice: {got}")
+	let aes = try got.findFirst("\"crypto/aes\"") otherwise panic("crypto/aes is missing: {got}")
+	let math = try got.findFirst("\"math\"") otherwise panic("math is missing: {got}")
+	if aes.bytePos() > math.bytePos() or math.bytePos() > tls.bytePos() then panic("the modules are not in sorted order: {got}")
+end 'each listed module is in the table once, in sorted order, and no directory of maxon is'

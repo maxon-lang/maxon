@@ -1,5 +1,5 @@
 public interface TlsPeerAuthenticator requires service
-	function verifyChain(mutates self, leaf ByteArray, intermediates ByteArrays, host x509.X509VerifyHost) throws TlsHandshakeError
+	function verifyChain(mutates self, leaf x509.Certificate, intermediates TlsCertificateList, host x509.X509VerifyHost) throws TlsHandshakeError
 	function verifySignature(scheme TlsSignatureScheme, key x509.X509PublicKey, message ByteArray, signature ByteArray) throws TlsHandshakeError
 	function authenticates() returns bool
 end 'TlsPeerAuthenticator'
@@ -72,7 +72,7 @@ public type TlsX509Peer implements TlsPeerAuthenticator
 		return Self{anchors: x509.X509RootPool.create(ByteArrays.create(0)), now: time, purpose: purpose, refusal: TlsPeerRefusal.none, source: TlsAnchorSource.platform, platformTime: time, platformUnavailable: false}
 	end 'overPlatform'
 
-	function verifyChain(mutates self, leaf ByteArray, intermediates ByteArrays, host x509.X509VerifyHost) throws TlsHandshakeError
+	function verifyChain(mutates self, leaf x509.Certificate, intermediates TlsCertificateList, host x509.X509VerifyHost) throws TlsHandshakeError
 		if source == TlsAnchorSource.platform 'platform'
 			try tlsPlatformVerify(leaf, intermediates: intermediates, host: host, time: platformTime, purpose: purpose) otherwise (outcome) 'refusedByPlatform'
 				refusal = tlsPlatformRefusal(outcome)
@@ -81,23 +81,25 @@ public type TlsX509Peer implements TlsPeerAuthenticator
 			end 'refusedByPlatform'
 			return
 		end 'platform'
+		let leafDer = leaf.raw.clone()
+		let intermediateDers = tlsRawCertificates(intermediates)
 		if source == TlsAnchorSource.systemRoots 'system'
 			// The roots that a certificate of the chain names, as its issuer or as its subject, are the pool of this chain
 			// alone; none at all is an unknown authority.
-			var chain = ByteArrays from [leaf.clone()]
-			chain.append(intermediates.clone())
+			var chain = ByteArrays from [leafDer.clone()]
+			chain.append(intermediateDers.clone())
 			let candidates = tlsSystemCandidates(chain)
 			if candidates.isEmpty() 'unknown'
 				refusal = TlsPeerRefusal.refused(x509error.X509VerifyError.unknownAuthority)
 				throw tlsVerifyFailure(x509error.X509VerifyError.unknownAuthority)
 			end 'unknown'
-			_ = try x509.X509.verifyUnder(leaf, intermediates: intermediates, anchors: x509.X509RootPool.create(candidates), host: host, now: now, purpose: purpose) otherwise (failure) 'refusedBySystem'
+			_ = try x509.X509.verifyUnder(leafDer, intermediates: intermediateDers, anchors: x509.X509RootPool.create(candidates), host: host, now: now, purpose: purpose) otherwise (failure) 'refusedBySystem'
 				refusal = TlsPeerRefusal.refused(failure)
 				throw tlsVerifyFailure(failure)
 			end 'refusedBySystem'
 			return
 		end 'system'
-		_ = try x509.X509.verifyUnder(leaf, intermediates: intermediates, anchors: anchors, host: host, now: now, purpose: purpose) otherwise (failure) 'refused'
+		_ = try x509.X509.verifyUnder(leafDer, intermediates: intermediateDers, anchors: anchors, host: host, now: now, purpose: purpose) otherwise (failure) 'refused'
 			refusal = TlsPeerRefusal.refused(failure)
 			throw tlsVerifyFailure(failure)
 		end 'refused'
@@ -120,6 +122,14 @@ public function tlsCertificates(installed RootCertificates) returns ByteArrays
 	return certificates
 end 'tlsCertificates'
 
+function tlsRawCertificates(certificates TlsCertificateList) returns ByteArrays
+	var ders = ByteArrays.create(0)
+	for certificate in certificates 'eachCertificate'
+		ders.push(certificate.raw.clone())
+	end 'eachCertificate'
+	return ders
+end 'tlsRawCertificates'
+
 function tlsVerifyCertificateVerify(session TlsSession, peer TlsPeerAuthenticator, signer TlsRole, key x509.X509PublicKey, offered TlsSignatureSchemeCodeArray, code TlsSignatureSchemeCode, signature ByteArray) throws TlsHandshakeError
 	let suite = try session.negotiatedSuite()
 	let scheme = try tlsRequireOfferedScheme(code, offered: offered, algorithm: key.algorithm, protocol: TlsProtocol.tls13)
@@ -127,13 +137,22 @@ function tlsVerifyCertificateVerify(session TlsSession, peer TlsPeerAuthenticato
 	try peer.verifySignature(scheme, key: key, message: content, signature: signature)
 end 'tlsVerifyCertificateVerify'
 
+// tlsAuthenticateChain parses every certificate the peer sent, here and only here, as Go's handshake does before it verifies
+// them: one that does not parse is told bad_certificate (or unsupported_certificate), whatever the trust source.
 function tlsAuthenticateChain(chain ByteArrays, host x509.X509VerifyHost, mutates peer TlsPeerAuthenticator, mutates session TlsSession) returns x509.Certificate throws TlsHandshakeError
-	let leafDer = try chain.first() otherwise throw TlsHandshakeError.decodeError
-	let leaf = try x509.X509.parse(leafDer) otherwise (failure) 'unparsed'
-		throw tlsParseFailure(failure)
-	end 'unparsed'
-	let intermediates = try chain.slice(1, endIndex: chain.count()).toArray() otherwise panic("tlsAuthenticateChain: a chain with a leaf has an intermediate range")
-	try peer.verifyChain(leafDer, intermediates: intermediates, host: host)
+	var certificates = TlsCertificateList.create(0)
+	for der in chain 'eachCertificate'
+		let certificate = try x509.X509.parse(der) otherwise (failure) 'unparsed'
+			throw tlsParseFailure(failure)
+		end 'unparsed'
+		certificates.push(certificate)
+	end 'eachCertificate'
+	let leaf = (try certificates.first() otherwise throw TlsHandshakeError.decodeError).clone()
+	var intermediates = TlsCertificateList.create(0)
+	for index in 1 upto certificates.count() 'eachIntermediate'
+		intermediates.push(certificates.get(index).clone())
+	end 'eachIntermediate'
+	try peer.verifyChain(leaf, intermediates: intermediates, host: host)
 	session.peerChain = chain.clone()
 	return leaf
 end 'tlsAuthenticateChain'

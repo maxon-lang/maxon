@@ -202,6 +202,12 @@ export function derivedFrom(x Instr) returns Reg
 	return noReg
 end 'derivedFrom'
 
+// loadsThrough is whether x gives what is held in the memory that its operands address, or an address in a buffer that
+// they hold, rather than a value computed from them or an address into the same record.
+export function loadsThrough(x Instr) returns bool
+	return x.op == Opcode.opLoadField or x.op == Opcode.opLoadAt or x.op == Opcode.opLoadByteAt or x.op == Opcode.opLoadByte or x.op == Opcode.opLoadWord or x.op == Opcode.opVecLoad or x.op == Opcode.opElemLoad or x.op == Opcode.opElemAt or x.op == Opcode.opElemAddr or x.op == Opcode.opByteAt or x.op == Opcode.opBuffer or x.op == Opcode.opMoveAt
+end 'loadsThrough'
+
 // LoweredOps is what the lowering of one call of a built-in, or of one statement that takes none of a call's result
 // (ast.DiscardSite), emitted, recorded in a compile that checks the lint tier, which judges a discarded result of a built-in,
 // and whether such a statement may be deleted, by this: whether any instruction of it has an effect, whether one may stop the
@@ -258,19 +264,37 @@ export type CallRecord
 	export var statements as LoweredOpsList
 	export var called as CalledAts
 	export var witnessed as ast.NodeIDList
-	export var numbers as NumberRegsList
+	var numbers as NumberRegsList
+	// numbered are the places among numbers of each function declaration's entries, by its FuncID, which a module of tens of
+	// thousands of functions asks for one at a time.
+	var numbered as table.IntMap with NumberPlaces
 
 	export static function new() returns CallRecord
-		return CallRecord{builtins: LoweredOpsList.create(0), statements: LoweredOpsList.create(0), called: CalledAts.create(0), witnessed: ast.NodeIDList.create(0), numbers: NumberRegsList.create(0)}
+		return CallRecord{builtins: LoweredOpsList.create(0), statements: LoweredOpsList.create(0), called: CalledAts.create(0), witnessed: ast.NodeIDList.create(0), numbers: NumberRegsList.create(0), numbered: table.IntMap.new()}
 	end 'new'
+
+	// addNumbers adds entry to numbers.
+	export function addNumbers(mutates self, consumes entry NumberRegs)
+		let key = entry.decl as Count
+		var places = match consumes numbered.remove(key) 'places'
+			some(held) gives held
+			none gives NumberPlaces.create(0)
+		end 'places'
+		places.push(numbers.count())
+		numbered.insert(key, value: places)
+		numbers.push(entry)
+	end 'addNumbers'
 
 	// numbersOf are the registers of f that hold a number: those that every lowering of a function of f's declaration and name
 	// recorded, as two bodies may share both, and none where no lowering recorded f.
 	export function numbersOf(f IrFunction) returns RegList
 		var found = RegList.create(0)
 		var seen = false
-		for entry in numbers 'entries'
-			if entry.decl != f.decl or entry.name != f.name then continue 'entries'
+		let places = numbered.copied(f.decl as Count)
+		if not places.isSome() then return found
+		for at in places.unwrap() 'entries'
+			let entry = try numbers.get(at) otherwise panic("ir: a number's entry past the entries")
+			if entry.name != f.name then continue 'entries'
 			if seen 'again'
 				var kept = RegList.create(0)
 				for r in found 'found'
@@ -285,6 +309,9 @@ export type CallRecord
 		return found
 	end 'numbersOf'
 end 'CallRecord'
+
+// NumberPlaces are places among a CallRecord's numbers.
+typealias NumberPlaces = Array with Count
 
 // recordsOwn is whether the lowering records what it emits at a node (CallRecord): where the module's lowering records its
 // calls (InstanceSet.recordsCalls) and the body it lowers is of the module that ms holds. A generic body of another module that
@@ -316,7 +343,7 @@ end 'noteNumber'
 // recordNumbers records in instances, where the module's lowering records its calls, numbers, the registers of f that its
 // lowering noted hold a number.
 function recordNumbers(mutates instances InstanceSet, consumes numbers RegList, f IrFunction)
-	if instances.recordsCalls then instances.calls.numbers.push(NumberRegs.make(f.decl, name: f.name.clone(), regs: numbers))
+	if instances.recordsCalls then instances.calls.addNumbers(NumberRegs.make(f.decl, name: f.name.clone(), regs: numbers))
 end 'recordNumbers'
 
 // holdsNumber is whether a value of a type of the kind k is a number, a truth value or a case of an enum: words that are no
@@ -408,11 +435,11 @@ end 'loweredStatement'
 // function or stops the program, which fails.
 function loweredSince(l Lowerer, node ast.NodeID, mark EmitMark) returns LoweredOps
 	var record = LoweredOps.make(node)
-	var own = RegList.create(0)
+	var own = Owned.new()
 	for k in mark.instrs upto l.b.instrs.count() 'emitted'
 		let x = l.b.instrs.get(k).clone()
 		noteEmitted(record, f: l.b.f, x: x, own: own, slots: mark.slots)
-		if x.dst != noReg and givesOwn(l.b.f, x: x, own: own) then own.push(x.dst)
+		own.note(l.b.f, x: x, slots: mark.slots)
 	end 'emitted'
 	if leavesBlock(l.b, block: mark.cur) then record.fails = true
 	for k in mark.blocks upto l.b.terms.count() 'blocks'
@@ -434,46 +461,115 @@ function leavesBlock(b Builder, block BlockID) returns bool
 	end 'kind'
 end 'leavesBlock'
 
-// noteEmitted adds to record what x, an instruction emitted in f, does; own are the registers that hold what the emitted code
-// made itself, and slots how many slots f had before it.
-function noteEmitted(mutates record LoweredOps, f IrFunction, x Instr, own RegList, slots Count)
+// noteEmitted adds to record what x, an instruction emitted in f, does; own holds what the emitted code made itself, and slots
+// is how many slots f had before it.
+function noteEmitted(mutates record LoweredOps, f IrFunction, x Instr, own Owned, slots Count)
 	let effect = opEffectOf(x)
 	if instrCanFail(x) or effect == OpEffect.aborts then record.fails = true
 	if effect == OpEffect.call then record.callees.push(callCallee(f, x: x))
 	if effect == OpEffect.drop then record.drops.push(droppedType(f, x: x))
 	if effect == OpEffect.copy then record.copies.push(copyTy(f, x: x))
 	let writesPlace = effect == OpEffect.place or x.op == Opcode.opDropAt
-	if writesPlace and not own.contains(writtenPlace(x)) then record.effect = true
-	if effect == OpEffect.operands and not allOwn(writtenArgs(f, x: x), own: own) then record.effect = true
+	if writesPlace and not own.has(writtenPlace(x)) then record.effect = true
+	if effect == OpEffect.operands and not own.hasAll(writtenArgs(f, x: x), except: noReg) then record.effect = true
 	if effect == OpEffect.slot and instrNamesSlot(x) and instrSlot(x) < slots then record.effect = true
 	if effect == OpEffect.callValue or effect == OpEffect.effect then record.effect = true
 end 'noteEmitted'
 
-// givesOwn is whether x, an instruction of a built-in's lowering in f, gives what only the lowering holds, own being the
-// registers that do: what it made, a constant, an address into or a load out of what it made, or a value that an
-// instruction with no effect computes from such registers alone.
-function givesOwn(f IrFunction, x Instr, own RegList) returns bool
-	if makesOwn(x) or x.op == Opcode.opConst then return true
-	if derivedFrom(x) != noReg and own.contains(derivedFrom(x)) then return true
-	if opEffectOf(x) != OpEffect.none then return false
-	var reads = RegList.create(0)
-	instrReads(f, x: x, out: reads)
-	return not reads.isEmpty() and readsOnly(f, x: x, own: own)
-end 'givesOwn'
+// Owned are the registers that hold what a built-in's lowering made itself, each with the one that made the record it
+// addresses or was computed from (its root): what the lowering made, a constant, an address into or a load out of what it
+// made, or a value that an instruction with no effect computes from such registers alone. A store of a value the lowering did
+// not make into its own record or slot makes what a load out of that record gives the lowering's no more (foreign): the
+// address of a lent place that a slot of the lowering holds is one, and a write through it writes the lender's.
+type Owned
+	var regs as RegList
+	var roots as RegList
+	var foreign as RegList
+	var slotAddrs as RegList
+	var addressedSlots as Array with Count
+	var foreignSlots as Array with Count
 
-// readsOnly is whether every register x, an instruction of f, reads is one of own.
-function readsOnly(f IrFunction, x Instr, own RegList) returns bool
-	var reads = RegList.create(0)
-	instrReads(f, x: x, out: reads)
-	return allOwn(reads, own: own)
-end 'readsOnly'
+	static function new() returns Owned
+		return Owned{regs: RegList.create(0), roots: RegList.create(0), foreign: RegList.create(0), slotAddrs: RegList.create(0), addressedSlots: Array.create(0), foreignSlots: Array.create(0)}
+	end 'new'
 
-function allOwn(regs RegList, own RegList) returns bool
-	for r in regs 'regs'
-		if not own.contains(r) then return false
-	end 'regs'
-	return true
-end 'allOwn'
+	function has(r Reg) returns bool
+		return regs.contains(r)
+	end 'has'
+
+	// hasAll is whether every one of rs but except is the lowering's.
+	function hasAll(rs RegList, except Reg) returns bool
+		for r in rs 'regs'
+			if r != except and not regs.contains(r) then return false
+		end 'regs'
+		return true
+	end 'hasAll'
+
+	function rootOf(r Reg) returns Reg
+		for (i, held) in regs.enumerated() 'regs'
+			if held == r then return try roots.get(i) otherwise panic("ir: an owned register past its roots")
+		end 'regs'
+		panic("ir: the root of a register the lowering does not own")
+	end 'rootOf'
+
+	// note takes in x, the next instruction the lowering emitted in f, which had slots slots before it: what it stores and what it
+	// gives.
+	function note(mutates self, f IrFunction, x Instr, slots Count)
+		var reads = RegList.create(0)
+		instrReads(f, x: x, out: reads)
+		let effect = opEffectOf(x)
+		if effect == OpEffect.place and self.has(writtenPlace(x)) and not self.hasAll(reads, except: writtenPlace(x)) then self.taint(self.rootOf(writtenPlace(x)))
+		if effect == OpEffect.operands and self.hasAll(writtenArgs(f, x: x), except: noReg) and not self.hasAll(reads, except: noReg) 'operands'
+			for r in writtenArgs(f, x: x) 'written'
+				self.taint(self.rootOf(r))
+			end 'written'
+		end 'operands'
+		if x.op == Opcode.opStoreSlot and storeSlotSlot(x) >= slots and not self.has(storeSlotSrc(x)) then self.taintSlot(storeSlotSlot(x))
+		if x.dst == noReg then return
+		match consumes self.rootGiven(x, reads: reads) 'given'
+			some(root) then self.add(x, root: root)
+			none then return
+		end 'given'
+	end 'note'
+
+	// rootGiven is the root of what x, which reads reads, gives where the lowering owns it (Owned), or none.
+	function rootGiven(x Instr, reads RegList) returns Option with Reg
+		if makesOwn(x) or x.op == Opcode.opConst then return Option.some(x.dst)
+		let from = derivedFrom(x)
+		if from != noReg and self.has(from) 'derived'
+			let root = self.rootOf(from)
+			if loadsThrough(x) and foreign.contains(root) then return Option.none
+			return Option.some(root)
+		end 'derived'
+		if opEffectOf(x) != OpEffect.none or reads.isEmpty() or not self.hasAll(reads, except: noReg) then return Option.none
+		return Option.some(self.rootOf(reads.get(0)))
+	end 'rootGiven'
+
+	function add(mutates self, x Instr, root Reg)
+		regs.push(x.dst)
+		roots.push(root)
+		if x.op != Opcode.opSlotAddr then return
+		slotAddrs.push(x.dst)
+		addressedSlots.push(slotAddrSlot(x))
+		if foreignSlots.contains(slotAddrSlot(x)) then self.taint(x.dst)
+	end 'add'
+
+	function taint(mutates self, root Reg)
+		if not foreign.contains(root) then foreign.push(root)
+	end 'taint'
+
+	// taintSlot marks the slot of the lowering's that a store gave a value it does not own, and the address of it it took.
+	function taintSlot(mutates self, slot Count)
+		if not foreignSlots.contains(slot) then foreignSlots.push(slot)
+		var addresses = RegList.create(0)
+		for (i, addressed) in addressedSlots.enumerated() 'addressed'
+			if addressed == slot then addresses.push(try slotAddrs.get(i) otherwise panic("ir: a slot's address past the addresses"))
+		end 'addressed'
+		for address in addresses 'addresses'
+			self.taint(address)
+		end 'addresses'
+	end 'taintSlot'
+end 'Owned'
 
 // writtenArgs are the arguments of x, a call of a runtime entry that writes its operands (OpEffect.operands), whose reach it
 // writes: its first alone where its entry says so (RtEffects.first), and else every one.

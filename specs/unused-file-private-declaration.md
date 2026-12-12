@@ -28,7 +28,6 @@ included, are not part of it either.
 ## Tests
 
 <!-- test: error.unused-function -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 function unusedHelper() returns ExitCode
 	return 3
@@ -43,7 +42,6 @@ error E3219: specs/unused-file-private-declaration/error.unused-function.maxon:2
 ```
 
 <!-- test: error.unused-constant -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 let UnusedLimit = 7
 
@@ -56,7 +54,6 @@ error E3219: specs/unused-file-private-declaration/error.unused-constant.maxon:2
 ```
 
 <!-- test: error.unused-type -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 typealias Coord = int(0 to 100)
 
@@ -73,7 +70,6 @@ error E3219: specs/unused-file-private-declaration/error.unused-type.maxon:4:6: 
 ```
 
 <!-- test: error.unused-enum -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 enum UnusedShade
 	light
@@ -89,7 +85,6 @@ error E3219: specs/unused-file-private-declaration/error.unused-enum.maxon:2:6: 
 ```
 
 <!-- test: error.unused-union -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 union UnusedOutcome
 	success
@@ -105,7 +100,6 @@ error E3219: specs/unused-file-private-declaration/error.unused-union.maxon:2:7:
 ```
 
 <!-- test: error.a-function-that-only-names-itself-is-unused -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 function spin() returns ExitCode
 	return spin()
@@ -120,12 +114,11 @@ error E3219: specs/unused-file-private-declaration/error.a-function-that-only-na
 ```
 
 <!-- test: error.declarations-that-only-name-each-other-are-all-unused -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 let UnusedLimit = 7
 
 function first() returns ExitCode
-	return second() + UnusedLimit
+	return try second() + UnusedLimit otherwise panic("out of range")
 end 'first'
 
 function second() returns ExitCode
@@ -143,7 +136,6 @@ error E3219: specs/unused-file-private-declaration/error.declarations-that-only-
 ```
 
 <!-- test: error.reported-in-source-order-whatever-the-kind -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 enum DeadShade
 	light
@@ -173,7 +165,6 @@ error E3219: specs/unused-file-private-declaration/error.reported-in-source-orde
 ```
 
 <!-- test: error.the-same-name-in-another-file-does-not-keep-it-alive -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 // --- file: api/lib.maxon
 function helper() returns ExitCode
@@ -190,7 +181,7 @@ function helper() returns ExitCode
 end 'helper'
 
 function main() returns ExitCode
-	return helper() + publicEntry()
+	return try helper() + api.publicEntry() otherwise panic("out of range")
 end 'main'
 ```
 ```maxoncstderr
@@ -198,7 +189,6 @@ error E3219: api/<fragment>:3:10: unused function: 'helper' is not exported and 
 ```
 
 <!-- test: error.unused-interface -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 interface UnusedShape
 	function area() returns ExitCode
@@ -213,7 +203,6 @@ error E3219: specs/unused-file-private-declaration/error.unused-interface.maxon:
 ```
 
 <!-- test: error.an-unused-function-spelled-by-a-keyword -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 function from() returns ExitCode
 	return 3
@@ -475,7 +464,6 @@ end 'main'
 ```
 
 <!-- test: error.unused-in-a-file-with-conditional-regions -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 ```maxon
 function unusedHere() returns ExitCode
 	return 1
@@ -491,4 +479,40 @@ end 'main'
 ```
 ```maxoncstderr
 error E3219: specs/unused-file-private-declaration/error.unused-in-a-file-with-conditional-regions.maxon:2:10: unused function: 'unusedHere' is not exported and nothing live in its directory names it; delete it
+```
+
+<!-- test: error.a-local-let-nothing-reads -->
+A local `let` that nothing reads is unused too, and is reported by its name.
+```maxon
+function main() returns ExitCode
+	let unread = 4
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3219: specs/unused-file-private-declaration/error.a-local-let-nothing-reads.maxon:3:6: unused local: 'unread' is bound and nothing reads it; delete it, or discard its value with '_ = '
+```
+
+<!-- test: error.a-local-read-only-by-another-unread-local -->
+A local that only another unread local reads is read: the unread one alone is reported.
+```maxon
+function main() returns ExitCode
+	let first = 4
+	let second = first
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3219: specs/unused-file-private-declaration/error.a-local-read-only-by-another-unread-local.maxon:4:6: unused local: 'second' is bound and nothing reads it; delete it, or discard its value with '_ = '
+```
+
+<!-- test: a-local-that-is-read-is-not-reported -->
+```maxon
+function main() returns ExitCode
+	let status = 0
+	return status
+end 'main'
+```
+```exitcode
+0
 ```

@@ -1,0 +1,135 @@
+// qualifiedStart is the module that the qualified name head.rest, written in module, starts in.
+export function qualifiedStart(p Project, module diag.ModuleID, head String, rest StringList) returns QualifiedHead
+	if head == stdlibQualifier then return QualifiedHead.module(diag.stdlibID)
+	if head == rootQualifier then return QualifiedHead.module(qualifierRoot(p, module: module))
+	return qualifiedHead(p, module: module, head: head, rest: rest)
+end 'qualifiedStart'
+
+// A QualifiedEnd is where the names of a qualified name lead from the module its first name stands for: every name named a
+// module; or the name after the `passed` that did is a declaration of the module they led to; or it is none.
+export union QualifiedEnd
+	modules
+	declares(ref DeclRef, passed Count)
+	undeclared(module diag.ModuleID, name String, passed Count)
+end 'QualifiedEnd'
+
+// walkQualified follows the names rest from the module start while each is a module under the one it is in and no declaration
+// of it, and says what the next name is.
+export function walkQualified(p Project, start diag.ModuleID, rest StringList) returns QualifiedEnd
+	var curMod = start
+	var i = 0 as Count
+	while i < rest.count() 'walk'
+		if curMod == diag.stdlibID then break 'walk'
+		let segName = rest.get(i).clone()
+		let cIdx = modIndex(curMod)
+		if p.moduleAt(cIdx).names.has(segName) and not passesDeclToModule(p, module: curMod, rest: rest, at: i) then break 'walk'
+		match p.moduleAt(cIdx).findChild(segName) 'sub'
+			some(nextMod) then curMod = nextMod
+			none then break 'walk'
+		end 'sub'
+		i = i + 1
+	end 'walk'
+	if i == rest.count() then return QualifiedEnd.modules
+	let targetName = (try rest.get(i) otherwise panic("rest: index out of range")).clone()
+	match declaredIn(p, module: curMod, name: targetName) 'found'
+		some(ord) then return QualifiedEnd.declares(DeclRef.make(curMod, ordinal: ord), passed: i)
+		none then break
+	end 'found'
+	if curMod == diag.stdlibID 'library'
+		match consumes libraryDeclaring(p, name: targetName) 'module'
+			some(ref) then return QualifiedEnd.declares(ref, passed: i)
+			none then break
+		end 'module'
+	end 'library'
+	return QualifiedEnd.undeclared(curMod, name: targetName, passed: i)
+end 'walkQualified'
+
+// libraryDeclaring is the declaration of name that `stdlib.name` stands for where no built-in has the name: the one of the
+// standard library that a bare name finds, its public declaration of that name, or failing one any, which the visibility
+// of a qualified name then refuses.
+function libraryDeclaring(p Project, name String) returns Option with DeclRef
+	var hidden = Option.none as Option with DeclRef
+	for ref in libraryDeclarations(p, name: name) 'each'
+		if declLevel(p, ref: ref) == Visibility.everyone then return Option.some(ref.clone())
+		if not hidden.isSome() then hidden = Option.some(ref.clone())
+	end 'each'
+	return hidden
+end 'libraryDeclaring'
+
+// passesDeclToModule is whether the name rest[at], which the module declares, is passed for the module of that name under it,
+// as maxon reads a chain longest first: `sub.Calc.Inner` names the declaration Inner of the directory sub/Calc where sub declares
+// a type Calc too, unless Calc has a member Inner, which a type's own member outranks.
+function passesDeclToModule(p Project, module diag.ModuleID, rest StringList, at Count) returns bool
+	let next = try at + 1 otherwise rest.count()
+	if next >= rest.count() then return false
+	let cIdx = modIndex(module)
+	let below = match consumes p.moduleAt(cIdx).findChild(try rest.get(at) otherwise panic("rest: index out of range")) 'sub'
+		some(child) gives childDeclares(p, child: child, name: rest.get(next))
+		none gives false
+	end 'sub'
+	if not below then return false
+	if p.moduleAt(cIdx).names.has(nestedAliasName(try rest.get(at) otherwise panic("rest: index out of range"), name: rest.get(next))) then return false
+	let ord = try p.moduleAt(cIdx).names.get(try rest.get(at) otherwise panic("rest: index out of range")) otherwise panic("a name the module declares has no declaration")
+	return not declWritesMember(moduleDecl(p, ref: DeclRef.make(module, ordinal: ord)), member: rest.get(next))
+end 'passesDeclToModule'
+
+function childDeclares(p Project, child diag.ModuleID, name String) returns bool
+	return p.moduleAt(modIndex(child)).names.has(name) or p.moduleAt(modIndex(child)).findChild(name).isSome()
+end 'childDeclares'
+
+// declWritesMember is whether the declaration writes a member of the name: a method or a field of a type, or a case of an enum
+// or a union.
+function declWritesMember(d Decl, member String) returns bool
+	match d 'k'
+		typeDecl(td) then return typeWritesMember(td, member: member)
+		enumDecl(ed) then return enumWritesCase(ed, member: member)
+		unionDecl(ud) then return unionWritesCase(ud, member: member)
+		interfaceDecl(_) then return true
+		funcDecl(_) then return true
+		constDecl(_) then return true
+		aliasDecl(_) then return true
+		extensionDecl(_) then return true
+	end 'k'
+end 'declWritesMember'
+
+function typeWritesMember(td TypeDecl, member String) returns bool
+	for i in 0 upto td.methods.count() 'methods'
+		if td.methods.get(i).name == member then return true
+	end 'methods'
+	for i in 0 upto td.fields.count() 'fields'
+		if td.fields.get(i).name == member then return true
+	end 'fields'
+	return false
+end 'typeWritesMember'
+
+function enumWritesCase(ed EnumDecl, member String) returns bool
+	for i in 0 upto ed.cases.count() 'cases'
+		if ed.cases.get(i).name == member then return true
+	end 'cases'
+	return false
+end 'enumWritesCase'
+
+function unionWritesCase(ud UnionDecl, member String) returns bool
+	for i in 0 upto ud.cases.count() 'cases'
+		if ud.cases.get(i).name == member then return true
+	end 'cases'
+	return false
+end 'unionWritesCase'
+
+// qualifiedDeclRef is the declaration that the qualified name head.rest, written in module, names, or none where it names a
+// module or nothing.
+export function qualifiedDeclRef(p Project, module diag.ModuleID, head String, rest StringList) returns Option with DeclRef
+	match qualifiedStart(p, module: module, head: head, rest: rest) 'start'
+		module(first) then return qualifiedDeclRefFrom(p, first: first, rest: rest)
+		absent then return Option.none
+		ambiguous then return Option.none
+	end 'start'
+end 'qualifiedDeclRef'
+
+function qualifiedDeclRefFrom(p Project, first diag.ModuleID, rest StringList) returns Option with DeclRef
+	match walkQualified(p, start: first, rest: rest) 'end'
+		modules then return Option.none
+		declares(ref, _) then return Option.some(ref.clone())
+		undeclared(_, _, _) then return Option.none
+	end 'end'
+end 'qualifiedDeclRefFrom'

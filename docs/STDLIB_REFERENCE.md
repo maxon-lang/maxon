@@ -4573,10 +4573,11 @@ parameters), `rsassaPssSha256`, `rsassaPssSha384`, `rsassaPssSha512` and `ed2551
 `X509KeyAlgorithm` cases: `rsa`, `ecP256` and `ecP384` (an uncompressed point) and `ed25519`. Key sizes and
 whether a point is on its curve are not checked by `parse`.
 
-A `Certificate` answers each field. `version`, `serialNumber`, `signatureAlgorithm`, `issuer`, `notBefore`, `notAfter`, `tbsCertificate` and `signature` are fields, read without parentheses; the rest are functions:
+A `Certificate` answers each field. `raw`, `version`, `serialNumber`, `signatureAlgorithm`, `issuer`, `notBefore`, `notAfter`, `tbsCertificate` and `signature` are fields, read without parentheses; the rest are functions:
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
+| `raw` | `ByteArray` | — | The whole certificate DER, as `X509.parse` was given it. |
 | `version` | `CertificateVersion` | — | 1 or 3. |
 | `serialNumber` | `ByteArray` | — | The serial's content octets as encoded: two's complement, of any sign and length. |
 | `signatureAlgorithm` | `X509SignatureAlgorithm` | — | The algorithm the issuer signed with. |

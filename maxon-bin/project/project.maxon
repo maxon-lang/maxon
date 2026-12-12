@@ -177,6 +177,16 @@ function isHomeDirectory(path String, found Option with String) returns bool
 	end 'found'
 end 'isHomeDirectory'
 
+// isLibraryGiven is whether home's library is one that a compile was given in place of the library shipped beside the compiler
+// that runs (findHome): a spec test's staged copy of the library tier.
+export function isLibraryGiven(home ast.Home) returns bool
+	let shipped = findHome()
+	return match home.library 'given'
+		some(dir) gives not isHomeDirectory(dir, found: shipped.library)
+		none gives false
+	end 'given'
+end 'isLibraryGiven'
+
 // isRuntimeDirectory is whether a project's directory is the runtime's source of home, which is then checked as the runtime: it
 // may call the __Raw intrinsics, and it is a library with no main.
 export function isRuntimeDirectory(home ast.Home, path String) returns bool
@@ -185,9 +195,23 @@ end 'isRuntimeDirectory'
 
 // isLibraryDirectory is whether a project's directory is the standard library's source of home, which is then the library
 // alone, as every program has it, rather than a program with a second copy of it.
-function isLibraryDirectory(home ast.Home, path String) returns bool
+export function isLibraryDirectory(home ast.Home, path String) returns bool
 	return isHomeDirectory(path, found: home.library)
 end 'isLibraryDirectory'
+
+// libraryHolding is the standard library's source of home where path is it or below it. The library is one project: a module
+// of it is checked and tested inside the whole library, as Go builds a package's tests against its imports.
+export function libraryHolding(home ast.Home, path String) returns Option with String
+	return match home.library 'found'
+		some(dir) gives holdingDir(dir, path: path)
+		none gives Option.none
+	end 'found'
+end 'libraryHolding'
+
+function holdingDir(dir String, path String) returns Option with String
+	if not pathBelow(path, dir: dir).isSome() then return Option.none
+	return Option.some(dir.clone())
+end 'holdingDir'
 
 // isCompilerDirectory is whether a project's directory is the compiler's own source of home: a library tier that is compiled
 // with the standard library, as any program is, of which a compile parses only the modules it reaches, so a library module that
@@ -1740,7 +1764,9 @@ end 'discoverFilesInto'
 // any, and is whether its root became the root module of p: it is not where the root's listing was refused in errs, a refusal
 // that ends the compile, as no module of the project is there to compile.
 function discoverDirectory(mutates p ast.Project, rootPath String, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns bool
-	if isLibraryDirectory(p.home, path: rootPath) 'library'
+	// A run of tests of the library compiles a staged copy of the whole library, which is then the library itself: a second
+	// copy beside it would declare every module twice.
+	if isLibraryDirectory(p.home, path: rootPath) or (p.stagedFrom != "" and isLibraryDirectory(p.home, path: p.stagedFrom)) 'library'
 		match addLibraryAt(p, dir: rootPath, memory: memory, walk: walk, errs: errs) 'root'
 			some(root) then p.rootModule = root
 			none then return false
@@ -1789,6 +1815,17 @@ function discoverSingleFile(mutates p ast.Project, path String, text String, mut
 	files.push(SourceFile.make(path.clone(), text: text.clone()))
 	return SourceFiles.whole(files)
 end 'discoverSingleFile'
+
+// addFilesModule adds to p, past its root, a module at the module path modulePath of the files at paths, whose texts the parse
+// reads from its memory, in the directory of the first.
+export function addFilesModule(mutates p ast.Project, paths ast.StringList, modulePath String) returns Count
+	var m = ast.Module.new(0 as diag.ModuleID, path: modulePath.clone(), text: "", files: ast.FileSpanList.create(0))
+	m.dir = parentDir(try paths.get(0) otherwise panic("project: a module of no file"))
+	for path in paths 'paths'
+		m.filePaths.push(path.clone())
+	end 'paths'
+	return ast.modIndex(ast.addModule(p, m: m))
+end 'addFilesModule'
 
 // parseModules parses the modules of p from the one at index first on.
 export function parseModules(mutates p ast.Project, first Count, memory SourceFiles, mutates errs diag.ErrorList)
@@ -1988,13 +2025,58 @@ end 'addOneTestFile'
 
 // addEveryTestFile adds to each module of p from first on its files of tests read with files, the files its discovery was
 // given, after its source files, which a check of the project with its tests reads through walk's view. A project named by a
-// file of tests holds that file already, and no other.
+// file of tests holds that file already, and no other. The library's modules get theirs only where the project is the library:
+// a program's tests are its own, and the library's would make a program of no test one that holds tests.
 export function addEveryTestFile(mutates p ast.Project, first Count, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList)
 	if endsWithMaxtest(p.root) then return
+	let ofLibrary = p.moduleAt(ast.modIndex(p.rootModule)).tier.isLibrary
 	for m in first upto p.modules.count() 'modules'
+		if p.moduleAt(m).tier.isLibrary and not ofLibrary then continue 'modules'
 		_ = addModuleTestFiles(p, m: m, files: files, includesManual: true, walk: walk, errs: errs)
 	end 'modules'
 end 'addEveryTestFile'
+
+// addStagedTestFiles adds to the library module of p at the path module, which a program is staged in
+// (ast.ModuleTier.stagedModule), the files of tests that `test` of that module compiles without --manual, as Go compiles an
+// in-package test with every _test.go of its package: their helpers are the program's to call, and their tests are checked and
+// not kept, as a compile that runs no tests keeps none. A module not parsed yet is parsed by the compile after this, with the
+// program; one parsed already, of a library that a run shares, must hold them already (SharedRuntime.staged), and adds none.
+// It gives how many it added.
+export function addStagedTestFiles(mutates p ast.Project, module String, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns Count
+	if module == "" then return 0
+	let m = stagingModuleOf(p, module: module)
+	if p.moduleAt(m).files.count() > 0 'parsed'
+		for file in stagedTestFilesOf(p, module: module, files: files, walk: walk, errs: errs) 'tests'
+			if not p.moduleAt(m).filePaths.contains(file) then panic("project: a program staged in {module} on a library compiled without that module's file of tests {file}")
+		end 'tests'
+		return 0
+	end 'parsed'
+	return addModuleTestFiles(p, m: m, files: libraryFilesOf(files), includesManual: false, walk: walk, errs: errs)
+end 'addStagedTestFiles'
+
+// stagedTestFilesOf are the files of tests that addStagedTestFiles adds to the library module of p at the path module, so that
+// a compile that would share a library compiled without them compiles its own.
+export function stagedTestFilesOf(p ast.Project, module String, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList
+	if module == "" then return ast.StringList.create(0)
+	return testFilesOf(p.moduleAt(stagingModuleOf(p, module: module)).dir, files: libraryFilesOf(files), includesManual: false, walk: walk, errs: errs)
+end 'stagedTestFilesOf'
+
+// libraryFilesOf are the files that the library of a program read with files is read with: the disk, where files are the whole
+// program, which holds none of the library's (addLibrary), and files lying over it otherwise.
+function libraryFilesOf(files SourceFiles) returns SourceFiles
+	return match files.mode 'mode'
+		whole gives SourceFiles.disk()
+		overDisk gives files.clone()
+	end 'mode'
+end 'libraryFilesOf'
+
+// stagingModuleOf is the place in p of the library module at the path module, which a program is staged in.
+function stagingModuleOf(p ast.Project, module String) returns Count
+	for m in 0 upto p.modules.count() 'modules'
+		if p.modules.get(m).tier.isLibrary and p.modules.get(m).path == module then return m
+	end 'modules'
+	panic("project: no module of the library is {module}, which a program is staged in")
+end 'stagingModuleOf'
 
 function addModuleTestFiles(mutates p ast.Project, m Count, files SourceFiles, includesManual bool, mutates walk Walk, mutates errs diag.ErrorList) returns Count
 	let tests = testFilesOf(p.moduleAt(m).dir, files: files, includesManual: includesManual, walk: walk, errs: errs)

@@ -898,9 +898,13 @@ The compiler reports it as:
 
 ### E3092 — `semanticUnusedExportedSymbol`
 
-An 'export' declaration is named by no file outside its directory's subtree. Remove 'export', or use it from outside the directory.
+An 'export' declaration is named by no file outside its directory's subtree, nor by the signature or fields of a declaration that is used from outside it. Remove 'export', or use it from outside the directory.
 
 A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+
+The compiler reports it as:
+
+- `exported {noun} '{name}' is never referenced outside its declaring directory`
 
 ### E3098 — `promiseStorageMismatch`
 
@@ -1275,9 +1279,14 @@ The compiler reports it as:
 
 ### E3219 — `semanticUnusedUnexportedDeclaration`
 
-An unexported top-level declaration that nothing live in its directory names, or a local 'let' or 'var' that nothing reads. Delete it, or use it.
+An unexported top-level declaration that nothing live in its directory names, or a local 'let' or 'var' that nothing reads. The files of tests and, in the library, the spec cases staged in a module count as users. Delete it, or use it.
 
 A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+
+The compiler reports it as:
+
+- `unused {noun}: '{name}' is not exported and nothing live in its directory names it; delete it`
+- `unused local: '{name}' is bound and nothing reads it; delete it, or discard its value with '_ = '`
 
 ### E3220 — `semanticModuleLetCallsAFunction`
 

@@ -1,0 +1,75 @@
+// The benches of the curves' fields and points: each writes the nanoseconds of its operations, the best of 3 runs, to the
+// file that its variable names (a time is not the same twice, so nothing is compared). They run by hand, for example:
+//	env P256_POINT_TIMES=<file> maxon-bin/.maxon/maxon test stdlib/crypto/curves --manual --filter=points
+
+let benchRuns = 3
+
+let fieldBenchTimes = 1000000
+
+let pointBenchTimes = 200000
+
+// BenchBest is the lowest of each of a bench's two times over its runs.
+type BenchBest
+	var first as Count
+	var second as Count
+	var runs as Count
+
+	static function create() returns BenchBest
+		return Self{first: 0, second: 0, runs: 0}
+	end 'create'
+
+	function keep(mutates self, times (Count, Count))
+		let (one, other) = times
+		if runs == 0 or one < first then first = one
+		if runs == 0 or other < second then second = other
+		runs = try runs + 1 otherwise panic("out of range")
+	end 'keep'
+
+	// text names the two times, each the nanoseconds of one of times operations to a tenth.
+	function text(firstName String, secondName String, times Count) returns String
+		return "{firstName} {benchTenths(first, times: times)} ns, {secondName} {benchTenths(second, times: times)} ns"
+	end 'text'
+end 'BenchBest'
+
+function benchTenths(nanos Count, times Count) returns String
+	let tenthsOf = try nanos * 10 / times otherwise 0
+	let whole = tenthsOf / 10
+	return "{whole}.{try tenthsOf - whole * 10 otherwise panic("out of range")}"
+end 'benchTenths'
+
+// writeBenchLine writes the line to the file that the environment variable names, or nowhere where it is not set.
+function writeBenchLine(variable String, line String)
+	let target = try Process.environmentVariable(variable) otherwise return
+	let path = try FilePath.from(target) otherwise panic("{variable} names no path: {target}")
+	try File.createText(path, content: "{line}\n") otherwise panic("{variable}: {target} cannot be written")
+end 'writeBenchLine'
+
+function p256FieldBest(order bool) returns String
+	var best = BenchBest.create()
+	for _ in 0 upto benchRuns 'runs'
+		best.keep(p256FieldTimes(order, times: fieldBenchTimes))
+	end 'runs'
+	return best.text("mul", secondName: "square", times: fieldBenchTimes)
+end 'p256FieldBest'
+
+test 'the field of Curve25519 takes its time per multiplication and squaring'
+	var best = BenchBest.create()
+	for _ in 0 upto benchRuns 'runs'
+		best.keep(curve25519FieldTimes(fieldBenchTimes))
+	end 'runs'
+	writeBenchLine("CURVE25519_FIELD_TIMES", line: "curve25519 field: {best.text("mul", secondName: "square", times: fieldBenchTimes)}")
+end 'the field of Curve25519 takes its time per multiplication and squaring'
+
+test 'the fields of P-256 take their time per multiplication and squaring'
+	let field = p256FieldBest(false)
+	let order = p256FieldBest(true)
+	writeBenchLine("P256_FIELD_TIMES", line: "p-256 field of p: {field}; of n: {order}")
+end 'the fields of P-256 take their time per multiplication and squaring'
+
+test 'the points of P-256 take their time per addition and doubling'
+	var best = BenchBest.create()
+	for _ in 0 upto benchRuns 'runs'
+		best.keep(p256PointTimes(pointBenchTimes))
+	end 'runs'
+	writeBenchLine("P256_POINT_TIMES", line: "p-256 {best.text("complete addition", secondName: "doubling", times: pointBenchTimes)}")
+end 'the points of P-256 take their time per addition and doubling'

@@ -193,6 +193,7 @@ function main() returns ExitCode
 	let result = try serve(h) as ExitCode otherwise panic("out of range")
 	h.handle.shutdown()
 	h.wait()
+	if describe(Calc.request.bump(1)) != 2 then return 3
 	return result
 end 'main'
 

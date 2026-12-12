@@ -922,11 +922,11 @@ function count(xs PairArray) returns Num
 end 'count'
 
 function main() returns ExitCode
-	let p = (1, 2)
-	let q = (3, 40)
+	let p = (1, 2) as Pair
+	let q = (3, 40) as Pair
 	let xs = [p, q]
 	let r = try xs.get(1) otherwise panic("pushed")
-	return try r.0 + r.1 + xs.count() otherwise panic("out of range")
+	return r.0 + r.1 + count(xs)
 end 'main'
 ```
 ```exitcode
@@ -1988,6 +1988,7 @@ type Holder
 end 'Holder'
 
 function main() returns ExitCode
+	if sizeof(Holder) == 0 then return 1
 	var b = StringBox.create("alpha")
 	b.replace("beta")
 	return 0

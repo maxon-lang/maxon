@@ -162,6 +162,7 @@ function createOutcome(name String) returns ExitCode
 			outOfBounds gives 4
 		end 'why'
 	end 'refused'
+	if segment.segmentName() != name then return 6
 	return 5
 end 'createOutcome'
 
@@ -399,6 +400,7 @@ function createOutcome(name String, bytes SegmentByteCount) returns ExitCode
 			outOfBounds gives 4
 		end 'why'
 	end 'refused'
+	if segment.segmentName() != name then return 6
 	return 5
 end 'createOutcome'
 
@@ -407,6 +409,7 @@ function main() returns ExitCode
 	let larger = createOutcome("maxon-spec-shm-too-small", bytes: 65536)
 	let same = createOutcome("maxon-spec-shm-too-small", bytes: 4096)
 	print("larger={larger} same={same}\n")
+	if publisher.segmentName() != "maxon-spec-shm-too-small" then return 6
 	return 0
 end 'main'
 ```

@@ -986,7 +986,7 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 	end 'noMarker'
 	let staged = FilePath.joinedSpelling(buildRoot, name: stagedTreeDirName)
 	var walkErrs = diag.ErrorList.create(0)
-	let problem = stageTests(subject, groups: groups, staged: staged, flags: flags, errs: walkErrs)
+	let problem = stageTests(subject, groups: groups, staged: staged, flags: flags, inLibrary: project.isLibraryDirectory(options.home, path: subject.root), errs: walkErrs)
 	if walkErrs.count() > 0 'unlisted'
 		_ = report(walkErrs)
 		return Option.none
@@ -1056,9 +1056,9 @@ end 'writeStagedFile'
 
 // stageTests writes the staged tree at staged, emptied first: a copy of every source file of the subject's project, at its
 // path from the project's root, the subject's files of tests each with its group's dispatcher appended, and
-// the entry beside the copy of the subject's own files. It is the problem that stopped it, or none, errs naming a directory
+// the entry beside the copy of the subject's own files (entryBase). It is the problem that stopped it, or none, errs naming a directory
 // of the subject's project that cannot be listed.
-function stageTests(subject TestSubject, groups TestGroups, staged String, flags TestFlags, mutates errs diag.ErrorList) returns Option with String
+function stageTests(subject TestSubject, groups TestGroups, staged String, flags TestFlags, inLibrary bool, mutates errs diag.ErrorList) returns Option with String
 	let stagedPath = try FilePath.from(staged) otherwise return Option.some("could not create the staging directory {staged}")
 	try Directory.createAll(stagedPath) otherwise return Option.some("could not create the staging directory {staged}")
 	let stuck = Directory.removeContents(stagedPath, waitForBusy: Directory.afterRunWait)
@@ -1088,12 +1088,20 @@ function stageTests(subject TestSubject, groups TestGroups, staged String, flags
 		let problem = stageFile(project.absolutePath(file), root: root, staged: staged, appended: appended)
 		if problem.isSome() then return problem
 	end 'tests'
-	let entryDir = stagedAt(staged, relative: relativeUnder(project.absolutePath(base), root: root))
-	let entryModule = modulePathOf(relativeUnder(project.absolutePath(base), root: root))
+	let entryAt = entryBase(base, groups: groups, inLibrary: inLibrary)
+	let entryDir = stagedAt(staged, relative: relativeUnder(project.absolutePath(entryAt), root: root))
+	let entryModule = modulePathOf(relativeUnder(project.absolutePath(entryAt), root: root))
 	let entry = FilePath.joinedSpelling(entryDir, name: maxonTestEntryFileName)
 	if not writeStagedFile(entry, text: entrySource(groups, root: root, entryModule: entryModule)) then return Option.some("could not write {entry}")
 	return Option.none
 end 'stageTests'
+
+// entryBase is the directory the entry is staged in: the one the run names, or in the library (inLibrary), whose root and groups
+// hold modules only (E3928), the module of the first file of tests, from which the entry calls every group's public runner.
+function entryBase(base String, groups TestGroups, inLibrary bool) returns String
+	if not inLibrary then return base.clone()
+	return project.parentDir((try groups.get(0) otherwise panic("test: a run of the library with no file of tests")).file)
+end 'entryBase'
 
 function stageFile(source String, root String, staged String, appended String) returns Option with String
 	let at = try FilePath.from(source) otherwise return Option.some("could not read {source}")

@@ -221,7 +221,7 @@ test 'a number computed from a parameter holds nothing of it, where the lowering
 	let p0 = ast.Project.new("", home: ast.Home.none())
 	var ms = ast.ModuleState.ofProject()
 	var calls = ir.CallRecord.new()
-	calls.numbers.push(ir.NumberRegs.make(0 as ast.FuncID, name: "counter", regs: ir.regs1(count)))
+	calls.addNumbers(ir.NumberRegs.make(0 as ast.FuncID, name: "counter", regs: ir.regs1(count)))
 	var refs = EffectRefs.new()
 	let numbered = functionEffects(p0, ms: ms, f: b.f, calls: calls, refs: refs)
 	if table.itemAt(levelAt(numbered.returned, depth: 1).params, at: 0) != 0 as Word64 then panic("counter: what it returns holds its parameter through a number")
@@ -252,6 +252,39 @@ test 'a store into a record the function made, through an address no instruction
 	let facts = effectsOf(b)
 	if not inMask(table.itemAt(facts.writes.params, at: 0), index: 0) then panic("stray: a write through what its record holds does not write parameter 0")
 end 'a store into a record the function made, through an address no instruction is known to give, reaches every load out of it'
+
+// addressOf is the address of the slot of the function.
+function addressOf(mutates b ir.FnBuilder, slot Count) returns ir.Reg
+	let place = b.regOf(ir.IrKind.kindScalar)
+	b.emit(ir.newSlotAddr(place, slot: slot))
+	return place
+end 'addressOf'
+
+test 'a store through what a load through the address of a slot gives writes what the slot holds, as a lent place does'
+	var b = builderOf("lent", paramCount: 1)
+	let p = loadedParamOf(b, param: 0)
+	let slot = b.f.newSlot(ir.IrKind.kindScalar)
+	b.emit(ir.newStoreSlot(slot, src: p, borrow: false))
+	let lent = b.regOf(ir.IrKind.kindScalar)
+	let place = addressOf(b, slot: slot)
+	b.emit(ir.newLoadAt(lent, addr: place, filled: false))
+	storeSeven(b, record: lent)
+	returnZero(b)
+	expectWritesAt("lent", facts: effectsOf(b), param: 0, depth: 0)
+end 'a store through what a load through the address of a slot gives writes what the slot holds, as a lent place does'
+
+test 'a store through what a load of a slot gives writes what a store through the slot address put there'
+	var b = builderOf("stored", paramCount: 1)
+	let p = loadedParamOf(b, param: 0)
+	let slot = b.f.newSlot(ir.IrKind.kindScalar)
+	let place = addressOf(b, slot: slot)
+	b.emit(ir.newStoreAt(place, src: p))
+	let held = b.regOf(ir.IrKind.kindScalar)
+	b.emit(ir.newLoadSlot(held, slot: slot))
+	storeSeven(b, record: held)
+	returnZero(b)
+	expectWritesAt("stored", facts: effectsOf(b), param: 0, depth: 0)
+end 'a store through what a load of a slot gives writes what a store through the slot address put there'
 
 // addCalling adds the facts of a function that calls the function first, passing it its parameter 0 where passing says so, and
 // passes the record that call returns to the function then. A function added is the declaration of its place in functions.
@@ -416,7 +449,7 @@ end 'a write to what a call returned from outside is an effect'
 
 // siteCalling is the statement at node 1 that discards the call at node 2 of callee.
 function siteCalling(callee ast.FuncID, subject String) returns ast.DiscardSite
-	return ast.DiscardSite.make(1 as ast.NodeID, call: 2 as ast.NodeID, callee: callee, door: ast.DiscardDoor.statement, offset: 0, subject: subject.clone(), start: 0, linesBegin: 0, linesUntil: 0, alone: false, firstLocal: 0)
+	return ast.DiscardSite.make(1 as ast.NodeID, call: 2 as ast.NodeID, callee: callee, door: ast.DiscardDoor.statement, offset: 0, subject: subject.clone(), start: 0, linesBegin: 0, linesUntil: 0, alone: false, firstLocal: 0, acts: true)
 end 'siteCalling'
 
 test 'a discard is judged by the function its lowering called at the call, a call through a table as one, and else by the one its check resolved'

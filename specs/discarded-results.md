@@ -966,6 +966,7 @@ typealias Tally = int(0 to u64.max)
 
 function main() returns ExitCode
 	let seen = 3 as Tally
+	if seen != 3 then return 1
 	return 0
 end 'main'
 ```

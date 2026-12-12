@@ -344,124 +344,6 @@ function isModuleRoot(p ast.Project, module diag.ModuleID, name String) returns 
 	return ast.startsQualifiedName(p, module: module, name: name)
 end 'isModuleRoot'
 
-// qualifiedStart is the module that the qualified name head.rest, written in module, starts in.
-function qualifiedStart(p ast.Project, module diag.ModuleID, head String, rest ast.StringList) returns ast.QualifiedHead
-	if head == ast.stdlibQualifier then return ast.QualifiedHead.module(diag.stdlibID)
-	if head == ast.rootQualifier then return ast.QualifiedHead.module(ast.qualifierRoot(p, module: module))
-	return ast.qualifiedHead(p, module: module, head: head, rest: rest)
-end 'qualifiedStart'
-
-// A QualifiedEnd is where the names of a qualified name lead from the module its first name stands for: every name named a
-// module; or the name after the `passed` that did is a declaration of the module they led to; or it is none.
-union QualifiedEnd
-	modules
-	declares(ref ast.DeclRef, passed Count)
-	undeclared(module diag.ModuleID, name String, passed Count)
-end 'QualifiedEnd'
-
-// walkQualified follows the names rest from the module start while each is a module under the one it is in and no declaration
-// of it, and says what the next name is.
-function walkQualified(p ast.Project, start diag.ModuleID, rest ast.StringList) returns QualifiedEnd
-	var curMod = start
-	var i = 0 as Count
-	while i < rest.count() 'walk'
-		if curMod == diag.stdlibID then break 'walk'
-		let segName = rest.get(i).clone()
-		let cIdx = ast.modIndex(curMod)
-		if p.moduleAt(cIdx).names.has(segName) and not passesDeclToModule(p, module: curMod, rest: rest, at: i) then break 'walk'
-		match p.moduleAt(cIdx).findChild(segName) 'sub'
-			some(nextMod) then curMod = nextMod
-			none then break 'walk'
-		end 'sub'
-		i = i + 1
-	end 'walk'
-	if i == rest.count() then return QualifiedEnd.modules
-	let targetName = (try rest.get(i) otherwise panic("rest: index out of range")).clone()
-	match ast.declaredIn(p, module: curMod, name: targetName) 'found'
-		some(ord) then return QualifiedEnd.declares(ast.DeclRef.make(curMod, ordinal: ord), passed: i)
-		none then break
-	end 'found'
-	if curMod == diag.stdlibID 'library'
-		match consumes libraryDeclaring(p, name: targetName) 'module'
-			some(ref) then return QualifiedEnd.declares(ref, passed: i)
-			none then break
-		end 'module'
-	end 'library'
-	return QualifiedEnd.undeclared(curMod, name: targetName, passed: i)
-end 'walkQualified'
-
-// libraryDeclaring is the declaration of name that `stdlib.name` stands for where no built-in has the name: the one of the
-// standard library that a bare name finds, its public declaration of that name, or failing one any, which the visibility
-// of a qualified name then refuses.
-function libraryDeclaring(p ast.Project, name String) returns Option with ast.DeclRef
-	var hidden = Option.none as Option with ast.DeclRef
-	for ref in ast.libraryDeclarations(p, name: name) 'each'
-		if ast.declLevel(p, ref: ref) == ast.Visibility.everyone then return Option.some(ref.clone())
-		if not hidden.isSome() then hidden = Option.some(ref.clone())
-	end 'each'
-	return hidden
-end 'libraryDeclaring'
-
-// passesDeclToModule is whether the name rest[at], which the module declares, is passed for the module of that name under it,
-// as maxon reads a chain longest first: `sub.Calc.Inner` names the declaration Inner of the directory sub/Calc where sub declares
-// a type Calc too, unless Calc has a member Inner, which a type's own member outranks.
-function passesDeclToModule(p ast.Project, module diag.ModuleID, rest ast.StringList, at Count) returns bool
-	let next = try at + 1 otherwise rest.count()
-	if next >= rest.count() then return false
-	let cIdx = ast.modIndex(module)
-	let below = match consumes p.moduleAt(cIdx).findChild(try rest.get(at) otherwise panic("rest: index out of range")) 'sub'
-		some(child) gives childDeclares(p, child: child, name: rest.get(next))
-		none gives false
-	end 'sub'
-	if not below then return false
-	if p.moduleAt(cIdx).names.has(ast.nestedAliasName(try rest.get(at) otherwise panic("rest: index out of range"), name: rest.get(next))) then return false
-	let ord = try p.moduleAt(cIdx).names.get(try rest.get(at) otherwise panic("rest: index out of range")) otherwise panic("a name the module declares has no declaration")
-	return not declWritesMember(ast.moduleDecl(p, ref: ast.DeclRef.make(module, ordinal: ord)), member: rest.get(next))
-end 'passesDeclToModule'
-
-function childDeclares(p ast.Project, child diag.ModuleID, name String) returns bool
-	return p.moduleAt(ast.modIndex(child)).names.has(name) or p.moduleAt(ast.modIndex(child)).findChild(name).isSome()
-end 'childDeclares'
-
-// declWritesMember is whether the declaration writes a member of the name: a method or a field of a type, or a case of an enum
-// or a union.
-function declWritesMember(d ast.Decl, member String) returns bool
-	match d 'k'
-		typeDecl(td) then return typeWritesMember(td, member: member)
-		enumDecl(ed) then return enumWritesCase(ed, member: member)
-		unionDecl(ud) then return unionWritesCase(ud, member: member)
-		interfaceDecl(_) then return true
-		funcDecl(_) then return true
-		constDecl(_) then return true
-		aliasDecl(_) then return true
-		extensionDecl(_) then return true
-	end 'k'
-end 'declWritesMember'
-
-function typeWritesMember(td ast.TypeDecl, member String) returns bool
-	for i in 0 upto td.methods.count() 'methods'
-		if td.methods.get(i).name == member then return true
-	end 'methods'
-	for i in 0 upto td.fields.count() 'fields'
-		if td.fields.get(i).name == member then return true
-	end 'fields'
-	return false
-end 'typeWritesMember'
-
-function enumWritesCase(ed ast.EnumDecl, member String) returns bool
-	for i in 0 upto ed.cases.count() 'cases'
-		if ed.cases.get(i).name == member then return true
-	end 'cases'
-	return false
-end 'enumWritesCase'
-
-function unionWritesCase(ud ast.UnionDecl, member String) returns bool
-	for i in 0 upto ud.cases.count() 'cases'
-		if ud.cases.get(i).name == member then return true
-	end 'cases'
-	return false
-end 'unionWritesCase'
-
 // nameOffset is the offset of the name at place of a qualified name whose names' offsets are offs, or the head's where there
 // is no such name.
 function nameOffset(offs ast.U32List, place Count, headOff diag.U32) returns diag.U32
@@ -476,7 +358,7 @@ function declaredOffset(p ast.Project, ref ast.DeclRef, offs ast.U32List, place 
 end 'declaredOffset'
 
 function qualifiedLookup(mutates r Resolver, p ast.Project, head String, headOff diag.U32, rest ast.StringList, offs ast.U32List, applied bool, mutates errs diag.ErrorList) returns Count
-	match qualifiedStart(p, module: r.modID, head: head, rest: rest) 'start'
+	match ast.qualifiedStart(p, module: r.modID, head: head, rest: rest) 'start'
 		module(first) then return qualifiedLookupFrom(r, p: p, first: first, head: head, headOff: headOff, rest: rest, offs: offs, applied: applied, errs: errs)
 		absent then return 0 as Count
 		ambiguous then return refuseAmbiguousLeaf(r, p: p, leaf: head, off: headOff, errs: errs)
@@ -494,7 +376,7 @@ end 'refuseAmbiguousLeaf'
 // qualifiedLookupFrom is qualifiedLookup of the names rest, whose first name head starts in the module first: it gives how many
 // of the names it took, or 0 after an error.
 function qualifiedLookupFrom(mutates r Resolver, p ast.Project, first diag.ModuleID, head String, headOff diag.U32, rest ast.StringList, offs ast.U32List, applied bool, mutates errs diag.ErrorList) returns Count
-	match walkQualified(p, start: first, rest: rest) 'end'
+	match ast.walkQualified(p, start: first, rest: rest) 'end'
 		modules then return refuseModuleAsValue(r, head: head, headOff: headOff, rest: rest, errs: errs)
 		declares(ref, passed) then return finishQualified(r, p: p, ref: ref.clone(), off: declaredOffset(p, ref: ref, offs: offs, place: passed, headOff: headOff), used: try passed + 1 otherwise 0 as Count, errs: errs)
 		undeclared(module, name, passed) then return refuseUndeclared(r, p: p, module: module, name: name, off: nameOffset(offs, place: passed, headOff: headOff), written: written(head, rest: rest), applied: applied, errs: errs)
@@ -542,22 +424,6 @@ function finishQualified(mutates r Resolver, p ast.Project, consumes ref ast.Dec
 	noteDependency(r, p: p, ref: ref, off: off)
 	return used
 end 'finishQualified'
-
-function qualifiedDeclRef(p ast.Project, module diag.ModuleID, head String, rest ast.StringList) returns Option with ast.DeclRef
-	match qualifiedStart(p, module: module, head: head, rest: rest) 'start'
-		module(first) then return qualifiedDeclRefFrom(p, first: first, rest: rest)
-		absent then return Option.none
-		ambiguous then return Option.none
-	end 'start'
-end 'qualifiedDeclRef'
-
-function qualifiedDeclRefFrom(p ast.Project, first diag.ModuleID, rest ast.StringList) returns Option with ast.DeclRef
-	match walkQualified(p, start: first, rest: rest) 'end'
-		modules then return Option.none
-		declares(ref, _) then return Option.some(ref.clone())
-		undeclared(_, _, _) then return Option.none
-	end 'end'
-end 'qualifiedDeclRefFrom'
 
 function cloneTypeParamMap(m TypeParamMap) returns TypeParamMap
 	return m.clone()
@@ -663,7 +529,7 @@ function resolveQualifiedTypeRef(mutates r Resolver, p ast.Project, tr ast.NodeI
 	offs.push(off)
 	let used = qualifiedLookup(r, p: p, head: firstQual, headOff: off, rest: path, offs: offs, applied: r.tree.listLen(ast.typeRefTypeArgsRef(r.tree, id: tr)) > 0, errs: errs)
 	if used == 0 then return
-	match consumes qualifiedDeclRef(p, module: r.modID, head: firstQual, rest: path) 'hit'
+	match consumes ast.qualifiedDeclRef(p, module: r.modID, head: firstQual, rest: path) 'hit'
 		some(decl) then checkAndBindTypeDecl(r, p: p, tr: tr, decl: decl, used: used, path: path, qualRef: qualRef, tName: tName, off: off, errs: errs)
 		none then break
 	end 'hit'
@@ -1172,7 +1038,7 @@ function resolveMemberExpr(mutates r Resolver, p ast.Project, ms ast.ModuleState
 	let headOff = r.tree.startOf(cur)
 	let used = qualifiedLookup(r, p: p, head: headName, headOff: headOff, rest: names, offs: offs, applied: false, errs: errs)
 	if used == 0 then return
-	match consumes qualifiedDeclRef(p, module: r.modID, head: headName, rest: names) 'hit'
+	match consumes ast.qualifiedDeclRef(p, module: r.modID, head: headName, rest: names) 'hit'
 		some(target) then rewriteMemberToName(r, targetNode: (try segs.get(used - 1) otherwise panic("segs: index out of range")).node, headNode: cur, targetDecl: target)
 		none then break
 	end 'hit'
@@ -1185,7 +1051,7 @@ function namesModuleTypeMember(mutates r Resolver, p ast.Project, head String, s
 	if segs.count() < 2 or not isModuleRoot(p, module: r.modID, name: head) then return false
 	var rest = ast.StringList.create(0)
 	rest.push(segs.get(0).name.clone())
-	match consumes qualifiedDeclRef(p, module: r.modID, head: head, rest: rest) 'decl'
+	match consumes ast.qualifiedDeclRef(p, module: r.modID, head: head, rest: rest) 'decl'
 		some(ref) then return isRefType(p, ref: ref)
 		none then return false
 	end 'decl'
@@ -2197,7 +2063,7 @@ function chainReceiver(r Resolver, p ast.Project, ms ast.ModuleState, receiver a
 	if not isModuleRoot(p, module: r.modID, name: head) then return Receiver.unknown
 	var rest = ast.StringList.create(0)
 	pushChainNames(r.tree, at: receiver, names: rest)
-	match consumes qualifiedDeclRef(p, module: r.modID, head: head, rest: rest) 'declared'
+	match consumes ast.qualifiedDeclRef(p, module: r.modID, head: head, rest: rest) 'declared'
 		some(ref) then return declReceiver(r, p: p, ms: ms, ref: ref, written: ast.memberExprName(r.tree, id: receiver))
 		none then return Receiver.unknown
 	end 'declared'
@@ -2326,7 +2192,7 @@ function qualifiedAliasStep(p ast.Project, tree ast.Tree, module diag.ModuleID, 
 		rest.push(tree.nameAt(tree.listAt(qualRef, index: i)).clone())
 	end 'qualifiers'
 	rest.push(spelling.clone())
-	return stepTo(spelling, found: qualifiedDeclRef(p, module: module, head: tree.nameAt(tree.listAt(qualRef, index: 0)), rest: rest))
+	return stepTo(spelling, found: ast.qualifiedDeclRef(p, module: module, head: tree.nameAt(tree.listAt(qualRef, index: 0)), rest: rest))
 end 'qualifiedAliasStep'
 
 // nestedAliasStep is the step of a typealias that the body of the type owner, or an extension of it, declares in module: its
@@ -2548,6 +2414,21 @@ function noteTestingDependency(mutates r Resolver, p ast.Project)
 	end 'decls'
 end 'noteTestingDependency'
 
+// noteStagedDependency makes a module staged in a module of the library (ast.ModuleTier.stagedModule) depend on that module, as
+// a file of it does: a module sees the members and the conformances that extensions add only of the modules it names, and the
+// library's table of members, which names the others, leaves out the unexported ones the staged module may call.
+function noteStagedDependency(mutates r Resolver, p ast.Project)
+	let staged = p.moduleAt(ast.modIndex(r.modID)).tier.stagedModule.clone()
+	if staged == "" then return
+	for m in p.modules 'modules'
+		if m.tier.isLibrary and m.path == staged 'holder'
+			r.res.addDep(m.id, offset: 0 as diag.U32)
+			return
+		end 'holder'
+	end 'modules'
+	panic("resolve: no module of the library is {staged}, which the module is staged in")
+end 'noteStagedDependency'
+
 // noteReadByOthers records what a module that names this one by its typealiases of instances alone reads of it through the
 // declaration d at ordinal (ast.stageReads): what the target of such a typealias names, and whether an extension extends a
 // type or an interface this module declares.
@@ -2630,6 +2511,7 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 	if p.moduleAt(modIdx).tier.isLibrary then refuseLibraryCollisions(r, p: p, errs: errs)
 	noteCoreDependency(r, p: p)
 	noteTestingDependency(r, p: p)
+	noteStagedDependency(r, p: p)
 	ms.ownTree = exchange(r.tree, value: ast.Tree.new(modID, text: ""))
 	ms.resolution = exchange(r.res, value: ast.Resolution.new(modID))
 end 'resolveModule'

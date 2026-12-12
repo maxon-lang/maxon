@@ -211,6 +211,7 @@ union Work
 	selftest
 	checkRuntime
 	checkStdlib
+	libraryTests
 	checkSelf
 	converter
 	nightlyFuzz
@@ -290,6 +291,8 @@ export type Suite
 		// A program compiles only the library modules it names, so this is what holds the whole standard library to the
 		// language, for each target.
 		all.push(Step.make("stdlib", lane: checksLane, work: Work.checkStdlib))
+		// A module of the library is the package its files of tests are compiled in, so they run module by module.
+		all.push(Step.make(libraryTestsStep, lane: checksLane, work: Work.libraryTests))
 		// The compiler's own source is a program too: a rule that it breaks would otherwise show only when the seed is renewed.
 		all.push(Step.make("self", lane: checksLane, work: Work.checkSelf))
 		// The converter (tools/convert/) is a program of its own that nothing else builds: this holds it to the language and the library.
@@ -386,6 +389,7 @@ export type Suite
 			selftest then try self.compile(words("selftest"))
 			checkRuntime then try self.eachCheckedTarget(try runtimeUnit().command())
 			checkStdlib then try self.eachCheckedTarget(words("check stdlib"))
+			libraryTests then try self.testLibrary()
 			checkSelf then try self.compile(words("check maxon-bin --tests --verify-reads"))
 			converter then try self.compile(words("check {programs.converterSource} --tests"))
 			nightlyFuzz then _ = try programs.program(compiler, source: programs.fuzzShardsSource, env: sys.noEnvironment())
@@ -527,6 +531,10 @@ export type Suite
 	function selfCompilesForArm64() throws sys.Failure
 		try Arm64SelfBuilds.run(compiler, env: self.cacheOffEnvironment())
 	end 'selfCompilesForArm64'
+
+	function testLibrary() throws sys.Failure
+		try self.compile(words("test {libraryUnit().root}"))
+	end 'testLibrary'
 
 	// compilesWithoutTmpdir runs a program with TMPDIR taken out of the environment, as a GitHub runner leaves it: the compiler
 	// must then use /tmp, as maxon does, and the run, which builds its executable there, must succeed and leave the compiler's

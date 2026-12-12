@@ -24,8 +24,6 @@ let nistLookedSlot = nistPointCSlot + nistCoordinates
 
 let nistTableSlot = nistLookedSlot + nistCoordinates
 
-let nistFieldSlots = 16
-
 // ECDSA's scalars lie in the formulas' temporaries of a workspace of the order's field, above every curve's own slots.
 let ecdsaInverseSlot = formulaTemporarySlot
 
@@ -372,7 +370,7 @@ type NistCurve implements CombPoints
 		if self.ownArithmetic 'own'
 			let ownResidue = p256PointASlot + 2
 			var ownWs = p256Workspace(p256PointBSlot)
-			p256LoadPoint(ownWs, slot: p256PointASlot, x: p256Words(x), y: p256Words(y))
+			p256LoadPoint(ownWs, slot: p256PointASlot, point: (x.clone(), y.clone()))
 			onCurve(ownWs, field: P256Prime.modulus, result: ownResidue, p: p256PointASlot)
 			if not p256SlotIsZero(ownWs, slot: ownResidue) then throw NistRefusal.invalidEncoding
 			return (x, y)
@@ -552,20 +550,3 @@ public type EcdsaP384
 		return try nistCurve(EcdsaCurve.p384).sign(privateKey, message: message)
 	end 'sign'
 end 'EcdsaP384'
-
-// p256ReferenceFieldApply is p256FieldApply (P256.maxon) on the generic field of 32-bit limbs that P-384 keeps, the
-// reference the test of P-256's own fields holds them to (tests/library).
-export function p256ReferenceFieldApply(order bool, op FieldApplyOp, a ByteArray, b ByteArray) returns ByteArray
-	let field = nistModulus(p256OrderHex if order else p256PrimeHex)
-	var ws = field.workspace(nistFieldSlots, squared: field.computeSquared())
-	return p256FieldApplied(ws, field: field, base: montgomeryFirstFreeSlot, op: op, a: a, b: b)
-end 'p256ReferenceFieldApply'
-
-// p256VerifyDigest is Ecdsa.verify on P-256 for a 32-byte digest in place of the message, by P-256's own arithmetic, or with
-// reference by the generic field and the interleaved comb, for the test that holds the one to the other (tests/library).
-export function p256VerifyDigest(reference bool, publicKey ByteArray, digest ByteArray, signature ByteArray) returns bool
-	let curve = NistCurve.built(EcdsaCurve.p256, ownArithmetic: false) if reference else nistCurve(EcdsaCurve.p256)
-	let q = try curve.decodePoint(publicKey) otherwise return false
-	let (r, s) = try nistParseSignature(signature) otherwise return false
-	return curve.verifiesDigest(q, hashed: nistLimbsFromBytes(digest, start: 0, count: p256ScalarBytes), rContent: r, sContent: s)
-end 'p256VerifyDigest'

@@ -20,8 +20,5 @@ later release, and a command or option that is not here is refused, never ignore
 | Diagnostic and measurement options of `build` | `--async-trace`, `--poison-freed`, `--census-by-tag`, `--allocations-by-tag`, `--metrics`, `--log=`, `--emit-ir-function=` | `--timings`, `--trace=<file>`, `--emit-ir` |
 | The up-to-date build | `Up to date -> <path>` and `--rebuild`, with the tree and build locks | every `build` compiles, quickly from the module cache |
 
-Two of lint's rules, which `build` leaves to `lint`, are not checked in this release: an `export` nothing outside its subtree uses (`E3092`)
-and an unmarked declaration nothing names (`E3219`).
-
 [Breaking Changes in v0.6.0](/docs/release-notes/) lists every difference from the previous compiler, and
 [the CLI reference](/docs/cli/) lists what this compiler has.

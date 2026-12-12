@@ -120,8 +120,29 @@ export function combTablesStub() returns String
 	for v in combValues() 'values'
 		b = "{b}\tprintCombValue(\"{v.name()}\", text: {v.text()})\n"
 	end 'values'
-	return "{b}end 'printCombTables'\n{combTextHelpers()}"
+	return "{b}end 'printCombTables'\n{combTextHelpers()}{combBuildCode()}"
 end 'combTablesStub'
+
+// combBuildCode is the stub's build code of the tables no method of the library builds, which read the curves' module's
+// internals: P-256's 64 window tables, one after another, each built from its window's base 16^w G, which four doublings
+// take to the next window's, and Ed25519's chunk tables of its base point.
+function combBuildCode() returns String
+	var b = "\nfunction p256BuildGeneratorTable() returns WorkspaceLimbs\n\tlet comb = p256Comb()\n"
+	b = "{b}\tvar ws = p256Workspace(try p256TableSlot + comb.tableSlots() otherwise panic(\"out of range\"))\n"
+	b = "{b}\tp256LoadPoint(ws, slot: p256PointBSlot, point: NistCurve.built(EcdsaCurve.p256, ownArithmetic: true).generator)\n"
+	b = "{b}\tvar packed = WorkspaceLimbs.create(p256WindowCount * p256TableWords, zeroed: false)\n"
+	b = "{b}\tfor _ in 0 upto p256WindowCount 'eachWindow'\n"
+	b = "{b}\t\tcomb.buildTable(ws, points: P256Points.create(), table: p256TableSlot, base: p256PointBSlot)\n"
+	b = "{b}\t\tfor slot in 0 upto comb.tableSlots() 'eachSlot'\n"
+	b = "{b}\t\t\tpacked.append(p256Slots().read(ws, slot: try p256TableSlot + slot otherwise panic(\"out of range\")))\n"
+	b = "{b}\t\tend 'eachSlot'\n\t\tfor _ in 0 upto p256WindowBits 'eachDoubling'\n"
+	b = "{b}\t\t\tcompleteDouble(ws, field: P256Prime.modulus, result: p256PointBSlot, p: p256PointBSlot)\n"
+	b = "{b}\t\tend 'eachDoubling'\n\tend 'eachWindow'\n\treturn packed\nend 'p256BuildGeneratorTable'\n"
+	b = "{b}\nfunction ed25519BuildBaseTable() returns WorkspaceLimbs\n\tvar ws = ed25519FixedBaseWorkspace(1)\n"
+	b = "{b}\tedwardsBase(ws, point: curve25519BaseSlot)\n"
+	b = "{b}\treturn ed25519Comb().buildChunkTables(ws, points: Ed25519Points.create(), scratch: ed25519TableSlot, base: curve25519BaseSlot)\n"
+	return "{b}end 'ed25519BuildBaseTable'\n"
+end 'combBuildCode'
 
 // combTablesConstants is the file of the values printed (printCombTables's output): each a constant of the module.
 export function combTablesConstants(printed String) returns String throws sys.Failure

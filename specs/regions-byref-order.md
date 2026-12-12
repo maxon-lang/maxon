@@ -159,7 +159,13 @@ end 'two'
 function main() returns ExitCode
 	var label = "original"
 	let u = UB.two(put(label), second: label)
+	var total = 0 as Tally
+	match u 'u'
+		two(first, second) then total = two(second, k: first)
+		none then break
+	end 'u'
 	keep(u)
+	if total != 9 then return 1
 	print("ok\n")
 	return 0
 end 'main'
@@ -1447,10 +1453,12 @@ end 'two'
 
 function main() returns ExitCode
 	var label = "original"
+	var total = 0 as Tally
 	match UB.two(put(label), second: label) 'subject'
-		two then break
+		two(first, second) then total = two(second, k: first)
 		none then break
 	end 'subject'
+	if total != 9 then return 1
 	print("ok\n")
 	return 0
 end 'main'

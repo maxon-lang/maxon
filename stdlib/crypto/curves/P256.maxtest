@@ -1,0 +1,319 @@
+let nistFieldSlots = 16
+
+// A workspace of a field's operations alone, its values from p256FieldSlots: a test's or a bench's.
+let p256FieldWorkspaceSlots = 20
+
+// p256FieldApply is one operation of the field of p, or of n with order, on two 32-byte big-endian values below 2^256,
+// each taken into Montgomery form, for the test that holds these fields to the generic one they replaced.
+function p256FieldApply(order bool, op FieldApplyOp, a ByteArray, b ByteArray) returns ByteArray
+	var ws = p256FieldWorkspace(p256FieldWorkspaceSlots, order: order)
+	if order then return p256FieldApplied(ws, field: P256Order.modulus, base: p256FieldSlots, op: op, a: a, b: b)
+	return p256FieldApplied(ws, field: P256Prime.modulus, base: p256FieldSlots, op: op, a: a, b: b)
+end 'p256FieldApply'
+
+// p256FieldApplied is p256FieldApply in a workspace of the field whose slots from base are free, P-256's own or the
+// generic reference.
+function p256FieldApplied(mutates ws WorkspaceLimbs, field F, base Count, op FieldApplyOp, a ByteArray, b ByteArray) uses F returns ByteArray where F implements SlotField
+	let x = base
+	let y = try base + 1 otherwise panic("out of range")
+	let r = try base + 2 otherwise panic("out of range")
+	field.loadMontgomery(ws, slot: x, value: nistLimbsFromBytes(a, start: 0, count: p256ScalarBytes))
+	field.loadMontgomery(ws, slot: y, value: nistLimbsFromBytes(b, start: 0, count: p256ScalarBytes))
+	applyFieldOp(ws, field: field, op: op, result: r, x: x, y: y)
+	return nistBytesFromLimbs(field.readPlain(ws, slot: r))
+end 'p256FieldApplied'
+
+// p256ReferenceFieldApply is p256FieldApply (P256.maxon) on the generic field of 32-bit limbs that P-384 keeps, the
+// reference the test of P-256's own fields holds them to.
+function p256ReferenceFieldApply(order bool, op FieldApplyOp, a ByteArray, b ByteArray) returns ByteArray
+	let field = nistModulus(p256OrderHex if order else p256PrimeHex)
+	var ws = field.workspace(nistFieldSlots, squared: field.computeSquared())
+	return p256FieldApplied(ws, field: field, base: montgomeryFirstFreeSlot, op: op, a: a, b: b)
+end 'p256ReferenceFieldApply'
+
+// p256FieldTimes is the nanoseconds of times multiplications and then times squarings in the field of p, or of n with
+// order, for the manual bench of the fields (Benches.manual.maxtest).
+function p256FieldTimes(order bool, times Count) returns (Count, Count)
+	var ws = p256FieldWorkspace(p256FieldWorkspaceSlots, order: order)
+	if order then return p256FieldTimed(ws, field: P256Order.modulus, times: times)
+	return p256FieldTimed(ws, field: P256Prime.modulus, times: times)
+end 'p256FieldTimes'
+
+function p256FieldTimed(mutates ws WorkspaceLimbs, field F, times Count) uses F returns (Count, Count) where F implements SlotField
+	let x = p256FieldSlots
+	let y = p256FieldSlots + 1
+	let curve = nistCurve(EcdsaCurve.p256)
+	p256LoadMontgomery(ws, field: field, slot: x, words: p256Words(curve.generator.0))
+	p256LoadMontgomery(ws, field: field, slot: y, words: p256Words(curve.generator.1))
+	let start = Clock.nowNanos()
+	for _ in 0 upto times 'multiplications'
+		field.multiply(ws, dst: y, a: y, b: x)
+	end 'multiplications'
+	let middle = Clock.nowNanos()
+	for _ in 0 upto times 'squarings'
+		field.square(ws, dst: y, a: y)
+	end 'squarings'
+	let finish = Clock.nowNanos()
+	return (curveBenchNanos(start, finish: middle), curveBenchNanos(middle, finish: finish))
+end 'p256FieldTimed'
+
+// p256PointTimes is the nanoseconds of times complete additions and then times complete doublings, each on the result of
+// the one before, for the manual bench of the points (Benches.manual.maxtest).
+function p256PointTimes(times Count) returns (Count, Count)
+	var ws = p256Workspace(p256TableSlot)
+	p256LoadPoint(ws, slot: p256PointASlot, point: nistCurve(EcdsaCurve.p256).generator)
+	p256LoadPoint(ws, slot: p256PointBSlot, point: nistCurve(EcdsaCurve.p256).generator)
+	let start = Clock.nowNanos()
+	for _ in 0 upto times 'additions'
+		completeAdd(ws, field: P256Prime.modulus, result: p256PointASlot, p: p256PointASlot, q: p256PointBSlot)
+	end 'additions'
+	let middle = Clock.nowNanos()
+	for _ in 0 upto times 'doublings'
+		completeDouble(ws, field: P256Prime.modulus, result: p256PointASlot, p: p256PointASlot)
+	end 'doublings'
+	let finish = Clock.nowNanos()
+	return (curveBenchNanos(start, finish: middle), curveBenchNanos(middle, finish: finish))
+end 'p256PointTimes'
+
+function digit(symbol Byte) returns Byte
+	if symbol >= 0x61 then return symbol - 0x57
+	return try symbol - 0x30 otherwise panic("a hexadecimal digit")
+end 'digit'
+
+function fromHex(hex String) returns ByteArray
+	var bytes = ByteArray.create(0)
+	var high = 0 as Byte
+	var isHigh = true
+	for symbol in hex.bytes() 'eachSymbol'
+		if isHigh 'first'
+			high = digit(symbol)
+		end 'first' else 'second'
+			bytes.push(try high * 16 + digit(symbol) otherwise panic("a byte"))
+		end 'second'
+		isHigh = not isHigh
+	end 'eachSymbol'
+	return bytes
+end 'fromHex'
+
+// p256FieldDifferences is how many of the operations P-256's own fields, of p and of n, apply to the values, and how many
+// of them give another answer than the generic field: each operation on every pair, or on each value alone for a square and
+// an inverse.
+function p256FieldDifferences(values FieldValues, ops Array with FieldApplyOp) returns (Count, Count)
+	var operations = 0 as Count
+	var differences = 0 as Count
+	for order in [false, true] 'eachField'
+		for a in values 'eachA'
+			for op in ops 'eachOp'
+				let pairs = 1 if op == FieldApplyOp.square or op == FieldApplyOp.inverse else values.count()
+				for j in 0 upto pairs 'eachB'
+					let b = try values.get(j) otherwise panic("a value of the list")
+					operations = try operations + 1 otherwise panic("more operations than a count holds")
+					if not p256FieldApply(order, op: op, a: a, b: b).equals(p256ReferenceFieldApply(order, op: op, a: a, b: b)) then differences = try differences + 1 otherwise panic("more differences than a count holds")
+				end 'eachB'
+			end 'eachOp'
+		end 'eachA'
+	end 'eachField'
+	return (operations, differences)
+end 'p256FieldDifferences'
+
+// P-256's own fields of four 64-bit words (p256FieldApply), of p and of the order n, against the generic field of 32-bit
+// limbs they replaced for P-256, which P-384 keeps (p256ReferenceFieldApply): a product, a square, a sum, a difference, an
+// inverse and a chain of them, on every pair of values at the boundaries of the words and the limbs, at and past p and n,
+// and at 2^256 - 1, each taken into Montgomery form, give the same 32 bytes.
+test 'the own fields of P-256 give the answers of the generic field at their boundaries'
+	var values = FieldValues.create(0)
+	values.push(fromHex("0000000000000000000000000000000000000000000000000000000000000000"))
+	values.push(fromHex("0000000000000000000000000000000000000000000000000000000000000001"))
+	values.push(fromHex("0000000000000000000000000000000000000000000000000000000000000002"))
+	values.push(fromHex("0000000000000000000000000000000000000000000000000000000000000003"))
+	values.push(fromHex("00000000000000000000000000000000000000000000000000000000ffffffff"))
+	values.push(fromHex("0000000000000000000000000000000000000000000000000000000100000000"))
+	values.push(fromHex("000000000000000000000000000000000000000000000000ffffffffffffffff"))
+	values.push(fromHex("0000000000000000000000000000000000000000000000010000000000000000"))
+	values.push(fromHex("0000000000000000000000000000000000000000ffffffffffffffffffffffff"))
+	values.push(fromHex("0000000000000000000000000000000000000001000000000000000000000000"))
+	values.push(fromHex("00000000000000000000000000000000ffffffffffffffffffffffffffffffff"))
+	values.push(fromHex("0000000000000000000000000000000100000000000000000000000000000000"))
+	values.push(fromHex("0000000000000000ffffffffffffffffffffffffffffffffffffffffffffffff"))
+	values.push(fromHex("0000000000000001000000000000000000000000000000000000000000000000"))
+	values.push(fromHex("0000000100000000000000000000000000000000000000000000000000000000"))
+	values.push(fromHex("8000000000000000000000000000000000000000000000000000000000000000"))
+	values.push(fromHex("ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"))
+	values.push(fromHex("ffffffff00000001000000000000000000000000fffffffffffffffffffffffe"))
+	values.push(fromHex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff"))
+	values.push(fromHex("ffffffff00000001000000000000000000000001000000000000000000000000"))
+	values.push(fromHex("ffffffff00000001000000000000000000000000fffffffffffffffffffffffd"))
+	values.push(fromHex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550"))
+	values.push(fromHex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"))
+	values.push(fromHex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632552"))
+	values.push(fromHex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc63254f"))
+	values.push(fromHex("7fffffff800000008000000000000000000000007fffffffffffffffffffffff"))
+	values.push(fromHex("7fffffff800000007fffffffffffffffde737d56d38bcf4279dce5617e3192a8"))
+	values.push(fromHex("fecf0c9277eeb71d894a472bf09b30460cce5b3445fff12fb4d7a20d294b97d0"))
+	values.push(fromHex("9009eb69b50f9ca5376f3052c49915f5fde9c7e9675be2b6da6f2974beeb65d1"))
+	values.push(fromHex("30ce9ba502f93eb042e9c091a7d0ba3f0605fca2d7a7836fcaf25f54c66f555c"))
+	values.push(fromHex("4fd3386e8af6c3d82958f8e113b4655fe0629f22f3f763a8c9cc3e8a7a0e0583"))
+	values.push(fromHex("58e9ecc3101d3e1b03d7fc1abef23d456d8c72afa9577aee91ae5d80d346ca86"))
+	let (operations, differences) = p256FieldDifferences(values, ops: [FieldApplyOp.product, FieldApplyOp.square, FieldApplyOp.sum, FieldApplyOp.difference, FieldApplyOp.inverse, FieldApplyOp.chain])
+	if operations != 8320 or differences != 0 then panic("{operations} operations, {differences} differences")
+end 'the own fields of P-256 give the answers of the generic field at their boundaries'
+
+let oneHex = "0000000000000000000000000000000000000000000000000000000000000001"
+
+let twoHex = "0000000000000000000000000000000000000000000000000000000000000002"
+
+let sevenHex = "0000000000000000000000000000000000000000000000000000000000000007"
+
+let fiveHex = "0000000000000000000000000000000000000000000000000000000000000005"
+
+let nMinusOneHex = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632550"
+
+let nMinusTwoHex = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc63254f"
+
+let nHex = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551"
+
+let nPlusOneHex = "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632552"
+
+let topHex = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+
+let zeroHex = "0000000000000000000000000000000000000000000000000000000000000000"
+
+// ofOrder has p256FieldApply work in the field of n, of the scalars of a signature.
+let ofOrder = true
+
+function scalarInverse(a ByteArray) returns ByteArray
+	return p256FieldApply(ofOrder, op: FieldApplyOp.inverse, a: a, b: a)
+end 'scalarInverse'
+
+function scalarNegated(a ByteArray) returns ByteArray
+	return p256FieldApply(ofOrder, op: FieldApplyOp.difference, a: fromHex(zeroHex), b: a)
+end 'scalarNegated'
+
+// derInteger is the DER INTEGER of a 32-byte big-endian value: its leading zero bytes dropped, a 0 before a high top bit.
+function derInteger(value ByteArray) returns ByteArray
+	var content = ByteArray.create(0)
+	for byte in value 'eachByte'
+		if content.isEmpty() and byte == 0 then continue 'eachByte'
+		if content.isEmpty() and byte >= 0x80 then content.push(0)
+		content.push(byte)
+	end 'eachByte'
+	if content.isEmpty() then content.push(0)
+	var element = ByteArray from [0x02, try content.count() as Byte otherwise panic("an integer of at most 33 bytes")]
+	element.append(content)
+	return element
+end 'derInteger'
+
+function signatureDer(r ByteArray, s ByteArray) returns ByteArray
+	var content = derInteger(r)
+	content.append(derInteger(s))
+	var sequence = ByteArray from [0x30, try content.count() as Byte otherwise panic("a signature of at most 70 bytes")]
+	sequence.append(content)
+	return sequence
+end 'signatureDer'
+
+type VerifyTally
+	var cases as Count
+	var accepted as Count
+	var differences as Count
+
+	static function create() returns VerifyTally
+		return Self{cases: 0, accepted: 0, differences: 0}
+	end 'create'
+
+	function check(mutates self, key ByteArray, digest ByteArray, r ByteArray, s ByteArray)
+		let signature = signatureDer(r, s: s)
+		let own = p256VerifyDigest(false, publicKey: key, digest: digest, signature: signature)
+		let generic = p256VerifyDigest(true, publicKey: key, digest: digest, signature: signature)
+		cases = try cases + 1 otherwise 0
+		if own and generic then accepted = try accepted + 1 otherwise 0
+		if own != generic then differences = try differences + 1 otherwise 0
+	end 'check'
+end 'VerifyTally'
+
+function p256KeyOf(d ByteArray) returns ByteArray
+	return try EcdhP256.publicKey(d) otherwise panic("a key in [1, n - 1]")
+end 'p256KeyOf'
+
+// rOf is r for the nonce k: the x of k G, mod n.
+function rOf(k ByteArray) returns ByteArray
+	let point = p256KeyOf(k)
+	let x = try point.slice(1, endIndex: 33).toArray() otherwise panic("an uncompressed point")
+	return p256FieldApply(ofOrder, op: FieldApplyOp.product, a: x, b: fromHex(oneHex))
+end 'rOf'
+
+// signed checks the signature (r, s) of the digest e under the key d, and the one whose s is 1 more.
+function checkSigned(mutates tally VerifyTally, d ByteArray, e ByteArray, r ByteArray, s ByteArray)
+	tally.check(p256KeyOf(d), digest: e, r: r, s: s)
+	tally.check(p256KeyOf(d), digest: e, r: r, s: p256FieldApply(ofOrder, op: FieldApplyOp.sum, a: s, b: fromHex(oneHex)))
+end 'checkSigned'
+
+// p256VerifyDigest is Ecdsa.verify on P-256 for a 32-byte digest in place of the message, by P-256's own arithmetic, or with
+// reference by the generic field and the interleaved comb, for the test that holds the one to the other.
+function p256VerifyDigest(reference bool, publicKey ByteArray, digest ByteArray, signature ByteArray) returns bool
+	let curve = NistCurve.built(EcdsaCurve.p256, ownArithmetic: false) if reference else nistCurve(EcdsaCurve.p256)
+	let q = try curve.decodePoint(publicKey) otherwise return false
+	let (r, s) = try nistParseSignature(signature) otherwise return false
+	return curve.verifiesDigest(q, hashed: nistLimbsFromBytes(digest, start: 0, count: p256ScalarBytes), rContent: r, sContent: s)
+end 'p256VerifyDigest'
+
+// P-256's verification by its own arithmetic (the generator's comb, and signed windows of 5 bits over Q's odd multiples)
+// against the generic field and the interleaved comb that P-384 uses (p256VerifyDigest), on signatures over a digest given
+// as it is, so that the scalars u1 = e / s and u2 = r / s can be made what the test wants: valid signatures whose u1 is 0, 1
+// or n - 1 or whose u2 is 1 or n - 1, each made from a nonce k and a key d by the arithmetic of the field of n
+// (p256FieldApply), each with its s changed by 1 too (the 3 whose k is n - 1 make u1 = n - 1 from a zero s, which both
+// refuse), and a grid of the digests 0, 1, 2, n - 1, n, n + 1 and 2^256 - 1, r and s at 0, 1, 2, n - 1 and n, and the
+// public keys G, -G and 2G, which holds sums u1 G + u2 Q at the identity (Q = G with u1 = n - 1 and u2 = 1, and Q = -G
+// with u1 = u2). Both verifications give the same answer every time. Native only: one generic verification takes the
+// interpreter about 1.6 s, where the 615 take the executable a third of a second.
+test 'the verification of P-256 gives the answers of the generic verification at edge scalars'
+	var tally = VerifyTally.create()
+	let one = fromHex(oneHex)
+	var nonces = FieldValues.create(0)
+	nonces.push(fromHex(twoHex))
+	nonces.push(fromHex(sevenHex))
+	nonces.push(fromHex(nMinusOneHex))
+	var keys = FieldValues.create(0)
+	keys.push(fromHex(oneHex))
+	keys.push(fromHex(fiveHex))
+	keys.push(fromHex(nMinusTwoHex))
+	for k in nonces 'eachNonce'
+		let r = rOf(k)
+		for d in keys 'eachKey'
+			let rd = p256FieldApply(ofOrder, op: FieldApplyOp.product, a: r, b: d)
+			// u1 = 0: e = 0, s = r d / k.
+			checkSigned(tally, d: d, e: fromHex(zeroHex), r: r, s: p256FieldApply(ofOrder, op: FieldApplyOp.product, a: rd, b: scalarInverse(k)))
+			// u1 = 1: s = e, e = r d / (k - 1).
+			let eOne = p256FieldApply(ofOrder, op: FieldApplyOp.product, a: rd, b: scalarInverse(p256FieldApply(ofOrder, op: FieldApplyOp.difference, a: k, b: one)))
+			checkSigned(tally, d: d, e: eOne, r: r, s: eOne)
+			// u1 = n - 1: s = -e, e = r d / (-k - 1).
+			let eLast = p256FieldApply(ofOrder, op: FieldApplyOp.product, a: rd, b: scalarInverse(scalarNegated(p256FieldApply(ofOrder, op: FieldApplyOp.sum, a: k, b: one))))
+			checkSigned(tally, d: d, e: eLast, r: r, s: scalarNegated(eLast))
+			// u2 = 1: s = r, e = r (k - d).
+			checkSigned(tally, d: d, e: p256FieldApply(ofOrder, op: FieldApplyOp.product, a: r, b: p256FieldApply(ofOrder, op: FieldApplyOp.difference, a: k, b: d)), r: r, s: r)
+			// u2 = n - 1: s = -r, e = -r (k + d).
+			checkSigned(tally, d: d, e: scalarNegated(p256FieldApply(ofOrder, op: FieldApplyOp.product, a: r, b: p256FieldApply(ofOrder, op: FieldApplyOp.sum, a: k, b: d))), r: r, s: scalarNegated(r))
+		end 'eachKey'
+	end 'eachNonce'
+	var points = FieldValues.create(0)
+	points.push(p256KeyOf(fromHex(oneHex)))
+	points.push(p256KeyOf(fromHex(nMinusOneHex)))
+	points.push(p256KeyOf(fromHex(twoHex)))
+	var digests = FieldValues.create(0)
+	for hex in [zeroHex, oneHex, twoHex, nMinusOneHex, nHex, nPlusOneHex, topHex] 'eachDigest'
+		digests.push(fromHex(hex))
+	end 'eachDigest'
+	var scalars = FieldValues.create(0)
+	for hex in [zeroHex, oneHex, twoHex, nMinusOneHex, nHex] 'eachScalar'
+		scalars.push(fromHex(hex))
+	end 'eachScalar'
+	for q in points 'eachPoint'
+		for e in digests 'eachE'
+			for r in scalars 'eachR'
+				for s in scalars 'eachS'
+					tally.check(q, digest: e, r: r, s: s)
+				end 'eachS'
+			end 'eachR'
+		end 'eachE'
+	end 'eachPoint'
+	if tally.cases != 615 or tally.accepted != 42 or tally.differences != 0 then panic("{tally.cases} cases, {tally.accepted} accepted by both, {tally.differences} differences")
+end 'the verification of P-256 gives the answers of the generic verification at edge scalars'

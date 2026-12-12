@@ -75,7 +75,7 @@ end 'the focused gate always runs the build, the chain, the layout and the case 
 // other targets: no case is inferred from its text, and only the tiers of the corpus that join a unit's module come with it; a module
 // of the library brings the cases that reach it once the changed compiler lists them (a change of the library selects its modules).
 test 'a change of the compiler alone selects its units and their tiers'
-	expectCases("maxon-bin/check/access.maxon maxon-bin/ir/lower.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon", host: "x64-windows", want: "corpus tests/runtime; corpus tests/library; unit maxon-bin; unit runtime; unit stdlib")
+	expectCases("maxon-bin/check/access.maxon maxon-bin/ir/lower.maxon runtime/sched.maxon stdlib/bytes/bytes.maxon", host: "x64-windows", want: "corpus tests/runtime; corpus tests/library; spec every spec file, native check; unit maxon-bin; unit runtime; unit stdlib")
 	let got = chosen("maxon-bin/check/access.maxon").joined(separator: ", ")
 	if got != "compiler from the seed, selftest, layout, single-line ifs, duplication ledger, cases by reach, corpus cases, benchmark cases, test files, spec cases, other targets, compiler reproduces itself" then panic("a change of the checker chose {got}")
 end 'a change of the compiler alone selects its units and their tiers'
@@ -102,8 +102,8 @@ end 'a change of an example or a benchmark compiles them'
 test 'a changed path selects the unit that holds it'
 	expectCases("tests/servers/lsp/NOTES.md tests/servers/lsp/fixtures/slotcompiler/main.maxon.fixture", host: "x64-windows", want: "unit tests/servers")
 	expectCases("tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest", host: "x64-windows", want: "test tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest; unit tests/servers")
-	expectCases("maxon-bin/backend/targets.tsv", host: "x64-windows", want: "unit maxon-bin")
-	expectCases("runtime/sched.maxon runtime/no-such-file.maxon", host: "x64-windows", want: "corpus tests/runtime; unit runtime")
+	expectCases("maxon-bin/backend/targets.tsv", host: "x64-windows", want: "spec every spec file, native check; unit maxon-bin")
+	expectCases("runtime/sched.maxon runtime/no-such-file.maxon", host: "x64-windows", want: "corpus tests/runtime; spec every spec file, native check; unit runtime")
 	expectCases("tools/fuzzshards/main.maxon tools/gen/main.maxon", host: "x64-windows", want: "unit tools/fuzzshards; unit tools/gen")
 	expectCases("tests/modules/a-borrowed-place-returned-across-modules/main.maxon", host: "x64-windows", want: "corpus tests/modules/a-borrowed-place-returned-across-modules")
 	expectCases("docs/COMPILER.md README.md tests/run/no-such-program.maxon", host: "x64-windows", want: "")
@@ -113,23 +113,23 @@ end 'a changed path selects the unit that holds it'
 // can break them while every public consumer compiles: the tier is run on the host and compiled for every other target.
 test 'a change of a unit selects the tier of the corpus its module includes'
 	let host = "arm64-macos"
-	expectCases("runtime/subprocess.maxon", host: host, want: "corpus tests/runtime; unit runtime")
+	expectCases("runtime/subprocess.maxon", host: host, want: "corpus tests/runtime; spec every spec file, native check; unit runtime")
 	let selection = try Selection.of(changedOf("runtime/subprocess.maxon"), host: host, passedBefore: "", passedAfter: "") otherwise panic("no selection")
 	let others = CaseStep.otherTargets.cases(selection)
 	if not others.contains("tests/runtime") then panic("other targets compile \"{others.joined(separator: ", ")}\", without tests/runtime")
-	expectCases("stdlib/text/json/Json.maxon", host: host, want: "corpus tests/library; unit stdlib")
-	expectCases("maxon-bin/check/access.maxon docs/COMPILER.md", host: host, want: "unit maxon-bin")
+	expectCases("stdlib/text/json/Json.maxon", host: host, want: "corpus tests/library; spec every spec file, native check; unit stdlib")
+	expectCases("maxon-bin/check/access.maxon docs/COMPILER.md", host: host, want: "spec every spec file, native check; unit maxon-bin")
 end 'a change of a unit selects the tier of the corpus its module includes'
 
 // A case below a selected tier is run and compiled once, as part of it, whichever path comes first; the tier is never read as one
 // program, whose cases the runner skips on the host file by file.
 test 'a case of a selected tier is dropped, and the tier is not skipped on the host'
 	let quoting = "tests/runtime/command-line-quoting-matches-maxons.maxon"
-	expectCases("{quoting} runtime/subprocess.maxon", host: "x64-windows", want: "corpus tests/runtime; unit runtime")
-	expectCases("runtime/subprocess.maxon {quoting}", host: "x64-windows", want: "corpus tests/runtime; unit runtime")
+	expectCases("{quoting} runtime/subprocess.maxon", host: "x64-windows", want: "corpus tests/runtime; spec every spec file, native check; unit runtime")
+	expectCases("runtime/subprocess.maxon {quoting}", host: "x64-windows", want: "corpus tests/runtime; spec every spec file, native check; unit runtime")
 	let notOnWindows = "tests/runtime/a-fault-beside-the-stack-pointer-of-a-stack-far-from-its-guard-is-no-stack-overflow.maxon"
 	expectCases(notOnWindows, host: "x64-windows", want: "corpus but the host {notOnWindows}")
-	expectCases("{notOnWindows} runtime/sched.maxon", host: "x64-windows", want: "corpus tests/runtime; unit runtime")
+	expectCases("{notOnWindows} runtime/sched.maxon", host: "x64-windows", want: "corpus tests/runtime; spec every spec file, native check; unit runtime")
 end 'a case of a selected tier is dropped, and the tier is not skipped on the host'
 
 test 'a program of the corpus is run, a project as a whole, and a fix case by its .fix file'
@@ -157,6 +157,16 @@ end 'a benchmark is compiled for every target'
 test 'a test file is selected, a manual one too'
 	expectCases("maxon-bin/check/rules.maxtest tools/gate/land/landing.manual.maxtest", host: "x64-windows", want: "test maxon-bin/check/rules.maxtest; test tools/gate/land/landing.manual.maxtest; unit maxon-bin; unit tools/gate")
 end 'a test file is selected, a manual one too'
+
+// The step `stdlib's tests` runs every file of tests of the library but a manual one, in one run that a module of only helpers
+// passes, so such a file, a deleted one too, selects that step and no run of `test files`; the other trees' files of tests and a
+// manual file of the library are runs of `test files`.
+test 'a file of tests of the library is held by the stdlib tests step, not by test files'
+	expectCases("stdlib/crypto/curves/P256.maxtest stdlib/net/tls/no-such.maxtest", host: "x64-windows", want: "corpus tests/library; spec every spec file, native check; unit stdlib")
+	expectCases("stdlib/crypto/curves/Dudect.manual.maxtest", host: "x64-windows", want: "corpus tests/library; test stdlib/crypto/curves/Dudect.manual.maxtest; spec every spec file, native check; unit stdlib")
+	expectCases("maxon-bin/check/rules.maxtest tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest", host: "x64-windows", want: "test maxon-bin/check/rules.maxtest; test tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest; unit maxon-bin; unit tests/servers")
+	expectChosenBy(suites.libraryTestsStep, choosing: "stdlib/crypto/curves/P256.maxtest stdlib/net/tls/no-such.maxtest stdlib/bytes/bytes.maxon", notChoosing: "stdlib/crypto/curves/Dudect.manual.maxtest stdlib/files.txt maxon-bin/check/rules.maxtest tests/servers/lsp/a-deleted-sibling-stops-answering.maxtest")
+end 'a file of tests of the library is held by the stdlib tests step, not by test files'
 
 // expectTestRuns holds the runs of the named files to want, where the compiler lists a test of each of declaring.
 function expectTestRuns(files String, declaring String, want String)
@@ -193,6 +203,26 @@ test 'a spec file is selected, a deleted one too, and a deleted program is not'
 	expectCases("specs/abs.md specs/no-such-spec-file.md", host: "x64-windows", want: "spec abs.md; spec no-such-spec-file.md")
 	expectCases("tests/run/no-such-program.maxon tests/modules/no-such-project/main.maxon maxon-bin/no-such.maxtest tests/bench/no-such.maxon", host: "x64-windows", want: "unit maxon-bin")
 end 'a spec file is selected, a deleted one too, and a deleted program is not'
+
+// A spec test's verdict follows the compiler, the runtime and the library it compiles against, so a path of any of them, a deleted one
+// too, selects the native check of every spec file, and the named files are still run and recorded under the interpreter, which the
+// check never does; a file of tests of the compiler or the runtime is compiled
+// into no spec test, where a spec test staged in a module of the library compiles with the module's files of tests.
+test 'a path of the compiler, the runtime or the library selects every spec file'
+	let every = "spec every spec file, native check"
+	expectCases("maxon-bin/check/access.maxon", host: "x64-windows", want: "{every}; unit maxon-bin")
+	expectCases("runtime/no-such-file.maxon", host: "x64-windows", want: "corpus tests/runtime; {every}; unit runtime")
+	expectCases("stdlib/no-such-module/a.maxon", host: "x64-windows", want: "corpus tests/library; {every}; unit stdlib")
+	expectCases("stdlib/net/tls/no-such.maxtest", host: "x64-windows", want: "corpus tests/library; {every}; unit stdlib")
+	expectCases("maxon-bin/check/no-such.maxtest runtime/no-such.maxtest", host: "x64-windows", want: "corpus tests/runtime; unit maxon-bin; unit runtime")
+	expectCases("specs/abs.md specs/no-such-spec-file.md maxon-bin/no-such-file.maxon", host: "x64-windows", want: "{every}; spec abs.md; spec no-such-spec-file.md; unit maxon-bin")
+	let both = try Selection.of(changedOf("specs/abs.md runtime/sched.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "") otherwise panic("no selection")
+	let cases = CaseStep.specs.cases(both).joined(separator: ", ")
+	if cases != "every spec file, native check, abs.md" then panic("the spec cases are \"{cases}\"")
+	let named = try Selection.of(changedOf("specs/abs.md docs/COMPILER.md tools/gate/check/cases.maxon"), host: "x64-windows", passedBefore: "", passedAfter: "") otherwise panic("no selection")
+	let namedCases = CaseStep.specs.cases(named).joined(separator: ", ")
+	if namedCases != "abs.md" then panic("the named spec cases are \"{namedCases}\"")
+end 'a path of the compiler, the runtime or the library selects every spec file'
 
 // A row of the list added, removed or rescoped selects its spec file; the rows that did not change select nothing.
 test 'the changed rows of the list of passes select their spec files'
@@ -336,8 +366,8 @@ test 'the cases that reach a changed module are cases of the change'
 	let program = "tests/run/a-bare-call-names-a-method-of-the-enclosing-type.maxon"
 	let notOnWindows = "tests/errors/a-sampled-process-on-linux-is-not-an-async-argument.maxon"
 	let ofLibrary = "tests/library/a-block-if-inside-a-byte-string-or-a-block-comment-is-not-written-on-one-line.maxon"
-	expectReached("stdlib/net/http/conn.maxon", host: "x64-windows", listing: "{program} {notOnWindows} {ofLibrary}", want: "corpus tests/library; corpus {program}; corpus but the host {notOnWindows}; unit stdlib")
-	expectReached("{program} stdlib/net/http/conn.maxon", host: "x64-windows", listing: program, want: "corpus {program}; corpus tests/library; unit stdlib")
+	expectReached("stdlib/net/http/conn.maxon", host: "x64-windows", listing: "{program} {notOnWindows} {ofLibrary}", want: "corpus tests/library; corpus {program}; corpus but the host {notOnWindows}; spec every spec file, native check; unit stdlib")
+	expectReached("{program} stdlib/net/http/conn.maxon", host: "x64-windows", listing: program, want: "corpus {program}; corpus tests/library; spec every spec file, native check; unit stdlib")
 end 'the cases that reach a changed module are cases of the change'
 
 // The reach of a library module is hundreds of cases, more than one command line holds on Windows: the corpus is run over them in

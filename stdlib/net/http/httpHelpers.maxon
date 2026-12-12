@@ -4,13 +4,13 @@ typealias IgnoredLineTally = int(0 to 4)
 
 typealias StatusNumber = int(i64.min to i64.max)
 
-export let HttpContentTypeHeaderName = "content-type"
+let HttpContentTypeHeaderName = "content-type"
 
-export let HttpReadChunkBytes = 8192
+let HttpReadChunkBytes = 8192
 
-export let HttpLineBreak = "\r\n"
+let HttpLineBreak = "\r\n"
 
-export let HttpLargestBodyBytes = 1099511627776 as BytePos
+let HttpLargestBodyBytes = 1099511627776 as BytePos
 
 let MaxIgnoredLeadingEmptyLines = 4
 
@@ -52,7 +52,7 @@ let SentHostName = "Host"
 
 let SentConnectionName = "Connection"
 
-export let SentContentLengthName = "Content-Length"
+let SentContentLengthName = "Content-Length"
 
 let ClosingConnection = "close"
 
@@ -70,7 +70,7 @@ let HttpScheme = "http"
 
 let HttpsScheme = "https"
 
-export let HttpApplicationProtocol = "http/1.1"
+let HttpApplicationProtocol = "http/1.1"
 
 let HttpVersionPrefix = "HTTP/"
 
@@ -128,14 +128,14 @@ public enum HttpUrlScheme
 	https
 end 'HttpUrlScheme'
 
-export function httpSchemeText(scheme HttpUrlScheme) returns String
+function httpSchemeText(scheme HttpUrlScheme) returns String
 	return match scheme 'scheme'
 		http gives HttpScheme
 		https gives HttpsScheme
 	end 'scheme'
 end 'httpSchemeText'
 
-export function httpDefaultPortOf(scheme HttpUrlScheme) returns NetworkPort
+function httpDefaultPortOf(scheme HttpUrlScheme) returns NetworkPort
 	return match scheme 'scheme'
 		http gives DefaultHttpPort
 		https gives DefaultHttpsPort
@@ -157,7 +157,7 @@ public type HttpConnectTarget
 	end 'authority'
 end 'HttpConnectTarget'
 
-export function httpMethodToString(method HttpMethod) returns String
+function httpMethodToString(method HttpMethod) returns String
 	return method.name.toUpper()
 end 'httpMethodToString'
 
@@ -199,12 +199,12 @@ public function httpBuildRequest(request HttpRequest, target HttpConnectTarget) 
 	return raw
 end 'httpBuildRequest'
 
-export function httpStatusAllowsContent(code StatusCode) returns bool
+function httpStatusAllowsContent(code StatusCode) returns bool
 	let number = code.number() as StatusNumber
 	return number > LastInterimStatus and number != NoContentStatus and number != NotModifiedStatus
 end 'httpStatusAllowsContent'
 
-export function httpRequireSendableResponse(response HttpResponse) throws HttpServerError
+function httpRequireSendableResponse(response HttpResponse) throws HttpServerError
 	if not httpStatusAllowsContent(response.statusCode()) and not response.body().isEmpty() 'bodyOnABodilessStatus'
 		throw HttpServerError.invalidResponse
 	end 'bodyOnABodilessStatus'
@@ -221,7 +221,7 @@ public function httpBuildResponseHead(response HttpResponse) returns String thro
 	return httpBuildSendableResponseHead(response)
 end 'httpBuildResponseHead'
 
-export function httpBuildSendableResponseHead(response HttpResponse) returns String
+function httpBuildSendableResponseHead(response HttpResponse) returns String
 	let carriesContent = httpStatusAllowsContent(response.statusCode())
 	var raw = ""
 	raw = "{raw}{HttpSentVersion} {response.statusCode().number()} {response.reason()}{HttpLineBreak}"
@@ -243,15 +243,9 @@ function appendHeaderLines(mutates raw String, headers HttpHeaders, skipping Str
 	end 'eachHeader'
 end 'appendHeaderLines'
 
-export function httpResponseWith(code StatusCode, body String, contentType String) returns HttpResponse
-	var headers = HttpHeaders.create()
-	headers.set(HttpContentTypeHeaderName, value: contentType)
-	return HttpResponse.create(code, reasonPhrase: reasonPhraseOf(code), responseHeaders: headers, responseBody: body)
-end 'httpResponseWith'
+typealias HttpTransportReader = stream.StreamReader with HttpTransport
 
-export typealias HttpTransportReader = stream.StreamReader with HttpTransport
-
-export function httpReadHead(mutates reader HttpTransportReader, cap stream.LineCap) returns stream.LineRead throws stream.StreamError
+function httpReadHead(mutates reader HttpTransportReader, cap stream.LineCap) returns stream.LineRead throws stream.StreamError
 	var skipped = 0 as IgnoredLineTally
 	while skipped < MaxIgnoredLeadingEmptyLines 'leadingEmptyLines'
 		let next = try reader.readUntil(HttpLineBreak, cap: 0)
@@ -264,7 +258,7 @@ export function httpReadHead(mutates reader HttpTransportReader, cap stream.Line
 	return try reader.readUntil(HeadBlockTerminator, cap: cap)
 end 'httpReadHead'
 
-export function httpReadDeclared(mutates reader HttpTransportReader, length BytePos) returns String throws stream.StreamError
+function httpReadDeclared(mutates reader HttpTransportReader, length BytePos) returns String throws stream.StreamError
 	let body = try reader.readBytes(length)
 	if body.count() < length then throw stream.StreamError.closed
 	return String.from(body)
@@ -321,14 +315,14 @@ function knownMethodSpelled(spelled String) returns HttpMethod throws HttpServer
 	throw HttpServerError.unsupportedMethod
 end 'knownMethodSpelled'
 
-export union DeclaredLength
+union DeclaredLength
 	undeclared
 	notADecimal(spelled String)
 	aboveTheBound
 	value(length BytePos)
 end 'DeclaredLength'
 
-export function declaredLengthOf(headers HttpHeaders, bound urlsyntax.UrlDecimalBound) returns DeclaredLength
+function declaredLengthOf(headers HttpHeaders, bound urlsyntax.UrlDecimalBound) returns DeclaredLength
 	let spelled = try headers.get(ContentLengthHeaderName) otherwise return DeclaredLength.undeclared
 	return match urlsyntax.urlDecimalWithin(spelled, from: 0, until: spelled.byteLength() as BytePos, bound: bound) 'declared'
 		value(length) gives DeclaredLength.value(length as BytePos)
@@ -346,33 +340,14 @@ public function httpDeclaredBodyLength(headers HttpHeaders, cap HttpByteCap) ret
 	end 'declared'
 end 'httpDeclaredBodyLength'
 
-export union HeaderBlockLength
-	undeclared
-	malformedBlock
-	notADecimal(spelled String)
-	aboveTheBound
-	value(length BytePos)
-end 'HeaderBlockLength'
-
-export function httpHeaderBlockLength(lines StringArray, bound urlsyntax.UrlDecimalBound) returns HeaderBlockLength
-	var headers = HttpHeaders.create()
-	try parseHeaderLines(lines, from: 0, into: headers, side: HttpMessageSide.request) otherwise return HeaderBlockLength.malformedBlock
-	return match declaredLengthOf(headers, bound: bound) 'declared'
-		undeclared gives HeaderBlockLength.undeclared
-		value(length) gives HeaderBlockLength.value(length)
-		notADecimal(spelled) gives HeaderBlockLength.notADecimal(spelled.clone())
-		aboveTheBound gives HeaderBlockLength.aboveTheBound
-	end 'declared'
-end 'httpHeaderBlockLength'
-
-export union HttpResponseFraming
+union HttpResponseFraming
 	bodiless
 	declared(length BytePos)
 	chunked
 	closeDelimited
 end 'HttpResponseFraming'
 
-export function httpResponseFramingOf(response HttpResponse, method HttpMethod) returns HttpResponseFraming throws HttpError
+function httpResponseFramingOf(response HttpResponse, method HttpMethod) returns HttpResponseFraming throws HttpError
 	if method == HttpMethod.head or not httpStatusAllowsContent(response.statusCode()) 'noContent'
 		return HttpResponseFraming.bodiless
 	end 'noContent'

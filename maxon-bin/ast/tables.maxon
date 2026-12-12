@@ -719,11 +719,25 @@ export type CallFacts
 end 'CallFacts'
 
 // DiscardDoor is how a statement takes none of a call's result: written alone as a statement, or given to '_ =' or to a tuple
-// whose every target is '_', which E3065 admits and E3064 does not.
+// whose every target is '_', which E3065 admits and E3064 does not, or bound by a `let` to a local that nothing reads, whose
+// verdict chooses that local's repair (E3219) and is no finding of its own: a value that is a call of a named function (bound),
+// or any other (boundValue).
 export enum DiscardDoor
 	statement
 	explicit
+	bound
+	boundValue
 end 'DiscardDoor'
+
+// bindsLocal is whether a site of the door binds a local (DiscardDoor.bound, boundValue).
+export function bindsLocal(door DiscardDoor) returns bool
+	return match door 'door'
+		statement or
+		explicit gives false
+		bound or
+		boundValue gives true
+	end 'door'
+end 'bindsLocal'
 
 // DiscardSite is a call whose result its statement takes none of, which the lint judges once the effect facts of its callee are
 // known: the statement, the call, the function the call runs (a built-in row's for an intrinsic), the door, and where the
@@ -731,7 +745,8 @@ end 'DiscardDoor'
 // start is where the statement begins, linesBegin until linesUntil the lines it stands on, and alone whether nothing but blanks
 // shares them, which a fix that deletes the statement asks. firstLocal is the slot of the first local the statement declares
 // (LocalEntry.slot): slots are given in the order the check declares locals, so those from there on that the statement writes
-// are its own, and a write to one changes nothing outside it.
+// are its own, and a write to one changes nothing outside it. A boundValue site's call is the node of its value, and its callee
+// noFunc; acts is whether the check counted a call, a send or a panic in the value (Checker.acts).
 export type DiscardSite
 	export var statement as NodeID
 	export var call as NodeID
@@ -744,10 +759,15 @@ export type DiscardSite
 	export var linesUntil as diag.U32
 	export var alone as bool
 	export var firstLocal as Count
+	export var acts as bool
 
-	export static function make(statement NodeID, call NodeID, callee FuncID, door DiscardDoor, offset diag.U32, consumes subject String, start diag.U32, linesBegin diag.U32, linesUntil diag.U32, alone bool, firstLocal Count) returns DiscardSite
-		return DiscardSite{statement: statement, call: call, callee: callee, door: door, offset: offset, subject: subject, start: start, linesBegin: linesBegin, linesUntil: linesUntil, alone: alone, firstLocal: firstLocal}
+	export static function make(statement NodeID, call NodeID, callee FuncID, door DiscardDoor, offset diag.U32, consumes subject String, start diag.U32, linesBegin diag.U32, linesUntil diag.U32, alone bool, firstLocal Count, acts bool) returns DiscardSite
+		return DiscardSite{statement: statement, call: call, callee: callee, door: door, offset: offset, subject: subject, start: start, linesBegin: linesBegin, linesUntil: linesUntil, alone: alone, firstLocal: firstLocal, acts: acts}
 	end 'make'
+
+	export function copy() returns DiscardSite
+		return DiscardSite{statement: statement, call: call, callee: callee, door: door, offset: offset, subject: subject.clone(), start: start, linesBegin: linesBegin, linesUntil: linesUntil, alone: alone, firstLocal: firstLocal, acts: acts}
+	end 'copy'
 end 'DiscardSite'
 
 export typealias DiscardSites = Array with DiscardSite

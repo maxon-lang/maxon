@@ -153,7 +153,7 @@ change to what no later run can fix forward, and runs the change's own cases; ev
 
 **Always:** build from the seed, `layout` (`fmt --check`), `single-line ifs`, the six case steps below and the chain
 (C2 identical to C3). For a change to `maxon-bin/`, `runtime/` or `stdlib/` the build and the chain are the floor: C2 is built by
-the changed back end, linked with the changed runtime, and builds a byte-identical C3. Nothing is inferred from a source file's text; a library module's change selects the cases whose resolved graph reaches it (below), and `maxon-bin/` and `runtime/` select nothing that way.
+the changed back end, linked with the changed runtime, and builds a byte-identical C3. Nothing is inferred from a source file's text; a library module's change selects the cases whose resolved graph reaches it (below), and `maxon-bin/` and `runtime/` select nothing that way; a path of any of the three selects every spec file (below).
 
 **The change's own cases** (`Selection`, `tools/gate/check/selection.maxon`: one closed table, each path of the first row that holds it):
 
@@ -161,7 +161,7 @@ the changed back end, linked with the changed runtime, and builds a byte-identic
 |---|---|
 | `tests/check/debug-info-*`, `tools/gate/suites/debuginfo.maxon` | the step `debug info`, and the program as a corpus case |
 | `tests/modules/<case>/…` | the project `tests/modules/<case>` as a corpus case |
-| a `.maxtest` file anywhere, `.manual.maxtest` included, or a `.maxon` file of a project of tests of its own below `tests/` (`tests/servers/`) | its tests, compiled with its directory's other files of tests, or with its whole project in a project of its own; a file that declares no test (`tests/servers/harness/Spawn.maxon`) runs every test of its directory, or of its project (`test files`) |
+| a `.maxtest` file anywhere, `.manual.maxtest` included, but one below `stdlib/` that is not manual (held by `stdlib's tests`, which runs it with the rest of the library), or a `.maxon` file of a project of tests of its own below `tests/` (`tests/servers/`) | its tests, compiled with its directory's other files of tests, or with its whole project in a project of its own; a file that declares no test (`tests/servers/harness/Spawn.maxon`) runs every test of its directory, or of its project (`test files`) |
 | `tests/bench/*.maxon` | `corpus <them> --compile-only --verify-ir` for each of the four targets (`benchmark cases`) |
 | any other `tests/**/*.maxon` but a file of a project of its own, `tests/fix/<stem>.fix` or `.fixed` | that program as a corpus case (a fix case by its `.fix` file) |
 | `specs/<f>.md`, a deleted one too, or a row of `specs/passed.txt` added, removed or rescoped | every test of that spec file (`spec cases`) |
@@ -175,6 +175,11 @@ a path of `tests/modules/` selects none. A selected unit brings the tier of the 
 corpus case: `runtime/` selects `tests/runtime` and `stdlib/` selects `tests/library`, whose programs reach what no other program sees;
 `maxon-bin/` and documents select neither. A changed case below a selected tier is dropped, as the tier runs it. A `.maxon` file of
 `runtime/` or `stdlib/`, or one of the four documents its MCP cases read, also runs the step `server tests` (below).
+
+Besides its row, too, a path of `maxon-bin/` or `runtime/` but a `.maxtest` file, or any path of `stdlib/`, a deleted one included,
+selects the native check of every spec file (`specInput`; the case `spec every spec file, native check`): a spec test's verdict follows the compiler, runtime and library
+it compiles against, so such a change can fail a spec file it does not touch. A spec test staged in a library module
+compiles with that module's files of tests; the compiler's and the runtime's are compiled into none.
 
 **By reach:** a changed `.maxon` file below `stdlib/<module>/` (a deleted one too, while its directory is there) names its library
 module, `net/http` for `stdlib/net/http/conn.maxon`, and the step `cases by reach`, after the build, runs `corpus --list
@@ -191,8 +196,12 @@ targets` compiles, for each target but the host, every corpus case the change se
 runs (`x64-linux` under WSL on Windows: a Windows machine without WSL fails the step), and each selected unit by its row's command (`selftest --compile-only --verify-ir`, `check runtime`,
 `check stdlib --codegen --verify-ir`, `test <dir> --compile-only`, `check <dir> --codegen --verify-ir`), so a `#if os` branch
 meets every target before main; a change of `maxon-bin/` adds about 6 s a target, a change of `runtime/` about 75 s and one of
-`stdlib/` about 50 s with their tiers, a change of documents alone nothing; the cases by reach add, on all four targets with the run under WSL, about 2 min for a change of `net/http` (48 cases), and a change of `system/stream` selects 188. `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
---interpret --no-shared-library` (on Windows the Linux record runs with the same `--only=` set): it is held to the listed rows
+`stdlib/` about 50 s with their tiers, a change of documents alone nothing; the cases by reach add, on all four targets with the run under WSL, about 2 min for a change of `net/http` (48 cases), and a change of `system/stream` selects 188. For a change that selects every spec file, `spec cases` first runs the check
+`every spec file, native check`: one run of every spec test natively on the shared library, `spec-test specs --require-passed` (the
+results kept and replayed when their stamp holds, as the spec step's), about 95 s on Windows (11,412 passed). It
+only fails on a listed row and never writes one: a row is recorded only by a run under `--interpret`, which the full gate's spec step
+holds it to. Then, for any changed spec file, a check or not, `spec cases` is one `spec-test specs --only=<file.md>... --require-passed --record-passed
+--interpret --no-shared-library` (on Windows the Linux record runs with the same `--only=` set), so a changed spec file runs twice, natively in the check and interpreted in the record: it is held to the listed rows
 of its files that are unscoped or name the host, records what passes (amended into the tip), and drops the rows of a deleted
 file; every other row is written back as it was. `test files` is one `test <directory> --filter=<file>...` for each directory
 that holds a case, with `--manual` for a `.manual.maxtest`: a file of tests may call its siblings' helpers, which `maxon test
@@ -205,6 +214,8 @@ prints `ran no case` and why.
 `maxon-bin/ir/`, `maxon-bin/opt/`, `maxon-bin/backend/`, `tests/runtime/`: programs other than the compiler, whose code those decide); `stdlib/crypto/` or `tools/gate/library/` adds `curve tables`; a `.maxon`, `.maxtest` or
 `.maxonignore` file under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/`, or `tools/dupes/`, adds `duplication ledger`; any path
 under `maxon-bin/` adds `selftest` (the compiler's tests, which the build and the chain do not hold it to); a `.maxon` file under
+`stdlib/`, or a `.maxtest` file there but a manual one (a deleted one too), adds `stdlib's tests` (`maxon test stdlib`, every library directory's tests in one run, which a module of only helpers passes: a module's files of tests hold its own code, which the cases by reach do not
+run); a `.maxon` file under
 `runtime/` or `stdlib/` adds `server tests` (`maxon test tests/servers`, about 40 s on Windows: its cases open those trees' files as an
 editor's documents and find positions in their text, which a refactor that every compile accepts can move), as do `docs/CLI_REFERENCE.md`,
 `docs/WRITING_MAXON_CODE.md`, `RELEASE_NOTES.md` and `maxon-bin/diag/codes.tsv`, the documents its MCP cases read by path and hold to the
@@ -213,8 +224,8 @@ tools, the agent instructions, the releases and the error codes; `docs/`,
 scripts/sync-docs.mjs --check` in `website/`: regenerate with `node website/scripts/sync-docs.mjs` and commit the pages; it needs
 `node` on `PATH` and `npm ci` run in `website/`); a changed `docs/*.md` adds `samples`, of the changed documents alone.
 
-**Left to CI**, named in one line: `selftest` for a change outside `maxon-bin/`, the corpus but the tier of a changed unit, both spec steps, the behaviours, `benchmarks compile`, the debug
-info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `server tests` for a change outside those paths, the converter, the fuzz, bench and nightly
+**Left to CI**, named in one line: `selftest` for a change outside `maxon-bin/`, the corpus but the tier of a changed unit, both spec steps (the whole run under the interpreter, and `specs unshared`), the behaviours, `benchmarks compile`, the debug
+info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` and `server tests` for a change outside those paths, the converter, the fuzz, bench and nightly
 runners, `TMPDIR unset`, `unwritable output`, `self compiles for arm64`, the cache, `stdlib compiles for <target>`, and every
 cross and other-target lane. A change whose break only those show is fixed forward. The run prints which steps it chose and the
 paths or cases that called for them, then each step's time, then `gate time: total X min; slowest: ...`. The self-build

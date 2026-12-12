@@ -200,17 +200,31 @@ export type EffectJoin
 		return s
 	end 'siteSummary'
 
-	// deletes is whether the statement of site, of the facts of its module, may be deleted: it stands alone on its lines, the
-	// module lowered it, and no lowering of it emitted what has an effect or may fail, nor called a function that does.
+	// deletes is whether the statement of site, of the facts of its module, may be deleted: it stands alone on its lines and
+	// its lowering may go (erasable).
 	export function deletes(facts ModuleEffects, site DiscardFact) returns bool
-		if not site.alone or site.ops.isEmpty() then return false
+		return site.alone and self.erasable(facts, site: site)
+	end 'deletes'
+
+	// freeSite is whether the call at site has no effect: a built-in's by what its lowering emitted at the call (freeBuiltin),
+	// and any other by its callees' own summaries (siteSummary).
+	function freeSite(facts ModuleEffects, site DiscardFact) returns bool
+		let builtin = builtinAt(facts, call: site.call)
+		if builtin.isSome() then return self.freeBuiltin(facts, call: builtin.unwrap())
+		return self.siteSummary(facts, site: site).free()
+	end 'freeSite'
+
+	// erasable is whether the lowering of the statement of site may go: the module lowered it, and no lowering of it emitted
+	// what has an effect or may fail, nor called a function that does.
+	function erasable(facts ModuleEffects, site DiscardFact) returns bool
+		if site.ops.isEmpty() then return false
 		for ops in site.ops 'lowerings'
 			if ops.effect or ops.fails or not ops.drops.isEmpty() then return false
 			let called = self.calledSummary(facts, callees: ops.callees)
 			if not called.free() or called.fails then return false
 		end 'lowerings'
 		return true
-	end 'deletes'
+	end 'erasable'
 
 	// addBoundCalls adds to s a call of what call binds each parameter called, of its callee, to: a closure's body or a named
 	// function by its summary, a named function no facts give as unknown, and any other value as Summary.addCalledOf says.
@@ -427,8 +441,9 @@ end 'argAt'
 // is free, whichever way the statement discards it, and E3065 where its facts show an effect and the statement is the call
 // alone. A summary that is neither rests on a body no facts give,
 // one the check did not finish among them, and gets no verdict. A call of a built-in is judged by what its lowering emitted at
-// the call, and is never refused for its effect.
-export function judgeDiscards(program ModuleEffectsList, earlier ModuleEffectsList, library frozen with SettledEffects, mutates errs diag.ErrorList)
+// the call, and is never refused for its effect. A site that binds a local (ast.bindsLocal) is no finding: its verdict, added to
+// unread, chooses the repair of the local that nothing reads (unreadValue).
+export function judgeDiscards(program ModuleEffectsList, earlier ModuleEffectsList, library frozen with SettledEffects, mutates unread check.UnreadVerdicts, mutates errs diag.ErrorList)
 	var all = ModuleEffectsList.create(0)
 	for facts in program 'program'
 		all.push(share(facts))
@@ -439,20 +454,37 @@ export function judgeDiscards(program ModuleEffectsList, earlier ModuleEffectsLi
 	let join = EffectJoin.of(all, base: share(library))
 	for facts in program 'modules'
 		for site in facts.discards 'sites'
-			let builtin = builtinAt(facts, call: site.call)
-			if builtin.isSome() 'builtin'
-				if join.freeBuiltin(facts, call: builtin.clone().unwrap()) then reportDiscard(join, facts: facts, site: site, pure: true, errs: errs)
-				continue 'sites'
-			end 'builtin'
-			let called = join.siteSummary(facts, site: site)
-			if called.free() 'pure'
-				reportDiscard(join, facts: facts, site: site, pure: true, errs: errs)
-			end 'pure' else if called.impure() and site.door == ast.DiscardDoor.statement 'impure'
-				reportDiscard(join, facts: facts, site: site, pure: false, errs: errs)
-			end 'impure'
+			match site.door 'door'
+				bound or
+				boundValue then unread.push(check.UnreadVerdict.make(facts.module, statement: site.statement, value: unreadValue(join, facts: facts, site: site)))
+				statement or
+				explicit then judgeDiscard(join, facts: facts, site: site, errs: errs)
+			end 'door'
 		end 'sites'
 	end 'modules'
 end 'judgeDiscards'
+
+// judgeDiscard reports site, of a statement or a '_ =', where its call is free (E3064) or, a statement's that calls no built-in,
+// where it has an effect (E3065).
+function judgeDiscard(join EffectJoin, facts ModuleEffects, site DiscardFact, mutates errs diag.ErrorList)
+	if join.freeSite(facts, site: site) 'pure'
+		reportDiscard(join, facts: facts, site: site, pure: true, errs: errs)
+	end 'pure' else if site.door == ast.DiscardDoor.statement and not builtinAt(facts, call: site.call).isSome() and join.siteSummary(facts, site: site).impure() 'impure'
+		reportDiscard(join, facts: facts, site: site, pure: false, errs: errs)
+	end 'impure'
+end 'judgeDiscard'
+
+// unreadValue is the verdict on the value of the bound site, as `_ = ` of it is judged: a value that runs no call (acts)
+// already exists, whose discard E3067 refuses and deletes, so it is erased; a call free of effects, whose discard E3064
+// refuses, is erased where the statement's lowering may go (EffectJoin.erasable) and kept where it may not; any other call
+// is discarded. A value that calls but is no call of a named function, which neither refuses, is erased where its lowering
+// may go and discarded otherwise.
+function unreadValue(join EffectJoin, facts ModuleEffects, site DiscardFact) returns check.UnreadValue
+	if not site.acts then return check.UnreadValue.erased
+	if site.door == ast.DiscardDoor.boundValue then return check.UnreadValue.erased if join.erasable(facts, site: site) else check.UnreadValue.discarded
+	if not join.freeSite(facts, site: site) then return check.UnreadValue.discarded
+	return check.UnreadValue.erased if join.erasable(facts, site: site) else check.UnreadValue.kept
+end 'unreadValue'
 
 // builtinAt is the record of the lowering of the call of a built-in at the node call of facts' module, if the call is one.
 function builtinAt(facts ModuleEffects, call ast.NodeID) returns Option with LoweredEffects

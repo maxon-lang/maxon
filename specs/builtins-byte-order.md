@@ -507,7 +507,7 @@ end 'main'
 ```
 
 <!-- test: builtins-byte-order.a-socket-recv-into-a-let-binding-is-accepted -->
-<!-- tier: stdlib -->
+<!-- tier: stdlib/system/file -->
 `recv` fills the buffer it is given, so a `let` binding is accepted for it.
 ```maxon
 public function receive(mutates socket __ManagedSocket) returns ExitCode

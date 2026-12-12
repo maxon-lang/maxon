@@ -118,7 +118,7 @@ export type ClassChoice
 		let floatResult = ir.callReturnsFloat(x)
 		for i in 0 upto count 'args'
 			let r = f.argAt(try start + i otherwise panic("backend: an argument past the pool"))
-			self.wantsClass(passedWord(f, r: r), float: ir.isFloatAt(floats, place: i))
+			self.wantsPassed(f, r: r, float: ir.isFloatAt(floats, place: i))
 		end 'args'
 		reads.clear()
 		ir.instrWrites(x, out: reads)
@@ -161,7 +161,7 @@ export type ClassChoice
 			opStoreByteAt then self.wantsGpr(ir.storeByteAtAddr(x))
 			opElemLoad then self.wantsGprBoth(ir.elemLoadArr(x), b: ir.elemLoadIndex(x))
 			opElemAt then self.wantsGprBoth(ir.elemAtData(x), b: ir.elemAtIndex(x))
-			opLoadParam then self.wantsClass(passedWord(f, r: x.dst), float: ir.isFloatAt(f.floatParams, place: ir.loadParamParam(x)))
+			opLoadParam then self.wantsPassed(f, r: x.dst, float: ir.isFloatAt(f.floatParams, place: ir.loadParamParam(x)))
 			opCall then self.weighCall(f, x: x, start: ir.callArgsStart(x), count: ir.callArgsCount(x))
 			opCallValue then self.weighCall(f, x: x, start: ir.callValueArgsStart(x), count: ir.callValueArgsCount(x))
 			opCallWitness then self.weighCall(f, x: x, start: ir.callWitnessArgsStart(x), count: ir.callWitnessArgsCount(x))
@@ -267,8 +267,11 @@ export type ClassChoice
 		let returnsFloat = f.floatResult and f.blockAt(b).term.kind == ir.TermKind.termRet
 		for i in 0 upto reads.count() 'reads'
 			let r = try reads.get(i) otherwise panic("reads: index out of range")
-			if f.blockAt(b).term.kind == ir.TermKind.termRet then _ = passedWord(f, r: r)
-			self.wantsClass(r, float: returnsFloat)
+			if f.blockAt(b).term.kind == ir.TermKind.termRet 'returned'
+				self.wantsPassed(f, r: r, float: returnsFloat)
+			end 'returned' else 'other'
+				self.wantsClass(r, float: returnsFloat)
+			end 'other'
 		end 'reads'
 		ir.visitBlock(edges, f: f, b: b)
 		for e in 0 upto edges.out.count() 'edges'
@@ -280,16 +283,15 @@ export type ClassChoice
 			end 'args'
 		end 'edges'
 	end 'weighTerm'
-end 'ClassChoice'
 
-// passedWord is r, a register that a call, a parameter or a return passes by the calling convention, which has no place for a
-// vector: the runtime's source keeps its vectors in locals.
-function passedWord(f ir.IrFunction, r ir.Reg) returns ir.Reg
-	if ir.isVectorKind(f.kindAt(r)) 'vector'
-		panic("backend: a vector passed to or from a function, which no convention passes")
-	end 'vector'
-	return r
-end 'passedWord'
+	// wantsPassed has r, a register that a call, a parameter or a return passes by the calling convention, want an xmm register
+	// where float, and else a general one. The convention has no place for a vector: the runtime's source keeps its vectors in
+	// locals.
+	function wantsPassed(mutates self, f ir.IrFunction, r ir.Reg, float bool)
+		if ir.isVectorKind(f.kindAt(r)) then panic("backend: a vector passed to or from a function, which no convention passes")
+		self.wantsClass(r, float: float)
+	end 'wantsPassed'
+end 'ClassChoice'
 
 // classOfReg is the class of a register operand.
 function classOfReg(fn MirFunction, r MReg) returns RegClass

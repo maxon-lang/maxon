@@ -1829,7 +1829,16 @@
   (`E2027`), all bindings discarded (`E3081`), a `contains` before a `get` of the same key (`E3087`) and a comparison of an
   enum's accessor (`E3097`). maxon's lint rules (`E3064`, `E3065`, `E3092`, `E3219`) are `lint`'s, as maxon's are: `build`,
   `check` and `fix` leave them out, and `lint`, the spec runner and the language server check them (their tier in
-  `maxon-bin/diag/codes.tsv`). `E3092` and `E3219` are not checked yet (#414).- A diagnostic with a maxon code has maxon's code and position, except where the language differs; its text is
+  `maxon-bin/diag/codes.tsv`). A local `let` or `var` that nothing reads is `E3219` here, with a message of its own, where maxon
+  reports it as the style rule `E3012`. Its repair is maxon's, chosen as a discard of the value is judged: `lint --fix` deletes the
+  statement where the value runs no call or is a call free of effects, and else binds the value to `_` (`_ = e`) where dropping
+  it at once releases nothing, leaving the choice to the author where it does. maxon's library marked its whole surface `public`, so its exports
+  were never audited; here a library `export` is a name another directory of the library writes, and `maxon lint stdlib` reports
+  E3092 on one that only its own directory, or a program of `tests/library`, names: such a test is staged in its module (`// tier:
+  stdlib/<module>`, docs/COMPILER.md "The lint tier"). The lint of the library reads every module's files of tests, as Go's
+  `unused` reads `_test.go` files, and the spec cases staged in its modules, whose uses count, so a seam that only they call is
+  no E3219.
+- A diagnostic with a maxon code has maxon's code and position, except where the language differs; its text is
   minimaxon's own, and the spec runner compares a diagnostic by its code, line and column alone. The text keeps
   minimaxon's own words where it names a keyword or a form that maxon spells otherwise (`mutates` for `mutable`, so a
   `let` passed to a `mutates` parameter and an assignment to a parameter say `mutates`; `default panic(...)` of an enum

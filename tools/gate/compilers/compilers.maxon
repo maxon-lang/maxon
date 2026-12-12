@@ -50,7 +50,8 @@ end 'hostSeed'
 // the one in the tree's own .bootstrap/, because a seed resolves runtime/, stdlib/ and maxon-bin/ from its own location.
 export function seedFor(tree String) returns String throws sys.Failure
 	if (try physicalPath(tree)) == (try physicalPath(".")) then return try hostSeed()
-	return try seedCopiedInto(tree, target: hosts.target(), rootSeed: try hosts.seedPath(hosts.target()))
+	var fetcher = ScriptFetcher.make()
+	return try treeSeed(tree, target: hosts.target(), rootSeed: try hosts.seedPath(hosts.target()), fetcher: fetcher)
 end 'seedFor'
 
 // physicalPath is the path of an existing directory with every link followed, so two spellings of one directory are equal.
@@ -60,22 +61,23 @@ function physicalPath(path String) returns String throws sys.Failure
 	return physical.toString()
 end 'physicalPath'
 
-// seedCopiedInto is the tree's seed for the target, in its .bootstrap/: the one it holds of the release it pins, else a copy of the
-// repository's when that is the release, else the tree is refused.
-function seedCopiedInto(tree String, target String, rootSeed String) returns String throws sys.Failure
+// treeSeed is the tree's seed for the target, in its .bootstrap/, as an absolute path: the one it holds of the release it pins, else a
+// copy of the repository's when that is the release, else the release fetched into the tree.
+function treeSeed(tree String, target String, rootSeed String, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
 	let slot = try SeedSlot.of(tree, target: target, fix: baseCompilerFix)
-	if (try slot.holds()) then return try sys.absolute(slot.seed)
-	if not (try seedHolds(rootSeed, record: slot.expected)) 'differs'
-		throw sys.fail("gate: {tree} pins the seed {slot.pin}, which the repository's seed is not ({try seedRecordOf(rootSeed)}), and a seed finds the library of its own location: run {fetchSeedScript} in {tree}, or pass a compiler of your own (gate selfab: --base-compiler)")
-	end 'differs'
+	if not (try slot.holds()) and (try seedHolds(rootSeed, record: slot.expected)) then try copySeed(rootSeed, slot: slot)
+	return try pinnedSeed(tree, target: target, fetcher: fetcher)
+end 'treeSeed'
+
+// copySeed puts the seed into the slot with the slot's record.
+function copySeed(seedPath String, slot SeedSlot) throws sys.Failure
 	let ownRecord = "{slot.seed}{seedRecordSuffix}"
 	// The record goes first and comes last, so that an interrupted copy leaves a seed that reads as stale.
 	sys.remove(ownRecord)
 	try sys.makeDirectories(try sys.directoryOf(slot.seed))
-	try sys.copyFile(rootSeed, to: slot.seed)
+	try sys.copyFile(seedPath, to: slot.seed)
 	try sys.writeText(ownRecord, text: "{slot.expected}\n")
-	return try sys.absolute(slot.seed)
-end 'seedCopiedInto'
+end 'copySeed'
 
 // SeedSlot is a tree's place for its seed of a target, and the release that the tree's pin names, read when it is made.
 type SeedSlot

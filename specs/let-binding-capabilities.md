@@ -2136,7 +2136,7 @@ end 'Holder'
 function keep() returns Count
 	let box = Box.create(1)
 	let holder = Holder.wrap(box)
-	return 1
+	return holder.box.read()
 end 'keep'
 
 function main() returns ExitCode
@@ -2179,6 +2179,7 @@ end 'Holder'
 function main() returns ExitCode
 	let shelf = Box.create(7)
 	let holder = Holder.wrap(Box.create(1))
+	if holder.box.read() != 1 then return 1
 	return shelf.read() as ExitCode
 end 'main'
 ```

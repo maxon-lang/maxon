@@ -742,12 +742,15 @@ export type InlinePlan
 	// The facts of isCalledFromLoop, for the functions of one module in turn: found once (callersFound), the chains of the
 	// functions that name each function in a call (callerHead by the callee's place in its table, callerNext and callerOf by
 	// the entry plus 1, which is a function's index in the module's list); for each function of the module whether its
-	// loops are analyzed; the functions asked about; and the functions that a loop is found to call. The last two are sets,
+	// loops are analyzed, and whether the walk of the callers of the function asked about met it (callersMet); the functions asked
+	// about; and the functions that run once per trip of a loop of the module. The last two are sets,
 	// each function at no place.
 	var callerHead as Array with Count
 	var callerNext as Array with Count
 	var callerOf as Array with Count
 	var analyzed as Marks
+	var callersMet as Marks
+	var callerWalk as Array with Count
 	var queried as Leaves
 	var calledFromLoop as Leaves
 	var callersFound as bool
@@ -778,7 +781,7 @@ export type InlinePlan
 	var noPassed as PassedSums
 
 	export static function new() returns InlinePlan
-		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), analyzed: Marks.create(0), queried: Leaves.empty(), calledFromLoop: Leaves.empty(), callersFound: false, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), noPassed: PassedSums.new()}
+		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), analyzed: Marks.create(0), callersMet: Marks.create(0), callerWalk: Array.create(0), queried: Leaves.empty(), calledFromLoop: Leaves.empty(), callersFound: false, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), noPassed: PassedSums.new()}
 	end 'new'
 
 	function addrObjAt(at Count) returns borrowed Count
@@ -1789,28 +1792,50 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 	end 'refine'
 end 'inlineModule'
 
-// isCalledFromLoop is whether a loop of a function of the module, whose functions are ownFns and whose functions' slot is
-// slot, calls f. It finds the loops of the functions that call f and no others, since the analysis of a function's loops is
-// the cost, and keeps what it found for the next ask. Each function that calls f is found before a function that calls it
-// has been copied into (calleesFirst puts a function's callers after it), so its loops still hold the calls they hold in
-// the source. The analyses it runs leave o.analysis and o.facts for another function.
+// isCalledFromLoop is whether f runs once per trip of a loop of a function of the module, whose functions are ownFns and whose
+// functions' slot is slot: a loop calls f, or calls a function that calls f, at any depth. How hot a function's straight code
+// is follows from the loops above it, never from whether one of them names it: a field operation that a formula calls, which a
+// loop calls, runs as often as the formula, whether or not another loop of the module also calls it. It finds the loops of the
+// functions above f and no others, since the analysis of a function's loops is the cost, and keeps what it found for the next
+// ask: a function found to run in a loop joins calledFromLoop, which then answers for the functions it calls. Each function
+// above f is found before a function that calls it has been copied into (calleesFirst puts a function's callers after it), so
+// its loops still hold the calls they hold in the source. The analyses it runs leave o.analysis and o.facts for another function.
 function isCalledFromLoop(mutates o Optimizer, f ir.IrFunction, ownFns ir.IrFunctionList, slot Count) returns bool
 	if ast.funcSlotOf(f.decl) != slot then return false
 	if not o.plan.callersFound then findCallers(o, ownFns: ownFns, slot: slot)
 	if o.plan.queried.holds(f.decl) then return o.plan.calledFromLoop.holds(f.decl)
 	o.plan.queried.add(f.decl, place: noPlace)
-	var entry = firstCallerOf(o.plan, f: f.decl)
+	ir.resetFlags(o.plan.callersMet, n: ownFns.count())
+	o.plan.callerWalk.clear()
+	queueCallers(o.plan, f: f.decl)
+	var runs = o.plan.calledFromLoop.holds(f.decl)
+	while not runs and o.plan.callerWalk.count() > 0 'walk'
+		let caller = o.plan.callerWalk.pop()
+		let g = try ownFns.get(caller) otherwise panic("opt: a function past the module's")
+		if not table.itemAt(o.plan.analyzed, at: caller) 'analyze'
+			table.setItemAt(o.plan.analyzed, at: caller, value: true)
+			findCalleesInLoops(o, g: g, slot: slot)
+		end 'analyze'
+		runs = o.plan.calledFromLoop.holds(f.decl) or o.plan.calledFromLoop.holds(g.decl)
+		queueCallers(o.plan, f: g.decl)
+	end 'walk'
+	if runs then o.plan.calledFromLoop.add(f.decl, place: noPlace)
+	return runs
+end 'isCalledFromLoop'
+
+// queueCallers puts on the walk of isCalledFromLoop each function of the module that names f in a call and that the walk has
+// not met.
+function queueCallers(mutates plan InlinePlan, f ast.FuncID)
+	var entry = firstCallerOf(plan, f: f)
 	while entry != noPlace 'callers'
 		let at = entry - 1
-		let caller = table.itemAt(o.plan.callerOf, at: at)
-		entry = table.itemAt(o.plan.callerNext, at: at)
-		if table.itemAt(o.plan.analyzed, at: caller) then continue 'callers'
-		table.setItemAt(o.plan.analyzed, at: caller, value: true)
-		findCalleesInLoops(o, g: try ownFns.get(caller) otherwise panic("opt: a function past the module's"), slot: slot)
-		if o.plan.calledFromLoop.holds(f.decl) then return true
+		let caller = table.itemAt(plan.callerOf, at: at)
+		entry = table.itemAt(plan.callerNext, at: at)
+		if table.itemAt(plan.callersMet, at: caller) then continue 'callers'
+		table.setItemAt(plan.callersMet, at: caller, value: true)
+		plan.callerWalk.push(caller)
 	end 'callers'
-	return o.plan.calledFromLoop.holds(f.decl)
-end 'isCalledFromLoop'
+end 'queueCallers'
 
 // findCallers finds for each function of the module (slot) the functions of the module whose calls name it, as o.plan keeps
 // them (callerHead, callerNext, callerOf), and readies the sets of isCalledFromLoop for the module. It names a function
@@ -1820,10 +1845,12 @@ function findCallers(mutates o Optimizer, ownFns ir.IrFunctionList, slot Count)
 	o.plan.callerNext.clear()
 	o.plan.callerOf.clear()
 	o.plan.analyzed.clear()
+	o.plan.callersMet.clear()
 	o.plan.calledFromLoop = Leaves.of(slot)
 	o.plan.queried = Leaves.of(slot)
 	for i in 0 upto ownFns.count() 'functions'
 		o.plan.analyzed.push(false)
+		o.plan.callersMet.push(false)
 		let g = ownFns.get(i)
 		for c in 0 upto g.callees.count() 'callees'
 			let callee = g.callees.get(c)

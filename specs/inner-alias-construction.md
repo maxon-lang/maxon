@@ -709,6 +709,7 @@ type Plain
 end 'Plain'
 
 function main() returns ExitCode
+	if Other.create(1).b != 1 then return 1
 	return Plain.make()
 end 'main'
 ```

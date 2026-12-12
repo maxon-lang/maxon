@@ -661,6 +661,7 @@ end 'wrap'
 function main() returns ExitCode
 	let tV = Tk.create(1)
 	let h = wrap(tV)
+	if h.t.n != 1 then return 1
 	return 0
 end 'main'
 ```
@@ -953,9 +954,11 @@ end 'Box'
 
 function main() returns ExitCode
 	let a = BoxArray.create(0)
+	var ran = false
 	for _ in a 'f1'
-		let ignored1 = 0 as Num
+		ran = true
 	end 'f1'
+	if ran then return 1
 	return 0
 end 'main'
 ```
@@ -1802,11 +1805,13 @@ end 'Tk'
 function main() returns ExitCode
 	var xs = TkArray.create(0)
 	xs.push(Tk.create(1))
+	var last = 0 as Num
 	for _ in xs 'f1'
 		for t2 in xs 'f2'
-			let ignored1 = t2.n
+			last = t2.n
 		end 'f2'
 	end 'f1'
+	if last != 1 then return 1
 	return 0
 end 'main'
 ```

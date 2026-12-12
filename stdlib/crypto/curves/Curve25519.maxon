@@ -550,47 +550,6 @@ function x25519Multiply(privateKey ByteArray, uCoordinate ByteArray) returns Byt
 	return feEncode(ws, slot: x25519ScratchSlot)
 end 'x25519Multiply'
 
-// curve25519FieldApply is one operation of the field on the values of two 32-byte encodings, each read as the field reads a
-// u-coordinate (its top bit dropped, a value past p taken as it is), and the encoding of the result, for the test that holds
-// the field to the one it replaced (tests/library): 0 a product, 1 a's square, 2 a sum, 3 a difference, 4 a's inverse,
-// 5 a times 121665 (the ladder's a24), 6 the square of a product and a sum, which reads limbs that are not reduced.
-export function curve25519FieldApply(op Count, a ByteArray, b ByteArray) returns ByteArray
-	var ws = curve25519Workspace(x25519Slots)
-	feDecode(ws, slot: x25519X1Slot, bytes: a)
-	feDecode(ws, slot: x25519X2Slot, bytes: b)
-	let r = x25519ScratchSlot
-	if op == 0 then feMul(ws, dst: r, a: x25519X1Slot, b: x25519X2Slot)
-	if op == 1 then feSquare(ws, dst: r, a: x25519X1Slot)
-	if op == 2 then feAdd(ws, dst: r, a: x25519X1Slot, b: x25519X2Slot)
-	if op == 3 then feSub(ws, dst: r, a: x25519X1Slot, b: x25519X2Slot)
-	if op == 4 then feInvert(ws, dst: r, z: x25519X1Slot)
-	if op == 5 then feMulSmall(ws, dst: r, a: x25519X1Slot, factor: x25519A24)
-	if op == 6 'chain'
-		feMul(ws, dst: x25519X3Slot, a: x25519X1Slot, b: x25519X2Slot)
-		feAdd(ws, dst: x25519Z3Slot, a: x25519X3Slot, b: x25519X1Slot)
-		feSquare(ws, dst: r, a: x25519Z3Slot)
-	end 'chain'
-	return feEncode(ws, slot: r)
-end 'curve25519FieldApply'
-
-// curve25519FieldTimes is the nanoseconds that `times` multiplications and then `times` squarings of the field take, each on
-// the result of the one before, for the field's bench (tests/library, curve25519-field-times, which runs by hand).
-export function curve25519FieldTimes(times Count) returns (Count, Count)
-	var ws = curve25519Workspace(x25519Slots)
-	feDecode(ws, slot: x25519X1Slot, bytes: x25519BasePoint())
-	feDecode(ws, slot: x25519X2Slot, bytes: curve25519ClampedScalar(x25519BasePoint()))
-	let start = Clock.nowNanos()
-	for _ in 0 upto times 'multiplications'
-		feMul(ws, dst: x25519X2Slot, a: x25519X2Slot, b: x25519X1Slot)
-	end 'multiplications'
-	let middle = Clock.nowNanos()
-	for _ in 0 upto times 'squarings'
-		feSquare(ws, dst: x25519X2Slot, a: x25519X2Slot)
-	end 'squarings'
-	let finish = Clock.nowNanos()
-	return (curveBenchNanos(start, finish: middle), curveBenchNanos(middle, finish: finish))
-end 'curve25519FieldTimes'
-
 function x25519BasePoint() returns ByteArray
 	var point = ByteArray.create(0)
 	point.growFilled(curve25519KeyBytes, value: curve25519ZeroByte)
@@ -638,7 +597,7 @@ function scalarLoadBytes(mutates ws WorkspaceLimbs, slot Count, bytes ByteArray,
 	end 'eachClear'
 end 'scalarLoadBytes'
 
-export function scalarBytes(ws WorkspaceLimbs, slot Count) returns ByteArray
+function scalarBytes(ws WorkspaceLimbs, slot Count) returns ByteArray
 	let base = ed25519ScalarOffset(slot)
 	var bytes = ByteArray.create(curve25519KeyBytes, zeroed: false)
 	for index in 0 upto curve25519ScalarWordCount 'eachWord'
@@ -817,12 +776,6 @@ end 'Ed25519Points'
 function ed25519FixedBaseWorkspace(termCount Count) returns WorkspaceLimbs
 	return curve25519Workspace(try ed25519TableSlot + termCount * ed25519Comb().tableSlots() otherwise panic("out of range"))
 end 'ed25519FixedBaseWorkspace'
-
-function ed25519BuildBaseTable() returns WorkspaceLimbs
-	var ws = ed25519FixedBaseWorkspace(1)
-	edwardsBase(ws, point: curve25519BaseSlot)
-	return ed25519Comb().buildChunkTables(ws, points: Ed25519Points.create(), scratch: ed25519TableSlot, base: curve25519BaseSlot)
-end 'ed25519BuildBaseTable'
 
 function ed25519ScalarLimbs(scalar ByteArray) returns WorkspaceLimbs
 	var limbs = WorkspaceLimbs.create(0)

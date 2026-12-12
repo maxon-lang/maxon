@@ -1,8 +1,7 @@
-// The generator of the spec runner's table of the library's directories (maxon-bin/driver/librarydirs_gen.maxon) from the
-// library's listing, stdlib/files.txt: the module of minimaxon's library that each directory of maxon's library goes to,
-// where all of the directory's listed files go to one, and the directories whose files go to several. A spec test marked
-// `tier: stdlib/<maxon's directory>` is staged in that module, skipped for a directory of several and refused for one the
-// listing does not have (maxon-bin/driver/spec.maxon).
+// The generator of the runners' table of the library's modules (maxon-bin/driver/librarydirs_gen.maxon) from the library's
+// listing, stdlib/files.txt: the directory under stdlib/ of each module that the listing names. A spec test marked
+// `tier: stdlib/<module>`, or a test of tests/library marked `// tier: stdlib/<module>`, is staged in that module
+// (maxon-bin/driver/spec.maxon).
 
 let listingPath = "stdlib/files.txt"
 
@@ -14,11 +13,6 @@ let graduatedWord = "graduated"
 
 // rootModule is the listing's name for the library's root, which holds no file.
 let rootModule = "."
-
-// rootDirectory is the directory of a file of maxon's library's root, as Go's path.Dir names it.
-let rootDirectory = "."
-
-let slash = "/"
 
 // ListingError is a line of the listing that says no file and module.
 export union ListingError implements Error
@@ -37,33 +31,6 @@ export union ListingError implements Error
 	end 'text'
 end 'ListingError'
 
-// Entry is a line of the listing: the file's path in maxon's library in slashes, and the module's directory under stdlib/.
-type Entry
-	var source as String
-	var module as String
-
-	static function make(consumes source String, consumes module String) returns Entry
-		return Entry{source: source, module: module}
-	end 'make'
-end 'Entry'
-
-typealias Entries = Array with Entry
-
-// DirectoryModule is a directory of maxon's library, the module its files go to, and whether they go to several.
-type DirectoryModule
-	var dir as String
-	var module as String
-	var split as bool
-
-	static function make(consumes dir String, consumes module String) returns DirectoryModule
-		return DirectoryModule{dir: dir, module: module, split: false}
-	end 'make'
-end 'DirectoryModule'
-
-typealias DirectoryModules = Array with DirectoryModule
-
-typealias PlaceOfDirectory = Map with String, Count
-
 // run is the output of the listing.
 export function run() returns output.Outputs throws ListingError
 	let text = try output.readText(listingPath) otherwise (error) 'unread'
@@ -74,9 +41,9 @@ export function run() returns output.Outputs throws ListingError
 	return outs
 end 'run'
 
-// parseListing reads the lines of the listing that name a file.
-function parseListing(text String) returns Entries throws ListingError
-	var entries = Entries.create(0)
+// listedModules are the modules that the lines of the listing that name a file put them in, each once, sorted.
+function listedModules(text String) returns StringArray throws ListingError
+	var modules = StringArray.create(0)
 	for line in text.split("\n") 'lines'
 		let words = line.splitOn()
 		if words.count() == 0 then continue 'lines'
@@ -86,71 +53,19 @@ function parseListing(text String) returns Entries throws ListingError
 		var rest = words.count() - 2
 		if rest > 0 and words.last() == graduatedWord then rest = rest - 1
 		if rest > 1 then throw ListingError.tooManyWords(line.clone())
-		entries.push(Entry.make(words.get(0).clone(), module: module.clone()))
+		if not modules.contains(module) then modules.push(module.clone())
 	end 'lines'
-	return entries
-end 'parseListing'
-
-// directoryOf is the directory of a path in slashes, as Go's path.Dir names it: rootDirectory for a path with no slash.
-function directoryOf(path String) returns String
-	let at = try path.findLast(slash) otherwise return rootDirectory.clone()
-	return path.sliceBytes(0, endPos: at.bytePos()).clone()
-end 'directoryOf'
-
-// directoryModules are the directories of maxon's library that hold a listed file, each with the module its files go to, or
-// split where they go to several (maxon's `helpers/crypto`): maxon's `helpers/tls` is minimaxon's `net/tls`. The root, whose
-// tier is the library's own, is left out. The directories are sorted.
-function directoryModules(entries Entries) returns DirectoryModules
-	var found = DirectoryModules.create(0)
-	var places = PlaceOfDirectory.create()
-	for e in entries 'entries'
-		let dir = directoryOf(e.source)
-		if dir == rootDirectory then continue 'entries'
-		if places.contains(dir) 'seen'
-			let place = try places.get(dir) otherwise panic("library: a directory the map holds has no place")
-			let d = try found.get(place) otherwise panic("library: a directory's place is past the directories")
-			var now = DirectoryModule.make(d.dir.clone(), module: d.module.clone())
-			now.split = d.split or d.module != e.module
-			try found.set(place, value: now) otherwise panic("library: a directory's place is past the directories")
-			continue 'entries'
-		end 'seen'
-		places.upsert(dir.clone(), value: found.count())
-		found.push(DirectoryModule.make(dir.clone(), module: e.module.clone()))
-	end 'entries'
-	var dirs = StringArray.create(0)
-	for d in found 'kept'
-		dirs.push(d.dir.clone())
-	end 'kept'
-	dirs.sort()
-	var out = DirectoryModules.create(0)
-	for dir in dirs 'sorted'
-		let place = try places.get(dir) otherwise panic("library: a sorted directory has no place")
-		let d = try found.get(place) otherwise panic("library: a directory's place is past the directories")
-		var kept = DirectoryModule.make(d.dir.clone(), module: d.module.clone())
-		kept.split = d.split
-		out.push(kept)
-	end 'sorted'
-	return out
-end 'directoryModules'
-
-// label is the label of a directory's if: the directory without its slashes, dots and underscores.
-function label(dir String) returns String
-	return dir.replace("/", with: "").replace(".", with: "").replace("_", with: "")
-end 'label'
+	modules.sort()
+	return modules
+end 'listedModules'
 
 // generate is the table of the listing's text.
 function generate(text String) returns String throws ListingError
-	let entries = try parseListing(text)
 	var b = "// {libraryNote}\n\n"
-	b = "{b}// LibraryDirectory is what the listing says of a directory of maxon's library: the module of the library that its files\n"
-	b = "{b}// go to (its directory under stdlib/), that they go to several, or that it lists no file there.\n"
-	b = "{b}export union LibraryDirectory\n\tmodule(path String)\n\tspread\n\tabsent\nend 'LibraryDirectory'\n\n"
-	b = "{b}// libraryDirectory is what the listing says of maxon's library directory dir.\n"
-	b = "{b}export function libraryDirectory(dir String) returns LibraryDirectory\n"
-	for d in directoryModules(entries) 'dirs'
-		let l = label(d.dir)
-		let answer = "LibraryDirectory.spread" if d.split else "LibraryDirectory.module({output.quoted(d.module)})"
-		b = "{b}\tif dir == {output.quoted(d.dir)} '{l}'\n\t\treturn {answer}\n\tend '{l}'\n"
-	end 'dirs'
-	return "{b}\treturn LibraryDirectory.absent\nend 'libraryDirectory'\n"
+	b = "{b}// isLibraryModule is whether dir, a directory under stdlib/, is that of a module of the library.\n"
+	b = "{b}export function isLibraryModule(dir String) returns bool\n"
+	for module in try listedModules(text) 'modules'
+		b = "{b}\tif dir == {output.quoted(module)} then return true\n"
+	end 'modules'
+	return "{b}\treturn false\nend 'isLibraryModule'\n"
 end 'generate'

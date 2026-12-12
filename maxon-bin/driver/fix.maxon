@@ -196,7 +196,7 @@ type Kept
 		if tryOnly and e.code != diag.errUncheckedFailure and not isOwnerFix(e.fix) and e.fix.kind != check.fixKindRequiresService and e.fix.kind != check.fixKindClone then return true
 		let got = diagnosticPlaces(diagnosticText(e, sections: sections))
 		for want in places 'places'
-			if got == want or hasPrefix(got, prefix: "{want}{placeEnd}") then return true
+			if got == want or got.startsWith("{want}{placeEnd}") then return true
 			if moved and withoutColumn(got) == withoutColumn(want) then return true
 		end 'places'
 		return false
@@ -244,10 +244,13 @@ type FixProgram
 	var onlyFile as Option with String
 	// checkedTier is the widest tier of codes the program is checked for (Options.checkedTier): lint for `lint --fix`.
 	var checkedTier as diag.CodeTier
+	// readsStagedCases is whether the check also reads the spec cases staged in modules of the library (loadStagedCases), whose
+	// names count as uses of those modules' declarations: for the library's lint.
+	var readsStagedCases as bool
 
 	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFileList, candidates ast.TargetList, consumes home ast.Home) returns FixProgram
 		let targets = fixTargets(candidates, files: files)
-		return FixProgram{home: home, root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", inRuntime: false, targets: targets, kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checkedTier: diag.CodeTier.build}
+		return FixProgram{home: home, root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", inRuntime: false, targets: targets, kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checkedTier: diag.CodeTier.build, readsStagedCases: false}
 	end 'make'
 
 	function fileIndex(path String) returns Option with Count
@@ -419,7 +422,7 @@ function checkFixingFor(prog FixProgram, libraries FixLibraries, target ast.Targ
 		p.moduleAt(ast.modIndex(p.rootModule)).filePaths.push(prog.fileAt(0).path.clone())
 		_ = compileDiscovered(p, memory: project.SourceFiles.whole(prog.files.clone()), first: first, ready: Ready.none(), output: "", options: options, errs: errs)
 	end 'runtime' else 'program'
-		loadFixing(p, prog: prog, errs: errs)
+		loadFixing(p, prog: prog, options: options, errs: errs)
 		compileLoaded(p, first: first, ready: Ready.none(), output: "", options: options, errs: errs)
 	end 'program'
 	diag.sortErrors(errs)
@@ -439,7 +442,8 @@ function fixOptions(prog FixProgram, target ast.Target) returns Options
 end 'fixOptions'
 
 // fixProject is the project that the program is loaded into: the library the run shares for the target when there is one and
-// the program gets the library, and otherwise an empty one.
+// the program gets the library and is not staged in a library module that has files of tests (holdsStagedTests), and otherwise
+// an empty one.
 function fixProject(prog FixProgram, libraries FixLibraries, options Options) returns ast.Project
 	var p = projectFor(options)
 	if libraries.count() > 0 and project.getsLibrary(prog.home, rootPath: prog.root) 'shared'
@@ -447,17 +451,26 @@ function fixProject(prog FixProgram, libraries FixLibraries, options Options) re
 			some(library) then p = library.projectForProgram()
 			none then break
 		end 'library'
+		if options.stagesInLibrary and p.library.isSome() and holdsStagedTests(p, module: options.stagedModule) then p = projectFor(options)
 	end 'shared'
 	return p
 end 'fixProject'
 
-// loadFixing loads the program's files into p, as one file or as a project's directory.
-function loadFixing(mutates p ast.Project, prog FixProgram, mutates errs diag.ErrorList)
+// loadFixing loads the program's files into p, as one file or as a project's directory, staged in the library where options
+// stage it, and the spec cases staged in the library's modules where the program reads them (readsStagedCases).
+function loadFixing(mutates p ast.Project, prog FixProgram, options Options, mutates errs diag.ErrorList)
+	let first = p.modules.count()
+	var memory as project.SourceFiles
 	if prog.single 'single'
-		project.loadSourceInto(p, path: prog.fileAt(0).path, text: prog.fileAt(0).text, errs: errs)
+		memory = project.discoverSourceInto(p, path: prog.fileAt(0).path, text: prog.fileAt(0).text, errs: errs)
 	end 'single' else 'project'
-		project.loadFilesInto(p, rootPath: prog.root, files: project.SourceFiles.whole(prog.files.clone()), errs: errs)
+		memory = project.SourceFiles.whole(prog.files.clone())
+		var walk = project.Walk.new()
+		if not project.discoverFilesInto(p, rootPath: prog.root, files: memory, walk: walk, errs: errs) then return
 	end 'project'
+	if options.stagesInLibrary then stageInLibrary(p, first: first, module: options.stagedModule, memory: memory, errs: errs)
+	project.parseModules(p, first: first, memory: memory, errs: errs)
+	if prog.readsStagedCases then loadStagedCases(p, home: prog.home, target: options.target, errs: errs)
 end 'loadFixing'
 
 // qualifyFirst is the edits that write, before the program is checked, the module of each declaration of another module that
@@ -472,9 +485,8 @@ function qualifyFirst(prog FixProgram, libraries FixLibraries) returns Choice
 	let options = fixOptions(prog, target: target)
 	var p = fixProject(prog, libraries: libraries, options: options)
 	let first = p.modules.count()
-	loadFixing(p, prog: prog, errs: errs)
+	loadFixing(p, prog: prog, options: options, errs: errs)
 	if not allRecovered(errs) then return choice
-	if options.stagesInLibrary then stageInLibrary(p, first: first, module: options.stagedModule)
 	let found = loadedQualifications(p, first: first)
 	for file in found.slots.files 'files'
 		for q in orderedByOffset(found.ofFile(file)) 'names'
@@ -966,16 +978,16 @@ end 'PlacedProgram'
 // of tests read in the project at testsRoot (testFileProgram), or a .maxon file, which is a program of its own.
 function programAt(path String, testsRoot Option with String, home ast.Home, readsTests bool) returns PlacedProgram
 	var files = project.SourceFileList.create(0)
+	var errs = diag.ErrorList.create(0)
 	if project.isDirectoryPath(path) 'project'
 		var names = ast.StringList.create(0)
-		var errs = diag.ErrorList.create(0)
 		collectSourceFiles(path, kinds: SourceKinds.laidOut, files: names, errs: errs)
 		if errs.count() > 0 then return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
 		names.sort()
-		for i in 0 upto names.count() 'files'
-			if readsProgramFile(names.get(i), readsTests: readsTests) then files.push(project.SourceFile.make(names.get(i).clone(), text: readText(names.get(i))))
+		for name in names 'files'
+			if readsProgramFile(name, readsTests: readsTests) then readSourceFile(name, files: files, errs: errs)
 		end 'files'
-		return PlacedProgram.read(FixProgram.make(path.clone(), name: path.clone(), single: false, files: files, candidates: ast.knownTargets(), home: home.clone()))
+		return programRead(path, files: files, errs: errs, single: false, home: home)
 	end 'project'
 	if project.endsWithMaxtest(path) 'tests'
 		return match testsRoot 'root'
@@ -983,9 +995,29 @@ function programAt(path String, testsRoot Option with String, home ast.Home, rea
 			none panic("fix: the file of tests {path} was named with no root of its project")
 		end 'root'
 	end 'tests'
-	files.push(project.SourceFile.make(path.clone(), text: readText(path)))
-	return PlacedProgram.read(FixProgram.make(path.clone(), name: path.clone(), single: true, files: files, candidates: ast.knownTargets(), home: home.clone()))
+	readSourceFile(path, files: files, errs: errs)
+	return programRead(path, files: files, errs: errs, single: true, home: home)
 end 'programAt'
+
+// programRead is the program of the files read at path, or the refusal of a file that could not be read.
+function programRead(path String, consumes files project.SourceFileList, consumes errs diag.ErrorList, single bool, home ast.Home) returns PlacedProgram
+	if errs.count() > 0 then return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
+	return PlacedProgram.read(FixProgram.make(path.clone(), name: path.clone(), single: single, files: files, candidates: ast.knownTargets(), home: home.clone()))
+end 'programRead'
+
+// readSourceFile adds to files the file at path as the library reads it, or reports in errs that it cannot be read, as a compile
+// reports such a file (project.pushUnreadableSource).
+function readSourceFile(path String, mutates files project.SourceFileList, mutates errs diag.ErrorList)
+	let at = try FilePath.from(path) otherwise 'unnamed'
+		project.pushUnreadableSource(errs, path: path)
+		return
+	end 'unnamed'
+	let text = try File.readText(at) otherwise 'unread'
+		project.pushUnreadableSource(errs, path: path)
+		return
+	end 'unread'
+	files.push(project.SourceFile.make(path.clone(), text: text))
+end 'readSourceFile'
 
 // placedProgramAt is the program at path, as programAt reads it in the project that holds it, or the refusal of a path that
 // names no program.
@@ -1131,7 +1163,7 @@ function prepareSharedRuntimes(needed Flags, home ast.Home) returns SharedRuntim
 	var shared = SharedRuntimes.create(0)
 	for i in 0 upto known.count() 'targets'
 		if (try needed.get(i) otherwise panic("needed: index out of range")) 'needed'
-			shared.push(prepareCachedRuntime(known.get(i), cacheDir: "", sharesLibrary: true, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, home: home))
+			shared.push(prepareCachedRuntime(known.get(i), cacheDir: "", sharesLibrary: true, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), home: home))
 		end 'needed' else 'unneeded'
 			shared.push(SharedRuntime.none())
 		end 'unneeded'
@@ -1423,7 +1455,7 @@ end 'skipSpecTest'
 function specProgram(test SpecTest, display String, source String, sections SourceSections, home ast.Home) returns FixProgram
 	if sections.count() == 0 'single'
 		var files = project.SourceFileList.create(0)
-		files.push(project.SourceFile.make(fragmentToken, text: "{fragmentHeader}{test.name}\n{source}\n"))
+		files.push(project.SourceFile.make(fragmentToken, text: fragmentText(test, source: source)))
 		var prog = FixProgram.make(fragmentToken, name: "{display}: {test.name}", single: true, files: files, candidates: runTargets(test), home: home.clone())
 		prog.inLibrary = stagedInLibrary(test)
 		prog.stagedModule = stagedModule(test)

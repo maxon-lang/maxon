@@ -1479,7 +1479,7 @@ compared 4848 arrays, 0 disagreed
 ```
 
 <!-- test: a-sort-whose-merge-buffer-holds-nothing-merges-by-rotation-and-stays-stable -->
-<!-- tier: stdlib -->
+<!-- tier: stdlib/collections/array -->
 `sortBy`'s buffer holds the smaller side of every merge, so its merges never reach the rotation merge,
 the fallback for a merge that does not fit. `driftsortBuffered` is the sort with the buffer's size
 given: with a buffer of no elements every merge but one with an empty side rotates. The same
