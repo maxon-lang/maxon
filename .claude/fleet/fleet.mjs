@@ -1148,7 +1148,11 @@ function commandStatus() {
 
 function budgetPlan(fleet = readFleet()) {
   const { issue, heartbeats, histories, usages, names, holds, clouds } = fleet;
-  const { plan, changed } = planBudget({ heartbeats: heartbeats.map(entry => entry.data), histories, usages, names, holds, clouds, now: nowSeconds() });
+  // A heartbeat sent before its task was closed still reads `working`; the task, not the heartbeat, says whether the worker is busy.
+  const open = new Set(openIssues(LABELS.task).map(task => String(task.number)));
+  const current = heartbeats.map(entry => entry.data)
+    .map(data => data.state === STATE.working && data.task !== undefined && !open.has(String(data.task)) ? { ...data, state: STATE.idle } : data);
+  const { plan, changed } = planBudget({ heartbeats: current, histories, usages, names, holds, clouds, now: nowSeconds() });
   for (const { account, comment, history } of changed) upsertComment(issue, comment, 'history', account, history);
   return plan;
 }
