@@ -2101,8 +2101,9 @@ the IR (`--emit-ir`) and in a message is its plain symbol (`ir.funcSymbol`).
 (`maxon-bin/driver/cache.maxon`), so that a module whose key did not change is linked from what an earlier compile made. The cache is
 the directory `modules` of maxon's cache root, which is the first of these whose variable is set and not empty, and the only one
 every read and write of the cache takes (`cacheRoot`): `<MAXON_RUN_CACHE_ROOT>/maxon`, `<USERPROFILE>\.maxon\cache` on Windows and
-`<HOME>/.maxon/cache` elsewhere, `<LOCALAPPDATA>\maxon` on Windows, then `<TEMP>\maxon` on Windows and `<TMPDIR>/maxon` elsewhere
-(`cacheRootRows`, with the variables of each system from the target table, `maxon-bin/backend/targets.tsv`). Every row is a directory a variable names, never a
+`<HOME>/.maxon/cache` elsewhere, `<LOCALAPPDATA>\maxon` on Windows, then `<TMP>\maxon` and `<TEMP>\maxon` on Windows and
+`<TMPDIR>/maxon` elsewhere, the variables `Directory.temporary()` reads, in its order (`cacheRootRows`, with the variables of each system
+from the target table, `maxon-bin/backend/targets.tsv`). Every row is a directory a variable names, never a
 default such as `/tmp`, which every user of the machine can write. maxon's own caches in that root are directories named for its
 commands and its library cache (`build`, `run`, `project`, `library`), so `modules` collides with none of them, and an entry starts with
 a magic of its own (`maxon module cache entry`) and its key holds the compiler's own identity, so neither compiler takes the other's files. A host where no row's
