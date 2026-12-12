@@ -1,0 +1,119 @@
+// An orphan of a process that this program detached is adopted by a process of the runtime above this program, and never by
+// WSL's Relay: on Linux by the run's reaper, the subreaper of the run's tree, and under WSL by the runtime's launcher, which the
+// WSL runner starts every Linux program through (runtime/linux_reaper.maxon). Relay reaps the launched process in the round that
+// an orphan's end began without reading what is left in its pipes, so an orphan of its own could cost a program its last output.
+// The child, detached, detaches a sleeper, writes the sleeper's id to a file and ends; once the sleeper's parent is no longer the
+// child, this program reads the name of that parent from /proc and ends the sleeper. Both are this program run again.
+// unsupported-targets: x64-windows, arm64-macos
+// native-only
+//> the orphan's parent is the runtime's reaper or launcher: true
+
+// The wait that a step that is to come is given, and the pause between looks.
+let withinMs = 5000 as Count
+
+let lookMs = 5
+
+let sleeperMs = 60000 as Milliseconds
+
+let parentField = "PPid:"
+
+let reaperName = "maxon-reaper"
+
+let launcherName = "maxon-launch"
+
+function selfArguments(mode String, argument String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	arguments.push(argument.clone())
+	return arguments
+end 'selfArguments'
+
+function detachMode(mode String, argument String) returns Pid throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	var config = Configuration.create(MxExecutable.path(own.clone()))
+	config.arguments = selfArguments(mode, argument: argument)
+	return try config.runDetached()
+end 'detachMode'
+
+function pathOf(text String) returns FilePath
+	return try FilePath.from(text) otherwise panic("{text} is no path")
+end 'pathOf'
+
+// middle is the child: it detaches the sleeper, writes the sleeper's id to the file at path, whole, and ends.
+function middle(path String) returns ExitCode
+	let sleeper = try detachMode("sleeper", argument: "") otherwise return 2
+	let part = pathOf("{path}.part")
+	try File.writeText(part, content: "{sleeper}") otherwise return 3
+	try File.rename(part, to: pathOf(path)) otherwise return 4
+	return 0
+end 'middle'
+
+// parentOf is the id of the parent of the process of an id, as its /proc/<id>/status says.
+function parentOf(id Pid) returns Pid
+	let text = try File.readText(pathOf("/proc/{id}/status")) otherwise panic("the status of process {id} cannot be read")
+	for line in text.split("\n") 'lines'
+		if line.startsWith(parentField) 'parent'
+			let number = try int.fromString(line.replace(parentField, with: "").trim()) otherwise panic("the parent of process {id} is no number: {line}")
+			return try number as Pid otherwise panic("the parent of process {id} is no id: {line}")
+		end 'parent'
+	end 'lines'
+	panic("the status of process {id} names no parent")
+end 'parentOf'
+
+// sleeperOf is the id that the child wrote to the file at path, once it is there.
+function sleeperOf(path String) returns Pid
+	var waited = 0 as Count
+	while not File.exists(pathOf(path)) and waited < withinMs 'polls'
+		sleep(lookMs)
+		waited = waited + lookMs
+	end 'polls'
+	let text = try File.readText(pathOf(path)) otherwise panic("the child wrote no id of the sleeper to {path} within {withinMs} ms")
+	try File.delete(pathOf(path)) otherwise panic("{path} cannot be deleted")
+	let number = try int.fromString(text.trim()) otherwise panic("the child wrote no id: {text}")
+	return try number as Pid otherwise panic("the child wrote an id that is none: {text}")
+end 'sleeperOf'
+
+// adopterOf is the parent of the sleeper once it is no longer the child that started it.
+function adopterOf(sleeper Pid, child Pid) returns Pid
+	var waited = 0 as Count
+	while parentOf(sleeper) == child and waited < withinMs 'polls'
+		sleep(lookMs)
+		waited = waited + lookMs
+	end 'polls'
+	let parent = parentOf(sleeper)
+	if parent == child then panic("the sleeper's parent is still the child after {withinMs} ms")
+	return parent
+end 'adopterOf'
+
+// endSleeper ends the sleeper by its kill, which its adopter reaps.
+function endSleeper(sleeper Pid)
+	let handle = try Process.open(sleeper) otherwise panic("the sleeper cannot be opened")
+	try handle.kill() otherwise panic("the sleeper refused its kill")
+	let found = try handle.waitExit(WaitDeadline.within(withinMs)) otherwise panic("the sleeper's end cannot be waited for")
+	handle.close()
+	match found 'found'
+		ended then return
+		stillRunning then panic("the sleeper outlived its kill by {withinMs} ms")
+	end 'found'
+end 'endSleeper'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 3 'mode'
+		if args.get(2) == "middle" then return middle(args.get(3))
+		sleep(sleeperMs)
+		return 0
+	end 'mode'
+	let path = "/tmp/maxon-orphan-of-{Process.id()}"
+	let child = try detachMode("middle", argument: path) otherwise return 1
+	let sleeper = sleeperOf(path)
+	let adopter = adopterOf(sleeper, child: child)
+	let comm = try File.readText(pathOf("/proc/{adopter}/comm")) otherwise panic("the name of process {adopter} cannot be read")
+	let name = comm.trim()
+	endSleeper(sleeper)
+	let adopted = name == reaperName or name == launcherName
+	let shown = "" if adopted else " ({name})"
+	print("the orphan's parent is the runtime's reaper or launcher: {adopted}{shown}\n")
+	return 0
+end 'main'

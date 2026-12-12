@@ -96,11 +96,20 @@ end 'runShellScript'
 
 // wslOutput runs a command in WSL's default distribution and gives what it printed.
 function wslOutput(args StringArray) returns String throws Failure
-	var all = StringArray.create(0)
-	all.push("--exec")
-	all.append(args.clone())
-	return try outputOf("wsl.exe", args: all)
+	return try outputOf(Wsl.executable().displayName(), args: wslArguments(args))
 end 'wslOutput'
+
+// wslArguments are the arguments of wsl.exe that run a command, a program of the distribution's own and its arguments
+// (Wsl.distributionProgram), with no launcher: no program benchrun starts in WSL is a Maxon program. The batch's run.sh starts
+// each benchmark and waits for it, and its results come back as a file, never as the tail of a stream.
+function wslArguments(command StringArray) returns StringArray
+	var arguments = StringArray.create(0)
+	for i in 1 upto command.count() 'arguments'
+		arguments.push(command.get(i).clone())
+	end 'arguments'
+	let program = try command.get(0) otherwise panic("a command of WSL names no program")
+	return Wsl.distributionProgram(program, arguments: arguments)
+end 'wslArguments'
 
 // copyScript copies the batch at $1 to a new directory of the distribution's /tmp and prints its name.
 let copyScript = "d=$(mktemp -d /tmp/minimaxon-bench.XXXXXX) && cp -r \"$1/.\" \"$d\" && chmod -R u+x \"$d/minimaxon\" \"$d/go\" && echo \"$d\""
@@ -119,11 +128,8 @@ end 'runInWSL'
 
 function ranInWSL(copied String, results String, rounds Count) throws Failure
 	let remoteResults = "{copied}/results.txt"
-	var args = StringArray.create(0)
-	for arg in ["--exec", "env", "BENCH_ROUNDS={rounds}", "BENCH_RESULTS={remoteResults}", "sh", "{copied}/{runShellName}"] 'args'
-		args.push(arg.clone())
-	end 'args'
-	try streamCommand(EnvMap.create(), name: "wsl.exe", args: args)
+	let args = wslArguments(["env", "BENCH_ROUNDS={rounds}", "BENCH_RESULTS={remoteResults}", "sh", "{copied}/{runShellName}"])
+	try streamCommand(EnvMap.create(), name: Wsl.executable().displayName(), args: args)
 	let text = try wslOutput(["cat", remoteResults.clone()])
 	try writeText(results, text: "{text}\n")
 end 'ranInWSL'

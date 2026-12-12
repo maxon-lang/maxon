@@ -8,7 +8,15 @@
 // and says so (a REAPED record), with whether it has a child left. It exits when the program ends, leaving the tree running, and
 // once it is let go and has no child left.
 //
-// It runs before the scheduler, the hash state or anything main would start exists, on the main thread alone: raw system calls and
+// WSL's launcher is the same image as the library's Wsl.maxonProgram starts it under WSL, with the marker's
+// second form, which starts the program named after it and serves it in place of WSL's Relay. Relay, the parent of what
+// wsl.exe runs and the subreaper of its orphans, takes the launched process's exit in a reap round that another child's end
+// began without reading the output left in its pipes, and so loses the program's last writes. As Relay's one child, and the
+// subreaper of the program's tree, the launcher leaves Relay nothing to reap before the program has written and ended. It passes
+// every signal it is sent but SIGCHLD to the program, and ends once the program has, as it ended: by its exit code, or by its
+// signal.
+//
+// Both run before the scheduler, the hash state or anything main would start exists, on the main thread alone: raw system calls and
 // allocUncounted only.
 
 #if os(Linux)
@@ -24,15 +32,41 @@
 
 	let reaperVectorIndex = 5 as Count
 
-	// The marker's first byte is a control byte that no typed argument holds; the name after it is the reaper's own (runtime/README.md).
+	// The marker's first byte is a control byte that no typed argument holds; the name after it is the reaper's own, or the
+	// launcher's (runtime/README.md). Wsl.maxonProgram writes the launcher's.
 	let reaperMarkByte = 0x01 as Byte
 
 	let reaperName = "maxon-reaper"
 
-	// The exit of a binary given the marker without the two fds of a run, with one fixed message: no fallback to a normal start.
+	let launcherName = "maxon-launch"
+
+	// The launcher's argument vector: its name, the marker, then the program's own vector, whose first word is the program's path.
+	let launchProgramIndex = 2 as Count
+
+	// The exit of a binary given a marker without what its form needs, with one fixed message: no fallback to a normal start.
 	let reaperRefusedMessage = "maxon-reaper: the reserved first argument of a Linux run's reaper was given without the run's two fds; a program is never started with it\n"
 
+	let launcherRefusedMessage = "maxon-launch: the reserved first argument of WSL's launcher was given without the program to start; a program is never started with it\n"
+
 	let reaperRefusedExitCode = 127 as Count
+
+	// What the launcher exits with when its program did not execute, as a shell's exec does: 127 for a path that names nothing, 126
+	// for any other failure.
+	let launchNotFoundExitCode = 127 as Count
+
+	let launchUnexecutedExitCode = 126 as Count
+
+	let launchFailedPrefix = "maxon-launch: cannot execute "
+
+	let launchFailedErrno = ": errno "
+
+	let launchFailedEnd = "\n"
+
+	// errnoDigitsBytes is the room of the decimal digits of a word.
+	let errnoDigitsBytes = 20 as Count
+
+	// The signals the launcher keeps blocked and reads from a signalfd: every one, SIGCHLD its own and the others its program's.
+	let everySignal = 0xFFFFFFFFFFFFFFFF as Count
 
 	// The relay's records, one SEQPACKET message each, from the reaper to the program: START is the child's id and the errno of its exec
 	// (0 once it executed), STATUS the child's wait status, encoded as wait4 encodes it, then the struct rusage that waitid filled,
@@ -68,25 +102,28 @@
 
 	let ownFdsPath = "/proc/self/fd"
 
-	// reaperAtStart serves the run of a process started as a run's reaper, and never returns; any other process goes on.
+	// reaperAtStart serves the run of a process started as a run's reaper, or the program of one started as WSL's launcher, and
+	// never returns; any other process goes on.
 	function reaperAtStart()
-		if startWord(0) <= reaperMarkerIndex or not isReaperMarker(startWord(1 + reaperMarkerIndex)) then return
-		serveRun()
+		if startWord(0) <= reaperMarkerIndex then return
+		let marker = startWord(1 + reaperMarkerIndex)
+		if isMarker(marker, name: reaperName) then serveRun()
+		if isMarker(marker, name: launcherName) then serveLaunch()
 	end 'reaperAtStart'
 
-	// isReaperMarker is whether the zero-terminated argument at an address is the marker.
-	function isReaperMarker(argument Count) returns bool
+	// isMarker is whether the zero-terminated argument at an address is the marker of a name.
+	function isMarker(argument Count, name String) returns bool
 		if __Raw.loadByte(argument, offset: 0) != reaperMarkByte then return false
-		let length = __Raw.stringLength(reaperName)
-		if not bytesEqual(__Raw.wrappingAdd(argument, right: 1), other: __Raw.stringBytes(reaperName), count: length) then return false
+		let length = __Raw.stringLength(name)
+		if not bytesEqual(__Raw.wrappingAdd(argument, right: 1), other: __Raw.stringBytes(name), count: length) then return false
 		return __Raw.loadByte(argument, offset: __Raw.wrappingAdd(length, right: 1)) == terminatorByte
-	end 'isReaperMarker'
+	end 'isMarker'
 
 	// The bytes of a process's arguments that runReaperOf reads: room for a reaper's name and the marker, each with its terminator.
 	let reaperArgumentsBytes = 64 as Count
 
 	// runReaperOf is whether the process of an id is a run's reaper, of this program or any other: its first argument is the marker,
-	// which no other process is started with (a binary given it without a run's fds exits at once: refuseReaper).
+	// which no other process is started with (a binary given it without a run's fds exits at once: refuse).
 	function runReaperOf(pid Count) returns bool
 		let buffer = __Raw.frameBuffer(reaperArgumentsBytes)
 		let length = readSmallFile("/proc/{pid}/cmdline", buffer: buffer, room: reaperArgumentsBytes)
@@ -94,7 +131,7 @@
 		let at = bytesStop(buffer, from: 0, limit: length, sought: terminatorByte)
 		let markerEnd = __Raw.wrappingAdd(at, right: __Raw.wrappingAdd(__Raw.stringLength(reaperName), right: 2))
 		if markerEnd >= length then return false
-		return isReaperMarker(__Raw.wrappingAdd(buffer, right: __Raw.wrappingAdd(at, right: 1)))
+		return isMarker(__Raw.wrappingAdd(buffer, right: __Raw.wrappingAdd(at, right: 1)), name: reaperName)
 	end 'runReaperOf'
 
 	// decimalArgument is the fd that the decimal digits of an argument name, or noFd.
@@ -104,70 +141,80 @@
 		return fd
 	end 'decimalArgument'
 
-	// serveRun is the reaper's life: it checks the two fds it was given, names itself, becomes the subreaper of what it starts, starts
-	// the child, relays START, gives up every fd it inherited from the program but its three, and serves the run (reaperLoop).
+	// serveRun is the reaper's life, which a program that starts no run links as nothing (rt.serveRun): it checks the two fds it
+	// was given, names itself, becomes the subreaper of what it starts, starts the child, relays START, gives up every fd it
+	// inherited from the program but its three, and serves the run (reaperLoop).
 	function serveRun()
-		if startWord(0) < reaperVectorIndex then refuseReaper()
+		if startWord(0) < reaperVectorIndex then refuse(reaperRefusedMessage)
 		let relay = decimalArgument(startWord(1 + reaperRelayIndex))
 		let program = decimalArgument(startWord(1 + reaperPidfdIndex))
-		if not fdOpen(relay) or not fdOpen(program) then refuseReaper()
-		let run = allocUncounted(runRecordBytes)
-		__Raw.storeWord(run, offset: runSessionOffset, value: unset)
-		nameReaper(run)
+		if not fdOpen(relay) or not fdOpen(program) then refuse(reaperRefusedMessage)
+		let run = startedRecord(reaperName)
 		_ = __Raw.syscall3(linuxSysFcntl, arg1: relay, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
 		_ = __Raw.syscall3(linuxSysFcntl, arg1: program, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
-		_ = __Raw.syscall2(linuxSysPrctl, arg1: prSetChildSubreaper, arg2: 1)
-		let child = startReaped(run, relay: relay)
-		blockChildSignals(run)
+		let child = startReaped(run, path: startWord(1 + reaperPathIndex), at: reaperVectorIndex, kept: sigchldMaskBit)
+		if failed(child) then relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(child))
+		relayStart(run, relay: relay, pid: child, errno: 0)
 		quietOwnFds(run, relay: relay, program: program)
-		let signals = __Raw.syscall4(linuxSysSignalfd4, arg1: noFd, arg2: fieldAt(run, offset: runAllSignalsOffset), arg3: linuxSignalMaskBytes, arg4: linuxOpenCloseOnExec or linuxOpenNonblock)
+		let signals = signalsRead(run, signals: sigchldMaskBit, flags: linuxOpenCloseOnExec or linuxOpenNonblock)
 		if failed(signals) then exitProcess(reaperRefusedExitCode)
 		reaperLoop(run, child: child, relay: relay, program: program, signals: signals)
 	end 'serveRun'
 
-	// refuseReaper ends a binary given the marker without the arguments of a run's reaper.
-	function refuseReaper()
-		writeHandleBytes(stderrFd, data: __Raw.stringBytes(reaperRefusedMessage), length: __Raw.stringLength(reaperRefusedMessage))
+	// refuse ends a binary given a marker without the arguments of its form.
+	function refuse(message String)
+		writeHandleBytes(stderrFd, data: __Raw.stringBytes(message), length: __Raw.stringLength(message))
 		exitProcess(reaperRefusedExitCode)
-	end 'refuseReaper'
+	end 'refuse'
 
 	// fdOpen is whether an fd is open in this process.
 	function fdOpen(fd Count) returns bool
 		return fd != noFd and not failed(__Raw.syscall2(linuxSysFcntl, arg1: fd, arg2: linuxFcntlGetDescriptorFlags))
 	end 'fdOpen'
 
-	// nameReaper gives the reaper its name, which ps and /proc show: an image exec'd from /proc/self/exe is otherwise named "exe".
-	function nameReaper(run Count)
-		let name = fieldAt(run, offset: runRelayRecordOffset)
-		let length = __Raw.stringLength(reaperName)
-		copyBytes(__Raw.stringBytes(reaperName), target: name, count: length)
-		__Raw.storeByte(name, offset: length, value: terminatorByte)
-		_ = __Raw.syscall2(linuxSysPrctl, arg1: linuxPrSetName, arg2: name)
-	end 'nameReaper'
+	// startedRecord is the run record of a reaper or a launcher, which has the name that ps and /proc show (an image exec'd from
+	// /proc/self/exe is otherwise named "exe") and is the subreaper of what it starts.
+	function startedRecord(name String) returns Count
+		let run = allocUncounted(runRecordBytes)
+		__Raw.storeWord(run, offset: runSessionOffset, value: unset)
+		let shown = fieldAt(run, offset: runRelayRecordOffset)
+		let length = __Raw.stringLength(name)
+		copyBytes(__Raw.stringBytes(name), target: shown, count: length)
+		__Raw.storeByte(shown, offset: length, value: terminatorByte)
+		_ = __Raw.syscall2(linuxSysPrctl, arg1: linuxPrSetName, arg2: shown)
+		_ = __Raw.syscall2(linuxSysPrctl, arg1: prSetChildSubreaper, arg2: 1)
+		return run
+	end 'startedRecord'
 
-	// startReaped starts the child with the run's launch (cloneExec, whose child is execChild's reaped form), learns from its status
-	// pipe whether it executed, and relays START; a child that did not is reaped, and the reaper exits after relaying its errno.
-	function startReaped(run Count, relay Count) returns Count
+	// startReaped starts the program at path, with the vector that the words the process started with hold from the argument at
+	// on, by the run's launch (cloneExec, whose child is execChild's reaped form), and learns from its status pipe whether it
+	// executed: it gives the child's pid, or -errno for a child that did not start or did not execute, which it has reaped. The
+	// signals of kept stay blocked in this process from the clone on (cloneExec), and the child has the mask this process had.
+	function startReaped(run Count, path Count, at Count, kept Count) returns Count
 		__Raw.storeWord(run, offset: runLaunchKindOffset, value: launchReaped)
 		let status = fieldAt(run, offset: runStatusPipeOffset)
 		let made = __Raw.syscall2(linuxSysPipe2, arg1: status, arg2: linuxOpenCloseOnExec)
-		if failed(made) then relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(made))
+		if failed(made) then return made
 		prepareClone(run)
-		let vector = __Raw.wrappingAdd(processStart(), right: wordsBytes(1 + reaperVectorIndex))
-		let pid = cloneExec(run, path: startWord(1 + reaperPathIndex), vector: vector, directory: noDirectory, envp: environment(), writers: noForkLock)
+		let vector = __Raw.wrappingAdd(processStart(), right: wordsBytes(__Raw.wrappingAdd(at, right: 1)))
+		let pid = cloneExec(run, path: path, vector: vector, directory: noDirectory, envp: environment(), writers: noForkLock, kept: kept)
 		closeFd(pipeFd(status, writeEnd: true))
 		if failed(pid) 'unstarted'
 			closeFd(pipeFd(status, writeEnd: false))
-			relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(pid))
+			return pid
 		end 'unstarted'
 		let unexecuted = execErrno(run)
-		if unexecuted != 0 'unexecuted'
-			_ = reaped(pid, options: noWaitOptions)
-			relayStartAndExit(run, relay: relay, pid: pid, errno: unexecuted)
-		end 'unexecuted'
-		relayStart(run, relay: relay, pid: pid, errno: 0)
-		return pid
+		if unexecuted == 0 then return pid
+		_ = reaped(pid, options: noWaitOptions)
+		return __Raw.wrappingSub(0, right: unexecuted)
 	end 'startReaped'
+
+	// signalsRead is a signalfd of a set of signals, which the process keeps blocked, or -errno.
+	function signalsRead(run Count, signals Count, flags Count) returns Count
+		let mask = fieldAt(run, offset: runAllSignalsOffset)
+		__Raw.storeWord(mask, offset: 0, value: signals)
+		return __Raw.syscall4(linuxSysSignalfd4, arg1: noFd, arg2: mask, arg3: linuxSignalMaskBytes, arg4: flags)
+	end 'signalsRead'
 
 	function relayStart(run Count, relay Count, pid Count, errno Count)
 		let record = fieldAt(run, offset: runRelayRecordOffset)
@@ -190,16 +237,10 @@
 		end 'send'
 	end 'relaySend'
 
-	// blockChildSignals blocks SIGCHLD, which the signalfd then reads, once the child has started with the mask the reaper inherited.
-	function blockChildSignals(run Count)
-		let mask = fieldAt(run, offset: runAllSignalsOffset)
-		__Raw.storeWord(mask, offset: 0, value: sigchldMaskBit)
-		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigBlock, arg2: mask, arg3: 0, arg4: linuxSignalMaskBytes)
-	end 'blockChildSignals'
-
-	// quietOwnFds gives up every fd the reaper holds of the program's but the relay and the program's pidfd: its standard streams, the
-	// child's, become the null device (never left closed, so that no later fd takes their numbers), and every other is closed, so that
-	// the reaper holds no other run's pipe and no file a run of it would find busy. close_range is Linux 5.9's and the floor is 5.3.
+	// quietOwnFds gives up every fd the process holds of the program's but two of its own, relay and program, either noFd: its
+	// standard streams, the child's, become the null device (never left closed, so that no later fd takes their numbers), and every
+	// other is closed, so that the reaper holds no other run's pipe and no file a run of it would find busy. close_range is Linux
+	// 5.9's and the floor is 5.3.
 	function quietOwnFds(run Count, relay Count, program Count)
 		let null = openNullDevice()
 		if not failed(null) 'null'
@@ -306,8 +347,7 @@
 	// unreaped, and says whether it did.
 	function childStatusRelayed(record Count, relay Count, child Count) returns bool
 		let info = allocUncounted(linuxSiginfoBytes)
-		let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPid, arg2: child, arg3: info, arg4: linuxWaitExited or linuxWaitNoWait or linuxWaitNoHang, arg5: fieldAt(record, offset: relayStatusRusageOffset))
-		let ended = not failed(answered) and __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) == child
+		let ended = childEnded(child, info: info, options: linuxWaitNoWait, usage: fieldAt(record, offset: relayStatusRusageOffset))
 		if ended 'ended'
 			__Raw.storeWord(record, offset: 0, value: waitStatusOfSiginfo(info))
 			relaySend(relay, record: record, length: relayStatusBytes)
@@ -315,6 +355,68 @@
 		freeUncounted(info)
 		return ended
 	end 'childStatusRelayed'
+
+	// childEnded is whether a child has ended, asked by waitid with no wait and the options added (WNOWAIT leaves it unreaped): its
+	// struct siginfo is read into info, and its struct rusage into usage unless that is noUsage.
+	function childEnded(child Count, info Count, options Count, usage Count) returns bool
+		let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPid, arg2: child, arg3: info, arg4: linuxWaitExited or linuxWaitNoHang or options, arg5: usage)
+		return not failed(answered) and __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) == child
+	end 'childEnded'
+
+	// serveLaunch is the launcher's life: it names itself, becomes the subreaper of what it starts, makes the signalfd of every signal,
+	// starts the program with them blocked in itself alone, gives up every fd it holds of the program's but the signalfd, and serves
+	// the program (launchLoop). A program that did not execute ends it as a shell's exec does, with the path named.
+	function serveLaunch()
+		if startWord(0) <= launchProgramIndex then refuse(launcherRefusedMessage)
+		let path = startWord(1 + launchProgramIndex)
+		let run = startedRecord(launcherName)
+		let signals = signalsRead(run, signals: everySignal, flags: linuxOpenCloseOnExec)
+		if failed(signals) then launchFailed(path, errno: errnoOf(signals))
+		let program = startReaped(run, path: path, at: launchProgramIndex, kept: everySignal)
+		if failed(program) then launchFailed(path, errno: errnoOf(program))
+		quietOwnFds(run, relay: signals, program: noFd)
+		launchLoop(run, program: program, signals: signals)
+	end 'serveLaunch'
+
+	// launchFailed says that the launcher could not execute the program at path, with the errno, and exits as a shell's exec does.
+	function launchFailed(path Count, errno Count)
+		writeHandleBytes(stderrFd, data: __Raw.stringBytes(launchFailedPrefix), length: __Raw.stringLength(launchFailedPrefix))
+		writeHandleBytes(stderrFd, data: path, length: cLength(path))
+		writeHandleBytes(stderrFd, data: __Raw.stringBytes(launchFailedErrno), length: __Raw.stringLength(launchFailedErrno))
+		let digits = __Raw.frameBuffer(errnoDigitsBytes)
+		let length = decimalLength(errno, unsigned: true)
+		writeDecimal(digits, n: errno, unsigned: true, length: length)
+		writeHandleBytes(stderrFd, data: digits, length: length)
+		writeHandleBytes(stderrFd, data: __Raw.stringBytes(launchFailedEnd), length: __Raw.stringLength(launchFailedEnd))
+		exitProcess(launchNotFoundExitCode if errno == linuxEnoent else launchUnexecutedExitCode)
+	end 'launchFailed'
+
+	// launchLoop serves the program until it has ended, and then ends the launcher as it ended (endAsProgram). Each wake reaps every
+	// other child and passes on each signal but SIGCHLD that the launcher was sent: the program is reaped only here, so the id it is
+	// sent to is still its own.
+	function launchLoop(run Count, program Count, signals Count)
+		let info = fieldAt(run, offset: runRelayRecordOffset)
+		while true 'serve'
+			if childEnded(program, info: info, options: noWaitOptions, usage: noUsage) then endAsProgram(run, status: waitStatusOfSiginfo(info))
+			_ = reapOthers(program)
+			let got = __Raw.syscall3(linuxSysRead, arg1: signals, arg2: info, arg3: linuxSiginfoBytes)
+			if failed(got) and not interrupted(got) then panic("the launcher's signalfd refused a read")
+			let signal = __Raw.loadWord32(info, offset: linuxSignalfdSignoOffset)
+			if got == linuxSiginfoBytes and signal != linuxSigchld then _ = signalProcess(program, signal: signal)
+		end 'serve'
+	end 'launchLoop'
+
+	// endAsProgram ends the launcher as its program ended, which WSL reports for it: with its exit code, or by the signal that ended
+	// it, with no core file of the launcher's.
+	function endAsProgram(run Count, status Count)
+		let signal = signalOf(status)
+		if signal == noSignal then exitProcess(exitCodeOf(status))
+		let noCore = fieldAt(run, offset: runRelayRecordOffset)
+		__Raw.storeWord(noCore, offset: 0, value: 0)
+		__Raw.storeWord(noCore, offset: wordBytes, value: 0)
+		_ = __Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: linuxRlimitCore, arg3: noCore, arg4: 0)
+		dieOfSignal(signal, exitCode: exitCodeOf(status))
+	end 'endAsProgram'
 
 	// waitStatusOfSiginfo is the wait status, as wait4 encodes it, of a child that waitid's struct siginfo says has ended.
 	function waitStatusOfSiginfo(info Count) returns Count
@@ -366,7 +468,10 @@
 		panic("a wait for a child left the loop that only its answer leaves")
 	end 'reaped'
 #else
-	// reaperAtStart has nothing to do: only a Linux run has a reaper.
+	// reaperAtStart and serveRun have nothing to do: only Linux has a run's reaper and WSL's launcher.
 	function reaperAtStart()
 	end 'reaperAtStart'
+
+	function serveRun()
+	end 'serveRun'
 #endif
