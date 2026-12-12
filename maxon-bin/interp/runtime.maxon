@@ -170,10 +170,6 @@ end 'entryDecimalLength'
 // the owned bit mean nothing to it. An extension is a new object, as a buffer the growth moved is, since a part after it may
 // read the old text, and its release drops the old one, which the append moved out of its place.
 
-function entryStrJoinRoom(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	giveText(vm, x: x, text: "")
-end 'entryStrJoinRoom'
-
 // appendText adds text to the String object o and gives it back as the entry's value: a literal, which owns no buffer and is
 // every copy of itself, is left as it is and the text given in a new object, as the native append copies its bytes.
 function appendText(mutates vm Vm, x ir.Instr, o Count, text String) throws Halt
@@ -187,16 +183,12 @@ function appendText(mutates vm Vm, x ir.Instr, o Count, text String) throws Halt
 	giveRef(vm, x: x, o: o)
 end 'appendText'
 
-// appendTextArg appends the text of the String that argument part is to the String that argument 0 is.
-function appendTextArg(mutates vm Vm, f ir.IrFunction, x ir.Instr, part Count, what String) throws Halt
-	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: part), what: what)
+// appendTextArg appends the text of the String that argument part is to the String that argument 0 is, of the call of row.
+function appendTextArg(mutates vm Vm, f ir.IrFunction, x ir.Instr, row String, part Count) throws Halt
+	let at = try textIndex(vm, o: argRef(vm, f: f, x: x, i: part), what: "the part that {row} appends")
 	let text = vm.h.textAt(at).clone()
 	try appendText(vm, x: x, o: argRef(vm, f: f, x: x, i: 0), text: text)
 end 'appendTextArg'
-
-function entryStrJoinPut(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try appendTextArg(vm, f: f, x: x, part: 1, what: "a part of an interpolation")
-end 'entryStrJoinPut'
 
 function entryStrJoinDigits(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let text = decimalText(vm, f: f, x: x, at: 1)
@@ -227,10 +219,6 @@ function entryStrRelease(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	_ = try textIndex(vm, o: argRef(vm, f: f, x: x, i: 2), what: "an extended string")
 	if argNum(vm, f: f, x: x, i: 1) != 0 then try drop(vm, o: old)
 end 'entryStrRelease'
-
-function entryStrAppend(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try appendTextArg(vm, f: f, x: x, part: 2, what: "an appended string")
-end 'entryStrAppend'
 
 function entryFtoa(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	giveText(vm, x: x, text: ast.floatText(ir.bitsOfWord(argNum(vm, f: f, x: x, i: 0))))
@@ -350,12 +338,6 @@ function entryArrayNew(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let made = newArray(vm)
 	giveRef(vm, x: x, o: made)
 end 'entryArrayNew'
-
-// entryArrayNewWith is a new array with room for a count of elements, which the interpreter's arrays, growing as they are
-// pushed to, take as entryArrayNew's.
-function entryArrayNewWith(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	entryArrayNew(vm, f: f, x: x)
-end 'entryArrayNewWith'
 
 function entryArrayLen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let n = try arrayCount(vm, o: argRef(vm, f: f, x: x, i: 0))
@@ -591,10 +573,6 @@ function entryArrayInsert(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Hal
 	vm.h.elementAt(vm.h.oDataAt(a)).insert(i, value: e)
 end 'entryArrayInsert'
 
-function entryArrayRemove(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try removeCell(vm, f: f, x: x, removal: Removal.movedOut)
-end 'entryArrayRemove'
-
 // entryArrayPop moves the last element out, which the code checked there is, or the checker proved.
 function entryArrayPop(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let a = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a pop")
@@ -608,9 +586,6 @@ end 'entryArrayPop'
 
 // The entries of an array of strings: its model is an array's, a cell to an element, which the code moves a String in and
 // out of through the address of the cell.
-function entryStrsElem(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try entryArrayElem(vm, f: f, x: x)
-end 'entryStrsElem'
 
 // entryStrsOpen puts an empty cell at an index, which may be the length, and gives its address.
 function entryStrsOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -618,11 +593,6 @@ function entryStrsOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let e = try openCell(vm, a: a, i: i)
 	giveAddress(vm, x: x, c: e)
 end 'entryStrsOpen'
-
-// entryStrsClose takes out the cell at an index, which the code moved the String out of.
-function entryStrsClose(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try removeCell(vm, f: f, x: x, removal: Removal.foundEmpty)
-end 'entryStrsClose'
 
 // entryStrsFill appends count empty cells.
 function entryStrsFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -633,10 +603,6 @@ function entryStrsFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 		pushCell(vm, a: a, c: cell)
 	end 'cells'
 end 'entryStrsFill'
-
-function entryStrsReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try entryArrayReserve(vm, f: f, x: x)
-end 'entryStrsReserve'
 
 // The entries of an array of records held in place: its model is an array's, a cell to an element, which owns a box of the
 // element's words; an address of the element is that box, whose words the code copies in and out.
@@ -677,15 +643,6 @@ function entryRecsFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	end 'records'
 end 'entryRecsFill'
 
-// entryRecsClose takes out the cell at an index, whose words the code copied out, and frees its box.
-function entryRecsClose(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try removeCell(vm, f: f, x: x, removal: Removal.boxFreed)
-end 'entryRecsClose'
-
-function entryRecsReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	try entryArrayReserve(vm, f: f, x: x)
-end 'entryRecsReserve'
-
 // entryRecsShrink sets the length of an array of records held in place, freeing the boxes of the elements above it, which
 // need no drop.
 function entryRecsShrink(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
@@ -703,20 +660,16 @@ function entryArrayFill(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	end 'words'
 end 'entryArrayFill'
 
-// entryArrayReserve changes nothing the interpreter's model of an array has: a buffer's capacity is no part of it.
 // entryArrayCapacity is the native runtime's buffer, which the interpreter does not model: an array here is its elements.
 function entryArrayCapacity(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	throw unmodelled(vm, what: "an array's capacity is the native runtime's buffer, which the interpreter does not model")
 end 'entryArrayCapacity'
 
-function entryArrayReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	_ = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindArray, what: "a reserve")
-end 'entryArrayReserve'
-
-// entryBytesReserve is entryArrayReserve of a byte array.
-function entryBytesReserve(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
-	_ = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "a reserve")
-end 'entryBytesReserve'
+// reserve is a reserve of room in the collection of the kind at argument 0, which changes nothing the interpreter's model of it
+// has: a buffer's capacity is no part of it.
+function reserve(mutates vm Vm, f ir.IrFunction, x ir.Instr, kind Count) throws Halt
+	_ = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kind, what: "a reserve")
+end 'reserve'
 
 // entryArrayShrink sets the length of an array or a byte array. The elements above it were dropped in place by the code
 // before it or hold no value that is owned, which a lowering that left one would show as a leak at the end of the run.
@@ -776,17 +729,6 @@ function entryBytesNew(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	let made = newBytes(vm, buf: ByteArray.create(0))
 	giveRef(vm, x: x, o: made)
 end 'entryBytesNew'
-
-// entryBytesNewWith is entryArrayNewWith of a byte array.
-function entryBytesNewWith(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	entryBytesNew(vm, f: f, x: x)
-end 'entryBytesNewWith'
-
-// entryScratchBytes is a new empty byte array each time: the interpreter keeps no thread's scratch array, which only saves the
-// native runtime an allocation.
-function entryScratchBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr)
-	entryBytesNew(vm, f: f, x: x)
-end 'entryScratchBytes'
 
 // entryReturnScratchBytes frees the scratch array given back.
 function entryReturnScratchBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
