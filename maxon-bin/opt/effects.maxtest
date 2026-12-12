@@ -294,7 +294,7 @@ function addReturning(mutates functions FunctionEffectsList, consumes levels Rea
 	functions.push(f)
 end 'addReturning'
 
-// freshJoin is the join of a module whose functions are, by name: make, which returns a record it made that holds its
+// freshModules are the facts of a module whose functions are, by name: make, which returns a record it made that holds its
 // parameter; lend, which returns its parameter; step, which writes the record of its parameter; deepStep, which writes
 // what that record holds; the callers of step or deepStep on the record that make or lend returned; shell, which returns a
 // record it made that holds another it made, which holds its parameter; deeperStep, which writes what deepStep writes holds;
@@ -302,7 +302,7 @@ end 'addReturning'
 // caller of step on what global returned; nest, which returns a record it made over two more it made, the last of which
 // holds its parameter; and the callers on the record nest returned of deeperStep and of deepestStep, which writes what
 // deeperStep writes holds.
-function freshJoin() returns EffectJoin
+function freshModules() returns ModuleEffectsList
 	var names = ast.StringList.create(0)
 	names.push("make")
 	names.push("lend")
@@ -339,11 +339,47 @@ function freshJoin() returns EffectJoin
 	addCalling(functions, first: 13, then: 9, passing: true)
 	addWriting(functions, depth: 3)
 	addCalling(functions, first: 13, then: 15, passing: true)
-	let facts = ModuleEffects.make(0 as diag.ModuleID, funcNames: names, typeNames: ast.StringList.create(0), functions: functions, builtins: LoweredEffectsList.create(0), discards: DiscardFacts.create(0))
+	return modulesBefore(0 as diag.ModuleID, names: names, functions: functions, after: ModuleEffectsList.create(0))
+end 'freshModules'
+
+// modulesBefore are the facts of the module id, whose functions are functions, named by names, and then those of after.
+function modulesBefore(id diag.ModuleID, consumes names ast.StringList, consumes functions FunctionEffectsList, after ModuleEffectsList) returns ModuleEffectsList
 	var modules = ModuleEffectsList.create(0)
-	modules.push(freeze(facts))
-	return EffectJoin.of(modules)
+	modules.push(freeze(ModuleEffects.make(id, funcNames: names, typeNames: ast.StringList.create(0), functions: functions, builtins: LoweredEffectsList.create(0), discards: DiscardFacts.create(0))))
+	for facts in after 'after'
+		modules.push(share(facts))
+	end 'after'
+	return modules
+end 'modulesBefore'
+
+function freshJoin() returns EffectJoin
+	return EffectJoin.of(freshModules(), base: freeze(SettledEffects.none()))
 end 'freshJoin'
+
+// userModules are the facts of a module whose functions call, on the record that make returns, step, which writes it, and
+// deepStep, which writes what it holds, and then the modules after.
+function userModules(after ModuleEffectsList) returns ModuleEffectsList
+	var names = ast.StringList.create(0)
+	names.push("stepsMadeHere")
+	names.push("deepStepsMadeHere")
+	names.push("make")
+	names.push("step")
+	names.push("deepStep")
+	var functions = FunctionEffectsList.create(0)
+	addCalling(functions, first: 2, then: 3, passing: true)
+	addCalling(functions, first: 2, then: 4, passing: true)
+	return modulesBefore(1 as diag.ModuleID, names: names, functions: functions, after: after)
+end 'userModules'
+
+test 'a join over the settled summaries of a library gives its functions what the join with the library modules gives them'
+	let whole = EffectJoin.of(userModules(freshModules()), base: freeze(SettledEffects.none()))
+	let over = EffectJoin.of(userModules(ModuleEffectsList.create(0)), base: freeze(SettledEffects.of(freshModules())))
+	for node in 0 upto 2 'users'
+		if over.summaryAt(node).grew(whole.summaryAt(node)) or whole.summaryAt(node).grew(over.summaryAt(node)) then panic("over: node {node} is summarized apart from the whole join's")
+	end 'users'
+	if not over.summaryAt(0).free() then panic("stepsMadeHere: a write to the record make returned is not its own")
+	if over.summaryAt(1).free() then panic("deepStepsMadeHere: a write below the record make returned, which holds its parameter, is free")
+end 'a join over the settled summaries of a library gives its functions what the join with the library modules gives them'
 
 test 'a write to the record a fresh call returned is the caller own, and one below it reaches what the record holds'
 	let join = freshJoin()
@@ -422,7 +458,7 @@ function searchSite(callee ast.FuncID, witnessed bool) returns Summary
 	let facts = ModuleEffects.make(0 as diag.ModuleID, funcNames: names, typeNames: ast.StringList.create(0), functions: functions, builtins: LoweredEffectsList.create(0), discards: discards)
 	var modules = ModuleEffectsList.create(0)
 	modules.push(freeze(facts))
-	let join = EffectJoin.of(modules)
+	let join = EffectJoin.of(modules, base: freeze(SettledEffects.none()))
 	let held = modules.get(0)
 	return join.siteSummary(held, site: try held.discards.get(0) otherwise panic("searchSite: no site"))
 end 'searchSite'

@@ -104,6 +104,25 @@ typealias Summaries = Array with Summary
 
 typealias NodesByName = table.StringMap with Count
 
+// SettledEffects are the summaries of a join of modules settled alone, by node, and the node of each function name they give: those of
+// the standard library's modules, settled once for every program compiled on the library (EffectJoin.base). They are what a join
+// of a program with the library would settle them to only because no function of the library calls one of a program: a link name
+// holds the module that declares it, and an instance of a generic of the library for a type of a program is lowered, and its facts
+// given, by the program's module.
+export type SettledEffects
+	var named as NodesByName
+	var summaries as Summaries
+
+	export static function none() returns SettledEffects
+		return SettledEffects{named: NodesByName.new(), summaries: Summaries.create(0)}
+	end 'none'
+
+	export static function of(modules ModuleEffectsList) returns SettledEffects
+		var join = EffectJoin.of(modules, base: freeze(SettledEffects.none()))
+		return SettledEffects{named: exchange(join.named, value: NodesByName.new()), summaries: exchange(join.summaries, value: Summaries.create(0))}
+	end 'of'
+end 'SettledEffects'
+
 // EffectJoin is the least fixpoint of the effects of every function that the facts of a program hold, by node: the functions of each
 // module in order, each followed by the bodies of its closures, depth first. A function has an effect when its own facts say
 // so, which a drop of what may release more than memory makes them, or when a call of it has one by what it binds the
@@ -113,12 +132,16 @@ typealias NodesByName = table.StringMap with Count
 // (Summary.unknown), and so does a call of such a function handed as an argument.
 // A write to the record a call returned, or to one at a depth below it, reaches what the callee's summary says it returns at
 // that depth, bound to the call's arguments: a record the callee made stays the caller's own.
+// A join may rest on the settled summaries of a base (SettledEffects), whose nodes are numbered after its own and never grow:
+// a name the join's own modules give a function of is theirs, and any other is looked up in the base.
 export type EffectJoin
 	var nodes as JoinNodes
 	var summaries as Summaries
 	var named as NodesByName
+	var base as frozen with SettledEffects
+	var own as Count
 
-	export static function of(modules ModuleEffectsList) returns EffectJoin
+	export static function of(modules ModuleEffectsList, consumes base frozen with SettledEffects) returns EffectJoin
 		var named = NodesByName.new()
 		var next = 0 as Count
 		for facts in modules 'names'
@@ -128,7 +151,7 @@ export type EffectJoin
 				next = try next + nodesOf(f) otherwise panic("opt: nodes past memory")
 			end 'functions'
 		end 'names'
-		var join = EffectJoin{nodes: JoinNodes.create(0), summaries: Summaries.create(0), named: named}
+		var join = EffectJoin{nodes: JoinNodes.create(0), summaries: Summaries.create(0), named: named, base: base, own: next}
 		for facts in modules 'modules'
 			for f in facts.functions 'functions'
 				join.add(facts, f: f)
@@ -140,7 +163,7 @@ export type EffectJoin
 
 	// freeNamed is whether the function the name ref of facts gives is free, which a name that gives none is not.
 	export function freeNamed(facts ModuleEffects, ref Count) returns bool
-		let node = named.copied(nameAt(facts.funcNames, ref: ref))
+		let node = self.nodeOf(facts, ref: ref)
 		if not node.isSome() then return false
 		return self.summaryAt(node.clone().unwrap()).free()
 	end 'freeNamed'
@@ -164,7 +187,7 @@ export type EffectJoin
 	export function calledSummary(facts ModuleEffects, callees FuncRefs) returns Summary
 		var s = Summary.none()
 		for callee in callees 'callees'
-			s.addCalled(self.namedSummary(named.copied(nameAt(facts.funcNames, ref: callee))))
+			s.addCalled(self.namedSummary(self.nodeOf(facts, ref: callee)))
 		end 'callees'
 		return s
 	end 'calledSummary'
@@ -218,7 +241,7 @@ export type EffectJoin
 			for arg in call.args 'args'
 				args.push(self.resolved(facts, f: f, at: at, arg: arg))
 			end 'args'
-			calls.push(JoinCall.of(named.copied(nameAt(facts.funcNames, ref: call.callee)), args: args))
+			calls.push(JoinCall.of(self.nodeOf(facts, ref: call.callee), args: args))
 		end 'calls'
 		summaries.push(Summary.of(f))
 		nodes.push(JoinNode.of(calls, f: f))
@@ -239,13 +262,23 @@ export type EffectJoin
 	end 'resolved'
 
 	function functionBinding(facts ModuleEffects, ref Count) returns ArgBinding
-		let node = named.copied(nameAt(facts.funcNames, ref: ref))
+		let node = self.nodeOf(facts, ref: ref)
 		if not node.isSome() then return ArgBinding.of(ArgKind.absent, at: ref)
 		return ArgBinding.of(ArgKind.function, at: node.clone().unwrap())
 	end 'functionBinding'
 
+	// nodeOf is the node of the function that the name ref of facts gives: the join's own, or else the base's.
+	function nodeOf(facts ModuleEffects, ref Count) returns Option with Count
+		let name = nameAt(facts.funcNames, ref: ref)
+		if named.has(name) then return named.copied(name)
+		let settled = base.named.copied(name)
+		if not settled.isSome() then return Option.none
+		return Option.some(try own + settled.clone().unwrap() otherwise panic("opt: nodes past memory"))
+	end 'nodeOf'
+
 	function summaryAt(node Count) returns Summary
-		return (try summaries.get(node) otherwise panic("opt: a node past the join's")).copy()
+		if node < own then return (try summaries.get(node) otherwise panic("opt: a node past the join's")).copy()
+		return (try base.summaries.get(node - own) otherwise panic("opt: a node past the base's")).copy()
 	end 'summaryAt'
 
 	function nodeAt(node Count) returns borrowed JoinNode
@@ -388,13 +421,14 @@ function argAt(call JoinCall, param Count) returns ArgBinding
 end 'argAt'
 
 // judgeDiscards gives the verdict on each call whose result a statement of the modules of program discards, with the facts of
-// those modules and of earlier's, which only name functions (EffectJoin). The callee is judged by its own summary, whatever
+// those modules and of earlier's, which only name functions, over library, the settled summaries of the modules that the
+// earlier compiles' units were made of (EffectJoin). The callee is judged by its own summary, whatever
 // the call binds its parameters to, and a call through an interface value's table as an effect (siteSummary): E3064 where it
 // is free, whichever way the statement discards it, and E3065 where its facts show an effect and the statement is the call
 // alone. A summary that is neither rests on a body no facts give,
 // one the check did not finish among them, and gets no verdict. A call of a built-in is judged by what its lowering emitted at
 // the call, and is never refused for its effect.
-export function judgeDiscards(program ModuleEffectsList, earlier ModuleEffectsList, mutates errs diag.ErrorList)
+export function judgeDiscards(program ModuleEffectsList, earlier ModuleEffectsList, library frozen with SettledEffects, mutates errs diag.ErrorList)
 	var all = ModuleEffectsList.create(0)
 	for facts in program 'program'
 		all.push(share(facts))
@@ -402,7 +436,7 @@ export function judgeDiscards(program ModuleEffectsList, earlier ModuleEffectsLi
 	for facts in earlier 'earlier'
 		all.push(share(facts))
 	end 'earlier'
-	let join = EffectJoin.of(all)
+	let join = EffectJoin.of(all, base: share(library))
 	for facts in program 'modules'
 		for site in facts.discards 'sites'
 			let builtin = builtinAt(facts, call: site.call)

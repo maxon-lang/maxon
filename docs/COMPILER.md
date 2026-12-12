@@ -1924,8 +1924,10 @@ program's effects, which are computed in two parts:
   call sites with what each argument is bound to; a call of a built-in holds what its lowering emitted at that call. The facts name every
   function and type by its link name, never by a handle, so one form serves a module that was lowered, loaded from the build cache or kept by
   the language server. They are stored in the module's cache entry (`CachedEntry.effects`) and restored with it.
-- **The program task joins them** (`opt/discards.maxon`, `opt.judgeDiscards`): the facts of the program's modules and of the earlier compiles'
-  modules are joined as a least fixpoint over the call graph, keyed by link name, and each discard site the checker recorded
+- **The program task joins them** (`opt/discards.maxon`, `opt.judgeDiscards`): the facts of the program's modules are joined as a least
+  fixpoint over the call graph, keyed by link name, over the summaries of the earlier compiles' modules (`opt.SettledEffects`). A run that
+  shares the library settles the library's summaries once, as it prepares it (`SharedRuntime.prepare`), and each program's join settles only
+  its own modules over them: no function of the library calls one of a program. Each discard site the checker recorded
   (`ast.DiscardSite`: a bare call statement, `_ = e`, or a tuple of nothing but `_`) gets its verdict. The callee is judged by its own
   summary, whatever the site binds its parameters to; a call through an interface value's table is an effect; a callee that no facts give
   (a body the check did not finish) gets no verdict. A call of a built-in is judged by its recorded lowering and never earns E3065.
