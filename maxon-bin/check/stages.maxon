@@ -328,9 +328,9 @@ export function moduleVerify(mutates state ModuleState, p ast.Project, failedBef
 	noteUncleanBodies(state, p: p, owned: owned, errs: errs, mark: noted)
 end 'moduleVerify'
 
-// noteUncleanBodies completes Checker.unsoundBodies, which a lint lowers past a failure of the check by (bodiesFound): the
-// functions that the verify's errors since mark stand in, and every other one whose body the passes that follow values did
-// not read (owned).
+// noteUncleanBodies completes ast.Typing.unsoundBodies, none of which a lint past a failure of the check lowers
+// (ir.hasSoundBody): the functions that the verify's errors since mark stand in, and every other one whose body the passes
+// that follow values did not read (owned).
 function noteUncleanBodies(mutates state ModuleState, p ast.Project, owned ast.FuncIDList, errs diag.ErrorList, mark Count)
 	if failedSince(errs, mark: mark) 'verified'
 		noteErrorSites(state, errs: errs, mark: mark)
@@ -342,34 +342,24 @@ function noteUncleanBodies(mutates state ModuleState, p ast.Project, owned ast.F
 		read.insert(f as Count, value: true)
 	end 'owned'
 	for f in state.functions 'functions'
-		if not read.has(f as Count) then state.checker.unsoundBodies.insert(f as Count, value: true)
+		if not read.has(f as Count) then state.checker.typing.unsoundBodies.insert(f as Count, value: true)
 	end 'functions'
 end 'noteUncleanBodies'
 
-// bodiesFound is those of functions whose bodies the check of the module of state found clean: no error stands in one, of
-// its own or of what it reaches (Checker.unsoundBodies), and the passes that follow values read it.
-export function bodiesFound(state ModuleState, functions ast.FuncIDList) returns ast.FuncIDList
-	var found = ast.FuncIDList.create(0)
-	for f in functions 'functions'
-		if not state.checker.unsoundBodies.has(f as Count) then found.push(f)
-	end 'functions'
-	return found
-end 'bodiesFound'
-
 // soundBodies is functions, every one where every, and otherwise those the passes that follow values may read: a body that the
 // check, and the range analysis before the ownership pass, found no error in, of its own or a consequence of one elsewhere
-// (Checker.unsoundBodies), of a function whose signature no error refused, and whose locals each have a type that no error
+// (ast.Typing.unsoundBodies), of a function whose signature no error refused, and whose locals each have a type that no error
 // refused. Such a body reaches nothing an error refused, so the passes judge it as they judge a body of a module with no error.
 function soundBodies(c Checker, p ast.Project, ms ast.ModuleState, functions ast.FuncIDList, every bool) returns ast.FuncIDList
 	if every then return functions.clone()
 	var kept = ast.FuncIDList.create(0)
 	for f in functions 'each'
-		if not c.unsoundBodies.has(f as Count) and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).refused and localsTyped(c, p: p, ms: ms, f: f) then kept.push(f)
+		if not c.typing.unsoundBodies.has(f as Count) and not ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).refused and localsTyped(c, p: p, ms: ms, f: f) then kept.push(f)
 	end 'each'
 	return kept
 end 'soundBodies'
 
-// noteUnsoundSites adds to Checker.unsoundBodies each function of the module that an error of a stage of its check stands in
+// noteUnsoundSites adds to ast.Typing.unsoundBodies each function of the module that an error of a stage of its check stands in
 // (Checker.errorSites), up to the verify's checks before the passes that follow values: its site is in the function whose
 // declaration holds it. An error in the declaration of a type or an extension but in none of its methods (a conformance, a
 // field, a where clause, a requirement it meets) refuses what its methods read of it, so it stands in every one of them.
@@ -405,7 +395,7 @@ function noteUnsoundIn(mutates c Checker, p ast.Project, ms ast.ModuleState, dec
 	end 'every'
 end 'noteUnsoundIn'
 
-// noteUnsoundAt adds the function of the declaration f to Checker.unsoundBodies where its text, from its start to its end label,
+// noteUnsoundAt adds the function of the declaration f to ast.Typing.unsoundBodies where its text, from its start to its end label,
 // holds the offset at, and says whether it did.
 function noteUnsoundAt(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl, at diag.U32) returns bool
 	if not holdsOffset(ms.tree(), from: f.id, until: f.endRef, at: at) then return false
@@ -415,7 +405,7 @@ end 'noteUnsoundAt'
 
 function noteUnsound(mutates c Checker, p ast.Project, ms ast.ModuleState, f ast.FuncDecl)
 	match consumes ast.nodeFunc(p, ms: ms, module: c.modID, node: f.id) 'entry'
-		some(fid) then c.unsoundBodies.insert(fid as Count, value: true)
+		some(fid) then c.typing.unsoundBodies.insert(fid as Count, value: true)
 		none then break
 	end 'entry'
 end 'noteUnsound'

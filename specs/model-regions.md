@@ -76,8 +76,8 @@ function main() returns ExitCode
 	let a13x0 = Tk13.create(7)
 	let a13x1 = Rd13.create(Bt13.create(7), pos: 0)
 	let a13x2 = Hd13.create(Tk13.create(7))
-	_ = f13_3(a13x0, p1: a13x1, p2: a13x2, c: 1)
-	_ = nowT13(a13x2.t)
+	if f13_3(a13x0, p1: a13x1, p2: a13x2, c: 1).bytes.b < 0 then panic("unreachable")
+	if nowT13(a13x2.t) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -126,7 +126,7 @@ function main() returns ExitCode
 	let a0 = Tk.create(7)
 	let a2 = Hd.create(Tk.create(7))
 	f(a0, p2: a2)
-	_ = nowT(a2.t)
+	if nowT(a2.t) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -171,7 +171,7 @@ function main() returns ExitCode
 	let a0 = Tk.create(7)
 	let a2 = Hd.create(Tk.create(7))
 	keepX(a2, tV: pickT(a0))
-	_ = nowT(a2.t)
+	if nowT(a2.t) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -211,7 +211,7 @@ end 'keepX'
 function main() returns ExitCode
 	let a2 = Hd.create(Tk.create(7))
 	keepX(a2, tV: Tk.create(1))
-	_ = nowT(a2.t)
+	if nowT(a2.t) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -291,7 +291,7 @@ end 'nowT'
 
 function main() returns ExitCode
 	let a2 = Hd.create(Tk.create(7))
-	_ = nowT(a2.t)
+	if nowT(a2.t) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -336,7 +336,7 @@ function main() returns ExitCode
 	let a0 = Tk.create(7)
 	let a2 = Hd.create(Tk.create(7))
 	f(a0, p2: a2)
-	_ = nowT(a2.t)
+	if nowT(a2.t) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -416,7 +416,7 @@ function main() returns ExitCode
 	let a0 = Tk.create(7)
 	let a2 = Hd.create(Tk.create(7))
 	f(a0, p2: a2)
-	_ = nowT(a0)
+	if nowT(a0) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -459,16 +459,16 @@ type Tk2 is noncopyable
 end 'Tk2'
 
 function mkr(bV Bytes) returns Num
-	_ = Reader.create(bV, pos: 0)
+	if Reader.create(bV, pos: 0).bytes.b < 0 then panic("unreachable")
 	return 0
 end 'mkr'
 
 function main() returns ExitCode
-	_ = Bytes.create(7)
+	if Bytes.create(7).b < 0 then panic("unreachable")
 	var ta = Tk2Array.create(0)
 	ta.push(Tk2.create(Bytes.create(1), n: 0))
 	for t in ta 'f1'
-		_ = mkr(t.bytes)
+		if mkr(t.bytes) < 0 then panic("unreachable")
 	end 'f1'
 	return 0
 end 'main'
@@ -553,7 +553,7 @@ end 'view'
 
 function main() returns ExitCode
 	let tV = Tk.create(1)
-	_ = view(tV)
+	if view(tV) < 0 then panic("unreachable")
 	let ignored1 = tV.n
 	return 0
 end 'main'
@@ -582,7 +582,7 @@ end 'look'
 
 function main() returns ExitCode
 	let t = Tk.create(1)
-	_ = look(t)
+	if look(t) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -622,8 +622,8 @@ end 'view'
 
 function main() returns ExitCode
 	let tV = Tk.create(1)
-	_ = view(tV)
-	_ = view(tV)
+	if view(tV) < 0 then panic("unreachable")
+	if view(tV) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -1033,7 +1033,7 @@ end 'keepLocal'
 function main() returns ExitCode
 	let t = Tok.create(0) as Tok
 	keepLocal(t)
-	_ = rd(t)
+	if rd(t) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -1154,7 +1154,7 @@ type Cell
 end 'Cell'
 
 function keepCell(consumes tV Tok)
-	_ = Cell.create(tV)
+	if Cell.create(tV).t.n < 0 then panic("unreachable")
 end 'keepCell'
 
 function main() returns ExitCode
@@ -1774,7 +1774,7 @@ function main() returns ExitCode
 	var xs = TkArray.create(0)
 	xs.push(Tk.create(1))
 	for t in xs 'f1'
-		_ = len(xs)
+		if len(xs) < 0 then panic("unreachable")
 	end 'f1'
 	return 0
 end 'main'
@@ -3736,7 +3736,7 @@ end 'pa'
 function main() returns ExitCode
 	var xs = TcArray.create(0)
 	xs.push(Tc.create(1))
-	_ = pa(xs)
+	if pa(xs) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -4258,7 +4258,7 @@ end 'two'
 
 function main() returns ExitCode
 	var h = Ht.create(Tk.create(1))
-	_ = Ht.create(Tk.create(2))
+	if Ht.create(Tk.create(2)).t.n < 0 then panic("unreachable")
 	two(h.t, b: h.t)
 	return 0
 end 'main'
@@ -5373,7 +5373,7 @@ end 'f'
 function main() returns ExitCode
 	let h = Kp.create(Tk.create(0))
 	let t = Tk.create(1)
-	_ = f(t, h: h)
+	if f(t, h: h).n < 0 then panic("unreachable")
 	let ignored1 = t.n
 	return 0
 end 'main'
@@ -5407,7 +5407,7 @@ end 'Kp'
 
 function f(consumes t Tk, h Kp)
 	let u = t
-	_ = Kp.create(u)
+	if Kp.create(u).k.n < 0 then panic("unreachable")
 end 'f'
 
 function main() returns ExitCode
@@ -5939,7 +5939,7 @@ end 'part'
 
 function main() returns ExitCode
 	var q = Tq.create(1, b: Bx.create(2))
-	_ = part(q)
+	if part(q).n < 0 then panic("unreachable")
 	q.n = 3
 	return 0
 end 'main'
@@ -6057,7 +6057,7 @@ function main() returns ExitCode
 	var q = Tq.create(1, b: Bx.create(2))
 	let a = rdPart(q)
 	q.n = a
-	_ = part(q)
+	if part(q).n < 0 then panic("unreachable")
 	q.n = 4
 	return 0
 end 'main'

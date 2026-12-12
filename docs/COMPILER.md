@@ -1674,7 +1674,7 @@ stage of the check (aliases to verify) runs past a failure of an earlier stage o
 it names, and its errors are reported beside the earliest. The verify's passes that follow values, the range analysis and the
 ownership pass, run on every function of a module with no error, and on a module with one (in an earlier stage, of its own or
 of a module it waited on, or in the verify's own checks before them) only on each function whose body is sound
-(`check.soundBodies`): no error of any stage of the module's check stands in it (`check.Checker.unsoundBodies`, from the sites
+(`check.soundBodies`): no error of any stage of the module's check stands in it (`ast.Typing.unsoundBodies`, from the sites
 of the stages' errors, `Checker.errorSites`: an error in the function's text, consequences included, or in the declaration of
 its type or extension outside every method, a conformance, a field or a where clause, which refuses what the methods read),
 nor did the range analysis before the ownership pass find one, it has no expression that a refusal left with no type (a call of
@@ -1909,6 +1909,12 @@ program's effects, which are computed in two parts:
   (`ast.DiscardSite`: a bare call statement, `_ = e`, or a tuple of nothing but `_`) gets its verdict. The callee is judged by its own
   summary, whatever the site binds its parameters to; a call through an interface value's table is an effect; a callee that no facts give
   (a body the check did not finish) gets no verdict. A call of a built-in is judged by its recorded lowering and never earns E3065.
+
+The lower runs past a failure of the check only in such a compile, for the facts of what is sound to lower and nothing more (`ir.lowerModule`'s
+`soundOnly`): each body the check found clean (`ir.hasSoundBody`, `ast.Typing.unsoundBodies`, whichever module declares it), and the
+instances a search from such a body reaches. The search goes one caller at a time (`ir.findSoundInstances`): a caller whose search fails, or
+reaches a body or an instance of a generic whose body the check did not find clean, is not lowered, with what its search found, and the
+errors of its search are consequences of an error the check reported, which are not reported. A fact that is not made gives no verdict.
 
 The runtime's entries state their own effects: the `effects` column of `ir/runtime_entries.tsv` says whether a call is `pure`, writes only its
 first operand or the arrays it is given, aborts, or does anything else, and the `result` column says whether the value a call gives is fresh or

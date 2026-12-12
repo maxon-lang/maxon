@@ -111,7 +111,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -175,7 +175,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -242,7 +242,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -312,7 +312,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -385,7 +385,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -461,7 +461,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -540,7 +540,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -622,7 +622,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -707,7 +707,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -795,7 +795,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -886,7 +886,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -980,7 +980,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -1077,7 +1077,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -1177,7 +1177,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -1280,7 +1280,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -1386,7 +1386,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -1495,7 +1495,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -1607,7 +1607,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -1722,7 +1722,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -1840,7 +1840,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -1961,7 +1961,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -2085,7 +2085,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -2212,7 +2212,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -2342,7 +2342,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -2475,7 +2475,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -2611,7 +2611,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -2750,7 +2750,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -2892,7 +2892,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -3037,7 +3037,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -3185,7 +3185,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -3336,7 +3336,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -3490,7 +3490,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -3647,7 +3647,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -3807,7 +3807,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -3970,7 +3970,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -4136,7 +4136,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -4305,7 +4305,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -4477,7 +4477,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -4652,7 +4652,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()
@@ -4830,7 +4830,7 @@ function consume(consumes b Box)
 end 'consume'
 
 function main() returns ExitCode
-	_ = Filler.create()
+	if Filler.create().a1 < 0 then panic("unreachable")
 	let parcel = Parcel.box(Box.create(7)) as Parcel
 	match consumes parcel 'unpack'
 		pad(p) then p.fin()

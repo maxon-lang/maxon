@@ -509,8 +509,9 @@ type Container uses Element
 		self.items.push(item.clone())
 	end 'push'
 
-	function peekCount() returns Count
-		try self.items.get(0) otherwise return 0
+	function peekCount() returns Count where Element implements Equatable
+		let first = try self.items.get(0) otherwise return 0
+		if not self.items.contains(first) then panic("unreachable")
 		return self.items.count()
 	end 'peekCount'
 end 'Container'
@@ -807,8 +808,9 @@ type Container uses Element
 		_ = try self.items.pop() otherwise return
 	end 'drainOne'
 
-	function peek()
-		try self.items.get(0) otherwise return
+	function peek() where Element implements Equatable
+		let first = try self.items.get(0) otherwise return
+		if not self.items.contains(first) then panic("unreachable")
 	end 'peek'
 end 'Container'
 

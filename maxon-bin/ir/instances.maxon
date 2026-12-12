@@ -9,13 +9,16 @@ export type InstanceSet
 	export var expanding as ast.FuncIDList
 	// recordsCalls is whether the lowering records its calls (CallRecord), in calls, as a compile that checks the lint tier does.
 	export var recordsCalls as bool
+	// soundOnly is whether the search refuses a body the check did not find clean (hasSoundBody), as it does past a failure of
+	// the check, where such a body may have no type recorded (findSoundInstances).
+	export var soundOnly as bool
 	// discarding are the statements of the module, by node, that take none of a call's result (recordsStatement), each with the
 	// slot of the first local it declares (ast.DiscardSite.firstLocal).
 	export var discarding as table.IntMap with Count
 	export var calls as CallRecord
 
 	export static function new() returns InstanceSet
-		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), expanding: ast.FuncIDList.create(0), recordsCalls: false, discarding: table.IntMap.new(), calls: CallRecord.new()}
+		return InstanceSet{list: ast.FuncIDList.create(0), found: table.IntMap.new(), expanded: ast.FuncIDList.create(0), expanding: ast.FuncIDList.create(0), recordsCalls: false, soundOnly: false, discarding: table.IntMap.new(), calls: CallRecord.new()}
 	end 'new'
 
 	// hasExpanded is whether the module found the expanded function f.
@@ -45,6 +48,17 @@ export type InstanceSet
 	export function has(instance ast.FuncID) returns bool
 		return found.has(instance as Count)
 	end 'has'
+
+	// rollBack forgets the instances found from the one at toListed on, and the expanded functions from the one at toExpanded on.
+	function rollBack(mutates self, toListed Count, toExpanded Count)
+		while list.count() > toListed 'instances'
+			let instance = list.pop()
+			_ = found.remove(instance as Count)
+		end 'instances'
+		while expanded.count() > toExpanded 'expanded'
+			_ = expanded.pop()
+		end 'expanded'
+	end 'rollBack'
 end 'InstanceSet'
 
 // typeDepth is how deeply instances nest in t: a parameter or a plain type is 0, and Box with (Box with Count) is 2. A body
@@ -634,12 +648,13 @@ end 'noteInstance'
 
 function noteFound(p ast.Project, mutates ms ast.ModuleState, module diag.ModuleID, site ast.NodeID, target ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
 	let expansion = ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target), tt: ms.types, reads: p.types)
-	if expansion != ast.Expansion.notExpanded and not noteExpanded(p, ms: ms, module: module, site: site, target: target, expansion: expansion, found: found, errs: errs) 'expanded'
-		return false
+	if expansion != ast.Expansion.notExpanded 'expanded'
+		if not readsSound(p, ms: ms, found: found, target: target) or not noteExpanded(p, ms: ms, module: module, site: site, target: target, expansion: expansion, found: found, errs: errs) then return false
 	end 'expanded'
 	if not ast.isLinkedOnce(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)) or found.has(target) 'known'
 		return true
 	end 'known'
+	if not readsSound(p, ms: ms, found: found, target: target) then return false
 	found.add(target)
 	let sends = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).sendsTo
 	if sends != ast.noFunc 'stub'
@@ -671,9 +686,7 @@ function noteExpanded(p ast.Project, mutates ms ast.ModuleState, module diag.Mod
 	let origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).genericOrigin
 	var followed as bool
 	if origin == ast.noFunc 'plain'
-		let unbound = ast.TypeIDList.create(0)
-		let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).module
-		followed = visitUses(p, ms: ms, module: owner, fn: target, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), found: found, errs: errs)
+		followed = visitPlain(p, ms: ms, fn: target, found: found, errs: errs)
 	end 'plain' else 'instance'
 		followed = visitInstanceUses(p, ms: ms, instance: target, found: found, errs: errs)
 	end 'instance'
@@ -692,19 +705,57 @@ end 'noteExpanded'
 // callers are the module's functions that call a generic or go through a bound, as the check pass recorded them.
 export function findInstances(p ast.Project, mutates ms ast.ModuleState, callers ast.FuncIDList, mutates errs diag.ErrorList) returns InstanceSet
 	var found = InstanceSet.new()
-	let unbound = ast.TypeIDList.create(0)
-	for i in 0 upto callers.count() 'callers'
-		let fn = callers.get(i)
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).generics.count() == 0 'plain'
-			let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
-			if not visitUses(p, ms: ms, module: owner, fn: fn, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), found: found, errs: errs) 'deep'
-				return found
-			end 'deep'
-		end 'plain'
+	for fn in callers 'callers'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).generics.count() == 0 and not visitPlain(p, ms: ms, fn: fn, found: found, errs: errs) then return found
 	end 'callers'
 	_ = followInstances(p, ms: ms, found: found, from: 0, errs: errs)
 	return found
 end 'findInstances'
+
+// findSoundInstances is findInstances for a lint past a failure of the check, which lowers bodies for their facts alone: it
+// searches from one of callers at a time, and leaves out a caller whose search fails or reaches a body the check did not find
+// clean, with what that search found and the errors it made, which are consequences of an error the check reported. lowers
+// gets those of functions that are sound to lower: each whose body the check found clean (hasSoundBody), but a caller left out.
+export function findSoundInstances(p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, callers ast.FuncIDList, sets lowers ast.FuncIDList) returns InstanceSet
+	var found = InstanceSet.new()
+	found.soundOnly = true
+	var left = ast.FuncFlagMap.new()
+	for fn in callers 'callers'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).generics.count() > 0 or not hasSoundBody(p, ms: ms, f: fn) then continue 'callers'
+		let listed = found.list.count()
+		let expanded = found.expanded.count()
+		var errs = diag.ErrorList.create(0)
+		if visitPlain(p, ms: ms, fn: fn, found: found, errs: errs) and followInstances(p, ms: ms, found: found, from: listed, errs: errs) and errs.count() == 0 then continue 'callers'
+		found.rollBack(listed, toExpanded: expanded)
+		left.insert(fn as Count, value: true)
+	end 'callers'
+	lowers = ast.FuncIDList.create(0)
+	for f in functions 'functions'
+		if hasSoundBody(p, ms: ms, f: f) and not left.has(f as Count) then lowers.push(f)
+	end 'functions'
+	return found
+end 'findSoundInstances'
+
+// visitPlain follows the uses in the body of fn, a function that is not generic, in the module that declares it.
+function visitPlain(p ast.Project, mutates ms ast.ModuleState, fn ast.FuncID, mutates found InstanceSet, mutates errs diag.ErrorList) returns bool
+	let unbound = ast.TypeIDList.create(0)
+	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
+	return visitUses(p, ms: ms, module: owner, fn: fn, bindParams: unbound.clone(), bindArgs: unbound.clone(), bindWitnesses: ast.WitnessList.create(0), found: found, errs: errs)
+end 'visitPlain'
+
+// hasSoundBody is whether the check found the body of f clean, or that of the generic f is an instance of: no error stands in
+// it, of its own or of what it reaches (ast.Typing.unsoundBodies). A built-in has no body that the check read.
+export function hasSoundBody(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	var body = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f).genericOrigin
+	if body == ast.noFunc then body = f
+	let owner = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: body).module
+	return owner == diag.stdlibID or not p.typingAt(ast.modIndex(owner)).unsoundBodies.has(body as Count)
+end 'hasSoundBody'
+
+// readsSound is whether the search may read the body of target: any, but where it refuses one the check did not find clean.
+function readsSound(p ast.Project, ms ast.ModuleState, found InstanceSet, target ast.FuncID) returns bool
+	return not found.soundOnly or hasSoundBody(p, ms: ms, f: target)
+end 'readsSound'
 
 // followInstances finds the instances that the instances of found from the one at from on need, and those that those need in
 // turn, until no new one turns up. It is false where the type arguments of one grow without end, which errs then holds.

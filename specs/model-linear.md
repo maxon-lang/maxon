@@ -1666,7 +1666,7 @@ type Hold
 end 'Hold'
 
 function main() returns ExitCode
-	_ = Hold.create(0)
+	if Hold.create(0).n < 0 then panic("unreachable")
 	let r = Rl.create(1)
 	r.fin(1)
 	return 0
@@ -6991,8 +6991,8 @@ end 'Fz'
 
 function main() returns ExitCode
 	let t = Fz.create(0)
-	_ = t.pk()
-	_ = t.pk()
+	if t.pk() < 0 then panic("unreachable")
+	if t.pk() < 0 then panic("unreachable")
 	t.g()
 	return 0
 end 'main'
@@ -17266,7 +17266,7 @@ end 'useR'
 
 function main() returns ExitCode
 	let r = Resp.create(0) as Resp
-	_ = Hh.create(0)
+	if Hh.create(0).n < 0 then panic("unreachable")
 	useR(r)
 	return 0
 end 'main'
@@ -28467,8 +28467,8 @@ end 'SRf'
 
 function main() returns ExitCode
 	let r = Rf.create(Tk.create(1))
-	_ = r.peek()
-	_ = r.peek()
+	if r.peek() < 0 then panic("unreachable")
+	if r.peek() < 0 then panic("unreachable")
 	let s = spawn SRf.create(0)
 	try s.take(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
@@ -33313,7 +33313,7 @@ end 'S'
 
 function main() returns ExitCode
 	let r = Rl.create(1)
-	_ = r.peek()
+	if r.peek() < 0 then panic("unreachable")
 	let s = spawn S.create(0)
 	try s.go(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
@@ -33380,8 +33380,8 @@ end 'S'
 
 function main() returns ExitCode
 	let r = Rl.create(1)
-	_ = r.peek()
-	_ = r.peek()
+	if r.peek() < 0 then panic("unreachable")
+	if r.peek() < 0 then panic("unreachable")
 	let s = spawn S.create(0)
 	try s.go(r) otherwise (sendFailure) 'h1'
 		match consumes sendFailure 'x2'
@@ -33454,7 +33454,7 @@ function main() returns ExitCode
 	let r = Rl.create(1)
 	var k = 2 as Num
 	while k != 0 'w1'
-		_ = r.peek()
+		if r.peek() < 0 then panic("unreachable")
 		k = lg(0)
 	end 'w1'
 	let s = spawn S.create(0)

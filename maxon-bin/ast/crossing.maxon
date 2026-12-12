@@ -101,18 +101,27 @@ end 'holdsView'
 
 // releasesOnDrop is whether the drop of a value of the type t may do more than give memory back, by the parts holdsReply looks
 // through: it is or holds a record with a destructor or a drop of the library's own, a promise, whose drop cancels its green
-// thread, or the owner of a service.
+// thread, the owner of a service, or an interface value, whose drop runs its conformer's through its table.
 export function releasesOnDrop(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
 	var visiting = TypeIDList.create(0)
 	return holdsKindWithin(tt, reads: reads, t: t, held: Held.release, visiting: visiting)
 end 'releasesOnDrop'
 
-// Held is what holdsKindWithin looks for: a Reply, the owner of a service, a view, or what releasesOnDrop does.
+// copiesThroughTable is whether the copy of a value of the type t runs code that only a table names, by the parts holdsReply
+// looks through: it is or holds an interface value, whose copy runs its conformer's clone through its witness.
+export function copiesThroughTable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	var visiting = TypeIDList.create(0)
+	return holdsKindWithin(tt, reads: reads, t: t, held: Held.witness, visiting: visiting)
+end 'copiesThroughTable'
+
+// Held is what holdsKindWithin looks for: a Reply, the owner of a service, a view, what releasesOnDrop does or what
+// copiesThroughTable does.
 enum Held
 	reply
 	owner
 	view
 	release
+	witness
 end 'Held'
 
 // isHeld is whether t, of kind, is itself what held looks for.
@@ -121,7 +130,8 @@ function isHeld(tt TypeSlot, reads TypeTable, t TypeID, kind TypeKind, held Held
 		reply gives kind == TypeKind.builtinReply
 		owner gives kind == TypeKind.builtinOwner
 		view gives kind == TypeKind.builtinView
-		release gives kind == TypeKind.builtinPromise or kind == TypeKind.builtinOwner or (kind == TypeKind.record and (typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).dropFunc != noFunc or hasNativeDrop(tt, reads: reads, t: t)))
+		witness gives kind == TypeKind.interfaceTy
+		release gives kind == TypeKind.builtinPromise or kind == TypeKind.builtinOwner or kind == TypeKind.interfaceTy or (kind == TypeKind.record and (typeEntry(tt, reads: reads, t: originOf(tt, reads: reads, t: t)).dropFunc != noFunc or hasNativeDrop(tt, reads: reads, t: t)))
 	end 'held'
 end 'isHeld'
 
