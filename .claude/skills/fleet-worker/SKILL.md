@@ -131,6 +131,17 @@ skill and never this one.
   `DONE` measure again (`gate selftime`) on a quiet machine. If the rise stands, find the cause and fix it
   in a following landing, or send a `FOUND` with the figures. If it does not stand, the `DONE` says so
   with both rows.
+- **Before the `DONE`, clear what the task made, once its last landing is on `origin/main`:**
+  - delete the local branches you made for it (`wip/<task>`, a landing branch), with `git branch -D`,
+    since a squashed landing leaves them unmerged in git's eyes;
+  - delete a branch you pushed to origin (`git push origin --delete <branch>`), unless the orchestrator
+    lands it with `fleet.mjs done --branch`, which deletes it;
+  - remove every worktree you or your agents made (`git worktree remove --force <path>`), then
+    `git worktree prune`. A worktree holding a directory junction (a `node_modules` link) has the
+    junction deleted first: `--force` deletes through it into the target;
+  - delete your `temp/<task>/` directory.
+  Touch nothing another session made: a checkout may be shared, so a branch or worktree that is not
+  this task's stays, whatever its age. The `DONE` says what was cleared, or what was left and why.
 - **When the orchestrator asks whether your task pushed a commit that turned CI red, answer it.** If the
   commit is yours, say so, and fix the red before your next push, ahead of the rest of your task
   (`ci-red.md`).

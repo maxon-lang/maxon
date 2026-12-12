@@ -159,3 +159,8 @@ When every stage is ticked or `deferred`:
 
 A refusal by `gate land` is the `land` skill's: rebase by hand, re-take the gates whose inputs changed,
 land again.
+
+**Clear the plan's tree once main's CI is green on the landing.** Until then `plan/<plan>-stages` is what
+a red is bisected over, so it stays. After a green run: `git worktree remove --force temp/<plan>/tree`,
+delete `temp/<plan>/`, `git worktree prune`, and `git branch -D plan/<plan>-stages plan/<plan>`. A red
+is fixed first, and the tree is cleared after the fix's green run.
