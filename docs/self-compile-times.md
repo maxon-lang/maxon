@@ -826,6 +826,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-11 | 3db693b1 | runtime: each Linux run has a reaper, and every host follows one rule for a run's tree | 236536 | 2994 | 3620 | 3607 | 10685990 | 1236.0 | 1276.0 | desky x64-windows | C2 +21.3%, ms per 1000 lines +20.7%, Cached +60.0% | 3066 |
 | 2026-12-11 | 7f901edf | debugger: the command set is one table, and a stop's reason and a trap's holders are closed sets | 236635 | 3239 | 3322 | 3099 | 10677414 | 987.2 | 1019.7 | desky x64-windows |  | 1984 |
 | 2026-12-11 | 0e38c538 | fmt: its old fixtures are command tests, a spec case is left as written by the runner's own rule, and the layout step checks the whole tree | 236748 | 2100 | 2141 | 2028 | 10484260 | 984.0 | — | joyces-macbook-pro.local arm64-macos |  | 1228 |
+| 2026-12-11 | 4e11c5ef | runtime: under WSL a Linux program runs under the runtime's launcher, so Relay never reaps it among orphans | 236704 | 3100 | 3195 | 3133 | 10684070 | 993.9 | 1029.1 | desky x64-windows | C2 +3.3%, Cached +3.5% | 2017 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
