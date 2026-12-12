@@ -25,6 +25,40 @@ extension String
 		return pieces
 	end 'split'
 
+	/// The String after `prefix`, as Go's `strings.CutPrefix` cuts it, and a view of this String as `sliceBytes` is. It throws
+	/// `StringError.notFound` where the String does not start with `prefix`; Go's `TrimPrefix` is `try cutPrefix(prefix) otherwise
+	/// self`.
+	public function cutPrefix(prefix String) returns borrowed String throws StringError
+		if not startsWith(prefix) then throw StringError.notFound
+		return sliceBytes(prefix.byteLength(), endPos: byteLength())
+	end 'cutPrefix'
+
+	/// The String before `suffix`, as Go's `strings.CutSuffix` cuts it, and a view of this String as `sliceBytes` is. It throws
+	/// `StringError.notFound` where the String does not end with `suffix`; Go's `TrimSuffix` is `try cutSuffix(suffix) otherwise
+	/// self`.
+	public function cutSuffix(suffix String) returns borrowed String throws StringError
+		if not endsWith(suffix) then throw StringError.notFound
+		let kept = try byteLength() - suffix.byteLength() otherwise panic("String.cutSuffix: a suffix the String ends with is no longer than it")
+		return sliceBytes(0, endPos: kept)
+	end 'cutSuffix'
+
+	/// The lines of the String as Go's `bufio.ScanLines` reads them: cut at each LF, a CR that ends a line dropped, and no line
+	/// after a final LF, so an empty String has none. A lone CR inside a line stays. Each line is a copy, as `split`'s pieces are.
+	public function lines() returns StringArray
+		var lines = StringArray.create(0)
+		let length = byteLength()
+		var at = 0 as Count
+		while at < length 'scan'
+			let rest = sliceBytes(at, endPos: length)
+			let found = try rest.findFirst("\n") otherwise break
+			let stop = try at + found.bytePos() otherwise panic("String.lines: a match lies inside the String")
+			pushLine(lines, line: sliceBytes(at, endPos: stop))
+			at = try stop + 1 otherwise panic("String.lines: a match lies inside the String")
+		end 'scan'
+		if at < length then pushLine(lines, line: sliceBytes(at, endPos: length))
+		return lines
+	end 'lines'
+
 	/// The String written count times one after another: empty for a count of 0.
 	public function repeated(count Count) returns String
 		var out = ""
@@ -66,3 +100,8 @@ extension String
 		panic("String.indexBefore: the walk returns at the index or throws at the end")
 	end 'indexBefore'
 end 'String'
+
+// One line of `lines`: the bytes between two LFs, or after the last, with one CR at their end dropped.
+function pushLine(mutates lines StringArray, line String)
+	lines.push((try line.cutSuffix("\r") otherwise line).clone())
+end 'pushLine'

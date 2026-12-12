@@ -67,6 +67,9 @@ Output: `1 5 9` and `4 9 -1 true`.
 | `last()` | `borrowed Element` | Lends the element. Throws `indexOutOfBounds` when empty. |
 | `slice(start, endIndex)` | `ArrayView with Element` | A view of the elements `[start, endIndex)` that owns nothing and holds a borrow of the array. Throws `indexOutOfBounds` for a reversed or out-of-range pair; nothing is clamped. A view is read, iterated and passed to a `let` parameter of the view's type; keeping or changing one, storing it or returning it past the array is refused, and `toArray()` is the copy. |
 | `findFirst(element Element)` | `ElementIndex` | The index of the first element equal to `element`; throws `ArraySearchError.notFound`. Requires `Element implements Equatable`. |
+| `findFirstWhere(keep function(Element) returns bool)` | `ElementIndex` | The index of the first element `keep` holds for, as Go's `slices.IndexFunc` finds it; throws `ArraySearchError.notFound`. Any element type. `containsWhere(keep)`, Go's `slices.ContainsFunc`, is the iterable's. |
+| `binarySearch(target Element)` | `(ElementIndex, bool)` | In a sorted array, where `target` is or would go to keep it sorted, and whether it is there, as Go's `slices.BinarySearch` answers: the first index whose element is not below `target`, and whether that element equals it. Requires `Element implements Comparable`. |
+| `binarySearchBy(probe function(Element) returns Ordering)` | `(ElementIndex, bool)` | `binarySearch` for an array sorted by what `probe` compares, as Go's `slices.BinarySearchFunc`: `probe` says how an element compares to a target it captures (`lessThan` before it, `equalTo`, `greaterThan` after it). Any element type. |
 | `joined(separator String = "")` | `String` | The elements written one after another as interpolation writes them, with `separator` between each two. Requires `Element implements Stringable`. |
 | `contains(element Element)` | `bool` | Element test. Requires `Element implements Equatable`. |
 | `containsSequence(sequence Array)` | `bool` | True when `sequence` occurs contiguously. An empty sequence is always contained. Requires `Element implements Equatable`. |
@@ -326,6 +329,7 @@ program's own `Option` hides it. Use it through an alias that names the element 
 |--------|---------|-------------|
 | `isSome()` | `bool` | Whether the option holds a value. |
 | `unwrap(consumes self)` | `T` | The value the option holds, which it gives up. Panics on `none`. |
+| `holds(value T)` | `bool` | Whether the option holds a value equal to `value`: false for `none`. `T` is `Equatable`. |
 
 ```maxon
 typealias MaybeCount = Option with Count
