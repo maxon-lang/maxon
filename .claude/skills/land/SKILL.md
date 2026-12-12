@@ -17,7 +17,7 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
 1. **Commit in your own worktree.** The patch is cut from commits against the merge base, never as "the diff against
    origin/main": main moves, and such a diff reverts what landed meanwhile. **A change to Maxon source is held to the
    duplication ledger** (the step `duplication ledger`, `tools/dupes/`; `maxon-bin/AGENTS.md`, "No duplicated
-   logic"): every group the change takes part in is folded, or, where its area is audited, gets a row with its
+   logic"): every group the change takes part in is folded, or gets a row with its
    reason, and the landing report says what was folded.
 2. **Look at CI first:** main's last decided verdict, the commit status `ci/main-verdict` of its newest commit that has a
    green or red one (`gh api repos/{owner}/{repo}/commits/<sha>/status`; the focused gate prints it). A run's own conclusion
