@@ -1,13 +1,15 @@
-# The ABI table: what the runtime (runtime/) and the compiler's code (maxon-bin/ast, maxon-bin/ir, maxon-bin/backend) must agree on,
-# each row naming which of them get it, so that none keeps a copy that can drift. tools/gen/abi writes runtime/layout_gen.maxon,
-# maxon-bin/ast/layout_gen.maxon, maxon-bin/ir/layout_gen.maxon and maxon-bin/backend/layout_gen.maxon from its const, arm64
-# and entry rows, and maxon-bin/backend/imports_gen.maxon from its import rows. Columns are apart by tabs, a list's words by
-# spaces, and - is an empty cell. A row's first column says what it is:
+# The ABI table: what the runtime (runtime/), the compiler's code (maxon-bin/ast, maxon-bin/ir, maxon-bin/backend) and a debugger
+# must agree on, each row naming which of them get it, so that none keeps a copy that can drift. tools/gen/abi writes
+# runtime/layout_gen.maxon, maxon-bin/ast/layout_gen.maxon, maxon-bin/ir/layout_gen.maxon, maxon-bin/backend/layout_gen.maxon and
+# maxon-bin/mxdbg/contract_gen.maxon from its const, arm64 and entry rows, and maxon-bin/backend/imports_gen.maxon from its
+# import rows. Columns are apart by tabs, a list's words by spaces, and - is an empty cell. A row's first column says what it is:
 #
 # const	name	value	scale	to	arm64	doc
 #   a named number, written as `let name = value` with the comment `name is doc`: its value, decimal or 0x and hex digits,
 #   counted in words (words: the file has it times wordBytes) or as it is (plain: the word size itself, a bit, a count, a
-#   system's number); the files that get it (runtime, ast, ir, backend); and, for a Linux row, the value the arm64 kernel has
+#   system's number); the files that get it (runtime, ast, ir, backend, and debugger: a figure of every sidecar under the row's
+#   name, in bytes, which a debugger reads in place of a copy of its own, so that it reads the layout of the runtime the program was
+#   built with; such a row has one value on every target); and, for a Linux row, the value the arm64 kernel has
 #   where it differs from x64's (- where it does not, none where arm64 has no such call or flag). The runtime's source is
 #   compiled for one target, so it gets a row of a different or no value on arm64 under `#if arch(arm64)` with its arm64
 #   value and under the `#else` with x64's; the backend writes the code of every target, so it gets the arm64 value of such a
@@ -157,13 +159,13 @@ const	jobHeaderBytes	32	words	runtime	-	the size of a parallel loop's job before
 # runtime's. It is Go's M, the machine: the fields of the OS thread whatever processor (P) it holds. The main thread's
 # is reserved by the entry of the compiler that built the program, so a field the runtime writes is in the layout
 # from the seed that compiles the runtime on.
-const	contextSchedulerOffset	0	words	runtime backend	-	where a thread's context holds the address of the scheduler's record, 0 on the main thread until the first behaviour or green thread is made.
+const	contextSchedulerOffset	0	words	runtime backend debugger	-	where a thread's context holds the address of the scheduler's record, 0 on the main thread until the first behaviour or green thread is made.
 const	contextAllNextOffset	1	words	runtime	-	where a thread's context holds the next of every thread that runs green threads (Go's allm), a list that only grows.
 const	contextParkEventOffset	2	words	runtime	-	where a thread's context holds the event it waits on while it has no processor, on Windows, and the mutex and condition it waits on, on macOS.
 const	contextHeapOffset	3	words	runtime	-	where a thread's context holds the address of its heap's record, 0 until the thread's first alloc makes it.
 const	contextRandomOffset	4	words	runtime	-	where a thread's context holds the state of its random numbers, which pick the processor it steals from first.
 const	contextProcOffset	5	words	runtime	-	where a thread's context holds the address of the processor (Go's P) whose queues it runs, 0 while it has none; in a blocking call the processor it left (Go's m.oldp).
-const	contextGreenOffset	6	words	runtime backend	-	where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler.
+const	contextGreenOffset	6	words	runtime backend debugger	-	where a thread's context holds the green thread it runs (Go's m.curg), 0 while it runs its scheduler.
 const	contextSchedSwitchOffset	7	words	runtime	-	where a thread's context holds the address of its block (threadBlock rows), which starts with the switch record of its scheduler (Go's g0) that a green thread switches back to.
 const	contextSwitchFromOffset	8	words	runtime backend	-	where a thread's context holds the switch record that rt.stackSwitch saves the running stack's registers into.
 const	contextSwitchToOffset	9	words	runtime backend	-	where a thread's context holds the switch record that rt.stackSwitch loads the registers of the stack it goes on from: the word after contextSwitchFromOffset, so the pair is the switch's one argument.
@@ -218,9 +220,9 @@ const	hashStateBytes	5	words	runtime	-	the size of the hash state.
 # and loads when it goes back on it. The registers are those the internal convention keeps across a call, which is
 # what the switch is to the code that calls it, and the frame pointer; on Windows also the stack's bounds in the TEB,
 # which the kernel reads to grow a stack and to raise its overflow.
-const	switchSpOffset	0	words	runtime backend	-	where a switch record holds the stack pointer, at the word the stack goes on at: the return address of the switch that left it, or of rt.greenStart on a stack that has not run.
+const	switchSpOffset	0	words	runtime backend debugger	-	where a switch record holds the stack pointer, at the word the stack goes on at: the return address of the switch that left it, or of rt.greenStart on a stack that has not run.
 const	switchRbxOffset	1	words	runtime backend	-	where a switch record holds rbx, which rt.greenStart passes to the code it calls.
-const	switchRbpOffset	2	words	runtime backend	-	where a switch record holds rbp.
+const	switchRbpOffset	2	words	runtime backend debugger	-	where a switch record holds rbp.
 const	switchR12Offset	3	words	runtime backend	-	where a switch record holds r12, the address of the code that rt.greenStart calls; r13, r14 and r15 follow it.
 const	switchStackBaseOffset	7	words	runtime backend	-	where a switch record holds the top of its stack, the TEB's StackBase on Windows.
 const	switchStackLimitOffset	8	words	runtime backend	-	where a switch record holds the lowest committed address of its stack, the TEB's StackLimit on Windows.
@@ -458,7 +460,14 @@ const	schedWaitCreateOffset	336	words	runtime	-	where the scheduler's record hol
 const	schedTestHoldsOffset	337	words	runtime	-	where the scheduler's record holds the bits that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise (the event queue's testHoldPublishedWaiter, an end's testHoldEndRound, testHoldListedOpen, testHoldMemberStopped and testHoldChildrenOpened, the scheduler's testHoldLostWake), 0 in every other program, read with one load where each bit is acted on.
 const	schedDescendantWalkOffset	338	words	runtime	-	where the scheduler's record holds how the walks of an end find the children of a process (process.maxon, hostWalksChildren): undecided (0) until the first walk, then by the files of the children of each thread on Linux, or by an index of the listing of every process, for the life of the process.
 const	schedDescendantExaminedOffset	339	words	runtime	-	where the scheduler's record holds how many distinct processes the last end of a tree or of the descendants examined (process.maxon, walkRecord), which a test of the runtime reads: the cost of an end, which is its tree's and not the machine's.
-const	schedProcessorsOffset	340	words	runtime	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
+# What a debugger reads of the scheduler (docs/COMPILER.md, "Green threads"): how many records hold greenHeld and the list of
+# every record, on a line that every start of a green thread reads and that only a carve and a debugger write; and the ids'
+# counter, on a line of its own (words 342, 343 and 345 to 351 are left empty), since a processor steps it once in greenIdBatch
+# green threads.
+const	schedHoldsOffset	340	words	runtime debugger	-	where the scheduler's record holds how many green threads' records hold greenHeld, written only by a debugger while every thread of the program is stopped: execute reads it first, and reads the record's hold only when it is not 0.
+const	schedAllGreensOffset	341	words	runtime debugger	-	where the scheduler's record holds the green thread's record carved last, the head of the list of every record ever carved (greenAllNextOffset), which carve pushes under the lock; a debugger walks it while every thread of the program is stopped.
+const	schedNextGreenIdOffset	344	words	runtime debugger	-	where the scheduler's record holds the first id of the batch that a processor takes next (greenIdBatch), the one after noGreenId from makeScheduler on, stepped atomically.
+const	schedProcessorsOffset	352	words	runtime	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
 
 # A processor (Go's P): what a thread must hold to run green threads, its local run queue (a ring that its owner puts
 # at the tail of and that the owner and thieves take from the head of, and runnext, the green thread readied last),
@@ -525,13 +534,16 @@ const	procTimerModifiedOffset	294	words	runtime	-	where a processor holds a lowe
 # The progress starts a line of its own past the timers' (words 295 to 303 are left empty): its owner steps it at every
 # scheduling point, and the timers' line is read by every processor that steals timers.
 const	procProgressOffset	304	words	runtime	-	where a processor holds how many scheduling points it has passed: each search for a green thread to run (findRunnable) and each start of one (execute), stepped by its owner alone and read by the service table, which reuses a freed record only once every processor that was running has passed one since it was freed (servicetable.maxon, "The grace period").
+# The processor's batch of green threads' ids (newGreen), an owner's words on the line of its progress.
+const	procGreenIdNextOffset	305	words	runtime debugger	-	where a processor holds the next id of the batch its thread gives the green threads it makes, which only the thread holding the processor reads and writes.
+const	procGreenIdEndOffset	306	words	runtime debugger	-	where a processor holds the id past its batch: the batch is spent when procGreenIdNextOffset reaches it, and both are 0 before the first.
 const	procBytes	320	words	runtime	-	the size of a processor.
 
 # A green thread (Go's g): its state, the code it runs and the word it runs it with, the arguments the code reads, the
 # word the code gave back, the stack it runs on once it runs and the registers of that stack while it does not.
-const	greenStatusOffset	0	words	runtime	-	where a green thread holds its status (greenIdle, greenRunnable, ...), changed with compare-exchanges where a reader of another thread may race.
+const	greenStatusOffset	0	words	runtime debugger	-	where a green thread holds its status (greenIdle, greenRunnable, ...), changed with compare-exchanges where a reader of another thread may race.
 const	greenLinkOffset	1	words	runtime	-	where a green thread holds the next of the list it is on: the global run queue or a list of free records.
-const	greenStackOffset	2	words	runtime backend	-	where a green thread holds its pooled stack, 0 until it first runs and after it finishes.
+const	greenStackOffset	2	words	runtime backend debugger	-	where a green thread holds its pooled stack, 0 until it first runs and after it finishes.
 const	greenCodeOffset	3	words	runtime	-	where a green thread holds the address of the code it runs, which is called with greenArgOffset's word.
 const	greenArgOffset	4	words	runtime	-	where a green thread holds the word its code is called with: a behaviour's record, or the green thread itself.
 const	greenResultOffset	5	words	runtime	-	where a green thread holds the word its code gave back once it finished.
@@ -541,7 +553,7 @@ const	greenWhenOffset	8	words	runtime	-	where a green thread holds when its slee
 const	greenPreemptOffset	9	words	runtime	-	where a green thread holds 1 while the monitor asks that it be stopped (Go's g.preempt).
 const	greenArgsOffset	10	words	runtime backend	-	where a green thread's arguments begin, greenArgWords words that its code reads: an async call's arguments, which its thunk passes to the function, or, for a call of more, the address of the argument image that holds them all.
 const	greenArgWords	8	plain	runtime backend	-	how many words of arguments a green thread holds: an async call that passes more puts every word in an argument image, which its thunk frees.
-const	greenSwitchOffset	18	words	runtime	-	where a green thread holds the switch record of its stack while it does not run.
+const	greenSwitchOffset	18	words	runtime debugger	-	where a green thread holds the switch record of its stack while it does not run.
 # A strand is a green thread that made a coroutine, its root, and the coroutines it and they make, which run one at a
 # time: the root's record holds the strand, and every member names the root.
 const	greenStrandOffset	48	words	runtime	-	where a green thread holds the root of the strand it is a member of, 0 for one that has made no coroutine and is none.
@@ -573,7 +585,24 @@ const	greenTimerHeapOffset	67	words	runtime	-	where a green thread holds the pro
 const	greenTimerLockOffset	68	words	runtime	-	where a green thread holds the lock of its timer (Go's t.mu): 1 while a thread holds it. It guards its wake (greenWhenOffset) and the when its slot says (greenTimerKeyedOffset), and the clear of its state word's address after a wait with a deadline, against the claim of the deadline's wake; it comes after the lock of the heap its timer is on.
 const	greenTimerKeyedOffset	69	words	runtime	-	where a green thread holds when the slot of its timer on a heap says it is due, written under that heap's lock and its timer lock.
 const	greenMutexNextOffset	70	words	runtime	-	where a green thread parked on a mutex's semaphore holds the next of the green threads parked there (mutex.maxon), under the semaphore's lock; read only while it is on that queue.
-const	greenBytes	71	words	runtime	-	the size of a green thread's record.
+# What a debugger reads of every green thread (docs/COMPILER.md, "Green threads"): the list of every record ever carved, the
+# record's id and its hold.
+const	greenIdOffset	71	words	runtime debugger	-	where a green thread holds its id, which newGreen takes from its processor's batch (procGreenIdNextOffset) before it stores the status, so a record that is reused gets a new one; noGreenId in a record that has never held a green thread.
+const	greenHoldOffset	72	words	runtime debugger	-	where a green thread holds greenHeld while a debugger holds it and greenNotHeld otherwise, written only by a debugger while every thread of the program is stopped: execute reads it before it runs the green thread, when schedHoldsOffset is not 0.
+const	greenAllNextOffset	73	words	runtime debugger	-	where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written once, as carve makes the record, and never unlinked, as Go's allgs.
+const	greenBytes	74	words	runtime debugger	-	the size of a green thread's record.
+
+# A green thread's status (greenStatusOffset), its hold (greenHoldOffset) and its id (greenIdOffset).
+const	greenIdle	0	plain	runtime debugger	-	the status of a green thread that newGreen made and nothing has readied yet.
+const	greenRunnable	1	plain	runtime debugger	-	the status of a green thread on a run queue.
+const	greenRunning	2	plain	runtime debugger	-	the status of a green thread that a thread runs.
+const	greenWaiting	3	plain	runtime debugger	-	the status of a green thread that has parked and waits for a ready.
+const	greenNotified	4	plain	runtime debugger	-	the status of a green thread readied while it ran or waited on a run queue, which its next park takes as a permit and returns at once.
+const	greenDead	5	plain	runtime debugger	-	the status of a green thread that has finished, and of every record on a list of free records.
+const	greenNotHeld	0	plain	runtime debugger	-	what greenHoldOffset holds while no debugger holds the green thread, as carve makes the record.
+const	greenHeld	1	plain	runtime debugger	-	what greenHoldOffset holds while a debugger holds the green thread: execute does not run it, and puts it back at the tail of the global run queue.
+const	noGreenId	0	plain	runtime debugger	-	the id of a record that has never held a green thread, as carve makes it: the first id is the one after it.
+const	greenIdBatch	16	plain	runtime debugger	-	how many ids a processor takes from schedNextGreenIdOffset at a time, with one atomic add (Go's _GoidCacheBatch).
 
 # A selector: the record of an awaitAny that waits, which every promise it waits on names as its waiter, tagged, as the
 # one sudog of Go's select that every case shares.

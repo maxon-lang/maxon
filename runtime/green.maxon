@@ -19,19 +19,6 @@
 // greenAwait waits for it to finish and gives the word its code gave back, greenPark, greenYield, greenCurrent and
 // greenSleep (timers.maxon).
 
-// A green thread's status (greenStatusOffset).
-let greenIdle = 0 as Count
-
-let greenRunnable = 1 as Count
-
-let greenRunning = 2 as Count
-
-let greenWaiting = 3 as Count
-
-let greenNotified = 4 as Count
-
-let greenDead = 5 as Count
-
 // A green thread's kind (greenKindOffset).
 let greenBehaviour = 0 as Count
 
@@ -80,6 +67,9 @@ function newGreen(context Count, code Count, kind Count) returns Count
 	let scheduler = schedulerOf(context)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	let g = takeFreeGreen(scheduler, proc: proc)
+	// A debugger lists a record by its id and its status: the new id comes first, so the record is never listed as idle under
+	// the id of the green thread that held it before.
+	__Raw.storeWord(g, offset: greenIdOffset, value: takeGreenId(scheduler, proc: proc))
 	__Raw.storeWord(g, offset: greenStatusOffset, value: greenIdle)
 	__Raw.storeWord(g, offset: greenLinkOffset, value: noGreen)
 	__Raw.storeWord(g, offset: greenStackOffset, value: noStack)
@@ -102,6 +92,21 @@ function newGreen(context Count, code Count, kind Count) returns Count
 	__Raw.storeWord(g, offset: greenMuteOffset, value: 0)
 	return g
 end 'newGreen'
+
+// takeGreenId is the id of a green thread that a thread makes: the next of its processor's batch, a new batch of greenIdBatch
+// taken with one atomic add when that is spent (Go's goidcache), or one id of its own for a thread that holds no processor.
+function takeGreenId(scheduler Count, proc Count) returns Count
+	if proc == noProc then return __Raw.atomicAdd(scheduler, offset: schedNextGreenIdOffset, value: 1)
+	let next = __Raw.loadWord(proc, offset: procGreenIdNextOffset)
+	if next != __Raw.loadWord(proc, offset: procGreenIdEndOffset) 'batch'
+		__Raw.storeWord(proc, offset: procGreenIdNextOffset, value: __Raw.wrappingAdd(next, right: 1))
+		return next
+	end 'batch'
+	let first = __Raw.atomicAdd(scheduler, offset: schedNextGreenIdOffset, value: greenIdBatch)
+	__Raw.storeWord(proc, offset: procGreenIdNextOffset, value: __Raw.wrappingAdd(first, right: 1))
+	__Raw.storeWord(proc, offset: procGreenIdEndOffset, value: __Raw.wrappingAdd(first, right: greenIdBatch))
+	return first
+end 'takeGreenId'
 
 // greenSpawn makes a green thread that runs code, a function of one word, with the green thread itself, once it is
 // readied, and counts it among the live ones until it finishes.
@@ -426,6 +431,10 @@ end 'switchStacks'
 // (runqGet) starts no schedtick of its own, and takes the monitor's ask of the slice that the green thread before it
 // switched back with unanswered, so a chain of green threads that each live shorter than an ask still honours it.
 function execute(context Count, entry Count, inherit bool)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if __Raw.loadWord(scheduler, offset: schedHoldsOffset) != 0 and heldBack(context, scheduler: scheduler, entry: entry) 'holdBack'
+		return
+	end 'holdBack'
 	let g = greenOf(context, entry: entry)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	stepProgress(proc)
@@ -456,7 +465,7 @@ function execute(context Count, entry Count, inherit bool)
 		requeue(context, g: g)
 	end 'requeue' else if intent == intentNoProc 'noProc'
 		requeue(context, g: g)
-		lostWakeHold(__Raw.loadWord(context, offset: contextSchedulerOffset), mark: testRequeueDone, waitFor: 0)
+		lostWakeHold(scheduler, mark: testRequeueDone, waitFor: 0)
 		__Raw.storeWord(context, offset: contextSyscallOffset, value: unset)
 	end 'noProc' else if intent == intentFinish 'finish'
 		finished(context, g: g)
@@ -464,6 +473,24 @@ function execute(context Count, entry Count, inherit bool)
 		panic("a green thread asks its scheduler for what it does not do")
 	end 'unknown'
 end 'execute'
+
+// heldBack is a debugger's hold (greenHoldOffset), which execute alone checks, since it is the one place a green thread is
+// switched onto: a held green thread goes back to the tail of the global run queue with its status as it was, so a permit that
+// a ready gave it is kept, and wakes no thread. It never leaves the run queues, so a release needs neither a queue nor a wake:
+// the next search finds it. The thread that put it back pauses before it looks for work again, so threads that find only held
+// green threads do not spin. A behaviour that starts has no green thread yet, and none to hold.
+function heldBack(context Count, scheduler Count, entry Count) returns bool
+	if isBehaviourEntry(entry) or __Raw.loadWord(entry, offset: greenHoldOffset) != greenHeld then return false
+	spinLock(scheduler, offset: schedLockOffset)
+	globalPut(scheduler, g: entry)
+	spinUnlock(scheduler, offset: schedLockOffset)
+	sleepMicros(context, micros: holdBackPauseMicros)
+	return true
+end 'heldBack'
+
+// holdBackPauseMicros is how long a thread pauses after it put a held green thread back, about a millisecond: a release is seen
+// that much later, and the threads that pass a held green thread round take no core.
+let holdBackPauseMicros = 1000 as Count
 
 // taggedOffset is the offset from a tagged entry of a field kept at record in a record of the tag's kind and at green in a
 // green thread: such an entry is a green thread's address or a record's address plus the tag (a run queue's entry, a
@@ -710,12 +737,14 @@ function takeFreeGreen(scheduler Count, proc Count) returns Count
 	spinUnlock(scheduler, offset: schedLockOffset)
 	if g != noGreen then return g
 	_ = __Raw.atomicAdd(scheduler, offset: schedRecordsCarvedOffset, value: 1)
-	return carve(scheduler, bytes: greenBytes)
+	return carveGreen(scheduler)
 end 'takeFreeGreen'
 
 // putFreeGreen keeps a green thread's record for reuse on the processor, and sends half of what it keeps to the
-// scheduler's list when it keeps too many.
+// scheduler's list when it keeps too many. A free record reads greenDead, a reply's cell too, which never ran, so that a
+// debugger lists no free record.
 function putFreeGreen(scheduler Count, proc Count, g Count)
+	__Raw.storeWord(g, offset: greenStatusOffset, value: greenDead)
 	if proc == noProc 'shared'
 		spinLock(scheduler, offset: schedLockOffset)
 		listPush(scheduler, head: schedFreeGreensOffset, item: g, link: greenLinkOffset)

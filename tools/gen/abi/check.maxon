@@ -1,5 +1,5 @@
 // The check that the table does not contradict itself: the event entry is whole cache lines and its fields do not overlap,
-// and no libSystem function is listed twice.
+// no libSystem function is listed twice, and a row a debugger reads is one figure on every target.
 
 // entryLineBytes is the cache line of x64 and of the arm64 Linux machines, which the size of an event entry is a multiple of.
 let entryLineBytes = 64 as Count
@@ -19,6 +19,8 @@ export union CheckError implements Error
 	pastEnd(line Count, windows bool, name String)
 	overlaps(line Count, windows bool, name String, other String, word Count)
 	importTwice(line Count, name String)
+	debuggerArm64(name String)
+	pastFigure(name String, value Count)
 
 	export function text() returns String
 		return match self 'error'
@@ -27,6 +29,8 @@ export union CheckError implements Error
 			pastEnd(line, windows, name) gives "{at(line)}windows={windows}: {name} is past the end of the entry"
 			overlaps(line, windows, name, other, word) gives "{at(line)}windows={windows}: {name} overlaps {other} at word {word}"
 			importTwice(line, name) gives "{at(line)}libSystem function {name} is listed twice"
+			debuggerArm64(name) gives "{tablePath}: {name} goes to the debugger, whose figure has one value on every target, and the arm64 kernel's differs"
+			pastFigure(name, value) gives "{tablePath}: {name} goes to the debugger, and its {value} bytes are past a figure of the sidecar, at most {mostFigure}"
 		end 'error'
 	end 'text'
 end 'CheckError'
@@ -40,6 +44,7 @@ end 'at'
 function checkTable(table Table) throws CheckError
 	try checkEntry(table, windows: true)
 	try checkEntry(table, windows: false)
+	try checkFigures(table)
 	var names = NameSet.create()
 	for f in table.imports 'imports'
 		if names.contains(f.name) then throw CheckError.importTwice(f.line, name: f.name.clone())
@@ -83,3 +88,20 @@ function entrySize(table Table, windows bool) returns Count throws CheckError
 	end 'size'
 	throw CheckError.noSize(windows)
 end 'entrySize'
+
+// mostFigure is the largest figure a sidecar's record holds (mxdbg's MxdbgRecordFigure).
+let mostFigure = 2147483647 as Count
+
+// checkFigures refuses a row a debugger reads that has another value, or none, on the arm64 kernel, since a sidecar holds one
+// figure of it, or whose value in bytes is past a figure.
+function checkFigures(table Table) throws CheckError
+	for c in table.consts 'consts'
+		if not c.to.debugger then continue 'consts'
+		if not c.arm64.isSame() then throw CheckError.debuggerArm64(c.name.clone())
+		let bytes = c.bytes(table.wordBytes())
+		if bytes > mostFigure then throw CheckError.pastFigure(c.name.clone(), value: bytes)
+	end 'consts'
+	for c in table.arm64Only 'arm64'
+		if c.to.debugger then throw CheckError.debuggerArm64(c.name.clone())
+	end 'arm64'
+end 'checkFigures'

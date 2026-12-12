@@ -29,6 +29,29 @@ test 'a global and the constant words round-trip from the writer to the reader'
 	if r.constantBits(0, offset: 8).isSome() then panic("a word past the constant words")
 end 'a global and the constant words round-trip from the writer to the reader'
 
+test 'a global and the figures of the contract are read by name'
+	var w = writerOfMain()
+	w.addGlobal("g.tlsOffset", imageOffset: 4096, slotBytes: 8)
+	w.addGlobal("g.mainContext", imageOffset: 8192, slotBytes: 192)
+	let contract = contractFigures()
+	for f in contract 'figures'
+		w.addLayoutFigure(f.name, figure: f.figure)
+	end 'figures'
+	let r = match consumes MxdbgReader.parse(built(w)) 'parsed'
+		read(reader) gives reader
+		refused(reason) gives panic("the sidecar was refused: {reason}")
+	end 'parsed'
+	let global = r.globalNamed("g.mainContext").unwrap()
+	if global.imageOffset != 8192 or global.bytes != 192 then panic("the global named g.mainContext")
+	if r.globalNamed("g.exitCode").isSome() then panic("a global the image does not hold")
+	if r.figureCount() != contract.count() then panic("the contract's figures")
+	for f in contract 'read'
+		if r.figureNamed(f.name).unwrap() != f.figure then panic("the figure {f.name}")
+	end 'read'
+	if not r.figureCountNamed(GreenBytesFigureName).isSome() then panic("the size of a green thread's record, a count")
+	if r.figureNamed("noSuchFigure").isSome() then panic("a figure the sidecar does not hold")
+end 'a global and the figures of the contract are read by name'
+
 test 'a local whose constant words are past the table is refused'
 	var w = writerOfMain()
 	_ = w.addConstantWord(1)
