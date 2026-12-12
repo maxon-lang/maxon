@@ -918,10 +918,14 @@ system call conventions (`x64HostArg(system, index:)`), and the read of a thread
 architectures: the arm64 kernel's numbers and layouts that differ are `layout_gen.maxon`'s rows under `#if arch(arm64)`, and
 the few calls that arm64's kernel lacks (`mkdir`, `unlink`, `rename`, `epoll_wait`) are made by the one relative to a
 directory or with a signal mask in an `#if arch(arm64)` at their place. `maxon corpus --target=x64-linux` on Windows
-compiles each test for Linux and runs its executable through WSL (`wsl.exe --exec /bin/sh -c "exec '<path under /mnt/>' '<argument>'..."`
+compiles each test for Linux and runs its executable through WSL as the library's `Wsl.maxonProgram` does (`wsl.exe --exec /bin/sh -c "exec '<path under /mnt/>' \"$(printf '\001maxon-launch')\" '<path under /mnt/>' '<argument>'..."`
 in the default distribution, each argument in POSIX single quotes so that an empty one, which `wsl.exe` refuses, reaches
 the executable, and `exec` leaving no shell in its process tree), as maxon's `targets.tsv` names a runner for each target, and `--target=arm64-linux` on a host that is not arm64 Linux refuses, as a target with no runner does
-(its executables run only on an arm64 Linux host); the executables' count of workers
+(its executables run only on an arm64 Linux host). The executable starts as its runtime's launcher (`runtime/README.md`,
+`linux_reaper.maxon`), which starts it again as the program, passes it every signal, and ends as it ended, by its exit code
+or its signal: WSL's `Relay`, which can lose the last output of a process it reaps among orphans it adopted, then has one
+child, and every orphan of the program's tree is the launcher's, so the program's parent is `maxon-launch` under WSL as it is
+`maxon-reaper` in a run on Linux. The executables' count of workers
 reaches WSL through `WSLENV=MAXON_MAX_PROCS`, which the caller sets, and `--verify-ir` has `test` compile every program with
 it. A program that the target cannot run says so with `// unsupported-targets: x64-linux` (maxon's directive of a spec
 test), and a run for that target prints it as `SKIP` and counts it as not supported; `os-io`, `subprocess`,

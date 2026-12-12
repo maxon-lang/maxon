@@ -62,12 +62,16 @@
 	let pipeWriteEndOffset = 4
 
 	// The clone of a detached child executes it; the clone of an attached run's executes the reaper; the reaper's clone executes the
-	// run's child, and does only what the reaper's own start did not (execChild).
+	// run's child, and WSL's launcher's its program (linux_reaper.maxon), and each does only what the starter's own start did not
+	// (execChild).
 	let launchDirect = 0 as Count
 
 	let launchReaper = 1 as Count
 
 	let launchReaped = 2 as Count
+
+	// noKeptSignals is the set of a clone whose caller keeps no signal blocked past it (cloneExec).
+	let noKeptSignals = 0 as Count
 
 	// execFailedExitCode is what a child whose execve failed exits with, as a shell's does.
 	let execFailedExitCode = 127
@@ -114,7 +118,7 @@
 		let lock = forkLock()
 		enterBlocking()
 		holdForkAlone(lock)
-		let pid = cloneExec(run, path: image, vector: imageVector, directory: directory, envp: envp, writers: lock)
+		let pid = cloneExec(run, path: image, vector: imageVector, directory: directory, envp: envp, writers: lock, kept: noKeptSignals)
 		releaseForkAlone(lock)
 		exitBlocking()
 		closeFd(pipeFd(status, writeEnd: true))
@@ -269,10 +273,14 @@
 
 	// cloneExec clones the process as vfork does, with every signal blocked, and has the child execute (execChild); it gives the
 	// child's pid or -errno once the child has executed or exited. The caller holds what orders the clone (launchChild's fork lock).
-	function cloneExec(run Count, path Count, vector Count, directory Count, envp Count, writers Count) returns Count
+	// The caller keeps the signals of the set kept blocked from the clone on, with no moment between in which one could come, and
+	// the child executes with the mask the caller had before.
+	function cloneExec(run Count, path Count, vector Count, directory Count, envp Count, writers Count, kept Count) returns Count
 		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runAllSignalsOffset), arg3: fieldAt(run, offset: runCloneMaskOffset), arg4: linuxSignalMaskBytes)
 		let pid = __Raw.syscall5(linuxSysClone, arg1: linuxCloneChildFlags, arg2: 0, arg3: 0, arg4: 0, arg5: 0)
 		if pid == 0 then execChild(run, path: path, vector: vector, directory: directory, envp: envp, writers: writers)
+		// The child has executed or exited (CLONE_VFORK), and no longer reads the mask it gave itself back.
+		__Raw.storeWord(run, offset: runCloneMaskOffset, value: wordAt(run, offset: runCloneMaskOffset) or kept)
 		_ = __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runCloneMaskOffset), arg3: 0, arg4: linuxSignalMaskBytes)
 		return pid
 	end 'cloneExec'
@@ -283,8 +291,8 @@
 	// place of its standard input, output and error, in that order, which dup3 leaves open on exec, moves to the zero-terminated
 	// directory unless that is noDirectory, gives itself back the open-file limit the process started with where the process raised it
 	// (restoreFileLimit, as Go's child does), keeps the relay and the program's pidfd open where it executes the reaper, and executes
-	// with the environment that the vector of its entries is. The reaper's own clone only leads a group and executes: the reaper's
-	// start did the rest for it. When a step fails it writes the errno down the status pipe and exits.
+	// with the environment that the vector of its entries is. The clone of the reaper or the launcher only leads a group and
+	// executes: the starter's own start did the rest for it. When a step fails it writes the errno down the status pipe and exits.
 	//
 	// The child shares its parent's memory and runs on its stack below the frame of cloneExec, while the parent's thread waits in the
 	// clone, as Go's forkAndExecInChild1 does. So it makes only raw system calls and reads what the parent made for it before the clone
@@ -336,7 +344,7 @@
 	// before the execve; and every signal that this process was started with ignored, SIGPIPE above all, whose ignored action an
 	// execve would otherwise hand down. So a program the runtime starts gets the actions a program started by Go's os/exec gets,
 	// where the child gives every signal the runtime handles its default and keeps only an ignored SIGHUP or SIGINT ignored
-	// (Go's clearSignalHandlers), whatever this process inherited. A reaper hands its child the actions it was started with.
+	// (Go's clearSignalHandlers), whatever this process inherited. A reaper or a launcher hands its child the actions it was started with.
 	function defaultActions(run Count)
 		var signal = 1 as Count
 		while signal <= linuxLastSignal 'signals'

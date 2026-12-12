@@ -30,36 +30,12 @@ end 'hostTarget'
 
 // TargetRunner is how the test runner starts an executable of a target on the system the compiler runs on, as maxon's
 // targets.tsv names a runner for each target: itself when the target is the host's, and a Linux executable on Windows
-// through WSL, in its default distribution, which sees the Windows drives under wslMountRoot (an x64 one: no target of
-// another architecture has a runner, since no host starts an executable through an emulator). An executable that WSL runs
-// gets the variables of the runner's environment that WSLENV names.
+// through WSL, in its default distribution, as the library's Wsl starts a Maxon program there (an x64 one: no target of
+// another architecture has a runner, since no host starts an executable through an emulator).
 union TargetRunner
 	native
 	wsl
 end 'TargetRunner'
-
-let wslCommand = "wsl.exe"
-
-// wslExecFlag has WSL run the program that follows with no shell of its own between; that program is wslShell, which is given
-// the command line as one argument, so that the arguments of the executable, an empty one included, never pass wsl.exe.
-let wslExecFlag = "--exec"
-
-let wslShell = "/bin/sh"
-
-let shellCommandFlag = "-c"
-
-let shellExec = "exec "
-
-let escapedSingleQuote = "'\\''"
-
-let singleQuoteByte = 0x27 as Byte
-
-let wslMountRoot = "/mnt/"
-
-// A drive is named by its letter and a colon, and WSL mounts it under the letter.
-let driveLetterLength = 1 as Count
-
-let drivePrefixLength = 2 as Count
 
 // runnerFor is the runner of the target's executables on the system the compiler runs on, or none when there is none.
 function runnerFor(target ast.Target) returns Option with TargetRunner
@@ -99,7 +75,7 @@ end 'runnerName'
 function runnerExecutable(runner TargetRunner, exe FilePath) returns MxExecutable
 	return match runner 'runner'
 		native gives MxExecutable.path(exe.clone())
-		wsl gives MxExecutable.name(wslCommand)
+		wsl gives Wsl.executable()
 	end 'runner'
 end 'runnerExecutable'
 
@@ -108,7 +84,7 @@ end 'runnerExecutable'
 function runnerArguments(runner TargetRunner, exe String, arguments StringArray) returns StringArray
 	return match runner 'runner'
 		native gives arguments.clone()
-		wsl gives wslArguments(exe, arguments: arguments)
+		wsl gives try Wsl.maxonProgram(exe, arguments: arguments) otherwise panic("test: the executable {exe} has no drive, which WSL would find it on")
 	end 'runner'
 end 'runnerArguments'
 
@@ -157,52 +133,6 @@ function envRunnerArguments(environment StringArray, feed StringArray, started M
 	end 'arguments'
 	return wrapped
 end 'envRunnerArguments'
-
-// wslArguments are the arguments of a run of WSL that executes the executable at exe with the arguments. The whole command
-// line is one quoted string for the shell, since wsl.exe refuses an empty argument; `exec` leaves no shell in the process tree.
-function wslArguments(exe String, arguments StringArray) returns StringArray
-	var line = ByteArray.create(0)
-	line.append(shellExec.toByteArray())
-	line.append(posixQuoted(wslPath(exe)).toByteArray())
-	for argument in arguments 'arguments'
-		line.push(spaceByte)
-		line.append(posixQuoted(argument).toByteArray())
-	end 'arguments'
-	var wsl = StringArray.create(0)
-	wsl.push(wslExecFlag)
-	wsl.push(wslShell)
-	wsl.push(shellCommandFlag)
-	wsl.push(String.from(line))
-	return wsl
-end 'wslArguments'
-
-// posixQuoted is text as one word of a POSIX shell: in single quotes, which take every byte but the single quote literally,
-// that one written as '\'' (the quote closed, an escaped one, the quote opened again). Empty text is ''.
-function posixQuoted(text String) returns String
-	var out = ByteArray.create(0)
-	out.push(singleQuoteByte)
-	for i in 0 upto text.byteLength() 'bytes'
-		let c = text.byteAt(i)
-		if c == singleQuoteByte 'quote'
-			out.append(escapedSingleQuote.toByteArray())
-		end 'quote' else 'plain'
-			out.push(c)
-		end 'plain'
-	end 'bytes'
-	out.push(singleQuoteByte)
-	return String.from(out)
-end 'posixQuoted'
-
-// wslPath is the path in WSL of a Windows path with a drive, C:\dir\file as /mnt/c/dir/file. Only Windows runs WSL, so path
-// is read as the host reads it.
-function wslPath(path String) returns String
-	let rootLength = FilePath.rootLengthOf(path) as Count
-	if rootLength == 0 or FilePath.isSeparator(path.byteAt(0)) 'noDrive'
-		panic("test: the executable {path} has no drive, which WSL would find it on")
-	end 'noDrive'
-	let letter = path.sliceBytes(0, endPos: driveLetterLength).toLower()
-	return "{wslMountRoot}{letter}{FilePath.toSlash(path.sliceBytes(drivePrefixLength, endPos: path.byteLength()))}"
-end 'wslPath'
 
 // executableExtension is what the name of an executable for the target ends with, as maxon names them: the target
 // table's suffix of its system, .exe on Windows and nothing elsewhere.

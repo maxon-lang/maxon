@@ -1,0 +1,116 @@
+/// Error raised by `Wsl.path` and `Wsl.maxonProgram` for a Windows path that names no drive, which WSL would find it on.
+public enum WslError implements Error
+	noDrive
+end 'WslError'
+
+/// How a Windows program runs a Linux program in WSL's default distribution: `wsl.exe --exec /bin/sh -c "exec <words>"`. The
+/// whole command line is one argument, a word of the shell each, since `wsl.exe` refuses an empty argument, and `exec` leaves no
+/// shell in the process tree. The Linux program gets the variables of the environment that `WSLENV` names.
+public type Wsl
+	/// The program that runs a Linux program in WSL: `wsl.exe`.
+	public static function executable() returns MxExecutable
+		return MxExecutable.name(wslExecutableName)
+	end 'executable'
+
+	/// The arguments of `wsl.exe` that run the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with
+	/// `arguments`. The program starts as its runtime's launcher, which starts it again as the program and ends as it ends: WSL's
+	/// `Relay`, which can lose what a process wrote last when it reaps it among the orphans it adopted, then has the launcher alone
+	/// as its child, and every orphan of the program's tree is the launcher's. Throws `WslError.noDrive` for a path with no drive.
+	public static function maxonProgram(program String, arguments StringArray) returns StringArray throws WslError
+		let path = wslPosixQuoted(try Wsl.path(program))
+		var words = StringArray.create(0)
+		words.push(path.clone())
+		words.push(wslLauncherMarker)
+		words.push(path)
+		for argument in arguments 'arguments'
+			words.push(wslPosixQuoted(argument))
+		end 'arguments'
+		return wslExecLine(words)
+	end 'maxonProgram'
+
+	/// The arguments of `wsl.exe` that run a program of the distribution's own (`/bin/sh`, `cat`), found as the distribution's
+	/// shell finds it, with `arguments`. Such a program is no Maxon program, which alone can be its own launcher, so it is
+	/// `Relay`'s child: what it writes last can be lost when an orphan of its tree ends as it does.
+	public static function distributionProgram(program String, arguments StringArray) returns StringArray
+		var words = StringArray.create(0)
+		words.push(wslPosixQuoted(program))
+		for argument in arguments 'arguments'
+			words.push(wslPosixQuoted(argument))
+		end 'arguments'
+		return wslExecLine(words)
+	end 'distributionProgram'
+
+	/// The path in WSL of a Windows path with a drive, `C:\dir\file` as `/mnt/c/dir/file`, the drive's letter in lower case and each
+	/// `\` a `/`. Throws `WslError.noDrive` for a path that does not start with a drive's letter and a colon.
+	public static function path(windowsPath String) returns String throws WslError
+		if windowsPath.byteLength() < wslDrivePrefixLength or windowsPath.byteAt(wslDriveLetterLength) != wslDriveColonByte then throw WslError.noDrive
+		let letter = windowsPath.sliceBytes(0, endPos: wslDriveLetterLength).toLower()
+		if letter.byteAt(0) < wslLowestDriveByte or letter.byteAt(0) > wslHighestDriveByte then throw WslError.noDrive
+		let rest = windowsPath.sliceBytes(wslDrivePrefixLength, endPos: windowsPath.byteLength())
+		return "{wslMountRoot}{letter}{rest.replace("\\", with: "/")}"
+	end 'path'
+end 'Wsl'
+
+let wslExecutableName = "wsl.exe"
+
+// The shell that wsl.exe runs with --exec, and no shell of its own between, given the command line as one argument.
+let wslExecFlag = "--exec"
+
+let wslShell = "/bin/sh"
+
+let wslShellCommandFlag = "-c"
+
+let wslShellExec = "exec"
+
+// wslLauncherMarker is the shell's word of the runtime's marker of its launcher, the control byte 0x01 and `maxon-launch`
+// (runtime/linux_reaper.maxon): the shell inside the distribution makes the byte, which never crosses wsl.exe's command line.
+let wslLauncherMarker = "\"$(printf '\\001maxon-launch')\""
+
+// WSL mounts each Windows drive under wslMountRoot, at its letter in lower case.
+let wslMountRoot = "/mnt/"
+
+let wslDriveLetterLength = 1 as Count
+
+let wslDrivePrefixLength = 2 as Count
+
+let wslDriveColonByte = 0x3A as Byte
+
+let wslLowestDriveByte = 0x61 as Byte
+
+let wslHighestDriveByte = 0x7A as Byte
+
+let wslSingleQuote = 0x27 as Byte
+
+// wslEscapedSingleQuote is a single quote inside a single-quoted word: the quote closed, an escaped one, the quote opened again.
+let wslEscapedSingleQuote = "'\\''"
+
+// wslExecLine is the arguments of wsl.exe that run the shell's words, the first the program, through one `exec` line.
+function wslExecLine(words StringArray) returns StringArray
+	var line = wslShellExec.clone()
+	for word in words 'words'
+		line = "{line} {word}"
+	end 'words'
+	var arguments = StringArray.create(0)
+	arguments.push(wslExecFlag)
+	arguments.push(wslShell)
+	arguments.push(wslShellCommandFlag)
+	arguments.push(line)
+	return arguments
+end 'wslExecLine'
+
+// wslPosixQuoted is text as one word of a POSIX shell: in single quotes, which take every byte but the single quote literally.
+// Empty text is ''.
+function wslPosixQuoted(text String) returns String
+	var out = ByteArray.create(0)
+	out.push(wslSingleQuote)
+	for i in 0 upto text.byteLength() 'bytes'
+		let c = text.byteAt(i)
+		if c == wslSingleQuote 'quote'
+			out.append(wslEscapedSingleQuote.toByteArray())
+		end 'quote' else 'plain'
+			out.push(c)
+		end 'plain'
+	end 'bytes'
+	out.push(wslSingleQuote)
+	return String.from(out)
+end 'wslPosixQuoted'

@@ -752,6 +752,34 @@ one is tried with each `PATHEXT` extension in turn.
 
 `ExecutableError` has one case, `notFound`.
 
+### Wsl
+
+`Wsl` builds what a Windows program starts to run a Linux program in WSL's default distribution: `wsl.exe --exec /bin/sh -c
+"exec <words>"`. The whole command line is one argument and each word in it is single-quoted for the shell, because `wsl.exe`
+refuses an empty argument. `exec` leaves no shell in the process tree. The Linux program gets the variables that `WSLENV`
+names, and starts in the Windows working directory as WSL translates it.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `Wsl.executable()` | `MxExecutable` | `wsl.exe`, by name. |
+| `Wsl.maxonProgram(program, arguments:)` | `StringArray` | The arguments that run the Maxon program built for x64 Linux at `program`, a Windows path with a drive, with `arguments`. The program starts as its runtime's launcher (`runtime/README.md`, `linux_reaper.maxon`), which starts it again as the program and ends as it ends. WSL's `Relay` can lose the last output of a process it reaps among the orphans it adopted; under the launcher, `Relay` has only the launcher as its child, and every orphan of the program's tree belongs to the launcher. Throws `WslError.noDrive` for a path with no drive. |
+| `Wsl.distributionProgram(program, arguments:)` | `StringArray` | The arguments that run one of the distribution's own programs (`/bin/sh`, `cat`), found as its shell finds it, with `arguments`. Only a Maxon program can be its own launcher, so this program is `Relay`'s child, and its last output can be lost when an orphan of its tree ends at the same time. |
+| `Wsl.path(windowsPath)` | `String` | The path in WSL of a Windows path with a drive: `C:\dir\file` becomes `/mnt/c/dir/file`, with the drive letter in lower case and each `\` a `/`. Throws `WslError.noDrive` when the path does not start with a drive letter and a colon. |
+
+```maxon
+function main() returns ExitCode
+	var args = StringArray.create(0)
+	args.push("--version")
+	var config = Configuration.create(Wsl.executable())
+	config.arguments = try Wsl.maxonProgram("C:\\out\\app", arguments: args) otherwise return 1
+	let result = try config.run() otherwise return 1
+	return match result.status 'status'
+		exited(code) gives code as ExitCode
+		signalled(signal) gives 1
+	end 'status'
+end 'main'
+```
+
 ### WorkingDirectory
 
 ```maxon
