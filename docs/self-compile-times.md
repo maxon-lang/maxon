@@ -838,6 +838,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-12 | b14a1c24 | backend/abi.tsv: the libSystem imports of the Mach debugger host | 243372 | 2113 | 2337 | 2122 | 10733484 | 1021.0 | — | joyces-macbook-pro.local arm64-macos | C2 +3.6%, Cached +4.1% | 1273 |
 | 2026-12-12 | 260d2823 | lint: the library's effects are settled once, so a spec case's lint settles only its own modules | 243403 | 4243 | 4232 | 4189 | 10923556 | 1013.0 | 1052.5 | eric-pc x64-windows |  | 2655 |
 | 2026-12-12 | 36277fef | debugger: one instruction-set table and one register file, the seam a macOS host needs | 243733 | 2159 | 2185 | 2161 | 10739244 | 1018.7 | — | joyces-macbook-pro.local arm64-macos | C2 +5.2% | 1229 |
+| 2026-12-12 | 964354ff | runtime: a macOS run's tree end waits for each process it kills outside the child's group | 243733 | 2246 | 2186 | 2159 | 10739500 | 1010.5 | — | joyces-macbook-pro.local arm64-macos |  | 1246 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
