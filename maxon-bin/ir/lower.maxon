@@ -9,10 +9,7 @@ export function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	l.b.start(fn, name: name, paramCount: paramCount)
 	l.b.f.lendsResult = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).result == ast.ResultConv.resultBorrowed and (l.lentElements > 0 or not ast.lendsByAddress(p, typing: p.typingAt(l.mi), module: l.module, ft: ms.funcs, funcReads: p.funcs, f: fn))
 	l.fn = fn
-	l.origin = fn
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).genericOrigin != ast.noFunc 'instance'
-		l.origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).genericOrigin
-	end 'instance'
+	l.origin = ast.funcOrigin(ms.funcs, funcReads: p.funcs, f: fn)
 	l.fnModule = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).module
 	let own = l.fnModule
 	setModule(l, m: own)
@@ -1165,8 +1162,7 @@ function ownEntryFunction(p ast.Project, ms ast.ModuleState, module diag.ModuleI
 	if rtUnit(symbol) != RtUnit.rtUnitSource then return ast.noFunc
 	let link = rtSymbol(symbol)
 	let prefix = "{ast.runtimeQualifier}{ast.linkSeparator}"
-	if not link.startsWith(prefix) then return ast.noFunc
-	let fid = ast.functionNamed(p, ms: ms, module: module, name: link.sliceBytes(prefix.byteLength(), endPos: link.byteLength()))
+	let fid = ast.functionNamed(p, ms: ms, module: module, name: try link.cutPrefix(prefix) otherwise return ast.noFunc)
 	if fid == ast.noFunc then return ast.noFunc
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid)
 	if not funcSignature(p, ms: ms, fid: fid).passesWordsOnly() then return ast.noFunc
@@ -1192,7 +1188,7 @@ function settledTarget(p ast.Project, ms ast.ModuleState, target ast.FuncID) ret
 	let link = "{prefix}{ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target).name}"
 	for swap in fastPreemptionSwaps() 'swaps'
 		if rtSymbol(swap.replaced) != link then continue 'swaps'
-		let fid = ast.functionNamed(p, ms: ms, module: module, name: swap.alone.sliceBytes(prefix.byteLength(), endPos: swap.alone.byteLength()))
+		let fid = ast.functionNamed(p, ms: ms, module: module, name: try swap.alone.cutPrefix(prefix) otherwise panic("lower: the runtime swap {swap.alone} is no function of the runtime"))
 		if fid == ast.noFunc then panic("lower: the runtime defines no {swap.alone} for {link}")
 		return fid
 	end 'swaps'
