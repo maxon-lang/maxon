@@ -190,13 +190,29 @@ test 'a conditioned breakpoint names its condition, and a stop where it could no
 	if not line.startsWith("\{\"event\":\"stop\",\"reason\":\"breakpoint\",\"condition\":\"unreadable\",") then panic("a stop at an unreadable condition writes '{line}'")
 end 'a conditioned breakpoint names its condition, and a stop where it could not be read says so'
 
-test 'a debug session runs on x64 Windows alone'
-	if sessionRefusal(ast.Target.windowsX64()).isSome() then panic("x64-windows is refused")
-	let linux = sessionRefusal(ast.Target.linuxX64())
-	if not linux.isSome() or linux.unwrap() != "debug: a debug session runs on x64-windows only, and this compiler runs on x64-linux" then panic("x64-linux is not refused by name")
-	let mac = sessionRefusal(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos))
-	if not mac.isSome() or not mac.unwrap().endsWith("runs on arm64-macos") then panic("arm64-macos is not refused by name")
-end 'a debug session runs on x64 Windows alone'
+test 'hostChoice serves x64 Windows and refuses every other architecture on every system by name'
+	for arch in ast.TargetArch.allCases 'arches'
+		for system in ast.TargetSystem.allCases 'systems'
+			let target = ast.Target.make(arch, system: system)
+			let refusal = hostRefusal(target)
+			if target.name() == "x64-windows" 'served'
+				if refusal.isSome() then panic("x64-windows is refused: {refusal.unwrap()}")
+			end 'served' else 'refused'
+				let expected = "debug: a debug session runs on x64-windows only, and this compiler runs on {target.name()}"
+				if not refusal.isSome() then panic("{target.name()} is served")
+				let reason = refusal.unwrap()
+				if reason != expected then panic("{target.name()} is refused with '{reason}'")
+			end 'refused'
+		end 'systems'
+	end 'arches'
+end 'hostChoice serves x64 Windows and refuses every other architecture on every system by name'
+
+function hostRefusal(target ast.Target) returns Option with String
+	return match consumes hostChoice(target) 'choice'
+		served(_) gives Option.none
+		refused(reason) gives Option.some(reason)
+	end 'choice'
+end 'hostRefusal'
 
 test 'a number is decimal digits or 0x and hexadecimal digits, and nothing else'
 	if parseNumber("42").unwrap() != 42 then panic("42 is not forty-two")

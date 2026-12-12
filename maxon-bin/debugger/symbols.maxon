@@ -200,7 +200,7 @@ end 'Return'
 // returnOf is where the frame at the top of a stopped thread returns to, by the frame its function builds: one that saves
 // rbp is unwound through it once it is set, and a leaf with no frame by the registers it has pushed at the instruction it
 // stands on, which the bytes of its prologue and epilogue say.
-export function returnOf(engine DebugEngine, frame PhysicalFrame) returns Option with Return
+export function returnOf(engine DebugEngine with H, frame PhysicalFrame) uses H returns Option with Return where H implements DebugHost
 	if not frame.top then return callerReturn(engine.host, fp: frame.fp)
 	let offset = minus(frame.pc, by: engine.textBase)
 	let found = engine.reader.functionAt(offset)
@@ -229,9 +229,10 @@ export function returnOf(engine DebugEngine, frame PhysicalFrame) returns Option
 			pushes = try pushes + 1 otherwise panic("debugger: more pushes than memory")
 		end 'pushes'
 	end 'prologue' else 'body'
-		let pops = popsBeforeReturn(code, at: at)
-		pushes = (engine.reader.word(engine.reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count) / wordBytes
-		if pops >= 0 then pushes = pops as Count
+		pushes = match consumes popsBeforeReturn(code, at: at) 'pops'
+			some(pops) gives pops
+			none gives (engine.reader.word(engine.reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count) / wordBytes
+		end 'pops'
 	end 'body'
 	return returnAt(engine.host, sp: frame.sp, pushes: pushes, fp: frame.fp)
 end 'returnOf'
@@ -252,29 +253,29 @@ function instructionPushLength(code ByteArray, at Count) returns Count
 	return 2 if (try code.get(at) otherwise panic("code: index out of range")) == rexB else 1
 end 'instructionPushLength'
 
-// popsBeforeReturn is how many pops stand between the offset and the return of a leaf's epilogue, or -1 when what follows
+// popsBeforeReturn is how many pops stand between the offset and the return of a leaf's epilogue, or none when what follows
 // is not one.
-function popsBeforeReturn(code ByteArray, at Count) returns FullRangeInt
+function popsBeforeReturn(code ByteArray, at Count) returns Option with Count
 	var i = at
-	var pops = 0 as FullRangeInt
+	var pops = 0 as Count
 	while i < code.count() 'scan'
 		let b = code.get(i)
-		if b == returnByte then return pops
+		if b == returnByte then return Option.some(pops)
 		if b >= firstPop and b <= lastPop 'pop'
 			i = i + 1
 		end 'pop' else if b == rexB and i + 1 < code.count() and code.get(i + 1) >= firstPop and code.get(i + 1) <= lastPop 'popHigh'
 			i = i + 2
 		end 'popHigh' else 'other'
-			return -1
+			return Option.none
 		end 'other'
 		pops = try pops + 1 otherwise panic("debugger: more pops than memory")
 	end 'scan'
-	return -1
+	return Option.none
 end 'popsBeforeReturn'
 
 // returnAt is the return of a frame whose return address is above the words it has pushed, with the caller's frame
 // pointer.
-function returnAt(host WindowsHost, sp Count, pushes Count, fp Count) returns Option with Return
+function returnAt(host M, sp Count, pushes Count, fp Count) uses M returns Option with Return where M implements ProgramMemory
 	let slot = plus(sp, by: try pushes * wordBytes otherwise panic("debugger: a frame past memory"))
 	let address = host.readWord(slot)
 	if not address.isSome() then return Option.none
@@ -282,7 +283,7 @@ function returnAt(host WindowsHost, sp Count, pushes Count, fp Count) returns Op
 end 'returnAt'
 
 // callerReturn is the return of a frame whose frame pointer is set: the saved one at it, the return address above.
-function callerReturn(host WindowsHost, fp Count) returns Option with Return
+function callerReturn(host M, fp Count) uses M returns Option with Return where M implements ProgramMemory
 	if fp == 0 then return Option.none
 	let saved = host.readWord(fp)
 	let address = host.readWord(plus(fp, by: wordBytes))
@@ -297,7 +298,7 @@ end 'contextSeed'
 
 // physicalFrames are the frames of a thread from the frame its walk starts at, a running thread's registers or a parked green
 // thread's switch record, down while each return lands in a function.
-export function physicalFrames(engine DebugEngine, seed PhysicalFrame) returns PhysicalFrames
+export function physicalFrames(engine DebugEngine with H, seed PhysicalFrame) uses H returns PhysicalFrames where H implements DebugHost
 	var frames = PhysicalFrames.create(0)
 	var frame = seed.clone()
 	while frames.count() < mostFrames 'walk'
@@ -314,7 +315,7 @@ end 'physicalFrames'
 
 // isPreemptStub is whether a frame is rt.asyncPreempt's, whose frame record holds the address the thread was stopped at: the
 // frame it returns into stands at that instruction, as a top frame does, not after a call.
-function isPreemptStub(engine DebugEngine, frame PhysicalFrame) returns bool
+function isPreemptStub(engine DebugEngine with H, frame PhysicalFrame) uses H returns bool where H implements DebugHost
 	return match consumes engine.reader.functionAt(lookupOffset(frame, textBase: engine.textBase)) 'stub'
 		some(f) gives engine.reader.nameOf(engine.reader.funcs, i: f) == ir.rtSymbol(ir.Rt.rtAsyncPreempt)
 		none gives false

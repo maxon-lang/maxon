@@ -90,8 +90,8 @@ union Outcome
 	timedOut
 end 'Outcome'
 
-export type DebugEngine
-	export var host as WindowsHost
+export type DebugEngine uses H where H implements DebugHost
+	export var host as H
 	export var reader as mxdbg.MxdbgReader
 	export var textBase as Count
 	var traps as Array with Trap
@@ -118,9 +118,9 @@ export type DebugEngine
 	// holdsPlaced is whether a green thread was held since the holds were last lifted.
 	export var holdsPlaced as bool
 
-	export static function make(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count) returns DebugEngine
-		let base = plus(host.imageBase, by: textRva)
-		return DebugEngine{host: host, reader: reader, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, returnOffset: 0, returnSp: 0, breakInThreads: Option.none, lifted: project.CountList.create(0), conditionUnread: false, holdsPlaced: false}
+	export static function make(consumes host H, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count) returns Self
+		let base = plus(host.imageBase(), by: textRva)
+		return Self{host: host, reader: reader, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, returnOffset: 0, returnSp: 0, breakInThreads: Option.none, lifted: project.CountList.create(0), conditionUnread: false, holdsPlaced: false}
 	end 'make'
 
 	// waitLoader takes the loader's breakpoint, before any of the program's code runs, where the session parks it.
@@ -350,7 +350,7 @@ export type DebugEngine
 			outcome = self.classify(event)
 			waiting = self.isHeldBack(outcome, stepping: t)
 		end 'events'
-		if standing and not host.ended then _ = host.writeMemory(pc, bytes: trapBytes())
+		if standing and not host.ended() then _ = host.writeMemory(pc, bytes: trapBytes())
 		host.letHeldGo()
 		return outcome
 	end 'stepInstruction'
@@ -815,7 +815,7 @@ export type DebugEngine
 			some(r) gives r
 			none gives panic("debugger: a stop report before the program's first stop")
 		end 'reason'
-		var report = StopReport.make(why, fault: faultText(faultCode) if why == StopReason.fault else "", functionName: innermostName(reader, offset: offset), file: fileLabel(reader, file: p.file), line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(reader, file: p.file, line: p.line), frames: logicalFrames(reader, textBase: textBase, physical: physical))
+		var report = StopReport.make(why, fault: host.faultText(faultCode) if why == StopReason.fault else "", functionName: innermostName(reader, offset: offset), file: fileLabel(reader, file: p.file), line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(reader, file: p.file, line: p.line), frames: logicalFrames(reader, textBase: textBase, physical: physical))
 		report.outsideProgram = why == StopReason.pause and not self.holdsProgramFrame(physical)
 		report.conditionUnreadable = conditionUnread
 		return report
@@ -933,21 +933,3 @@ function trapBytes() returns ByteArray
 	bytes.push(int3)
 	return bytes
 end 'trapBytes'
-
-// The Windows exception codes of the faults maxon names, and the names its panic line uses.
-let accessViolation = 0xC0000005 as Count
-
-let stackOverflow = 0xC00000FD as Count
-
-let integerDivideByZero = 0xC0000094 as Count
-
-let integerOverflow = 0xC0000095 as Count
-
-// faultText is a fault as maxon's stop names it.
-export function faultText(code Count) returns String
-	if code == accessViolation then return "nil pointer or invalid memory access"
-	if code == stackOverflow then return "stack overflow"
-	if code == integerDivideByZero then return "integer divide by zero"
-	if code == integerOverflow then return "integer overflow"
-	return "hardware fault {hexWord(code)}"
-end 'faultText'

@@ -458,9 +458,11 @@ literal passed for a `float` payload widens to the float: `Reading.celsius(21)` 
 ### Payload Declarations
 
 Every payload is a `let`: it is never reassigned for the whole life of the value, like a `let` field, and
-assigning to a match binding of it is **E2013** (`'callee' is a let and cannot be reassigned`). Writes reach
-through it, so a field store or a `push` on the record or array it holds is legal. To give a union a new
-payload, assign the union a new case: `b = Box.full(42)`. A union whose payloads are all value types is itself
+assigning to a match binding of it is **E2013** (`'callee' is a let and cannot be reassigned`). A match
+binding is a read-only place: a field store into it, a `push` on the array it holds, a `mutates self` method
+on it or passing it to a `mutates` parameter is **E2013** too. To change what a payload holds, copy it into a
+`var` (`var x = p.clone()`) and assign the union a new case with it; to give a union a new payload, assign the
+union a new case: `b = Box.full(42)`. A union whose payloads are all value types is itself
 a value type.
 
 ```maxon
@@ -498,9 +500,9 @@ In a `match`, `caseName(a, b)` binds the payload for that arm; the bindings are 
 
 ### Payload Bindings
 
-A match binding names the payload the matched union holds, and it is a `let`. Writing a field of a payload
-record in place (`value.count = value.count + 1`) or handing the record to a function that writes it is legal
-whatever the scrutinee is. A plain `match` borrows its subject, so an arm that moves a payload out needs `match consumes` (see
+A match binding names the payload the matched union holds, and it is a `let`, a read-only place whatever the
+scrutinee is: writing a field of a payload record in place (`value.count = value.count + 1`) or handing the
+record to a function that writes it is **E2013**. A plain `match` borrows its subject, so an arm that moves a payload out needs `match consumes` (see
 [Ownership and Borrowing](/docs/language/ownership-and-borrowing/)).
 
 ### Comparing Union Values

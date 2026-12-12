@@ -52,13 +52,6 @@ function splitCommands(spelling String) returns StringArray
 	return commands
 end 'splitCommands'
 
-// sessionRefusal is why a debug session cannot run on the host, or none where it can: the debugger drives x64 Windows
-// programs alone.
-export function sessionRefusal(host ast.Target) returns Option with String
-	if host.arch == ast.TargetArch.x64 and host.system == ast.TargetSystem.windows then return Option.none
-	return Option.some("debug: a debug session runs on x64-windows only, and this compiler runs on {host.name()}")
-end 'sessionRefusal'
-
 // LineInput is standard input read one line at a time: the bytes read and not yet handed out, and whether the stream ended.
 type LineInput
 	var backlog as ByteArray
@@ -125,7 +118,7 @@ type CommandFeed
 		return CommandFeed{listed: listed, at: 0, fromInput: fromInput}
 	end 'make'
 
-	function next(mutates self, lines StdinLines.handle, mutates engine DebugEngine) returns Option with String
+	function next(mutates self, lines StdinLines.handle, mutates engine DebugEngine with H) uses H returns Option with String where H implements DebugHost
 		if fromInput then return awaitLine(lines, engine: engine)
 		if at >= listed.count() then return Option.none
 		at = at + 1
@@ -135,7 +128,7 @@ end 'CommandFeed'
 
 // awaitLine is the next line of standard input. Windows holds a debugged program at each debug event until it is answered, so
 // while the line has not come and the program runs, the host takes its idle turns; a detached program's turns write its output.
-function awaitLine(lines StdinLines.handle, mutates engine DebugEngine) returns Option with String
+function awaitLine(lines StdinLines.handle, mutates engine DebugEngine with H) uses H returns Option with String where H implements DebugHost
 	let asked = try lines.next() otherwise panic("debug: the reader of standard input ended before the session")
 	var idling = engine.state == ProgramState.running or engine.state == ProgramState.detached
 	while idling and not asked.isComplete() 'idle'
@@ -201,11 +194,12 @@ function printLines(lines StringArray)
 	end 'lines'
 end 'printLines'
 
-// runSession debugs the launched program, which the reader describes, with the front end's commands, and gives the session's exit
-// code: 0 when it completed, the program's own code being data of its exit event, and 1 for a session that was refused, ended
-// with the program running, saw it crash, timed out in a step, failed to detach, or outlived a detached program's bound. A traced
-// session runs the program with the debug stream on, and is refused before the launch where the program cannot write it.
-export function runSession(program ProgramLaunch, consumes reader mxdbg.MxdbgReader, budgetMs Count, traced bool, consumes front FrontEnd) returns ExitCode
+// runSession debugs the program, launched under the host of that kind, which the reader describes, with the front end's commands,
+// and gives the session's exit code: 0 when it completed, the program's own code being data of its exit event, and 1 for a session
+// that was refused, ended with the program running, saw it crash, timed out in a step, failed to detach, or outlived a detached
+// program's bound. A traced session runs the program with the debug stream on, and is refused before the launch where the program
+// cannot write it.
+export function runSession(program ProgramLaunch, host HostKind, consumes reader mxdbg.MxdbgReader, budgetMs Count, traced bool, consumes front FrontEnd) returns ExitCode
 	let textRva = match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
 		some(rva) gives rva
 		none gives 0
@@ -223,10 +217,7 @@ export function runSession(program ProgramLaunch, consumes reader mxdbg.MxdbgRea
 		return sessionFailed
 	end 'unpinned'
 	let output = front.output.clone()
-	let code = match consumes WindowsHost.launch(program, output: output, ring: ring) 'launched'
-		launched(host) gives drive(host, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
-		refused(reason) gives refusedSession(program.executable, reason: reason)
-	end 'launched'
+	let code = launchOn(host, program: program, output: output, ring: ring, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
 	Scheduler.unpinFromMachine()
 	return code
 end 'runSession'
@@ -236,8 +227,13 @@ function refusedSession(exe String, reason String) returns ExitCode
 	return sessionFailed
 end 'refusedSession'
 
-function drive(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, consumes front FrontEnd) returns ExitCode
-	var engine = DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: budgetMs)
+// drive answers the front end's commands on the program the host launched, or says why it was not launched.
+function drive(consumes launch HostLaunch with H, executable String, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, consumes front FrontEnd) uses H returns ExitCode where H implements DebugHost
+	var engine as DebugEngine with H
+	match consumes launch 'launched'
+		launched(host) then engine = DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: budgetMs)
+		refused(reason) then return refusedSession(executable, reason: reason)
+	end 'launched'
 	if not engine.waitLoader() 'neverStopped'
 		if engine.state == ProgramState.ended 'ended'
 			printError("debug: the program ended before the debugger could stop it\n")
@@ -260,14 +256,14 @@ function drive(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, tex
 			continue 'commands'
 		end 'blank'
 		face.write(session.answered(line))
-		if session.over or session.engine.host.outputFailed then break 'commands'
+		if session.over or session.engine.host.outputFailed() then break 'commands'
 		face.prompt(session.engine.state)
 	end 'commands'
 	lines.handle.shutdown()
 	lines.wait()
 	if face.rendering == Rendering.text then print("\n")
-	if not session.engine.host.outputFailed then face.write(session.ending(face.atEnd == AtEndOfInput.letFinish))
-	let failed = session.engine.failedSession or session.engine.state == ProgramState.running or session.engine.host.outputFailed
+	if not session.engine.host.outputFailed() then face.write(session.ending(face.atEnd == AtEndOfInput.letFinish))
+	let failed = session.engine.failedSession or session.engine.state == ProgramState.running or session.engine.host.outputFailed()
 	session.engine.terminate()
 	return sessionFailed if failed else sessionSucceeded
 end 'drive'
