@@ -63,9 +63,10 @@ type CommandFeed
 	// the head of the next answer: nothing is written between a ready line and the next command.
 	function next(mutates self, input jsonrpc.ClientInput.handle, mutates session DebugSession with H, mutates held DebugReplies) uses H returns jsonrpc.ClientRead where H implements DebugHost
 		if fromInput 'input'
-			return match consumes session.awaitClient(jsonrpc.askNext(input)) 'awaited'
+			return match consumes session.awaitClient(jsonrpc.askNext(input), relaysOutput: false) 'awaited'
 				message(read) gives read
 				settled(replies, asked) gives heldThenAwaited(replies, asked: asked, held: held)
+				output(lines, asked) gives unrelayed(asked)
 			end 'awaited'
 		end 'input'
 		if at >= listed.count() then return jsonrpc.ClientRead.ended
@@ -80,6 +81,11 @@ function heldThenAwaited(consumes replies DebugReplies, consumes asked Promise w
 	held.append(replies)
 	return await asked
 end 'heldThenAwaited'
+
+function unrelayed(consumes asked Promise with jsonrpc.ClientRead) returns jsonrpc.ClientRead
+	asked.cancel()
+	panic("debugger: a wait that relays no output relayed some")
+end 'unrelayed'
 
 // Rendering is how a session writes its answers: JSON events framed by ready lines, or text after a prompt.
 enum Rendering
@@ -164,7 +170,7 @@ end 'printLines'
 // that was refused, ended with the program running, saw it crash, timed out in a step, failed to detach, or outlived a detached
 // program's bound. A traced session runs the program with the debug stream on, and is refused before the launch where the program
 // cannot write it.
-export function runSession(program ProgramLaunch, host HostKind, consumes reader mxdbg.MxdbgReader, budgetMs Count, traced bool, consumes front FrontEnd) returns ExitCode
+export function runSession(program ProgramLaunch, host HostKind, consumes reader mxdbg.MxdbgReader, budgetMs Count, traced bool, consumes front SessionFront) returns ExitCode
 	let textRva = match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
 		some(rva) gives rva
 		none gives 0
@@ -174,41 +180,161 @@ export function runSession(program ProgramLaunch, host HostKind, consumes reader
 	if traced 'traced'
 		match consumes openTrace(program.executable) 'opened'
 			opened(r) then ring = Option.some(r)
-			refused(reason) then return refusedSession(program.executable, reason: reason)
+			refused(reason) then return refusedSession(front, reason: "{program.executable}: {reason}")
 		end 'opened'
 	end 'traced'
-	if not Scheduler.pinToMachine() 'unpinned'
-		printError("debug: no machine to drive the program from\n")
-		return sessionFailed
-	end 'unpinned'
-	let output = front.output.clone()
+	if not Scheduler.pinToMachine() then return refusedSession(front, reason: "no machine to drive the program from")
+	let output = front.output()
 	let code = launchOn(host, program: program, output: output, ring: ring, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
 	Scheduler.unpinFromMachine()
 	return code
 end 'runSession'
 
-function refusedSession(exe String, reason String) returns ExitCode
-	printError("debug: {exe}: {reason}\n")
-	return sessionFailed
+// SessionAsk is a piece of work a client's message asks of the session: a command the client built, a command line typed in
+// its console, or the end of the program.
+export union SessionAsk
+	perform(command DebugCommand)
+	line(text String)
+	terminate
+end 'SessionAsk'
+
+// SessionClient is a front end that keeps its own conversation with its client, as DAP's does: the session awaits the client's
+// messages, advancing the pending motion meanwhile, and hands each to the client, which translates it into asks; the session
+// does each ask and tells the client its replies, and tells it the program's output and the motion's settlement as they come.
+// The client does no work of the session's itself, and names no host.
+export interface SessionClient
+	function asked(mutates self) returns Promise with jsonrpc.ClientRead
+	function started(mutates self, state ProgramState)
+	function refused(mutates self, reason String)
+	function heard(mutates self, consumes read jsonrpc.ClientRead, state ProgramState)
+	function nextAsk(mutates self) returns Option with SessionAsk
+	function answered(mutates self, consumes replies DebugReplies, state ProgramState, sources SourceFiles)
+	function settled(mutates self, consumes replies DebugReplies, state ProgramState, sources SourceFiles)
+	function relayed(mutates self, consumes output StringArray)
+	function over() returns bool
+	function exitCode() returns ExitCode
+end 'SessionClient'
+
+// SessionFront is the front end a session answers: one the session runs itself, batch or conversation, or a client that keeps
+// its own conversation.
+export union SessionFront
+	local(front FrontEnd)
+	client(client SessionClient)
+
+	function output() returns ProgramOutput
+		return match self 'front'
+			local(front) gives front.output.clone()
+			client gives ProgramOutput.events
+		end 'front'
+	end 'output'
+end 'SessionFront'
+
+// refusedSession is the end of a session whose program was not launched, or never reached the loader's stop: a local front end
+// prints why, and a client is told why and its conversation goes on without a program.
+function refusedSession(consumes front SessionFront, reason String) returns ExitCode
+	return match consumes front 'front'
+		local gives printedRefusal(reason)
+		client(c) gives servedUnlaunched(c, reason: reason)
+	end 'front'
 end 'refusedSession'
 
+function printedRefusal(reason String) returns ExitCode
+	printError("debug: {reason}\n")
+	return sessionFailed
+end 'printedRefusal'
+
+function servedUnlaunched(consumes client SessionClient, reason String) returns ExitCode
+	var c = client
+	c.refused(reason)
+	while not c.over() 'messages'
+		let read = await c.asked()
+		c.heard(read, state: ProgramState.ended)
+		if c.nextAsk().isSome() then panic("debugger: a client asked work of a session whose program was not launched")
+	end 'messages'
+	return c.exitCode()
+end 'servedUnlaunched'
+
 // drive answers the front end's commands on the program the host launched, or says why it was not launched.
-function drive(consumes launch HostLaunch with H, executable String, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, consumes front FrontEnd) uses H returns ExitCode where H implements DebugHost
+function drive(consumes launch HostLaunch with H, executable String, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, consumes front SessionFront) uses H returns ExitCode where H implements DebugHost
 	var engine as DebugEngine with H
 	match consumes launch 'launched'
 		launched(host) then engine = DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: budgetMs)
-		refused(reason) then return refusedSession(executable, reason: reason)
+		refused(reason) then return refusedSession(front, reason: "{executable}: {reason}")
 	end 'launched'
 	if not engine.waitLoader() 'neverStopped'
-		if engine.state == ProgramState.ended 'ended'
-			printError("debug: the program ended before the debugger could stop it\n")
-		end 'ended' else 'late'
-			printError("debug: the program did not reach the loader's breakpoint within {sessionEventWaitMs / millisPerSecond} seconds\n")
-		end 'late'
+		let ended = engine.state == ProgramState.ended
 		engine.terminate()
-		return sessionFailed
+		if ended then return refusedSession(front, reason: "the program ended before the debugger could stop it")
+		return refusedSession(front, reason: "the program did not reach the loader's breakpoint within {sessionEventWaitMs / millisPerSecond} seconds")
 	end 'neverStopped'
-	var session = DebugSession.make(engine)
+	return match consumes front 'front'
+		local(face) gives answerLocally(DebugSession.make(engine), front: face)
+		client(c) gives serveClient(DebugSession.make(engine), client: c)
+	end 'front'
+end 'drive'
+
+// serveClient answers a client until it ends the session: each message it sends, with the work it asks, and between messages
+// the program's output and the pending motion's settlement as they come. The program is ended with the session unless the
+// client detached it.
+function serveClient(consumes session DebugSession with H, consumes client SessionClient) uses H returns ExitCode where H implements DebugHost
+	var s = session
+	var c = client
+	c.started(s.engine.state)
+	while not c.over() 'messages'
+		let asked = c.asked()
+		let read = awaitedRead(s, client: c, asked: asked)
+		c.heard(read, state: s.engine.state)
+		while true 'asks'
+			var ask as SessionAsk
+			match consumes c.nextAsk() 'next'
+				some(given) then ask = given
+				none then break 'asks'
+			end 'next'
+			let replies = match consumes ask 'ask'
+				perform(command) gives s.perform(command)
+				line(text) gives s.run(text)
+				terminate gives terminated(s)
+			end 'ask'
+			c.relayed(s.takeOutput())
+			c.answered(replies, state: s.engine.state, sources: s.engine.sources)
+		end 'asks'
+	end 'messages'
+	s.engine.terminate()
+	return c.exitCode()
+end 'serveClient'
+
+// awaitedRead is the client's next message, the output and the settlement that came while it was awaited relayed first.
+function awaitedRead(mutates session DebugSession with H, mutates client SessionClient, consumes asked Promise with jsonrpc.ClientRead) uses H returns jsonrpc.ClientRead where H implements DebugHost
+	var waiting = asked
+	while true 'slices'
+		match consumes session.awaitClient(waiting, relaysOutput: true) 'awaited'
+			message(read) then return read
+			output(lines, still) then waiting = relayedOutput(client, lines: lines, asked: still)
+			settled(replies, still) then waiting = relayedSettlement(session, client: client, replies: replies, asked: still)
+		end 'awaited'
+	end 'slices'
+	panic("debugger: the wait for a client's message ended without one")
+end 'awaitedRead'
+
+function relayedOutput(mutates client SessionClient, consumes lines StringArray, consumes asked Promise with jsonrpc.ClientRead) returns Promise with jsonrpc.ClientRead
+	client.relayed(lines)
+	return asked
+end 'relayedOutput'
+
+function relayedSettlement(mutates session DebugSession with H, mutates client SessionClient, consumes replies DebugReplies, consumes asked Promise with jsonrpc.ClientRead) uses H returns Promise with jsonrpc.ClientRead where H implements DebugHost
+	client.relayed(session.takeOutput())
+	client.settled(replies, state: session.engine.state, sources: session.engine.sources)
+	return asked
+end 'relayedSettlement'
+
+function terminated(mutates session DebugSession with H) uses H returns DebugReplies where H implements DebugHost
+	session.engine.terminate()
+	return DebugReplies.create(0)
+end 'terminated'
+
+// answerLocally answers the commands of a batch or a conversation, which the session reads and writes itself.
+function answerLocally(consumes engineSession DebugSession with H, consumes front FrontEnd) uses H returns ExitCode where H implements DebugHost
+	var session = engineSession
 	var face = front
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.line)
 	var unreadInput as Option with String
@@ -247,4 +373,4 @@ function drive(consumes launch HostLaunch with H, executable String, consumes re
 	session.engine.terminate()
 	if unreadInput.isSome() then return jsonrpc.brokenSession(commandline.debugCommandName, detail: unreadInput.unwrap())
 	return sessionFailed if failed else sessionSucceeded
-end 'drive'
+end 'answerLocally'

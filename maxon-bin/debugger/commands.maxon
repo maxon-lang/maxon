@@ -623,13 +623,18 @@ export type DebugSession uses H where H implements DebugHost
 	end 'begun'
 
 	// awaitClient is the one wait of a front end for its client's next message: the pending motion advances meanwhile, in slices,
-	// and its settlement is given where it comes first, with the message still asked.
-	export function awaitClient(mutates self, consumes asked Promise with jsonrpc.ClientRead) returns Awaited
+	// and its settlement is given where it comes first, with the message still asked. A front end that relays the program's
+	// output as it comes is given each slice's output the same way; one that does not finds it in the queue at its next answer.
+	export function awaitClient(mutates self, consumes asked Promise with jsonrpc.ClientRead, relaysOutput bool) returns Awaited
 		while engine.isMoving() and not asked.isComplete() 'advancing'
 			match consumes self.advance(motionSliceMs) 'progress'
 				settled(reply) then return Awaited.settled([reply], asked: asked)
-				running then continue 'advancing'
+				running then break
 			end 'progress'
+			if relaysOutput 'relaying'
+				let output = self.takeOutput()
+				if output.count() > 0 then return Awaited.output(output, asked: asked)
+			end 'relaying'
 		end 'advancing'
 		return Awaited.message(await asked)
 	end 'awaitClient'
@@ -913,11 +918,12 @@ export type DebugSession uses H where H implements DebugHost
 	end 'conditionArmedAt'
 end 'DebugSession'
 
-// Awaited is what a front end's wait for its client came to: the client's message, or the settlement of the pending motion
-// with the message still asked.
+// Awaited is what a front end's wait for its client came to: the client's message, or the settlement of the pending motion or
+// the output of a slice of it, with the message still asked.
 export union Awaited
 	message(read jsonrpc.ClientRead)
 	settled(replies DebugReplies, asked Promise with jsonrpc.ClientRead)
+	output(lines StringArray, asked Promise with jsonrpc.ClientRead)
 end 'Awaited'
 
 let starByte = 42 as Byte
