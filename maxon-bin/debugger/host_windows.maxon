@@ -21,6 +21,12 @@ let eventCreateProcessImageBaseAt = 40 as Count
 
 let eventExceptionAddressAt = 32 as Count
 
+// Where a thread's TEB is, lpThreadLocalBase, in the CREATE_PROCESS_DEBUG_INFO and the CREATE_THREAD_DEBUG_INFO of the
+// events that report it.
+let eventCreateProcessThreadBlockAt = 56 as Count
+
+let eventCreateThreadBlockAt = 24 as Count
+
 let dwordBytes = 4 as Count
 
 let debugEventException = 1 as Count
@@ -78,6 +84,8 @@ export type WindowsHost implements ProgramMemory
 	export var imageBase as Count
 	var threadIds as Handles
 	var threadHandles as Handles
+	// threadBlocks are the TEBs of the threads, in the order of threadIds.
+	var threadBlocks as Handles
 	var pendingProcess as Count
 	var pendingThread as Count
 	var pendingUnhandled as bool
@@ -120,7 +128,7 @@ export type WindowsHost implements ProgramMemory
 		end 'pumped'
 		var pump = PumpCell.create("the program's output pump")
 		pump.fill(made)
-		var host = WindowsHost{processId: id as Count, process: 0, imageBase: 0, threadIds: Handles.create(0), threadHandles: Handles.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, held: Option.none, sawLoader: false, suspended: Handles.create(0), ended: false, detached: false, child: child, pump: pump, output: output.clone(), endedBySession: false, outputFailed: false, trace: trace}
+		var host = WindowsHost{processId: id as Count, process: 0, imageBase: 0, threadIds: Handles.create(0), threadHandles: Handles.create(0), threadBlocks: Handles.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, held: Option.none, sawLoader: false, suspended: Handles.create(0), ended: false, detached: false, child: child, pump: pump, output: output.clone(), endedBySession: false, outputFailed: false, trace: trace}
 		while host.process == 0 'created'
 			let event = host.waitEvent(sessionEventWaitMs)
 			if event.count() == 0 'none'
@@ -146,25 +154,29 @@ export type WindowsHost implements ProgramMemory
 		Debuggee.closeHandle(word(event, at: eventUnionAt, width: wordBytes))
 		process = word(event, at: eventCreateProcessHandleAt, width: wordBytes)
 		imageBase = word(event, at: eventCreateProcessImageBaseAt, width: wordBytes)
-		self.remember(word(event, at: eventThreadIdAt, width: dwordBytes), handle: word(event, at: eventCreateProcessThreadAt, width: wordBytes))
+		self.remember(word(event, at: eventThreadIdAt, width: dwordBytes), handle: word(event, at: eventCreateProcessThreadAt, width: wordBytes), block: word(event, at: eventCreateProcessThreadBlockAt, width: wordBytes))
 	end 'created'
 
-	function remember(mutates self, id Count, handle Count)
+	function remember(mutates self, id Count, handle Count, block Count)
 		threadIds.push(id)
 		threadHandles.push(handle)
+		threadBlocks.push(block)
 	end 'remember'
 
 	function forget(mutates self, id Count)
 		var ids = Handles.create(0)
 		var handles = Handles.create(0)
+		var blocks = Handles.create(0)
 		for i in 0 upto threadIds.count() 'threads'
 			if threadIds.get(i) != id 'kept'
 				ids.push(threadIds.get(i))
 				handles.push(try threadHandles.get(i) otherwise panic("threadHandles: index out of range"))
+				blocks.push(try threadBlocks.get(i) otherwise panic("threadBlocks: index out of range"))
 			end 'kept'
 		end 'threads'
 		threadIds = ids
 		threadHandles = handles
+		threadBlocks = blocks
 	end 'forget'
 
 	// threadList is the program's threads the host was told of, in the order they were made.
@@ -179,6 +191,14 @@ export type WindowsHost implements ProgramMemory
 		end 'threads'
 		return 0
 	end 'handleOf'
+
+	// threadBlockOf is the TEB of a thread the host was told of, 0 for one it was not.
+	export function threadBlockOf(id Count) returns Count
+		for i in 0 upto threadIds.count() 'threads'
+			if threadIds.get(i) == id then return try threadBlocks.get(i) otherwise panic("threadBlocks: index out of range")
+		end 'threads'
+		return 0
+	end 'threadBlockOf'
 
 	// release answers the event that waits, handing an exception the debugger did not take on to the program.
 	export function release(mutates self)
@@ -238,7 +258,7 @@ export type WindowsHost implements ProgramMemory
 		let code = word(event, at: eventCodeAt, width: dwordBytes)
 		if code == debugEventException or code == debugEventExitProcess then return false
 		if code == debugEventCreateThread 'thread'
-			self.remember(word(event, at: eventThreadIdAt, width: dwordBytes), handle: word(event, at: eventUnionAt, width: wordBytes))
+			self.remember(word(event, at: eventThreadIdAt, width: dwordBytes), handle: word(event, at: eventUnionAt, width: wordBytes), block: word(event, at: eventCreateThreadBlockAt, width: wordBytes))
 		end 'thread' else if code == debugEventExitThread 'threadLeft'
 			self.forget(word(event, at: eventThreadIdAt, width: dwordBytes))
 		end 'threadLeft' else if code == debugEventLoadDll 'library'
@@ -368,6 +388,7 @@ export type WindowsHost implements ProgramMemory
 		Debuggee.closeHandle(process)
 		threadIds.clear()
 		threadHandles.clear()
+		threadBlocks.clear()
 		detached = true
 		return true
 	end 'detach'

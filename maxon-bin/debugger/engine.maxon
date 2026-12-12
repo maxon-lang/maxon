@@ -115,10 +115,12 @@ export type DebugEngine
 	var lifted as project.CountList
 	// conditionUnread is whether the last stop was at a breakpoint whose condition could not be read there.
 	var conditionUnread as bool
+	// holdsPlaced is whether a green thread was held since the holds were last lifted.
+	export var holdsPlaced as bool
 
 	export static function make(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count) returns DebugEngine
 		let base = plus(host.imageBase, by: textRva)
-		return DebugEngine{host: host, reader: reader, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, returnOffset: 0, returnSp: 0, breakInThreads: Option.none, lifted: project.CountList.create(0), conditionUnread: false}
+		return DebugEngine{host: host, reader: reader, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, returnOffset: 0, returnSp: 0, breakInThreads: Option.none, lifted: project.CountList.create(0), conditionUnread: false, holdsPlaced: false}
 	end 'make'
 
 	// waitLoader takes the loader's breakpoint, before any of the program's code runs, where the session parks it.
@@ -199,6 +201,13 @@ export type DebugEngine
 		end 'traps'
 		returnSp = 0
 	end 'liftEveryTrap'
+
+	// liftHolds lets go every green thread a debugger holds, before the session lets the program go or ends it.
+	export function liftHolds(mutates self)
+		if not holdsPlaced then return
+		liftEveryHold(self)
+		holdsPlaced = false
+	end 'liftHolds'
 
 	// clearEveryBreakpoint lifts every breakpoint, maxon's, before a session lets the program run to its end.
 	export function clearEveryBreakpoint(mutates self)
@@ -528,10 +537,7 @@ export type DebugEngine
 
 	// standsInProgram is whether a thread's frames hold a function of the program's own code.
 	function standsInProgram(t Count) returns bool
-		return match consumes host.context(t) 'read'
-			some(c) gives self.holdsProgramFrame(physicalFrames(self, context: c))
-			none gives false
-		end 'read'
+		return self.holdsProgramFrame(threadFrames(self, thread: t))
 	end 'standsInProgram'
 
 	function holdsProgramFrame(frames PhysicalFrames) returns bool
@@ -588,6 +594,7 @@ export type DebugEngine
 	// program go, so that it runs on from where it stood and not from wherever the drain let it reach. An end that came first is
 	// reported as itself.
 	export function detach(mutates self) returns DebugReply
+		self.liftHolds()
 		self.liftEveryTrap()
 		if state == ProgramState.running and not breakInThreads.isSome() and host.breakIn() then breakInThreads = Option.some(host.threadList())
 		let code = self.drainEvents()
@@ -660,10 +667,7 @@ export type DebugEngine
 
 	// stoppedFrames are the frames of the stopped thread, none where its registers cannot be read.
 	function stoppedFrames() returns PhysicalFrames
-		return match consumes self.context() 'read'
-			some(c) gives physicalFrames(self, context: c)
-			none gives PhysicalFrames.create(0)
-		end 'read'
+		return threadFrames(self, thread: thread)
 	end 'stoppedFrames'
 
 	// hasProgramCaller is whether the stopped frame was called by the program's own code, so that its return is a place in it.
@@ -732,7 +736,7 @@ export type DebugEngine
 		let startOffset = minus(contextProgramCounter(startContext), by: textBase)
 		let start = positionOf(reader, offset: startOffset)
 		let startDepth = siteDepth(reader, offset: startOffset)
-		let frames = physicalFrames(self, context: startContext)
+		let frames = physicalFrames(self, seed: contextSeed(startContext))
 		var frameTop = 0 as Count
 		if frames.count() > 0 'framed'
 			let back = returnOf(self, frame: frames.get(0))
@@ -748,9 +752,8 @@ export type DebugEngine
 			let t = thread
 			let outcome = self.stepInstruction(t)
 			if not outcomeStoppedFor(outcome, why: StopReason.step) or outcomeThread(outcome) != t then return self.settle(outcome)
-			let sp = self.stackPointerOf(thread)
-			let pc = self.programCounter(thread)
-			let offset = minus(pc, by: textBase)
+			var sp = self.stackPointerOf(thread)
+			var offset = minus(self.programCounter(thread), by: textBase)
 			if sp == minus(beforeSp, by: wordBytes) and self.calledFrom(beforePc, sp: sp) 'called'
 				let found = reader.functionAt(offset)
 				let known = found.isSome()
@@ -763,7 +766,9 @@ export type DebugEngine
 					let arrival = self.runToReturn(ret.unwrap(), sp: plus(sp, by: wordBytes))
 					if not isArrival(arrival) then return self.settle(arrival)
 					thread = outcomeThread(arrival)
-					continue 'instructions'
+					// The return point may be a line's first instruction, which the walk must stop at before it steps on.
+					sp = self.stackPointerOf(thread)
+					offset = minus(self.programCounter(thread), by: textBase)
 				end 'runOver'
 			end 'called'
 			if entering 'entering'
@@ -805,7 +810,7 @@ export type DebugEngine
 		let pc = contextProgramCounter(context) if context.count() > 0 else 0
 		let offset = minus(pc, by: textBase)
 		let p = positionOf(reader, offset: offset)
-		let physical = physicalFrames(self, context: context) if context.count() > 0 else PhysicalFrames.create(0)
+		let physical = physicalFrames(self, seed: contextSeed(context)) if context.count() > 0 else PhysicalFrames.create(0)
 		let why = match reason 'reason'
 			some(r) gives r
 			none gives panic("debugger: a stop report before the program's first stop")
@@ -829,6 +834,7 @@ export type DebugEngine
 			ended gives false
 		end 'state'
 		if reportsEnd 'running'
+			self.liftHolds()
 			host.letHeldGo()
 			host.terminate()
 			var waiting = true

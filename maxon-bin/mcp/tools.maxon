@@ -46,6 +46,10 @@ let TraceArgument = "trace"
 
 let LinesArgument = "lines"
 
+let ActionArgument = "action"
+
+let IdArgument = "id"
+
 let DebugStartToolName = "debug_start"
 
 let FewestStopTimeoutSeconds = 0.001 as JsonFloat
@@ -101,6 +105,8 @@ export enum DebugTool
 	eval
 	pause
 	trace
+	threads
+	green
 	stop
 end 'DebugTool'
 
@@ -112,6 +118,7 @@ enum ArgumentKind
 	seconds
 	fractionalSeconds
 	lineCount
+	threadId
 
 	// schemaType is the JSON Schema type that says what the value is.
 	function schemaType() returns String
@@ -120,7 +127,8 @@ enum ArgumentKind
 			flag gives "boolean"
 			textList gives "array"
 			seconds or
-			lineCount gives "integer"
+			lineCount or
+			threadId gives "integer"
 			fractionalSeconds gives "number"
 		end 'kind'
 	end 'schemaType'
@@ -199,6 +207,8 @@ export function toolRoster() returns Tools
 	tools.push(Tool.make(ToolKind.debug(DebugTool.eval), name: "debug_eval", description: "The value of a local, or of a path of fields from one: `print <expression>`.", arguments: [text(ExpressionArgument, description: "A local's name, or a path of fields from one.", required: true)]))
 	tools.push(Tool.make(ToolKind.debug(DebugTool.pause), name: "debug_pause", description: "Interrupt the running program: `pause`. It stops in the first thread that stands in the program's own code, or answers `paused-in-no-program-code` where none does.", arguments: Arguments.create(0)))
 	tools.push(Tool.make(ToolKind.debug(DebugTool.trace), name: "debug_trace", description: "The latest lines the program wrote to its debug stream, in `maxon monitor`'s format: `trace [n]`. The session must be started with `trace`; the answer's `trace` event also holds how many events the program dropped while its ring was full.", arguments: [Argument.make(LinesArgument, kind: ArgumentKind.lineCount, description: "How many of the latest lines (default {debugger.defaultTraceLines}, 1-{debugger.traceLinesKept}).", required: false)]))
+	tools.push(Tool.make(ToolKind.debug(DebugTool.threads), name: "debug_threads", description: "The threads of the stopped program: `threads`. Its `threads` event lists each OS thread, the green thread it runs and whether the stop is its, and each live green thread by its `id`, with its status (`running`, `new`, `ready` or `waiting`), whether it is held and where it stands in the program's code.", arguments: Arguments.create(0)))
+	tools.push(Tool.make(ToolKind.debug(DebugTool.green), name: "debug_gt", description: "Act on a green thread of the stopped program, by the `id` `debug_threads` lists: `backtrace` walks its frames (`gt-backtrace`); `select` has `debug_backtrace`, `debug_locals` and `debug_eval` answer about it until the program runs, and refuses `debug_step` meanwhile (`gt`; with no `id` it clears the selection); `park` holds it, so that the scheduler never runs it until it is let go (`gt-park`); `resume` lets it go (`gt-resume`). Every hold is let go when the session detaches or ends.", arguments: [text(ActionArgument, description: "{greenActionsText()}.", required: true), Argument.make(IdArgument, kind: ArgumentKind.threadId, description: "The green thread's id: required for `park` and `resume`; `backtrace` with none walks the selected thread.", required: false)]))
 	tools.push(Tool.make(ToolKind.debug(DebugTool.stop), name: "debug_stop", description: "End the debug session: the program is ended and the answer holds its last output and the debugger's exit code.", arguments: Arguments.create(0)))
 	return tools
 end 'toolRoster'
@@ -241,6 +251,7 @@ function propertySchema(argument Argument, mutates doc JsonDoc) returns JsonNode
 		seconds then putSecondsBounds(schema, doc: doc)
 		fractionalSeconds then putStopTimeoutBounds(schema, doc: doc)
 		lineCount then putLineCountBounds(schema, doc: doc)
+		threadId then schema.putNumber(doc, key: SchemaKey.minimum.rawValue, number: 1)
 		text or
 		flag then break
 	end 'kind'

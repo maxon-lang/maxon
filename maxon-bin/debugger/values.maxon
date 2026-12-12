@@ -14,6 +14,10 @@ let notLiveHereReason = "not-live-here"
 
 let readFailedReason = "read-failed"
 
+// inRegisterReason is why a register local of a frame whose registers no OS thread holds has no value: a parked green thread's
+// frame, whose registers were saved where the sidecar does not say.
+let inRegisterReason = "in-register"
+
 let layoutNotDescribedReason = "layout-not-described"
 
 let nullDisplay = "<null>"
@@ -90,15 +94,21 @@ export interface ProgramMemory
 	function readWord(address Count) returns Option with Count
 end 'ProgramMemory'
 
-// Reading is what a value is read with: the program's memory, the sidecar, and the stopped frame's registers and frame
-// pointer.
+// Reading is what a value is read with: the stopped frame's registers and frame pointer, and why a register local has no
+// value where the registers are not there.
 export type Reading
 	export var context as ByteArray
 	export var fp as Count
+	var unreadRegister as String
 
 	export static function make(consumes context ByteArray, fp Count) returns Reading
-		return Reading{context: context, fp: fp}
+		return Reading{context: context, fp: fp, unreadRegister: readFailedReason.clone()}
 	end 'make'
+
+	// framed is the reading of a frame by its frame pointer alone, whose registers no OS thread holds.
+	export static function framed(fp Count) returns Reading
+		return Reading{context: ByteArray.create(0), fp: fp, unreadRegister: inRegisterReason.clone()}
+	end 'framed'
 end 'Reading'
 
 // readingOf is what a thread's values are read with, from its registers: none where they cannot be read, so that a value a
@@ -207,14 +217,21 @@ function localPlace(host M, reader mxdbg.MxdbgReader, f Count, offset Count, rea
 	end 'missing'
 	let record = records.held.unwrap()
 	if reader.localKind(record) == mxdbg.MxdbgLocKind.foldedAggregate then return LocalPlace.placed(typeId, place: Place.box(Source.folded(reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalLocValue) as Count, offset: 0)))
-	let w1 = recordWord(host, record: record, reader: reader, reading: reading)
-	if not w1.isSome() then return LocalPlace.missing(typeName.clone(), reason: readFailedReason.clone())
-	if (reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagByRef) != 0 then return LocalPlace.placed(typeId, place: Place.value(Source.memory(w1.unwrap())))
-	if not mxdbg.mxdbgTypeKindIsStringWords(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord)) then return LocalPlace.placed(typeId, place: Place.value(Source.words(w1.unwrap(), second: 0)))
-	if not records.second.isSome() then return LocalPlace.missing(typeName.clone(), reason: notLiveHereReason.clone())
-	let w2 = recordWord(host, record: records.second.unwrap(), reader: reader, reading: reading)
-	if not w2.isSome() then return LocalPlace.missing(typeName.clone(), reason: readFailedReason.clone())
-	return LocalPlace.placed(typeId, place: Place.value(Source.words(w1.unwrap(), second: w2.unwrap())))
+	let byRef = (reader.word(reader.locals, i: record, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagByRef) != 0
+	let stringWords = not byRef and mxdbg.mxdbgTypeKindIsStringWords(reader.word(reader.types, i: typeId, field: mxdbg.MxdbgTypeKindWord))
+	var held = [record]
+	if stringWords and records.second.isSome() then held.push(records.second.unwrap())
+	var words = Array.create(0) as Array with Count
+	for read in held 'words'
+		let word = recordWord(host, record: read, reader: reader, reading: reading)
+		if not word.isSome() then return LocalPlace.missing(typeName.clone(), reason: unreadReason(reader, record: read, reading: reading))
+		words.push(word.unwrap())
+	end 'words'
+	let first = try words.get(0) otherwise panic("debugger: a held local's first record is read before its place")
+	if byRef then return LocalPlace.placed(typeId, place: Place.value(Source.memory(first)))
+	if not stringWords then return LocalPlace.placed(typeId, place: Place.value(Source.words(first, second: 0)))
+	if words.count() < 2 then return LocalPlace.missing(typeName.clone(), reason: notLiveHereReason.clone())
+	return LocalPlace.placed(typeId, place: Place.value(Source.words(first, second: words.get(1))))
 end 'localPlace'
 
 // recordWord is the word a local's record says where to find: a register of the stopped frame, a slot from its frame pointer,
@@ -229,6 +246,12 @@ function recordWord(host M, record Count, reader mxdbg.MxdbgReader, reading Read
 		optimizedOut gives panic("debugger: an optimized-out record has no word, and renderLocal reads none")
 	end 'kind'
 end 'recordWord'
+
+// unreadReason is why the word of a local's record could not be read.
+function unreadReason(reader mxdbg.MxdbgReader, record Count, reading Reading) returns String
+	if reader.localKind(record) == mxdbg.MxdbgLocKind.register then return reading.unreadRegister.clone()
+	return readFailedReason.clone()
+end 'unreadReason'
 
 // displacementWord is a displacement from the frame pointer as the word plus adds to it.
 function displacementWord(value mxdbg.MxdbgRecordFigure) returns Count

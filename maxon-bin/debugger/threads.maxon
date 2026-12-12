@@ -1,0 +1,431 @@
+// The threads of a stopped program, maxon's DebugThreads: its OS threads from the host and its green threads from the
+// runtime's records, read through the contract the program's own sidecar carries (mxdbg.contractFigures) and the globals
+// that place its main context and its thread-local slot, never through a copy of the debugger's, and the holds a debugger
+// writes into those records.
+
+// mostListedGreens bounds the green threads `threads` lists, maxon's.
+let mostListedGreens = 1024 as Count
+
+// tebTlsSlotsOffset is where a thread's TEB holds its inline thread-local slots, a word each, Windows's layout: the runtime
+// keeps each thread's context in the slot whose offset g.tlsOffset holds.
+let tebTlsSlotsOffset = 0x1480 as Count
+
+let mainContextGlobal = "g.mainContext"
+
+let tlsOffsetGlobal = "g.tlsOffset"
+
+// The reasons of a refused green-thread command, maxon's.
+let noSuchThreadReason = "no-such-thread"
+
+let threadIsRunningReason = "thread-is-running"
+
+let notHeldReason = "not-held"
+
+let noSchedulerReason = "no-scheduler"
+
+// The statuses `threads` names, maxon's: unknownStatus is a status word that is none of the runtime's.
+let runningStatus = "running"
+
+let newStatus = "new"
+
+let readyStatus = "ready"
+
+let waitingStatus = "waiting"
+
+let unknownStatus = "unknown"
+
+// GreenLayout is the contract's figures, read from the program's sidecar: the words of a thread's context, a switch record,
+// the scheduler's record and a green thread's record, and the values its status and hold words hold.
+export type GreenLayout
+	var contextScheduler as Count
+	var contextGreen as Count
+	var switchSp as Count
+	var switchRbp as Count
+	var holds as Count
+	var allGreens as Count
+	var status as Count
+	var stack as Count
+	var switchRecord as Count
+	var id as Count
+	var hold as Count
+	var allNext as Count
+	var recordBytes as Count
+	var idle as Count
+	var runnable as Count
+	var running as Count
+	var waiting as Count
+	var notified as Count
+	var dead as Count
+	var held as Count
+	var notHeld as Count
+	var noId as Count
+
+	// read is the layout the sidecar describes, none for a sidecar that lacks a figure of the contract.
+	export static function read(reader mxdbg.MxdbgReader) returns Option with GreenLayout
+		var lacks = false
+		let layout = GreenLayout{contextScheduler: figureOf(reader, name: mxdbg.ContextSchedulerOffsetFigureName, lacks: lacks), contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), switchSp: figureOf(reader, name: mxdbg.SwitchSpOffsetFigureName, lacks: lacks), switchRbp: figureOf(reader, name: mxdbg.SwitchRbpOffsetFigureName, lacks: lacks), holds: figureOf(reader, name: mxdbg.SchedHoldsOffsetFigureName, lacks: lacks), allGreens: figureOf(reader, name: mxdbg.SchedAllGreensOffsetFigureName, lacks: lacks), status: figureOf(reader, name: mxdbg.GreenStatusOffsetFigureName, lacks: lacks), stack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), switchRecord: figureOf(reader, name: mxdbg.GreenSwitchOffsetFigureName, lacks: lacks), id: figureOf(reader, name: mxdbg.GreenIdOffsetFigureName, lacks: lacks), hold: figureOf(reader, name: mxdbg.GreenHoldOffsetFigureName, lacks: lacks), allNext: figureOf(reader, name: mxdbg.GreenAllNextOffsetFigureName, lacks: lacks), recordBytes: figureOf(reader, name: mxdbg.GreenBytesFigureName, lacks: lacks), idle: figureOf(reader, name: mxdbg.GreenIdleFigureName, lacks: lacks), runnable: figureOf(reader, name: mxdbg.GreenRunnableFigureName, lacks: lacks), running: figureOf(reader, name: mxdbg.GreenRunningFigureName, lacks: lacks), waiting: figureOf(reader, name: mxdbg.GreenWaitingFigureName, lacks: lacks), notified: figureOf(reader, name: mxdbg.GreenNotifiedFigureName, lacks: lacks), dead: figureOf(reader, name: mxdbg.GreenDeadFigureName, lacks: lacks), held: figureOf(reader, name: mxdbg.GreenHeldFigureName, lacks: lacks), notHeld: figureOf(reader, name: mxdbg.GreenNotHeldFigureName, lacks: lacks), noId: figureOf(reader, name: mxdbg.NoGreenIdFigureName, lacks: lacks)}
+		if lacks then return Option.none
+		return Option.some(layout)
+	end 'read'
+
+	// statusName is what `threads` calls a status word of a green thread no OS thread runs.
+	function statusName(word Count) returns String
+		if word == idle then return newStatus
+		if word == runnable or word == notified then return readyStatus
+		if word == waiting then return waitingStatus
+		if word == running then return runningStatus
+		return unknownStatus
+	end 'statusName'
+end 'GreenLayout'
+
+// figureOf is the figure of the name in the sidecar, noting where it lacks one.
+function figureOf(reader mxdbg.MxdbgReader, name String, mutates lacks bool) returns Count
+	return match consumes reader.figureCountNamed(name) 'figure'
+		some(value) gives value
+		none gives lackedFigure(lacks)
+	end 'figure'
+end 'figureOf'
+
+function lackedFigure(mutates lacks bool) returns Count
+	lacks = true
+	return 0
+end 'lackedFigure'
+
+// GreenRecord is what a green thread's record holds of what the debugger reads: where it is, its id, status, hold and
+// stack, and the stack and frame pointers of its switch record.
+type GreenRecord
+	var address as Count
+	var id as Count
+	var status as Count
+	var hold as Count
+	var stack as Count
+	var sp as Count
+	var fp as Count
+
+	static function at(address Count, bytes ByteArray, layout GreenLayout) returns GreenRecord
+		return GreenRecord{address: address, id: word(bytes, at: layout.id, width: wordBytes), status: word(bytes, at: layout.status, width: wordBytes), hold: word(bytes, at: layout.hold, width: wordBytes), stack: word(bytes, at: layout.stack, width: wordBytes), sp: word(bytes, at: plus(layout.switchRecord, by: layout.switchSp), width: wordBytes), fp: word(bytes, at: plus(layout.switchRecord, by: layout.switchRbp), width: wordBytes)}
+	end 'at'
+end 'GreenRecord'
+
+typealias GreenRecords = Array with GreenRecord
+
+// OsGreen is an OS thread of the program and the green thread its context names it runs, 0 for none.
+type OsGreen
+	var thread as Count
+	var green as Count
+
+	static function make(thread Count, green Count) returns OsGreen
+		return OsGreen{thread: thread, green: green}
+	end 'make'
+end 'OsGreen'
+
+typealias OsGreens = Array with OsGreen
+
+// ProgramThreads is what a stopped program's threads are: the contract, the scheduler's record (0 for a program that has
+// none yet), each OS thread with the green thread it runs, and the green threads that live, at most one past what `threads`
+// lists.
+export type ProgramThreads
+	var layout as GreenLayout
+	var scheduler as Count
+	var os as OsGreens
+	var greens as GreenRecords
+
+	static function make(consumes layout GreenLayout, scheduler Count, consumes os OsGreens, consumes greens GreenRecords) returns ProgramThreads
+		return ProgramThreads{layout: layout, scheduler: scheduler, os: os, greens: greens}
+	end 'make'
+
+	// runner is the OS thread that runs a green thread's record, none where no thread's context names it.
+	function runner(address Count) returns Option with Count
+		for t in os 'threads'
+			if t.green == address then return Option.some(t.thread)
+		end 'threads'
+		return Option.none
+	end 'runner'
+
+	// recordWithId is the live green thread of an id, none for an id no live green thread has.
+	function recordWithId(id Count) returns Option with GreenRecord
+		for g in greens 'greens'
+			if g.id == id then return Option.some(g.clone())
+		end 'greens'
+		return Option.none
+	end 'recordWithId'
+
+	function idOfRecord(address Count) returns Option with Count
+		for g in greens 'greens'
+			if g.address == address then return Option.some(g.id)
+		end 'greens'
+		return Option.none
+	end 'idOfRecord'
+end 'ProgramThreads'
+
+// programThreads reads the stopped program's threads, none for a sidecar that carries no contract.
+export function programThreads(engine DebugEngine) returns Option with ProgramThreads
+	let read = GreenLayout.read(engine.reader)
+	if not read.isSome() then return Option.none
+	let layout = read.unwrap()
+	let scheduler = schedulerRecord(engine, layout: layout)
+	let os = osGreens(engine, layout: layout)
+	let greens = liveGreens(engine, layout: layout, scheduler: scheduler)
+	return Option.some(ProgramThreads.make(layout, scheduler: scheduler, os: os, greens: greens))
+end 'programThreads'
+
+// globalAddress is where a global of the runtime is in the program's memory, none where its image holds no such global.
+function globalAddress(engine DebugEngine, name String) returns Option with Count
+	return match consumes engine.reader.globalNamed(name) 'global'
+		some(g) gives Option.some(plus(engine.host.imageBase, by: g.imageOffset))
+		none gives Option.none
+	end 'global'
+end 'globalAddress'
+
+// wordAt is the word of the program's memory at an address, 0 where it cannot be read: a list or a pointer that cannot be
+// read ends there.
+function wordAt(engine DebugEngine, address Count) returns Count
+	return match consumes engine.host.readWord(address) 'read'
+		some(value) gives value
+		none gives 0
+	end 'read'
+end 'wordAt'
+
+// schedulerRecord is the scheduler's record, which the main thread's context names once the program has made its first
+// green thread or behaviour, 0 before.
+function schedulerRecord(engine DebugEngine, layout GreenLayout) returns Count
+	return match consumes globalAddress(engine, name: mainContextGlobal) 'context'
+		some(context) gives wordAt(engine, address: plus(context, by: layout.contextScheduler))
+		none gives 0
+	end 'context'
+end 'schedulerRecord'
+
+// osGreens are the program's OS threads, in the host's order, each with the green thread its context names: the context
+// is in the thread's TEB, in the slot g.tlsOffset holds the offset of.
+function osGreens(engine DebugEngine, layout GreenLayout) returns OsGreens
+	let slot = match consumes globalAddress(engine, name: tlsOffsetGlobal) 'slot'
+		some(at) gives wordAt(engine, address: at)
+		none gives 0
+	end 'slot'
+	var os = OsGreens.create(0)
+	for t in engine.host.threadList() 'threads'
+		let block = engine.host.threadBlockOf(t)
+		var green = 0 as Count
+		if block != 0 'block'
+			let context = wordAt(engine, address: plus(block, by: plus(tebTlsSlotsOffset, by: slot)))
+			if context != 0 then green = wordAt(engine, address: plus(context, by: layout.contextGreen))
+		end 'block'
+		os.push(OsGreen.make(t, green: green))
+	end 'threads'
+	return os
+end 'osGreens'
+
+// liveGreens are the records of the scheduler's list that hold a green thread, newest first, at most one past what
+// `threads` lists: a record that never held one has no id, and a finished one, a free one among them, is dead.
+function liveGreens(engine DebugEngine, layout GreenLayout, scheduler Count) returns GreenRecords
+	var greens = GreenRecords.create(0)
+	if scheduler == 0 then return greens
+	var at = wordAt(engine, address: plus(scheduler, by: layout.allGreens))
+	while at != 0 and greens.count() <= mostListedGreens 'records'
+		let bytes = match consumes engine.host.readMemory(at, count: layout.recordBytes) 'read'
+			some(b) gives b
+			none gives ByteArray.create(0)
+		end 'read'
+		if bytes.count() == 0 then return greens
+		let record = GreenRecord.at(at, bytes: bytes, layout: layout)
+		if record.id != layout.noId and record.status != layout.dead then greens.push(record)
+		at = word(bytes, at: layout.allNext, width: wordBytes)
+	end 'records'
+	return greens
+end 'liveGreens'
+
+// greenFrames are the frames of a green thread: an OS thread's that runs it, from its registers, or else from its switch
+// record, whose stack pointer stands at the return address of the switch that left the stack; one with no stack has none.
+function greenFrames(engine DebugEngine, threads ProgramThreads, record GreenRecord) returns PhysicalFrames
+	let runner = threads.runner(record.address)
+	if runner.isSome() then return threadFrames(engine, thread: runner.unwrap())
+	if record.stack == 0 or record.sp == 0 then return PhysicalFrames.create(0)
+	let back = engine.host.readWord(record.sp)
+	if not back.isSome() then return PhysicalFrames.create(0)
+	return physicalFrames(engine, seed: PhysicalFrame.make(back.unwrap(), sp: plus(record.sp, by: wordBytes), fp: record.fp, top: false))
+end 'greenFrames'
+
+// threadFrames are the frames of an OS thread, from its registers, none where they cannot be read.
+export function threadFrames(engine DebugEngine, thread Count) returns PhysicalFrames
+	return match consumes engine.host.context(thread) 'read'
+		some(c) gives physicalFrames(engine, seed: contextSeed(c))
+		none gives PhysicalFrames.create(0)
+	end 'read'
+end 'threadFrames'
+
+// programFrame is the index of the innermost frame in the program's own code, none where none is.
+export function programFrame(engine DebugEngine, frames PhysicalFrames) returns Option with Count
+	for i in 0 upto frames.count() 'frames'
+		let f = engine.reader.functionAt(lookupOffset(frames.get(i), textBase: engine.textBase))
+		if f.isSome() and isAuthored(engine.reader, f: f.unwrap()) then return Option.some(i)
+	end 'frames'
+	return Option.none
+end 'programFrame'
+
+// placeOf is where a thread stands in the program's own code: its innermost frame there, the innermost inlined body's
+// place in it.
+function placeOf(engine DebugEngine, frames PhysicalFrames) returns Option with ThreadPlace
+	let at = programFrame(engine, frames: frames)
+	if not at.isSome() then return Option.none
+	var one = PhysicalFrames.create(0)
+	one.push((try frames.get(at.unwrap()) otherwise panic("debugger: a program frame past the walk")).clone())
+	let logical = logicalFrames(engine.reader, textBase: engine.textBase, physical: one)
+	let innermost = try logical.get(0) otherwise panic("debugger: a program frame with no logical frame")
+	return Option.some(ThreadPlace.make(innermost.functionName.clone(), file: innermost.file.clone(), line: innermost.line))
+end 'placeOf'
+
+// threadsView is `threads`'s answer: every OS thread, each live green thread up to mostListedGreens, newest last, and
+// whether more live.
+export function threadsView(engine DebugEngine, threads ProgramThreads) returns ThreadsView
+	var view = ThreadsView.make(threads.scheduler != 0)
+	for t in threads.os 'os'
+		var row = OsThreadRow.make(t.thread, stopped: t.thread == engine.thread, place: placeOf(engine, frames: threadFrames(engine, thread: t.thread)))
+		if t.green != 0 then row.green = threads.idOfRecord(t.green)
+		view.os.push(row)
+	end 'os'
+	let listed = mostListedGreens if threads.greens.count() > mostListedGreens else threads.greens.count()
+	view.truncated = threads.greens.count() > mostListedGreens
+	var i = listed
+	while i > 0 'greens'
+		i = i - 1
+		let g = (try threads.greens.get(i) otherwise panic("debugger: a green thread past the list")).clone()
+		let runner = threads.runner(g.address)
+		let status = runningStatus if runner.isSome() else threads.layout.statusName(g.status)
+		view.green.push(GreenRow.make(g.id, status: status, held: g.hold == threads.layout.held, os: runner, place: placeOf(engine, frames: greenFrames(engine, threads: threads, record: g))))
+	end 'greens'
+	return view
+end 'threadsView'
+
+// GreenLookup is the live green thread an id names, or why none is.
+union GreenLookup
+	found(threads ProgramThreads, record GreenRecord)
+	refused(reason String)
+end 'GreenLookup'
+
+function lookupGreen(engine DebugEngine, id Count) returns GreenLookup
+	let read = programThreads(engine)
+	if not read.isSome() then return GreenLookup.refused(noSchedulerReason.clone())
+	let threads = read.unwrap()
+	if threads.scheduler == 0 then return GreenLookup.refused(noSchedulerReason.clone())
+	return match consumes threads.recordWithId(id) 'record'
+		some(r) gives GreenLookup.found(threads, record: r)
+		none gives GreenLookup.refused(noSuchThreadReason.clone())
+	end 'record'
+end 'lookupGreen'
+
+// walkGreen is `gt-backtrace`'s answer for a green thread: its frames, none with why where it has none.
+export function walkGreen(engine DebugEngine, id Count) returns DebugReply
+	return match consumes lookupGreen(engine, id: id) 'lookup'
+		found(threads, record) gives DebugReply.walked(logicalFrames(engine.reader, textBase: engine.textBase, physical: greenFrames(engine, threads: threads, record: record)), green: Option.some(id), reason: "")
+		refused(reason) gives DebugReply.walked(FrameList.create(0), green: Option.some(id), reason: reason)
+	end 'lookup'
+end 'walkGreen'
+
+// FrameFocus is the frame print and locals read values at: a selected green thread's innermost frame in the program's own
+// code, read from that frame's frame pointer, and from the registers only where that frame is the top of an OS thread.
+export type FrameFocus
+	export var func as Count
+	export var offset as Count
+	export var reading as Reading
+
+	export static function make(func Count, offset Count, consumes reading Reading) returns FrameFocus
+		return FrameFocus{func: func, offset: offset, reading: reading}
+	end 'make'
+end 'FrameFocus'
+
+// greenFocus is a green thread's focus, none for one that is gone or stands in no code of the program's own.
+export function greenFocus(engine DebugEngine, id Count) returns Option with FrameFocus
+	return match consumes lookupGreen(engine, id: id) 'lookup'
+		found(threads, record) gives focusOf(engine, threads: threads, record: record)
+		refused gives Option.none
+	end 'lookup'
+end 'greenFocus'
+
+function focusOf(engine DebugEngine, threads ProgramThreads, record GreenRecord) returns Option with FrameFocus
+	let frames = greenFrames(engine, threads: threads, record: record)
+	let at = programFrame(engine, frames: frames)
+	if not at.isSome() then return Option.none
+	let frame = (try frames.get(at.unwrap()) otherwise panic("debugger: a program frame past the walk")).clone()
+	let offset = lookupOffset(frame, textBase: engine.textBase)
+	let f = engine.reader.functionAt(offset).unwrap()
+	let runner = threads.runner(record.address)
+	if frame.top and runner.isSome() then return Option.some(FrameFocus.make(f, offset: offset, reading: readingOf(engine.host.context(runner.unwrap()))))
+	return Option.some(FrameFocus.make(f, offset: offset, reading: Reading.framed(frame.fp)))
+end 'focusOf'
+
+// selectionOf is `gt <id>`'s answer: selected, or refused where no live green thread has the id.
+export function selectionOf(engine DebugEngine, id Count) returns GreenAnswer
+	return match consumes lookupGreen(engine, id: id) 'lookup'
+		found gives GreenAnswer.make(GreenAction.select, id: Option.some(id), result: selectedResult, reason: "")
+		refused(reason) gives GreenAnswer.make(GreenAction.select, id: Option.some(id), result: refusedAction, reason: reason)
+	end 'lookup'
+end 'selectionOf'
+
+// changeHold holds or lets go a green thread, a debugger's write into its record and the scheduler's count, while every
+// thread of the program is stopped: one an OS thread runs cannot be held, since execute checks the hold only before it runs
+// a green thread, and a second hold of a held one counts once.
+export function changeHold(engine DebugEngine, id Count, holding bool) returns GreenAnswer
+	let action = GreenAction.park if holding else GreenAction.resume
+	let done = heldResult if holding else releasedResult
+	return match consumes lookupGreen(engine, id: id) 'lookup'
+		refused(reason) gives GreenAnswer.make(action, id: Option.some(id), result: refusedAction, reason: reason)
+		found(threads, record) gives holdAnswer(engine, threads: threads, record: record, action: action, done: done)
+	end 'lookup'
+end 'changeHold'
+
+function holdAnswer(engine DebugEngine, threads ProgramThreads, record GreenRecord, action GreenAction, done String) returns GreenAnswer
+	let layout = threads.layout.clone()
+	let holding = action == GreenAction.park
+	let isHeld = record.hold == layout.held
+	var refusal = ""
+	if holding and threads.runner(record.address).isSome() then refusal = threadIsRunningReason
+	if not holding and not isHeld then refusal = notHeldReason
+	if refusal != "" then return GreenAnswer.make(action, id: Option.some(record.id), result: refusedAction, reason: refusal)
+	if holding == isHeld then return GreenAnswer.make(action, id: Option.some(record.id), result: done.clone(), reason: "")
+	let holds = wordAt(engine, address: plus(threads.scheduler, by: layout.holds))
+	let counted = plus(holds, by: 1) if holding else minus(holds, by: 1)
+	let marked = layout.held if holding else layout.notHeld
+	if not writeWord(engine, address: plus(record.address, by: layout.hold), value: marked) or not writeWord(engine, address: plus(threads.scheduler, by: layout.holds), value: counted) 'unwritable'
+		return GreenAnswer.make(action, id: Option.some(record.id), result: refusedAction, reason: unwritableReason)
+	end 'unwritable'
+	return GreenAnswer.make(action, id: Option.some(record.id), result: done.clone(), reason: "")
+end 'holdAnswer'
+
+// liftEveryHold lets go every green thread a debugger holds, by the scheduler's list, and sets the count to 0, before the
+// session lets the program go.
+export function liftEveryHold(engine DebugEngine)
+	let read = programThreads(engine)
+	if not read.isSome() then return
+	let threads = read.unwrap()
+	if threads.scheduler == 0 then return
+	let layout = threads.layout
+	var at = wordAt(engine, address: plus(threads.scheduler, by: layout.allGreens))
+	while at != 0 'records'
+		if wordAt(engine, address: plus(at, by: layout.hold)) == layout.held then _ = writeWord(engine, address: plus(at, by: layout.hold), value: layout.notHeld)
+		at = wordAt(engine, address: plus(at, by: layout.allNext))
+	end 'records'
+	_ = writeWord(engine, address: plus(threads.scheduler, by: layout.holds), value: 0)
+end 'liftEveryHold'
+
+function writeWord(engine DebugEngine, address Count, value Count) returns bool
+	var bytes = ByteArray.create(0)
+	for i in 0 upto wordBytes 'zero'
+		bytes.push(0)
+	end 'zero'
+	putWord(bytes, at: 0, value: value)
+	return engine.host.writeMemory(address, bytes: bytes)
+end 'writeWord'
+
+// The results of a green-thread command, maxon's.
+let selectedResult = "selected"
+
+let clearedResult = "cleared"
+
+let heldResult = "held"
+
+let releasedResult = "released"
+
+// clearedSelection is `gt`'s answer with no id.
+export function clearedSelection() returns GreenAnswer
+	return GreenAnswer.make(GreenAction.select, id: Option.none, result: clearedResult, reason: "")
+end 'clearedSelection'

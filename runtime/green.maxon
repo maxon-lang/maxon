@@ -64,12 +64,22 @@ let stackKeptBytes = 65536 as Count
 // newGreen is a green thread of a kind that runs code, not yet runnable: from the processor's free records, the
 // scheduler's, or a new one. It counts among the live ones until it finishes.
 function newGreen(context Count, code Count, kind Count) returns Count
+	return carvedRecord(context, code: code, kind: kind, numbered: true)
+end 'newGreen'
+
+// newCell is an awaited cell, a reply's or a stop watch's: a record that runs no code (noGreenCode) and holds no green thread,
+// so it takes no id, and a debugger lists none for it.
+function newCell(context Count) returns Count
+	return carvedRecord(context, code: noGreenCode, kind: greenAwaited, numbered: false)
+end 'newCell'
+
+function carvedRecord(context Count, code Count, kind Count, numbered bool) returns Count
 	let scheduler = schedulerOf(context)
 	let proc = __Raw.loadWord(context, offset: contextProcOffset)
 	let g = takeFreeGreen(scheduler, proc: proc)
 	// A debugger lists a record by its id and its status: the new id comes first, so the record is never listed as idle under
 	// the id of the green thread that held it before.
-	__Raw.storeWord(g, offset: greenIdOffset, value: takeGreenId(scheduler, proc: proc))
+	__Raw.storeWord(g, offset: greenIdOffset, value: takeGreenId(scheduler, proc: proc) if numbered else noGreenId)
 	__Raw.storeWord(g, offset: greenStatusOffset, value: greenIdle)
 	__Raw.storeWord(g, offset: greenLinkOffset, value: noGreen)
 	__Raw.storeWord(g, offset: greenStackOffset, value: noStack)
@@ -91,7 +101,7 @@ function newGreen(context Count, code Count, kind Count) returns Count
 	__Raw.storeWord(g, offset: greenServiceOffset, value: noService)
 	__Raw.storeWord(g, offset: greenMuteOffset, value: 0)
 	return g
-end 'newGreen'
+end 'carvedRecord'
 
 // takeGreenId is the id of a green thread that a thread makes: the next of its processor's batch, a new batch of greenIdBatch
 // taken with one atomic add when that is spent (Go's goidcache), or one id of its own for a thread that holds no processor.

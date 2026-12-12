@@ -787,10 +787,8 @@
   takes a `try` where maxon's traps at run time. A cast between `T` and `frozen with T`, at any depth, is `E3005` with the
   `freeze` or `thaw` fix. Not supported: a tuple of a type parameter read by field in a
   generic body, a one-element target list `(x) = e`, and the `E3064` lint on a tuple assignment of nothing but `_`.
-- **The debugger** is maxon's batch mode and its prompt (see "Debug info" in COMPILER.md) on x64 Windows only; the green-thread
-  commands (`threads`, `gt`, `gt-backtrace`, `gt-park`, `gt-resume`) and `trace` are words that name no command, and answer
-  the `error` any such word does. Its events name a function by its symbol (`export::named`), as the sidecar does, and a `stop` carries
-  no `thread` (the runtime publishes no roster of green threads yet). The locals of an inlined body cannot be printed, as the
+- **The debugger** is maxon's batch mode and its prompt (see "Debug info" in COMPILER.md) on x64 Windows only. Its events name a function by its symbol (`export::named`), as the sidecar does, and a `stop` carries
+  no `thread`: `threads` lists the green threads, by the ids the runtime gives them. The locals of an inlined body cannot be printed, as the
   sidecar describes none. Stepping finds a call by what the instruction did to the stack (it pushed the address after
   itself), where maxon decodes it with its x64 classifier, whose conversion needs maxon's own code shapes.
 - **The debug port is the built-in `Debuggee`**, where maxon's is its library's `DebugPort` (`stdlib/Debuggee.maxon`) over
@@ -1873,12 +1871,11 @@
   missing `Mcp-Session-Id` is refused `400` rather than `404`, a duplicate in-flight request `id` within the same session is refused
   `400`, `POST` requires `Content-Type: application/json` (`415`), a foreign `MCP-Protocol-Version` on a non-initialize request is
   `400`, and session ids are 32 lowercase hex characters minted from `Random.bytes(16)`. The tools are `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `lookup_error_code` and
-  `version` (maxon's `info`), `breaking_changes`, and eleven `debug_*` tools that drive the debugger of `maxon debug --batch`. Each client's debug session is a child
+  `version` (maxon's `info`), `breaking_changes`, and thirteen `debug_*` tools that drive the debugger of `maxon debug --batch`. Each client's debug session is a child
   process `maxon debug --batch --commands=-`, kept between calls and ended by the same paths as any call's child (a deadline,
   `notifications/cancelled`, the end of the client or of the server), where maxon ran its debugger inside the server; one command is
   in flight at a time, and a second is refused at once rather than queued, `debug_stop` and `debug_start` ending the one in flight;
-  the tools are served on every target, and answer the debugger's refusal where it does not run. Not served: `debug_threads`, `debug_gt` and `debug_trace`,
-  a `condition` of `debug_break` and a `trace` of `debug_start` (#409), `env` and `maxProcs` of `debug_start` (#553),
+  the tools are served on every target, and answer the debugger's refusal where it does not run. Not served: `env` and `maxProcs` of `debug_start` (#553),
   `rebuild` (#419) and `run_scale_test` (#415).
 - **scriptlib and `check-scriptlib`.** minimaxon has neither, and a top-level directory named `scriptlib` is refused (`E3182`, see "Modules") (#423).
 - **`lint`.** minimaxon has no `lint` and checks none of the four rules it adds to `build` (#414).

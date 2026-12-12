@@ -109,10 +109,92 @@ export type ValueTree
 	end 'rootAt'
 end 'ValueTree'
 
+// ThreadPlace is where a thread stands in the program's own code: its innermost frame there.
+export type ThreadPlace
+	export var functionName as String
+	export var file as String
+	export var line as Count
+
+	export static function make(consumes functionName String, consumes file String, line Count) returns ThreadPlace
+		return ThreadPlace{functionName: functionName, file: file, line: line}
+	end 'make'
+end 'ThreadPlace'
+
+// OsThreadRow is an OS thread as `threads` lists it: its id, the green thread it runs, whether the stop is its, and where it
+// stands in the program's code.
+export type OsThreadRow
+	export var id as Count
+	export var green as Option with Count
+	export var stopped as bool
+	export var place as Option with ThreadPlace
+
+	export static function make(id Count, stopped bool, consumes place Option with ThreadPlace) returns OsThreadRow
+		return OsThreadRow{id: id, green: Option.none, stopped: stopped, place: place}
+	end 'make'
+end 'OsThreadRow'
+
+// GreenRow is a green thread as `threads` lists it: its id, status, hold, the OS thread that runs it and where it stands in
+// the program's code.
+export type GreenRow
+	export var id as Count
+	export var status as String
+	export var held as bool
+	export var os as Option with Count
+	export var place as Option with ThreadPlace
+
+	export static function make(id Count, consumes status String, held bool, consumes os Option with Count, consumes place Option with ThreadPlace) returns GreenRow
+		return GreenRow{id: id, status: status, held: held, os: os, place: place}
+	end 'make'
+end 'GreenRow'
+
+// ThreadsView is `threads`'s answer: whether the program has a scheduler, its OS threads, its green threads and whether more
+// live than are listed.
+export type ThreadsView
+	export var scheduler as bool
+	export var os as Array with OsThreadRow
+	export var green as Array with GreenRow
+	export var truncated as bool
+
+	export static function make(scheduler bool) returns ThreadsView
+		return ThreadsView{scheduler: scheduler, os: Array.create(0), green: Array.create(0), truncated: false}
+	end 'make'
+end 'ThreadsView'
+
+// GreenAction is what a green-thread command does: a case's event is the one it answers with.
+export enum GreenAction
+	select
+	park
+	resume
+end 'GreenAction'
+
+function greenEventName(action GreenAction) returns String
+	return match action 'action'
+		select gives "gt"
+		park gives "gt-park"
+		resume gives "gt-resume"
+	end 'action'
+end 'greenEventName'
+
+// GreenAnswer is the answer of `gt`, `gt-park` or `gt-resume`: the id it names (none for a cleared selection), its result,
+// and why it was refused, empty for none.
+export type GreenAnswer
+	export var action as GreenAction
+	export var id as Option with Count
+	export var result as String
+	export var reason as String
+
+	export static function make(action GreenAction, consumes id Option with Count, consumes result String, consumes reason String) returns GreenAnswer
+		return GreenAnswer{action: action, id: id, result: result, reason: reason}
+	end 'make'
+end 'GreenAnswer'
+
 export union DebugReply
 	breakpoint(answer BreakAnswer)
 	stopped(stop StopReport)
-	walked(frames FrameList)
+	// walked is a backtrace: of a green thread where green names one, and why it has no frames where reason is not empty.
+	walked(frames FrameList, green Option with Count, reason String)
+	threads(view ThreadsView)
+	greenThread(answer GreenAnswer)
 	locals(functionName String, values ValueTree)
 	value(tree ValueTree)
 	exited(code Count)
@@ -131,7 +213,9 @@ export function eventLine(reply DebugReply) returns String
 	return match reply 'which'
 		breakpoint(answer) gives breakpointObject(answer)
 		stopped(stop) gives stopObject(stop)
-		walked(frames) gives "\{\"event\":\"backtrace\",{listOrAbsence("frames", list: frameArray(frames), present: frames.count() > 0, reason: noBacktraceReason)}\}"
+		walked(frames, green, reason) gives "\{\"event\":\"backtrace\"{optionalCount("green", value: green)},{listOrAbsence("frames", list: frameArray(frames), present: frames.count() > 0, reason: noBacktraceReason if reason == "" else reason.clone())}\}"
+		threads(view) gives threadsObject(view)
+		greenThread(answer) gives greenObject(answer)
 		locals(functionName, values) gives "\{\"event\":\"locals\"{functionField(functionName)},\"locals\":{valueArray(values, indices: values.roots)}\}"
 		value(tree) gives "\{\"event\":\"value\",\"value\":{valueObject(tree, index: tree.rootAt(0))}\}"
 		exited(code) gives "\{\"event\":\"exit\",\"code\":{code}\}"
@@ -200,6 +284,46 @@ function stopObject(stop StopReport) returns String
 	out = "{out},{listOrAbsence("backtrace", list: frameArray(stop.frames), present: stop.frames.count() > 0, reason: noBacktraceReason)}"
 	return "{out}\}"
 end 'stopObject'
+
+// optionalCount is a count under its key after a comma, nothing for none.
+function optionalCount(key String, value Option with Count) returns String
+	return match value 'value'
+		some(n) gives ",\"{key}\":{n}"
+		none gives ""
+	end 'value'
+end 'optionalCount'
+
+function placeFields(place Option with ThreadPlace) returns String
+	return match place 'place'
+		some(p) gives "{functionField(p.functionName)},\"file\":{jsonString(p.file)},\"line\":{p.line}"
+		none gives ""
+	end 'place'
+end 'placeFields'
+
+function threadsObject(view ThreadsView) returns String
+	var os = StringArray.create(0)
+	for t in view.os 'os'
+		os.push("\{\"id\":{t.id}{optionalCount("green", value: t.green)},\"stopped\":{t.stopped}{placeFields(t.place)}\}")
+	end 'os'
+	var green = StringArray.create(0)
+	for g in view.green 'green'
+		green.push("\{\"id\":{g.id},\"status\":{jsonString(g.status)},\"held\":{g.held}{optionalCount("os", value: g.os)}{placeFields(g.place)}\}")
+	end 'green'
+	return "\{\"event\":\"threads\",\"scheduler\":{view.scheduler},\"os\":{jsonArray(os)},\"green\":{jsonArray(green)},\"truncated\":{view.truncated}\}"
+end 'threadsObject'
+
+// greenObject is the event of a green-thread command, maxon's: `gt` names its result before the thread, the hold's events
+// the thread first.
+function greenObject(answer GreenAnswer) returns String
+	let reason = "" if answer.reason == "" else ",\"reason\":{jsonString(answer.reason)}"
+	let head = "\{\"event\":{jsonString(greenEventName(answer.action))}"
+	let result = ",\"result\":{jsonString(answer.result)}"
+	return match answer.action 'action'
+		select gives "{head}{result}{optionalCount("id", value: answer.id)}{reason}\}"
+		park or
+		resume gives "{head}{optionalCount("id", value: answer.id)}{result}{reason}\}"
+	end 'action'
+end 'greenObject'
 
 function functionField(functionName String) returns String
 	return "" if functionName == "" else ",\"function\":{jsonString(functionName)}"
