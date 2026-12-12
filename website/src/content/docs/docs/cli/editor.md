@@ -7,8 +7,8 @@ sidebar:
 
 `maxon lsp` is the language server. It speaks the Language Server Protocol over standard input and output, and its
 diagnostics are what [`maxon check`](/docs/cli/#commands) prints for the same texts, because it runs the same compile
-over the texts of the open buffers. The debug adapter (`maxon dap-server`) returns in a later release; see
-[Returns in a Later Release](/docs/cli/later-releases/).
+over the texts of the open buffers. `maxon dap` is the Debug Adapter Protocol server, driving the debugger's session
+over standard input and output; see [Debugging and Profiling](/docs/cli/debugging/).
 
 ## Starting the server
 

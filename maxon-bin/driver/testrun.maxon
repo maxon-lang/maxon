@@ -60,6 +60,31 @@ let everySelectedTestPassedExit = 0 as ExitCode
 
 let someSelectedTestFailedExit = 3 as ExitCode
 
+// TestVerdict is what a test binary's exit code means, shared by `maxon test` and `maxon dap`'s Debug Test.
+export enum TestVerdict
+	passed
+	failed
+	leaked
+	errored
+
+	export function name() returns String
+		return match self 'verdict'
+			passed gives "passed"
+			failed gives "failed"
+			leaked gives "leaked"
+			errored gives "errored"
+		end 'verdict'
+	end 'name'
+end 'TestVerdict'
+
+// testVerdictOf maps a test binary's exit code to its verdict.
+export function testVerdictOf(exitCode Count) returns TestVerdict
+	if exitCode == everySelectedTestPassedExit as Count then return TestVerdict.passed
+	if exitCode == someSelectedTestFailedExit as Count then return TestVerdict.failed
+	if exitCode == backend.leakExitCode then return TestVerdict.leaked
+	return TestVerdict.errored
+end 'testVerdictOf'
+
 // defaultTestTimeoutMs is how long one process of tests may run when --timeout= says nothing, maxon's DefaultTestTimeoutMs.
 let defaultTestTimeoutMs = 120000 as Count
 
@@ -1260,7 +1285,7 @@ type Launch
 
 	// leaked is whether the process ran and reported a memory leak by its exit code, maxon's isLeakDetectedExit.
 	function leaked() returns bool
-		return how == 0 and exitCode == backend.leakExitCode
+		return how == 0 and testVerdictOf(exitCode) == TestVerdict.leaked
 	end 'leaked'
 end 'Launch'
 
@@ -1710,12 +1735,12 @@ function faultWhenRunAlone(plan LaunchPlan, index Count, fault ProcessFault) ret
 end 'faultWhenRunAlone'
 
 function entriesLeftAlone(launch Launch) returns Option with ProcessFault
-	if launch.exitCode != everySelectedTestPassedExit as Count or launch.leftovers.count() == 0 then return Option.none
+	if testVerdictOf(launch.exitCode) != TestVerdict.passed or launch.leftovers.count() == 0 then return Option.none
 	return Option.some(ProcessFault.leftEntries(launch.leftovers.clone()))
 end 'entriesLeftAlone'
 
 function leftWhenRunAlone(launch Launch) returns Option with ProcessFault
-	if launch.exitCode != everySelectedTestPassedExit as Count then return Option.none
+	if testVerdictOf(launch.exitCode) != TestVerdict.passed then return Option.none
 	let frames = framesTakenOut(launch.stderr).left.clone()
 	if frames.count() == 0 then return Option.none
 	return Option.some(ProcessFault.leftProcesses(frames))

@@ -1,0 +1,67 @@
+let ClearedReturnCaseLabel = "a-console-clear-of-a-walks-return-point-leaves-no-trap"
+
+let WalkBudgetSeconds = 20
+
+let ProgramDoneLine = "done 2"
+
+type ClearedReturnSession implements DapSession
+	let launchArguments as String
+	let source as FilePath
+	let gate as FilePath
+	let callLine as SourceLine
+	let afterLine as SourceLine
+	export var nextAnswered as bool
+	export var clearAnswer as String
+	export var landedReason as String
+	export var landedLine as DapNumber
+	export var ranToItsEnd as bool
+	export var finalOutput as String
+
+	static function create(launchArguments String, source FilePath, gate FilePath, callLine SourceLine, afterLine SourceLine) returns ClearedReturnSession
+		return Self{launchArguments: launchArguments.clone(), source: source.clone(), gate: gate.clone(), callLine: callLine, afterLine: afterLine, nextAnswered: false, clearAnswer: "", landedReason: "", landedLine: 0, ranToItsEnd: false, finalOutput: ""}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: self.launchArguments)
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.source, line: self.callLine))
+		_ = try client.request(EvaluateCommand, argumentsJson: dapEvaluateArguments("break {self.source.filename()}:{self.afterLine}", context: ReplContext, frameId: NoFrame))
+		_ = try client.request(ConfigurationDoneCommand)
+		let threadId = dapBodyNumber(try client.awaitEvent(StoppedEvent), key: "threadId")
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapClearBreakpointsArguments(self.source))
+		self.nextAnswered = dapSuccess(try client.request(NextCommand, argumentsJson: dapThreadArguments(threadId)))
+		self.clearAnswer = dapBodyString(try client.request(EvaluateCommand, argumentsJson: dapEvaluateArguments("clear {self.source.filename()}:{self.afterLine}", context: ReplContext, frameId: NoFrame)), key: "result")
+		harness.writeStagedFile(self.gate, content: GateOpenText)
+		self.landedReason = dapBodyString(try client.awaitEvent(StoppedEvent), key: "reason")
+		self.landedLine = dapFrameNumberAt(dapStackFrameLines(try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(threadId))), frame: 0)
+		if self.landedReason != StepReason 'theLandingWentWrong'
+			_ = try client.request(DisconnectCommand)
+			return
+		end 'theLandingWentWrong'
+		_ = try client.request(ContinueCommand, argumentsJson: dapThreadArguments(threadId))
+		let finalPieces = try client.collectOutputUntil(ExitedEvent)
+		self.finalOutput = dapOutputOf(finalPieces, category: StdoutCategory)
+		self.ranToItsEnd = true
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'ClearedReturnSession'
+
+test 'a breakpoint the console clears at the address a next walk returns to leaves no trap behind it'
+	if not harness.sessionsRun() then return
+	let staged = stagedFixtureTree(FixturesDirName, caseLabel: ClearedReturnCaseLabel, fixture: GatedCallFixtureName)
+	let program = staged.join(harness.StagedProgramFileName)
+	let executable = harness.buildStagedSource(program, staged: staged)
+	let gate = staged.join(GateFileName)
+	let launchArguments = "\{\"program\":{Json.quote(executable.toString())},\"args\":[{Json.quote(gate.toString())}],\"stopTimeoutSeconds\":{WalkBudgetSeconds}\}"
+	let afterLine = anchorLine(program, anchor: AfterAnchor)
+	var session = ClearedReturnSession.create(launchArguments, source: program, gate: gate, callLine: anchorLine(program, anchor: LongCallAnchor), afterLine: afterLine)
+	try dapRunSession(session, completing: "land the next and run the program to its end")
+	try Expect.isTrue(session.nextAnswered, message: "`{NextCommand}` over the long call must answer success at once")
+	try Expect.isTrue(session.clearAnswer.contains("cleared"), message: "the console's `clear` of the line after the call, sent while `{NextCommand}` walks, clears the console's own breakpoint; it answered `{session.clearAnswer}`")
+	try Expect.equal(session.landedReason, expected: StepReason, message: "⛔ the console cleared its breakpoint at the address the walk returns to, so the walk still holds that byte: it lands there as a `{StepReason}` stop when the gate file opens and lifts the trap. The gate opens only after the clear was answered, so a walk that lost the byte to the clear never lands: the trap left at the cleared address is one no record owns, and the program is resumed into it again and again. It said `{session.landedReason}`")
+	try Expect.equal(session.landedLine, expected: afterLine as DapNumber, message: "`{NextCommand}` lands on the line after the call")
+	try Expect.isTrue(session.ranToItsEnd, message: "after the landing, `{ContinueCommand}` runs the program to its exit with no trap left at the cleared address")
+	try Expect.isTrue(session.finalOutput.contains(ProgramDoneLine), message: "the program finishes and prints `{ProgramDoneLine}`; it printed `{session.finalOutput}`")
+	harness.discardStagedDir(staged)
+end 'a breakpoint the console clears at the address a next walk returns to leaves no trap behind it'

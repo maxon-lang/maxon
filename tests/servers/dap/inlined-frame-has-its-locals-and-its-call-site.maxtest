@@ -1,0 +1,69 @@
+let InlinedFrameCaseLabel = "inlined-frame-has-its-locals-and-its-call-site"
+
+let InlinedPrintAnchor = "render-print"
+
+let InlinedCallAnchor = "main-call"
+
+let InlinedCallSpelling = "render("
+
+let InlinedLabelName = "label"
+
+let InlinedLabelText = "parcel"
+
+let CalleeFrame = 0
+
+let CallerFrame = 1
+
+type InlinedFrameSession implements DapSession
+	let executable as FilePath
+	let source as FilePath
+	let printedAt as SourceLine
+	export var frameNames as StringArray
+	export var frameLines as DapNumberArray
+	export var frameColumns as DapNumberArray
+	export var variableNames as StringArray
+	export var labelValue as String
+
+	static function create(executable FilePath, source FilePath, printedAt SourceLine) returns InlinedFrameSession
+		return Self{executable: executable.clone(), source: source.clone(), printedAt: printedAt, frameNames: StringArray.create(0), frameLines: DapNumberArray.create(0), frameColumns: DapNumberArray.create(0), variableNames: StringArray.create(0), labelValue: ""}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.source, line: self.printedAt))
+		_ = try client.request(ConfigurationDoneCommand)
+		let stopped = try client.awaitEvent(StoppedEvent)
+		let frames = try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(dapBodyNumber(stopped, key: "threadId")))
+		self.frameNames = dapStackFrameNames(frames)
+		self.frameLines = dapStackFrameLines(frames)
+		self.frameColumns = dapStackFrameColumns(frames)
+		let scopes = try client.request(ScopesCommand, argumentsJson: dapScopesArguments(dapFrameIdAt(frames, frame: 0)))
+		let variables = try client.request(VariablesCommand, argumentsJson: dapVariablesArguments(dapScopeReference(scopes, name: LocalsScopeName)))
+		self.variableNames = dapVariableNames(variables)
+		if self.variableNames.contains(InlinedLabelName) 'labelListed'
+			self.labelValue = dapVariableValue(variables, name: InlinedLabelName)
+		end 'labelListed'
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'InlinedFrameSession'
+
+test 'a spliced frame lists its own variables, and its caller stands at the call'
+	if not harness.sessionsRun() then return
+	let staged = stagedFixtureTree(FixturesDirName, caseLabel: InlinedFrameCaseLabel, fixture: SplicedFixtureName)
+	let printedAt = anchorLine(staged.join(harness.StagedProgramFileName), anchor: InlinedPrintAnchor)
+	let calledAt = anchorLine(staged.join(harness.StagedProgramFileName), anchor: InlinedCallAnchor)
+	let callColumn = sourceColumnOf(staged, line: calledAt, spelling: InlinedCallSpelling) as DapNumber
+	var session = InlinedFrameSession.create(harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged), source: staged.join(harness.StagedProgramFileName), printedAt: printedAt)
+	try dapRunSession(session, completing: "complete")
+	try Expect.equal(dapFrameNameAt(session.frameNames, frame: CalleeFrame), expected: RenderFunctionName, message: "frame {CalleeFrame} is the body the inliner spliced into `{MainFunctionName}`; the frames were {harness.joined(session.frameNames, separator: harness.Space)}")
+	try Expect.equal(dapFrameNameAt(session.frameNames, frame: CallerFrame), expected: MainFunctionName, message: "frame {CallerFrame} is the function the body was spliced into; the frames were {harness.joined(session.frameNames, separator: harness.Space)}")
+	try Expect.equal(dapFrameNumberAt(session.frameLines, frame: CalleeFrame), expected: printedAt as DapNumber, message: "the spliced frame stands at the stopped line")
+	try Expect.equal(dapFrameNumberAt(session.frameLines, frame: CallerFrame), expected: calledAt as DapNumber, message: "`{MainFunctionName}` is stopped at its call of `{RenderFunctionName}` on line {calledAt}; an editor that opens the caller frame must land on that call, not on a line of the callee")
+	try Expect.atLeast(dapFrameNumberAt(session.frameColumns, frame: CalleeFrame), than: 1, message: "a frame's column comes from the line table, which knows it; a `column` of 0 tells an editor nothing")
+	try Expect.equal(dapFrameNumberAt(session.frameColumns, frame: CallerFrame), expected: callColumn, message: "the caller frame's column is where its call of `{RenderFunctionName}` begins")
+	try Expect.isTrue(session.variableNames.contains(InlinedLabelName), message: "the `{LocalsScopeName}` scope of the spliced `{RenderFunctionName}` must name its own local `{InlinedLabelName}`; it named {harness.joined(session.variableNames, separator: harness.Space)}")
+	try Expect.contains(session.labelValue, needle: InlinedLabelText, message: "`{InlinedLabelName}` holds `{InlinedLabelText}` at that line; it said {session.labelValue}")
+	harness.discardStagedDir(staged)
+end 'a spliced frame lists its own variables, and its caller stands at the call'

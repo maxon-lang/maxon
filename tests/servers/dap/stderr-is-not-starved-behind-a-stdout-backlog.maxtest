@@ -1,0 +1,61 @@
+let BacklogCaseLabel = "stderr-is-not-starved-behind-a-stdout-backlog"
+
+let ErrorLine = "err after the backlog"
+
+let LastBacklogLine = "backlog 4000"
+
+let LastTailLine = "tail 40"
+
+let OutputLineSeparator = "\n"
+
+typealias ArrivalPosition = int(0 to u32.max)
+
+type BacklogSession implements DapSession
+	let executable as FilePath
+	export var pieces as DapOutputPieceArray
+
+	static function create(executable FilePath) returns BacklogSession
+		return Self{executable: executable.clone(), pieces: DapOutputPieceArray.create(0)}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(ConfigurationDoneCommand)
+		self.pieces = try client.collectOutputUntil(ExitedEvent)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'BacklogSession'
+
+function arrivalsOf(pieces DapOutputPieceArray) returns DapOutputPieceArray
+	var arrivals = DapOutputPieceArray.create(0)
+	for piece in pieces 'eachPiece'
+		for line in piece.text.split(OutputLineSeparator) 'eachLine'
+			if not line.isEmpty() then arrivals.push(DapOutputPiece.create(piece.category, text: line))
+		end 'eachLine'
+	end 'eachPiece'
+	return arrivals
+end 'arrivalsOf'
+
+function arrivalOf(arrivals DapOutputPieceArray, category String, text String) returns ArrivalPosition throws TestFailure
+	for (iter, arrival) in arrivals.enumerated() 'eachArrival'
+		if arrival.category == category and arrival.text == text then return try iter as ArrivalPosition otherwise panic("out of range")
+	end 'eachArrival'
+	try Expect.fail("the program writes `{text}` to {category}, and no `{OutputEvent}` of category `{category}` carried it; stdout carried {dapOutputOf(arrivals, category: StdoutCategory)}")
+	panic("Expect.fail returned without throwing")
+end 'arrivalOf'
+
+test 'a stderr line written behind a stdout backlog arrives before the stdout written after it'
+	if not harness.sessionsRun() then return
+	let staged = stagedFixtureTree(FixturesDirName, caseLabel: BacklogCaseLabel, fixture: BacklogFixtureName)
+	var session = BacklogSession.create(harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged))
+	try dapRunSession(session, completing: "run the backlog program to its exit")
+	let arrivals = arrivalsOf(session.pieces)
+	let backlogEnd = try arrivalOf(arrivals, category: StdoutCategory, text: LastBacklogLine)
+	let errorAt = try arrivalOf(arrivals, category: StdoutCategory, text: ErrorLine)
+	let tailEnd = try arrivalOf(arrivals, category: StdoutCategory, text: LastTailLine)
+	try Expect.lessThan(backlogEnd, than: errorAt, message: "`{ErrorLine}` is written after a stdout backlog ending at `{LastBacklogLine}`, and the host writes both through one pipe, so it arrives after that backlog")
+	try Expect.lessThan(errorAt, than: tailEnd, message: "`{ErrorLine}` is written before `{LastTailLine}`, and one stream keeps the order the program wrote in")
+	harness.discardStagedDir(staged)
+end 'a stderr line written behind a stdout backlog arrives before the stdout written after it'

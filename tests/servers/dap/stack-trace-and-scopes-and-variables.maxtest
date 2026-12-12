@@ -1,0 +1,45 @@
+let ValuesCaseLabel = "stack-trace-and-scopes-and-variables"
+
+type ValuesSession implements DapSession
+	let executable as FilePath
+	let source as FilePath
+	let anchored as SourceLine
+	export var frameNames as StringArray
+	export var scopeNames as StringArray
+	export var variableNames as StringArray
+	export var labelValue as String
+
+	static function create(executable FilePath, source FilePath, anchored SourceLine) returns ValuesSession
+		return Self{executable: executable.clone(), source: source.clone(), anchored: anchored, frameNames: StringArray.create(0), scopeNames: StringArray.create(0), variableNames: StringArray.create(0), labelValue: ""}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		_ = try client.request(LaunchCommand, argumentsJson: dapLaunchArguments(self.executable))
+		_ = try client.awaitEvent(InitializedEvent)
+		_ = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.source, line: self.anchored))
+		_ = try client.request(ConfigurationDoneCommand)
+		let stopped = try client.awaitEvent(StoppedEvent)
+		let threadId = dapBodyNumber(stopped, key: "threadId")
+		let frames = try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(threadId))
+		self.frameNames = dapStackFrameNames(frames)
+		let scopes = try client.request(ScopesCommand, argumentsJson: dapScopesArguments(dapFrameIdAt(frames, frame: 0)))
+		self.scopeNames = dapScopeNames(scopes)
+		let variables = try client.request(VariablesCommand, argumentsJson: dapVariablesArguments(dapScopeReference(scopes, name: LocalsScopeName)))
+		self.variableNames = dapVariableNames(variables)
+		self.labelValue = dapVariableValue(variables, name: LabelLocalName)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'ValuesSession'
+
+test 'a stop answers its frames, its scopes and the variables of its Locals scope'
+	if not harness.sessionsRun() then return
+	let staged = stagedFixtureTree(FixturesDirName, caseLabel: ValuesCaseLabel, fixture: ValuesFixtureName)
+	var session = ValuesSession.create(harness.buildStagedSource(staged.join(harness.StagedProgramFileName), staged: staged), source: staged.join(harness.StagedProgramFileName), anchored: anchorLine(staged.join(harness.StagedProgramFileName), anchor: RenderedAnchor))
+	try dapRunSession(session, completing: "complete")
+	try Expect.equal(dapFrameNameAt(session.frameNames, frame: 0), expected: RenderFunctionName, message: "frame 0 is the INNERMOST frame and the stop is inside `{RenderFunctionName}`; the frames were {harness.joined(session.frameNames, separator: harness.Space)}")
+	try Expect.isTrue(session.scopeNames.contains(LocalsScopeName), message: "an editor's Variables pane is built from the scopes; without a `{LocalsScopeName}` scope it is empty. The scopes were {harness.joined(session.scopeNames, separator: harness.Space)}")
+	try Expect.isTrue(session.variableNames.contains(LabelLocalName), message: "the `{LocalsScopeName}` scope of `{RenderFunctionName}` must name its local `{LabelLocalName}`; it named {harness.joined(session.variableNames, separator: harness.Space)}")
+	try Expect.contains(session.labelValue, needle: LabelLocalText, message: "`{LabelLocalName}` holds `{LabelLocalText}` at that line. A variables list that names the right locals with the WRONG values is what an off-by-one frame chain produces; it said {session.labelValue}")
+	harness.discardStagedDir(staged)
+end 'a stop answers its frames, its scopes and the variables of its Locals scope'

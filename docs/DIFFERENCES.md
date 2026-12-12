@@ -798,7 +798,7 @@
   record over handles, ids and byte arrays (a `DEBUG_EVENT`, a `CONTEXT`), and the debugger decodes them, where maxon's
   library holds a scratch region and decodes them into `DebugPortEvent` and `RegisterBlock`. A read has no 512-byte limit.
 - **The debug info sidecar**, which `build`, `run` and `test` write unless `--no-debug-info` (see "Debug info" in COMPILER.md),
-  is maxon's format, version 12. A `--coverage` build fills its coverage points, where a point that no code carries is
+  is maxon's format, version 13. A `--coverage` build fills its coverage points, where a point that no code carries is
   eliminated only while code of its function is live: a function that no code is left of reads as never run, where maxon's
   read it as eliminated. The globals are this runtime's words
   (`g.mainContext`, `g.tlsSlot`, `g.tlsOffset`, `g.processStart`, `g.pinDepth`, `g.exitCode`, `g.exitSet`, those the target
@@ -1864,7 +1864,7 @@
 - **The request union of a generic service.** A service has one only when it has no type parameters, and naming a generic service's `Box.request` in a type is refused (`E2015`, `check.requestTypeOf`) (#433).
 - **Debug info for a box split into slots.** A record whose box became a slot per field reads as optimized out (see "Debug info" in COMPILER.md) (#434).
 - **`lsp-server`.** The language server is `maxon lsp`; there is no `lsp-server` command (#405).
-- **`dap-server`.** minimaxon has no Debug Adapter Protocol server (#411).
+- **`dap-server`.** The Debug Adapter Protocol server is `maxon dap`; there is no `dap-server` command (#411).
 - **`mcp-server`.** The MCP server is `maxon mcp`; there is no `mcp-server` command (#407). It has no `--dev` and no `repoRoot`:
   each call's `path` chooses the compiler that answers it (a path inside a checkout of the compiler runs that checkout's compiler,
   any other path the server's own), so one server serves a checkout whose compiler is rebuilt. Every tool but `lookup_error_code`

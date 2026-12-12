@@ -1,0 +1,84 @@
+let TestBodyCaseLabel = "a-breakpoint-in-a-test-body-is-verified"
+
+let TestBodyAnchor = "test-body"
+
+let TestBodyFileName = "doubling.maxtest"
+
+let TestBodySelectPassing = "|0|"
+
+let TestBodySelectFailing = "|2|"
+
+type TestBodySession implements DapSession
+	let path as FilePath
+	let select as String
+	let source as FilePath
+	export let anchored as SourceLine
+	let armBreakpoint as bool
+	export var launch as JsonDoc
+	export var placed as JsonDoc
+	export var stopReason as String
+	export var frameNames as StringArray
+	export var frameLines as DapNumberArray
+	export var verdict as String
+	export var exitCode as DapNumber
+
+	static function create(path FilePath, select String, source FilePath, anchored SourceLine, armBreakpoint bool) returns TestBodySession
+		return Self{path: path.clone(), select: select.clone(), source: source.clone(), anchored: anchored, armBreakpoint: armBreakpoint, launch: JsonDoc.create(), placed: JsonDoc.create(), stopReason: "", frameNames: StringArray.create(0), frameLines: DapNumberArray.create(0), verdict: "", exitCode: -1}
+	end 'create'
+
+	function drive(mutates self, mutates client DapClient) throws DapClientError
+		_ = try client.request(InitializeCommand, argumentsJson: dapInitializeArguments())
+		self.launch = try client.request(LaunchCommand, argumentsJson: dapTestLaunchArguments(self.path, select: self.select))
+		if not dapSuccess(self.launch) then return
+		_ = try client.awaitEvent(InitializedEvent)
+		if self.armBreakpoint 'arm'
+			self.placed = try client.request(SetBreakpointsCommand, argumentsJson: dapSetBreakpointsArguments(self.source, line: self.anchored))
+		end 'arm'
+		_ = try client.request(ConfigurationDoneCommand)
+		if self.armBreakpoint 'hit'
+			if not dapBreakpointVerified(self.placed, index: 0) then throw DapClientError.failed("breakpoint unverified: {dapDescribed(self.placed)}")
+			let stopped = try client.awaitEvent(StoppedEvent)
+			self.stopReason = dapBodyString(stopped, key: "reason")
+			let threadId = dapBodyNumber(stopped, key: "threadId")
+			let frames = try client.request(StackTraceCommand, argumentsJson: dapThreadArguments(threadId))
+			self.frameNames = dapStackFrameNames(frames)
+			self.frameLines = dapStackFrameLines(frames)
+			let continued = try client.request(ContinueCommand, argumentsJson: dapThreadArguments(threadId))
+			if not dapSuccess(continued) then throw DapClientError.failed("continue refused: {dapDescribed(continued)}")
+		end 'hit'
+		let verdictEvent = try client.awaitEvent(TestVerdictEvent)
+		self.verdict = dapBodyString(verdictEvent, key: "verdict")
+		let exited = try client.awaitEvent(ExitedEvent)
+		self.exitCode = dapBodyNumber(exited, key: "exitCode")
+		_ = try client.awaitEvent(TerminatedEvent)
+		_ = try client.request(DisconnectCommand)
+	end 'drive'
+end 'TestBodySession'
+
+function runTestBodyCase(caseLabel String, select String, armBreakpoint bool) returns TestBodySession throws TestFailure
+	let staged = stagedFixtureTree(FixturesDirName, caseLabel: caseLabel, fixture: TestBodyFixtureName)
+	let source = staged.join(TestBodyFileName)
+	let anchored = anchorLine(source, anchor: TestBodyAnchor)
+	var session = TestBodySession.create(staged, select: select, source: source, anchored: anchored, armBreakpoint: armBreakpoint)
+	try dapRunSession(session, completing: "complete")
+	harness.discardStagedDir(staged)
+	try Expect.isTrue(dapSuccess(session.launch), message: "`{LaunchCommand}` refused `test`: {dapDescribed(session.launch)}")
+	return session
+end 'runTestBodyCase'
+
+test 'a source breakpoint in a test body launched by test target is verified, stops there and reports its verdict'
+	if not harness.sessionsRun() then return
+	let session = try runTestBodyCase(TestBodyCaseLabel, select: TestBodySelectPassing, armBreakpoint: true)
+	try Expect.isTrue(dapBreakpointVerified(session.placed, index: 0), message: "a line of a test body is the author's code, so a breakpoint on it binds; it was left unverified: {dapDescribed(session.placed)}")
+	try Expect.equal(session.stopReason, expected: BreakpointReason, message: "the test binary must stop on the breakpoint in the test body")
+	try Expect.equal(dapFrameNumberAt(session.frameLines, frame: 0), expected: session.anchored as DapNumber, message: "the top frame stands on the armed line. Frames: {harness.joined(session.frameNames, separator: harness.Space)}")
+	try Expect.equal(session.verdict, expected: "passed", message: "a passing test must report `passed` in `{TestVerdictEvent}`")
+	try Expect.equal(session.exitCode, expected: 0, message: "a passing test exits 0")
+end 'a source breakpoint in a test body launched by test target is verified, stops there and reports its verdict'
+
+test 'a failing test launched by test target reports failed in maxonTestVerdict'
+	if not harness.sessionsRun() then return
+	let session = try runTestBodyCase("{TestBodyCaseLabel}-fail", select: TestBodySelectFailing, armBreakpoint: false)
+	try Expect.equal(session.verdict, expected: "failed", message: "a failing test must report `failed` in `{TestVerdictEvent}`")
+	try Expect.equal(session.exitCode, expected: 3, message: "a failing test exits 3")
+end 'a failing test launched by test target reports failed in maxonTestVerdict'

@@ -1,0 +1,294 @@
+// What `maxon dap`'s `launch` asks for, read from its arguments, and the start of it: the host that serves the session, the
+// program built into the adapter's scratch directory where it is a source, and its sidecar.
+
+let programArgument = "program"
+
+let testArgument = "test"
+
+let testPathField = "path"
+
+let testSelectField = "select"
+
+let argsArgument = "args"
+
+let envArgument = "env"
+
+let cwdArgument = "cwd"
+
+let stopOnEntryArgument = "stopOnEntry"
+
+let traceArgument = "trace"
+
+let maxProcsArgument = "maxProcs"
+
+let stopTimeoutArgument = "stopTimeoutSeconds"
+
+let sourceSuffix = ".maxon"
+
+// dapScratchPrefix names the adapters' scratch directories, by which a later adapter removes one whose owner has ended.
+let dapScratchPrefix = "maxon-dap-"
+
+// LaunchTarget is what `launch` debugs: a program (executable, `.maxon` source or project directory), or one test selected
+// from a test file or directory (`maxon test --list --json`'s `select` token).
+union LaunchTarget
+	program(spelled String)
+	test(path String, select String)
+end 'LaunchTarget'
+
+// DapLaunch is a launch request's arguments, each validated as the CLI's session validates its option: the target as the
+// client spelled it, and the launch of it but for the executable, which the start decides.
+type DapLaunch
+	var target as LaunchTarget
+	var program as debugger.ProgramLaunch
+	var stopOnEntry as bool
+	var traced as bool
+	var budgetMs as Count
+
+	function isTest() returns bool
+		return match target 'target'
+			program gives false
+			test gives true
+		end 'target'
+	end 'isTest'
+
+	// of reads a launch request's arguments, or why they cannot be launched, naming the argument.
+	static function of(request DapRequest) returns DapLaunchRead
+		let hasProgram = request.has(programArgument)
+		let hasTest = request.has(testArgument)
+		if hasProgram and hasTest then return DapLaunchRead.refused("`launch` takes `{programArgument}` or `{testArgument}`, not both")
+		if not hasProgram and not hasTest then return DapLaunchRead.refused("`launch` needs the argument `{programArgument}` or `{testArgument}`")
+		var target as LaunchTarget
+		if hasTest 'test'
+			match consumes readTestTarget(request) 'read'
+				read(t) then target = t
+				refused(reason) then return DapLaunchRead.refused(reason)
+			end 'read'
+		end 'test' else 'program'
+			let spelled = request.text(programArgument)
+			if not spelled.isSome() then return DapLaunchRead.refused(wrongType(programArgument))
+			target = LaunchTarget.program(spelled.unwrap())
+		end 'program'
+		var launch = debugger.ProgramLaunch.make("", arguments: StringArray.create(0))
+		let arguments = request.texts(argsArgument)
+		if not arguments.isSome() then return DapLaunchRead.refused(wrongType(argsArgument))
+		launch.arguments = arguments.unwrap()
+		let assignments = request.assignments(envArgument)
+		if not assignments.isSome() then return DapLaunchRead.refused(wrongType(envArgument))
+		for spelling in assignments.unwrap() 'env'
+			let refusal = launch.assign(spelling)
+			if refusal.isSome() then return DapLaunchRead.refused("`{envArgument}`: {refusal.unwrap()}")
+		end 'env'
+		if request.has(maxProcsArgument) 'workers'
+			let count = request.number(maxProcsArgument)
+			if not count.isSome() or not debugger.isRequestedWorkers(count.clone().unwrap()) 'refused'
+				return DapLaunchRead.refused("`{maxProcsArgument}` is a count of workers from {debugger.fewestWorkers} to {debugger.mostWorkers}")
+			end 'refused'
+			_ = launch.assign(debugger.maxProcsAddition(count.clone().unwrap()))
+		end 'workers'
+		if request.has(cwdArgument) 'cwd'
+			let directory = request.text(cwdArgument)
+			if not directory.isSome() then return DapLaunchRead.refused(wrongType(cwdArgument))
+			let absolute = absolutePath(directory.unwrap())
+			if not absolute.isSome() or not isDirectory(absolute.clone().unwrap()) then return DapLaunchRead.refused("`{cwdArgument}` is not a directory")
+			launch.workingDirectory = absolute
+		end 'cwd'
+		var budgetMs = debugger.defaultStopTimeoutMs
+		if request.has(stopTimeoutArgument) 'timeout'
+			let seconds = request.number(stopTimeoutArgument)
+			if not seconds.isSome() then return DapLaunchRead.refused(wrongType(stopTimeoutArgument))
+			let ms = debugger.stopTimeoutMs("{seconds.unwrap()}")
+			if not ms.isSome() then return DapLaunchRead.refused("`{stopTimeoutArgument}` is not a number of seconds from 0.001 to {debugger.mostStopTimeoutSeconds}")
+			budgetMs = ms.unwrap()
+		end 'timeout'
+		let stopOnEntry = request.flag(stopOnEntryArgument, absent: false)
+		let traced = request.flag(traceArgument, absent: false)
+		return DapLaunchRead.read(DapLaunch{target: target, program: launch, stopOnEntry: stopOnEntry, traced: traced, budgetMs: budgetMs})
+	end 'of'
+end 'DapLaunch'
+
+union TestTargetRead
+	read(target LaunchTarget)
+	refused(reason String)
+end 'TestTargetRead'
+
+function readTestTarget(request DapRequest) returns TestTargetRead
+	let at = request.node(testArgument)
+	if not at.isSome() then return TestTargetRead.refused(wrongType(testArgument))
+	let obj = at.unwrap()
+	if request.doc.get(obj).kind != JsonKind.jsonObject then return TestTargetRead.refused(wrongType(testArgument))
+	let path = try request.doc.getString(obj, key: testPathField) otherwise return TestTargetRead.refused("`{testArgument}.{testPathField}` must be a string")
+	if path == "" then return TestTargetRead.refused("`{testArgument}.{testPathField}` must not be empty")
+	let select = try request.doc.getString(obj, key: testSelectField) otherwise return TestTargetRead.refused("`{testArgument}.{testSelectField}` must be a string")
+	if select == "" then return TestTargetRead.refused("`{testArgument}.{testSelectField}` must not be empty")
+	return TestTargetRead.read(LaunchTarget.test(path.clone(), select: select.clone()))
+end 'readTestTarget'
+
+function wrongType(argument String) returns String
+	return "`launch`'s argument `{argument}` is not the type the protocol defines"
+end 'wrongType'
+
+// DapLaunchRead is a launch request read, or why it cannot be launched.
+union DapLaunchRead
+	read(launch DapLaunch)
+	refused(reason String)
+end 'DapLaunchRead'
+
+// StartedLaunch is a launch ready for the session, or why it cannot start: the adapter answers that and stays up.
+union StartedLaunch
+	ready(program debugger.ProgramLaunch, host debugger.HostKind, reader mxdbg.MxdbgReader)
+	refused(reason String)
+end 'StartedLaunch'
+
+// DebuggeeBuilt is the executable a build of a source wrote, or why it wrote none.
+union DebuggeeBuilt
+	built(executable String)
+	failed(problem String)
+end 'DebuggeeBuilt'
+
+// startedLaunch readies a launch: the host first, so a host that serves no session refuses before any build, then the program,
+// built into the scratch directory where it is a source, then its sidecar.
+function startedLaunch(launch DapLaunch, scratch DapScratch) returns StartedLaunch
+	var host as debugger.HostKind
+	match consumes debugger.hostChoice(ast.Target.host()) 'host'
+		served(kind) then host = kind
+		refused(reason) then return StartedLaunch.refused(reason)
+	end 'host'
+	return match launch.target 'target'
+		program(spelled) gives startProgramLaunch(spelled, launch: launch, host: host, scratch: scratch)
+		test(path, select) gives startTestLaunch(path, select: select, launch: launch, host: host, scratch: scratch)
+	end 'target'
+end 'startedLaunch'
+
+function startProgramLaunch(spelled String, launch DapLaunch, host debugger.HostKind, scratch DapScratch) returns StartedLaunch
+	let testFile = testFileRefusal(commandline.dapCommandName, path: spelled)
+	if testFile.isSome() then return StartedLaunch.refused(testFile.unwrap())
+	let absolute = absolutePath(spelled)
+	if not absolute.isSome() then return StartedLaunch.refused("`{programArgument}` '{spelled}' is not a path")
+	var executable = absolute.unwrap()
+	if executable.endsWith(sourceSuffix) or isDirectory(executable) 'source'
+		match consumes builtDebuggee(executable, scratch: scratch, traced: launch.traced) 'built'
+			built(output) then executable = output
+			failed(problem) then return StartedLaunch.refused("`{programArgument}` '{spelled}' did not build: {problem}")
+		end 'built'
+	end 'source'
+	var program = launch.program.clone()
+	program.executable = executable.clone()
+	return match consumes loadSidecar(executable) 'loaded'
+		read(reader) gives StartedLaunch.ready(program, host: host, reader: reader)
+		refused(reason) gives StartedLaunch.refused("{executable}: {reason}")
+	end 'loaded'
+end 'startProgramLaunch'
+
+function startTestLaunch(spelled String, select String, launch DapLaunch, host debugger.HostKind, scratch DapScratch) returns StartedLaunch
+	let absolute = absolutePath(spelled)
+	if not absolute.isSome() then return StartedLaunch.refused("`{testArgument}.{testPathField}` '{spelled}' is not a path")
+	var executable as String
+	match consumes builtTestDebuggee(absolute.unwrap(), scratch: scratch, traced: launch.traced) 'built'
+		built(output) then executable = output
+		failed(problem) then return StartedLaunch.refused("`{testArgument}` '{spelled}' did not build: {problem}")
+	end 'built'
+	var program = launch.program.clone()
+	program.executable = executable.clone()
+	var args = StringArray.create(0)
+	args.push("--{testSelectOption}={select}")
+	for a in launch.program.arguments 'rest'
+		args.push(a.clone())
+	end 'rest'
+	program.arguments = args
+	return match consumes loadSidecar(executable) 'loaded'
+		read(reader) gives StartedLaunch.ready(program, host: host, reader: reader)
+		refused(reason) gives StartedLaunch.refused("{executable}: {reason}")
+	end 'loaded'
+end 'startTestLaunch'
+
+// builtTestDebuggee builds the tests at subject through a child `maxon test --list --build --json`, and stages the binary and
+// its sidecar into the adapter's scratch directory so the debug session owns them and cleans them up at its end.
+function builtTestDebuggee(subject String, scratch DapScratch, traced bool) returns DebuggeeBuilt
+	if not scratch.made.isSome() then return DebuggeeBuilt.failed("the adapter has no scratch directory: {scratch.problem}")
+	var arguments = StringArray.create(0)
+	arguments.push(commandline.testCommandName)
+	arguments.push(subject.clone())
+	arguments.push(commandline.testListFlag)
+	arguments.push(commandline.testBuildFlag)
+	arguments.push(commandline.jsonFlag)
+	if traced then arguments.push(commandline.debugStreamFlag)
+	let result = try Subprocess.run(Executable.path(checkout.runningImage()), arguments: arguments) otherwise (failure) 'unstarted'
+		return DebuggeeBuilt.failed("the test build could not start: {unstartedReason(failure)}")
+	end 'unstarted'
+	if not result.succeeded() 'failed'
+		let stderr = table.blankTrimmed(result.stderr, fromStart: true, fromEnd: true).clone()
+		let detail = stderr if stderr != "" else table.blankTrimmed(result.stdout, fromStart: true, fromEnd: true).clone()
+		return DebuggeeBuilt.failed(detail)
+	end 'failed'
+	let doc = try Json.parse(result.stdout) otherwise return DebuggeeBuilt.failed("`maxon test --list --build --json` wrote malformed JSON")
+	let binary = try doc.getString(doc.root, key: "binary") otherwise ""
+	if binary == "" then return DebuggeeBuilt.failed("`maxon test --list --build --json` built no test binary")
+	let staged = FilePath.joinedSpelling(scratch.made.clone().unwrap(), name: "{testExecutableStem}{executableExtension(ast.Target.host())}")
+	let copyBinary = copyFileTo(binary, destination: staged, mode: FilePermission.executable)
+	if copyBinary.isSome() then return DebuggeeBuilt.failed(copyBinary.unwrap())
+	let copySidecar = copyFileTo(backend.sidecarPathOf(binary), destination: backend.sidecarPathOf(staged), mode: FilePermission.normal)
+	if copySidecar.isSome() then return DebuggeeBuilt.failed(copySidecar.unwrap())
+	return DebuggeeBuilt.built(staged)
+end 'builtTestDebuggee'
+
+function copyFileTo(source String, destination String, mode FilePermission) returns Option with String
+	let from = try FilePath.from(source) otherwise return Option.some("'{source}' is not a path")
+	let to = try FilePath.from(destination) otherwise return Option.some("'{destination}' is not a path")
+	let bytes = try File.readBinary(from) otherwise return Option.some("could not read {source}")
+	try File.writeBinary(to, content: bytes, mode: mode) otherwise return Option.some("could not write {destination}")
+	return Option.none
+end 'copyFileTo'
+
+// builtDebuggee builds a source with debuggeeBuild's one build, by a child of this compiler, into the scratch directory.
+function builtDebuggee(subject String, scratch DapScratch, traced bool) returns DebuggeeBuilt
+	if not scratch.made.isSome() then return DebuggeeBuilt.failed("the adapter has no scratch directory: {scratch.problem}")
+	let build = debugger.debuggeeBuild(subject, outputDir: scratch.made.clone().unwrap(), traced: traced)
+	let result = try Subprocess.run(Executable.path(checkout.runningImage()), arguments: build.arguments) otherwise (failure) 'unstarted'
+		return DebuggeeBuilt.failed("the build could not start: {unstartedReason(failure)}")
+	end 'unstarted'
+	if not result.succeeded() then return DebuggeeBuilt.failed(table.blankTrimmed(result.stderr, fromStart: true, fromEnd: true).clone())
+	return DebuggeeBuilt.built(build.output.clone())
+end 'builtDebuggee'
+
+function unstartedReason(failure SubprocessError) returns String
+	return match failure 'cause'
+		executableNotFound gives "the system found no compiler at this adapter's own path"
+		spawnFailed gives "the system refused to start the compiler"
+		busy gives "the compiler's file is busy"
+		ioFailed gives "the pipes to the compiler could not be made or read"
+		timeout gives "the build ran out of time"
+		treeNotEnded gives "part of the build outlived its end"
+		detachRefused gives "the build could not be detached"
+		inputTooLarge gives "the build's input is too large"
+		statusLost gives "the build's exit status was lost"
+	end 'cause'
+end 'unstartedReason'
+
+// DapScratch is the adapter's scratch directory, made at its start after the ones of adapters that have ended are removed, and
+// removed at its end; or the problem that left it none.
+type DapScratch
+	var made as Option with String
+	var problem as String
+
+	static function make() returns DapScratch
+		let area = try Directory.temporary() otherwise 'refused'
+			return DapScratch{made: Option.none, problem: ast.noTemporaryDirectoryProblem()}
+		end 'refused'
+		for problem in scratch.removeEndedIn(area, prefix: dapScratchPrefix) 'problems'
+			printError("{commandline.dapCommandName}: {problem}\n")
+		end 'problems'
+		var made as String
+		let madeProblem = scratch.fresh(area.join(scratch.ownName(dapScratchPrefix)), made: made)
+		if madeProblem.isSome() then return DapScratch{made: Option.none, problem: madeProblem.unwrap()}
+		return DapScratch{made: Option.some(made), problem: ""}
+	end 'make'
+
+	// remove removes the scratch directory at the adapter's end, saying what it could not remove.
+	function remove()
+		if not made.isSome() then return
+		let path = try FilePath.from(made.clone().unwrap()) otherwise panic("dap: the scratch directory is not a path")
+		for stuck in project.removeAfterRun(path) 'stuck'
+			printError("{commandline.dapCommandName}: could not remove {stuck}, in the adapter's scratch directory\n")
+		end 'stuck'
+	end 'remove'
+end 'DapScratch'
