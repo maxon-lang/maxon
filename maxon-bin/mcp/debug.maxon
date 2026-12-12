@@ -37,15 +37,16 @@ union DebugSubject
 	built(subject Subject)
 end 'DebugSubject'
 
-// DebugRun is how the debugger runs a program: how long it waits for a stop, whether with the debug stream on, and the program's
-// command line.
+// DebugRun is how the debugger runs a program: how long it waits for a stop, whether with the debug stream on, the variables
+// it sets for the program, each spelled NAME=VALUE where a later one of a name wins, and the program's command line.
 type DebugRun
 	var stopTimeout as String
 	var traced as bool
+	var additions as StringArray
 	var programArguments as StringArray
 
-	static function make(consumes stopTimeout String, traced bool, consumes programArguments StringArray) returns DebugRun
-		return Self{stopTimeout: stopTimeout, traced: traced, programArguments: programArguments}
+	static function make(consumes stopTimeout String, traced bool, consumes additions StringArray, consumes programArguments StringArray) returns DebugRun
+		return Self{stopTimeout: stopTimeout, traced: traced, additions: additions, programArguments: programArguments}
 	end 'make'
 
 	// arguments is the command line of the debug child: a batch whose commands are the lines the server writes.
@@ -56,6 +57,9 @@ type DebugRun
 		words.push("{commandline.commandsPrefix}{debugger.commandsFromInput}")
 		words.push("{commandline.stopTimeoutPrefix}{self.stopTimeout}")
 		if self.traced then words.push(commandline.traceSessionFlag)
+		for addition in self.additions 'additions'
+			words.push("{commandline.envPrefix}{addition}")
+		end 'additions'
 		words.push(executable.clone())
 		words.push(commandline.programArgumentsMark)
 		words.append(self.programArguments.clone())
@@ -98,21 +102,19 @@ end 'Awaited'
 // debugPlanOf is the debug session's part of a call of which, whose arguments argumentsProblem found none in, or the problem
 // that refuses it.
 function debugPlanOf(which DebugTool, doc JsonDoc, given JsonNodeId) returns CallPlan
-	for name in [TargetArgument, ConditionArgument, ExpressionArgument] 'oneLine'
-		if doc.hasChild(given, key: name) and hasLineBreak(textOf(doc, given: given, name: name)) then return CallPlan.refused("'{name}' holds a line break, and a debugger command is one line")
-	end 'oneLine'
 	let deadlineMs = deadlineOf(doc, given: given)
 	return match which 'tool'
 		start gives startPlanOf(doc, given: given, deadlineMs: deadlineMs)
 		breakAt gives breakPlanOf(doc, given: given, deadlineMs: deadlineMs)
-		clearAt gives commandPlan(debugger.DebugCommand.clearAt(textOf(doc, given: given, name: TargetArgument)), deadlineMs: deadlineMs)
+		clearAt gives commandPlan(debugger.DebugCommand.clearAt(textOf(doc, given: given, name: TargetArgument), owner: debugger.BreakOwner.console), deadlineMs: deadlineMs)
 		resume gives commandPlan(debugger.DebugCommand.resume, deadlineMs: deadlineMs)
 		step gives stepPlanOf(doc, given: given, deadlineMs: deadlineMs)
 		backtrace gives commandPlan(debugger.DebugCommand.backtrace, deadlineMs: deadlineMs)
+		frame gives numberedPlanOf(debugger.CommandName.frame, doc: doc, given: given, argument: NumberArgument, deadlineMs: deadlineMs)
 		locals gives commandPlan(debugger.DebugCommand.locals, deadlineMs: deadlineMs)
 		eval gives commandPlan(debugger.DebugCommand.printPath(textOf(doc, given: given, name: ExpressionArgument)), deadlineMs: deadlineMs)
 		pause gives commandPlan(debugger.DebugCommand.pause, deadlineMs: deadlineMs)
-		trace gives tracePlanOf(doc, given: given, deadlineMs: deadlineMs)
+		trace gives numberedPlanOf(debugger.CommandName.trace, doc: doc, given: given, argument: LinesArgument, deadlineMs: deadlineMs)
 		threads gives commandPlan(debugger.DebugCommand.threads, deadlineMs: deadlineMs)
 		green gives greenPlanOf(doc, given: given, deadlineMs: deadlineMs)
 		stop gives CallPlan.debug(DebugAsk.stop, deadlineMs: deadlineMs)
@@ -123,28 +125,29 @@ end 'debugPlanOf'
 // `break` writes one after `if`.
 function breakPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
 	let target = textOf(doc, given: given, name: TargetArgument)
-	if not doc.hasChild(given, key: ConditionArgument) then return commandPlan(debugger.DebugCommand.breakAt(target, condition: Option.none), deadlineMs: deadlineMs)
+	if not doc.hasChild(given, key: ConditionArgument) then return commandPlan(debugger.DebugCommand.breakAt(target, condition: Option.none, owner: debugger.BreakOwner.console), deadlineMs: deadlineMs)
 	return match consumes debugger.parseCondition(textOf(doc, given: given, name: ConditionArgument)) 'condition'
-		some(c) gives commandPlan(debugger.DebugCommand.breakAt(target, condition: Option.some(c)), deadlineMs: deadlineMs)
+		some(c) gives commandPlan(debugger.DebugCommand.breakAt(target, condition: Option.some(c), owner: debugger.BreakOwner.console), deadlineMs: deadlineMs)
 		none gives CallPlan.refused("'{ConditionArgument}' is not {debugger.conditionShapeText()}")
 	end 'condition'
 end 'breakPlanOf'
 
-// tracePlanOf is a debug_trace: `trace` of its count of lines, or of the debugger's default where it names none.
-function tracePlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
-	let count = "{trunc(numberOf(doc, given: given, name: LinesArgument)) as JsonInt}" if doc.hasChild(given, key: LinesArgument) else ""
-	return match consumes debugger.commandOf(debugger.CommandName.trace, argument: count) 'command'
+// numberedPlanOf is a call of a command whose one argument is a number: the command of the number an argument gives, or of none
+// where the call gives none (`trace`'s default count), which the tool's schema has held to what the command takes.
+function numberedPlanOf(name debugger.CommandName, doc JsonDoc, given JsonNodeId, argument String, deadlineMs DurationMs) returns CallPlan
+	let number = "{trunc(numberOf(doc, given: given, name: argument)) as JsonInt}" if doc.hasChild(given, key: argument) else ""
+	return match consumes debugger.commandOf(name, argument: number) 'command'
 		some(command) gives commandPlan(command, deadlineMs: deadlineMs)
-		none gives panic("debug_trace: a count of lines its schema allows was refused")
+		none gives panic("'{debugger.spelling(name)}': a number its tool's schema allows was refused")
 	end 'command'
-end 'tracePlanOf'
+end 'numberedPlanOf'
 
-function hasLineBreak(text String) returns bool
-	return text.contains("\n") or text.contains("\r")
-end 'hasLineBreak'
-
+// commandPlan is a call that sends the client's session a command's line, or the refusal of a command no line carries.
 function commandPlan(command debugger.DebugCommand, deadlineMs DurationMs) returns CallPlan
-	return CallPlan.debug(DebugAsk.command(debugger.commandLine(command)), deadlineMs: deadlineMs)
+	return match consumes debugger.commandLineRefusal(command) 'refusal'
+		some(why) gives CallPlan.refused(why)
+		none gives CallPlan.debug(DebugAsk.command(debugger.commandLine(command)), deadlineMs: deadlineMs)
+	end 'refusal'
 end 'commandPlan'
 
 // stepKinds are the commands debug_step's kind names, the first its default.
@@ -237,8 +240,25 @@ end 'startPlanOf'
 function startPlan(consumes subject DebugSubject, doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
 	var stopTimeoutMs = debugger.defaultStopTimeoutMs as JsonInt
 	if doc.hasChild(given, key: StopTimeoutArgument) then stopTimeoutMs = trunc(round(numberOf(doc, given: given, name: StopTimeoutArgument) * (MillisecondsPerSecond as JsonFloat))) as JsonInt
-	return CallPlan.debug(DebugAsk.start(DebugLaunch.make(subject, run: DebugRun.make(secondsText(stopTimeoutMs), traced: flagOf(doc, given: given, name: TraceArgument), programArguments: listOf(doc, given: given, name: ArgumentsArgument)))), deadlineMs: deadlineMs)
+	return CallPlan.debug(DebugAsk.start(DebugLaunch.make(subject, run: DebugRun.make(secondsText(stopTimeoutMs), traced: flagOf(doc, given: given, name: TraceArgument), additions: additionsOf(doc, given: given), programArguments: listOf(doc, given: given, name: ArgumentsArgument)))), deadlineMs: deadlineMs)
 end 'startPlan'
+
+// additionsOf are the variables a debug_start sets for the program, as `--env=` takes them: those of `env` in the order it
+// writes them, then `maxProcs`, so that it wins over an `env` entry for the same variable.
+function additionsOf(doc JsonDoc, given JsonNodeId) returns StringArray
+	var additions = StringArray.create(0)
+	if doc.hasChild(given, key: EnvironmentArgument) 'env'
+		let object = try doc.getChild(given, key: EnvironmentArgument) otherwise panic("additionsOf: '{EnvironmentArgument}' was just found")
+		for name in doc.get(object).keys 'names'
+			additions.push("{name}={textOf(doc, given: object, name: name)}")
+		end 'names'
+	end 'env'
+	if doc.hasChild(given, key: MaxProcsArgument) 'maxProcs'
+		let count = trunc(numberOf(doc, given: given, name: MaxProcsArgument)) as JsonInt
+		additions.push(debugger.maxProcsAddition(try count as Count otherwise panic("additionsOf: '{MaxProcsArgument}' was checked to be a count the runtime honours")))
+	end 'maxProcs'
+	return additions
+end 'additionsOf'
 
 // secondsText is milliseconds as seconds, the spelling `--stop-timeout=` reads.
 function secondsText(ms JsonInt) returns String
@@ -249,9 +269,9 @@ function secondsText(ms JsonInt) returns String
 end 'secondsText'
 
 // debuggeeBuild is the ordinary build of a program to debug, which writes its debug info, into the scratch directory the debug session
-// keeps.
-function debuggeeBuild(consumes subject Subject, deadlineMs DurationMs) returns ChildPlan
-	return ChildPlan.make(ChildCommand.build, subject: subject, deadlineMs: deadlineMs, output: BuildOutput.debuggee, product: Product.nothing, options: StringArray.create(0), programArguments: StringArray.create(0))
+// keeps, with the debug stream where the session traces.
+function debuggeeBuild(consumes subject Subject, deadlineMs DurationMs, traced bool) returns ChildPlan
+	return ChildPlan.make(ChildCommand.build, subject: subject, deadlineMs: deadlineMs, output: BuildOutput.debuggee(traced), product: Product.nothing, options: StringArray.create(0), programArguments: StringArray.create(0))
 end 'debuggeeBuild'
 
 // OutputLines is the program's output since the session's previous answer, the oldest dropped past OutputCapBytes.

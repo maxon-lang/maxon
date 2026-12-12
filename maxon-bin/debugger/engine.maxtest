@@ -1,0 +1,248 @@
+// CodeHost is a program whose code is main's 16 bytes at address 0, which read as nops and take every write, and whose threads'
+// registers cannot be read: every other operation of a host is one these tests never ask for.
+type CodeHost implements DebugHost
+	static function new() returns CodeHost
+		return CodeHost{}
+	end 'new'
+
+	function readMemory(address Count, count Count) returns Option with ByteArray
+		if plus(address, by: count) > mainCodeBytes then return Option.none
+		var code = ByteArray.create(0)
+		while code.count() < count 'bytes'
+			code.push(nop)
+		end 'bytes'
+		return Option.some(code)
+	end 'readMemory'
+
+	function writeMemory(address Count, bytes ByteArray) returns bool
+		return plus(address, by: bytes.count()) <= mainCodeBytes
+	end 'writeMemory'
+
+	function wait(mutates self, budgetMs Count) returns HostEvent
+		panic("the program was waited on")
+	end 'wait'
+
+	function handOn(mutates self)
+		panic("a fault was handed on")
+	end 'handOn'
+
+	function context(thread Count) returns Option with ByteArray
+		return Option.none
+	end 'context'
+
+	function setProgramCounter(thread Count, address Count) returns bool
+		panic("a thread was moved")
+	end 'setProgramCounter'
+
+	function setTrapFlag(thread Count, armed bool) returns bool
+		panic("a thread's trap flag was set")
+	end 'setTrapFlag'
+
+	function holdThreads(mutates self, spared Option with Count)
+		panic("the threads were held")
+	end 'holdThreads'
+
+	function letHeldGo(mutates self)
+		panic("the held threads were let go")
+	end 'letHeldGo'
+
+	function breakIn() returns bool
+		panic("the program was broken into")
+	end 'breakIn'
+
+	function detach(mutates self) returns bool
+		panic("the program was detached")
+	end 'detach'
+
+	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
+		panic("the program's end was waited for")
+	end 'awaitOwnEnd'
+
+	function terminate(mutates self)
+		panic("the program was ended")
+	end 'terminate'
+
+	function abandon(mutates self)
+		panic("the program was abandoned")
+	end 'abandon'
+
+	function threadList() returns project.CountList
+		panic("the threads were listed")
+	end 'threadList'
+
+	function threadBlockOf(thread Count) returns Option with Count
+		panic("a thread's block was read")
+	end 'threadBlockOf'
+
+	function imageBase() returns Count
+		return 0
+	end 'imageBase'
+
+	function ended() returns bool
+		return false
+	end 'ended'
+
+	function takeOutput(mutates self) returns StringArray
+		return StringArray.create(0)
+	end 'takeOutput'
+
+	function outputFailure() returns Option with String
+		return Option.none
+	end 'outputFailure'
+
+	function traceAnswer(mutates self, count Count) returns Option with DebugReply
+		panic("the debug stream was read")
+	end 'traceAnswer'
+
+	function faultText(code Count) returns String
+		panic("a fault was named")
+	end 'faultText'
+end 'CodeHost'
+
+let mainCodeBytes = 16 as Count
+
+let nop = 0x90 as Byte
+
+// breakpointSession is a session over main, whose locals are limit, the constant 7, and spilled, a Count in a register the
+// host cannot read.
+function breakpointSession() returns DebugSession with CodeHost
+	var w = mainSidecarWriter()
+	w.addFile("main.maxon")
+	w.addLine(0, fileId: 0, line: 1, column: 1, flags: mxdbg.MxdbgLineFlagLineEntry)
+	addOverMain(w, name: "limit", kind: mxdbg.MxdbgLocKind.constant, value: 7, typeId: 0, flags: 0)
+	addOverMain(w, name: "spilled", kind: mxdbg.MxdbgLocKind.register, value: 3, typeId: 0, flags: 0)
+	return DebugSession.make(DebugEngine.make(CodeHost.new(), reader: readSidecar(w), textRva: 0, budgetMs: 1000))
+end 'breakpointSession'
+
+// mainStart is the target of main's first byte, where every breakpoint of these tests stands.
+let mainStart = "*0x0"
+
+// answered is the action of the one answer a command gives.
+function answered(mutates session DebugSession with CodeHost, command DebugCommand) returns String
+	let replies = session.perform(command)
+	if replies.count() != 1 then panic("'{spelling(command.name())}' answered {replies.count()} replies")
+	return match replies.get(0) 'reply'
+		breakpoint(answer) gives "{answer.action} {answer.reason}" if answer.reason != "" else answer.action.clone()
+		stopped or
+		walked or
+		threads or
+		greenThread or
+		locals or
+		value or
+		exited or
+		crashed or
+		timedOut or
+		failed or
+		frameSelected or
+		help or
+		detached or
+		traced gives panic("'{spelling(command.name())}' answered '{eventLine(replies.get(0), sources: SourceFiles.make(StringArray.create(0), root: ""))}'")
+	end 'reply'
+end 'answered'
+
+// expectBreak has an owner break at main's start, under a condition where one is written, and holds it to its answer.
+function expectBreak(mutates session DebugSession with CodeHost, owner BreakOwner, condition String, wanted String)
+	var parsed = Option.none as Option with BreakCondition
+	if condition != "" then parsed = parseCondition(condition)
+	let action = answered(session, command: DebugCommand.breakAt(mainStart.clone(), condition: parsed, owner: owner))
+	if action != wanted then panic("the {owner.name}'s break at main's start if '{condition}' answered '{action}', not '{wanted}'")
+end 'expectBreak'
+
+function expectCleared(mutates session DebugSession with CodeHost, owner BreakOwner)
+	let action = answered(session, command: DebugCommand.clearAt(mainStart.clone(), owner: owner))
+	if action != "cleared" then panic("the {owner.name}'s clear at main's start answered '{action}'")
+end 'expectCleared'
+
+function trapWritten(session DebugSession with CodeHost) returns bool
+	return session.engine.trapAt(0).isSome()
+end 'trapWritten'
+
+// standingText is what stands at main's start for an owner's breakpoint, as a test names it.
+function standingText(session DebugSession with CodeHost, owner BreakOwner) returns String
+	return match session.engine.standingCondition(0, owner: owner) 'standing'
+		absent gives "absent"
+		unconditional gives "unconditional"
+		conditional(text) gives "if {text}"
+	end 'standing'
+end 'standingText'
+
+function expectStanding(session DebugSession with CodeHost, owner BreakOwner, wanted String)
+	let standing = standingText(session, owner: owner)
+	if standing != wanted then panic("the {owner.name}'s breakpoint is {standing}, not {wanted}")
+end 'expectStanding'
+
+// firedText is the breakpoints a thread at main's start stops for, each its owner's name, with `?` after one whose condition
+// could not be read.
+function firedText(session DebugSession with CodeHost) returns String
+	var names = StringArray.create(0)
+	for hold in session.engine.firedAt(session.engine.trapAt(0), t: 1) 'fired'
+		names.push("{hold.owner.name}?" if hold.unreadable else hold.owner.name.clone())
+	end 'fired'
+	return names.joined(separator: ",")
+end 'firedText'
+
+function expectFired(session DebugSession with CodeHost, wanted String)
+	let fired = firedText(session)
+	if fired != wanted then panic("a stop at main's start fires '{fired}', not '{wanted}'")
+end 'expectFired'
+
+test 'a console and an editor breakpoint share one trap, and each owner clears its own'
+	var session = breakpointSession()
+	expectBreak(session, owner: BreakOwner.console, condition: "", wanted: "set")
+	expectBreak(session, owner: BreakOwner.editor, condition: "", wanted: "set")
+	if not trapWritten(session) then panic("main's start holds no trap")
+	expectFired(session, wanted: "console,editor")
+	expectCleared(session, owner: BreakOwner.editor)
+	expectStanding(session, owner: BreakOwner.console, wanted: "unconditional")
+	expectStanding(session, owner: BreakOwner.editor, wanted: "absent")
+	if not trapWritten(session) then panic("an editor's clear lifted the console's trap")
+	expectFired(session, wanted: "console")
+	expectCleared(session, owner: BreakOwner.console)
+	if trapWritten(session) then panic("a trap stands where no breakpoint does")
+end 'a console and an editor breakpoint share one trap, and each owner clears its own'
+
+test 'each owner keeps its own condition, and a trap stops where any breakpoint on it stops'
+	var session = breakpointSession()
+	expectBreak(session, owner: BreakOwner.console, condition: "limit == 8", wanted: "set")
+	expectBreak(session, owner: BreakOwner.editor, condition: "limit == 7", wanted: "set")
+	expectStanding(session, owner: BreakOwner.console, wanted: "if limit == 8")
+	expectStanding(session, owner: BreakOwner.editor, wanted: "if limit == 7")
+	expectFired(session, wanted: "editor")
+	expectBreak(session, owner: BreakOwner.editor, condition: "", wanted: "set")
+	expectStanding(session, owner: BreakOwner.console, wanted: "if limit == 8")
+	expectStanding(session, owner: BreakOwner.editor, wanted: "unconditional")
+	expectCleared(session, owner: BreakOwner.editor)
+	expectFired(session, wanted: "")
+end 'each owner keeps its own condition, and a trap stops where any breakpoint on it stops'
+
+test 'within one owner a differing condition at an offset is refused, and across owners it is not'
+	var session = breakpointSession()
+	expectBreak(session, owner: BreakOwner.console, condition: "limit == 8", wanted: "set")
+	expectBreak(session, owner: BreakOwner.console, condition: "limit == 7", wanted: "refused {sharedConditionReason}")
+	expectBreak(session, owner: BreakOwner.console, condition: "limit == 8", wanted: "set")
+	expectBreak(session, owner: BreakOwner.editor, condition: "limit == 7", wanted: "set")
+	expectBreak(session, owner: BreakOwner.editor, condition: "limit != 7", wanted: "refused {sharedConditionReason}")
+	expectStanding(session, owner: BreakOwner.console, wanted: "if limit == 8")
+	expectStanding(session, owner: BreakOwner.editor, wanted: "if limit == 7")
+	expectBreak(session, owner: BreakOwner.console, condition: "", wanted: "set")
+	expectBreak(session, owner: BreakOwner.console, condition: "limit == 8", wanted: "refused {sharedConditionReason}")
+end 'within one owner a differing condition at an offset is refused, and across owners it is not'
+
+// unreadableStop has an owner break at main's start on spilled, which cannot be read there, holds the trap to the breakpoints
+// that fire, and gives the event of a thread's stop there.
+function unreadableStop(mutates session DebugSession with CodeHost, owner BreakOwner, fired String) returns String
+	expectBreak(session, owner: owner, condition: "spilled == 1", wanted: "set")
+	expectFired(session, wanted: fired)
+	let stop = session.engine.settle(Outcome.stopped(1, reason: StopReason.breakpoint, fault: 0, address: 0))
+	return eventLine(stop, sources: session.engine.sources)
+end 'unreadableStop'
+
+test 'a stop names the breakpoints that fired, and batch says only of the console breakpoint that its condition could not be read'
+	var session = breakpointSession()
+	let editorOnly = unreadableStop(session, owner: BreakOwner.editor, fired: "editor?")
+	if editorOnly.contains("\"condition\"") then panic("a stop for an editor's unreadable condition writes '{editorOnly}'")
+	let both = unreadableStop(session, owner: BreakOwner.console, fired: "editor?,console?")
+	if not both.startsWith("\{\"event\":\"stop\",\"reason\":\"breakpoint\",\"condition\":\"unreadable\",") then panic("a stop for the console's unreadable condition writes '{both}'")
+	let named = session.engine.stopReport().fired.count()
+	if named != 2 then panic("the stop report names {named} breakpoints, not 2")
+end 'a stop names the breakpoints that fired, and batch says only of the console breakpoint that its condition could not be read'

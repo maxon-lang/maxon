@@ -97,22 +97,36 @@ end 'movedSpan'
 export function appendOrigins(mutates origins SpanOrigins, from SpanOrigins, siteBase Count, copySite Count) returns Count
 	let base = origins.count()
 	for o in 0 upto from.count() 'origins'
-		var site = from.get(o).site
-		if site == ownBody 'own'
-			site = copySite
-		end 'own' else 'inlined'
-			site = try siteBase + site otherwise panic("ir: an inline site past memory")
-		end 'inlined'
-		origins.push(SpanOrigin.make(from.get(o).module, site: site))
+		origins.push(SpanOrigin.make(from.get(o).module, site: movedSite(from.get(o).site, siteBase: siteBase, copySite: copySite)))
 	end 'origins'
 	return base
 end 'appendOrigins'
+
+// movedSite is site, ownBody or s + 1 for the site s of a function whose sites were appended to another's, as a site of that
+// other: ownBody as copySite and every other site moved past siteBase.
+export function movedSite(site Count, siteBase Count, copySite Count) returns Count
+	if site == ownBody then return copySite
+	return try siteBase + site otherwise panic("ir: an inline site past memory")
+end 'movedSite'
 
 // spanAt is the span of instruction k of f, or noSpan when f keeps none.
 export function spanAt(f IrFunction, k Count) returns Word
 	if not f.keepsSpans then return noSpan
 	return f.spanAt(k)
 end 'spanAt'
+
+// termSpanAt is the span of the terminator of block b of f, or noSpan when f keeps none.
+export function termSpanAt(f IrFunction, b Count) returns Word
+	if not f.keepsSpans then return noSpan
+	return f.blockAt(b).term.span
+end 'termSpanAt'
+
+// withSpan is t with the span span: that of the terminator t is made in place of, or of what a pass made t for.
+export function withSpan(consumes t Term, span Word) returns Term
+	var spanned = t
+	spanned.span = span
+	return spanned
+end 'withSpan'
 
 // keepSpan puts the span of instruction k of f at the end of out, which a pass lays out beside the instructions it writes
 // again, when f keeps spans.
@@ -136,10 +150,20 @@ export function takeSpans(mutates f IrFunction, laid SpanList)
 	if f.keepsSpans then f.spans = laid.clone()
 end 'takeSpans'
 
+// InlineCopy is where a copy of a callee lands in the debug info of the function it is copied into: the base movedSpan reads
+// the callee's spans by, and the site, s + 1 for the new inline site s, that the callee's own body is.
+export type InlineCopy
+	export var origins as Count
+	export var site as Count
+
+	export static function make(origins Count, site Count) returns InlineCopy
+		return InlineCopy{origins: origins, site: site}
+	end 'make'
+end 'InlineCopy'
+
 // inlineInto records in f that the call at span call is replaced by a copy of callee, and the calls that callee holds copies
-// of, and gives the base movedSpan reads the callee's spans by: the callee's own body is the new site, and its site s + 1 is
-// that site's field plus s + 1, the sites appended after it.
-export function inlineInto(mutates f IrFunction, callee IrFunction, call Word) returns Count
+// of: the callee's own body is the new site, and its site s + 1 is that site's field plus s + 1, the sites appended after it.
+export function inlineInto(mutates f IrFunction, callee IrFunction, call Word) returns InlineCopy
 	let site = table.successor(f.inlineSites)
 	f.debug.push(DebugEntry.site(callee.decl, call: call))
 	let base = appendOrigins(f.origins, from: callee.origins, siteBase: site, copySite: site)
@@ -149,5 +173,5 @@ export function inlineInto(mutates f IrFunction, callee IrFunction, call Word) r
 		end 'site'
 	end 'nested'
 	f.inlineSites = try site + callee.inlineSites otherwise panic("ir: an inline site past memory")
-	return base
+	return InlineCopy.make(base, site: site)
 end 'inlineInto'

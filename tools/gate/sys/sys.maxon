@@ -100,11 +100,8 @@ function ranConfigured(dir String, env EnvMap, name String, args StringArray, in
 	config.deadline = deadline.clone()
 	if input != "" then config.standardInput = InputSource.bytes(input.clone())
 	config.arguments = args.clone()
-	var updated = env.clone()
-	underThisProcess(updated)
-	try underTheseGates(updated)
-	config.environment = Environment.inheritUpdating(updated)
-	if dir != "" then config.workingDirectory = WorkingDirectory.at(try FilePath.from(dir) otherwise throw fail("{dir} is not a path"))
+	config.environment = try childEnvironment(env)
+	config.workingDirectory = try childDirectory(dir)
 	let out = try config.run() otherwise (e) 'unstarted'
 		throw fail("{commandText(name, args: args)}: {e.displayReason()}")
 	end 'unstarted'
@@ -113,6 +110,30 @@ function ranConfigured(dir String, env EnvMap, name String, args StringArray, in
 	end 'cut'
 	return Ran.make("{out.stdout}{out.stderr}", standardOutput: out.stdout.clone(), status: out.status, usage: out.usage.clone())
 end 'ranConfigured'
+
+// spawned starts the program as ran does, with a pipe for each of its standard streams, for a step that talks to it while it
+// runs; the step releases it.
+export function spawned(dir String, env EnvMap, name String, args StringArray) returns StreamingSubprocess throws Failure
+	let environment = try childEnvironment(env)
+	let directory = try childDirectory(dir)
+	return try StreamingSubprocess.spawnWithEnvironment(MxExecutable.name(name.clone()), arguments: args.clone(), workingDirectory: directory, environment: environment) otherwise (e) 'unstarted'
+		throw fail("{commandText(name, args: args)}: {e.displayReason()}")
+	end 'unstarted'
+end 'spawned'
+
+// childEnvironment is the environment of a program the gate starts: the gate's own updated by env.
+function childEnvironment(env EnvMap) returns Environment throws Failure
+	var updated = env.clone()
+	underThisProcess(updated)
+	try underTheseGates(updated)
+	return Environment.inheritUpdating(updated)
+end 'childEnvironment'
+
+// childDirectory is the working directory of a program the gate starts in dir, "" naming the gate's own.
+function childDirectory(dir String) returns WorkingDirectory throws Failure
+	if dir == "" then return WorkingDirectory.inherit
+	return WorkingDirectory.at(try FilePath.from(dir) otherwise throw fail("{dir} is not a path"))
+end 'childDirectory'
 
 // runningGatesVariable lists the executables that run the gate above a program it starts, each by its full path, apart as PATH's
 // directories are: tools/gate.ps1 and tools/gate.sh build no gate it names, since that build would write over an executable that

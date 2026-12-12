@@ -68,7 +68,7 @@ calls' process trees (`204`). Calls across all sessions run concurrently.
 | `lookup_error_code` | what an error code means (`E3014` or `3014`), from the table of the compiler's own codes |
 | `version` | `maxon version` |
 | `breaking_changes` | `maxon breaking-changes --json`: the breaking changes, each with its fix, since the release that last built the project at `path` (or since the release `since` names), answered as `report`; it writes nothing |
-| `debug_start` | opens the client's debug session on an `executable` built without `--no-debug-info`, or on a `path` or `source` it builds first, with the program's `arguments`, a `stopTimeoutSeconds` (`0.001` to `3600`, default `10`) the debugger waits for a resumed program to stop, and `trace` to run a program built with `--debugstream` with its debug stream on |
+| `debug_start` | opens the client's debug session on an `executable` built without `--no-debug-info`, or on a `path` or `source` it builds first, with the program's `arguments`, a `stopTimeoutSeconds` (`0.001` to `3600`, default `10`) the debugger waits for a resumed program to stop, `trace` to run the program with its debug stream on (a `path` or `source` is built with `--debugstream`, and an `executable` must have been), `env` (an object of text) for variables the program starts with besides those the debugger inherits, and `maxProcs` (`1` to `2147483647`) for the processors its runtime runs green threads on |
 | `debug_break` | `break <target>`: `file.maxon:LINE`, a bare `LINE` of the file of `main`, a function's name or `*0x<offset>`; with a `condition` (`<path> <op> <literal>`, such as `i == 3` or `p.on != false`), `break <target> if <condition>`, which stops only at a hit where it holds, or where its value cannot be read |
 | `debug_clear` | `clear <target>` |
 | `debug_continue` | `continue`: runs the program to its next stop or its end |
@@ -109,8 +109,8 @@ Every answer of a debug tool, a refusal included, holds the `tool`, the `state` 
   `debug_stop` is not an error: it answers `ended`, the program's remaining output and the debugger's `exitCode`.
 - Over stdio a session lasts until `debug_stop`, a new `debug_start` or the end of the server. Over HTTP it also ends on `DELETE`
   and when its client expires, which an open debug session does not prevent.
-- At a stop inside a function the build inlined, `debug_locals` answers the locals of the function it was inlined into: the debug info
-  holds none of the inlined function's own (#434).
+- At a stop inside a function the build inlined, `debug_locals` and `debug_eval` read the inlined function's own parameters and
+  locals, which the debug info records at each copy of it; `debug_frame` selects the function it was inlined into to read that one's.
 
 ## Which compiler answers
 

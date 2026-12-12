@@ -159,7 +159,7 @@ export type ProgramThreads
 end 'ProgramThreads'
 
 // programThreads reads the stopped program's threads, none for a sidecar that carries no contract.
-export function programThreads(engine DebugEngine) returns Option with ProgramThreads
+export function programThreads(engine DebugEngine with H) uses H returns Option with ProgramThreads where H implements DebugHost
 	let read = GreenLayout.read(engine.reader)
 	if not read.isSome() then return Option.none
 	let layout = read.unwrap()
@@ -170,16 +170,16 @@ export function programThreads(engine DebugEngine) returns Option with ProgramTh
 end 'programThreads'
 
 // globalAddress is where a global of the runtime is in the program's memory, none where its image holds no such global.
-function globalAddress(engine DebugEngine, name String) returns Option with Count
+function globalAddress(engine DebugEngine with H, name String) uses H returns Option with Count where H implements DebugHost
 	return match consumes engine.reader.globalNamed(name) 'global'
-		some(g) gives Option.some(plus(engine.host.imageBase, by: g.imageOffset))
+		some(g) gives Option.some(plus(engine.host.imageBase(), by: g.imageOffset))
 		none gives Option.none
 	end 'global'
 end 'globalAddress'
 
 // wordAt is the word of the program's memory at an address, 0 where it cannot be read: a list or a pointer that cannot be
 // read ends there.
-function wordAt(engine DebugEngine, address Count) returns Count
+function wordAt(engine DebugEngine with H, address Count) uses H returns Count where H implements DebugHost
 	return match consumes engine.host.readWord(address) 'read'
 		some(value) gives value
 		none gives 0
@@ -188,7 +188,7 @@ end 'wordAt'
 
 // schedulerRecord is the scheduler's record, which the main thread's context names once the program has made its first
 // green thread or behaviour, 0 before.
-function schedulerRecord(engine DebugEngine, layout GreenLayout) returns Count
+function schedulerRecord(engine DebugEngine with H, layout GreenLayout) uses H returns Count where H implements DebugHost
 	return match consumes globalAddress(engine, name: mainContextGlobal) 'context'
 		some(context) gives wordAt(engine, address: plus(context, by: layout.contextScheduler))
 		none gives 0
@@ -197,7 +197,7 @@ end 'schedulerRecord'
 
 // osGreens are the program's OS threads, in the host's order, each with the green thread its context names: the context
 // is in the thread's TEB, in the slot g.tlsOffset holds the offset of.
-function osGreens(engine DebugEngine, layout GreenLayout) returns OsGreens
+function osGreens(engine DebugEngine with H, layout GreenLayout) uses H returns OsGreens where H implements DebugHost
 	let slot = match consumes globalAddress(engine, name: tlsOffsetGlobal) 'slot'
 		some(at) gives wordAt(engine, address: at)
 		none gives 0
@@ -205,11 +205,10 @@ function osGreens(engine DebugEngine, layout GreenLayout) returns OsGreens
 	var os = OsGreens.create(0)
 	for t in engine.host.threadList() 'threads'
 		let block = engine.host.threadBlockOf(t)
+		if not block.isSome() then panic("debugger: the host lists thread {t} and knows no TEB of it")
 		var green = 0 as Count
-		if block != 0 'block'
-			let context = wordAt(engine, address: plus(block, by: plus(tebTlsSlotsOffset, by: slot)))
-			if context != 0 then green = wordAt(engine, address: plus(context, by: layout.contextGreen))
-		end 'block'
+		let context = wordAt(engine, address: plus(block.unwrap(), by: plus(tebTlsSlotsOffset, by: slot)))
+		if context != 0 then green = wordAt(engine, address: plus(context, by: layout.contextGreen))
 		os.push(OsGreen.make(t, green: green))
 	end 'threads'
 	return os
@@ -217,7 +216,7 @@ end 'osGreens'
 
 // liveGreens are the records of the scheduler's list that hold a green thread, newest first, at most one past what
 // `threads` lists: a record that never held one has no id, and a finished one, a free one among them, is dead.
-function liveGreens(engine DebugEngine, layout GreenLayout, scheduler Count) returns GreenRecords
+function liveGreens(engine DebugEngine with H, layout GreenLayout, scheduler Count) uses H returns GreenRecords where H implements DebugHost
 	var greens = GreenRecords.create(0)
 	if scheduler == 0 then return greens
 	var at = wordAt(engine, address: plus(scheduler, by: layout.allGreens))
@@ -236,7 +235,7 @@ end 'liveGreens'
 
 // greenFrames are the frames of a green thread: an OS thread's that runs it, from its registers, or else from its switch
 // record, whose stack pointer stands at the return address of the switch that left the stack; one with no stack has none.
-function greenFrames(engine DebugEngine, threads ProgramThreads, record GreenRecord) returns PhysicalFrames
+function greenFrames(engine DebugEngine with H, threads ProgramThreads, record GreenRecord) uses H returns PhysicalFrames where H implements DebugHost
 	let runner = threads.runner(record.address)
 	if runner.isSome() then return threadFrames(engine, thread: runner.unwrap())
 	if record.stack == 0 or record.sp == 0 then return PhysicalFrames.create(0)
@@ -246,7 +245,7 @@ function greenFrames(engine DebugEngine, threads ProgramThreads, record GreenRec
 end 'greenFrames'
 
 // threadFrames are the frames of an OS thread, from its registers, none where they cannot be read.
-export function threadFrames(engine DebugEngine, thread Count) returns PhysicalFrames
+export function threadFrames(engine DebugEngine with H, thread Count) uses H returns PhysicalFrames where H implements DebugHost
 	return match consumes engine.host.context(thread) 'read'
 		some(c) gives physicalFrames(engine, seed: contextSeed(c))
 		none gives PhysicalFrames.create(0)
@@ -254,7 +253,7 @@ export function threadFrames(engine DebugEngine, thread Count) returns PhysicalF
 end 'threadFrames'
 
 // programFrame is the index of the innermost frame in the program's own code, none where none is.
-export function programFrame(engine DebugEngine, frames PhysicalFrames) returns Option with Count
+export function programFrame(engine DebugEngine with H, frames PhysicalFrames) uses H returns Option with Count where H implements DebugHost
 	for i in 0 upto frames.count() 'frames'
 		let f = engine.reader.functionAt(lookupOffset(frames.get(i), textBase: engine.textBase))
 		if f.isSome() and isAuthored(engine.reader, f: f.unwrap()) then return Option.some(i)
@@ -264,19 +263,19 @@ end 'programFrame'
 
 // placeOf is where a thread stands in the program's own code: its innermost frame there, the innermost inlined body's
 // place in it.
-function placeOf(engine DebugEngine, frames PhysicalFrames) returns Option with ThreadPlace
+function placeOf(engine DebugEngine with H, frames PhysicalFrames) uses H returns Option with ThreadPlace where H implements DebugHost
 	let at = programFrame(engine, frames: frames)
 	if not at.isSome() then return Option.none
 	var one = PhysicalFrames.create(0)
 	one.push((try frames.get(at.unwrap()) otherwise panic("debugger: a program frame past the walk")).clone())
 	let logical = logicalFrames(engine.reader, textBase: engine.textBase, physical: one)
 	let innermost = try logical.get(0) otherwise panic("debugger: a program frame with no logical frame")
-	return Option.some(ThreadPlace.make(innermost.functionName.clone(), file: innermost.file.clone(), line: innermost.line))
+	return Option.some(ThreadPlace.make(innermost.functionName.clone(), file: innermost.file, line: innermost.line))
 end 'placeOf'
 
 // threadsView is `threads`'s answer: every OS thread, each live green thread up to mostListedGreens, newest last, and
 // whether more live.
-export function threadsView(engine DebugEngine, threads ProgramThreads) returns ThreadsView
+export function threadsView(engine DebugEngine with H, threads ProgramThreads) uses H returns ThreadsView where H implements DebugHost
 	var view = ThreadsView.make(threads.scheduler != 0)
 	for t in threads.os 'os'
 		var row = OsThreadRow.make(t.thread, stopped: t.thread == engine.thread, place: placeOf(engine, frames: threadFrames(engine, thread: t.thread)))
@@ -302,7 +301,7 @@ union GreenLookup
 	refused(reason String)
 end 'GreenLookup'
 
-function lookupGreen(engine DebugEngine, id Count) returns GreenLookup
+function lookupGreen(engine DebugEngine with H, id Count) uses H returns GreenLookup where H implements DebugHost
 	let read = programThreads(engine)
 	if not read.isSome() then return GreenLookup.refused(noSchedulerReason.clone())
 	let threads = read.unwrap()
@@ -314,47 +313,94 @@ function lookupGreen(engine DebugEngine, id Count) returns GreenLookup
 end 'lookupGreen'
 
 // walkGreen is `gt-backtrace`'s answer for a green thread: its frames, none with why where it has none.
-export function walkGreen(engine DebugEngine, id Count) returns DebugReply
+export function walkGreen(engine DebugEngine with H, id Count) uses H returns DebugReply where H implements DebugHost
 	return match consumes lookupGreen(engine, id: id) 'lookup'
 		found(threads, record) gives DebugReply.walked(logicalFrames(engine.reader, textBase: engine.textBase, physical: greenFrames(engine, threads: threads, record: record)), green: Option.some(id), reason: "")
 		refused(reason) gives DebugReply.walked(FrameList.create(0), green: Option.some(id), reason: reason)
 	end 'lookup'
 end 'walkGreen'
 
-// FrameFocus is the frame print and locals read values at: a selected green thread's innermost frame in the program's own
-// code, read from that frame's frame pointer, and from the registers only where that frame is the top of an OS thread.
+// FrameFocus is the frame print and locals read values at: the locals it reads, the name a backtrace gives it, and what its
+// values are read with.
 export type FrameFocus
-	export var func as Count
-	export var offset as Count
+	export var scope as LocalScope
+	export var functionName as String
 	export var reading as Reading
 
-	export static function make(func Count, offset Count, consumes reading Reading) returns FrameFocus
-		return FrameFocus{func: func, offset: offset, reading: reading}
+	export static function make(consumes scope LocalScope, consumes functionName String, consumes reading Reading) returns FrameFocus
+		return FrameFocus{scope: scope, functionName: functionName, reading: reading}
 	end 'make'
 end 'FrameFocus'
 
-// greenFocus is a green thread's focus, none for one that is gone or stands in no code of the program's own.
-export function greenFocus(engine DebugEngine, id Count) returns Option with FrameFocus
-	return match consumes lookupGreen(engine, id: id) 'lookup'
-		found(threads, record) gives focusOf(engine, threads: threads, record: record)
-		refused gives Option.none
-	end 'lookup'
-end 'greenFocus'
+// FocusWalk is the walk `frame` numbers and print and locals read in: its physical frames, the registers of its top frame where
+// an OS thread holds them, and the logical frame read where `frame` selected none, none where none is in the program's code.
+export type FocusWalk
+	export var physical as PhysicalFrames
+	export var context as Option with ByteArray
+	export var unselected as Option with Count
 
-function focusOf(engine DebugEngine, threads ProgramThreads, record GreenRecord) returns Option with FrameFocus
-	let frames = greenFrames(engine, threads: threads, record: record)
-	let at = programFrame(engine, frames: frames)
+	static function make(consumes physical PhysicalFrames, consumes context Option with ByteArray, consumes unselected Option with Count) returns FocusWalk
+		return FocusWalk{physical: physical, context: context, unselected: unselected}
+	end 'make'
+
+	static function empty() returns FocusWalk
+		return FocusWalk{physical: PhysicalFrames.create(0), context: Option.none, unselected: Option.none}
+	end 'empty'
+end 'FocusWalk'
+
+// stoppedWalk is the stopped thread's walk, read at its top frame where `frame` selected none.
+export function stoppedWalk(engine DebugEngine with H) uses H returns FocusWalk where H implements DebugHost
+	let context = engine.context()
+	if not context.isSome() then return FocusWalk.empty()
+	let physical = physicalFrames(engine, seed: contextSeed(context.clone().unwrap()))
+	return FocusWalk.make(physical, context: context, unselected: Option.some(0))
+end 'stoppedWalk'
+
+// greenWalk is a green thread's walk, read where `frame` selected none at its innermost frame in the program's own code; one
+// that is gone has none.
+export function greenWalk(engine DebugEngine with H, id Count) uses H returns FocusWalk where H implements DebugHost
+	return match consumes lookupGreen(engine, id: id) 'lookup'
+		found(threads, record) gives walkOf(engine, threads: threads, record: record)
+		refused gives FocusWalk.empty()
+	end 'lookup'
+end 'greenWalk'
+
+function walkOf(engine DebugEngine with H, threads ProgramThreads, record GreenRecord) uses H returns FocusWalk where H implements DebugHost
+	let physical = greenFrames(engine, threads: threads, record: record)
+	let runner = threads.runner(record.address)
+	var context as Option with ByteArray
+	context = Option.none
+	if runner.isSome() then context = engine.host.context(runner.unwrap())
+	let unselected = firstLogical(engine, physical: physical, at: programFrame(engine, frames: physical))
+	return FocusWalk.make(physical, context: context, unselected: unselected)
+end 'walkOf'
+
+// firstLogical is the number of the first logical frame of a walk's physical frame at an index, its innermost inlined body's.
+function firstLogical(engine DebugEngine with H, physical PhysicalFrames, at Option with Count) uses H returns Option with Count where H implements DebugHost
 	if not at.isSome() then return Option.none
-	let frame = (try frames.get(at.unwrap()) otherwise panic("debugger: a program frame past the walk")).clone()
+	let frames = logicalWalk(engine.reader, textBase: engine.textBase, physical: physical)
+	for i in 0 upto frames.count() 'frames'
+		if frames.get(i).physical == at.clone().unwrap() then return Option.some(i)
+	end 'frames'
+	return panic("debugger: a physical frame with no logical frame")
+end 'firstLogical'
+
+// frameFocus is the focus of a walk's logical frame of a number, none past its last. An inlined frame shares its physical
+// frame's reading: the walk's registers at its top frame where an OS thread holds them, and else its frame pointer alone.
+export function frameFocus(engine DebugEngine with H, walk FocusWalk, number Count) uses H returns Option with FrameFocus where H implements DebugHost
+	let frames = logicalWalk(engine.reader, textBase: engine.textBase, physical: walk.physical)
+	if number >= frames.count() then return Option.none
+	let logical = frames.get(number).clone()
+	let frame = (try walk.physical.get(logical.physical) otherwise panic("debugger: a logical frame past the walk")).clone()
 	let offset = lookupOffset(frame, textBase: engine.textBase)
 	let f = engine.reader.functionAt(offset).unwrap()
-	let runner = threads.runner(record.address)
-	if frame.top and runner.isSome() then return Option.some(FrameFocus.make(f, offset: offset, reading: readingOf(engine.host.context(runner.unwrap()))))
-	return Option.some(FrameFocus.make(f, offset: offset, reading: Reading.framed(frame.fp)))
-end 'focusOf'
+	let registers = logical.physical == 0 and frame.top and walk.context.isSome()
+	let reading = readingOf(walk.context.clone()) if registers else Reading.framed(frame.fp)
+	return Option.some(FrameFocus.make(LocalScope.make(f, offset: offset, site: logical.site.clone()), functionName: logical.frame.functionName.clone(), reading: reading))
+end 'frameFocus'
 
 // selectionOf is `gt <id>`'s answer: selected, or refused where no live green thread has the id.
-export function selectionOf(engine DebugEngine, id Count) returns GreenAnswer
+export function selectionOf(engine DebugEngine with H, id Count) uses H returns GreenAnswer where H implements DebugHost
 	return match consumes lookupGreen(engine, id: id) 'lookup'
 		found gives GreenAnswer.make(GreenAction.select, id: Option.some(id), result: selectedResult, reason: "")
 		refused(reason) gives GreenAnswer.make(GreenAction.select, id: Option.some(id), result: refusedAction, reason: reason)
@@ -364,7 +410,7 @@ end 'selectionOf'
 // changeHold holds or lets go a green thread, a debugger's write into its record and the scheduler's count, while every
 // thread of the program is stopped: one an OS thread runs cannot be held, since execute checks the hold only before it runs
 // a green thread, and a second hold of a held one counts once.
-export function changeHold(engine DebugEngine, id Count, holding bool) returns GreenAnswer
+export function changeHold(engine DebugEngine with H, id Count, holding bool) uses H returns GreenAnswer where H implements DebugHost
 	let action = GreenAction.park if holding else GreenAction.resume
 	let done = heldResult if holding else releasedResult
 	return match consumes lookupGreen(engine, id: id) 'lookup'
@@ -373,7 +419,7 @@ export function changeHold(engine DebugEngine, id Count, holding bool) returns G
 	end 'lookup'
 end 'changeHold'
 
-function holdAnswer(engine DebugEngine, threads ProgramThreads, record GreenRecord, action GreenAction, done String) returns GreenAnswer
+function holdAnswer(engine DebugEngine with H, threads ProgramThreads, record GreenRecord, action GreenAction, done String) uses H returns GreenAnswer where H implements DebugHost
 	let layout = threads.layout.clone()
 	let holding = action == GreenAction.park
 	let isHeld = record.hold == layout.held
@@ -393,7 +439,7 @@ end 'holdAnswer'
 
 // liftEveryHold lets go every green thread a debugger holds, by the scheduler's list, and sets the count to 0, before the
 // session lets the program go.
-export function liftEveryHold(engine DebugEngine)
+export function liftEveryHold(engine DebugEngine with H) uses H where H implements DebugHost
 	let read = programThreads(engine)
 	if not read.isSome() then return
 	let threads = read.unwrap()
@@ -407,7 +453,7 @@ export function liftEveryHold(engine DebugEngine)
 	_ = writeWord(engine, address: plus(threads.scheduler, by: layout.holds), value: 0)
 end 'liftEveryHold'
 
-function writeWord(engine DebugEngine, address Count, value Count) returns bool
+function writeWord(engine DebugEngine with H, address Count, value Count) uses H returns bool where H implements DebugHost
 	var bytes = ByteArray.create(0)
 	for i in 0 upto wordBytes 'zero'
 		bytes.push(0)

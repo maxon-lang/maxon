@@ -153,7 +153,7 @@ end 'a condition holds, fails, or is unreadable where its local holds no value'
 // shownAt is how print of a path shows its value at the start of main, the value's name, display and why it is unavailable,
 // or none where the path names nothing.
 function shownAt(reader mxdbg.MxdbgReader, path String) returns Option with String
-	let shown = renderPath(NoMemory.new(), reader: reader, f: 0, offset: 0, reading: readingOf(Option.none), path: path)
+	let shown = renderPath(NoMemory.new(), reader: reader, scope: LocalScope.make(0, offset: 0, site: Option.none), reading: readingOf(Option.none), path: path)
 	if not shown.isSome() then return Option.none
 	let tree = shown.unwrap()
 	let node = tree.nodeAt(try tree.roots.get(0) otherwise panic("a path shown as no value"))
@@ -176,3 +176,20 @@ test 'print of a path names the payload of a case and refuses what names nothing
 		if got != want then panic("{path} shows {got}, not {want}")
 	end 'shown'
 end 'print of a path names the payload of a case and refuses what names nothing'
+
+test 'a break argument splits at its last if, as a condition holds none and a path may'
+	let split = splitCondition("C:/a dir if here/main.maxon:5 if i == 1")
+	if split.target != "C:/a dir if here/main.maxon:5" then panic("the target is '{split.target}'")
+	if split.condition.clone().unwrap() != "i == 1" then panic("the condition is '{split.condition.clone().unwrap()}'")
+	let plain = splitCondition("main.maxon:5")
+	if plain.target != "main.maxon:5" or plain.condition.isSome() then panic("a target with no if is split")
+end 'a break argument splits at its last if, as a condition holds none and a path may'
+
+test 'a command line refuses a line break, and a target holding if with no condition'
+	let target = "C:/a dir if here/main.maxon:5"
+	if not commandLineRefusal(DebugCommand.breakAt(target.clone(), condition: Option.none, owner: BreakOwner.console)).isSome() then panic("a target holding if with no condition is carried")
+	if commandLineRefusal(DebugCommand.breakAt(target.clone(), condition: parseCondition("i == 1"), owner: BreakOwner.console)).isSome() then panic("a target holding if with a condition is refused")
+	if commandLineRefusal(DebugCommand.breakAt("main.maxon:5", condition: Option.none, owner: BreakOwner.console)).isSome() then panic("a plain target is refused")
+	if not commandLineRefusal(DebugCommand.printPath("total\rcontinue")).isSome() then panic("an expression holding a carriage return is carried")
+	if not commandLineRefusal(DebugCommand.clearAt("main.maxon:5\ncontinue", owner: BreakOwner.console)).isSome() then panic("a target holding a line break is carried")
+end 'a command line refuses a line break, and a target holding if with no condition'

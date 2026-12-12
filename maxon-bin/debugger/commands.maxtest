@@ -25,7 +25,8 @@ function sampleArgument(shape ArgumentShape) returns String
 		path gives "x"
 		lineCount gives "5"
 		optionalThread or
-		thread gives "2"
+		thread or
+		frameNumber gives "2"
 	end 'shape'
 end 'sampleArgument'
 
@@ -58,6 +59,37 @@ test 'break takes a condition after if, which its line writes back'
 	if commandLine(parsed) != "break loop.maxon:4 if i == 0x10" then panic("a conditioned break writes '{commandLine(parsed)}'")
 	if commandLine(parsedCommand("break main")) != "break main" then panic("a break with no condition writes '{commandLine(parsedCommand("break main"))}'")
 end 'break takes a condition after if, which its line writes back'
+
+// Only DAP builds an editor's breakpoint, so every breakpoint a command line names is the console's.
+test 'a command line breaks and clears for the console'
+	for line in ["break main", "b main if i == 3", "clear main"] 'lines'
+		let owner = match parsedCommand(line) 'parsed'
+			breakAt(_, _, owner) gives owner
+			clearAt(_, owner) gives owner
+			run or
+			resume or
+			stepInto or
+			stepOver or
+			finish or
+			runUntil or
+			backtrace or
+			frame or
+			printPath or
+			locals or
+			threads or
+			greenBacktrace or
+			greenSelect or
+			greenPark or
+			greenResume or
+			pause or
+			detach or
+			trace or
+			help or
+			quit gives panic("'{line}' parses as no breakpoint command")
+		end 'parsed'
+		if owner != BreakOwner.console then panic("'{line}' is the {owner.name}'s")
+	end 'lines'
+end 'a command line breaks and clears for the console'
 
 test 'a break whose condition writes none is refused with the shape a condition takes'
 	for line in ["break main if", "break main if i", "break main if i ==", "break main if i =~ 3", "break main if i == 3 4", "break main if i == three"] 'lines'
@@ -101,8 +133,8 @@ end 'the green-thread commands take an id, which gt and gt-backtrace may leave o
 
 test 'eventLine writes a JSON object for every reply'
 	var replies = DebugReplies.create(0)
-	replies.push(DebugReply.breakpoint(BreakAnswer.make("set", functionName: "main", file: "a.maxon", line: 3, offsets: project.CountList.create(0))))
-	replies.push(DebugReply.stopped(StopReport.make(StopReason.breakpoint, fault: "", functionName: "main", file: "a.maxon", line: 3, column: 1, offset: 0, machine: 0, source: SourceLines.create(0), frames: FrameList.create(0))))
+	replies.push(DebugReply.breakpoint(BreakAnswer.make("set", functionName: "main", file: 0, line: 3, offsets: project.CountList.create(0))))
+	replies.push(DebugReply.stopped(StopReport.make(StopReason.breakpoint, fault: "", functionName: "main", file: 0, line: 3, column: 1, offset: 0, machine: 0, source: SourceLines.create(0), frames: FrameList.create(0))))
 	replies.push(DebugReply.walked(FrameList.create(0), green: Option.none, reason: ""))
 	replies.push(DebugReply.walked(FrameList.create(0), green: Option.some(2), reason: "not-walkable"))
 	replies.push(DebugReply.greenThread(clearedSelection()))
@@ -119,10 +151,10 @@ test 'eventLine writes a JSON object for every reply'
 	replies.push(DebugReply.detached)
 	replies.push(DebugReply.traced(["[+0000.001] log hello"], dropped: 0))
 	for i in 0 upto replies.count() 'replies'
-		let line = eventLine(replies.get(i))
+		let line = eventLine(replies.get(i), sources: testSources())
 		if not line.startsWith("\{\"event\":\"") or not line.endsWith("\}") then panic("reply {i} writes '{line}', not an event object")
 	end 'replies'
-	if not eventLine(DebugReply.help(helpLines())).startsWith("\{\"event\":\"help\",\"commands\":[\"break, b\",") then panic("help writes '{eventLine(DebugReply.help(helpLines()))}'")
+	if not eventLine(DebugReply.help(helpLines()), sources: testSources()).startsWith("\{\"event\":\"help\",\"commands\":[\"break, b\",") then panic("help writes '{eventLine(DebugReply.help(helpLines()), sources: testSources())}'")
 	if readyLine(ProgramState.parked) != "\{\"event\":\"ready\",\"state\":\"parked\"\}" then panic("a parked program's ready line is '{readyLine(ProgramState.parked)}'")
 end 'eventLine writes a JSON object for every reply'
 
@@ -151,10 +183,10 @@ end 'lineIn'
 
 // stopLine is the event line of a stop of a reason, outside the program's code or at a condition that could not be read.
 function stopLine(reason StopReason, outsideProgram bool, conditionUnreadable bool) returns String
-	var stop = StopReport.make(reason, fault: "", functionName: "main", file: "a.maxon", line: 3, column: 1, offset: 0, machine: 7, source: SourceLines.create(0), frames: FrameList.create(0))
+	var stop = StopReport.make(reason, fault: "", functionName: "main", file: 0, line: 3, column: 1, offset: 0, machine: 7, source: SourceLines.create(0), frames: FrameList.create(0))
 	stop.outsideProgram = outsideProgram
-	stop.conditionUnreadable = conditionUnreadable
-	return eventLine(DebugReply.stopped(stop))
+	if conditionUnreadable then stop.fired.push(FiredHold.make(BreakOwner.console, unreadable: true))
+	return eventLine(DebugReply.stopped(stop), sources: testSources())
 end 'stopLine'
 
 test 'trace takes a count of lines up to the bound of the store, and its event holds them and the dropped count'
@@ -170,30 +202,75 @@ test 'trace takes a count of lines up to the bound of the store, and its event h
 		if not refused then panic("'trace {count}' is not refused for its count")
 	end 'counts'
 	if not shapeText(argumentShape(CommandName.trace)).endsWith("1 to {traceLinesKept}") then panic("trace's shape does not name the store's bound")
-	let line = eventLine(DebugReply.traced(["[+0000.001] log a", "[+0000.002] log \"b\""], dropped: 4))
+	let line = eventLine(DebugReply.traced(["[+0000.001] log a", "[+0000.002] log \"b\""], dropped: 4), sources: testSources())
 	if line != "\{\"event\":\"trace\",\"lines\":[\"[+0000.001] log a\",\"[+0000.002] log \\\"b\\\"\"],\"dropped\":4\}" then panic("trace writes '{line}'")
 end 'trace takes a count of lines up to the bound of the store, and its event holds them and the dropped count'
 
 test 'a pause outside the program names where it stopped, and detach answers an event'
 	let line = stopLine(StopReason.pause, outsideProgram: true, conditionUnreadable: false)
 	if not line.startsWith("\{\"event\":\"stop\",\"reason\":\"pause\",\"location\":\"paused-in-no-program-code\",") then panic("a pause outside the program writes '{line}'")
-	if eventLine(DebugReply.detached) != "\{\"event\":\"detached\"\}" then panic("detach writes '{eventLine(DebugReply.detached)}'")
+	if eventLine(DebugReply.detached, sources: testSources()) != "\{\"event\":\"detached\"\}" then panic("detach writes '{eventLine(DebugReply.detached, sources: testSources())}'")
 	if readyLine(ProgramState.detached) != "\{\"event\":\"ready\",\"state\":\"detached\"\}" then panic("a detached program's ready line is '{readyLine(ProgramState.detached)}'")
 end 'a pause outside the program names where it stopped, and detach answers an event'
 
 test 'a conditioned breakpoint names its condition, and a stop where it could not be read says so'
-	var answer = BreakAnswer.make("set", functionName: "main", file: "a.maxon", line: 3, offsets: project.CountList.create(0))
+	var answer = BreakAnswer.make("set", functionName: "main", file: 0, line: 3, offsets: project.CountList.create(0))
 	answer.condition = "i == 3"
-	let set = eventLine(DebugReply.breakpoint(answer))
+	let set = eventLine(DebugReply.breakpoint(answer), sources: testSources())
 	if not set.endsWith(",\"condition\":\"i == 3\"\}") then panic("a conditioned breakpoint writes '{set}'")
 	let line = stopLine(StopReason.breakpoint, outsideProgram: false, conditionUnreadable: true)
 	if not line.startsWith("\{\"event\":\"stop\",\"reason\":\"breakpoint\",\"condition\":\"unreadable\",") then panic("a stop at an unreadable condition writes '{line}'")
 end 'a conditioned breakpoint names its condition, and a stop where it could not be read says so'
 
-test 'a debug session runs on x64 Windows alone'
-	if sessionRefusal(ast.Target.windowsX64()).isSome() then panic("x64-windows is refused")
-	let linux = sessionRefusal(ast.Target.linuxX64())
-	if not linux.isSome() or linux.unwrap() != "debug: a debug session runs on x64-windows only, and this compiler runs on x64-linux" then panic("x64-linux is not refused by name")
-	let mac = sessionRefusal(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos))
-	if not mac.isSome() or not mac.unwrap().endsWith("runs on arm64-macos") then panic("arm64-macos is not refused by name")
-end 'a debug session runs on x64 Windows alone'
+test 'hostChoice serves x64 Windows and refuses every other architecture on every system by name'
+	for arch in ast.TargetArch.allCases 'arches'
+		for system in ast.TargetSystem.allCases 'systems'
+			let target = ast.Target.make(arch, system: system)
+			let refusal = hostRefusal(target)
+			if target.name() == "x64-windows" 'served'
+				if refusal.isSome() then panic("x64-windows is refused: {refusal.unwrap()}")
+			end 'served' else 'refused'
+				let expected = "debug: a debug session runs on x64-windows only, and this compiler runs on {target.name()}"
+				if not refusal.isSome() then panic("{target.name()} is served")
+				let reason = refusal.unwrap()
+				if reason != expected then panic("{target.name()} is refused with '{reason}'")
+			end 'refused'
+		end 'systems'
+	end 'arches'
+end 'hostChoice serves x64 Windows and refuses every other architecture on every system by name'
+
+function hostRefusal(target ast.Target) returns Option with String
+	return match consumes hostChoice(target) 'choice'
+		served(_) gives Option.none
+		refused(reason) gives Option.some(reason)
+	end 'choice'
+end 'hostRefusal'
+
+test 'a number is decimal digits or 0x and hexadecimal digits, and nothing else'
+	if parseNumber("42").unwrap() != 42 then panic("42 is not forty-two")
+	if parseNumber("0x2a").unwrap() != 42 then panic("0x2a is not forty-two")
+	if parseNumber("0x2A").unwrap() != 42 then panic("0x2A is not forty-two")
+	if parseNumber("18446744073709551615").unwrap() != u64.max then panic("u64.max is not read")
+	if parseDecimal("007").unwrap() != 7 then panic("007 is not seven")
+	for spelling in ["", "-0", "-1", "+1", "1 ", " 1", "1_0", "4x", "0x", "0xg", "18446744073709551616"] 'refused'
+		if parseNumber(spelling).isSome() then panic("'{spelling}' is a number")
+	end 'refused'
+	for spelling in ["", "0x10", "0x", "-0", "1.5"] 'notDecimal'
+		if parseDecimal(spelling).isSome() then panic("'{spelling}' is a decimal number")
+	end 'notDecimal'
+end 'a number is decimal digits or 0x and hexadecimal digits, and nothing else'
+
+test 'every command that moves the program needs it halted or stopped, so a motion is refused while one is pending'
+	for name in [CommandName.run, CommandName.resume] 'starts'
+		if requirement(name) != Requirement.halted then panic("'{spelling(name)}' does not need the program parked or stopped")
+	end 'starts'
+	for name in [CommandName.stepInto, CommandName.stepOver, CommandName.finish, CommandName.runUntil] 'moves'
+		if requirement(name) != Requirement.stopped then panic("'{spelling(name)}' does not need the program stopped")
+	end 'moves'
+	if requirement(CommandName.pause) != Requirement.running then panic("'pause' does not need the program running")
+end 'every command that moves the program needs it halted or stopped, so a motion is refused while one is pending'
+
+// testSources are the files of the replies these tests make: a.maxon alone.
+function testSources() returns SourceFiles
+	return SourceFiles.make(["a.maxon"], root: "a.maxon")
+end 'testSources'

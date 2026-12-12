@@ -90,10 +90,11 @@ end 'BreakCondition'
 let ifWord = " if "
 
 // splitCondition is a break argument's target and the text of its condition, the argument itself and none where it has no
-// `if`. A trailing `if` with nothing after it is a condition that writes nothing, which parseCondition refuses.
+// `if`. The split is at the last `if`, as a condition never holds one and a target's path may. A trailing `if` with nothing
+// after it is a condition that writes nothing, which parseCondition refuses.
 function splitCondition(argument String) returns BreakArgument
 	let padded = "{argument} "
-	let at = try padded.findFirst(ifWord) otherwise return BreakArgument.make(argument.clone(), condition: Option.none)
+	let at = try padded.findLast(ifWord) otherwise return BreakArgument.make(argument.clone(), condition: Option.none)
 	let start = at.bytePos() as Count
 	let target = table.blankTrimmed(padded.sliceBytes(0, endPos: start), fromStart: true, fromEnd: true).clone()
 	let condition = table.blankTrimmed(padded.sliceBytes(try start + ifWord.byteLength() otherwise panic("debugger: an `if` past the end of its argument"), endPos: padded.byteLength()), fromStart: true, fromEnd: true).clone()
@@ -362,18 +363,17 @@ function textOrder(bytes ByteArray, length Count, literal ByteArray) returns Ord
 	return orderOf(length, literal: literal.count(), signed: false)
 end 'textOrder'
 
-// ArmedCondition is a condition as one offset of its breakpoint judges it: the function there, the path resolved in it, the
+// ArmedCondition is a condition as one offset of its breakpoint judges it: the locals there, the path resolved in it, the
 // comparison and the literal as its leaf's operand.
 export type ArmedCondition
 	var text as String
-	var f as Count
-	var offset as Count
+	var scope as LocalScope
 	var path as ResolvedPath
 	var comparison as Comparison
 	var operand as Operand
 
-	static function make(consumes text String, f Count, offset Count, consumes path ResolvedPath, comparison Comparison, consumes operand Operand) returns ArmedCondition
-		return ArmedCondition{text: text, f: f, offset: offset, path: path, comparison: comparison, operand: operand}
+	static function make(consumes text String, consumes scope LocalScope, consumes path ResolvedPath, comparison Comparison, consumes operand Operand) returns ArmedCondition
+		return ArmedCondition{text: text, scope: scope, path: path, comparison: comparison, operand: operand}
 	end 'make'
 end 'ArmedCondition'
 
@@ -386,10 +386,11 @@ export union ConditionArming
 end 'ConditionArming'
 
 // armCondition is the condition of a breakpoint at an offset of the function f, from the sidecar's types and no frame: its path
-// must name a local of f and fields from it, end at a value a condition compares, and its literal must fit that value.
+// must name a local that the innermost body at the offset declares and fields from it, end at a value a condition compares, and its literal must fit that value.
 export function armCondition(reader mxdbg.MxdbgReader, f Count, offset Count, condition BreakCondition) returns ConditionArming
+	let scope = LocalScope.make(f, offset: offset, site: reader.siteAt(offset))
 	var path as ResolvedPath
-	match consumes resolvePath(reader, f: f, offset: offset, path: condition.path) 'path'
+	match consumes resolvePath(reader, scope: scope, path: condition.path) 'path'
 		resolved(found) then path = found
 		unresolved(part) then return ConditionArming.refused(unsupportedAction.clone(), reason: (noSuchLocalReason if part == 0 else noSuchFieldReason).clone())
 	end 'path'
@@ -403,7 +404,7 @@ export function armCondition(reader mxdbg.MxdbgReader, f Count, offset Count, co
 	let leaf = leafOf(reader, typeId: path.leaf)
 	if not leaf.isSome() then return ConditionArming.refused(unsupportedAction.clone(), reason: notComparableReason.clone())
 	return match consumes operandOf(leaf.unwrap(), literal: condition.literal, comparison: condition.comparison) 'fit'
-		fits(operand) gives ConditionArming.armed(ArmedCondition.make(condition.text(), f: f, offset: offset, path: path, comparison: condition.comparison, operand: operand))
+		fits(operand) gives ConditionArming.armed(ArmedCondition.make(condition.text(), scope: scope, path: path, comparison: condition.comparison, operand: operand))
 		invalid(reason) gives ConditionArming.refused(invalidAction.clone(), reason: reason)
 	end 'fit'
 end 'armCondition'
@@ -418,7 +419,7 @@ end 'ConditionVerdict'
 // conditionVerdict judges a condition at a hit of its offset, from the stopped thread's registers and the program's memory:
 // unreadable where the path's value cannot be read there (a local not live, a word that cannot be read).
 export function conditionVerdict(host M, reader mxdbg.MxdbgReader, reading Reading, armed ArmedCondition) uses M returns ConditionVerdict where M implements ProgramMemory
-	let place = pathPlace(host, reader: reader, f: armed.f, offset: armed.offset, reading: reading, path: armed.path)
+	let place = pathPlace(host, reader: reader, scope: armed.scope, reading: reading, path: armed.path)
 	if not place.isSome() then return ConditionVerdict.unreadable
 	let order = valueOrder(host, reader: reader, place: place.unwrap(), operand: armed.operand)
 	if not order.isSome() then return ConditionVerdict.unreadable

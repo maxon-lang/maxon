@@ -40,7 +40,7 @@ Counts per issue: #414: 1, #415: 5, #419: 8, #407's ruling: 5.
 
 Forms the server answers another way:
 
-- `standard`: the roster is the nine tools of the ruling, `breaking_changes` and the thirteen `debug_*` tools, and the protocol revision is `2025-11-25` for any version asked;
+- `standard`: the roster is the nine tools of the ruling, `breaking_changes` and the fourteen `debug_*` tools, and the protocol revision is `2025-11-25` for any version asked;
   `info` is `version`; a refused argument is an error answer that names it (not a protocol error), and a tool that is not
   served is protocol error `-32602`.
 - `spec-test-incomplete-results-answers-error` (`run-spec-test-lists-a-harness-error-raised-outside-every-case`): a run that ends
@@ -94,10 +94,11 @@ wait outlasts the case (`holdSession`):
   first, so a pause stops it where it stands, wherever that is.
 - `debug-trace-answers-the-debug-stream` has no old counterpart: the old cases did not ask `debug_trace`. It holds the count
   of lines `debug_trace` is given, the refusal of a count past the debugger's bound by the argument's name, the refusal
-  `not-traced` of a session started without `trace`, and the refusal of a traced start of a program built without
-  `--debugstream` before its launch, which on a host that runs no session is the host's refusal.
+  `not-traced` of a session started without `trace`, the refusal of a traced start of a program built without
+  `--debugstream` before its launch, which on a host that runs no session is the host's refusal, and a traced start of a
+  `path`, which the server builds with `--debugstream` itself and `debug_trace` then answers from.
 - `debug-threads-and-debug-gt-act-on-green-threads` has no old counterpart: the old cases did not ask `debug_threads` or
-  `debug_gt`. The program runs on one processor (`MAXON_MAX_PROCS=1` in the server's environment), so at main's print its two
+  `debug_gt`. The program runs on one processor (`debug_start`'s `maxProcs: 1`), so at main's print its two
   coroutines wait in their sleeps; the case tells them apart by their backtraces, not by their ids. A held coroutine never runs,
   so its line coming after the stop that the other one's end lets main reach is deterministic. Its second test holds a program
   that starts no scheduler to `scheduler:false` and the refusal `no-scheduler`.

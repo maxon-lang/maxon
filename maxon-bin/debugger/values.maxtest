@@ -7,10 +7,6 @@ type NoMemory implements ProgramMemory
 	function readMemory(address Count, count Count) returns Option with ByteArray
 		panic("the value was read from the program's memory at {address}, {count} bytes")
 	end 'readMemory'
-
-	function readWord(address Count) returns Option with Count
-		panic("the value was read from the program's word at {address}")
-	end 'readWord'
 end 'NoMemory'
 
 // foldedSidecar is the sidecar of main, whose locals are limit, the constant 7, big, a constant past a figure, and tile, a
@@ -73,14 +69,14 @@ function readSidecar(mutates w mxdbg.MxdbgWriter) returns mxdbg.MxdbgReader
 	end 'parsed'
 end 'readSidecar'
 
-// addOverMain adds a local that holds over the whole of main, whose figure is value.
-function addOverMain(mutates w mxdbg.MxdbgWriter, name String, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgIndex, typeId mxdbg.MxdbgIndex, flags mxdbg.MxdbgIndex)
-	w.addLocal(name, locKind: kind, locValue: try value as mxdbg.MxdbgRecordFigure otherwise panic("a figure past 32 bits"), typeId: typeId, scopeStart: 0, scopeEnd: 16, flags: flags, site: mxdbg.MxdbgNoInlineSite)
+// addOverMain adds a local that holds over the whole of main, whose figure is value, declared by the body of site.
+function addOverMain(mutates w mxdbg.MxdbgWriter, name String, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgIndex, typeId mxdbg.MxdbgIndex, flags mxdbg.MxdbgIndex, site mxdbg.MxdbgIndex = mxdbg.MxdbgNoInlineSite)
+	w.addLocal(name, locKind: kind, locValue: try value as mxdbg.MxdbgRecordFigure otherwise panic("a figure past 32 bits"), typeId: typeId, scopeStart: 0, scopeEnd: 16, flags: flags, site: site)
 end 'addOverMain'
 
 // renderedNamed is the display of the local of the name at the start of main.
 function renderedNamed(mutates tree ValueTree, reader mxdbg.MxdbgReader, name String) returns Count
-	return renderLocal(tree, host: NoMemory.new(), reader: reader, f: 0, offset: 0, reading: Reading.make(ByteArray.create(0), fp: 0), name: name)
+	return renderLocal(tree, host: NoMemory.new(), reader: reader, scope: LocalScope.make(0, offset: 0, site: Option.none), reading: Reading.make(ByteArray.create(0), fp: 0), name: name)
 end 'renderedNamed'
 
 test 'a constant local is its figure, or the constant words it names, read from no memory'
@@ -100,3 +96,38 @@ test 'a folded aggregate local is its box in the constant words, read from no me
 	let side = tree.nodeAt(tile).children.get(0)
 	if tree.nodeAt(side).display != "3" then panic("tile's payload shows '{tree.nodeAt(side).display}' ({tree.nodeAt(side).unavailable})")
 end 'a folded aggregate local is its box in the constant words, read from no memory'
+
+// inlinedSidecar is the sidecar of main with a copy of scaled at inline site 0 over the whole of it: main's own k, 7, and
+// the copy's k and twice, 3 and 6.
+function inlinedSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	w.addInlineSite("scaled", parent: mxdbg.MxdbgNoInlineSite, callFileId: mxdbg.MxdbgNoSourceFile, callLine: 0, callColumn: 0, origin: mxdbg.MxdbgOrigin.authored)
+	addOverMain(w, name: "k", kind: mxdbg.MxdbgLocKind.constant, value: 7, typeId: 0, flags: 0)
+	addOverMain(w, name: "k", kind: mxdbg.MxdbgLocKind.constant, value: 3, typeId: 0, flags: 0, site: copiedSite)
+	addOverMain(w, name: "twice", kind: mxdbg.MxdbgLocKind.constant, value: 6, typeId: 0, flags: 0, site: copiedSite)
+	return readSidecar(w)
+end 'inlinedSidecar'
+
+let copiedSite = 0 as mxdbg.MxdbgIndex
+
+// shownLocals is each local renderLocals shows in scope at the start of main, as `name=display`.
+function shownLocals(reader mxdbg.MxdbgReader, scope LocalScope) returns String
+	let tree = renderLocals(NoMemory.new(), reader: reader, scope: scope, reading: Reading.make(ByteArray.create(0), fp: 0))
+	var shown = StringArray.create(0)
+	for root in tree.roots 'roots'
+		shown.push("{tree.nodeAt(root).name}={tree.nodeAt(root).display}")
+	end 'roots'
+	return shown.joined(separator: " ")
+end 'shownLocals'
+
+// A frame reads the locals its own body declares: the function's own reads none of an inlined copy's, and the copy's reads
+// its own k in place of the function's.
+test 'a frame reads the locals of its own body, an inlined copy its own'
+	let reader = inlinedSidecar()
+	let own = LocalScope.make(0, offset: 0, site: Option.none)
+	let copy = LocalScope.make(0, offset: 0, site: Option.some(copiedSite as Count))
+	if shownLocals(reader, scope: own) != "k=7" then panic("main's own body shows {shownLocals(reader, scope: own)}")
+	if shownLocals(reader, scope: copy) != "k=3 twice=6" then panic("the copy of scaled shows {shownLocals(reader, scope: copy)}")
+	if hasLocal(reader, scope: own, name: "twice") then panic("main's own body has the copy's twice")
+	if not hasLocal(reader, scope: copy, name: "twice") then panic("the copy of scaled has no twice")
+end 'a frame reads the locals of its own body, an inlined copy its own'

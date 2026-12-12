@@ -1,0 +1,71 @@
+function assignRefusal(spelling String) returns Option with String
+	var launch = ProgramLaunch.make("program.exe", arguments: StringArray.create(0))
+	return launch.assign(spelling)
+end 'assignRefusal'
+
+function expectRefused(spelling String, reason String)
+	let refusal = assignRefusal(spelling)
+	if not refusal.isSome() then panic("launch test: '{spelling}' is taken when it should be refused")
+	let said = refusal.unwrap()
+	if said != reason then panic("launch test: '{spelling}' is refused with\n{said}\nwhen it should be with\n{reason}")
+end 'expectRefused'
+
+function overrides(environment Environment) returns EnvMap
+	return match environment 'which'
+		inherit gives panic("launch test: the environment inherits unchanged")
+		inheritUpdating(map) gives map.clone()
+		custom(map) gives panic("launch test: the environment is custom")
+	end 'which'
+end 'overrides'
+
+test 'a variable is the text before the first equals sign and the value everything after it'
+	var launch = ProgramLaunch.make("program.exe", arguments: StringArray.create(0))
+	if launch.assign("NAME=a=b").isSome() then panic("launch test: NAME=a=b is refused")
+	if launch.assign("EMPTY=").isSome() then panic("launch test: EMPTY= is refused")
+	if launch.additions.count() != 2 then panic("launch test: {launch.additions.count()} variables are held, not 2")
+	if launch.additions.get(0).name != "NAME" or launch.additions.get(0).value != "a=b" then panic("launch test: the first variable is {launch.additions.get(0).name}={launch.additions.get(0).value}")
+	if launch.additions.get(1).name != "EMPTY" or launch.additions.get(1).value != "" then panic("launch test: the second variable is {launch.additions.get(1).name}={launch.additions.get(1).value}")
+end 'a variable is the text before the first equals sign and the value everything after it'
+
+test 'a variable with no name or no equals sign is refused by name'
+	expectRefused("NOEQUALS", reason: "it has no '=': spell a variable NAME=VALUE")
+	expectRefused("=value", reason: "an environment variable's name is empty")
+	expectRefused("", reason: "it has no '=': spell a variable NAME=VALUE")
+end 'a variable with no name or no equals sign is refused by name'
+
+test 'the debug stream variable is the debugger own in any case'
+	let reason = "the environment variable 'maxon_debugstream' is set by the debugger itself, for a session that traces"
+	expectRefused("maxon_debugstream=x", reason: reason)
+	if not additionRefusal(debugStreamVariable, value: "x").isSome() then panic("launch test: {debugStreamVariable} is taken")
+end 'the debug stream variable is the debugger own in any case'
+
+test 'the runtime honours the worker counts from fewestWorkers to mostWorkers'
+	if not isRequestedWorkers(fewestWorkers) or not isRequestedWorkers(mostWorkers) then panic("launch test: a bound is refused")
+	if isRequestedWorkers(fewestWorkers - 1) or isRequestedWorkers(mostWorkers + 1) then panic("launch test: a count past a bound is honoured")
+	if maxProcsAddition(mostWorkers) != "MAXON_MAX_PROCS=2147483647" then panic("launch test: the most workers is {maxProcsAddition(mostWorkers)}")
+end 'the runtime honours the worker counts from fewestWorkers to mostWorkers'
+
+test 'the worker count is the runtime variable and the additions meet the debug stream in one environment'
+	if maxProcsAddition(3) != "MAXON_MAX_PROCS=3" then panic("launch test: the worker count is {maxProcsAddition(3)}")
+	var launch = ProgramLaunch.make("program.exe", arguments: StringArray.create(0))
+	_ = launch.assign("A=1")
+	_ = launch.assign(maxProcsAddition(2))
+	var untraced as Option with String
+	untraced = Option.none
+	let plain = overrides(environmentOf(launch, traceSegment: untraced))
+	if not plain.contains("A") or not plain.contains("MAXON_MAX_PROCS") or plain.contains(debugStreamVariable) then panic("launch test: the untraced environment lacks its additions or holds the stream")
+	let traced = overrides(environmentOf(launch, traceSegment: Option.some("mds.1.0")))
+	if not traced.contains(debugStreamVariable) or not traced.contains("A") then panic("launch test: the traced environment lacks the stream or an addition")
+end 'the worker count is the runtime variable and the additions meet the debug stream in one environment'
+
+test 'a debuggee build names its subject and its executable, and adds the debug stream only where the session traces'
+	let plain = debuggeeBuild("src/main.maxon", outputDir: "scratch", traced: false)
+	let traced = debuggeeBuild("src/main.maxon", outputDir: "scratch", traced: true)
+	let executable = debuggeeExecutable("scratch")
+	if plain.output != executable or traced.output != executable then panic("launch test: the build writes {plain.output} and {traced.output}, not {executable}")
+	if not executable.startsWith("scratch") or not executable.contains("program") then panic("launch test: the executable is {executable}")
+	var expected = ["build", "src/main.maxon", "--output={executable}"]
+	if plain.arguments != expected then panic("launch test: the plain build's arguments are {plain.arguments.joined(separator: " ")}")
+	expected.push("--debugstream")
+	if traced.arguments != expected then panic("launch test: the traced build's arguments are {traced.arguments.joined(separator: " ")}")
+end 'a debuggee build names its subject and its executable, and adds the debug stream only where the session traces'

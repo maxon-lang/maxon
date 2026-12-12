@@ -4,13 +4,13 @@
 export type Frame
 	export var number as Count
 	export var functionName as String
-	export var file as String
+	export var file as mxdbg.MxdbgIndex
 	export var line as Count
 	export var column as Count
 	export var offset as Count
 	export var inlined as bool
 
-	export static function make(number Count, consumes functionName String, consumes file String, line Count, column Count, offset Count, inlined bool) returns Frame
+	export static function make(number Count, consumes functionName String, file mxdbg.MxdbgIndex, line Count, column Count, offset Count, inlined bool) returns Frame
 		return Frame{number: number, functionName: functionName, file: file, line: line, column: column, offset: offset, inlined: inlined}
 	end 'make'
 end 'Frame'
@@ -30,13 +30,12 @@ end 'SourceLine'
 export typealias SourceLines = Array with SourceLine
 
 // StopReport is a stop as maxon's `stop` event has it; an empty fault or function is none. outsideProgram is a pause whose
-// thread holds no frame of the program's own code; conditionUnreadable is a stop at a breakpoint whose condition could not be
-// read there.
+// thread holds no frame of the program's own code; fired are the breakpoints that stopped it, each owner's.
 export type StopReport
 	export var reason as StopReason
 	export var fault as String
 	export var functionName as String
-	export var file as String
+	export var file as mxdbg.MxdbgIndex
 	export var line as Count
 	export var column as Count
 	export var offset as Count
@@ -44,11 +43,19 @@ export type StopReport
 	export var source as SourceLines
 	export var frames as FrameList
 	export var outsideProgram as bool
-	export var conditionUnreadable as bool
+	export var fired as FiredHolds
 
-	export static function make(reason StopReason, consumes fault String, consumes functionName String, consumes file String, line Count, column Count, offset Count, machine Count, consumes source SourceLines, consumes frames FrameList) returns StopReport
-		return StopReport{reason: reason, fault: fault, functionName: functionName, file: file, line: line, column: column, offset: offset, machine: machine, source: source, frames: frames, outsideProgram: false, conditionUnreadable: false}
+	export static function make(reason StopReason, consumes fault String, consumes functionName String, file mxdbg.MxdbgIndex, line Count, column Count, offset Count, machine Count, consumes source SourceLines, consumes frames FrameList) returns StopReport
+		return StopReport{reason: reason, fault: fault, functionName: functionName, file: file, line: line, column: column, offset: offset, machine: machine, source: source, frames: frames, outsideProgram: false, fired: FiredHolds.create(0)}
 	end 'make'
+
+	// conditionUnreadable is whether an owner's breakpoint stopped the program because its condition could not be read there.
+	export function conditionUnreadable(owner BreakOwner) returns bool
+		for hold in fired 'fired'
+			if hold.owner == owner then return hold.unreadable
+		end 'fired'
+		return false
+	end 'conditionUnreadable'
 end 'StopReport'
 
 // BreakAnswer is maxon's answer to `break` and `clear`: an empty function or reason is none; target is what the reader
@@ -57,7 +64,7 @@ end 'StopReport'
 export type BreakAnswer
 	export var action as String
 	export var functionName as String
-	export var file as String
+	export var file as mxdbg.MxdbgIndex
 	export var line as Count
 	export var offsets as project.CountList
 	export var candidates as StringArray
@@ -66,7 +73,7 @@ export type BreakAnswer
 	export var instructionStart as Option with Count
 	export var condition as String
 
-	export static function make(consumes action String, consumes functionName String, consumes file String, line Count, consumes offsets project.CountList) returns BreakAnswer
+	export static function make(consumes action String, consumes functionName String, file mxdbg.MxdbgIndex, line Count, consumes offsets project.CountList) returns BreakAnswer
 		return BreakAnswer{action: action, functionName: functionName, file: file, line: line, offsets: offsets, candidates: StringArray.create(0), reason: "", target: "", instructionStart: Option.none, condition: ""}
 	end 'make'
 end 'BreakAnswer'
@@ -112,10 +119,10 @@ end 'ValueTree'
 // ThreadPlace is where a thread stands in the program's own code: its innermost frame there.
 export type ThreadPlace
 	export var functionName as String
-	export var file as String
+	export var file as mxdbg.MxdbgIndex
 	export var line as Count
 
-	export static function make(consumes functionName String, consumes file String, line Count) returns ThreadPlace
+	export static function make(consumes functionName String, file mxdbg.MxdbgIndex, line Count) returns ThreadPlace
 		return ThreadPlace{functionName: functionName, file: file, line: line}
 	end 'make'
 end 'ThreadPlace'
@@ -193,6 +200,8 @@ export union DebugReply
 	stopped(stop StopReport)
 	// walked is a backtrace: of a green thread where green names one, and why it has no frames where reason is not empty.
 	walked(frames FrameList, green Option with Count, reason String)
+	// frameSelected is the logical frame `frame` selected.
+	frameSelected(frame Frame)
 	threads(view ThreadsView)
 	greenThread(answer GreenAnswer)
 	locals(functionName String, values ValueTree)
@@ -209,19 +218,20 @@ end 'DebugReply'
 
 export typealias DebugReplies = Array with DebugReply
 
-export function eventLine(reply DebugReply) returns String
+export function eventLine(reply DebugReply, sources SourceFiles) returns String
 	return match reply 'which'
-		breakpoint(answer) gives breakpointObject(answer)
-		stopped(stop) gives stopObject(stop)
-		walked(frames, green, reason) gives "\{\"event\":\"backtrace\"{optionalCount("green", value: green)},{listOrAbsence("frames", list: frameArray(frames), present: frames.count() > 0, reason: noBacktraceReason if reason == "" else reason.clone())}\}"
-		threads(view) gives threadsObject(view)
+		breakpoint(answer) gives breakpointObject(answer, sources: sources)
+		stopped(stop) gives stopObject(stop, sources: sources)
+		walked(frames, green, reason) gives "\{\"event\":\"backtrace\"{optionalCount("green", value: green)},{listOrAbsence("frames", list: frameArray(frames, sources: sources), present: frames.count() > 0, reason: noBacktraceReason if reason == "" else reason.clone())}\}"
+		frameSelected(frame) gives "\{\"event\":\"frame\",{frameFields(frame, sources: sources)}\}"
+		threads(view) gives threadsObject(view, sources: sources)
 		greenThread(answer) gives greenObject(answer)
 		locals(functionName, values) gives "\{\"event\":\"locals\"{functionField(functionName)},\"locals\":{valueArray(values, indices: values.roots)}\}"
 		value(tree) gives "\{\"event\":\"value\",\"value\":{valueObject(tree, index: tree.rootAt(0))}\}"
 		exited(code) gives "\{\"event\":\"exit\",\"code\":{code}\}"
-		crashed(status) gives "\{\"event\":\"crash\",\"status\":{jsonString(hexWord(status))}\}"
-		timedOut(waitingFor) gives "\{\"event\":\"timeout\",\"waitingFor\":{jsonString(waitingFor)}\}"
-		failed(message) gives "\{\"event\":\"error\",\"message\":{jsonString(message)}\}"
+		crashed(status) gives "\{\"event\":\"crash\",\"status\":{Json.quote(hexWord(status))}\}"
+		timedOut(waitingFor) gives "\{\"event\":\"timeout\",\"waitingFor\":{Json.quote(waitingFor)}\}"
+		failed(message) gives "\{\"event\":\"error\",\"message\":{Json.quote(message)}\}"
 		help(commands) gives "\{\"event\":\"help\",\"commands\":{stringArray(commands)}\}"
 		detached gives "\{\"event\":\"detached\"\}"
 		traced(lines, dropped) gives "\{\"event\":\"trace\",\"lines\":{stringArray(lines)},\"dropped\":{dropped}\}"
@@ -231,7 +241,7 @@ end 'eventLine'
 // readyLine closes the answer of a batch session's launch and of each of its commands: a reader of the stream sends its next
 // command after it.
 export function readyLine(state ProgramState) returns String
-	return "\{\"event\":\"ready\",\"state\":{jsonString(stateName(state))}\}"
+	return "\{\"event\":\"ready\",\"state\":{Json.quote(stateName(state))}\}"
 end 'readyLine'
 
 export function stateName(state ProgramState) returns String
@@ -255,9 +265,9 @@ let noSourceReason = "no-source-file"
 
 let noBacktraceReason = "not-walkable"
 
-function breakpointObject(answer BreakAnswer) returns String
-	var out = "\{\"event\":\"breakpoint\",\"action\":{jsonString(answer.action)}{functionField(answer.functionName)},\"file\":{jsonString(answer.file)},\"line\":{answer.line}"
-	if answer.offsets.count() > 0 then out = "{out},\"offset\":{jsonString(hexWord(answer.offsets.get(0)))}"
+function breakpointObject(answer BreakAnswer, sources SourceFiles) returns String
+	var out = "\{\"event\":\"breakpoint\",\"action\":{Json.quote(answer.action)}{placeFields(answer.functionName, file: answer.file, line: answer.line, sources: sources)}"
+	if answer.offsets.count() > 0 then out = "{out},\"offset\":{Json.quote(hexWord(answer.offsets.get(0)))}"
 	if answer.offsets.count() > 1 'several'
 		var spelled = StringArray.create(0)
 		for i in 0 upto answer.offsets.count() 'offsets'
@@ -266,22 +276,22 @@ function breakpointObject(answer BreakAnswer) returns String
 		out = "{out},\"offsets\":{stringArray(spelled)}"
 	end 'several'
 	if answer.candidates.count() > 0 then out = "{out},\"candidates\":{stringArray(answer.candidates)}"
-	if answer.reason != "" then out = "{out},\"reason\":{jsonString(answer.reason)}"
-	if answer.condition != "" then out = "{out},\"condition\":{jsonString(answer.condition)}"
+	if answer.reason != "" then out = "{out},\"reason\":{Json.quote(answer.reason)}"
+	if answer.condition != "" then out = "{out},\"condition\":{Json.quote(answer.condition)}"
 	return match answer.instructionStart 'start'
-		some(at) gives "{out},\"instructionStart\":{jsonString(hexWord(at))}\}"
+		some(at) gives "{out},\"instructionStart\":{Json.quote(hexWord(at))}\}"
 		none gives "{out}\}"
 	end 'start'
 end 'breakpointObject'
 
-function stopObject(stop StopReport) returns String
-	var out = "\{\"event\":\"stop\",\"reason\":{jsonString(stop.reason.name)}"
-	if stop.outsideProgram then out = "{out},\"location\":{jsonString(pausedOutsideProgram)}"
-	if stop.conditionUnreadable then out = "{out},\"condition\":{jsonString(conditionUnreadableWord)}"
-	if stop.fault != "" then out = "{out},\"fault\":{jsonString(stop.fault)}"
-	out = "{out}{functionField(stop.functionName)},\"file\":{jsonString(stop.file)},\"line\":{stop.line},\"col\":{stop.column},\"offset\":{jsonString(hexWord(stop.offset))},\"machine\":{stop.machine}"
+function stopObject(stop StopReport, sources SourceFiles) returns String
+	var out = "\{\"event\":\"stop\",\"reason\":{Json.quote(stop.reason.name)}"
+	if stop.outsideProgram then out = "{out},\"location\":{Json.quote(pausedOutsideProgram)}"
+	if stop.conditionUnreadable(BreakOwner.console) then out = "{out},\"condition\":{Json.quote(conditionUnreadableWord)}"
+	if stop.fault != "" then out = "{out},\"fault\":{Json.quote(stop.fault)}"
+	out = "{out}{placeFields(stop.functionName, file: stop.file, line: stop.line, sources: sources)},\"col\":{stop.column},\"offset\":{Json.quote(hexWord(stop.offset))},\"machine\":{stop.machine}"
 	out = "{out},{listOrAbsence("source", list: sourceArray(stop.source), present: stop.source.count() > 0, reason: noSourceReason)}"
-	out = "{out},{listOrAbsence("backtrace", list: frameArray(stop.frames), present: stop.frames.count() > 0, reason: noBacktraceReason)}"
+	out = "{out},{listOrAbsence("backtrace", list: frameArray(stop.frames, sources: sources), present: stop.frames.count() > 0, reason: noBacktraceReason)}"
 	return "{out}\}"
 end 'stopObject'
 
@@ -293,21 +303,31 @@ function optionalCount(key String, value Option with Count) returns String
 	end 'value'
 end 'optionalCount'
 
-function placeFields(place Option with ThreadPlace) returns String
-	return match place 'place'
-		some(p) gives "{functionField(p.functionName)},\"file\":{jsonString(p.file)},\"line\":{p.line}"
-		none gives ""
-	end 'place'
+// placeFields are a place's function, when it is in one, and its file and line.
+function placeFields(functionName String, file mxdbg.MxdbgIndex, line Count, sources SourceFiles) returns String
+	return "{functionField(functionName)},\"file\":{Json.quote(sources.label(file))},\"line\":{line}"
 end 'placeFields'
 
-function threadsObject(view ThreadsView) returns String
+// threadPlaceText is where a thread stands as a rendering writes it after the thread, nothing where it stands in none of the
+// program's own code.
+function threadPlaceText(place Option with ThreadPlace, sources SourceFiles, rendering Rendering) returns String
+	return match place 'place'
+		some(p) gives match rendering 'rendering'
+			events gives placeFields(p.functionName, file: p.file, line: p.line, sources: sources)
+			text gives " at {spotText(p.file, line: p.line, sources: sources)}{namePhrase(p.functionName, lead: inFunctionLead)}"
+		end 'rendering'
+		none gives ""
+	end 'place'
+end 'threadPlaceText'
+
+function threadsObject(view ThreadsView, sources SourceFiles) returns String
 	var os = StringArray.create(0)
 	for t in view.os 'os'
-		os.push("\{\"id\":{t.id}{optionalCount("green", value: t.green)},\"stopped\":{t.stopped}{placeFields(t.place)}\}")
+		os.push("\{\"id\":{t.id}{optionalCount("green", value: t.green)},\"stopped\":{t.stopped}{threadPlaceText(t.place, sources: sources, rendering: Rendering.events)}\}")
 	end 'os'
 	var green = StringArray.create(0)
 	for g in view.green 'green'
-		green.push("\{\"id\":{g.id},\"status\":{jsonString(g.status)},\"held\":{g.held}{optionalCount("os", value: g.os)}{placeFields(g.place)}\}")
+		green.push("\{\"id\":{g.id},\"status\":{Json.quote(g.status)},\"held\":{g.held}{optionalCount("os", value: g.os)}{threadPlaceText(g.place, sources: sources, rendering: Rendering.events)}\}")
 	end 'green'
 	return "\{\"event\":\"threads\",\"scheduler\":{view.scheduler},\"os\":{jsonArray(os)},\"green\":{jsonArray(green)},\"truncated\":{view.truncated}\}"
 end 'threadsObject'
@@ -315,9 +335,9 @@ end 'threadsObject'
 // greenObject is the event of a green-thread command, maxon's: `gt` names its result before the thread, the hold's events
 // the thread first.
 function greenObject(answer GreenAnswer) returns String
-	let reason = "" if answer.reason == "" else ",\"reason\":{jsonString(answer.reason)}"
-	let head = "\{\"event\":{jsonString(greenEventName(answer.action))}"
-	let result = ",\"result\":{jsonString(answer.result)}"
+	let reason = "" if answer.reason == "" else ",\"reason\":{Json.quote(answer.reason)}"
+	let head = "\{\"event\":{Json.quote(greenEventName(answer.action))}"
+	let result = ",\"result\":{Json.quote(answer.result)}"
 	return match answer.action 'action'
 		select gives "{head}{result}{optionalCount("id", value: answer.id)}{reason}\}"
 		park or
@@ -326,29 +346,30 @@ function greenObject(answer GreenAnswer) returns String
 end 'greenObject'
 
 function functionField(functionName String) returns String
-	return "" if functionName == "" else ",\"function\":{jsonString(functionName)}"
+	return "" if functionName == "" else ",\"function\":{Json.quote(functionName)}"
 end 'functionField'
 
 // listOrAbsence is a list under its key, or null beside a `<key>Unavailable` reason, never [].
 function listOrAbsence(key String, list String, present bool, reason String) returns String
 	if present then return "\"{key}\":{list}"
-	return "\"{key}\":null,\"{key}Unavailable\":{jsonString(reason)}"
+	return "\"{key}\":null,\"{key}Unavailable\":{Json.quote(reason)}"
 end 'listOrAbsence'
 
-function frameObject(f Frame) returns String
-	var text = "\{\"frame\":{f.number},\"function\":{jsonString(f.functionName)},\"file\":{jsonString(f.file)},\"line\":{f.line},\"col\":{f.column},\"offset\":{jsonString(hexWord(f.offset))}"
+// frameFields are a frame's members, which a backtrace's frame and the event of `frame` both hold.
+function frameFields(f Frame, sources SourceFiles) returns String
+	var text = "\"frame\":{f.number},\"function\":{Json.quote(f.functionName)},\"file\":{Json.quote(sources.label(f.file))},\"line\":{f.line},\"col\":{f.column},\"offset\":{Json.quote(hexWord(f.offset))}"
 	if f.inlined then text = "{text},\"inlined\":true"
-	return "{text}\}"
-end 'frameObject'
+	return text
+end 'frameFields'
 
 function sourceObject(line SourceLine) returns String
-	return "\{\"line\":{line.line},\"text\":{jsonString(line.text)},\"current\":{line.current}\}"
+	return "\{\"line\":{line.line},\"text\":{Json.quote(line.text)},\"current\":{line.current}\}"
 end 'sourceObject'
 
-function frameArray(frames FrameList) returns String
+function frameArray(frames FrameList, sources SourceFiles) returns String
 	var items = StringArray.create(0)
 	for i in 0 upto frames.count() 'frames'
-		items.push(frameObject(frames.get(i)))
+		items.push("\{{frameFields(frames.get(i), sources: sources)}\}")
 	end 'frames'
 	return jsonArray(items)
 end 'frameArray'
@@ -371,8 +392,8 @@ end 'valueArray'
 
 function valueObject(tree ValueTree, index Count) returns String
 	let node = tree.nodeAt(index).clone()
-	var out = "\{\"name\":{jsonString(node.name)},\"type\":{jsonString(node.typeName)},\"kind\":{jsonString(node.kind)},\"display\":{jsonString(node.display)}"
-	if node.unavailable != "" then out = "{out},\"unavailable\":{jsonString(node.unavailable)}"
+	var out = "\{\"name\":{Json.quote(node.name)},\"type\":{Json.quote(node.typeName)},\"kind\":{Json.quote(node.kind)},\"display\":{Json.quote(node.display)}"
+	if node.unavailable != "" then out = "{out},\"unavailable\":{Json.quote(node.unavailable)}"
 	if node.children.count() > 0 then out = "{out},\"children\":{valueArray(tree, indices: node.children)}"
 	return "{out}\}"
 end 'valueObject'
@@ -380,7 +401,7 @@ end 'valueObject'
 function stringArray(values StringArray) returns String
 	var items = StringArray.create(0)
 	for i in 0 upto values.count() 'values'
-		items.push(jsonString(values.get(i)))
+		items.push(Json.quote(values.get(i)))
 	end 'values'
 	return jsonArray(items)
 end 'stringArray'
@@ -389,22 +410,7 @@ function jsonArray(items StringArray) returns String
 	return "[{items.joined(separator: ",")}]"
 end 'jsonArray'
 
-let quoteByte = 34 as Byte
-
 let backslashByte = 92 as Byte
-
-let firstPrintable = 32 as Byte
-
-// shortEscape is the letter of the two-byte escape of a control byte, maxon's Json: backspace, form feed, newline,
-// carriage return and tab, or 0 for one with none.
-function shortEscape(b Byte) returns Byte
-	if b == 8 then return 98
-	if b == 12 then return 102
-	if b == 10 then return 110
-	if b == 13 then return 114
-	if b == 9 then return 116
-	return 0
-end 'shortEscape'
 
 // outputEventLine is a line the program wrote as its `output` event. A program's bytes need not be UTF-8 and an event is
 // JSON, so each byte that starts no well-formed sequence is written as U+FFFD.
@@ -423,30 +429,7 @@ export function outputEventLine(text String) returns String
 			at = at + width
 		end 'wellFormed'
 	end 'characters'
-	return "\{\"event\":\"output\",\"text\":{jsonString(String.from(out))}\}"
+	return "\{\"event\":\"output\",\"text\":{Json.quote(String.from(out))}\}"
 end 'outputEventLine'
 
 let replacementCharacter = "�"
-
-// jsonString is a string as JSON writes it: quoted, with a quote, a backslash and a control character escaped, as
-// maxon's Json writes it.
-export function jsonString(text String) returns String
-	var out = ByteArray.create(0)
-	out.push(quoteByte)
-	for i in 0 upto text.byteLength() 'bytes'
-		let b = text.byteAt(i)
-		if b == quoteByte or b == backslashByte 'escaped'
-			out.push(backslashByte)
-			out.push(b)
-		end 'escaped' else if shortEscape(b) != 0 'short'
-			out.push(backslashByte)
-			out.push(shortEscape(b))
-		end 'short' else if b < firstPrintable 'control'
-			out.append("\\u00{hexDigitsText.sliceBytes(b as Count shr 4, endPos: (b as Count shr 4) + 1)}{hexDigitsText.sliceBytes(b as Count and 15, endPos: (b as Count and 15) + 1)}".toByteArray())
-		end 'control' else 'plain'
-			out.push(b)
-		end 'plain'
-	end 'bytes'
-	out.push(quoteByte)
-	return String.from(out)
-end 'jsonString'

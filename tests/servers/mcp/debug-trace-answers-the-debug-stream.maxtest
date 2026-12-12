@@ -2,6 +2,8 @@ let TracedCaseDirName = "mcp-debug-trace"
 
 let PlainCaseDirName = "mcp-debug-trace-plain"
 
+let TracedPathCaseDirName = "mcp-debug-trace-path"
+
 let TraceArgument = "trace"
 
 let LinesArgument = "lines"
@@ -73,6 +75,27 @@ test 'debug_trace answers the latest lines of the debug stream of a session star
 	try Expect.equal(structuredInt(closed, key: ExitCodeKey), expected: 0, message: "the untraced session ends with exit code 0: {toolCallText(closed)}")
 	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
 end 'debug_trace answers the latest lines of the debug stream of a session started with trace'
+
+test 'debug_start with trace builds a path with the debug stream, and debug_trace answers from it'
+	let program = stagedProgram(TracedPathCaseDirName, source: StreamSource)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([pathMember(program), stopTimeoutMember(LongestStopWaitSeconds), tracedMember()]))
+	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(TracedPathCaseDirName)])) then return
+	let ran = session.call(3, tool: DebugContinueTool)
+	let latest = session.call(4, tool: DebugTraceTool, argumentsJson: linesArgument("2"))
+	let ended = session.call(5, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(TracedPathCaseDirName))
+	try Expect.equal(debugState(ran), expected: EndedState, message: "the traced program runs to its end: {toolCallText(ran)}")
+	try Expect.isFalse(toolCallIsError(latest), message: "`{DebugTraceTool}` of a session that built its program is no error: {toolCallText(latest)}")
+	let lines = traceLines(latest)
+	try Expect.equal(lines.count(), expected: 2, message: "`{DebugTraceTool}` answers the count of lines it is given: {toolCallText(latest)}")
+	try Expect.contains(lines.get(0), needle: TextLine, message: "the first of the latest two lines is the program's text")
+	try Expect.contains(lines.get(1), needle: PhaseEndLine, message: "the last line is the phase's end")
+	try Expect.equal(structuredInt(ended, key: ExitCodeKey), expected: 0, message: "the session ends with exit code 0: {toolCallText(ended)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_start with trace builds a path with the debug stream, and debug_trace answers from it'
 
 test 'debug_start with trace refuses a program built without the debug stream before it launches'
 	let executable = debuggeeIn(PlainCaseDirName, source: StreamSource)

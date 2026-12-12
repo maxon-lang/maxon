@@ -41,8 +41,6 @@ let ScratchPrefix = "maxon-mcp-"
 
 let StagedSourceName = "snippet.maxon"
 
-let BuildOutputStem = "program"
-
 let SpecResultsFileName = "spec-results.tsv"
 
 let IrExtension = ".ir"
@@ -476,7 +474,7 @@ export type Session
 
 	function startIn(mutates self, consumes request CallRequest, consumes plan ChildPlan, consumes role CallRole, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
 		let subject = subjectPathOf(plan.subject, callDir: callDir)
-		let arguments = childArguments(plan, subjectWord: subjectWordOf(plan.command, subject: subject), output: childOutputOf(plan.output, callDir: callDir), results: plan.product.resultsPath(callDir))
+		let arguments = childArguments(plan, subjectWord: subjectWordOf(plan.command, subject: subject), scratchDir: callDir, results: plan.product.resultsPath(callDir))
 		return self.spawnFor(pathOrHere(subject), request: request, role: role, arguments: arguments, key: key, callDir: callDir)
 	end 'startIn'
 
@@ -618,7 +616,7 @@ export type Session
 		let run = launch.run.clone()
 		let unstarted = match consumes subject 'subject'
 			executable(at) gives self.launchExecutable(request.clone(), at: at, run: run)
-			built(given) gives self.startCall(request.clone(), plan: debuggeeBuild(given, deadlineMs: request.deadlineMs), role: CallRole.buildsDebuggee(run))
+			built(given) gives self.startCall(request.clone(), plan: debuggeeBuild(given, deadlineMs: request.deadlineMs, traced: run.traced), role: CallRole.buildsDebuggee(run))
 		end 'subject'
 		self.settleDebugStart(request, unstarted: unstarted, carried: carried)
 	end 'launchDebug'
@@ -746,7 +744,7 @@ export type Session
 	function builtDebuggee(mutates self, mutates call RunningCall, consumes request CallRequest, run DebugRun, consumes exitCode Option with ExitInt)
 		let built = call.fate == CallFate.running and exitedClean(exitCode)
 		if built 'built'
-			let executable = debuggeePath(call.callDir)
+			let executable = debugger.debuggeeExecutable("{dirOf(call.callDir)}")
 			let callDir = exchange(call.callDir, value: Option.none as Option with FilePath)
 			let unstarted = self.spawnChild(request.clone(), role: CallRole.debugs, arguments: run.arguments(executable), compiler: call.compiler.clone(), key: call.key, callDir: callDir)
 			self.settleDebugStart(request, unstarted: unstarted, carried: call.takeOutput())
@@ -1282,7 +1280,7 @@ function isSource(subject Subject) returns bool
 end 'isSource'
 
 function needsScratch(plan ChildPlan) returns bool
-	return plan.product.needsScratch() or isSource(plan.subject) or plan.output != BuildOutput.chosen
+	return plan.product.needsScratch() or isSource(plan.subject) or plan.output.inScratch()
 end 'needsScratch'
 
 // subjectPathOf is the path a call works on: the one it names, or the source it staged in its scratch directory.
@@ -1302,20 +1300,6 @@ function subjectWordOf(command ChildCommand, subject Option with FilePath) retur
 		none gives Option.none
 	end 'subject'
 end 'subjectWordOf'
-
-// childOutputOf is the `--output=` the server gives a build whose output it places in the call's scratch directory.
-function childOutputOf(output BuildOutput, callDir Option with FilePath) returns Option with String
-	return match output 'output'
-		chosen gives Option.none
-		scratch gives Option.some("{dirOf(callDir).join(BuildOutputStem)}")
-		debuggee gives Option.some(debuggeePath(callDir))
-	end 'output'
-end 'childOutputOf'
-
-// debuggeePath is the executable a debug session's build writes: `--output=` names the file exactly, suffix and all.
-function debuggeePath(callDir Option with FilePath) returns String
-	return "{dirOf(callDir).join(BuildOutputStem)}{ast.executableSuffix(ast.Target.host().system)}"
-end 'debuggeePath'
 
 // Product is a file of the call's scratch directory that its answer carries: the IR `dump_ir` built, the source `fmt`
 // formatted in place, or the results file `spec_test` saved.

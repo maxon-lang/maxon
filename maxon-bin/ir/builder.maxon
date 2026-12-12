@@ -216,10 +216,17 @@ export type Builder
 		if keepsSpans then spans.push(pos)
 	end 'emit'
 
-	// terminate ends a block.
+	// terminate ends a block with t, code of what is being lowered.
 	export function terminate(mutates self, block BlockID, consumes t Term)
-		try terms.set(blockIndex(block), value: t) otherwise panic("terms: index out of range")
+		try terms.set(blockIndex(block), value: withSpan(t, span: pos)) otherwise panic("terms: index out of range")
 	end 'terminate'
+
+	// fallInto ends a block with a jump to target that no statement wrote, which goes on with the code of the statement
+	// before it, as an instruction of noSpan does: a jump that closes a branch's arm or a loop's body, given the if's or the
+	// loop's line, would stop a step there before the line after it.
+	export function fallInto(mutates self, block BlockID, target BlockID)
+		try terms.set(blockIndex(block), value: newJump(target)) otherwise panic("terms: index out of range")
+	end 'fallInto'
 
 	// terminated is whether a block has been ended.
 	export function terminated(block BlockID) returns bool
@@ -597,7 +604,7 @@ export type Builder
 			if target != noBlock 'fails'
 				if (try reached.get(blockIndex(try instrBlock.get(i) otherwise panic("instrBlock: index out of range"))) otherwise panic("reached: index out of range")) and (try into.get(blockIndex(target)) otherwise panic("into: index out of range")) > 1 'shared'
 					let own = self.newBlock()
-					self.terminate(own, t: newJump(target))
+					self.fallInto(own, target: target)
 					var x = (try instrs.get(i) otherwise panic("instrs: index out of range")).clone()
 					setFail(x, fail: own)
 					try instrs.set(i, value: x) otherwise panic("instrs: index out of range")

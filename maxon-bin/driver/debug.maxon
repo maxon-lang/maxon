@@ -18,7 +18,7 @@ let millisPerSecond = 1000 as Count
 
 // debugCommand runs `debug --symbolize <exe> <offset>...`, `debug --dump-info <exe> [section]...`, `debug --complete=<partial
 // line> <exe>` or a session: a batch,
-// `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] [--trace] <exe> [-- <program args>...]`, or a conversation,
+// `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] [--trace] [--env=NAME=VALUE]... [--cwd=<dir>] <exe> [-- <program args>...]`, or a conversation,
 // the same without --batch and --commands, whose commands are read from standard input.
 function debugCommand(args StringArray) returns ExitCode
 	if args.count() >= 2 and args.get(1) == commandline.batchFlag then return debugSession(args, from: 2, batch: true)
@@ -67,13 +67,13 @@ function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 	var budgetMs = debugger.defaultStopTimeoutMs
 	var traced = false
 	var exe = ""
-	var programArgs = StringArray.create(0)
+	var program = debugger.ProgramLaunch.make("", arguments: StringArray.create(0))
 	var i = from
 	while i < args.count() 'options'
 		let a = args.get(i).clone()
 		if a == commandline.programArgumentsMark 'rest'
 			for k in sumCounts(i, b: 1) upto args.count() 'program'
-				programArgs.push(args.get(k).clone())
+				program.arguments.push(args.get(k).clone())
 			end 'program'
 			i = args.count()
 			continue 'options'
@@ -86,7 +86,14 @@ function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 				some(ms) then budgetMs = ms
 				none then return refuseOption(a)
 			end 'seconds'
-		end 'timeout' else if a == commandline.traceSessionFlag 'trace'
+		end 'timeout' else if hasPrefix(a, prefix: commandline.envPrefix) 'env'
+			let refusal = program.assign(a.sliceBytes(commandline.envPrefix.byteLength(), endPos: a.byteLength()))
+			if refusal.isSome() then return refuseLaunchOption(a, reason: refusal.unwrap())
+		end 'env' else if hasPrefix(a, prefix: commandline.cwdPrefix) 'cwd'
+			let directory = a.sliceBytes(commandline.cwdPrefix.byteLength(), endPos: a.byteLength()).clone()
+			if not isDirectory(directory) then return refuseLaunchOption(a, reason: "it is not a directory")
+			program.workingDirectory = Option.some(directory)
+		end 'cwd' else if a == commandline.traceSessionFlag 'trace'
 			traced = true
 		end 'trace' else if exe == "" 'exe'
 			exe = a
@@ -104,6 +111,12 @@ function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 		printError(testFile.unwrap())
 		return debugFailureExit
 	end 'testFile'
+	let launched = absolutePath(exe)
+	if not launched.isSome() 'path'
+		printError("debug: '{exe}' is not a path\n")
+		return debugFailureExit
+	end 'path'
+	program.executable = launched.unwrap()
 	var front = debugger.FrontEnd.conversation()
 	if batch and commands == debugger.commandsFromInput 'fromInput'
 		front = debugger.FrontEnd.batch(Option.none)
@@ -115,25 +128,48 @@ function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 		end 'unreadable'
 		front = debugger.FrontEnd.batch(script)
 	end 'listed'
-	let refusal = debugger.sessionRefusal(ast.Target.host())
-	if refusal.isSome() 'host'
-		printError("{refusal.unwrap()}\n")
-		return debugFailureExit
+	var host as debugger.HostKind
+	match consumes debugger.hostChoice(ast.Target.host()) 'host'
+		served(kind) then host = kind
+		refused(reason) then return refuseHost(reason)
 	end 'host'
 	return match consumes loadSidecar(exe) 'loaded'
-		read(reader) gives debugger.runSession(exe, reader: reader, arguments: programArgs, budgetMs: budgetMs, traced: traced, front: front)
+		read(reader) gives debugger.runSession(program, host: host, reader: reader, budgetMs: budgetMs, traced: traced, front: front)
 		refused(reason) gives refuseDebug(exe, reason: reason)
 	end 'loaded'
 end 'debugSession'
+
+function refuseHost(reason String) returns ExitCode
+	printError("{reason}\n")
+	return debugFailureExit
+end 'refuseHost'
 
 function refuseOption(option String) returns ExitCode
 	printError("debug: '{option}' is not an option of a session, or is not a number of seconds from 0.001\n")
 	return debugFailureExit
 end 'refuseOption'
 
+// refuseLaunchOption names the option that describes how the program starts, and what makes it unusable.
+function refuseLaunchOption(option String, reason String) returns ExitCode
+	printError("debug: {option}: {reason}\n")
+	return debugFailureExit
+end 'refuseLaunchOption'
+
+function isDirectory(path String) returns bool
+	return Directory.isDirectory(try FilePath.from(path) otherwise return false)
+end 'isDirectory'
+
+// absolutePath is the path taken against the debugger's own working directory, none for a spelling that is no path: the
+// program starts in its own, which a relative executable would otherwise be read against.
+function absolutePath(spelled String) returns Option with String
+	let path = try FilePath.from(spelled) otherwise return Option.none
+	return Option.some(path.resolve(Directory.currentPath()).toString())
+end 'absolutePath'
+
 let decimalPoint = 46 as Byte
 
-// secondsAsMillis is a number of seconds, with up to three decimals, in milliseconds, none for 0 or a spelling that is not.
+// secondsAsMillis is a number of seconds, with up to three decimals, in milliseconds, none for 0 or a spelling that is not. Its
+// digits are decimal: `0x10` is no number of seconds.
 function secondsAsMillis(spelled String) returns Option with Count
 	let point = debugger.lengthBefore(spelled, byte: decimalPoint)
 	let whole = spelled.sliceBytes(0, endPos: point)
@@ -142,8 +178,8 @@ function secondsAsMillis(spelled String) returns Option with Count
 	while fraction.byteLength() < 3 'pad'
 		fraction = "{fraction}0"
 	end 'pad'
-	let seconds = (debugger.parseNumber(whole) if whole != "" else Option.some(0 as Count))
-	let millis = debugger.parseNumber(fraction)
+	let seconds = (debugger.parseDecimal(whole) if whole != "" else Option.some(0 as Count))
+	let millis = debugger.parseDecimal(fraction)
 	if not seconds.isSome() or not millis.isSome() then return Option.none
 	let total = try seconds.unwrap() * millisPerSecond + millis.unwrap() otherwise return Option.none
 	if total == 0 then return Option.none
@@ -424,10 +460,7 @@ function inlineDump(reader mxdbg.MxdbgReader) returns String
 	var out = ByteArray.create(0)
 	out.append("  inline sites ({reader.siteCount()}):\n".toByteArray())
 	for i in 0 upto reader.siteCount() 'sites'
-		var parent = ""
-		let parentSite = reader.word(reader.sites, i: i, field: mxdbg.MxdbgInlineSiteParent)
-		if parentSite != mxdbg.MxdbgNoInlineSite then parent = "  in [{parentSite}]"
-		out.append("    [{i}] {reader.nameOf(reader.sites, i: i)}  called at {sitePlace(reader, i: i)}{parent}  origin={mxdbg.mxdbgOriginName(reader.word(reader.sites, i: i, field: mxdbg.MxdbgInlineSiteOrigin))}\n".toByteArray())
+		out.append("    [{i}] {reader.nameOf(reader.sites, i: i)}  called at {sitePlace(reader, i: i)}{siteMark(reader.word(reader.sites, i: i, field: mxdbg.MxdbgInlineSiteParent))}  origin={mxdbg.mxdbgOriginName(reader.word(reader.sites, i: i, field: mxdbg.MxdbgInlineSiteOrigin))}\n".toByteArray())
 	end 'sites'
 	out.append("  inline ranges ({reader.rangeCount()}):\n".toByteArray())
 	for i in 0 upto reader.rangeCount() 'ranges'
@@ -475,8 +508,16 @@ function localLine(reader mxdbg.MxdbgReader, k Count, arch ast.TargetArch) retur
 	if (flags and mxdbg.MxdbgLocalFlagIndirect) != 0 then marks = " *"
 	if (flags and mxdbg.MxdbgLocalFlagSecondWord) != 0 then marks = "{marks} (second word)"
 	if (flags and mxdbg.MxdbgLocalFlagByRef) != 0 then marks = "{marks} (by reference)"
+	marks = "{marks}{siteMark(reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalSite))}"
 	return "        {reader.nameOf(reader.locals, i: k)}  [{hexOffset(reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeStart) as Count)}, {hexOffset(reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeEnd) as Count)})  {place}{marks}  : {reader.nameOf(reader.types, i: reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalTypeId) as Count)}\n"
 end 'localLine'
+
+// siteMark is how the dump names the inline site that holds a site's call or declares a local, nothing for a function's own
+// body.
+function siteMark(site mxdbg.MxdbgIndex) returns String
+	if site == mxdbg.MxdbgNoInlineSite then return ""
+	return "  in [{site}]"
+end 'siteMark'
 
 // localPlace is where a local is: a slot by its displacement from the frame pointer, a register by its name, a constant by its
 // value, and the constant words that hold a constant past its figure or a folded aggregate.
@@ -600,16 +641,16 @@ typealias SourceRangeList = Array with SourceRange
 // line to the start of the line of its end, found by the layout (bodyEnd). A function whose node is no header's, a closure's
 // or a behaviour's, has none of its own.
 function functionSource(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns SourceRange
-	var origin = fid
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).genericOrigin != ast.noFunc 'instance'
-		origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).genericOrigin
-	end 'instance'
-	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
-	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).nodeID
-	if module < 0 or node == 0 or p.moduleAt(ast.modIndex(module)).files.count() == 0 then return SourceRange.none()
-	let m = ast.modIndex(module)
-	let file = ast.findFileIndex(p.moduleAt(m).files, offset: p.moduleAt(m).tree.startOf(node))
-	return declaredSource(p.moduleAt(m).tree.text, module: module, start: p.moduleAt(m).tree.startOf(node) as Count, fileEnd: p.moduleAt(m).fileAt(file).endOff as Count)
+	let genericOrigin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).genericOrigin
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid if genericOrigin == ast.noFunc else genericOrigin)
+	let module = entry.module
+	let node = entry.nodeID
+	if module < 0 or node == 0 then return SourceRange.none()
+	let owner = p.moduleAt(ast.modIndex(module))
+	if owner.files.count() == 0 then return SourceRange.none()
+	let start = owner.tree.startOf(node)
+	let file = ast.findFileIndex(owner.files, offset: start)
+	return declaredSource(owner.tree.text, module: module, start: start as Count, fileEnd: owner.fileAt(file).endOff as Count)
 end 'functionSource'
 
 // declaredSource is functionSource of a declaration that starts at start of text, in a file that ends at fileEnd.

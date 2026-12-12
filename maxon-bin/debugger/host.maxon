@@ -1,0 +1,144 @@
+// The host face: every operation the engine, the symbols and the session ask of the system that runs the program under the
+// debugger, the one choice of that system's host from the target the debugger runs on, and the one launch of a session on it.
+
+// HostEvent is what the host reports to the engine: the program's own stops and its end.
+export union HostEvent
+	timedOut
+	exited(code Count)
+	loader(thread Count, address Count)
+	breakpoint(thread Count, address Count)
+	singleStep(thread Count, address Count)
+	fault(thread Count, code Count, address Count)
+end 'HostEvent'
+
+// HostLaunch is a host that started the program, or why it did not.
+export union HostLaunch uses H
+	launched(host H)
+	refused(reason String)
+end 'HostLaunch'
+
+// DebugHost bounds the engine's host, which is generic over it rather than a union of the hosts or a value of this interface:
+// a match binds a union's payload read-only and most of these operations change the host, and an interface value can hold
+// no promise (the output pump's) nor meet another interface's bound (ProgramMemory's, which the values read through).
+export interface DebugHost extends ProgramMemory, Droppable
+	function wait(mutates self, budgetMs Count) returns HostEvent
+	function handOn(mutates self)
+	function writeMemory(address Count, bytes ByteArray) returns bool
+	function context(thread Count) returns Option with ByteArray
+	function setProgramCounter(thread Count, address Count) returns bool
+	function setTrapFlag(thread Count, armed bool) returns bool
+	function holdThreads(mutates self, spared Option with Count)
+	function letHeldGo(mutates self)
+	function breakIn() returns bool
+	function detach(mutates self) returns bool
+	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
+	function terminate(mutates self)
+	function abandon(mutates self)
+	function threadList() returns project.CountList
+	function threadBlockOf(thread Count) returns Option with Count
+	function imageBase() returns Count
+	function ended() returns bool
+	function takeOutput(mutates self) returns StringArray
+	function outputFailure() returns Option with String
+	function traceAnswer(mutates self, count Count) returns Option with DebugReply
+	function faultText(code Count) returns String
+end 'DebugHost'
+
+// ProgramOutput is where the program's stdout and stderr go: through a pipe into the host's output queue, or left to the
+// debugger's own streams, where no pipe exists and the queue stays empty.
+export union ProgramOutput
+	events
+	inherited
+
+	function input() returns StreamingInput
+		return match self 'which'
+			events gives StreamingInput.none
+			inherited gives StreamingInput.inherit
+		end 'which'
+	end 'input'
+
+	function standardOutput() returns StreamingOutput
+		return match self 'which'
+			events gives StreamingOutput.pipe
+			inherited gives StreamingOutput.inherit
+		end 'which'
+	end 'standardOutput'
+
+	function standardError() returns StreamingErrorOutput
+		return match self 'which'
+			events gives StreamingErrorOutput.ontoOutput
+			inherited gives StreamingErrorOutput.inherit
+		end 'which'
+	end 'standardError'
+end 'ProgramOutput'
+
+// outputQueueCapBytes is about how much of the program's output the host queues for a front end that has not taken it: past it
+// the pump stops turning and the program blocks on its pipe until the queue is taken, so nothing it writes is lost.
+let outputQueueCapBytes = 4194304 as Count
+
+// OutputSink is the host's queue of the lines the program wrote that no front end has taken, their bytes, and why a read of
+// them failed, which the session reports.
+type OutputSink implements ChildLineSink
+	var lines as StringArray
+	var queuedBytes as Count
+	var brokenBy as Option with String
+
+	static function new() returns OutputSink
+		return OutputSink{lines: StringArray.create(0), queuedBytes: 0, brokenBy: Option.none}
+	end 'new'
+
+	function heard(mutates self, stream StdioStream, text String)
+		lines.push(text.clone())
+		queuedBytes = plus(queuedBytes, by: text.byteLength())
+	end 'heard'
+
+	function isFull() returns bool
+		return queuedBytes >= outputQueueCapBytes
+	end 'isFull'
+
+	// A broken read drops its reader, which closes the debugger's end of the pipe, so the program's further writes fail
+	// instead of blocking.
+	function broken(mutates self, stream StdioStream, reason String)
+		if not brokenBy.isSome() then brokenBy = Option.some(reason.clone())
+	end 'broken'
+end 'OutputSink'
+
+// HostKind is every host the debugger drives a program through.
+export enum HostKind
+	debugPort
+end 'HostKind'
+
+// HostChoice is the host that serves a debug session on a target, or why none does.
+export union HostChoice
+	served(host HostKind)
+	refused(reason String)
+end 'HostChoice'
+
+// hostChoice is the host of a debug session on the target the debugger runs on, decided at run time.
+export function hostChoice(target ast.Target) returns HostChoice
+	return match target.system 'system'
+		windows gives windowsHostChoice(target)
+		linux or
+		macos gives unservedHost(target)
+	end 'system'
+end 'hostChoice'
+
+function windowsHostChoice(target ast.Target) returns HostChoice
+	return match target.arch 'arch'
+		x64 gives HostChoice.served(HostKind.debugPort)
+		arm64 gives unservedHost(target)
+	end 'arch'
+end 'windowsHostChoice'
+
+// unservedHost's text is pinned by the debuginfo suite's refusals and the MCP cases' HostRefusalPrefix.
+function unservedHost(target ast.Target) returns HostChoice
+	return HostChoice.refused("debug: a debug session runs on x64-windows only, and this compiler runs on {target.name()}")
+end 'unservedHost'
+
+// launchOn starts the launch's program under the host of that kind, with the debug stream on where a ring is given, and drives
+// the session.
+function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, consumes front FrontEnd) returns ExitCode
+	return match kind 'kind'
+		debugPort gives drive(WindowsHost.launch(program, output: output, ring: ring), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
+	end 'kind'
+end 'launchOn'

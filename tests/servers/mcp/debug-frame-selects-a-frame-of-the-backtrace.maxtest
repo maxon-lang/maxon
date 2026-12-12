@@ -1,0 +1,78 @@
+let FrameCaseDirName = "mcp-debug-frame"
+
+// FrameDownSource calls itself, so it is not inlined: at its second stop frame 1 is its first call, where `n` is 1.
+let FrameDownSource = "typealias Depth = int(0 to 10)\n\nfunction down(name String, n Depth)\n\tprint(\"\{name\}\\n\")\n\tif n > 0 then down(name, n: n - 1)\nend 'down'\n\nfunction main() returns ExitCode\n\tdown(\"ann\", n: 1)\n\treturn 0\nend 'main'\n"
+
+let FrameDownTarget = "down"
+
+let FrameDownFunction = "export::down"
+
+let FrameMainFunction = "export::main"
+
+let FrameDepthLocal = "n"
+
+let SelectedFrameEvent = "frame"
+
+let SelectedValueEvent = "value"
+
+let FrameNumberArgument = "number"
+
+let OuterFrame = 1 as JsonInt
+
+let PastTheLastFrame = 99 as JsonInt
+
+function frameNumberArgument(number JsonInt) returns String
+	return "\{\"{FrameNumberArgument}\":{number}\}"
+end 'frameNumberArgument'
+
+// selectedFunctions are the functions of the frame events of an answer.
+function selectedFunctions(doc JsonDoc) returns StringArray
+	var functions = StringArray.create(0)
+	for event in eventsNamed(doc, kind: SelectedFrameEvent) 'events'
+		functions.push(try doc.getString(event, key: "function") otherwise panic("a frame event has no text `function`: {Json.stringify(doc)}"))
+	end 'events'
+	return functions
+end 'selectedFunctions'
+
+// shownValues are the displays of the values an answer reports, or their reason where they have none.
+function shownValues(doc JsonDoc) returns StringArray
+	var shown = StringArray.create(0)
+	for event in eventsNamed(doc, kind: SelectedValueEvent) 'events'
+		let value = try doc.getChild(event, key: SelectedValueEvent) otherwise panic("a value event has no `{SelectedValueEvent}`: {Json.stringify(doc)}")
+		let key = "unavailable" if doc.hasChild(value, key: "unavailable") else "display"
+		shown.push(try doc.getString(value, key: key) otherwise panic("a value has no text `{key}`: {Json.stringify(doc)}"))
+	end 'events'
+	return shown
+end 'shownValues'
+
+test 'debug_frame selects a frame of the backtrace, which a motion clears'
+	let executable = debuggeeIn(FrameCaseDirName, source: FrameDownSource)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
+	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(FrameCaseDirName)])) then return
+	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(FrameDownTarget))
+	let first = session.call(4, tool: DebugContinueTool)
+	let toMain = session.call(5, tool: DebugFrameTool, argumentsJson: frameNumberArgument(OuterFrame))
+	let second = session.call(6, tool: DebugContinueTool)
+	let innermost = session.call(7, tool: DebugEvalTool, argumentsJson: expressionArgument(FrameDepthLocal))
+	let outer = session.call(8, tool: DebugFrameTool, argumentsJson: frameNumberArgument(OuterFrame))
+	let outerLocals = session.call(9, tool: DebugLocalsTool)
+	let past = session.call(10, tool: DebugFrameTool, argumentsJson: frameNumberArgument(PastTheLastFrame))
+	let finished = session.call(11, tool: DebugContinueTool)
+	let ended = session.call(12, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(FrameCaseDirName))
+	try Expect.isFalse(toolCallIsError(armed), message: "`{DebugBreakTool}` refused `{FrameDownTarget}`: {toolCallText(armed)}")
+	try Expect.equal(debugState(first), expected: StoppedState, message: "the first call of down stops: {toolCallText(first)}")
+	try Expect.isTrue(selectedFunctions(toMain).contains(FrameMainFunction), message: "frame 1 of the first stop is main's: {toolCallText(toMain)}")
+	try Expect.equal(debugState(second), expected: StoppedState, message: "the second call of down stops: {toolCallText(second)}")
+	try Expect.isTrue(shownValues(innermost).contains("0"), message: "the motion cleared the selection, so `{FrameDepthLocal}` is read in the innermost call: {toolCallText(innermost)}")
+	try Expect.isTrue(selectedFunctions(outer).contains(FrameDownFunction), message: "frame 1 of the second stop is the first call of down: {toolCallText(outer)}")
+	try Expect.isTrue(localNames(outerLocals).contains(FrameDepthLocal), message: "the locals of frame 1 are down's: {toolCallText(outerLocals)}")
+	try Expect.isTrue(toolCallIsError(past), message: "a frame past the last is refused: {toolCallText(past)}")
+	try Expect.contains(toolCallText(past), needle: "the backtrace has", message: "the refusal names how many frames there are")
+	try Expect.equal(debugState(finished), expected: EndedState, message: "the program runs to its end: {toolCallText(finished)}")
+	try Expect.equal(structuredInt(ended, key: ExitCodeKey), expected: 0, message: "the session ends with exit code 0: {toolCallText(ended)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_frame selects a frame of the backtrace, which a motion clears'

@@ -33,8 +33,8 @@ end 'main'
 ```
 
 - `var` fields can be reassigned after construction; `let` fields cannot (**E2013**, `'version' is a let field
-  and cannot be reassigned`). A `let` field's record can still be written through: `self.columns.push(x)` is
-  legal on a `let columns` array.
+  and cannot be reassigned`). A `let` field is a read-only place: `self.columns.push(x)` on a `let columns`
+  array is **E2013** too (see [`let` Is a Read-Only Place](/docs/language/ownership-and-borrowing/#let-is-a-read-only-place)); declare it `var`.
 - A field without a default names its type after `as` (`var x as Coord`); a field with a default takes its
   type from the default (see [Required Field Initialization](#required-field-initialization)). The type is an
   alias, `bool`, a type, or another named type — a bare `int` or `float` is refused.

@@ -16,6 +16,7 @@ command and the sanitizer are also not in this release.
   the executable byte for byte the one `maxon build --no-debug-info` makes.
 - **The debugger on x64 Windows.** `maxon debug [--stop-timeout=<seconds>] <exe> [-- <args>...]` is a conversation at a prompt, and
   `maxon debug --batch --commands=<cmd;cmd;...|@file|-> <exe>` runs commands without one (`-` reads them from standard input).
+  Both take `--env=<NAME=VALUE>` (repeatable) to set a variable for the program and `--cwd=<dir>` to start it in another directory.
 - **The debug stream in a session.** `maxon debug --trace <exe>` runs a program built with `--debugstream` with its debug stream on,
   and `trace [n]` prints the latest `n` lines it wrote there (20 by default, at most 4096), as `maxon monitor` prints them.
 - **Symbolizing on every host.** `maxon debug --symbolize <exe> <offset>` names the function, the file, line and column of a code
@@ -39,4 +40,4 @@ See [the CLI reference](/docs/cli/) for every flag.
 - **`maxon profile run <exe>`**. The library's `Sampler` it is built on is in this release.
 - **The sanitizer, and `--async-trace`, `--poison-freed`, `--census-by-tag`, `--allocations-by-tag`, `--metrics` and `--log=`** among the
   diagnostic options of `build`. `--timings` and `--trace=<file>` replace the timing ones.
-- **Debug info for the locals of an inlined callee**, and of a record whose box the optimizer split into slots, which read as optimized out.
+- **Debug info for a record whose box the optimizer split into slots**, which reads as optimized out.

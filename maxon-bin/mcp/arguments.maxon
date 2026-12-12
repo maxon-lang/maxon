@@ -1,3 +1,5 @@
+let BuildOutputStem = "program"
+
 // Subject is what a call works on: nothing named (the working directory), a path, or inline source the server stages.
 export union Subject
 	unnamed
@@ -6,11 +8,20 @@ export union Subject
 end 'Subject'
 
 // BuildOutput is where a build's output goes: where the call's arguments put it, the call's scratch, or the call's scratch
-// as an executable of the host that the debug session runs.
-export enum BuildOutput
+// as an executable of the host that the debug session runs, built with the debug stream where the session traces.
+export union BuildOutput
 	chosen
 	scratch
-	debuggee
+	debuggee(traced bool)
+
+	// inScratch is whether the server places the build's output in the call's scratch directory.
+	function inScratch() returns bool
+		return match self 'output'
+			chosen gives false
+			scratch or
+			debuggee gives true
+		end 'output'
+	end 'inScratch'
 end 'BuildOutput'
 
 // ChildPlan is how a call runs a child `maxon <command>`: its command, its subject, its deadline, where a build's output
@@ -25,7 +36,7 @@ export type ChildPlan
 	var programArguments as StringArray
 
 	static function make(command ChildCommand, consumes subject Subject, deadlineMs DurationMs, output BuildOutput, consumes product Product, consumes options StringArray, consumes programArguments StringArray) returns ChildPlan
-		return Self{command: command, subject: subject, deadlineMs: deadlineMs, output: output, product: product, options: options, programArguments: programArguments}
+		return Self{command: command, subject: subject, deadlineMs: deadlineMs, output: output.clone(), product: product, options: options, programArguments: programArguments}
 	end 'make'
 end 'ChildPlan'
 
@@ -135,11 +146,24 @@ function valueProblem(argument Argument, doc JsonDoc, value JsonNodeId) returns 
 		seconds gives kind == JsonKind.jsonNumber and isWholeSeconds(doc.get(value).numberValue)
 		fractionalSeconds gives kind == JsonKind.jsonNumber and isStopTimeout(doc.get(value).numberValue)
 		lineCount gives kind == JsonKind.jsonNumber and isLineCount(doc.get(value).numberValue)
-		threadId gives kind == JsonKind.jsonNumber and isThreadId(doc.get(value).numberValue)
+		threadId gives kind == JsonKind.jsonNumber and isWholeFrom(doc.get(value).numberValue, least: 1)
+		frameNumber gives kind == JsonKind.jsonNumber and isWholeFrom(doc.get(value).numberValue, least: 0)
+		environment gives kind == JsonKind.jsonObject and isTextObject(doc, object: value)
+		workerCount gives kind == JsonKind.jsonNumber and isWorkerCount(doc.get(value).numberValue)
 	end 'kind'
+	if fits and argument.kind == ArgumentKind.environment then return environmentProblem(argument, doc: doc, object: value)
 	if fits then return Option.none
 	return Option.some("'{argument.name}' is not {kindPhrase(argument.kind)}")
 end 'valueProblem'
+
+// environmentProblem is why the variables an object names cannot be set for the program, by the first name the debugger refuses.
+function environmentProblem(argument Argument, doc JsonDoc, object JsonNodeId) returns Option with String
+	for name in doc.get(object).keys 'names'
+		let refusal = debugger.additionRefusal(name, value: textOf(doc, given: object, name: name))
+		if refusal.isSome() then return Option.some("'{argument.name}': {refusal.unwrap()}")
+	end 'names'
+	return Option.none
+end 'environmentProblem'
 
 function kindPhrase(kind ArgumentKind) returns String
 	return match kind 'kind'
@@ -150,8 +174,23 @@ function kindPhrase(kind ArgumentKind) returns String
 		fractionalSeconds gives "a number of seconds, {FewestStopTimeoutSeconds}-{MostStopTimeoutSeconds}"
 		lineCount gives "a whole number of lines, 1-{debugger.traceLinesKept}"
 		threadId gives "a green thread's id, a whole number from 1"
+		frameNumber gives "a frame's number, a whole number from 0"
+		environment gives "an object whose values are text"
+		workerCount gives "a whole number of processors, {debugger.fewestWorkers}-{debugger.mostWorkers}"
 	end 'kind'
 end 'kindPhrase'
+
+function isTextObject(doc JsonDoc, object JsonNodeId) returns bool
+	for name in doc.get(object).keys 'names'
+		let member = try doc.getChild(object, key: name) otherwise panic("isTextObject: a key of the object names no member")
+		if doc.get(member).kind != JsonKind.jsonString then return false
+	end 'names'
+	return true
+end 'isTextObject'
+
+function isWorkerCount(value JsonFloat) returns bool
+	return value == trunc(value) and value >= debugger.fewestWorkers as JsonFloat and value <= debugger.mostWorkers as JsonFloat
+end 'isWorkerCount'
 
 function isTextList(doc JsonDoc, list JsonNodeId) returns bool
 	let count = try doc.arrayLength(list) otherwise panic("isTextList: an array has a length")
@@ -170,9 +209,9 @@ function isLineCount(value JsonFloat) returns bool
 	return value == trunc(value) and value >= 1 as JsonFloat and value <= debugger.traceLinesKept as JsonFloat
 end 'isLineCount'
 
-function isThreadId(value JsonFloat) returns bool
-	return value == trunc(value) and value >= 1 as JsonFloat
-end 'isThreadId'
+function isWholeFrom(value JsonFloat, least JsonFloat) returns bool
+	return value == trunc(value) and value >= least
+end 'isWholeFrom'
 
 function isStopTimeout(value JsonFloat) returns bool
 	return value >= FewestStopTimeoutSeconds and value <= MostStopTimeoutSeconds as JsonFloat
@@ -231,8 +270,14 @@ function optionsOf(doc JsonDoc, given JsonNodeId) returns StringArray
 end 'optionsOf'
 
 // childArguments is the command line of the child `maxon <command>` that runs plan: subjectWord is the path it works on, where
-// the command is given one, output the build's output the server chose, and results the file `spec-test` writes its results to.
-function childArguments(plan ChildPlan, subjectWord Option with String, output Option with String, results Option with String) returns StringArray
+// the command is given one, scratchDir the call's scratch directory where it has one, and results the file `spec-test` writes
+// its results to. A debuggee's build is debugger.debuggeeBuild's alone.
+function childArguments(plan ChildPlan, subjectWord Option with String, scratchDir Option with FilePath, results Option with String) returns StringArray
+	match plan.output 'debuggee'
+		debuggee(traced) then return debuggeeArguments(subjectWord, scratchDir: scratchDir, traced: traced)
+		chosen or
+		scratch then break
+	end 'debuggee'
 	var words = StringArray.create(0)
 	words.push(commandOf(plan.command))
 	if printsReport(plan.command) then words.push(commandline.jsonFlag)
@@ -240,9 +285,10 @@ function childArguments(plan ChildPlan, subjectWord Option with String, output O
 		some(word) then words.push(word.clone())
 		none then break
 	end 'subject'
-	match output 'output'
-		some(path) then words.push("{commandline.outputFlag}{path}")
-		none then break
+	match plan.output 'output'
+		scratch then words.push("{commandline.outputFlag}{dirOf(scratchDir).join(BuildOutputStem)}")
+		chosen or
+		debuggee then break
 	end 'output'
 	match results 'results'
 		some(path) then words.push("{commandline.saveResultsFlag}{path}")
@@ -258,6 +304,16 @@ function childArguments(plan ChildPlan, subjectWord Option with String, output O
 	words.append(plan.programArguments.clone())
 	return words
 end 'childArguments'
+
+// debuggeeArguments is the command line of a build of the program a debug session runs, which the debugger words alone: the
+// executable lands in the call's scratch directory.
+function debuggeeArguments(subjectWord Option with String, scratchDir Option with FilePath, traced bool) returns StringArray
+	let subject = match subjectWord 'subject'
+		some(word) gives word.clone()
+		none gives panic("debuggeeArguments: a build of a program to debug names its subject")
+	end 'subject'
+	return debugger.debuggeeBuild(subject, outputDir: "{dirOf(scratchDir)}", traced: traced).arguments.clone()
+end 'debuggeeArguments'
 
 function commandOf(command ChildCommand) returns String
 	return match command 'command'

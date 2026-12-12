@@ -11,7 +11,8 @@
 // back the values that every holder keeps in every way the layout table has. The constants program's dump, on every target, must
 // hold its constant locals, their constant words and the globals (constantsExpected). The programs are the corpus's
 // tests/check/debug-info-*.maxon, which the step builds under the names its expectations give them. On x64 Windows the
-// batch sessions of a program that writes to both streams and reads its input are held to their output events, and those of
+// batch sessions of a program that writes to both streams and reads its input are held to their output events, a detached
+// one fed its commands while it runs to writing nothing between a ready line and its next command, and those of
 // one that writes between its stops to the command whose run wrote each line.
 
 let overflowLine = "overflow.maxon:3:2  (in export::down)"
@@ -336,7 +337,7 @@ let exitEvent = "\{\"event\":\"exit\",\"code\":0\}"
 function sessionSteps() returns SessionSteps
 	var all = SessionSteps.create(0)
 	all.push(breakAt(20, owner: "across", file: "locals.maxon"))
-	all.push(SessionStep.make("break named", event: Expect.lineStarts("{breakpointEvent("set", owner: "named", file: "locals.maxon")}\"line\":32,")))
+	all.push(breakSetAt("named", owner: "named", file: "locals.maxon", line: 32))
 	all.push(SessionStep.make("run", event: startsLine(["{stopped("breakpoint", owner: "across")}\"file\":\"locals.maxon\",\"line\":20,", "\"current\":true", "\"backtrace\":[\{\"frame\":0,\"function\":\"export::across\"", "\{\"frame\":1,\"function\":\"export::main\""])))
 	all.push(SessionStep.make("print a", event: value("a", typeName: "", kind: "IntRanged", display: "6")))
 	all.push(SessionStep.make("next", event: Expect.lineStarts("{stopped("step", owner: "across")}\"file\":\"locals.maxon\",\"line\":21,")))
@@ -424,6 +425,19 @@ end 'breakAt'
 function breakIn(owner String, file String) returns SessionStep
 	return SessionStep.make("break {owner}", event: Expect.lineStarts(breakpointEvent("set", owner: owner, file: file)))
 end 'breakIn'
+
+// breakSetAt is `break <target>` set in owner at line of file.
+function breakSetAt(target String, owner String, file String, line Count) returns SessionStep
+	return SessionStep.make("break {target}", event: Expect.lineStarts("{breakpointEvent("set", owner: owner, file: file)}\"line\":{line},"))
+end 'breakSetAt'
+
+// ranToBreak are the steps that set `break <target>` there and run the program to it.
+function ranToBreak(target String, owner String, file String, line Count) returns SessionSteps
+	var steps = SessionSteps.create(0)
+	steps.push(breakSetAt(target, owner: owner, file: file, line: line))
+	steps.push(stopAt("run", reason: "breakpoint", owner: owner, line: line, file: file))
+	return steps
+end 'ranToBreak'
 
 function stopIn(command String, owner String) returns SessionStep
 	return SessionStep.make(command, event: Expect.lineStarts(stopped("breakpoint", owner: owner)))
@@ -567,11 +581,14 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try batchEvents(suite, session: FilePath.joinedSpelling(root, name: "holdings-x64-windows.exe"), steps: holdingsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "holdings.maxon"))))
 			try batchEvents(suite, session: FilePath.joinedSpelling(root, name: "params-x64-windows.exe"), steps: paramsSteps())
 			try outputSessions(suite, root: root)
+			try launchSessions(suite, root: root)
 			try steppedSession(suite, root: root)
 			try downSessions(suite, root: root)
+			try inlinedSessions(suite, root: root)
 			try leafSessions(suite, root: root)
 			try motionSessions(suite, root: root)
 			try conditionSessions(suite, root: root)
+			try pathSessions(suite, root: root)
 			try traceSessions(suite, root: root)
 			try threadSessions(suite, root: root)
 		end 'session'
@@ -659,10 +676,10 @@ type ParamCheck
 	end 'new'
 
 	// line takes a line of the dump: a function's, `    <name>  [0x<start>, 0x<end>)  prologue=+0x<hex>  …  params=<n>  …`, or
-	// a local's, `        <name>  [0x<lo>, 0x<hi>)  <place>[ (second word)]  : <type>`.
+	// a local's, `        <name>  [0x<lo>, 0x<hi>)  <place>[ (second word)][  in [<site>]]  : <type>`.
 	function line(mutates self, text String)
 		if text.startsWith(localIndent) 'local'
-			if held and text.contains(optimizedOutMark) then return
+			if text.contains(inlinedBodyMark) or (held and text.contains(optimizedOutMark)) then return
 			let range = lineRange(text, indent: localIndent, what: "local")
 			let typeAt = pastMark(text, mark: typeSeparator, from: range.nameEnd, what: "local")
 			words.push(DumpedWord.make(text.sliceBytes(localIndent.byteLength(), endPos: range.nameEnd).clone(), second: text.contains(secondWordMark), lo: range.lo, hi: range.hi, ty: text.sliceBytes(typeAt, endPos: text.byteLength()).clone()))
@@ -748,6 +765,9 @@ end 'functionBreakpoint'
 let localIndent = "        "
 
 let optimizedOutMark = "  optimized-out"
+
+// inlinedBodyMark is the mark of a local an inlined body declares, which is no parameter of the function its copy is in.
+let inlinedBodyMark = "  in ["
 
 let functionIndent = "    "
 
@@ -1128,13 +1148,291 @@ function outputSessions(suite Suite, root String) throws sys.Failure
 		if events.count() == 0 then throw Difference.make("the last line of {session}", expected: endedReady, actual: "no line").failure(out.standardOutput)
 		let last = events.get(events.count() - 1)
 		if last != endedReady then throw Difference.make("the last line of {session}", expected: endedReady, actual: last).failure(out.standardOutput)
-		var said = StringArray.create(0)
-		for event in events 'events'
-			if event.startsWith(outputEventPrefix) then said.push(event.clone())
-		end 'events'
+		let said = outputEventsOf(events)
 		if said.joined(separator: "\n") != expected.joined(separator: "\n") then throw Difference.make("the output events of {session}, in order", expected: shownLines(expected), actual: shownLines(said)).failure(out.standardOutput)
 	end 'sessions'
+	let detach = try debugBuilt(suite, root: root, name: "detach", source: detachProgram)
+	try quietDetachedSession(suite, root: root, exe: detach)
+	try heldSettlementSession(suite, root: root, exe: detach)
+	try floodSession(suite, root: root)
 end 'outputSessions'
+
+let floodLineCount = 40000 as Count
+
+let floodPadding = "...................................................................................................."
+
+function floodLine(i Count) returns String
+	return "flood {i} {floodPadding}"
+end 'floodLine'
+
+// floodProgram writes some 5 MiB of numbered lines in one run, past the cap of the host's queue of the program's output.
+function floodProgram() returns String
+	return "function main() returns ExitCode\n\tfor i in 0 upto {floodLineCount} 'flood'\n\t\tprint(\"flood \{i\} {floodPadding}\\n\")\n\tend 'flood'\n\treturn 0\nend 'main'\n"
+end 'floodProgram'
+
+// floodSession runs the flood program under the batch to its exit and holds each of its lines to its output event, whole and
+// in order: the batch takes the host's queue after each slice of a motion's wait, so a program that writes more than the
+// queue's cap during one motion never blocks on it.
+function floodSession(suite Suite, root String) throws sys.Failure
+	let exe = try debugBuilt(suite, root: root, name: "flood", source: floodProgram())
+	let commands = "--commands=continue"
+	let out = try batchRan(suite, session: exe, commands: commands)
+	let session = "the batch session {commands} of the flood program"
+	if not out.succeeded then throw sys.fail("debug info: {session} fails ({out.ending})")
+	let said = outputEventsOf(outputLines(out.standardOutput))
+	if said.count() != floodLineCount then throw sys.fail("debug info: {session} wrote {said.count()} output events for the program's {floodLineCount} lines")
+	for i in 0 upto floodLineCount 'lines'
+		let expected = outputEvent(floodLine(i))
+		if said.get(i) != expected then throw Difference.make("output event {i} of {session}", expected: expected, actual: said.get(i)).failure("")
+	end 'lines'
+end 'floodSession'
+
+// detachProgram writes a line from a function the session stops in, then waits for the file its first argument names, writes
+// a second line and makes the file its second argument names: so its second line is written only once the case lets it, and
+// the case knows when it has been.
+let detachProgram = "function said(line String)\n\tprint(\"\{line\}\\n\")\nend 'said'\n\nfunction main() returns ExitCode\n\tlet args = CommandLine.args()\n\tif args.count() != 3 then return 2\n\tsaid(\"before\")\n\tlet go = try FilePath.from(args.get(1)) otherwise return 2\n\twhile not File.exists(go) 'waiting'\n\t\tsleep(10)\n\tend 'waiting'\n\tprint(\"after\\n\")\n\tlet written = try FilePath.from(args.get(2)) otherwise return 2\n\ttry File.writeText(written, content: \"\") otherwise return 3\n\treturn 0\nend 'main'\n"
+
+let detachedCommands = "break said\nrun\ndetach\n"
+
+let detachedReady = "\{\"event\":\"ready\",\"state\":\"detached\"\}"
+
+// detachedQuietMs is how long the detached session must write nothing while it waits for its next command, once the program
+// has written its second line: a session that wrote a detached program's lines as they came would write it within a few of
+// its 5 ms idle turns; one that holds them never writes in it, however slow the machine.
+let detachedQuietMs = 500 as DurationMs
+
+// detachedPollMs is how often the case looks for the file the detached program makes once it has written its second line.
+let detachedPollMs = 10
+
+// detachedAnswerMs bounds each wait of the case for the session's answers, past which it fails.
+let detachedAnswerMs = 60000 as DurationMs
+
+// ReadEnd is how a read of a session's standard output stopped: at the line it read up to, at the output's end, at its bound,
+// or at a broken read.
+enum ReadEnd
+	reached
+	ended
+	timedOut
+	broke
+end 'ReadEnd'
+
+// FedSession is what a batch session fed its commands on standard input while it runs wrote: the lines of its standard
+// output, how many came up to the ready line of its detach, and the lines of its standard error and the reads that broke.
+type FedSession
+	var said as StringArray
+	var detachedAt as Count
+	var errors as StringArray
+
+	static function new() returns FedSession
+		return FedSession{said: StringArray.create(0), detachedAt: 0, errors: StringArray.create(0)}
+	end 'new'
+
+	// problem feeds the session the feed's first commands and reads its output up to the line the feed awaits, lets the program
+	// write its second line, then holds the session's standard output quiet while it waits for the next command, feeds it the
+	// later commands, ends its input and reads it to its end; it is the first thing that went otherwise.
+	function problem(mutates self, mutates child StreamingSubprocess, mutates pump ChildPump, go String, written String, feed FeedPlan) returns Option with String
+		try child.writeStdin(feed.first) otherwise (e) 'unwritten'
+			return Option.some("its commands could not be written: {e.displayReason()}")
+		end 'unwritten'
+		let detached = self.readUntil(pump, until: Option.some(feed.awaited.clone()), waitMs: detachedAnswerMs)
+		if detached != ReadEnd.reached then return Option.some("it wrote no `{feed.awaited}`: its output {readEndText(detached)}")
+		detachedAt = said.count()
+		try sys.writeText(go, text: "") otherwise (e) 'ungone'
+			return Option.some("the case could not let the program go on: {e.text()}")
+		end 'ungone'
+		let writtenPath = try FilePath.from(written) otherwise return Option.some("{written} is not a path")
+		let started = Clock.nowMs()
+		while not File.exists(writtenPath) 'second'
+			if Clock.remainingMs(started, deadlineMs: detachedAnswerMs) == 0 then return Option.some("the detached program made no {written}, so it never wrote its second line")
+			sleep(detachedPollMs)
+		end 'second'
+		let quiet = self.readUntil(pump, until: Option.none, waitMs: detachedQuietMs)
+		if said.count() > detachedAt then return Option.some("it wrote `{said.get(detachedAt)}` after `{feed.awaited}`, while it waited for its next command")
+		if quiet != ReadEnd.timedOut then return Option.some("its output {readEndText(quiet)} while it waited for its next command after `{feed.awaited}`")
+		if feed.later != "" 'later'
+			try child.writeStdin(feed.later) otherwise (e) 'unwritten'
+				return Option.some("its later commands could not be written: {e.displayReason()}")
+			end 'unwritten'
+		end 'later'
+		child.closeStdin()
+		let ending = self.readUntil(pump, until: Option.none, waitMs: detachedAnswerMs)
+		if ending != ReadEnd.ended then return Option.some("after the end of its input its output {readEndText(ending)}")
+		let code = try child.wait(MxWaitDeadline.within(detachedAnswerMs as WaitDeadlineMs)) otherwise (e) 'unwaited'
+			return Option.some("its exit was not had: {e.displayReason()}")
+		end 'unwaited'
+		if code != 0 then return Option.some("it exited with code {code}")
+		return Option.none
+	end 'problem'
+
+	// readUntil reads the session's standard output into said up to the line until, or to its end for none, for at most waitMs.
+	function readUntil(mutates self, mutates pump ChildPump, until Option with String, waitMs DurationMs) returns ReadEnd
+		let started = Clock.nowMs()
+		while true 'lines'
+			let event = pump.nextWithin(waitMs, started: started, deadlineMs: waitMs)
+			let stopped = self.took(event, until: until)
+			if stopped.isSome() then return stopped.unwrap()
+		end 'lines'
+		panic("gate: the read of a session's output ended")
+	end 'readUntil'
+
+	function took(mutates self, event PumpEvent, until Option with String) returns Option with ReadEnd
+		return match event 'event'
+			said(stream, text) gives self.heard(stream, text: text, until: until)
+			closed(stream) gives Option.some(ReadEnd.ended) if stream == StdioStream.stdout else Option.none
+			broke(stream, reason) gives self.broken(stream, reason: reason)
+			silent gives Option.some(ReadEnd.timedOut)
+			exhausted gives Option.some(ReadEnd.ended)
+		end 'event'
+	end 'took'
+
+	function heard(mutates self, stream StdioStream, text String, until Option with String) returns Option with ReadEnd
+		if stream != StdioStream.stdout 'error'
+			errors.push(text.clone())
+			return Option.none
+		end 'error'
+		said.push(text.clone())
+		let reached = match until 'until'
+			some(line) gives line == text
+			none gives false
+		end 'until'
+		if reached then return Option.some(ReadEnd.reached)
+		return Option.none
+	end 'heard'
+
+	function broken(mutates self, stream StdioStream, reason String) returns Option with ReadEnd
+		errors.push("the read of its {"standard output" if stream == StdioStream.stdout else "standard error"} broke: {reason}")
+		return Option.some(ReadEnd.broke)
+	end 'broken'
+
+	// requireLinesFrom fails where the lines of its standard output from an index on are not the expected ones.
+	function requireLinesFrom(from Count, expected StringArray, what String) throws sys.Failure
+		let after = (try said.slice(from, endIndex: said.count()) otherwise panic("gate: the lines of a session past their count")).toArray()
+		if after.joined(separator: "\n") != expected.joined(separator: "\n") then throw Difference.make(what, expected: shownLines(expected), actual: shownLines(after)).failure(self.shown())
+	end 'requireLinesFrom'
+
+	// shown is what the session wrote, as a failure shows it.
+	function shown() returns String
+		return "standard output:\n{said.joined(separator: "\n")}\nstandard error:\n{errors.joined(separator: "\n")}"
+	end 'shown'
+end 'FedSession'
+
+function readEndText(stopped ReadEnd) returns String
+	return match stopped 'stopped'
+		reached gives "reached the line it was read up to"
+		ended gives "ended"
+		timedOut gives "was silent for the case's bound"
+		broke gives "could not be read"
+	end 'stopped'
+end 'readEndText'
+
+// quietDetachedSession runs the batch session of the detach program with its commands on standard input, written while it
+// runs: once it has answered `detach` it writes nothing while it waits for its next command, though the program writes its
+// second line and ends meanwhile, and the end of its input brings that line, then the program's exit.
+function quietDetachedSession(suite Suite, root String, exe String) throws sys.Failure
+	let session = "the batch session of the detach program fed `break said`, `run` and `detach` on standard input"
+	let fed = try fedSession(suite, root: root, exe: exe, flags: StringArray.create(0), feed: FeedPlan.make(detachedCommands, awaited: detachedReady, later: ""), session: session)
+	let expected = outputEvents(lines(["before", "after"]))
+	let said = outputEventsOf(fed.said)
+	if said.joined(separator: "\n") != expected.joined(separator: "\n") then throw Difference.make("the output events of {session}, in order", expected: shownLines(expected), actual: shownLines(said)).failure(fed.shown())
+	// The first line may come in the answer to `detach` or after the end of the input, as the program ran meanwhile.
+	var from = fed.detachedAt
+	if from < fed.said.count() and fed.said.get(from) == outputEvent("before") then from = from + 1
+	try fed.requireLinesFrom(from, expected: lines([outputEvent("after"), exitEvent]), what: "the lines of {session} after the end of its input")
+end 'quietDetachedSession'
+
+// fedSession runs the batch session of the detach program with its commands on standard input as the feed plans them, and is
+// what it wrote.
+function fedSession(suite Suite, root String, exe String, flags Array with String, feed FeedPlan, session String) returns FedSession throws sys.Failure
+	let go = FilePath.joinedSpelling(root, name: "{feed.label()}-go.txt")
+	let written = FilePath.joinedSpelling(root, name: "{feed.label()}-written.txt")
+	var args = ["--batch", "--commands=-"]
+	args.append(flags.clone())
+	args.append([exe.clone(), "--", go.clone(), written.clone()])
+	var child = try sys.spawned("", env: suite.env, name: suite.compiler, args: debugArgs(args))
+	var pump = try ChildPump.of(child) otherwise (e) 'untaken'
+		_ = child.endTree()
+		child.release()
+		throw sys.fail("debug info: the output of {session} cannot be read: {e.displayReason()}")
+	end 'untaken'
+	var fed = FedSession.new()
+	let problem = fed.problem(child, pump: pump, go: go, written: written, feed: feed)
+	_ = child.endTree()
+	pump.release(child)
+	if problem.isSome() then throw sys.fail("debug info: {session}: {problem.unwrap()}\n{fed.shown()}")
+	return fed
+end 'fedSession'
+
+// heldSettlementSession runs the batch session of the detach program with `run` on standard input, under a stop timeout the
+// program outlasts while it waits: once the case lets it go on, it writes its second line and ends while the session waits for
+// its next command, and the session writes nothing until that command comes, whose answer is headed by the line and the end.
+function heldSettlementSession(suite Suite, root String, exe String) throws sys.Failure
+	let session = "the batch session of the detach program fed `run`, then `backtrace` once the program ended"
+	let fed = try fedSession(suite, root: root, exe: exe, flags: [oneSecondStops], feed: FeedPlan.make("run\n", awaited: runningReady, later: "backtrace\n"), session: session)
+	let expected = lines([outputEvent("after"), exitEvent, "\{\"event\":\"error\",\"message\":\"the program is no longer running\"\}", endedReady])
+	try fed.requireLinesFrom(fed.detachedAt, expected: expected, what: "the lines of {session} after the ready line of its timeout")
+end 'heldSettlementSession'
+
+let runningReady = "\{\"event\":\"ready\",\"state\":\"running\"\}"
+
+// FeedPlan is what a fed session is given on standard input: its first commands, the line it is read up to before the case
+// lets the program go on, and the commands after its quiet wait, before the input ends.
+type FeedPlan
+	var first as String
+	var awaited as String
+	var later as String
+
+	static function make(first String, awaited String, later String) returns FeedPlan
+		return FeedPlan{first: first.clone(), awaited: awaited.clone(), later: later.clone()}
+	end 'make'
+
+	// label tells the files of one plan's session from another's.
+	function label() returns String
+		return "held" if later != "" else "quiet"
+	end 'label'
+end 'FeedPlan'
+
+// outputEventsOf are the output events among the lines of a session's standard output, in order.
+function outputEventsOf(events StringArray) returns StringArray
+	var said = StringArray.create(0)
+	for event in events 'events'
+		if event.startsWith(outputEventPrefix) then said.push(event.clone())
+	end 'events'
+	return said
+end 'outputEventsOf'
+
+// launchProgram says whether the variable the launch sessions set is in its environment and whether the file marker.txt is in
+// its working directory.
+let launchProgram = "function main() returns ExitCode\n\tlet value = try Process.environmentVariable(\"MAXON_SUITE_VARIABLE\") otherwise \"unset\"\n\tprint(\"variable \{value\}\\n\")\n\tlet marker = try FilePath.from(\"marker.txt\") otherwise return 2\n\tprint(\"marker \{File.exists(marker)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let launchVariable = "MAXON_SUITE_VARIABLE"
+
+let launchHome = "launch-home"
+
+// launchSessions run the launch program under the batch from the scratch directory, given by a name relative to it, with the
+// options that describe its launch: a variable set twice takes its later value, and a working directory named relative to the
+// debugger's own holds marker.txt, which the debugger's own does not.
+function launchSessions(suite Suite, root String) throws sys.Failure
+	_ = try debugBuilt(suite, root: root, name: "launch", source: launchProgram)
+	let home = FilePath.joinedSpelling(root, name: launchHome)
+	try sys.makeDirectories(home)
+	try sys.writeText(FilePath.joinedSpelling(home, name: "marker.txt"), text: "here")
+	try launchRan(suite, root: root, flags: ["--env={launchVariable}=first", "--env={launchVariable}=from=the debugger", "--cwd={launchHome}"], said: ["variable from=the debugger", "marker true"])
+	try launchRan(suite, root: root, flags: StringArray.create(0), said: ["variable unset", "marker false"])
+end 'launchSessions'
+
+function launchRan(suite Suite, root String, flags Array with String, said Array with String) throws sys.Failure
+	var args = debugArgs(["--batch", "--commands=continue"])
+	for flag in flags 'flags'
+		args.push(flag.clone())
+	end 'flags'
+	args.push("launch.exe")
+	let out = try sys.ran(root, env: suite.env, name: try sys.absolute(suite.compiler), args: args)
+	let session = "the batch session of the launch program from {root} with {flags.joined(separator: " ")}"
+	if not out.succeeded then throw sys.fail("debug info: {session} fails ({out.ending}): {out.output}")
+	let expected = outputEvents(lines(said))
+	let heard = outputEventsOf(outputLines(out.standardOutput))
+	if heard.joined(separator: "\n") != expected.joined(separator: "\n") then throw Difference.make("the output events of {session}", expected: shownLines(expected), actual: shownLines(heard)).failure(out.standardOutput)
+end 'launchRan'
 
 // debugBuilt writes source as the program name under root and builds it with debug info, and is its executable.
 function debugBuilt(suite Suite, root String, name String, source String, flags StringArray = StringArray.create(0)) returns String throws sys.Failure
@@ -1238,7 +1536,8 @@ let downProgram = "typealias Depth = int(0 to 10)\n\nfunction down(name String, 
 // is inside it.
 let setupBytesBeforeFrame = 1 as Count
 
-// downSessions hold a breakpoint on a function to every parameter readable where it stops, at each depth, and a breakpoint
+// downSessions hold a breakpoint on a function to every parameter readable where it stops, at each depth, `frame` to its
+// outer frames (a motion clearing the selection, a register local unavailable there, a number past the last refused), and a breakpoint
 // at an address inside an instruction to its refusal, naming the instruction's start, after which the program runs as it
 // would.
 function downSessions(suite Suite, root String) throws sys.Failure
@@ -1248,9 +1547,11 @@ function downSessions(suite Suite, root String) throws sys.Failure
 	stops.push(stopIn("run", owner: "down"))
 	stops.push(SessionStep.make("locals", event: startsLine(["\{\"event\":\"locals\",\"function\":\"export::down\",\"locals\":[\{\"name\":\"name\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"{quoted("ann", length: 3)}\"\}", "\{\"name\":\"n\",", "\"display\":\"1\"\}]\}"])))
 	stops.push(SessionStep.make("print name", event: value("name", typeName: "String", kind: "String", display: quoted("ann", length: 3))))
-	stops.push(SessionStep.make("print n", event: value("n", typeName: "", kind: "IntRanged", display: "1")))
+	pushDepthAndCaller(stops, depth: "1", caller: "main", line: 9)
 	stops.push(stopIn("continue", owner: "down"))
-	stops.push(SessionStep.make("print n", event: value("n", typeName: "", kind: "IntRanged", display: "0")))
+	pushDepthAndCaller(stops, depth: "0", caller: "down", line: 5)
+	stops.push(SessionStep.make("locals", event: Expect.lineStarts("\{\"event\":\"locals\",\"function\":\"export::down\",\"locals\":[\{\"name\":\"name\",\"type\":\"String\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"in-register\"\}")))
+	stops.push(refusedWith("frame 4", message: "'frame 4' is refused: the backtrace has 4 frames, numbered from 0"))
 	stops.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	try batchEvents(suite, session: exe, steps: stops)
 	let start = try startIn(suite, exe: exe, name: "export::down")
@@ -1268,6 +1569,29 @@ function downSessions(suite Suite, root String) throws sys.Failure
 	let expected = outputEvent("ann")
 	if said.count() != 2 or said.get(0) != expected or said.get(1) != expected then throw Difference.make("the output events of the program run after a refused breakpoint inside an instruction", expected: "{expected} / {expected}", actual: shownLines(said)).failure(out.standardOutput)
 end 'downSessions'
+
+// pushDepthAndCaller pushes, at a stop in down, its `n` and the `frame 1` of its caller, which calls at line.
+function pushDepthAndCaller(mutates stops SessionSteps, depth String, caller String, line Count)
+	stops.push(SessionStep.make("print n", event: value("n", typeName: "", kind: "IntRanged", display: depth)))
+	stops.push(frameSelected(1, owner: caller, file: "down.maxon", line: line))
+end 'pushDepthAndCaller'
+
+// inlinedProgram's scaled is a leaf that main's call of it is copied into, whose parameter is still live at its print.
+let inlinedProgram = "function scaled(k Count) returns Count\n\tlet twice = try k * 2 otherwise 0\n\tprint(\"\{twice\}\\n\")\n\treturn try twice + k otherwise 0\nend 'scaled'\n\nfunction main() returns ExitCode\n\tlet base = CommandLine.args().count()\n\tlet total = scaled(base)\n\tprint(\"\{total\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// inlinedSessions stop in the copy of scaled in main, where `locals` reads the copy's own parameter and local, and `frame 1`
+// selects main, whose locals are its own and which has no local of the copy's.
+function inlinedSessions(suite Suite, root String) throws sys.Failure
+	let exe = try debugBuilt(suite, root: root, name: "inlined", source: inlinedProgram)
+	var stops = ranToBreak("inlined.maxon:3", owner: "scaled", file: "inlined.maxon", line: 3)
+	stops.push(SessionStep.make("backtrace", event: startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::scaled\",\"file\":\"inlined.maxon\",\"line\":3,", "\"inlined\":true\}"])))
+	stops.push(SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::scaled\",\"locals\":[\{\"name\":\"twice\",", "\"display\":\"2\"\},\{\"name\":\"k\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"1\"\}]\}"])))
+	stops.push(frameSelected(1, owner: "main", file: "inlined.maxon", line: 9))
+	stops.push(SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::main\",\"locals\":[\{\"name\":\"base\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"1\"\},\{\"name\":\"total\",", "\}]\}"])))
+	stops.push(refusedWith("print k", message: "no local or field named 'k' at this stop"))
+	stops.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	try batchEvents(suite, session: exe, steps: stops)
+end 'inlinedSessions'
 
 // leafProgram's mix is a leaf with no frame that keeps more values than the registers a call may overwrite, so its prologue
 // pushes registers, the first with one byte; what the command line says decides its arguments, so it is not copied into main.
@@ -1300,7 +1624,7 @@ end 'leafSessions'
 
 // motionProgram adds in a loop of main and shows the total; given one argument it first spins in a loop that never ends, and
 // given two it first sleeps past every session's budget.
-let motionProgram = "typealias Small = int(0 to 1000)\n\nfunction shown(total Small)\n\tprint(\"\{total\}\\n\")\nend 'shown'\n\nfunction spin() returns Count\n\tvar n = 1 as Count\n\twhile n mod 2 == 1 'turns'\n\t\tn = (try n + 2 otherwise 0) mod 65536\n\tend 'turns'\n\treturn n\nend 'spin'\n\nfunction main() returns ExitCode\n\tlet words = CommandLine.args().count()\n\tif words == 2 then print(\"\{spin()\}\\n\")\n\tif words == 3 then sleep(600000)\n\tvar total = 0 as Small\n\tfor i in 0 upto words + 3 'add'\n\t\ttotal = try (total + i) as Small otherwise 0\n\tend 'add'\n\tshown(total)\n\treturn 0\nend 'main'\n"
+let motionProgram = "typealias Small = int(0 to 1000)\n\nfunction shown(total Small)\n\tprint(\"\{total\}\\n\")\nend 'shown'\n\nfunction spin() returns Count\n\tvar n = 1 as Count\n\twhile n mod 2 == 1 'turns'\n\t\tn = (try n + 2 otherwise 0) mod 65536\n\tend 'turns'\n\treturn n\nend 'spin'\n\nfunction main() returns ExitCode\n\tlet words = CommandLine.args().count()\n\tlet late = words > 3\n\tif words == 2 then print(\"\{spin()\}\\n\")\n\tif words == 3 then sleep(600000)\n\tif late then sleep(1)\n\tvar total = 0 as Small\n\tfor i in 0 upto words + 3 'add'\n\t\ttotal = try (total + i) as Small otherwise 0\n\tend 'add'\n\tshown(total)\n\treturn 0\nend 'main'\n"
 
 let motionFile = "motion.maxon"
 
@@ -1329,7 +1653,8 @@ end 'MotionRun'
 // motionSessions hold until, pause and detach on the motion program: until runs a loop out, or to a line or a function,
 // and a breakpoint it meets on the way, or where it runs to, answers it; pause stops a program that spins in its own code
 // there, and one that sleeps in no code of its own with no frame to step from, and clears the failure of the timeout before
-// it; a session that ends with the program running fails; a detached program refuses every command that inspects or moves
+// it; an `until` in a loop that never ends waits past the timeout with the step pending, refuses `continue` meanwhile, and
+// settles at `pause` at the stepping thread's place; a session that ends with a motion pending fails; a detached program refuses every command that inspects or moves
 // it, and the session's end waits for the program's own.
 function motionSessions(suite Suite, root String) throws sys.Failure
 	let exe = try debugBuilt(suite, root: root, name: "motion", source: motionProgram)
@@ -1345,26 +1670,39 @@ function motionSessions(suite Suite, root String) throws sys.Failure
 	toFunction.push(stopAt("until shown", reason: "step", owner: "shown", line: lineOf(motionProgram, marker: "print(\"\{total\}"), file: motionFile))
 	var onTarget = brokenAt(body, owner: "main", cleared: true)
 	pushBreak(onTarget, command: "until {back}", line: back, owner: "main", file: motionFile)
-	for steps in [past, toFunction, onTarget] 'held'
+	// A line that begins with a branch has a row at its test: on a comparison it computes (if words == 2, whose inlined call
+	// follows) and on a value an earlier line computed (if late), where the breakpoint stops though the test fails.
+	let condition = lineOf(motionProgram, marker: "if words == 2")
+	let sleeper = lineOf(motionProgram, marker: "if words == 3")
+	let flag = lineOf(motionProgram, marker: "if late")
+	let onCondition = nextFrom(lineOf(motionProgram, marker: "let late"), to: condition)
+	let fromCondition = nextFrom(condition, to: sleeper)
+	let onFlag = nextFrom(sleeper, to: flag)
+	let fromFlag = nextFrom(flag, to: lineOf(motionProgram, marker: "var total"))
+	for steps in [past, toFunction, onTarget, onCondition, fromCondition, onFlag, fromFlag] 'held'
 		_ = try exitedSession(suite, exe: exe, steps: steps)
 	end 'held'
-	let timedOut = wholeLine(["\{\"event\":\"timeout\",\"waitingFor\":\"a stop\"\}"])
-	var spinning = brokenAt(turn, owner: "spin", cleared: true)
-	spinning.push(SessionStep.make("continue", event: timedOut.clone()))
+	var spinning = spunBy(turn, command: "continue", waitingFor: "a stop")
 	for paused in [false, true] 'spinning'
-		if paused then spinning.push(SessionStep.make("pause", event: Expect.lineStarts(stopped("pause", owner: "spin"))))
+		if paused then spinning.push(pausedInSpin())
 		_ = try motionSession(suite, exe: exe, steps: spinning, run: MotionRun.timed(lines(["spin"]), succeeds: paused))
 	end 'spinning'
 	var sleeping = SessionSteps.create(0)
-	sleeping.push(SessionStep.make("run", event: timedOut.clone()))
+	sleeping.push(SessionStep.make("run", event: timedOutFor("a stop")))
 	sleeping.push(SessionStep.make("pause", event: Expect.lineStarts("\{\"event\":\"stop\",\"reason\":\"pause\",\"location\":\"paused-in-no-program-code\",")))
 	sleeping.push(refusedWith("next", message: "'next' is refused: paused-in-no-program-code"))
 	_ = try motionSession(suite, exe: exe, steps: sleeping, run: MotionRun.timed(lines(["sleep", "long"]), succeeds: true))
+	var overSpin = spunBy(turn, command: "until", waitingFor: "a step")
+	overSpin.push(refusedWith("continue", message: runningMessage))
+	overSpin.push(pausedInSpin())
+	_ = try motionSession(suite, exe: exe, steps: overSpin, run: MotionRun.timed(lines(["spin"]), succeeds: true))
 	try detachedSession(suite, exe: exe, steps: brokenAt(body, owner: "main", cleared: false), refused: lines(["backtrace", "pause"]))
 end 'motionSessions'
 
 // oneSecondStops is the stop budget of a session that waits for a program that does not stop.
 let oneSecondStops = "--stop-timeout=1"
+
+let runningMessage = "the program is running: it must stop first, at a stop of its own or at `pause`"
 
 let detachedMessage = "the session has detached from the program, so it runs on by itself and can no longer be inspected or controlled: only `quit` remains"
 
@@ -1396,6 +1734,13 @@ function brokenAt(line Count, owner String, cleared bool, file String = motionFi
 	return steps
 end 'brokenAt'
 
+// nextFrom is a session on the motion program that breaks in main at line from and steps over it to line to.
+function nextFrom(from Count, to Count) returns SessionSteps
+	var steps = brokenAt(from, owner: "main", cleared: true)
+	steps.push(stopAt("next", reason: "step", owner: "main", line: to, file: motionFile))
+	return steps
+end 'nextFrom'
+
 // pushBreak adds a breakpoint at the line and the command that runs to it.
 function pushBreak(mutates steps SessionSteps, command String, line Count, owner String, file String)
 	steps.push(breakAt(line, owner: owner, file: file))
@@ -1405,6 +1750,26 @@ end 'pushBreak'
 function stopAt(command String, reason String, owner String, line Count, file String) returns SessionStep
 	return SessionStep.make(command, event: Expect.lineStarts("{stopped(reason, owner: owner)}\"file\":\"{file}\",\"line\":{line},"))
 end 'stopAt'
+
+// spunBy stops the motion program at the line of spin's endless loop and moves it with command, which waits past the stop
+// timeout for what it names.
+function spunBy(turn Count, command String, waitingFor String) returns SessionSteps
+	var steps = brokenAt(turn, owner: "spin", cleared: true)
+	steps.push(SessionStep.make(command, event: timedOutFor(waitingFor)))
+	return steps
+end 'spunBy'
+
+function timedOutFor(waitingFor String) returns Expect
+	return wholeLine(["\{\"event\":\"timeout\",\"waitingFor\":\"{waitingFor}\"\}"])
+end 'timedOutFor'
+
+function pausedInSpin() returns SessionStep
+	return SessionStep.make("pause", event: Expect.lineStarts(stopped("pause", owner: "spin")))
+end 'pausedInSpin'
+
+function frameSelected(number Count, owner String, file String, line Count) returns SessionStep
+	return SessionStep.make("frame {number}", event: Expect.lineStarts("\{\"event\":\"frame\",\"frame\":{number},\"function\":\"export::{owner}\",\"file\":\"{file}\",\"line\":{line},"))
+end 'frameSelected'
 
 function refusedWith(command String, message String) returns SessionStep
 	return SessionStep.make(command, event: wholeLine(["\{\"event\":\"error\",\"message\":\"{message}\"\}"]))
@@ -1438,6 +1803,28 @@ function conditionSessions(suite Suite, root String) throws sys.Failure
 	end 'sessions'
 end 'conditionSessions'
 
+// pathSessions name a file by its full path, in other cases than its own, and break in a file whose directory's name holds
+// ` if `: under a condition the line splits at its last `if`, and with none the line is refused with how to name the file.
+function pathSessions(suite Suite, root String) throws sys.Failure
+	let dir = FilePath.joinedSpelling(root, name: "a dir if here")
+	try sys.makeDirectories(dir)
+	let exe = try debugBuilt(suite, root: dir, name: "conditions", source: conditionsProgram)
+	let source = FilePath.joinedSpelling(dir, name: conditionsFile)
+	let hot = lineOf(conditionsProgram, marker: "let weight")
+	var full = ranToBreak("{source.toUpper()}:{hot}", owner: "weighed", file: conditionsFile, line: hot)
+	full.push(SessionStep.make("clear {source}:{hot}", event: Expect.lineStarts("{breakpointEvent("cleared", owner: "weighed", file: conditionsFile)}\"line\":{hot},")))
+	full.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	var conditioned = SessionSteps.create(0)
+	conditioned.push(SessionStep.make("break {source}:{hot} if wide == 3", event: wholeLine(["{breakpointEvent("set", owner: "weighed", file: conditionsFile)}\"line\":{hot},", ",\"condition\":\"wide == 3\"\}"])))
+	hitThenCleared(conditioned, stop: stopAt("run", reason: "breakpoint", owner: "weighed", line: hot, file: conditionsFile), line: hot, path: "p.left", display: "3")
+	var unconditioned = SessionSteps.create(0)
+	unconditioned.push(SessionStep.make("break {source}:{hot}", event: wholeLine(["\{\"event\":\"error\",\"message\":\"'break' takes a target", "; if its target's path holds `if`, name the file by the end of its path past the directory whose name holds `if`\"\}"])))
+	unconditioned.push(SessionStep.make("run", event: wholeLine([exitEvent])))
+	for steps in [full, conditioned, unconditioned] 'sessions'
+		_ = try motionSession(suite, exe: exe, steps: steps, run: MotionRun.held())
+	end 'sessions'
+end 'pathSessions'
+
 // workersProgram makes two coroutines of main that sleep far longer than main does, so at main's print both wait, and awaits
 // the second first: a hold of the first keeps its line from the output until it is let go.
 let workersProgram = "function work(n Count) returns Count\n\tsleep(300)\n\tlet total = try n * 10 otherwise 0\n\tprint(\"worker \{n\}\\n\")\n\treturn total\nend 'work'\n\nfunction main() returns ExitCode\n\tlet a = async work(1)\n\tlet b = async work(2)\n\tsleep(20)\n\tprint(\"main\\n\")\n\tlet y = await b\n\tlet x = await a\n\tprint(\"\{x\} \{y\}\\n\")\n\treturn 0\nend 'main'\n"
@@ -1452,12 +1839,18 @@ let preemptedFile = "preempted.maxon"
 
 let maxProcsVariable = "MAXON_MAX_PROCS"
 
+// workerFrame is the worker's own frame in its green thread's backtrace: past the runtime's frames of its sleep and the copy
+// of the library's sleep inlined into it.
+let workerFrame = 8 as Count
+
 // threadSessions hold `threads` and the `gt` commands, with one processor so the green threads' ids and statuses are the
 // program's own: the workers program lists main running and both workers waiting; a worker's backtrace walks from its switch
-// record to its sleep; a selection reads the worker's frame, its register local unavailable, refuses a step by naming `gt` and
-// is cleared; a hold of a waiting worker keeps its line from the output until it is let go, a second hold answers held, and a
-// running thread, a thread not held and an unknown id are refused; a detach lifts every hold, so the program ends. The
-// preempted spinner's backtrace walks through rt.asyncPreempt into its loop, and a program with no green thread lists none.
+// record to its sleep; a selection reads the copy of the library's sleep inlined into the worker, its parameter a constant,
+// and its `frame` selects the worker's own frame, whose register local is unavailable, and the selection refuses a step by
+// naming `gt` and is cleared; a hold of a waiting worker keeps its line from the output until it is let go, a second hold
+// answers held, and a running thread, a thread not held and an unknown id are refused; a detach lifts every hold, so the
+// program ends. The preempted spinner's backtrace walks through rt.asyncPreempt into its loop, and a program with no green
+// thread lists none.
 function threadSessions(suite Suite, root String) throws sys.Failure
 	var one = suite.clone()
 	one.env.upsert(maxProcsVariable.clone(), value: "1")
@@ -1470,6 +1863,8 @@ function threadSessions(suite Suite, root String) throws sys.Failure
 	listed.push(SessionStep.make("threads", event: wholeLine(["\{\"event\":\"threads\",\"scheduler\":true,\"os\":[", "\"green\":1,\"stopped\":true,\"function\":\"export::main\",\"file\":\"{workersFile}\",\"line\":{mainPrint}\}", "\"green\":[\{\"id\":1,\"status\":\"running\",\"held\":false,\"os\":", "\{\"id\":2,\"status\":\"waiting\",\"held\":false,", "\{\"id\":3,\"status\":\"waiting\",\"held\":false,", "],\"truncated\":false\}"])))
 	listed.push(SessionStep.make("gt-backtrace 2", event: walked2.clone()))
 	listed.push(SessionStep.make("gt 2", event: wholeLine(["\{\"event\":\"gt\",\"result\":\"selected\",\"id\":2\}"])))
+	listed.push(SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"stdlib.system.sleep::sleep\",\"locals\":[\{\"name\":\"milliseconds\",\"type\":\"Milliseconds\",\"kind\":\"IntRanged\",\"display\":\"300\"\}]\}"])))
+	listed.push(frameSelected(workerFrame, owner: "work", file: workersFile, line: lineOf(workersProgram, marker: "sleep(300)")))
 	listed.push(SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::work\",\"locals\":[\{\"name\":\"n\",\"type\":\"Count\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"in-register\"\}", "]\}"])))
 	listed.push(SessionStep.make("backtrace", event: walked2.clone()))
 	listed.push(refusedWith("next", message: "'next' is refused while green thread 2 is selected: `gt` with no id clears the selection"))
@@ -1798,11 +2193,27 @@ function refusals(suite Suite, root String) throws sys.Failure
 	buildArgs.push("--output={FilePath.joinedSpelling(root, name: "tests.exe")}")
 	let built = try sys.ran("", env: suite.env, name: suite.compiler, args: buildArgs)
 	if built.succeeded or not built.output.contains("is a file of tests, not a program") then throw sys.fail("debug info: build of a file of tests is not refused by name: {built.output}")
+	try launchRefusals(suite, root: root)
 	if suite.host.windows() then return
 	let session = try debugRan(suite, rest: ["--batch", "--commands=help", FilePath.joinedSpelling(root, name: "locals-{suite.host.target}.exe")], input: "")
 	let refusal = "debug: a debug session runs on x64-windows only, and this compiler runs on {suite.host.target}"
 	if session.succeeded or not session.output.contains(refusal) then throw sys.fail("debug info: a batch session on {suite.host.target} is not refused by name: {session.output}")
 end 'refusals'
+
+// launchRefusals holds the options that describe the program's launch to their refusals, by name and before any sidecar is read: a
+// variable with no `=` or no name, the debug stream's own, and a working directory that is none.
+function launchRefusals(suite Suite, root String) throws sys.Failure
+	let missing = FilePath.joinedSpelling(root, name: "no-such-directory")
+	try launchRefused(suite, root: root, option: "--env=NOEQUALS", said: "debug: --env=NOEQUALS: it has no '='")
+	try launchRefused(suite, root: root, option: "--env==value", said: "debug: --env==value: an environment variable's name is empty")
+	try launchRefused(suite, root: root, option: "--env=MAXON_DEBUGSTREAM=x", said: "debug: --env=MAXON_DEBUGSTREAM=x: the environment variable 'MAXON_DEBUGSTREAM' is set by the debugger itself")
+	try launchRefused(suite, root: root, option: "--cwd={missing}", said: "debug: --cwd={missing}: it is not a directory")
+end 'launchRefusals'
+
+function launchRefused(suite Suite, root String, option String, said String) throws sys.Failure
+	let out = try debugRan(suite, rest: ["--batch", "--commands=help", option.clone(), FilePath.joinedSpelling(root, name: "locals-x64-windows.exe")], input: "")
+	if out.succeeded or not out.output.contains(said) then throw sys.fail("debug info: {option} is not refused by name ({said}): {out.output}")
+end 'launchRefused'
 
 // FaultRunner is the command that runs the overflowing program built for a target on the host, or why the host cannot run it.
 type FaultRunner

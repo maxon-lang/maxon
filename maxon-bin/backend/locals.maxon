@@ -16,7 +16,9 @@
 // DebugLocal is a binding over a stretch of a unit's code, from start up to end: its name and its type's place among the unit's
 // debug types (CodeUnit.debugTypeOf), where it is (a location kind of the sidecar and its figure: a register's number, a
 // displacement from the frame pointer, a constant, or the first of the words of CodeUnit.debugConstWords that hold its value,
-// words of them), whether it is the second word of a String, and whether it is a parameter the caller's place holds (byRef).
+// words of them), whether it is the second word of a String, whether it is a parameter the caller's place holds (byRef), and
+// the body that declares it: ir.ownBody for the function's own, or s + 1 for the inline site s of the unit, or of the
+// executable once the link has placed it.
 export type DebugLocal
 	export var name as String
 	export var ty as Count
@@ -27,11 +29,18 @@ export type DebugLocal
 	export var stop as Count
 	export var second as bool
 	export var byRef as bool
+	export var body as Count
 
-	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, words Count, start Count, stop Count, second bool, byRef bool) returns DebugLocal
-		return DebugLocal{name: name, ty: ty, kind: kind, value: value, words: words, start: start, stop: stop, second: second, byRef: byRef}
+	static function make(consumes name String, ty Count, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgRecordFigure, words Count, start Count, stop Count, second bool, byRef bool, body Count) returns DebugLocal
+		return DebugLocal{name: name, ty: ty, kind: kind, value: value, words: words, start: start, stop: stop, second: second, byRef: byRef, body: body}
 	end 'make'
 end 'DebugLocal'
+
+// pushLocal adds to u, which is writing f, a record of f's binding: its type's place ty, held as held from start up to stop.
+function pushLocal(mutates u CodeUnit, f ir.IrFunction, binding Count, ty Count, held LocalFold, start Count, stop Count, second bool)
+	let body = u.unitBody(f.debugAt(binding).body)
+	u.debugLocals.push(DebugLocal.make(f.debugAt(binding).name.clone(), ty: ty, kind: held.kind, value: held.value, words: held.words, start: start, stop: stop, second: second, byRef: f.debugAt(binding).byRef, body: body))
+end 'pushLocal'
 
 export typealias DebugLocalList = Array with DebugLocal
 
@@ -862,7 +871,7 @@ type LocalHarvest
 			var held = LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, words: 0)
 			let fold = (try folds.get(i) otherwise panic("folds: index out of range")).clone()
 			if fold.isSome() and table.itemAt(nameLocals, at: name) == 1 then held = fold.unwrap()
-			u.debugLocals.push(DebugLocal.make(f.debug.get(i).name.clone(), ty: ty, kind: held.kind, value: held.value, words: held.words, start: lay.codeStart, stop: functionEnd, second: false, byRef: f.debug.get(i).byRef))
+			pushLocal(u, f: f, binding: i, ty: ty, held: held, start: lay.codeStart, stop: functionEnd, second: false)
 		end 'unplaced'
 	end 'finish'
 
@@ -888,7 +897,7 @@ type LocalHarvest
 					continue 'pending'
 				end 'same'
 			end 'joins'
-			u.debugLocals.push(DebugLocal.make(f.debugAt(binding).name.clone(), ty: table.itemAt(pendingType, at: p), kind: held.kind, value: held.value, words: held.words, start: start, stop: stop, second: word == secondWord, byRef: f.debugAt(binding).byRef))
+			pushLocal(u, f: f, binding: binding, ty: table.itemAt(pendingType, at: p), held: held, start: start, stop: stop, second: word == secondWord)
 			placedKey.push(wordKeyOf(nameOf, binding: binding, word: word))
 			placedStart.push(start)
 		end 'pending'
@@ -958,11 +967,11 @@ end 'heldThrough'
 
 // optimizedOutOver adds a record to u that the named word entry, of f, is optimized out from start up to stop.
 function optimizedOutOver(mutates u CodeUnit, f ir.IrFunction, entry MNamed, ty Count, start Count, stop Count)
-	u.debugLocals.push(DebugLocal.make(f.debugAt(entry.binding).name.clone(), ty: ty, kind: mxdbg.MxdbgLocKind.optimizedOut, value: 0, words: 0, start: start, stop: stop, second: entry.word == secondWord, byRef: f.debugAt(entry.binding).byRef))
+	pushLocal(u, f: f, binding: entry.binding, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, words: 0), start: start, stop: stop, second: entry.word == secondWord)
 end 'optimizedOutOver'
 
-// nameNumbers gives each local of f's debug list the number of its name, in the order of the names, through order (nameOf),
-// and every other entry noName, and is how many names there are.
+// nameNumbers gives each local of f's debug list the number of its name, in the order of the names (localOrder), through
+// order (nameOf), and every other entry noName, and is how many names there are.
 function nameNumbers(f ir.IrFunction, mutates order project.CountList, mutates nameOf project.CountList) returns Count
 	order.clear()
 	nameOf.clear()
@@ -970,15 +979,23 @@ function nameNumbers(f ir.IrFunction, mutates order project.CountList, mutates n
 		nameOf.push(noName)
 		if f.debug.get(i).kind == ir.DebugKind.debugLocal then order.push(i)
 	end 'entries'
-	order.sortBy(function(a Count, b Count) gives f.debugAt(a).name.compare(f.debugAt(b).name))
+	order.sortBy(function(a Count, b Count) gives localOrder(f, a: a, b: b))
 	var names = 0 as Count
 	for k in 0 upto order.count() 'sorted'
 		let i = order.get(k)
-		if k == 0 or f.debugAt(i).name != f.debugAt(table.itemAt(order, at: table.predecessor(k))).name then names = table.successor(names)
+		if k == 0 or localOrder(f, a: i, b: table.itemAt(order, at: table.predecessor(k))) != Ordering.equalTo then names = table.successor(names)
 		table.setItemAt(nameOf, at: i, value: table.predecessor(names))
 	end 'sorted'
 	return names
 end 'nameNumbers'
+
+// localOrder is the order of the locals a and b of f's debug list by the body that declares each, then by name: a name is
+// one local only within one body, as an inlined callee's may be the caller's too.
+function localOrder(f ir.IrFunction, a Count, b Count) returns Ordering
+	let byBody = table.countOrder(f.debugAt(a).body, b: f.debugAt(b).body)
+	if byBody != Ordering.equalTo then return byBody
+	return f.debugAt(a).name.compare(f.debugAt(b).name)
+end 'localOrder'
 
 // noName is the name number of a debug entry that is not a local.
 let noName = 18446744073709551615 as Count
@@ -1143,15 +1160,23 @@ function overlappedRecords(list DebugLocalList) returns BoolList
 end 'overlappedRecords'
 
 function sameNameAndWord(list DebugLocalList, a Count, b Count) returns bool
-	return table.itemAt(list, at: a).second == table.itemAt(list, at: b).second and table.itemAt(list, at: a).name == table.itemAt(list, at: b).name
+	return nameAndWordOrder(list, a: a, b: b) == Ordering.equalTo
 end 'sameNameAndWord'
 
-// recordOrder is the order of the records a and b of the list by their names, their words, then where they start.
-function recordOrder(list DebugLocalList, a Count, b Count) returns Ordering
+// nameAndWordOrder is the order of the records a and b of the list by the bodies that declare them, their names and their
+// words: a name is one local only within one body, as an inlined callee's may be the caller's too.
+function nameAndWordOrder(list DebugLocalList, a Count, b Count) returns Ordering
+	let byBody = table.countOrder(table.itemAt(list, at: a).body, b: table.itemAt(list, at: b).body)
+	if byBody != Ordering.equalTo then return byBody
 	let byName = table.itemAt(list, at: a).name.compare(table.itemAt(list, at: b).name)
 	if byName != Ordering.equalTo then return byName
-	let byWord = table.countOrder(1 if table.itemAt(list, at: a).second else 0, b: 1 if table.itemAt(list, at: b).second else 0)
-	if byWord != Ordering.equalTo then return byWord
+	return table.countOrder(1 if table.itemAt(list, at: a).second else 0, b: 1 if table.itemAt(list, at: b).second else 0)
+end 'nameAndWordOrder'
+
+// recordOrder is the order of the records a and b of the list by their bodies, names and words, then where they start.
+function recordOrder(list DebugLocalList, a Count, b Count) returns Ordering
+	let byNameAndWord = nameAndWordOrder(list, a: a, b: b)
+	if byNameAndWord != Ordering.equalTo then return byNameAndWord
 	return table.countOrder(table.itemAt(list, at: a).start, b: table.itemAt(list, at: b).start)
 end 'recordOrder'
 

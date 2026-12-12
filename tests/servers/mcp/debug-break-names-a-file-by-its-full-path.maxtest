@@ -1,0 +1,37 @@
+let FullPathCaseDirName = "mcp-debug-full-path"
+
+let TwoLinesSource = "function main() returns ExitCode\n\tprint(\"one\\n\")\n\tprint(\"two\\n\")\n\treturn 0\nend 'main'\n"
+
+let SecondPrintLine = "print(\"two"
+
+test 'debug_break names a file by its full path'
+	let line = lineStartingWith(TwoLinesSource, text: SecondPrintLine)
+	let executable = debuggeeIn(FullPathCaseDirName, source: TwoLinesSource)
+	let program = harness.stagingDir("{harness.testScratchDir().join(FullPathCaseDirName)}").join(harness.StagedProgramFileName)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
+	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(FullPathCaseDirName)])) then return
+	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument("{program}:{line}"))
+	let stopped = session.call(4, tool: DebugContinueTool)
+	let ended = session.call(5, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(FullPathCaseDirName))
+	try Expect.isFalse(toolCallIsError(armed), message: "`{DebugBreakTool}` refused the full path {program}: {toolCallText(armed)}")
+	try Expect.equal(debugState(stopped), expected: StoppedState, message: "the breakpoint named by its full path stops the program: {toolCallText(stopped)}")
+	try Expect.isTrue(stopLines(stopped).contains("{line}"), message: "the stop must be at line {line}: {toolCallText(stopped)}")
+	try Expect.equal(structuredInt(ended, key: ExitCodeKey), expected: 0, message: "the session ends with exit code 0: {toolCallText(ended)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_break names a file by its full path'
+
+test 'a debug_break target holding if with no condition is refused by name'
+	var session = McpSession.start()
+	session.handshake()
+	let target = session.call(2, tool: DebugBreakTool, argumentsJson: targetArgument("a dir if here/main.maxon:3"))
+	let code = session.close()
+	try Expect.isTrue(toolCallIsError(target), message: "a condition-less `{TargetArgument}` holding ` if ` would be read as a target and a condition: {toolCallText(target)}")
+	try Expect.contains(toolRefusal(target), needle: TargetArgument, message: "the refusal must name the argument")
+	try Expect.contains(toolRefusal(target), needle: "past the directory whose name holds `if`", message: "the refusal must say how to name the file")
+	expectDebugRefusal(target, state: EndedState, hasCompiler: false)
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'a debug_break target holding if with no condition is refused by name'

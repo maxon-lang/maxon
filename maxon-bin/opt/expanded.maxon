@@ -110,9 +110,9 @@ type CallExpander
 	function setTerm(mutates self, mutates f ir.IrFunction, b ir.BlockID, consumes t ir.Term)
 		let home = try termHome.get(ir.blockIndex(b)) otherwise panic("termHome: index out of range")
 		if home == noPlace 'own'
-			f.blockAt(ir.blockIndex(b)).term = t
+			f.blockAt(ir.blockIndex(b)).term = ir.withSpan(t, span: f.blockAt(ir.blockIndex(b)).term.span)
 		end 'own' else 'added'
-			(try splicer.added.get(home - 1) otherwise panic("added: index out of range")).term = t
+			(try splicer.added.get(home - 1) otherwise panic("added: index out of range")).term = ir.withSpan(t, span: (try splicer.added.get(home - 1) otherwise panic("added: index out of range")).term.span)
 		end 'added'
 	end 'setTerm'
 
@@ -187,10 +187,10 @@ type CallExpander
 			splicer.push(ir.newCmp(same, op: ir.CmpOp.cmpEq, left: which, right: number, unsigned: true), span: span)
 			let next = splicer.added.count()
 			let rest = splicer.nextBlock()
-			splicer.endBlock(f, t: ir.newBranch(same, ifTrue: back.get(i), ifFalse: ir.blockOf(rest)))
+			splicer.endBlock(f, t: ir.withSpan(ir.newBranch(same, ifTrue: back.get(i), ifFalse: ir.blockOf(rest)), span: span))
 			splicer.startAdded(next, params: f.blockParams.count(), count: 0)
 		end 'tests'
-		splicer.endBlock(f, t: ir.newJump(back.get(last)))
+		splicer.endBlock(f, t: ir.withSpan(ir.newJump(back.get(last)), span: span))
 	end 'wire'
 
 	// splice puts a copy of callee in place of call, which calls it, as the inliner's splice does: the block being written ends
@@ -238,7 +238,7 @@ type CallExpander
 			blocks.push(ir.blockOf(try entry + (try firstOf.get(j) otherwise panic("firstOf: index out of range")) otherwise panic("opt: a function with more blocks than memory")))
 		end 'blocks'
 		let base = splicer.added.count()
-		let at = ir.relocationInto(f, from: callee, names: names, blocks: blocks)
+		let at = splicer.relocate(f, callee: callee, names: names, blocks: blocks)
 		var readsSeen as Array with Count
 		readsSeen = Array.create(0)
 		var releasesSeen as Array with Count
@@ -258,11 +258,11 @@ type CallExpander
 					if read 'enter'
 						self.enter(f, slot: try exitSlots.get(r) otherwise panic("exitSlots: index out of range"), number: countUse(readsSeen, r: r), span: span)
 						(try exits.get(r) otherwise panic("exits: index out of range")).push(back)
-						splicer.endBlock(f, t: ir.newJump(f.lazyRegionAt(r).entry))
+						splicer.endBlock(f, t: ir.withSpan(ir.newJump(f.lazyRegionAt(r).entry), span: span))
 					end 'enter' else 'release'
 						self.enter(f, slot: try releaseSlots.get(r) otherwise panic("releaseSlots: index out of range"), number: countUse(releasesSeen, r: r), span: span)
 						(try releases.get(r) otherwise panic("releases: index out of range")).push(back)
-						splicer.endBlock(f, t: ir.newJump(f.lazyRegionAt(r).release))
+						splicer.endBlock(f, t: ir.withSpan(ir.newJump(f.lazyRegionAt(r).release), span: span))
 					end 'release'
 					piece = next
 					splicer.startAdded(piece, params: f.blockParams.count(), count: 0)
