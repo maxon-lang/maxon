@@ -63,17 +63,18 @@ export function aliases(name CommandName) returns StringArray
 	end 'name'
 end 'aliases'
 
-// ArgumentShape is what a command line may write after a command's word: nothing, a target (which until may leave out), or
-// a path of fields.
+// ArgumentShape is what a command line may write after a command's word: nothing, a target (which until may leave out), a
+// target and then a condition after `if`, or a path of fields.
 enum ArgumentShape
 	nothing
 	target
+	conditionalTarget
 	path
 end 'ArgumentShape'
 
 function argumentShape(name CommandName) returns ArgumentShape
 	return match name 'name'
-		breakAt or
+		breakAt gives ArgumentShape.conditionalTarget
 		clearAt or
 		runUntil gives ArgumentShape.target
 		printPath gives ArgumentShape.path
@@ -93,8 +94,23 @@ end 'argumentShape'
 
 // completesFunctionName is whether a command's argument may name a function, so that completion offers the program's.
 export function completesFunctionName(name CommandName) returns bool
-	return argumentShape(name) == ArgumentShape.target
+	return match argumentShape(name) 'shape'
+		target or
+		conditionalTarget gives true
+		nothing or
+		path gives false
+	end 'shape'
 end 'completesFunctionName'
+
+// shapeText is what a command line writes after the word of a command of a shape, as a refusal of what it wrote says.
+function shapeText(shape ArgumentShape) returns String
+	return match shape 'shape'
+		nothing gives "no argument"
+		target gives "a target"
+		conditionalTarget gives "a target, then optionally `if` and a condition, {conditionShapeText()}"
+		path gives "a local's name or a path of fields from one"
+	end 'shape'
+end 'shapeText'
 
 // Requirement is what state of the program a command needs before it is answered: none, a program the session holds (at a
 // stop or running), one stopped, or one running.
@@ -145,7 +161,7 @@ end 'helpLines'
 
 // DebugCommand is a command line parsed once, a case for each member of CommandName.
 export union DebugCommand
-	breakAt(target String)
+	breakAt(target String, condition Option with BreakCondition)
 	clearAt(target String)
 	run
 	resume
@@ -185,7 +201,7 @@ export union DebugCommand
 	// argument is what the command's line writes after its word, empty for none.
 	function argument() returns String
 		return match self 'which'
-			breakAt(target) gives target.clone()
+			breakAt(target, condition) gives breakArgument(target, condition: condition)
 			clearAt(target) gives target.clone()
 			runUntil(target) gives target.clone()
 			printPath(path) gives path.clone()
@@ -204,33 +220,54 @@ export union DebugCommand
 	end 'argument'
 end 'DebugCommand'
 
-// commandOf is the command a name and the argument its shape allows make; a name whose shape takes nothing makes its command
-// from no argument.
-export function commandOf(name CommandName, argument String) returns DebugCommand
+// breakArgument is what `break` writes after its word: the target, and `if` and the condition's text after it.
+function breakArgument(target String, condition Option with BreakCondition) returns String
+	return match condition 'condition'
+		some(c) gives "{target}{ifWord}{c.text()}"
+		none gives target.clone()
+	end 'condition'
+end 'breakArgument'
+
+// commandOf is the command a name and its argument make, or none where the argument does not fit the name's shape: one
+// given to a command that takes none, or a condition after `if` that writes none.
+export function commandOf(name CommandName, argument String) returns Option with DebugCommand
+	if argumentShape(name) == ArgumentShape.nothing and argument != "" then return Option.none
 	return match name 'name'
-		breakAt gives DebugCommand.breakAt(argument.clone())
-		clearAt gives DebugCommand.clearAt(argument.clone())
-		run gives DebugCommand.run
-		resume gives DebugCommand.resume
-		stepInto gives DebugCommand.stepInto
-		stepOver gives DebugCommand.stepOver
-		finish gives DebugCommand.finish
-		runUntil gives DebugCommand.runUntil(argument.clone())
-		backtrace gives DebugCommand.backtrace
-		printPath gives DebugCommand.printPath(argument.clone())
-		locals gives DebugCommand.locals
-		pause gives DebugCommand.pause
-		detach gives DebugCommand.detach
-		help gives DebugCommand.help
-		quit gives DebugCommand.quit
+		breakAt gives breakCommand(argument)
+		clearAt gives Option.some(DebugCommand.clearAt(argument.clone()))
+		run gives Option.some(DebugCommand.run)
+		resume gives Option.some(DebugCommand.resume)
+		stepInto gives Option.some(DebugCommand.stepInto)
+		stepOver gives Option.some(DebugCommand.stepOver)
+		finish gives Option.some(DebugCommand.finish)
+		runUntil gives Option.some(DebugCommand.runUntil(argument.clone()))
+		backtrace gives Option.some(DebugCommand.backtrace)
+		printPath gives Option.some(DebugCommand.printPath(argument.clone()))
+		locals gives Option.some(DebugCommand.locals)
+		pause gives Option.some(DebugCommand.pause)
+		detach gives Option.some(DebugCommand.detach)
+		help gives Option.some(DebugCommand.help)
+		quit gives Option.some(DebugCommand.quit)
 	end 'name'
 end 'commandOf'
+
+// breakCommand is `break` of an argument: its target, and the condition after `if`, none where that writes no condition.
+function breakCommand(argument String) returns Option with DebugCommand
+	let split = splitCondition(argument)
+	return match split.condition 'condition'
+		none gives Option.some(DebugCommand.breakAt(split.target.clone(), condition: Option.none))
+		some(text) gives match consumes parseCondition(text) 'parsed'
+			some(c) gives Option.some(DebugCommand.breakAt(split.target.clone(), condition: Option.some(c)))
+			none gives Option.none
+		end 'parsed'
+	end 'condition'
+end 'breakCommand'
 
 export union CommandParse
 	command(parsed DebugCommand)
 	unknown(word String)
-	// strayArgument is a command whose shape takes no argument, written with one.
-	strayArgument(word String, argument String)
+	// misshapen is a command written with an argument its shape does not take.
+	misshapen(word String, name CommandName, argument String)
 	blank
 end 'CommandParse'
 
@@ -244,8 +281,10 @@ export function parseCommand(line String) returns CommandParse
 	let named = commandNamed(word)
 	if not named.isSome() then return CommandParse.unknown(word.clone())
 	let name = named.unwrap()
-	if argumentShape(name) == ArgumentShape.nothing and argument != "" then return CommandParse.strayArgument(word.clone(), argument: argument.clone())
-	return CommandParse.command(commandOf(name, argument: argument))
+	return match consumes commandOf(name, argument: argument) 'command'
+		some(command) gives CommandParse.command(command)
+		none gives CommandParse.misshapen(word.clone(), name: name, argument: argument.clone())
+	end 'command'
 end 'parseCommand'
 
 // lengthBefore is the length of the text before its first byte equal to byte, the whole text when it has none.
@@ -317,7 +356,7 @@ export type DebugSession
 		return match consumes parseCommand(line) 'parsed'
 			command(parsed) gives self.perform(parsed)
 			unknown(word) gives oneReply(DebugReply.failed("'{word}' is not a debugger command"))
-			strayArgument(word, argument) gives oneReply(DebugReply.failed("'{word}' takes no argument, and was given '{argument}'"))
+			misshapen(word, name, argument) gives oneReply(DebugReply.failed("'{word}' takes {shapeText(argumentShape(name))}, and was given '{argument}'"))
 			blank gives DebugReplies.create(0)
 		end 'parsed'
 	end 'run'
@@ -330,8 +369,8 @@ export type DebugSession
 		match command 'which'
 			quit then over = true
 			help then replies.push(DebugReply.help(helpLines()))
-			breakAt(target) then replies.push(self.arm(target, clearing: false))
-			clearAt(target) then replies.push(self.arm(target, clearing: true))
+			breakAt(target, condition) then replies.push(self.arm(target, condition: condition))
+			clearAt(target) then replies.push(self.clear(target))
 			run or
 			resume then replies.push(engine.resume())
 			stepInto or
@@ -395,26 +434,22 @@ export type DebugSession
 		return DebugReply.failed("'{spelling(CommandName.runUntil)}' cannot run to '{target}': {why}")
 	end 'runUntil'
 
-	// stoppedFunction is the function the stopped thread stands in, its offset and what its values are read with.
+	// stoppedFunction is the function the stopped thread stands in, at stoppedOffset; its values are read with readingOf its
+	// registers.
 	function stoppedFunction() returns Option with Count
-		return engine.reader.functionAt(minus(engine.programCounter(), by: engine.textBase))
+		return engine.reader.functionAt(self.stoppedOffset())
 	end 'stoppedFunction'
 
-	function reading() returns Reading
-		let context = match consumes engine.context() 'read'
-			some(c) gives c
-			none gives ByteArray.create(0)
-		end 'read'
-		let fp = contextRegister(context, number: framePointerNumber) if context.count() > 0 else 0
-		return Reading.make(context, fp: fp)
-	end 'reading'
+	function stoppedOffset() returns Count
+		return minus(engine.programCounter(engine.thread), by: engine.textBase)
+	end 'stoppedOffset'
 
 	function locals() returns DebugReply
 		let f = self.stoppedFunction()
 		if not f.isSome() then return DebugReply.locals("", values: ValueTree.new())
 		let fi = f.unwrap()
-		let offset = minus(engine.programCounter(), by: engine.textBase)
-		return DebugReply.locals(engine.reader.nameOf(engine.reader.funcs, i: fi), values: renderLocals(engine.host, reader: engine.reader, f: fi, offset: offset, reading: self.reading()))
+		let offset = self.stoppedOffset()
+		return DebugReply.locals(engine.reader.nameOf(engine.reader.funcs, i: fi), values: renderLocals(engine.host, reader: engine.reader, f: fi, offset: offset, reading: readingOf(engine.context())))
 	end 'locals'
 
 	function printPath(path String) returns DebugReply
@@ -422,8 +457,8 @@ export type DebugSession
 		if path == "" or not f.isSome() 'nothing'
 			return DebugReply.failed("'print' needs the name of a local, or a path of fields from one")
 		end 'nothing'
-		let offset = minus(engine.programCounter(), by: engine.textBase)
-		return match consumes renderPath(engine.host, reader: engine.reader, f: f.unwrap(), offset: offset, reading: self.reading(), path: path) 'rendered'
+		let offset = self.stoppedOffset()
+		return match consumes renderPath(engine.host, reader: engine.reader, f: f.unwrap(), offset: offset, reading: readingOf(engine.context()), path: path) 'rendered'
 			some(tree) gives DebugReply.value(tree)
 			none gives DebugReply.failed("no local or field named '{path}' at this stop")
 		end 'rendered'
@@ -478,7 +513,7 @@ export type DebugSession
 		if resolved.action != "" then return resolved
 		for i in 0 upto resolved.offsets.count() 'offsets'
 			let f = engine.reader.functionAt(resolved.offsets.get(i))
-			if f.isSome() and isRuntimeCode(engine.reader, f: f.unwrap()) then return refused(resolved, reason: insideRuntimeSymbolReason, instruction: Option.none)
+			if f.isSome() and isRuntimeCode(engine.reader, f: f.unwrap()) then return refusedAnswer(resolved, action: refusedAction, reason: insideRuntimeSymbolReason, instruction: Option.none)
 		end 'offsets'
 		if spelling.byteAt(0) == starByte 'address'
 			let offset = try resolved.offsets.get(0) otherwise panic("debugger: an address target with no offset")
@@ -490,17 +525,84 @@ export type DebugSession
 		return resolved
 	end 'resolvedTarget'
 
-	// arm sets or clears the breakpoints a target names, answering as maxon's break does.
-	function arm(mutates self, spelling String, clearing bool) returns DebugReply
+	// clear lifts the breakpoints a target names, and their conditions with them, answering as maxon's clear does.
+	function clear(mutates self, spelling String) returns DebugReply
 		var resolved = self.resolvedTarget(spelling)
 		if resolved.action != "" then return DebugReply.breakpoint(resolved)
-		for i in 0 upto resolved.offsets.count() 'plant'
-			let done = engine.lift(resolved.offsets.get(i), purpose: TrapPurpose.breakpoint) if clearing else engine.plant(resolved.offsets.get(i), purpose: TrapPurpose.breakpoint)
-			if not done and not clearing then return DebugReply.breakpoint(refused(resolved, reason: unwritableReason, instruction: Option.none))
-		end 'plant'
-		resolved.action = "cleared" if clearing else "set"
+		for i in 0 upto resolved.offsets.count() 'lift'
+			_ = engine.lift(resolved.offsets.get(i), purpose: TrapPurpose.breakpoint)
+		end 'lift'
+		resolved.action = "cleared"
+		return DebugReply.breakpoint(resolved)
+	end 'clear'
+
+	// arm sets the breakpoints a target names, each under the condition as its offset judges it, answering as maxon's break
+	// does. A condition is refused at every offset where one is, and so is one at an offset where a breakpoint stands under
+	// another condition or none, which would drop the hits that one stops at; a breakpoint with no condition replaces one with
+	// a condition. One refusal arms nothing: the offsets where no breakpoint stands are planted first, and lifted again when
+	// one of them cannot be written, before any standing breakpoint is changed.
+	function arm(mutates self, spelling String, condition Option with BreakCondition) returns DebugReply
+		var resolved = self.resolvedTarget(spelling)
+		resolved.condition = match condition 'condition'
+			some(c) gives c.text()
+			none gives ""
+		end 'condition'
+		if resolved.action != "" then return DebugReply.breakpoint(resolved)
+		var armings = Array.create(0) as Array with Option with ArmedCondition
+		for i in 0 upto resolved.offsets.count() 'conditions'
+			let offset = resolved.offsets.get(i)
+			match consumes self.conditionAt(offset, condition: condition) 'arming'
+				armed(a) then armings.push(Option.some(a))
+				unconditional then armings.push(Option.none)
+				refused(action, reason) then return DebugReply.breakpoint(refusedAnswer(resolved, action: action, reason: reason, instruction: Option.none))
+			end 'arming'
+		end 'conditions'
+		var planted = project.CountList.create(0)
+		for i in 0 upto resolved.offsets.count() 'fresh'
+			let offset = resolved.offsets.get(i)
+			if engine.isBreakpointAt(offset) then continue 'fresh'
+			if not engine.armBreakpoint(offset, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone()) 'unwritable'
+				for at in planted 'planted'
+					_ = engine.lift(at, purpose: TrapPurpose.breakpoint)
+				end 'planted'
+				return DebugReply.breakpoint(refusedAnswer(resolved, action: refusedAction, reason: unwritableReason, instruction: Option.none))
+			end 'unwritable'
+			planted.push(offset)
+		end 'fresh'
+		for i in 0 upto resolved.offsets.count() 'standing'
+			let offset = resolved.offsets.get(i)
+			if not planted.contains(offset) and not engine.armBreakpoint(offset, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone()) then panic("debugger: a standing breakpoint's trap could not be armed again")
+		end 'standing'
+		resolved.action = "set"
 		return DebugReply.breakpoint(resolved)
 	end 'arm'
+
+	// conditionAt is the condition a breakpoint at an offset is armed under: none for no condition, and else the condition as
+	// the function there judges it, or why it is refused there.
+	function conditionAt(offset Count, condition Option with BreakCondition) returns ConditionArming
+		return match condition 'condition'
+			none gives ConditionArming.unconditional
+			some(c) gives self.conditionArmedAt(offset, condition: c)
+		end 'condition'
+	end 'conditionAt'
+
+	// conditionArmedAt is a condition as an offset judges it: refused for a fault of its own first, and then where a
+	// breakpoint stands there under another condition or none.
+	function conditionArmedAt(offset Count, condition BreakCondition) returns ConditionArming
+		let f = engine.reader.functionAt(offset)
+		if not f.isSome() then panic("debugger: a breakpoint's offset outside the code")
+		let arming = armCondition(engine.reader, f: f.unwrap(), offset: offset, condition: condition)
+		let differs = match engine.standingCondition(offset) 'standing'
+			absent gives false
+			unconditional gives true
+			conditional(text) gives text != condition.text()
+		end 'standing'
+		return match consumes arming 'arming'
+			armed(c) gives (ConditionArming.refused(refusedAction.clone(), reason: sharedConditionReason.clone()) if differs else ConditionArming.armed(c))
+			refused(action, reason) gives ConditionArming.refused(action, reason: reason)
+			unconditional gives panic("debugger: a condition armed as none")
+		end 'arming'
+	end 'conditionArmedAt'
 end 'DebugSession'
 
 let starByte = 42 as Byte
@@ -514,31 +616,34 @@ let insideRuntimeSymbolReason = "inside-runtime-symbol"
 
 let unwritableReason = "unwritable"
 
+let sharedConditionReason = "condition-differs-at-a-shared-offset"
+
 let notAnInstructionStartReason = "not-an-instruction-start"
 
 let insideJumpTableReason = "inside-jump-table"
 
 let unclassifiedReason = "unclassified"
 
-// refused is a target's answer refused for a reason, with the start of the instruction a refusal of an address names.
-function refused(answer BreakAnswer, reason String, consumes instruction Option with Count) returns BreakAnswer
+// refusedAnswer is a target's answer refused with an action and a reason, with the start of the instruction a refusal of
+// an address names.
+function refusedAnswer(answer BreakAnswer, action String, reason String, consumes instruction Option with Count) returns BreakAnswer
 	var out = answer.clone()
-	out.action = refusedAction.clone()
+	out.action = action.clone()
 	out.reason = reason.clone()
 	out.instructionStart = instruction
 	return out
-end 'refused'
+end 'refusedAnswer'
 
 // boundaryRefusal is the refusal of a breakpoint at an address that starts no instruction, or none where one starts; code
 // that cannot be read leaves whether it does unknown.
 function boundaryRefusal(answer BreakAnswer, boundary Option with InstructionStart) returns Option with BreakAnswer
 	return match boundary 'known'
-		none gives Option.some(refused(answer, reason: unclassifiedReason, instruction: Option.none))
+		none gives Option.some(refusedAnswer(answer, action: refusedAction, reason: unclassifiedReason, instruction: Option.none))
 		some(what) gives match what 'what'
 			start gives Option.none
-			inside(at) gives Option.some(refused(answer, reason: notAnInstructionStartReason, instruction: Option.some(at)))
-			inTable(at) gives Option.some(refused(answer, reason: insideJumpTableReason, instruction: Option.some(at)))
-			undecodable(at) gives Option.some(refused(answer, reason: unclassifiedReason, instruction: Option.some(at)))
+			inside(at) gives Option.some(refusedAnswer(answer, action: refusedAction, reason: notAnInstructionStartReason, instruction: Option.some(at)))
+			inTable(at) gives Option.some(refusedAnswer(answer, action: refusedAction, reason: insideJumpTableReason, instruction: Option.some(at)))
+			undecodable(at) gives Option.some(refusedAnswer(answer, action: refusedAction, reason: unclassifiedReason, instruction: Option.some(at)))
 		end 'what'
 	end 'known'
 end 'boundaryRefusal'
@@ -755,15 +860,16 @@ let upperF = 70 as Byte
 
 // parseNumber is a decimal or 0x-prefixed hexadecimal number, or none.
 export function parseNumber(spelled String) returns Option with Count
-	var radix = decimalRadix
-	var at = 0 as Count
-	if spelled.startsWith("0x") 'hex'
-		radix = hexRadix
-		at = 2
-	end 'hex'
-	if at >= spelled.byteLength() then return Option.none
+	if spelled.startsWith("0x") then return digitsValue(spelled, from: 2, radix: hexRadix)
+	return digitsValue(spelled, from: 0, radix: decimalRadix)
+end 'parseNumber'
+
+// digitsValue is the number the digits of a radix from an offset of a spelling to its end write, none where there are none, one
+// is no digit of the radix, or the number passes a word.
+function digitsValue(spelled String, from Count, radix Count) returns Option with Count
+	if from >= spelled.byteLength() then return Option.none
 	var value = 0 as Count
-	for i in at upto spelled.byteLength() 'digits'
+	for i in from upto spelled.byteLength() 'digits'
 		let c = spelled.byteAt(i)
 		var digit = radix
 		if c >= digitZero and c <= digitNine 'decimal'
@@ -777,4 +883,4 @@ export function parseNumber(spelled String) returns Option with Count
 		value = try value * radix + digit otherwise return Option.none
 	end 'digits'
 	return Option.some(value)
-end 'parseNumber'
+end 'digitsValue'

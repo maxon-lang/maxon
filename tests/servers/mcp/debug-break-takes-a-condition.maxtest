@@ -1,0 +1,68 @@
+let ConditionCaseDirName = "mcp-debug-condition"
+
+// LapsSource is a loop whose laps the optimizer cannot count, so that its lap is live at its hot line.
+let LapsSource = "function main() returns ExitCode\n\tlet laps = CommandLine.args().count() + 3\n\tvar total = 0 as Count\n\tfor i in 0 upto laps 'grind'\n\t\ttotal = try total + i otherwise panic(\"the total overflows\")\n\tend 'grind'\n\tprint(\"total \{total\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LapsHotLine = "total = try"
+
+// HeldCondition holds at the third lap of LapsSource's loop alone.
+let HeldCondition = "i == 2"
+
+let LapLocal = "i"
+
+let HeldLap = "2"
+
+let BreakpointEvent = "breakpoint"
+
+let ValueEvent = "value"
+
+// textsAt are the texts at key of the events of a kind an answer reports, one for each event that holds one.
+function textsAt(doc JsonDoc, kind String, key String) returns StringArray
+	var texts = StringArray.create(0)
+	for event in eventsNamed(doc, kind: kind) 'events'
+		if doc.hasChild(event, key: key) then texts.push(try doc.getString(event, key: key) otherwise panic("an event's `{key}` is no text: {Json.stringify(doc)}"))
+	end 'events'
+	return texts
+end 'textsAt'
+
+// displays are the displays of the values an answer reports.
+function displays(doc JsonDoc) returns StringArray
+	var shown = StringArray.create(0)
+	for event in eventsNamed(doc, kind: ValueEvent) 'events'
+		let value = try doc.getChild(event, key: ValueEvent) otherwise panic("a value event has no `{ValueEvent}`: {Json.stringify(doc)}")
+		shown.push(try doc.getString(value, key: "display") otherwise panic("a value has no text `display`: {Json.stringify(doc)}"))
+	end 'events'
+	return shown
+end 'displays'
+
+test 'debug_break takes a condition, and stops only at a hit where it holds'
+	let hot = lineStartingWith(LapsSource, text: LapsHotLine)
+	let target = lineTarget(hot)
+	let executable = debuggeeIn(ConditionCaseDirName, source: LapsSource)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
+	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(ConditionCaseDirName)])) then return
+	let malformed = session.call(3, tool: DebugBreakTool, argumentsJson: conditionedTargetArgument(target, condition: "i =="))
+	let unknown = session.call(4, tool: DebugBreakTool, argumentsJson: conditionedTargetArgument(target, condition: "nowhere == 2"))
+	let armed = session.call(5, tool: DebugBreakTool, argumentsJson: conditionedTargetArgument(target, condition: HeldCondition))
+	let stopped = session.call(6, tool: DebugContinueTool)
+	let evaluated = session.call(7, tool: DebugEvalTool, argumentsJson: expressionArgument(LapLocal))
+	let finished = session.call(8, tool: DebugContinueTool)
+	let ended = session.call(9, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(ConditionCaseDirName))
+	try Expect.isTrue(toolCallIsError(malformed), message: "a `{ConditionArgument}` with no literal is no condition: {toolCallText(malformed)}")
+	try Expect.contains(toolRefusal(malformed), needle: ConditionArgument, message: "the refusal must name the argument")
+	try Expect.isTrue(textsAt(unknown, kind: BreakpointEvent, key: "reason").contains("no-such-local"), message: "a condition over no local is refused at `{DebugBreakTool}`: {toolCallText(unknown)}")
+	try Expect.isFalse(toolCallIsError(armed), message: "`{DebugBreakTool}` refused `{HeldCondition}`: {toolCallText(armed)}")
+	try Expect.isTrue(textsAt(armed, kind: BreakpointEvent, key: ConditionArgument).contains(HeldCondition), message: "the breakpoint set names its condition: {toolCallText(armed)}")
+	try Expect.equal(debugState(stopped), expected: StoppedState, message: "the condition holds at one hit: {toolCallText(stopped)}")
+	try Expect.isTrue(stopLines(stopped).contains("{hot}"), message: "the stop must be at {target}: {toolCallText(stopped)}")
+	try Expect.equal(textsAt(stopped, kind: StopEvent, key: ConditionArgument).count(), expected: 0, message: "the condition was read at the stop: {toolCallText(stopped)}")
+	try Expect.isTrue(displays(evaluated).contains(HeldLap), message: "the stop is at the hit where `{HeldCondition}` holds, so `{LapLocal}` is {HeldLap}: {toolCallText(evaluated)}")
+	try Expect.equal(debugState(finished), expected: EndedState, message: "the condition holds at no later hit: {toolCallText(finished)}")
+	try Expect.equal(stopLines(finished).count(), expected: 0, message: "the program runs to its end with no stop: {toolCallText(finished)}")
+	try Expect.equal(structuredInt(ended, key: ExitCodeKey), expected: 0, message: "the session ends with exit code 0: {toolCallText(ended)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_break takes a condition, and stops only at a hit where it holds'

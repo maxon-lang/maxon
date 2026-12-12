@@ -29,15 +29,16 @@ export enum WalkMode
 	pastThisLine
 end 'WalkMode'
 
-// Trap is a byte of the program's code the engine wrote int3 over: its offset, the byte it saved, and the purposes that
-// hold it; it is lifted when none does.
+// Trap is a byte of the program's code the engine wrote int3 over: its offset, the byte it saved, the purposes that hold
+// it, and the condition of the breakpoint that holds it, none for one with none; it is lifted when no purpose holds it.
 type Trap
 	var offset as Count
 	var saved as Byte
 	var purposes as Array with TrapPurpose
+	var condition as Option with ArmedCondition
 
 	static function make(offset Count, saved Byte, purpose TrapPurpose) returns Trap
-		return Trap{offset: offset, saved: saved, purposes: [purpose]}
+		return Trap{offset: offset, saved: saved, purposes: [purpose], condition: Option.none}
 	end 'make'
 
 	function holds(purpose TrapPurpose) returns bool
@@ -54,8 +55,17 @@ type Trap
 			if held != purpose then kept.push(held)
 		end 'purposes'
 		purposes = kept
+		if purpose == TrapPurpose.breakpoint then condition = Option.none
 	end 'release'
 end 'Trap'
+
+// StandingCondition is what stands at an offset for a breakpoint's condition: no breakpoint, one with no condition, or one
+// with a condition, by its text.
+export union StandingCondition
+	absent
+	unconditional
+	conditional(text String)
+end 'StandingCondition'
 
 // ProgramState is where the session has the program: held at a stop, running, let go by a detach (or a detach that failed,
 // which leaves it unknown), or ended.
@@ -103,10 +113,12 @@ export type DebugEngine
 	// lifted are the offsets of traps written back since the program started: a thread may have taken one before its byte was
 	// written back, its event still to come, and is put back on that byte.
 	var lifted as project.CountList
+	// conditionUnread is whether the last stop was at a breakpoint whose condition could not be read there.
+	var conditionUnread as bool
 
 	export static function make(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count) returns DebugEngine
 		let base = plus(host.imageBase, by: textRva)
-		return DebugEngine{host: host, reader: reader, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, returnOffset: 0, returnSp: 0, breakInThreads: Option.none, lifted: project.CountList.create(0)}
+		return DebugEngine{host: host, reader: reader, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, returnOffset: 0, returnSp: 0, breakInThreads: Option.none, lifted: project.CountList.create(0), conditionUnread: false}
 	end 'make'
 
 	// waitLoader takes the loader's breakpoint, before any of the program's code runs, where the session parks it.
@@ -200,10 +212,64 @@ export type DebugEngine
 	end 'clearEveryBreakpoint'
 
 	// isBreakpointAt is whether a breakpoint stands at an offset.
-	function isBreakpointAt(offset Count) returns bool
+	export function isBreakpointAt(offset Count) returns bool
 		let held = self.trapAt(offset)
-		return held.isSome() and (try traps.get(held.unwrap()) otherwise panic("traps: index out of range")).holds(TrapPurpose.breakpoint)
+		return held.isSome() and self.trapHolds(held.unwrap(), purpose: TrapPurpose.breakpoint)
 	end 'isBreakpointAt'
+
+	// armBreakpoint plants a breakpoint at an offset under a condition, none for none, which replaces the condition of one that
+	// stands there, and gives whether it could.
+	export function armBreakpoint(mutates self, offset Count, consumes condition Option with ArmedCondition) returns bool
+		if not self.plant(offset, purpose: TrapPurpose.breakpoint) then return false
+		let i = self.trapAt(offset).unwrap()
+		(try traps.get(i) otherwise panic("traps: index out of range")).condition = condition
+		return true
+	end 'armBreakpoint'
+
+	// standingCondition is what stands at an offset for a breakpoint's condition.
+	export function standingCondition(offset Count) returns StandingCondition
+		if not self.isBreakpointAt(offset) then return StandingCondition.absent
+		let i = self.trapAt(offset).unwrap()
+		return match (try traps.get(i) otherwise panic("traps: index out of range")).condition 'condition'
+			some(c) gives StandingCondition.conditional(c.text.clone())
+			none gives StandingCondition.unconditional
+		end 'condition'
+	end 'standingCondition'
+
+	// verdictAt is what the condition of the breakpoint at a trap says of a thread's stop there: a breakpoint with no condition
+	// holds.
+	function verdictAt(trap Count, t Count) returns ConditionVerdict
+		return match (try traps.get(trap) otherwise panic("traps: index out of range")).condition 'condition'
+			some(c) gives conditionVerdict(host, reader: reader, reading: readingOf(host.context(t)), armed: c)
+			none gives ConditionVerdict.holds
+		end 'condition'
+	end 'verdictAt'
+
+	// trapVerdict is what the breakpoint at a trap says of a thread's stop there, none where no breakpoint holds the trap or
+	// the thread stands at no trap.
+	function trapVerdict(consumes held Option with Count, t Count) returns Option with ConditionVerdict
+		if not held.isSome() then return Option.none
+		let i = held.unwrap()
+		if not self.trapHolds(i, purpose: TrapPurpose.breakpoint) then return Option.none
+		return Option.some(self.verdictAt(i, t: t))
+	end 'trapVerdict'
+
+	// isConditionUnreadable is whether a thread stands at a breakpoint whose condition cannot be read there.
+	function isConditionUnreadable(t Count) returns bool
+		return match self.trapVerdict(self.trapAt(minus(self.programCounter(t), by: textBase)), t: t) 'verdict'
+			some(v) gives v == ConditionVerdict.unreadable
+			none gives false
+		end 'verdict'
+	end 'isConditionUnreadable'
+
+	// breakpointStops is whether a stop is at a breakpoint whose condition does not fail: it holds, or it cannot be read, which
+	// stops so that no hit is lost without a word.
+	function breakpointStops(outcome Outcome) returns bool
+		return match self.trapVerdict(self.trapOf(outcome), t: outcomeThread(outcome)) 'verdict'
+			some(v) gives v != ConditionVerdict.fails
+			none gives false
+		end 'verdict'
+	end 'breakpointStops'
 
 	// stoppedFor is whether the program's last stop was for a reason.
 	export function stoppedFor(why StopReason) returns bool
@@ -245,9 +311,9 @@ export type DebugEngine
 		return host.context(thread)
 	end 'context'
 
-	// programCounter is where the stopped thread stands.
-	export function programCounter() returns Count
-		return match consumes host.context(thread) 'read'
+	// programCounter is where a thread stands, 0 where its registers cannot be read.
+	export function programCounter(t Count) returns Count
+		return match consumes host.context(t) 'read'
 			some(c) gives contextProgramCounter(c)
 			none gives 0
 		end 'read'
@@ -256,10 +322,7 @@ export type DebugEngine
 	// stepInstruction runs one instruction of a thread with every other thread held, lifting a trap it stands on and
 	// planting it again after; a stop of another thread at a trap meanwhile is put back on its trap for later.
 	function stepInstruction(mutates self, t Count) returns Outcome
-		let pc = match consumes host.context(t) 'read'
-			some(c) gives contextProgramCounter(c)
-			none gives 0
-		end 'read'
+		let pc = self.programCounter(t)
 		let offset = minus(pc, by: textBase)
 		let held = self.trapAt(offset)
 		let standing = held.isSome()
@@ -370,13 +433,13 @@ export type DebugEngine
 		return Outcome.timedOut
 	end 'runFree'
 
-	// isPassed is whether a run goes on from a stop: the return point reached by another frame than the step's, a lifted trap,
-	// and the trap of a pause's break-in that a stop beat to the pause, unless this run answers a pause.
+	// isPassed is whether a run goes on from a stop: a trap none of whose purposes stops there, a lifted trap, and the trap of
+	// a pause's break-in that a stop beat to the pause, unless this run answers a pause.
 	function isPassed(outcome Outcome, pausing bool) returns bool
 		return match outcome 'which'
 			passed gives true
 			brokeIn gives not pausing
-			stopped gives self.isPassedReturnPoint(outcome)
+			stopped gives self.isPassedTrap(outcome)
 			arrived or
 			exited or
 			timedOut gives false
@@ -385,24 +448,11 @@ export type DebugEngine
 
 	// stepOffTrap steps a thread off a trap it stands on, and gives the outcome when that step was itself a stop.
 	function stepOffTrap(mutates self, t Count) returns Option with Outcome
-		let pc = match consumes host.context(t) 'read'
-			some(c) gives contextProgramCounter(c)
-			none gives 0
-		end 'read'
-		if not self.trapAt(minus(pc, by: textBase)).isSome() then return Option.none
+		if not self.trapAt(minus(self.programCounter(t), by: textBase)).isSome() then return Option.none
 		let outcome = self.stepInstruction(t)
 		if outcomeStoppedFor(outcome, why: StopReason.step) then return Option.none
 		return Option.some(outcome)
 	end 'stepOffTrap'
-
-	// isPassedReturnPoint is whether a stop is the return point reached by another frame than the step's, which the run
-	// goes on from; no breakpoint stands there.
-	function isPassedReturnPoint(outcome Outcome) returns bool
-		if not self.isAtReturnPoint(outcome) then return false
-		let offset = minus(outcomeAddress(outcome), by: textBase)
-		if self.isBreakpointAt(offset) then return false
-		return self.stackPointerOf(outcomeThread(outcome)) != returnSp
-	end 'isPassedReturnPoint'
 
 	// arrivalOf is a stop at the return point by the frame the step returns from, or at a place `until` runs to where no
 	// breakpoint stands, which is an arrival.
@@ -413,14 +463,29 @@ export type DebugEngine
 		return outcome.clone()
 	end 'arrivalOf'
 
-	// isAtRunTarget is whether an outcome is a stop at a trap that a place `until` runs to holds and no breakpoint does.
+	// isPassedTrap is whether a stop is at a trap none of whose purposes stops there: a breakpoint whose condition fails, or
+	// the return point reached by another frame than the step's, where `until` runs to no place.
+	function isPassedTrap(outcome Outcome) returns bool
+		let held = self.trapOf(outcome)
+		if not held.isSome() or self.trapHolds(held.unwrap(), purpose: TrapPurpose.runTarget) or self.breakpointStops(outcome) then return false
+		return not (self.isAtReturnPoint(outcome) and self.stackPointerOf(outcomeThread(outcome)) == returnSp)
+	end 'isPassedTrap'
+
+	// isAtRunTarget is whether an outcome is a stop at a trap that a place `until` runs to holds and no breakpoint stops at.
 	function isAtRunTarget(outcome Outcome) returns bool
-		if not outcomeStoppedFor(outcome, why: StopReason.breakpoint) then return false
-		let held = self.trapAt(minus(outcomeAddress(outcome), by: textBase))
-		if not held.isSome() then return false
-		let i = held.unwrap()
-		return (try traps.get(i) otherwise panic("traps: index out of range")).holds(TrapPurpose.runTarget) and not (try traps.get(i) otherwise panic("traps: index out of range")).holds(TrapPurpose.breakpoint)
+		let held = self.trapOf(outcome)
+		return held.isSome() and self.trapHolds(held.unwrap(), purpose: TrapPurpose.runTarget) and not self.breakpointStops(outcome)
 	end 'isAtRunTarget'
+
+	// trapOf is the index of the trap a stop is at, none for a stop at no trap of the engine's.
+	function trapOf(outcome Outcome) returns Option with Count
+		if not outcomeStoppedFor(outcome, why: StopReason.breakpoint) then return Option.none
+		return self.trapAt(minus(outcomeAddress(outcome), by: textBase))
+	end 'trapOf'
+
+	function trapHolds(i Count, purpose TrapPurpose) returns bool
+		return (try traps.get(i) otherwise panic("traps: index out of range")).holds(purpose)
+	end 'trapHolds'
 
 	// isAtReturnPoint is whether an outcome is a stop at the trap of the return point a step runs to, by whatever frame.
 	function isAtReturnPoint(outcome Outcome) returns bool
@@ -482,6 +547,7 @@ export type DebugEngine
 		reason = Option.some(why)
 		faultCode = fault
 		passFault = why == StopReason.fault
+		conditionUnread = why == StopReason.breakpoint and self.isConditionUnreadable(st)
 		return DebugReply.stopped(self.stopReport())
 	end 'stopAt'
 
@@ -678,12 +744,12 @@ export type DebugEngine
 		var callee = 0 as Count
 		while (Clock.nowNanos() as Count) < deadline 'instructions'
 			let beforeSp = self.stackPointerOf(thread)
-			let beforePc = self.programCounter()
+			let beforePc = self.programCounter(thread)
 			let t = thread
 			let outcome = self.stepInstruction(t)
 			if not outcomeStoppedFor(outcome, why: StopReason.step) or outcomeThread(outcome) != t then return self.settle(outcome)
 			let sp = self.stackPointerOf(thread)
-			let pc = self.programCounter()
+			let pc = self.programCounter(thread)
 			let offset = minus(pc, by: textBase)
 			if sp == minus(beforeSp, by: wordBytes) and self.calledFrom(beforePc, sp: sp) 'called'
 				let found = reader.functionAt(offset)
@@ -746,6 +812,7 @@ export type DebugEngine
 		end 'reason'
 		var report = StopReport.make(why, fault: faultText(faultCode) if why == StopReason.fault else "", functionName: innermostName(reader, offset: offset), file: fileLabel(reader, file: p.file), line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(reader, file: p.file, line: p.line), frames: logicalFrames(reader, textBase: textBase, physical: physical))
 		report.outsideProgram = why == StopReason.pause and not self.holdsProgramFrame(physical)
+		report.conditionUnreadable = conditionUnread
 		return report
 	end 'stopReport'
 

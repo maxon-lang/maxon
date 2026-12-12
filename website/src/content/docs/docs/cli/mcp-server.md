@@ -69,7 +69,7 @@ calls' process trees (`204`). Calls across all sessions run concurrently.
 | `version` | `maxon version` |
 | `breaking_changes` | `maxon breaking-changes --json`: the breaking changes, each with its fix, since the release that last built the project at `path` (or since the release `since` names), answered as `report`; it writes nothing |
 | `debug_start` | opens the client's debug session on an `executable` built without `--no-debug-info`, or on a `path` or `source` it builds first, with the program's `arguments` and a `stopTimeoutSeconds` (`0.001` to `3600`, default `10`) the debugger waits for a resumed program to stop |
-| `debug_break` | `break <target>`: `file.maxon:LINE`, a bare `LINE` of the file of `main`, a function's name or `*0x<offset>` |
+| `debug_break` | `break <target>`: `file.maxon:LINE`, a bare `LINE` of the file of `main`, a function's name or `*0x<offset>`; with a `condition` (`<path> <op> <literal>`, such as `i == 3` or `p.on != false`), `break <target> if <condition>`, which stops only at a hit where it holds, or where its value cannot be read |
 | `debug_clear` | `clear <target>` |
 | `debug_continue` | `continue`: runs the program to its next stop or its end |
 | `debug_step` | `step` into calls, `next` over them, `finish` the function, or `until` a later line of it or a `target`, by `kind` (default `step`) |

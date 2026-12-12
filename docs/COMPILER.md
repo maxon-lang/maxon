@@ -2490,6 +2490,20 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
     (`{"event":"breakpoint","action":"refused",...,"offset":"0x4282","reason":"not-an-instruction-start","instructionStart":"0x4281"}`;
     a conversation prints `breakpoint at 0x4282 refused (not-an-instruction-start, the instruction at 0x4281)`). The
     lengths of the x64 instructions are decoded (`decode.maxon`) from the row of the line table at or before the address.
+    `break <target> if <path> <op> <literal>` stops only at a hit where its condition holds (`condition.maxon`): the path a
+    local or a dotted path of fields from one, as `print` names it, `<op>` one of `==`, `!=`, `<`, `<=`, `>` and `>=`, and
+    the literal an integer (decimal, `0x` or `0b`, with an optional `-`), `true`, `false` or a character in single quotes
+    (`'é'`, with `\n`, `\t`, `\\` and `\'`). The path is resolved against the sidecar's types when the breakpoint is set, with
+    no frame (`resolvePath`, which `print` walks too), and its leaf must be an integer, a bool, a `Byte` or a `Character`:
+    otherwise the breakpoint is refused at every offset, arming none, with `action` `condition-unsupported` (`no-such-local`,
+    `no-such-field`, `steps-into-a-union-case`, `steps-into-an-array-element`, `not-comparable`) or `condition-invalid`
+    (`literal-of-another-kind`, `literal-out-of-range`, a literal the leaf's size and sign cannot hold, and `not-ordered`, an
+    ordering of a bool). A condition at an offset where a breakpoint stands under another condition, or under none, is
+    refused `condition-differs-at-a-shared-offset`, since it would drop the hits that one stops at; a `break` with no
+    condition replaces one. The `breakpoint` event names its condition last (`"condition":"wide == 3"`). At each hit the
+    condition is read in the stopped thread's frame: where it fails the program runs on, where it holds it stops, and where
+    its value cannot be read (its local not live there, or its memory unreadable) it stops too, as gdb and Delve do, with
+    `"condition":"unreadable"` after the `stop`'s reason.
     `run` (`r`) and `continue` (`c`) run to the next stop; `step` (`s`) and `next` (`n`) walk a line one instruction at a
     time, every other thread held, until control enters another line of the frame, `step` also stopping past the prologue
     of a function of the program's it calls and `next` running every call to its return; a step that returns from its
@@ -2518,8 +2532,8 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
     name are each one match over it, which the parser walks and `help` and `commandLine` (the line a front end that builds
     commands sends, the MCP server's included) read. A word that names no command answers `error`
     (`'<word>' is not a debugger command`), as maxon's `threads`, `gt-backtrace`, `gt`, `gt-park`, `gt-resume` and `trace` do
-    here; a command that takes no argument, written with one, answers `error`
-    (`'<word>' takes no argument, and was given '<argument>'`) and runs nothing.
+    here; a command given an argument not of the shape it takes (none, a target, a target with a condition after `if`, or a
+    path) answers `error` (`'<word>' takes <the shape>, and was given '<argument>'`) and runs nothing.
   - **A conversation**, maxon's `DebugRepl`: `debug <exe>` without `--batch` launches the program the same way, its input, output and
     error the debugger's own, prints maxon's prompt `(maxon debug) ` and reads one command a line from standard input (`LineInput`, over
     `__Builtins.readStdin`, on the green thread of `StdinLines`, as a batch reads its own), answering each through the same session driver and interpreter in maxon's text (`DebugText`, `textLines`):

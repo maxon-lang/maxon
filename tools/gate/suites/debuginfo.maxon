@@ -552,6 +552,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try downSessions(suite, root: root)
 			try leafSessions(suite, root: root)
 			try motionSessions(suite, root: root)
+			try conditionSessions(suite, root: root)
 		end 'session'
 		try refusals(suite, root: root)
 		for t in ["x64-windows", "x64-linux", "arm64-linux"] 'faults'
@@ -1306,14 +1307,14 @@ function motionSessions(suite Suite, root String) throws sys.Failure
 	let held = MotionRun.make(StringArray.create(0), programArgs: StringArray.create(0), succeeds: true)
 	var past = brokenAt(body, owner: "main", cleared: false)
 	past.push(refusedWith("pause", message: "the program is already stopped"))
-	past.push(stopAt("until {back}", reason: "breakpoint", owner: "main", line: body))
+	past.push(stopAt("until {back}", reason: "breakpoint", owner: "main", line: body, file: motionFile))
 	past.push(breakAt(body, owner: "main", file: motionFile, clearing: true))
-	past.push(stopAt("until", reason: "step", owner: "main", line: back))
+	past.push(stopAt("until", reason: "step", owner: "main", line: back, file: motionFile))
 	var toFunction = brokenAt(body, owner: "main", cleared: true)
-	toFunction.push(stopAt("until shown", reason: "step", owner: "shown", line: lineOf(motionProgram, marker: "print(\"\{total\}")))
+	toFunction.push(stopAt("until shown", reason: "step", owner: "shown", line: lineOf(motionProgram, marker: "print(\"\{total\}"), file: motionFile))
 	var onTarget = brokenAt(body, owner: "main", cleared: true)
 	onTarget.push(breakAt(back, owner: "main", file: motionFile))
-	onTarget.push(stopAt("until {back}", reason: "breakpoint", owner: "main", line: back))
+	onTarget.push(stopAt("until {back}", reason: "breakpoint", owner: "main", line: back, file: motionFile))
 	for steps in [past, toFunction, onTarget] 'held'
 		var toEnd = steps.clone()
 		toEnd.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
@@ -1346,21 +1347,128 @@ let oneSecondStops = "--stop-timeout=1"
 function brokenAt(line Count, owner String, cleared bool) returns SessionSteps
 	var steps = SessionSteps.create(0)
 	steps.push(breakAt(line, owner: owner, file: motionFile))
-	steps.push(stopAt("run", reason: "breakpoint", owner: owner, line: line))
+	steps.push(stopAt("run", reason: "breakpoint", owner: owner, line: line, file: motionFile))
 	if cleared then steps.push(breakAt(line, owner: owner, file: motionFile, clearing: true))
 	return steps
 end 'brokenAt'
 
-function stopAt(command String, reason String, owner String, line Count) returns SessionStep
-	return SessionStep.make(command, event: Expect.lineStarts("{stopped(reason, owner: owner)}\"file\":\"{motionFile}\",\"line\":{line},"))
+function stopAt(command String, reason String, owner String, line Count, file String) returns SessionStep
+	return SessionStep.make(command, event: Expect.lineStarts("{stopped(reason, owner: owner)}\"file\":\"{file}\",\"line\":{line},"))
 end 'stopAt'
 
 function refusedWith(command String, message String) returns SessionStep
 	return SessionStep.make(command, event: wholeLine(["\{\"event\":\"error\",\"message\":\"{message}\"\}"]))
 end 'refusedWith'
 
-// motionSession runs the batch session of the motion program with the steps' commands as run says, and holds its exit to
-// run's and its standard output to the steps and the ending.
+let conditionsProgram = "type Pair\n\texport var left as Count\n\texport var on as bool\n\n\tstatic function make(left Count, on bool) returns Pair\n\t\treturn Pair\{left: left, on: on\}\n\tend 'make'\nend 'Pair'\n\nfunction note(n Count) returns Count\n\tif n > 0 'more'\n\t\treturn try note(n - 1) + 1 otherwise 0\n\tend 'more'\n\treturn 0\nend 'note'\n\nfunction weighed(p Pair, wide Count, on bool, ratio FullRangeFloat) returns Count\n\t_ = note(0)\n\tlet weight = try p.left + wide mod 7 + (1 if on else 0) otherwise 0\n\tprint(\"\{weight\} \{ratio\}\\n\")\n\tlet late = try weight * 3 otherwise 0\n\tprint(\"\{late\}\\n\")\n\treturn weight\nend 'weighed'\n\nfunction main() returns ExitCode\n\tlet words = CommandLine.args().count()\n\tvar total = 0 as Count\n\tvar ratio = 0.5 as FullRangeFloat\n\tfor i in 0 upto words + 5 'loop'\n\t\tlet wide = u64.max if i == 2 else i\n\t\ttotal = (try total + weighed(Pair.make(i, on: i == 4), wide: wide, on: i == 4, ratio: ratio) otherwise 0) mod 1000\n\t\tratio = ratio * 2.0\n\tend 'loop'\n\tprint(\"\{total\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let conditionsFile = "conditions.maxon"
+
+// conditionSessions hold a breakpoint's condition on the conditions program, whose weighed line runs for each i from 0 to 5
+// with p.left i, wide i (u64.max where i is 2) and on where i is 4: a condition stops at the hits where it holds alone, by a
+// local, a field of one, a bool or u64.max, and one that never holds lets the program run to its end; a condition over a
+// float, an unknown local or field, or with a literal its local cannot hold, and a second one at the offset of an armed one,
+// is refused by name and arms nothing; a break with no condition replaces a condition; and a condition over a local not
+// live at the line stops at every hit and says it could not be read.
+function conditionSessions(suite Suite, root String) throws sys.Failure
+	let exe = try debugBuilt(suite, root: root, name: "conditions", source: conditionsProgram)
+	let hot = lineOf(conditionsProgram, marker: "let weight")
+	var sessions = Array.create(0) as Array with SessionSteps
+	sessions.push(stoppedOnce(hot, condition: "wide == 3", path: "p.left", display: "3"))
+	sessions.push(stoppedOnce(hot, condition: "on == true", path: "p.left", display: "4"))
+	sessions.push(stoppedOnce(hot, condition: "wide == 18446744073709551615", path: "p.left", display: "2"))
+	sessions.push(stoppedOnce(hot, condition: "p.left == 5", path: "wide", display: "5"))
+	sessions.push(neverStops(hot))
+	sessions.push(refusedConditions(hot))
+	sessions.push(sharedOffset(hot))
+	sessions.push(replacedCondition(hot))
+	sessions.push(unreadableCondition(hot))
+	let held = MotionRun.make(StringArray.create(0), programArgs: StringArray.create(0), succeeds: true)
+	for steps in sessions 'sessions'
+		try motionSession(suite, exe: exe, steps: steps, run: held, ending: Expects.create(0))
+	end 'sessions'
+end 'conditionSessions'
+
+// neverStops is a session whose condition holds at no hit, so the program runs to its end.
+function neverStops(line Count) returns SessionSteps
+	var steps = conditioned(line, condition: "wide == 100")
+	steps.push(SessionStep.make("run", event: wholeLine([exitEvent])))
+	return steps
+end 'neverStops'
+
+// refusedConditions is a session whose conditions do not fit the types, each refused by name, so nothing is armed.
+function refusedConditions(line Count) returns SessionSteps
+	var steps = SessionSteps.create(0)
+	steps.push(conditionRefused(line, condition: "ratio == 1", action: "condition-unsupported", reason: "not-comparable"))
+	steps.push(conditionRefused(line, condition: "nope == 1", action: "condition-unsupported", reason: "no-such-local"))
+	steps.push(conditionRefused(line, condition: "p.right == 1", action: "condition-unsupported", reason: "no-such-field"))
+	steps.push(conditionRefused(line, condition: "wide == -1", action: "condition-invalid", reason: "literal-out-of-range"))
+	steps.push(SessionStep.make("run", event: wholeLine([exitEvent])))
+	return steps
+end 'refusedConditions'
+
+// sharedOffset is a session that refuses a second condition at an armed offset and keeps the first, which a break with
+// the same condition sets again.
+function sharedOffset(line Count) returns SessionSteps
+	var steps = conditioned(line, condition: "wide == 3")
+	steps.push(conditionRefused(line, condition: "wide == 4", action: "refused", reason: "condition-differs-at-a-shared-offset"))
+	steps.push(conditionSet(line, condition: "wide == 3"))
+	hitThenCleared(steps, stop: stopAt("run", reason: "breakpoint", owner: "weighed", line: line, file: conditionsFile), line: line, path: "p.left", display: "3")
+	return steps
+end 'sharedOffset'
+
+// replacedCondition is a session whose break with no condition replaces a condition, so it stops at every hit.
+function replacedCondition(line Count) returns SessionSteps
+	var steps = conditioned(line, condition: "wide == 3")
+	steps.push(breakAt(line, owner: "weighed", file: conditionsFile))
+	steps.push(stopAt("run", reason: "breakpoint", owner: "weighed", line: line, file: conditionsFile))
+	steps.push(countOf("p.left", display: "0"))
+	hitThenCleared(steps, stop: stopAt("continue", reason: "breakpoint", owner: "weighed", line: line, file: conditionsFile), line: line, path: "p.left", display: "1")
+	return steps
+end 'replacedCondition'
+
+// unreadableCondition is a session whose condition reads a local not live at the line, so it stops at the first hit and
+// says so.
+function unreadableCondition(line Count) returns SessionSteps
+	var steps = conditioned(line, condition: "late == 1")
+	let stop = Expect.lineStarts("\{\"event\":\"stop\",\"reason\":\"breakpoint\",\"condition\":\"unreadable\",\"function\":\"export::weighed\",\"file\":\"{conditionsFile}\",\"line\":{line},")
+	hitThenCleared(steps, stop: SessionStep.make("run", event: stop), line: line, path: "p.left", display: "0")
+	return steps
+end 'unreadableCondition'
+
+// stoppedOnce is a session whose condition holds at one hit alone: it stops there, where the path reads display, and the
+// program then runs to its end.
+function stoppedOnce(line Count, condition String, path String, display String) returns SessionSteps
+	var steps = conditioned(line, condition: condition)
+	hitThenCleared(steps, stop: stopAt("run", reason: "breakpoint", owner: "weighed", line: line, file: conditionsFile), line: line, path: path, display: display)
+	return steps
+end 'stoppedOnce'
+
+// conditioned is a session that sets a breakpoint at a line under a condition.
+function conditioned(line Count, condition String) returns SessionSteps
+	var steps = SessionSteps.create(0)
+	steps.push(conditionSet(line, condition: condition))
+	return steps
+end 'conditioned'
+
+// hitThenCleared stops as stop says, reads a path there, then clears the breakpoint and runs the program to its end.
+function hitThenCleared(mutates steps SessionSteps, consumes stop SessionStep, line Count, path String, display String)
+	steps.push(stop)
+	steps.push(countOf(path, display: display))
+	steps.push(breakAt(line, owner: "weighed", file: conditionsFile, clearing: true))
+	steps.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+end 'hitThenCleared'
+
+function conditionSet(line Count, condition String) returns SessionStep
+	return SessionStep.make("break {line} if {condition}", event: wholeLine(["{breakpointEvent("set", owner: "weighed", file: conditionsFile)}\"line\":{line},", ",\"condition\":\"{condition}\"\}"]))
+end 'conditionSet'
+
+function conditionRefused(line Count, condition String, action String, reason String) returns SessionStep
+	return SessionStep.make("break {line} if {condition}", event: wholeLine(["{breakpointEvent(action, owner: "weighed", file: conditionsFile)}\"line\":{line},", ",\"reason\":\"{reason}\",\"condition\":\"{condition}\"\}"]))
+end 'conditionRefused'
+
+// motionSession runs the batch session of a program with the steps' commands as run says, and holds its exit to run's and
+// its standard output to the steps and the ending.
 function motionSession(suite Suite, exe String, steps SessionSteps, run MotionRun, ending Expects) throws sys.Failure
 	let commands = commandsArgument(steps)
 	var args = StringArray.create(0)

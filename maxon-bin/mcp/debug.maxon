@@ -95,13 +95,13 @@ end 'Awaited'
 // debugPlanOf is the debug session's part of a call of which, whose arguments argumentsProblem found none in, or the problem
 // that refuses it.
 function debugPlanOf(which DebugTool, doc JsonDoc, given JsonNodeId) returns CallPlan
-	for name in [TargetArgument, ExpressionArgument] 'oneLine'
+	for name in [TargetArgument, ConditionArgument, ExpressionArgument] 'oneLine'
 		if doc.hasChild(given, key: name) and hasLineBreak(textOf(doc, given: given, name: name)) then return CallPlan.refused("'{name}' holds a line break, and a debugger command is one line")
 	end 'oneLine'
 	let deadlineMs = deadlineOf(doc, given: given)
 	return match which 'tool'
 		start gives startPlanOf(doc, given: given, deadlineMs: deadlineMs)
-		breakAt gives commandPlan(debugger.DebugCommand.breakAt(textOf(doc, given: given, name: TargetArgument)), deadlineMs: deadlineMs)
+		breakAt gives breakPlanOf(doc, given: given, deadlineMs: deadlineMs)
 		clearAt gives commandPlan(debugger.DebugCommand.clearAt(textOf(doc, given: given, name: TargetArgument)), deadlineMs: deadlineMs)
 		resume gives commandPlan(debugger.DebugCommand.resume, deadlineMs: deadlineMs)
 		step gives stepPlanOf(doc, given: given, deadlineMs: deadlineMs)
@@ -112,6 +112,17 @@ function debugPlanOf(which DebugTool, doc JsonDoc, given JsonNodeId) returns Cal
 		stop gives CallPlan.debug(DebugAsk.stop, deadlineMs: deadlineMs)
 	end 'tool'
 end 'debugPlanOf'
+
+// breakPlanOf is a debug_break: its target, and the condition it stops under where one is given, which must be written as
+// `break` writes one after `if`.
+function breakPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
+	let target = textOf(doc, given: given, name: TargetArgument)
+	if not doc.hasChild(given, key: ConditionArgument) then return commandPlan(debugger.DebugCommand.breakAt(target, condition: Option.none), deadlineMs: deadlineMs)
+	return match consumes debugger.parseCondition(textOf(doc, given: given, name: ConditionArgument)) 'condition'
+		some(c) gives commandPlan(debugger.DebugCommand.breakAt(target, condition: Option.some(c)), deadlineMs: deadlineMs)
+		none gives CallPlan.refused("'{ConditionArgument}' is not {debugger.conditionShapeText()}")
+	end 'condition'
+end 'breakPlanOf'
 
 function hasLineBreak(text String) returns bool
 	return text.contains("\n") or text.contains("\r")
@@ -147,7 +158,10 @@ function stepPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) return
 	for name in stepKinds() 'kinds'
 		if debugger.spelling(name) != kind then continue 'kinds'
 		if target != "" and name != debugger.CommandName.runUntil then return CallPlan.refused("'{TargetArgument}' is for the kind `{debugger.spelling(debugger.CommandName.runUntil)}` alone")
-		return commandPlan(debugger.commandOf(name, argument: target), deadlineMs: deadlineMs)
+		return match consumes debugger.commandOf(name, argument: target) 'command'
+			some(command) gives commandPlan(command, deadlineMs: deadlineMs)
+			none gives panic("debug_step: a kind refused the target it takes")
+		end 'command'
 	end 'kinds'
 	return CallPlan.refused("'{StepKindArgument}' is not {stepKindsText()}")
 end 'stepPlanOf'
