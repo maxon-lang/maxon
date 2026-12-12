@@ -1,0 +1,82 @@
+// completionSidecar is the sidecar of a program whose functions are main, Account.deposit, Ledger.deposit, depositAll and
+// reconcileEverything, the runtime's depositRuntime, and depositInline, which only its inlined copy keeps, a site Ledger.deposit
+// shares its name with too, and a copy of the runtime's depositCopied in main.
+function completionSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	w.addFile("bank.maxon")
+	addAuthored(w, name: "export::Account.deposit", at: 16)
+	addAuthored(w, name: "export::Ledger.deposit", at: 32)
+	addAuthored(w, name: "export::depositAll", at: 48)
+	addAuthored(w, name: "export::reconcileEverything", at: 64)
+	w.addFunction("runtime::depositRuntime", displayName: "depositRuntime", origin: mxdbg.MxdbgOrigin.runtime, codeStart: 80, codeEnd: 96, prologueOffset: 0, frameSize: 0, paramCount: 0)
+	w.addInlineSite("export::depositInline", parent: mxdbg.MxdbgNoInlineSite, callFileId: 0, callLine: 1, callColumn: 1, origin: mxdbg.MxdbgOrigin.authored)
+	w.addInlineRange(0, codeEnd: 8, site: 0)
+	w.addInlineSite("export::Ledger.deposit", parent: mxdbg.MxdbgNoInlineSite, callFileId: 0, callLine: 2, callColumn: 1, origin: mxdbg.MxdbgOrigin.authored)
+	w.addInlineRange(8, codeEnd: 12, site: 1)
+	w.addInlineSite("runtime::depositCopied", parent: mxdbg.MxdbgNoInlineSite, callFileId: 0, callLine: 3, callColumn: 1, origin: mxdbg.MxdbgOrigin.runtime)
+	w.addInlineRange(12, codeEnd: 16, site: 2)
+	return readSidecar(w)
+end 'completionSidecar'
+
+function addAuthored(mutates w mxdbg.MxdbgWriter, name String, at mxdbg.MxdbgIndex)
+	w.addFunction(name, displayName: name, origin: mxdbg.MxdbgOrigin.authored, codeStart: at, codeEnd: try at + 16 otherwise panic("a function past the index"), prologueOffset: 0, frameSize: 0, paramCount: 0)
+end 'addAuthored'
+
+function texts(completions Completions) returns StringArray
+	var offered = StringArray.create(0)
+	for completion in completions 'completions'
+		offered.push(completion.text.clone())
+	end 'completions'
+	return offered
+end 'texts'
+
+function offeredFor(line String) returns StringArray
+	return texts(completionsOf(line, reader: completionSidecar()))
+end 'offeredFor'
+
+// expectCompletions holds a line to the words it completes to, each replacing the bytes of the line from start, length long.
+function expectCompletions(line String, expected StringArray, start Count, length Count)
+	let completions = completionsOf(line, reader: completionSidecar())
+	if texts(completions) != expected then panic("'{line}' completes to {texts(completions).joined(separator: ", ")}")
+	for completion in completions 'completions'
+		if completion.start != start or completion.length != length then panic("'{line}' replaces {completion.length} bytes from {completion.start}")
+	end 'completions'
+end 'expectCompletions'
+
+test 'the first word completes to the words of the commands, spellings and aliases, that start with it'
+	let offered = offeredFor("b")
+	for word in ["break", "b", "backtrace", "bt"] 'words'
+		if not offered.contains(word) then panic("'b' does not complete to '{word}': {offered.joined(separator: ", ")}")
+	end 'words'
+	if offered.contains("locals") then panic("'b' completes to 'locals'")
+	var every = 0 as Count
+	for name in CommandName.allCases 'names'
+		every = table.successor(every)
+		every = try every + aliases(name).count() otherwise panic("a count of words past memory")
+	end 'names'
+	if offeredFor("").count() != every then panic("an empty line completes to {offeredFor("").count()} words, not the {every} of the command table")
+	expectCompletions("  tr", expected: ["trace"], start: 2, length: 2)
+end 'the first word completes to the words of the commands, spellings and aliases, that start with it'
+
+test 'the word after a command that takes a function completes to the functions a target names, each once'
+	expectCompletions("break depos", expected: ["Account.deposit", "Ledger.deposit", "depositAll", "depositInline"], start: 6, length: 5)
+	expectCompletions("clear Led", expected: ["Ledger.deposit"], start: 6, length: 3)
+	expectCompletions("u export::rec", expected: ["reconcileEverything"], start: 2, length: 11)
+	if offeredFor("b ").count() != 6 then panic("'b ' completes to {offeredFor("b ").joined(separator: ", ")}, not the program's six functions")
+	if offeredFor("break depositR").count() != 0 then panic("a function of the runtime, which a breakpoint refuses, is offered")
+	if offeredFor("break depositC").count() != 0 then panic("a copy of a function of the runtime, which a breakpoint refuses, is offered")
+end 'the word after a command that takes a function completes to the functions a target names, each once'
+
+test 'a break target names no copy of the code of the runtime, as it names none of its functions'
+	let reader = completionSidecar()
+	let copied = functionTarget(reader, spelling: "depositCopied")
+	if copied.action != "no-match" then panic("'break depositCopied' arms a copy of the runtime's code: {copied.action}")
+	let inlined = functionTarget(reader, spelling: "depositInline")
+	if inlined.offsets.count() != 1 then panic("'break depositInline' arms {inlined.offsets.count()} copies of the program's own inlined code")
+end 'a break target names no copy of the code of the runtime, as it names none of its functions'
+
+test 'a word after another command, past the target, or after no command completes to nothing'
+	for line in ["locals d", "print d", "trace 2", "break depos if", "nothing d", "break depositAll "] 'lines'
+		if offeredFor(line).count() != 0 then panic("'{line}' completes to {offeredFor(line).joined(separator: ", ")}")
+	end 'lines'
+end 'a word after another command, past the target, or after no command completes to nothing'

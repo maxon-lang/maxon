@@ -26,10 +26,6 @@ let replPrompt = "(maxon debug) "
 // stdinChunkBytes is how much of standard input one read asks for, maxon's StreamChunkBytes.
 let stdinChunkBytes = 65536 as Count
 
-let lineFeed = 10 as Byte
-
-let carriageReturn = 13 as Byte
-
 let sessionSucceeded = 0 as ExitCode
 
 let sessionFailed = 1 as ExitCode
@@ -76,7 +72,7 @@ type LineInput
 	function next(mutates self) returns Option with String
 		while true 'lines'
 			for i in 0 upto backlog.count() 'scan'
-				if (try backlog.get(i) otherwise panic("backlog: index out of range")) == lineFeed then return Option.some(self.take(i, skipping: 1))
+				if (try backlog.get(i) otherwise panic("backlog: index out of range")) == newlineByte then return Option.some(self.take(i, skipping: 1))
 			end 'scan'
 			if ended 'atEnd'
 				if backlog.count() == 0 then return Option.none
@@ -92,7 +88,7 @@ type LineInput
 	// take hands out the first length bytes as a line, dropping a CR at their end, and the skipped bytes after them.
 	function take(mutates self, length Count, skipping Count) returns String
 		var textLength = length
-		if length > 0 and (try backlog.get(length - 1) otherwise panic("backlog: index out of range")) == carriageReturn then textLength = length - 1
+		if length > 0 and (try backlog.get(length - 1) otherwise panic("backlog: index out of range")) == carriageReturnByte then textLength = length - 1
 		let text = String.from(copiedBytes(backlog, start: 0, stop: textLength))
 		let rest = try length + skipping otherwise panic("debugger: a line past a count")
 		backlog = copiedBytes(backlog, start: rest, stop: backlog.count())
@@ -138,10 +134,10 @@ type CommandFeed
 end 'CommandFeed'
 
 // awaitLine is the next line of standard input. Windows holds a debugged program at each debug event until it is answered, so
-// while the line has not come and the program runs, the host takes its idle turns.
+// while the line has not come and the program runs, the host takes its idle turns; a detached program's turns write its output.
 function awaitLine(lines StdinLines.handle, mutates engine DebugEngine) returns Option with String
 	let asked = try lines.next() otherwise panic("debug: the reader of standard input ended before the session")
-	var idling = engine.state == ProgramState.running
+	var idling = engine.state == ProgramState.running or engine.state == ProgramState.detached
 	while idling and not asked.isComplete() 'idle'
 		idling = engine.host.idle()
 	end 'idle'
@@ -206,19 +202,28 @@ function printLines(lines StringArray)
 end 'printLines'
 
 // runSession debugs the executable, which the reader describes, with the front end's commands, and gives the session's exit
-// code: 0 when it completed, the program's own code being data of its exit event, and 1 for a session that was refused,
-// timed out or saw the program crash.
-export function runSession(exe String, consumes reader mxdbg.MxdbgReader, arguments StringArray, budgetMs Count, consumes front FrontEnd) returns ExitCode
+// code: 0 when it completed, the program's own code being data of its exit event, and 1 for a session that was refused, ended
+// with the program running, saw it crash, timed out in a step, failed to detach, or outlived a detached program's bound. A traced
+// session runs the program with the debug stream on, and is refused before the launch where the program cannot write it.
+export function runSession(exe String, consumes reader mxdbg.MxdbgReader, arguments StringArray, budgetMs Count, traced bool, consumes front FrontEnd) returns ExitCode
 	let textRva = match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
 		some(rva) gives rva
 		none gives 0
 	end 'rva'
+	var ring as Option with TraceRing
+	ring = Option.none
+	if traced 'traced'
+		match consumes openTrace(exe) 'opened'
+			opened(r) then ring = Option.some(r)
+			refused(reason) then return refusedSession(exe, reason: reason)
+		end 'opened'
+	end 'traced'
 	if not Scheduler.pinToMachine() 'unpinned'
 		printError("debug: no machine to drive the program from\n")
 		return sessionFailed
 	end 'unpinned'
 	let output = front.output.clone()
-	let code = match consumes WindowsHost.launch(exe, arguments: arguments, output: output) 'launched'
+	let code = match consumes WindowsHost.launch(exe, arguments: arguments, output: output, ring: ring) 'launched'
 		launched(host) gives drive(host, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
 		refused(reason) gives refusedSession(exe, reason: reason)
 	end 'launched'
@@ -261,7 +266,8 @@ function drive(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, tex
 	lines.handle.shutdown()
 	lines.wait()
 	if face.rendering == Rendering.text then print("\n")
-	if face.atEnd == AtEndOfInput.letFinish and not session.engine.host.outputFailed then face.write(session.letItFinish())
+	if not session.engine.host.outputFailed then face.write(session.ending(face.atEnd == AtEndOfInput.letFinish))
+	let failed = session.engine.failedSession or session.engine.state == ProgramState.running or session.engine.host.outputFailed
 	session.engine.terminate()
-	return sessionFailed if session.engine.failedSession or session.engine.host.outputFailed else sessionSucceeded
+	return sessionFailed if failed else sessionSucceeded
 end 'drive'

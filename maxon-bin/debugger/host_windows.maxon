@@ -70,6 +70,8 @@ typealias Handles = Array with Count
 
 typealias PumpCell = Cell with ChildPump
 
+typealias TraceCell = Cell with TraceRing
+
 export type WindowsHost implements ProgramMemory
 	var processId as Count
 	var process as Count
@@ -85,6 +87,8 @@ export type WindowsHost implements ProgramMemory
 	var sawLoader as bool
 	var suspended as Handles
 	export var ended as bool
+	// detached is a program the host let go: no debug event comes from it, and its end is the child's.
+	var detached as bool
 	// The child owns the process handle, the pipe and the job; the debug port owns the stops, the end and the exit code, so
 	// nothing here waits on the child or signals it. The pump's cell is empty once the child is released.
 	var child as StreamingSubprocess
@@ -92,11 +96,20 @@ export type WindowsHost implements ProgramMemory
 	var output as ProgramOutput
 	var endedBySession as bool
 	export var outputFailed as bool
+	// The debug stream of a session started with --trace, drained where the output is pumped; empty for one started without.
+	var trace as TraceCell
 
-	// launch starts the executable with the arguments as the debugger's traced child and takes the events up to its creation.
-	export static function launch(executable String, arguments StringArray, output ProgramOutput) returns HostLaunch
+	// launch starts the executable with the arguments as the debugger's traced child, with the debug stream on where a ring
+	// is given, and takes the events up to its creation.
+	export static function launch(executable String, arguments StringArray, output ProgramOutput, consumes ring Option with TraceRing) returns HostLaunch
 		let path = try FilePath.from(executable) otherwise return HostLaunch.refused("'{executable}' is not a path")
-		var child = try StreamingSubprocess.spawnTraceable(MxExecutable.path(path), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: true, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
+		var trace = TraceCell.create("the session's debug stream")
+		match consumes ring 'ring'
+			some(r) then trace.fill(r)
+			none then break
+		end 'ring'
+		let environment = streamEnvironment(trace.held().name) if trace.isFull() else Environment.inherit
+		var child = try StreamingSubprocess.spawnTraceable(MxExecutable.path(path), arguments: arguments, workingDirectory: WorkingDirectory.inherit, environment: environment, traced: true, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
 			return HostLaunch.refused("the program cannot be started: {e.name}")
 		end 'spawn'
 		let id = try child.processId() otherwise panic("debugger: a child just spawned has no process id")
@@ -107,7 +120,7 @@ export type WindowsHost implements ProgramMemory
 		end 'pumped'
 		var pump = PumpCell.create("the program's output pump")
 		pump.fill(made)
-		var host = WindowsHost{processId: id as Count, process: 0, imageBase: 0, threadIds: Handles.create(0), threadHandles: Handles.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, held: Option.none, sawLoader: false, suspended: Handles.create(0), ended: false, child: child, pump: pump, output: output.clone(), endedBySession: false, outputFailed: false}
+		var host = WindowsHost{processId: id as Count, process: 0, imageBase: 0, threadIds: Handles.create(0), threadHandles: Handles.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, held: Option.none, sawLoader: false, suspended: Handles.create(0), ended: false, detached: false, child: child, pump: pump, output: output.clone(), endedBySession: false, outputFailed: false, trace: trace}
 		while host.process == 0 'created'
 			let event = host.waitEvent(sessionEventWaitMs)
 			if event.count() == 0 'none'
@@ -154,6 +167,11 @@ export type WindowsHost implements ProgramMemory
 		threadHandles = handles
 	end 'forget'
 
+	// threadList is the program's threads the host was told of, in the order they were made.
+	export function threadList() returns project.CountList
+		return threadIds.clone()
+	end 'threadList'
+
 	// handleOf is the handle of a thread the host was told of, 0 for one it was not.
 	export function handleOf(id Count) returns Count
 		for i in 0 upto threadIds.count() 'threads'
@@ -197,6 +215,11 @@ export type WindowsHost implements ProgramMemory
 	// pumps the output, and holds a stop or the end unanswered for the next wait. It gives whether the host still takes events:
 	// false once it holds one, or while an event waits for the engine.
 	export function idle(mutates self) returns bool
+		if detached 'detached'
+			self.pumpOutput()
+			sleep(eventSliceMs as Milliseconds)
+			return true
+		end 'detached'
 		if held.isSome() or pending or ended then return false
 		let event = self.waitEvent(eventSliceMs)
 		if event.count() == 0 then return true
@@ -307,19 +330,73 @@ export type WindowsHost implements ProgramMemory
 		return self.setContext(thread, context: context)
 	end 'setTrapFlag'
 
-	// holdOthers suspends every thread but one, for a step of that one; letOthersGo resumes them.
-	export function holdOthers(mutates self, thread Count)
+	// holdThreads suspends every thread but the one it spares, as a step of that one or a detach of the program needs;
+	// letHeldGo resumes them.
+	export function holdThreads(mutates self, spared Option with Count)
 		for i in 0 upto threadIds.count() 'threads'
-			if threadIds.get(i) != thread and Debuggee.suspend(try threadHandles.get(i) otherwise panic("threadHandles: index out of range")) then suspended.push(try threadHandles.get(i) otherwise panic("threadHandles: index out of range"))
+			let kept = match spared 'spared'
+				some(s) gives threadIds.get(i) == s
+				none gives false
+			end 'spared'
+			if not kept and Debuggee.suspend(try threadHandles.get(i) otherwise panic("threadHandles: index out of range")) then suspended.push(try threadHandles.get(i) otherwise panic("threadHandles: index out of range"))
 		end 'threads'
-	end 'holdOthers'
+	end 'holdThreads'
 
-	export function letOthersGo(mutates self)
+	export function letHeldGo(mutates self)
 		for i in 0 upto suspended.count() 'threads'
 			_ = Debuggee.resume(suspended.get(i))
 		end 'threads'
 		suspended.clear()
-	end 'letOthersGo'
+	end 'letHeldGo'
+
+	// breakIn has the system start a thread in the program that stops it at a trap of its own, and gives whether it did.
+	export function breakIn() returns bool
+		return Debuggee.breakIn(process)
+	end 'breakIn'
+
+	// detach lets the program go once no event waits, and then the threads the host held across it: the system no longer reports
+	// its events, and the child, its output and its tree stay the session's. The handles the program's events gave are the host's
+	// to close once the program is let go. It gives whether the system let it go.
+	export function detach(mutates self) returns bool
+		if pending or held.isSome() then panic("debugger: a detach with an event that waits")
+		let freed = Debuggee.detach(processId)
+		self.letHeldGo()
+		if not freed then return false
+		for handle in threadHandles 'threads'
+			Debuggee.closeHandle(handle)
+		end 'threads'
+		Debuggee.closeHandle(process)
+		threadIds.clear()
+		threadHandles.clear()
+		detached = true
+		return true
+	end 'detach'
+
+	// awaitOwnEnd waits within the bound for a detached program to end by itself, writing its output meanwhile, and gives its
+	// exit code; past the bound it ends the program's tree and gives none.
+	export function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
+		let started = Clock.nowMs()
+		while true 'waiting'
+			self.pumpOutput()
+			match child.pollExit() 'poll'
+				exited(code) then return Option.some(self.endedBy(code))
+				running then break
+				reapedElsewhere then panic("debugger: the detached program's exit was taken by another wait")
+			end 'poll'
+			if Clock.remainingMs(started, deadlineMs: boundMs as DurationMs) == 0 'past'
+				_ = child.endTree()
+				return Option.none
+			end 'past'
+			sleep(eventSliceMs as Milliseconds)
+		end 'waiting'
+		panic("debugger: the wait for a detached program's end ended")
+	end 'awaitOwnEnd'
+
+	function endedBy(mutates self, code ExitInt) returns Count
+		ended = true
+		self.drainTail()
+		return code as Count
+	end 'endedBy'
 
 	// terminate ends the program, whose end the next wait reports.
 	export function terminate(mutates self)
@@ -342,13 +419,30 @@ export type WindowsHost implements ProgramMemory
 	end 'waitEvent'
 
 	// pumpOutput writes what the program has written since the last turn, at most a turn's bytes, so a program that floods its
-	// output cannot hold the debugger out of its event wait.
+	// output cannot hold the debugger out of its event wait, and keeps what a traced one wrote to its debug stream: drained
+	// only at `trace`, a running program would fill the ring, and its producer drops the newest events of a full one.
 	export function pumpOutput(mutates self)
+		self.drainStream()
 		if pump.isEmpty() then return
 		let turning = pump.take()
 		let turned = self.turned(turning)
 		pump.fill(turned)
 	end 'pumpOutput'
+
+	function drainStream(mutates self)
+		if trace.isEmpty() then return
+		var ring = trace.take()
+		ring.drain(ended)
+		trace.fill(ring)
+	end 'drainStream'
+
+	// traceAnswer is `trace`'s answer of the latest count lines of the debug stream, or none for a session started without
+	// --trace.
+	export function traceAnswer(mutates self, count Count) returns Option with DebugReply
+		if trace.isEmpty() then return Option.none
+		self.drainStream()
+		return Option.some(trace.held().answer(count))
+	end 'traceAnswer'
 
 	function turned(mutates self, consumes turning ChildPump) returns ChildPump
 		var pumping = turning
@@ -368,8 +462,9 @@ export type WindowsHost implements ProgramMemory
 		return pumping
 	end 'turned'
 
-	// drainTail delivers what the program left in its pipe after its exit, then releases the child.
+	// drainTail delivers what the program left in its pipe and its debug stream after its exit, then releases the child.
 	function drainTail(mutates self)
+		self.drainStream()
 		if pump.isFull() then self.drainAndRelease(pump.take())
 	end 'drainTail'
 

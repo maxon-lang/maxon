@@ -29,7 +29,9 @@ end 'SourceLine'
 
 export typealias SourceLines = Array with SourceLine
 
-// StopReport is a stop as maxon's `stop` event has it; an empty fault or function is none.
+// StopReport is a stop as maxon's `stop` event has it; an empty fault or function is none. outsideProgram is a pause whose
+// thread holds no frame of the program's own code; conditionUnreadable is a stop at a breakpoint whose condition could not be
+// read there.
 export type StopReport
 	export var reason as StopReason
 	export var fault as String
@@ -41,14 +43,17 @@ export type StopReport
 	export var machine as Count
 	export var source as SourceLines
 	export var frames as FrameList
+	export var outsideProgram as bool
+	export var conditionUnreadable as bool
 
 	export static function make(reason StopReason, consumes fault String, consumes functionName String, consumes file String, line Count, column Count, offset Count, machine Count, consumes source SourceLines, consumes frames FrameList) returns StopReport
-		return StopReport{reason: reason, fault: fault, functionName: functionName, file: file, line: line, column: column, offset: offset, machine: machine, source: source, frames: frames}
+		return StopReport{reason: reason, fault: fault, functionName: functionName, file: file, line: line, column: column, offset: offset, machine: machine, source: source, frames: frames, outsideProgram: false, conditionUnreadable: false}
 	end 'make'
 end 'StopReport'
 
 // BreakAnswer is maxon's answer to `break` and `clear`: an empty function or reason is none; target is what the reader
-// wrote, which a refusal names; instructionStart is the start of the instruction a refusal of an address names.
+// wrote, which a refusal names; instructionStart is the start of the instruction a refusal of an address names; an empty
+// condition is none, and else the text after `if`.
 export type BreakAnswer
 	export var action as String
 	export var functionName as String
@@ -59,9 +64,10 @@ export type BreakAnswer
 	export var reason as String
 	export var target as String
 	export var instructionStart as Option with Count
+	export var condition as String
 
 	export static function make(consumes action String, consumes functionName String, consumes file String, line Count, consumes offsets project.CountList) returns BreakAnswer
-		return BreakAnswer{action: action, functionName: functionName, file: file, line: line, offsets: offsets, candidates: StringArray.create(0), reason: "", target: "", instructionStart: Option.none}
+		return BreakAnswer{action: action, functionName: functionName, file: file, line: line, offsets: offsets, candidates: StringArray.create(0), reason: "", target: "", instructionStart: Option.none, condition: ""}
 	end 'make'
 end 'BreakAnswer'
 
@@ -114,6 +120,9 @@ export union DebugReply
 	timedOut(waitingFor String)
 	failed(message String)
 	help(commands StringArray)
+	detached
+	// traced is the latest lines of the debug stream, and how many events its producer dropped while the ring was full.
+	traced(lines StringArray, dropped Count)
 end 'DebugReply'
 
 export typealias DebugReplies = Array with DebugReply
@@ -130,6 +139,8 @@ export function eventLine(reply DebugReply) returns String
 		timedOut(waitingFor) gives "\{\"event\":\"timeout\",\"waitingFor\":{jsonString(waitingFor)}\}"
 		failed(message) gives "\{\"event\":\"error\",\"message\":{jsonString(message)}\}"
 		help(commands) gives "\{\"event\":\"help\",\"commands\":{stringArray(commands)}\}"
+		detached gives "\{\"event\":\"detached\"\}"
+		traced(lines, dropped) gives "\{\"event\":\"trace\",\"lines\":{stringArray(lines)},\"dropped\":{dropped}\}"
 	end 'which'
 end 'eventLine'
 
@@ -144,9 +155,17 @@ export function stateName(state ProgramState) returns String
 		parked gives "parked"
 		stopped gives "stopped"
 		running gives "running"
+		detached gives "detached"
+		detachFailed gives "detach-failed"
 		ended gives "ended"
 	end 'which'
 end 'stateName'
+
+// pausedOutsideProgram is where a pause stopped the program when no thread stood in its own code.
+let pausedOutsideProgram = "paused-in-no-program-code"
+
+// conditionUnreadableWord is what a stop at a breakpoint says of a condition it could not read.
+let conditionUnreadableWord = "unreadable"
 
 let noSourceReason = "no-source-file"
 
@@ -164,6 +183,7 @@ function breakpointObject(answer BreakAnswer) returns String
 	end 'several'
 	if answer.candidates.count() > 0 then out = "{out},\"candidates\":{stringArray(answer.candidates)}"
 	if answer.reason != "" then out = "{out},\"reason\":{jsonString(answer.reason)}"
+	if answer.condition != "" then out = "{out},\"condition\":{jsonString(answer.condition)}"
 	return match answer.instructionStart 'start'
 		some(at) gives "{out},\"instructionStart\":{jsonString(hexWord(at))}\}"
 		none gives "{out}\}"
@@ -171,7 +191,9 @@ function breakpointObject(answer BreakAnswer) returns String
 end 'breakpointObject'
 
 function stopObject(stop StopReport) returns String
-	var out = "\{\"event\":\"stop\",\"reason\":{jsonString(reasonName(stop.reason))}"
+	var out = "\{\"event\":\"stop\",\"reason\":{jsonString(stop.reason.name)}"
+	if stop.outsideProgram then out = "{out},\"location\":{jsonString(pausedOutsideProgram)}"
+	if stop.conditionUnreadable then out = "{out},\"condition\":{jsonString(conditionUnreadableWord)}"
 	if stop.fault != "" then out = "{out},\"fault\":{jsonString(stop.fault)}"
 	out = "{out}{functionField(stop.functionName)},\"file\":{jsonString(stop.file)},\"line\":{stop.line},\"col\":{stop.column},\"offset\":{jsonString(hexWord(stop.offset))},\"machine\":{stop.machine}"
 	out = "{out},{listOrAbsence("source", list: sourceArray(stop.source), present: stop.source.count() > 0, reason: noSourceReason)}"

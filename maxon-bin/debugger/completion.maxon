@@ -1,0 +1,74 @@
+// Completion is a word that completes the partial word of a command line, and the bytes of the line that word replaces: from
+// start, length long, so a front end that edits the line in place (the debug adapter's `completions`) splices it there.
+export type Completion
+	export var text as String
+	export var start as Count
+	export var length as Count
+
+	static function make(consumes text String, start Count, length Count) returns Completion
+		return Self{text: text, start: start, length: length}
+	end 'make'
+end 'Completion'
+
+export typealias Completions = Array with Completion
+
+typealias SeenNames = table.StringMap with bool
+
+// completionsOf are the completions of a partial command line, each once: for its first word, the words of the commands that
+// start with it, spellings and aliases in the order of the command table; for the word after a command whose argument names a
+// function (completesFunctionName), the functions of the program a break target may name by a spelling that starts with it.
+// Any other word completes to nothing. Only the sidecar is read.
+export function completionsOf(line String, reader mxdbg.MxdbgReader) returns Completions
+	let wordStart = firstAt(line, from: 0, space: false)
+	let wordEnd = firstAt(line, from: wordStart, space: true)
+	let word = line.sliceBytes(wordStart, endPos: wordEnd)
+	if wordEnd == line.byteLength() then return commandCompletions(word, start: wordStart)
+	let named = commandNamed(word)
+	if not named.isSome() or not completesFunctionName(named.unwrap()) then return Completions.create(0)
+	let targetStart = firstAt(line, from: wordEnd, space: false)
+	if firstAt(line, from: targetStart, space: true) != line.byteLength() then return Completions.create(0)
+	return functionCompletions(reader, partial: line.sliceBytes(targetStart, endPos: line.byteLength()), start: targetStart)
+end 'completionsOf'
+
+// firstAt is the first offset from from on whose byte is a space, or is not, the line's length where none is.
+function firstAt(line String, from Count, space bool) returns Count
+	for i in from upto line.byteLength() 'bytes'
+		if (line.byteAt(i) == spaceByte) == space then return i
+	end 'bytes'
+	return line.byteLength()
+end 'firstAt'
+
+function commandCompletions(partial String, start Count) returns Completions
+	var completions = Completions.create(0)
+	for name in CommandName.allCases 'names'
+		var words = [spelling(name)]
+		words.append(aliases(name))
+		for word in words 'words'
+			if word.startsWith(partial) then completions.push(Completion.make(word.clone(), start: start, length: partial.byteLength()))
+		end 'words'
+	end 'names'
+	return completions
+end 'commandCompletions'
+
+// functionCompletions are the functions a break target names, those of the program's code and those only its inlined copies
+// keep, as functionTarget resolves them, each written past its module (`Pair.make`), the spelling a target takes.
+function functionCompletions(reader mxdbg.MxdbgReader, partial String, start Count) returns Completions
+	var completions = Completions.create(0)
+	var seen = SeenNames.new()
+	for f in 0 upto reader.functionCount() 'functions'
+		if not isRuntimeCode(reader, f: f) then offerName(completions, seen: seen, name: reader.nameOf(reader.funcs, i: f), partial: partial, start: start)
+	end 'functions'
+	for r in 0 upto reader.rangeCount() 'ranges'
+		let site = reader.word(reader.ranges, i: r, field: mxdbg.MxdbgInlineRangeSite) as Count
+		if not isRuntimeSite(reader, site: site) then offerName(completions, seen: seen, name: reader.nameOf(reader.sites, i: site), partial: partial, start: start)
+	end 'ranges'
+	return completions
+end 'functionCompletions'
+
+function offerName(mutates completions Completions, mutates seen SeenNames, name String, partial String, start Count)
+	if not completesTo(name, partial: partial) then return
+	let local = moduleLocal(name)
+	if seen.has(local) then return
+	seen.insert(local.clone(), value: true)
+	completions.push(Completion.make(local, start: start, length: partial.byteLength()))
+end 'offerName'

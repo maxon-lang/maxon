@@ -1,0 +1,607 @@
+// The consumer's side of the debug stream (docs/SUBSET.md, "The debug stream"), maxon's DebugStreamDecoder, which
+// `maxon monitor`, the spec runner's traced runs and `debug --trace` share: it publishes the shared segment and seeds its header
+// (the magic, the schema, the ring's size, the start in the producer's milliseconds, the producer's claim unclaimed) before the
+// program starts with MAXON_DEBUGSTREAM naming it, so that the program finds a whole header or none; it drains the ring's
+// committed entries in order and gives the read cursor back, so the producer reuses the room; and it decodes the log family's
+// entries into maxon's lines, the names of the program's __DebugStream.nameId calls read from the table its executable carries
+// (MXDS_STRS). The wire format is maxon's, frozen, and the runtime's debug stream is its producer. Only the log family is decoded:
+// a --debugstream build here writes no other.
+
+// The variable the program finds the segment's name in.
+export let debugStreamVariable = "MAXON_DEBUGSTREAM"
+
+let traceMagic = 0x4D58444253545200
+
+let traceSchemaVersion = 2
+
+export let traceHeaderBytes = 128 as Count
+
+let traceRingBytes = 2097152 as Count
+
+// The bytes of the segment: the header, the ring and the reserve that nothing writes, which both sides map.
+let traceSegmentBytes = 2162816
+
+let traceOffVersion = 8
+
+let traceOffBufferSize = 16
+
+export let traceOffWriteCursor = 24
+
+export let traceOffReadCursor = 32
+
+let traceOffFlags = 40
+
+let traceOffProducerClaim = 48
+
+let traceOffStartTimestamp = 56
+
+export let traceOffTotalEvents = 64
+
+let traceOffDroppedEvents = 72
+
+export let traceOffPeakUsed = 96
+
+export let traceOffProducerVersion = 104
+
+let traceEntryHeaderBytes = 8 as Count
+
+export let traceCommittedBit = 256
+
+let tracePadding = 255
+
+let traceLogPhaseBegin = 96
+
+let traceLogPhaseEnd = 97
+
+export let traceLogEvent = 98
+
+export let traceLogText = 99
+
+export let traceLogOffGt = 8 as Count
+
+export let traceLogOffPid = 16 as Count
+
+export let traceLogOffFields = 24 as Count
+
+export let traceLogOffArg0 = 32 as Count
+
+let traceLogOffArg1 = 40 as Count
+
+// The bytes a log entry holds before what its type adds, which a log_phase entry is whole in and a log_text entry's text
+// follows, and the bytes of a log_event entry, whose two arguments follow them.
+export let traceLogFixedBytes = 32 as Count
+
+export let traceLogEventBytes = 48 as Count
+
+let traceLineFeed = 10 as Byte
+
+let traceCarriageReturn = 13 as Byte
+
+let traceNanosPerMilli = 1000000
+
+let traceMillisPerSecond = 1000
+
+// The prefix of every line the monitor writes of an event, `[+SSSS.mmm] `, and of its closing summary on standard error.
+let traceLinePrefix = "[+"
+
+let traceLineTimestampEnd = "] "
+
+let traceSummaryPrefix = "[debugstream]"
+
+// The token that opens a log line's emitting identity, `gt=0x<hex> P<n>`, which a run decides and the program does not.
+let traceGreenToken = "gt=0x"
+
+let traceLogPrefix = "log_"
+
+let traceNameField = "name"
+
+// TraceFault is why a reader of the stream could not read what a run left: the executable, whose table of names it reads,
+// could not be read or holds a table cut short, or the ring holds what its wire format does not allow, or was claimed by a
+// producer of another schema, neither of which a producer of this compiler's runtime writes.
+export union TraceFault implements Error
+	unreadable(path String, reason String)
+	malformed(what String)
+	otherSchema(version SegmentWord)
+
+	export function text() returns String
+		return match self 'fault'
+			unreadable(path, reason) gives "the executable {path} could not be read ({reason})"
+			malformed(what) gives "the debug stream holds {what}, which its wire format does not allow"
+			otherSchema(version) gives "the program writes the debug stream's schema {version}, not {traceSchemaVersion}: build it again with this compiler"
+		end 'fault'
+	end 'text'
+end 'TraceFault'
+
+// TraceDrain is what one drain of the ring found: the lines of the events it decoded, and the entries a producer that
+// ended left uncommitted, which the drain stepped over.
+export type TraceDrain
+	export var lines as ast.StringList
+	export var abandoned as Count
+
+	static function make() returns TraceDrain
+		return TraceDrain{lines: ast.StringList.create(0), abandoned: 0}
+	end 'make'
+end 'TraceDrain'
+
+// traceSegmentName is a name for the segment of a run, unique among the runs of this process by serial: maxon's
+// `mds.<...>`, short enough for every system's names (macOS keeps 31 bytes).
+export function traceSegmentName(serial Count) returns String
+	return "mds.{Process.id()}.{serial}"
+end 'traceSegmentName'
+
+// streamEnvironment is the program's environment with the debug stream on: the debugger's own, and the variable that names
+// the segment the program writes.
+export function streamEnvironment(segment String) returns Environment
+	var variables = EnvMap.create()
+	variables.upsert(debugStreamVariable, value: segment.clone())
+	return Environment.inheritUpdating(variables)
+end 'streamEnvironment'
+
+// publishTraceSegment publishes the segment of a run under name and seeds its header, or gives why it could not.
+export function publishTraceSegment(name String) returns SharedSegment throws SharedMemoryError
+	var segment = try SharedSegment.publish(name, bytes: traceSegmentBytes)
+	try segment.writeWord(traceOffVersion, value: traceSchemaVersion)
+	try segment.writeWord(traceOffBufferSize, value: traceRingBytes as SegmentWord)
+	try segment.writeWord(traceOffWriteCursor, value: 0)
+	try segment.writeWord(traceOffReadCursor, value: 0)
+	try segment.writeWord(traceOffFlags, value: 0)
+	try segment.writeWord(traceOffProducerClaim, value: 0)
+	try segment.writeWord(traceOffStartTimestamp, value: traceNowMs())
+	// The magic last: a producer that finds it finds the rest of the header.
+	try segment.writeWord(0, value: traceMagic)
+	return segment
+end 'publishTraceSegment'
+
+// traceNowMs is the clock the producer stamps its entries by, in milliseconds.
+function traceNowMs() returns SegmentWord
+	return (Clock.nowNanos() as Count / traceNanosPerMilli) as SegmentWord
+end 'traceNowMs'
+
+// drainTrace reads the committed entries of the ring from the read cursor on, in order, decodes those of the log family into
+// lines and gives the read cursor back. It stops at the first uncommitted entry, which its producer is still writing, unless
+// ended, when no producer will commit it: that one is stepped over and counted as abandoned. The segment is the reader's
+// own, of traceSegmentBytes, so a word of its header and an entry, which starts inside the ring and is at most a 16-bit size
+// long, lie inside it: the reserve after the ring is as long as the longest entry.
+export function drainTrace(mutates segment SharedSegment, names StringArray, ended bool) returns TraceDrain throws TraceFault
+	let version = try segment.readWord(traceOffProducerVersion) otherwise panic("debugger: the debug stream's header lies past its segment")
+	if version != 0 and version != traceSchemaVersion then throw TraceFault.otherSchema(version)
+	var drain = TraceDrain.make()
+	let readWord = try segment.readWord(traceOffReadCursor) otherwise panic("debugger: the debug stream's header lies past its segment")
+	var read = try readWord as Count otherwise panic("debugger: the debug stream's read cursor, which only its reader writes, is {readWord}")
+	let write = try traceCount(segment, at: traceOffWriteCursor, what: "write cursor")
+	if write < read then throw TraceFault.malformed("a write cursor of {write} behind the read cursor of {read}")
+	while read < write 'entries'
+		let at = (traceHeaderBytes + read mod traceRingBytes) as SegmentOffset
+		let headerBytes = try segment.copyOut(at, byteCount: traceEntryHeaderBytes as SegmentByteCount) otherwise panic("debugger: an entry of the debug stream lies past its segment")
+		let header = try headerBytes.readWord64(0) otherwise panic("debugger: the copy of an entry's header is shorter than the header")
+		let size = ((header shr 16) and 0xFFFF) as Count
+		if size < traceEntryHeaderBytes or size > write - read then throw TraceFault.malformed("an entry of {size} bytes at {read}, of a ring written up to {write}")
+		let eventType = (header and 0xFF) as Count
+		if (header and traceCommittedBit) == 0 'uncommitted'
+			if not ended then break 'entries'
+			drain.abandoned = try drain.abandoned + 1 otherwise panic("debugger: more abandoned entries than the ring's bytes")
+		end 'uncommitted' else if eventType != tracePadding 'event'
+			let entry = try segment.copyOut(at, byteCount: size as SegmentByteCount) otherwise panic("debugger: an entry of the debug stream lies past its segment")
+			let line = try traceLogLine(eventType, entry: entry, names: names)
+			match line 'line'
+				some(text) then drain.lines.push("{traceStamp((header shr 32) as Count)}{text}")
+				none then break 'line'
+			end 'line'
+		end 'event'
+		read = try read + size otherwise panic("debugger: an entry of the debug stream past its write cursor")
+	end 'entries'
+	try segment.writeWord(traceOffReadCursor, value: try read as SegmentWord otherwise panic("debugger: a read cursor past a segment word")) otherwise panic("debugger: the debug stream's header lies past its segment")
+	return drain
+end 'drainTrace'
+
+// traceCount is the count of bytes or events the producer keeps in a word of the header (what), which the wire format holds at
+// zero or more.
+function traceCount(segment SharedSegment, at SegmentOffset, what String) returns Count throws TraceFault
+	let word = try segment.readWord(at) otherwise panic("debugger: the debug stream's header lies past its segment")
+	return try word as Count otherwise throw TraceFault.malformed("a {what} of {word}")
+end 'traceCount'
+
+// traceStamp is the prefix of an event's line, `[+SSSS.mmm] `, of its milliseconds since the reader's start.
+function traceStamp(ms Count) returns String
+	let seconds = ms / traceMillisPerSecond
+	let millis = ms mod traceMillisPerSecond
+	return "{traceLinePrefix}{paddedDigits(seconds, width: 4)}.{paddedDigits(millis, width: 3)}{traceLineTimestampEnd}"
+end 'traceStamp'
+
+// paddedDigits is the decimal digits of n, with zeros before them to width.
+function paddedDigits(n Count, width Count) returns String
+	var text = "{n}"
+	while text.byteLength() < width 'pad'
+		text = "0{text}"
+	end 'pad'
+	return text
+end 'paddedDigits'
+
+// traceLogLine is the line of a log entry of a type, maxon's decoder's (DebugStreamDecoder.formatLogEvent), or none for an
+// entry of another family, which this reader does not decode.
+function traceLogLine(eventType Count, entry ByteArray, names StringArray) returns Option with String throws TraceFault
+	if eventType < traceLogPhaseBegin or eventType > traceLogText then return Option.none
+	if entry.count() < traceLogFixedBytes then throw shortLogEntry(eventType, entry: entry, least: traceLogFixedBytes)
+	let fields = entry.readWord64(traceLogOffFields)
+	let unit = (fields shr 32) as Count
+	let who = "{traceGreenToken}{hexOf(entry.readWord64(traceLogOffGt))} P{entry.readWord64(traceLogOffPid) as Count} unit={unit}"
+	if eventType == traceLogPhaseBegin or eventType == traceLogPhaseEnd 'phase'
+		let phase = traceName((fields and 0xFFFF) as Count, names: names)
+		let kind = "log_phase_begin" if eventType == traceLogPhaseBegin else "log_phase_end"
+		return Option.some("{kind} {phase} {who}")
+	end 'phase'
+	let category = (fields and 0xFF) as Count
+	let level = ((fields shr 8) and 0xFF) as Count
+	let field = ((fields shr 16) and 0xFFFF) as Count
+	if eventType == traceLogEvent 'event'
+		if entry.count() < traceLogEventBytes then throw shortLogEntry(eventType, entry: entry, least: traceLogEventBytes)
+		return Option.some("log_event {traceName(field, names: names)} cat={category} lvl={level} {who} a0={entry.readWord64(traceLogOffArg0) as Count} a1={entry.readWord64(traceLogOffArg1) as Count}")
+	end 'event'
+	// The text takes the place of the arguments, field bytes long.
+	var text = match consumes traceBytes(entry, at: traceLogOffArg0, length: field) 'text'
+		some(bytes) gives bytes
+		none then throw TraceFault.malformed("a log text of {field} bytes in an entry of {entry.count()}")
+	end 'text'
+	while text.count() > 0 'trim'
+		let last = text.get(text.count() - 1)
+		if last != traceLineFeed and last != traceCarriageReturn then break 'trim'
+		_ = text.pop()
+	end 'trim'
+	return Option.some("log_text cat={category} lvl={level} {who} {String.from(text)}")
+end 'traceLogLine'
+
+// shortLogEntry is the fault of a log entry of a type shorter than the least its fields take.
+function shortLogEntry(eventType Count, entry ByteArray, least Count) returns TraceFault
+	return TraceFault.malformed("a log entry of type {eventType} of {entry.count()} bytes, short of the {least} its fields take")
+end 'shortLogEntry'
+
+// traceBytes are the length bytes of source from at, or none where they run past its end.
+function traceBytes(source ByteArray, at Count, length Count) returns Option with ByteArray
+	var bytes = ByteArray.create(0)
+	for i in at upto source.count() 'bytes'
+		if bytes.count() == length then break 'bytes'
+		bytes.push(source.get(i))
+	end 'bytes'
+	if bytes.count() < length then return Option.none
+	return Option.some(bytes)
+end 'traceBytes'
+
+// traceName is the name of an id in the table of the program's names, or `name=<id>` for 0 or an id the table lacks.
+function traceName(id Count, names StringArray) returns String
+	if id == 0 or id >= names.count() then return "{traceNameField}={id}"
+	let name = names.get(id)
+	if name.isEmpty() then return "{traceNameField}={id}"
+	return name.clone()
+end 'traceName'
+
+// hexOf is the lowercase hexadecimal digits of a word, without leading zeros.
+function hexOf(word Word64) returns String
+	if word == 0 then return "0"
+	let digits = "0123456789abcdef"
+	var text = ""
+	var rest = word
+	while rest != 0 'digits'
+		let d = (rest and 0xF) as Count
+		text = "{digits.sliceBytes(d, endPos: d + 1)}{text}"
+		rest = rest shr 4
+	end 'digits'
+	return text
+end 'hexOf'
+
+// traceNamesOf is the table of the names of the executable at path, or none where it carries none: a build without
+// --debugstream.
+export function traceNamesOf(path String) returns Option with StringArray throws TraceFault
+	let file = try FilePath.from(path) otherwise throw TraceFault.unreadable(path.clone(), reason: "not a path")
+	let image = try File.readBinary(file) otherwise (e) 'unread'
+		throw TraceFault.unreadable(path.clone(), reason: "{e.name}")
+	end 'unread'
+	return try traceNamesIn(image)
+end 'traceNamesOf'
+
+// traceNamesIn is the table of the names an executable's image carries (ir.debugStreamNameBlob): the names by their ids, the
+// empty name of id 0 first, or none where it carries no table, as a build without --debugstream does. The table is where the
+// entry's first instruction takes its address (backend's keepDebugStreamNames), never where its magic first appears: a
+// program's own data may hold those bytes.
+export function traceNamesIn(image ByteArray) returns Option with StringArray throws TraceFault
+	let found = imagePlacesOf(image)
+	if not found.isSome() then return Option.none
+	let places = found.unwrap()
+	let address = tableAddress(image, places: places)
+	if not address.isSome() then return Option.none
+	var opening = ir.debugStreamNameMagic.toByteArray()
+	opening.push(0)
+	let at = places.fileOffsetOf(address.unwrap(), count: opening.count())
+	if not at.isSome() then return Option.none
+	let start = at.unwrap()
+	for i in 0 upto opening.count() 'opening'
+		let place = try start + i otherwise return Option.none
+		if (try image.get(place) otherwise return Option.none) != opening.get(i) then return Option.none
+	end 'opening'
+	return Option.some(try namesTableAt(image, at: start))
+end 'traceNamesIn'
+
+// namesTableAt reads the table of names whose magic starts at an offset of the image: the magic, a zero byte, and then the
+// count of the names, each behind its length.
+export function namesTableAt(image ByteArray, at Count) returns StringArray throws TraceFault
+	var names = StringArray.create(0)
+	var place = try at + ir.debugStreamNameMagic.byteLength() + 1 otherwise panic("debugger: a table of names found past memory")
+	let count = try takeTraceField(image, at: place)
+	for _ in 0 upto count 'names'
+		let length = try takeTraceField(image, at: place)
+		match consumes traceBytes(image, at: place, length: length) 'name'
+			some(bytes) then names.push(String.from(bytes))
+			none then throw TraceFault.malformed("a table of names whose name of {length} bytes at {place} runs past the executable's {image.count()}")
+		end 'name'
+		place = try place + length otherwise panic("debugger: a name of the table past memory")
+	end 'names'
+	return names
+end 'namesTableAt'
+
+// The bytes of a 16-bit field of a table of names.
+let traceFieldBytes = 2 as Count
+
+// takeTraceField is the 16-bit field of a table of names in image at at, the low byte first, and moves at past it.
+function takeTraceField(image ByteArray, mutates at Count) returns Count throws TraceFault
+	if image.count() < traceFieldBytes or at > image.count() - traceFieldBytes then throw TraceFault.malformed("a table of names cut short at {at} of the executable's {image.count()} bytes")
+	let field = image.readWord16(at) as Count
+	at = at + traceFieldBytes
+	return field
+end 'takeTraceField'
+
+// The entry's first instruction of a build that carries the table, which takes the table's address, as keepDebugStreamNames
+// writes it: on x64 `lea rax, [rip+disp32]`, its three bytes and then the displacement from its end; on arm64 `adrp` and then
+// `add` of one register, the page and the offset in it.
+let leaRaxRip = 0x058D48 as Count
+
+let leaOpcodeMask = 0xFFFFFF as Count
+
+let leaRaxRipBytes = 7 as Count
+
+let leaDisplacementAt = 3 as Count
+
+let leaDisplacementBits = 32 as Count
+
+let codeWordBytes = 4 as Count
+
+let arm64InstructionBytes = 4 as Count
+
+let adrpMask = 0x9F000000 as Count
+
+let adrpBits = 0x90000000 as Count
+
+let adrpLowShift = 29 as Count
+
+let adrpLowMask = 3 as Count
+
+let adrpLowBits = 2 as Count
+
+let adrpHighShift = 5 as Count
+
+let adrpHighMask = 0x7FFFF as Count
+
+let adrpPageBits = 21 as Count
+
+let addImmediateMask = 0xFFC00000 as Count
+
+let addImmediateBits = 0x91000000 as Count
+
+let addImmediateShift = 10 as Count
+
+let addImmediateMask12 = 0xFFF as Count
+
+let arm64SourceShift = 5 as Count
+
+let arm64RegisterMask = 31 as Count
+
+let arm64PageShift = 12 as Count
+
+let arm64PageMask = 0xFFFFFFFFFFFFF000 as Count
+
+// tableAddress is the address the entry's first instruction takes as the table's, or none where it is no such instruction.
+// Each form is read as two 32-bit words, the first at the entry and the second where its architecture puts it.
+function tableAddress(image ByteArray, places ImagePlaces) returns Option with Count
+	let secondAt = match places.arch 'arch'
+		x64 gives leaDisplacementAt
+		arm64 gives arm64InstructionBytes
+	end 'arch'
+	let found = places.fileOffsetOf(places.entry, count: plus(secondAt, by: codeWordBytes))
+	if not found.isSome() then return Option.none
+	let at = found.unwrap()
+	let first = (try image.readWord32(at) otherwise return Option.none) as Count
+	let second = (try image.readWord32(plus(at, by: secondAt)) otherwise return Option.none) as Count
+	return match places.arch 'arch'
+		x64 gives x64TableAddress(first, displacement: second, entry: places.entry)
+		arm64 gives arm64TableAddress(first, add: second, entry: places.entry)
+	end 'arch'
+end 'tableAddress'
+
+// An address is a word here, whose arithmetic wraps as the processor's does: a displacement back is a sum.
+function x64TableAddress(first Count, displacement Count, entry Count) returns Option with Count
+	if (first and leaOpcodeMask) != leaRaxRip then return Option.none
+	return Option.some(plus(plus(entry, by: leaRaxRipBytes), by: signExtended(displacement, bits: leaDisplacementBits)))
+end 'x64TableAddress'
+
+function arm64TableAddress(adrp Count, add Count, entry Count) returns Option with Count
+	if (adrp and adrpMask) != adrpBits or (add and addImmediateMask) != addImmediateBits then return Option.none
+	let register = adrp and arm64RegisterMask
+	if (add and arm64RegisterMask) != register or ((add shr arm64SourceShift) and arm64RegisterMask) != register then return Option.none
+	let pages = (((adrp shr adrpHighShift) and adrpHighMask) shl adrpLowBits) or ((adrp shr adrpLowShift) and adrpLowMask)
+	let page = entry and arm64PageMask
+	let pageOffset = (add shr addImmediateShift) and addImmediateMask12
+	return Option.some(plus(plus(page, by: ((signExtended(pages, bits: adrpPageBits) as Word) shl arm64PageShift) as Count), by: pageOffset))
+end 'arm64TableAddress'
+
+// signExtended is the word whose two's complement is the field of its low bits.
+function signExtended(field Count, bits Count) returns Count
+	if ((field shr table.predecessor(bits)) and 1) == 0 then return field
+	return ((field as Word) or ((minus(0, by: 1) as Word) shl bits)) as Count
+end 'signExtended'
+
+// The percent of the ring the summary's peak is of.
+let tracePercent = 100 as Count
+
+// traceSummary is the monitor's closing line, maxon's, or none for a run whose ring saw nothing: a program that never attached.
+export function traceSummary(segment SharedSegment, abandoned Count) returns Option with String throws TraceFault
+	let total = try traceCount(segment, at: traceOffTotalEvents, what: "count of events")
+	let dropped = try traceCount(segment, at: traceOffDroppedEvents, what: "count of dropped events")
+	if total == 0 and dropped == 0 and abandoned == 0 then return Option.none
+	let peak = try traceCount(segment, at: traceOffPeakUsed, what: "peak use")
+	if peak > traceRingBytes then throw TraceFault.malformed("a peak use of {peak} bytes of a ring of {traceRingBytes}")
+	let percent = peak * tracePercent / traceRingBytes
+	var note = ""
+	if abandoned != 0 then note = ", {abandoned} abandoned (producer died mid-entry)"
+	return Option.some("{traceSummaryPrefix} {total} events, {dropped} dropped{note}, peak buffer: {peak} bytes / {traceRingBytes} bytes ({percent}%)")
+end 'traceSummary'
+
+// normalizedLogTrace is a trace as a spec test's log-trace block holds it, maxon's runner's normalization of it: the lines of
+// the log family's events alone, each without its `[+SSSS.mmm] ` stamp and its emitting identity, `gt=0x<hex> P<n>`, which are
+// the run's and not the program's. It is idempotent, so a block already normalized is itself.
+export function normalizedLogTrace(text String) returns String
+	var out = ""
+	for raw in text.split("\n") 'lines'
+		var line = table.blankTrimmed(raw, fromStart: true, fromEnd: true).clone()
+		if line.startsWith(traceLinePrefix) 'stamped'
+			let parts = line.split(traceLineTimestampEnd)
+			var rest = ""
+			for (i, part) in parts.enumerated() 'parts'
+				if i == 0 then continue 'parts'
+				rest = part.clone() if rest.isEmpty() and i == 1 else "{rest}{traceLineTimestampEnd}{part}"
+			end 'parts'
+			line = table.blankTrimmed(rest, fromStart: true, fromEnd: true).clone()
+		end 'stamped'
+		if not line.startsWith(traceLogPrefix) then continue 'lines'
+		let reduced = withoutLogIdentity(line)
+		out = reduced if out.isEmpty() else "{out}\n{reduced}"
+	end 'lines'
+	return out
+end 'normalizedLogTrace'
+
+// withoutLogIdentity is a log line without the first `gt=0x<hex>` token and the processor's token after it, maxon's: a text's
+// tail, which may hold the same spelling, comes after them.
+function withoutLogIdentity(line String) returns String
+	var out = ""
+	var dropped = false
+	var dropProcessor = false
+	for token in line.split(" ") 'tokens'
+		if dropProcessor 'processor'
+			dropProcessor = false
+			continue 'tokens'
+		end 'processor'
+		if not dropped and token.startsWith(traceGreenToken) 'green'
+			dropped = true
+			dropProcessor = true
+			continue 'tokens'
+		end 'green'
+		out = token.clone() if out.isEmpty() else "{out} {token}"
+	end 'tokens'
+	return out
+end 'withoutLogIdentity'
+
+// traceLinesKept is how many of a traced session's latest log lines `trace` can answer: an older line is dropped for each new
+// one past it.
+export let traceLinesKept = 4096 as Count
+
+// defaultTraceLines is how many lines `trace` answers when it names no count, maxon's.
+export let defaultTraceLines = 20 as Count
+
+// TraceLines are the latest lines of a traced run, at most a bound of them: once full, each new line takes the place of the
+// oldest, which next names.
+export type TraceLines
+	var kept as StringArray
+	var bound as Count
+	var next as Count
+
+	export static function holding(bound Count) returns TraceLines
+		if bound == 0 then panic("debugger: a store of trace lines that holds none")
+		return TraceLines{kept: StringArray.create(0), bound: bound, next: 0}
+	end 'holding'
+
+	export function add(mutates self, consumes line String)
+		if kept.count() < bound 'room'
+			kept.push(line)
+			return
+		end 'room'
+		try kept.set(next, value: line) otherwise panic("debugger: the oldest trace line past the store")
+		let following = table.successor(next)
+		next = 0 if following == bound else following
+	end 'add'
+
+	// latest are the last count lines added, oldest first, or all of them where fewer were.
+	export function latest(count Count) returns StringArray
+		let total = kept.count()
+		let taken = count if count < total else total
+		var at = next if total == bound else 0
+		var lines = StringArray.create(0)
+		for i in 0 upto total 'lines'
+			if i >= total - taken then lines.push((try kept.get(at) otherwise panic("debugger: a trace line past the store")).clone())
+			at = table.successor(at)
+			if at == total then at = 0
+		end 'lines'
+		return lines
+	end 'latest'
+end 'TraceLines'
+
+// TraceRing is the stream of a session that `debug --trace` started: the segment the program writes, the names of its
+// executable, the latest lines drained from it, and the fault that stopped the drains, if one did.
+export type TraceRing
+	var segment as SharedSegment
+	var names as StringArray
+	var lines as TraceLines
+	var fault as Option with TraceFault
+	export var name as String
+
+	static function make(consumes segment SharedSegment, consumes names StringArray, consumes name String) returns TraceRing
+		return TraceRing{segment: segment, names: names, lines: TraceLines.holding(traceLinesKept), fault: Option.none, name: name}
+	end 'make'
+
+	// drain keeps the lines the ring holds; ended is whether the program has ended, so that no producer is left to commit an
+	// entry. A fault stops every later drain, and `trace` answers it.
+	export function drain(mutates self, ended bool)
+		if fault.isSome() then return
+		let drained = try drainTrace(segment, names: names, ended: ended) otherwise (e) 'refused'
+			fault = Option.some(e)
+			return
+		end 'refused'
+		for line in drained.lines 'lines'
+			lines.add(line.clone())
+		end 'lines'
+	end 'drain'
+
+	// answer is `trace`'s answer: the latest count lines and the events the producer dropped, or the fault that stopped the
+	// drains.
+	export function answer(count Count) returns DebugReply
+		match fault 'fault'
+			some(e) then return DebugReply.failed(e.text())
+			none then break
+		end 'fault'
+		let dropped = try traceCount(segment, at: traceOffDroppedEvents, what: "count of dropped events") otherwise (e) 'unread'
+			return DebugReply.failed(e.text())
+		end 'unread'
+		return DebugReply.traced(lines.latest(count), dropped: dropped)
+	end 'answer'
+end 'TraceRing'
+
+// TraceOpening is a traced session's stream made ready before the launch, or why it cannot be.
+export union TraceOpening
+	opened(ring TraceRing)
+	refused(reason String)
+end 'TraceOpening'
+
+// notBuiltWithDebugStreamReason is the reason a trace of an executable that carries no table of names is refused.
+let notBuiltWithDebugStreamReason = "program-not-built-with-debugstream"
+
+// openTrace reads the executable's table of names and publishes the segment its run writes. A build without --debugstream
+// carries no table, and its run would write nothing: that is decided here, from the image, never by waiting for a producer,
+// since a program that has logged nothing yet is no different from one that cannot.
+export function openTrace(exe String) returns TraceOpening
+	let carried = try traceNamesOf(exe) otherwise (e) 'unread'
+		return TraceOpening.refused(e.text())
+	end 'unread'
+	if not carried.isSome() then return TraceOpening.refused("the program was not built with --debugstream, so it writes no trace ({notBuiltWithDebugStreamReason}): build it with `maxon build --debugstream`")
+	let names = carried.unwrap()
+	let name = traceSegmentName(0)
+	let segment = try publishTraceSegment(name) otherwise (e) 'noRing'
+		return TraceOpening.refused("the debug stream's segment {name} could not be published ({e})")
+	end 'noRing'
+	return TraceOpening.opened(TraceRing.make(segment, names: names, name: name))
+end 'openTrace'

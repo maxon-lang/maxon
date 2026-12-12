@@ -16,11 +16,13 @@ let debugSuccessExit = 0 as ExitCode
 
 let millisPerSecond = 1000 as Count
 
-// debugCommand runs `debug --symbolize <exe> <offset>...`, `debug --dump-info <exe> [section]...` or a session: a batch,
-// `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] <exe> [-- <program args>...]`, or a conversation, the
-// same without --batch and --commands, whose commands are read from standard input.
+// debugCommand runs `debug --symbolize <exe> <offset>...`, `debug --dump-info <exe> [section]...`, `debug --complete=<partial
+// line> <exe>` or a session: a batch,
+// `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] [--trace] <exe> [-- <program args>...]`, or a conversation,
+// the same without --batch and --commands, whose commands are read from standard input.
 function debugCommand(args StringArray) returns ExitCode
 	if args.count() >= 2 and args.get(1) == commandline.batchFlag then return debugSession(args, from: 2, batch: true)
+	if args.count() >= 2 and hasPrefix(args.get(1), prefix: commandline.completePrefix) then return completeLine(args)
 	if args.count() >= 2 and args.get(1) != commandline.symbolizeFlag and args.get(1) != commandline.dumpInfoFlag 'conversation'
 		return debugSession(args, from: 1, batch: false)
 	end 'conversation'
@@ -35,12 +37,35 @@ function debugCommand(args StringArray) returns ExitCode
 	end 'loaded'
 end 'debugCommand'
 
+// completeLine prints the completions of the partial command line of `--complete=` for the executable, one to a line, from
+// its sidecar alone, as --dump-info reads it: no session is started, so every host answers.
+function completeLine(args StringArray) returns ExitCode
+	if args.count() != 3 'usage'
+		printError(usage(commandline.debugCommandName))
+		return usageExitCode
+	end 'usage'
+	let line = args.get(1).sliceBytes(commandline.completePrefix.byteLength(), endPos: args.get(1).byteLength())
+	let exe = args.get(2).clone()
+	return match consumes loadSidecar(exe) 'loaded'
+		read(reader) gives printedCompletions(debugger.completionsOf(line, reader: reader))
+		refused(reason) gives refuseDebug(exe, reason: reason)
+	end 'loaded'
+end 'completeLine'
+
+function printedCompletions(completions debugger.Completions) returns ExitCode
+	for completion in completions 'completions'
+		print("{completion.text}\n")
+	end 'completions'
+	return debugSuccessExit
+end 'printedCompletions'
+
 // debugSession reads a session's options from the argument at from on, loads the sidecar beside the executable and runs
 // the session: a batch of the commands --commands names, or a conversation, which takes no --commands.
 function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 	var commands = ""
 	var hasCommands = false
 	var budgetMs = debugger.defaultStopTimeoutMs
+	var traced = false
 	var exe = ""
 	var programArgs = StringArray.create(0)
 	var i = from
@@ -61,7 +86,9 @@ function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 				some(ms) then budgetMs = ms
 				none then return refuseOption(a)
 			end 'seconds'
-		end 'timeout' else if exe == "" 'exe'
+		end 'timeout' else if a == commandline.traceSessionFlag 'trace'
+			traced = true
+		end 'trace' else if exe == "" 'exe'
 			exe = a
 		end 'exe' else 'extra'
 			return refuseOption(a)
@@ -94,7 +121,7 @@ function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 		return debugFailureExit
 	end 'host'
 	return match consumes loadSidecar(exe) 'loaded'
-		read(reader) gives debugger.runSession(exe, reader: reader, arguments: programArgs, budgetMs: budgetMs, front: front)
+		read(reader) gives debugger.runSession(exe, reader: reader, arguments: programArgs, budgetMs: budgetMs, traced: traced, front: front)
 		refused(reason) gives refuseDebug(exe, reason: reason)
 	end 'loaded'
 end 'debugSession'
@@ -185,8 +212,7 @@ function vouchedSidecar(consumes reader mxdbg.MxdbgReader, exe String) returns m
 end 'vouchedSidecar'
 
 // codeOfImage is the code of an executable, which the sidecar's figures place at ImageTextRva from its base, ImageTextBytes
-// long: in a PE image at the file offset of the section at that address, and in an ELF or Mach-O image, whose code segment
-// maps the file from its start, at that offset of the file.
+// long, where the image's headers put that address in the file.
 function codeOfImage(image ByteArray, reader mxdbg.MxdbgReader) returns Option with ByteArray
 	var start = 0 as Count
 	var bytes = 0 as Count
@@ -198,60 +224,17 @@ function codeOfImage(image ByteArray, reader mxdbg.MxdbgReader) returns Option w
 		some(size) then bytes = size
 		none then return Option.none
 	end 'size'
-	if isPeImage(image) 'pe'
-		match peFileOffset(image, rva: start) 'placed'
-			some(at) then start = at
-			none then return Option.none
-		end 'placed'
-	end 'pe'
-	let finish = try start + bytes otherwise return Option.none
-	if finish > image.count() then return Option.none
+	let places = debugger.imagePlacesOf(image)
+	if not places.isSome() then return Option.none
+	let at = places.unwrap().fileOffsetOf(start, count: bytes)
+	if not at.isSome() then return Option.none
+	let first = at.unwrap()
 	var code = ByteArray.create(0)
-	for i in start upto finish 'bytes'
-		code.push(image.get(i))
+	for i in first upto sumCounts(first, b: bytes) 'bytes'
+		code.push(try image.get(i) otherwise return Option.none)
 	end 'bytes'
 	return Option.some(code)
 end 'codeOfImage'
-
-// The PE fields that place a section: the offset of the PE header, and in it the section count, the optional header's
-// size and where the section table starts after it; in a section's header, its address and its file offset.
-let peSignatureOffsetAt = 60 as Count
-
-let peSectionCountAt = 6 as Count
-
-let peOptionalSizeAt = 20 as Count
-
-let peSectionTableAt = 24 as Count
-
-let peSectionHeaderBytes = 40 as Count
-
-let peSectionAddressAt = 12 as Count
-
-let peSectionFileOffsetAt = 20 as Count
-
-let dosMagic0 = 77 as Byte
-
-let dosMagic1 = 90 as Byte
-
-function isPeImage(image ByteArray) returns bool
-	return image.count() > peSignatureOffsetAt and image.get(0) == dosMagic0 and image.get(1) == dosMagic1
-end 'isPeImage'
-
-// peFileOffset is the file offset of the PE section whose address is rva, or none where the image holds no such section or
-// ends inside the headers that place it.
-function peFileOffset(image ByteArray, rva Count) returns Option with Count
-	let pe = (try image.readWord32(peSignatureOffsetAt) otherwise return Option.none) as Count
-	let sections = (try image.readWord16(sumCounts(pe, b: peSectionCountAt)) otherwise return Option.none) as Count
-	let optional = (try image.readWord16(sumCounts(pe, b: peOptionalSizeAt)) otherwise return Option.none) as Count
-	let table0 = sumCounts(pe, b: sumCounts(peSectionTableAt, b: optional))
-	for s in 0 upto sections 'sections'
-		let header = sumCounts(table0, b: s * peSectionHeaderBytes)
-		if (try image.readWord32(sumCounts(header, b: peSectionAddressAt)) otherwise return Option.none) as Count == rva 'found'
-			return Option.some((try image.readWord32(sumCounts(header, b: peSectionFileOffsetAt)) otherwise return Option.none) as Count)
-		end 'found'
-	end 'sections'
-	return Option.none
-end 'peFileOffset'
 
 function sumCounts(a Count, b Count) returns Count
 	return try a + b otherwise panic("debug: an offset past memory")

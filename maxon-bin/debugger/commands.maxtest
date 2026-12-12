@@ -2,7 +2,7 @@
 // parse to that command, whose line parses back to itself.
 test 'commandLine is the inverse of parseCommand over every command'
 	for name in CommandName.allCases 'names'
-		let argument = "" if argumentShape(name) == ArgumentShape.nothing else "x"
+		let argument = sampleArgument(argumentShape(name))
 		var words = [spelling(name)]
 		words.append(aliases(name))
 		for word in words 'words'
@@ -16,11 +16,22 @@ test 'commandLine is the inverse of parseCommand over every command'
 	end 'names'
 end 'commandLine is the inverse of parseCommand over every command'
 
+// sampleArgument is an argument that a command of the shape takes.
+function sampleArgument(shape ArgumentShape) returns String
+	return match shape 'shape'
+		nothing gives ""
+		target or
+		conditionalTarget or
+		path gives "x"
+		lineCount gives "5"
+	end 'shape'
+end 'sampleArgument'
+
 function parsedCommand(line String) returns DebugCommand
 	return match consumes parseCommand(line) 'parsed'
 		command(parsed) gives parsed
 		unknown(word) gives panic("'{line}' parses as the unknown word '{word}'")
-		strayArgument(word, argument) gives panic("'{line}' parses as '{word}' with the stray argument '{argument}'")
+		misshapen(word, _, argument) gives panic("'{line}' parses as '{word}' with the argument '{argument}' its shape does not take")
 		blank gives panic("'{line}' parses as a blank line")
 	end 'parsed'
 end 'parsedCommand'
@@ -29,7 +40,7 @@ test 'a command whose shape takes no argument refuses one'
 	for name in CommandName.allCases 'names'
 		if argumentShape(name) == ArgumentShape.nothing 'nothing'
 			let refused = match consumes parseCommand("{spelling(name)} foo") 'parsed'
-				strayArgument(word, argument) gives word == spelling(name) and argument == "foo"
+				misshapen(word, named, argument) gives word == spelling(name) and named == name and argument == "foo"
 				command or
 				unknown or
 				blank gives false
@@ -39,12 +50,33 @@ test 'a command whose shape takes no argument refuses one'
 	end 'names'
 end 'a command whose shape takes no argument refuses one'
 
+test 'break takes a condition after if, which its line writes back'
+	let parsed = parsedCommand("b  loop.maxon:4   if  i   ==  0x10 ")
+	if parsed.name() != CommandName.breakAt or parsed.argument() != "loop.maxon:4 if i == 0x10" then panic("'b loop.maxon:4 if i == 0x10' parses as '{commandLine(parsed)}'")
+	if commandLine(parsed) != "break loop.maxon:4 if i == 0x10" then panic("a conditioned break writes '{commandLine(parsed)}'")
+	if commandLine(parsedCommand("break main")) != "break main" then panic("a break with no condition writes '{commandLine(parsedCommand("break main"))}'")
+end 'break takes a condition after if, which its line writes back'
+
+test 'a break whose condition writes none is refused with the shape a condition takes'
+	for line in ["break main if", "break main if i", "break main if i ==", "break main if i =~ 3", "break main if i == 3 4", "break main if i == three"] 'lines'
+		let refused = match consumes parseCommand(line) 'parsed'
+			misshapen(word, name, argument) gives word == "break" and name == CommandName.breakAt and argument == line.sliceBytes(6, endPos: line.byteLength())
+			command or
+			unknown or
+			blank gives false
+		end 'parsed'
+		if not refused then panic("'{line}' is not refused for its condition")
+	end 'lines'
+	let shape = shapeText(argumentShape(CommandName.breakAt))
+	if not shape.startsWith("a target, then optionally `if` and a condition, `<path> <op> <literal>`") then panic("break's shape is said as '{shape}'")
+end 'a break whose condition writes none is refused with the shape a condition takes'
+
 test 'a command the debugger does not answer is an unknown word'
-	for word in ["until", "u", "pause", "detach", "threads", "gt-backtrace", "gt", "gt-park", "gt-resume", "trace"] 'words'
+	for word in ["threads", "gt-backtrace", "gt", "gt-park", "gt-resume"] 'words'
 		let unknown = match consumes parseCommand("{word} 3") 'parsed'
 			unknown(named) gives named == word
 			command or
-			strayArgument or
+			misshapen or
 			blank gives false
 		end 'parsed'
 		if not unknown then panic("'{word}' is not refused as an unknown word")
@@ -66,6 +98,8 @@ test 'eventLine writes a JSON object for every reply'
 	replies.push(DebugReply.timedOut("a stop"))
 	replies.push(DebugReply.failed("no"))
 	replies.push(DebugReply.help(helpLines()))
+	replies.push(DebugReply.detached)
+	replies.push(DebugReply.traced(["[+0000.001] log hello"], dropped: 0))
 	for i in 0 upto replies.count() 'replies'
 		let line = eventLine(replies.get(i))
 		if not line.startsWith("\{\"event\":\"") or not line.endsWith("\}") then panic("reply {i} writes '{line}', not an event object")
@@ -73,6 +107,70 @@ test 'eventLine writes a JSON object for every reply'
 	if not eventLine(DebugReply.help(helpLines())).startsWith("\{\"event\":\"help\",\"commands\":[\"break, b\",") then panic("help writes '{eventLine(DebugReply.help(helpLines()))}'")
 	if readyLine(ProgramState.parked) != "\{\"event\":\"ready\",\"state\":\"parked\"\}" then panic("a parked program's ready line is '{readyLine(ProgramState.parked)}'")
 end 'eventLine writes a JSON object for every reply'
+
+// until with no target is gdb's: a loop's jump back to its head, a line before the stop's, runs on, and the first later line
+// of the stop's file and depth ends it; step and next end on any other line.
+test 'until with no target ends only on a later line of its file and depth'
+	for line in [8, 10] 'earlier'
+		if endsFromLineTen(WalkMode.pastThisLine, file: 0, line: line, depth: 0) then panic("until ends at line {line}, which is not past line 10")
+		if line != 10 and not endsFromLineTen(WalkMode.over, file: 0, line: line, depth: 0) then panic("next does not end at line {line}")
+	end 'earlier'
+	if not endsFromLineTen(WalkMode.pastThisLine, file: 0, line: 11, depth: 0) then panic("until does not end at line 11")
+	if endsFromLineTen(WalkMode.pastThisLine, file: 0, line: 11, depth: 1) then panic("until ends inside an inlined body")
+	if endsFromLineTen(WalkMode.pastThisLine, file: 1, line: 11, depth: 0) then panic("until ends in another file")
+end 'until with no target ends only on a later line of its file and depth'
+
+function endsFromLineTen(mode WalkMode, file mxdbg.MxdbgIndex, line Count, depth Count) returns bool
+	return walkEnds(mode, here: lineIn(file, line: line), start: lineIn(0, line: 10), left: true, depth: depth, startDepth: 0)
+end 'endsFromLineTen'
+
+function lineIn(file mxdbg.MxdbgIndex, line Count) returns Position
+	var p = Position.at(Option.none)
+	p.file = file
+	p.line = line
+	return p
+end 'lineIn'
+
+// stopLine is the event line of a stop of a reason, outside the program's code or at a condition that could not be read.
+function stopLine(reason StopReason, outsideProgram bool, conditionUnreadable bool) returns String
+	var stop = StopReport.make(reason, fault: "", functionName: "main", file: "a.maxon", line: 3, column: 1, offset: 0, machine: 7, source: SourceLines.create(0), frames: FrameList.create(0))
+	stop.outsideProgram = outsideProgram
+	stop.conditionUnreadable = conditionUnreadable
+	return eventLine(DebugReply.stopped(stop))
+end 'stopLine'
+
+test 'trace takes a count of lines up to the bound of the store, and its event holds them and the dropped count'
+	if parsedCommand("trace").argument() != "{defaultTraceLines}" then panic("trace with no count asks for '{parsedCommand("trace").argument()}' lines")
+	if parsedCommand("trace {traceLinesKept}").argument() != "{traceLinesKept}" then panic("trace of the store's bound is refused")
+	for count in ["0", "{traceLinesKept + 1}", "-3", "ten"] 'counts'
+		let refused = match consumes parseCommand("trace {count}") 'parsed'
+			misshapen(_, name, argument) gives name == CommandName.trace and argument == count
+			command or
+			unknown or
+			blank gives false
+		end 'parsed'
+		if not refused then panic("'trace {count}' is not refused for its count")
+	end 'counts'
+	if not shapeText(argumentShape(CommandName.trace)).endsWith("1 to {traceLinesKept}") then panic("trace's shape does not name the store's bound")
+	let line = eventLine(DebugReply.traced(["[+0000.001] log a", "[+0000.002] log \"b\""], dropped: 4))
+	if line != "\{\"event\":\"trace\",\"lines\":[\"[+0000.001] log a\",\"[+0000.002] log \\\"b\\\"\"],\"dropped\":4\}" then panic("trace writes '{line}'")
+end 'trace takes a count of lines up to the bound of the store, and its event holds them and the dropped count'
+
+test 'a pause outside the program names where it stopped, and detach answers an event'
+	let line = stopLine(StopReason.pause, outsideProgram: true, conditionUnreadable: false)
+	if not line.startsWith("\{\"event\":\"stop\",\"reason\":\"pause\",\"location\":\"paused-in-no-program-code\",") then panic("a pause outside the program writes '{line}'")
+	if eventLine(DebugReply.detached) != "\{\"event\":\"detached\"\}" then panic("detach writes '{eventLine(DebugReply.detached)}'")
+	if readyLine(ProgramState.detached) != "\{\"event\":\"ready\",\"state\":\"detached\"\}" then panic("a detached program's ready line is '{readyLine(ProgramState.detached)}'")
+end 'a pause outside the program names where it stopped, and detach answers an event'
+
+test 'a conditioned breakpoint names its condition, and a stop where it could not be read says so'
+	var answer = BreakAnswer.make("set", functionName: "main", file: "a.maxon", line: 3, offsets: project.CountList.create(0))
+	answer.condition = "i == 3"
+	let set = eventLine(DebugReply.breakpoint(answer))
+	if not set.endsWith(",\"condition\":\"i == 3\"\}") then panic("a conditioned breakpoint writes '{set}'")
+	let line = stopLine(StopReason.breakpoint, outsideProgram: false, conditionUnreadable: true)
+	if not line.startsWith("\{\"event\":\"stop\",\"reason\":\"breakpoint\",\"condition\":\"unreadable\",") then panic("a stop at an unreadable condition writes '{line}'")
+end 'a conditioned breakpoint names its condition, and a stop where it could not be read says so'
 
 test 'a debug session runs on x64 Windows alone'
 	if sessionRefusal(ast.Target.windowsX64()).isSome() then panic("x64-windows is refused")

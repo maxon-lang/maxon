@@ -36,6 +36,9 @@ let debuggeeOutOfBounds = 2
 
 	let contextFamilies = 0x0010000B
 
+	// PROCESS_SUSPEND_RESUME, the access that ending the debugging of a process takes.
+	let processSuspendResume = 0x0800
+
 	let continueHandled = 0x00010002
 
 	let continueUnhandled = 0x80010001
@@ -190,8 +193,15 @@ let debuggeeOutOfBounds = 2
 		return dword(__Raw.callImport1("DebugBreakProcess", arg1: process)) != 0
 	end 'debugBreakIn'
 
+	// debugDetach lets the program go through ntdll's DbgUiStopDebugging, not kernel32's DebugActiveProcessStop, which also
+	// closes every handle the program's debug events gave: the debugger holds the program's threads across the detach and lets
+	// them go through those handles after it, and then closes them itself.
 	function debugDetach(processId Count) returns bool
-		return dword(__Raw.callImport1("DebugActiveProcessStop", arg1: processId)) != 0
+		let process = __Raw.callImport3("OpenProcess", arg1: processSuspendResume, arg2: 0, arg3: processId)
+		if process == 0 then return false
+		let stopped = ntSuccess(__Raw.callHost1(ntdllFunction("DbgUiStopDebugging"), arg1: process))
+		closeHandle(process)
+		return stopped
 	end 'debugDetach'
 
 	function debugCloseHandle(handle Count)

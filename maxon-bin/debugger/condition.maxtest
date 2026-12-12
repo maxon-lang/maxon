@@ -1,0 +1,178 @@
+test 'a condition is its path, its comparison and its literal, separated by blanks'
+	for spelled in ["i == 3", "  p.x   !=  -0x10 ", "flag == true", "c < 'a'", "c >= '\\n'", "b <= 0b101", "n > 18446744073709551615", "e == 'é'"] 'conditions'
+		if not parseCondition(spelled).isSome() then panic("'{spelled}' is refused as a condition")
+	end 'conditions'
+	if parsedCondition("  p.x   !=  -0x10 ").text() != "p.x != -0x10" then panic("a condition's text is not its parts, one blank apart")
+	for spelled in ["", "i", "i ==", "i == ", "i=3", "i === 3", "i =~ 3", "i == 3 4", "i == three", "i == 0x", "i == -", "i == 18446744073709551616", "c == 'ab'", "c == ''", "c == 'a", "c == '\\q'", "b == True"] 'malformed'
+		if parseCondition(spelled).isSome() then panic("'{spelled}' parses as a condition")
+	end 'malformed'
+end 'a condition is its path, its comparison and its literal, separated by blanks'
+
+// fitOf is the reason a leaf refuses a condition's literal, or "fits".
+function fitOf(leaf Leaf, spelled String) returns String
+	let condition = parsedCondition("v {spelled}")
+	return match consumes operandOf(leaf, literal: condition.literal, comparison: condition.comparison) 'fit'
+		fits(_) gives "fits"
+		invalid(reason) gives reason
+	end 'fit'
+end 'fitOf'
+
+function expectAnswer(answer String, wanted String)
+	if answer != wanted then panic("answered '{answer}', not '{wanted}'")
+end 'expectAnswer'
+
+function parsedCondition(spelled String) returns BreakCondition
+	return match consumes parseCondition(spelled) 'parsed'
+		some(c) gives c
+		none gives panic("'{spelled}' is no condition")
+	end 'parsed'
+end 'parsedCondition'
+
+test 'a literal fits a leaf by its size and signedness, its kind and its comparison'
+	let unsigned = Leaf.integer(wordBytes, signed: false)
+	let signed = Leaf.integer(wordBytes, signed: true)
+	expectAnswer(fitOf(unsigned, spelled: "== 18446744073709551615"), wanted: "fits")
+	expectAnswer(fitOf(unsigned, spelled: "== 0xFFFFFFFFFFFFFFFF"), wanted: "fits")
+	expectAnswer(fitOf(unsigned, spelled: "== -1"), wanted: outOfRangeReason)
+	expectAnswer(fitOf(unsigned, spelled: "== -0"), wanted: "fits")
+	expectAnswer(fitOf(signed, spelled: "== -9223372036854775808"), wanted: "fits")
+	expectAnswer(fitOf(signed, spelled: "== -9223372036854775809"), wanted: outOfRangeReason)
+	expectAnswer(fitOf(signed, spelled: "== 9223372036854775807"), wanted: "fits")
+	expectAnswer(fitOf(signed, spelled: "== 9223372036854775808"), wanted: outOfRangeReason)
+	expectAnswer(fitOf(Leaf.integer(2, signed: true), spelled: "< -32768"), wanted: "fits")
+	expectAnswer(fitOf(Leaf.integer(2, signed: true), spelled: "< 32768"), wanted: outOfRangeReason)
+	expectAnswer(fitOf(Leaf.integer(4, signed: false), spelled: "> 4294967296"), wanted: outOfRangeReason)
+	expectAnswer(fitOf(unsigned, spelled: "== true"), wanted: otherKindReason)
+	expectAnswer(fitOf(unsigned, spelled: "== 'a'"), wanted: otherKindReason)
+	expectAnswer(fitOf(Leaf.byte, spelled: "== 255"), wanted: "fits")
+	expectAnswer(fitOf(Leaf.byte, spelled: "== 256"), wanted: outOfRangeReason)
+	expectAnswer(fitOf(Leaf.byte, spelled: "== 'é'"), wanted: "fits")
+	expectAnswer(fitOf(Leaf.byte, spelled: "== '€'"), wanted: outOfRangeReason)
+	expectAnswer(fitOf(Leaf.byte, spelled: "== false"), wanted: otherKindReason)
+	expectAnswer(fitOf(Leaf.truth, spelled: "!= true"), wanted: "fits")
+	expectAnswer(fitOf(Leaf.truth, spelled: "< true"), wanted: notOrderedReason)
+	expectAnswer(fitOf(Leaf.truth, spelled: "== 1"), wanted: otherKindReason)
+	expectAnswer(fitOf(Leaf.character, spelled: ">= 'a'"), wanted: "fits")
+	expectAnswer(fitOf(Leaf.character, spelled: "== 97"), wanted: otherKindReason)
+end 'a literal fits a leaf by its size and signedness, its kind and its comparison'
+
+test 'a signed leaf orders by its sign, and a Character by its bytes and then its length'
+	let minusOne = u64.max
+	if orderOf(minusOne, literal: 1, signed: true) != Order.below then panic("-1 is not below 1 as signed words")
+	if orderOf(minusOne, literal: 1, signed: false) != Order.above then panic("u64.max is not above 1 as unsigned words")
+	if narrowed(0xFFFF, bytes: 2, signed: true) != minusOne then panic("a 16-bit -1 does not narrow to the word -1")
+	if narrowed(0x1FFFF, bytes: 2, signed: false) != 0xFFFF then panic("a 16-bit word keeps bytes past its two")
+	if textOrder("b".toByteArray(), length: 1, literal: "a".toByteArray()) != Order.above then panic("'b' is not above 'a'")
+	if textOrder("a".toByteArray(), length: 2, literal: "a".toByteArray()) != Order.above then panic("a longer text with the same first byte is not above")
+	if textOrder("é".toByteArray(), length: 2, literal: "é".toByteArray()) != Order.same then panic("'é' is not the same as itself")
+	for comparison in Comparison.allCases 'comparisons'
+		let holds = comparisonHolds(comparison, order: Order.same)
+		let named = comparisonSpelling(comparison)
+		if holds != (named == "==" or named == "<=" or named == ">=") then panic("'{named}' says {holds} of the same value")
+	end 'comparisons'
+end 'a signed leaf orders by its sign, and a Character by its bytes and then its length'
+
+// inlineE is the second word of a String that holds its 2 bytes in its words, as 'é' does: its count and the inline bit.
+let inlineE = 0x9000000000000000 as Count
+
+// conditionSidecar is the sidecar of main: n, the constant 7 of type Count; p, a Point folded into its constant words with
+// x 5 and on true; tile, a Shape held as square 3; ratio, a Float; letter, the Character 'é' held in its two words; and
+// late, a Count that holds from offset 8 alone.
+function conditionSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	w.addType("bool", kind: mxdbg.MxdbgTypeKindPrimitive, size: 1, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addType("Point", kind: mxdbg.MxdbgTypeKindStruct, size: 16, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addField("x", offset: 0, typeId: 0)
+	w.addField("on", offset: 8, typeId: 1)
+	addShape(w, at: 3)
+	w.addType("Float", kind: mxdbg.MxdbgTypeKindFloatRanged, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addType("Character", kind: mxdbg.MxdbgTypeKindString, size: 16, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	let inline = addWideConstant(w, value: inlineE)
+	let point = addFoldedWords(w, words: [5, 0, 1, 0])
+	let tile = addFoldedWords(w, words: squareThree())
+	addOverMain(w, name: "n", kind: mxdbg.MxdbgLocKind.constant, value: 7, typeId: 0, flags: 0)
+	addOverMain(w, name: "p", kind: mxdbg.MxdbgLocKind.foldedAggregate, value: point, typeId: 2, flags: 0)
+	addOverMain(w, name: "tile", kind: mxdbg.MxdbgLocKind.foldedAggregate, value: tile, typeId: 3, flags: 0)
+	addOverMain(w, name: "ratio", kind: mxdbg.MxdbgLocKind.constant, value: 0, typeId: 5, flags: 0)
+	addOverMain(w, name: "letter", kind: mxdbg.MxdbgLocKind.constant, value: 0xA9C3, typeId: 6, flags: 0)
+	addOverMain(w, name: "letter", kind: mxdbg.MxdbgLocKind.constant, value: inline, typeId: 6, flags: mxdbg.MxdbgLocalFlagSecondWord or mxdbg.MxdbgLocalFlagConstantWords)
+	w.addLocal("late", locKind: mxdbg.MxdbgLocKind.constant, locValue: 1, typeId: 0, scopeStart: 8, scopeEnd: 16, flags: 0, site: mxdbg.MxdbgNoInlineSite)
+	return readSidecar(w)
+end 'conditionSidecar'
+
+// armingOf is how a condition arms at the start of main: "armed", or its refusal's action and reason.
+function armingOf(reader mxdbg.MxdbgReader, spelled String) returns String
+	let condition = parsedCondition(spelled)
+	return match consumes armCondition(reader, f: 0, offset: 0, condition: condition) 'arming'
+		armed(_) gives "armed"
+		unconditional gives panic("'{spelled}' arms as no condition")
+		refused(action, reason) gives "{action} {reason}"
+	end 'arming'
+end 'armingOf'
+
+test 'a condition is refused at break where its path or its literal does not fit the types'
+	let reader = conditionSidecar()
+	expectAnswer(armingOf(reader, spelled: "n == 7"), wanted: "armed")
+	expectAnswer(armingOf(reader, spelled: "p.x >= 5"), wanted: "armed")
+	expectAnswer(armingOf(reader, spelled: "p.on == true"), wanted: "armed")
+	expectAnswer(armingOf(reader, spelled: "late == 1"), wanted: "armed")
+	expectAnswer(armingOf(reader, spelled: "letter > 'z'"), wanted: "armed")
+	expectAnswer(armingOf(reader, spelled: "letter == 3"), wanted: "condition-invalid literal-of-another-kind")
+	expectAnswer(armingOf(reader, spelled: "m == 7"), wanted: "condition-unsupported no-such-local")
+	expectAnswer(armingOf(reader, spelled: "p.y == 7"), wanted: "condition-unsupported no-such-field")
+	expectAnswer(armingOf(reader, spelled: "n.x == 7"), wanted: "condition-unsupported no-such-field")
+	expectAnswer(armingOf(reader, spelled: "tile.square == 3"), wanted: "condition-unsupported steps-into-a-union-case")
+	expectAnswer(armingOf(reader, spelled: "p == 3"), wanted: "condition-unsupported not-comparable")
+	expectAnswer(armingOf(reader, spelled: "ratio == 0"), wanted: "condition-unsupported not-comparable")
+	expectAnswer(armingOf(reader, spelled: "n == -1"), wanted: "condition-invalid literal-out-of-range")
+	expectAnswer(armingOf(reader, spelled: "p.on < true"), wanted: "condition-invalid not-ordered")
+	expectAnswer(armingOf(reader, spelled: "p.on == 1"), wanted: "condition-invalid literal-of-another-kind")
+end 'a condition is refused at break where its path or its literal does not fit the types'
+
+// verdictOf is what a condition armed at the start of main says of a hit there.
+function verdictOf(reader mxdbg.MxdbgReader, spelled String) returns ConditionVerdict
+	let condition = parsedCondition(spelled)
+	return match consumes armCondition(reader, f: 0, offset: 0, condition: condition) 'arming'
+		armed(armed) gives conditionVerdict(NoMemory.new(), reader: reader, reading: readingOf(Option.none), armed: armed)
+		unconditional or
+		refused gives panic("'{spelled}' is not armed")
+	end 'arming'
+end 'verdictOf'
+
+test 'a condition holds, fails, or is unreadable where its local holds no value'
+	let reader = conditionSidecar()
+	for spelled in ["n == 7", "n >= 7", "n != 8", "p.x == 5", "p.x < 6", "p.on == true", "p.on != false", "letter == 'é'", "letter > 'z'", "letter <= 'é'"] 'holding'
+		if verdictOf(reader, spelled: spelled) != ConditionVerdict.holds then panic("'{spelled}' does not hold")
+	end 'holding'
+	for spelled in ["n == 8", "n > 7", "p.x != 5", "p.on == false", "letter == 'e'", "letter < 'é'"] 'failing'
+		if verdictOf(reader, spelled: spelled) != ConditionVerdict.fails then panic("'{spelled}' does not fail")
+	end 'failing'
+	if verdictOf(reader, spelled: "late == 1") != ConditionVerdict.unreadable then panic("a local not live at the hit is not unreadable")
+end 'a condition holds, fails, or is unreadable where its local holds no value'
+
+// shownAt is how print of a path shows its value at the start of main, the value's name, display and why it is unavailable,
+// or none where the path names nothing.
+function shownAt(reader mxdbg.MxdbgReader, path String) returns Option with String
+	let shown = renderPath(NoMemory.new(), reader: reader, f: 0, offset: 0, reading: readingOf(Option.none), path: path)
+	if not shown.isSome() then return Option.none
+	let tree = shown.unwrap()
+	let node = tree.nodeAt(try tree.roots.get(0) otherwise panic("a path shown as no value"))
+	return Option.some("{node.name} '{node.display}' {node.unavailable}")
+end 'shownAt'
+
+test 'print of a path names the payload of a case and refuses what names nothing'
+	let reader = conditionSidecar()
+	for path in ["tile.empty", "p.y", "n.x", "m"] 'nothing'
+		if shownAt(reader, path: path).isSome() then panic("'{path}' names a value")
+	end 'nothing'
+	let paths = ["tile.square", "letter", "p.on", "p.x", "late"]
+	let wanted = ["tile.square '3' ", "letter '\"é\" (len=2)' ", "p.on 'true' ", "p.x '5' ", "late '' {notLiveHereReason}"]
+	for i in 0 upto paths.count() 'shown'
+		let path = paths.get(i)
+		let want = try wanted.get(i) otherwise panic("a path with no display")
+		let shown = shownAt(reader, path: path)
+		if not shown.isSome() then panic("{path} names nothing")
+		let got = shown.unwrap()
+		if got != want then panic("{path} shows {got}, not {want}")
+	end 'shown'
+end 'print of a path names the payload of a case and refuses what names nothing'

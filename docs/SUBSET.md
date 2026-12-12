@@ -3658,11 +3658,13 @@ holds its state): it adopts the segment, checks the magic, announces its schema,
 so a process the program starts, which inherits the variable, stays dark, and so does a program with no segment, whose
 `enabled()` is `false`. A log entry carries the green thread and the processor that wrote it. The names of the program's
 `nameId` calls travel in the executable, as maxon's do: the stub's data holds maxon's `MXDS_STRS` table
-(`ir.debugStreamNameBlob`), the empty name of id 0 first, which a monitor finds by its magic. Under the interpreter the
+(`ir.debugStreamNameBlob`), the empty name of id 0 first, which a reader of the stream finds where the entry's first
+instruction takes its address, never by its magic alone, since a program's own data may hold those bytes. Under the interpreter the
 producer is dark. Only the log family is written: the memory manager's and the scheduler's events are not, so the spec tests
 that read their traces (`MmTrace`, `AsyncTrace`) stay skipped (see "Where it differs from Maxon" in DIFFERENCES.md: there is no
 per-allocation trace).
-`maxon monitor [--filter=log|mm|sched|all] <exe> [args...]` is maxon's `maxon monitor` (`maxon-bin/driver/monitor.maxon`): it
+`maxon monitor [--filter=log|mm|sched|all] <exe> [args...]` is maxon's `maxon monitor` (`maxon-bin/driver/monitor.maxon`, over
+the debugger's reader of the stream, which `maxon debug --trace` drains too): it
 publishes the segment (`mds.<pid>.<serial>`) and seeds its header, the magic last, before it starts the program with
 `MAXON_DEBUGSTREAM` naming it and its standard streams the monitor's own; while the program runs it drains the ring's committed
 entries in order and gives the read cursor back, and prints each log event as maxon's decoder words it, `[+SSSS.mmm] <event>`

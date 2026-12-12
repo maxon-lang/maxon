@@ -16,28 +16,62 @@ end 'NoMemory'
 // foldedSidecar is the sidecar of main, whose locals are limit, the constant 7, big, a constant past a figure, and tile, a
 // union's box folded into its constant words: the case square, 2, with the payload 3.
 function foldedSidecar() returns mxdbg.MxdbgReader
-	var w = mxdbg.MxdbgWriter.create()
-	w.addFunction("main", displayName: "main", origin: mxdbg.MxdbgOrigin.authored, codeStart: 0, codeEnd: 16, prologueOffset: 0, frameSize: 0, paramCount: 0)
-	w.addType("Count", kind: mxdbg.MxdbgTypeKindIntRanged, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
-	w.addType("Shape", kind: mxdbg.MxdbgTypeKindUnion, size: 16, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
-	w.addField("empty", offset: 0, typeId: 2)
-	w.addField("square", offset: 2, typeId: 0)
-	w.addType("void", kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
-	let big = w.addConstantWord(mxdbg.mxdbgHalfFigure(12345678901, high: false))
-	_ = w.addConstantWord(mxdbg.mxdbgHalfFigure(12345678901, high: true))
-	let tile = w.addConstantWord(2)
-	for word in [0, 3, 0] as Array with mxdbg.MxdbgRecordFigure 'tile'
-		_ = w.addConstantWord(word)
-	end 'tile'
+	var w = mainSidecarWriter()
+	addShape(w, at: 1)
+	let big = addWideConstant(w, value: 12345678901)
+	let tile = addFoldedWords(w, words: squareThree())
 	addOverMain(w, name: "limit", kind: mxdbg.MxdbgLocKind.constant, value: 7, typeId: 0, flags: 0)
 	addOverMain(w, name: "big", kind: mxdbg.MxdbgLocKind.constant, value: big, typeId: 0, flags: mxdbg.MxdbgLocalFlagConstantWords)
 	addOverMain(w, name: "tile", kind: mxdbg.MxdbgLocKind.foldedAggregate, value: tile, typeId: 1, flags: 0)
+	return readSidecar(w)
+end 'foldedSidecar'
+
+// mainSidecarWriter writes the sidecar of main, over the offsets 0 to 16, whose first type, 0, is Count.
+function mainSidecarWriter() returns mxdbg.MxdbgWriter
+	var w = mxdbg.MxdbgWriter.create()
+	w.addFunction("main", displayName: "main", origin: mxdbg.MxdbgOrigin.authored, codeStart: 0, codeEnd: 16, prologueOffset: 0, frameSize: 0, paramCount: 0)
+	w.addType("Count", kind: mxdbg.MxdbgTypeKindIntRanged, size: 8, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	return w
+end 'mainSidecarWriter'
+
+// addShape adds the union Shape as the type at, whose case empty carries nothing, the void type after it, and whose case
+// square carries a Count.
+function addShape(mutates w mxdbg.MxdbgWriter, at mxdbg.MxdbgIndex)
+	w.addType("Shape", kind: mxdbg.MxdbgTypeKindUnion, size: 16, align: 8, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+	w.addField("empty", offset: 0, typeId: try at + 1 otherwise panic("a type past the index"))
+	w.addField("square", offset: 2, typeId: 0)
+	w.addType("void", kind: mxdbg.MxdbgTypeKindPrimitive, size: 0, align: 1, elementTypeId: mxdbg.MxdbgNoElementType, flags: 0)
+end 'addShape'
+
+// squareThree is the box of the Shape square 3 as its constant words: the case word, then the payload.
+function squareThree() returns Array with mxdbg.MxdbgRecordFigure
+	return [2, 0, 3, 0]
+end 'squareThree'
+
+// addWideConstant adds a constant past a figure as its two halves, and is the index of the first.
+function addWideConstant(mutates w mxdbg.MxdbgWriter, value Count) returns mxdbg.MxdbgIndex
+	let first = w.addConstantWord(mxdbg.mxdbgHalfFigure(value, high: false))
+	_ = w.addConstantWord(mxdbg.mxdbgHalfFigure(value, high: true))
+	return first
+end 'addWideConstant'
+
+// addFoldedWords adds a box folded into its constant words, and is the index of the first.
+function addFoldedWords(mutates w mxdbg.MxdbgWriter, words Array with mxdbg.MxdbgRecordFigure) returns mxdbg.MxdbgIndex
+	let first = w.addConstantWord(try words.get(0) otherwise panic("a box of no words"))
+	for i in 1 upto words.count() 'words'
+		_ = w.addConstantWord(words.get(i))
+	end 'words'
+	return first
+end 'addFoldedWords'
+
+// readSidecar is the sidecar a writer builds, read back.
+function readSidecar(mutates w mxdbg.MxdbgWriter) returns mxdbg.MxdbgReader
 	var built = w.build(ByteArray.create(0), targetTriple: "x64-windows", sourceRoot: "", compilerVersion: "test")
 	return match consumes mxdbg.MxdbgReader.parse(built) 'parsed'
 		read(reader) gives reader
 		refused(reason) gives panic("the sidecar was refused: {reason}")
 	end 'parsed'
-end 'foldedSidecar'
+end 'readSidecar'
 
 // addOverMain adds a local that holds over the whole of main, whose figure is value.
 function addOverMain(mutates w mxdbg.MxdbgWriter, name String, kind mxdbg.MxdbgLocKind, value mxdbg.MxdbgIndex, typeId mxdbg.MxdbgIndex, flags mxdbg.MxdbgIndex)

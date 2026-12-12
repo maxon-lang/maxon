@@ -1,0 +1,89 @@
+let TracedCaseDirName = "mcp-debug-trace"
+
+let PlainCaseDirName = "mcp-debug-trace-plain"
+
+let TraceArgument = "trace"
+
+let LinesArgument = "lines"
+
+let TraceEvent = "trace"
+
+let DebugStreamFlag = "--debugstream"
+
+// StreamSource writes three events of the log family to the debug stream: a phase's begin, a text, and the phase's end.
+let StreamSource = "function main() returns ExitCode\n\tlet phase = __DebugStream.nameId(\"compile\")\n\t__DebugStream.phaseBegin(phase, 7)\n\tlet text = \"hello ring\"\n\t__DebugStream.text(1, 2, 7, text)\n\t__DebugStream.phaseEnd(phase, 7)\n\treturn 0\nend 'main'\n"
+
+let TextLine = "log_text cat=1 lvl=2"
+
+let PhaseEndLine = "log_phase_end compile"
+
+let NotTracedReason = "not-traced"
+
+let NotBuiltReason = "program-not-built-with-debugstream"
+
+function tracedMember() returns String
+	return "\"{TraceArgument}\":true"
+end 'tracedMember'
+
+function linesArgument(count String) returns String
+	return argumentsOf(["\"{LinesArgument}\":{count}"])
+end 'linesArgument'
+
+// traceLines are the lines of the trace event of an answer, which must hold one.
+function traceLines(doc JsonDoc) returns StringArray
+	let events = eventsNamed(doc, kind: TraceEvent)
+	if events.count() != 1 then panic("an answer of `{DebugTraceTool}` holds {events.count()} trace events: {Json.stringify(doc)}")
+	let lines = try doc.getChild(events.get(0), key: LinesArgument) otherwise panic("a trace event has no `{LinesArgument}`: {Json.stringify(doc)}")
+	var texts = StringArray.create(0)
+	let count = try doc.arrayLength(lines) otherwise panic("a trace event's `{LinesArgument}` is no list: {Json.stringify(doc)}")
+	for at in 0 upto count 'lines'
+		let line = try doc.arrayAt(lines, index: at) otherwise panic("a trace event's line {at} is past its list")
+		texts.push(doc.get(line).stringValue.clone())
+	end 'lines'
+	return texts
+end 'traceLines'
+
+test 'debug_trace answers the latest lines of the debug stream of a session started with trace'
+	let executable = harness.buildStagedSource(stagedProgram(TracedCaseDirName, source: StreamSource), staged: harness.testScratchDir().join(TracedCaseDirName), what: "the traced debuggee", extraArguments: [DebugStreamFlag])
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds), tracedMember()]))
+	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(TracedCaseDirName)])) then return
+	let ran = session.call(3, tool: DebugContinueTool)
+	let latest = session.call(4, tool: DebugTraceTool, argumentsJson: linesArgument("2"))
+	let past = session.call(5, tool: DebugTraceTool, argumentsJson: linesArgument("5000"))
+	let ended = session.call(6, tool: DebugStopTool)
+	let untraced = session.call(7, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
+	let refused = session.call(8, tool: DebugTraceTool, argumentsJson: NoArguments)
+	let closed = session.call(9, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(TracedCaseDirName))
+	try Expect.equal(debugState(ran), expected: EndedState, message: "the traced program runs to its end: {toolCallText(ran)}")
+	try Expect.isFalse(toolCallIsError(latest), message: "`{DebugTraceTool}` of a traced session is no error: {toolCallText(latest)}")
+	let lines = traceLines(latest)
+	try Expect.equal(lines.count(), expected: 2, message: "`{DebugTraceTool}` answers the count of lines it is given: {toolCallText(latest)}")
+	try Expect.contains(lines.get(0), needle: TextLine, message: "the first of the latest two lines is the program's text")
+	try Expect.contains(lines.get(1), needle: PhaseEndLine, message: "the last line is the phase's end")
+	try Expect.isTrue(toolCallIsError(past), message: "a count past the store's bound is refused: {toolCallText(past)}")
+	try Expect.contains(toolCallText(past), needle: LinesArgument, message: "the refusal of a count past the bound must name the argument")
+	try Expect.equal(structuredInt(ended, key: ExitCodeKey), expected: 0, message: "the traced session ends with exit code 0: {toolCallText(ended)}")
+	try Expect.isFalse(toolCallIsError(untraced), message: "a session started without trace launches: {toolCallText(untraced)}")
+	try Expect.isTrue(toolCallIsError(refused), message: "`{DebugTraceTool}` of a session started without trace is an error: {toolCallText(refused)}")
+	try Expect.contains(toolCallText(refused), needle: NotTracedReason, message: "the refusal names its reason")
+	try Expect.equal(structuredInt(closed, key: ExitCodeKey), expected: 0, message: "the untraced session ends with exit code 0: {toolCallText(closed)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_trace answers the latest lines of the debug stream of a session started with trace'
+
+test 'debug_start with trace refuses a program built without the debug stream before it launches'
+	let executable = debuggeeIn(PlainCaseDirName, source: StreamSource)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), tracedMember()]))
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(PlainCaseDirName))
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+	try Expect.isTrue(toolCallIsError(started), message: "a traced start of a plain build is an error: {toolCallText(started)}")
+	if not sessionsRun() then return
+	try Expect.contains(structuredText(started, key: StderrKey), needle: NotBuiltReason, message: "the debugger's refusal names its reason")
+	try Expect.equal(structuredInt(started, key: ExitCodeKey), expected: RefusedExitCode, message: "the debugger exits {RefusedExitCode} when it refuses the program: {toolCallText(started)}")
+end 'debug_start with trace refuses a program built without the debug stream before it launches'

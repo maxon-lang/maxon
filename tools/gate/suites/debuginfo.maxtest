@@ -29,7 +29,7 @@ function sessionOutput(all Array with String) returns String
 end 'sessionOutput'
 
 function differenceOf(output String) returns Difference
-	return match consumes sessionDifference(output, session: sessionName, steps: labelSteps()) 'difference'
+	return match consumes sessionDifference(output, session: sessionName, steps: labelSteps(), ending: Expects.create(0)) 'difference'
 		some(d) gives d
 		none gives panic("no difference found in {output}")
 	end 'difference'
@@ -37,7 +37,7 @@ end 'differenceOf'
 
 test 'a batch session that answers each command as its step expects has no difference'
 	let output = sessionOutput([parkedReady, stopLine(), stoppedReady, rightLabel, stoppedReady])
-	if sessionDifference(output, session: sessionName, steps: labelSteps()).isSome() then panic("a session as expected differs: {differenceOf(output).text()}")
+	if sessionDifference(output, session: sessionName, steps: labelSteps(), ending: Expects.create(0)).isSome() then panic("a session as expected differs: {differenceOf(output).text()}")
 end 'a batch session that answers each command as its step expects has no difference'
 
 // The failure names the command whose answer differs, what was expected and the line the session wrote in its place.
@@ -58,3 +58,13 @@ test 'a session that ends early names the first missing line, and one that write
 	let ready = differenceOf(sessionOutput([parkedReady, stopLine(), rightLabel]))
 	if not ready.check.startsWith("the ready line that ends the answer to `run`") or ready.actual != rightLabel then panic("the missing ready line is {ready.text()}")
 end 'a session that ends early names the first missing line, and one that writes past its last ready the line past it'
+
+test 'the lines a session writes after its last ready are held to its ending'
+	var ending = Expects.create(0)
+	ending.push(wholeLine([exitEvent]))
+	let ended = sessionOutput([parkedReady, stopLine(), stoppedReady, rightLabel, stoppedReady, exitEvent])
+	let held = sessionDifference(ended, session: sessionName, steps: labelSteps(), ending: ending)
+	if held.isSome() then panic("a session that ends as expected differs: {held.unwrap().text()}")
+	let missing = sessionDifference(sessionOutput([parkedReady, stopLine(), stoppedReady, rightLabel, stoppedReady]), session: sessionName, steps: labelSteps(), ending: ending)
+	if not missing.isSome() or not missing.unwrap().check.startsWith("a line after the ready line of the last command") then panic("a session without its ending line does not name it")
+end 'the lines a session writes after its last ready are held to its ending'
