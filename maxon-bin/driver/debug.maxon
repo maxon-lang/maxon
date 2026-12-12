@@ -133,7 +133,8 @@ end 'refuseOption'
 
 let decimalPoint = 46 as Byte
 
-// secondsAsMillis is a number of seconds, with up to three decimals, in milliseconds, none for 0 or a spelling that is not.
+// secondsAsMillis is a number of seconds, with up to three decimals, in milliseconds, none for 0 or a spelling that is not. Its
+// digits are decimal: `0x10` is no number of seconds.
 function secondsAsMillis(spelled String) returns Option with Count
 	let point = debugger.lengthBefore(spelled, byte: decimalPoint)
 	let whole = spelled.sliceBytes(0, endPos: point)
@@ -142,8 +143,8 @@ function secondsAsMillis(spelled String) returns Option with Count
 	while fraction.byteLength() < 3 'pad'
 		fraction = "{fraction}0"
 	end 'pad'
-	let seconds = (debugger.parseNumber(whole) if whole != "" else Option.some(0 as Count))
-	let millis = debugger.parseNumber(fraction)
+	let seconds = (debugger.parseDecimal(whole) if whole != "" else Option.some(0 as Count))
+	let millis = debugger.parseDecimal(fraction)
 	if not seconds.isSome() or not millis.isSome() then return Option.none
 	let total = try seconds.unwrap() * millisPerSecond + millis.unwrap() otherwise return Option.none
 	if total == 0 then return Option.none
@@ -600,16 +601,16 @@ typealias SourceRangeList = Array with SourceRange
 // line to the start of the line of its end, found by the layout (bodyEnd). A function whose node is no header's, a closure's
 // or a behaviour's, has none of its own.
 function functionSource(p ast.Project, ms ast.ModuleState, fid ast.FuncID) returns SourceRange
-	var origin = fid
-	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).genericOrigin != ast.noFunc 'instance'
-		origin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).genericOrigin
-	end 'instance'
-	let module = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).module
-	let node = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: origin).nodeID
-	if module < 0 or node == 0 or p.moduleAt(ast.modIndex(module)).files.count() == 0 then return SourceRange.none()
-	let m = ast.modIndex(module)
-	let file = ast.findFileIndex(p.moduleAt(m).files, offset: p.moduleAt(m).tree.startOf(node))
-	return declaredSource(p.moduleAt(m).tree.text, module: module, start: p.moduleAt(m).tree.startOf(node) as Count, fileEnd: p.moduleAt(m).fileAt(file).endOff as Count)
+	let genericOrigin = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).genericOrigin
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid if genericOrigin == ast.noFunc else genericOrigin)
+	let module = entry.module
+	let node = entry.nodeID
+	if module < 0 or node == 0 then return SourceRange.none()
+	let owner = p.moduleAt(ast.modIndex(module))
+	if owner.files.count() == 0 then return SourceRange.none()
+	let start = owner.tree.startOf(node)
+	let file = ast.findFileIndex(owner.files, offset: start)
+	return declaredSource(owner.tree.text, module: module, start: start as Count, fileEnd: owner.fileAt(file).endOff as Count)
 end 'functionSource'
 
 // declaredSource is functionSource of a declaration that starts at start of text, in a file that ends at fileEnd.
