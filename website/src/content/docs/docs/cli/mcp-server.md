@@ -72,10 +72,11 @@ calls' process trees (`204`). Calls across all sessions run concurrently.
 | `debug_break` | `break <target>`: `file.maxon:LINE`, a bare `LINE` of the file of `main`, a function's name or `*0x<offset>` |
 | `debug_clear` | `clear <target>` |
 | `debug_continue` | `continue`: runs the program to its next stop or its end |
-| `debug_step` | `step` into calls, `next` over them or `finish` the function, by `kind` (default `step`) |
+| `debug_step` | `step` into calls, `next` over them, `finish` the function, or `until` a later line of it or a `target`, by `kind` (default `step`) |
 | `debug_backtrace` | `backtrace`: the frames of the stopped thread |
 | `debug_locals` | `locals`: the locals of the stopped function |
 | `debug_eval` | `print <expression>`: a local, or a dotted path of fields from one |
+| `debug_pause` | `pause`: stops the running program in the first thread that stands in its own code |
 | `debug_stop` | ends the session: the program is ended and the answer holds its last output and the debugger's `exitCode` |
 
 Every tool also takes `timeoutSeconds`, from 1 to 3600 (default 600). An argument a tool does not take, one of the wrong kind, or
@@ -128,5 +129,5 @@ serving.
 ## What returns in a later release
 
 The `rebuild` and `run_scale_test` tools, and the debug tools that need the debugger's missing commands
-(`debug_pause`, `debug_threads`, `debug_gt` and `debug_trace`), are not served yet. See
+(`debug_threads`, `debug_gt` and `debug_trace`), are not served yet. See
 [Returns in a Later Release](/docs/cli/later-releases/).

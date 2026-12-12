@@ -138,10 +138,10 @@ type CommandFeed
 end 'CommandFeed'
 
 // awaitLine is the next line of standard input. Windows holds a debugged program at each debug event until it is answered, so
-// while the line has not come and the program runs, the host takes its idle turns.
+// while the line has not come and the program runs, the host takes its idle turns; a detached program's turns write its output.
 function awaitLine(lines StdinLines.handle, mutates engine DebugEngine) returns Option with String
 	let asked = try lines.next() otherwise panic("debug: the reader of standard input ended before the session")
-	var idling = engine.state == ProgramState.running
+	var idling = engine.state == ProgramState.running or engine.state == ProgramState.detached
 	while idling and not asked.isComplete() 'idle'
 		idling = engine.host.idle()
 	end 'idle'
@@ -206,8 +206,8 @@ function printLines(lines StringArray)
 end 'printLines'
 
 // runSession debugs the executable, which the reader describes, with the front end's commands, and gives the session's exit
-// code: 0 when it completed, the program's own code being data of its exit event, and 1 for a session that was refused,
-// timed out or saw the program crash.
+// code: 0 when it completed, the program's own code being data of its exit event, and 1 for a session that was refused, ended
+// with the program running, saw it crash, timed out in a step, failed to detach, or outlived a detached program's bound.
 export function runSession(exe String, consumes reader mxdbg.MxdbgReader, arguments StringArray, budgetMs Count, consumes front FrontEnd) returns ExitCode
 	let textRva = match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
 		some(rva) gives rva
@@ -261,7 +261,8 @@ function drive(consumes host WindowsHost, consumes reader mxdbg.MxdbgReader, tex
 	lines.handle.shutdown()
 	lines.wait()
 	if face.rendering == Rendering.text then print("\n")
-	if face.atEnd == AtEndOfInput.letFinish and not session.engine.host.outputFailed then face.write(session.letItFinish())
+	if not session.engine.host.outputFailed then face.write(session.ending(face.atEnd == AtEndOfInput.letFinish))
+	let failed = session.engine.failedSession or session.engine.state == ProgramState.running or session.engine.host.outputFailed
 	session.engine.terminate()
-	return sessionFailed if session.engine.failedSession or session.engine.host.outputFailed else sessionSucceeded
+	return sessionFailed if failed else sessionSucceeded
 end 'drive'

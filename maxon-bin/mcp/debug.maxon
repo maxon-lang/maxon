@@ -108,6 +108,7 @@ function debugPlanOf(which DebugTool, doc JsonDoc, given JsonNodeId) returns Cal
 		backtrace gives commandPlan(debugger.DebugCommand.backtrace, deadlineMs: deadlineMs)
 		locals gives commandPlan(debugger.DebugCommand.locals, deadlineMs: deadlineMs)
 		eval gives commandPlan(debugger.DebugCommand.printPath(textOf(doc, given: given, name: ExpressionArgument)), deadlineMs: deadlineMs)
+		pause gives commandPlan(debugger.DebugCommand.pause, deadlineMs: deadlineMs)
 		stop gives CallPlan.debug(DebugAsk.stop, deadlineMs: deadlineMs)
 	end 'tool'
 end 'debugPlanOf'
@@ -122,14 +123,14 @@ end 'commandPlan'
 
 // stepKinds are the commands debug_step's kind names, the first its default.
 function stepKinds() returns Array with debugger.CommandName
-	return [debugger.CommandName.stepInto, debugger.CommandName.stepOver, debugger.CommandName.finish]
+	return [debugger.CommandName.stepInto, debugger.CommandName.stepOver, debugger.CommandName.finish, debugger.CommandName.runUntil]
 end 'stepKinds'
 
 function defaultStepKind() returns debugger.CommandName
 	return try stepKinds().get(0) otherwise panic("defaultStepKind: debug_step has no kind")
 end 'defaultStepKind'
 
-// stepKindsText names the step kinds as debug_step's description and its refusal spell them: `step`, `next` or `finish`.
+// stepKindsText names the step kinds as debug_step's description and its refusal spell them: `step`, `next`, `finish` or `until`.
 function stepKindsText() returns String
 	var spelled = StringArray.create(0)
 	for name in stepKinds() 'kinds'
@@ -139,11 +140,14 @@ function stepKindsText() returns String
 	return "{spelled.joined(separator: ", ")} or {last}"
 end 'stepKindsText'
 
+// stepPlanOf is a debug_step: its kind, and the target that only `until` takes.
 function stepPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
-	if not doc.hasChild(given, key: StepKindArgument) then return commandPlan(debugger.commandOf(defaultStepKind(), argument: ""), deadlineMs: deadlineMs)
-	let kind = textOf(doc, given: given, name: StepKindArgument)
+	let target = textOf(doc, given: given, name: TargetArgument) if doc.hasChild(given, key: TargetArgument) else ""
+	let kind = textOf(doc, given: given, name: StepKindArgument) if doc.hasChild(given, key: StepKindArgument) else debugger.spelling(defaultStepKind())
 	for name in stepKinds() 'kinds'
-		if debugger.spelling(name) == kind then return commandPlan(debugger.commandOf(name, argument: ""), deadlineMs: deadlineMs)
+		if debugger.spelling(name) != kind then continue 'kinds'
+		if target != "" and name != debugger.CommandName.runUntil then return CallPlan.refused("'{TargetArgument}' is for the kind `{debugger.spelling(debugger.CommandName.runUntil)}` alone")
+		return commandPlan(debugger.commandOf(name, argument: target), deadlineMs: deadlineMs)
 	end 'kinds'
 	return CallPlan.refused("'{StepKindArgument}' is not {stepKindsText()}")
 end 'stepPlanOf'

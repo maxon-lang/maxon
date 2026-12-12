@@ -295,10 +295,9 @@ function constantsExpected() returns Expects
 	return all
 end 'constantsExpected'
 
-// eventStart is the start of a session's event of a stop or a breakpoint in the function, in the file.
-function breakpointSet(owner String, file String) returns String
-	return "\{\"event\":\"breakpoint\",\"action\":\"set\",\"function\":\"export::{owner}\",\"file\":\"{file}\","
-end 'breakpointSet'
+function breakpointEvent(action String, owner String, file String) returns String
+	return "\{\"event\":\"breakpoint\",\"action\":\"{action}\",\"function\":\"export::{owner}\",\"file\":\"{file}\","
+end 'breakpointEvent'
 
 function stopped(reason String, owner String) returns String
 	return "\{\"event\":\"stop\",\"reason\":\"{reason}\",\"function\":\"export::{owner}\","
@@ -317,8 +316,8 @@ let exitEvent = "\{\"event\":\"exit\",\"code\":0\}"
 // step out of a frame and the run to the program's exit.
 function sessionSteps() returns SessionSteps
 	var all = SessionSteps.create(0)
-	all.push(SessionStep.make("break 20", event: Expect.lineStarts("{breakpointSet("across", file: "locals.maxon")}\"line\":20,")))
-	all.push(SessionStep.make("break named", event: Expect.lineStarts("{breakpointSet("named", file: "locals.maxon")}\"line\":32,")))
+	all.push(breakAt(20, owner: "across", file: "locals.maxon"))
+	all.push(SessionStep.make("break named", event: Expect.lineStarts("{breakpointEvent("set", owner: "named", file: "locals.maxon")}\"line\":32,")))
 	all.push(SessionStep.make("run", event: startsLine(["{stopped("breakpoint", owner: "across")}\"file\":\"locals.maxon\",\"line\":20,", "\"current\":true", "\"backtrace\":[\{\"frame\":0,\"function\":\"export::across\"", "\{\"frame\":1,\"function\":\"export::main\""])))
 	all.push(SessionStep.make("print a", event: value("a", typeName: "", kind: "IntRanged", display: "6")))
 	all.push(SessionStep.make("next", event: Expect.lineStarts("{stopped("step", owner: "across")}\"file\":\"locals.maxon\",\"line\":21,")))
@@ -397,12 +396,14 @@ function lineOf(source String, marker String) returns Count
 	panic("the program has no line that starts with {marker}")
 end 'lineOf'
 
-function breakAt(line Count, owner String) returns SessionStep
-	return SessionStep.make("break {line}", event: Expect.lineStarts("{breakpointSet(owner, file: "holdings.maxon")}\"line\":{line},"))
+function breakAt(line Count, owner String, file String, clearing bool = false) returns SessionStep
+	let command = "clear" if clearing else "break"
+	let action = "cleared" if clearing else "set"
+	return SessionStep.make("{command} {line}", event: Expect.lineStarts("{breakpointEvent(action, owner: owner, file: file)}\"line\":{line},"))
 end 'breakAt'
 
 function breakIn(owner String, file String) returns SessionStep
-	return SessionStep.make("break {owner}", event: Expect.lineStarts(breakpointSet(owner, file: file)))
+	return SessionStep.make("break {owner}", event: Expect.lineStarts(breakpointEvent("set", owner: owner, file: file)))
 end 'breakIn'
 
 function stopIn(command String, owner String) returns SessionStep
@@ -430,14 +431,14 @@ end 'quoted'
 // form), and the stops in the functions read a parameter taken by value, by mutates, by sets and by consumes and a result.
 function holdingsSteps(source String) returns SessionSteps
 	var all = SessionSteps.create(0)
-	all.push(breakAt(lineOf(source, marker: "let hit = match found"), owner: "main"))
+	all.push(breakAt(lineOf(source, marker: "let hit = match found"), owner: "main", file: "holdings.maxon"))
 	all.push(breakIn("viewed", file: "holdings.maxon"))
-	all.push(breakAt(lineOf(source, marker: "print(\"\{p.x\}"), owner: "changed"))
-	all.push(breakAt(lineOf(source, marker: "print(\"\{n\}"), owner: "grown"))
-	all.push(breakAt(lineOf(source, marker: "print(\"\{text\}"), owner: "labelled"))
+	all.push(breakAt(lineOf(source, marker: "print(\"\{p.x\}"), owner: "changed", file: "holdings.maxon"))
+	all.push(breakAt(lineOf(source, marker: "print(\"\{n\}"), owner: "grown", file: "holdings.maxon"))
+	all.push(breakAt(lineOf(source, marker: "print(\"\{text\}"), owner: "labelled", file: "holdings.maxon"))
 	all.push(breakIn("taken", file: "holdings.maxon"))
-	all.push(breakAt(lineOf(source, marker: "return r"), owner: "made"))
-	all.push(breakAt(lineOf(source, marker: "print(\"\{hit\}"), owner: "main"))
+	all.push(breakAt(lineOf(source, marker: "return r"), owner: "made", file: "holdings.maxon"))
+	all.push(breakAt(lineOf(source, marker: "print(\"\{hit\}"), owner: "main", file: "holdings.maxon"))
 	all.push(stopIn("run", owner: "main"))
 	// A variable: a record held in place, a word, a String, a box and a union's box.
 	all.push(countOf("local.y", display: "4"))
@@ -550,6 +551,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try steppedSession(suite, root: root)
 			try downSessions(suite, root: root)
 			try leafSessions(suite, root: root)
+			try motionSessions(suite, root: root)
 		end 'session'
 		try refusals(suite, root: root)
 		for t in ["x64-windows", "x64-linux", "arm64-linux"] 'faults'
@@ -1145,7 +1147,7 @@ end 'backtraceInSaid'
 // write.
 function steppedSteps() returns SteppedSteps
 	var all = SteppedSteps.create(0)
-	all.push(SteppedStep.make(SessionStep.make("break said", event: Expect.lineStarts(breakpointSet("said", file: "stepped.maxon"))), said: StringArray.create(0)))
+	all.push(SteppedStep.make(SessionStep.make("break said", event: Expect.lineStarts(breakpointEvent("set", owner: "said", file: "stepped.maxon"))), said: StringArray.create(0)))
 	all.push(SteppedStep.make(stopIn("run", owner: "said"), said: lines(["one"])))
 	all.push(SteppedStep.make(backtraceInSaid(lineOf(steppedProgram, marker: "said(\"two\")")), said: StringArray.create(0)))
 	all.push(SteppedStep.make(stopIn("continue", owner: "said"), said: lines(["two", "three"])))
@@ -1260,18 +1262,123 @@ function leafSessions(suite Suite, root String) throws sys.Failure
 	let backtrace = startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::mix\"", "\{\"frame\":1,\"function\":\"export::main\",\"file\":\"leaf.maxon\",\"line\":{lineOf(leafProgram, marker: "print(\"\{mix(k,")},"])
 	var steps = SessionSteps.create(0)
 	for at in [first, pushed] 'set'
-		steps.push(SessionStep.make("break *{hexText(at)}", event: startsLine([breakpointSet("mix", file: "leaf.maxon"), "\"offset\":\"{hexText(at)}\"\}"])))
+		steps.push(SessionStep.make("break *{hexText(at)}", event: startsLine([breakpointEvent("set", owner: "mix", file: "leaf.maxon"), "\"offset\":\"{hexText(at)}\"\}"])))
 	end 'set'
 	for (i, at) in [first, pushed].enumerated() 'stops'
 		steps.push(SessionStep.make("run" if i == 0 else "continue", event: startsLine([stopped("breakpoint", owner: "mix"), "\"offset\":\"{hexText(at)}\","])))
 		steps.push(SessionStep.make("backtrace", event: backtrace.clone()))
 	end 'stops'
 	for at in [first, pushed] 'cleared'
-		steps.push(SessionStep.make("clear *{hexText(at)}", event: startsLine(["\{\"event\":\"breakpoint\",\"action\":\"cleared\",\"function\":\"export::mix\",\"file\":\"leaf.maxon\",", "\"offset\":\"{hexText(at)}\"\}"])))
+		steps.push(SessionStep.make("clear *{hexText(at)}", event: startsLine([breakpointEvent("cleared", owner: "mix", file: "leaf.maxon"), "\"offset\":\"{hexText(at)}\"\}"])))
 	end 'cleared'
 	steps.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	try batchEvents(suite, session: exe, steps: steps)
 end 'leafSessions'
+
+// motionProgram adds in a loop of main and shows the total; given one argument it first spins in a loop that never ends, and
+// given two it first sleeps past every session's budget.
+let motionProgram = "typealias Small = int(0 to 1000)\n\nfunction shown(total Small)\n\tprint(\"\{total\}\\n\")\nend 'shown'\n\nfunction spin() returns Count\n\tvar n = 1 as Count\n\twhile n mod 2 == 1 'turns'\n\t\tn = (try n + 2 otherwise 0) mod 65536\n\tend 'turns'\n\treturn n\nend 'spin'\n\nfunction main() returns ExitCode\n\tlet words = CommandLine.args().count()\n\tif words == 2 then print(\"\{spin()\}\\n\")\n\tif words == 3 then sleep(600000)\n\tvar total = 0 as Small\n\tfor i in 0 upto words + 3 'add'\n\t\ttotal = try (total + i) as Small otherwise 0\n\tend 'add'\n\tshown(total)\n\treturn 0\nend 'main'\n"
+
+let motionFile = "motion.maxon"
+
+// MotionRun is how a session of the motion program is run: the flags before the program, the program's arguments, and
+// whether the session succeeds.
+type MotionRun
+	var flags as StringArray
+	var programArgs as StringArray
+	var succeeds as bool
+
+	static function make(flags StringArray, programArgs StringArray, succeeds bool) returns MotionRun
+		return MotionRun{flags: flags.clone(), programArgs: programArgs.clone(), succeeds: succeeds}
+	end 'make'
+end 'MotionRun'
+
+// motionSessions hold until, pause and detach on the motion program: until runs a loop out, or to a line or a function,
+// and a breakpoint it meets on the way, or where it runs to, answers it; pause stops a program that spins in its own code
+// there, and one that sleeps in no code of its own with no frame to step from, and clears the failure of the timeout before
+// it; a session that ends with the program running fails; a detached program refuses every command that inspects or moves
+// it, and the session's end waits for the program's own.
+function motionSessions(suite Suite, root String) throws sys.Failure
+	let exe = try debugBuilt(suite, root: root, name: "motion", source: motionProgram)
+	let body = lineOf(motionProgram, marker: "total = try")
+	let back = lineOf(motionProgram, marker: "return 0")
+	let turn = lineOf(motionProgram, marker: "n = (try")
+	let held = MotionRun.make(StringArray.create(0), programArgs: StringArray.create(0), succeeds: true)
+	var past = brokenAt(body, owner: "main", cleared: false)
+	past.push(refusedWith("pause", message: "the program is already stopped"))
+	past.push(stopAt("until {back}", reason: "breakpoint", owner: "main", line: body))
+	past.push(breakAt(body, owner: "main", file: motionFile, clearing: true))
+	past.push(stopAt("until", reason: "step", owner: "main", line: back))
+	var toFunction = brokenAt(body, owner: "main", cleared: true)
+	toFunction.push(stopAt("until shown", reason: "step", owner: "shown", line: lineOf(motionProgram, marker: "print(\"\{total\}")))
+	var onTarget = brokenAt(body, owner: "main", cleared: true)
+	onTarget.push(breakAt(back, owner: "main", file: motionFile))
+	onTarget.push(stopAt("until {back}", reason: "breakpoint", owner: "main", line: back))
+	for steps in [past, toFunction, onTarget] 'held'
+		var toEnd = steps.clone()
+		toEnd.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+		try motionSession(suite, exe: exe, steps: toEnd, run: held, ending: Expects.create(0))
+	end 'held'
+	let timedOut = wholeLine(["\{\"event\":\"timeout\",\"waitingFor\":\"a stop\"\}"])
+	var spinning = brokenAt(turn, owner: "spin", cleared: true)
+	spinning.push(SessionStep.make("continue", event: timedOut.clone()))
+	try motionSession(suite, exe: exe, steps: spinning, run: MotionRun.make(lines([oneSecondStops]), programArgs: lines(["spin"]), succeeds: false), ending: Expects.create(0))
+	spinning.push(SessionStep.make("pause", event: Expect.lineStarts(stopped("pause", owner: "spin"))))
+	try motionSession(suite, exe: exe, steps: spinning, run: MotionRun.make(lines([oneSecondStops]), programArgs: lines(["spin"]), succeeds: true), ending: Expects.create(0))
+	var sleeping = SessionSteps.create(0)
+	sleeping.push(SessionStep.make("run", event: timedOut.clone()))
+	sleeping.push(SessionStep.make("pause", event: Expect.lineStarts("\{\"event\":\"stop\",\"reason\":\"pause\",\"location\":\"paused-in-no-program-code\",")))
+	sleeping.push(refusedWith("next", message: "'next' is refused: paused-in-no-program-code"))
+	try motionSession(suite, exe: exe, steps: sleeping, run: MotionRun.make(lines([oneSecondStops]), programArgs: lines(["sleep", "long"]), succeeds: true), ending: Expects.create(0))
+	let detachedMessage = "the session has detached from the program, so it runs on by itself and can no longer be inspected or controlled: only `quit` remains"
+	var detached = brokenAt(body, owner: "main", cleared: false)
+	detached.push(SessionStep.make("detach", event: wholeLine(["\{\"event\":\"detached\"\}"])))
+	detached.push(refusedWith("backtrace", message: detachedMessage))
+	detached.push(refusedWith("pause", message: detachedMessage))
+	var exits = Expects.create(0)
+	exits.push(wholeLine([exitEvent]))
+	try motionSession(suite, exe: exe, steps: detached, run: held, ending: exits)
+end 'motionSessions'
+
+// oneSecondStops is the stop budget of a session that waits for a program that does not stop.
+let oneSecondStops = "--stop-timeout=1"
+
+function brokenAt(line Count, owner String, cleared bool) returns SessionSteps
+	var steps = SessionSteps.create(0)
+	steps.push(breakAt(line, owner: owner, file: motionFile))
+	steps.push(stopAt("run", reason: "breakpoint", owner: owner, line: line))
+	if cleared then steps.push(breakAt(line, owner: owner, file: motionFile, clearing: true))
+	return steps
+end 'brokenAt'
+
+function stopAt(command String, reason String, owner String, line Count) returns SessionStep
+	return SessionStep.make(command, event: Expect.lineStarts("{stopped(reason, owner: owner)}\"file\":\"{motionFile}\",\"line\":{line},"))
+end 'stopAt'
+
+function refusedWith(command String, message String) returns SessionStep
+	return SessionStep.make(command, event: wholeLine(["\{\"event\":\"error\",\"message\":\"{message}\"\}"]))
+end 'refusedWith'
+
+// motionSession runs the batch session of the motion program with the steps' commands as run says, and holds its exit to
+// run's and its standard output to the steps and the ending.
+function motionSession(suite Suite, exe String, steps SessionSteps, run MotionRun, ending Expects) throws sys.Failure
+	let commands = commandsArgument(steps)
+	var args = StringArray.create(0)
+	args.push("debug")
+	args.push("--batch")
+	args.append(run.flags.clone())
+	args.push(commands.clone())
+	args.push(exe.clone())
+	if run.programArgs.count() > 0 'programArgs'
+		args.push("--")
+		args.append(run.programArgs.clone())
+	end 'programArgs'
+	let session = "{commands} of {exe} {run.programArgs.joined(separator: " ")}"
+	let out = try sys.ran("", env: suite.env, name: suite.compiler, args: args)
+	if out.succeeded != run.succeeds then throw sys.fail("debug info: the batch session {session} {"succeeds" if out.succeeded else "fails"} ({out.ending}): {out.standardOutput}")
+	let difference = sessionDifference(out.standardOutput, session: session, steps: steps, ending: ending)
+	if difference.isSome() then throw difference.unwrap().failure(out.standardOutput)
+end 'motionSession'
 
 function dumpedPart(suite Suite, exe String, parts Array with String) returns String throws sys.Failure
 	var rest = ["--dump-info", exe.clone()]
@@ -1316,7 +1423,7 @@ let readyPrefix = "\{\"event\":\"ready\",\"state\":\""
 // framedEvents fails on the first difference of a batch session's standard output from what its steps expect
 // (sessionDifference).
 function framedEvents(output String, session String, steps SessionSteps) throws sys.Failure
-	let difference = sessionDifference(output, session: session, steps: steps)
+	let difference = sessionDifference(output, session: session, steps: steps, ending: Expects.create(0))
 	if difference.isSome() then throw difference.unwrap().failure(output)
 end 'framedEvents'
 
@@ -1333,9 +1440,9 @@ end 'FramedLine'
 typealias FramedLines = Array with FramedLine
 
 // sessionDifference is the first line of a batch session's standard output that is not what its steps expect, or the first
-// line missing or past the end: the session opens with the ready line of the parked program, and answers each command with
-// its step's event and a ready line.
-function sessionDifference(output String, session String, steps SessionSteps) returns Option with Difference
+// line missing or past the end: the session opens with the ready line of the parked program, answers each command with its
+// step's event and a ready line, and ends with the lines of ending.
+function sessionDifference(output String, session String, steps SessionSteps, ending Expects) returns Option with Difference
 	var framed = FramedLines.create(0)
 	framed.push(FramedLine.make("the opening of the batch session of {session}", expect: Expect.lineStarts(parkedReady)))
 	for (i, step) in steps.enumerated() 'steps'
@@ -1348,6 +1455,9 @@ function sessionDifference(output String, session String, steps SessionSteps) re
 	for line in outputLines(output) 'lines'
 		if not line.startsWith(outputEventPrefix) then events.push(line.clone())
 	end 'lines'
+	for e in ending 'ending'
+		framed.push(FramedLine.make("a line after the ready line of the last command of the batch session of {session}", expect: e.clone()))
+	end 'ending'
 	for (i, want) in framed.enumerated() 'lines'
 		let at = i as Count
 		if at >= events.count() then return Option.some(Difference.make(want.check, expected: want.expect.text(), actual: "no line: the session wrote {events.count()} lines"))

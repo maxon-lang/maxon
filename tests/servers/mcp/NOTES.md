@@ -40,7 +40,7 @@ Counts per issue: #414: 1, #415: 5, #419: 8, #407's ruling: 5.
 
 Forms the server answers another way:
 
-- `standard`: the roster is the nine tools of the ruling, `breaking_changes` and the nine `debug_*` tools, and the protocol revision is `2025-11-25` for any version asked;
+- `standard`: the roster is the nine tools of the ruling, `breaking_changes` and the ten `debug_*` tools, and the protocol revision is `2025-11-25` for any version asked;
   `info` is `version`; a refused argument is an error answer that names it (not a protocol error), and a tool that is not
   served is protocol error `-32602`.
 - `spec-test-incomplete-results-answers-error` (`run-spec-test-lists-a-harness-error-raised-outside-every-case`): a run that ends
@@ -89,5 +89,8 @@ wait outlasts the case (`holdSession`):
 - `http-debug-session`: the old case's two tests are its first, one session across POSTs, which a launch answers `parked`, and
   whose executable can be removed once `debug_stop` is answered; its other two hold that `DELETE` ends the session's tree with
   no request in flight and during a held `continue`, whose POST is then closed unanswered.
+- `debug-step-until-and-debug-pause` has no old counterpart: the old cases did not ask `debug_step`'s `until` or
+  `debug_pause`. Its program is not held for the pause: it sleeps once it has written its process id, and the case reads that
+  first, so a pause stops it where it stands, wherever that is.
 - The debuggee half of `http-idle-sweep-needs-no-traffic`: the client's session is stopped at the program's sleep with no request
   in flight, and the idle sweep ends its tree.

@@ -2471,8 +2471,10 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   child, so every `output` event comes before the `exit` event and the `ready` with state `ended`. A read of the pipe that
   breaks writes `debug: reading the program's output failed: <reason>` to standard error, closes the pipe, ends the program
   and exits 1. The session exits 0
-  when it completed, the program's exit code being data of its `exit` event, and 1 when it timed out waiting for a resumed program to stop (`--stop-timeout`, 10
-  seconds by default), saw a crash, or could not start: its own steps, the program's creation and its loader's breakpoint at the launch and its exit at the end, wait up to 10 seconds whatever the stop timeout. `debugger.sessionRefusal` refuses every session on a compiler that
+  when it completed, the program's exit code being data of its `exit` event, and 1 when it ended with the program running (a
+  `run` or `continue` that waits past `--stop-timeout`, 10 seconds by default, leaves it running, and a later stop, a `pause`'s
+  among them, clears that), timed out in a step, saw a crash, failed to detach, outlived a detached program's bound, or could
+  not start: its own steps, the program's creation and its loader's breakpoint at the launch and its exit at the end, wait up to 10 seconds whatever the stop timeout. `debugger.sessionRefusal` refuses every session on a compiler that
   does not run on x64 Windows (`debug: a debug session runs on x64-windows only, and this compiler runs on <host target>`,
   exit 1), before the sidecar is read and after the arguments are checked; a file of tests (`.maxtest`) given as the executable
   is refused naming `maxon test <path>`, as `build` refuses one as the path to build.
@@ -2492,13 +2494,31 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
     time, every other thread held, until control enters another line of the frame, `step` also stopping past the prologue
     of a function of the program's it calls and `next` running every call to its return; a step that returns from its
     frame stops where it lands in the program's code, or runs on when it lands in the runtime's. `finish` runs the frame to
-    its return. `backtrace` (`bt`, `where`), `locals`, `print` (`p`) of a local or a dotted path of fields, `help` (`?`,
-    `commands`) and `quit` (`q`, `exit`). The commands are one table, the enum `CommandName`: a command's spelling, its
+    its return. `until` (`u`) with no target walks as `next` does, but only a later line of the file it started in, at the
+    inline depth it started at or out of it, ends the walk, so a loop's jump back to its head runs on (gdb's `until`). With a
+    target, named as `break` names one, it runs the program until a thread reaches one of the target's places or the frame
+    returns to the program's code, a stop of reason `step` (gdb's `advance`); a breakpoint met first, or standing on the
+    place, answers as itself, and the places are lifted however the run ends, a timeout included. `pause` breaks into the
+    running program (`DebugBreakProcess`, which starts a thread of the system's that traps outside the program's code) and
+    stops in the first of the program's threads, in the order the host learned of them, that holds a frame of the program's
+    own code; where none does, it stops in the first thread, and its `stop` carries `"location":"paused-in-no-program-code"`,
+    from which `step`, `next`, `until` and `finish` are refused with that reason. A stop that comes before the break-in's
+    trap answers the `pause` as itself, and the trap is passed by the run it comes in. `pause` of a stopped program is
+    refused (`the program is already stopped`). `detach` writes back the byte of every trap, answers every event
+    the system holds for the session (a running program is broken into first, so that a trap a thread took before its byte
+    was written back is reported, and put back on that byte, ahead of the break-in), holds every thread from the last
+    event on, and lets the program go (`DbgUiStopDebugging`) and then its threads, so that it runs on from where it stood,
+    answering `{"event":"detached"}`. The state is then `detached`, and every command but `help`
+    and `quit` is refused; the end of the commands waits for the program's own end, writing its output and its `exit`
+    event, for as many stop waits as a program let finish may make (64), past which its tree is ended and a `timeout` is
+    written. A detach the system refuses answers `error`, and the state is `detach-failed`. `backtrace` (`bt`, `where`),
+    `locals`, `print` (`p`) of a local or a dotted path of fields, `help` (`?`, `commands`) and `quit` (`q`, `exit`). The
+    commands are one table, the enum `CommandName`: a command's spelling, its
     aliases, the state of the program it needs, the argument it takes and whether that argument completes a function's
     name are each one match over it, which the parser walks and `help` and `commandLine` (the line a front end that builds
     commands sends, the MCP server's included) read. A word that names no command answers `error`
-    (`'<word>' is not a debugger command`), as maxon's `until`, `pause`, `detach`, `threads`, `gt-backtrace`, `gt`, `gt-park`,
-    `gt-resume` and `trace` do here; a command that takes no argument, written with one, answers `error`
+    (`'<word>' is not a debugger command`), as maxon's `threads`, `gt-backtrace`, `gt`, `gt-park`, `gt-resume` and `trace` do
+    here; a command that takes no argument, written with one, answers `error`
     (`'<word>' takes no argument, and was given '<argument>'`) and runs nothing.
   - **A conversation**, maxon's `DebugRepl`: `debug <exe>` without `--batch` launches the program the same way, its input, output and
     error the debugger's own, prints maxon's prompt `(maxon debug) ` and reads one command a line from standard input (`LineInput`, over

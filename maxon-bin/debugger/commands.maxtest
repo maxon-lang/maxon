@@ -40,7 +40,7 @@ test 'a command whose shape takes no argument refuses one'
 end 'a command whose shape takes no argument refuses one'
 
 test 'a command the debugger does not answer is an unknown word'
-	for word in ["until", "u", "pause", "detach", "threads", "gt-backtrace", "gt", "gt-park", "gt-resume", "trace"] 'words'
+	for word in ["threads", "gt-backtrace", "gt", "gt-park", "gt-resume", "trace"] 'words'
 		let unknown = match consumes parseCommand("{word} 3") 'parsed'
 			unknown(named) gives named == word
 			command or
@@ -66,6 +66,7 @@ test 'eventLine writes a JSON object for every reply'
 	replies.push(DebugReply.timedOut("a stop"))
 	replies.push(DebugReply.failed("no"))
 	replies.push(DebugReply.help(helpLines()))
+	replies.push(DebugReply.detached)
 	for i in 0 upto replies.count() 'replies'
 		let line = eventLine(replies.get(i))
 		if not line.startsWith("\{\"event\":\"") or not line.endsWith("\}") then panic("reply {i} writes '{line}', not an event object")
@@ -73,6 +74,38 @@ test 'eventLine writes a JSON object for every reply'
 	if not eventLine(DebugReply.help(helpLines())).startsWith("\{\"event\":\"help\",\"commands\":[\"break, b\",") then panic("help writes '{eventLine(DebugReply.help(helpLines()))}'")
 	if readyLine(ProgramState.parked) != "\{\"event\":\"ready\",\"state\":\"parked\"\}" then panic("a parked program's ready line is '{readyLine(ProgramState.parked)}'")
 end 'eventLine writes a JSON object for every reply'
+
+// until with no target is gdb's: a loop's jump back to its head, a line before the stop's, runs on, and the first later line
+// of the stop's file and depth ends it; step and next end on any other line.
+test 'until with no target ends only on a later line of its file and depth'
+	for line in [8, 10] 'earlier'
+		if endsFromLineTen(WalkMode.pastThisLine, file: 0, line: line, depth: 0) then panic("until ends at line {line}, which is not past line 10")
+		if line != 10 and not endsFromLineTen(WalkMode.over, file: 0, line: line, depth: 0) then panic("next does not end at line {line}")
+	end 'earlier'
+	if not endsFromLineTen(WalkMode.pastThisLine, file: 0, line: 11, depth: 0) then panic("until does not end at line 11")
+	if endsFromLineTen(WalkMode.pastThisLine, file: 0, line: 11, depth: 1) then panic("until ends inside an inlined body")
+	if endsFromLineTen(WalkMode.pastThisLine, file: 1, line: 11, depth: 0) then panic("until ends in another file")
+end 'until with no target ends only on a later line of its file and depth'
+
+function endsFromLineTen(mode WalkMode, file mxdbg.MxdbgIndex, line Count, depth Count) returns bool
+	return walkEnds(mode, here: lineIn(file, line: line), start: lineIn(0, line: 10), left: true, depth: depth, startDepth: 0)
+end 'endsFromLineTen'
+
+function lineIn(file mxdbg.MxdbgIndex, line Count) returns Position
+	var p = Position.at(Option.none)
+	p.file = file
+	p.line = line
+	return p
+end 'lineIn'
+
+test 'a pause outside the program names where it stopped, and detach answers an event'
+	var stop = StopReport.make(StopReason.pause, fault: "", functionName: "", file: "", line: 0, column: 0, offset: 0, machine: 7, source: SourceLines.create(0), frames: FrameList.create(0))
+	stop.outsideProgram = true
+	let line = eventLine(DebugReply.stopped(stop))
+	if not line.startsWith("\{\"event\":\"stop\",\"reason\":\"pause\",\"location\":\"paused-in-no-program-code\",") then panic("a pause outside the program writes '{line}'")
+	if eventLine(DebugReply.detached) != "\{\"event\":\"detached\"\}" then panic("detach writes '{eventLine(DebugReply.detached)}'")
+	if readyLine(ProgramState.detached) != "\{\"event\":\"ready\",\"state\":\"detached\"\}" then panic("a detached program's ready line is '{readyLine(ProgramState.detached)}'")
+end 'a pause outside the program names where it stopped, and detach answers an event'
 
 test 'a debug session runs on x64 Windows alone'
 	if sessionRefusal(ast.Target.windowsX64()).isSome() then panic("x64-windows is refused")

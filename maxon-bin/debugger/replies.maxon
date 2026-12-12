@@ -29,7 +29,8 @@ end 'SourceLine'
 
 export typealias SourceLines = Array with SourceLine
 
-// StopReport is a stop as maxon's `stop` event has it; an empty fault or function is none.
+// StopReport is a stop as maxon's `stop` event has it; an empty fault or function is none. outsideProgram is a pause whose
+// thread holds no frame of the program's own code.
 export type StopReport
 	export var reason as StopReason
 	export var fault as String
@@ -41,9 +42,10 @@ export type StopReport
 	export var machine as Count
 	export var source as SourceLines
 	export var frames as FrameList
+	export var outsideProgram as bool
 
 	export static function make(reason StopReason, consumes fault String, consumes functionName String, consumes file String, line Count, column Count, offset Count, machine Count, consumes source SourceLines, consumes frames FrameList) returns StopReport
-		return StopReport{reason: reason, fault: fault, functionName: functionName, file: file, line: line, column: column, offset: offset, machine: machine, source: source, frames: frames}
+		return StopReport{reason: reason, fault: fault, functionName: functionName, file: file, line: line, column: column, offset: offset, machine: machine, source: source, frames: frames, outsideProgram: false}
 	end 'make'
 end 'StopReport'
 
@@ -114,6 +116,7 @@ export union DebugReply
 	timedOut(waitingFor String)
 	failed(message String)
 	help(commands StringArray)
+	detached
 end 'DebugReply'
 
 export typealias DebugReplies = Array with DebugReply
@@ -130,6 +133,7 @@ export function eventLine(reply DebugReply) returns String
 		timedOut(waitingFor) gives "\{\"event\":\"timeout\",\"waitingFor\":{jsonString(waitingFor)}\}"
 		failed(message) gives "\{\"event\":\"error\",\"message\":{jsonString(message)}\}"
 		help(commands) gives "\{\"event\":\"help\",\"commands\":{stringArray(commands)}\}"
+		detached gives "\{\"event\":\"detached\"\}"
 	end 'which'
 end 'eventLine'
 
@@ -144,9 +148,14 @@ export function stateName(state ProgramState) returns String
 		parked gives "parked"
 		stopped gives "stopped"
 		running gives "running"
+		detached gives "detached"
+		detachFailed gives "detach-failed"
 		ended gives "ended"
 	end 'which'
 end 'stateName'
+
+// pausedOutsideProgram is where a pause stopped the program when no thread stood in its own code.
+let pausedOutsideProgram = "paused-in-no-program-code"
 
 let noSourceReason = "no-source-file"
 
@@ -171,7 +180,8 @@ function breakpointObject(answer BreakAnswer) returns String
 end 'breakpointObject'
 
 function stopObject(stop StopReport) returns String
-	var out = "\{\"event\":\"stop\",\"reason\":{jsonString(reasonName(stop.reason))}"
+	var out = "\{\"event\":\"stop\",\"reason\":{jsonString(stop.reason.name)}"
+	if stop.outsideProgram then out = "{out},\"location\":{jsonString(pausedOutsideProgram)}"
 	if stop.fault != "" then out = "{out},\"fault\":{jsonString(stop.fault)}"
 	out = "{out}{functionField(stop.functionName)},\"file\":{jsonString(stop.file)},\"line\":{stop.line},\"col\":{stop.column},\"offset\":{jsonString(hexWord(stop.offset))},\"machine\":{stop.machine}"
 	out = "{out},{listOrAbsence("source", list: sourceArray(stop.source), present: stop.source.count() > 0, reason: noSourceReason)}"

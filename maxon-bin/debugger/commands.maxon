@@ -11,9 +11,12 @@ export enum CommandName
 	stepInto
 	stepOver
 	finish
+	runUntil
 	backtrace
 	printPath
 	locals
+	pause
+	detach
 	help
 	quit
 end 'CommandName'
@@ -28,9 +31,12 @@ export function spelling(name CommandName) returns String
 		stepInto gives "step"
 		stepOver gives "next"
 		finish gives "finish"
+		runUntil gives "until"
 		backtrace gives "backtrace"
 		printPath gives "print"
 		locals gives "locals"
+		pause gives "pause"
+		detach gives "detach"
 		help gives "help"
 		quit gives "quit"
 	end 'name'
@@ -44,17 +50,21 @@ export function aliases(name CommandName) returns StringArray
 		resume gives ["c"]
 		stepInto gives ["s"]
 		stepOver gives ["n"]
+		runUntil gives ["u"]
 		backtrace gives ["bt", "where"]
 		printPath gives ["p"]
 		help gives ["?", "commands"]
 		quit gives ["q", "exit"]
 		clearAt or
 		finish or
-		locals gives StringArray.create(0)
+		locals or
+		pause or
+		detach gives StringArray.create(0)
 	end 'name'
 end 'aliases'
 
-// ArgumentShape is what a command line may write after a command's word.
+// ArgumentShape is what a command line may write after a command's word: nothing, a target (which until may leave out), or
+// a path of fields.
 enum ArgumentShape
 	nothing
 	target
@@ -64,7 +74,8 @@ end 'ArgumentShape'
 function argumentShape(name CommandName) returns ArgumentShape
 	return match name 'name'
 		breakAt or
-		clearAt gives ArgumentShape.target
+		clearAt or
+		runUntil gives ArgumentShape.target
 		printPath gives ArgumentShape.path
 		run or
 		resume or
@@ -73,6 +84,8 @@ function argumentShape(name CommandName) returns ArgumentShape
 		finish or
 		backtrace or
 		locals or
+		pause or
+		detach or
 		help or
 		quit gives ArgumentShape.nothing
 	end 'name'
@@ -80,27 +93,16 @@ end 'argumentShape'
 
 // completesFunctionName is whether a command's argument may name a function, so that completion offers the program's.
 export function completesFunctionName(name CommandName) returns bool
-	return match name 'name'
-		breakAt or
-		clearAt gives true
-		run or
-		resume or
-		stepInto or
-		stepOver or
-		finish or
-		backtrace or
-		printPath or
-		locals or
-		help or
-		quit gives false
-	end 'name'
+	return argumentShape(name) == ArgumentShape.target
 end 'completesFunctionName'
 
-// Requirement is what state of the program a command needs before it is answered.
+// Requirement is what state of the program a command needs before it is answered: none, a program the session holds (at a
+// stop or running), one stopped, or one running.
 enum Requirement
 	nothing
 	live
 	stopped
+	running
 end 'Requirement'
 
 function requirement(name CommandName) returns Requirement
@@ -110,13 +112,16 @@ function requirement(name CommandName) returns Requirement
 		breakAt or
 		clearAt or
 		run or
-		resume gives Requirement.live
+		resume or
+		detach gives Requirement.live
 		stepInto or
 		stepOver or
 		finish or
+		runUntil or
 		backtrace or
 		printPath or
 		locals gives Requirement.stopped
+		pause gives Requirement.running
 	end 'name'
 end 'requirement'
 
@@ -147,9 +152,13 @@ export union DebugCommand
 	stepInto
 	stepOver
 	finish
+	// runUntil's target is empty for gdb's until: run on to a later line of the stopped frame.
+	runUntil(target String)
 	backtrace
 	printPath(path String)
 	locals
+	pause
+	detach
 	help
 	quit
 
@@ -162,9 +171,12 @@ export union DebugCommand
 			stepInto gives CommandName.stepInto
 			stepOver gives CommandName.stepOver
 			finish gives CommandName.finish
+			runUntil gives CommandName.runUntil
 			backtrace gives CommandName.backtrace
 			printPath gives CommandName.printPath
 			locals gives CommandName.locals
+			pause gives CommandName.pause
+			detach gives CommandName.detach
 			help gives CommandName.help
 			quit gives CommandName.quit
 		end 'which'
@@ -175,6 +187,7 @@ export union DebugCommand
 		return match self 'which'
 			breakAt(target) gives target.clone()
 			clearAt(target) gives target.clone()
+			runUntil(target) gives target.clone()
 			printPath(path) gives path.clone()
 			run or
 			resume or
@@ -183,6 +196,8 @@ export union DebugCommand
 			finish or
 			backtrace or
 			locals or
+			pause or
+			detach or
 			help or
 			quit gives ""
 		end 'which'
@@ -200,9 +215,12 @@ export function commandOf(name CommandName, argument String) returns DebugComman
 		stepInto gives DebugCommand.stepInto
 		stepOver gives DebugCommand.stepOver
 		finish gives DebugCommand.finish
+		runUntil gives DebugCommand.runUntil(argument.clone())
 		backtrace gives DebugCommand.backtrace
 		printPath gives DebugCommand.printPath(argument.clone())
 		locals gives DebugCommand.locals
+		pause gives DebugCommand.pause
+		detach gives DebugCommand.detach
 		help gives DebugCommand.help
 		quit gives DebugCommand.quit
 	end 'name'
@@ -259,6 +277,17 @@ let programGoneMessage = "the program is no longer running"
 
 let runningMessage = "the program is running: it must stop before it can be stepped"
 
+let alreadyStoppedMessage = "the program is already stopped"
+
+let detachedMessage = "the session has detached from the program, so it runs on by itself and can no longer be inspected or controlled: only `quit` remains"
+
+let detachFailedMessage = "the detach failed, so the program's state is unknown (it may be running) and it can no longer be inspected or controlled: only `quit` remains"
+
+// The reasons a motion of the program is refused at its stop.
+let faultIsTerminalReason = "fault-is-terminal"
+
+let pausedOutsideProgramReason = "paused-in-no-program-code"
+
 let spaceByte = 32 as Byte
 
 let colonByte = 58 as Byte
@@ -305,12 +334,15 @@ export type DebugSession
 			clearAt(target) then replies.push(self.arm(target, clearing: true))
 			run or
 			resume then replies.push(engine.resume())
-			stepInto then replies.push(self.walk(command.name(), into: true))
-			stepOver then replies.push(self.walk(command.name(), into: false))
-			finish then replies.push(engine.finish())
+			stepInto or
+			stepOver or
+			finish or
+			runUntil then replies.push(self.moved(command))
 			backtrace then replies.push(DebugReply.walked(engine.stopReport().frames.clone()))
 			printPath(path) then replies.push(self.printPath(path))
 			locals then replies.push(self.locals())
+			pause then replies.push(engine.pause())
+			detach then replies.push(engine.detach())
 		end 'which'
 		return replies
 	end 'perform'
@@ -319,17 +351,49 @@ export type DebugSession
 	function refusal(command DebugCommand) returns Option with DebugReply
 		let needs = requirement(command.name())
 		if needs == Requirement.nothing then return Option.none
-		if engine.state == ProgramState.ended then return Option.some(DebugReply.failed(programGoneMessage))
-		if needs == Requirement.live then return Option.none
-		if engine.state == ProgramState.parked then return Option.some(DebugReply.failed(notStartedMessage))
-		if engine.state == ProgramState.running then return Option.some(DebugReply.failed(runningMessage))
-		return Option.none
+		return match engine.state 'state'
+			ended gives Option.some(DebugReply.failed(programGoneMessage))
+			detached gives Option.some(DebugReply.failed(detachedMessage))
+			detachFailed gives Option.some(DebugReply.failed(detachFailedMessage))
+			parked gives Option.none if needs == Requirement.live else Option.some(DebugReply.failed(notStartedMessage))
+			stopped gives Option.some(DebugReply.failed(alreadyStoppedMessage)) if needs == Requirement.running else Option.none
+			running gives Option.some(DebugReply.failed(runningMessage)) if needs == Requirement.stopped else Option.none
+		end 'state'
 	end 'refusal'
 
-	function walk(mutates self, name CommandName, into bool) returns DebugReply
-		if engine.stoppedFor(StopReason.fault) then return DebugReply.failed("'{spelling(name)}' is refused: fault-is-terminal")
-		return engine.walk(into)
-	end 'walk'
+	// moved answers a command that moves the stopped program on. Neither a fault, which ends the program when it goes on, nor a
+	// pause that stopped no thread in the program's code can be moved from.
+	function moved(mutates self, command DebugCommand) returns DebugReply
+		let name = command.name()
+		if engine.stoppedFor(StopReason.fault) then return DebugReply.failed("'{spelling(name)}' is refused: {faultIsTerminalReason}")
+		if engine.stopReport().outsideProgram then return DebugReply.failed("'{spelling(name)}' is refused: {pausedOutsideProgramReason}")
+		return match command 'which'
+			stepInto gives engine.walk(WalkMode.into)
+			stepOver gives engine.walk(WalkMode.over)
+			finish gives engine.finish()
+			runUntil(target) gives self.runUntil(target)
+			breakAt or
+			clearAt or
+			run or
+			resume or
+			backtrace or
+			printPath or
+			locals or
+			pause or
+			detach or
+			help or
+			quit gives panic("debugger: '{spelling(name)}' does not move the stopped program")
+		end 'which'
+	end 'moved'
+
+	// runUntil runs the stopped program on to a later line of its frame, or to where a target names, maxon's until.
+	function runUntil(mutates self, target String) returns DebugReply
+		if target == "" then return engine.walk(WalkMode.pastThisLine)
+		let resolved = self.resolvedTarget(target)
+		if resolved.action == "" then return engine.runUntil(resolved.offsets)
+		let why = resolved.reason if resolved.action == refusedAction else resolved.action
+		return DebugReply.failed("'{spelling(CommandName.runUntil)}' cannot run to '{target}': {why}")
+	end 'runUntil'
 
 	// stoppedFunction is the function the stopped thread stands in, its offset and what its values are read with.
 	function stoppedFunction() returns Option with Count
@@ -365,11 +429,24 @@ export type DebugSession
 		end 'rendered'
 	end 'printPath'
 
+	// ending answers the end of the commands: a detached program is awaited to its own end, within as many stop waits as a
+	// program let finish may make; a held one is let finish where the front end lets it, and is otherwise left to the session's
+	// end, which ends it.
+	export function ending(mutates self, letFinish bool) returns DebugReplies
+		return match engine.state 'state'
+			detached gives oneReply(engine.awaitDetachedEnd(try finishRounds * engine.budgetMs otherwise panic("debugger: a detached program's bound past a count")))
+			parked or
+			stopped or
+			running gives self.letItFinish() if letFinish else DebugReplies.create(0)
+			detachFailed or
+			ended gives DebugReplies.create(0)
+		end 'state'
+	end 'ending'
+
 	// letItFinish runs a program that has not ended to its end, its breakpoints cleared, as maxon's conversational session
 	// does when the reader leaves: the answers are each stop it still makes (a fault) and its end.
-	export function letItFinish(mutates self) returns DebugReplies
+	function letItFinish(mutates self) returns DebugReplies
 		var replies = DebugReplies.create(0)
-		if engine.state == ProgramState.ended then return replies
 		engine.clearEveryBreakpoint()
 		var rounds = 0 as Count
 		while engine.state != ProgramState.ended and rounds < finishRounds 'untilItEnds'
@@ -385,7 +462,8 @@ export type DebugSession
 				exited or
 				crashed or
 				failed or
-				help gives false
+				help or
+				detached gives false
 			end 'which'
 			replies.push(reply)
 			if timedOut then break 'untilItEnds'
@@ -393,21 +471,29 @@ export type DebugSession
 		return replies
 	end 'letItFinish'
 
-	// arm sets or clears the breakpoints a target names, answering as maxon's break does.
-	function arm(mutates self, spelling String, clearing bool) returns DebugReply
-		var resolved = resolveTarget(engine.reader, spelling: spelling)
-		if resolved.action != "" then return DebugReply.breakpoint(resolved)
+	// resolvedTarget is the code a target names where a trap may stand, maxon's: an answer with an action already is a target
+	// that names none, or code of the runtime, or an address that starts no instruction.
+	function resolvedTarget(spelling String) returns BreakAnswer
+		let resolved = resolveTarget(engine.reader, spelling: spelling)
+		if resolved.action != "" then return resolved
 		for i in 0 upto resolved.offsets.count() 'offsets'
 			let f = engine.reader.functionAt(resolved.offsets.get(i))
-			if f.isSome() and isRuntimeCode(engine.reader, f: f.unwrap()) then return DebugReply.breakpoint(refused(resolved, reason: insideRuntimeSymbolReason, instruction: Option.none))
+			if f.isSome() and isRuntimeCode(engine.reader, f: f.unwrap()) then return refused(resolved, reason: insideRuntimeSymbolReason, instruction: Option.none)
 		end 'offsets'
 		if spelling.byteAt(0) == starByte 'address'
 			let offset = try resolved.offsets.get(0) otherwise panic("debugger: an address target with no offset")
 			let f = engine.reader.functionAt(offset)
 			if not f.isSome() then panic("debugger: an address target outside the code")
 			let refusal = boundaryRefusal(resolved, boundary: engine.boundaryAt(f.unwrap(), offset: offset))
-			if refusal.isSome() then return DebugReply.breakpoint(refusal.unwrap())
+			if refusal.isSome() then return refusal.unwrap()
 		end 'address'
+		return resolved
+	end 'resolvedTarget'
+
+	// arm sets or clears the breakpoints a target names, answering as maxon's break does.
+	function arm(mutates self, spelling String, clearing bool) returns DebugReply
+		var resolved = self.resolvedTarget(spelling)
+		if resolved.action != "" then return DebugReply.breakpoint(resolved)
 		for i in 0 upto resolved.offsets.count() 'plant'
 			let done = engine.lift(resolved.offsets.get(i), purpose: TrapPurpose.breakpoint) if clearing else engine.plant(resolved.offsets.get(i), purpose: TrapPurpose.breakpoint)
 			if not done and not clearing then return DebugReply.breakpoint(refused(resolved, reason: unwritableReason, instruction: Option.none))

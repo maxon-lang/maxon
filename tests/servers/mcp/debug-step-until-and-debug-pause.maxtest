@@ -1,0 +1,96 @@
+let UntilCaseDirName = "mcp-debug-until"
+
+let PauseCaseDirName = "mcp-debug-pause"
+
+let UntilStepKind = "until"
+
+let OverStepKind = "next"
+
+let PauseReason = "pause"
+
+let ReasonKey = "reason"
+
+let AlreadyStopped = "the program is already stopped"
+
+// lineStarting is the line of LoopProgramSource that starts with text once its indentation is left out.
+function lineStarting(text String) returns Count
+	let lines = LoopProgramSource.split("\n")
+	for at in 0 upto lines.count() 'lines'
+		if lines.get(at).trim().startsWith(text) then return at + 1
+	end 'lines'
+	panic("LoopProgramSource has no line that starts with `{text}`")
+end 'lineStarting'
+
+// The lines after the loop of LoopProgramSource: the one that writes the total, and main's return.
+function printLine() returns Count
+	return lineStarting("print(")
+end 'printLine'
+
+function returnLine() returns Count
+	return lineStarting("return 0")
+end 'returnLine'
+
+function stepToward(kind String, target String) returns String
+	return argumentsOf(["\"kind\":{Json.quote(kind)}", "\"target\":{Json.quote(target)}"])
+end 'stepToward'
+
+// stopReasons are the reasons of the stops an answer reports.
+function stopReasons(doc JsonDoc) returns StringArray
+	var reasons = StringArray.create(0)
+	for stop in eventsNamed(doc, kind: StopEvent) 'stops'
+		reasons.push(try doc.getString(stop, key: ReasonKey) otherwise panic("a stop has no text `{ReasonKey}`: {Json.stringify(doc)}"))
+	end 'stops'
+	return reasons
+end 'stopReasons'
+
+test 'debug_step runs until a later line of the stopped function, or to a target, and takes a target for until alone'
+	let executable = debuggeeIn(UntilCaseDirName, source: LoopProgramSource)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
+	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(UntilCaseDirName)])) then return
+	let armed = session.call(3, tool: DebugBreakTool, argumentsJson: targetArgument(anchorTarget()))
+	let stopped = session.call(4, tool: DebugContinueTool)
+	let cleared = session.call(5, tool: DebugClearTool, argumentsJson: targetArgument(anchorTarget()))
+	let ranOut = session.call(6, tool: DebugStepTool, argumentsJson: stepArgument(UntilStepKind))
+	let misplaced = session.call(7, tool: DebugStepTool, argumentsJson: stepToward(OverStepKind, target: "{returnLine()}"))
+	let reached = session.call(8, tool: DebugStepTool, argumentsJson: stepToward(UntilStepKind, target: "{returnLine()}"))
+	let ended = session.call(9, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(UntilCaseDirName))
+	try Expect.isFalse(toolCallIsError(armed), message: "`{DebugBreakTool}` refused `{anchorTarget()}`: {toolCallText(armed)}")
+	try Expect.isTrue(stopLines(stopped).contains("{anchorLine()}"), message: "the stop must be at the anchored line {anchorLine()}: {toolCallText(stopped)}")
+	try Expect.isFalse(toolCallIsError(cleared), message: "`debug_clear` refused the breakpoint it was set at: {toolCallText(cleared)}")
+	try Expect.isTrue(stopLines(ranOut).contains("{printLine()}"), message: "`until` with no target must run the loop out to line {printLine()}: {toolCallText(ranOut)}")
+	try Expect.isTrue(toolCallIsError(misplaced), message: "a `target` is for `until` alone: {toolCallText(misplaced)}")
+	try Expect.contains(toolCallText(misplaced), needle: UntilStepKind, message: "the refusal of a misplaced `target` must name the kind that takes it")
+	try Expect.isTrue(stopLines(reached).contains("{returnLine()}"), message: "`until` with a target must run to line {returnLine()}: {toolCallText(reached)}")
+	try Expect.isTrue(stopReasons(reached).contains("step"), message: "a stop where `until` runs to is a step's: {toolCallText(reached)}")
+	try Expect.equal(structuredInt(ended, key: ExitCodeKey), expected: 0, message: "a session left stopped ends with exit code 0: {toolCallText(ended)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_step runs until a later line of the stopped function, or to a target, and takes a target for until alone'
+
+test 'debug_pause stops a running program, and the session it leaves stopped ends with exit code 0'
+	let executable = debuggeeIn(PauseCaseDirName, source: SleeperSource)
+	let pidFile = harness.testScratchDir().join(PauseCaseDirName).join(PidFileName)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), programArgumentsMember([pidFile.clone()]), stopTimeoutMember(ShortStopWaitSeconds)]))
+	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(PauseCaseDirName)])) then return
+	let ran = session.call(3, tool: DebugContinueTool)
+	let pid = recordedPid(pidFile, launchedBy: ran)
+	let paused = session.call(4, tool: DebugPauseTool)
+	let again = session.call(5, tool: DebugPauseTool)
+	let ended = session.call(6, tool: DebugStopTool)
+	let code = session.close()
+	let gone = treeEnded(pid)
+	harness.discardStagedDir(harness.testScratchDir().join(PauseCaseDirName))
+	try Expect.equal(debugState(ran), expected: RunningState, message: "the control: a program that never stops is still running when the stop wait ends: {toolCallText(ran)}")
+	try Expect.equal(debugState(paused), expected: StoppedState, message: "`{DebugPauseTool}` must stop the running program: {toolCallText(paused)}")
+	try Expect.isTrue(stopReasons(paused).contains(PauseReason), message: "the stop must be the pause's: {toolCallText(paused)}")
+	try Expect.isTrue(toolCallIsError(again), message: "a pause of a stopped program is an error: {toolCallText(again)}")
+	try Expect.contains(toolCallText(again), needle: AlreadyStopped, message: "the refusal must say the program is stopped")
+	try Expect.equal(structuredInt(ended, key: ExitCodeKey), expected: 0, message: "the pause clears the failure of the stop wait that ended before it: {toolCallText(ended)}")
+	try Expect.isTrue(gone, message: "the program {pid} is still alive after `{DebugStopTool}`")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_pause stops a running program, and the session it leaves stopped ends with exit code 0'
