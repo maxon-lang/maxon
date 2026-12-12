@@ -1,0 +1,40 @@
+// A program without the scheduler has no monitor, so a count of the pages it frees decides its page heap's release passes,
+// and no clock does: a free of 4 MB, then two frees of 9 MB, each past the count of 8 MB since the pass before, make two
+// passes at once. The first ages the 4 MB run and the second gives it back and ages the last 9 MB run, so a
+// HeapStats.scavenge() after them gives back that 9 MB run alone: with no pass it would give back nothing, every run being
+// recent, and with one pass both runs. A 9 MB run is too long for the 4 MB run's place, which the live block above it
+// bounds, so neither takes it back.
+// expect-scheduler: none
+// native-only
+//> kept 1
+//> the last run alone true
+
+typealias ByteArray = Array with Byte
+
+let runBytes = 4194304 as Count
+
+let churnBytes = 9437184 as Count
+
+function block(bytes Count) returns ByteArray
+	var made = ByteArray.create(0)
+	made.reserve(bytes)
+	made.push(1)
+	return made
+end 'block'
+
+function churn() returns Count
+	let made = block(churnBytes)
+	return made.count()
+end 'churn'
+
+function main() returns ExitCode
+	var aged = block(runBytes)
+	let kept = block(runBytes)
+	aged = ByteArray.create(0)
+	if churn() != 1 then return 1
+	if churn() != 1 then return 2
+	let given = HeapStats.scavenge()
+	print("kept {kept.count()}\n")
+	print("the last run alone {given >= churnBytes as HeapBytes and given < (churnBytes + runBytes) as HeapBytes}\n")
+	return 0
+end 'main'

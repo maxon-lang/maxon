@@ -3845,10 +3845,12 @@ nothing.
   them, those the system holds no memory for, and those freed since the last release pass; a run is the lowest free one, so
   freed runs merge with their neighbours for nothing and are reused while still committed, and only its written pages are
   zeroed, as Go's needzero spares memory fresh from the system. Free pages go back to the system only by a release pass (Go's
-  scavenger in its simplest form), at most once a second, from a free into the page heap and from the monitor's round: it
-  gives back the free pages that were free at the pass before too, from the highest down, until the committed free pages are
-  a tenth of those in use (Go's `retainExtraPercent`). A busy program keeps its free pages and faults none in again; an idle
-  one gives them back within two seconds, so an idle service holds no more than it did.
+  scavenger in its simplest form): it gives back the free pages that were free at the pass before too, from the highest down,
+  until the committed free pages are a tenth of those in use (Go's `retainExtraPercent`). The monitor's round decides when
+  one is due, at most once a second by the clock it reads for its round anyway; a program without the scheduler has no
+  monitor, and there a pass is due once 8 MB of pages have been freed since the last. No path of the page heap reads the
+  clock, so a free under its lock costs no system call. A busy program keeps its free pages and faults none in again; an
+  idle one gives them back within two seconds, so an idle service holds no more than it did.
 - **Counting allocations.** The runtime knows the heap boxes that are allocated and not freed in every executable, so the
   runtime is the same code whatever the build: each heap counts the slots it carves and the large boxes it holds, less those
   it frees, and the live boxes are the sum over the threads' heaps less the slots on their stacks and lists

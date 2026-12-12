@@ -13,13 +13,15 @@
 // pages of a run are zeroed, and only the bytes of them that the caller asks for, as Go's needzero spares memory fresh
 // from the system, and growslice clears only the tail that its copy does not write.
 //
-// The memory of free pages goes back to the system only by a release pass, Go's scavenger in its simplest sound form: at
-// most once a scavengePeriodNanos, from a free into the page heap and from the monitor's round, a pass gives back the free
-// pages that were free at the pass before as well, from the highest page down, until the committed free pages are no more
-// than retainDivisor-th of the pages in use, Go's retainExtraPercent. A program that keeps freeing and allocating keeps
-// its free pages and faults none in again; one that goes idle gives them back within two periods, down to a tenth of what
-// it holds; a program without the scheduler has no monitor, so its pass runs only at its frees. What a release costs, the
-// system's call, is paid under the lock, once a period at most.
+// The memory of free pages goes back to the system only by a release pass, Go's scavenger in its simplest sound form: a
+// pass gives back the free pages that were free at the pass before as well, from the highest page down, until the
+// committed free pages are no more than retainDivisor-th of the pages in use, Go's retainExtraPercent. The monitor's round
+// decides when one is due, at most once a scavengePeriodNanos by the clock it reads for its round anyway, as Go's sysmon
+// wakes the scavenger; a program without the scheduler has no monitor, so there a count of the pages freed since the last
+// pass decides it (scavengeFreedPages). No path of the page heap reads the clock: a free, under the lock that every
+// thread's slow path takes, pays a word's add at most. A program that keeps freeing and allocating keeps its free pages
+// and faults none in again; one that goes idle gives them back within two periods, down to a tenth of what it holds. What
+// a release costs, the system's call, is paid under the lock.
 //
 // What it leaves out of Go's: the spans, mcentral and the sweep, which serve a collector that this runtime has not; the
 // radix tree of summaries over the bitmaps (a search walks an arena's bitmap a word at a time, which a heap of a few arenas
@@ -46,9 +48,20 @@ let releasePages = 2 as Count
 // room to allocate from without faulting pages in.
 let retainDivisor = 10 as Count
 
-// scavengePeriodNanos is how often a release pass runs at most, and how long a free page stays free before one gives it
-// back.
+// scavengePeriodNanos is how often the monitor runs a release pass at most, and how long a free page stays free before
+// one gives it back.
 let scavengePeriodNanos = 1000000000 as Count
+
+// passUntimed is pagesScavengedAtOffset's word while no release pass has a time on the monitor's clock: from the page
+// heap's creation, and after a pass that the monitor did not run (scavengeNow), until the monitor's next round starts the
+// period at its own reading. The monitor's clock counts from the machine's boot, so no reading of it is 0.
+let passUntimed = 0 as Count
+
+// scavengeFreedPages is how many pages a process without the monitor frees between release passes: 1024 pages, 8 MB, an
+// eighth of an arena. A pass reads every arena's bitmaps and gives back by system calls, which that many frees pay for at
+// a few words a page; a program that goes on freeing holds no more than two such counts of free pages above the tenth a
+// pass keeps, as one that goes on through two periods does under the monitor.
+let scavengeFreedPages = 1024 as Count
 
 // The bitmaps of an arena, in this order after its header: a bit per page, the bit of a page's index in the word at its
 // index over pagesPerBitmapWord.
@@ -112,11 +125,10 @@ function pageAlloc(pages Count, count Count, zeroFrom Count, zeroTo Count) retur
 	return run
 end 'pageAlloc'
 
-// pageFree gives a run of count pages back to the page heap, free for the next run at once, and runs a release pass when
-// one is due.
+// pageFree gives a run of count pages back to the page heap, free for the next run at once, and in a process without the
+// monitor runs a release pass when its frees have made one due.
 function pageFree(pages Count, run Count, count Count)
 	spinLock(pages, offset: pagesLockOffset)
-	let now = pagesClock(pages)
 	let arena = arenaOf(pages, address: run)
 	let first = pageIndex(arena, address: run)
 	setBits(arena, bitmap: bitmapUsed, first: first, count: count, value: false)
@@ -126,7 +138,10 @@ function pageFree(pages Count, run Count, count Count)
 	if first < __Raw.loadWord(arena, offset: arenaHintOffset) 'lower'
 		__Raw.storeWord(arena, offset: arenaHintOffset, value: first)
 	end 'lower'
-	scavengeIfDue(pages, now: now)
+	if __Raw.loadWord(pages, offset: pagesMonitoredOffset) == unset 'unmonitored'
+		let freed = addWord(pages, offset: pagesFreedOffset, change: count)
+		if freed >= scavengeFreedPages then releasePass(pages, goal: retainGoal(pages), timedAt: passUntimed)
+	end 'unmonitored'
 	spinUnlock(pages, offset: pagesLockOffset)
 end 'pageFree'
 
@@ -146,40 +161,35 @@ function pageExtend(pages Count, run Count, count Count, more Count) returns boo
 	return true
 end 'pageExtend'
 
-// newPageHeap is the page heap of the process, its first arena, which holds the page heap's own words in its header. Its last
-// release pass is taken to be its creation, so the first periodic pass (scavengeIfDue, pagesTick) comes a period after the
-// process starts, as each later one comes a period after the one before. From a clock word of zero the first page free of a
-// process made an aged pass at once, which aged the run it had just freed, so a HeapStats.scavenge() soon after gave back
-// pages that were free at no pass the program saw.
-function newPageHeap() returns Count
-	let pages = newArena(0)
-	__Raw.storeWord(pages, offset: pagesScavengedAtOffset, value: pagesClock(pages))
-	return pages
-end 'newPageHeap'
-
-// pagesTick is the monitor's part of the page heap: a release pass when one is due, read first without the lock, since a
-// round that finds none due is the common one.
-function pagesTick(pages Count, now Count)
-	if __Raw.wrappingSub(now, right: __Raw.loadWord(pages, offset: pagesScavengedAtOffset)) < scavengePeriodNanos 'early'
-		return
-	end 'early'
+// pagesMonitored hands the page heap's release passes to the monitor, before its first round: from then on its rounds
+// decide them, and a free no longer counts toward one.
+function pagesMonitored(pages Count)
 	spinLock(pages, offset: pagesLockOffset)
-	scavengeIfDue(pages, now: now)
+	__Raw.storeWord(pages, offset: pagesMonitoredOffset, value: set)
+	spinUnlock(pages, offset: pagesLockOffset)
+end 'pagesMonitored'
+
+// pagesTick is the monitor's part of the page heap, at its clock's reading now: a release pass when the last was a period
+// ago, read first without the lock, since a round that finds none due is the common one. A last pass with no time on the
+// monitor's clock (passUntimed) starts the period at now, so the first pass comes a period after the monitor's first round,
+// and one after a HeapStats.scavenge() a period after it: a pass at once would age a run the program had only just freed,
+// and a HeapStats.scavenge() soon after would give back pages that were free at no pass the program saw.
+function pagesTick(pages Count, now Count)
+	let last = __Raw.loadWord(pages, offset: pagesScavengedAtOffset)
+	if last != passUntimed and __Raw.wrappingSub(now, right: last) < scavengePeriodNanos then return
+	spinLock(pages, offset: pagesLockOffset)
+	let timed = __Raw.loadWord(pages, offset: pagesScavengedAtOffset)
+	if timed == passUntimed 'start'
+		__Raw.storeWord(pages, offset: pagesScavengedAtOffset, value: now)
+	end 'start' else if __Raw.wrappingSub(now, right: timed) >= scavengePeriodNanos 'due'
+		releasePass(pages, goal: retainGoal(pages), timedAt: now)
+	end 'due'
 	spinUnlock(pages, offset: pagesLockOffset)
 end 'pagesTick'
 
-// pagesClock is the monotonic clock in nanoseconds, read under the lock with no allocation, since a free into the page
-// heap may come from the heap's own paths: on Linux through the timespec in the page heap's header.
-function pagesClock(pages Count) returns Count
-	#if os(Linux)
-		return clockNanosInto(__Raw.wrappingAdd(pages, right: pagesClockOffset))
-	#else
-		return monotonicNanos()
-	#endif
-end 'pagesClock'
-
 // newArena reserves an arena that has a free run of count pages after its header, arenaPages or a multiple of it, commits
-// its header and marks every other page free and released.
+// its header and marks every other page free and released. The words of its header start zero, so the first arena of a
+// page heap starts with no pass timed (passUntimed), no page freed and no monitor (unset).
 function newArena(count Count) returns Count
 	var total = arenaPages
 	while total < __Raw.wrappingAdd(count, right: headerPages(total)) 'size'
@@ -265,7 +275,7 @@ end 'takeRun'
 // the tenth of the pages in use that a release pass leaves. A program whose buffers outgrow the free runs then holds what
 // it uses, not that and every smaller run it outgrew.
 function releaseForGrowth(pages Count, grew Count)
-	let goal = __Raw.loadWord(pages, offset: pagesInUseOffset) / retainDivisor
+	let goal = retainGoal(pages)
 	let retained = __Raw.loadWord(pages, offset: pagesRetainedOffset)
 	if retained <= goal then return
 	var floor = goal as Count
@@ -273,32 +283,31 @@ function releaseForGrowth(pages Count, grew Count)
 	releaseDown(pages, goal: floor, aged: false)
 end 'releaseForGrowth'
 
-// scavengeIfDue runs a release pass when the last was a period ago, under the lock.
-function scavengeIfDue(pages Count, now Count)
-	if __Raw.wrappingSub(now, right: __Raw.loadWord(pages, offset: pagesScavengedAtOffset)) < scavengePeriodNanos 'early'
-		return
-	end 'early'
-	__Raw.storeWord(pages, offset: pagesScavengedAtOffset, value: now)
-	releaseDown(pages, goal: __Raw.loadWord(pages, offset: pagesInUseOffset) / retainDivisor, aged: true)
+// retainGoal is how many committed free pages a release pass leaves: a tenth of those in use.
+function retainGoal(pages Count) returns Count
+	return __Raw.loadWord(pages, offset: pagesInUseOffset) / retainDivisor
+end 'retainGoal'
+
+// releasePass is a release pass, under the lock: it gives back the committed free pages that were free at the last pass
+// too, down to goal, and starts the next pass's count of frees and of recent pages, the pass's time on the monitor's clock
+// being timedAt.
+function releasePass(pages Count, goal Count, timedAt Count)
+	__Raw.storeWord(pages, offset: pagesScavengedAtOffset, value: timedAt)
+	__Raw.storeWord(pages, offset: pagesFreedOffset, value: 0)
+	releaseDown(pages, goal: goal, aged: true)
 	var arena = pages
 	while arena != noArena 'arenas'
 		clearBitmap(arena, bitmap: bitmapRecent)
 		arena = __Raw.loadWord(arena, offset: arenaNextOffset)
 	end 'arenas'
-end 'scavengeIfDue'
+end 'releasePass'
 
 // scavengeNow runs a release pass at once, under the lock, that leaves no committed free page that was free at the last pass
 // too, and answers the bytes it gave back.
 function scavengeNow(pages Count) returns Count
 	spinLock(pages, offset: pagesLockOffset)
 	let before = __Raw.loadWord(pages, offset: pagesRetainedOffset)
-	__Raw.storeWord(pages, offset: pagesScavengedAtOffset, value: pagesClock(pages))
-	releaseDown(pages, goal: 0, aged: true)
-	var arena = pages
-	while arena != noArena 'arenas'
-		clearBitmap(arena, bitmap: bitmapRecent)
-		arena = __Raw.loadWord(arena, offset: arenaNextOffset)
-	end 'arenas'
+	releasePass(pages, goal: 0, timedAt: passUntimed)
 	let given = __Raw.wrappingSub(before, right: __Raw.loadWord(pages, offset: pagesRetainedOffset))
 	spinUnlock(pages, offset: pagesLockOffset)
 	return runBytes(given)
