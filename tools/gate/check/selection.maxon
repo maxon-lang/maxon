@@ -80,7 +80,8 @@ export function classify(path String) returns PathKind
 		return PathKind.noCase
 	end 'program'
 	if path == passedListPath then return PathKind.passedRows
-	if path.startsWith(specsPrefix) and path.endsWith(specExtension) and not path.sliceBytes(specsPrefix.byteLength(), endPos: path.byteLength()).contains("/") then return PathKind.specFile
+	let specName = try path.cutPrefix(specsPrefix) otherwise ""
+	if specName.endsWith(specExtension) and not specName.contains("/") then return PathKind.specFile
 	if path.startsWith(gateDirectory) then return PathKind.gateSource
 	return PathKind.noCase
 end 'classify'
@@ -92,20 +93,22 @@ end 'present'
 
 // projectOf is the project of tests/modules/ that a path below it belongs to.
 function projectOf(path String) returns String
-	return "{suites.corpusDirectory}{suites.corpusUnit(path.sliceBytes(suites.corpusDirectory.byteLength(), endPos: path.byteLength()))}"
+	let below = try path.cutPrefix(suites.corpusDirectory) otherwise panic("gate: {path} is no path of the corpus")
+	return "{suites.corpusDirectory}{suites.corpusUnit(below)}"
 end 'projectOf'
 
 // programCase is the file the corpus runs for a program's path: a fix case by its .fix file.
 function programCase(path String) returns String
-	if path.endsWith(fixedExtension) then return "{path.sliceBytes(0, endPos: try path.byteLength() - fixedExtension.byteLength() otherwise panic("gate: a path shorter than its extension"))}{fixExtension}"
-	return path.clone()
+	let stem = try path.cutSuffix(fixedExtension) otherwise return path.clone()
+	return "{stem}{fixExtension}"
 end 'programCase'
 
 // reachedModule is the module of the library, by its directory below stdlib/, of a changed .maxon file of it while that directory
 // is there, a deleted file's included; a file of the library's base, any other file of stdlib/ and any other path have none.
 export function reachedModule(path String) returns Option with String
-	if not path.startsWith(libraryDirectory) or not path.endsWith(programExtension) then return Option.none
-	var parts = path.sliceBytes(libraryDirectory.byteLength(), endPos: path.byteLength()).split("/")
+	if not path.endsWith(programExtension) then return Option.none
+	let below = try path.cutPrefix(libraryDirectory) otherwise return Option.none
+	var parts = below.split("/")
 	_ = try parts.pop() otherwise panic("gate: a path of stdlib/ with no name")
 	if parts.count() == 0 then return Option.none
 	let base = parts.get(0)
@@ -166,7 +169,7 @@ export type Selection
 			program then try self.addProgram(programCase(path))
 			benchmark then once(benchmarks, path: path)
 			testFile then once(testFiles, path: path)
-			specFile then once(specFiles, path: path.sliceBytes(specsPrefix.byteLength(), endPos: path.byteLength()))
+			specFile then once(specFiles, path: try path.cutPrefix(specsPrefix) otherwise panic("gate: a spec file starts with its directory"))
 			passedRows then specFiles.append(try changedRowFiles(passedBefore, after: passedAfter, selected: specFiles))
 			gateSource or
 			noCase then return
