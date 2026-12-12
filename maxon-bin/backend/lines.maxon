@@ -127,15 +127,18 @@ function describeUnit(mutates lines CodeLines, l LinkUnit, u CodeUnit)
 	var rebased = table.IntMap.new() as table.IntMap with Count
 	if u.debugTypes.count() > 0 then _ = lines.types.placeOf(u.debugTypes, at: u.debugTypes.voidAt, merged: merged)
 	let sectionCount = l.liveCode.count()
-	var siteAt = SiteIndexes.filled(u.siteCallees.count(), value: noSite)
+	var used = Array.filled(u.siteCallees.count(), value: false)
+	var usedSites = project.CountList.create(0)
 	for r in 0 upto u.lineOffsets.count() 'used'
 		let s = containing(l.sectionStarts, offset: u.lineOffsets.get(r))
-		if s < sectionCount and l.liveCode.get(s) then useSite(siteAt, u: u, field: ir.spanSite(u.lineOrigins, s: u.lineSpanAt(r)))
+		if s < sectionCount and l.liveCode.get(s) then markSitesUp(used, marked: usedSites, origins: u.lineOrigins, calls: u.siteCalls, field: ir.spanSite(u.lineOrigins, s: u.lineSpanAt(r)))
 	end 'used'
+	var siteAt = SiteIndexes.filled(u.siteCallees.count(), value: noSite)
 	// A site's call is in a site before it, so that site's place in the description is known when the call's origin is named.
 	var originAt = SiteIndexes.filled(u.lineOrigins.count(), value: noSite)
 	for t in 0 upto siteAt.count() 'sites'
-		if siteAt.get(t) != noSite 'kept'
+		let isUsed = try used.get(t) otherwise panic("used: index out of range")
+		if isUsed 'kept'
 			siteAt.set(t, value: try (lines.siteCallees.count()) as ir.Index otherwise panic("link: more inline sites than an index names"))
 			lines.siteCallees.push(u.siteCalleeAt(t).clone())
 			let call = globalSpan(lines, originAt: originAt, siteAt: siteAt, u: u, span: u.siteCallAt(t))
@@ -208,16 +211,19 @@ function keptWords(mutates lines CodeLines, mutates rebased table.IntMap with Co
 	return try at as mxdbg.MxdbgRecordFigure otherwise panic("backend: constant words past a figure")
 end 'keptWords'
 
-// useSite marks the unit's site that a site field names used, and the sites its call is in.
-function useSite(mutates siteAt SiteIndexes, u CodeUnit, field Count)
+// markSitesUp marks seen the inline site that a site field names and the sites its call is in, pushing each it marks to
+// marked, innermost first. It stops at a site already seen, since every site holding that one was marked with it.
+function markSitesUp(mutates seen Array with bool, mutates marked project.CountList, origins ir.SpanOrigins, calls ir.SpanList, field Count)
 	var at = field
 	while at != ir.ownBody 'up'
-		let t = at - 1
-		if (try siteAt.get(t) otherwise panic("siteAt: index out of range")) != noSite then return
-		try siteAt.set(t, value: 0) otherwise panic("siteAt: index out of range")
-		at = ir.spanSite(u.lineOrigins, s: u.siteCallAt(t))
+		let s = at - 1
+		let earlier = try seen.get(s) otherwise panic("seen: index out of range")
+		if earlier then return
+		try seen.set(s, value: true) otherwise panic("seen: index out of range")
+		marked.push(s)
+		at = ir.spanSite(origins, s: try calls.get(s) otherwise panic("backend: an inline site without its call"))
 	end 'up'
-end 'useSite'
+end 'markSitesUp'
 
 // globalSpan is a span of u as the description names it: by the description's origin that originAt gives for its origin
 // among u's, which is added the first time one names it, with the site the description made of the unit's (siteAt).

@@ -649,7 +649,7 @@ export type DebugSession uses H where H implements DebugHost
 		return match command 'which'
 			stepInto gives engine.walk(WalkMode.into)
 			stepOver gives engine.walk(WalkMode.over)
-			finish gives engine.finish()
+			finish gives engine.finish(frameAt.clone().unwrap() if frameAt.isSome() else 0)
 			runUntil(target) gives self.runUntil(target)
 			breakAt or
 			clearAt or
@@ -676,7 +676,7 @@ export type DebugSession uses H where H implements DebugHost
 	function runUntil(mutates self, target String) returns Option with DebugReply
 		if target == "" then return engine.walk(WalkMode.pastThisLine)
 		let resolved = self.resolvedTarget(target)
-		if resolved.action == "" then return engine.runUntil(resolved.offsets)
+		if resolved.action == "" then return engine.runUntil(resolved.offsets, hides: resolved.hidden)
 		let why = resolved.reason if resolved.action == refusedAction else resolved.action
 		return Option.some(DebugReply.failed("'{spelling(CommandName.runUntil)}' cannot run to '{target}': {why}"))
 	end 'runUntil'
@@ -708,7 +708,7 @@ export type DebugSession uses H where H implements DebugHost
 	// selectFrame selects the logical frame of a number for print and locals, refused past the walk's last.
 	function selectFrame(mutates self, number Count) returns DebugReply
 		let walk = self.focusWalk()
-		let frames = logicalWalk(engine.reader, textBase: engine.textBase, physical: walk.physical)
+		let frames = logicalWalk(engine.reader, textBase: engine.textBase, physical: walk.physical, hidden: walk.hidden)
 		if number >= frames.count() then return DebugReply.failed("'{spelling(CommandName.frame)} {number}' is refused: the backtrace has {frames.count()} frames, numbered from 0")
 		frameAt = Option.some(number)
 		return DebugReply.frameSelected(frames.get(number).frame.clone())
@@ -864,7 +864,7 @@ export type DebugSession uses H where H implements DebugHost
 		var armings = Array.create(0) as Array with Option with ArmedCondition
 		for i in 0 upto resolved.offsets.count() 'conditions'
 			let offset = resolved.offsets.get(i)
-			match consumes self.conditionAt(offset, condition: condition, owner: owner) 'arming'
+			match consumes self.conditionAt(offset, condition: condition, owner: owner, hidden: (try resolved.hidden.get(i) otherwise panic("debugger: an offset with no hidden count"))) 'arming'
 				armed(a) then armings.push(Option.some(a))
 				unconditional then armings.push(Option.none)
 				refused(action, reason) then return DebugReply.breakpoint(refusedAnswer(resolved, action: action, reason: reason, instruction: Option.none))
@@ -874,7 +874,7 @@ export type DebugSession uses H where H implements DebugHost
 		for i in 0 upto resolved.offsets.count() 'fresh'
 			let offset = resolved.offsets.get(i)
 			if engine.isBreakpointAt(offset, owner: owner) then continue 'fresh'
-			if not engine.armBreakpoint(offset, owner: owner, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone()) 'unwritable'
+			if not engine.armBreakpoint(offset, owner: owner, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone(), hides: (try resolved.hidden.get(i) otherwise panic("debugger: an offset with no hidden count"))) 'unwritable'
 				for at in planted 'planted'
 					engine.clearBreakpoint(at, owner: owner)
 				end 'planted'
@@ -884,7 +884,7 @@ export type DebugSession uses H where H implements DebugHost
 		end 'fresh'
 		for i in 0 upto resolved.offsets.count() 'standing'
 			let offset = resolved.offsets.get(i)
-			if not planted.contains(offset) and not engine.armBreakpoint(offset, owner: owner, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone()) then panic("debugger: a standing breakpoint's trap could not be armed again")
+			if not planted.contains(offset) and not engine.armBreakpoint(offset, owner: owner, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone(), hides: (try resolved.hidden.get(i) otherwise panic("debugger: an offset with no hidden count"))) then panic("debugger: a standing breakpoint's trap could not be armed again")
 		end 'standing'
 		resolved.action = setAction.clone()
 		return DebugReply.breakpoint(resolved)
@@ -892,19 +892,19 @@ export type DebugSession uses H where H implements DebugHost
 
 	// conditionAt is the condition an owner's breakpoint at an offset is armed under: none for no condition, and else the
 	// condition as the function there judges it, or why it is refused there.
-	function conditionAt(offset Count, condition Option with BreakCondition, owner BreakOwner) returns ConditionArming
+	function conditionAt(offset Count, condition Option with BreakCondition, owner BreakOwner, hidden Count) returns ConditionArming
 		return match condition 'condition'
 			none gives ConditionArming.unconditional
-			some(c) gives self.conditionArmedAt(offset, condition: c, owner: owner)
+			some(c) gives self.conditionArmedAt(offset, condition: c, owner: owner, hidden: hidden)
 		end 'condition'
 	end 'conditionAt'
 
 	// conditionArmedAt is a condition as an offset judges it: refused for a fault of its own first, and then where the owner's
 	// breakpoint stands there under another condition or none. Another owner's breakpoint there keeps its own condition.
-	function conditionArmedAt(offset Count, condition BreakCondition, owner BreakOwner) returns ConditionArming
+	function conditionArmedAt(offset Count, condition BreakCondition, owner BreakOwner, hidden Count) returns ConditionArming
 		let f = engine.reader.functionAt(offset)
 		if not f.isSome() then panic("debugger: a breakpoint's offset outside the code")
-		let arming = armCondition(engine.reader, f: f.unwrap(), offset: offset, condition: condition)
+		let arming = armCondition(engine.reader, f: f.unwrap(), offset: offset, condition: condition, hidden: hidden)
 		let differs = match engine.standingCondition(offset, owner: owner) 'standing'
 			absent gives false
 			unconditional gives true
@@ -987,7 +987,7 @@ function resolveTarget(reader mxdbg.MxdbgReader, sources SourceFiles, spelling S
 			answer.offsets.push(number)
 			return answer
 		end 'outside'
-		return answerAt(reader, offsets: oneOffset(number))
+		return answerAt(reader, offsets: oneOffset(number), hidden: oneOffset(0))
 	end 'offset'
 	let colon = lastColon(spelling)
 	if colon.isSome() 'fileLine'
@@ -1014,10 +1014,12 @@ function refusal(action String, spelling String) returns BreakAnswer
 	return answer
 end 'refusal'
 
-// answerAt is the answer for offsets of code: the function and the line of the first.
-function answerAt(reader mxdbg.MxdbgReader, consumes offsets project.CountList) returns BreakAnswer
-	let p = positionOf(reader, offset: try offsets.get(0) otherwise panic("offsets: index out of range"))
-	var answer = BreakAnswer.make("", functionName: innermostName(reader, offset: try offsets.get(0) otherwise panic("offsets: index out of range")), file: p.file, line: p.line, offsets: offsets)
+// answerAt is the answer for offsets of code, each with the inlined frames a stop there hides: the function and the line of the
+// first as that stop shows them.
+function answerAt(reader mxdbg.MxdbgReader, consumes offsets project.CountList, consumes hidden project.CountList) returns BreakAnswer
+	let shown = presentedAt(reader, offset: try offsets.get(0) otherwise panic("offsets: index out of range"), hidden: try hidden.get(0) otherwise panic("hidden: index out of range"))
+	var answer = BreakAnswer.make("", functionName: shown.name(reader), file: shown.position.file, line: shown.position.line, offsets: offsets)
+	answer.hidden = hidden
 	return answer
 end 'answerAt'
 
@@ -1041,15 +1043,19 @@ function lineTarget(reader mxdbg.MxdbgReader, sources SourceFiles, files project
 	end 'ambiguous'
 	if files.count() == 0 then return refusal("no-match", spelling: spelling)
 	var offsets = project.CountList.create(0)
+	var hidden = project.CountList.create(0)
 	for f in 0 upto reader.functionCount() 'functions'
 		let rows = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLineFirst, countField: mxdbg.MxdbgFuncLineCount)
 		let start = reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count
 		for r in rows.first upto rows.stop 'rows'
 			let flags = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags)
 			if reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count == line and files.contains(reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFileId) as Count) and (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 'entry'
-				var offset = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count
-				if offset == start then offset = bodyStart(reader, f: f)
-				if not offsets.contains(offset) then offsets.push(offset)
+				let at = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count
+				let offset = bodyStart(reader, f: f) if at == start else at
+				if not offsets.contains(offset) 'fresh'
+					offsets.push(offset)
+					hidden.push(rowHidden(reader, f: f, r: r) if offset == at else 0)
+				end 'fresh'
 			end 'entry'
 		end 'rows'
 	end 'functions'
@@ -1059,10 +1065,20 @@ function lineTarget(reader mxdbg.MxdbgReader, sources SourceFiles, files project
 		answer.line = line
 		return answer
 	end 'noCode'
-	var answer = answerAt(reader, offsets: offsets)
+	var answer = answerAt(reader, offsets: offsets, hidden: hidden)
 	answer.line = line
 	return answer
 end 'lineTarget'
+
+// rowHidden is how many inlined frames a stop at row r of function f's code hides as it shows that row: for a call-entry row,
+// itself and those after it at its offset, and none for any other row.
+function rowHidden(reader mxdbg.MxdbgReader, f Count, r Count) returns Count
+	let calls = rowsAt(reader, f: f, offset: reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count).calls.clone()
+	for k in 0 upto calls.count() 'calls'
+		if calls.get(k) == r then return k + 1
+	end 'calls'
+	return 0
+end 'rowHidden'
 
 function fileIndex(file Count) returns mxdbg.MxdbgIndex
 	return try file as mxdbg.MxdbgIndex otherwise panic("debugger: a file index past the sidecar's")
@@ -1114,7 +1130,10 @@ function functionTarget(reader mxdbg.MxdbgReader, spelling String) returns Break
 			answer.candidates = names
 			return answer
 		end 'ambiguous'
-		if names.count() == 1 then return answerAt(reader, offsets: offsets)
+		if names.count() == 1 'one'
+			let copies = offsets.count()
+			return answerAt(reader, offsets: offsets, hidden: Array.filled(copies, value: 0))
+		end 'one'
 	end 'passes'
 	return refusal("no-match", spelling: spelling)
 end 'functionTarget'

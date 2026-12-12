@@ -60,3 +60,69 @@ function expectFiles(files project.CountList, wanted String)
 	let named = spelled.joined(separator: " ")
 	if named != wanted then panic("a spelling names the files '{named}', not '{wanted}'")
 end 'expectFiles'
+
+// nestedCallSidecar is main over 32 bytes of code, line 8 at 0 and line 10 at 24, which inlines outer at line 9, whose body
+// inlines inner at line 2: both copies begin at 8, where the rows are outer's call, inner's call and inner's body (line 5),
+// and outer's body goes on at 16 (line 3).
+function nestedCallSidecar() returns mxdbg.MxdbgReader
+	var w = mxdbg.MxdbgWriter.create()
+	w.addFile("a.maxon")
+	addFramelessFunction(w, name: "main", displayName: "main", origin: mxdbg.MxdbgOrigin.authored, codeStart: 0, codeEnd: 32)
+	addCallSite(w, callee: "outer", line: 9, column: 2)
+	addCallSite(w, callee: "inner", parent: 0, line: 2, column: 4)
+	w.addInlineRange(8, codeEnd: 16, site: 1)
+	w.addInlineRange(16, codeEnd: 24, site: 0)
+	let entry = mxdbg.MxdbgLineFlagStatement or mxdbg.MxdbgLineFlagLineEntry
+	w.addLine(0, fileId: 0, line: 8, column: 2, flags: entry)
+	w.addLine(8, fileId: 0, line: 9, column: 2, flags: entry or mxdbg.MxdbgLineFlagCallEntry)
+	w.addLine(8, fileId: 0, line: 2, column: 4, flags: entry or mxdbg.MxdbgLineFlagCallEntry)
+	w.addLine(8, fileId: 0, line: 5, column: 2, flags: entry)
+	w.addLine(16, fileId: 0, line: 3, column: 2, flags: entry)
+	w.addLine(24, fileId: 0, line: 10, column: 2, flags: entry)
+	return readSidecar(w)
+end 'nestedCallSidecar'
+
+// addCallSite adds an inline site of callee whose call is at a line and column of the sidecar's first file.
+function addCallSite(mutates w mxdbg.MxdbgWriter, callee String, parent mxdbg.MxdbgIndex = mxdbg.MxdbgNoInlineSite, line mxdbg.MxdbgIndex, column mxdbg.MxdbgIndex, origin mxdbg.MxdbgOrigin = mxdbg.MxdbgOrigin.authored)
+	w.addInlineSite(callee, parent: parent, callFileId: 0, callLine: line, callColumn: column, origin: origin)
+end 'addCallSite'
+
+test 'the frames that begin at an offset are its call-entry rows, innermost first, and a stop there shows the one past those it hides'
+	let r = nestedCallSidecar()
+	let calls = rowsAt(r, f: 0, offset: 8).calls.clone()
+	if calls.count() != 2 or calls.get(0) != 2 or calls.get(1) != 1 then panic("the call-entry rows at 8 are not inner's then outer's")
+	if callEntriesAt(r, offset: 8) != 2 or callEntriesAt(r, offset: 12) != 0 or callEntriesAt(r, offset: 16) != 0 then panic("only offset 8 begins frames")
+	expectPresented(r, offset: 8, hidden: 0, line: 5, entry: true, depth: 2, name: "inner")
+	expectPresented(r, offset: 8, hidden: 1, line: 2, entry: true, depth: 1, name: "outer")
+	expectPresented(r, offset: 8, hidden: 2, line: 9, entry: true, depth: 0, name: "main")
+	expectPresented(r, offset: 12, hidden: 0, line: 5, entry: false, depth: 2, name: "inner")
+	expectPresented(r, offset: 16, hidden: 0, line: 3, entry: true, depth: 1, name: "outer")
+	expectPresented(r, offset: 24, hidden: 0, line: 10, entry: true, depth: 0, name: "main")
+end 'the frames that begin at an offset are its call-entry rows, innermost first, and a stop there shows the one past those it hides'
+
+function expectPresented(r mxdbg.MxdbgReader, offset Count, hidden Count, line Count, entry bool, depth Count, name String)
+	let shown = presentedAt(r, offset: offset, hidden: hidden)
+	let at = "at {offset} with {hidden} hidden"
+	if shown.position.line != line then panic("{at}: line {shown.position.line}, want {line}")
+	if shown.entry != entry then panic("{at}: line entry {shown.entry}, want {entry}")
+	if shown.depth != depth then panic("{at}: depth {shown.depth}, want {depth}")
+	if shown.name(r) != name then panic("{at}: frame {shown.name(r)}, want {name}")
+end 'expectPresented'
+
+test 'a backtrace leaves out the frames its stop hides and numbers the rest from 0'
+	let r = nestedCallSidecar()
+	var physical = PhysicalFrames.create(0)
+	physical.push(PhysicalFrame.make(4096 + 8, sp: 0, fp: 0, top: true))
+	expectWalk(logicalFrames(r, textBase: 4096, physical: physical, hidden: 0), wanted: "0 inner 5, 1 outer 2, 2 main 9")
+	expectWalk(logicalFrames(r, textBase: 4096, physical: physical, hidden: 1), wanted: "0 outer 2, 1 main 9")
+	expectWalk(logicalFrames(r, textBase: 4096, physical: physical, hidden: 2), wanted: "0 main 9")
+end 'a backtrace leaves out the frames its stop hides and numbers the rest from 0'
+
+function expectWalk(frames FrameList, wanted String)
+	var spelled = StringArray.create(0)
+	for frame in frames 'frames'
+		spelled.push("{frame.number} {frame.functionName} {frame.line}")
+	end 'frames'
+	let walked = spelled.joined(separator: ", ")
+	if walked != wanted then panic("the frames are '{walked}', not '{wanted}'")
+end 'expectWalk'

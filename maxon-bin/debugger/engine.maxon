@@ -27,13 +27,15 @@ export enum BreakOwner
 	editor
 end 'BreakOwner'
 
-// BreakHold is an owner's breakpoint on a trap, under its condition, none for none.
+// BreakHold is an owner's breakpoint on a trap, under its condition, none for none, and the inlined frames beginning there that a
+// stop at it hides.
 type BreakHold
 	var owner as BreakOwner
 	var condition as Option with ArmedCondition
+	var hidden as Count
 
-	static function make(owner BreakOwner, consumes condition Option with ArmedCondition) returns BreakHold
-		return BreakHold{owner: owner, condition: condition}
+	static function make(owner BreakOwner, consumes condition Option with ArmedCondition, hidden Count) returns BreakHold
+		return BreakHold{owner: owner, condition: condition, hidden: hidden}
 	end 'make'
 end 'BreakHold'
 
@@ -42,9 +44,10 @@ end 'BreakHold'
 export type FiredHold
 	export var owner as BreakOwner
 	export var unreadable as bool
+	export var hidden as Count
 
-	export static function make(owner BreakOwner, unreadable bool) returns FiredHold
-		return FiredHold{owner: owner, unreadable: unreadable}
+	export static function make(owner BreakOwner, unreadable bool, hidden Count) returns FiredHold
+		return FiredHold{owner: owner, unreadable: unreadable, hidden: hidden}
 	end 'make'
 end 'FiredHold'
 
@@ -97,13 +100,15 @@ type Trap
 	end 'holdOf'
 
 	// setHold sets an owner's breakpoint on the trap under a condition, which replaces the condition of the one it had.
-	function setHold(mutates self, owner BreakOwner, consumes condition Option with ArmedCondition)
+	function setHold(mutates self, owner BreakOwner, consumes condition Option with ArmedCondition, hidden Count)
 		let held = self.holdOf(owner)
 		if held.isSome() 'standing'
-			(try holds.get(held.unwrap()) otherwise panic("holds: index out of range")).condition = condition
+			let at = held.unwrap()
+			(try holds.get(at) otherwise panic("holds: index out of range")).condition = condition
+			(try holds.get(at) otherwise panic("holds: index out of range")).hidden = hidden
 			return
 		end 'standing'
-		holds.push(BreakHold.make(owner, condition: condition))
+		holds.push(BreakHold.make(owner, condition: condition, hidden: hidden))
 	end 'setHold'
 
 	// standing is what stands on the trap for an owner's breakpoint's condition.
@@ -177,14 +182,15 @@ end 'ReturnPoint'
 // finish's with the stopped frame's return point, and until's with the places it names and that return point.
 type RunTo
 	var targets as project.CountList
+	var hidden as project.CountList
 	var back as Option with ReturnPoint
 
-	static function make(consumes targets project.CountList, consumes back Option with ReturnPoint) returns RunTo
-		return RunTo{targets: targets, back: back}
+	static function make(consumes targets project.CountList, consumes hidden project.CountList, consumes back Option with ReturnPoint) returns RunTo
+		return RunTo{targets: targets, hidden: hidden, back: back}
 	end 'make'
 
 	static function free() returns RunTo
-		return RunTo.make(project.CountList.create(0), back: Option.none)
+		return RunTo.make(project.CountList.create(0), hidden: project.CountList.create(0), back: Option.none)
 	end 'free'
 end 'RunTo'
 
@@ -220,9 +226,10 @@ type Walk
 	var beforeSp as Count
 	var beforePc as Count
 	var phase as WalkPhase
+	var landed as Count
 
 	static function make(mode WalkMode, consumes start Position, startDepth Count, frameTop Count) returns Walk
-		return Walk{mode: mode, start: start, startDepth: startDepth, frameTop: frameTop, left: false, entering: false, callee: 0, beforeSp: 0, beforePc: 0, phase: WalkPhase.stepping}
+		return Walk{mode: mode, start: start, startDepth: startDepth, frameTop: frameTop, left: false, entering: false, callee: 0, beforeSp: 0, beforePc: 0, phase: WalkPhase.stepping, landed: 0}
 	end 'make'
 
 	function returnPoint() returns Option with ReturnPoint
@@ -233,16 +240,19 @@ type Walk
 	end 'returnPoint'
 end 'Walk'
 
-// Motion is how the program moves from one stop to the next.
+// Motion is how the program moves from one stop to the next: a run, a walk, or a step into an inlined frame its stop hid, which
+// shows that frame, leaving `hidden` frames hidden, without moving the program.
 union Motion
 	run(to RunTo)
 	walk(w Walk)
+	expose(hidden Count)
 
 	// waitingFor is what a front end that stops waiting on the motion says it waited for.
 	function waitingFor() returns String
 		return match self 'which'
 			run gives "a stop"
-			walk gives "a step"
+			walk or
+			expose gives "a step"
 		end 'which'
 	end 'waitingFor'
 
@@ -250,7 +260,8 @@ union Motion
 	function targets() returns project.CountList
 		return match self 'which'
 			run(to) gives to.targets.clone()
-			walk gives project.CountList.create(0)
+			walk or
+			expose gives project.CountList.create(0)
 		end 'which'
 	end 'targets'
 
@@ -258,6 +269,7 @@ union Motion
 		return match self 'which'
 			run(to) gives to.back.clone()
 			walk(w) gives w.returnPoint()
+			expose gives Option.none
 		end 'which'
 	end 'returnPoint'
 end 'Motion'
@@ -313,13 +325,15 @@ export type DebugEngine uses H where H implements DebugHost
 	var lifted as project.CountList
 	// fired are the breakpoints that stopped the program at its last stop, none at a stop of another reason.
 	var fired as FiredHolds
+	// hidden is how many of the inlined frames that begin where the stopped thread stands its stop hides (symbols.presentedAt).
+	export var hidden as Count
 	// holdsPlaced is whether a green thread was held since the holds were last lifted.
 	export var holdsPlaced as bool
 
 	export static function make(consumes host H, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count) returns Self
 		let base = plus(host.imageBase(), by: textRva)
 		let sources = SourceFiles.of(reader)
-		return Self{host: host, reader: reader, sources: sources, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Option.none, inFlight: Option.none, breakInThreads: Option.none, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false}
+		return Self{host: host, reader: reader, sources: sources, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Option.none, inFlight: Option.none, breakInThreads: Option.none, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false, hidden: 0}
 	end 'make'
 
 	// waitLoader takes the loader's breakpoint, before any of the program's code runs, where the session parks it.
@@ -447,10 +461,10 @@ export type DebugEngine uses H where H implements DebugHost
 
 	// armBreakpoint sets an owner's breakpoint at an offset under a condition, none for none, which replaces the condition of
 	// the one it has there, and gives whether the trap could be written.
-	export function armBreakpoint(mutates self, offset Count, owner BreakOwner, consumes condition Option with ArmedCondition) returns bool
+	export function armBreakpoint(mutates self, offset Count, owner BreakOwner, consumes condition Option with ArmedCondition, hides Count) returns bool
 		let i = self.trapFor(offset)
 		if not i.isSome() then return false
-		(try traps.get(i.unwrap()) otherwise panic("traps: index out of range")).setHold(owner, condition: condition)
+		(try traps.get(i.unwrap()) otherwise panic("traps: index out of range")).setHold(owner, condition: condition, hidden: hides)
 		return true
 	end 'armBreakpoint'
 
@@ -476,7 +490,7 @@ export type DebugEngine uses H where H implements DebugHost
 		if not held.isSome() then return stopping
 		for hold in (try traps.get(held.unwrap()) otherwise panic("traps: index out of range")).holds 'holds'
 			let verdict = self.holdVerdict(hold, t: t)
-			if verdict != ConditionVerdict.fails then stopping.push(FiredHold.make(hold.owner, unreadable: verdict == ConditionVerdict.unreadable))
+			if verdict != ConditionVerdict.fails then stopping.push(FiredHold.make(hold.owner, unreadable: verdict == ConditionVerdict.unreadable, hidden: hold.hidden))
 		end 'holds'
 		return stopping
 	end 'firedAt'
@@ -663,6 +677,11 @@ export type DebugEngine uses H where H implements DebugHost
 	// fails nothing.
 	export function advance(mutates self, boundMs Count) returns Progress
 		if not pending.isSome() then panic("debugger: an advance with no motion pending")
+		let exposed = self.exposing()
+		if exposed.isSome() 'expose'
+			pending = Option.none
+			return Progress.settled(self.stopAt(thread, why: StopReason.step, fault: 0, landed: exposed.unwrap()))
+		end 'expose'
 		let started = Clock.nowMs()
 		while true 'slices'
 			self.releaseFault()
@@ -688,6 +707,19 @@ export type DebugEngine uses H where H implements DebugHost
 		return Option.none
 	end 'heard'
 
+	// exposing is the frames a pending step into a hidden frame leaves hidden, none for any other motion: it settles at its first
+	// advance, the program never run.
+	function exposing() returns Option with Count
+		return match pending 'pending'
+			some(p) gives match p.motion 'motion'
+				expose(left) gives Option.some(left)
+				run or
+				walk gives Option.none
+			end 'motion'
+			none gives Option.none
+		end 'pending'
+	end 'exposing'
+
 	function takePending(mutates self) returns PendingMotion
 		return match consumes exchange(self.pending, value: Option.none as Option with PendingMotion) 'pending'
 			some(p) gives p
@@ -705,6 +737,7 @@ export type DebugEngine uses H where H implements DebugHost
 				let paused = match m 'motion'
 					run gives outcome.clone()
 					walk gives self.walkPause()
+					expose gives panic("debugger: a step into a hidden inlined frame met an event of the program, which it never runs")
 				end 'motion'
 				return Turn.settled(m, outcome: paused)
 			end 'paused'
@@ -713,11 +746,13 @@ export type DebugEngine uses H where H implements DebugHost
 			return match consumes m 'motion'
 				run(to) gives self.runStepped(to, pausing: pausing, outcome: outcome)
 				walk(w) gives self.walkStepped(w, pausing: pausing, outcome: outcome)
+				expose gives panic("debugger: a step into a hidden inlined frame met an event of the program, which it never runs")
 			end 'motion'
 		end 'step'
 		return match consumes m 'motion'
 			run(to) gives self.runOn(to, pausing: pausing, outcome: outcome)
 			walk(w) gives self.walkOver(w, pausing: pausing, outcome: outcome)
+			expose gives panic("debugger: a step into a hidden inlined frame met an event of the program, which it never runs")
 		end 'motion'
 	end 'turned'
 
@@ -741,8 +776,21 @@ export type DebugEngine uses H where H implements DebugHost
 	// settledBy ends a motion at an outcome: its own traps are lifted, and the outcome is where the program now stands.
 	function settledBy(mutates self, consumes motion Motion, outcome Outcome) returns DebugReply
 		self.liftTrapsOf(motion)
-		return self.settle(outcome)
+		return self.settle(outcome, landed: self.landedHidden(motion, outcome: outcome))
 	end 'settledBy'
+
+	// landedHidden is how many inlined frames an arrival of a motion hides where it lands: a walk's as it ended, a place `until`
+	// runs to as its target was resolved, and every frame that begins at the return a run waits for, which is another frame's.
+	function landedHidden(motion Motion, outcome Outcome) returns Count
+		let st = outcomeThread(outcome)
+		if kindOf(outcome) != OutcomeKind.arrived then return 0
+		let offset = minus(self.programCounter(st), by: textBase)
+		return match motion 'motion'
+			walk(w) gives w.landed
+			run(to) gives runLanding(reader, to: to, offset: offset)
+			expose gives panic("debugger: a step into a hidden inlined frame met an event of the program, which it never runs")
+		end 'motion'
+	end 'landedHidden'
 
 	function liftTrapsOf(mutates self, motion Motion)
 		self.liftRunTargets(motion.targets())
@@ -822,10 +870,10 @@ export type DebugEngine uses H where H implements DebugHost
 	end 'stackPointerOf'
 
 	// settle records how an outcome left the program: stopped at a thread, or ended.
-	function settle(mutates self, outcome Outcome) returns DebugReply
+	function settle(mutates self, outcome Outcome, landed Count) returns DebugReply
 		return match outcome 'which'
-			stopped(st, why, fault, address) gives self.stopAt(st, why: why, fault: fault)
-			arrived(st) gives self.stopAt(st, why: StopReason.step, fault: 0)
+			stopped(st, why, fault, address) gives self.stopAt(st, why: why, fault: fault, landed: 0)
+			arrived(st) gives self.stopAt(st, why: StopReason.step, fault: 0, landed: landed)
 			brokeIn(st) gives self.pausedStop(st)
 			passed(st) gives panic("debugger: a run settled on a stop it passes")
 			exited(code) gives self.ended(code)
@@ -845,7 +893,7 @@ export type DebugEngine uses H where H implements DebugHost
 				break 'threads'
 			end 'program'
 		end 'threads'
-		return self.stopAt(chosen, why: StopReason.pause, fault: 0)
+		return self.stopAt(chosen, why: StopReason.pause, fault: 0, landed: 0)
 	end 'pausedStop'
 
 	// standsInProgram is whether a thread's frames hold a function of the program's own code.
@@ -860,13 +908,23 @@ export type DebugEngine uses H where H implements DebugHost
 		return false
 	end 'holdsProgramFrame'
 
-	function stopAt(mutates self, st Count, why StopReason, fault Count) returns DebugReply
+	// stopAt records a stop of a thread for a reason: a breakpoint's hides the fewest inlined frames any breakpoint that fired
+	// there hides, a step's those it landed with, and a pause's and a fault's none.
+	function stopAt(mutates self, st Count, why StopReason, fault Count, landed Count) returns DebugReply
 		thread = st
 		state = ProgramState.stopped
 		reason = Option.some(why)
 		faultCode = fault
 		passFault = why == StopReason.fault
 		fired = self.firedAt(self.trapAt(minus(self.programCounter(st), by: textBase)), t: st) if why == StopReason.breakpoint else FiredHolds.create(0)
+		hidden = 0
+		if why == StopReason.step then hidden = landed
+		if fired.count() > 0 'fired'
+			hidden = fired.get(0).hidden
+			for hold in fired 'holds'
+				if hold.hidden < hidden then hidden = hold.hidden
+			end 'holds'
+		end 'fired'
 		return DebugReply.stopped(self.stopReport())
 	end 'stopAt'
 
@@ -910,6 +968,7 @@ export type DebugEngine uses H where H implements DebugHost
 	// pause breaks into the running program, maxon's pause, and asks the pending motion to settle at the pause. A run's first
 	// stop answers it: the break-in's, or another that beat it, after which the break-in's trap is passed by the run it comes in.
 	export function pause(mutates self) returns Option with DebugReply
+		if self.exposing().isSome() then return Option.none
 		if not host.breakIn() then return Option.some(DebugReply.failed("the program cannot be interrupted: the system refused to break into it"))
 		breakInThreads = Option.some(host.threadList())
 		var p = self.takePending()
@@ -985,16 +1044,17 @@ export type DebugEngine uses H where H implements DebugHost
 		return threadFrames(self, thread: thread)
 	end 'stoppedFrames'
 
-	// hasProgramCaller is whether the stopped frame was called by the program's own code, so that its return is a place in it.
-	function hasProgramCaller(frames PhysicalFrames) returns bool
-		return frames.count() >= 2 and isAuthored(reader, f: self.functionOf(frames.get(1)))
+	// hasProgramCaller is whether physical frame p was called by the program's own code, so that its return is a place in it.
+	function hasProgramCaller(frames PhysicalFrames, p Count) returns bool
+		let caller = table.successor(p)
+		return frames.count() > caller and isAuthored(reader, f: self.functionOf(frames.get(caller)))
 	end 'hasProgramCaller'
 
-	// callerReturn is where the stopped frame returns to in the program's own code, none where the program did not call it or
+	// callerReturn is where physical frame p returns to in the program's own code, none where the program did not call it or
 	// its return cannot be found.
-	function callerReturn(frames PhysicalFrames) returns Option with Return
-		if not self.hasProgramCaller(frames) then return Option.none
-		return returnOf(self, frame: try frames.get(0) otherwise panic("debugger: a frame with a caller is no frame"))
+	function callerReturn(frames PhysicalFrames, p Count) returns Option with Return
+		if not self.hasProgramCaller(frames, p: p) then return Option.none
+		return returnOf(self, frame: try frames.get(p) otherwise panic("debugger: a frame with a caller is no frame"))
 	end 'callerReturn'
 
 	// returnPointOf is a frame's return as the return point a run waits for.
@@ -1002,39 +1062,64 @@ export type DebugEngine uses H where H implements DebugHost
 		return ReturnPoint.make(minus(r.address, by: textBase), sp: r.sp)
 	end 'returnPointOf'
 
-	// stoppedInInlinedBody is whether the stopped thread stands in a body inlined into its physical frame, whose finish is a walk
-	// out of that body: the frame has no return of its own.
-	function stoppedInInlinedBody() returns bool
-		return match consumes self.context() 'read'
-			some(c) gives siteDepth(reader, offset: minus(contextProgramCounter(c), by: textBase)) > 0
-			none gives false
-		end 'read'
-	end 'stoppedInInlinedBody'
-
-	// finish begins the run of the stopped frame to its return, maxon's finish.
-	export function finish(mutates self) returns Option with DebugReply
-		if self.stoppedInInlinedBody() then return self.walk(WalkMode.out)
-		let frames = self.stoppedFrames()
-		if not self.hasProgramCaller(frames) then return Option.some(DebugReply.failed("'finish' needs a caller frame, and the stop is in the outermost frame"))
-		let back = self.callerReturn(frames)
-		if not back.isSome() then return Option.some(DebugReply.failed("the stopped frame's return cannot be found"))
-		return self.runTo(RunTo.make(project.CountList.create(0), back: Option.some(self.returnPointOf(back.unwrap()))))
+	// finish begins the run of a logical frame of the stop's backtrace to its end, maxon's finish of the frame `frame` selected,
+	// as gdb's: a function's own body runs to its physical frame's return, and a body inlined into a physical frame, which has
+	// no return of its own, is walked out of, from where the stop stands in the stopped frame and else from the return into it.
+	export function finish(mutates self, frame Count) returns Option with DebugReply
+		let physical = self.stoppedFrames()
+		if physical.count() == 0 then return Option.some(DebugReply.failed("the stopped thread's registers cannot be read"))
+		let frames = logicalWalk(reader, textBase: textBase, physical: physical, hidden: hidden)
+		if frame >= frames.count() then panic("debugger: finish of frame {frame} of a backtrace of {frames.count()}")
+		let p = frames.get(frame).physical
+		var depth = 0 as Count
+		for f in table.successor(frame) upto frames.count() 'within'
+			if frames.get(f).physical == p then depth = table.successor(depth)
+		end 'within'
+		if depth > 0 and p == 0 then return self.walk(WalkMode.out, framesOut: frame)
+		if depth > 0 then return self.walkOutOf(physical, p: p, depth: depth)
+		if not self.hasProgramCaller(physical, p: p) then return Option.some(DebugReply.failed("'finish' needs a caller frame, and frame {frame} is in the outermost one"))
+		let back = self.callerReturn(physical, p: p)
+		if not back.isSome() then return Option.some(DebugReply.failed("the return of frame {frame} cannot be found"))
+		return self.runTo(RunTo.make(project.CountList.create(0), hidden: project.CountList.create(0), back: Option.some(self.returnPointOf(back.unwrap()))))
 	end 'finish'
+
+	// walkOutOf begins the finish of a body inlined at a depth into physical frame p, an outer one: a walk out of that body that
+	// first runs at full speed to the return into p of the frame p called.
+	function walkOutOf(mutates self, physical PhysicalFrames, p Count, depth Count) returns Option with DebugReply
+		let into = returnOf(self, frame: try physical.get(table.predecessor(p)) otherwise panic("debugger: an outer frame with no frame inside it"))
+		if not into.isSome() then return Option.some(DebugReply.failed("the return into the frame to finish cannot be found"))
+		let back = self.returnPointOf(into.unwrap())
+		if not self.plant(back.offset, purpose: TrapPurpose.returnPoint) then return Option.some(DebugReply.failed("the code at {hexWord(back.offset)} cannot be written, so the frame to finish cannot be run to"))
+		let outer = try physical.get(p) otherwise panic("debugger: an outer frame past the walk")
+		let start = presentedAt(reader, offset: lookupOffset(outer, textBase: textBase), hidden: 0)
+		var w = Walk.make(WalkMode.out, start: start.position.clone(), startDepth: depth, frameTop: self.frameTopOf(outer))
+		w.phase = WalkPhase.over(back.clone())
+		self.stepOffFrom(thread)
+		return self.began(Motion.walk(w))
+	end 'walkOutOf'
+
+	// frameTopOf is the stack pointer above a physical frame, where its return leaves it, 0 where that return cannot be found.
+	function frameTopOf(frame PhysicalFrame) returns Count
+		return match consumes returnOf(self, frame: frame) 'back'
+			some(r) gives r.sp
+			none gives 0
+		end 'back'
+	end 'frameTopOf'
 
 	// runUntil begins the run of the program until a thread reaches one of the offsets, or the stopped frame returns to the
 	// program's code, maxon's until with a target (gdb's advance); the places it runs to are lifted however the run ends.
-	export function runUntil(mutates self, offsets project.CountList) returns Option with DebugReply
+	export function runUntil(mutates self, offsets project.CountList, hides project.CountList) returns Option with DebugReply
 		for i in 0 upto offsets.count() 'plant'
 			if not self.plant(offsets.get(i), purpose: TrapPurpose.runTarget) 'unwritable'
 				self.liftRunTargets(offsets)
 				return Option.some(DebugReply.failed("the code at {hexWord(offsets.get(i))} cannot be written, so 'until' cannot run to it"))
 			end 'unwritable'
 		end 'plant'
-		let back = match consumes self.callerReturn(self.stoppedFrames()) 'back'
+		let back = match consumes self.callerReturn(self.stoppedFrames(), p: 0) 'back'
 			some(r) gives Option.some(self.returnPointOf(r))
 			none gives Option.none as Option with ReturnPoint
 		end 'back'
-		return self.runTo(RunTo.make(offsets.clone(), back: back))
+		return self.runTo(RunTo.make(offsets.clone(), hidden: hides.clone(), back: back))
 	end 'runUntil'
 
 	function liftRunTargets(mutates self, offsets project.CountList)
@@ -1054,20 +1139,26 @@ export type DebugEngine uses H where H implements DebugHost
 	// with no target (over every call, to a later line): one instruction at a time, a call that is run over run to its return at
 	// full speed, until control enters a line of the frame it started in that ends the walk (walkEnds), enters a function it
 	// steps into past its prologue, or returns from that frame.
-	export function walk(mutates self, mode WalkMode) returns Option with DebugReply
+	// A step where the stop hides inlined frames shows the innermost of them instead, the program not run, unless that is a copy of
+	// the runtime's, which it runs over as next does. Every walk starts at the line and the depth of inlining the stop shows, but
+	// finish's of an inlined frame the stop does not show, framesOut frames out from the one it shows.
+	export function walk(mutates self, mode WalkMode, framesOut Count = 0) returns Option with DebugReply
 		let startContext = match consumes self.context() 'read'
 			some(c) gives c
 			none gives ByteArray.create(0)
 		end 'read'
 		if startContext.count() == 0 then return Option.some(DebugReply.failed("the stopped thread's registers cannot be read"))
 		let startOffset = minus(contextProgramCounter(startContext), by: textBase)
+		var walkMode = mode
+		if mode == WalkMode.into and hidden > 0 'hidden'
+			let exposed = outerSite(reader, offset: startOffset, out: hidden - 1).unwrap()
+			if not isRuntimeSite(reader, site: exposed) then return self.began(Motion.expose(hidden - 1))
+			walkMode = WalkMode.over
+		end 'hidden'
+		let start = presentedAt(reader, offset: startOffset, hidden: hidden)
 		let frames = physicalFrames(self, seed: contextSeed(startContext))
-		var frameTop = 0 as Count
-		if frames.count() > 0 'framed'
-			let back = returnOf(self, frame: frames.get(0))
-			if back.isSome() then frameTop = back.unwrap().sp
-		end 'framed'
-		let w = Walk.make(mode, start: positionOf(reader, offset: startOffset), startDepth: siteDepth(reader, offset: startOffset), frameTop: frameTop)
+		let frameTop = self.frameTopOf(frames.get(0)) if frames.count() > 0 else 0
+		let w = Walk.make(walkMode, start: start.position.clone(), startDepth: minus(start.depth, by: framesOut), frameTop: frameTop)
 		return match consumes self.nextInstruction(w, sp: self.stackPointerOf(thread)) 'first'
 			goOn(motion) gives self.began(motion)
 			settled gives panic("debugger: a walk settled before its first instruction")
@@ -1149,21 +1240,35 @@ export type DebugEngine uses H where H implements DebugHost
 		let offset = minus(self.programCounter(thread), by: textBase)
 		if w.entering 'entering'
 			let inBody = offset >= bodyStart(reader, f: w.callee) and offset < reader.word(reader.funcs, i: w.callee, field: mxdbg.MxdbgFuncCodeEnd) as Count
-			if inBody then return Turn.settled(Motion.walk(w), outcome: Outcome.arrived(thread))
+			if inBody then return self.landedIn(w, hides: callEntriesAt(reader, offset: offset))
 			return self.nextInstruction(w, sp: sp)
 		end 'entering'
 		if w.frameTop != 0 and sp >= w.frameTop 'returned'
 			let landing = reader.functionAt(offset)
-			if landing.isSome() and isAuthored(reader, f: landing.unwrap()) then return Turn.settled(Motion.walk(w), outcome: Outcome.arrived(thread))
+			if landing.isSome() and isAuthored(reader, f: landing.unwrap()) then return self.landedIn(w, hides: callEntriesAt(reader, offset: offset))
 			self.stepOffFrom(thread)
 			return Turn.goOn(Motion.run(RunTo.free()))
 		end 'returned'
-		let here = positionOf(reader, offset: offset)
-		if here.line != w.start.line or here.file != w.start.file then w.left = true
-		let ends = walkEnds(w.mode, here: here, start: w.start, left: w.left, entry: isLineEntry(reader, offset: offset), depth: siteDepth(reader, offset: offset), startDepth: w.startDepth)
-		if ends then return Turn.settled(Motion.walk(w), outcome: Outcome.arrived(thread))
+		let depth = siteDepth(reader, offset: offset)
+		let entries = callEntriesAt(reader, offset: offset)
+		var shownHidden = 0 as Count
+		if depth > w.startDepth 'deeper'
+			shownHidden = depth - w.startDepth
+			if shownHidden > entries then shownHidden = entries
+		end 'deeper'
+		let here = presentedAt(reader, offset: offset, hidden: shownHidden)
+		if here.depth <= w.startDepth and (here.position.line != w.start.line or here.position.file != w.start.file) then w.left = true
+		let ends = walkEnds(w.mode, here: here.position, start: w.start, left: w.left, entry: here.entry, depth: here.depth, startDepth: w.startDepth)
+		if ends then return self.landedIn(w, hides: shownHidden)
 		return self.nextInstruction(w, sp: sp)
 	end 'walkedTo'
+
+	// landedIn settles a walk where its thread stands, its stop hiding that many of the inlined frames that begin there.
+	function landedIn(mutates self, consumes walk Walk, hides Count) returns Turn
+		var w = walk
+		w.landed = hides
+		return Turn.settled(Motion.walk(w), outcome: Outcome.arrived(thread))
+	end 'landedIn'
 
 	// calledFrom is whether the word at the top of the stack is a return address just past the instruction at before: the
 	// instruction pushed it, so it was a call.
@@ -1182,13 +1287,14 @@ export type DebugEngine uses H where H implements DebugHost
 		end 'read'
 		let pc = contextProgramCounter(context) if context.count() > 0 else 0
 		let offset = minus(pc, by: textBase)
-		let p = positionOf(reader, offset: offset)
+		let shown = presentedAt(reader, offset: offset, hidden: hidden)
+		let p = shown.position.clone()
 		let physical = physicalFrames(self, seed: contextSeed(context)) if context.count() > 0 else PhysicalFrames.create(0)
 		let why = match reason 'reason'
 			some(r) gives r
 			none gives panic("debugger: a stop report before the program's first stop")
 		end 'reason'
-		var report = StopReport.make(why, fault: host.faultText(faultCode) if why == StopReason.fault else "", functionName: innermostName(reader, offset: offset), file: p.file, line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(sources, file: p.file, line: p.line), frames: logicalFrames(reader, textBase: textBase, physical: physical))
+		var report = StopReport.make(why, fault: host.faultText(faultCode) if why == StopReason.fault else "", functionName: shown.name(reader), file: p.file, line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(sources, file: p.file, line: p.line), frames: logicalFrames(reader, textBase: textBase, physical: physical, hidden: hidden))
 		report.outsideProgram = why == StopReason.pause and not self.holdsProgramFrame(physical)
 		report.fired = fired.clone()
 		report.green = greenOfThread(self, thread: thread)
@@ -1227,6 +1333,15 @@ export type DebugEngine uses H where H implements DebugHost
 		host.abandon()
 	end 'terminate'
 end 'DebugEngine'
+
+// runLanding is how many inlined frames a run's arrival at an offset hides: at a place it runs to, as `until` resolved it, and
+// else, at the return it waits for, every one that begins there.
+function runLanding(reader mxdbg.MxdbgReader, to RunTo, offset Count) returns Count
+	for i in 0 upto to.targets.count() 'targets'
+		if to.targets.get(i) == offset then return try to.hidden.get(i) otherwise panic("debugger: a run target with no hidden count")
+	end 'targets'
+	return callEntriesAt(reader, offset: offset)
+end 'runLanding'
 
 // walkEnds is whether a line entry a walk reaches ends it: step's and next's once control left the line the walk started on,
 // next's only at the depth of inlining it started at or out of it, and until's only on a later line of the file it started

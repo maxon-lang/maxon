@@ -2440,11 +2440,14 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   words of a record held in place, one byte for a packed byte or small enum). A local is `indirect` when `ir.holding` says a
   variable of its type holds an address, and `byRef` (minimaxon's flag) when it is a parameter taken by `mutates` or `sets`,
   whose location holds the address of the caller's place that holds the value.
-- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`): a 160-byte header (the target, the build id, the root,
-  the image base, the compiler), the files (the runtime's as `runtime/<file>`, the library's by its module's path, the
-  program's relative to its root), the functions with their code ranges, frames, windows of rows and of locals and origin
-  (`authored`, `library`, `runtime`, `synthesized`), the line table (20-byte rows with the `statement` and `line-entry`
-  flags), the types and their fields, the locals (a register by its number in the target's register file, a slot by its
+- **The sidecar** has maxon's layout (`maxon-bin/mxdbg/format.maxon`), format version 13: a 160-byte header (the target, the
+  build id, the root, the image base, the compiler), the files (the runtime's as `runtime/<file>`, the library's by its
+  module's path, the program's relative to its root), the functions with their code ranges, frames, windows of rows and of
+  locals and origin (`authored`, `library`, `runtime`, `synthesized`), the line table (20-byte rows with the `statement`,
+  `line-entry` and `call-entry` flags: where an inline site's copy begins, before the row of the body there, each site that
+  begins at that offset has a `call-entry` row at the place of its call, outermost first, one in no file and on line 0 for a
+  call with no place, and the writer holds each to the start of an inline range; `--dump-info` tags them `call-entry`), the
+  types and their fields, the locals (a register by its number in the target's register file, a slot by its
   displacement from the frame pointer, `indirect` for the address of a box, a constant by its value or, with the flag
   `constantWords` (8, minimaxon's), by its first constant word, a folded aggregate by its first constant word), the inline
   sites and the disjoint code ranges under each, the constant words (4 bytes each, a value's bytes as its box or its word
@@ -2554,8 +2557,19 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
     `run` (`r`) and `continue` (`c`) run to the next stop; `step` (`s`) and `next` (`n`) walk a line one instruction at a
     time, every other thread held, until control enters another line of the frame, `step` also stopping past the prologue
     of a function of the program's it calls and `next` running every call to its return; a step that returns from its
-    frame stops where it lands in the program's code, or runs on when it lands in the runtime's. `finish` runs the frame to its return, and from an inlined body, which has no return of its own, walks until control
-    leaves the body. `until` (`u`) with no target walks as `next` does, but only a later line of the file it started in, at the
+    frame stops where it lands in the program's code, or runs on when it lands in the runtime's. `finish` finishes the frame `frame` selected (frame 0 with none selected), as gdb's does: a function's own body runs to
+    its physical frame's return (the return point with its stack pointer), refused in the outermost frame; an inlined body,
+    which has no return of its own, is walked out of from the depth it is inlined at, until control leaves the body, the walk
+    beginning, for a body inlined into an outer physical frame, in the phase that runs a call over, at the return into that
+    frame. A motion clears the selection, and DAP's `stepOut`, which names a thread, selects frame 0 before its `finish`. A stop where inlined copies begin may hide their frames: it carries how many it hides (`hidden`), and
+    shows the call line, in the frame of the caller, of the innermost copy it does not hide; the backtrace, `frame` numbering,
+    `locals`, `print`, a condition's scope and a walk's start all go by the frames it shows. A breakpoint on a line hides the
+    copies that its row's call begins (the fewest of those that fired), a function breakpoint, a pause and a fault none, and a
+    walk that lands in its own frame hides the copies deeper than its start, one that lands in another frame every copy that
+    begins there. `step` where frames are hidden shows the innermost of them without running the program, a stop of reason
+    `step` (gdb's way into an inlined call), or, where that copy is the runtime's, runs over it as `next`; `next` and `until`
+    walk from the depth the stop shows, so they run over a whole inlined call, and a walk out of an inlined body (`finish`)
+    ends when the depth shown falls below its start. `until` (`u`) with no target walks as `next` does, but only a later line of the file it started in, at the
     inline depth it started at or out of it, ends the walk, so a loop's jump back to its head runs on (gdb's `until`). With a
     target, named as `break` names one, it runs the program until a thread reaches one of the target's places or the frame
     returns to the program's code, a stop of reason `step` (gdb's `advance`); a breakpoint met first, or standing on the

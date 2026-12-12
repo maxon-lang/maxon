@@ -263,12 +263,12 @@ end 'programFrame'
 
 // placeOf is where a thread stands in the program's own code: its innermost frame there, the innermost inlined body's
 // place in it.
-function placeOf(engine DebugEngine with H, frames PhysicalFrames) uses H returns Option with ThreadPlace where H implements DebugHost
+function placeOf(engine DebugEngine with H, frames PhysicalFrames, hidden Count) uses H returns Option with ThreadPlace where H implements DebugHost
 	let at = programFrame(engine, frames: frames)
 	if not at.isSome() then return Option.none
 	var one = PhysicalFrames.create(0)
-	one.push((try frames.get(at.unwrap()) otherwise panic("debugger: a program frame past the walk")).clone())
-	let logical = logicalFrames(engine.reader, textBase: engine.textBase, physical: one)
+	one.push((try frames.get(at.clone().unwrap()) otherwise panic("debugger: a program frame past the walk")).clone())
+	let logical = logicalFrames(engine.reader, textBase: engine.textBase, physical: one, hidden: hidden if at.unwrap() == 0 else 0)
 	let innermost = try logical.get(0) otherwise panic("debugger: a program frame with no logical frame")
 	return Option.some(ThreadPlace.make(innermost.functionName.clone(), file: innermost.file, line: innermost.line))
 end 'placeOf'
@@ -278,7 +278,7 @@ end 'placeOf'
 export function threadsView(engine DebugEngine with H, threads ProgramThreads) uses H returns ThreadsView where H implements DebugHost
 	var view = ThreadsView.make(threads.scheduler != 0)
 	for t in threads.os 'os'
-		var row = OsThreadRow.make(t.thread, stopped: t.thread == engine.thread, place: placeOf(engine, frames: threadFrames(engine, thread: t.thread)))
+		var row = OsThreadRow.make(t.thread, stopped: t.thread == engine.thread, place: placeOf(engine, frames: threadFrames(engine, thread: t.thread), hidden: engine.hidden if t.thread == engine.thread else 0))
 		if t.green != 0 then row.green = threads.idOfRecord(t.green)
 		view.os.push(row)
 	end 'os'
@@ -290,7 +290,7 @@ export function threadsView(engine DebugEngine with H, threads ProgramThreads) u
 		let g = (try threads.greens.get(i) otherwise panic("debugger: a green thread past the list")).clone()
 		let runner = threads.runner(g.address)
 		let status = runningStatus if runner.isSome() else threads.layout.statusName(g.status)
-		view.green.push(GreenRow.make(g.id, status: status, held: g.hold == threads.layout.held, os: runner, place: placeOf(engine, frames: greenFrames(engine, threads: threads, record: g))))
+		view.green.push(GreenRow.make(g.id, status: status, held: g.hold == threads.layout.held, os: runner, place: placeOf(engine, frames: greenFrames(engine, threads: threads, record: g), hidden: 0)))
 	end 'greens'
 	return view
 end 'threadsView'
@@ -326,7 +326,7 @@ end 'lookupGreen'
 // walkGreen is `gt-backtrace`'s answer for a green thread: its frames, none with why where it has none.
 export function walkGreen(engine DebugEngine with H, id Count) uses H returns DebugReply where H implements DebugHost
 	return match consumes lookupGreen(engine, id: id) 'lookup'
-		found(threads, record) gives DebugReply.walked(logicalFrames(engine.reader, textBase: engine.textBase, physical: greenFrames(engine, threads: threads, record: record)), green: Option.some(id), reason: "")
+		found(threads, record) gives DebugReply.walked(logicalFrames(engine.reader, textBase: engine.textBase, physical: greenFrames(engine, threads: threads, record: record), hidden: 0), green: Option.some(id), reason: "")
 		refused(reason) gives DebugReply.walked(FrameList.create(0), green: Option.some(id), reason: reason)
 	end 'lookup'
 end 'walkGreen'
@@ -349,13 +349,14 @@ export type FocusWalk
 	export var physical as PhysicalFrames
 	export var context as Option with ByteArray
 	export var unselected as Option with Count
+	export var hidden as Count
 
-	static function make(consumes physical PhysicalFrames, consumes context Option with ByteArray, consumes unselected Option with Count) returns FocusWalk
-		return FocusWalk{physical: physical, context: context, unselected: unselected}
+	static function make(consumes physical PhysicalFrames, consumes context Option with ByteArray, consumes unselected Option with Count, hidden Count) returns FocusWalk
+		return FocusWalk{physical: physical, context: context, unselected: unselected, hidden: hidden}
 	end 'make'
 
 	static function empty() returns FocusWalk
-		return FocusWalk{physical: PhysicalFrames.create(0), context: Option.none, unselected: Option.none}
+		return FocusWalk{physical: PhysicalFrames.create(0), context: Option.none, unselected: Option.none, hidden: 0}
 	end 'empty'
 end 'FocusWalk'
 
@@ -364,7 +365,7 @@ export function stoppedWalk(engine DebugEngine with H) uses H returns FocusWalk 
 	let context = engine.context()
 	if not context.isSome() then return FocusWalk.empty()
 	let physical = physicalFrames(engine, seed: contextSeed(context.clone().unwrap()))
-	return FocusWalk.make(physical, context: context, unselected: Option.some(0))
+	return FocusWalk.make(physical, context: context, unselected: Option.some(0), hidden: engine.hidden)
 end 'stoppedWalk'
 
 // greenWalk is a green thread's walk, read where `frame` selected none at its innermost frame in the program's own code; one
@@ -383,13 +384,13 @@ function walkOf(engine DebugEngine with H, threads ProgramThreads, record GreenR
 	context = Option.none
 	if runner.isSome() then context = engine.host.context(runner.unwrap())
 	let unselected = firstLogical(engine, physical: physical, at: programFrame(engine, frames: physical))
-	return FocusWalk.make(physical, context: context, unselected: unselected)
+	return FocusWalk.make(physical, context: context, unselected: unselected, hidden: 0)
 end 'walkOf'
 
 // firstLogical is the number of the first logical frame of a walk's physical frame at an index, its innermost inlined body's.
 function firstLogical(engine DebugEngine with H, physical PhysicalFrames, at Option with Count) uses H returns Option with Count where H implements DebugHost
 	if not at.isSome() then return Option.none
-	let frames = logicalWalk(engine.reader, textBase: engine.textBase, physical: physical)
+	let frames = logicalWalk(engine.reader, textBase: engine.textBase, physical: physical, hidden: 0)
 	for i in 0 upto frames.count() 'frames'
 		if frames.get(i).physical == at.clone().unwrap() then return Option.some(i)
 	end 'frames'
@@ -399,7 +400,7 @@ end 'firstLogical'
 // frameFocus is the focus of a walk's logical frame of a number, none past its last. An inlined frame shares its physical
 // frame's reading: the walk's registers at its top frame where an OS thread holds them, and else its frame pointer alone.
 export function frameFocus(engine DebugEngine with H, walk FocusWalk, number Count) uses H returns Option with FrameFocus where H implements DebugHost
-	let frames = logicalWalk(engine.reader, textBase: engine.textBase, physical: walk.physical)
+	let frames = logicalWalk(engine.reader, textBase: engine.textBase, physical: walk.physical, hidden: walk.hidden)
 	if number >= frames.count() then return Option.none
 	let logical = frames.get(number).clone()
 	let frame = (try walk.physical.get(logical.physical) otherwise panic("debugger: a logical frame past the walk")).clone()

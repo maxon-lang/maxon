@@ -585,6 +585,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try steppedSession(suite, root: root)
 			try downSessions(suite, root: root)
 			try inlinedSessions(suite, root: root)
+			try relayedSessions(suite, root: root)
 			try leafSessions(suite, root: root)
 			try motionSessions(suite, root: root)
 			try conditionSessions(suite, root: root)
@@ -1581,22 +1582,49 @@ let inlinedProgram = "function scaled(k Count) returns Count\n\tlet twice = try 
 
 // inlinedSessions stop in the copy of scaled in main, where `locals` reads the copy's own parameter and local, and `frame 1`
 // selects main, whose locals are its own and which has no local of the copy's; `finish` from the copy, whose physical frame is
-// main's, walks out of it to main's next line.
+// main's, walks out of it to main's next line. A stop on main's line of the call, which only the copy's code has, shows main
+// there, as a breakpoint on it and as `next` from the line before land: `step` there shows the copy, and `next` runs over it.
 function inlinedSessions(suite Suite, root String) throws sys.Failure
 	let exe = try debugBuilt(suite, root: root, name: "inlined", source: inlinedProgram)
-	var stops = ranToBreak("inlined.maxon:3", owner: "scaled", file: "inlined.maxon", line: 3)
-	stops.push(SessionStep.make("backtrace", event: startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::scaled\",\"file\":\"inlined.maxon\",\"line\":3,", "\"inlined\":true\}"])))
-	stops.push(SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::scaled\",\"locals\":[\{\"name\":\"twice\",", "\"display\":\"2\"\},\{\"name\":\"k\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"1\"\}]\}"])))
-	stops.push(frameSelected(1, owner: "main", file: "inlined.maxon", line: 9))
-	stops.push(SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::main\",\"locals\":[\{\"name\":\"base\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"1\"\},\{\"name\":\"total\",", "\}]\}"])))
-	stops.push(refusedWith("print k", message: "no local or field named 'k' at this stop"))
-	stops.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
-	try batchEvents(suite, session: exe, steps: stops)
-	var finished = ranToBreak("inlined.maxon:3", owner: "scaled", file: "inlined.maxon", line: 3)
-	finished.push(stopAt("finish", reason: "step", owner: "main", line: 10, file: "inlined.maxon"))
-	finished.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
-	try batchEvents(suite, session: exe, steps: finished)
+	try inlinedRun(suite, exe: exe, line: 3, owner: "scaled", motions: [SessionStep.make("backtrace", event: startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::scaled\",\"file\":\"inlined.maxon\",\"line\":3,", "\"inlined\":true\}"])), SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::scaled\",\"locals\":[\{\"name\":\"twice\",", "\"display\":\"2\"\},\{\"name\":\"k\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"1\"\}]\}"])), frameSelected(1, owner: "main", file: "inlined.maxon", line: 9), SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::main\",\"locals\":[\{\"name\":\"base\",\"type\":\"Count\",\"kind\":\"IntRanged\",\"display\":\"1\"\},\{\"name\":\"total\",", "\}]\}"])), refusedWith("print k", message: "no local or field named 'k' at this stop")])
+	try inlinedRun(suite, exe: exe, line: 3, owner: "scaled", motions: [frameSelected(1, owner: "main", file: "inlined.maxon", line: 9), refusedWith("finish", message: "'finish' needs a caller frame, and frame 1 is in the outermost one"), frameSelected(0, owner: "scaled", file: "inlined.maxon", line: 3), stopAt("finish", reason: "step", owner: "main", line: 10, file: "inlined.maxon")])
+	try inlinedRun(suite, exe: exe, line: 9, owner: "main", motions: [SessionStep.make("backtrace", event: startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::main\",\"file\":\"inlined.maxon\",\"line\":9,"])), stopAt("step", reason: "step", owner: "scaled", line: 2, file: "inlined.maxon")])
+	try inlinedRun(suite, exe: exe, line: 9, owner: "main", motions: [stopAt("next", reason: "step", owner: "main", line: 10, file: "inlined.maxon")])
+	try inlinedRun(suite, exe: exe, line: 8, owner: "main", motions: [stopAt("next", reason: "step", owner: "main", line: 9, file: "inlined.maxon"), stopAt("step", reason: "step", owner: "scaled", line: 2, file: "inlined.maxon")])
 end 'inlinedSessions'
+
+// relayedProgram's relay passes its call of down on, so main's call of it is copied into main, and down calls itself, so it is
+// not copied.
+let relayedProgram = "typealias Depth = int(0 to 10)\n\nfunction down(n Depth)\n\tprint(\"\{n\}\\n\")\n\tif n > 0 then down(n - 1)\nend 'down'\n\nfunction relay(n Depth)\n\tdown(n)\nend 'relay'\n\nfunction main() returns ExitCode\n\trelay(1)\n\tprint(\"done\\n\")\n\treturn 0\nend 'main'\n"
+
+let relayedFile = "relayed.maxon"
+
+// relayedSessions finish the frame `frame` selected: down's caller, a frame of its own, runs to its return, past relay's copy
+// in main, where finishing frame 0 would stop at down's end; and relay's copy, inlined into main's frame, which is not the
+// stopped one, is run to the return into main and walked out of there.
+function relayedSessions(suite Suite, root String) throws sys.Failure
+	let exe = try debugBuilt(suite, root: root, name: "relayed", source: relayedProgram)
+	var outer = brokenAt(4, owner: "down", cleared: false, file: relayedFile)
+	outer.push(stopAt("continue", reason: "breakpoint", owner: "down", line: 4, file: relayedFile))
+	outer.push(breakAt(4, owner: "down", file: relayedFile, clearing: true))
+	outer.push(frameSelected(1, owner: "down", file: relayedFile, line: 5))
+	outer.push(stopAt("finish", reason: "step", owner: "main", line: 14, file: relayedFile))
+	_ = try exitedSession(suite, exe: exe, steps: outer)
+	var copied = brokenAt(4, owner: "down", cleared: true, file: relayedFile)
+	copied.push(frameSelected(1, owner: "relay", file: relayedFile, line: 9))
+	copied.push(stopAt("finish", reason: "step", owner: "main", line: 14, file: relayedFile))
+	copied.push(refusedWith("print n", message: "no local or field named 'n' at this stop"))
+	_ = try exitedSession(suite, exe: exe, steps: copied)
+end 'relayedSessions'
+
+// inlinedRun is a session of the inlined program that runs to a breakpoint on a line of it, which owner's code holds, makes
+// the motions there, and continues to the program's exit.
+function inlinedRun(suite Suite, exe String, line Count, owner String, motions SessionSteps) throws sys.Failure
+	var steps = ranToBreak("inlined.maxon:{line}", owner: owner, file: "inlined.maxon", line: line)
+	steps.append(motions.clone())
+	steps.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	try batchEvents(suite, session: exe, steps: steps)
+end 'inlinedRun'
 
 // leafProgram's mix is a leaf with no frame that keeps more values than the registers a call may overwrite, so its prologue
 // pushes registers, the first with one byte; what the command line says decides its arguments, so it is not copied into main.
@@ -1670,7 +1698,8 @@ function motionSessions(suite Suite, root String) throws sys.Failure
 	past.push(refusedWith("pause", message: "the program is already stopped"))
 	past.push(stopAt("until {back}", reason: "breakpoint", owner: "main", line: body, file: motionFile))
 	past.push(breakAt(body, owner: "main", file: motionFile, clearing: true))
-	past.push(stopAt("until", reason: "step", owner: "main", line: back, file: motionFile))
+	// shown's call, copied into main, has a row of main's own at its call line, so the loop is run out to that line.
+	past.push(stopAt("until", reason: "step", owner: "main", line: lineOf(motionProgram, marker: "shown(total)"), file: motionFile))
 	var toFunction = brokenAt(body, owner: "main", cleared: true)
 	toFunction.push(stopAt("until shown", reason: "step", owner: "shown", line: lineOf(motionProgram, marker: "print(\"\{total\}"), file: motionFile))
 	var onTarget = brokenAt(body, owner: "main", cleared: true)

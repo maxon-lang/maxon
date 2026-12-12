@@ -16,23 +16,117 @@ export type Position
 	end 'at'
 end 'Position'
 
-// positionOf is where the code offset is in the source.
-export function positionOf(reader mxdbg.MxdbgReader, offset Count) returns Position
+// Presented is a code offset as a stop there shows it, the inlined frames it hides left out: its position, whether control
+// enters that position's line there, how many inline sites hold the frame it shows, and the innermost of them, none in the
+// function's own body.
+export type Presented
+	export var position as Position
+	export var entry as bool
+	export var depth as Count
+	export var site as Option with Count
+
+	static function make(consumes position Position, entry bool, depth Count, consumes site Option with Count) returns Presented
+		return Presented{position: position, entry: entry, depth: depth, site: site}
+	end 'make'
+
+	// name is the function of the frame it shows: the inlined body's, or the function's own.
+	export function name(reader mxdbg.MxdbgReader) returns String
+		if site.isSome() then return reader.nameOf(reader.sites, i: site.clone().unwrap())
+		if position.func.isSome() then return reader.nameOf(reader.funcs, i: position.func.clone().unwrap())
+		return ""
+	end 'name'
+end 'Presented'
+
+// presentedAt is a code offset as a stop there shows it with `hidden` inlined frames hidden, the innermost of those that begin
+// there: with none, the body's row, every call-entry row passed over; and with h, the call-entry row of the h-th innermost site
+// beginning there, whose call is the line of the frame shown.
+export function presentedAt(reader mxdbg.MxdbgReader, offset Count, hidden Count) returns Presented
 	let f = reader.functionAt(offset)
-	let held = f.isSome()
-	var p = Position.at(f)
-	if held 'inFunction'
-		let row = reader.rowAt(reader.functionAt(offset).unwrap(), offset: offset)
+	var p = Position.at(f.clone())
+	var entry = false
+	if f.isSome() 'inFunction'
+		let row = presentedRow(reader, f: f.unwrap(), offset: offset, hidden: hidden)
 		if row.isSome() 'row'
 			let r = row.unwrap()
 			p.row = Option.some(r)
 			p.file = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFileId)
 			p.line = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count
 			p.column = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCol) as Count
+			entry = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count == offset and (reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags) and mxdbg.MxdbgLineFlagLineEntry) != 0
 		end 'row'
 	end 'inFunction'
-	return p
-end 'positionOf'
+	let depth = minus(siteDepth(reader, offset: offset), by: hidden)
+	return Presented.make(p, entry: entry, depth: depth, site: outerSite(reader, offset: offset, out: hidden))
+end 'presentedAt'
+
+// presentedRow is the row a stop at an offset of function f shows with `hidden` frames hidden, none before the first row.
+function presentedRow(reader mxdbg.MxdbgReader, f Count, offset Count, hidden Count) returns Option with Count
+	let rows = rowsAt(reader, f: f, offset: offset)
+	if hidden == 0 then return rows.body
+	if hidden > rows.calls.count() then panic("debugger: {hidden} inlined frames hidden at an offset where {rows.calls.count()} begin")
+	return Option.some(try rows.calls.get(table.predecessor(hidden)) otherwise panic("calls: index out of range"))
+end 'presentedRow'
+
+// OffsetRows are the rows of a function's code at an offset: its call-entry rows, innermost first, the h-th the one a stop
+// there shows with h frames hidden and their count how many inlined frames begin there; and the row a stop there shows with
+// none hidden, the last that is no call-entry row, none before the function's first row.
+export type OffsetRows
+	export var calls as project.CountList
+	export var body as Option with Count
+
+	static function empty() returns OffsetRows
+		return OffsetRows{calls: project.CountList.create(0), body: Option.none}
+	end 'empty'
+end 'OffsetRows'
+
+// rowsAt are the rows of function f's code at an offset. The call-entry rows of an offset come before its body's row, so the
+// walk back from the last row there passes them all before it leaves the offset.
+export function rowsAt(reader mxdbg.MxdbgReader, f Count, offset Count) returns OffsetRows
+	var rows = OffsetRows.empty()
+	let found = reader.rowAt(f, offset: offset)
+	if not found.isSome() then return rows
+	let first = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLineFirst, countField: mxdbg.MxdbgFuncLineCount).first
+	var r = found.unwrap()
+	while true 'rows'
+		let here = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count == offset
+		let call = isCallEntryRow(reader, r: r)
+		if call and here then rows.calls.push(r)
+		if not call and not rows.body.isSome() then rows.body = Option.some(r)
+		if r == first or (rows.body.isSome() and not here) then break 'rows'
+		r = table.predecessor(r)
+	end 'rows'
+	return rows
+end 'rowsAt'
+
+// callEntriesAt is how many inlined frames begin at a code offset, which a stop there may hide.
+export function callEntriesAt(reader mxdbg.MxdbgReader, offset Count) returns Count
+	return match consumes reader.functionAt(offset) 'f'
+		some(f) gives rowsAt(reader, f: f, offset: offset).calls.count()
+		none gives 0
+	end 'f'
+end 'callEntriesAt'
+
+function isCallEntryRow(reader mxdbg.MxdbgReader, r Count) returns bool
+	return (reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags) and mxdbg.MxdbgLineFlagCallEntry) != 0
+end 'isCallEntryRow'
+
+// parentSite is the inline site that holds a site, none for one in its function's own body.
+function parentSite(reader mxdbg.MxdbgReader, site Count) returns Option with Count
+	let parent = reader.word(reader.sites, i: site, field: mxdbg.MxdbgInlineSiteParent)
+	if parent == mxdbg.MxdbgNoInlineSite then return Option.none
+	return Option.some(parent as Count)
+end 'parentSite'
+
+// outerSite is the inline site that holds the code offset with the `out` innermost ones that hold it left out, none past them.
+export function outerSite(reader mxdbg.MxdbgReader, offset Count, out Count) returns Option with Count
+	var site = reader.siteAt(offset)
+	var left = out
+	while left > 0 'out'
+		site = parentSite(reader, site: site.clone().unwrap())
+		left = left - 1
+	end 'out'
+	return site
+end 'outerSite'
 
 // SourceFiles are the program's files of source by the sidecar's index of each, the one place that names a file for a
 // reply, says where it is read, and resolves a spelling of a break target to files.
@@ -169,22 +263,10 @@ export function siteDepth(reader mxdbg.MxdbgReader, offset Count) returns Count
 	var site = reader.siteAt(offset)
 	while site.isSome() 'sites'
 		depth = try depth + 1 otherwise panic("debugger: more inline sites than memory")
-		let parent = reader.word(reader.sites, i: site.unwrap(), field: mxdbg.MxdbgInlineSiteParent)
-		site = Option.none
-		if parent != mxdbg.MxdbgNoInlineSite then site = Option.some(parent as Count)
+		site = parentSite(reader, site: site.unwrap())
 	end 'sites'
 	return depth
 end 'siteDepth'
-
-// isLineEntry is whether the code offset starts a row where control enters its line.
-export function isLineEntry(reader mxdbg.MxdbgReader, offset Count) returns bool
-	let f = reader.functionAt(offset)
-	if not f.isSome() then return false
-	let row = reader.rowAt(f.unwrap(), offset: offset)
-	if not row.isSome() then return false
-	let r = row.unwrap()
-	return reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count == offset and (reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags) and mxdbg.MxdbgLineFlagLineEntry) != 0
-end 'isLineEntry'
 
 // PhysicalFrame is a frame of the machine's stack: where its code is (an address), its stack pointer and frame pointer.
 export type PhysicalFrame
@@ -388,46 +470,34 @@ end 'LogicalFrame'
 export typealias LogicalFrames = Array with LogicalFrame
 
 // logicalWalk is the frames a backtrace shows, numbered as `frame` selects them: each physical frame's inlined bodies,
-// innermost first, then its function.
-export function logicalWalk(reader mxdbg.MxdbgReader, textBase Count, physical PhysicalFrames) returns LogicalFrames
+// innermost first, then its function, the first `hidden` of physical frame 0's left out as its stop hides them.
+export function logicalWalk(reader mxdbg.MxdbgReader, textBase Count, physical PhysicalFrames, hidden Count) returns LogicalFrames
 	var frames = LogicalFrames.create(0)
 	for i in 0 upto physical.count() 'physical'
 		let offset = minus(physical.get(i).pc, by: textBase)
-		let at = lookupOffset(physical.get(i), textBase: textBase)
-		let p = positionOf(reader, offset: at)
-		var file = p.file
-		var line = p.line
-		var column = p.column
-		var site = reader.siteAt(at)
+		let shown = presentedAt(reader, offset: lookupOffset(physical.get(i), textBase: textBase), hidden: hidden if i == 0 else 0)
+		var file = shown.position.file
+		var line = shown.position.line
+		var column = shown.position.column
+		var site = shown.site.clone()
 		while site.isSome() 'sites'
 			let s = site.unwrap()
 			frames.push(LogicalFrame.make(Frame.make(frames.count(), functionName: reader.nameOf(reader.sites, i: s), file: file, line: line, column: column, offset: offset, inlined: true), physical: i, site: Option.some(s)))
 			file = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteCallFileId)
 			line = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteCallLine) as Count
 			column = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteCallCol) as Count
-			let parent = reader.word(reader.sites, i: s, field: mxdbg.MxdbgInlineSiteParent)
-			site = Option.none
-			if parent != mxdbg.MxdbgNoInlineSite then site = Option.some(parent as Count)
+			site = parentSite(reader, site: s)
 		end 'sites'
-		frames.push(LogicalFrame.make(Frame.make(frames.count(), functionName: reader.nameOf(reader.funcs, i: p.func.unwrap()), file: file, line: line, column: column, offset: offset, inlined: false), physical: i, site: Option.none))
+		frames.push(LogicalFrame.make(Frame.make(frames.count(), functionName: reader.nameOf(reader.funcs, i: shown.position.func.clone().unwrap()), file: file, line: line, column: column, offset: offset, inlined: false), physical: i, site: Option.none))
 	end 'physical'
 	return frames
 end 'logicalWalk'
 
 // logicalFrames are the frames a backtrace shows.
-export function logicalFrames(reader mxdbg.MxdbgReader, textBase Count, physical PhysicalFrames) returns FrameList
+export function logicalFrames(reader mxdbg.MxdbgReader, textBase Count, physical PhysicalFrames, hidden Count) returns FrameList
 	var frames = FrameList.create(0)
-	for logical in logicalWalk(reader, textBase: textBase, physical: physical) 'walk'
+	for logical in logicalWalk(reader, textBase: textBase, physical: physical, hidden: hidden) 'walk'
 		frames.push(logical.frame.clone())
 	end 'walk'
 	return frames
 end 'logicalFrames'
-
-// innermostName is the function a position is in, the innermost inlined body's when it is in one.
-export function innermostName(reader mxdbg.MxdbgReader, offset Count) returns String
-	let site = reader.siteAt(offset)
-	if site.isSome() then return reader.nameOf(reader.sites, i: site.unwrap())
-	let f = reader.functionAt(offset)
-	if f.isSome() then return reader.nameOf(reader.funcs, i: f.unwrap())
-	return ""
-end 'innermostName'

@@ -796,7 +796,7 @@
   record over handles, ids and byte arrays (a `DEBUG_EVENT`, a `CONTEXT`), and the debugger decodes them, where maxon's
   library holds a scratch region and decodes them into `DebugPortEvent` and `RegisterBlock`. A read has no 512-byte limit.
 - **The debug info sidecar**, which `build`, `run` and `test` write unless `--no-debug-info` (see "Debug info" in COMPILER.md),
-  is maxon's format, version 12, with the coverage points empty so far. The globals are this runtime's words
+  is maxon's format, version 13, with the coverage points empty so far. The globals are this runtime's words
   (`g.mainContext`, `g.tlsSlot`, `g.tlsOffset`, `g.processStart`, `g.pinDepth`, `g.exitCode`, `g.exitSet`, those the target
   defines and the link keeps), where maxon's had words this runtime has not (the green threads' list, the hold epoch, the
   saved frame). A constant word is four bytes of a value's layout, a word two of them, where maxon's held one field's value. A
