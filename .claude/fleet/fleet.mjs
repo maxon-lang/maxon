@@ -1240,7 +1240,9 @@ function publicIssueState(number) {
 // A DONE, as the orchestrator's table says: the commit is on main, every issue its message fixes is closed, an issue the task
 // named and left open goes back to Ready unless another open task names it, the gate time is recorded, waiters are released,
 // and a cloud worker, which does one task, is retired.
-function commandDone(options) {
+// One landing of an open task: its commit is put on main (or found there), every issue its message fixes is closed, its gate
+// time is recorded, and the task's issue says so. Both a DONE and a landing inside a task go through it.
+function landTaskCommit(options) {
   const number = Number(required(options, 'task'));
   const task = get(`repos/${repo()}/issues/${number}`).data;
   if (task.state !== 'open') fail(`task ${number} is not open`);
@@ -1254,13 +1256,6 @@ function commandDone(options) {
     console.log(`maxon#${issue} closed: ${sha} fixes it`);
   }
 
-  const stillNamed = taskIssueNumbers(openIssues(LABELS.task).filter(issue => issue.number !== number));
-  for (const issue of publicIssuesOf(task).filter(issue => !fixed.includes(issue) && !stillNamed.has(issue))) {
-    if (publicIssueState(issue) !== 'open') continue;
-    unclaimIssue(issue);
-    console.log(`maxon#${issue} stays open with work left: back to Ready, unassigned`);
-  }
-
   if (options['gate-seconds'] !== undefined) {
     const machine = options.machine ?? readFleet().heartbeats.find(entry => entry.key === owner)?.data.machine;
     if (!machine) fail(`${owner} has no heartbeat to name its machine; pass --machine`);
@@ -1269,6 +1264,25 @@ function commandDone(options) {
 
   const how = options.branch ? `Landed as ${sha} (${options.branch} fast-forwarded to ${MAIN_BRANCH} and deleted).` : `Landed as ${sha}.`;
   api('POST', `repos/${repo()}/issues/${number}/comments`, { repeat: REPEAT.once, body: { body: how } });
+  return { number, task, owner, sha, fixed };
+}
+
+// A landing inside a task whose worker cannot push main: the task stays open and its worker carries on.
+function commandLand(options) {
+  const { number, owner, sha } = landTaskCommit(options);
+  console.log(`task ${number} landed ${sha} and stays open${owner ? `: tell ${owner} it landed` : ''}`);
+}
+
+function commandDone(options) {
+  const { number, task, owner, sha, fixed } = landTaskCommit(options);
+
+  const stillNamed = taskIssueNumbers(openIssues(LABELS.task).filter(issue => issue.number !== number));
+  for (const issue of publicIssuesOf(task).filter(issue => !fixed.includes(issue) && !stillNamed.has(issue))) {
+    if (publicIssueState(issue) !== 'open') continue;
+    unclaimIssue(issue);
+    console.log(`maxon#${issue} stays open with work left: back to Ready, unassigned`);
+  }
+
   api('PATCH', `repos/${repo()}/issues/${number}`, { repeat: REPEAT.safe, body: { state: 'closed' } });
   console.log(`task ${number} closed at ${sha}`);
   releaseWaiters(number);
@@ -1782,6 +1796,7 @@ function commandRetire(options) {
 
 const COMMANDS = {
   done: commandDone,
+  land: commandLand,
   waiting: commandWaiting,
   retire: commandRetire,
   init: commandInit,

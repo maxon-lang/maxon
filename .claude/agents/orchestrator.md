@@ -234,8 +234,9 @@ branch's commit, and read the diff yourself against the task's Area and Must-not
 to the worker as messages; it fixes them in the same commit and pushes again. Land the commit as below
 only when the review is clean.
 
-**Landing a worker's branch.** A cloud session pushes only to its own branch, so you land its commit
-with `fleet.mjs done --task <n> --branch <branch>`:
+**Landing a worker's branch.** A cloud session, or one whose CLI may not push main, pushes only to its own branch, so you
+land its commit with `fleet.mjs done --task <n> --branch <branch>`, or, for a landing inside a task that goes on, with
+`fleet.mjs land --task <n> --branch <branch>`, which leaves the task open:
 - it refuses a branch that is not exactly one commit fast-forwarding `origin/main`, or that holds a merge commit; the worker then rebases it;
 - the worker's brief says so: it rebases its one commit onto main's tip immediately before its `DONE`, and after the `DONE` it stays on its channel until you answer that the commit landed. When main moved in between, answer with a request to rebase, and it rebases and pushes again;
 - a cloud session cannot force-push, so when it must replace its branch with a rebased commit, delete the remote branch and have it push again under the same name;
