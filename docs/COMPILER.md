@@ -2536,12 +2536,18 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
     otherwise the breakpoint is refused at every offset, arming none, with `action` `condition-unsupported` (`no-such-local`,
     `no-such-field`, `steps-into-a-union-case`, `steps-into-an-array-element`, `not-comparable`) or `condition-invalid`
     (`literal-of-another-kind`, `literal-out-of-range`, a literal the leaf's size and sign cannot hold, and `not-ordered`, an
-    ordering of a bool). A condition at an offset where a breakpoint stands under another condition, or under none, is
-    refused `condition-differs-at-a-shared-offset`, since it would drop the hits that one stops at; a `break` with no
-    condition replaces one. The `breakpoint` event names its condition last (`"condition":"wide == 3"`). At each hit the
-    condition is read in the stopped thread's frame: where it fails the program runs on, where it holds it stops, and where
-    its value cannot be read (its local not live there, or its memory unreadable) it stops too, as gdb and Delve do, with
-    `"condition":"unreadable"` after the `stop`'s reason.
+    ordering of a bool). A breakpoint has an owner (`BreakOwner`): the console, whose `break` and `clear` every command line
+    (batch, the conversation and MCP) spells, or an editor, whose breakpoints DAP alone sets (`commandLine` refuses to spell
+    one). Each owner keeps its own breakpoint, and its own condition, at an offset they share: the trap there is lifted only
+    when no owner's breakpoint and no motion's purpose holds it, and a `clear` lifts its own owner's breakpoint alone. A
+    condition at an offset where the same owner's breakpoint stands under another condition, or under none, is refused
+    `condition-differs-at-a-shared-offset`, since it would drop the hits that one stops at; a `break` with no condition
+    replaces that owner's. The `breakpoint` event names its condition last (`"condition":"wide == 3"`). At each hit every
+    owner's condition is read in the stopped thread's frame: the program stops where any owner's breakpoint has no condition
+    or a condition that holds, and where a value cannot be read (its local not live there, or its memory unreadable) it stops
+    too, as gdb and Delve do; where every one fails it runs on. The stop names the breakpoints that fired (`StopReport.fired`),
+    and a console breakpoint that fired on a condition it could not read writes `"condition":"unreadable"` after the `stop`'s
+    reason.
     `run` (`r`) and `continue` (`c`) run to the next stop; `step` (`s`) and `next` (`n`) walk a line one instruction at a
     time, every other thread held, until control enters another line of the frame, `step` also stopping past the prologue
     of a function of the program's it calls and `next` running every call to its return; a step that returns from its

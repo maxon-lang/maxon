@@ -30,8 +30,7 @@ end 'SourceLine'
 export typealias SourceLines = Array with SourceLine
 
 // StopReport is a stop as maxon's `stop` event has it; an empty fault or function is none. outsideProgram is a pause whose
-// thread holds no frame of the program's own code; conditionUnreadable is a stop at a breakpoint whose condition could not be
-// read there.
+// thread holds no frame of the program's own code; fired are the breakpoints that stopped it, each owner's.
 export type StopReport
 	export var reason as StopReason
 	export var fault as String
@@ -44,11 +43,19 @@ export type StopReport
 	export var source as SourceLines
 	export var frames as FrameList
 	export var outsideProgram as bool
-	export var conditionUnreadable as bool
+	export var fired as FiredHolds
 
 	export static function make(reason StopReason, consumes fault String, consumes functionName String, consumes file String, line Count, column Count, offset Count, machine Count, consumes source SourceLines, consumes frames FrameList) returns StopReport
-		return StopReport{reason: reason, fault: fault, functionName: functionName, file: file, line: line, column: column, offset: offset, machine: machine, source: source, frames: frames, outsideProgram: false, conditionUnreadable: false}
+		return StopReport{reason: reason, fault: fault, functionName: functionName, file: file, line: line, column: column, offset: offset, machine: machine, source: source, frames: frames, outsideProgram: false, fired: FiredHolds.create(0)}
 	end 'make'
+
+	// conditionUnreadable is whether an owner's breakpoint stopped the program because its condition could not be read there.
+	export function conditionUnreadable(owner BreakOwner) returns bool
+		for hold in fired 'fired'
+			if hold.owner == owner then return hold.unreadable
+		end 'fired'
+		return false
+	end 'conditionUnreadable'
 end 'StopReport'
 
 // BreakAnswer is maxon's answer to `break` and `clear`: an empty function or reason is none; target is what the reader
@@ -277,7 +284,7 @@ end 'breakpointObject'
 function stopObject(stop StopReport) returns String
 	var out = "\{\"event\":\"stop\",\"reason\":{Json.quote(stop.reason.name)}"
 	if stop.outsideProgram then out = "{out},\"location\":{Json.quote(pausedOutsideProgram)}"
-	if stop.conditionUnreadable then out = "{out},\"condition\":{Json.quote(conditionUnreadableWord)}"
+	if stop.conditionUnreadable(BreakOwner.console) then out = "{out},\"condition\":{Json.quote(conditionUnreadableWord)}"
 	if stop.fault != "" then out = "{out},\"fault\":{Json.quote(stop.fault)}"
 	out = "{out}{functionField(stop.functionName)},\"file\":{Json.quote(stop.file)},\"line\":{stop.line},\"col\":{stop.column},\"offset\":{Json.quote(hexWord(stop.offset))},\"machine\":{stop.machine}"
 	out = "{out},{listOrAbsence("source", list: sourceArray(stop.source), present: stop.source.count() > 0, reason: noSourceReason)}"

@@ -203,8 +203,10 @@ end 'helpLines'
 
 // DebugCommand is a command line parsed once, a case for each member of CommandName.
 export union DebugCommand
-	breakAt(target String, condition Option with BreakCondition)
-	clearAt(target String)
+	// breakAt and clearAt carry the owner whose breakpoint they set or clear: a command line's is the console's, and only DAP
+	// builds an editor's.
+	breakAt(target String, condition Option with BreakCondition, owner BreakOwner)
+	clearAt(target String, owner BreakOwner)
 	run
 	resume
 	stepInto
@@ -257,8 +259,8 @@ export union DebugCommand
 	// argument is what the command's line writes after its word, empty for none.
 	function argument() returns String
 		return match self 'which'
-			breakAt(target, condition) gives breakArgument(target, condition: condition)
-			clearAt(target) gives target.clone()
+			breakAt(target, condition, owner) gives breakArgument(target, condition: condition, owner: owner)
+			clearAt(target, owner) gives spelledTarget(target, owner: owner)
 			runUntil(target) gives target.clone()
 			printPath(path) gives path.clone()
 			trace(lines) gives "{lines}"
@@ -291,12 +293,22 @@ function idText(id Option with Count) returns String
 end 'idText'
 
 // breakArgument is what `break` writes after its word: the target, and `if` and the condition's text after it.
-function breakArgument(target String, condition Option with BreakCondition) returns String
+function breakArgument(target String, condition Option with BreakCondition, owner BreakOwner) returns String
+	let spelled = spelledTarget(target, owner: owner)
 	return match condition 'condition'
-		some(c) gives "{target}{ifWord}{c.text()}"
-		none gives target.clone()
+		some(c) gives "{spelled}{ifWord}{c.text()}"
+		none gives spelled
 	end 'condition'
 end 'breakArgument'
+
+// spelledTarget is a breakpoint's target as a command line writes it, which is the console's: no line spells an editor's
+// breakpoint, which DAP alone builds and performs.
+function spelledTarget(target String, owner BreakOwner) returns String
+	return match owner 'owner'
+		console gives target.clone()
+		editor gives panic("debugger: a command line was asked of an editor's breakpoint, which no command line spells")
+	end 'owner'
+end 'spelledTarget'
 
 // commandOf is the command a name and its argument make, or none where the argument does not fit the name's shape: one
 // given to a command that takes none, or a condition after `if` that writes none.
@@ -307,7 +319,7 @@ export function commandOf(name CommandName, argument String) returns Option with
 	if takesThread and (argument != "" or shape == ArgumentShape.thread) and not parseNumber(argument).isSome() then return Option.none
 	return match name 'name'
 		breakAt gives breakCommand(argument)
-		clearAt gives Option.some(DebugCommand.clearAt(argument.clone()))
+		clearAt gives Option.some(DebugCommand.clearAt(argument.clone(), owner: BreakOwner.console))
 		run gives Option.some(DebugCommand.run)
 		resume gives Option.some(DebugCommand.resume)
 		stepInto gives Option.some(DebugCommand.stepInto)
@@ -344,9 +356,9 @@ end 'traceCommand'
 function breakCommand(argument String) returns Option with DebugCommand
 	let split = splitCondition(argument)
 	return match split.condition 'condition'
-		none gives Option.some(DebugCommand.breakAt(split.target.clone(), condition: Option.none))
+		none gives Option.some(DebugCommand.breakAt(split.target.clone(), condition: Option.none, owner: BreakOwner.console))
 		some(text) gives match consumes parseCondition(text) 'parsed'
-			some(c) gives Option.some(DebugCommand.breakAt(split.target.clone(), condition: Option.some(c)))
+			some(c) gives Option.some(DebugCommand.breakAt(split.target.clone(), condition: Option.some(c), owner: BreakOwner.console))
 			none gives Option.none
 		end 'parsed'
 	end 'condition'
@@ -466,8 +478,8 @@ export type DebugSession uses H where H implements DebugHost
 		match command 'which'
 			quit then over = true
 			help then replies.push(DebugReply.help(helpLines()))
-			breakAt(target, condition) then replies.push(self.arm(target, condition: condition))
-			clearAt(target) then replies.push(self.clear(target))
+			breakAt(target, condition, owner) then replies.push(self.arm(target, condition: condition, owner: owner))
+			clearAt(target, owner) then replies.push(self.clear(target, owner: owner))
 			run or
 			resume then replies = self.begun(engine.resume())
 			stepInto or
@@ -715,23 +727,24 @@ export type DebugSession uses H where H implements DebugHost
 		return resolved
 	end 'resolvedTarget'
 
-	// clear lifts the breakpoints a target names, and their conditions with them, answering as maxon's clear does.
-	function clear(mutates self, spelling String) returns DebugReply
+	// clear lifts an owner's breakpoints a target names, and their conditions with them, answering as maxon's clear does.
+	function clear(mutates self, spelling String, owner BreakOwner) returns DebugReply
 		var resolved = self.resolvedTarget(spelling)
 		if resolved.action != "" then return DebugReply.breakpoint(resolved)
 		for i in 0 upto resolved.offsets.count() 'lift'
-			_ = engine.lift(resolved.offsets.get(i), purpose: TrapPurpose.breakpoint)
+			engine.clearBreakpoint(resolved.offsets.get(i), owner: owner)
 		end 'lift'
 		resolved.action = "cleared"
 		return DebugReply.breakpoint(resolved)
 	end 'clear'
 
-	// arm sets the breakpoints a target names, each under the condition as its offset judges it, answering as maxon's break
-	// does. A condition is refused at every offset where one is, and so is one at an offset where a breakpoint stands under
-	// another condition or none, which would drop the hits that one stops at; a breakpoint with no condition replaces one with
-	// a condition. One refusal arms nothing: the offsets where no breakpoint stands are planted first, and lifted again when
-	// one of them cannot be written, before any standing breakpoint is changed.
-	function arm(mutates self, spelling String, condition Option with BreakCondition) returns DebugReply
+	// arm sets an owner's breakpoints a target names, each under the condition as its offset judges it, answering as maxon's
+	// break does. A condition is refused at every offset where one is, and so is one at an offset where the owner's breakpoint
+	// stands under another condition or none, which would drop the hits that one stops at; a breakpoint with no condition
+	// replaces the owner's with a condition. Another owner's breakpoint and its condition are never changed. One refusal arms
+	// nothing: the offsets where the owner has no breakpoint are armed first, and cleared again when one of them cannot be
+	// written, before any of its standing breakpoints is changed.
+	function arm(mutates self, spelling String, condition Option with BreakCondition, owner BreakOwner) returns DebugReply
 		var resolved = self.resolvedTarget(spelling)
 		resolved.condition = match condition 'condition'
 			some(c) gives c.text()
@@ -741,7 +754,7 @@ export type DebugSession uses H where H implements DebugHost
 		var armings = Array.create(0) as Array with Option with ArmedCondition
 		for i in 0 upto resolved.offsets.count() 'conditions'
 			let offset = resolved.offsets.get(i)
-			match consumes self.conditionAt(offset, condition: condition) 'arming'
+			match consumes self.conditionAt(offset, condition: condition, owner: owner) 'arming'
 				armed(a) then armings.push(Option.some(a))
 				unconditional then armings.push(Option.none)
 				refused(action, reason) then return DebugReply.breakpoint(refusedAnswer(resolved, action: action, reason: reason, instruction: Option.none))
@@ -750,10 +763,10 @@ export type DebugSession uses H where H implements DebugHost
 		var planted = project.CountList.create(0)
 		for i in 0 upto resolved.offsets.count() 'fresh'
 			let offset = resolved.offsets.get(i)
-			if engine.isBreakpointAt(offset) then continue 'fresh'
-			if not engine.armBreakpoint(offset, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone()) 'unwritable'
+			if engine.isBreakpointAt(offset, owner: owner) then continue 'fresh'
+			if not engine.armBreakpoint(offset, owner: owner, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone()) 'unwritable'
 				for at in planted 'planted'
-					_ = engine.lift(at, purpose: TrapPurpose.breakpoint)
+					engine.clearBreakpoint(at, owner: owner)
 				end 'planted'
 				return DebugReply.breakpoint(refusedAnswer(resolved, action: refusedAction, reason: unwritableReason, instruction: Option.none))
 			end 'unwritable'
@@ -761,28 +774,28 @@ export type DebugSession uses H where H implements DebugHost
 		end 'fresh'
 		for i in 0 upto resolved.offsets.count() 'standing'
 			let offset = resolved.offsets.get(i)
-			if not planted.contains(offset) and not engine.armBreakpoint(offset, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone()) then panic("debugger: a standing breakpoint's trap could not be armed again")
+			if not planted.contains(offset) and not engine.armBreakpoint(offset, owner: owner, condition: (try armings.get(i) otherwise panic("debugger: an offset with no arming")).clone()) then panic("debugger: a standing breakpoint's trap could not be armed again")
 		end 'standing'
 		resolved.action = "set"
 		return DebugReply.breakpoint(resolved)
 	end 'arm'
 
-	// conditionAt is the condition a breakpoint at an offset is armed under: none for no condition, and else the condition as
-	// the function there judges it, or why it is refused there.
-	function conditionAt(offset Count, condition Option with BreakCondition) returns ConditionArming
+	// conditionAt is the condition an owner's breakpoint at an offset is armed under: none for no condition, and else the
+	// condition as the function there judges it, or why it is refused there.
+	function conditionAt(offset Count, condition Option with BreakCondition, owner BreakOwner) returns ConditionArming
 		return match condition 'condition'
 			none gives ConditionArming.unconditional
-			some(c) gives self.conditionArmedAt(offset, condition: c)
+			some(c) gives self.conditionArmedAt(offset, condition: c, owner: owner)
 		end 'condition'
 	end 'conditionAt'
 
-	// conditionArmedAt is a condition as an offset judges it: refused for a fault of its own first, and then where a
-	// breakpoint stands there under another condition or none.
-	function conditionArmedAt(offset Count, condition BreakCondition) returns ConditionArming
+	// conditionArmedAt is a condition as an offset judges it: refused for a fault of its own first, and then where the owner's
+	// breakpoint stands there under another condition or none. Another owner's breakpoint there keeps its own condition.
+	function conditionArmedAt(offset Count, condition BreakCondition, owner BreakOwner) returns ConditionArming
 		let f = engine.reader.functionAt(offset)
 		if not f.isSome() then panic("debugger: a breakpoint's offset outside the code")
 		let arming = armCondition(engine.reader, f: f.unwrap(), offset: offset, condition: condition)
-		let differs = match engine.standingCondition(offset) 'standing'
+		let differs = match engine.standingCondition(offset, owner: owner) 'standing'
 			absent gives false
 			unconditional gives true
 			conditional(text) gives text != condition.text()

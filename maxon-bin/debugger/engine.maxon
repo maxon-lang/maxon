@@ -14,12 +14,41 @@ export enum StopReason
 	pause
 end 'StopReason'
 
-// TrapPurpose is what holds a trap: a breakpoint, the return point a step runs to, or a place `until` runs to.
+// TrapPurpose is what a motion holds a trap for: the return point a step runs to, or a place `until` runs to.
 export enum TrapPurpose
-	breakpoint
 	returnPoint
 	runTarget
 end 'TrapPurpose'
+
+// BreakOwner is who sets a breakpoint: the console's `break` (batch, the conversation and MCP), or an editor, through DAP. Each
+// keeps its own breakpoint at an offset they share, under its own condition, so an edit of one never changes the other.
+export enum BreakOwner
+	console
+	editor
+end 'BreakOwner'
+
+// BreakHold is an owner's breakpoint on a trap, under its condition, none for none.
+type BreakHold
+	var owner as BreakOwner
+	var condition as Option with ArmedCondition
+
+	static function make(owner BreakOwner, consumes condition Option with ArmedCondition) returns BreakHold
+		return BreakHold{owner: owner, condition: condition}
+	end 'make'
+end 'BreakHold'
+
+// FiredHold is an owner's breakpoint that stopped the program, and whether it stopped because its condition could not be read
+// there.
+export type FiredHold
+	export var owner as BreakOwner
+	export var unreadable as bool
+
+	export static function make(owner BreakOwner, unreadable bool) returns FiredHold
+		return FiredHold{owner: owner, unreadable: unreadable}
+	end 'make'
+end 'FiredHold'
+
+export typealias FiredHolds = Array with FiredHold
 
 // WalkMode is how a walk of lines treats calls and lines: step goes into the program's calls, next runs over every call, and
 // until runs over every call and every line that is not past the one it started on.
@@ -29,25 +58,25 @@ export enum WalkMode
 	pastThisLine
 end 'WalkMode'
 
-// Trap is a byte of the program's code the engine wrote int3 over: its offset, the byte it saved, the purposes that hold
-// it, and the condition of the breakpoint that holds it, none for one with none; it is lifted when no purpose holds it.
+// Trap is a byte of the program's code the engine wrote int3 over: its offset, the byte it saved, the purposes of the motion
+// that holds it, and the breakpoints on it, at most one an owner.
 type Trap
 	var offset as Count
 	var saved as Byte
 	var purposes as Array with TrapPurpose
-	var condition as Option with ArmedCondition
+	var holds as Array with BreakHold
 
-	static function make(offset Count, saved Byte, purpose TrapPurpose) returns Trap
-		return Trap{offset: offset, saved: saved, purposes: [purpose], condition: Option.none}
+	static function make(offset Count, saved Byte) returns Trap
+		return Trap{offset: offset, saved: saved, purposes: Array.create(0), holds: Array.create(0)}
 	end 'make'
 
-	function holds(purpose TrapPurpose) returns bool
+	function serves(purpose TrapPurpose) returns bool
 		return purposes.contains(purpose)
-	end 'holds'
+	end 'serves'
 
-	function hold(mutates self, purpose TrapPurpose)
-		if not self.holds(purpose) then purposes.push(purpose)
-	end 'hold'
+	function serve(mutates self, purpose TrapPurpose)
+		if not self.serves(purpose) then purposes.push(purpose)
+	end 'serve'
 
 	function release(mutates self, purpose TrapPurpose)
 		var kept = Array.create(0) as Array with TrapPurpose
@@ -55,12 +84,50 @@ type Trap
 			if held != purpose then kept.push(held)
 		end 'purposes'
 		purposes = kept
-		if purpose == TrapPurpose.breakpoint then condition = Option.none
 	end 'release'
+
+	// holdOf is the index of an owner's breakpoint on the trap, or none.
+	function holdOf(owner BreakOwner) returns Option with Count
+		for i in 0 upto holds.count() 'holds'
+			if holds.get(i).owner == owner then return Option.some(i)
+		end 'holds'
+		return Option.none
+	end 'holdOf'
+
+	// setHold sets an owner's breakpoint on the trap under a condition, which replaces the condition of the one it had.
+	function setHold(mutates self, owner BreakOwner, consumes condition Option with ArmedCondition)
+		let held = self.holdOf(owner)
+		if held.isSome() 'standing'
+			(try holds.get(held.unwrap()) otherwise panic("holds: index out of range")).condition = condition
+			return
+		end 'standing'
+		holds.push(BreakHold.make(owner, condition: condition))
+	end 'setHold'
+
+	// standing is what stands on the trap for an owner's breakpoint's condition.
+	function standing(owner BreakOwner) returns StandingCondition
+		let held = self.holdOf(owner)
+		if not held.isSome() then return StandingCondition.absent
+		return match (try holds.get(held.unwrap()) otherwise panic("holds: index out of range")).condition 'condition'
+			some(c) gives StandingCondition.conditional(c.text.clone())
+			none gives StandingCondition.unconditional
+		end 'condition'
+	end 'standing'
+
+	function dropHold(mutates self, owner BreakOwner)
+		let held = self.holdOf(owner)
+		if held.isSome() then _ = try holds.remove(held.unwrap()) otherwise panic("holds: index out of range")
+	end 'dropHold'
+
+	// isIdle is whether nothing holds the trap, no motion's purpose and no owner's breakpoint, which is when its byte is written
+	// back.
+	function isIdle() returns bool
+		return purposes.count() == 0 and holds.count() == 0
+	end 'isIdle'
 end 'Trap'
 
-// StandingCondition is what stands at an offset for a breakpoint's condition: no breakpoint, one with no condition, or one
-// with a condition, by its text.
+// StandingCondition is what stands at an offset for an owner's breakpoint's condition: no breakpoint, one with no condition, or
+// one with a condition, by its text.
 export union StandingCondition
 	absent
 	unconditional
@@ -241,14 +308,14 @@ export type DebugEngine uses H where H implements DebugHost
 	// lifted are the offsets of traps written back since the program started: a thread may have taken one before its byte was
 	// written back, its event still to come, and is put back on that byte.
 	var lifted as project.CountList
-	// conditionUnread is whether the last stop was at a breakpoint whose condition could not be read there.
-	var conditionUnread as bool
+	// fired are the breakpoints that stopped the program at its last stop, none at a stop of another reason.
+	var fired as FiredHolds
 	// holdsPlaced is whether a green thread was held since the holds were last lifted.
 	export var holdsPlaced as bool
 
 	export static function make(consumes host H, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count) returns Self
 		let base = plus(host.imageBase(), by: textRva)
-		return Self{host: host, reader: reader, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Option.none, inFlight: Option.none, breakInThreads: Option.none, lifted: project.CountList.create(0), conditionUnread: false, holdsPlaced: false}
+		return Self{host: host, reader: reader, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Option.none, inFlight: Option.none, breakInThreads: Option.none, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false}
 	end 'make'
 
 	// waitLoader takes the loader's breakpoint, before any of the program's code runs, where the session parks it.
@@ -285,31 +352,41 @@ export type DebugEngine uses H where H implements DebugHost
 		return Option.none
 	end 'trapAt'
 
-	// plant writes int3 at an offset for a purpose, saving the byte it covers, and gives whether it could.
-	export function plant(mutates self, offset Count, purpose TrapPurpose) returns bool
+	// trapFor is the index of the trap at an offset, writing int3 there, the byte it covers saved, where none stands; none where
+	// it cannot be written. The caller gives the trap what holds it at once, or an idle trap stands.
+	function trapFor(mutates self, offset Count) returns Option with Count
 		let held = self.trapAt(offset)
-		if held.isSome() 'already'
-			(try traps.get(held.unwrap()) otherwise panic("traps: index out of range")).hold(purpose)
-			return true
-		end 'already'
+		if held.isSome() then return held
 		let address = plus(textBase, by: offset)
 		let original = host.readMemory(address, count: 1)
-		if not original.isSome() then return false
-		if not host.writeMemory(address, bytes: trapBytes()) then return false
+		if not original.isSome() then return Option.none
+		if not host.writeMemory(address, bytes: trapBytes()) then return Option.none
 		lifted = without(lifted, offset: offset)
-		traps.push(Trap.make(offset, saved: try original.unwrap().get(0) otherwise panic("unwrap: index out of range"), purpose: purpose))
+		traps.push(Trap.make(offset, saved: try original.unwrap().get(0) otherwise panic("unwrap: index out of range")))
+		return Option.some(traps.count() - 1)
+	end 'trapFor'
+
+	// plant holds the trap at an offset for a motion's purpose, and gives whether it could be written.
+	export function plant(mutates self, offset Count, purpose TrapPurpose) returns bool
+		let i = self.trapFor(offset)
+		if not i.isSome() then return false
+		(try traps.get(i.unwrap()) otherwise panic("traps: index out of range")).serve(purpose)
 		return true
 	end 'plant'
 
-	// lift takes a purpose's hold off the trap at an offset, and writes its byte back when no purpose holds it.
-	export function lift(mutates self, offset Count, purpose TrapPurpose) returns bool
+	// lift takes a motion's purpose off the trap at an offset.
+	export function lift(mutates self, offset Count, purpose TrapPurpose)
 		let held = self.trapAt(offset)
-		if not held.isSome() then return false
+		if not held.isSome() then return
 		let i = held.unwrap()
 		(try traps.get(i) otherwise panic("traps: index out of range")).release(purpose)
-		if (try traps.get(i) otherwise panic("traps: index out of range")).purposes.count() == 0 then self.writeBack(i)
-		return true
+		self.writeBackIdle(i)
 	end 'lift'
+
+	// writeBackIdle writes back the byte of the trap at an index where nothing holds it any longer.
+	function writeBackIdle(mutates self, i Count)
+		if (try traps.get(i) otherwise panic("traps: index out of range")).isIdle() then self.writeBack(i)
+	end 'writeBackIdle'
 
 	// writeBack writes the byte a trap covers back and forgets the trap.
 	function writeBack(mutates self, i Count)
@@ -336,75 +413,73 @@ export type DebugEngine uses H where H implements DebugHost
 		holdsPlaced = false
 	end 'liftHolds'
 
-	// clearEveryBreakpoint lifts every breakpoint, maxon's, before a session lets the program run to its end.
+	// clearEveryBreakpoint lifts every owner's breakpoints, maxon's, before a session lets the program run to its end.
 	export function clearEveryBreakpoint(mutates self)
-		var standing = project.CountList.create(0)
-		for i in 0 upto traps.count() 'traps'
-			if traps.get(i).holds(TrapPurpose.breakpoint) then standing.push(traps.get(i).offset)
+		var i = traps.count()
+		while i > 0 'traps'
+			i = i - 1
+			(try traps.get(i) otherwise panic("traps: index out of range")).holds = Array.create(0)
+			self.writeBackIdle(i)
 		end 'traps'
-		for i in 0 upto standing.count() 'lift'
-			_ = self.lift(standing.get(i), purpose: TrapPurpose.breakpoint)
-		end 'lift'
 	end 'clearEveryBreakpoint'
 
-	// isBreakpointAt is whether a breakpoint stands at an offset.
-	export function isBreakpointAt(offset Count) returns bool
+	// clearBreakpoint lifts an owner's breakpoint at an offset; another owner's stands, under its own condition.
+	export function clearBreakpoint(mutates self, offset Count, owner BreakOwner)
 		let held = self.trapAt(offset)
-		return held.isSome() and self.trapHolds(held.unwrap(), purpose: TrapPurpose.breakpoint)
+		if not held.isSome() then return
+		let i = held.unwrap()
+		(try traps.get(i) otherwise panic("traps: index out of range")).dropHold(owner)
+		self.writeBackIdle(i)
+	end 'clearBreakpoint'
+
+	// isBreakpointAt is whether an owner's breakpoint stands at an offset.
+	export function isBreakpointAt(offset Count, owner BreakOwner) returns bool
+		return match self.standingCondition(offset, owner: owner) 'standing'
+			absent gives false
+			unconditional or
+			conditional gives true
+		end 'standing'
 	end 'isBreakpointAt'
 
-	// armBreakpoint plants a breakpoint at an offset under a condition, none for none, which replaces the condition of one that
-	// stands there, and gives whether it could.
-	export function armBreakpoint(mutates self, offset Count, consumes condition Option with ArmedCondition) returns bool
-		if not self.plant(offset, purpose: TrapPurpose.breakpoint) then return false
-		let i = self.trapAt(offset).unwrap()
-		(try traps.get(i) otherwise panic("traps: index out of range")).condition = condition
+	// armBreakpoint sets an owner's breakpoint at an offset under a condition, none for none, which replaces the condition of
+	// the one it has there, and gives whether the trap could be written.
+	export function armBreakpoint(mutates self, offset Count, owner BreakOwner, consumes condition Option with ArmedCondition) returns bool
+		let i = self.trapFor(offset)
+		if not i.isSome() then return false
+		(try traps.get(i.unwrap()) otherwise panic("traps: index out of range")).setHold(owner, condition: condition)
 		return true
 	end 'armBreakpoint'
 
-	// standingCondition is what stands at an offset for a breakpoint's condition.
-	export function standingCondition(offset Count) returns StandingCondition
-		if not self.isBreakpointAt(offset) then return StandingCondition.absent
-		let i = self.trapAt(offset).unwrap()
-		return match (try traps.get(i) otherwise panic("traps: index out of range")).condition 'condition'
-			some(c) gives StandingCondition.conditional(c.text.clone())
-			none gives StandingCondition.unconditional
-		end 'condition'
+	// standingCondition is what stands at an offset for an owner's breakpoint's condition.
+	export function standingCondition(offset Count, owner BreakOwner) returns StandingCondition
+		let held = self.trapAt(offset)
+		if not held.isSome() then return StandingCondition.absent
+		return (try traps.get(held.unwrap()) otherwise panic("traps: index out of range")).standing(owner)
 	end 'standingCondition'
 
-	// verdictAt is what the condition of the breakpoint at a trap says of a thread's stop there: a breakpoint with no condition
-	// holds.
-	function verdictAt(trap Count, t Count) returns ConditionVerdict
-		return match (try traps.get(trap) otherwise panic("traps: index out of range")).condition 'condition'
+	// holdVerdict is what a breakpoint's condition says of a thread's stop at it: one with no condition holds.
+	function holdVerdict(hold BreakHold, t Count) returns ConditionVerdict
+		return match hold.condition 'condition'
 			some(c) gives conditionVerdict(host, reader: reader, reading: readingOf(host.context(t)), armed: c)
 			none gives ConditionVerdict.holds
 		end 'condition'
-	end 'verdictAt'
+	end 'holdVerdict'
 
-	// trapVerdict is what the breakpoint at a trap says of a thread's stop there, none where no breakpoint holds the trap or
-	// the thread stands at no trap.
-	function trapVerdict(consumes held Option with Count, t Count) returns Option with ConditionVerdict
-		if not held.isSome() then return Option.none
-		let i = held.unwrap()
-		if not self.trapHolds(i, purpose: TrapPurpose.breakpoint) then return Option.none
-		return Option.some(self.verdictAt(i, t: t))
-	end 'trapVerdict'
+	// firedAt is the breakpoints on the trap at an index that stop a thread there, none for a thread at no trap: each whose
+	// condition does not fail, so it holds, or it cannot be read, which stops so that no hit is lost without a word.
+	function firedAt(consumes held Option with Count, t Count) returns FiredHolds
+		var stopping = FiredHolds.create(0)
+		if not held.isSome() then return stopping
+		for hold in (try traps.get(held.unwrap()) otherwise panic("traps: index out of range")).holds 'holds'
+			let verdict = self.holdVerdict(hold, t: t)
+			if verdict != ConditionVerdict.fails then stopping.push(FiredHold.make(hold.owner, unreadable: verdict == ConditionVerdict.unreadable))
+		end 'holds'
+		return stopping
+	end 'firedAt'
 
-	// isConditionUnreadable is whether a thread stands at a breakpoint whose condition cannot be read there.
-	function isConditionUnreadable(t Count) returns bool
-		return match self.trapVerdict(self.trapAt(minus(self.programCounter(t), by: textBase)), t: t) 'verdict'
-			some(v) gives v == ConditionVerdict.unreadable
-			none gives false
-		end 'verdict'
-	end 'isConditionUnreadable'
-
-	// breakpointStops is whether a stop is at a breakpoint whose condition does not fail: it holds, or it cannot be read, which
-	// stops so that no hit is lost without a word.
+	// breakpointStops is whether a stop is at a trap any breakpoint on which stops there.
 	function breakpointStops(outcome Outcome) returns bool
-		return match self.trapVerdict(self.trapOf(outcome), t: outcomeThread(outcome)) 'verdict'
-			some(v) gives v != ConditionVerdict.fails
-			none gives false
-		end 'verdict'
+		return self.firedAt(self.trapOf(outcome), t: outcomeThread(outcome)).count() > 0
 	end 'breakpointStops'
 
 	// stoppedFor is whether the program's last stop was for a reason.
@@ -668,7 +743,7 @@ export type DebugEngine uses H where H implements DebugHost
 	function liftTrapsOf(mutates self, motion Motion)
 		self.liftRunTargets(motion.targets())
 		let back = motion.returnPoint()
-		if back.isSome() then _ = self.lift(back.unwrap().offset, purpose: TrapPurpose.returnPoint)
+		if back.isSome() then self.lift(back.unwrap().offset, purpose: TrapPurpose.returnPoint)
 	end 'liftTrapsOf'
 
 	// abandonMotion ends a motion that will not settle, at a detach or the session's end: a step in flight is undone and the
@@ -706,7 +781,7 @@ export type DebugEngine uses H where H implements DebugHost
 	// the return point reached by another frame than the one that returns there, where `until` runs to no place.
 	function isPassedTrap(outcome Outcome, back Option with ReturnPoint) returns bool
 		let held = self.trapOf(outcome)
-		if not held.isSome() or self.trapHolds(held.unwrap(), purpose: TrapPurpose.runTarget) or self.breakpointStops(outcome) then return false
+		if not held.isSome() or self.trapServes(held.unwrap(), purpose: TrapPurpose.runTarget) or self.breakpointStops(outcome) then return false
 		return not self.isReturnOf(outcome, back: back)
 	end 'isPassedTrap'
 
@@ -722,7 +797,7 @@ export type DebugEngine uses H where H implements DebugHost
 	// isAtRunTarget is whether an outcome is a stop at a trap that a place `until` runs to holds and no breakpoint stops at.
 	function isAtRunTarget(outcome Outcome) returns bool
 		let held = self.trapOf(outcome)
-		return held.isSome() and self.trapHolds(held.unwrap(), purpose: TrapPurpose.runTarget) and not self.breakpointStops(outcome)
+		return held.isSome() and self.trapServes(held.unwrap(), purpose: TrapPurpose.runTarget) and not self.breakpointStops(outcome)
 	end 'isAtRunTarget'
 
 	// trapOf is the index of the trap a stop is at, none for a stop at no trap of the engine's.
@@ -731,9 +806,9 @@ export type DebugEngine uses H where H implements DebugHost
 		return self.trapAt(minus(outcomeAddress(outcome), by: textBase))
 	end 'trapOf'
 
-	function trapHolds(i Count, purpose TrapPurpose) returns bool
-		return (try traps.get(i) otherwise panic("traps: index out of range")).holds(purpose)
-	end 'trapHolds'
+	function trapServes(i Count, purpose TrapPurpose) returns bool
+		return (try traps.get(i) otherwise panic("traps: index out of range")).serves(purpose)
+	end 'trapServes'
 
 	function stackPointerOf(t Count) returns Count
 		return match consumes host.context(t) 'read'
@@ -787,7 +862,7 @@ export type DebugEngine uses H where H implements DebugHost
 		reason = Option.some(why)
 		faultCode = fault
 		passFault = why == StopReason.fault
-		conditionUnread = why == StopReason.breakpoint and self.isConditionUnreadable(st)
+		fired = self.firedAt(self.trapAt(minus(self.programCounter(st), by: textBase)), t: st) if why == StopReason.breakpoint else FiredHolds.create(0)
 		return DebugReply.stopped(self.stopReport())
 	end 'stopAt'
 
@@ -950,7 +1025,7 @@ export type DebugEngine uses H where H implements DebugHost
 
 	function liftRunTargets(mutates self, offsets project.CountList)
 		for i in 0 upto offsets.count() 'lift'
-			_ = self.lift(offsets.get(i), purpose: TrapPurpose.runTarget)
+			self.lift(offsets.get(i), purpose: TrapPurpose.runTarget)
 		end 'lift'
 	end 'liftRunTargets'
 
@@ -1044,7 +1119,7 @@ export type DebugEngine uses H where H implements DebugHost
 		end 'passed'
 		let arrival = self.arrivalOf(outcome, back: back)
 		if kindOf(arrival) != OutcomeKind.arrived then return Turn.settled(Motion.walk(walk), outcome: arrival)
-		_ = self.lift(back.unwrap().offset, purpose: TrapPurpose.returnPoint)
+		self.lift(back.unwrap().offset, purpose: TrapPurpose.returnPoint)
 		var w = walk
 		w.phase = WalkPhase.stepping
 		thread = outcomeThread(arrival)
@@ -1101,7 +1176,7 @@ export type DebugEngine uses H where H implements DebugHost
 		end 'reason'
 		var report = StopReport.make(why, fault: host.faultText(faultCode) if why == StopReason.fault else "", functionName: innermostName(reader, offset: offset), file: fileLabel(reader, file: p.file), line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(reader, file: p.file, line: p.line), frames: logicalFrames(reader, textBase: textBase, physical: physical))
 		report.outsideProgram = why == StopReason.pause and not self.holdsProgramFrame(physical)
-		report.conditionUnreadable = conditionUnread
+		report.fired = fired.clone()
 		return report
 	end 'stopReport'
 

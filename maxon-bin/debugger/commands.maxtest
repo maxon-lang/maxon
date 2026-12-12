@@ -59,6 +59,36 @@ test 'break takes a condition after if, which its line writes back'
 	if commandLine(parsedCommand("break main")) != "break main" then panic("a break with no condition writes '{commandLine(parsedCommand("break main"))}'")
 end 'break takes a condition after if, which its line writes back'
 
+// Only DAP builds an editor's breakpoint, so every breakpoint a command line names is the console's.
+test 'a command line breaks and clears for the console'
+	for line in ["break main", "b main if i == 3", "clear main"] 'lines'
+		let owner = match parsedCommand(line) 'parsed'
+			breakAt(_, _, owner) gives owner
+			clearAt(_, owner) gives owner
+			run or
+			resume or
+			stepInto or
+			stepOver or
+			finish or
+			runUntil or
+			backtrace or
+			printPath or
+			locals or
+			threads or
+			greenBacktrace or
+			greenSelect or
+			greenPark or
+			greenResume or
+			pause or
+			detach or
+			trace or
+			help or
+			quit gives panic("'{line}' parses as no breakpoint command")
+		end 'parsed'
+		if owner != BreakOwner.console then panic("'{line}' is the {owner.name}'s")
+	end 'lines'
+end 'a command line breaks and clears for the console'
+
 test 'a break whose condition writes none is refused with the shape a condition takes'
 	for line in ["break main if", "break main if i", "break main if i ==", "break main if i =~ 3", "break main if i == 3 4", "break main if i == three"] 'lines'
 		let refused = match consumes parseCommand(line) 'parsed'
@@ -153,7 +183,7 @@ end 'lineIn'
 function stopLine(reason StopReason, outsideProgram bool, conditionUnreadable bool) returns String
 	var stop = StopReport.make(reason, fault: "", functionName: "main", file: "a.maxon", line: 3, column: 1, offset: 0, machine: 7, source: SourceLines.create(0), frames: FrameList.create(0))
 	stop.outsideProgram = outsideProgram
-	stop.conditionUnreadable = conditionUnreadable
+	if conditionUnreadable then stop.fired.push(FiredHold.make(BreakOwner.console, unreadable: true))
 	return eventLine(DebugReply.stopped(stop))
 end 'stopLine'
 
