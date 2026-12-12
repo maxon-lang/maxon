@@ -574,6 +574,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try leafSessions(suite, root: root)
 			try motionSessions(suite, root: root)
 			try conditionSessions(suite, root: root)
+			try pathSessions(suite, root: root)
 			try traceSessions(suite, root: root)
 			try threadSessions(suite, root: root)
 		end 'session'
@@ -1738,6 +1739,30 @@ function conditionSessions(suite Suite, root String) throws sys.Failure
 		_ = try motionSession(suite, exe: exe, steps: steps, run: MotionRun.held())
 	end 'sessions'
 end 'conditionSessions'
+
+// pathSessions name a file by its full path, in other cases than its own, and break in a file whose directory's name holds
+// ` if `: under a condition the line splits at its last `if`, and with none the line is refused with how to name the file.
+function pathSessions(suite Suite, root String) throws sys.Failure
+	let dir = FilePath.joinedSpelling(root, name: "a dir if here")
+	try sys.makeDirectories(dir)
+	let exe = try debugBuilt(suite, root: dir, name: "conditions", source: conditionsProgram)
+	let source = FilePath.joinedSpelling(dir, name: conditionsFile)
+	let hot = lineOf(conditionsProgram, marker: "let weight")
+	var full = SessionSteps.create(0)
+	full.push(SessionStep.make("break {source.toUpper()}:{hot}", event: Expect.lineStarts("{breakpointEvent("set", owner: "weighed", file: conditionsFile)}\"line\":{hot},")))
+	full.push(stopAt("run", reason: "breakpoint", owner: "weighed", line: hot, file: conditionsFile))
+	full.push(SessionStep.make("clear {source}:{hot}", event: Expect.lineStarts("{breakpointEvent("cleared", owner: "weighed", file: conditionsFile)}\"line\":{hot},")))
+	full.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	var conditioned = SessionSteps.create(0)
+	conditioned.push(SessionStep.make("break {source}:{hot} if wide == 3", event: wholeLine(["{breakpointEvent("set", owner: "weighed", file: conditionsFile)}\"line\":{hot},", ",\"condition\":\"wide == 3\"\}"])))
+	hitThenCleared(conditioned, stop: stopAt("run", reason: "breakpoint", owner: "weighed", line: hot, file: conditionsFile), line: hot, path: "p.left", display: "3")
+	var unconditioned = SessionSteps.create(0)
+	unconditioned.push(SessionStep.make("break {source}:{hot}", event: wholeLine(["\{\"event\":\"error\",\"message\":\"'break' takes a target", "; if its target's path holds `if`, name the file by the end of its path past the directory whose name holds `if`\"\}"])))
+	unconditioned.push(SessionStep.make("run", event: wholeLine([exitEvent])))
+	for steps in [full, conditioned, unconditioned] 'sessions'
+		_ = try motionSession(suite, exe: exe, steps: steps, run: MotionRun.held())
+	end 'sessions'
+end 'pathSessions'
 
 // workersProgram makes two coroutines of main that sleep far longer than main does, so at main's print both wait, and awaits
 // the second first: a hold of the first keeps its line from the output until it is let go.

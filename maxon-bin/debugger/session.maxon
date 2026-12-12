@@ -123,7 +123,7 @@ export type FrontEnd
 	end 'prompt'
 
 	// write writes an answer: the lines the program wrote, then the replies.
-	function write(written StringArray, replies DebugReplies)
+	function write(written StringArray, replies DebugReplies, sources SourceFiles)
 		for said in written 'output'
 			match rendering 'which'
 				events then print("{outputEventLine(said)}\n")
@@ -132,8 +132,8 @@ export type FrontEnd
 		end 'output'
 		for i in 0 upto replies.count() 'replies'
 			match rendering 'which'
-				events then print("{eventLine(replies.get(i))}\n")
-				text then printLines(textLines(replies.get(i)))
+				events then print("{eventLine(replies.get(i), sources: sources)}\n")
+				text then printLines(textLines(replies.get(i), sources: sources))
 			end 'which'
 		end 'replies'
 	end 'write'
@@ -145,7 +145,7 @@ export type FrontEnd
 		while true 'slices'
 			match consumes session.advance(motionSliceMs) 'progress'
 				settled(reply) then return [reply]
-				running then self.write(session.takeOutput(), replies: DebugReplies.create(0))
+				running then self.write(session.takeOutput(), replies: DebugReplies.create(0), sources: session.engine.sources)
 			end 'progress'
 			if Clock.remainingMs(started, deadlineMs: session.engine.budgetMs as DurationMs) == 0 then return [DebugReply.timedOut(session.engine.waitingFor())]
 		end 'slices'
@@ -223,22 +223,22 @@ function drive(consumes launch HostLaunch with H, executable String, consumes re
 			broken(detail) then unreadInput = Option.some(detail)
 		end 'read'
 		if unreadInput.isSome() then break 'commands'
-		face.write(session.takeOutput(), replies: exchange(held, value: DebugReplies.create(0)))
+		face.write(session.takeOutput(), replies: exchange(held, value: DebugReplies.create(0)), sources: session.engine.sources)
 		let replies = session.run(line)
-		face.write(session.takeOutput(), replies: replies)
+		face.write(session.takeOutput(), replies: replies, sources: session.engine.sources)
 		if session.motionAsked 'moving'
 			let settled = face.settledWithin(session)
-			face.write(session.takeOutput(), replies: settled)
+			face.write(session.takeOutput(), replies: settled, sources: session.engine.sources)
 		end 'moving'
 		if session.over or session.outputFailure().isSome() then break 'commands'
 		face.prompt(session.engine.state)
 	end 'commands'
-	face.write(session.takeOutput(), replies: held)
+	face.write(session.takeOutput(), replies: held, sources: session.engine.sources)
 	jsonrpc.endInput(input)
 	if face.rendering == Rendering.text then print("\n")
 	if not session.outputFailure().isSome() 'ending'
 		let replies = session.ending(face.atEnd == AtEndOfInput.letFinish)
-		face.write(session.takeOutput(), replies: replies)
+		face.write(session.takeOutput(), replies: replies, sources: session.engine.sources)
 	end 'ending'
 	let outputFailure = session.outputFailure()
 	let outputBroke = outputFailure.isSome()

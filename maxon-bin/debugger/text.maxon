@@ -12,14 +12,14 @@ let candidateSeparator = ", "
 let unknownPositionText = "at an unknown position"
 
 // textLines are the lines of a reply.
-export function textLines(reply DebugReply) returns StringArray
+export function textLines(reply DebugReply, sources SourceFiles) returns StringArray
 	var lines = StringArray.create(0)
 	match reply 'which'
 		help(commands) then lines.append(commands.clone())
-		breakpoint(answer) then lines.push(breakpointText(answer))
-		stopped(stop) then appendStop(lines, stop: stop)
-		walked(frames, green, reason) then appendWalk(lines, frames: frames, green: green, reason: reason)
-		threads(view) then appendThreads(lines, view: view)
+		breakpoint(answer) then lines.push(breakpointText(answer, sources: sources))
+		stopped(stop) then appendStop(lines, stop: stop, sources: sources)
+		walked(frames, green, reason) then appendWalk(lines, frames: frames, green: green, reason: reason, sources: sources)
+		threads(view) then appendThreads(lines, view: view, sources: sources)
 		greenThread(answer) then lines.push(greenText(answer))
 		locals(functionName, values) then appendLocals(lines, functionName: functionName, values: values)
 		value(tree) then appendRoots(lines, tree: tree, indent: "")
@@ -33,32 +33,30 @@ export function textLines(reply DebugReply) returns StringArray
 	return lines
 end 'textLines'
 
-function appendWalk(mutates lines StringArray, frames FrameList, green Option with Count, reason String)
+function appendWalk(mutates lines StringArray, frames FrameList, green Option with Count, reason String, sources SourceFiles)
 	if green.isSome() then lines.push("green thread {green.clone().unwrap()}:")
 	if reason != "" then lines.push("no frames: {reason}")
-	appendFrames(lines, frames: frames)
+	appendFrames(lines, frames: frames, sources: sources)
 end 'appendWalk'
 
-function appendThreads(mutates lines StringArray, view ThreadsView)
+function appendThreads(mutates lines StringArray, view ThreadsView, sources SourceFiles)
 	for t in view.os 'os'
 		let green = " running green thread {t.green.clone().unwrap()}" if t.green.isSome() else ""
 		let stop = " (stopped)" if t.stopped else ""
-		lines.push("os thread {t.id}{stop}{green}{placeText(t.place)}")
+		lines.push("os thread {t.id}{stop}{green}{threadPlaceText(t.place, sources: sources, rendering: Rendering.text)}")
 	end 'os'
 	if not view.scheduler then lines.push("no green thread: the program has made none")
 	for g in view.green 'green'
 		let held = " held" if g.held else ""
-		lines.push("green thread {g.id} {g.status}{held}{placeText(g.place)}")
+		lines.push("green thread {g.id} {g.status}{held}{threadPlaceText(g.place, sources: sources, rendering: Rendering.text)}")
 	end 'green'
 	if view.truncated then lines.push("more green threads live than are listed")
 end 'appendThreads'
 
-function placeText(place Option with ThreadPlace) returns String
-	return match place 'place'
-		some(p) gives " at {p.file}:{p.line}{namePhrase(p.functionName, lead: inFunctionLead)}"
-		none gives ""
-	end 'place'
-end 'placeText'
+// spotText is a file and a line as the text names a place.
+function spotText(file mxdbg.MxdbgIndex, line Count, sources SourceFiles) returns String
+	return "{sources.label(file)}:{line}"
+end 'spotText'
 
 function greenText(answer GreenAnswer) returns String
 	let thread = match answer.id 'id'
@@ -80,23 +78,24 @@ function namePhrase(functionName String, lead String) returns String
 	return "" if functionName == "" else "{lead}{functionName}"
 end 'namePhrase'
 
-function breakpointText(answer BreakAnswer) returns String
+function breakpointText(answer BreakAnswer, sources SourceFiles) returns String
+	let spot = spotText(answer.file, line: answer.line, sources: sources)
 	if answer.action == "ambiguous" then return "'{answer.target}' is ambiguous: it names {answer.candidates.joined(separator: candidateSeparator)}"
 	if answer.action == "no-match" then return "'{answer.target}' names no function"
 	if answer.action == refusedAction 'refused'
 		return match answer.instructionStart 'start'
 			some(at) gives "breakpoint at {hexWord(try answer.offsets.get(0) otherwise panic("debugger: an address refusal with no offset"))} refused ({answer.reason}, the instruction at {hexWord(at)})"
-			none gives "breakpoint at {answer.file}:{answer.line} refused ({answer.reason})"
+			none gives "breakpoint at {spot} refused ({answer.reason})"
 		end 'start'
 	end 'refused'
-	if answer.action == "no-code" then return "no code at {answer.file}:{answer.line}"
-	if answer.action == unsupportedAction or answer.action == invalidAction then return "breakpoint at {answer.file}:{answer.line} refused: its condition '{answer.condition}' is {answer.action} ({answer.reason})"
+	if answer.action == "no-code" then return "no code at {spot}"
+	if answer.action == unsupportedAction or answer.action == invalidAction then return "breakpoint at {spot} refused: its condition '{answer.condition}' is {answer.action} ({answer.reason})"
 	let condition = "" if answer.condition == "" else " if {answer.condition}"
-	return "breakpoint {answer.action} at {answer.file}:{answer.line}{namePhrase(answer.functionName, lead: inFunctionLead)} ({answer.offsets.count()} site(s)){condition}"
+	return "breakpoint {answer.action} at {spot}{namePhrase(answer.functionName, lead: inFunctionLead)} ({answer.offsets.count()} site(s)){condition}"
 end 'breakpointText'
 
-function appendStop(mutates lines StringArray, stop StopReport)
-	lines.push(stopHeadline(stop))
+function appendStop(mutates lines StringArray, stop StopReport, sources SourceFiles)
+	lines.push(stopHeadline(stop, sources: sources))
 	if stop.conditionUnreadable(BreakOwner.console) then lines.push("the breakpoint's condition could not be read here, so it stopped")
 	for i in 0 upto stop.source.count() 'source'
 		let marker = "->" if stop.source.get(i).current else "  "
@@ -104,21 +103,22 @@ function appendStop(mutates lines StringArray, stop StopReport)
 	end 'source'
 end 'appendStop'
 
-function stopHeadline(stop StopReport) returns String
+function stopHeadline(stop StopReport, sources SourceFiles) returns String
 	if stop.outsideProgram then return "stopped (pause) in no program code, thread {stop.machine}"
+	let spot = spotText(stop.file, line: stop.line, sources: sources)
 	return match stop.reason 'reason'
-		trap gives "trap at {stop.file}:{stop.line} ({hexWord(stop.offset)})"
-		fault gives "fault at {stop.file}:{stop.line}{namePhrase(stop.functionName, lead: inFunctionLead)}: {stop.fault} ({hexWord(stop.offset)}); continuing ends the program"
+		trap gives "trap at {spot} ({hexWord(stop.offset)})"
+		fault gives "fault at {spot}{namePhrase(stop.functionName, lead: inFunctionLead)}: {stop.fault} ({hexWord(stop.offset)}); continuing ends the program"
 		breakpoint or
 		step or
-		pause gives "stopped ({stop.reason.name}) at {stop.file}:{stop.line}{namePhrase(stop.functionName, lead: inFunctionLead)}"
+		pause gives "stopped ({stop.reason.name}) at {spot}{namePhrase(stop.functionName, lead: inFunctionLead)}"
 	end 'reason'
 end 'stopHeadline'
 
-function appendFrames(mutates lines StringArray, frames FrameList)
+function appendFrames(mutates lines StringArray, frames FrameList, sources SourceFiles)
 	for i in 0 upto frames.count() 'frames'
 		let inlined = " [inlined]" if frames.get(i).inlined else ""
-		let position = unknownPositionText if frames.get(i).file == "" else "at {frames.get(i).file}:{frames.get(i).line}"
+		let position = unknownPositionText if sources.label(frames.get(i).file) == "" else "at {spotText(frames.get(i).file, line: frames.get(i).line, sources: sources)}"
 		lines.push("{frameIndent}#{frames.get(i).number} {frames.get(i).functionName}{inlined} {position}")
 	end 'frames'
 end 'appendFrames'

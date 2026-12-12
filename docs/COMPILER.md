@@ -2516,7 +2516,9 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   does not run on x64 Windows (`debug: a debug session runs on x64-windows only, and this compiler runs on <host target>`,
   exit 1), before the sidecar is read and after the arguments are checked; a file of tests (`.maxtest`) given as the executable
   is refused naming `maxon test <path>`, as `build` refuses one as the path to build.
-  - **Commands**, maxon's names and aliases: `break` (`b`) and `clear` of `file.maxon:LINE`, a bare `LINE` in the file of
+  - **Commands**, maxon's names and aliases: `break` (`b`) and `clear` of `file.maxon:LINE` (`SourceFiles.filesNamed`: the
+    file by its full path, compared as the host compares paths, or by its path from the program's root or an end of that after
+    a separator; files that several such ends name are `ambiguous`), a bare `LINE` in the file of
     `main`, `*0x<offset>` or a function's name (its symbol, the symbol past its module such as `Pair.make`, its last name, or a
     prefix, the first that answers; several are `ambiguous` with the candidates, none `no-match`); a line arms its
     `line-entry` rows, past the prologue of a function whose first row it is, and a function the inliner copied into its
@@ -2528,7 +2530,8 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
     (`{"event":"breakpoint","action":"refused",...,"offset":"0x4282","reason":"not-an-instruction-start","instructionStart":"0x4281"}`;
     a conversation prints `breakpoint at 0x4282 refused (not-an-instruction-start, the instruction at 0x4281)`). The
     lengths of the x64 instructions are decoded (`decode.maxon`) from the row of the line table at or before the address.
-    `break <target> if <path> <op> <literal>` stops only at a hit where its condition holds (`condition.maxon`): the path a
+    `break <target> if <path> <op> <literal>` (split at the last ` if `, as a condition holds none) stops only at a hit where
+    its condition holds (`condition.maxon`): the path a
     local or a dotted path of fields from one, as `print` names it, `<op>` one of `==`, `!=`, `<`, `<=`, `>` and `>=`, and
     the literal an integer (decimal, `0x` or `0b`, with an optional `-`), `true`, `false` or a character in single quotes
     (`'é'`, with `\n`, `\t`, `\\` and `\'`). The path is resolved against the sidecar's types when the breakpoint is set, with

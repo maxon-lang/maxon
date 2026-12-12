@@ -286,6 +286,7 @@ end 'Progress'
 export type DebugEngine uses H where H implements DebugHost
 	export var host as H
 	export var reader as mxdbg.MxdbgReader
+	export var sources as SourceFiles
 	export var textBase as Count
 	var traps as Array with Trap
 	export var state as ProgramState
@@ -315,7 +316,8 @@ export type DebugEngine uses H where H implements DebugHost
 
 	export static function make(consumes host H, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count) returns Self
 		let base = plus(host.imageBase(), by: textRva)
-		return Self{host: host, reader: reader, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Option.none, inFlight: Option.none, breakInThreads: Option.none, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false}
+		let sources = SourceFiles.of(reader)
+		return Self{host: host, reader: reader, sources: sources, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Option.none, inFlight: Option.none, breakInThreads: Option.none, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false}
 	end 'make'
 
 	// waitLoader takes the loader's breakpoint, before any of the program's code runs, where the session parks it.
@@ -1174,7 +1176,7 @@ export type DebugEngine uses H where H implements DebugHost
 			some(r) gives r
 			none gives panic("debugger: a stop report before the program's first stop")
 		end 'reason'
-		var report = StopReport.make(why, fault: host.faultText(faultCode) if why == StopReason.fault else "", functionName: innermostName(reader, offset: offset), file: fileLabel(reader, file: p.file), line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(reader, file: p.file, line: p.line), frames: logicalFrames(reader, textBase: textBase, physical: physical))
+		var report = StopReport.make(why, fault: host.faultText(faultCode) if why == StopReason.fault else "", functionName: innermostName(reader, offset: offset), file: p.file, line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(sources, file: p.file, line: p.line), frames: logicalFrames(reader, textBase: textBase, physical: physical))
 		report.outsideProgram = why == StopReason.pause and not self.holdsProgramFrame(physical)
 		report.fired = fired.clone()
 		return report

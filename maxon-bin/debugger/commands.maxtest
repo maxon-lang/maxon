@@ -131,8 +131,8 @@ end 'the green-thread commands take an id, which gt and gt-backtrace may leave o
 
 test 'eventLine writes a JSON object for every reply'
 	var replies = DebugReplies.create(0)
-	replies.push(DebugReply.breakpoint(BreakAnswer.make("set", functionName: "main", file: "a.maxon", line: 3, offsets: project.CountList.create(0))))
-	replies.push(DebugReply.stopped(StopReport.make(StopReason.breakpoint, fault: "", functionName: "main", file: "a.maxon", line: 3, column: 1, offset: 0, machine: 0, source: SourceLines.create(0), frames: FrameList.create(0))))
+	replies.push(DebugReply.breakpoint(BreakAnswer.make("set", functionName: "main", file: 0, line: 3, offsets: project.CountList.create(0))))
+	replies.push(DebugReply.stopped(StopReport.make(StopReason.breakpoint, fault: "", functionName: "main", file: 0, line: 3, column: 1, offset: 0, machine: 0, source: SourceLines.create(0), frames: FrameList.create(0))))
 	replies.push(DebugReply.walked(FrameList.create(0), green: Option.none, reason: ""))
 	replies.push(DebugReply.walked(FrameList.create(0), green: Option.some(2), reason: "not-walkable"))
 	replies.push(DebugReply.greenThread(clearedSelection()))
@@ -149,10 +149,10 @@ test 'eventLine writes a JSON object for every reply'
 	replies.push(DebugReply.detached)
 	replies.push(DebugReply.traced(["[+0000.001] log hello"], dropped: 0))
 	for i in 0 upto replies.count() 'replies'
-		let line = eventLine(replies.get(i))
+		let line = eventLine(replies.get(i), sources: testSources())
 		if not line.startsWith("\{\"event\":\"") or not line.endsWith("\}") then panic("reply {i} writes '{line}', not an event object")
 	end 'replies'
-	if not eventLine(DebugReply.help(helpLines())).startsWith("\{\"event\":\"help\",\"commands\":[\"break, b\",") then panic("help writes '{eventLine(DebugReply.help(helpLines()))}'")
+	if not eventLine(DebugReply.help(helpLines()), sources: testSources()).startsWith("\{\"event\":\"help\",\"commands\":[\"break, b\",") then panic("help writes '{eventLine(DebugReply.help(helpLines()), sources: testSources())}'")
 	if readyLine(ProgramState.parked) != "\{\"event\":\"ready\",\"state\":\"parked\"\}" then panic("a parked program's ready line is '{readyLine(ProgramState.parked)}'")
 end 'eventLine writes a JSON object for every reply'
 
@@ -181,10 +181,10 @@ end 'lineIn'
 
 // stopLine is the event line of a stop of a reason, outside the program's code or at a condition that could not be read.
 function stopLine(reason StopReason, outsideProgram bool, conditionUnreadable bool) returns String
-	var stop = StopReport.make(reason, fault: "", functionName: "main", file: "a.maxon", line: 3, column: 1, offset: 0, machine: 7, source: SourceLines.create(0), frames: FrameList.create(0))
+	var stop = StopReport.make(reason, fault: "", functionName: "main", file: 0, line: 3, column: 1, offset: 0, machine: 7, source: SourceLines.create(0), frames: FrameList.create(0))
 	stop.outsideProgram = outsideProgram
 	if conditionUnreadable then stop.fired.push(FiredHold.make(BreakOwner.console, unreadable: true))
-	return eventLine(DebugReply.stopped(stop))
+	return eventLine(DebugReply.stopped(stop), sources: testSources())
 end 'stopLine'
 
 test 'trace takes a count of lines up to the bound of the store, and its event holds them and the dropped count'
@@ -200,21 +200,21 @@ test 'trace takes a count of lines up to the bound of the store, and its event h
 		if not refused then panic("'trace {count}' is not refused for its count")
 	end 'counts'
 	if not shapeText(argumentShape(CommandName.trace)).endsWith("1 to {traceLinesKept}") then panic("trace's shape does not name the store's bound")
-	let line = eventLine(DebugReply.traced(["[+0000.001] log a", "[+0000.002] log \"b\""], dropped: 4))
+	let line = eventLine(DebugReply.traced(["[+0000.001] log a", "[+0000.002] log \"b\""], dropped: 4), sources: testSources())
 	if line != "\{\"event\":\"trace\",\"lines\":[\"[+0000.001] log a\",\"[+0000.002] log \\\"b\\\"\"],\"dropped\":4\}" then panic("trace writes '{line}'")
 end 'trace takes a count of lines up to the bound of the store, and its event holds them and the dropped count'
 
 test 'a pause outside the program names where it stopped, and detach answers an event'
 	let line = stopLine(StopReason.pause, outsideProgram: true, conditionUnreadable: false)
 	if not line.startsWith("\{\"event\":\"stop\",\"reason\":\"pause\",\"location\":\"paused-in-no-program-code\",") then panic("a pause outside the program writes '{line}'")
-	if eventLine(DebugReply.detached) != "\{\"event\":\"detached\"\}" then panic("detach writes '{eventLine(DebugReply.detached)}'")
+	if eventLine(DebugReply.detached, sources: testSources()) != "\{\"event\":\"detached\"\}" then panic("detach writes '{eventLine(DebugReply.detached, sources: testSources())}'")
 	if readyLine(ProgramState.detached) != "\{\"event\":\"ready\",\"state\":\"detached\"\}" then panic("a detached program's ready line is '{readyLine(ProgramState.detached)}'")
 end 'a pause outside the program names where it stopped, and detach answers an event'
 
 test 'a conditioned breakpoint names its condition, and a stop where it could not be read says so'
-	var answer = BreakAnswer.make("set", functionName: "main", file: "a.maxon", line: 3, offsets: project.CountList.create(0))
+	var answer = BreakAnswer.make("set", functionName: "main", file: 0, line: 3, offsets: project.CountList.create(0))
 	answer.condition = "i == 3"
-	let set = eventLine(DebugReply.breakpoint(answer))
+	let set = eventLine(DebugReply.breakpoint(answer), sources: testSources())
 	if not set.endsWith(",\"condition\":\"i == 3\"\}") then panic("a conditioned breakpoint writes '{set}'")
 	let line = stopLine(StopReason.breakpoint, outsideProgram: false, conditionUnreadable: true)
 	if not line.startsWith("\{\"event\":\"stop\",\"reason\":\"breakpoint\",\"condition\":\"unreadable\",") then panic("a stop at an unreadable condition writes '{line}'")
@@ -267,3 +267,8 @@ test 'every command that moves the program needs it halted or stopped, so a moti
 	end 'moves'
 	if requirement(CommandName.pause) != Requirement.running then panic("'pause' does not need the program running")
 end 'every command that moves the program needs it halted or stopped, so a motion is refused while one is pending'
+
+// testSources are the files of the replies these tests make: a.maxon alone.
+function testSources() returns SourceFiles
+	return SourceFiles.make(["a.maxon"], root: "a.maxon")
+end 'testSources'
