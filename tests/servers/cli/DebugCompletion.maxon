@@ -1,0 +1,27 @@
+let DebugCommandName = "debug"
+
+let CompletePrefix = "--complete="
+
+// BankSource is a program whose functions are Account.deposit, Ledger.deposit, depositAll and reconcileEverything, each called
+// on a count the program reads from its command line and each with arithmetic of its own, so that the optimizer folds no two
+// into one and each keeps code, or an inlined copy, under its name.
+let BankSource = "type Account\n\texport var balance as Count\n\n\tstatic function holding(balance Count) returns Account\n\t\treturn Account\{balance: balance\}\n\tend 'holding'\n\n\tfunction deposit(amount Count) returns Count\n\t\treturn try self.balance + amount otherwise panic(\"the balance overflows\")\n\tend 'deposit'\nend 'Account'\n\ntype Ledger\n\texport var entries as Count\n\n\tstatic function holding(entries Count) returns Ledger\n\t\treturn Ledger\{entries: entries\}\n\tend 'holding'\n\n\tfunction deposit(amount Count) returns Count\n\t\treturn try self.entries * 3 + amount otherwise panic(\"the ledger overflows\")\n\tend 'deposit'\nend 'Ledger'\n\nfunction depositAll(amount Count) returns Count\n\treturn try Account.holding(amount).deposit(amount) + Ledger.holding(amount).deposit(amount) otherwise panic(\"the deposits overflow\")\nend 'depositAll'\n\nfunction reconcileEverything(amount Count) returns Count\n\treturn try depositAll(amount) * 2 otherwise panic(\"the reconciliation overflows\")\nend 'reconcileEverything'\n\nfunction main() returns ExitCode\n\tlet amount = CommandLine.args().count()\n\tprint(\"\{reconcileEverything(amount)\}\\n\")\n\treturn 0\nend 'main'\n"
+
+// completedLines are the lines `maxon debug --complete=<partial> <exe>` prints for the bank program built in the case
+// directory, which the call must answer with exit 0 and nothing on standard error.
+public function completedLines(caseDirName String, partial String) returns StringArray
+	let dir = harness.stagingDir("{harness.testScratchDir().join(caseDirName)}")
+	harness.clearStagedTree(dir)
+	let program = dir.join(harness.StagedProgramFileName)
+	harness.writeStagedFile(program, content: BankSource)
+	let executable = harness.buildStagedSource(program, staged: dir, what: "the bank program of {caseDirName}")
+	let ran = harness.spawnCompiler([DebugCommandName, "{CompletePrefix}{partial}", "{executable}"], staged: dir)
+	harness.discardStagedDir(dir)
+	if ran.exitCode() != 0 or ran.stderr != "" then panic("`maxon debug {CompletePrefix}{partial}` exited {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	var lines = StringArray.create(0)
+	for line in ran.stdout.split("\n") 'lines'
+		let completion = line.trim()
+		if not completion.isEmpty() then lines.push(completion.clone())
+	end 'lines'
+	return lines
+end 'completedLines'

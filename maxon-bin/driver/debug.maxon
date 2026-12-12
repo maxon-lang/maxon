@@ -16,11 +16,13 @@ let debugSuccessExit = 0 as ExitCode
 
 let millisPerSecond = 1000 as Count
 
-// debugCommand runs `debug --symbolize <exe> <offset>...`, `debug --dump-info <exe> [section]...` or a session: a batch,
+// debugCommand runs `debug --symbolize <exe> <offset>...`, `debug --dump-info <exe> [section]...`, `debug --complete=<partial
+// line> <exe>` or a session: a batch,
 // `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] [--trace] <exe> [-- <program args>...]`, or a conversation,
 // the same without --batch and --commands, whose commands are read from standard input.
 function debugCommand(args StringArray) returns ExitCode
 	if args.count() >= 2 and args.get(1) == commandline.batchFlag then return debugSession(args, from: 2, batch: true)
+	if args.count() >= 2 and hasPrefix(args.get(1), prefix: commandline.completePrefix) then return completeLine(args)
 	if args.count() >= 2 and args.get(1) != commandline.symbolizeFlag and args.get(1) != commandline.dumpInfoFlag 'conversation'
 		return debugSession(args, from: 1, batch: false)
 	end 'conversation'
@@ -34,6 +36,28 @@ function debugCommand(args StringArray) returns ExitCode
 		refused(reason) gives refuseDebug(exe, reason: reason)
 	end 'loaded'
 end 'debugCommand'
+
+// completeLine prints the completions of the partial command line of `--complete=` for the executable, one to a line, from
+// its sidecar alone, as --dump-info reads it: no session is started, so every host answers.
+function completeLine(args StringArray) returns ExitCode
+	if args.count() != 3 'usage'
+		printError(usage(commandline.debugCommandName))
+		return usageExitCode
+	end 'usage'
+	let line = args.get(1).sliceBytes(commandline.completePrefix.byteLength(), endPos: args.get(1).byteLength())
+	let exe = args.get(2).clone()
+	return match consumes loadSidecar(exe) 'loaded'
+		read(reader) gives printedCompletions(debugger.completionsOf(line, reader: reader))
+		refused(reason) gives refuseDebug(exe, reason: reason)
+	end 'loaded'
+end 'completeLine'
+
+function printedCompletions(completions debugger.Completions) returns ExitCode
+	for completion in completions 'completions'
+		print("{completion.text}\n")
+	end 'completions'
+	return debugSuccessExit
+end 'printedCompletions'
 
 // debugSession reads a session's options from the argument at from on, loads the sidecar beside the executable and runs
 // the session: a batch of the commands --commands names, or a conversation, which takes no --commands.

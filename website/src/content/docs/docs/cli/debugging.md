@@ -20,6 +20,8 @@ command and the sanitizer are also not in this release.
   and `trace [n]` prints the latest `n` lines it wrote there (20 by default, at most 4096), as `maxon monitor` prints them.
 - **Symbolizing on every host.** `maxon debug --symbolize <exe> <offset>` names the function, the file, line and column of a code
   offset, and `maxon debug --dump-info <exe>` prints the sidecar's sections, on Linux and macOS as well.
+- **Completion on every host.** `maxon debug --complete=<partial line> <exe>` prints the completions of a command line, one to a
+  line: the commands for its first word, and the program's functions after `break`, `clear` or `until`.
 - **The memory monitor.** A program built with `--debugstream` is run under `maxon monitor <exe>`, which prints the log events and the
   allocator's.
 - **Sampling.** `--emit-map` writes the map of a build's code, and the compiler repository's `tools/sampler/` program samples a running

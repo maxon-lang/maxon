@@ -798,7 +798,8 @@ end 'mainFile'
 
 // functionTarget is the body of the function a name names: its symbol, the symbol past its module (`Type.method`), its
 // last name, or a prefix of one of those, the first of these that any function answers to. A function the inliner copied
-// into its callers and kept no body of is armed at the start of each copy.
+// into its callers and kept no body of is armed at the start of each copy. The runtime's code, and what the compiler
+// synthesized, answers to no name, its copies included.
 function functionTarget(reader mxdbg.MxdbgReader, spelling String) returns BreakAnswer
 	for pass in 0 upto 4 'passes'
 		var names = StringArray.create(0)
@@ -814,7 +815,7 @@ function functionTarget(reader mxdbg.MxdbgReader, spelling String) returns Break
 			for r in 0 upto reader.rangeCount() 'ranges'
 				let site = reader.word(reader.ranges, i: r, field: mxdbg.MxdbgInlineRangeSite) as Count
 				let name = reader.nameOf(reader.sites, i: site)
-				if nameMatches(name, spelling: spelling, pass: pass) and isSiteEntry(reader, range: r) 'copy'
+				if nameMatches(name, spelling: spelling, pass: pass) and not isRuntimeSite(reader, site: site) and isSiteEntry(reader, range: r) 'copy'
 					if not names.contains(name) then names.push(name.clone())
 					offsets.push(reader.word(reader.ranges, i: r, field: mxdbg.MxdbgInlineRangeCodeStart) as Count)
 				end 'copy'
@@ -832,11 +833,24 @@ end 'functionTarget'
 
 // nameMatches is whether a symbol answers to a spelling by the rule of a pass of functionTarget.
 function nameMatches(name String, spelling String, pass Count) returns bool
-	if pass == 0 then return name == spelling
-	if pass == 1 then return moduleLocal(name) == spelling
-	if pass == 2 then return leafName(name) == spelling
+	let spellings = targetSpellings(name)
+	if pass < spellings.count() then return spellings.get(pass) == spelling
 	return moduleLocal(name).startsWith(spelling)
 end 'nameMatches'
+
+// targetSpellings are the spellings a break target names a function's symbol by whole, in the order of functionTarget's
+// passes: the symbol, the symbol past its module and its last name.
+function targetSpellings(symbol String) returns StringArray
+	return [symbol.clone(), moduleLocal(symbol), leafName(symbol)]
+end 'targetSpellings'
+
+// completesTo is whether a partial word starts one of the spellings a break target names a function's symbol by.
+function completesTo(name String, partial String) returns bool
+	for spelled in targetSpellings(name) 'spellings'
+		if spelled.startsWith(partial) then return true
+	end 'spellings'
+	return false
+end 'completesTo'
 
 // isSiteEntry is whether a range of inlined code is the first of its site's, where control enters the copy.
 function isSiteEntry(reader mxdbg.MxdbgReader, range Count) returns bool
