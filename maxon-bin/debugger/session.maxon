@@ -23,9 +23,6 @@ let millisPerSecond = 1000 as Count
 
 let replPrompt = "(maxon debug) "
 
-// stdinChunkBytes is how much of standard input one read asks for, maxon's StreamChunkBytes.
-let stdinChunkBytes = 65536 as Count
-
 let sessionSucceeded = 0 as ExitCode
 
 let sessionFailed = 1 as ExitCode
@@ -52,62 +49,6 @@ function splitCommands(spelling String) returns StringArray
 	return commands
 end 'splitCommands'
 
-// LineInput is standard input read one line at a time: the bytes read and not yet handed out, and whether the stream ended.
-type LineInput
-	var backlog as ByteArray
-	var ended as bool
-
-	static function new() returns LineInput
-		return LineInput{backlog: ByteArray.create(0), ended: false}
-	end 'new'
-
-	// next is the next line without its LF or a CR before it, a last line without an LF as it is, and none at the end.
-	function next(mutates self) returns Option with String
-		while true 'lines'
-			for i in 0 upto backlog.count() 'scan'
-				if (try backlog.get(i) otherwise panic("backlog: index out of range")) == newlineByte then return Option.some(self.take(i, skipping: 1))
-			end 'scan'
-			if ended 'atEnd'
-				if backlog.count() == 0 then return Option.none
-				return Option.some(self.take(backlog.count(), skipping: 0))
-			end 'atEnd'
-			let arrived = ByteArray.init(__Builtins.readStdin(stdinChunkBytes))
-			if arrived.isEmpty() then ended = true
-			backlog.append(arrived)
-		end 'lines'
-		return Option.none
-	end 'next'
-
-	// take hands out the first length bytes as a line, dropping a CR at their end, and the skipped bytes after them.
-	function take(mutates self, length Count, skipping Count) returns String
-		var textLength = length
-		if length > 0 and (try backlog.get(length - 1) otherwise panic("backlog: index out of range")) == carriageReturnByte then textLength = length - 1
-		let text = String.from(copiedBytes(backlog, start: 0, stop: textLength))
-		let rest = try length + skipping otherwise panic("debugger: a line past a count")
-		backlog = copiedBytes(backlog, start: rest, stop: backlog.count())
-		return text
-	end 'take'
-end 'LineInput'
-
-// copiedBytes is a copy of the bytes of source from start up to stop, a run inside it.
-function copiedBytes(source ByteArray, start Count, stop Count) returns ByteArray
-	return (try source.slice(start, endIndex: stop) otherwise panic("debugger: a line past the input read")).toArray()
-end 'copiedBytes'
-
-// StdinLines reads standard input a line a message on a green thread of its own. A read of standard input blocks the thread
-// that makes it, and the session's thread must go on answering the program's debug events while it waits for a command.
-service StdinLines
-	var input as LineInput
-
-	static function create() returns Self
-		return Self{input: LineInput.new()}
-	end 'create'
-
-	export function next(mutates self) returns Option with String
-		return input.next()
-	end 'next'
-end 'StdinLines'
-
 // CommandFeed is where a session's command lines come from: a list, or the lines of standard input.
 type CommandFeed
 	var listed as StringArray
@@ -118,24 +59,25 @@ type CommandFeed
 		return CommandFeed{listed: listed, at: 0, fromInput: fromInput}
 	end 'make'
 
-	function next(mutates self, lines StdinLines.handle, mutates engine DebugEngine with H) uses H returns Option with String where H implements DebugHost
-		if fromInput then return awaitLine(lines, engine: engine)
-		if at >= listed.count() then return Option.none
+	function next(mutates self, input jsonrpc.ClientInput.handle, mutates engine DebugEngine with H) uses H returns jsonrpc.ClientRead where H implements DebugHost
+		if fromInput then return awaitClient(input, engine: engine)
+		if at >= listed.count() then return jsonrpc.ClientRead.ended
 		at = at + 1
-		return Option.some(listed.get(at - 1).clone())
+		return jsonrpc.ClientRead.message(listed.get(at - 1).clone())
 	end 'next'
 end 'CommandFeed'
 
-// awaitLine is the next line of standard input. Windows holds a debugged program at each debug event until it is answered, so
-// while the line has not come and the program runs, the host takes its idle turns; a detached program's turns write its output.
-function awaitLine(lines StdinLines.handle, mutates engine DebugEngine with H) uses H returns Option with String where H implements DebugHost
-	let asked = try lines.next() otherwise panic("debug: the reader of standard input ended before the session")
+// awaitClient is the client's next line of standard input. Windows holds a debugged program at each debug event until it is
+// answered, so while the line has not come and the program runs, the host takes its idle turns, which queue its output for the
+// next answer.
+function awaitClient(input jsonrpc.ClientInput.handle, mutates engine DebugEngine with H) uses H returns jsonrpc.ClientRead where H implements DebugHost
+	let asked = jsonrpc.askNext(input)
 	var idling = engine.state == ProgramState.running or engine.state == ProgramState.detached
 	while idling and not asked.isComplete() 'idle'
 		idling = engine.host.idle()
 	end 'idle'
 	return await asked
-end 'awaitLine'
+end 'awaitClient'
 
 // Rendering is how a session writes its answers: JSON events framed by ready lines, or text after a prompt.
 enum Rendering
@@ -178,7 +120,14 @@ export type FrontEnd
 		end 'which'
 	end 'prompt'
 
-	function write(replies DebugReplies)
+	// write writes an answer: the lines the program wrote, then the replies.
+	function write(written StringArray, replies DebugReplies)
+		for said in written 'output'
+			match rendering 'which'
+				events then print("{outputEventLine(said)}\n")
+				text then print("{said}\n")
+			end 'which'
+		end 'output'
 		for i in 0 upto replies.count() 'replies'
 			match rendering 'which'
 				events then print("{eventLine(replies.get(i))}\n")
@@ -245,25 +194,34 @@ function drive(consumes launch HostLaunch with H, executable String, consumes re
 	end 'neverStopped'
 	var session = DebugSession.make(engine)
 	var face = front
-	let lines = spawn StdinLines.create()
+	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.line)
+	var unreadInput as Option with String
+	unreadInput = Option.none
 	face.prompt(session.engine.state)
 	while true 'commands'
-		let read = face.feed.next(lines.handle, engine: session.engine)
-		if not read.isSome() then break 'commands'
-		let line = read.unwrap()
-		if table.blankTrimmed(line, fromStart: true, fromEnd: true) == "" 'blank'
-			if face.rendering == Rendering.text then print(replPrompt)
-			continue 'commands'
-		end 'blank'
-		face.write(session.answered(line))
-		if session.over or session.engine.host.outputFailed() then break 'commands'
+		var line = ""
+		match consumes face.feed.next(input.handle, engine: session.engine) 'read'
+			message(text) then line = text
+			ended then break 'commands'
+			broken(detail) then unreadInput = Option.some(detail)
+		end 'read'
+		if unreadInput.isSome() then break 'commands'
+		let replies = session.run(line)
+		face.write(session.takeOutput(), replies: replies)
+		if session.over or session.outputFailure().isSome() then break 'commands'
 		face.prompt(session.engine.state)
 	end 'commands'
-	lines.handle.shutdown()
-	lines.wait()
+	jsonrpc.endInput(input)
 	if face.rendering == Rendering.text then print("\n")
-	if not session.engine.host.outputFailed() then face.write(session.ending(face.atEnd == AtEndOfInput.letFinish))
-	let failed = session.engine.failedSession or session.engine.state == ProgramState.running or session.engine.host.outputFailed()
+	if not session.outputFailure().isSome() 'ending'
+		let replies = session.ending(face.atEnd == AtEndOfInput.letFinish)
+		face.write(session.takeOutput(), replies: replies)
+	end 'ending'
+	let outputFailure = session.outputFailure()
+	let outputBroke = outputFailure.isSome()
+	if outputBroke then printError("debug: reading the program's output failed: {outputFailure.unwrap()}\n")
+	let failed = session.engine.failedSession or session.engine.state == ProgramState.running or outputBroke
 	session.engine.terminate()
+	if unreadInput.isSome() then return jsonrpc.brokenSession(commandline.debugCommandName, detail: unreadInput.unwrap())
 	return sessionFailed if failed else sessionSucceeded
 end 'drive'

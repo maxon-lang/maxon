@@ -39,11 +39,60 @@ export interface DebugHost extends ProgramMemory, Droppable
 	function threadBlockOf(thread Count) returns Option with Count
 	function imageBase() returns Count
 	function ended() returns bool
-	function outputFailed() returns bool
-	function pumpOutput(mutates self)
+	function takeOutput(mutates self) returns StringArray
+	function outputFailure() returns Option with String
 	function traceAnswer(mutates self, count Count) returns Option with DebugReply
 	function faultText(code Count) returns String
 end 'DebugHost'
+
+// ProgramOutput is where the program's stdout and stderr go: through a pipe into the host's output queue, or left to the
+// debugger's own streams, where no pipe exists and the queue stays empty.
+export union ProgramOutput
+	events
+	inherited
+
+	function input() returns StreamingInput
+		return match self 'which'
+			events gives StreamingInput.none
+			inherited gives StreamingInput.inherit
+		end 'which'
+	end 'input'
+
+	function standardOutput() returns StreamingOutput
+		return match self 'which'
+			events gives StreamingOutput.pipe
+			inherited gives StreamingOutput.inherit
+		end 'which'
+	end 'standardOutput'
+
+	function standardError() returns StreamingErrorOutput
+		return match self 'which'
+			events gives StreamingErrorOutput.ontoOutput
+			inherited gives StreamingErrorOutput.inherit
+		end 'which'
+	end 'standardError'
+end 'ProgramOutput'
+
+// OutputSink is the host's queue of the lines the program wrote that no front end has taken, and why a read of them failed,
+// which the session reports.
+type OutputSink implements ChildLineSink
+	var lines as StringArray
+	var brokenBy as Option with String
+
+	static function new() returns OutputSink
+		return OutputSink{lines: StringArray.create(0), brokenBy: Option.none}
+	end 'new'
+
+	function heard(mutates self, stream StdioStream, text String)
+		lines.push(text.clone())
+	end 'heard'
+
+	// A broken read drops its reader, which closes the debugger's end of the pipe, so the program's further writes fail
+	// instead of blocking.
+	function broken(mutates self, stream StdioStream, reason String)
+		if not brokenBy.isSome() then brokenBy = Option.some(reason.clone())
+	end 'broken'
+end 'OutputSink'
 
 // HostKind is every host the debugger drives a program through.
 export enum HostKind
