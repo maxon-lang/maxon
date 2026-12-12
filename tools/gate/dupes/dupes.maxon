@@ -63,8 +63,12 @@ type Area
 		return true
 	end 'inCompiler'
 
+	function ledgerFile() returns String
+		return "{name}{ledgerExtension}"
+	end 'ledgerFile'
+
 	function ledgerPath() returns String
-		return "{ledgerDirectory}/{name}{ledgerExtension}"
+		return "{ledgerDirectory}/{self.ledgerFile()}"
 	end 'ledgerPath'
 end 'Area'
 
@@ -94,14 +98,25 @@ type Place
 	var file as String
 	var scope as String
 	var firstLine as JsonInt
+	var lastLine as JsonInt
 
-	static function make(file String, scope String, firstLine JsonInt) returns Place
-		return Place{file: file.clone(), scope: scope.clone(), firstLine: firstLine}
+	static function make(file String, scope String, firstLine JsonInt, lastLine JsonInt) returns Place
+		return Place{file: file.clone(), scope: scope.clone(), firstLine: firstLine, lastLine: lastLine}
 	end 'make'
 
 	function rowLine() returns String
 		return "{file}{placeSeparator}{scope}"
 	end 'rowLine'
+
+	// textIn is the place's lines of its file.
+	function textIn(lines StringArray) returns String
+		var text = StringArray.create(0)
+		for (i, line) in lines.enumerated() 'lines'
+			let number = try (i as JsonInt) + 1 otherwise panic("a file of more lines than a JSON integer counts")
+			if number >= firstLine and number <= lastLine then text.push(line.clone())
+		end 'lines'
+		return text.joined(separator: "\n")
+	end 'textIn'
 end 'Place'
 
 typealias Places = Array with Place
@@ -130,6 +145,29 @@ type Group
 		end 'places'
 		return lines.joined(separator: "\n")
 	end 'shown'
+
+	// signature is the group's row lines, each with its place's text where the place is in a changed file, sorted. Two scans'
+	// groups of one signature are one group that the change left as it was: the text of a place in any other file is the same in
+	// both.
+	function signature(sources Sources) returns StringArray
+		var lines = StringArray.create(0)
+		for p in places 'places'
+			let source = try sourceOf(p.file, sources: sources) otherwise 'unchanged'
+				lines.push(p.rowLine())
+				continue 'places'
+			end 'unchanged'
+			lines.push("{p.rowLine()}\n{p.textIn(source.lines)}")
+		end 'places'
+		lines.sort()
+		return lines
+	end 'signature'
+
+	function placesIn(at Count, table Areas) returns bool
+		for p in places 'places'
+			if (try areaOfFile(p.file, table: table) otherwise panic("a grouped place in no area")) == at then return true
+		end 'places'
+		return false
+	end 'placesIn'
 end 'Group'
 
 typealias Groups = Array with Group
@@ -170,134 +208,337 @@ type Ledger
 	end 'make'
 end 'Ledger'
 
-// LedgerFile is a file of tools/dupes/ by its name and its text.
-type LedgerFile
+// TextFile is a file by its path and its text: a ledger of tools/dupes/, or, for a test, a source file of a scanned tree.
+type TextFile
 	var name as String
 	var text as String
 
-	static function of(name String, text String) returns LedgerFile
-		return LedgerFile{name: name.clone(), text: text.clone()}
+	static function of(name String, text String) returns TextFile
+		return TextFile{name: name.clone(), text: text.clone()}
 	end 'of'
-end 'LedgerFile'
+end 'TextFile'
 
-typealias LedgerFiles = Array with LedgerFile
+typealias TextFiles = Array with TextFile
 
-// check is the step: the scan by the compiler, then the ledger files held to its groups, every problem in one failure. changed
-// are the paths the change touched, where the run has them (a focused gate's), which name what moved an area the change did not
-// touch.
-export function check(compiler String, env EnvMap, changed Option with StringArray) throws sys.Failure
-	let args = scanArgs([jsonFlag])
-	let out = try sys.ran("", env: env, name: compiler, args: args)
-	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compiler, args: args)}: {out.ending}")
+// Change is what a focused gate knows of the change: the paths it touched and the revision it is made on.
+export type Change
+	var paths as StringArray
+	var base as String
+
+	export static function of(paths StringArray, base String) returns Change
+		return Change{paths: paths.clone(), base: base.clone()}
+	end 'of'
+end 'Change'
+
+// check is the step: the scan by the compiler, then the ledger files held to its groups, every problem in one failure. A run that
+// knows the change (a focused gate's) names the groups it altered as the cause of a problem in an area it did not touch.
+export function check(compiler String, env EnvMap, change Option with Change) throws sys.Failure
+	let report = try scanReport(compiler, env: env, root: "")
 	let listing = sys.commandText(compiler, args: scanArgs(StringArray.create(0)))
-	let found = try problems(out.standardOutput, files: try ledgerFiles(), scan: listing, changed: changed)
+	let found = try problems(report, files: try ledgerFiles(), scan: listing, comparison: comparisonOf(change, compiler: compiler, env: env))
 	if found.count() == 0 then return
 	throw sys.fail("the duplication ledger ({ledgerDirectory}/) does not hold what the scan found: a change that takes part in a group folds it, or adds its row with the reason it stays\n\n{found.joined(separator: "\n\n")}")
 end 'check'
 
-function ledgerFiles() returns LedgerFiles throws sys.Failure
-	var files = LedgerFiles.create(0)
+// scanReport is the scanner's report of the source trees below root ("" for the gate's own directory).
+function scanReport(compiler String, env EnvMap, root String) returns String throws sys.Failure
+	let args = scanArgs([jsonFlag])
+	let out = try sys.ran(root, env: env, name: compiler, args: args)
+	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(compiler, args: args)}: {out.ending}")
+	return out.standardOutput.clone()
+end 'scanReport'
+
+function comparisonOf(change Option with Change, compiler String, env EnvMap) returns Option with Comparison
+	return match change 'change'
+		none gives Option.none as Option with Comparison
+		some(c) gives Option.some(Comparison.make(c.paths, now: Tree.directory(""), before: Before.revision(c.base.clone(), compiler: compiler.clone(), env: env.clone())))
+	end 'change'
+end 'comparisonOf'
+
+function ledgerFiles() returns TextFiles throws sys.Failure
+	var files = TextFiles.create(0)
 	for name in try sys.sortedNames(ledgerDirectory) 'names'
-		files.push(LedgerFile.of(name, text: try sys.readText("{ledgerDirectory}/{name}")))
+		files.push(TextFile.of(name, text: try sys.readText("{ledgerDirectory}/{name}")))
 	end 'names'
 	return files
 end 'ledgerFiles'
 
 // problems are every way the ledger files and the scanner's report disagree, each with its fix; a report that is not the
 // scanner's throws.
-function problems(report String, files LedgerFiles, scan String, changed Option with StringArray) returns StringArray throws sys.Failure
+function problems(report String, files TextFiles, scan String, comparison Option with Comparison) returns StringArray throws sys.Failure
 	var found = StringArray.create(0)
 	let table = areaTable()
-	var byArea = AreaGroups.create(0)
-	for _ in table 'areas'
-		byArea.push(Groups.create(0))
-	end 'areas'
-	for group in try groupsOf(report, problems: found) 'groups'
-		let at = try areaOfGroup(group, table: table, problems: found) otherwise continue 'groups'
-		(try byArea.get(at) otherwise panic("an area out of the table")).push(group.clone())
-	end 'groups'
+	let now = try Scan.of(report, table: table, problems: found)
 	for f in files 'files'
 		if not areaFiled(f.name, table: table) then found.push("{ledgerDirectory}/{f.name} is the ledger of no area of {areaTableName}: rename it to an area's, or delete it")
 	end 'files'
-	let scanned = Scanned.make(table, byArea: byArea, changed: changed, scan: scan)
-	for (i, area) in scanned.table.enumerated() 'areas'
-		let groups = try scanned.byArea.get(i as Count) otherwise panic("an area out of the table")
-		let file = try fileOf(area, files: files) otherwise 'missing'
+	var findings = Findings.create()
+	for (i, area) in table.enumerated() 'areas'
+		let groups = try now.byArea.get(i as Count) otherwise panic("an area out of the table")
+		let file = try fileNamed(area.ledgerFile(), files: files) otherwise 'missing'
 			found.push("{area.ledgerPath()} is missing: write it as `{auditedHeader}`, then a row for each of its {groups.count()} groups")
 			continue 'areas'
 		end 'missing'
 		let ledger = parsedLedger(area.ledgerPath(), text: file.text, problems: found)
-		checkArea(i as Count, ledger: ledger, scanned: scanned, problems: found)
+		checkArea(i as Count, area: area, ledger: ledger, groups: groups, findings: findings)
 	end 'areas'
+	match comparison 'comparison'
+		none then found.append(findings.texts)
+		some(c) then found.append(try c.explained(findings, table: table, scanned: now, scan: scan))
+	end 'comparison'
 	return found
 end 'problems'
 
-// Scanned is what the scan found, each group under its area of the table, and the paths the change touched where the run has
-// them.
-type Scanned
-	var table as Areas
+// Scan is the groups that one scan of the trees found, each under its area of the table.
+type Scan
 	var byArea as AreaGroups
-	var changed as Option with StringArray
-	var scan as String
 
-	static function make(consumes table Areas, consumes byArea AreaGroups, changed Option with StringArray, scan String) returns Scanned
-		return Scanned{table: table, byArea: byArea, changed: changed.clone(), scan: scan.clone()}
+	static function of(report String, table Areas, mutates problems StringArray) returns Scan throws sys.Failure
+		var byArea = AreaGroups.create(0)
+		for _ in table 'areas'
+			byArea.push(Groups.create(0))
+		end 'areas'
+		for group in try groupsOf(report, problems: problems) 'groups'
+			let at = try areaOfGroup(group, table: table, problems: problems) otherwise continue 'groups'
+			(try byArea.get(at) otherwise panic("an area out of the table")).push(group.clone())
+		end 'groups'
+		return Scan{byArea: byArea}
+	end 'of'
+end 'Scan'
+
+// Findings are the disagreements of the areas' groups and rows, each text with the area it is of, which the change's cause can
+// explain.
+type Findings
+	var texts as StringArray
+	var areas as Indices
+
+	static function create() returns Findings
+		return Findings{texts: StringArray.create(0), areas: Indices.create(0)}
+	end 'create'
+
+	function add(mutates self, at Count, text String)
+		texts.push(text.clone())
+		areas.push(at)
+	end 'add'
+end 'Findings'
+
+// Tree is where a scan's files are read: a directory ("" for the gate's own), or, for a test, the files given.
+union Tree
+	directory(root String)
+	given(files TextFiles)
+
+	function text(path String) returns String throws sys.Failure
+		match self 'tree'
+			directory(root) then return try sys.readText(rooted(root, path: path))
+			given(files) then return (try fileNamed(path, files: files)).text.clone()
+		end 'tree'
+	end 'text'
+end 'Tree'
+
+function rooted(root String, path String) returns String
+	if root == "" then return path.clone()
+	return FilePath.joinedSpelling(root, name: path)
+end 'rooted'
+
+// Before is the scan of the trees at the change's base: the revision's, made when a problem needs a cause, or, for a test, the
+// report given and the tree it read.
+union Before
+	revision(base String, compiler String, env EnvMap)
+	given(report String, tree Tree)
+
+	function side(table Areas, paths StringArray) returns Side throws sys.Failure
+		match self 'before'
+			revision(base, compiler, env) then return try revisionSide(base, compiler: compiler, env: env, table: table, paths: paths)
+			given(report, tree) then return try Side.read(report, table: table, tree: tree, paths: paths)
+		end 'before'
+	end 'side'
+end 'Before'
+
+// revisionSide is the scan of the trees at the revision, made in a worktree of it that is removed once the scan's changed files
+// are read.
+function revisionSide(base String, compiler String, env EnvMap, table Areas, paths StringArray) returns Side throws sys.Failure
+	let worktree = try sys.Worktree.add("", revision: base, prefix: "dupes-base-")
+	let side = try worktreeSide(worktree.tree, compiler: compiler, env: env, table: table, paths: paths) otherwise (error) 'failed'
+		worktree.remove()
+		throw error
+	end 'failed'
+	worktree.remove()
+	return side
+end 'revisionSide'
+
+function worktreeSide(root String, compiler String, env EnvMap, table Areas, paths StringArray) returns Side throws sys.Failure
+	return try Side.read(try scanReport(compiler, env: env, root: root), table: table, tree: Tree.directory(root.clone()), paths: paths)
+end 'worktreeSide'
+
+// Source is a changed file that a group of a scan places in, by its path and its lines in the scanned tree.
+type Source
+	var path as String
+	var lines as StringArray
+
+	static function make(path String, lines StringArray) returns Source
+		return Source{path: path.clone(), lines: lines.clone()}
 	end 'make'
+end 'Source'
 
-	// caused is a problem of the area's groups and rows, with its cause where the run names the change's paths and the area
-	// holds none of them: a group changes only when one of its files does, so the problem is a group that now joins the area
-	// to a changed file, or one that held a changed file's place before the change.
-	function caused(at Count, problem String) returns String
-		return match changed 'changed'
-			none gives problem.clone()
-			some(paths) gives self.withCause(at, problem: problem, paths: paths)
-		end 'changed'
-	end 'caused'
+typealias Sources = Array with Source
 
-	function withCause(at Count, problem String, paths StringArray) returns String
-		for path in paths 'paths'
-			let held = try areaOfFile(path, table: table) otherwise continue 'paths'
-			if held == at then return problem.clone()
-		end 'paths'
-		var joining = StringArray.create(0)
-		for (j, groups) in byArea.enumerated() 'areas'
+function sourceOf(path String, sources Sources) returns Source throws sys.Failure
+	for s in sources 'sources'
+		if s.path == path then return s.clone()
+	end 'sources'
+	throw sys.fail("{path} is no changed file of the scan")
+end 'sourceOf'
+
+// Side is one scan of the comparison: its groups, and the changed files they place in, read from the tree it scanned.
+type Side
+	var scan as Scan
+	var sources as Sources
+
+	// read is the side of the report, whose own problems are left out: the scan before the change is not what the change is held
+	// to.
+	static function read(report String, table Areas, tree Tree, paths StringArray) returns Side throws sys.Failure
+		var ownProblems = StringArray.create(0)
+		return try Side.of(try Scan.of(report, table: table, problems: ownProblems), tree: tree, paths: paths)
+	end 'read'
+
+	static function of(consumes scan Scan, tree Tree, paths StringArray) returns Side throws sys.Failure
+		var placed = StringArray.create(0)
+		for groups in scan.byArea 'areas'
 			for group in groups 'groups'
-				if (j as Count == at or self.inArea(group, at: at)) and holdsAPath(group, paths: paths) then joining.push(group.shown())
+				for p in group.places 'places'
+					if paths.contains(p.file) and not placed.contains(p.file) then placed.push(p.file.clone())
+				end 'places'
 			end 'groups'
 		end 'areas'
-		let name = (try table.get(at) otherwise panic("an area out of the table")).name.clone()
-		if joining.count() == 0 then return "{problem}\ncause: {name} holds no file the change touched, and no group joins it to one: the problem is a group that held a changed file's place before the change (`{scan}` at the change's base lists it)"
-		return "{problem}\ncause: {name} holds no file the change touched, and these groups join it to one:\n{joining.joined(separator: "\n\n")}"
-	end 'withCause'
+		var sources = Sources.create(0)
+		for path in placed 'placed'
+			sources.push(Source.make(path, lines: (try tree.text(path)).lines()))
+		end 'placed'
+		return Side{scan: scan, sources: sources}
+	end 'of'
+end 'Side'
 
-	function inArea(group Group, at Count) returns bool
-		for p in group.places 'places'
-			if (try areaOfFile(p.file, table: table) otherwise panic("a grouped place in no area")) == at then return true
-		end 'places'
+// Altered is a group that the change altered: its area and its places in the scan it is of, which the heading names.
+type Altered
+	var at as Count
+	var group as Group
+	var heading as String
+
+	static function make(at Count, group Group, heading String) returns Altered
+		return Altered{at: at, group: group.clone(), heading: heading.clone()}
+	end 'make'
+
+	// joins is whether the group is the area's or places a copy in it.
+	function joins(area Count, table Areas) returns bool
+		return at == area or group.placesIn(area, table: table)
+	end 'joins'
+
+	function shown() returns String
+		return "{heading}\n{group.shown()}"
+	end 'shown'
+end 'Altered'
+
+typealias Alterations = Array with Altered
+
+let nowHeading = "now:"
+
+let beforeHeading = "before the change:"
+
+// Comparison is what names the cause of a problem in an area the change did not touch: the change's paths, the tree scanned
+// now, and the scan before the change.
+type Comparison
+	var paths as StringArray
+	var now as Tree
+	var before as Before
+
+	static function make(paths StringArray, consumes now Tree, consumes before Before) returns Comparison
+		return Comparison{paths: paths.clone(), now: now, before: before}
+	end 'make'
+
+	// touches is whether the change touched the area: a file it holds, or its ledger file.
+	function touches(at Count, table Areas) returns bool
+		let area = try table.get(at) otherwise panic("an area out of the table")
+		for path in paths 'paths'
+			if path == area.ledgerPath() then return true
+			let held = try areaOfFile(path, table: table) otherwise continue 'paths'
+			if held == at then return true
+		end 'paths'
 		return false
-	end 'inArea'
-end 'Scanned'
+	end 'touches'
 
-function holdsAPath(group Group, paths StringArray) returns bool
-	for p in group.places 'places'
-		if paths.contains(p.file) then return true
-	end 'places'
-	return false
-end 'holdsAPath'
+	// explained are the findings' texts, each of an area the change did not touch with its cause: the groups the change altered
+	// that join the area, read against the scan before the change, which is made only when such a finding needs it.
+	function explained(findings Findings, table Areas, scanned Scan, scan String) returns StringArray throws sys.Failure
+		var untouched = Indices.create(0)
+		for at in findings.areas 'findings'
+			if not self.touches(at, table: table) and not untouched.contains(at) then untouched.push(at)
+		end 'findings'
+		if untouched.count() == 0 then return findings.texts.clone()
+		let altered = try self.altered(table, scanned: scanned)
+		var texts = StringArray.create(0)
+		for (i, text) in findings.texts.enumerated() 'findings'
+			let at = try findings.areas.get(i as Count) otherwise panic("a finding of no area")
+			if untouched.contains(at) 'untouched'
+				texts.push(causeOf(at, text: text, table: table, altered: altered, scan: scan))
+				continue 'findings'
+			end 'untouched'
+			texts.push(text.clone())
+		end 'findings'
+		return texts
+	end 'explained'
+
+	// altered are the groups whose signatures the two scans do not share: of now, those the change made or changed, and of before,
+	// those it removed or changed. A group that only holds a changed file has one signature in both, and is no cause.
+	function altered(table Areas, scanned Scan) returns Alterations throws sys.Failure
+		let after = try Side.of(scanned.clone(), tree: now, paths: paths)
+		let base = try before.side(table, paths: paths)
+		var all = Alterations.create(0)
+		unmatched(after, other: base, heading: nowHeading, into: all)
+		unmatched(base, other: after, heading: beforeHeading, into: all)
+		return all
+	end 'altered'
+end 'Comparison'
+
+// unmatched adds the groups of the side whose signatures the other side's groups do not hold, one group to one group.
+function unmatched(side Side, other Side, heading String, mutates into Alterations)
+	var theirs = LineLists.create(0)
+	var taken = Taken.create(0)
+	for groups in other.scan.byArea 'areas'
+		for group in groups 'groups'
+			theirs.push(group.signature(other.sources))
+			taken.push(false)
+		end 'groups'
+	end 'areas'
+	for (at, groups) in side.scan.byArea.enumerated() 'areas'
+		for group in groups 'groups'
+			if takeFitting(theirs, taken: taken, lines: group.signature(side.sources), fit: Fit.same).count() == 0 then into.push(Altered.make(at as Count, group: group, heading: heading))
+		end 'groups'
+	end 'areas'
+end 'unmatched'
+
+function causeOf(at Count, text String, table Areas, altered Alterations, scan String) returns String
+	var joining = StringArray.create(0)
+	for a in altered 'altered'
+		if a.joins(at, table: table) then joining.push(a.shown())
+	end 'altered'
+	let name = (try table.get(at) otherwise panic("an area out of the table")).name.clone()
+	if joining.count() == 0 then return "{text}\ncause: {name} holds no file the change touched, and the change altered no group that joins it: the ledger and the scan disagreed before the change (`{scan}` at the change's base lists its groups)"
+	return "{text}\ncause: {name} holds no file the change touched, and the change altered these groups that join it to one:\n{joining.joined(separator: "\n\n")}"
+end 'causeOf'
 
 function areaFiled(name String, table Areas) returns bool
 	for area in table 'areas'
-		if name == "{area.name}{ledgerExtension}" then return true
+		if name == area.ledgerFile() then return true
 	end 'areas'
 	return false
 end 'areaFiled'
 
-function fileOf(area Area, files LedgerFiles) returns LedgerFile throws sys.Failure
+function fileNamed(name String, files TextFiles) returns TextFile throws sys.Failure
 	for f in files 'files'
-		if f.name == "{area.name}{ledgerExtension}" then return f.clone()
+		if f.name == name then return f.clone()
 	end 'files'
-	throw sys.fail("{area.ledgerPath()} is missing")
-end 'fileOf'
+	throw sys.fail("{name} is missing")
+end 'fileNamed'
 
 // groupsOf are the groups of the scanner's report; each file it skipped is a problem, since no area holds what was not scanned.
 function groupsOf(report String, mutates problems StringArray) returns Groups throws sys.Failure
@@ -318,7 +559,8 @@ function groupsOf(report String, mutates problems StringArray) returns Groups th
 			let file = try doc.getString(p, key: "file") otherwise throw notReport("file")
 			let scope = try doc.getString(p, key: "scope") otherwise throw notReport("scope")
 			let firstLine = try doc.getInt(p, key: "firstLine") otherwise throw notReport("firstLine")
-			places.push(Place.make(file, scope: scope, firstLine: firstLine))
+			let lastLine = try doc.getInt(p, key: "lastLine") otherwise throw notReport("lastLine")
+			places.push(Place.make(file, scope: scope, firstLine: firstLine, lastLine: lastLine))
 		end 'places'
 		groups.push(Group.make(places))
 	end 'groups'
@@ -432,10 +674,10 @@ function malformedLine(path String, line Count, text String, mutates problems St
 end 'malformedLine'
 
 // checkArea holds the area's groups to its ledger: one row for each group.
-function checkArea(at Count, ledger Ledger, scanned Scanned, mutates problems StringArray)
+function checkArea(at Count, area Area, ledger Ledger, groups Groups, mutates findings Findings)
 	match ledger.header 'header'
 		malformed then return
-		audited then checkRows(at, rows: ledger.rows, scanned: scanned, problems: problems)
+		audited then checkRows(at, area: area, rows: ledger.rows, groups: groups, findings: findings)
 	end 'header'
 end 'checkArea'
 
@@ -445,9 +687,7 @@ typealias LineLists = Array with StringArray
 
 // checkRows matches the rows and the groups one to one, a group to a row of the same places. A row left over is stale: it reads
 // as the groups left over that share a place with it, or is deleted; a group left over with no such row needs a row of its own.
-function checkRows(at Count, rows Rows, scanned Scanned, mutates problems StringArray)
-	let area = try scanned.table.get(at) otherwise panic("an area out of the table")
-	let groups = try scanned.byArea.get(at) otherwise panic("an area out of the table")
+function checkRows(at Count, area Area, rows Rows, groups Groups, mutates findings Findings)
 	var rowLines = LineLists.create(0)
 	var rowTaken = Taken.create(0)
 	for row in rows 'rows'
@@ -469,11 +709,11 @@ function checkRows(at Count, rows Rows, scanned Scanned, mutates problems String
 		end 'groups'
 		var fix = "delete it"
 		if now.count() > 0 then fix = "it now reads\n{now.joined(separator: "\n\n")}"
-		problems.push(scanned.caused(at, problem: "{area.ledgerPath()}:{row.line}: the row matches no group of {area.name}: {fix}"))
+		findings.add(at, text: "{area.ledgerPath()}:{row.line}: the row matches no group of {area.name}: {fix}")
 	end 'stale'
 	for (g, group) in groups.enumerated() 'unexplained'
 		if (try groupTaken.get(g as Count) otherwise true) then continue 'unexplained'
-		problems.push(scanned.caused(at, problem: "{area.name} has a group that no row of {area.ledgerPath()} explains:\n{group.shown()}\nfold it, or add the row\n{rowText(reasonPlaceholder, lines: group.rowLines())}"))
+		findings.add(at, text: "{area.name} has a group that no row of {area.ledgerPath()} explains:\n{group.shown()}\nfold it, or add the row\n{rowText(reasonPlaceholder, lines: group.rowLines())}")
 	end 'unexplained'
 end 'checkRows'
 
@@ -512,7 +752,11 @@ function takeFitting(candidates LineLists, mutates taken Taken, lines StringArra
 end 'takeFitting'
 
 function sameLines(a StringArray, b StringArray) returns bool
-	return a.joined(separator: "\n") == b.joined(separator: "\n")
+	if a.count() != b.count() then return false
+	for (i, line) in a.enumerated() 'lines'
+		if line != (try b.get(i as Count) otherwise panic("a line out of the list")) then return false
+	end 'lines'
+	return true
 end 'sameLines'
 
 function sharesALine(a StringArray, b StringArray) returns bool

@@ -164,30 +164,30 @@ end 'Side'
 function compare(o Options) throws sys.Failure
 	let root = try sys.absolute(o.root)
 	var b = Side.make("B (working tree)", tree: root)
-	try buildC1(b) otherwise (error) 'b'
-		cleanup(b, worktree: "", root: root)
-		throw error
-	end 'b'
-	if o.baseCompiler != "" 'given'
-		var a = Side.make("A ({o.baseCompiler})", tree: root)
-		try measured(o, root: root, a: a, b: b, compiler: o.baseCompiler) otherwise (error) 'failed'
-			cleanup(b, worktree: "", root: root)
-			throw error
-		end 'failed'
-		cleanup(b, worktree: "", root: root)
-		return
-	end 'given'
-	let worktree = try checkoutRevision(root, revision: o.base) otherwise (error) 'checkout'
-		cleanup(b, worktree: "", root: root)
-		throw error
-	end 'checkout'
-	var a = Side.make("A ({o.base})", tree: FilePath.joinedSpelling(worktree, name: "base"))
-	try measured(o, root: root, a: a, b: b, compiler: "") otherwise (error) 'failed'
-		cleanup(b, worktree: worktree, root: root)
+	try comparedWith(o, root: root, b: b) otherwise (error) 'failed'
+		removeBuilt(b)
 		throw error
 	end 'failed'
-	cleanup(b, worktree: worktree, root: root)
+	removeBuilt(b)
 end 'compare'
+
+// comparedWith builds B and measures it against A: the compiler given, or one built in a worktree of the base, which it removes,
+// whether or not the measurement succeeded.
+function comparedWith(o Options, root String, mutates b Side) throws sys.Failure
+	try buildC1(b)
+	if o.baseCompiler != "" 'given'
+		var a = Side.make("A ({o.baseCompiler})", tree: root)
+		try measured(o, root: root, a: a, b: b, compiler: o.baseCompiler)
+		return
+	end 'given'
+	let worktree = try sys.Worktree.add(root, revision: o.base, prefix: "selfab-")
+	var a = Side.make("A ({o.base})", tree: worktree.tree)
+	try measured(o, root: root, a: a, b: b, compiler: "") otherwise (error) 'failed'
+		worktree.remove()
+		throw error
+	end 'failed'
+	worktree.remove()
+end 'comparedWith'
 
 // measured measures the two sides, A's compiler the one given, or built from its tree where none is.
 function measured(o Options, root String, mutates a Side, b Side, compiler String) throws sys.Failure
@@ -213,18 +213,6 @@ function measured(o Options, root String, mutates a Side, b Side, compiler Strin
 	end 'row'
 end 'measured'
 
-// cleanup removes what compare made, whether or not it succeeded: the compilers of B's bin/ and A's worktree.
-function cleanup(b Side, worktree String, root String)
-	removeBuilt(b)
-	if worktree == "" then return
-	var args = StringArray.create(0)
-	args.append(["worktree", "remove", "--force", FilePath.joinedSpelling(worktree, name: "base")])
-	try sys.execute(root, env: sys.noEnvironment(), name: "git", args: args) otherwise (error) 'left'
-		printError("{error.text()}\n")
-	end 'left'
-	sys.removeTree(worktree)
-end 'cleanup'
-
 // buildC1 builds maxon-bin/ of the side's checkout with the seed in that checkout's .bootstrap/ (compilers.seedFor), into its bin/.
 function buildC1(mutates s Side) throws sys.Failure
 	let seedPath = try compilers.seedFor(s.tree)
@@ -249,18 +237,6 @@ function removeBuilt(s Side)
 		sys.remove("{path}{irSuffix}")
 	end 'names'
 end 'removeBuilt'
-
-// checkoutRevision makes a detached worktree of the revision, base, in a temporary directory that it gives.
-function checkoutRevision(root String, revision String) returns String throws sys.Failure
-	let parent = try sys.temporaryDirectory("selfab-")
-	var args = StringArray.create(0)
-	args.append(["worktree", "add", "--detach", FilePath.joinedSpelling(parent, name: "base"), revision.clone()])
-	try sys.execute(root, env: sys.noEnvironment(), name: "git", args: args) otherwise (error) 'refused'
-		sys.removeTree(parent)
-		throw error
-	end 'refused'
-	return parent
-end 'checkoutRevision'
 
 // timeBuild is the wall time of the side's compiler building maxon-bin/ without the build cache.
 function timeBuild(s Side) returns sys.Nanos throws sys.Failure

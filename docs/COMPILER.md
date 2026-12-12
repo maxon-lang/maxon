@@ -364,9 +364,12 @@ every one of these into one failure, each with its fix. A change that takes part
 reason the copies stay. A group depends only on its
 members' files, so a change moves only the groups that hold a file it touched, before or after it; such a group can still leave
 or join an area the change did not touch (three copies in `maxon-bin/check/` that a changed file of `tools/gate/` joins become a
-`cross-tree` group). A run that knows the change's paths (the focused gate's) says so: for a stale row or an unexplained group in an
-area that holds no changed file, it adds the cause: the groups that now join the area to a changed file, or, with none, that the
-problem is a group that held a changed file's place before the change. A run without them (the full gate) does not.
+`cross-tree` group). A run that knows the change (the focused gate's: its paths and its base) says so: for a stale row or an
+unexplained group in an area the change did not touch (it changed no file of the area and not its ledger file), it adds the cause,
+read against a scan of the change's base in a worktree of it: the groups the change altered that are the area's or place a copy in
+it, each shown as it is now or as it was before the change. A group is altered when the other scan has no group of the same places
+with the same text at each place in a changed file, so one that only holds a changed file is no cause; with none, the ledger and the
+scan disagreed before the change. A run without the change (the full gate) adds no cause.
 
 `--focused` (`.\tools\gate.ps1 check --focused [--since=<rev>]`, or `tools/gate.ps1 check --focused`,
 `tools/gate.sh check --focused`) is the gate of a landing, the one every machine and script calls: CI runs the full gate on main and
