@@ -2484,8 +2484,13 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
     of a function of the program's it calls and `next` running every call to its return; a step that returns from its
     frame stops where it lands in the program's code, or runs on when it lands in the runtime's. `finish` runs the frame to
     its return. `backtrace` (`bt`, `where`), `locals`, `print` (`p`) of a local or a dotted path of fields, `help` (`?`,
-    `commands`) and `quit` (`q`, `exit`). The other rows of maxon's table (`until`, `pause`, `detach`, `threads`,
-    `gt-backtrace`, `gt`, `gt-park`, `gt-resume`, `trace`) parse and answer `error` that they are not supported yet.
+    `commands`) and `quit` (`q`, `exit`). The commands are one table, the enum `CommandName`: a command's spelling, its
+    aliases, the state of the program it needs, the argument it takes and whether that argument completes a function's
+    name are each one match over it, which the parser walks and `help` and `commandLine` (the line a front end that builds
+    commands sends, the MCP server's included) read. A word that names no command answers `error`
+    (`'<word>' is not a debugger command`), as maxon's `until`, `pause`, `detach`, `threads`, `gt-backtrace`, `gt`, `gt-park`,
+    `gt-resume` and `trace` do here; a command that takes no argument, written with one, answers `error`
+    (`'<word>' takes no argument, and was given '<argument>'`) and runs nothing.
   - **A conversation**, maxon's `DebugRepl`: `debug <exe>` without `--batch` launches the program the same way, its input, output and
     error the debugger's own, prints maxon's prompt `(maxon debug) ` and reads one command a line from standard input (`LineInput`, over
     `__Builtins.readStdin`, on the green thread of `StdinLines`, as a batch reads its own), answering each through the same session driver and interpreter in maxon's text (`DebugText`, `textLines`):
