@@ -829,6 +829,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-11 | 4e11c5ef | runtime: under WSL a Linux program runs under the runtime's launcher, so Relay never reaps it among orphans | 236704 | 3100 | 3195 | 3133 | 10684070 | 993.9 | 1029.1 | desky x64-windows | C2 +3.3%, Cached +3.5% | 2017 |
 | 2026-12-11 | 6941e305 | build and test report the breaking changes since the project's last release, and the language server and MCP answer the same | 237755 | 2193 | 2277 | 2126 | 10539428 | 989.9 | — | joyces-macbook-pro.local arm64-macos | unsettled, C2 +3.8% | 1213 |
 | 2026-12-11 | 2058ca26 | debugger: completion of a partial command line, `debug --complete=` | 239653 | 3173 | 3271 | 3132 | 10809894 | 996.2 | 1027.4 | desky x64-windows |  | 1953 |
+| 2026-12-11 | fd0c9803 | runtime: the green threads' list, ids and hold, read by a debugger through the sidecar | 239772 | 3133 | 3206 | 3110 | 10814118 | 1006.7 | 1039.2 | desky x64-windows |  | 2009 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
