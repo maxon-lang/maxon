@@ -364,7 +364,8 @@ Output: `0.0 1.0 3.0 1024.0` and `0.7853981633974483 true`.
 | `compare(other Self)` | `Ordering` | Through `Comparable`. |
 | `toString()` | `String` | The same text as interpolation. |
 | `clone()` | `Self` | The value itself. |
-| `int.fromString(input String)` | `FullRangeInt` | Takes one optional leading `-` and decimal digits; throws `ParseError.invalidFormat` for text that is not written as an integer, and `ParseError.outOfRange` for a well-formed integer outside `i64.min` to `i64.max`. Likewise `float.fromString`, `bool.fromString`, `byte.fromString`. |
+| `int.fromString(input String, base Radix = 10)` | `FullRangeInt` | Takes one optional leading `-` and the digits of `base`, 2 to 36, the digits past 9 being the letters `a` to `z` in either case, as Go's `strconv.ParseInt` reads them with its base given (a `-` is part of the number, also for a type with no negative member); throws `ParseError.invalidFormat` for text that is not written as an integer, and `ParseError.outOfRange` for a well-formed integer outside `i64.min` to `i64.max`. Likewise `float.fromString`, `bool.fromString`, `byte.fromString`. |
+| `int.fromDigits(input String, base Radix = 10)` | `FullRangeInt` | `fromString` with no sign allowed, as Go's `strconv.ParseUint` reads digits: a `-` is `ParseError.invalidFormat`, even before a zero. |
 
 ```maxon
 function main() returns ExitCode

@@ -362,11 +362,13 @@ let MaxChunkLineBytes = 4096
 
 let MostInterimResponses = 8
 
-let HexBase = 16 as BytePos
+let ChunkSizeRadix = 16 as parsable.Radix
 
 let ChunkBlankBytes = " \t"
 
 let ChunkExtensionIntroducer = ";"
+
+let ChunkSizeEndBytes = " \t;"
 
 // A close here ends a message before its framing does, so it is a truncated response. The close
 // that ends a close-delimited body is a short read in `readUntilClosed` and never reaches this mapping.
@@ -565,24 +567,13 @@ function discardTrailerSection(mutates inbound HttpTransportReader) throws HttpE
 end 'discardTrailerSection'
 
 function chunkSizeOf(line String) returns BytePos throws HttpError
-	var size = 0 as BytePos
-	var sizeEnd = 0 as BytePos
-	while sizeEnd < line.byteLength() 'eachDigit'
-		match urlsyntax.urlHexDigitOf(line.byteAtOrPanic(sizeEnd as Count)) 'reading'
-			value(digit) then size = try withHexDigit(size, digit: digit as BytePos)
-			notAHexDigit then break 'eachDigit'
-		end 'reading'
-		sizeEnd = sizeEnd + 1
-	end 'eachDigit'
-	if sizeEnd == 0 then throw HttpError.invalidResponse
+	let sizeEnd = urlsyntax.urlFirstOfBytes(line, from: 0, until: line.byteLength() as BytePos, bytes: ChunkSizeEndBytes)
+	let digits = line.sliceBytes(0, endPos: sizeEnd as Count)
+	let size = try BytePos.fromDigits(digits, base: ChunkSizeRadix) otherwise throw HttpError.invalidResponse
+	if size > HttpLargestBodyBytes then throw HttpError.invalidResponse
 	if sizeEnd < line.byteLength() and not extensionFollows(line, from: sizeEnd) then throw HttpError.invalidResponse
 	return size
 end 'chunkSizeOf'
-
-function withHexDigit(size BytePos, digit BytePos) returns BytePos throws HttpError
-	if size > (try (HttpLargestBodyBytes - digit) / HexBase otherwise panic("out of range")) then throw HttpError.invalidResponse
-	return try size * HexBase + digit otherwise panic("out of range")
-end 'withHexDigit'
 
 function extensionFollows(line String, from BytePos) returns bool
 	var pos = from

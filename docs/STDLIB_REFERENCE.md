@@ -41,7 +41,7 @@ end 'main'
 | [Collections](#array) | Array, List, Map, Set, Cell, Option, FixedArray, Range, Iterators, Interfaces |
 | [I/O and processes](#file) | File, FilePath, Directory, Console, Stream, CommandLine, Log, Process, Process Management, Interrupts, Subprocess, SharedMemory, Debuggee, Sampler |
 | [Network](#tcpclient) | TcpClient, TcpListener, HttpClient, HttpServer, URL |
-| [Data](#json) | Json, Base64, Pem, Der, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
+| [Data](#json) | Json, Base64, Hex, Pem, Der, Sha2, Hmac, Hkdf, Rsa, Aead, AesGcm, ChaCha20Poly1305, Aes, ChaCha20, Poly1305, X25519, Ed25519, EcdhP256, Ecdsa, EcdsaP256, EcdsaP384, Hasher |
 | [System](#clock) | Clock, Scheduler, HeapStats, Reply, Random, Math, Primitive Extensions |
 | [Testing](#testing) | Testing |
 | [Build](#build) | Build |
@@ -298,6 +298,12 @@ end 'main'
 ```
 
 Output: `42 3.25 true 255 -1` and `5.5 -4.0 2.0 -3 3.0` on stdout, `done` on stderr.
+
+An integer type's `fromString` takes a second argument, `base:`, from 2 to 36 (default 10): `Count.fromString("fF",
+base: 16)` is 255, the digits past 9 being the letters `a` to `z` in either case. A `-` is read as the sign of the
+number even for a type with no negative member (`"-0"` is 0 there). `fromDigits(input, base:)` reads digits alone, as
+Go's `strconv.ParseUint` does, so a `-` is `ParseError.invalidFormat` even before a zero: it is how a chunk size or a
+group of an IP address is read.
 
 Interpolation also takes format specifiers — `"{255:x}"` is `ff`, `"{7:04}"` is `0007`, `"{3.14159:.2}"`
 is `3.14`, and `"{name:q}"` prints a `String` or `Character` between quotes with the escapes of a literal. See string
@@ -3870,6 +3876,37 @@ end 'main'
 
 Output: `TWF4b24= Maxon` and `invalidLength`.
 
+## Hex
+
+`Hex` converts between bytes and hexadecimal text, two digits to a byte with the high digit first, as Go's
+`encoding/hex` does.
+
+| Member | Returns | Throws | Description |
+|--------|---------|--------|-------------|
+| `Hex.encode(data ByteArray)` | `String` | — | The digits of `data`, two to a byte, in lower case. |
+| `Hex.decode(text String)` | `ByteArray` | `HexError` | The bytes `text` spells, each digit in either case. |
+
+| `HexError` case | When |
+|-----------------|------|
+| `invalidSymbol` | A byte that is no hexadecimal digit, wherever it stands, whitespace and a `0x` prefix included. |
+| `invalidLength` | An odd number of digits, where every byte is a digit. |
+
+```maxon
+function main() returns ExitCode
+	let text = Hex.encode("Maxon".toByteArray())
+	let back = try Hex.decode("4D61786F6E") otherwise return 1
+	print("{text} {String.from(back)}\n")
+	let odd = try Hex.decode("abc") otherwise (e) 'refused'
+		print("{e}\n")
+		return 0
+	end 'refused'
+	print("{odd.count()}\n")
+	return 1
+end 'main'
+```
+
+Output: `4d61786f6e Maxon` and `invalidLength`.
+
 ## Pem
 
 `Pem` reads and writes PEM text (RFC 7468): the `-----BEGIN CERTIFICATE-----` blocks that carry
@@ -3977,19 +4014,11 @@ octet are not part of the string.
 | `invalidString` | Text outside its string type: malformed UTF-8, a PrintableString character outside `A-Z a-z 0-9`, space and `' ( ) + , - . / : = ?`, an IA5String octet above `7f`, a BMPString or UniversalString of partial units, or a surrogate or a value above U+10FFFF. |
 
 ```maxon
-function hex(bytes ByteArray) returns String
-	var text = ""
-	for b in bytes 'each'
-		text = "{text}{b:02x}"
-	end 'each'
-	return text
-end 'hex'
-
 function main() returns ExitCode
 	var outer = DerReader.create(ByteArray from [0x30, 0x06, 0x02, 0x01, 0x05, 0x02, 0x01, 0x80])
 	var numbers = try outer.enterSequence() otherwise return 1
 	let first = try numbers.readInteger() otherwise return 1
-	print("{hex(first)} {numbers.isAtEnd()}\n")
+	print("{Hex.encode(first)} {numbers.isAtEnd()}\n")
 	_ = try numbers.readInteger() otherwise (e) 'refused'
 		print("{e}\n")
 		return 0
@@ -4038,19 +4067,11 @@ every way of splitting a message gives its one-call digest.
 `finalize` ends a `Digest`: a later `update` or `finalize` on it panics.
 
 ```maxon
-function hex(bytes ByteArray) returns String
-	var text = ""
-	for b in bytes 'each'
-		text = "{text}{b:02x}"
-	end 'each'
-	return text
-end 'hex'
-
 function main() returns ExitCode
 	var digest = Digest.create(HashAlgorithm.sha256)
 	digest.update("a".toByteArray())
 	digest.update("bc".toByteArray())
-	print("{hex(digest.finalize())}\n")
+	print("{Hex.encode(digest.finalize())}\n")
 	print("{sha384("abc".toByteArray()).count()} {sha512("abc".toByteArray()).count()}\n")
 	return 0
 end 'main'
@@ -4077,11 +4098,7 @@ function main() returns ExitCode
 	let key = "Jefe".toByteArray()
 	let tag = hmac(HashAlgorithm.sha256, key: key, message: "what do ya want for nothing?".toByteArray())
 	let received = hmac(HashAlgorithm.sha256, key: key, message: "what do ya want for nothing?".toByteArray())
-	var hex = ""
-	for b in tag 'each'
-		hex = "{hex}{b:02x}"
-	end 'each'
-	print("{hex} {constantTimeEqual(tag, b: received)}\n")
+	print("{Hex.encode(tag)} {constantTimeEqual(tag, b: received)}\n")
 	return 0
 end 'main'
 ```
@@ -4958,7 +4975,8 @@ Output: `0.0 1.0 3.0 1024.0` and `0.7853981633974483 true`.
 | `compare(other Self)` | `Ordering` | Through `Comparable`. |
 | `toString()` | `String` | The same text as interpolation. |
 | `clone()` | `Self` | The value itself. |
-| `int.fromString(input String)` | `FullRangeInt` | Takes one optional leading `-` and decimal digits; throws `ParseError.invalidFormat` for text that is not written as an integer, and `ParseError.outOfRange` for a well-formed integer outside `i64.min` to `i64.max`. Likewise `float.fromString`, `bool.fromString`, `byte.fromString`. |
+| `int.fromString(input String, base Radix = 10)` | `FullRangeInt` | Takes one optional leading `-` and the digits of `base`, 2 to 36, the digits past 9 being the letters `a` to `z` in either case, as Go's `strconv.ParseInt` reads them with its base given (a `-` is part of the number, also for a type with no negative member); throws `ParseError.invalidFormat` for text that is not written as an integer, and `ParseError.outOfRange` for a well-formed integer outside `i64.min` to `i64.max`. Likewise `float.fromString`, `bool.fromString`, `byte.fromString`. |
+| `int.fromDigits(input String, base Radix = 10)` | `FullRangeInt` | `fromString` with no sign allowed, as Go's `strconv.ParseUint` reads digits: a `-` is `ParseError.invalidFormat`, even before a zero. |
 
 ```maxon
 function main() returns ExitCode
