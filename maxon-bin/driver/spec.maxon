@@ -388,7 +388,7 @@ function frontMatterField(text String, key String) returns Option with String
 		end 'fence' else if not opened 'noFrontMatter'
 			return Option.none
 		end 'noFrontMatter' else if line.startsWith(prefix) 'field'
-			return Option.some(trimSpace(line.sliceBytes(prefix.byteLength(), endPos: line.byteLength())).clone())
+			return Option.some(trimSpace(try line.cutPrefix(prefix) otherwise panic("spec: the line begins with the field")).clone())
 		end 'field'
 		lineStart = offsetBy(lineEnd, by: 1)
 	end 'lines'
@@ -573,7 +573,7 @@ end 'isLibraryTier'
 // or "" for any other tier.
 function tierModulePath(tier String) returns String
 	if not tier.startsWith(libraryTierPrefix) then return ""
-	let module = libraryModuleOfDirectory(tier.sliceBytes(libraryTierPrefix.byteLength(), endPos: tier.byteLength()))
+	let module = libraryModuleOfDirectory(try tier.cutPrefix(libraryTierPrefix) otherwise panic("spec: the tier begins with the library tier prefix"))
 	if module == "" then return ""
 	return "{ast.stdlibQualifier}.{module.replace("/", with: ".")}"
 end 'tierModulePath'
@@ -760,7 +760,7 @@ end 'stdinAnchorOf'
 // stdinAnchor is the quoted line of a stdin value `after "<line>"`, or nothing for any other value.
 function stdinAnchor(value String) returns Option with String
 	let first = stdinAfterPrefix.byteLength()
-	if value.byteLength() <= first or not hasPrefix(value, prefix: stdinAfterPrefix) or not endsWith(value, suffix: stdinAfterSuffix) then return Option.none
+	if value.byteLength() <= first or not value.startsWith(stdinAfterPrefix) or not endsWith(value, suffix: stdinAfterSuffix) then return Option.none
 	return Option.some(value.sliceBytes(first, endPos: try value.byteLength() - stdinAfterSuffix.byteLength() otherwise panic("test: a value longer than its prefix")).clone())
 end 'stdinAnchor'
 
@@ -1023,8 +1023,8 @@ let projectRoot = "<project>"
 function diagnosticText(e diag.CompileError, sections SourceSections) returns String
 	if not e.located or sections.count() == 0 then return e.format()
 	let prefix = projectPrefix()
-	if not hasPrefix(e.file, prefix: prefix) then return e.format()
-	let relative = FilePath.toSlash(e.file.sliceBytes(prefix.byteLength(), endPos: e.file.byteLength()))
+	if not e.file.startsWith(prefix) then return e.format()
+	let relative = FilePath.toSlash(try e.file.cutPrefix(prefix) otherwise panic("spec: the file begins with the project prefix"))
 	for i in 0 upto sections.count() 'sections'
 		if sections.get(i).name == relative 'found'
 			let directory = relative.sliceBytes(0, endPos: directoryEnd(relative))
@@ -1109,7 +1109,7 @@ function diagnosticPlaces(text String) returns String
 	for i in 0 upto lines.count() 'lines'
 		let line = lines.get(i).clone()
 		let codeEnd = offsetBy(errorLinePrefix.byteLength(), by: diagnosticCodeWidth)
-		if not hasPrefix(line, prefix: errorLinePrefix) or line.byteLength() < codeEnd then continue 'lines'
+		if not line.startsWith(errorLinePrefix) or line.byteLength() < codeEnd then continue 'lines'
 		let head = line.sliceBytes(0, endPos: codeEnd)
 		let placeStart = offsetBy(codeEnd, by: placeEnd.byteLength())
 		if not matchesAt(line, at: codeEnd, needle: placeEnd) 'unplaced'
@@ -1437,7 +1437,7 @@ let specRunPrefix = ".spec-run-"
 function specCacheDirectory(runDirectory String) returns String
 	if cacheIsOff() then return ""
 	let dir = FilePath.joinedSpelling(runDirectory, name: specCacheName)
-	if project.makeDirectories(dir).isSome() then return ""
+	try project.makeDirectories(dir) otherwise return ""
 	return dir
 end 'specCacheDirectory'
 
@@ -2056,9 +2056,11 @@ function listedSpecsText(listed ListedSpecs) returns String
 	return "{listing}\n{testCountLine(running, files: files, leftOut: leftOut, mark: specLeftOutMark)}\n"
 end 'listedSpecsText'
 
+// readText is the text of the file at path, which the command has already found: a path that is none or a file that cannot be
+// read stops the command.
 function readText(file String) returns String
-	let path = try FilePath.from(file) otherwise panic("test: {file} is not a path")
-	return try File.readText(path) otherwise panic("test: cannot read {file}")
+	let path = try FilePath.from(file) otherwise panic("driver: {file} is not a path")
+	return try File.readText(path) otherwise panic("driver: cannot read {file}")
 end 'readText'
 
 // fileStem is the name of a file without its directory and its extension.
@@ -2194,7 +2196,7 @@ function expectedCodes(test SpecTest, text String) returns ast.StringList
 	let lines = trimSpace(expected.unwrap()).split(newlineText)
 	let codeEnd = offsetBy(errorLinePrefix.byteLength(), by: diagnosticCodeWidth)
 	for i in 0 upto lines.count() 'lines'
-		if hasPrefix(lines.get(i), prefix: errorLinePrefix) and lines.get(i).byteLength() >= codeEnd 'listed'
+		if lines.get(i).startsWith(errorLinePrefix) and lines.get(i).byteLength() >= codeEnd 'listed'
 			codes.push(lines.get(i).sliceBytes(errorLinePrefix.byteLength(), endPos: codeEnd).clone())
 		end 'listed'
 	end 'lines'
@@ -2251,7 +2253,7 @@ function placesAgree(wanted String, actual String) returns bool
 	let got = actual.split(newlineText)
 	if want.count() != got.count() then return false
 	for i in 0 upto want.count() 'each'
-		if want.get(i) != got.get(i) and not hasPrefix(got.get(i), prefix: "{want.get(i)}{placeEnd}") then return false
+		if want.get(i) != got.get(i) and not got.get(i).startsWith("{want.get(i)}{placeEnd}") then return false
 	end 'each'
 	return true
 end 'placesAgree'

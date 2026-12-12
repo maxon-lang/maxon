@@ -3,17 +3,9 @@
 // shiftLimit is the count from which a shift moves every bit out of a 64-bit word.
 let shiftLimit = 64 as Count
 
-function isArithmeticOp(op String) returns bool
-	return op == "+" or op == "-" or op == "*" or op == "/" or op == "mod" or op == "shl" or op == "shr"
-end 'isArithmeticOp'
-
 function isLogicalOp(op String) returns bool
 	return op == "and" or op == "or" or op == "xor"
 end 'isLogicalOp'
-
-function isComparisonOp(op String) returns bool
-	return op == "==" or op == "!=" or op == "<" or op == "<=" or op == ">" or op == ">="
-end 'isComparisonOp'
 
 function kindOfType(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns ast.TypeKind
 	return ast.typeKind(ms.types, reads: p.types, t: t)
@@ -591,19 +583,19 @@ function checkOperator(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	let caseR = numberRead(c, p: p, ms: ms, e: rNode, t: integerR, other: integerL, op: op)
 	// In an operation that is no comparison and of which neither operand names an alias, a literal's code point is a Codepoint,
 	// as maxon's is: `'A' + 1` is a Codepoint, which a parameter of another alias refuses.
-	let unaliased = not isComparisonOp(op) and not typeIsNamedInt(ms.types, reads: p.types, t: caseL) and not typeIsNamedInt(ms.types, reads: p.types, t: caseR)
+	let unaliased = not ast.isComparisonOp(op) and not typeIsNamedInt(ms.types, reads: p.types, t: caseL) and not typeIsNamedInt(ms.types, reads: p.types, t: caseR)
 	let l = codepointTyped(c, p: p, ms: ms, e: lNode, t: caseL, retype: unaliased)
 	let r = codepointTyped(c, p: p, ms: ms, e: rNode, t: caseR, retype: unaliased)
 	admitBeside(c, p: p, ms: ms, e: lNode, t: l, other: r)
 	admitBeside(c, p: p, ms: ms, e: rNode, t: r, other: l)
 	let off = offsetOf(c, p: p, ms: ms, node: e)
 	if ast.isFloatType(ms.types, reads: p.types, t: l) or ast.isFloatType(ms.types, reads: p.types, t: r) 'floats'
-		if isComparisonOp(op) then return checkFloatComparison(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs)
-		if isArithmeticOp(op) or isLogicalOp(op) 'arithmetic'
+		if ast.isComparisonOp(op) then return checkFloatComparison(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs)
+		if ast.isArithmetic(op) or isLogicalOp(op) 'arithmetic'
 			return checkFloatOp(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs)
 		end 'arithmetic'
 	end 'floats'
-	if isArithmeticOp(op) or (isLogicalOp(op) and ast.isIntType(ms.types, reads: p.types, t: l)) 'integers'
+	if ast.isArithmetic(op) or (isLogicalOp(op) and ast.isIntType(ms.types, reads: p.types, t: l)) 'integers'
 		return checkIntegerOp(c, p: p, ms: ms, e: e, op: op, l: l, r: r, want: want, errs: errs)
 	end 'integers'
 	if isLogicalOp(op) 'logical'
@@ -612,7 +604,7 @@ function checkOperator(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		end 'notBool'
 		return p.builtins.boolTy
 	end 'logical'
-	if isComparisonOp(op) then return checkComparison(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs)
+	if ast.isComparisonOp(op) then return checkComparison(c, p: p, ms: ms, e: e, op: op, l: l, r: r, errs: errs)
 	checkFail(c.modID, off: off, code: diag.errUnsupported, msg: "unknown operator '{op}'", errs: errs)
 	return ast.noType
 end 'checkOperator'
@@ -658,7 +650,7 @@ end 'numberRead'
 // whose cases write Strings or Characters and other is that type, the raw value of the case the value holds, read when it
 // runs (rawReads), as maxon compares it (`ct == ContentType.json`). t otherwise.
 function textRead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, t ast.TypeID, other ast.TypeID, op String) returns ast.TypeID
-	if not isComparisonOp(op) or ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.enumTy then return t
+	if not ast.isComparisonOp(op) or ast.typeKind(ms.types, reads: p.types, t: t) != ast.TypeKind.enumTy then return t
 	let orig = ast.originOf(ms.types, reads: p.types, t: t)
 	var raw = ast.noType
 	if ast.typeEntry(ms.types, reads: p.types, t: orig).rawKind == ast.RawKind.string 'string'
@@ -676,11 +668,11 @@ end 'textRead'
 // same enum but for == and !=, which ask which case a value is and compare the cases, as a match does, or in an arithmetic
 // with a value of another enum that has a number behind it (`Row.y * Col.COUNT + col`).
 function readsNumber(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID, other ast.TypeID, op String) returns bool
-	if not isArithmeticOp(op) and not isComparisonOp(op) and not isLogicalOp(op) then return false
+	if not ast.isArithmetic(op) and not ast.isComparisonOp(op) and not isLogicalOp(op) then return false
 	if numberBehind(p, ms: ms, t: t) == ast.noType then return false
 	if ast.typeKind(ms.types, reads: p.types, t: other) == ast.TypeKind.enumTy 'enums'
 		if ast.sameType(ms.types, reads: p.types, a: t, b: other) then return op != "==" and op != "!="
-		return isArithmeticOp(op) and numberBehind(p, ms: ms, t: other) != ast.noType
+		return ast.isArithmetic(op) and numberBehind(p, ms: ms, t: other) != ast.noType
 	end 'enums'
 	return ast.isIntType(ms.types, reads: p.types, t: other) or ast.isFloatType(ms.types, reads: p.types, t: other)
 end 'readsNumber'

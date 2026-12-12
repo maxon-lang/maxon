@@ -719,17 +719,10 @@ type Relay
 
 	function tellUnreadable(mutates self, failure FileAccessError)
 		let reason = "could not read the compiler's file at {self.slot}: {failure.name}"
-		if self.hasTold(reason) then return
+		if self.unreadableTold.holds(reason) then return
 		self.unreadableTold = Option.some(reason.clone())
 		self.report(reason)
 	end 'tellUnreadable'
-
-	function hasTold(reason String) returns bool
-		return match self.unreadableTold 'told'
-			some(text) gives text == reason
-			none gives false
-		end 'told'
-	end 'hasTold'
 
 	function awaitTheWrite(mutates self)
 		let held = exchange(self.slotWrite, value: WriteWait.none)
@@ -802,13 +795,6 @@ type Relay
 		end 'eachChild'
 		panic("Relay.swallow: the relay holds every child it replays to")
 	end 'swallow'
-
-	function serves(generation Generation) returns bool
-		return match self.current 'child'
-			some(live) gives live == generation
-			none gives false
-		end 'child'
-	end 'serves'
 
 	function sendTo(generation Generation, body String)
 		for child in self.children 'eachChild'
@@ -895,7 +881,7 @@ type Relay
 	function childFramed(mutates self, generation Generation, consumes reader ChildOutputReader, body String)
 		self.forwardStderr()
 		self.arrivals.push(async readChildFrame(reader, generation: generation))
-		if not self.serves(generation) then return
+		if not self.current.holds(generation) then return
 		if self.answersAReplay(generation, body: body) then return
 		self.send(body)
 	end 'childFramed'
@@ -926,7 +912,7 @@ type Relay
 	function childEnded(mutates self, generation Generation, reason String)
 		self.forwardStderr()
 		self.closeOutput(generation)
-		if self.serves(generation) 'serving'
+		if self.current.holds(generation) 'serving'
 			self.answerInitializeInProcess()
 			self.report("the compiler at {self.slot} ended ({reason}); the checkout is not served until it is rebuilt.")
 			self.retire(generation, sparesInitialize: false)
@@ -973,7 +959,7 @@ type Relay
 	end 'childErrorsFailed'
 
 	function reapIfDrained(mutates self, generation Generation)
-		if self.serves(generation) then return
+		if self.current.holds(generation) then return
 		let found = self.drainedPosition(generation)
 		match found 'found'
 			some(at) then self.release(try self.children.remove(at) otherwise panic("Relay.reapIfDrained: the child was just found"))

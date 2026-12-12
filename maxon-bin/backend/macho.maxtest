@@ -194,7 +194,7 @@ test 'mach o attachable'
 	let linkedit = machoSegmentNamed(file, commands: commands, name: machoLinkeditSegment)
 	for i in 0 upto at 'kept'
 		if i < sum(command.start, b: lcDataSizeField) or i >= sum(command.start, b: codeSignatureCommandSize) 'outsideTheCommand'
-			if not (i >= linkedit.start and i < sum(linkedit.start, b: segmentCommandBaseSize)) then expectValue(readU8(file, at: i), expected: readU8(plain, at: i), label: "byte {i}")
+			if not (i >= linkedit.start and i < sum(linkedit.start, b: segmentCommandBaseSize)) then expectValue(codeByte(file, at: i), expected: codeByte(plain, at: i), label: "byte {i}")
 		end 'outsideTheCommand'
 	end 'kept'
 	expectValue(readU32BE(file, at: sum(at, b: readU32BE(file, at: sum(at, b: 24)))), expected: csMagicEmbeddedEntitlements, label: "plist blob magic")
@@ -224,15 +224,11 @@ function expectValue(got Count, expected Count, label String)
 	if got != expected then panic("{label}: expected {expected}, got {got}")
 end 'expectValue'
 
-function readU8(bytes ByteArray, at Count) returns Count
-	return (try bytes.get(at) otherwise panic("bytes: index out of range")) as Count
-end 'readU8'
-
 // readCString is the text that ends at the first 0 byte from a place.
 function readCString(bytes ByteArray, at Count) returns String
 	var text = ByteArray.create(0)
 	var i = at
-	while readU8(bytes, at: i) != 0 'text'
+	while codeByte(bytes, at: i) != 0 'text'
 		text.push(try bytes.get(i) otherwise panic("bytes: index out of range"))
 		i = sum(i, b: 1)
 	end 'text'
@@ -242,7 +238,7 @@ end 'readCString'
 // expectBytes is that count bytes of got from a place are the first count bytes of expected.
 function expectBytes(got ByteArray, at Count, expected ByteArray, count Count, label String)
 	for i in 0 upto count 'bytes'
-		expectValue(readU8(got, at: sum(at, b: i)), expected: (try expected.get(i) otherwise panic("expected: index out of range")) as Count, label: "{label}, byte {i}")
+		expectValue(codeByte(got, at: sum(at, b: i)), expected: (try expected.get(i) otherwise panic("expected: index out of range")) as Count, label: "{label}, byte {i}")
 	end 'bytes'
 end 'expectBytes'
 
@@ -250,7 +246,7 @@ end 'expectBytes'
 function readU32BE(bytes ByteArray, at Count) returns Count
 	var v = 0 as Count
 	for i in 0 upto machoU32Bytes 'bytes'
-		v = sum(product(v, b: 256), b: readU8(bytes, at: sum(at, b: i)))
+		v = sum(product(v, b: 256), b: codeByte(bytes, at: sum(at, b: i)))
 	end 'bytes'
 	return v
 end 'readU32BE'
@@ -350,7 +346,7 @@ function checkChainedFixups(file ByteArray, commands MachOCommands, dataOffset C
 	end 'segments'
 	let seg = sum(startsAt, b: readLittle(file, at: sum(startsAt, b: product(sum(machoDataSegmentIndex, b: 1), b: 4)), width: machoU32Bytes))
 	expectValue(readLittle(file, at: sum(seg, b: 4), width: machoU32Bytes) and 0xFFFF, expected: machoPageBytes, label: "page size")
-	expectValue(readU8(file, at: sum(seg, b: 6)), expected: dyldChainedPtr64Offset, label: "pointer format")
+	expectValue(codeByte(file, at: sum(seg, b: 6)), expected: dyldChainedPtr64Offset, label: "pointer format")
 	expectValue(readLittle(file, at: sum(seg, b: 8), width: machoU64Bytes), expected: dataOffset, label: "segment offset")
 	let pages = (readLittle(file, at: sum(seg, b: 20), width: machoU32Bytes) and 0xFFFF)
 	expectValue(pages, expected: dataSize / machoPageBytes, label: "pages")
@@ -414,9 +410,9 @@ function checkSignature(file ByteArray, commands MachOCommands, identifier Strin
 	table.assertEqStr(readCString(file, at: identAt), expected: identifier, label: "identifier")
 	let slots = readU32BE(file, at: sum(cd, b: 28))
 	expectValue(readU32BE(file, at: sum(cd, b: 32)), expected: at, label: "code limit")
-	expectValue(readU8(file, at: sum(cd, b: 36)), expected: csSha256Len, label: "hash size")
-	expectValue(readU8(file, at: sum(cd, b: 37)), expected: csHashTypeSha256, label: "hash type")
-	expectValue(readU8(file, at: sum(cd, b: 39)), expected: csPageSizeLog2, label: "page size")
+	expectValue(codeByte(file, at: sum(cd, b: 36)), expected: csSha256Len, label: "hash size")
+	expectValue(codeByte(file, at: sum(cd, b: 37)), expected: csHashTypeSha256, label: "hash type")
+	expectValue(codeByte(file, at: sum(cd, b: 39)), expected: csPageSizeLog2, label: "page size")
 	expectValue(readU64BE(file, at: sum(cd, b: 72)), expected: execSegLimit, label: "exec segment limit")
 	expectValue(slots, expected: alignUp(at, alignment: csPageBytes) / csPageBytes, label: "code slots")
 	for slot in 0 upto slots 'pages'

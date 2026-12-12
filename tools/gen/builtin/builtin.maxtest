@@ -56,7 +56,7 @@ test 'a small table is read with its nested rows'
 	if t.records.last().fields.count() != 1 or t.records.last().params.count() != 1 then panic("a record's field")
 	if t.unions.last().cases.count() != 2 or t.unions.last().cases.last().payload.count() != 1 then panic("a union's cases and payload")
 	if t.enums.last().cases.count() != 1 or t.enums.last().cases.last().constant != "ErrorCastOtherType" then panic("an enum's case")
-	if not tsv.holds(t.aliases.last().brand, text: "byteArrayBrand") or t.capabilities.count() != 1 then panic("a typealias and a capability")
+	if not t.aliases.last().brand.holds("byteArrayBrand") or t.capabilities.count() != 1 then panic("a typealias and a capability")
 end 'a small table is read with its nested rows'
 
 test 'a row the table cannot read is refused at its line'
@@ -134,9 +134,9 @@ test 'a parameter cell is read with its convention, label and default'
 	let q = try parseParam("value? Count", aliases: aliases) otherwise panic("a parameter that may omit its label")
 	if q.conv != "let" or q.name != "value" or not q.mayOmitLabel then panic("a parameter that may omit its label")
 	let d = try parseParam("mode FilePermission = regular", aliases: aliases) otherwise panic("a default")
-	if not tsv.holds(d.defaultCase, text: "regular") or d.name != "mode" then panic("a default")
+	if not d.defaultCase.holds("regular") or d.name != "mode" then panic("a default")
 	let b = try parseParam("data ByteBuffer", aliases: aliases) otherwise panic("a byte buffer")
-	if not b.byteBuffer or not tsv.holds(b.ty.brand, text: "byteArrayBrand") then panic("a byte buffer")
+	if not b.byteBuffer or not b.ty.brand.holds("byteArrayBrand") then panic("a byte buffer")
 	let a = try parseParam("let values AnyArray", aliases: aliases) otherwise panic("any array")
 	if not a.anyArray or written(a.ty) != "Array with (Byte)" then panic("any array")
 	let refusals = [["count", "parameter \"count\" is not 'convention name Type'"], ["mode X = ", "parameter \"mode X\" has no default after '='"], ["x?: Count", "parameter \"x?: Count\" is both labelled and unlabelled"], ["data: ByteBuffer", "parameter \"data: ByteBuffer\" is a byte buffer and labelled"], ["mutates v AnyArray", "parameter \"mutates v AnyArray\" takes any array, and is labelled or not let"]]
@@ -298,7 +298,7 @@ test 'the twins and the columns of the table'
 		let proven = try want.get(1) otherwise panic("a twin")
 		var found = false
 		for f in b.fns 'fns'
-			if f.row.key() == key and tsv.holds(f.row.proven, text: proven) then found = true
+			if f.row.key() == key and f.row.proven.holds(proven) then found = true
 		end 'fns'
 		if not found then panic("{key} has no twin {proven}")
 	end 'twins'
@@ -453,7 +453,7 @@ test 'a row of a family is lowered by the handler of the family, given the words
 	try parseFunctions(fs, families: families, src: "family\tSwap\nparameter\tbytes\tCount\t2=2 8=8\nfunction\tWord64\tbyteSwapped\t-\t-\tWord64\t-\tWord64ByteSwapped\tlower=Swap bytes=8\t-\n", path: "t.tsv") otherwise (error) 'refused'
 		panic("{error.text()}")
 	end 'refused'
-	if not tsv.holds(fs.first().lower, text: "Swap") or fs.first().familyFacts != ["bytes=8"] or families.first().name != "Swap" or families.first().params.first().expressions != ["2", "8"] then panic("the family rows")
+	if not fs.first().lower.holds("Swap") or fs.first().familyFacts != ["bytes=8"] or families.first().name != "Swap" or families.first().params.first().expressions != ["2", "8"] then panic("the family rows")
 	let refusals = [["parameter\tbytes\tCount\t2=2\n", "t.tsv:1: a parameter row with no family row above it"], ["family\tF\nfamily\tF\n", "t.tsv:2: the family F is declared twice"], ["family\tF\nparameter\tb\tCount\t2=2\nparameter\tb\tCount\t4=4\n", "t.tsv:3: the family above has the parameter b twice"], ["family\tF\nparameter\twidth\tCount\t2=2\n", "t.tsv:2: the parameter width is named as a fact of a row is, which a row could not say apart"], ["family\tF\nparameter\tb\tCount\t2\n", "t.tsv:2: \"2\" is no word=expression of a word of its own"], ["family\tF\nparameter\tb\tCount\t-\n", "t.tsv:2: \"-\" is no word=expression of a word of its own"]]
 	expectParseRefused(refusals)
 end 'a row of a family is lowered by the handler of the family, given the words of its parameters'
@@ -504,7 +504,7 @@ test 'a function row is read with its facts and its raw row'
 		panic("{error.text()}")
 	end 'refused'
 	let f = fs.first()
-	if f.params != ["index ElementIndex", "to: Table with (K, T)"] or not f.lends or not tsv.holds(f.requirement, text: "indexBelow") or f.bounds != ["T Copyable"] or not f.width.isSome() or f.width.clone().unwrap() != 8 or f.whole.count() != 2 then panic("the function row")
+	if f.params != ["index ElementIndex", "to: Table with (K, T)"] or not f.lends or not f.requirement.holds("indexBelow") or f.bounds != ["T Copyable"] or not f.width.isSome() or f.width.clone().unwrap() != 8 or f.whole.count() != 2 then panic("the function row")
 	if not f.raw or not f.rawHidden or not f.rawSurface.isSome() or f.rawSurface.clone().unwrap().instead != "use get" then panic("the raw row")
 	let refusals = [["raw\tx\ty\t-\n", "t.tsv:1: a raw row with no function row above it"], ["function\tA\tb\tstatics\t-\t-\t-\tX\t-\t-\n", "t.tsv:1: \"statics\" is none of its column's words: write static, mutates, consumes or -"], ["function\tA\tb\t-\t-\t-\t-\tX\tshiny\t-\n", "t.tsv:1: \"shiny\" is no fact of a function row"], ["function\tA\tb\t-\t-\t-\t-\tX\twidth=eight\t-\n", "t.tsv:1: \"eight\" is no number"], ["function\tA\tb\t-\t-\t-\t-\tX\t-\t-\nraw\tx\ty\tshown\n", "t.tsv:2: \"shown\" is none of its column's words: write hidden or -"], ["function\tA\n", "t.tsv:1: a function row has 10 tab-separated columns, found 2"], ["function\tA\tb\t-\t-\t-\t-\tX\t-\t-\nfunctions\tA\n", "t.tsv:2: \"functions\" is none of its column's words: write function, raw, family or parameter"]]
 	expectParseRefused(refusals)

@@ -150,7 +150,7 @@ function tyOf(mutates m Body, t Types, scope Scope, ty TypeExpr) returns String
 	if ty.args.count() == 1 'one'
 		let arg = tyOf(m, t: t, scope: scope, ty: ty.args.first())
 		let v = m.fresh("ty")
-		m.line("let {v} = instantiateType(tt, reads: reads, origin: {maxonOwner(t, key: ty.name)}, args: oneArgList({arg}))")
+		m.line("let {v} = instantiateType(tt, reads: reads, origin: {maxonOwner(t, key: ty.name)}, args: TypeIDList from [{arg}])")
 		return v
 	end 'one'
 	if ty.args.count() > 1 'several'
@@ -282,7 +282,7 @@ function declareFunction(mutates m Body, t Types, f Fn)
 		var bounded = false
 		if own.isSome() 'own'
 			let param = own.clone().unwrap()
-			generics = "oneArgList({param.expr})"
+			generics = "TypeIDList from [{param.expr}]"
 			bounded = param.param.bound.isSome()
 		end 'own'
 		let declared = not row.owner.isSome() and not row.field.isSome()
@@ -449,7 +449,7 @@ function typesBody(t Types) returns Body throws EmitError
 			m.cut()
 			let f = try Field.parse(text, aliases: t.aliases)
 			let ty = tyOf(m, t: t, scope: scope, ty: f.ty)
-			m.line("addRecordField(tt, reads: reads, owner: {maxonOwner(t, key: r.key)}, name: {output.quoted(f.name)}, ty: {ty}, isVar: {f.isVar}, exported: {not f.isPrivate})")
+			m.line("tt.openEntry({maxonOwner(t, key: r.key)}).addField({output.quoted(f.name)}, ty: {ty}, isVar: {f.isVar}, exported: {not f.isPrivate})")
 		end 'each'
 	end 'fields'
 	for u in t.unions 'cases'
@@ -674,7 +674,7 @@ function rawSurfaceText(t Types, built Built) returns String
 		if not r.rawCalls then continue 'records'
 		sb = "{sb}\tif owner == {maxonOwner(t, key: r.key)} 'raw{r.key}'\n"
 		for f in built.fns 'fns'
-			if tsv.holds(f.row.owner, text: r.key) then sb = "{sb}\t\tif name == {output.quoted(f.row.name)} '{f.row.name}'\n\t\t\treturn Option.some({output.quoted(insteadOf(f.row))})\n\t\tend '{f.row.name}'\n"
+			if f.row.owner.holds(r.key) then sb = "{sb}\t\tif name == {output.quoted(f.row.name)} '{f.row.name}'\n\t\t\treturn Option.some({output.quoted(insteadOf(f.row))})\n\t\tend '{f.row.name}'\n"
 		end 'fns'
 		sb = "{sb}\t\tpanic(\"'\{name\}' is no static function of {r.name}\")\n\tend 'raw{r.key}'\n"
 	end 'records'

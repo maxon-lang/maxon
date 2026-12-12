@@ -179,7 +179,7 @@ function projectTestCommand(rest StringArray, given Options) returns ExitCode
 	var words = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
 		let arg = rest.get(i)
-		if hasPrefix(arg, prefix: commandline.filterFlag) 'filter'
+		if arg.startsWith(commandline.filterFlag) 'filter'
 			flags.filters.push(afterPrefix(arg, prefix: commandline.filterFlag).clone())
 		end 'filter' else if arg == commandline.testListFlag 'list'
 			flags.listOnly = true
@@ -194,16 +194,16 @@ function projectTestCommand(rest StringArray, given Options) returns ExitCode
 		end 'isolate' else if arg == commandline.testBailFlag 'bail'
 			flags.bails = true
 			flags.bailAfter = 1
-		end 'bail' else if hasPrefix(arg, prefix: commandline.testBailFlagPrefix) 'bailCount'
+		end 'bail' else if arg.startsWith(commandline.testBailFlagPrefix) 'bailCount'
 			let n = positiveFlagValue(afterPrefix(arg, prefix: commandline.testBailFlagPrefix))
 			if n == 0 then return refusedTestOptionValue(arg)
 			flags.bails = true
 			flags.bailAfter = n
-		end 'bailCount' else if hasPrefix(arg, prefix: commandline.testTimeoutFlagPrefix) 'timeout'
+		end 'bailCount' else if arg.startsWith(commandline.testTimeoutFlagPrefix) 'timeout'
 			let n = positiveFlagValue(afterPrefix(arg, prefix: commandline.testTimeoutFlagPrefix))
 			if n == 0 then return refusedTestOptionValue(arg)
 			flags.timeoutMs = n
-		end 'timeout' else if hasPrefix(arg, prefix: commandline.testColorFlagPrefix) 'color'
+		end 'timeout' else if arg.startsWith(commandline.testColorFlagPrefix) 'color'
 			let mode = afterPrefix(arg, prefix: commandline.testColorFlagPrefix)
 			if mode == "auto" 'auto'
 				flags.color = 0
@@ -1316,8 +1316,8 @@ type RunScratch
 	static function prepare(buildDirectory String) returns RunScratch
 		let inProject = (try FilePath.from(buildDirectory) otherwise panic("test: the build directory {buildDirectory} is not a path")).anchoredAt(Directory.currentPath())
 		removeEndedScratchIn(inProject, prefix: projectScratchDirPrefix)
-		let area = try ast.temporaryDirectory() otherwise (refusal) 'refused'
-			return RunScratch{outside: "", inside: "", problem: refusal.problem()}
+		let area = try Directory.temporary() otherwise 'refused'
+			return RunScratch{outside: "", inside: "", problem: ast.noTemporaryDirectoryProblem()}
 		end 'refused'
 		removeEndedScratchIn(area, prefix: outsideScratchDirPrefix)
 		var outside as String
@@ -1409,11 +1409,7 @@ type HashPins
 
 	static function forRun() returns HashPins
 		var seed = try Process.environmentVariable(interp.hashSeedVariable) otherwise ""
-		if seed == "" 'drawn'
-			for byte in HashSeed.random().toBytes() 'bytes'
-				seed = "{seed}{hexDigit((byte as Count) / 16)}{hexDigit((byte as Count) mod 16)}"
-			end 'bytes'
-		end 'drawn'
+		if seed == "" then seed = Hex.encode(HashSeed.random().toBytes())
 		var tier = try Process.environmentVariable(interp.hashTierVariable) otherwise ""
 		if tier == "" then tier = hashTierAes if aesHardwareAvailable() else hashTierSoftware
 		return HashPins{seed: seed, tier: tier}
@@ -1423,10 +1419,6 @@ type HashPins
 		return "{interp.hashSeedVariable}={seed} {interp.hashTierVariable}={tier}"
 	end 'reportLine'
 end 'HashPins'
-
-function hexDigit(n Count) returns String
-	return "0123456789abcdef".sliceBytes(n, endPos: table.successor(n)).clone()
-end 'hexDigit'
 
 // launchTests starts the executable of tests once for the tests at indices, maxon's launchSelected: with the selection, the
 // token its frames carry, the hash pins, and the variable that arms the tracking of its descendants with that token, so that

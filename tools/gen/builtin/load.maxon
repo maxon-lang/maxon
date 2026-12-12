@@ -137,7 +137,7 @@ export type EntryCall
 		for (i, p) in r.params.enumerated() 'params'
 			if p.ty.name == filePathName then paths = try paths + ((1 as Count) shl (i as Count)) otherwise panic("builtin: more parameters than the bits of a Count")
 		end 'params'
-		let path = r.result.name == filePathName or (r.result.name == selfName and tsv.holds(r.row.owner, text: filePathName))
+		let path = r.result.name == filePathName or (r.result.name == selfName and r.row.owner.holds(filePathName))
 		return EntryCall{hasResult: r.row.result.isSome(), givesPath: path, paths: paths, receives: r.row.owner.isSome() and not r.row.isStatic, fails: r.row.thrown.isSome()}
 	end 'ofRow'
 
@@ -446,7 +446,7 @@ end 'keyedParam'
 // rawCalls is whether owner is a record of the table whose static functions are raw intrinsics, never for a free function.
 function rawCalls(t Types, owner Option with String) returns bool
 	for r in t.records 'records'
-		if tsv.holds(owner, text: r.key) then return r.rawCalls
+		if owner.holds(r.key) then return r.rawCalls
 	end 'records'
 	return false
 end 'rawCalls'
@@ -550,7 +550,7 @@ function loadRow(types Types, f FunctionRow, mutates names NameSet, runtime Runt
 	end 'result'
 	var r = Fn.make(f, params: params, result: result)
 	if f.generic.isSome() 'generic'
-		if method and (f.isStatic or isPrimOwner(f.owner) or not types.builtins.containsWhere(function(b BuiltinType) gives tsv.holds(f.owner, text: b.key))) then throw FnError.ownGeneric(key)
+		if method and (f.isStatic or isPrimOwner(f.owner) or not types.builtins.containsWhere(function(b BuiltinType) gives f.owner.holds(b.key))) then throw FnError.ownGeneric(key)
 		let parts = Cut.of(f.generic.clone().unwrap(), separator: wordSeparator)
 		if parts.after.isSome() and not types.capabilities.contains(parts.rest()) then throw FnError.noCapability(key, bound: parts.rest())
 		r.generic = Option.some(OwnParam.make(parts.before.clone(), bound: parts.after.clone()))
@@ -603,10 +603,7 @@ end 'defaultIndex'
 // indexes is whether the parameter p of the row is a position in its receiver: an ElementIndex, or the key of a table.
 function indexes(types Types, f Fn, p Param) returns bool
 	if p.ty.name == elementIndexName then return true
-	return match keyedParam(types, owner: f.row.methodOwner()) 'keyed'
-		some(keyed) gives keyed == p.ty.name
-		none gives false
-	end 'keyed'
+	return keyedParam(types, owner: f.row.methodOwner()).holds(p.ty.name)
 end 'indexes'
 
 // checkColumns refuses a value that is no value of its column, and a column on a row that has nothing for it to describe.
@@ -719,7 +716,7 @@ function checkEntry(f Fn, key String, runtime RuntimeTable) throws FnError
 	let entry = row.entry.clone().unwrap()
 	if row.lower.isSome() then throw FnError.lowerEntry(key.clone(), lower: row.lower.clone().unwrap())
 	if row.ownsOperands then throw FnError.entryLowering(key.clone())
-	if row.spans.isSome() and not tsv.holds(row.spans, text: entry) then throw FnError.entrySpans(key.clone(), entry: entry.clone(), spans: row.spans.clone().unwrap())
+	if row.spans.isSome() and not row.spans.holds(entry) then throw FnError.entrySpans(key.clone(), entry: entry.clone(), spans: row.spans.clone().unwrap())
 	if row.receiver.isSome() then throw FnError.entryReceiver(key.clone(), receiver: row.receiver.clone().unwrap())
 	if not isCallEntry(runtime, name: entry) then throw FnError.entryNoEntry(key.clone(), entry: entry)
 end 'checkEntry'
@@ -868,7 +865,7 @@ function checkTwins(t Built) throws FnError
 		var twinAt as Option with Count
 		twinAt = Option.none
 		for (i, other) in t.fns.enumerated() 'twins'
-			if not tsv.holds(other.row.field, text: proven) then continue 'twins'
+			if not other.row.field.holds(proven) then continue 'twins'
 			if twinAt.isSome() then throw FnError.twinTwice(key, proven: proven.clone())
 			twinAt = Option.some(i as Count)
 		end 'twins'

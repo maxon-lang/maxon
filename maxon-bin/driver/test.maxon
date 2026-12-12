@@ -325,8 +325,7 @@ end 'hasByteOrderMark'
 
 // readLines is the lines of a file, whatever its line endings, without a byte order mark.
 function readLines(path String) returns StringArray
-	let filePath = try FilePath.from(path) otherwise panic("test: {path} is not a path")
-	let content = try File.readText(filePath) otherwise panic("test: cannot read {path}")
+	let content = readText(path)
 	var text = content.clone()
 	if hasByteOrderMark(text) then text = text.sliceBytes(byteOrderMarkBytes, endPos: text.byteLength()).clone()
 	return withoutCarriageReturns(text, loneToo: true).split(newlineText)
@@ -341,7 +340,7 @@ function directiveNumber(text String, file String, directive String) returns Cou
 end 'directiveNumber'
 
 function afterPrefix(line String, prefix String) returns borrowed String
-	return line.sliceBytes(prefix.byteLength(), endPos: line.byteLength())
+	return try line.cutPrefix(prefix) otherwise panic("driver: the directive line begins with its prefix")
 end 'afterPrefix'
 
 // afterMarkerSpace is the text of a directive after the one space that follows its marker, so that what the directive holds may
@@ -356,24 +355,24 @@ end 'afterMarkerSpace'
 // applyDirective adds what one line of a test program says, when it is a directive, to the expectation.
 function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mutates stdin ByteArray, line String, file String)
 	if applyBuildDirective(expect, line: line) then return
-	if hasPrefix(line, prefix: expectErrorPrefix) 'error'
+	if line.startsWith(expectErrorPrefix) 'error'
 		expect.errors.push(trimSpace(afterPrefix(line, prefix: expectErrorPrefix)).clone())
-	end 'error' else if hasPrefix(line, prefix: expectIrPrefix) 'ir'
+	end 'error' else if line.startsWith(expectIrPrefix) 'ir'
 		expect.irClaims.push(trimSpace(afterPrefix(line, prefix: expectIrPrefix)).clone())
-	end 'ir' else if hasPrefix(line, prefix: expectFreePrefix) 'free'
+	end 'ir' else if line.startsWith(expectFreePrefix) 'free'
 		expect.frees.push(afterMarkerSpace(afterPrefix(line, prefix: expectFreePrefix)))
-	end 'free' else if hasPrefix(line, prefix: expectExitPrefix) 'exit'
+	end 'free' else if line.startsWith(expectExitPrefix) 'exit'
 		let n = directiveNumber(afterPrefix(line, prefix: expectExitPrefix), file: file, directive: "expect-exit")
 		expect.exit = try n as ExitCode otherwise panic("test: {file}: malformed expect-exit")
-	end 'exit' else if hasPrefix(line, prefix: expectMemoryPrefix) 'memory'
+	end 'exit' else if line.startsWith(expectMemoryPrefix) 'memory'
 		let n = directiveNumber(afterPrefix(line, prefix: expectMemoryPrefix), file: file, directive: "memory-limit")
 		if n < 1 then panic("test: {file}: malformed memory-limit: write a number of megabytes")
 		expect.memoryLimitMB = n
-	end 'memory' else if hasPrefix(line, prefix: deadlineMsPrefix) 'deadline'
+	end 'memory' else if line.startsWith(deadlineMsPrefix) 'deadline'
 		let n = directiveNumber(afterPrefix(line, prefix: deadlineMsPrefix), file: file, directive: "deadline-ms")
 		if n < 1 then panic("test: {file}: malformed deadline-ms: write a number of milliseconds")
 		expect.deadlineMs = n
-	end 'deadline' else if hasPrefix(line, prefix: schedulesPrefix) 'schedules'
+	end 'deadline' else if line.startsWith(schedulesPrefix) 'schedules'
 		let n = directiveNumber(afterPrefix(line, prefix: schedulesPrefix), file: file, directive: "schedules")
 		if n < 1 then panic("test: {file}: malformed schedules: write a number of schedules from 1")
 		expect.schedules = n
@@ -383,25 +382,25 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 		expect.runsAlone = true
 	end 'alone' else if line == runsManualDirective 'manual'
 		expect.manual = true
-	end 'manual' else if hasPrefix(line, prefix: unsupportedTargetsPrefix) 'targets'
+	end 'manual' else if line.startsWith(unsupportedTargetsPrefix) 'targets'
 		expect.unsupportedTargets = trimSpace(afterPrefix(line, prefix: unsupportedTargetsPrefix)).clone()
-	end 'targets' else if hasPrefix(line, prefix: hostPrefix) 'host'
+	end 'targets' else if line.startsWith(hostPrefix) 'host'
 		let value = trimSpace(afterPrefix(line, prefix: hostPrefix))
 		match hostCapabilityNamed(value) 'capability'
 			some(capability) then expect.hosts.push(capability)
 			none then panic("test: {file}: malformed host: {value} names no capability of a host: write one of {hostCapabilityValues()}")
 		end 'capability'
-	end 'host' else if hasPrefix(line, prefix: expectSchedulerPrefix) 'scheduler'
+	end 'host' else if line.startsWith(expectSchedulerPrefix) 'scheduler'
 		let answer = trimSpace(afterPrefix(line, prefix: expectSchedulerPrefix))
 		if answer != schedulerUsed and answer != schedulerUnused 'malformed'
 			panic("test: {file}: malformed expect-scheduler: write {schedulerUsed} or {schedulerUnused}")
 		end 'malformed'
 		expect.saysScheduler = true
 		expect.scheduled = answer == schedulerUsed
-	end 'scheduler' else if hasPrefix(line, prefix: stdinPrefix) 'stdin'
+	end 'scheduler' else if line.startsWith(stdinPrefix) 'stdin'
 		stdin.append(afterMarkerSpace(afterPrefix(line, prefix: stdinPrefix)).toByteArray())
 		stdin.push(newlineByte)
-	end 'stdin' else if hasPrefix(line, prefix: expectStdoutPrefix) 'stdout'
+	end 'stdin' else if line.startsWith(expectStdoutPrefix) 'stdout'
 		var skip = stdoutMarkerBytes
 		if line.byteLength() > stdoutMarkerBytes and line.byteAt(stdoutMarkerBytes) == spaceByte 'space'
 			skip = stdoutMarkerBytes + 1
@@ -612,7 +611,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	var executables = 0 as Count
 	var paths = ast.StringList.create(0)
 	for i in 1 upto rest.count() 'arguments'
-		if hasPrefix(rest.get(i), prefix: commandline.executablesFlag) 'executables'
+		if rest.get(i).startsWith(commandline.executablesFlag) 'executables'
 			executables = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.executablesFlag)) 'cap'
 				some(n) gives n
 				none gives 0
@@ -621,7 +620,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 				printError("test: {commandline.executablesFlag} takes a number of executables from 1\n")
 				return usageExitCode
 			end 'malformed'
-		end 'executables' else if hasPrefix(rest.get(i), prefix: commandline.workerCountsFlag) 'workerCounts'
+		end 'executables' else if rest.get(i).startsWith(commandline.workerCountsFlag) 'workerCounts'
 			let words = afterPrefix(rest.get(i), prefix: commandline.workerCountsFlag).split(commaText)
 			for w in 0 upto words.count() 'counts'
 				let count = match consumes parseCount(words.get(w)) 'count'
@@ -635,7 +634,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 				corpus.workerCounts.push(count)
 			end 'counts'
 			corpusFlags = true
-		end 'workerCounts' else if hasPrefix(rest.get(i), prefix: commandline.envRunnerFlag) 'envRunner'
+		end 'workerCounts' else if rest.get(i).startsWith(commandline.envRunnerFlag) 'envRunner'
 			corpus.envRunner = afterPrefix(rest.get(i), prefix: commandline.envRunnerFlag).clone()
 		end 'envRunner' else if rest.get(i) == commandline.verboseFlag 'verbose'
 			options.verbose = true
@@ -646,7 +645,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			corpusFlags = true
 		end 'behaviours' else if rest.get(i) == commandline.manualFlag 'manual'
 			corpus.includesManual = true
-		end 'manual' else if hasPrefix(rest.get(i), prefix: commandline.slowestFlag) 'slowest'
+		end 'manual' else if rest.get(i).startsWith(commandline.slowestFlag) 'slowest'
 			corpus.slowest = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.slowestFlag)) 'count'
 				some(n) gives n
 				none gives 0
@@ -661,7 +660,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			corpus.interprets = true
 		end 'interpret' else if rest.get(i) == commandline.networkFlag 'network'
 			corpus.honours.includesNetwork = true
-		end 'network' else if hasPrefix(rest.get(i), prefix: commandline.repeatFlag) 'repeat'
+		end 'network' else if rest.get(i).startsWith(commandline.repeatFlag) 'repeat'
 			let runs = match consumes parseCount(afterPrefix(rest.get(i), prefix: commandline.repeatFlag)) 'runs'
 				some(n) gives n
 				none gives 0
@@ -675,7 +674,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			corpusFlags = true
 		end 'repeat' else if rest.get(i) == commandline.recordPassedFlag 'record'
 			options.record = true
-		end 'record' else if hasPrefix(rest.get(i), prefix: commandline.onlyFlag) 'only'
+		end 'record' else if rest.get(i).startsWith(commandline.onlyFlag) 'only'
 			options.only.push(afterPrefix(rest.get(i), prefix: commandline.onlyFlag).clone())
 		end 'only' else if rest.get(i) == commandline.onlyScopedElsewhereFlag 'scopedElsewhere'
 			options.onlyScopedElsewhere = true
@@ -691,20 +690,20 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			options.lists = true
 		end 'list' else if rest.get(i) == commandline.jsonFlag 'json'
 			options.json = true
-		end 'json' else if hasPrefix(rest.get(i), prefix: commandline.saveResultsFlag) 'save'
+		end 'json' else if rest.get(i).startsWith(commandline.saveResultsFlag) 'save'
 			options.savePath = afterPrefix(rest.get(i), prefix: commandline.saveResultsFlag).clone()
 			resultsPathless = resultsPathless or options.savePath == ""
-		end 'save' else if hasPrefix(rest.get(i), prefix: commandline.replayResultsFlag) 'replay'
+		end 'save' else if rest.get(i).startsWith(commandline.replayResultsFlag) 'replay'
 			options.replayPath = afterPrefix(rest.get(i), prefix: commandline.replayResultsFlag).clone()
 			resultsPathless = resultsPathless or options.replayPath == ""
-		end 'replay' else if hasPrefix(rest.get(i), prefix: commandline.filterFlag) 'filter'
+		end 'replay' else if rest.get(i).startsWith(commandline.filterFlag) 'filter'
 			let pattern = afterPrefix(rest.get(i), prefix: commandline.filterFlag)
 			if pattern == "" 'empty'
 				printError("{commandline.specTestCommandName}: {commandline.filterFlag} takes a pattern that a test's <spec>/<test> label holds\n")
 				return usageExitCode
 			end 'empty'
 			options.filters.push(pattern.clone())
-		end 'filter' else if hasPrefix(rest.get(i), prefix: commandline.shardFlag) 'shard'
+		end 'filter' else if rest.get(i).startsWith(commandline.shardFlag) 'shard'
 			match consumes parseShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag)) 'part'
 				some(value) then options.shard = value
 				none then return refusedShard(afterPrefix(rest.get(i), prefix: commandline.shardFlag))
@@ -1005,13 +1004,13 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 		var walkErrs = diag.ErrorList.create(0)
 		var expect = readExpectation(file, errs: walkErrs)
 		if walkErrs.count() > 0 then return refusedWalk(walkErrs)
-		expect.checkOnly = options.compilesOnly or hasPrefix(file, prefix: tierPrefix(entry.root, tier: checkOnlyDir))
-		if hasPrefix(file, prefix: tierPrefix(entry.root, tier: runtimeTierDir)) 'runtimeTier'
+		expect.checkOnly = options.compilesOnly or file.startsWith(tierPrefix(entry.root, tier: checkOnlyDir))
+		if file.startsWith(tierPrefix(entry.root, tier: runtimeTierDir)) 'runtimeTier'
 			expect.runtimeTier = true
 			expect.nativeOnly = true
 		end 'runtimeTier'
-		expect.libraryTier = hasPrefix(file, prefix: tierPrefix(entry.root, tier: libraryTierDir))
-		expect.irTier = hasPrefix(file, prefix: tierPrefix(entry.root, tier: irTierDir))
+		expect.libraryTier = file.startsWith(tierPrefix(entry.root, tier: libraryTierDir))
+		expect.irTier = file.startsWith(tierPrefix(entry.root, tier: irTierDir))
 		let leftOut = options.behavioursOnly and not mayScheduleBehaviours(expect, file: file)
 		// A program that is run by hand is still compiled by a run that runs none (compileOnly), since that holds no time.
 		let byHand = expect.manual and not (entry.named or options.includesManual or options.compilesOnly)
@@ -1348,7 +1347,7 @@ end 'streamsNote'
 function timedOutReport(deadlineMs Count, environment StringArray, survivors String, stdout String, stderr String) returns String
 	var workers = workerCountText()
 	for assignment in environment 'each'
-		if hasPrefix(assignment, prefix: "{ir.maxProcsVariable}=") then workers = assignment.clone()
+		if assignment.startsWith("{ir.maxProcsVariable}=") then workers = assignment.clone()
 	end 'each'
 	return "timed out: the program ran past its deadline of {deadlineMs} ms and its process tree was ended{survivors}; the machine has {Scheduler.machineCpuCount()} processors and the runner counts {runWorkers()} available to it, {workers}{streamsNote(stdout, stderr: stderr)}"
 end 'timedOutReport'
@@ -1574,7 +1573,7 @@ function runFixTest(file String, expected String, home ast.Home) returns TestRes
 	let sections = splitSections(text)
 	if sections.count() > 0 'project'
 		var root = projectRoot.clone()
-		if hasPrefix(text, prefix: libraryCaseLine) 'library'
+		if text.startsWith(libraryCaseLine) 'library'
 			match consumes home.library.clone() 'found'
 				some(dir) then root = dir
 				none then return TestResult.failed("a fix case of the library needs the library's directory beside the compiler")
@@ -1594,7 +1593,7 @@ end 'runFixTest'
 
 // caseCode is the code that the first line of a fix case names after prefix, or nothing where its first line is no such line.
 function caseCode(text String, prefix String) returns Option with String
-	if not hasPrefix(text, prefix: prefix) then return Option.none
+	if not text.startsWith(prefix) then return Option.none
 	for line in text.split(newlineText) 'first'
 		return Option.some(trimSpace(afterPrefix(line, prefix: prefix)).clone())
 	end 'first'
