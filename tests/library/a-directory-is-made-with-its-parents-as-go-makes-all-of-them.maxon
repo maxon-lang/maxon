@@ -1,0 +1,64 @@
+// Directory.createAll is Go's os.MkdirAll: a directory that is there answers at once, an entry that is not a directory is refused
+// as one, naming it, whether it is the path or a parent the path runs through, and the parents are made first, a relative path of
+// one name having none. The expected lines are what a Go program of the same steps prints.
+// native-only
+//> existing: made
+//> deep: made
+//> deep is a directory: true
+//> deep again: made
+//> a file in the way: notADirectory at file
+//> below a file: notADirectory at file
+//> below a file, deeper: notADirectory at file
+//> the file is still a file: true
+//> trailing separator: made
+//> trailing separator is a directory: true
+//> one name: made
+//> one name is a directory: true
+//> one name again: made
+//> dot: made
+//> two names: made
+//> two names is a directory: true
+
+function outcome(path FilePath) returns String
+	try Directory.createAll(path) otherwise (refusal) 'refused'
+		return match refusal 'why'
+			notADirectory(at) gives "notADirectory at {at.filename()}"
+			createFailed gives "createFailed"
+		end 'why'
+	end 'refused'
+	return "made"
+end 'outcome'
+
+function show(label String, answer String)
+	print("{label}: {answer}\n")
+end 'show'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("directory-create-all-*") otherwise panic("no temporary directory")
+	let deep = root.join("a").join("b").join("c").join("d").join("e")
+	show("existing", answer: outcome(root))
+	show("deep", answer: outcome(deep))
+	show("deep is a directory", answer: "{Directory.isDirectory(deep)}")
+	show("deep again", answer: outcome(deep))
+	let file = root.join("file")
+	try File.writeText(file, content: "x") otherwise panic("cannot write {file}")
+	show("a file in the way", answer: outcome(file))
+	show("below a file", answer: outcome(file.join("sub")))
+	show("below a file, deeper", answer: outcome(file.join("sub").join("more")))
+	show("the file is still a file", answer: "{File.exists(file) and not Directory.isDirectory(file)}")
+	let closed = try FilePath.from("{root.join("t").join("u")}{FilePath.separator()}") otherwise panic("not a path")
+	show("trailing separator", answer: outcome(closed))
+	show("trailing separator is a directory", answer: "{Directory.isDirectory(root.join("t").join("u"))}")
+	let solo = try FilePath.from("create-all-solo-{Process.id()}") otherwise panic("not a path")
+	show("one name", answer: outcome(solo))
+	show("one name is a directory", answer: "{Directory.isDirectory(solo)}")
+	show("one name again", answer: outcome(solo))
+	show("dot", answer: outcome(try FilePath.from(".") otherwise panic("not a path")))
+	let relative = try FilePath.from("create-all-relative-{Process.id()}") otherwise panic("not a path")
+	show("two names", answer: outcome(relative.join("inner")))
+	show("two names is a directory", answer: "{Directory.isDirectory(relative.join("inner"))}")
+	_ = Directory.removeTree(solo)
+	_ = Directory.removeTree(relative)
+	_ = Directory.removeTree(root)
+	return 0
+end 'main'

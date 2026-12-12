@@ -222,6 +222,13 @@ release's version as its heading when the release is cut.
   opened a window. A child of a program that has a console shares it, as before, unless `windowsHideWindow` is set.
   `Process.endDescendants()` ends the console host (`conhost.exe`) of such a console with its client and no longer answers it.
   Fix: none needed; no option starts a child with a window of its own.
+- `Directory.create` is the library tiers' alone: called anywhere else it is `E3185`, naming `Directory.createAll()` and
+  `Directory.createTemporary()`. It is now the one exclusive `mkdir` of Go's `os.Mkdir`: it makes the single directory its path
+  names, gives whether this call made it, and so answers false for a directory that is there already or whose parent is not,
+  where it made the missing parents and answered whether the directory was there afterwards.
+  Fix: call `try Directory.createAll(path) otherwise ...`, which makes the parents and accepts a directory that is there
+  (Go's `os.MkdirAll`) and throws `DirectoryCreateError`; or `Directory.createTemporary(pattern)` for a new directory with a
+  unique name (Go's `os.MkdirTemp`).
 
 ### Fixed
 

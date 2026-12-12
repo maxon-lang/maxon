@@ -1,0 +1,88 @@
+// Directory.createTemporary is Go's os.MkdirTemp: the name is the pattern with a part of its own put at the last star, or after
+// the pattern where it holds none, the directory is made by one exclusive call, so two calls never share one, a pattern with a path
+// separator is refused, and a parent that is missing or is no directory makes none. The expected lines are what a Go program of
+// the same steps prints.
+// native-only
+//> star: made, in the parent true, prefix true, suffix true, a directory true, longer true
+//> the last star: made, prefix true, suffix true, longer true
+//> no star: made, prefix true, longer true
+//> two calls differ: true
+//> a new directory is empty: true
+//> a separator: badPattern
+//> a trailing separator: badPattern
+//> a missing parent: createFailed
+//> a parent that is a file: createFailed
+//> the default parent: made, in the temporary directory true
+
+union Made
+	at(path FilePath)
+	refused(why String)
+end 'Made'
+
+function made(pattern String, parent FilePath) returns Made
+	let path = try Directory.createTemporary(pattern, parent: parent) otherwise (refusal) 'refused'
+		return match refusal 'why'
+			badPattern gives Made.refused("badPattern")
+			createFailed gives Made.refused("createFailed")
+			unnamed gives Made.refused("unnamed")
+		end 'why'
+	end 'refused'
+	return Made.at(path)
+end 'made'
+
+function outcome(attempt Made) returns String
+	return match attempt 'verdict'
+		at gives "made"
+		refused(why) gives why.clone()
+	end 'verdict'
+end 'outcome'
+
+function nameOf(attempt Made) returns String
+	return match attempt 'name'
+		at(path) gives path.filename()
+		refused gives ""
+	end 'name'
+end 'nameOf'
+
+function pathOf(attempt Made) returns FilePath
+	return match attempt 'path'
+		at(path) gives path.clone()
+		refused gives FilePath.empty()
+	end 'path'
+end 'pathOf'
+
+function parentIs(attempt Made, expected FilePath) returns bool
+	let parent = try pathOf(attempt).parent() otherwise return false
+	return parent.toString() == expected.toString()
+end 'parentIs'
+
+function main() returns ExitCode
+	let root = try Directory.createTemporary("directory-create-temporary-*") otherwise panic("no temporary directory")
+	let star = made("x-*-y", parent: root)
+	let starName = nameOf(star)
+	print("star: {outcome(star)}, in the parent {parentIs(star, expected: root)}, prefix {starName.startsWith("x-")}, suffix {starName.endsWith("-y")}, a directory {Directory.isDirectory(pathOf(star))}, longer {starName.byteLength() > 4}\n")
+	let last = made("a*b*c", parent: root)
+	let lastName = nameOf(last)
+	print("the last star: {outcome(last)}, prefix {lastName.startsWith("a*b")}, suffix {lastName.endsWith("c")}, longer {lastName.byteLength() > 4}\n")
+	let plain = made("plain", parent: root)
+	let plainName = nameOf(plain)
+	print("no star: {outcome(plain)}, prefix {plainName.startsWith("plain")}, longer {plainName.byteLength() > 5}\n")
+	let first = made("same-*", parent: root)
+	let second = made("same-*", parent: root)
+	print("two calls differ: {pathOf(first).toString() != pathOf(second).toString()}\n")
+	let listed = try Directory.list(pathOf(first)) otherwise panic("cannot list the new directory")
+	print("a new directory is empty: {listed.isEmpty()}\n")
+	print("a separator: {outcome(made("a/b*", parent: root))}\n")
+	print("a trailing separator: {outcome(made("*/", parent: root))}\n")
+	print("a missing parent: {outcome(made("x*", parent: root.join("missing")))}\n")
+	let file = root.join("file")
+	try File.writeText(file, content: "x") otherwise panic("cannot write {file}")
+	print("a parent that is a file: {outcome(made("x*", parent: file))}\n")
+	let temporary = try Directory.temporary() otherwise panic("no temporary directory")
+	let under = try Directory.createTemporary("under-*") otherwise panic("no directory under the temporary one")
+	let underParent = try under.parent() otherwise panic("a directory with no parent")
+	print("the default parent: made, in the temporary directory {underParent.toString() == temporary.toString()}\n")
+	_ = Directory.removeTree(under)
+	_ = Directory.removeTree(root)
+	return 0
+end 'main'
