@@ -48,6 +48,9 @@ let exceptionSingleStep = 0x80000004 as Count
 
 let exceptionWow64Breakpoint = 0x4000001F as Count
 
+// peSizeOfImageAt is where a PE's optional header holds how many bytes its image takes once loaded.
+let peSizeOfImageAt = 56 as Count
+
 // The CONTEXT of x64: the general registers in their hardware order, the instruction pointer and the flags.
 let contextGprAt = 0x78 as Count
 
@@ -110,6 +113,12 @@ export type WindowsHost implements DebugHost
 	var endedBySession as bool
 	// The debug stream of a session started with --trace, drained where the output is pumped; empty for one started without.
 	var trace as TraceCell
+	// imageBytes is how many bytes the program's image takes from loadedAt.
+	var imageBytes as Count
+	// breakInFrom are the program's threads when a break-in was asked for, until the trap of the thread the system started for
+	// it arrives; breaker is that thread, which threadList leaves out until it ends.
+	var breakInFrom as Option with project.CountList
+	var breaker as Option with Count
 
 	// launch starts the launch's executable as the debugger's traced child, in its environment and working directory, with the
 	// debug stream on where a ring is given, and takes the events up to its creation.
@@ -140,7 +149,7 @@ export type WindowsHost implements DebugHost
 		end 'pumped'
 		var pump = PumpCell.create("the program's output pump")
 		pump.fill(made)
-		var host = WindowsHost{processId: id as Count, process: 0, loadedAt: 0, threads: ThreadEntries.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, sawLoader: false, suspended: Handles.create(0), programEnded: false, child: child, pump: pump, output: OutputSink.new(), endedBySession: false, trace: trace}
+		var host = WindowsHost{processId: id as Count, process: 0, loadedAt: 0, threads: ThreadEntries.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, sawLoader: false, suspended: Handles.create(0), programEnded: false, child: child, pump: pump, output: OutputSink.new(), endedBySession: false, trace: trace, imageBytes: 0, breakInFrom: Option.none, breaker: Option.none}
 		while host.process == 0 'created'
 			let event = host.waitEvent(sessionEventWaitMs)
 			if event.count() == 0 'none'
@@ -151,6 +160,12 @@ export type WindowsHost implements DebugHost
 			if word(event, at: eventCodeAt, width: dwordBytes) == debugEventCreateProcess then host.created(event)
 			host.release()
 		end 'created'
+		let extent = host.imageExtent()
+		if not extent.isSome() 'unread'
+			host.abandon()
+			return WindowsLaunch.refused("the program's image cannot be read")
+		end 'unread'
+		host.imageBytes = extent.unwrap()
 		return WindowsLaunch.launched(host)
 	end 'launch'
 
@@ -173,7 +188,18 @@ export type WindowsHost implements DebugHost
 		threads.push(ThreadEntry.make(id, handle: handle, block: block))
 	end 'remember'
 
+	// imageExtent is how many bytes the loaded image takes, as its PE headers in the program's memory say.
+	function imageExtent() returns Option with Count
+		let signature = self.readMemory(plus(loadedAt, by: peSignatureOffsetAt), count: dwordBytes)
+		if not signature.isSome() then return Option.none
+		let at = plus(loadedAt, by: plus(word(signature.unwrap(), at: 0, width: dwordBytes), by: plus(peOptionalHeaderAt, by: peSizeOfImageAt)))
+		let size = self.readMemory(at, count: dwordBytes)
+		if not size.isSome() then return Option.none
+		return Option.some(word(size.unwrap(), at: 0, width: dwordBytes))
+	end 'imageExtent'
+
 	function forget(mutates self, id Count)
+		if self.isBreaker(id) then breaker = Option.none
 		var kept = ThreadEntries.create(0)
 		for entry in threads 'threads'
 			if entry.id != id then kept.push(entry.clone())
@@ -203,10 +229,17 @@ export type WindowsHost implements DebugHost
 	export function threadList() returns project.CountList
 		var ids = project.CountList.create(0)
 		for entry in threads 'threads'
-			ids.push(entry.id)
+			if not self.isBreaker(entry.id) then ids.push(entry.id)
 		end 'threads'
 		return ids
 	end 'threadList'
+
+	function isBreaker(id Count) returns bool
+		return match breaker 'breaker'
+			some(b) gives b == id
+			none gives false
+		end 'breaker'
+	end 'isBreaker'
 
 	// entryOf is the entry of a thread the host was told of, none for one it was not.
 	function entryOf(id Count) returns Option with ThreadEntry
@@ -223,12 +256,13 @@ export type WindowsHost implements DebugHost
 		end 'entry'
 	end 'handleOf'
 
-	export function threadBlockOf(id Count) returns Option with Count
+	// contextSlotOf is the slot of a thread's TEB at the offset the key is among its inline thread-local slots.
+	export function contextSlotOf(id Count, key Count) returns Option with Count
 		return match consumes self.entryOf(id) 'entry'
-			some(entry) gives Option.some(entry.block)
+			some(entry) gives Option.some(plus(entry.block, by: plus(backend.tebTlsSlotsOffset, by: key)))
 			none gives Option.none
 		end 'entry'
-	end 'threadBlockOf'
+	end 'contextSlotOf'
 
 	// release answers the event that waits, handing an exception the debugger did not take on to the program.
 	export function release(mutates self)
@@ -290,11 +324,25 @@ export type WindowsHost implements DebugHost
 				sawLoader = true
 				return HostEvent.loader(thread, address: address)
 			end 'loader'
+			if self.isBreakInTrap(thread, address: address) 'brokeIn'
+				breakInFrom = Option.none
+				breaker = Option.some(thread)
+				return HostEvent.paused
+			end 'brokeIn'
 			return HostEvent.breakpoint(thread, address: address)
 		end 'trap'
 		if exception == exceptionSingleStep then return HostEvent.singleStep(thread, address: address)
 		return HostEvent.fault(thread, code: exception, address: address)
 	end 'reported'
+
+	// isBreakInTrap is whether a trap is the one of the thread the system started for a break-in: a thread the program did not
+	// have when the break-in was asked for, trapping outside the program's image.
+	function isBreakInTrap(thread Count, address Count) returns bool
+		return match breakInFrom 'pending'
+			some(known) gives not known.contains(thread) and minus(address, by: loadedAt) >= imageBytes
+			none gives false
+		end 'pending'
+	end 'isBreakInTrap'
 
 	// readMemory is count bytes of the program's memory at an address, or none.
 	export function readMemory(address Count, count Count) returns Option with ByteArray
@@ -307,13 +355,21 @@ export type WindowsHost implements DebugHost
 		return true
 	end 'writeMemory'
 
-	// context is the registers of a thread, or none.
-	export function context(thread Count) returns Option with ByteArray
+	// registers are the registers of a thread, or none.
+	export function registers(thread Count) returns Option with RegisterFile
+		return match consumes self.contextOf(thread) 'read'
+			some(context) gives Option.some(registersOfContext(context))
+			none gives Option.none
+		end 'read'
+	end 'registers'
+
+	// contextOf is the CONTEXT of a thread, or none.
+	function contextOf(thread Count) returns Option with ByteArray
 		let handle = self.handleOf(thread)
 		if not handle.isSome() then return Option.none
 		let bytes = try Debuggee.readContext(handle.unwrap()) otherwise return Option.none
 		return Option.some(bytes)
-	end 'context'
+	end 'contextOf'
 
 	function setContext(thread Count, context ByteArray) returns bool
 		let handle = self.handleOf(thread)
@@ -334,7 +390,7 @@ export type WindowsHost implements DebugHost
 
 	// rewriteContext writes a field of a thread's registers: the bits of what it held that keep selects, and set over them.
 	function rewriteContext(thread Count, at Count, width Count, keep Count, set Count) returns bool
-		let read = self.context(thread)
+		let read = self.contextOf(thread)
 		if not read.isSome() then return false
 		var context = read.unwrap()
 		putBytes(context, at: at, value: (word(context, at: at, width: width) and keep) or set, width: width)
@@ -369,9 +425,12 @@ export type WindowsHost implements DebugHost
 		return "hardware fault {hexWord(code)}"
 	end 'faultText'
 
-	// breakIn has the system start a thread in the program that stops it at a trap of its own, and gives whether it did.
-	export function breakIn() returns bool
-		return Debuggee.breakIn(process)
+	// breakIn has the system start a thread in the program that stops it at a trap of its own, which the host reports as the
+	// pause, and gives whether it did.
+	export function breakIn(mutates self) returns bool
+		if not Debuggee.breakIn(process) then return false
+		breakInFrom = Option.some(self.threadList())
+		return true
 	end 'breakIn'
 
 	// detach lets the program go once no event waits, and then the threads the host held across it: the system no longer reports
@@ -517,31 +576,25 @@ let tailCapMs = 10000 as DurationMs
 // terminatedExitCode is the code of a program the session ends.
 let terminatedExitCode = 1 as Count
 
-// contextRegister is the word of a general register, by its number in the register file, in a CONTEXT.
-export function contextRegister(context ByteArray, number Count) returns Count
-	return word(context, at: try contextGprAt + number * wordBytes otherwise panic("debugger: a register past the context"), width: wordBytes)
-end 'contextRegister'
+// registersOfContext is the registers a CONTEXT holds: its general registers are in the order the register file numbers them,
+// and its xmm registers after them.
+function registersOfContext(context ByteArray) returns RegisterFile
+	let arch = ast.TargetArch.x64
+	let first = backend.firstVectorOf(arch)
+	let general = contextWords(context, at: contextGprAt, stride: wordBytes, count: first)
+	let vectorLows = contextWords(context, at: contextXmmAt, stride: xmmBytes, count: try backend.registerFileSize(arch) - first otherwise panic("debugger: a register file with fewer registers than general ones"))
+	return RegisterFile.make(arch, pc: word(context, at: contextRipAt, width: wordBytes), general: general, vectorLows: vectorLows)
+end 'registersOfContext'
 
-// contextVectorLow is the low word of an xmm register, by its number among them, in a CONTEXT: a double's bits.
-export function contextVectorLow(context ByteArray, number Count) returns Count
-	return word(context, at: try contextXmmAt + number * xmmBytes otherwise panic("debugger: a register past the context"), width: wordBytes)
-end 'contextVectorLow'
+// contextWords are count words of a CONTEXT, one at each stride from at.
+function contextWords(context ByteArray, at Count, stride Count, count Count) returns project.CountList
+	var words = project.CountList.create(0)
+	for number in 0 upto count 'words'
+		words.push(word(context, at: try at + number * stride otherwise panic("debugger: a register past the context"), width: wordBytes))
+	end 'words'
+	return words
+end 'contextWords'
 
 let contextXmmAt = 0x1A0 as Count
 
 let xmmBytes = 16 as Count
-
-// registerFileSize is how many registers the register file numbers: the general ones, then the xmm ones.
-export let registerFileSize = 32 as Count
-
-export function contextProgramCounter(context ByteArray) returns Count
-	return word(context, at: contextRipAt, width: wordBytes)
-end 'contextProgramCounter'
-
-// The x64 registers the unwinder reads, by their numbers.
-export let stackPointerNumber = 4 as Count
-
-export let framePointerNumber = 5 as Count
-
-// generalRegisters is how many general registers the CONTEXT holds.
-export let generalRegisters = 16 as Count

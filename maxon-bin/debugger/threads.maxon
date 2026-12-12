@@ -6,10 +6,6 @@
 // mostListedGreens bounds the green threads `threads` lists, maxon's.
 let mostListedGreens = 1024 as Count
 
-// tebTlsSlotsOffset is where a thread's TEB holds its inline thread-local slots, a word each, Windows's layout: the runtime
-// keeps each thread's context in the slot whose offset g.tlsOffset holds.
-let tebTlsSlotsOffset = 0x1480 as Count
-
 let mainContextGlobal = "g.mainContext"
 
 let tlsOffsetGlobal = "g.tlsOffset"
@@ -196,7 +192,7 @@ function schedulerRecord(engine DebugEngine with H, layout GreenLayout) uses H r
 end 'schedulerRecord'
 
 // osGreens are the program's OS threads, in the host's order, each with the green thread its context names: the context
-// is in the thread's TEB, in the slot g.tlsOffset holds the offset of.
+// is in the thread-local slot the host places by the key g.tlsOffset holds.
 function osGreens(engine DebugEngine with H, layout GreenLayout) uses H returns OsGreens where H implements DebugHost
 	let slot = match consumes globalAddress(engine, name: tlsOffsetGlobal) 'slot'
 		some(at) gives wordAt(engine, address: at)
@@ -204,10 +200,10 @@ function osGreens(engine DebugEngine with H, layout GreenLayout) uses H returns 
 	end 'slot'
 	var os = OsGreens.create(0)
 	for t in engine.host.threadList() 'threads'
-		let block = engine.host.threadBlockOf(t)
-		if not block.isSome() then panic("debugger: the host lists thread {t} and knows no TEB of it")
+		let slotAt = engine.host.contextSlotOf(t, key: slot)
+		if not slotAt.isSome() then panic("debugger: the host lists thread {t} and knows no context slot of it")
 		var green = 0 as Count
-		let context = wordAt(engine, address: plus(block.unwrap(), by: plus(tebTlsSlotsOffset, by: slot)))
+		let context = wordAt(engine, address: slotAt.unwrap())
 		if context != 0 then green = wordAt(engine, address: plus(context, by: layout.contextGreen))
 		os.push(OsGreen.make(t, green: green))
 	end 'threads'
@@ -241,13 +237,13 @@ function greenFrames(engine DebugEngine with H, threads ProgramThreads, record G
 	if record.stack == 0 or record.sp == 0 then return PhysicalFrames.create(0)
 	let back = engine.host.readWord(record.sp)
 	if not back.isSome() then return PhysicalFrames.create(0)
-	return physicalFrames(engine, seed: PhysicalFrame.make(back.unwrap(), sp: plus(record.sp, by: wordBytes), fp: record.fp, top: false))
+	return physicalFrames(engine, seed: PhysicalFrame.make(back.unwrap(), sp: plus(record.sp, by: wordBytes), fp: record.fp, link: Option.none, top: false))
 end 'greenFrames'
 
 // threadFrames are the frames of an OS thread, from its registers, none where they cannot be read.
 export function threadFrames(engine DebugEngine with H, thread Count) uses H returns PhysicalFrames where H implements DebugHost
-	return match consumes engine.host.context(thread) 'read'
-		some(c) gives physicalFrames(engine, seed: contextSeed(c))
+	return match consumes engine.host.registers(thread) 'read'
+		some(r) gives physicalFrames(engine, seed: contextSeed(r))
 		none gives PhysicalFrames.create(0)
 	end 'read'
 end 'threadFrames'
@@ -336,24 +332,24 @@ end 'FrameFocus'
 // an OS thread holds them, and the logical frame read where `frame` selected none, none where none is in the program's code.
 export type FocusWalk
 	export var physical as PhysicalFrames
-	export var context as Option with ByteArray
+	export var registers as Option with RegisterFile
 	export var unselected as Option with Count
 
-	static function make(consumes physical PhysicalFrames, consumes context Option with ByteArray, consumes unselected Option with Count) returns FocusWalk
-		return FocusWalk{physical: physical, context: context, unselected: unselected}
+	static function make(consumes physical PhysicalFrames, consumes registers Option with RegisterFile, consumes unselected Option with Count) returns FocusWalk
+		return FocusWalk{physical: physical, registers: registers, unselected: unselected}
 	end 'make'
 
 	static function empty() returns FocusWalk
-		return FocusWalk{physical: PhysicalFrames.create(0), context: Option.none, unselected: Option.none}
+		return FocusWalk{physical: PhysicalFrames.create(0), registers: Option.none, unselected: Option.none}
 	end 'empty'
 end 'FocusWalk'
 
 // stoppedWalk is the stopped thread's walk, read at its top frame where `frame` selected none.
 export function stoppedWalk(engine DebugEngine with H) uses H returns FocusWalk where H implements DebugHost
-	let context = engine.context()
-	if not context.isSome() then return FocusWalk.empty()
-	let physical = physicalFrames(engine, seed: contextSeed(context.clone().unwrap()))
-	return FocusWalk.make(physical, context: context, unselected: Option.some(0))
+	let registers = engine.registers()
+	if not registers.isSome() then return FocusWalk.empty()
+	let physical = physicalFrames(engine, seed: contextSeed(registers.clone().unwrap()))
+	return FocusWalk.make(physical, registers: registers, unselected: Option.some(0))
 end 'stoppedWalk'
 
 // greenWalk is a green thread's walk, read where `frame` selected none at its innermost frame in the program's own code; one
@@ -368,11 +364,11 @@ end 'greenWalk'
 function walkOf(engine DebugEngine with H, threads ProgramThreads, record GreenRecord) uses H returns FocusWalk where H implements DebugHost
 	let physical = greenFrames(engine, threads: threads, record: record)
 	let runner = threads.runner(record.address)
-	var context as Option with ByteArray
-	context = Option.none
-	if runner.isSome() then context = engine.host.context(runner.unwrap())
+	var registers as Option with RegisterFile
+	registers = Option.none
+	if runner.isSome() then registers = engine.host.registers(runner.unwrap())
 	let unselected = firstLogical(engine, physical: physical, at: programFrame(engine, frames: physical))
-	return FocusWalk.make(physical, context: context, unselected: unselected)
+	return FocusWalk.make(physical, registers: registers, unselected: unselected)
 end 'walkOf'
 
 // firstLogical is the number of the first logical frame of a walk's physical frame at an index, its innermost inlined body's.
@@ -394,8 +390,8 @@ export function frameFocus(engine DebugEngine with H, walk FocusWalk, number Cou
 	let frame = (try walk.physical.get(logical.physical) otherwise panic("debugger: a logical frame past the walk")).clone()
 	let offset = lookupOffset(frame, textBase: engine.textBase)
 	let f = engine.reader.functionAt(offset).unwrap()
-	let registers = logical.physical == 0 and frame.top and walk.context.isSome()
-	let reading = readingOf(walk.context.clone()) if registers else Reading.framed(frame.fp)
+	let atTop = logical.physical == 0 and frame.top and walk.registers.isSome()
+	let reading = readingOf(walk.registers.clone()) if atTop else Reading.framed(frame.fp)
 	return Option.some(FrameFocus.make(LocalScope.make(f, offset: offset, site: logical.site.clone()), functionName: logical.frame.functionName.clone(), reading: reading))
 end 'frameFocus'
 

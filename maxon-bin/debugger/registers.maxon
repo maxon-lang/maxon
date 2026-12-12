@@ -1,0 +1,49 @@
+// A stopped thread's registers as the debugger reads them, whatever the host's own block of them: numbered as the backend
+// numbers its register file, which is how the sidecar names a register local.
+
+// RegisterFile is a thread's registers: its architecture, its program counter, and a word for each register of the register
+// file by its number, the general registers' and then the low word of each vector register, a double's bits.
+export type RegisterFile
+	export var arch as ast.TargetArch
+	export var pc as Count
+	var words as project.CountList
+
+	// make is the registers a host decoded from its own block: one word for each general register of the architecture's
+	// register file, then one for each of its vector registers.
+	export static function make(arch ast.TargetArch, pc Count, consumes general project.CountList, consumes vectorLows project.CountList) returns RegisterFile
+		if general.count() != backend.firstVectorOf(arch) or plus(general.count(), by: vectorLows.count()) != backend.registerFileSize(arch) then panic("debugger: a register file of {general.count()} general and {vectorLows.count()} vector registers for {ast.archName(arch)}")
+		var words = general
+		words.append(vectorLows)
+		return RegisterFile{arch: arch, pc: pc, words: words}
+	end 'make'
+
+	export function stackPointer() returns Count
+		return self.numbered(backend.stackPointerNumber(arch))
+	end 'stackPointer'
+
+	export function framePointer() returns Count
+		return self.numbered(backend.framePointerNumber(arch))
+	end 'framePointer'
+
+	// linkRegister is the return address a call left in a register, none on an architecture whose call pushes it.
+	export function linkRegister() returns Option with Count
+		return match consumes backend.linkRegisterNumber(arch) 'link'
+			some(number) gives Option.some(self.numbered(number))
+			none gives Option.none
+		end 'link'
+	end 'linkRegister'
+
+	// register is the word of the register of a number, none past the register file.
+	export function register(number Count) returns Option with Count
+		if number < words.count() then return Option.some(words.get(number))
+		return Option.none
+	end 'register'
+
+	// numbered is the word of a register the backend's numbering names, which every register file holds.
+	function numbered(number Count) returns Count
+		return match consumes self.register(number) 'word'
+			some(w) gives w
+			none gives panic("debugger: the backend names register {number}, past the register file of {ast.archName(arch)}")
+		end 'word'
+	end 'numbered'
+end 'RegisterFile'

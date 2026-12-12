@@ -106,28 +106,27 @@ end 'ProgramMemory'
 // Reading is what a value is read with: the stopped frame's registers and frame pointer, and why a register local has no
 // value where the registers are not there.
 export type Reading
-	export var context as ByteArray
+	export var registers as Option with RegisterFile
 	export var fp as Count
 	var unreadRegister as String
 
-	export static function make(consumes context ByteArray, fp Count) returns Reading
-		return Reading{context: context, fp: fp, unreadRegister: readFailedReason.clone()}
+	export static function make(consumes registers Option with RegisterFile, fp Count) returns Reading
+		return Reading{registers: registers, fp: fp, unreadRegister: readFailedReason.clone()}
 	end 'make'
 
 	// framed is the reading of a frame by its frame pointer alone, whose registers no OS thread holds.
 	export static function framed(fp Count) returns Reading
-		return Reading{context: ByteArray.create(0), fp: fp, unreadRegister: inRegisterReason.clone()}
+		return Reading{registers: Option.none, fp: fp, unreadRegister: inRegisterReason.clone()}
 	end 'framed'
 end 'Reading'
 
 // readingOf is what a thread's values are read with, from its registers: none where they cannot be read, so that a value a
 // register or a frame slot holds cannot be read either.
-export function readingOf(consumes context Option with ByteArray) returns Reading
-	let registers = match consumes context 'read'
-		some(c) gives c
-		none gives ByteArray.create(0)
+export function readingOf(consumes registers Option with RegisterFile) returns Reading
+	let fp = match registers 'read'
+		some(r) gives r.framePointer()
+		none gives 0
 	end 'read'
-	let fp = contextRegister(registers, number: framePointerNumber) if registers.count() > 0 else 0
 	return Reading.make(registers, fp: fp)
 end 'readingOf'
 
@@ -292,10 +291,11 @@ end 'displacementWord'
 // registerWord is the stopped frame's register whose number is value, none for a number past the register file or registers
 // that could not be read.
 function registerWord(reading Reading, value mxdbg.MxdbgRecordFigure) returns Option with Count
-	if reading.context.count() == 0 or value < 0 or value as Count >= registerFileSize then return Option.none
-	let number = value as Count
-	if number >= generalRegisters then return Option.some(contextVectorLow(reading.context, number: number - generalRegisters))
-	return Option.some(contextRegister(reading.context, number: number))
+	if value < 0 then return Option.none
+	return match reading.registers 'read'
+		some(r) gives r.register(value as Count)
+		none gives Option.none
+	end 'read'
 end 'registerWord'
 
 function missing(mutates tree ValueTree, name String, typeName String, kind String, reason String) returns Count

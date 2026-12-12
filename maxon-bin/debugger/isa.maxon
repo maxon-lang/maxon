@@ -1,0 +1,347 @@
+// Every decision of the debugger that an instruction set makes, by the program's architecture: the trap a breakpoint writes,
+// where instructions start, whether the instruction a thread stepped was a call and where it returns, whether a walk has
+// returned from the frame it started in, and where the frame at the top of a stopped thread returns to.
+
+// programArch is the processor of the program a sidecar describes, by the target its header names.
+export function programArch(reader mxdbg.MxdbgReader) returns ast.TargetArch
+	let triple = reader.target()
+	for target in ast.knownTargets() 'targets'
+		if target.name() == triple then return target.arch
+	end 'targets'
+	panic("debug: the sidecar names the target {triple}, which this compiler does not know")
+end 'programArch'
+
+// arm64InstructionBytes is the width of every arm64 instruction, which starts at a multiple of it.
+let arm64InstructionBytes = 4 as Count
+
+// trapBytes is the trap a breakpoint writes over the instruction it stands on, the one the backend fills unused code with: x64's
+// int3, and arm64's brk #0, a whole instruction.
+export function trapBytes(arch ast.TargetArch) returns ByteArray
+	var bytes = ByteArray.create(0)
+	backend.encodeTrap(bytes, arch: arch)
+	return bytes
+end 'trapBytes'
+
+export function trapWidth(arch ast.TargetArch) returns Count
+	return trapBytes(arch).count()
+end 'trapWidth'
+
+// instructionStartAt is what offset is in a function's code, which starts at codeStart: x64's decoded from anchor, an offset at
+// or before it where an instruction starts, and arm64's by its alignment.
+export function instructionStartAt(arch ast.TargetArch, code ByteArray, codeStart Count, anchor Count, offset Count) returns InstructionStart
+	return match arch 'arch'
+		x64 gives x64InstructionStartAt(code, codeStart: codeStart, anchor: anchor, offset: offset)
+		arm64 gives arm64InstructionStartAt(codeStart, offset: offset)
+	end 'arch'
+end 'instructionStartAt'
+
+function arm64InstructionStartAt(codeStart Count, offset Count) returns InstructionStart
+	let past = minus(offset, by: codeStart) mod arm64InstructionBytes
+	if past == 0 then return InstructionStart.start
+	return InstructionStart.inside(minus(offset, by: past))
+end 'arm64InstructionStartAt'
+
+// callBytes is how many bytes of the instruction a thread stepped callReturn reads: x64 tells a call by the word it pushed,
+// and arm64 by the instruction.
+export function callBytes(arch ast.TargetArch) returns Count
+	return match arch 'arch'
+		x64 gives 0
+		arm64 gives arm64InstructionBytes
+	end 'arch'
+end 'callBytes'
+
+// callReturn is where a call returns to when the instruction a thread stepped, call (its first callBytes bytes, with no trap
+// over them), was one, with the stack pointer its thread has there; none when it was not.
+export function callReturn(arch ast.TargetArch, before RegisterFile, after RegisterFile, call ByteArray, memory M) uses M returns Option with Return where M implements ProgramMemory
+	return match arch 'arch'
+		x64 gives x64CallReturn(before, after: after, memory: memory)
+		arm64 gives arm64CallReturn(before, after: after, call: call)
+	end 'arch'
+end 'callReturn'
+
+// x64CallReturn: the stack pointer fell one word, and the word at the top of the stack is a return address just past the
+// instruction: it pushed it, so it was a call.
+function x64CallReturn(before RegisterFile, after RegisterFile, memory M) uses M returns Option with Return where M implements ProgramMemory
+	let sp = after.stackPointer()
+	if sp != minus(before.stackPointer(), by: wordBytes) then return Option.none
+	let pushed = memory.readWord(sp)
+	if not pushed.isSome() then return Option.none
+	let ret = pushed.unwrap()
+	if ret <= before.pc or ret > plus(before.pc, by: longestX64Instruction) then return Option.none
+	return Option.some(Return.make(ret, sp: plus(sp, by: wordBytes), fp: after.framePointer()))
+end 'x64CallReturn'
+
+// arm64CallReturn: the instruction is a bl or a blr, which left the address past it in the link register and the stack
+// pointer where it was.
+function arm64CallReturn(before RegisterFile, after RegisterFile, call ByteArray) returns Option with Return
+	let instruction = word(call, at: 0, width: arm64InstructionBytes)
+	if not arm64Is(instruction, form: Arm64Form.branchLink) and not arm64Is(instruction, form: Arm64Form.branchLinkRegister) then return Option.none
+	let link = after.linkRegister()
+	let past = plus(before.pc, by: arm64InstructionBytes)
+	if not link.isSome() or link.unwrap() != past then return Option.none
+	return Option.some(Return.make(past, sp: after.stackPointer(), fp: after.framePointer()))
+end 'arm64CallReturn'
+
+// hasReturned is whether a walk's thread, at pc with the stack pointer sp, returned from the frame it started in, whose return
+// is back: x64's frame pops its return address, so its stack pointer passes the frame's; an arm64 frameless leaf never moves
+// the stack pointer, so its thread has returned only once it stands at the frame's return address.
+export function hasReturned(arch ast.TargetArch, back Option with Return, pc Count, sp Count) returns bool
+	if not back.isSome() then return false
+	let r = back.clone().unwrap()
+	return match arch 'arch'
+		x64 gives sp >= r.sp
+		arm64 gives sp >= r.sp and pc == r.address
+	end 'arch'
+end 'hasReturned'
+
+// topReturn is where the frame at the top of a stopped thread returns to: its function's code (with no trap over it), the
+// offset at in it the frame stands at, and the sidecar's offset of its body past the prologue and its frame's size.
+export function topReturn(arch ast.TargetArch, memory M, frame PhysicalFrame, code ByteArray, at Count, prologue Count, frameSize Count) uses M returns Option with Return where M implements ProgramMemory
+	return match arch 'arch'
+		x64 gives x64TopReturn(memory, frame: frame, code: code, at: at, prologue: prologue, frameSize: frameSize)
+		arm64 gives arm64TopReturn(memory, frame: frame, code: code, at: at, prologue: prologue, frameSize: frameSize)
+	end 'arch'
+end 'topReturn'
+
+// callerFrameReturn is where a frame below the top returns to, through the frame record its function stored, whose frame is of
+// frameSize bytes, none for a frame in no function.
+export function callerFrameReturn(arch ast.TargetArch, memory M, frame PhysicalFrame, frameSize Option with Count) uses M returns Option with Return where M implements ProgramMemory
+	return match arch 'arch'
+		x64 gives x64RecordReturn(memory, fp: frame.fp)
+		arm64 gives arm64RecordReturn(memory, frame: frame, frameSize: frameSize)
+	end 'arch'
+end 'callerFrameReturn'
+
+// x64's frame record is the saved frame pointer at the frame pointer and the return address above it, pushed below the caller's
+// stack pointer.
+let x64FrameRecordBytes = 16 as Count
+
+function x64RecordReturn(memory M, fp Count) uses M returns Option with Return where M implements ProgramMemory
+	return callerReturn(memory, fp: fp, sp: plus(fp, by: x64FrameRecordBytes))
+end 'x64RecordReturn'
+
+// arm64's frame record is at the bottom of the frame, with the outgoing arguments below it: the stack pointer of a frame past
+// its prologue is the frame's size below its caller's.
+function arm64RecordReturn(memory M, frame PhysicalFrame, frameSize Option with Count) uses M returns Option with Return where M implements ProgramMemory
+	return match frameSize 'size'
+		some(size) gives callerReturn(memory, fp: frame.fp, sp: plus(frame.sp, by: size))
+		none gives Option.none
+	end 'size'
+end 'arm64RecordReturn'
+
+let pushRbp = 0x55 as Byte
+
+let returnByte = 0xC3 as Byte
+
+let rexB = 0x41 as Byte
+
+let firstPush = 0x50 as Byte
+
+let lastPush = 0x57 as Byte
+
+let firstPop = 0x58 as Byte
+
+let lastPop = 0x5F as Byte
+
+// framedPrologueBytes is `push rbp; mov rbp, rsp`, which starts a function that has a frame: the push, then REX.W, the
+// opcode of a move to a register or memory, and the ModRM byte that names rbp from rsp.
+let framedPrologueBytes = 4 as Count
+
+let rexW = 0x48 as Byte
+
+let movToRm = 0x89 as Byte
+
+let rbpFromRsp = 0xE5 as Byte
+
+// x64TopReturn: one that saves rbp is unwound through it once it is set, and a leaf with no frame by the registers it has
+// pushed at the instruction it stands on, which the bytes of its prologue and epilogue say.
+function x64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count, prologue Count, frameSize Count) uses M returns Option with Return where M implements ProgramMemory
+	if at >= code.count() then return Option.none
+	let framed = code.count() >= framedPrologueBytes and code.get(0) == pushRbp and code.get(1) == rexW and code.get(2) == movToRm and code.get(3) == rbpFromRsp
+	if at == 0 or code.get(at) == returnByte then return returnAt(memory, sp: frame.sp, pushes: 0, fp: frame.fp)
+	if framed 'framed'
+		if at == 1 'pushed'
+			let savedFp = memory.readWord(frame.sp)
+			if not savedFp.isSome() then return Option.none
+			return returnAt(memory, sp: frame.sp, pushes: 1, fp: savedFp.unwrap())
+		end 'pushed'
+		return x64RecordReturn(memory, fp: frame.fp)
+	end 'framed'
+	var pushes = 0 as Count
+	if at < prologue 'prologue'
+		var i = 0 as Count
+		while i < at and isPushAt(code, at: i) 'pushes'
+			i = try i + instructionPushLength(code, at: i) otherwise panic("debugger: a push past memory")
+			pushes = try pushes + 1 otherwise panic("debugger: more pushes than memory")
+		end 'pushes'
+	end 'prologue' else 'body'
+		pushes = match consumes popsBeforeReturn(code, at: at) 'pops'
+			some(pops) gives pops
+			none gives frameSize / wordBytes
+		end 'pops'
+	end 'body'
+	return returnAt(memory, sp: frame.sp, pushes: pushes, fp: frame.fp)
+end 'x64TopReturn'
+
+// isPushAt is whether a push of a general register starts at an offset: the pushes open a leaf's prologue, whose parameters'
+// copies after them push nothing.
+function isPushAt(code ByteArray, at Count) returns bool
+	let first = try code.get(at) otherwise panic("code: index out of range")
+	if first >= firstPush and first <= lastPush then return true
+	let after = plus(at, by: 1)
+	if first != rexB or after >= code.count() then return false
+	let second = code.get(after)
+	return second >= firstPush and second <= lastPush
+end 'isPushAt'
+
+// instructionPushLength is the length of the push at an offset of a leaf's prologue: one byte, or two for r8 to r15.
+function instructionPushLength(code ByteArray, at Count) returns Count
+	return 2 if (try code.get(at) otherwise panic("code: index out of range")) == rexB else 1
+end 'instructionPushLength'
+
+// popsBeforeReturn is how many pops stand between the offset and the return of a leaf's epilogue, or none when what follows
+// is not one.
+function popsBeforeReturn(code ByteArray, at Count) returns Option with Count
+	var i = at
+	var pops = 0 as Count
+	while i < code.count() 'scan'
+		let b = code.get(i)
+		if b == returnByte then return Option.some(pops)
+		if b >= firstPop and b <= lastPop 'pop'
+			i = i + 1
+		end 'pop' else if b == rexB and i + 1 < code.count() and code.get(i + 1) >= firstPop and code.get(i + 1) <= lastPop 'popHigh'
+			i = i + 2
+		end 'popHigh' else 'other'
+			return Option.none
+		end 'other'
+		pops = try pops + 1 otherwise panic("debugger: more pops than memory")
+	end 'scan'
+	return Option.none
+end 'popsBeforeReturn'
+
+// Arm64Form is an instruction the unwinder and the call test tell apart, by the bits that fix it: its mask and their value.
+enum Arm64Form
+	branchLink
+	branchLinkRegister
+	ret
+	storePairPreIndex
+	subStack
+	addStack
+	addToFramePointer
+	movToFramePointer
+end 'Arm64Form'
+
+function arm64Mask(form Arm64Form) returns Count
+	return match form 'form'
+		branchLink gives 0xFC000000
+		branchLinkRegister or
+		ret or
+		addToFramePointer gives 0xFFFFFC1F
+		storePairPreIndex gives 0xFFC07FFF
+		subStack or
+		addStack gives 0xFF8003FF
+		movToFramePointer gives 0xFFE0FFFF
+	end 'form'
+end 'arm64Mask'
+
+// arm64Bits are the fixed bits of each form: bl, blr of any register, ret of any register, `stp x29, x30, [sp, #-n]!`, a sub
+// or an add of an immediate to sp into sp, `add x29, xn, #0` and `mov x29, xm` (an orr with xzr), each of the frame pointer
+// set in a prologue.
+function arm64Bits(form Arm64Form) returns Count
+	return match form 'form'
+		branchLink gives 0x94000000
+		branchLinkRegister gives 0xD63F0000
+		ret gives 0xD65F0000
+		storePairPreIndex gives 0xA9807BFD
+		subStack gives 0xD10003FF
+		addStack gives 0x910003FF
+		addToFramePointer gives 0x9100001D
+		movToFramePointer gives 0xAA0003FD
+	end 'form'
+end 'arm64Bits'
+
+function arm64Is(instruction Count, form Arm64Form) returns bool
+	return (instruction and arm64Mask(form)) == arm64Bits(form)
+end 'arm64Is'
+
+// The immediate of an add or a sub: 12 bits at bit 10, shifted left by 12 where bit 22 says so.
+let arm64Imm12Shift = 10 as Count
+
+let arm64Imm12Mask = 0xFFF as Count
+
+let arm64ShiftBit = 22 as Count
+
+let arm64Imm12Scale = 12 as Count
+
+function arm64Imm12(instruction Count) returns Count
+	let imm = (instruction shr arm64Imm12Shift) and arm64Imm12Mask
+	if ((instruction shr arm64ShiftBit) and 1) != 0 then return imm shl arm64Imm12Scale
+	return imm
+end 'arm64Imm12'
+
+// The signed 7-bit immediate of a pair's pre-index, in words, at bit 15.
+let arm64Imm7Shift = 15 as Count
+
+let arm64Imm7Mask = 0x7F as Count
+
+let arm64Imm7Span = 0x80 as Count
+
+let arm64Imm7Sign = 0x40 as Count
+
+// arm64StackFall is how far the instruction moves the stack pointer down: a pair stored below it with pre-index, or a sub of an
+// immediate.
+function arm64StackFall(instruction Count) returns Count
+	if arm64Is(instruction, form: Arm64Form.subStack) then return arm64Imm12(instruction)
+	if not arm64Is(instruction, form: Arm64Form.storePairPreIndex) then return 0
+	let imm7 = (instruction shr arm64Imm7Shift) and arm64Imm7Mask
+	if imm7 < arm64Imm7Sign then return 0
+	return (arm64Imm7Span - imm7) * wordBytes
+end 'arm64StackFall'
+
+function arm64SetsFramePointer(instruction Count) returns bool
+	return (arm64Is(instruction, form: Arm64Form.addToFramePointer) and arm64Imm12(instruction) == 0) or arm64Is(instruction, form: Arm64Form.movToFramePointer)
+end 'arm64SetsFramePointer'
+
+function arm64InstructionAt(code ByteArray, at Count) returns Count
+	return word(code, at: at, width: arm64InstructionBytes)
+end 'arm64InstructionAt'
+
+// arm64TopReturn: a call leaves the return address in the link register, which a frame's prologue stores in its frame record
+// and its epilogue loads back. A leaf with no frame (a frame of no bytes) keeps it there; so does a frame in its prologue, whose
+// stack pointer has fallen by what the prologue's instructions before it moved it, and a frame at its epilogue's last
+// instructions, the frame record loaded back, whose stack pointer is still to rise by what they add. Anywhere else the frame
+// pointer is set and the frame record holds the return.
+function arm64TopReturn(memory M, frame PhysicalFrame, code ByteArray, at Count, prologue Count, frameSize Count) uses M returns Option with Return where M implements ProgramMemory
+	if plus(at, by: arm64InstructionBytes) > code.count() then return Option.none
+	if not frame.link.isSome() then return Option.none
+	let link = frame.link.clone().unwrap()
+	if frameSize == 0 then return Option.some(Return.make(link, sp: frame.sp, fp: frame.fp))
+	if at < prologue 'prologue'
+		var fell = 0 as Count
+		var framed = false
+		var i = 0 as Count
+		while i < at 'instructions'
+			let instruction = arm64InstructionAt(code, at: i)
+			fell = plus(fell, by: arm64StackFall(instruction))
+			if arm64SetsFramePointer(instruction) then framed = true
+			i = plus(i, by: arm64InstructionBytes)
+		end 'instructions'
+		var fp = frame.fp
+		if framed 'saved'
+			let saved = memory.readWord(frame.fp)
+			if not saved.isSome() then return Option.none
+			fp = saved.unwrap()
+		end 'saved'
+		return Option.some(Return.make(link, sp: plus(frame.sp, by: fell), fp: fp))
+	end 'prologue'
+	var rise = 0 as Count
+	var i = at
+	while plus(i, by: arm64InstructionBytes) <= code.count() 'epilogue'
+		let instruction = arm64InstructionAt(code, at: i)
+		if arm64Is(instruction, form: Arm64Form.ret) then return Option.some(Return.make(link, sp: plus(frame.sp, by: rise), fp: frame.fp))
+		if not arm64Is(instruction, form: Arm64Form.addStack) then break
+		rise = plus(rise, by: arm64Imm12(instruction))
+		i = plus(i, by: arm64InstructionBytes)
+	end 'epilogue'
+	return arm64RecordReturn(memory, frame: frame, frameSize: Option.some(frameSize))
+end 'arm64TopReturn'

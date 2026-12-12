@@ -186,49 +186,24 @@ export function isLineEntry(reader mxdbg.MxdbgReader, offset Count) returns bool
 	return reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineCodeOffset) as Count == offset and (reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags) and mxdbg.MxdbgLineFlagLineEntry) != 0
 end 'isLineEntry'
 
-// PhysicalFrame is a frame of the machine's stack: where its code is (an address), its stack pointer and frame pointer.
+// PhysicalFrame is a frame of the machine's stack: where its code is (an address), its stack pointer and frame pointer, and the
+// link register a top frame's registers hold, none where a call pushes its return or the frame was not read from registers.
 export type PhysicalFrame
 	export var pc as Count
 	export var sp as Count
 	export var fp as Count
+	export var link as Option with Count
 	export var top as bool
 
-	static function make(pc Count, sp Count, fp Count, top bool) returns PhysicalFrame
-		return PhysicalFrame{pc: pc, sp: sp, fp: fp, top: top}
+	static function make(pc Count, sp Count, fp Count, consumes link Option with Count, top bool) returns PhysicalFrame
+		return PhysicalFrame{pc: pc, sp: sp, fp: fp, link: link, top: top}
 	end 'make'
 end 'PhysicalFrame'
 
 export typealias PhysicalFrames = Array with PhysicalFrame
 
-// frameRecordBytes is the saved frame pointer and the return address above it.
-let frameRecordBytes = 16 as Count
-
 // mostFrames bounds a walk, as maxon's backtrace stops at 100.
 let mostFrames = 100 as Count
-
-let pushRbp = 0x55 as Byte
-
-let returnByte = 0xC3 as Byte
-
-let rexB = 0x41 as Byte
-
-let firstPush = 0x50 as Byte
-
-let lastPush = 0x57 as Byte
-
-let firstPop = 0x58 as Byte
-
-let lastPop = 0x5F as Byte
-
-// framedPrologueBytes is `push rbp; mov rbp, rsp`, which starts a function that has a frame: the push, then REX.W, the
-// opcode of a move to a register or memory, and the ModRM byte that names rbp from rsp.
-let framedPrologueBytes = 4 as Count
-
-let rexW = 0x48 as Byte
-
-let movToRm = 0x89 as Byte
-
-let rbpFromRsp = 0xE5 as Byte
 
 // Return is where a frame returns to: the return address, and the caller's stack and frame pointers then.
 export type Return
@@ -241,11 +216,9 @@ export type Return
 	end 'make'
 end 'Return'
 
-// returnOf is where the frame at the top of a stopped thread returns to, by the frame its function builds: one that saves
-// rbp is unwound through it once it is set, and a leaf with no frame by the registers it has pushed at the instruction it
-// stands on, which the bytes of its prologue and epilogue say.
+// returnOf is where a frame of a stopped thread returns to, by the frame its function builds.
 export function returnOf(engine DebugEngine with H, frame PhysicalFrame) uses H returns Option with Return where H implements DebugHost
-	if not frame.top then return callerReturn(engine.host, fp: frame.fp)
+	if not frame.top then return callerFrameReturn(engine.arch, memory: engine.host, frame: frame, frameSize: frameSizeOf(engine.reader, offset: lookupOffset(frame, textBase: engine.textBase)))
 	let offset = minus(frame.pc, by: engine.textBase)
 	let found = engine.reader.functionAt(offset)
 	if not found.isSome() then return Option.none
@@ -254,68 +227,16 @@ export function returnOf(engine DebugEngine with H, frame PhysicalFrame) uses H 
 	if not read.isSome() then return Option.none
 	let code = read.unwrap()
 	let at = minus(offset, by: engine.reader.word(engine.reader.funcs, i: f, field: mxdbg.MxdbgFuncCodeStart) as Count)
-	if at >= code.count() then return Option.none
-	let framed = code.count() >= framedPrologueBytes and code.get(0) == pushRbp and code.get(1) == rexW and code.get(2) == movToRm and code.get(3) == rbpFromRsp
-	if at == 0 or code.get(at) == returnByte then return returnAt(engine.host, sp: frame.sp, pushes: 0, fp: frame.fp)
-	if framed 'framed'
-		if at == 1 'pushed'
-			let savedFp = engine.host.readWord(frame.sp)
-			if not savedFp.isSome() then return Option.none
-			return returnAt(engine.host, sp: frame.sp, pushes: 1, fp: savedFp.unwrap())
-		end 'pushed'
-		return callerReturn(engine.host, fp: frame.fp)
-	end 'framed'
-	var pushes = 0 as Count
-	if at < engine.reader.word(engine.reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count 'prologue'
-		var i = 0 as Count
-		while i < at and isPushAt(code, at: i) 'pushes'
-			i = try i + instructionPushLength(code, at: i) otherwise panic("debugger: a push past memory")
-			pushes = try pushes + 1 otherwise panic("debugger: more pushes than memory")
-		end 'pushes'
-	end 'prologue' else 'body'
-		pushes = match consumes popsBeforeReturn(code, at: at) 'pops'
-			some(pops) gives pops
-			none gives (engine.reader.word(engine.reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count) / wordBytes
-		end 'pops'
-	end 'body'
-	return returnAt(engine.host, sp: frame.sp, pushes: pushes, fp: frame.fp)
+	return topReturn(engine.arch, memory: engine.host, frame: frame, code: code, at: at, prologue: engine.reader.word(engine.reader.funcs, i: f, field: mxdbg.MxdbgFuncPrologueOffset) as Count, frameSize: engine.reader.word(engine.reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count)
 end 'returnOf'
 
-// isPushAt is whether a push of a general register starts at an offset: the pushes open a leaf's prologue, whose parameters'
-// copies after them push nothing.
-function isPushAt(code ByteArray, at Count) returns bool
-	let first = try code.get(at) otherwise panic("code: index out of range")
-	if first >= firstPush and first <= lastPush then return true
-	let after = plus(at, by: 1)
-	if first != rexB or after >= code.count() then return false
-	let second = code.get(after)
-	return second >= firstPush and second <= lastPush
-end 'isPushAt'
-
-// instructionPushLength is the length of the push at an offset of a leaf's prologue: one byte, or two for r8 to r15.
-function instructionPushLength(code ByteArray, at Count) returns Count
-	return 2 if (try code.get(at) otherwise panic("code: index out of range")) == rexB else 1
-end 'instructionPushLength'
-
-// popsBeforeReturn is how many pops stand between the offset and the return of a leaf's epilogue, or none when what follows
-// is not one.
-function popsBeforeReturn(code ByteArray, at Count) returns Option with Count
-	var i = at
-	var pops = 0 as Count
-	while i < code.count() 'scan'
-		let b = code.get(i)
-		if b == returnByte then return Option.some(pops)
-		if b >= firstPop and b <= lastPop 'pop'
-			i = i + 1
-		end 'pop' else if b == rexB and i + 1 < code.count() and code.get(i + 1) >= firstPop and code.get(i + 1) <= lastPop 'popHigh'
-			i = i + 2
-		end 'popHigh' else 'other'
-			return Option.none
-		end 'other'
-		pops = try pops + 1 otherwise panic("debugger: more pops than memory")
-	end 'scan'
-	return Option.none
-end 'popsBeforeReturn'
+// frameSizeOf is the size of the frame of the function at a code offset, none outside every function.
+function frameSizeOf(reader mxdbg.MxdbgReader, offset Count) returns Option with Count
+	return match consumes reader.functionAt(offset) 'f'
+		some(f) gives Option.some(reader.word(reader.funcs, i: f, field: mxdbg.MxdbgFuncFrameSize) as Count)
+		none gives Option.none
+	end 'f'
+end 'frameSizeOf'
 
 // returnAt is the return of a frame whose return address is above the words it has pushed, with the caller's frame
 // pointer.
@@ -326,18 +247,19 @@ function returnAt(host M, sp Count, pushes Count, fp Count) uses M returns Optio
 	return Option.some(Return.make(address.unwrap(), sp: plus(slot, by: wordBytes), fp: fp))
 end 'returnAt'
 
-// callerReturn is the return of a frame whose frame pointer is set: the saved one at it, the return address above.
-function callerReturn(host M, fp Count) uses M returns Option with Return where M implements ProgramMemory
+// callerReturn is the return of a frame whose frame pointer is set, to a caller whose stack pointer is sp: the saved frame
+// pointer at it, the return address above.
+function callerReturn(host M, fp Count, sp Count) uses M returns Option with Return where M implements ProgramMemory
 	if fp == 0 then return Option.none
 	let saved = host.readWord(fp)
 	let address = host.readWord(plus(fp, by: wordBytes))
 	if not saved.isSome() or not address.isSome() then return Option.none
-	return Option.some(Return.make(address.unwrap(), sp: plus(fp, by: frameRecordBytes), fp: saved.unwrap()))
+	return Option.some(Return.make(address.unwrap(), sp: sp, fp: saved.unwrap()))
 end 'callerReturn'
 
 // contextSeed is the frame a thread's registers stand in, where its walk starts.
-export function contextSeed(context ByteArray) returns PhysicalFrame
-	return PhysicalFrame.make(contextProgramCounter(context), sp: contextRegister(context, number: stackPointerNumber), fp: contextRegister(context, number: framePointerNumber), top: true)
+export function contextSeed(registers RegisterFile) returns PhysicalFrame
+	return PhysicalFrame.make(registers.pc, sp: registers.stackPointer(), fp: registers.framePointer(), link: registers.linkRegister(), top: true)
 end 'contextSeed'
 
 // physicalFrames are the frames of a thread from the frame its walk starts at, a running thread's registers or a parked green
@@ -352,7 +274,7 @@ export function physicalFrames(engine DebugEngine with H, seed PhysicalFrame) us
 		if not back.isSome() then return frames
 		let r = back.unwrap()
 		if r.sp <= frame.sp then return frames
-		frame = PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, top: isPreemptStub(engine, frame: frame))
+		frame = PhysicalFrame.make(r.address, sp: r.sp, fp: r.fp, link: Option.none, top: isPreemptStub(engine, frame: frame))
 	end 'walk'
 	return frames
 end 'physicalFrames'

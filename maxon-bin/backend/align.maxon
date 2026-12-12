@@ -148,18 +148,20 @@ end 'encodeNop'
 // encodeTraps fills bytes of code that nothing runs with the architecture's trap, so that a stray jump into them stops there:
 // x64's one-byte int3, and arm64's brk, a word, which every gap between its sections is a whole number of.
 function encodeTraps(mutates code ByteArray, arch ast.TargetArch, bytes Count)
-	match arch 'arch'
-		x64 then encodeInt3s(code, bytes: bytes)
-		arm64 then encodeBrks(code, bytes: bytes)
-	end 'arch'
+	let past = try code.count() + bytes otherwise panic("link: code past memory")
+	while code.count() < past 'traps'
+		encodeTrap(code, arch: arch)
+	end 'traps'
+	if code.count() != past then panic("link: a gap between {ast.archName(arch)} sections of a part of a trap")
 end 'encodeTraps'
 
-function encodeBrks(mutates code ByteArray, bytes Count)
-	if bytes mod arm64WordBytes != 0 then panic("link: a gap between arm64 sections of a part of a word")
-	for _ in 0 upto bytes / arm64WordBytes 'words'
-		encodeArm64Brk(code, imm: 0)
-	end 'words'
-end 'encodeBrks'
+// encodeTrap writes one of the architecture's traps, which a debugger also writes over an instruction for a breakpoint.
+export function encodeTrap(mutates code ByteArray, arch ast.TargetArch)
+	match arch 'arch'
+		x64 then encodeInt3(code)
+		arm64 then encodeArm64Brk(code, imm: 0)
+	end 'arch'
+end 'encodeTrap'
 
 // encodeInt3s fills bytes of code that nothing runs with the one-byte trap.
 function encodeInt3s(mutates code ByteArray, bytes Count)

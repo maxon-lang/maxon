@@ -1,0 +1,234 @@
+// WordMemory is a program's memory that holds words from base and nothing else.
+type WordMemory implements ProgramMemory
+	var base as Count
+	var bytes as ByteArray
+
+	static function of(base Count, words project.CountList) returns WordMemory
+		return WordMemory{base: base, bytes: wordBytesOf(words, width: wordBytes)}
+	end 'of'
+
+	function readMemory(address Count, count Count) returns Option with ByteArray
+		if address < base or plus(minus(address, by: base), by: count) > bytes.count() then return Option.none
+		var read = ByteArray.create(0)
+		for i in 0 upto count 'bytes'
+			read.push(try bytes.get(plus(minus(address, by: base), by: i)) otherwise panic("WordMemory: a byte past its words"))
+		end 'bytes'
+		return Option.some(read)
+	end 'readMemory'
+end 'WordMemory'
+
+// wordBytesOf is the words little-endian, each of width bytes: arm64 code at a width of four.
+function wordBytesOf(words project.CountList, width Count) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for w in words 'words'
+		let at = bytes.count()
+		for i in 0 upto width 'zeros'
+			bytes.push(0)
+		end 'zeros'
+		putBytes(bytes, at: at, value: w, width: width)
+	end 'words'
+	return bytes
+end 'wordBytesOf'
+
+function arm64Code(words project.CountList) returns ByteArray
+	return wordBytesOf(words, width: 4)
+end 'arm64Code'
+
+let arm64Arch = ast.TargetArch.arm64
+
+// registersOf is a thread's registers with the program counter, the stack and frame pointers and, on an architecture that has
+// one, the link register, every other register 0.
+function registersOf(arch ast.TargetArch, pc Count, sp Count, fp Count, lr Count) returns RegisterFile
+	var general = project.CountList.create(0)
+	for number in 0 upto backend.firstVectorOf(arch) 'general'
+		general.push(0)
+	end 'general'
+	setRegister(general, number: backend.stackPointerNumber(arch), value: sp)
+	setRegister(general, number: backend.framePointerNumber(arch), value: fp)
+	match consumes backend.linkRegisterNumber(arch) 'link'
+		some(number) then setRegister(general, number: number, value: lr)
+		none then break
+	end 'link'
+	var vectors = project.CountList.create(0)
+	while plus(general.count(), by: vectors.count()) < backend.registerFileSize(arch) 'vectors'
+		vectors.push(0)
+	end 'vectors'
+	return RegisterFile.make(arch, pc: pc, general: general, vectorLows: vectors)
+end 'registersOf'
+
+function setRegister(mutates general project.CountList, number Count, value Count)
+	try general.set(number, value: value) otherwise panic("register {number} past the general registers")
+end 'setRegister'
+
+function expectReturn(got Option with Return, address Count, sp Count, fp Count, what String)
+	if not got.isSome() then panic("{what}: no return")
+	let r = got.clone().unwrap()
+	if r.address != address or r.sp != sp or r.fp != fp then panic("{what}: the return is {hexWord(r.address)} sp {hexWord(r.sp)} fp {hexWord(r.fp)}, not {hexWord(address)} sp {hexWord(sp)} fp {hexWord(fp)}")
+end 'expectReturn'
+
+function noMemory() returns WordMemory
+	return WordMemory.of(0, words: project.CountList.create(0))
+end 'noMemory'
+
+// The instructions the cases are written in.
+let bl = 0x94000010 as Count
+
+let blrX8 = 0xD63F0100 as Count
+
+let addX0One = 0x91000400 as Count
+
+let arm64Nop = 0xD503201F as Count
+
+let arm64Ret = 0xD65F03C0 as Count
+
+let stpFrame32 = 0xA9BE7BFD as Count
+
+let movFpSp = 0x910003FD as Count
+
+let ldpFrame32 = 0xA8C27BFD as Count
+
+let subSp48 = 0xD100C3FF as Count
+
+let addX16Sp16 = 0x910043F0 as Count
+
+let stpFrameAtX16 = 0xA9007A1D as Count
+
+let movFpX16 = 0xAA1003FD as Count
+
+let ldpFrameAtFp = 0xA9407BBD as Count
+
+let addSp48 = 0x9100C3FF as Count
+
+// The places the cases stand at: a call at callPc, a stack whose caller's pointer is callerSp, its frame pointer callerFp, and
+// the return address the frame record of a framed function holds.
+let callPc = 0x1000 as Count
+
+let callerSp = 0x8000 as Count
+
+let callerFp = 0x8040 as Count
+
+let linkAddress = 0x2004 as Count
+
+let returnPast = 0x1004 as Count
+
+test 'the trap of each instruction set covers one of its instructions'
+	let arm64 = trapBytes(ast.TargetArch.arm64)
+	if trapWidth(ast.TargetArch.arm64) != 4 or arm64.count() != 4 or arm64.get(0) != 0 or arm64.get(1) != 0 or arm64.get(2) != 0x20 or arm64.get(3) != 0xD4 then panic("arm64's trap is not brk #0")
+	let x64 = trapBytes(ast.TargetArch.x64)
+	if trapWidth(ast.TargetArch.x64) != 1 or x64.count() != 1 or x64.get(0) != 0xCC then panic("x64's trap is not int3")
+end 'the trap of each instruction set covers one of its instructions'
+
+test 'arm64 instructions start every four bytes of a function'
+	let code = ByteArray.create(0)
+	match instructionStartAt(arm64Arch, code: code, codeStart: 0x100, anchor: 0x100, offset: 0x108) 'aligned'
+		start then break
+		inside or
+		inTable or
+		undecodable then panic("an aligned offset is no instruction's start")
+	end 'aligned'
+	let inside = match instructionStartAt(arm64Arch, code: code, codeStart: 0x100, anchor: 0x100, offset: 0x10A) 'inside'
+		inside(at) gives at
+		start or
+		inTable or
+		undecodable gives panic("an offset two bytes in is not inside an instruction")
+	end 'inside'
+	if inside != 0x108 then panic("an offset two bytes in is inside the instruction at {hexWord(inside)}")
+end 'arm64 instructions start every four bytes of a function'
+
+test 'a bl and a blr are calls that return past them in the link register, and nothing else is'
+	let before = registersOf(arm64Arch, pc: callPc, sp: callerSp, fp: callerFp, lr: 0)
+	let after = registersOf(arm64Arch, pc: 0x3000, sp: callerSp, fp: callerFp, lr: callPc + 4)
+	let memory = noMemory()
+	expectReturn(callReturn(arm64Arch, before: before, after: after, call: arm64Code([bl]), memory: memory), address: callPc + 4, sp: callerSp, fp: callerFp, what: "bl")
+	expectReturn(callReturn(arm64Arch, before: before, after: after, call: arm64Code([blrX8]), memory: memory), address: callPc + 4, sp: callerSp, fp: callerFp, what: "blr x8")
+	if callReturn(arm64Arch, before: before, after: after, call: arm64Code([addX0One]), memory: memory).isSome() then panic("an add is a call")
+	let elsewhere = registersOf(arm64Arch, pc: 0x3000, sp: callerSp, fp: callerFp, lr: 0x5000)
+	if callReturn(arm64Arch, before: before, after: elsewhere, call: arm64Code([bl]), memory: memory).isSome() then panic("a bl that left another return is a call")
+end 'a bl and a blr are calls that return past them in the link register, and nothing else is'
+
+test 'an x64 call pushes the return just past it'
+	let arch = ast.TargetArch.x64
+	let memory = WordMemory.of(callerSp - wordBytes, words: [callPc + 5])
+	let before = registersOf(arch, pc: callPc, sp: callerSp, fp: 0, lr: 0)
+	let pushed = registersOf(arch, pc: 0x3000, sp: callerSp - wordBytes, fp: 0, lr: 0)
+	let unmoved = registersOf(arch, pc: 0x3000, sp: callerSp, fp: 0, lr: 0)
+	expectReturn(callReturn(arch, before: before, after: pushed, call: ByteArray.create(0), memory: memory), address: callPc + 5, sp: callerSp, fp: 0, what: "call")
+	if callReturn(arch, before: before, after: unmoved, call: ByteArray.create(0), memory: memory).isSome() then panic("an instruction that pushed nothing is a call")
+end 'an x64 call pushes the return just past it'
+
+test 'an arm64 thread has returned from a frame only at its return address'
+	let back = Option.some(Return.make(callPc + 4, sp: callerSp, fp: callerFp))
+	if not hasReturned(arm64Arch, back: back, pc: callPc + 4, sp: callerSp) then panic("the return address is not the return")
+	if hasReturned(arm64Arch, back: back, pc: 0x3008, sp: callerSp) then panic("a frameless leaf returned before its return")
+	if not hasReturned(ast.TargetArch.x64, back: back, pc: 0x3008, sp: callerSp) then panic("x64's frame did not return when its stack pointer passed it")
+end 'an arm64 thread has returned from a frame only at its return address'
+
+// Arm64Function is a function's code as the cases write it, with the sidecar's offset of its body, its frame's size, and how far
+// above the frame's bottom its frame record is, past its outgoing arguments.
+type Arm64Function
+	var code as ByteArray
+	var prologue as Count
+	var frameSize as Count
+	var recordAbove as Count
+
+	static function of(words project.CountList, prologue Count, frameSize Count, recordAbove Count) returns Arm64Function
+		return Arm64Function{code: arm64Code(words), prologue: prologue, frameSize: frameSize, recordAbove: recordAbove}
+	end 'of'
+
+	function bottom() returns Count
+		return minus(callerSp, by: frameSize)
+	end 'bottom'
+
+	function record() returns Count
+		return plus(self.bottom(), by: recordAbove)
+	end 'record'
+
+	// memory is the frame record the function stores: the caller's frame pointer and the return to it, linkAddress.
+	function memory() returns WordMemory
+		return WordMemory.of(self.record(), words: [callerFp, linkAddress])
+	end 'memory'
+end 'Arm64Function'
+
+// Stand is where a case stands in a function: its offset, how far its stack pointer has fallen below the caller's, whether the
+// frame pointer is at the frame record, and whether the link register still holds the return, returnPast, or another, as after
+// a call; the return is the link register's while it holds it, and else the frame record's.
+type Stand
+	var at as Count
+	var fallen as Count
+	var framed as bool
+	var linked as bool
+	var what as String
+
+	static function make(at Count, fallen Count, framed bool, linked bool, consumes what String) returns Stand
+		return Stand{at: at, fallen: fallen, framed: framed, linked: linked, what: what}
+	end 'make'
+end 'Stand'
+
+// expectStands checks the return of the function's top frame at each stand: to returnPast or linkAddress, with the caller's
+// stack and frame pointers, callerSp and callerFp.
+function expectStands(f Arm64Function, stands Array with Stand)
+	let memory = f.memory()
+	for s in stands 'stands'
+		let fp = f.record() if s.framed else callerFp
+		let link = returnPast if s.linked else otherLink
+		let address = returnPast if s.linked else linkAddress
+		let frame = PhysicalFrame.make(plus(0x3000, by: s.at), sp: minus(callerSp, by: s.fallen), fp: fp, link: Option.some(link), top: true)
+		expectReturn(topReturn(arm64Arch, memory: memory, frame: frame, code: f.code, at: s.at, prologue: f.prologue, frameSize: f.frameSize), address: address, sp: callerSp, fp: callerFp, what: s.what)
+	end 'stands'
+end 'expectStands'
+
+// otherLink is what a frame's link register holds once its function called on: no return of the frame.
+let otherLink = 0x9999 as Count
+
+test 'an arm64 frameless leaf returns to its link register'
+	expectStands(Arm64Function.of([addX0One, arm64Ret], prologue: 0, frameSize: 0, recordAbove: 0), stands: [Stand.make(4, fallen: 0, framed: false, linked: true, what: "a leaf")])
+end 'an arm64 frameless leaf returns to its link register'
+
+test 'an arm64 frame returns to its link register until its frame record is set and from its epilogue, and through the record between'
+	let pair = Arm64Function.of([stpFrame32, movFpSp, arm64Nop, ldpFrame32, arm64Ret], prologue: 8, frameSize: 32, recordAbove: 0)
+	expectStands(pair, stands: [Stand.make(0, fallen: 0, framed: false, linked: true, what: "before the stp"), Stand.make(4, fallen: 32, framed: false, linked: true, what: "after the stp"), Stand.make(8, fallen: 32, framed: true, linked: false, what: "in the body"), Stand.make(16, fallen: 0, framed: false, linked: true, what: "at the ret")])
+	let room = Arm64Function.of([subSp48, addX16Sp16, stpFrameAtX16, movFpX16, arm64Nop, ldpFrameAtFp, addSp48, arm64Ret], prologue: 16, frameSize: 48, recordAbove: 16)
+	expectStands(room, stands: [Stand.make(4, fallen: 48, framed: false, linked: true, what: "after the sub"), Stand.make(16, fallen: 48, framed: true, linked: false, what: "in the body past outgoing arguments"), Stand.make(24, fallen: 48, framed: false, linked: true, what: "after the ldp")])
+	let caller = PhysicalFrame.make(0x3014, sp: room.bottom(), fp: room.record(), link: Option.none, top: false)
+	expectReturn(callerFrameReturn(arm64Arch, memory: room.memory(), frame: caller, frameSize: Option.some(48 as Count)), address: linkAddress, sp: callerSp, fp: callerFp, what: "a caller's frame")
+end 'an arm64 frame returns to its link register until its frame record is set and from its epilogue, and through the record between'
