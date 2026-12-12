@@ -353,22 +353,20 @@ finds goes to an area: `convert` (`tools/convert/`), `scripts` (`tools/scripts/`
 `runtime` and `gate` (`tools/gate/`), the first whose directory holds the place (`areaTable` in `tools/gate/dupes/dupes.maxon`). A
 group whose places are all in one area is that area's; one spanning areas of `maxon-bin/` is `cross-maxon-bin`'s, and any other
 `cross-tree`'s. A place in no area fails the step, naming the file and the table to add its directory to. Each area has a ledger
-file, `tools/dupes/<area>.txt`, outside `tools/gate/`, so a change of one does not rebuild the gate. Its first line is `ceiling <count>` or
-`audited`, and each row after it follows a blank line: a line `reason <why the copies stay>`, then a line `<file><tab><scope>` for
+file, `tools/dupes/<area>.txt`, outside `tools/gate/`, so a change of one does not rebuild the gate. Its first line is `audited`, and each row after it follows a blank line: a line `reason <why the copies stay>`, then a line `<file><tab><scope>` for
 each place of the group, sorted, with no line numbers (the scope is the name of the place's callable as the scanner reports it, `<first>..<last>` for a run of callables; a family's
-row has a line for each of its callables). The ledger is exact: a
-ceiling area fails when its count of groups is above or below its ceiling, naming the count to write, and an audited area matches
+row has a line for each of its callables). Every area is audited, and the ledger is exact: an area matches
 its groups and rows one to one, a group to the row of exactly its places (a group that repeats a place in one scope repeats the
 line). A group with no row fails, printing the row to add; a row with no group fails as stale, printing the row as it now reads
 (the reason over the groups left over that share a place with it) or `delete it`. A row with no reason, a malformed line or
-header, a missing ledger file, a file of `tools/dupes/` that is no area's and a file the scanner skipped fail too. The step gathers
-every one of these into one failure, each with its fix. A change that takes part in a group folds it, or, where the area is
-audited, adds its row with the reason the copies stay; a fold writes the area's lower ceiling. A group depends only on its
+header (a first line other than `audited`), a missing ledger file (to be written as `audited`, with a row for each group), a file of `tools/dupes/` that is no area's and a file the scanner skipped fail too. The step gathers
+every one of these into one failure, each with its fix. A change that takes part in a group folds it, or adds its row with the
+reason the copies stay. A group depends only on its
 members' files, so a change moves only the groups that hold a file it touched, before or after it; such a group can still leave
 or join an area the change did not touch (three copies in `maxon-bin/check/` that a changed file of `tools/gate/` joins become a
-`cross-tree` group). A run that knows the change's paths (the focused gate's) says so: for a ceiling area whose count moved and
-that holds no changed file, it lists the groups that now join the area to a changed file, or, with none, says that the move is a
-group that held a changed file's place before the change. A run without them (the full gate) does not.
+`cross-tree` group). A run that knows the change's paths (the focused gate's) says so: for a stale row or an unexplained group in an
+area that holds no changed file, it adds the cause: the groups that now join the area to a changed file, or, with none, that the
+problem is a group that held a changed file's place before the change. A run without them (the full gate) does not.
 
 `--focused` (`.\tools\gate.ps1 check --focused [--since=<rev>]`, or `tools/gate.ps1 check --focused`,
 `tools/gate.sh check --focused`) is the gate of a landing, the one every machine and script calls: CI runs the full gate on main and

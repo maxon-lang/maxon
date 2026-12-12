@@ -27,16 +27,38 @@ function oneGroup(group String) returns String
 	return reportOf(groups)
 end 'oneGroup'
 
-// ledgersWith are a ledger file for every area, `ceiling 0`, but the area's, which is the text.
+// auditedFor is the text of an audited ledger that explains the group, written as a report's place is, by one row.
+function auditedFor(group String) returns String
+	var lines = StringArray.create(0)
+	for place in group.split(" ") 'places'
+		let parts = place.split(":")
+		lines.push("{try parts.get(0) otherwise panic("{place} names no file")}\t{try parts.get(1) otherwise panic("{place} names no scope")}")
+	end 'places'
+	lines.sort()
+	return "audited\n\nreason the copies stay\n{lines.joined(separator: "\n")}\n"
+end 'auditedFor'
+
+// ledgersWith are a ledger file for every area, `audited` with no row, but the area's, which is the text.
 function ledgersWith(area String, text String) returns LedgerFiles
 	var files = LedgerFiles.create(0)
 	for a in areaTable() 'areas'
-		var body = "ceiling 0\n"
+		var body = "audited\n"
 		if a.name == area then body = text.clone()
 		files.push(LedgerFile.of("{a.name}{ledgerExtension}", text: body))
 	end 'areas'
 	return files
 end 'ledgersWith'
+
+// withLedger is the files with the area's text in place of its own.
+function withLedger(files LedgerFiles, area String, text String) returns LedgerFiles
+	var all = LedgerFiles.create(0)
+	for f in files 'files'
+		var body = f.text.clone()
+		if f.name == "{area}{ledgerExtension}" then body = text.clone()
+		all.push(LedgerFile.of(f.name, text: body))
+	end 'files'
+	return all
+end 'withLedger'
 
 function problemsOf(report String, files LedgerFiles, changed Option with StringArray) returns String
 	let found = try problems(report, files: files, scan: scanText, changed: changed) otherwise (error) 'failed'
@@ -65,15 +87,9 @@ end 'says'
 
 let gatePair = "tools/gate/check/focused.maxon:ruleOf tools/gate/check/focused.maxon:Focused.plan"
 
-test 'a ceiling area is held to its count both ways'
-	let report = oneGroup(gatePair)
-	passes(report, files: ledgersWith("gate", text: "ceiling 1\n"), what: "gate at its ceiling")
-	fails(report, files: ledgersWith("gate", text: "ceiling 0\n"), what: "gate over its ceiling", names: "gate|ceiling 1")
-	fails(oneGroup("tools/gate/sys/sys.maxon:fields"), files: ledgersWith("gate", text: "ceiling 2\n"), what: "gate under its ceiling", names: "gate|ceiling 1")
-end 'a ceiling area is held to its count both ways'
-
 test 'an audited area explains each group by the row of its places'
 	let row = "reason the rule and the plan read one name each\ntools/gate/check/focused.maxon\tFocused.plan\ntools/gate/check/focused.maxon\truleOf\n"
+	passes(reportOf(StringArray.create(0)), files: ledgersWith("gate", text: "audited\n"), what: "an area with no group and no row")
 	passes(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\n{row}"), what: "a group with its row")
 	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n"), what: "a group with no row", names: "tools/gate/check/focused.maxon:3|reason <why the copies stay>\ntools/gate/check/focused.maxon\tFocused.plan\ntools/gate/check/focused.maxon\truleOf")
 	let wider = "reason three copies\ntools/gate/check/focused.maxon\tFocused.plan\ntools/gate/check/focused.maxon\truleOf\ntools/gate/sys/sys.maxon\tfields\n"
@@ -91,8 +107,8 @@ test 'a ledger file is refused for what it does not say'
 	let places = "tools/gate/check/focused.maxon\tFocused.plan\ntools/gate/check/focused.maxon\truleOf\n"
 	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\n{places}"), what: "a row with no reason", names: "gate.txt:3|reason")
 	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\nreason \n{places}"), what: "a row with an empty reason", names: "gate.txt:3|reason")
-	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "ceiling one\n"), what: "a malformed header", names: "gate.txt:1|ceiling <count>")
-	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "ceiling 01\n"), what: "a count not written plainly", names: "gate.txt:1")
+	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audit\n"), what: "a malformed header", names: "gate.txt:1|`audited`")
+	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "ceiling 1\n"), what: "a ceiling in place of the header", names: "gate.txt:1|`audited`")
 	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\nreason kept\ntools/gate/check/focused.maxon\truleOf\ntools/gate/check/focused.maxon\tFocused.plan\n"), what: "unsorted places", names: "gate.txt:3|sorted")
 	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\n\nreason kept\ntools/gate/check/focused.maxon ruleOf\n"), what: "a place with no tab", names: "gate.txt:4")
 	fails(oneGroup(gatePair), files: ledgersWith("gate", text: "audited\nreason kept\n{places}"), what: "a row with no blank line before it", names: "gate.txt:2")
@@ -100,43 +116,34 @@ test 'a ledger file is refused for what it does not say'
 end 'a ledger file is refused for what it does not say'
 
 test 'every area has its ledger file and every ledger file an area'
-	var files = ledgersWith("gate", text: "ceiling 1\n")
-	files.push(LedgerFile.of("gates.txt", text: "ceiling 0\n"))
+	var files = ledgersWith("gate", text: auditedFor(gatePair))
+	files.push(LedgerFile.of("gates.txt", text: "audited\n"))
 	fails(oneGroup(gatePair), files: files, what: "a ledger of no area", names: "tools/dupes/gates.txt")
 	var missing = LedgerFiles.create(0)
-	for f in ledgersWith("gate", text: "ceiling 1\n") 'files'
+	for f in ledgersWith("gate", text: auditedFor(gatePair)) 'files'
 		if f.name != "check.txt" then missing.push(f.clone())
 	end 'files'
-	fails(oneGroup(gatePair), files: missing, what: "an area with no ledger", names: "tools/dupes/check.txt|ceiling 0")
+	fails(oneGroup(gatePair), files: missing, what: "an area with no ledger", names: "tools/dupes/check.txt|`audited`")
 end 'every area has its ledger file and every ledger file an area'
 
 test 'a group goes to the one area that holds all of its places'
-	passes(oneGroup("maxon-bin/check/owners.maxon:a maxon-bin/check/lends.maxon:b"), files: ledgersWith("check", text: "ceiling 1\n"), what: "a group of maxon-bin/check")
-	passes(oneGroup("maxon-bin/check/owners.maxon:a maxon-bin/ir/lower.maxon:b"), files: ledgersWith("cross-maxon-bin", text: "ceiling 1\n"), what: "a group of check and ir")
-	passes(oneGroup("stdlib/text/Json.maxon:a tools/gate/sys/sys.maxon:b"), files: ledgersWith("cross-tree", text: "ceiling 1\n"), what: "a group of stdlib and tools/gate")
-	passes(oneGroup("maxon-bin/Main.maxon:main maxon-bin/mxdbg/read.maxon:b"), files: ledgersWith("maxon-bin", text: "ceiling 1\n"), what: "a group of the rest of maxon-bin")
-	passes(oneGroup("maxon-bin/opt/scalar.maxon:a tools/sampler/main.maxon:b"), files: ledgersWith("cross-tree", text: "ceiling 1\n"), what: "a group of maxon-bin and tools")
-	fails(oneGroup("tools/newtool/main.maxon:a tools/gate/sys/sys.maxon:b"), files: ledgersWith("gate", text: "ceiling 0\n"), what: "a place in no area", names: "tools/newtool/main.maxon|areaTable")
+	let checkOnly = "maxon-bin/check/owners.maxon:a maxon-bin/check/lends.maxon:b"
+	passes(oneGroup(checkOnly), files: ledgersWith("check", text: auditedFor(checkOnly)), what: "a group of maxon-bin/check")
+	let checkAndIr = "maxon-bin/check/owners.maxon:a maxon-bin/ir/lower.maxon:b"
+	passes(oneGroup(checkAndIr), files: ledgersWith("cross-maxon-bin", text: auditedFor(checkAndIr)), what: "a group of check and ir")
+	let stdlibAndGate = "stdlib/text/Json.maxon:a tools/gate/sys/sys.maxon:b"
+	passes(oneGroup(stdlibAndGate), files: ledgersWith("cross-tree", text: auditedFor(stdlibAndGate)), what: "a group of stdlib and tools/gate")
+	let restOfCompiler = "maxon-bin/Main.maxon:main maxon-bin/mxdbg/read.maxon:b"
+	passes(oneGroup(restOfCompiler), files: ledgersWith("maxon-bin", text: auditedFor(restOfCompiler)), what: "a group of the rest of maxon-bin")
+	let compilerAndTools = "maxon-bin/opt/scalar.maxon:a tools/sampler/main.maxon:b"
+	passes(oneGroup(compilerAndTools), files: ledgersWith("cross-tree", text: auditedFor(compilerAndTools)), what: "a group of maxon-bin and tools")
+	fails(oneGroup("tools/newtool/main.maxon:a tools/gate/sys/sys.maxon:b"), files: ledgersWith("gate", text: "audited\n"), what: "a place in no area", names: "tools/newtool/main.maxon|areaTable")
 end 'a group goes to the one area that holds all of its places'
 
 test 'a report that is not the scanner fails'
-	fails("not JSON", files: ledgersWith("gate", text: "ceiling 0\n"), what: "a report that is not JSON", names: "not JSON")
-	fails("\{\"files\":1,\"skipped\":[\"tools/gate/x.maxon: no lex\"],\"groups\":[]\}", files: ledgersWith("gate", text: "ceiling 0\n"), what: "a skipped file", names: "tools/gate/x.maxon: no lex")
+	fails("not JSON", files: ledgersWith("gate", text: "audited\n"), what: "a report that is not JSON", names: "not JSON")
+	fails("\{\"files\":1,\"skipped\":[\"tools/gate/x.maxon: no lex\"],\"groups\":[]\}", files: ledgersWith("gate", text: "audited\n"), what: "a skipped file", names: "tools/gate/x.maxon: no lex")
 end 'a report that is not the scanner fails'
-
-// ledgersOf are a ledger file for every area, `ceiling 0`, but the areas named, `<area>=<count>` separated by spaces.
-function ledgersOf(ceilings String) returns LedgerFiles
-	var files = LedgerFiles.create(0)
-	for a in areaTable() 'areas'
-		var body = "ceiling 0\n"
-		for named in ceilings.split(" ") 'named'
-			let fields = named.split("=")
-			if (try fields.get(0) otherwise panic("{named} names no area")) == a.name then body = "ceiling {try fields.get(1) otherwise panic("{named} names no count")}\n"
-		end 'named'
-		files.push(LedgerFile.of("{a.name}{ledgerExtension}", text: body))
-	end 'areas'
-	return files
-end 'ledgersOf'
 
 function changedOf(paths String) returns Option with StringArray
 	return Option.some(paths.split(" "))
@@ -146,17 +153,20 @@ let checkPair = "maxon-bin/check/owners.maxon:a maxon-bin/check/lends.maxon:b"
 
 let movedNote = "holds no file the change touched"
 
-test 'a count that moved in an area the change did not touch names the groups that join it to a changed file'
-	let joined = oneGroup("{checkPair} tools/gate/sys/sys.maxon:c")
-	let found = problemsOf(joined, files: ledgersOf("check=1"), changed: changedOf("tools/gate/sys/sys.maxon"))
-	says(found, what: "a group of check that a changed gate file joined", names: "check has 0 groups|check {movedNote}|maxon-bin/check/owners.maxon:3 in a|tools/gate/sys/sys.maxon:3 in c|cross-tree has 1 groups|cross-tree {movedNote}")
-	if found.contains("gate {movedNote}") then panic("the area of the changed file is said to hold none: {found}")
-	let unnamed = problemsOf(joined, files: ledgersOf("check=1"), changed: Option.none)
-	says(unnamed, what: "the same move in a run with no changed paths", names: "check has 0 groups|cross-tree has 1 groups")
-	if unnamed.contains(movedNote) then panic("a run with no changed paths names a change: {unnamed}")
-end 'a count that moved in an area the change did not touch names the groups that join it to a changed file'
+test 'a stale row and an unexplained group in an area the change did not touch name the groups that join it to a changed file'
+	let joined = "{checkPair} tools/gate/sys/sys.maxon:c"
+	var files = ledgersWith("check", text: auditedFor(checkPair))
+	files = withLedger(files, area: "gate", text: auditedFor(gatePair))
+	let found = problemsOf(oneGroup(joined), files: files, changed: changedOf("tools/gate/sys/sys.maxon"))
+	says(found, what: "a group of check that a changed gate file joined", names: "check.txt:3: the row matches no group of check|cause: check {movedNote}|maxon-bin/check/owners.maxon:3 in a|tools/gate/sys/sys.maxon:3 in c|cross-tree has a group that no row|cause: cross-tree {movedNote}|gate.txt:3: the row matches no group of gate: delete it")
+	if found.contains("cause: gate {movedNote}") then panic("the area of the changed file is said to hold none: {found}")
+	let unnamed = problemsOf(oneGroup(joined), files: files, changed: Option.none)
+	says(unnamed, what: "the same problems in a run with no changed paths", names: "check.txt:3: the row matches no group of check|cross-tree has a group that no row")
+	if unnamed.contains("cause:") then panic("a run with no changed paths names a change: {unnamed}")
+end 'a stale row and an unexplained group in an area the change did not touch name the groups that join it to a changed file'
 
-test 'a count that moved in an area no group joins to a changed file is a group that held a changed file before'
-	let found = problemsOf(oneGroup(checkPair), files: ledgersOf("cross-tree=1"), changed: changedOf("tools/gate/sys/sys.maxon"))
-	says(found, what: "a group of check that a changed gate file left", names: "check has 1 groups|check {movedNote}|held a changed file's place before the change|cross-tree has 0 groups|cross-tree {movedNote}")
-end 'a count that moved in an area no group joins to a changed file is a group that held a changed file before'
+test 'a stale row and an unexplained group in an area no group joins to a changed file are a group that held a changed file before'
+	let crossRow = auditedFor("{checkPair} tools/gate/sys/sys.maxon:c")
+	let found = problemsOf(oneGroup(checkPair), files: ledgersWith("cross-tree", text: crossRow), changed: changedOf("tools/gate/sys/sys.maxon"))
+	says(found, what: "a group of check that a changed gate file left", names: "check has a group that no row|cause: check {movedNote}|held a changed file's place before the change|cross-tree.txt:3: the row matches no group of cross-tree|cause: cross-tree {movedNote}")
+end 'a stale row and an unexplained group in an area no group joins to a changed file are a group that held a changed file before'

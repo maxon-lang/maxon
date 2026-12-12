@@ -1,14 +1,11 @@
-// The gate's step "duplication ledger". The ledger is exact both ways: a ceiling is the area's count, neither more nor less, and an
-// audited area has one row for each group and one group for each row, so a fold that is not written down leaves room for no new
-// copy.
+// The gate's step "duplication ledger". The ledger is exact both ways: every area has one row for each group and one group for each
+// row, so a copy that is not written down leaves room for no new one.
 
-// ledgerDirectory holds the ledger files outside tools/gate/, so that a fold's new ceiling neither rebuilds the gate nor makes a
+// ledgerDirectory holds the ledger files outside tools/gate/, so that a row's change neither rebuilds the gate nor makes a
 // landing's tier the full gate.
 let ledgerDirectory = "tools/dupes"
 
 let ledgerExtension = ".txt"
-
-let ceilingPrefix = "ceiling "
 
 let auditedHeader = "audited"
 
@@ -160,7 +157,6 @@ end 'rowText'
 
 // Header is what a ledger file's first line holds an area to; a malformed one holds it to nothing, its problem being listed.
 union Header
-	ceiling(count Count)
 	audited
 	malformed
 end 'Header'
@@ -196,7 +192,7 @@ export function check(compiler String, env EnvMap, changed Option with StringArr
 	let listing = sys.commandText(compiler, args: scanArgs(StringArray.create(0)))
 	let found = try problems(out.standardOutput, files: try ledgerFiles(), scan: listing, changed: changed)
 	if found.count() == 0 then return
-	throw sys.fail("the duplication ledger ({ledgerDirectory}/) does not hold what the scan found: a change that takes part in a group folds it, or, where the area is audited, adds its row with the reason it stays\n\n{found.joined(separator: "\n\n")}")
+	throw sys.fail("the duplication ledger ({ledgerDirectory}/) does not hold what the scan found: a change that takes part in a group folds it, or adds its row with the reason it stays\n\n{found.joined(separator: "\n\n")}")
 end 'check'
 
 function ledgerFiles() returns LedgerFiles throws sys.Failure
@@ -227,7 +223,7 @@ function problems(report String, files LedgerFiles, scan String, changed Option 
 	for (i, area) in scanned.table.enumerated() 'areas'
 		let groups = try scanned.byArea.get(i as Count) otherwise panic("an area out of the table")
 		let file = try fileOf(area, files: files) otherwise 'missing'
-			found.push("{area.ledgerPath()} is missing: write it as {ceilingPrefix}{groups.count()}")
+			found.push("{area.ledgerPath()} is missing: write it as `{auditedHeader}`, then a row for each of its {groups.count()} groups")
 			continue 'areas'
 		end 'missing'
 		let ledger = parsedLedger(area.ledgerPath(), text: file.text, problems: found)
@@ -248,15 +244,15 @@ type Scanned
 		return Scanned{table: table, byArea: byArea, changed: changed.clone(), scan: scan.clone()}
 	end 'make'
 
-	// movedCount is the problem of the area's moved count, with its cause where the run names the change's paths and the area
-	// holds none of them: a group changes only when one of its files does, so the count moved by a group that now joins the area
-	// to a changed file, or by one that held a changed file's place before the change.
-	function movedCount(at Count, problem String) returns String
+	// caused is a problem of the area's groups and rows, with its cause where the run names the change's paths and the area
+	// holds none of them: a group changes only when one of its files does, so the problem is a group that now joins the area
+	// to a changed file, or one that held a changed file's place before the change.
+	function caused(at Count, problem String) returns String
 		return match changed 'changed'
 			none gives problem.clone()
 			some(paths) gives self.withCause(at, problem: problem, paths: paths)
 		end 'changed'
-	end 'movedCount'
+	end 'caused'
 
 	function withCause(at Count, problem String, paths StringArray) returns String
 		for path in paths 'paths'
@@ -270,8 +266,8 @@ type Scanned
 			end 'groups'
 		end 'areas'
 		let name = (try table.get(at) otherwise panic("an area out of the table")).name.clone()
-		if joining.count() == 0 then return "{problem}\n{name} holds no file the change touched, and no group joins it to one: the move is a group that held a changed file's place before the change (`{scan}` at the change's base lists it)"
-		return "{problem}\n{name} holds no file the change touched, and these groups join it to one:\n{joining.joined(separator: "\n\n")}"
+		if joining.count() == 0 then return "{problem}\ncause: {name} holds no file the change touched, and no group joins it to one: the problem is a group that held a changed file's place before the change (`{scan}` at the change's base lists it)"
+		return "{problem}\ncause: {name} holds no file the change touched, and these groups join it to one:\n{joining.joined(separator: "\n\n")}"
 	end 'withCause'
 
 	function inArea(group Group, at Count) returns bool
@@ -404,12 +400,7 @@ typealias LineNumbers = Array with Count
 
 function headerOf(path String, line String, mutates problems StringArray) returns Header
 	if line == auditedHeader then return Header.audited
-	if line.startsWith(ceilingPrefix) 'ceiling'
-		let digits = try line.cutPrefix(ceilingPrefix).clone() otherwise panic("the line starts with its prefix")
-		let n = try Count.fromString(digits) otherwise 0
-		if "{n}" == digits then return Header.ceiling(n)
-	end 'ceiling'
-	problems.push("{path}:1: the first line is `{ceilingPrefix}<count>` or `{auditedHeader}`, not \"{line}\"")
+	problems.push("{path}:1: the first line is `{auditedHeader}`, not \"{line}\"")
 	return Header.malformed
 end 'headerOf'
 
@@ -440,22 +431,13 @@ function malformedLine(path String, line Count, text String, mutates problems St
 	return sys.fail(message)
 end 'malformedLine'
 
-// checkArea holds the area's groups to its ledger: a ceiling to their count, an audited area to one row for each group.
+// checkArea holds the area's groups to its ledger: one row for each group.
 function checkArea(at Count, ledger Ledger, scanned Scanned, mutates problems StringArray)
-	let area = try scanned.table.get(at) otherwise panic("an area out of the table")
-	let groups = try scanned.byArea.get(at) otherwise panic("an area out of the table")
 	match ledger.header 'header'
 		malformed then return
-		ceiling(n) then checkCeiling(at, ceiling: n, count: groups.count(), scanned: scanned, problems: problems)
-		audited then checkRows(area, rows: ledger.rows, groups: groups, problems: problems)
+		audited then checkRows(at, rows: ledger.rows, scanned: scanned, problems: problems)
 	end 'header'
 end 'checkArea'
-
-function checkCeiling(at Count, ceiling Count, count Count, scanned Scanned, mutates problems StringArray)
-	let area = try scanned.table.get(at) otherwise panic("an area out of the table")
-	if count > ceiling then problems.push(scanned.movedCount(at, problem: "{area.name} has {count} groups, over its ceiling of {ceiling}: fold the copy that the change made (`{scanned.scan}` lists the groups), or write `{ceilingPrefix}{count}` in {area.ledgerPath()}"))
-	if count < ceiling then problems.push(scanned.movedCount(at, problem: "{area.name} has {count} groups, under its ceiling of {ceiling}: a fold took groups out, so write `{ceilingPrefix}{count}` in {area.ledgerPath()}"))
-end 'checkCeiling'
 
 typealias Taken = Array with bool
 
@@ -463,7 +445,9 @@ typealias LineLists = Array with StringArray
 
 // checkRows matches the rows and the groups one to one, a group to a row of the same places. A row left over is stale: it reads
 // as the groups left over that share a place with it, or is deleted; a group left over with no such row needs a row of its own.
-function checkRows(area Area, rows Rows, groups Groups, mutates problems StringArray)
+function checkRows(at Count, rows Rows, scanned Scanned, mutates problems StringArray)
+	let area = try scanned.table.get(at) otherwise panic("an area out of the table")
+	let groups = try scanned.byArea.get(at) otherwise panic("an area out of the table")
 	var rowLines = LineLists.create(0)
 	var rowTaken = Taken.create(0)
 	for row in rows 'rows'
@@ -485,11 +469,11 @@ function checkRows(area Area, rows Rows, groups Groups, mutates problems StringA
 		end 'groups'
 		var fix = "delete it"
 		if now.count() > 0 then fix = "it now reads\n{now.joined(separator: "\n\n")}"
-		problems.push("{area.ledgerPath()}:{row.line}: the row matches no group of {area.name}: {fix}")
+		problems.push(scanned.caused(at, problem: "{area.ledgerPath()}:{row.line}: the row matches no group of {area.name}: {fix}"))
 	end 'stale'
 	for (g, group) in groups.enumerated() 'unexplained'
 		if (try groupTaken.get(g as Count) otherwise true) then continue 'unexplained'
-		problems.push("{area.name} has a group that no row of {area.ledgerPath()} explains:\n{group.shown()}\nfold it, or add the row\n{rowText(reasonPlaceholder, lines: group.rowLines())}")
+		problems.push(scanned.caused(at, problem: "{area.name} has a group that no row of {area.ledgerPath()} explains:\n{group.shown()}\nfold it, or add the row\n{rowText(reasonPlaceholder, lines: group.rowLines())}"))
 	end 'unexplained'
 end 'checkRows'
 
