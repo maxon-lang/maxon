@@ -786,7 +786,7 @@ Directives in comments say what the program must do:
 | `// expect-exit: N` | expected exit code (default 0; a panic exits 1) |
 | `// expect-stderr: text` | the native run's standard error must hold the text (a part of it, as a command case's); the interpreter's run is not held to it |
 | `// expect-error: E3102` | compiling must fail with this code; `E3102 at 7:5` also pins the line and column. A program may have several, and each is satisfied by an error of its own: an error satisfies one directive, so two directives need two errors. A directive with a position takes an error of its code there, and one without takes any error of its code that no directive has taken, the positioned ones first. An error that no directive names does not fail the program |
-| `// expect-free: label` | the interpreter must free the program's values in the order of these lines, one value each, as `maxon interp --frees` prints them (`string "a1"`, `array`, `record`, `slot map`) |
+| `// expect-free: label` | the interpreter must free the program's values in the order of these lines, one value each, as `maxon interp --frees` prints them (`string "a1"`, a string named by its text as `Strconv.quote` writes it, `array`, `record`, `slot map`) |
 | `// memory-limit: N` | the native run may use at most N megabytes; the runner does not enforce it yet |
 | `// deadline-ms: N` | the native run may last N milliseconds before the runner ends its process tree and fails the test, naming it with the deadline, the machine's processors and the worker count it hung under (default 10000, `testRunDeadlineMs`, the deadline every runner of programs gives: the corpus, its behaviours, the spec tests and a command case); for a test of that deadline, whose program never ends |
 | `// native-only` | do not run the program under the interpreter; for a program whose point is what the executable does with memory, which the interpreter runs far too slowly, one that does I/O the interpreter does not model (files, the environment, children, a debuggee), and one that checks a run-time abort of the executable that the interpreter reports as a violation (a second take of an emptied promise slot) |
@@ -984,11 +984,19 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   that the compiler itself looks for are constants in one place (`ast.libraryCoreModule`, `libraryMapModule`,
   `libraryRangeModule`, `libraryHelpersModule`), and `ast.libraryModuleNamed` finds each by its last name: the core holds the interfaces that a
   payload-free enum is a key by, the `map` the type that a map literal makes and the `range` those that a range value makes.
-  The library is converted from maxon's `stdlib/` by the converter but for the files that have graduated (below) and the files that are minimaxon's own (`Map.maxon`,
-  `Set.maxon`, `Stream.maxon`, `Console.maxon`, `Character.maxon`, `Parsable.maxon`,
-  `IntText.maxon`, `FloatText.maxon`, `BoolText.maxon`, `CharacterText.maxon`,
-  `InitableFromArrayLiteral.maxon`, `Option.maxon`, `Overload.maxon`, the log library `system/log` (see "The log library" in SUBSET.md) and `crypto/curves/P256.maxon`, P-256's own arithmetic of 64-bit words, where maxon's `NistCurves.maxon` has the generic field alone; see "Where it differs from Maxon" in DIFFERENCES.md), which no
-  conversion touches; maxon's `StringBuilder.maxon` is left out, since an interpolation builds a String here.
+  The library is converted from maxon's `stdlib/` by the converter but for the files that have graduated (below) and the files that are minimaxon's own, which
+  `stdlib/files.txt` has no line for and no conversion touches: `collections/` `List.maxon`, `Map.maxon`, `Set.maxon`, `SlotMap.maxon` and `Slots.maxon`; the core's
+  `Character.maxon`, `InitableFromArrayLiteral.maxon`, `Option.maxon`, `Reading.maxon` and `Timestamp.maxon`; `crypto/curves/P256.maxon`, P-256's own arithmetic of 64-bit words, where
+  maxon's `NistCurves.maxon` has the generic field alone (see "Where it differs from Maxon" in DIFFERENCES.md), and `SlotField.maxon`, with `crypto/sha2/Sha1.maxon` and
+  `crypto/x509error/X509VerifyError.maxon`; every file of `services/` and of `net/tlserror`; in `net`, `net/http`'s `acceptor`, `answer`, `chunked`, `conn`,
+  `exchange`, `HttpServer`, `httpTransport` and `requestHead`, `net/net`'s `managedSocket`, `resolver` and `tcpStreamReader`, `net/tls`'s `RootCertificates`, `TlsConnection`, `TlsPlatformTrust`,
+  `tlsStreamReader`, `tlsSuiteOrder` and `TlsSystemRoots`, and `net/urlsyntax`'s `urlSyntax`; in `system/`, `console/Console.maxon`, `debuggee/`'s `managedHandle` and `managedPages`,
+  `environment/ProcessEnvironment.maxon`, `file/`'s `fileStamp`, `fileStreamReader` and `managedFile`, every file of `filelock/`, `machinecpu/` and `machinepin/`,
+  `filepath/managedDirectory.maxon`, `process/`'s `InterruptAlarm`, `InterruptWatch`, `ProcessEntry`, `ProcessHandle`, `ProcessUse` and `Signal`, `sharedmemory/managedSegment.maxon`, every file of `stream/`, and `subprocess/`'s
+  `cappedRetention`, `childOutputReader`, `childPump`, `childRun`, `childUsage`, `stdinFeed`, `streamCapture` and `Wsl`, and the log library `system/log` (see "The log library" in SUBSET.md); in `text/`, `character/Character.maxon`,
+  `generalcategory/whitespace.maxon`, `hex/Hex.maxon`, `lineif/LineIf.maxon`, `strconv/Strconv.maxon` and the five files of `parsable/` (`Parsable.maxon`, `IntText.maxon`, `FloatText.maxon`, `BoolText.maxon` and
+  `CharacterText.maxon`). The conformance halves of the core that the conversion split off (`Array.maxon`, `FilePath.maxon` and `String.maxon`, below) and the two generated files, `core/BuiltinCoroutines_gen.maxon` and
+  `crypto/curves/CombTables.maxon`, are no file of this kind. Maxon's `StringBuilder.maxon` is left out, since an interpolation builds a String here.
   `stdlib/files.txt` lists the files converted so far, each with the library module it goes to (its directory under
   `stdlib/`, group included) and, where two files of one module would share a name, the name it takes (`StringHash.maxon`), and the word `graduated` last on the line of a file that has graduated; `stdlib/split.txt`
   is the record of the declarations of a converted file that went to another module than the file's, which the converter's `--split`
@@ -3240,6 +3248,12 @@ what a later pass such as reference counting or an optimization changes.
 | interface values | `box`, `framebox`, `callwitness`, `istype` (see "Interface values in the IR") |
 | ownership | `drop`, `dropslot`, `dropat`, `move`, `moveat`, `copy` (see "Drops") |
 | the runtime only | `loadraw.W`, `storeraw.W`, `globaladdr`, `import` (see "The runtime") |
+
+The printer writes the text of a `str`, the name of an `import` and the message of a call's `fails` between double quotes as
+Go's `strconv.Quote` writes a string (`Strconv.quote`): a `"` and a `\` get a backslash, a tab, a return, a bell and the other
+short controls are `\t`, `\r`, `\a`, `\b`, `\f`, `\n` and `\v`, any other control byte and DEL are `\xNN`, a code point that
+does not print (U+0080 to U+009F, a no-break space, U+200B, U+2028) is `\uNNNN`, and a byte that is no well-formed UTF-8 is `\xNN`, so one
+line of the IR is one string however its bytes run.
 
 Native code goes from the IR, in SSA form, to machine IR (see "The machine IR") by instruction selection, which the rules of
 `maxon-bin/backend/x64.rules` and the helpers of `maxon-bin/backend/isel.maxon` write; register allocation then spills where the
