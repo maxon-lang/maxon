@@ -384,7 +384,7 @@ export type Colourer
 	function retire(mutates self, v Count, k Count)
 		let r = try loc.get(v) otherwise panic("loc: index out of range")
 		self.vacate(r)
-		if not (try homeless.get(v) otherwise panic("homeless: index out of range")) and not maskHas(self.lentMask(), number: regNumOfCount(try reg.get(v) otherwise panic("reg: index out of range"))) 'home'
+		if not (try homeless.get(v) otherwise panic("homeless: index out of range")) and not maskHas(self.lentHomes(), number: regNumOfCount(try reg.get(v) otherwise panic("reg: index out of range"))) 'home'
 			homes = homes and not maskOfCount(try reg.get(v) otherwise panic("reg: index out of range"))
 		end 'home'
 		self.closeWindow(v, stop: table.successor(k))
@@ -625,7 +625,7 @@ export type Colourer
 	function takeDying(mutates self, fn MirFunction, v Count, k Count, operand Count) returns bool
 		let r = try loc.get(operand) otherwise panic("loc: index out of range")
 		let bit = maskOfCount(r)
-		if ((busy or (homes and not self.lentMask())) and bit) != 0 or (self.allowed(fn, v: v, k: k, avail: allocatable(arch, class: fn.classAt(v))) and bit) == 0 'kept'
+		if ((busy or (homes and not self.lentHomes())) and bit) != 0 or (self.allowed(fn, v: v, k: k, avail: allocatable(arch, class: fn.classAt(v))) and bit) == 0 'kept'
 			return false
 		end 'kept'
 		try reg.set(v, value: r) otherwise panic("reg: index out of range")
@@ -639,7 +639,7 @@ export type Colourer
 	function takeDyingAtRisk(mutates self, v Count, k Count, operand Count) returns bool
 		let r = try loc.get(operand) otherwise panic("loc: index out of range")
 		let bit = maskOfCount(r)
-		if not self.dyingAt(operand, k: k) or ((busy or (homes and not self.lentMask()) or (try physAfter.get(k) otherwise panic("physAfter: index out of range")) or (try written.get(k) otherwise panic("written: index out of range")) or self.bracketMask(v, k: k)) and bit) != 0 'kept'
+		if not self.dyingAt(operand, k: k) or ((busy or (homes and not self.lentHomes()) or (try physAfter.get(k) otherwise panic("physAfter: index out of range")) or (try written.get(k) otherwise panic("written: index out of range")) or self.bracketMask(v, k: k)) and bit) != 0 'kept'
 			return false
 		end 'kept'
 		try reg.set(v, value: r) otherwise panic("reg: index out of range")
@@ -654,15 +654,18 @@ export type Colourer
 		return avail and allocatable(arch, class: fn.classAt(v)) and not (try forbid.get(v) otherwise panic("forbid: index out of range")) and not self.bracketMask(v, k: k)
 	end 'allowed'
 
-	// lentMask is the registers the open brackets lend, which stay the homes of the values bracketed: a value that dies
-	// before the brackets close may be in one, as bracketMask says.
-	function lentMask() returns RegMask
+	// lentHomes is the registers the open brackets lend that are the homes of the values bracketed, which stay theirs: a
+	// value that dies before the brackets close may have one as its home too, as bracketMask says. A value bracketed in
+	// a window lends a register that is not its home, and one that keeps it as a home claims it as any other.
+	function lentHomes() returns RegMask
 		var mask = 0 as RegMask
 		for i in 0 upto openReg.count() 'open'
-			mask = mask or maskOfCount(openReg.get(i))
+			let w = try openValue.get(i) otherwise panic("openValue: index out of range")
+			let r = openReg.get(i)
+			if r == (try reg.get(w) otherwise panic("reg: index out of range")) and not (try homeless.get(w) otherwise panic("homeless: index out of range")) then mask = mask or maskOfCount(r)
 		end 'open'
 		return mask
-	end 'lentMask'
+	end 'lentHomes'
 
 	// bracketMask is the registers lent by the brackets open at k whose restore v is live at: v may not be in them.
 	function bracketMask(v Count, k Count) returns RegMask
@@ -679,7 +682,7 @@ export type Colourer
 	// home beside the values live into b: nothing can be moved there, and v starts in its home.
 	function colourAt(mutates self, mutates fn MirFunction, v Count, b Count, k Count, avail RegMask, reads RegMask, operand ir.Index, atEntry bool)
 		let want = self.allowed(fn, v: v, k: k, avail: avail)
-		var free = want and not busy and not (homes and not self.lentMask())
+		var free = want and not busy and not (homes and not self.lentHomes())
 		if free == 0 and want != 0 and not atEntry 'stuck'
 			free = self.repair(fn, v: v, b: b, k: k, want: want, reads: reads)
 		end 'stuck'
@@ -702,7 +705,7 @@ export type Colourer
 	function homeElsewhere(mutates self, fn MirFunction, v Count, b Count, k Count, avail RegMask, atEntry bool)
 		let class = fn.classAt(v)
 		let lent = self.bracketMask(v, k: k)
-		let unclaimed = allocatable(arch, class: class) and not (homes and not self.lentMask())
+		let unclaimed = allocatable(arch, class: class) and not (homes and not self.lentHomes())
 		var pick = unclaimed and not (try forbid.get(v) otherwise panic("forbid: index out of range")) and not lent
 		if pick == 0 then pick = unclaimed and not lent
 		if pick == 0 then pick = unclaimed
@@ -751,7 +754,7 @@ export type Colourer
 	// foreignHomes are the homes of live values that their owner is not in now: no other value may be given one.
 	function foreignHomes() returns RegMask
 		var foreign = 0 as RegMask
-		let lent = self.lentMask()
+		let lent = self.lentHomes()
 		for r in 0 upto firstVirtual as Count 'registers'
 			let bit = maskOfCount(r)
 			if (homes and bit) != 0 and (lent and bit) == 0 'home'
