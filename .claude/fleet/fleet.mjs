@@ -1115,6 +1115,8 @@ function heartbeatRows(fleet) {
 
 function liveness(row) {
   const age = ageMinutes(row.at);
+  // A paused session has stopped on the budget's word and sends no heartbeat until RESUME.
+  if (row.state === STATE.paused) return LIVENESS.waiting;
   if (row.task != null && age >= SILENT_HEARTBEAT_MINUTES) return LIVENESS.silent;
   if (row.state !== STATE.working) return LIVENESS.waiting;
   return age < LIVE_HEARTBEAT_MINUTES ? LIVENESS.live : LIVENESS.stale;
