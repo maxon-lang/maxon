@@ -1519,7 +1519,8 @@ let downProgram = "typealias Depth = int(0 to 10)\n\nfunction down(name String, 
 // is inside it.
 let setupBytesBeforeFrame = 1 as Count
 
-// downSessions hold a breakpoint on a function to every parameter readable where it stops, at each depth, and a breakpoint
+// downSessions hold a breakpoint on a function to every parameter readable where it stops, at each depth, `frame` to its
+// outer frames (a motion clearing the selection, a register local unavailable there, a number past the last refused), and a breakpoint
 // at an address inside an instruction to its refusal, naming the instruction's start, after which the program runs as it
 // would.
 function downSessions(suite Suite, root String) throws sys.Failure
@@ -1529,9 +1530,11 @@ function downSessions(suite Suite, root String) throws sys.Failure
 	stops.push(stopIn("run", owner: "down"))
 	stops.push(SessionStep.make("locals", event: startsLine(["\{\"event\":\"locals\",\"function\":\"export::down\",\"locals\":[\{\"name\":\"name\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"{quoted("ann", length: 3)}\"\}", "\{\"name\":\"n\",", "\"display\":\"1\"\}]\}"])))
 	stops.push(SessionStep.make("print name", event: value("name", typeName: "String", kind: "String", display: quoted("ann", length: 3))))
-	stops.push(SessionStep.make("print n", event: value("n", typeName: "", kind: "IntRanged", display: "1")))
+	pushDepthAndCaller(stops, depth: "1", caller: "main", line: 9)
 	stops.push(stopIn("continue", owner: "down"))
-	stops.push(SessionStep.make("print n", event: value("n", typeName: "", kind: "IntRanged", display: "0")))
+	pushDepthAndCaller(stops, depth: "0", caller: "down", line: 5)
+	stops.push(SessionStep.make("locals", event: Expect.lineStarts("\{\"event\":\"locals\",\"function\":\"export::down\",\"locals\":[\{\"name\":\"name\",\"type\":\"String\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"in-register\"\}")))
+	stops.push(refusedWith("frame 4", message: "'frame 4' is refused: the backtrace has 4 frames, numbered from 0"))
 	stops.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	try batchEvents(suite, session: exe, steps: stops)
 	let start = try startIn(suite, exe: exe, name: "export::down")
@@ -1549,6 +1552,12 @@ function downSessions(suite Suite, root String) throws sys.Failure
 	let expected = outputEvent("ann")
 	if said.count() != 2 or said.get(0) != expected or said.get(1) != expected then throw Difference.make("the output events of the program run after a refused breakpoint inside an instruction", expected: "{expected} / {expected}", actual: shownLines(said)).failure(out.standardOutput)
 end 'downSessions'
+
+// pushDepthAndCaller pushes, at a stop in down, its `n` and the `frame 1` of its caller, which calls at line.
+function pushDepthAndCaller(mutates stops SessionSteps, depth String, caller String, line Count)
+	stops.push(SessionStep.make("print n", event: value("n", typeName: "", kind: "IntRanged", display: depth)))
+	stops.push(frameSelected(1, owner: caller, file: "down.maxon", line: line))
+end 'pushDepthAndCaller'
 
 // leafProgram's mix is a leaf with no frame that keeps more values than the registers a call may overwrite, so its prologue
 // pushes registers, the first with one byte; what the command line says decides its arguments, so it is not copied into main.
@@ -1708,6 +1717,10 @@ function pausedInSpin() returns SessionStep
 	return SessionStep.make("pause", event: Expect.lineStarts(stopped("pause", owner: "spin")))
 end 'pausedInSpin'
 
+function frameSelected(number Count, owner String, file String, line Count) returns SessionStep
+	return SessionStep.make("frame {number}", event: Expect.lineStarts("\{\"event\":\"frame\",\"frame\":{number},\"function\":\"export::{owner}\",\"file\":\"{file}\",\"line\":{line},"))
+end 'frameSelected'
+
 function refusedWith(command String, message String) returns SessionStep
 	return SessionStep.make(command, event: wholeLine(["\{\"event\":\"error\",\"message\":\"{message}\"\}"]))
 end 'refusedWith'
@@ -1778,12 +1791,17 @@ let preemptedFile = "preempted.maxon"
 
 let maxProcsVariable = "MAXON_MAX_PROCS"
 
+// workerFrame is the worker's own frame in its green thread's backtrace: past the runtime's frames of its sleep and the copy
+// of the library's sleep inlined into it.
+let workerFrame = 8 as Count
+
 // threadSessions hold `threads` and the `gt` commands, with one processor so the green threads' ids and statuses are the
 // program's own: the workers program lists main running and both workers waiting; a worker's backtrace walks from its switch
-// record to its sleep; a selection reads the worker's frame, its register local unavailable, refuses a step by naming `gt` and
-// is cleared; a hold of a waiting worker keeps its line from the output until it is let go, a second hold answers held, and a
-// running thread, a thread not held and an unknown id are refused; a detach lifts every hold, so the program ends. The
-// preempted spinner's backtrace walks through rt.asyncPreempt into its loop, and a program with no green thread lists none.
+// record to its sleep; a selection's `frame` selects the worker's own frame, whose register local is unavailable, and the
+// selection refuses a step by naming `gt` and is cleared; a hold of a waiting worker keeps its line from the output until it
+// is let go, a second hold answers held, and a running thread, a thread not held and an unknown id are refused; a detach
+// lifts every hold, so the program ends. The preempted spinner's backtrace walks through rt.asyncPreempt into its loop, and a
+// program with no green thread lists none.
 function threadSessions(suite Suite, root String) throws sys.Failure
 	var one = suite.clone()
 	one.env.upsert(maxProcsVariable.clone(), value: "1")
@@ -1796,6 +1814,7 @@ function threadSessions(suite Suite, root String) throws sys.Failure
 	listed.push(SessionStep.make("threads", event: wholeLine(["\{\"event\":\"threads\",\"scheduler\":true,\"os\":[", "\"green\":1,\"stopped\":true,\"function\":\"export::main\",\"file\":\"{workersFile}\",\"line\":{mainPrint}\}", "\"green\":[\{\"id\":1,\"status\":\"running\",\"held\":false,\"os\":", "\{\"id\":2,\"status\":\"waiting\",\"held\":false,", "\{\"id\":3,\"status\":\"waiting\",\"held\":false,", "],\"truncated\":false\}"])))
 	listed.push(SessionStep.make("gt-backtrace 2", event: walked2.clone()))
 	listed.push(SessionStep.make("gt 2", event: wholeLine(["\{\"event\":\"gt\",\"result\":\"selected\",\"id\":2\}"])))
+	listed.push(frameSelected(workerFrame, owner: "work", file: workersFile, line: lineOf(workersProgram, marker: "sleep(300)")))
 	listed.push(SessionStep.make("locals", event: wholeLine(["\{\"event\":\"locals\",\"function\":\"export::work\",\"locals\":[\{\"name\":\"n\",\"type\":\"Count\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"in-register\"\}", "]\}"])))
 	listed.push(SessionStep.make("backtrace", event: walked2.clone()))
 	listed.push(refusedWith("next", message: "'next' is refused while green thread 2 is selected: `gt` with no id clears the selection"))

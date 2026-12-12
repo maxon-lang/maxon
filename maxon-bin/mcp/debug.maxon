@@ -110,10 +110,11 @@ function debugPlanOf(which DebugTool, doc JsonDoc, given JsonNodeId) returns Cal
 		resume gives commandPlan(debugger.DebugCommand.resume, deadlineMs: deadlineMs)
 		step gives stepPlanOf(doc, given: given, deadlineMs: deadlineMs)
 		backtrace gives commandPlan(debugger.DebugCommand.backtrace, deadlineMs: deadlineMs)
+		frame gives numberedPlanOf(debugger.CommandName.frame, doc: doc, given: given, argument: NumberArgument, deadlineMs: deadlineMs)
 		locals gives commandPlan(debugger.DebugCommand.locals, deadlineMs: deadlineMs)
 		eval gives commandPlan(debugger.DebugCommand.printPath(textOf(doc, given: given, name: ExpressionArgument)), deadlineMs: deadlineMs)
 		pause gives commandPlan(debugger.DebugCommand.pause, deadlineMs: deadlineMs)
-		trace gives tracePlanOf(doc, given: given, deadlineMs: deadlineMs)
+		trace gives numberedPlanOf(debugger.CommandName.trace, doc: doc, given: given, argument: LinesArgument, deadlineMs: deadlineMs)
 		threads gives commandPlan(debugger.DebugCommand.threads, deadlineMs: deadlineMs)
 		green gives greenPlanOf(doc, given: given, deadlineMs: deadlineMs)
 		stop gives CallPlan.debug(DebugAsk.stop, deadlineMs: deadlineMs)
@@ -131,14 +132,15 @@ function breakPlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) retur
 	end 'condition'
 end 'breakPlanOf'
 
-// tracePlanOf is a debug_trace: `trace` of its count of lines, or of the debugger's default where it names none.
-function tracePlanOf(doc JsonDoc, given JsonNodeId, deadlineMs DurationMs) returns CallPlan
-	let count = "{trunc(numberOf(doc, given: given, name: LinesArgument)) as JsonInt}" if doc.hasChild(given, key: LinesArgument) else ""
-	return match consumes debugger.commandOf(debugger.CommandName.trace, argument: count) 'command'
+// numberedPlanOf is a call of a command whose one argument is a number: the command of the number an argument gives, or of none
+// where the call gives none (`trace`'s default count), which the tool's schema has held to what the command takes.
+function numberedPlanOf(name debugger.CommandName, doc JsonDoc, given JsonNodeId, argument String, deadlineMs DurationMs) returns CallPlan
+	let number = "{trunc(numberOf(doc, given: given, name: argument)) as JsonInt}" if doc.hasChild(given, key: argument) else ""
+	return match consumes debugger.commandOf(name, argument: number) 'command'
 		some(command) gives commandPlan(command, deadlineMs: deadlineMs)
-		none gives panic("debug_trace: a count of lines its schema allows was refused")
+		none gives panic("'{debugger.spelling(name)}': a number its tool's schema allows was refused")
 	end 'command'
-end 'tracePlanOf'
+end 'numberedPlanOf'
 
 // commandPlan is a call that sends the client's session a command's line, or the refusal of a command no line carries.
 function commandPlan(command debugger.DebugCommand, deadlineMs DurationMs) returns CallPlan

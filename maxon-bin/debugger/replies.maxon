@@ -200,6 +200,8 @@ export union DebugReply
 	stopped(stop StopReport)
 	// walked is a backtrace: of a green thread where green names one, and why it has no frames where reason is not empty.
 	walked(frames FrameList, green Option with Count, reason String)
+	// frameSelected is the logical frame `frame` selected.
+	frameSelected(frame Frame)
 	threads(view ThreadsView)
 	greenThread(answer GreenAnswer)
 	locals(functionName String, values ValueTree)
@@ -221,6 +223,7 @@ export function eventLine(reply DebugReply, sources SourceFiles) returns String
 		breakpoint(answer) gives breakpointObject(answer, sources: sources)
 		stopped(stop) gives stopObject(stop, sources: sources)
 		walked(frames, green, reason) gives "\{\"event\":\"backtrace\"{optionalCount("green", value: green)},{listOrAbsence("frames", list: frameArray(frames, sources: sources), present: frames.count() > 0, reason: noBacktraceReason if reason == "" else reason.clone())}\}"
+		frameSelected(frame) gives "\{\"event\":\"frame\",{frameFields(frame, sources: sources)}\}"
 		threads(view) gives threadsObject(view, sources: sources)
 		greenThread(answer) gives greenObject(answer)
 		locals(functionName, values) gives "\{\"event\":\"locals\"{functionField(functionName)},\"locals\":{valueArray(values, indices: values.roots)}\}"
@@ -352,11 +355,12 @@ function listOrAbsence(key String, list String, present bool, reason String) ret
 	return "\"{key}\":null,\"{key}Unavailable\":{Json.quote(reason)}"
 end 'listOrAbsence'
 
-function frameObject(f Frame, sources SourceFiles) returns String
-	var text = "\{\"frame\":{f.number},\"function\":{Json.quote(f.functionName)},\"file\":{Json.quote(sources.label(f.file))},\"line\":{f.line},\"col\":{f.column},\"offset\":{Json.quote(hexWord(f.offset))}"
+// frameFields are a frame's members, which a backtrace's frame and the event of `frame` both hold.
+function frameFields(f Frame, sources SourceFiles) returns String
+	var text = "\"frame\":{f.number},\"function\":{Json.quote(f.functionName)},\"file\":{Json.quote(sources.label(f.file))},\"line\":{f.line},\"col\":{f.column},\"offset\":{Json.quote(hexWord(f.offset))}"
 	if f.inlined then text = "{text},\"inlined\":true"
-	return "{text}\}"
-end 'frameObject'
+	return text
+end 'frameFields'
 
 function sourceObject(line SourceLine) returns String
 	return "\{\"line\":{line.line},\"text\":{Json.quote(line.text)},\"current\":{line.current}\}"
@@ -365,7 +369,7 @@ end 'sourceObject'
 function frameArray(frames FrameList, sources SourceFiles) returns String
 	var items = StringArray.create(0)
 	for i in 0 upto frames.count() 'frames'
-		items.push(frameObject(frames.get(i), sources: sources))
+		items.push("\{{frameFields(frames.get(i), sources: sources)}\}")
 	end 'frames'
 	return jsonArray(items)
 end 'frameArray'

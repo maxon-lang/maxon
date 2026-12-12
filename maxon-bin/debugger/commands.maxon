@@ -13,6 +13,7 @@ export enum CommandName
 	finish
 	runUntil
 	backtrace
+	frame
 	printPath
 	locals
 	threads
@@ -39,6 +40,7 @@ export function spelling(name CommandName) returns String
 		finish gives "finish"
 		runUntil gives "until"
 		backtrace gives "backtrace"
+		frame gives "frame"
 		printPath gives "print"
 		locals gives "locals"
 		threads gives "threads"
@@ -77,13 +79,14 @@ export function aliases(name CommandName) returns StringArray
 		greenResume or
 		pause or
 		detach or
+		frame or
 		trace gives StringArray.create(0)
 	end 'name'
 end 'aliases'
 
 // ArgumentShape is what a command line may write after a command's word: nothing, a target (which until may leave out), a
 // target and then a condition after `if`, a path of fields, a count of lines that may be left out, a green thread's id that
-// may be left out, or one that may not.
+// may be left out, one that may not, or a frame's number.
 enum ArgumentShape
 	nothing
 	target
@@ -92,6 +95,7 @@ enum ArgumentShape
 	lineCount
 	optionalThread
 	thread
+	frameNumber
 end 'ArgumentShape'
 
 function argumentShape(name CommandName) returns ArgumentShape
@@ -105,6 +109,7 @@ function argumentShape(name CommandName) returns ArgumentShape
 		greenSelect gives ArgumentShape.optionalThread
 		greenPark or
 		greenResume gives ArgumentShape.thread
+		frame gives ArgumentShape.frameNumber
 		run or
 		resume or
 		stepInto or
@@ -129,7 +134,8 @@ export function completesFunctionName(name CommandName) returns bool
 		path or
 		lineCount or
 		optionalThread or
-		thread gives false
+		thread or
+		frameNumber gives false
 	end 'shape'
 end 'completesFunctionName'
 
@@ -143,6 +149,7 @@ function shapeText(shape ArgumentShape) returns String
 		lineCount gives "no argument, or a count of lines from 1 to {traceLinesKept}"
 		optionalThread gives "no argument, or a green thread's id"
 		thread gives "a green thread's id"
+		frameNumber gives "a frame's number, as `backtrace` numbers it"
 	end 'shape'
 end 'shapeText'
 
@@ -172,6 +179,7 @@ function requirement(name CommandName) returns Requirement
 		finish or
 		runUntil or
 		backtrace or
+		frame or
 		printPath or
 		locals or
 		threads or
@@ -215,6 +223,8 @@ export union DebugCommand
 	// runUntil's target is empty for gdb's until: run on to a later line of the stopped frame.
 	runUntil(target String)
 	backtrace
+	// frame selects the logical frame of a number, as backtrace numbers them, for print and locals.
+	frame(number Count)
 	printPath(path String)
 	locals
 	threads
@@ -241,6 +251,7 @@ export union DebugCommand
 			finish gives CommandName.finish
 			runUntil gives CommandName.runUntil
 			backtrace gives CommandName.backtrace
+			frame gives CommandName.frame
 			printPath gives CommandName.printPath
 			locals gives CommandName.locals
 			threads gives CommandName.threads
@@ -264,6 +275,7 @@ export union DebugCommand
 			runUntil(target) gives target.clone()
 			printPath(path) gives path.clone()
 			trace(lines) gives "{lines}"
+			frame(number) gives "{number}"
 			greenBacktrace(id) gives idText(id)
 			greenSelect(id) gives idText(id)
 			greenPark(id) gives "{id}"
@@ -315,8 +327,8 @@ end 'spelledTarget'
 export function commandOf(name CommandName, argument String) returns Option with DebugCommand
 	let shape = argumentShape(name)
 	if shape == ArgumentShape.nothing and argument != "" then return Option.none
-	let takesThread = shape == ArgumentShape.thread or shape == ArgumentShape.optionalThread
-	if takesThread and (argument != "" or shape == ArgumentShape.thread) and not parseNumber(argument).isSome() then return Option.none
+	let takesNumber = shape == ArgumentShape.thread or shape == ArgumentShape.optionalThread or shape == ArgumentShape.frameNumber
+	if takesNumber and (argument != "" or shape != ArgumentShape.optionalThread) and not parseNumber(argument).isSome() then return Option.none
 	return match name 'name'
 		breakAt gives breakCommand(argument)
 		clearAt gives Option.some(DebugCommand.clearAt(argument.clone(), owner: BreakOwner.console))
@@ -327,6 +339,7 @@ export function commandOf(name CommandName, argument String) returns Option with
 		finish gives Option.some(DebugCommand.finish)
 		runUntil gives Option.some(DebugCommand.runUntil(argument.clone()))
 		backtrace gives Option.some(DebugCommand.backtrace)
+		frame gives Option.some(DebugCommand.frame(parseNumber(argument).unwrap()))
 		printPath gives Option.some(DebugCommand.printPath(argument.clone()))
 		locals gives Option.some(DebugCommand.locals)
 		threads gives Option.some(DebugCommand.threads)
@@ -428,6 +441,7 @@ export function commandLineRefusal(command DebugCommand) returns Option with Str
 		greenSelect or
 		greenPark or
 		greenResume or
+		frame or
 		pause or
 		detach or
 		trace or
@@ -454,6 +468,7 @@ function argumentNoun(shape ArgumentShape) returns String
 		lineCount gives "count of lines"
 		optionalThread or
 		thread gives "thread id"
+		frameNumber gives "frame number"
 		nothing gives panic("debugger: a command that takes no argument has none to name")
 	end 'shape'
 end 'argumentNoun'
@@ -497,17 +512,19 @@ let colonByte = 58 as Byte
 // finishRounds is how many stops a program that is let finish may still make, maxon's DetachRoundCap.
 let finishRounds = 64 as Count
 
-// DebugSession is a session's engine, whether the reader has quit, and the green thread `gt` selected, none for none.
+// DebugSession is a session's engine, whether the reader has quit, the green thread `gt` selected and the logical frame `frame`
+// selected, none for none.
 export type DebugSession uses H where H implements DebugHost
 	export var engine as DebugEngine with H
 	export var over as bool
 	var selected as Option with Count
+	var frameAt as Option with Count
 	// motionAsked is whether the last command began a motion or asked the pending one to pause: what a front end that answers
 	// a command once the program stops waits on.
 	export var motionAsked as bool
 
 	export static function make(consumes engine DebugEngine with H) returns Self
-		return Self{engine: engine, over: false, selected: Option.none, motionAsked: false}
+		return Self{engine: engine, over: false, selected: Option.none, frameAt: Option.none, motionAsked: false}
 	end 'make'
 
 	// takeOutput is the lines the program wrote since the last take, the one way out of the host's output queue.
@@ -549,6 +566,7 @@ export type DebugSession uses H where H implements DebugHost
 			finish or
 			runUntil then replies = self.begun(self.moved(command))
 			backtrace then replies.push(self.backtrace())
+			frame(number) then replies.push(self.selectFrame(number))
 			printPath(path) then replies.push(self.printPath(path))
 			locals then replies.push(self.locals())
 			threads then replies.push(self.threads())
@@ -577,20 +595,27 @@ export type DebugSession uses H where H implements DebugHost
 		end 'state'
 	end 'refusal'
 
-	// advance is the front ends' one wait on the program: the pending motion's, for at most boundMs. A settlement ends the
-	// selection, as the selected green thread may have run, or be gone.
+	// advance is the front ends' one wait on the program: the pending motion's, for at most boundMs. A settlement ends both
+	// selections, as the selected green thread may have run, or be gone, and every frame may have moved.
 	export function advance(mutates self, boundMs Count) returns Progress
 		let progress = engine.advance(boundMs)
 		match progress 'progress'
-			settled then selected = Option.none
+			settled then self.unselect()
 			running then break
 		end 'progress'
 		return progress
 	end 'advance'
 
-	// begun is the answer of a command that begins a motion or asks a pause of one: none where it did, its refusal where not.
+	function unselect(mutates self)
+		selected = Option.none
+		frameAt = Option.none
+	end 'unselect'
+
+	// begun is the answer of a command that begins a motion or asks a pause of one: none where it did, its refusal where not. A
+	// motion ends the frame selection, as every frame may move.
 	function begun(mutates self, consumes refused Option with DebugReply) returns DebugReplies
 		motionAsked = not refused.isSome()
+		if motionAsked then frameAt = Option.none
 		return match consumes refused 'refused'
 			some(reply) gives [reply]
 			none gives DebugReplies.create(0)
@@ -633,6 +658,7 @@ export type DebugSession uses H where H implements DebugHost
 			greenSelect or
 			greenPark or
 			greenResume or
+			frame or
 			pause or
 			detach or
 			trace or
@@ -658,21 +684,36 @@ export type DebugSession uses H where H implements DebugHost
 		end 'answer'
 	end 'traced'
 
-	// focus is where print and locals read values: the selected green thread's innermost frame in the program's own code, or
-	// the stopped thread's top frame, read with its registers; none where that is in no function.
+	// focusWalk is the walk `frame` numbers and print and locals read in: the selected green thread's, or else the stopped
+	// thread's, as backtrace walks.
+	function focusWalk() returns FocusWalk
+		if selected.isSome() then return greenWalk(engine, id: selected.clone().unwrap())
+		return stoppedWalk(engine)
+	end 'focusWalk'
+
+	// focus is where print and locals read values: the frame `frame` selected, or else the walk's own; none where that is in no
+	// function.
 	function focus() returns Option with FrameFocus
-		if selected.isSome() then return greenFocus(engine, id: selected.clone().unwrap())
-		let offset = minus(engine.programCounter(engine.thread), by: engine.textBase)
-		let f = engine.reader.functionAt(offset)
-		if not f.isSome() then return Option.none
-		return Option.some(FrameFocus.make(f.unwrap(), offset: offset, reading: readingOf(engine.context())))
+		let walk = self.focusWalk()
+		let number = frameAt.clone() if frameAt.isSome() else walk.unselected.clone()
+		if not number.isSome() then return Option.none
+		return frameFocus(engine, walk: walk, number: number.unwrap())
 	end 'focus'
+
+	// selectFrame selects the logical frame of a number for print and locals, refused past the walk's last.
+	function selectFrame(mutates self, number Count) returns DebugReply
+		let walk = self.focusWalk()
+		let frames = logicalWalk(engine.reader, textBase: engine.textBase, physical: walk.physical)
+		if number >= frames.count() then return DebugReply.failed("'{spelling(CommandName.frame)} {number}' is refused: the backtrace has {frames.count()} frames, numbered from 0")
+		frameAt = Option.some(number)
+		return DebugReply.frameSelected(frames.get(number).frame.clone())
+	end 'selectFrame'
 
 	function locals() returns DebugReply
 		let found = self.focus()
 		if not found.isSome() then return DebugReply.locals("", values: ValueTree.new())
 		let at = found.unwrap()
-		return DebugReply.locals(engine.reader.nameOf(engine.reader.funcs, i: at.func), values: renderLocals(engine.host, reader: engine.reader, f: at.func, offset: at.offset, reading: at.reading))
+		return DebugReply.locals(at.functionName.clone(), values: renderLocals(engine.host, reader: engine.reader, scope: at.scope, reading: at.reading))
 	end 'locals'
 
 	function printPath(path String) returns DebugReply
@@ -681,15 +722,15 @@ export type DebugSession uses H where H implements DebugHost
 			return DebugReply.failed("'print' needs the name of a local, or a path of fields from one")
 		end 'nothing'
 		let at = found.unwrap()
-		return match consumes renderPath(engine.host, reader: engine.reader, f: at.func, offset: at.offset, reading: at.reading, path: path) 'rendered'
+		return match consumes renderPath(engine.host, reader: engine.reader, scope: at.scope, reading: at.reading, path: path) 'rendered'
 			some(tree) gives DebugReply.value(tree)
 			none gives DebugReply.failed("no local or field named '{path}' at this stop")
 		end 'rendered'
 	end 'printPath'
 
-	// detached lets the program go, ending the selection, as the program's green threads are no longer the session's.
+	// detached lets the program go, ending the selections, as the program's green threads are no longer the session's.
 	function detached(mutates self) returns DebugReply
-		selected = Option.none
+		self.unselect()
 		return engine.detach()
 	end 'detached'
 
@@ -713,8 +754,10 @@ export type DebugSession uses H where H implements DebugHost
 		return walkGreen(engine, id: named.unwrap())
 	end 'greenBacktrace'
 
-	// select selects the green thread an id names, or clears the selection where the command names none.
+	// select selects the green thread an id names, or clears the selection where the command names none. Either ends the frame
+	// selection, which numbered another walk.
 	function select(mutates self, id Option with Count) returns DebugReply
+		frameAt = Option.none
 		if not id.isSome() 'clear'
 			selected = Option.none
 			return DebugReply.greenThread(clearedSelection())

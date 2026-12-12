@@ -14,8 +14,8 @@ let notLiveHereReason = "not-live-here"
 
 let readFailedReason = "read-failed"
 
-// inRegisterReason is why a register local of a frame whose registers no OS thread holds has no value: a parked green thread's
-// frame, whose registers were saved where the sidecar does not say.
+// inRegisterReason is why a register local of a frame whose registers no OS thread holds has no value: a frame below the top of
+// its walk, or a parked green thread's, whose registers were saved where the sidecar does not say.
 let inRegisterReason = "in-register"
 
 let layoutNotDescribedReason = "layout-not-described"
@@ -131,35 +131,56 @@ export function readingOf(consumes context Option with ByteArray) returns Readin
 	return Reading.make(registers, fp: fp)
 end 'readingOf'
 
-// renderLocals is the locals of the function at the stop that hold a value at its offset, each name once, in the order the
-// sidecar lists them.
-export function renderLocals(host M, reader mxdbg.MxdbgReader, f Count, offset Count, reading Reading) uses M returns ValueTree where M implements ProgramMemory
+// LocalScope is the locals a frame reads: those of its physical function, at its offset, that the body of its inline site
+// declares, the function's own body for none.
+export type LocalScope
+	export var func as Count
+	export var offset as Count
+	export var site as Option with Count
+
+	export static function make(func Count, offset Count, consumes site Option with Count) returns LocalScope
+		return LocalScope{func: func, offset: offset, site: site}
+	end 'make'
+
+	// declares is whether the scope's body declares the local of record k.
+	function declares(reader mxdbg.MxdbgReader, k Count) returns bool
+		let declared = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalSite)
+		return match site 'site'
+			some(s) gives declared != mxdbg.MxdbgNoInlineSite and declared as Count == s
+			none gives declared == mxdbg.MxdbgNoInlineSite
+		end 'site'
+	end 'declares'
+end 'LocalScope'
+
+// renderLocals is the locals of a scope that hold a value at its offset, each name once, in the order the sidecar lists them.
+export function renderLocals(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading) uses M returns ValueTree where M implements ProgramMemory
 	var tree = ValueTree.new()
 	var names = StringArray.create(0)
-	let held = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
+	let held = reader.windowOf(reader.funcs, i: scope.func, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
 	for k in held.first upto held.stop 'locals'
+		if not scope.declares(reader, k: k) then continue 'locals'
 		let localName = reader.nameOf(reader.locals, i: k)
 		if not names.contains(localName) then names.push(localName.clone())
 	end 'locals'
 	for i in 0 upto names.count() 'names'
-		let index = renderLocal(tree, host: host, reader: reader, f: f, offset: offset, reading: reading, name: names.get(i))
+		let index = renderLocal(tree, host: host, reader: reader, scope: scope, reading: reading, name: names.get(i))
 		tree.roots.push(index)
 	end 'names'
 	return tree
 end 'renderLocals'
 
-// hasLocal is whether the function at the stop has a local of the name.
-export function hasLocal(reader mxdbg.MxdbgReader, f Count, name String) returns bool
-	let held = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
+// hasLocal is whether a scope declares a local of the name.
+export function hasLocal(reader mxdbg.MxdbgReader, scope LocalScope, name String) returns bool
+	let held = reader.windowOf(reader.funcs, i: scope.func, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
 	for k in held.first upto held.stop 'locals'
-		if reader.nameOf(reader.locals, i: k) == name then return true
+		if scope.declares(reader, k: k) and reader.nameOf(reader.locals, i: k) == name then return true
 	end 'locals'
 	return false
 end 'hasLocal'
 
 // renderLocal is one local of a name, where localPlace finds it.
-export function renderLocal(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, f Count, offset Count, reading Reading, name String) uses M returns Count where M implements ProgramMemory
-	return match consumes localPlace(host, reader: reader, f: f, offset: offset, reading: reading, name: name) 'local'
+export function renderLocal(mutates tree ValueTree, host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, name String) uses M returns Count where M implements ProgramMemory
+	return match consumes localPlace(host, reader: reader, scope: scope, reading: reading, name: name) 'local'
 		placed(typeId, place) gives renderPlace(tree, host: host, reader: reader, name: name, typeId: typeId, place: place)
 		missing(typeName, reason) gives missing(tree, name: name, typeName: typeName, kind: "", reason: reason)
 	end 'local'
@@ -186,17 +207,17 @@ type LocalRecords
 	end 'none'
 end 'LocalRecords'
 
-function localRecords(reader mxdbg.MxdbgReader, f Count, offset Count, name String) returns LocalRecords
-	let window = reader.windowOf(reader.funcs, i: f, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
+function localRecords(reader mxdbg.MxdbgReader, scope LocalScope, name String) returns LocalRecords
+	let window = reader.windowOf(reader.funcs, i: scope.func, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
 	var records = LocalRecords.none()
 	for k in window.first upto window.stop 'locals'
-		if reader.nameOf(reader.locals, i: k) != name then continue 'locals'
+		if reader.nameOf(reader.locals, i: k) != name or not scope.declares(reader, k: k) then continue 'locals'
 		if not records.held.isSome() then records.typeId = reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalTypeId) as Count
 		if reader.localKind(k) == mxdbg.MxdbgLocKind.optimizedOut 'gone'
 			records.optimizedOut = true
 			continue 'locals'
 		end 'gone'
-		if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeStart) as Count <= offset and offset < reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeEnd) as Count 'live'
+		if reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeStart) as Count <= scope.offset and scope.offset < reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalScopeEnd) as Count 'live'
 			if (reader.word(reader.locals, i: k, field: mxdbg.MxdbgLocalFlags) and mxdbg.MxdbgLocalFlagSecondWord) != 0 'second'
 				records.second = Option.some(k)
 			end 'second' else 'first'
@@ -216,8 +237,8 @@ end 'LocalPlace'
 
 // localPlace is where a local of a name is at the offset: its record's word, a String's two words, the place a parameter
 // taken by `mutates` or `sets` holds the address of, or a folded aggregate's box.
-function localPlace(host M, reader mxdbg.MxdbgReader, f Count, offset Count, reading Reading, name String) uses M returns LocalPlace where M implements ProgramMemory
-	let records = localRecords(reader, f: f, offset: offset, name: name)
+function localPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, name String) uses M returns LocalPlace where M implements ProgramMemory
+	let records = localRecords(reader, scope: scope, name: name)
 	let typeId = records.typeId
 	let typeName = reader.nameOf(reader.types, i: typeId)
 	if not records.held.isSome() 'missing'
@@ -748,20 +769,20 @@ end 'floatText'
 // renderPath renders a local and then the value each dotted name after it names, maxon's `print` of a path: a field of a
 // record, the payload of the case a union holds, by the case's name, or an element of an array, `[N]`, among those it shows.
 // A path that names nothing, or a step that cannot be taken at this stop, is none.
-export function renderPath(host M, reader mxdbg.MxdbgReader, f Count, offset Count, reading Reading, path String) uses M returns Option with ValueTree where M implements ProgramMemory
-	return match consumes resolvePath(reader, f: f, offset: offset, path: path) 'path'
-		resolved(found) gives renderResolved(host, reader: reader, f: f, offset: offset, reading: reading, spelled: path, path: found)
+export function renderPath(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, path String) uses M returns Option with ValueTree where M implements ProgramMemory
+	return match consumes resolvePath(reader, scope: scope, path: path) 'path'
+		resolved(found) gives renderResolved(host, reader: reader, scope: scope, reading: reading, spelled: path, path: found)
 		unresolved(_) gives Option.none
 	end 'path'
 end 'renderPath'
 
-function renderResolved(host M, reader mxdbg.MxdbgReader, f Count, offset Count, reading Reading, spelled String, path ResolvedPath) uses M returns Option with ValueTree where M implements ProgramMemory
+function renderResolved(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, spelled String, path ResolvedPath) uses M returns Option with ValueTree where M implements ProgramMemory
 	var tree = ValueTree.new()
 	var root as Count
 	if path.steps.count() == 0 'local'
-		root = renderLocal(tree, host: host, reader: reader, f: f, offset: offset, reading: reading, name: spelled)
+		root = renderLocal(tree, host: host, reader: reader, scope: scope, reading: reading, name: spelled)
 	end 'local' else 'steps'
-		let place = pathPlace(host, reader: reader, f: f, offset: offset, reading: reading, path: path)
+		let place = pathPlace(host, reader: reader, scope: scope, reading: reading, path: path)
 		if not place.isSome() then return Option.none
 		root = renderPlace(tree, host: host, reader: reader, name: spelled, typeId: path.leaf, place: place.unwrap())
 	end 'steps'
@@ -808,13 +829,13 @@ export union PathResolution
 	unresolved(part Count)
 end 'PathResolution'
 
-// resolvePath resolves a dotted path in the function f at the offset by the sidecar's types alone: its first part must name
-// a local of f, and each part after it a step from the type before it (stepOf).
-export function resolvePath(reader mxdbg.MxdbgReader, f Count, offset Count, path String) returns PathResolution
+// resolvePath resolves a dotted path in a scope by the sidecar's types alone: its first part must name
+// a local the scope declares, and each part after it a step from the type before it (stepOf).
+export function resolvePath(reader mxdbg.MxdbgReader, scope LocalScope, path String) returns PathResolution
 	let parts = splitDots(path)
 	let local = try parts.get(0) otherwise panic("debugger: a path splits into no part")
-	if not hasLocal(reader, f: f, name: local) then return PathResolution.unresolved(0)
-	let localType = localRecords(reader, f: f, offset: offset, name: local).typeId
+	if not hasLocal(reader, scope: scope, name: local) then return PathResolution.unresolved(0)
+	let localType = localRecords(reader, scope: scope, name: local).typeId
 	var typeId = localType
 	var steps = Array.create(0) as Array with PathStep
 	for i in 1 upto parts.count() 'parts'
@@ -874,9 +895,9 @@ end 'elementStep'
 
 // pathPlace is the place of the value a resolved path ends at in the stopped frame, none where its local has none there or a
 // step cannot be taken: a null box, a union holding another case, an element past those shown, memory that cannot be read.
-export function pathPlace(host M, reader mxdbg.MxdbgReader, f Count, offset Count, reading Reading, path ResolvedPath) uses M returns Option with Place where M implements ProgramMemory
+export function pathPlace(host M, reader mxdbg.MxdbgReader, scope LocalScope, reading Reading, path ResolvedPath) uses M returns Option with Place where M implements ProgramMemory
 	var at as Option with Place
-	at = match consumes localPlace(host, reader: reader, f: f, offset: offset, reading: reading, name: path.local) 'local'
+	at = match consumes localPlace(host, reader: reader, scope: scope, reading: reading, name: path.local) 'local'
 		placed(_, place) gives Option.some(place)
 		missing(_, _) gives Option.none
 	end 'local'

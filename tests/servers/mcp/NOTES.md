@@ -40,7 +40,7 @@ Counts per issue: #414: 1, #415: 5, #419: 8, #407's ruling: 5.
 
 Forms the server answers another way:
 
-- `standard`: the roster is the nine tools of the ruling, `breaking_changes` and the thirteen `debug_*` tools, and the protocol revision is `2025-11-25` for any version asked;
+- `standard`: the roster is the nine tools of the ruling, `breaking_changes` and the fourteen `debug_*` tools, and the protocol revision is `2025-11-25` for any version asked;
   `info` is `version`; a refused argument is an error answer that names it (not a protocol error), and a tool that is not
   served is protocol error `-32602`.
 - `spec-test-incomplete-results-answers-error` (`run-spec-test-lists-a-harness-error-raised-outside-every-case`): a run that ends
