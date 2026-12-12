@@ -51,11 +51,13 @@ end 'FiredHold'
 export typealias FiredHolds = Array with FiredHold
 
 // WalkMode is how a walk of lines treats calls and lines: step goes into the program's calls, next runs over every call, and
-// until runs over every call and every line that is not past the one it started on.
+// until runs over every call and every line that is not past the one it started on, and out (finish from an inlined body) runs
+// over every call until control stands outside that body.
 export enum WalkMode
 	into
 	over
 	pastThisLine
+	out
 end 'WalkMode'
 
 // Trap is a byte of the program's code the engine wrote int3 over: its offset, the byte it saved, the purposes of the motion
@@ -1000,8 +1002,18 @@ export type DebugEngine uses H where H implements DebugHost
 		return ReturnPoint.make(minus(r.address, by: textBase), sp: r.sp)
 	end 'returnPointOf'
 
+	// stoppedInInlinedBody is whether the stopped thread stands in a body inlined into its physical frame, whose finish is a walk
+	// out of that body: the frame has no return of its own.
+	function stoppedInInlinedBody() returns bool
+		return match consumes self.context() 'read'
+			some(c) gives siteDepth(reader, offset: minus(contextProgramCounter(c), by: textBase)) > 0
+			none gives false
+		end 'read'
+	end 'stoppedInInlinedBody'
+
 	// finish begins the run of the stopped frame to its return, maxon's finish.
 	export function finish(mutates self) returns Option with DebugReply
+		if self.stoppedInInlinedBody() then return self.walk(WalkMode.out)
 		let frames = self.stoppedFrames()
 		if not self.hasProgramCaller(frames) then return Option.some(DebugReply.failed("'finish' needs a caller frame, and the stop is in the outermost frame"))
 		let back = self.callerReturn(frames)
@@ -1148,7 +1160,7 @@ export type DebugEngine uses H where H implements DebugHost
 		end 'returned'
 		let here = positionOf(reader, offset: offset)
 		if here.line != w.start.line or here.file != w.start.file then w.left = true
-		let ends = isLineEntry(reader, offset: offset) and walkEnds(w.mode, here: here, start: w.start, left: w.left, depth: siteDepth(reader, offset: offset), startDepth: w.startDepth)
+		let ends = walkEnds(w.mode, here: here, start: w.start, left: w.left, entry: isLineEntry(reader, offset: offset), depth: siteDepth(reader, offset: offset), startDepth: w.startDepth)
 		if ends then return Turn.settled(Motion.walk(w), outcome: Outcome.arrived(thread))
 		return self.nextInstruction(w, sp: sp)
 	end 'walkedTo'
@@ -1179,6 +1191,7 @@ export type DebugEngine uses H where H implements DebugHost
 		var report = StopReport.make(why, fault: host.faultText(faultCode) if why == StopReason.fault else "", functionName: innermostName(reader, offset: offset), file: p.file, line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(sources, file: p.file, line: p.line), frames: logicalFrames(reader, textBase: textBase, physical: physical))
 		report.outsideProgram = why == StopReason.pause and not self.holdsProgramFrame(physical)
 		report.fired = fired.clone()
+		report.green = greenOfThread(self, thread: thread)
 		return report
 	end 'stopReport'
 
@@ -1217,13 +1230,14 @@ end 'DebugEngine'
 
 // walkEnds is whether a line entry a walk reaches ends it: step's and next's once control left the line the walk started on,
 // next's only at the depth of inlining it started at or out of it, and until's only on a later line of the file it started
-// in at that depth, so that a loop's jump back to its head runs on.
-function walkEnds(mode WalkMode, here Position, start Position, left bool, depth Count, startDepth Count) returns bool
+// in at that depth, so that a loop's jump back to its head runs on. out's at the first instruction outside the inlined body it started in, line entry or not, as a return lands.
+function walkEnds(mode WalkMode, here Position, start Position, left bool, entry bool, depth Count, startDepth Count) returns bool
 	let moved = left or here.line != start.line
 	return match mode 'mode'
-		into gives moved
-		over gives moved and depth <= startDepth
-		pastThisLine gives here.file == start.file and here.line > start.line and depth <= startDepth
+		into gives entry and moved
+		over gives entry and moved and depth <= startDepth
+		pastThisLine gives entry and here.file == start.file and here.line > start.line and depth <= startDepth
+		out gives depth < startDepth
 	end 'mode'
 end 'walkEnds'
 

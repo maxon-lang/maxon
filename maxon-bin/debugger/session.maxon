@@ -21,6 +21,32 @@ let sessionEventWaitMs = 10000 as Count
 
 let millisPerSecond = 1000 as Count
 
+// fewestStopTimeoutMs and mostStopTimeoutSeconds bound the stop timeout every front end takes (`--stop-timeout`, the DAP's and
+// the MCP's `stopTimeoutSeconds`), which CLI_REFERENCE states.
+export let fewestStopTimeoutMs = 1 as Count
+
+export let mostStopTimeoutSeconds = 3600 as Count
+
+let stopTimeoutDecimals = 3 as Count
+
+// stopTimeoutMs is a stop timeout spelled in seconds, with up to three decimals, in milliseconds, none for a spelling that is no
+// number of seconds or is outside the bounds. Its digits are decimal: `0x10` is no number of seconds.
+export function stopTimeoutMs(spelled String) returns Option with Count
+	let point = lengthBefore(spelled, byte: dotByte)
+	let whole = spelled.sliceBytes(0, endPos: point)
+	var fraction = "" if point == spelled.byteLength() else spelled.sliceBytes(try point + 1 otherwise panic("debugger: a point past memory"), endPos: spelled.byteLength()).clone()
+	if fraction.byteLength() > stopTimeoutDecimals then fraction = fraction.sliceBytes(0, endPos: stopTimeoutDecimals).clone()
+	while fraction.byteLength() < stopTimeoutDecimals 'pad'
+		fraction = "{fraction}0"
+	end 'pad'
+	let seconds = (parseDecimal(whole) if whole != "" else Option.some(0 as Count))
+	let millis = parseDecimal(fraction)
+	if not seconds.isSome() or not millis.isSome() then return Option.none
+	let total = try seconds.unwrap() * millisPerSecond + millis.unwrap() otherwise return Option.none
+	if total < fewestStopTimeoutMs or total > mostStopTimeoutSeconds * millisPerSecond then return Option.none
+	return Option.some(total)
+end 'stopTimeoutMs'
+
 let replPrompt = "(maxon debug) "
 
 let sessionSucceeded = 0 as ExitCode
@@ -280,7 +306,7 @@ function serveClient(consumes session DebugSession with H, consumes client Sessi
 	var s = session
 	var c = client
 	c.started(s.engine.state)
-	while not c.over() 'messages'
+	while not c.over() and not s.outputFailure().isSome() 'messages'
 		let asked = c.asked()
 		let read = awaitedRead(s, client: c, asked: asked)
 		c.heard(read, state: s.engine.state)
@@ -299,7 +325,9 @@ function serveClient(consumes session DebugSession with H, consumes client Sessi
 			c.answered(replies, state: s.engine.state, sources: s.engine.sources)
 		end 'asks'
 	end 'messages'
+	let outputFailure = s.outputFailure()
 	s.engine.terminate()
+	if outputFailure.isSome() then return printedRefusal("reading the program's output failed: {outputFailure.unwrap()}")
 	return c.exitCode()
 end 'serveClient'
 

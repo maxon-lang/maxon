@@ -1,0 +1,177 @@
+// What `maxon dap`'s `launch` asks for, read from its arguments, and the start of it: the host that serves the session, the
+// program built into the adapter's scratch directory where it is a source, and its sidecar.
+
+let programArgument = "program"
+
+let argsArgument = "args"
+
+let envArgument = "env"
+
+let cwdArgument = "cwd"
+
+let stopOnEntryArgument = "stopOnEntry"
+
+let traceArgument = "trace"
+
+let maxProcsArgument = "maxProcs"
+
+let stopTimeoutArgument = "stopTimeoutSeconds"
+
+let sourceSuffix = ".maxon"
+
+// dapScratchPrefix names the adapters' scratch directories, by which a later adapter removes one whose owner has ended.
+let dapScratchPrefix = "maxon-dap-"
+
+// DapLaunch is a launch request's arguments, each validated as the CLI's session validates its option: the program as the
+// client spelled it, and the launch of it but for the executable, which the start decides.
+type DapLaunch
+	var spelled as String
+	var program as debugger.ProgramLaunch
+	var stopOnEntry as bool
+	var traced as bool
+	var budgetMs as Count
+
+	// of reads a launch request's arguments, or why they cannot be launched, naming the argument.
+	static function of(request DapRequest) returns DapLaunchRead
+		let spelled = request.text(programArgument)
+		if not spelled.isSome() then return DapLaunchRead.refused("`launch` needs the argument `{programArgument}`")
+		var launch = debugger.ProgramLaunch.make("", arguments: StringArray.create(0))
+		let arguments = request.texts(argsArgument)
+		if not arguments.isSome() then return DapLaunchRead.refused(wrongType(argsArgument))
+		launch.arguments = arguments.unwrap()
+		let assignments = request.assignments(envArgument)
+		if not assignments.isSome() then return DapLaunchRead.refused(wrongType(envArgument))
+		for spelling in assignments.unwrap() 'env'
+			let refusal = launch.assign(spelling)
+			if refusal.isSome() then return DapLaunchRead.refused("`{envArgument}`: {refusal.unwrap()}")
+		end 'env'
+		if request.has(maxProcsArgument) 'workers'
+			let count = request.number(maxProcsArgument)
+			if not count.isSome() or not debugger.isRequestedWorkers(count.clone().unwrap()) 'refused'
+				return DapLaunchRead.refused("`{maxProcsArgument}` is a count of workers from {debugger.fewestWorkers} to {debugger.mostWorkers}")
+			end 'refused'
+			_ = launch.assign(debugger.maxProcsAddition(count.clone().unwrap()))
+		end 'workers'
+		if request.has(cwdArgument) 'cwd'
+			let directory = request.text(cwdArgument)
+			if not directory.isSome() then return DapLaunchRead.refused(wrongType(cwdArgument))
+			let absolute = absolutePath(directory.unwrap())
+			if not absolute.isSome() or not isDirectory(absolute.clone().unwrap()) then return DapLaunchRead.refused("`{cwdArgument}` is not a directory")
+			launch.workingDirectory = absolute
+		end 'cwd'
+		var budgetMs = debugger.defaultStopTimeoutMs
+		if request.has(stopTimeoutArgument) 'timeout'
+			let seconds = request.number(stopTimeoutArgument)
+			if not seconds.isSome() then return DapLaunchRead.refused(wrongType(stopTimeoutArgument))
+			let ms = debugger.stopTimeoutMs("{seconds.unwrap()}")
+			if not ms.isSome() then return DapLaunchRead.refused("`{stopTimeoutArgument}` is not a number of seconds from 0.001 to {debugger.mostStopTimeoutSeconds}")
+			budgetMs = ms.unwrap()
+		end 'timeout'
+		let stopOnEntry = request.flag(stopOnEntryArgument, absent: false)
+		let traced = request.flag(traceArgument, absent: false)
+		return DapLaunchRead.read(DapLaunch{spelled: spelled.unwrap(), program: launch, stopOnEntry: stopOnEntry, traced: traced, budgetMs: budgetMs})
+	end 'of'
+end 'DapLaunch'
+
+function wrongType(argument String) returns String
+	return "`launch`'s argument `{argument}` is not the type the protocol defines"
+end 'wrongType'
+
+// DapLaunchRead is a launch request read, or why it cannot be launched.
+union DapLaunchRead
+	read(launch DapLaunch)
+	refused(reason String)
+end 'DapLaunchRead'
+
+// StartedLaunch is a launch ready for the session, or why it cannot start: the adapter answers that and stays up.
+union StartedLaunch
+	ready(program debugger.ProgramLaunch, host debugger.HostKind, reader mxdbg.MxdbgReader)
+	refused(reason String)
+end 'StartedLaunch'
+
+// DebuggeeBuilt is the executable a build of a source wrote, or why it wrote none.
+union DebuggeeBuilt
+	built(executable String)
+	failed(problem String)
+end 'DebuggeeBuilt'
+
+// startedLaunch readies a launch: the host first, so a host that serves no session refuses before any build, then the program,
+// built into the scratch directory where it is a source, then its sidecar.
+function startedLaunch(launch DapLaunch, scratch DapScratch) returns StartedLaunch
+	var host as debugger.HostKind
+	match consumes debugger.hostChoice(ast.Target.host()) 'host'
+		served(kind) then host = kind
+		refused(reason) then return StartedLaunch.refused(reason)
+	end 'host'
+	let testFile = testFileRefusal(commandline.dapCommandName, path: launch.spelled)
+	if testFile.isSome() then return StartedLaunch.refused(testFile.unwrap())
+	let absolute = absolutePath(launch.spelled)
+	if not absolute.isSome() then return StartedLaunch.refused("`{programArgument}` '{launch.spelled}' is not a path")
+	var executable = absolute.unwrap()
+	if executable.endsWith(sourceSuffix) or isDirectory(executable) 'source'
+		match consumes builtDebuggee(executable, scratch: scratch, traced: launch.traced) 'built'
+			built(output) then executable = output
+			failed(problem) then return StartedLaunch.refused("`{programArgument}` '{launch.spelled}' did not build: {problem}")
+		end 'built'
+	end 'source'
+	var program = launch.program.clone()
+	program.executable = executable.clone()
+	return match consumes loadSidecar(executable) 'loaded'
+		read(reader) gives StartedLaunch.ready(program, host: host, reader: reader)
+		refused(reason) gives StartedLaunch.refused("{executable}: {reason}")
+	end 'loaded'
+end 'startedLaunch'
+
+// builtDebuggee builds a source with debuggeeBuild's one build, by a child of this compiler, into the scratch directory.
+function builtDebuggee(subject String, scratch DapScratch, traced bool) returns DebuggeeBuilt
+	if not scratch.made.isSome() then return DebuggeeBuilt.failed("the adapter has no scratch directory: {scratch.problem}")
+	let build = debugger.debuggeeBuild(subject, outputDir: scratch.made.clone().unwrap(), traced: traced)
+	let result = try Subprocess.run(Executable.path(checkout.runningImage()), arguments: build.arguments) otherwise (failure) 'unstarted'
+		return DebuggeeBuilt.failed("the build could not start: {unstartedReason(failure)}")
+	end 'unstarted'
+	if not result.succeeded() then return DebuggeeBuilt.failed(table.blankTrimmed(result.stderr, fromStart: true, fromEnd: true).clone())
+	return DebuggeeBuilt.built(build.output.clone())
+end 'builtDebuggee'
+
+function unstartedReason(failure SubprocessError) returns String
+	return match failure 'cause'
+		executableNotFound gives "the system found no compiler at this adapter's own path"
+		spawnFailed gives "the system refused to start the compiler"
+		busy gives "the compiler's file is busy"
+		ioFailed gives "the pipes to the compiler could not be made or read"
+		timeout gives "the build ran out of time"
+		treeNotEnded gives "part of the build outlived its end"
+		detachRefused gives "the build could not be detached"
+		inputTooLarge gives "the build's input is too large"
+		statusLost gives "the build's exit status was lost"
+	end 'cause'
+end 'unstartedReason'
+
+// DapScratch is the adapter's scratch directory, made at its start after the ones of adapters that have ended are removed, and
+// removed at its end; or the problem that left it none.
+type DapScratch
+	var made as Option with String
+	var problem as String
+
+	static function make() returns DapScratch
+		let area = try ast.temporaryDirectory() otherwise (refusal) 'refused'
+			return DapScratch{made: Option.none, problem: refusal.problem()}
+		end 'refused'
+		for problem in scratch.removeEndedIn(area, prefix: dapScratchPrefix) 'problems'
+			printError("{commandline.dapCommandName}: {problem}\n")
+		end 'problems'
+		var made as String
+		let madeProblem = scratch.fresh(area.join(scratch.ownName(dapScratchPrefix)), made: made)
+		if madeProblem.isSome() then return DapScratch{made: Option.none, problem: madeProblem.unwrap()}
+		return DapScratch{made: Option.some(made), problem: ""}
+	end 'make'
+
+	// remove removes the scratch directory at the adapter's end, saying what it could not remove.
+	function remove()
+		if not made.isSome() then return
+		let path = try FilePath.from(made.clone().unwrap()) otherwise panic("dap: the scratch directory is not a path")
+		for stuck in project.removeAfterRun(path) 'stuck'
+			printError("{commandline.dapCommandName}: could not remove {stuck}, in the adapter's scratch directory\n")
+		end 'stuck'
+	end 'remove'
+end 'DapScratch'

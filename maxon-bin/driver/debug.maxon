@@ -14,8 +14,6 @@ let debugFailureExit = 1 as ExitCode
 
 let debugSuccessExit = 0 as ExitCode
 
-let millisPerSecond = 1000 as Count
-
 // debugCommand runs `debug --symbolize <exe> <offset>...`, `debug --dump-info <exe> [section]...`, `debug --complete=<partial
 // line> <exe>` or a session: a batch,
 // `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] [--trace] [--env=NAME=VALUE]... [--cwd=<dir>] <exe> [-- <program args>...]`, or a conversation,
@@ -82,7 +80,7 @@ function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 			commands = a.sliceBytes(commandline.commandsPrefix.byteLength(), endPos: a.byteLength()).clone()
 			hasCommands = true
 		end 'commands' else if hasPrefix(a, prefix: commandline.stopTimeoutPrefix) 'timeout'
-			match consumes secondsAsMillis(a.sliceBytes(commandline.stopTimeoutPrefix.byteLength(), endPos: a.byteLength())) 'seconds'
+			match consumes debugger.stopTimeoutMs(a.sliceBytes(commandline.stopTimeoutPrefix.byteLength(), endPos: a.byteLength())) 'seconds'
 				some(ms) then budgetMs = ms
 				none then return refuseOption(a)
 			end 'seconds'
@@ -145,7 +143,7 @@ function refuseHost(reason String) returns ExitCode
 end 'refuseHost'
 
 function refuseOption(option String) returns ExitCode
-	printError("debug: '{option}' is not an option of a session, or is not a number of seconds from 0.001\n")
+	printError("debug: '{option}' is not an option of a session, or is not a number of seconds from 0.001 to {debugger.mostStopTimeoutSeconds}\n")
 	return debugFailureExit
 end 'refuseOption'
 
@@ -165,26 +163,6 @@ function absolutePath(spelled String) returns Option with String
 	let path = try FilePath.from(spelled) otherwise return Option.none
 	return Option.some(path.resolve(Directory.currentPath()).toString())
 end 'absolutePath'
-
-let decimalPoint = 46 as Byte
-
-// secondsAsMillis is a number of seconds, with up to three decimals, in milliseconds, none for 0 or a spelling that is not. Its
-// digits are decimal: `0x10` is no number of seconds.
-function secondsAsMillis(spelled String) returns Option with Count
-	let point = debugger.lengthBefore(spelled, byte: decimalPoint)
-	let whole = spelled.sliceBytes(0, endPos: point)
-	var fraction = "" if point == spelled.byteLength() else spelled.sliceBytes(sumCounts(point, b: 1), endPos: spelled.byteLength()).clone()
-	if fraction.byteLength() > 3 then fraction = fraction.sliceBytes(0, endPos: 3).clone()
-	while fraction.byteLength() < 3 'pad'
-		fraction = "{fraction}0"
-	end 'pad'
-	let seconds = (debugger.parseDecimal(whole) if whole != "" else Option.some(0 as Count))
-	let millis = debugger.parseDecimal(fraction)
-	if not seconds.isSome() or not millis.isSome() then return Option.none
-	let total = try seconds.unwrap() * millisPerSecond + millis.unwrap() otherwise return Option.none
-	if total == 0 then return Option.none
-	return Option.some(total)
-end 'secondsAsMillis'
 
 function refuseDebug(exe String, reason String) returns ExitCode
 	printError("debug: {exe}: {reason}\n")

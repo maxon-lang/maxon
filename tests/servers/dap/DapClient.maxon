@@ -1,0 +1,207 @@
+let DapCommandName = "dap"
+
+let AdapterExitDeadlineMs = 10000
+
+public let InitializeCommand = "initialize"
+
+public let LaunchCommand = "launch"
+
+public let SetBreakpointsCommand = "setBreakpoints"
+
+public let ConfigurationDoneCommand = "configurationDone"
+
+public let StackTraceCommand = "stackTrace"
+
+public let ContinueCommand = "continue"
+
+public let DisconnectCommand = "disconnect"
+
+public let InitializedEvent = "initialized"
+
+public let StoppedEvent = "stopped"
+
+public let ExitedEvent = "exited"
+
+public let TerminatedEvent = "terminated"
+
+public let MainThreadId = 1 as JsonInt
+
+let TypeKey = "type"
+
+let EventKey = "event"
+
+let BodyKey = "body"
+
+let RequestSeqKey = "request_seq"
+
+let SuccessKey = "success"
+
+let MessageKey = "message"
+
+let ResponseType = "response"
+
+let EventType = "event"
+
+public typealias DapSeq = int(0 to i64.max)
+
+public union DapClientError implements Error
+	failed(reason String)
+
+	public function message() returns String
+		return match self 'error'
+			failed(reason) gives reason.clone()
+		end 'error'
+	end 'message'
+end 'DapClientError'
+
+// DapWanted is the message a client waits for: the response to one of its requests, or an event of a kind.
+union DapWanted
+	response(seq DapSeq)
+	event(kind String)
+
+	function matches(doc JsonDoc) returns bool
+		let kind = try doc.getString(doc.root, key: TypeKey) otherwise ""
+		return match self 'wanted'
+			response(seq) gives kind == ResponseType and (try doc.getInt(doc.root, key: RequestSeqKey) otherwise -1) == (seq as JsonInt)
+			event(name) gives kind == EventType and (try doc.getString(doc.root, key: EventKey) otherwise "") == name
+		end 'wanted'
+	end 'matches'
+
+	function described() returns String
+		return match self 'wanted'
+			response(seq) gives "the response to request {seq}"
+			event(name) gives "a `{name}` event"
+		end 'wanted'
+	end 'described'
+end 'DapWanted'
+
+// DapClient drives one `maxon dap` over its stdio under Content-Length framing. A message read while the client waits for
+// another is kept, in arrival order, for a later wait: an event can arrive ahead of the response it follows.
+//
+// `close` or `abort` MUST end every client: a dropped `StreamingSubprocess` leaks, and a leak is exit 101.
+public type DapClient
+	var process as StreamingSubprocess
+	var reader as harness.FramedReader
+	var seq as DapSeq
+	var stashed as StringArray
+
+	public static function start(binary FilePath = harness.testedCompilerPath()) returns DapClient
+		let what = "`{binary} {DapCommandName}`"
+		var spawned = harness.spawnServer(binary, arguments: [DapCommandName], environment: Environment.inherit, what: what)
+		let out = harness.serverOutput(spawned, what: what)
+		return Self{process: spawned, reader: harness.FramedReader.over(out), seq: 0, stashed: StringArray.create(0)}
+	end 'start'
+
+	// request sends a request and is its response.
+	public function request(mutates self, command String, argumentsJson String = "\{\}") returns JsonDoc throws DapClientError
+		self.seq = try self.seq + 1 otherwise panic("DapClient: the requests' sequence numbers ran out")
+		let body = "\{\"seq\":{self.seq},\"type\":\"request\",\"command\":{Json.quote(command)},\"arguments\":{argumentsJson}\}"
+		try harness.writeFramed(self.process, body: body) otherwise (failure) 'unsent'
+			throw DapClientError.failed("sending `{command}` failed: {failure.explained()}")
+		end 'unsent'
+		return try self.awaited(DapWanted.response(self.seq))
+	end 'request'
+
+	public function awaitEvent(mutates self, kind String) returns JsonDoc throws DapClientError
+		return try self.awaited(DapWanted.event(kind.clone()))
+	end 'awaitEvent'
+
+	function awaited(mutates self, wanted DapWanted) returns JsonDoc throws DapClientError
+		for at in 0 upto self.stashed.count() 'stashed'
+			let kept = try self.stashed.get(at) otherwise panic("DapClient: a kept message vanished")
+			let doc = try Json.parse(kept) otherwise panic("DapClient: a kept message no longer parses")
+			if wanted.matches(doc) 'found'
+				_ = try self.stashed.remove(at) otherwise panic("DapClient: a kept message vanished")
+				return doc
+			end 'found'
+		end 'stashed'
+		var read = 0 as harness.SkippedMessageTally
+		while read < harness.UnaddressedMessageBudget 'await'
+			let body = try self.reader.next() otherwise (failure) 'broken'
+				throw DapClientError.failed("the adapter's stream broke while the client waited for {wanted.described()}: {failure.explained()}")
+			end 'broken'
+			let doc = try Json.parse(body) otherwise throw DapClientError.failed("a message of the adapter is not JSON: {body}")
+			if wanted.matches(doc) then return doc
+			self.stashed.push(body)
+			read = read + 1
+		end 'await'
+		throw DapClientError.failed("{wanted.described()} did not arrive among {harness.UnaddressedMessageBudget} messages")
+	end 'awaited'
+
+	// close ends the adapter's input, which ends its session, and is its exit code.
+	public function close(mutates self) returns ExitInt throws DapClientError
+		self.process.closeStdin()
+		let code = try self.process.wait(MxWaitDeadline.within(AdapterExitDeadlineMs)) otherwise (failure) 'unexited'
+			self.abort()
+			throw DapClientError.failed("the adapter did not exit within {AdapterExitDeadlineMs} ms of its input ending: {failure.displayReason()}")
+		end 'unexited'
+		self.process.release()
+		return code
+	end 'close'
+
+	public function abort(mutates self)
+		_ = self.process.endTree()
+		self.process.release()
+	end 'abort'
+end 'DapClient'
+
+public function succeeded(doc JsonDoc) returns bool
+	return try doc.getBool(doc.root, key: SuccessKey) otherwise false
+end 'succeeded'
+
+// refusal is the message of a failed response, or the whole response where it has none.
+public function refusal(doc JsonDoc) returns String
+	return try doc.getString(doc.root, key: MessageKey) otherwise Json.stringify(doc)
+end 'refusal'
+
+public function bodyOf(doc JsonDoc) returns JsonNodeId
+	return try doc.getChild(doc.root, key: BodyKey) otherwise panic("a message has no `{BodyKey}`: {Json.stringify(doc)}")
+end 'bodyOf'
+
+public function bodyText(doc JsonDoc, key String) returns String
+	return try doc.getString(bodyOf(doc), key: key) otherwise panic("a body has no text `{key}`: {Json.stringify(doc)}")
+end 'bodyText'
+
+public function bodyNumber(doc JsonDoc, key String) returns JsonInt
+	return try doc.getInt(bodyOf(doc), key: key) otherwise panic("a body has no number `{key}`: {Json.stringify(doc)}")
+end 'bodyNumber'
+
+// listed are the objects of a body's array at key.
+public function listed(doc JsonDoc, key String) returns JsonNodeIdArray
+	let list = try doc.getChild(bodyOf(doc), key: key) otherwise panic("a body has no `{key}`: {Json.stringify(doc)}")
+	let count = try doc.arrayLength(list) otherwise panic("a body's `{key}` is no array: {Json.stringify(doc)}")
+	var nodes = JsonNodeIdArray.create(0)
+	for i in 0 upto count 'items'
+		nodes.push(try doc.arrayAt(list, index: i) otherwise panic("a body's `{key}` lost an item: {Json.stringify(doc)}"))
+	end 'items'
+	return nodes
+end 'listed'
+
+// itemAt is the object at index of a body's array at key.
+public function itemAt(doc JsonDoc, key String, index Count) returns JsonNodeId
+	return try listed(doc, key: key).get(index) otherwise panic("a body's `{key}` has no item {index}: {Json.stringify(doc)}")
+end 'itemAt'
+
+public function numberAt(doc JsonDoc, key String, index Count, field String) returns JsonInt
+	return try doc.getInt(itemAt(doc, key: key, index: index), key: field) otherwise panic("item {index} of `{key}` has no number `{field}`: {Json.stringify(doc)}")
+end 'numberAt'
+
+public function textAt(doc JsonDoc, key String, index Count, field String) returns String
+	return try doc.getString(itemAt(doc, key: key, index: index), key: field) otherwise panic("item {index} of `{key}` has no text `{field}`: {Json.stringify(doc)}")
+end 'textAt'
+
+public function launchArguments(program FilePath) returns String
+	return "\{\"program\":{Json.quote("{program}")}\}"
+end 'launchArguments'
+
+public function sourceBreakpointsArguments(source FilePath, lines Array with JsonInt) returns String
+	var asked = StringArray.create(0)
+	for line in lines 'lines'
+		asked.push("\{\"line\":{line}\}")
+	end 'lines'
+	return "\{\"source\":\{\"path\":{Json.quote("{source}")}\},\"breakpoints\":[{asked.joined(separator: ",")}]\}"
+end 'sourceBreakpointsArguments'
+
+public function threadArguments(threadId JsonInt) returns String
+	return "\{\"threadId\":{threadId}\}"
+end 'threadArguments'

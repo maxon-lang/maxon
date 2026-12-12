@@ -1,0 +1,209 @@
+// The bodies `maxon dap` answers and announces with, made from the session's replies: the protocol's objects, in the client's
+// numbering of lines and columns.
+
+// mainThreadId is the one thread of a program that has no green threads; a green thread's id is past it (dapThreadId).
+let mainThreadId = 1 as Count
+
+let mainThreadName = "main"
+
+let entryReason = "entry"
+
+let exceptionReason = "exception"
+
+let localsScopeName = "Locals"
+
+// subtleHint is how an inlined frame is shown: a call the source wrote that no physical frame holds.
+let subtleHint = "subtle"
+
+// DapNumbering is the client's numbering of lines and columns, from 1 or from 0, which `initialize` states.
+type DapNumbering
+	var linesFrom1 as bool
+	var columnsFrom1 as bool
+
+	static function make(linesFrom1 bool, columnsFrom1 bool) returns DapNumbering
+		return DapNumbering{linesFrom1: linesFrom1, columnsFrom1: columnsFrom1}
+	end 'make'
+
+	// lineOut is a line of the debugger's, which counts from 1, in the client's numbering; an unknown line, 0, stays 0.
+	function lineOut(line Count) returns Count
+		if line == 0 or linesFrom1 then return line
+		return line - 1
+	end 'lineOut'
+
+	// lineIn is a line the client sent, as the debugger counts it, none for one before the first line.
+	function lineIn(line Count) returns Option with Count
+		if not linesFrom1 then return Option.some(try line + 1 otherwise panic("dap: a line past the counts"))
+		if line == 0 then return Option.none
+		return Option.some(line)
+	end 'lineIn'
+
+	function columnOut(column Count) returns Count
+		if column == 0 or columnsFrom1 then return column
+		return column - 1
+	end 'columnOut'
+end 'DapNumbering'
+
+// dapThreadId is a green thread's id as the client names it: past mainThreadId, which a green thread never is.
+function dapThreadId(green Option with Count) returns Count
+	return match green 'green'
+		some(id) gives try id + mainThreadId otherwise panic("dap: a green thread past the counts")
+		none gives mainThreadId
+	end 'green'
+end 'dapThreadId'
+
+// greenOfThreadId is the green thread a client's thread id names, none for the main thread's.
+function greenOfThreadId(id Count) returns Option with Count
+	if id <= mainThreadId then return Option.none
+	return Option.some(id - mainThreadId)
+end 'greenOfThreadId'
+
+function capabilitiesBody() returns String
+	return "\{\"supportsConfigurationDoneRequest\":true,\"supportsConditionalBreakpoints\":true,\"supportsFunctionBreakpoints\":true,\"supportsEvaluateForHovers\":true,\"supportsTerminateRequest\":true,\"supportsCompletionsRequest\":true,\"supportsSteppingGranularity\":false,\"supportsHitConditionalBreakpoints\":false,\"supportsLogPoints\":false\}"
+end 'capabilitiesBody'
+
+function responseText(seq Count, request DapRequest, success bool, message String, body String) returns String
+	let said = ",\"message\":{Json.quote(message)}" if message != "" else ""
+	return "\{\"seq\":{seq},\"type\":\"response\",\"request_seq\":{request.seq},\"success\":{success},\"command\":{Json.quote(request.command)}{said},\"body\":{body}\}"
+end 'responseText'
+
+function eventText(seq Count, name String, body String) returns String
+	return "\{\"seq\":{seq},\"type\":\"event\",\"event\":{Json.quote(name)},\"body\":{body}\}"
+end 'eventText'
+
+// outputBody is the program's lines as one `output` event of its one stream: its error is a duplicate of its output.
+function outputBody(lines StringArray) returns String
+	var text = ""
+	for line in lines 'lines'
+		text = "{text}{line}\n"
+	end 'lines'
+	return "\{\"category\":\"stdout\",\"output\":{Json.quote(text)}\}"
+end 'outputBody'
+
+function consoleBody(message String) returns String
+	return "\{\"category\":\"console\",\"output\":{Json.quote("{message}\n")}\}"
+end 'consoleBody'
+
+// stoppedBody is a stop as the client is told it: its reason, the thread, a fault's text, and the editor's breakpoints it hit.
+function stoppedBody(reason String, threadId Count, fault String, hits project.CountList) returns String
+	var out = "\{\"reason\":{Json.quote(reason)},\"threadId\":{threadId},\"allThreadsStopped\":true"
+	if fault != "" then out = "{out},\"description\":{Json.quote("Paused on a fault: {fault}")},\"text\":{Json.quote(fault)}"
+	if hits.count() > 0 'hits'
+		var ids = StringArray.create(0)
+		for id in hits 'ids'
+			ids.push("{id}")
+		end 'ids'
+		out = "{out},\"hitBreakpointIds\":[{ids.joined(separator: ",")}]"
+	end 'hits'
+	return "{out}\}"
+end 'stoppedBody'
+
+// stopReasonName is the protocol's reason of a stop: a trap the program wrote and a fault are both exceptions.
+function stopReasonName(reason debugger.StopReason) returns String
+	return match reason 'reason'
+		breakpoint gives "breakpoint"
+		step gives "step"
+		pause gives "pause"
+		trap or
+		fault gives exceptionReason
+	end 'reason'
+end 'stopReasonName'
+
+function exitedBody(code Count) returns String
+	return "\{\"exitCode\":{code}\}"
+end 'exitedBody'
+
+// threadsBody lists the green threads a stopped program has, or its one thread where it has none.
+function threadsBody(view Option with debugger.ThreadsView, sources debugger.SourceFiles) returns String
+	var threads = StringArray.create(0)
+	if view.isSome() 'view'
+		for row in view.clone().unwrap().green 'green'
+			threads.push(threadObject(dapThreadId(Option.some(row.id)), name: greenThreadName(row)))
+		end 'green'
+	end 'view'
+	if threads.count() == 0 then threads.push(threadObject(mainThreadId, name: mainThreadName))
+	return "\{\"threads\":[{threads.joined(separator: ",")}]\}"
+end 'threadsBody'
+
+function threadObject(id Count, name String) returns String
+	return "\{\"id\":{id},\"name\":{Json.quote(name)}\}"
+end 'threadObject'
+
+function greenThreadName(row debugger.GreenRow) returns String
+	return match row.place 'place'
+		some(p) gives "{p.functionName} #{row.id}"
+		none gives "#{row.id}"
+	end 'place'
+end 'greenThreadName'
+
+// frameObject is a frame of a stack trace under the id the adapter gave it, in the client's numbering.
+function frameObject(id Count, frame debugger.Frame, numbering DapNumbering, sources debugger.SourceFiles) returns String
+	var out = "\{\"id\":{id},\"name\":{Json.quote(frame.functionName)},\"line\":{numbering.lineOut(frame.line)},\"column\":{numbering.columnOut(frame.column)}"
+	if frame.file != mxdbg.MxdbgNoSourceFile then out = "{out},\"source\":{sourceObject(frame.file, sources: sources)}"
+	if frame.inlined then out = "{out},\"presentationHint\":{Json.quote(subtleHint)}"
+	return "{out}\}"
+end 'frameObject'
+
+function sourceObject(file mxdbg.MxdbgIndex, sources debugger.SourceFiles) returns String
+	return "\{\"name\":{Json.quote(sources.label(file))},\"path\":{Json.quote(sources.path(file))}\}"
+end 'sourceObject'
+
+function stackTraceBody(frames StringArray, total Count) returns String
+	return "\{\"stackFrames\":[{frames.joined(separator: ",")}],\"totalFrames\":{total}\}"
+end 'stackTraceBody'
+
+function scopesBody(reference Count) returns String
+	return "\{\"scopes\":[\{\"name\":{Json.quote(localsScopeName)},\"variablesReference\":{reference},\"expensive\":false\}]\}"
+end 'scopesBody'
+
+// variableObject is a value under its name: its display, or why it cannot be read, and the reference of its children.
+function variableObject(node debugger.ValueNode, reference Count) returns String
+	return "\{\"name\":{Json.quote(node.name)},\"value\":{Json.quote(valueText(node))},\"type\":{Json.quote(node.typeName)},\"variablesReference\":{reference}\}"
+end 'variableObject'
+
+function valueText(node debugger.ValueNode) returns String
+	if node.unavailable != "" then return "<{node.unavailable.replace("-", with: " ")}>"
+	return node.display.clone()
+end 'valueText'
+
+function evaluateBody(result String, typeName String, reference Count) returns String
+	return "\{\"result\":{Json.quote(result)},\"type\":{Json.quote(typeName)},\"variablesReference\":{reference}\}"
+end 'evaluateBody'
+
+function completionsBody(completions debugger.Completions, numbering DapNumbering) returns String
+	var targets = StringArray.create(0)
+	for c in completions 'completions'
+		let start = c.start if not numbering.columnsFrom1 else try c.start + 1 otherwise panic("dap: a column past the counts")
+		targets.push("\{\"label\":{Json.quote(c.text)},\"start\":{start},\"length\":{c.length}\}")
+	end 'completions'
+	return "\{\"targets\":[{targets.joined(separator: ",")}]\}"
+end 'completionsBody'
+
+// breakpointObject is the answer to one asked breakpoint: verified at the line it resolved to, or why not.
+function breakpointObject(answer debugger.BreakAnswer, id Option with Count, numbering DapNumbering, sources debugger.SourceFiles) returns String
+	if answer.action == debugger.setAction 'set'
+		var out = "\{\"verified\":true,\"id\":{id.clone().unwrap()},\"line\":{numbering.lineOut(answer.line)}"
+		if answer.file != mxdbg.MxdbgNoSourceFile then out = "{out},\"source\":{sourceObject(answer.file, sources: sources)}"
+		return "{out}\}"
+	end 'set'
+	return unverifiedObject(breakRefusal(answer))
+end 'breakpointObject'
+
+function unverifiedObject(message String) returns String
+	return "\{\"verified\":false,\"message\":{Json.quote(message)}\}"
+end 'unverifiedObject'
+
+// breakRefusal is why a breakpoint was not set: a refusal's reason, or the resolution it came to and its candidates.
+function breakRefusal(answer debugger.BreakAnswer) returns String
+	if answer.action == debugger.refusedAction then return answer.reason.clone()
+	if answer.candidates.count() == 0 then return answer.action.clone()
+	return "{answer.action}: {answer.candidates.joined(separator: ", ")}"
+end 'breakRefusal'
+
+// transcript is a console command's replies as the conversation writes them, for a `repl` evaluation's result.
+function transcript(replies debugger.DebugReplies, sources debugger.SourceFiles) returns String
+	var lines = StringArray.create(0)
+	for reply in replies 'replies'
+		lines.append(debugger.textLines(reply, sources: sources))
+	end 'replies'
+	return lines.joined(separator: "\n")
+end 'transcript'

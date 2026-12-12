@@ -1,0 +1,87 @@
+let CaseDirName = "dap-launch-smoke"
+
+let SmokeSource = "function main() returns ExitCode\n\tlet doubled = CommandLine.args().count() + 20\n\tprint(\"doubled \{doubled\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let HotLineStart = "print("
+
+let BreakpointReason = "breakpoint"
+
+let MainFunction = "export::main"
+
+// Seen is what the client saw of one session, read before any assertion so that a failed one leaves no adapter running. On
+// a host that runs no session the launch is refused, and nothing after it is asked.
+type Seen
+	var initialized as JsonDoc
+	var launch as JsonDoc
+	var placed as JsonDoc
+	var configured as JsonDoc
+	var stopped as JsonDoc
+	var stack as JsonDoc
+	var continued as JsonDoc
+	var exited as JsonDoc
+	var disconnected as JsonDoc
+
+	static function refused(consumes initialized JsonDoc, consumes launch JsonDoc) returns Seen
+		return Seen{initialized: initialized, launch: launch, placed: JsonDoc.create(), configured: JsonDoc.create(), stopped: JsonDoc.create(), stack: JsonDoc.create(), continued: JsonDoc.create(), exited: JsonDoc.create(), disconnected: JsonDoc.create()}
+	end 'refused'
+end 'Seen'
+
+function hotLine(source String) returns JsonInt
+	let lines = source.split("\n")
+	for at in 0 upto lines.count() 'lines'
+		if lines.get(at).trim().startsWith(HotLineStart) then return at + 1
+	end 'lines'
+	panic("the source has no line that starts with `{HotLineStart}`")
+end 'hotLine'
+
+function driven(mutates client DapClient, executable FilePath, source FilePath, line JsonInt, runs bool) returns Seen throws DapClientError
+	var seen = Seen.refused(try client.request(InitializeCommand, argumentsJson: "\{\"adapterID\":\"maxon\"\}"), launch: try client.request(LaunchCommand, argumentsJson: launchArguments(executable)))
+	if not runs then return seen
+	_ = try client.awaitEvent(InitializedEvent)
+	seen.placed = try client.request(SetBreakpointsCommand, argumentsJson: sourceBreakpointsArguments(source, lines: [line]))
+	seen.configured = try client.request(ConfigurationDoneCommand)
+	seen.stopped = try client.awaitEvent(StoppedEvent)
+	seen.stack = try client.request(StackTraceCommand, argumentsJson: threadArguments(MainThreadId))
+	seen.continued = try client.request(ContinueCommand, argumentsJson: threadArguments(MainThreadId))
+	seen.exited = try client.awaitEvent(ExitedEvent)
+	_ = try client.awaitEvent(TerminatedEvent)
+	seen.disconnected = try client.request(DisconnectCommand)
+	return seen
+end 'driven'
+
+test 'a launched program stops at a source breakpoint, walks its stack, and runs on to its exit'
+	let executable = harness.debuggeeIn(CaseDirName, source: SmokeSource)
+	let caseDir = harness.testScratchDir().join(CaseDirName)
+	let line = hotLine(SmokeSource)
+	let runs = harness.sessionsRun()
+	var client = DapClient.start()
+	let seen = try driven(client, executable: executable, source: caseDir.join(harness.StagedProgramFileName), line: line, runs: runs) otherwise (failure) 'broke'
+		client.abort()
+		harness.discardStagedDir(caseDir)
+		try Expect.fail("the session did not run to its exit: {failure.message()}")
+		return
+	end 'broke'
+	let code = try client.close() otherwise (failure) 'unclosed'
+		harness.discardStagedDir(caseDir)
+		try Expect.fail(failure.message())
+		return
+	end 'unclosed'
+	harness.discardStagedDir(caseDir)
+	try Expect.isTrue(succeeded(seen.initialized), message: "`initialize` is answered on every host: {Json.stringify(seen.initialized)}")
+	try Expect.equal(code, expected: 0, message: "the adapter exits 0 when its client ends the session")
+	if not runs 'hostless'
+		try Expect.isFalse(succeeded(seen.launch), message: "a host that runs no session refuses `launch`: {Json.stringify(seen.launch)}")
+		try Expect.equal(refusal(seen.launch), expected: harness.hostRefusal(), message: "the refusal is the debugger's own")
+		return
+	end 'hostless'
+	try Expect.isTrue(succeeded(seen.launch), message: "`launch` refused: {refusal(seen.launch)}")
+	try Expect.equal(numberAt(seen.placed, key: "breakpoints", index: 0, field: "line"), expected: line, message: "the breakpoint is placed at the line asked: {Json.stringify(seen.placed)}")
+	try Expect.isTrue(succeeded(seen.configured), message: "`configurationDone` refused: {refusal(seen.configured)}")
+	try Expect.equal(bodyText(seen.stopped, key: "reason"), expected: BreakpointReason, message: "the stop is the breakpoint's: {Json.stringify(seen.stopped)}")
+	try Expect.equal(bodyNumber(seen.stopped, key: "threadId"), expected: MainThreadId, message: "the stopped thread is main's")
+	try Expect.equal(textAt(seen.stack, key: "stackFrames", index: 0, field: "name"), expected: MainFunction, message: "the top frame is main's: {Json.stringify(seen.stack)}")
+	try Expect.equal(numberAt(seen.stack, key: "stackFrames", index: 0, field: "line"), expected: line, message: "the top frame is at the breakpoint's line: {Json.stringify(seen.stack)}")
+	try Expect.isTrue(succeeded(seen.continued), message: "`continue` refused: {refusal(seen.continued)}")
+	try Expect.equal(bodyNumber(seen.exited, key: "exitCode"), expected: 0, message: "the program exits 0: {Json.stringify(seen.exited)}")
+	try Expect.isTrue(succeeded(seen.disconnected), message: "`disconnect` refused: {refusal(seen.disconnected)}")
+end 'a launched program stops at a source breakpoint, walks its stack, and runs on to its exit'

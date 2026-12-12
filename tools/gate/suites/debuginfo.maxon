@@ -1580,7 +1580,8 @@ end 'pushDepthAndCaller'
 let inlinedProgram = "function scaled(k Count) returns Count\n\tlet twice = try k * 2 otherwise 0\n\tprint(\"\{twice\}\\n\")\n\treturn try twice + k otherwise 0\nend 'scaled'\n\nfunction main() returns ExitCode\n\tlet base = CommandLine.args().count()\n\tlet total = scaled(base)\n\tprint(\"\{total\}\\n\")\n\treturn 0\nend 'main'\n"
 
 // inlinedSessions stop in the copy of scaled in main, where `locals` reads the copy's own parameter and local, and `frame 1`
-// selects main, whose locals are its own and which has no local of the copy's.
+// selects main, whose locals are its own and which has no local of the copy's; `finish` from the copy, whose physical frame is
+// main's, walks out of it to main's next line.
 function inlinedSessions(suite Suite, root String) throws sys.Failure
 	let exe = try debugBuilt(suite, root: root, name: "inlined", source: inlinedProgram)
 	var stops = ranToBreak("inlined.maxon:3", owner: "scaled", file: "inlined.maxon", line: 3)
@@ -1591,6 +1592,10 @@ function inlinedSessions(suite Suite, root String) throws sys.Failure
 	stops.push(refusedWith("print k", message: "no local or field named 'k' at this stop"))
 	stops.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	try batchEvents(suite, session: exe, steps: stops)
+	var finished = ranToBreak("inlined.maxon:3", owner: "scaled", file: "inlined.maxon", line: 3)
+	finished.push(stopAt("finish", reason: "step", owner: "main", line: 10, file: "inlined.maxon"))
+	finished.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	try batchEvents(suite, session: exe, steps: finished)
 end 'inlinedSessions'
 
 // leafProgram's mix is a leaf with no frame that keeps more values than the registers a call may overwrite, so its prologue

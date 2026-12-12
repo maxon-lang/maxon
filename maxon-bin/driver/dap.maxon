@@ -1,0 +1,945 @@
+// `maxon dap`: the Debug Adapter Protocol on stdin and stdout under Content-Length framing, the third front end on the debugger's
+// one session (debugger.SessionClient). Each request becomes the session's commands; their replies become DAP's answers and
+// events (dapRender.maxon). The adapter does no work of the debugger's itself and names no host.
+
+let noProgramMessage = "no program has been launched; send `launch` first"
+
+let programEndedMessage = "the program has ended; there is nothing left to ask it"
+
+let alreadyLaunchedMessage = "this adapter has already launched its program; one adapter debugs one launch"
+
+// unservedRequests are the requests the adapter refuses by name.
+let unservedRequests = ["attach", "restart", "setVariable", "stepBack", "reverseContinue", "disassemble", "dataBreakpointInfo", "setDataBreakpoints", "setExceptionBreakpoints", "setInstructionBreakpoints", "gotoTargets", "goto", "restartFrame", "stepInTargets", "setExpression", "readMemory", "writeMemory", "loadedSources", "modules"]
+
+// functionBreakpointsKey is the key the editor's function breakpoints are kept under, beside its sources' paths, which are never
+// empty.
+let functionBreakpointsKey = ""
+
+let replContext = "repl"
+
+let valueContexts = ["hover", "watch", "variables", "clipboard"]
+
+let dapFailureExit = 1 as ExitCode
+
+let dapSuccessExit = 0 as ExitCode
+
+// DapPhase is where the adapter's one launch stands.
+enum DapPhase
+	unlaunched
+	launching
+	live
+	ended
+end 'DapPhase'
+
+// DapRequest is one request of the client, its arguments kept parsed for the asks that answer it.
+type DapRequest
+	var seq as Count
+	var command as String
+	var doc as JsonDoc
+	var arguments as Option with JsonNodeId
+
+	// of reads a message's envelope; a message without `seq` or `command` is answered as request 0 of no command, which is refused.
+	static function of(consumes doc JsonDoc) returns DapRequest
+		let root = doc.root
+		let seq = try doc.getInt(root, key: "seq") otherwise 0
+		let command = try doc.getString(root, key: "command") otherwise ""
+		var arguments = ArgumentsAt.none
+		if doc.hasChild(root, key: "arguments") then arguments = Option.some(try doc.getChild(root, key: "arguments") otherwise panic("dap: arguments vanished"))
+		return DapRequest{seq: try seq as Count otherwise 0, command: command.clone(), doc: doc, arguments: arguments}
+	end 'of'
+
+	function has(key String) returns bool
+		return arguments.isSome() and doc.hasChild(arguments.clone().unwrap(), key: key)
+	end 'has'
+
+	function text(key String) returns Option with String
+		if not self.has(key) then return Option.none
+		return Option.some(try doc.getString(arguments.clone().unwrap(), key: key) otherwise return Option.none)
+	end 'text'
+
+	function number(key String) returns Option with Count
+		if not self.has(key) then return Option.none
+		let n = try doc.getInt(arguments.clone().unwrap(), key: key) otherwise return Option.none
+		return Option.some(try n as Count otherwise return Option.none)
+	end 'number'
+
+	function numberOr(key String, absent Count) returns Count
+		let n = self.number(key)
+		if not n.isSome() then return absent
+		return n.unwrap()
+	end 'numberOr'
+
+	function textOr(key String, absent String) returns String
+		let t = self.text(key)
+		if not t.isSome() then return absent.clone()
+		return t.unwrap()
+	end 'textOr'
+
+	function flag(key String, absent bool) returns bool
+		if not self.has(key) then return absent
+		return try doc.getBool(arguments.clone().unwrap(), key: key) otherwise absent
+	end 'flag'
+
+	// node is the argument of a key, none where it is absent.
+	function node(key String) returns Option with JsonNodeId
+		if not self.has(key) then return Option.none
+		return Option.some(try doc.getChild(arguments.clone().unwrap(), key: key) otherwise panic("dap: an argument vanished"))
+	end 'node'
+
+	// texts is an array of strings, empty where absent, none where it is not one.
+	function texts(key String) returns Option with StringArray
+		var out = StringArray.create(0)
+		let at = self.node(key)
+		if not at.isSome() then return Option.some(out)
+		let count = try doc.arrayLength(at.clone().unwrap()) otherwise return Option.none
+		for i in 0 upto count 'items'
+			let item = doc.get(try doc.arrayAt(at.clone().unwrap(), index: i) otherwise return Option.none)
+			if item.kind != JsonKind.jsonString then return Option.none
+			out.push(item.stringValue.clone())
+		end 'items'
+		return Option.some(out)
+	end 'texts'
+
+	// assignments are an object of strings as NAME=VALUE spellings, empty where absent, none where it is not one.
+	function assignments(key String) returns Option with StringArray
+		var out = StringArray.create(0)
+		let at = self.node(key)
+		if not at.isSome() then return Option.some(out)
+		let object = doc.get(at.clone().unwrap())
+		if object.kind != JsonKind.jsonObject then return Option.none
+		for k in 0 upto object.keys.count() 'keys'
+			let value = doc.get(try object.children.get(k) otherwise panic("dap: a member of an object vanished"))
+			if value.kind != JsonKind.jsonString then return Option.none
+			out.push("{object.keys.get(k)}={value.stringValue}")
+		end 'keys'
+		return Option.some(out)
+	end 'assignments'
+end 'DapRequest'
+
+// FrameRef is what a frame id names: the logical frame of a number on the stopped thread, or on a green thread where one is named.
+type FrameRef
+	var green as Option with Count
+	var number as Count
+
+	static function make(green Option with Count, number Count) returns FrameRef
+		return FrameRef{green: green.clone(), number: number}
+	end 'make'
+end 'FrameRef'
+
+// VariableRef is what a variablesReference names: a frame's locals, read when asked, or a node of a value tree already read.
+union VariableRef
+	frameLocals(frame Count)
+	node(tree Count, node Count)
+end 'VariableRef'
+
+// EditorTarget is one of the editor's breakpoints: the target armed, its condition, its id, and the offsets it was armed at.
+type EditorTarget
+	var target as String
+	var condition as Option with debugger.BreakCondition
+	var id as Count
+	var offsets as project.CountList
+
+	static function make(consumes target String, consumes condition Option with debugger.BreakCondition) returns EditorTarget
+		return EditorTarget{target: target, condition: condition, id: 0, offsets: project.CountList.create(0)}
+	end 'make'
+
+	function arm() returns debugger.DebugCommand
+		return debugger.DebugCommand.breakAt(target.clone(), condition: condition.clone(), owner: debugger.BreakOwner.editor)
+	end 'arm'
+
+	function sharesAny(lifted project.CountList) returns bool
+		for o in offsets 'offsets'
+			if lifted.contains(o) then return true
+		end 'offsets'
+		return false
+	end 'sharesAny'
+end 'EditorTarget'
+
+typealias EditorTargets = Array with EditorTarget
+
+// EditorSource is the editor's breakpoints of one source, by the client's `source.path`, DAP's own identity for a source.
+type EditorSource
+	var key as String
+	var targets as EditorTargets
+
+	static function make(consumes key String) returns EditorSource
+		return EditorSource{key: key, targets: EditorTargets.create(0)}
+	end 'make'
+
+	// rearmInto asks to arm again each breakpoint whose offsets a clear lifted, recording where it is kept.
+	function rearmInto(mutates asks Array with debugger.SessionAsk, mutates rearmed Array with Rearmed, lifted project.CountList, source Count)
+		for k in 0 upto targets.count() 'targets'
+			if targets.get(k).sharesAny(lifted) 'shared'
+				asks.push(debugger.SessionAsk.perform(targets.get(k).arm()))
+				rearmed.push(Rearmed.make(source, target: k))
+			end 'shared'
+		end 'targets'
+	end 'rearmInto'
+
+	// keepOffsets records where a rearmed breakpoint now traps.
+	function keepOffsets(mutates self, target Count, consumes offsets project.CountList)
+		if target >= targets.count() then panic("dap: a rearmed breakpoint vanished")
+		targets.get(target).offsets = offsets
+	end 'keepOffsets'
+end 'EditorSource'
+
+// Asked is a breakpoint the client asked for: one to arm, or why it was refused before any ask.
+union Asked
+	arm(target EditorTarget)
+	refused(message String)
+
+	function arms() returns bool
+		return match self 'asked'
+			arm gives true
+			refused gives false
+		end 'asked'
+	end 'arms'
+
+	// askInto asks the session to arm the breakpoint; a refused one asks nothing.
+	function askInto(mutates asks Array with debugger.SessionAsk)
+		match self 'asked'
+			arm(target) then asks.push(debugger.SessionAsk.perform(target.arm()))
+			refused then return
+		end 'asked'
+	end 'askInto'
+end 'Asked'
+
+typealias HeldRequest = Option with DapRequest
+
+typealias HeldPlan = Option with BreakPlan
+
+typealias ArgumentsAt = Option with JsonNodeId
+
+typealias DebuggerLine = Option with Count
+
+// Rearmed is an editor breakpoint of another key armed again where a clear lifted its trap.
+type Rearmed
+	var source as Count
+	var target as Count
+
+	static function make(source Count, target Count) returns Rearmed
+		return Rearmed{source: source, target: target}
+	end 'make'
+end 'Rearmed'
+
+// BreakPlan is how a setBreakpoints request's asks map to its replies: the clears of the key's previous breakpoints, the
+// rearmed breakpoints of other keys, then the asked ones in order.
+type BreakPlan
+	var key as String
+	var cleared as Count
+	var rearmed as Array with Rearmed
+	var asked as Array with Asked
+
+	static function make(consumes key String) returns BreakPlan
+		return BreakPlan{key: key, cleared: 0, rearmed: Array.create(0), asked: Array.create(0)}
+	end 'make'
+end 'BreakPlan'
+
+// DapServer is the adapter's state: the client's numbering, the launch, the request being answered with its asks, and the ids
+// it gave frames and variables since the program last stopped.
+type DapServer implements debugger.SessionClient
+	var input as jsonrpc.ClientInput.handle
+	var seq as Count
+	var numbering as DapNumbering
+	var phase as DapPhase
+	var launch as Option with DapLaunch
+	var launchRequest as Option with DapRequest
+	var reader as Option with mxdbg.MxdbgReader
+	var asks as Array with debugger.SessionAsk
+	var answering as Option with DapRequest
+	var collected as debugger.DebugReplies
+	var breakPlan as Option with BreakPlan
+	var frames as Array with FrameRef
+	var references as Array with VariableRef
+	var trees as Array with debugger.ValueTree
+	var editor as Array with EditorSource
+	var nextBreakpointId as Count
+	var stoppedGreen as Option with Count
+	var isOver as bool
+	var exit as ExitCode
+
+	static function make(input jsonrpc.ClientInput.handle) returns DapServer
+		return DapServer{input: input.clone(), seq: 0, numbering: DapNumbering.make(true, columnsFrom1: true), phase: DapPhase.unlaunched, launch: Option.none, launchRequest: Option.none, reader: Option.none, asks: Array.create(0), answering: Option.none, collected: debugger.DebugReplies.create(0), breakPlan: Option.none, frames: Array.create(0), references: Array.create(0), trees: Array.create(0), editor: Array.create(0), nextBreakpointId: 0, stoppedGreen: Option.none, isOver: false, exit: dapSuccessExit}
+	end 'make'
+
+	// launchAsked is whether a launch is to be started: the driver builds and starts it, then the session drives the adapter.
+	function launchAsked() returns bool
+		return phase == DapPhase.launching
+	end 'launchAsked'
+
+	function asked(mutates self) returns Promise with jsonrpc.ClientRead
+		return jsonrpc.askNext(input)
+	end 'asked'
+
+	function started(mutates self, state debugger.ProgramState)
+		phase = DapPhase.live
+		let request = exchange(launchRequest, value: HeldRequest.none).unwrap()
+		self.respond(request, body: "\{\}")
+		self.event("initialized", body: "\{\}")
+	end 'started'
+
+	function refused(mutates self, reason String)
+		phase = DapPhase.unlaunched
+		launch = Option.none
+		let request = exchange(launchRequest, value: HeldRequest.none).unwrap()
+		self.refuse(request, message: reason)
+	end 'refused'
+
+	function heard(mutates self, consumes read jsonrpc.ClientRead, state debugger.ProgramState)
+		match consumes read 'read'
+			message(text) then self.request(text, state: state)
+			ended then self.end(dapSuccessExit)
+			broken(detail) then self.end(jsonrpc.brokenSession(commandline.dapCommandName, detail: detail))
+		end 'read'
+	end 'heard'
+
+	function nextAsk(mutates self) returns Option with debugger.SessionAsk
+		if asks.count() == 0 then return Option.none
+		return Option.some(asks.remove(0))
+	end 'nextAsk'
+
+	function answered(mutates self, consumes replies debugger.DebugReplies, state debugger.ProgramState, sources debugger.SourceFiles)
+		collected.append(replies)
+		if asks.count() == 0 then self.answer(state, sources: sources)
+	end 'answered'
+
+	function settled(mutates self, consumes replies debugger.DebugReplies, state debugger.ProgramState, sources debugger.SourceFiles)
+		self.forget()
+		for reply in replies 'replies'
+			self.settlement(reply, sources: sources)
+		end 'replies'
+	end 'settled'
+
+	function relayed(mutates self, consumes output StringArray)
+		if output.count() == 0 then return
+		self.event("output", body: outputBody(output))
+	end 'relayed'
+
+	function over() returns bool
+		return isOver
+	end 'over'
+
+	function exitCode() returns ExitCode
+		return exit
+	end 'exitCode'
+
+	function end(mutates self, code ExitCode)
+		isOver = true
+		exit = code
+	end 'end'
+
+	// request answers one message: at once where no ask of the session is needed, else once its asks are answered.
+	function request(mutates self, text String, state debugger.ProgramState)
+		let doc = try Json.parse(text) otherwise (failure) 'unparsed'
+			self.end(jsonrpc.brokenSession(commandline.dapCommandName, detail: "a message is not JSON"))
+			return
+		end 'unparsed'
+		let request = DapRequest.of(doc)
+		let command = request.command.clone()
+		if unservedRequests.contains(command) 'unserved'
+			self.refuse(request, message: "`{command}` is not served by `maxon dap`")
+		end 'unserved' else if command == "initialize" 'initialize'
+			self.initialize(request)
+		end 'initialize' else if command == "launch" 'launch'
+			self.launchRequested(request)
+		end 'launch' else if command == "disconnect" 'disconnect'
+			self.disconnect(request)
+		end 'disconnect' else if phase == DapPhase.unlaunched or phase == DapPhase.launching 'unlaunched'
+			self.refuse(request, message: noProgramMessage)
+		end 'unlaunched' else if phase == DapPhase.ended or state == debugger.ProgramState.ended 'ended'
+			phase = DapPhase.ended
+			self.answerEnded(request)
+		end 'ended' else 'live'
+			self.live(request, state: state)
+		end 'live'
+	end 'request'
+
+	function initialize(mutates self, request DapRequest)
+		numbering = DapNumbering.make(request.flag("linesStartAt1", absent: true), columnsFrom1: request.flag("columnsStartAt1", absent: true))
+		self.respond(request, body: capabilitiesBody())
+	end 'initialize'
+
+	function launchRequested(mutates self, consumes request DapRequest)
+		if phase != DapPhase.unlaunched 'again'
+			self.refuse(request, message: alreadyLaunchedMessage)
+			return
+		end 'again'
+		match consumes DapLaunch.of(request) 'read'
+			read(given) then self.launchAccepted(request, given: given)
+			refused(reason) then self.refuse(request, message: reason)
+		end 'read'
+	end 'launchRequested'
+
+	function launchAccepted(mutates self, consumes request DapRequest, consumes given DapLaunch)
+		launch = Option.some(given)
+		launchRequest = Option.some(request)
+		phase = DapPhase.launching
+	end 'launchAccepted'
+
+	// launchReady hands the adapter the sidecar of the launched program, which completions read.
+	function launchReady(mutates self, consumes sidecar mxdbg.MxdbgReader)
+		reader = Option.some(sidecar)
+	end 'launchReady'
+
+	function disconnect(mutates self, consumes request DapRequest)
+		if phase == DapPhase.live 'live'
+			let terminates = request.flag("terminateDebuggee", absent: true)
+			self.ask(request, ask: debugger.SessionAsk.terminate if terminates else debugger.SessionAsk.perform(debugger.DebugCommand.detach))
+			return
+		end 'live'
+		self.respond(request, body: "\{\}")
+		self.end(dapSuccessExit)
+	end 'disconnect'
+
+	// answerEnded answers a request once the program has ended: the questions about it answer empty, everything else is refused.
+	function answerEnded(mutates self, request DapRequest)
+		let body = endedBody(request.command)
+		if body.isSome() 'empty'
+			self.respond(request, body: body.unwrap())
+		end 'empty' else 'refused'
+			self.refuse(request, message: programEndedMessage)
+		end 'refused'
+	end 'answerEnded'
+
+	// live translates a request on a launched program into its asks, or answers it at once.
+	function live(mutates self, consumes request DapRequest, state debugger.ProgramState)
+		let command = request.command.clone()
+		if command == "configurationDone" 'configured'
+			if launch.clone().unwrap().stopOnEntry 'entry'
+				self.respond(request, body: "\{\}")
+				self.event("stopped", body: stoppedBody(entryReason, threadId: mainThreadId, fault: "", hits: project.CountList.create(0)))
+				return
+			end 'entry'
+			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.run))
+		end 'configured' else if command == "continue" 'continue'
+			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.resume))
+		end 'continue' else if command == "next" 'next'
+			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.stepOver))
+		end 'next' else if command == "stepIn" 'stepIn'
+			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.stepInto))
+		end 'stepIn' else if command == "stepOut" 'stepOut'
+			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.finish))
+		end 'stepOut' else if command == "pause" 'pause'
+			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.pause))
+		end 'pause' else if command == "terminate" 'terminate'
+			self.ask(request, ask: debugger.SessionAsk.terminate)
+		end 'terminate' else if command == "threads" 'threads'
+			self.ask(request, ask: debugger.SessionAsk.perform(debugger.DebugCommand.threads))
+		end 'threads' else if command == "stackTrace" and state == debugger.ProgramState.parked 'parked'
+			self.respond(request, body: stackTraceBody(StringArray.create(0), total: 0))
+		end 'parked' else if command == "stackTrace" 'stack'
+			let green = greenOfThreadId(request.numberOr("threadId", absent: mainThreadId))
+			let walked = (debugger.DebugCommand.backtrace if self.onStoppedThread(green) else debugger.DebugCommand.greenBacktrace(green))
+			self.ask(request, ask: debugger.SessionAsk.perform(walked))
+		end 'stack' else if command == "scopes" 'scopes'
+			self.scopes(request)
+		end 'scopes' else if command == "variables" 'variables'
+			self.variables(request)
+		end 'variables' else if command == "evaluate" 'evaluate'
+			self.evaluate(request)
+		end 'evaluate' else if command == "completions" 'completions'
+			self.completions(request)
+		end 'completions' else if command == "setBreakpoints" or command == "setFunctionBreakpoints" 'breakpoints'
+			self.setBreakpoints(request)
+		end 'breakpoints' else 'unsupported'
+			self.refuse(request, message: "unsupported request: {command}")
+		end 'unsupported'
+	end 'live'
+
+	// onStoppedThread is whether a thread's frames are the stopped thread's own walk: main's, or the green thread it stopped on.
+	function onStoppedThread(green Option with Count) returns bool
+		if not green.isSome() then return true
+		return stoppedGreen.isSome() and stoppedGreen.clone().unwrap() == green.clone().unwrap()
+	end 'onStoppedThread'
+
+	function ask(mutates self, consumes request DapRequest, consumes ask debugger.SessionAsk)
+		asks.push(ask)
+		answering = Option.some(request)
+	end 'ask'
+
+	// frameAsks select a frame for print and locals: the green thread it is on, or none for the stopped thread's, then its number.
+	function frameAsks(mutates self, frameId Count) returns bool
+		if frameId == 0 or frameId > frames.count() then return false
+		let ref = frames.get(frameId - 1).clone()
+		asks.push(debugger.SessionAsk.perform(debugger.DebugCommand.greenSelect(ref.green.clone())))
+		asks.push(debugger.SessionAsk.perform(debugger.DebugCommand.frame(ref.number)))
+		return true
+	end 'frameAsks'
+
+	// unselectAsk clears a green thread's selection, which would refuse every motion while it holds.
+	function unselectAsk(mutates self)
+		asks.push(debugger.SessionAsk.perform(debugger.DebugCommand.greenSelect(Option.none)))
+	end 'unselectAsk'
+
+	function scopes(mutates self, consumes request DapRequest)
+		let frameId = request.numberOr("frameId", absent: 0)
+		if frameId == 0 or frameId > frames.count() 'unknown'
+			self.refuse(request, message: "frame {frameId} is not a frame of the program's last stop")
+			return
+		end 'unknown'
+		references.push(VariableRef.frameLocals(frameId))
+		self.respond(request, body: scopesBody(references.count()))
+	end 'scopes'
+
+	function variables(mutates self, consumes request DapRequest)
+		let reference = request.numberOr("variablesReference", absent: 0)
+		if reference == 0 or reference > references.count() 'unknown'
+			self.refuse(request, message: "variables {reference} is not a reference of the program's last stop")
+			return
+		end 'unknown'
+		match references.get(reference - 1).clone() 'ref'
+			frameLocals(frame) then self.askLocals(request, frame: frame)
+			node(tree, node) then self.answerChildren(request, tree: tree, node: node)
+		end 'ref'
+	end 'variables'
+
+	function askLocals(mutates self, consumes request DapRequest, frame Count)
+		_ = self.frameAsks(frame)
+		asks.push(debugger.SessionAsk.perform(debugger.DebugCommand.locals))
+		self.unselectAsk()
+		answering = Option.some(request)
+	end 'askLocals'
+
+	function answerChildren(mutates self, request DapRequest, tree Count, node Count)
+		let body = self.childrenBody(tree, node: node)
+		self.respond(request, body: body)
+	end 'answerChildren'
+
+	function evaluate(mutates self, consumes request DapRequest)
+		let expression = request.textOr("expression", absent: "")
+		let context = request.textOr("context", absent: replContext)
+		if context == replContext 'repl'
+			self.ask(request, ask: debugger.SessionAsk.line(expression))
+		end 'repl' else if valueContexts.contains(context) 'value'
+			let frameId = request.numberOr("frameId", absent: 0)
+			if frameId != 0 and not self.frameAsks(frameId) 'unknown'
+				self.refuse(request, message: "frame {frameId} is not a frame of the program's last stop")
+				return
+			end 'unknown'
+			asks.push(debugger.SessionAsk.perform(debugger.DebugCommand.printPath(expression)))
+			if frameId != 0 then self.unselectAsk()
+			answering = Option.some(request)
+		end 'value' else 'context'
+			self.refuse(request, message: "`evaluate` in the context `{context}` is not served by `maxon dap`")
+		end 'context'
+	end 'evaluate'
+
+	function completions(mutates self, consumes request DapRequest)
+		let text = request.textOr("text", absent: "")
+		let column = request.numberOr("column", absent: 0)
+		let start = column - 1 if numbering.columnsFrom1 and column > 0 else column
+		let line = text.sliceBytes(0, endPos: start if start < text.byteLength() else text.byteLength())
+		let completed = match reader 'sidecar'
+			some(r) gives debugger.completionsOf(line, reader: r)
+			none gives panic("dap: a live program without its sidecar")
+		end 'sidecar'
+		let body = completionsBody(completed, numbering: numbering)
+		self.respond(request, body: body)
+	end 'completions'
+
+	// setBreakpoints replaces the editor's breakpoints of one source, or its function breakpoints: the previous ones are cleared,
+	// any other key's breakpoint whose trap a clear lifted is armed again, then the asked ones are armed.
+	function setBreakpoints(mutates self, consumes request DapRequest)
+		let functions = request.command == "setFunctionBreakpoints"
+		var key = functionBreakpointsKey
+		if not functions 'source'
+			let source = request.node("source")
+			let path = (try request.doc.getString(source.unwrap(), key: "path") otherwise "") if source.isSome() else ""
+			if path == "" 'pathless'
+				self.refuse(request, message: "`setBreakpoints` needs `source.path`: the adapter names a source by its path")
+				return
+			end 'pathless'
+			key = path
+		end 'source'
+		var plan = BreakPlan.make(key.clone())
+		let at = self.editorSource(key)
+		var lifted = project.CountList.create(0)
+		for t in (try editor.get(at) otherwise panic("dap: an editor source vanished")).targets 'previous'
+			asks.push(debugger.SessionAsk.perform(debugger.DebugCommand.clearAt(t.target.clone(), owner: debugger.BreakOwner.editor)))
+			lifted.append(t.offsets.clone())
+			plan.cleared = try plan.cleared + 1 otherwise panic("dap: too many breakpoints")
+		end 'previous'
+		for s in 0 upto editor.count() 'sources'
+			if s != at then editor.get(s).rearmInto(asks, rearmed: plan.rearmed, lifted: lifted, source: s)
+		end 'sources'
+		let list = request.node("breakpoints")
+		let count = (try request.doc.arrayLength(list.clone().unwrap()) otherwise 0) if list.isSome() else 0
+		for i in 0 upto count 'asked'
+			let node = try request.doc.arrayAt(list.clone().unwrap(), index: i) otherwise panic("dap: a breakpoint vanished")
+			let asked = self.askedBreakpoint(request.doc, node: node, path: key, functions: functions)
+			asked.askInto(asks)
+			plan.asked.push(asked)
+		end 'asked'
+		if asks.count() == 0 'unasked'
+			var shown = StringArray.create(0)
+			for asked in plan.asked 'shown'
+				match asked 'refusal'
+					refused(message) then shown.push(unverifiedObject(message))
+					arm then panic("dap: a breakpoint to arm was never asked")
+				end 'refusal'
+			end 'shown'
+			self.respond(request, body: "\{\"breakpoints\":[{shown.joined(separator: ",")}]\}")
+			return
+		end 'unasked'
+		breakPlan = Option.some(plan)
+		answering = Option.some(request)
+	end 'setBreakpoints'
+
+	// askedBreakpoint is a breakpoint of the request as the editor arms it: a source's line in the debugger's numbering, or a
+	// function's name, with its condition.
+	function askedBreakpoint(doc JsonDoc, node JsonNodeId, path String, functions bool) returns Asked
+		var condition as Option with debugger.BreakCondition
+		condition = Option.none
+		if doc.hasChild(node, key: "condition") 'condition'
+			let spelled = try doc.getString(node, key: "condition") otherwise ""
+			if table.blankTrimmed(spelled, fromStart: true, fromEnd: true) != "" 'given'
+				condition = debugger.parseCondition(spelled)
+				if not condition.isSome() then return Asked.refused("the condition `{spelled}` is not `<path> <operator> <literal>`")
+			end 'given'
+		end 'condition'
+		if functions 'function'
+			let name = try doc.getString(node, key: "name") otherwise ""
+			if name == "" then return Asked.refused("a function breakpoint needs `name`")
+			return Asked.arm(EditorTarget.make(name, condition: condition))
+		end 'function'
+		let asked = try doc.getInt(node, key: "line") otherwise -1
+		let line = (numbering.lineIn(asked as Count) if asked >= 0 else DebuggerLine.none)
+		if not line.isSome() then return Asked.refused("line {asked} is before the first line of the source")
+		return Asked.arm(EditorTarget.make("{path}:{line.unwrap()}", condition: condition))
+	end 'askedBreakpoint'
+
+	// editorSource is the index of the editor's breakpoints of a key, made empty where it has none yet.
+	function editorSource(mutates self, key String) returns Count
+		for i in 0 upto editor.count() 'sources'
+			if editor.get(i).key == key then return i
+		end 'sources'
+		editor.push(EditorSource.make(key.clone()))
+		return editor.count() - 1
+	end 'editorSource'
+
+	// answer renders the response of the request whose asks are all answered, from the replies they gave.
+	function answer(mutates self, state debugger.ProgramState, sources debugger.SourceFiles)
+		let request = exchange(answering, value: HeldRequest.none).unwrap()
+		let replies = exchange(collected, value: debugger.DebugReplies.create(0))
+		let sorted = Collected.of(replies)
+		let command = request.command.clone()
+		if command == "setBreakpoints" or command == "setFunctionBreakpoints" 'breakpoints'
+			self.answerBreakpoints(request, sorted: sorted, sources: sources)
+		end 'breakpoints' else if command == "threads" 'threads'
+			self.respond(request, body: threadsBody(sorted.threads, sources: sources))
+		end 'threads' else if command == "disconnect" 'disconnect'
+			self.respond(request, body: "\{\}")
+			self.end(dapSuccessExit)
+		end 'disconnect' else if command == "terminate" 'terminate'
+			self.respond(request, body: "\{\}")
+			if phase != DapPhase.ended then self.ended(Option.none)
+		end 'terminate' else if command == "evaluate" and request.textOr("context", absent: replContext) == replContext 'repl'
+			self.respond(request, body: evaluateBody(transcript(replies, sources: sources), typeName: "", reference: 0))
+		end 'repl' else if sorted.failure.isSome() 'failed'
+			self.refuse(request, message: sorted.failure.unwrap())
+		end 'failed' else if command == "continue" 'continue'
+			self.respond(request, body: "\{\"allThreadsContinued\":true\}")
+		end 'continue' else if command == "stackTrace" 'stack'
+			self.answerStack(request, sorted: sorted, sources: sources)
+		end 'stack' else if command == "variables" 'variables'
+			self.answerVariables(request, sorted: sorted)
+		end 'variables' else if command == "evaluate" 'evaluate'
+			self.answerValue(request, sorted: sorted)
+		end 'evaluate' else 'motion'
+			self.respond(request, body: "\{\}")
+		end 'motion'
+	end 'answer'
+
+	// answerStack windows the walk by startFrame and levels, giving each frame shown an id until the program moves.
+	function answerStack(mutates self, request DapRequest, sorted Collected, sources debugger.SourceFiles)
+		let start = request.numberOr("startFrame", absent: 0)
+		let levels = request.numberOr("levels", absent: 0)
+		let total = sorted.walk.count()
+		let window = try start + levels otherwise total
+		let stop = total if levels == 0 or window > total else window
+		var shown = StringArray.create(0)
+		for i in start upto stop 'frames'
+			let f = sorted.walk.get(i)
+			frames.push(FrameRef.make(sorted.walkedGreen.clone(), number: f.number))
+			shown.push(frameObject(frames.count(), frame: f, numbering: numbering, sources: sources))
+		end 'frames'
+		self.respond(request, body: stackTraceBody(shown, total: total))
+	end 'answerStack'
+
+	function answerVariables(mutates self, request DapRequest, sorted Collected)
+		let tree = self.keptTree(sorted)
+		let roots = self.treeAt(tree).roots.clone()
+		var shown = StringArray.create(0)
+		for root in roots 'roots'
+			shown.push(self.variable(tree, node: root))
+		end 'roots'
+		self.respond(request, body: "\{\"variables\":[{shown.joined(separator: ",")}]\}")
+	end 'answerVariables'
+
+	// answerValue answers an evaluation outside the console: the value printed, its children given a reference.
+	function answerValue(mutates self, request DapRequest, sorted Collected)
+		let tree = self.keptTree(sorted)
+		let root = try self.treeAt(tree).roots.get(0) otherwise panic("dap: a print answered no value")
+		let reference = self.childReference(tree, node: root)
+		let node = self.valueNode(tree, node: root).clone()
+		self.respond(request, body: evaluateBody(valueText(node), typeName: node.typeName, reference: reference))
+	end 'answerValue'
+
+	// keptTree keeps the value tree a print or locals answered, so its nodes' references can be asked for until the program moves.
+	function keptTree(mutates self, sorted Collected) returns Count
+		match sorted.values 'values'
+			some(tree) then trees.push(tree.clone())
+			none then panic("dap: a print or locals answered no value")
+		end 'values'
+		return trees.count() - 1
+	end 'keptTree'
+
+	function treeAt(tree Count) returns borrowed debugger.ValueTree
+		return try trees.get(tree) otherwise panic("dap: a value tree of no reference")
+	end 'treeAt'
+
+	function valueNode(tree Count, node Count) returns borrowed debugger.ValueNode
+		return try self.treeAt(tree).nodes.get(node) otherwise panic("dap: a value of no reference")
+	end 'valueNode'
+
+	// answerBreakpoints records the editor's new breakpoints of the key and answers one object per asked breakpoint, in order.
+	function answerBreakpoints(mutates self, request DapRequest, sorted Collected, sources debugger.SourceFiles)
+		var plan = exchange(breakPlan, value: HeldPlan.none).unwrap()
+		var at = plan.cleared
+		for r in plan.rearmed 'rearmed'
+			if r.source >= editor.count() then panic("dap: a rearmed source vanished")
+			editor.get(r.source).keepOffsets(r.target, offsets: sorted.answerAt(at).offsets.clone())
+			at = try at + 1 otherwise panic("dap: too many breakpoints")
+		end 'rearmed'
+		let source = self.editorSource(plan.key)
+		if source >= editor.count() then panic("dap: an editor source vanished")
+		editor.get(source).targets = EditorTargets.create(0)
+		var shown = StringArray.create(0)
+		for asked in plan.asked 'asked'
+			shown.push(self.answeredBreakpoint(asked, sorted: sorted, at: at, source: source, sources: sources))
+			if asked.arms() then at = try at + 1 otherwise panic("dap: too many breakpoints")
+		end 'asked'
+		self.respond(request, body: "\{\"breakpoints\":[{shown.joined(separator: ",")}]\}")
+	end 'answerBreakpoints'
+
+	// answeredBreakpoint is the object of one asked breakpoint; an armed one is kept under the key's source with a new id. An
+	// armed breakpoint's answer is the reply at `at`.
+	function answeredBreakpoint(mutates self, asked Asked, sorted Collected, at Count, source Count, sources debugger.SourceFiles) returns String
+		return match asked 'asked'
+			refused(message) gives unverifiedObject(message)
+			arm(target) gives self.keptBreakpoint(target, answer: sorted.answerAt(at), source: source, sources: sources)
+		end 'asked'
+	end 'answeredBreakpoint'
+
+	function keptBreakpoint(mutates self, target EditorTarget, answer debugger.BreakAnswer, source Count, sources debugger.SourceFiles) returns String
+		if answer.action != debugger.setAction then return breakpointObject(answer, id: Option.none, numbering: numbering, sources: sources)
+		nextBreakpointId = try nextBreakpointId + 1 otherwise panic("dap: too many breakpoints")
+		var kept = target.clone()
+		kept.id = nextBreakpointId
+		kept.offsets = answer.offsets.clone()
+		if source >= editor.count() then panic("dap: an editor source vanished")
+		editor.get(source).targets.push(kept)
+		return breakpointObject(answer, id: Option.some(nextBreakpointId), numbering: numbering, sources: sources)
+	end 'keptBreakpoint'
+
+	// variable is a node of a tree as a variable, its children given a reference.
+	function variable(mutates self, tree Count, node Count) returns String
+		let reference = self.childReference(tree, node: node)
+		return variableObject(self.valueNode(tree, node: node), reference: reference)
+	end 'variable'
+
+	function childReference(mutates self, tree Count, node Count) returns Count
+		if self.valueNode(tree, node: node).children.count() == 0 then return 0
+		references.push(VariableRef.node(tree, node: node))
+		return references.count()
+	end 'childReference'
+
+	function childrenBody(mutates self, tree Count, node Count) returns String
+		let children = self.valueNode(tree, node: node).children.clone()
+		var shown = StringArray.create(0)
+		for child in children 'children'
+			shown.push(self.variable(tree, node: child))
+		end 'children'
+		return "\{\"variables\":[{shown.joined(separator: ",")}]\}"
+	end 'childrenBody'
+
+	// forget drops the ids of frames and variables: DAP's ids hold only until the program moves.
+	function forget(mutates self)
+		frames = Array.create(0)
+		references = Array.create(0)
+		trees = Array.create(0)
+	end 'forget'
+
+	// settlement tells the client how a motion settled: a stop, or the program's end. A front end's motion settles in no other
+	// reply.
+	function settlement(mutates self, reply debugger.DebugReply, sources debugger.SourceFiles)
+		match reply 'reply'
+			stopped(stop) then self.stoppedAt(stop)
+			exited(code) then self.ended(Option.some(code))
+			crashed(status) then self.ended(Option.some(status))
+			failed(message) then self.event("output", body: consoleBody(message))
+			breakpoint or
+			walked or
+			frameSelected or
+			threads or
+			greenThread or
+			locals or
+			value or
+			timedOut or
+			help or
+			detached or
+			traced then panic("dap: a motion settled in a reply that is no settlement")
+		end 'reply'
+	end 'settlement'
+
+	function stoppedAt(mutates self, stop debugger.StopReport)
+		stoppedGreen = stop.green.clone()
+		var hits = project.CountList.create(0)
+		for fired in stop.fired 'fired'
+			if fired.owner == debugger.BreakOwner.editor then hits = self.hitsAt(stop.offset)
+		end 'fired'
+		let fault = stop.fault.clone() if stop.reason == debugger.StopReason.fault else ""
+		self.event("stopped", body: stoppedBody(stopReasonName(stop.reason), threadId: dapThreadId(stoppedGreen), fault: fault, hits: hits))
+	end 'stoppedAt'
+
+	// hitsAt are the ids of the editor's breakpoints armed at an offset.
+	function hitsAt(offset Count) returns project.CountList
+		var hits = project.CountList.create(0)
+		for s in editor 'sources'
+			for t in s.targets 'targets'
+				if t.offsets.contains(offset) then hits.push(t.id)
+			end 'targets'
+		end 'sources'
+		return hits
+	end 'hitsAt'
+
+	// ended tells the client the program ended, with its code where it ended by itself, and that the session is over.
+	function ended(mutates self, code Option with Count)
+		phase = DapPhase.ended
+		if code.isSome() then self.event("exited", body: exitedBody(code.clone().unwrap()))
+		self.event("terminated", body: "\{\}")
+	end 'ended'
+
+	function respond(mutates self, request DapRequest, body String)
+		let text = responseText(self.nextSeq(), request: request, success: true, message: "", body: body)
+		self.send(text)
+	end 'respond'
+
+	function refuse(mutates self, request DapRequest, message String)
+		let text = responseText(self.nextSeq(), request: request, success: false, message: message, body: "\{\}")
+		self.send(text)
+	end 'refuse'
+
+	function event(mutates self, name String, body String)
+		let text = eventText(self.nextSeq(), name: name, body: body)
+		self.send(text)
+	end 'event'
+
+	function nextSeq(mutates self) returns Count
+		seq = try seq + 1 otherwise panic("dap: too many messages")
+		return seq
+	end 'nextSeq'
+
+	function send(text String)
+		jsonrpc.writeMessage(text, framing: jsonrpc.Framing.contentLength)
+	end 'send'
+end 'DapServer'
+
+// Collected is what an answer reads of the replies its asks gave, sorted by one match over every reply: the first refusal, the
+// threads, the walk, the values, and each breakpoint ask's answer in the order asked, a refused ask's as a refusal.
+type Collected
+	var failure as Option with String
+	var threads as Option with debugger.ThreadsView
+	var walk as debugger.FrameList
+	var walkedGreen as Option with Count
+	var values as Option with debugger.ValueTree
+	var breaks as Array with debugger.BreakAnswer
+
+	static function of(replies debugger.DebugReplies) returns Collected
+		var c = Collected{failure: Option.none, threads: Option.none, walk: debugger.FrameList.create(0), walkedGreen: Option.none, values: Option.none, breaks: Array.create(0)}
+		for reply in replies 'replies'
+			match reply 'reply'
+				breakpoint(answer) then c.breaks.push(answer.clone())
+				walked(frames, green, reason) then c.walkedOn(frames, green: green)
+				threads(view) then c.threads = Option.some(view.clone())
+				locals(functionName, values) then c.values = Option.some(values.clone())
+				value(tree) then c.values = Option.some(tree.clone())
+				failed(message) then c.refused(message)
+				stopped or
+				frameSelected or
+				greenThread or
+				exited or
+				crashed or
+				timedOut or
+				help or
+				detached or
+				traced then continue 'replies'
+			end 'reply'
+		end 'replies'
+		return c
+	end 'of'
+
+	function answerAt(at Count) returns borrowed debugger.BreakAnswer
+		return try breaks.get(at) otherwise panic("dap: a breakpoint ask without its answer")
+	end 'answerAt'
+
+	function walkedOn(mutates self, frames debugger.FrameList, green Option with Count)
+		walk = frames.clone()
+		walkedGreen = green.clone()
+	end 'walkedOn'
+
+	function refused(mutates self, message String)
+		var answer = debugger.BreakAnswer.make(debugger.refusedAction.clone(), functionName: "", file: mxdbg.MxdbgNoSourceFile, line: 0, offsets: project.CountList.create(0))
+		answer.reason = message.clone()
+		breaks.push(answer)
+		if not failure.isSome() then failure = Option.some(message.clone())
+	end 'refused'
+end 'Collected'
+
+// endedBody is the empty answer to a question about a program that has ended, none for a request that asks it to act.
+function endedBody(command String) returns Option with String
+	if command == "threads" then return Option.some("\{\"threads\":[]\}")
+	if command == "stackTrace" then return Option.some(stackTraceBody(StringArray.create(0), total: 0))
+	if command == "scopes" then return Option.some("\{\"scopes\":[]\}")
+	if command == "variables" then return Option.some("\{\"variables\":[]\}")
+	if command == "terminate" then return Option.some("\{\}")
+	return Option.none
+end 'endedBody'
+
+// dapCommand serves one client: requests are answered before the launch by the adapter alone; the launch is built and started
+// here, and from then the session drives the adapter (debugger.runSession) until the client disconnects.
+function dapCommand(args StringArray) returns ExitCode
+	if args.count() != 0 'usage'
+		printError(usage(commandline.dapCommandName))
+		return usageExitCode
+	end 'usage'
+	let scratch = DapScratch.make()
+	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
+	let code = servedClient(DapServer.make(input.handle), scratch: scratch)
+	jsonrpc.endInput(input)
+	scratch.remove()
+	return code
+end 'dapCommand'
+
+// servedClient answers the client alone until a launch starts, then hands the adapter to the session for the rest.
+function servedClient(consumes server DapServer, scratch DapScratch) returns ExitCode
+	var s = server
+	while not s.over() 'unlaunched'
+		let read = await s.asked()
+		s.heard(read, state: debugger.ProgramState.ended)
+		if s.launchAsked() 'launch'
+			match consumes startedLaunch(s.launch.clone().unwrap(), scratch: scratch) 'started'
+				refused(reason) then s.refused(reason)
+				ready(program, host, reader) then return launched(s, program: program, host: host, reader: reader)
+			end 'started'
+		end 'launch'
+	end 'unlaunched'
+	return s.exitCode()
+end 'servedClient'
+
+function launched(consumes server DapServer, program debugger.ProgramLaunch, host debugger.HostKind, consumes reader mxdbg.MxdbgReader) returns ExitCode
+	var s = server
+	let launch = s.launch.clone().unwrap()
+	s.launchReady(reader.clone())
+	return debugger.runSession(program, host: host, reader: reader, budgetMs: launch.budgetMs, traced: launch.traced, front: debugger.SessionFront.client(s))
+end 'launched'
