@@ -229,40 +229,38 @@ function isCountOfAny(p Place, tables PlaceList) returns bool
 	return false
 end 'isCountOfAny'
 
-// RangeState is what the analysis knows at a point of a function: the span of each integer local by its slot, the spans
-// of the fields a condition narrowed, how places compare, or that no path reaches the point. A state that something keeps
-// to come back to is kept, and is copied before it changes; the current state is changed in place otherwise, so a run of
-// statements copies nothing.
+// RangeState is what the analysis knows at a point of a function: the span of each integer local by its slot (the trie of
+// slots spans at root in its States' SpanTrie), the spans of the fields a condition narrowed, how places compare, or that
+// no path reaches the point. A state that something keeps to come back to is kept, and is copied before it changes; the
+// current state is changed in place otherwise, so a run of statements copies nothing.
 type RangeState
-	export var spans as SpanList
+	export var root as Count
+	export var slots as Count
+	// chunkFloor and nodeFloor are where the trie's arenas ended when the state last shared its spans: what it made past
+	// them is its alone, which it changes in place.
+	export var chunkFloor as Count
+	export var nodeFloor as Count
 	export var fields as PlaceSpanList
 	export var relations as RelationList
 	export var dead as bool
 	export var kept as bool
 
-	static function make(n Count, dead bool, kept bool) returns RangeState
-		var spans = SpanList.create(0)
-		for _ in 0 upto n 'each'
-			spans.push(Span.make(ast.I128.zero(), hi: ast.I128.zero()))
-		end 'each'
-		return RangeState{spans: spans, fields: Array.create(0), relations: Array.create(0), dead: dead, kept: kept}
+	static function make(root Count, slots Count, chunkFloor Count, nodeFloor Count, dead bool, kept bool) returns RangeState
+		return RangeState{root: root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, fields: Array.create(0), relations: Array.create(0), dead: dead, kept: kept}
 	end 'make'
 
-	// at is what is known of an integer place, if anything beyond its type.
-	function at(p Place) returns Option with Span
-		if p.isLocal() then return Option.some((try spans.get(p.root) otherwise panic("spans: index out of range")).clone())
+	// fieldSpan is what is known of an integer place that is not a local, if anything beyond its type.
+	function fieldSpan(p Place) returns Option with Span
+		if p.isLocal() then panic("ranges: a local's span is in the trie of its States")
 		for i in 0 upto fields.count() 'each'
 			if fields.get(i).at.same(p) then return Option.some(fields.get(i).span.clone())
 		end 'each'
 		return Option.none
-	end 'at'
+	end 'fieldSpan'
 
-	// refine records what is known of an integer place.
-	function refine(mutates self, p Place, v Span)
-		if p.isLocal() 'local'
-			try spans.set(p.root, value: v.clone()) otherwise panic("ranges: no element {p.root} in spans")
-			return
-		end 'local'
+	// refineField records what is known of an integer place that is not a local.
+	function refineField(mutates self, p Place, v Span)
+		if p.isLocal() then panic("ranges: a local's span is in the trie of its States")
 		for i in 0 upto fields.count() 'each'
 			if fields.get(i).at.same(p) 'found'
 				fields.get(i).span = v.clone()
@@ -270,16 +268,7 @@ type RangeState
 			end 'found'
 		end 'each'
 		fields.push(PlaceSpan.make(p.clone(), span: v.clone()))
-	end 'refine'
-
-	// narrow refines p to v, where a v that holds no value means no path reaches the state.
-	function narrow(mutates self, p Place, v Span)
-		if rulesOut(v) 'never'
-			dead = true
-			return
-		end 'never'
-		self.refine(p, v: v)
-	end 'narrow'
+	end 'refineField'
 
 	// relate records that hi - lo >= gap. A state that holds maxRelations already forgets the new one, which knowing less
 	// allows.
@@ -357,94 +346,6 @@ type RangeState
 		if not found then return Option.none
 		return Option.some(best)
 	end 'least'
-
-	// knownSpan is what the state knows of a place that a relation names, for bounding another through it: a local's span
-	// is always held, and a count lies between 0 and maxElementCount where nothing else is known.
-	function knownSpan(p Place) returns Option with Span
-		if p.isLocal() then return Option.some((try spans.get(p.root) otherwise panic("spans: index out of range")).clone())
-		match consumes self.at(p) 'known'
-			some(s) then return Option.some(s)
-			none then break
-		end 'known'
-		if p.counted then return Option.some(Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount)))
-		return Option.none
-	end 'knownSpan'
-
-	// tightened is the span cur of the place p, cut by each relation that bounds p by a place whose span is known: q - p >= g
-	// puts p at most q's highest less g, and p - q >= g at least q's lowest plus g.
-	function tightened(p Place, cur Span) returns Span
-		var lo = cur.lo.clone()
-		var hi = cur.hi.clone()
-		for i in 0 upto relations.count() 'each'
-			if relations.get(i).lo.same(p) 'below'
-				match consumes self.knownSpan(relations.get(i).hi) 'hi'
-					some(s) then hi = ast.minI128(hi, b: s.hi.sub(relations.get(i).gap))
-					none then break
-				end 'hi'
-			end 'below'
-			if relations.get(i).hi.same(p) 'above'
-				match consumes self.knownSpan(relations.get(i).lo) 'lo'
-					some(s) then lo = ast.maxI128(lo, b: s.lo.add(relations.get(i).gap))
-					none then break
-				end 'lo'
-			end 'above'
-		end 'each'
-		var out = Span.make(lo, hi: hi)
-		out.nonZero = cur.nonZero
-		return out
-	end 'tightened'
-
-	// sideSpan is the span of a side's place, cut by its relations, or the constant of a side with none.
-	function sideSpan(side CompareSide) returns Span
-		return match side.at 'at'
-			some(p) gives self.tightened(p, cur: side.span)
-			none gives side.span.clone()
-		end 'at'
-	end 'sideSpan'
-
-	// sidesGap is the least that the place of hi lies above the place of lo along a chain of relations, 0 for one place, or
-	// none where either side has no place or no chain relates them.
-	function sidesGap(hi CompareSide, lo CompareSide) returns Option with ast.I128
-		if not hi.at.isSome() or not lo.at.isSome() then return Option.none
-		return self.least(hi.place(), lo: lo.place())
-	end 'sidesGap'
-
-	// provesAbove is whether every value the state describes has hi - lo >= gap, for two sides moved by their constants: by
-	// the spans of their places, or by the relations between them.
-	function provesAbove(hi CompareSide, lo CompareSide, gap ast.I128) returns bool
-		var least = self.sideSpan(hi).lo.sub(self.sideSpan(lo).hi)
-		match consumes self.sidesGap(hi, lo: lo) 'chain'
-			some(g) then least = ast.maxI128(least, b: g)
-			none then break
-		end 'chain'
-		return least.add(hi.by).sub(lo.by).ge(gap)
-	end 'provesAbove'
-
-	// provesCompared is whether every value the state describes has 'x op y', a comparison that bounds the difference of its
-	// sides, as a loop invariant states one.
-	function provesCompared(x CompareSide, op String, y CompareSide) returns bool
-		let zero = ast.I128.zero()
-		let one = ast.I128.one()
-		return match op 'op'
-			">" gives self.provesAbove(x, lo: y, gap: one)
-			">=" gives self.provesAbove(x, lo: y, gap: zero)
-			"<" gives self.provesAbove(y, lo: x, gap: one)
-			"<=" gives self.provesAbove(y, lo: x, gap: zero)
-			"==" gives self.provesAbove(x, lo: y, gap: zero) and self.provesAbove(y, lo: x, gap: zero)
-			default panic("ranges: '{op}' bounds no difference")
-		end 'op'
-	end 'provesCompared'
-
-	// provesMidpoint is whether 'low + (high - low) / 2' lies from low to high - 1 for every value the state describes: where
-	// high - low >= 1, half a difference d >= 1, truncated, is from 0 to d - 1. Then its sum cannot pass its type.
-	function provesMidpoint(low CompareSide, high CompareSide) returns bool
-		return self.provesAbove(high, lo: low, gap: ast.I128.one())
-	end 'provesMidpoint'
-
-	// midpointSpan is the span of the midpoint that provesMidpoint proves: from low's lowest to one under high's highest.
-	function midpointSpan(low CompareSide, high CompareSide) returns Span
-		return Span.make(self.sideSpan(low).lo.clone(), hi: self.sideSpan(high).hi.sub(ast.I128.one()))
-	end 'midpointSpan'
 
 	// relateMidpoint records what a place m that was just given a proven midpoint of low and high knows: m - low >= 0 and
 	// high - m >= 1, each only where m is not the place of the other side, which the write changed.
@@ -533,8 +434,8 @@ type RangeState
 	function affectCollection(mutates self, holder Place, effect ast.CountEffect)
 		if effect == ast.CountEffect.countGrowOne and not dead 'grows'
 			let measure = placeCount(holder)
-			if not self.at(measure).isSome() 'unbounded'
-				self.refine(measure, v: Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount)))
+			if not self.fieldSpan(measure).isSome() 'unbounded'
+				self.refineField(measure, v: Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount)))
 			end 'unbounded'
 		end 'grows'
 		self.affect(holder, effect: effect)
@@ -565,28 +466,8 @@ type RangeState
 		relations.truncate(stay)
 	end 'widenCount'
 
-	// keepThrough makes the state at the top of a loop from the state where the loop is entered: what an effect of the body
-	// can falsify goes, and what none can stays. The effects are those of every statement of the body, whatever path runs
-	// it, so a fact that none falsifies holds at the start of every iteration, whether the one before ended at the end of
-	// the body or at a continue: one pass decides the top, and no iteration is needed, since what it keeps the body keeps.
-	// A local the body writes has its type's span again, by wide; a count that only grows keeps its lowest and a relation it
-	// lies above, and one that only shrinks keeps its highest and a relation it lies below.
-	function keepThrough(mutates self, scans LoopScans, loop Count, mutable ByteArray, wide SpanList)
-		if dead then return
-		var opaque = false
-		for i in scans.loopAt(loop).first upto scans.loopAt(loop).past 'locals'
-			if scans.effectAt(i).opaque 'opaque'
-				opaque = true
-			end 'opaque' else if scans.effectAt(i).at.isLocal() 'written'
-				let slot = scans.effectAt(i).at.root
-				try spans.set(slot, value: (try wide.get(slot) otherwise panic("wide: index out of range")).clone()) otherwise panic("ranges: no element {slot} in spans")
-			end 'written'
-		end 'locals'
-		if opaque 'assignable'
-			for slot in 0 upto spans.count() 'slots'
-				if (try mutable.get(slot) otherwise panic("mutable: index out of range")) != 0 then spans.set(slot, value: (try wide.get(slot) otherwise panic("wide: index out of range")).clone())
-			end 'slots'
-		end 'assignable'
+	// keepFactsThrough is keepThrough (States) on the fields and relations of the state.
+	function keepFactsThrough(mutates self, scans LoopScans, loop Count, mutable ByteArray)
 		var keptFields = 0 as Count
 		for i in 0 upto fields.count() 'fields'
 			let moves = scans.effectOn(loop, q: fields.get(i).at, mutable: mutable)
@@ -613,7 +494,7 @@ type RangeState
 			end 'stays'
 		end 'relations'
 		relations.truncate(keptRelations)
-	end 'keepThrough'
+	end 'keepFactsThrough'
 
 	// keepTables is a place that a call changes but for the tables in it, which it may only grow: a fact that has a table's
 	// count on the side it grows from stays, as its lowest does, and every other fact on the place goes.
@@ -650,10 +531,6 @@ type RangeState
 	function relationAt(at Count) returns borrowed Relation
 		return try relations.get(at) otherwise panic("RangeState.relations: an index past the end")
 	end 'relationAt'
-
-	function spanAt(at Count) returns borrowed Span
-		return try spans.get(at) otherwise panic("RangeState.spans: an index past the end")
-	end 'spanAt'
 end 'RangeState'
 
 // PlaceEffect is what the body of a loop may do to a place: the count effect of a call on the collection at the place,
@@ -937,74 +814,293 @@ end 'emptyComparison'
 // deadState is the state no path reaches, which holds nothing: the first of the arena, which is never released.
 let deadState = 0 as Count
 
-// States makes the states of the functions being analysed. Every state of a function is dropped when the function has
-// been walked, and a function nested in one, the body of a behaviour, drops its states before the one around it does, so
-// the arena is a stack that release cuts back to a mark.
+// ArenaMark is where the arenas of States ended at a mark, which release cuts them back to.
+type ArenaMark
+	export var states as Count
+	export var chunks as Count
+	export var nodes as Count
+
+	static function at(states Count, chunks Count, nodes Count) returns ArenaMark
+		return ArenaMark{states: states, chunks: chunks, nodes: nodes}
+	end 'at'
+end 'ArenaMark'
+
+typealias ArenaMarks = Array with ArenaMark
+
+// States makes the states of the functions being analysed, and holds the spans of their locals in one SpanTrie. Every state
+// of a function is dropped when the function has been walked, and a function nested in one, the body of a behaviour, drops
+// its states before the one around it does, so the arenas are stacks that release cuts back to a mark. A state from before
+// the newest mark is not changed until that mark is released: what it made would be cut with the mark.
 type States
 	export var list as RangeStateList
+	export var trie as SpanTrie
+	export var marks as ArenaMarks
 
 	static function new() returns States
+		var trie = SpanTrie.new()
+		let root = trie.fresh(0 as Count)
 		var list = RangeStateList.create(0)
-		list.push(RangeState.make(0 as Count, dead: true, kept: true))
-		return States{list: list}
+		list.push(RangeState.make(root, slots: 0 as Count, chunkFloor: 0 as Count, nodeFloor: 0 as Count, dead: true, kept: true))
+		return States{list: list, trie: trie, marks: ArenaMarks.create(0)}
 	end 'new'
 
 	// mark is where the arena is, which release goes back to.
-	function mark() returns Count
+	function mark(mutates self) returns Count
+		marks.push(ArenaMark.at(list.count(), chunks: trie.chunks.count(), nodes: trie.nodes.count()))
+		trie.chunkMark = trie.chunks.count()
+		trie.nodeMark = trie.nodes.count()
 		return list.count()
 	end 'mark'
 
 	function release(mutates self, m Count)
+		let top = try marks.pop() otherwise panic("ranges: a release with no mark")
+		if top.states != m then panic("ranges: a release of a mark {m} under the newest one, {top.states}")
 		while list.count() > m 'pop'
 			_ = list.pop()
 		end 'pop'
+		trie.cut(top.chunks, nodeCount: top.nodes)
+		trie.chunkMark = 0 as Count
+		trie.nodeMark = 0 as Count
+		if marks.count() == 0 then return
+		trie.chunkMark = marks.get(marks.count() - 1).chunks
+		trie.nodeMark = marks.get(marks.count() - 1).nodes
 	end 'release'
 
-	// state is a new state, unkept and reachable, with room for n spans whose values the caller sets.
+	// beforeMark is whether the state s is from before the newest mark.
+	function beforeMark(s Count) returns bool
+		if marks.count() == 0 then return false
+		return s < marks.get(marks.count() - 1).states
+	end 'beforeMark'
+
+	// state is a new state, unkept and reachable, with n spans of 0, which the caller sets.
 	function state(mutates self, n Count) returns Count
+		let chunkFloor = trie.chunks.count()
+		let nodeFloor = trie.nodes.count()
+		let root = trie.fresh(n)
 		let id = list.count()
-		list.push(RangeState.make(n, dead: false, kept: false))
+		list.push(RangeState.make(root, slots: n, chunkFloor: chunkFloor, nodeFloor: nodeFloor, dead: false, kept: false))
 		return id
 	end 'state'
 
 	// knownAt is what the state s knows of an integer place, if anything beyond its type, and leastAt the least that hi - lo can
 	// be in it by the relations: the queries of a state that is not the one being changed.
 	function knownAt(s Count, place Place) returns Option with Span
-		return try list.get(s).at(place) otherwise panic("ranges: a state past the arena's")
+		if place.isLocal() then return Option.some(self.spanAt(s, slot: place.root).clone())
+		return self.listAt(s).fieldSpan(place)
 	end 'knownAt'
 
 	function leastAt(s Count, hi Place, lo Place) returns Option with ast.I128
-		return try list.get(s).least(hi, lo: lo) otherwise panic("ranges: a state past the arena's")
+		return self.listAt(s).least(hi, lo: lo)
 	end 'leastAt'
 
+	// spanAt is the span of the local at slot in the state s.
+	function spanAt(s Count, slot Count) returns borrowed Span
+		if slot >= self.listAt(s).slots then panic("ranges: slot {slot} past the {self.listAt(s).slots} of a state")
+		return trie.spanAt(self.listAt(s).root, n: self.listAt(s).slots, slot: slot)
+	end 'spanAt'
+
+	// spansOf are the spans of the locals of the state s, by slot.
+	function spansOf(s Count) returns SpanList
+		return trie.spans(self.listAt(s).root, n: self.listAt(s).slots)
+	end 'spansOf'
+
+	// setSpan gives the local at slot in the state s the span v.
+	function setSpan(mutates self, s Count, slot Count, v Span)
+		let state = try list.get(s) otherwise panic("ranges: a state past the arena's")
+		if slot >= state.slots then panic("ranges: slot {slot} past the {state.slots} of a state")
+		if self.beforeMark(s) then panic("ranges: a state from before the newest mark changes")
+		let root = state.root
+		let slots = state.slots
+		let chunkFloor = state.chunkFloor
+		let nodeFloor = state.nodeFloor
+		let written = trie.written(root, n: slots, slot: slot, v: v, chunkFloor: chunkFloor, nodeFloor: nodeFloor)
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).root = written
+	end 'setSpan'
+
+	// refine records what the state s knows of an integer place.
+	function refine(mutates self, s Count, p Place, v Span)
+		if p.isLocal() 'local'
+			self.setSpan(s, slot: p.root, v: v)
+			return
+		end 'local'
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).refineField(p, v: v)
+	end 'refine'
+
+	// narrow refines p to v in the state s, where a v that holds no value means no path reaches the state.
+	function narrow(mutates self, s Count, p Place, v Span)
+		if rulesOut(v) 'never'
+			(try list.get(s) otherwise panic("ranges: a state past the arena's")).dead = true
+			return
+		end 'never'
+		self.refine(s, p: p, v: v)
+	end 'narrow'
+
+	// keepThrough makes the state s at the top of a loop from the state where the loop is entered: what an effect of the
+	// body can falsify goes, and what none can stays. The effects are those of every statement of the body, whatever path
+	// runs it, so a fact that none falsifies holds at the start of every iteration, whether the one before ended at the end
+	// of the body or at a continue: one pass decides the top, and no iteration is needed, since what it keeps the body keeps.
+	// A local the body writes has its type's span again, by wide; a count that only grows keeps its lowest and a relation it
+	// lies above, and one that only shrinks keeps its highest and a relation it lies below.
+	function keepThrough(mutates self, s Count, scans LoopScans, loop Count, mutable ByteArray, wide SpanList)
+		if self.listAt(s).dead then return
+		var opaque = false
+		for i in scans.loopAt(loop).first upto scans.loopAt(loop).past 'locals'
+			if scans.effectAt(i).opaque 'opaque'
+				opaque = true
+			end 'opaque' else if scans.effectAt(i).at.isLocal() 'written'
+				let slot = scans.effectAt(i).at.root
+				self.setSpan(s, slot: slot, v: try wide.get(slot) otherwise panic("wide: index out of range"))
+			end 'written'
+		end 'locals'
+		if opaque 'assignable'
+			for slot in 0 upto self.listAt(s).slots 'slots'
+				if (try mutable.get(slot) otherwise panic("mutable: index out of range")) != 0 then self.setSpan(s, slot: slot, v: try wide.get(slot) otherwise panic("wide: index out of range"))
+			end 'slots'
+		end 'assignable'
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).keepFactsThrough(scans, loop: loop, mutable: mutable)
+	end 'keepThrough'
+
+	// knownSpan is what the state s knows of a place that a relation names, for bounding another through it: a local's span
+	// is always held, and a count lies between 0 and maxElementCount where nothing else is known.
+	function knownSpan(s Count, p Place) returns Option with Span
+		match consumes self.knownAt(s, place: p) 'known'
+			some(known) then return Option.some(known)
+			none then break
+		end 'known'
+		if p.counted then return Option.some(Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount)))
+		return Option.none
+	end 'knownSpan'
+
+	// tightened is the span cur of the place p in the state s, cut by each relation that bounds p by a place whose span is
+	// known: q - p >= g puts p at most q's highest less g, and p - q >= g at least q's lowest plus g.
+	function tightened(s Count, p Place, cur Span) returns Span
+		var lo = cur.lo.clone()
+		var hi = cur.hi.clone()
+		for i in 0 upto self.listAt(s).relations.count() 'each'
+			if self.listAt(s).relationAt(i).lo.same(p) 'below'
+				match consumes self.knownSpan(s, p: self.listAt(s).relationAt(i).hi) 'hi'
+					some(known) then hi = ast.minI128(hi, b: known.hi.sub(self.listAt(s).relationAt(i).gap))
+					none then break
+				end 'hi'
+			end 'below'
+			if self.listAt(s).relationAt(i).hi.same(p) 'above'
+				match consumes self.knownSpan(s, p: self.listAt(s).relationAt(i).lo) 'lo'
+					some(known) then lo = ast.maxI128(lo, b: known.lo.add(self.listAt(s).relationAt(i).gap))
+					none then break
+				end 'lo'
+			end 'above'
+		end 'each'
+		var out = Span.make(lo, hi: hi)
+		out.nonZero = cur.nonZero
+		return out
+	end 'tightened'
+
+	// sideSpan is the span of a side's place in the state s, cut by its relations, or the constant of a side with none.
+	function sideSpan(s Count, side CompareSide) returns Span
+		return match side.at 'at'
+			some(p) gives self.tightened(s, p: p, cur: side.span)
+			none gives side.span.clone()
+		end 'at'
+	end 'sideSpan'
+
+	// sidesGap is the least that the place of hi lies above the place of lo in the state s along a chain of relations, 0 for
+	// one place, or none where either side has no place or no chain relates them.
+	function sidesGap(s Count, hi CompareSide, lo CompareSide) returns Option with ast.I128
+		if not hi.at.isSome() or not lo.at.isSome() then return Option.none
+		return self.leastAt(s, hi: hi.place(), lo: lo.place())
+	end 'sidesGap'
+
+	// provesAbove is whether every value the state s describes has hi - lo >= gap, for two sides moved by their constants: by
+	// the spans of their places, or by the relations between them.
+	function provesAbove(s Count, hi CompareSide, lo CompareSide, gap ast.I128) returns bool
+		var least = self.sideSpan(s, side: hi).lo.sub(self.sideSpan(s, side: lo).hi)
+		match consumes self.sidesGap(s, hi: hi, lo: lo) 'chain'
+			some(g) then least = ast.maxI128(least, b: g)
+			none then break
+		end 'chain'
+		return least.add(hi.by).sub(lo.by).ge(gap)
+	end 'provesAbove'
+
+	// provesCompared is whether every value the state s describes has 'x op y', a comparison that bounds the difference of
+	// its sides, as a loop invariant states one.
+	function provesCompared(s Count, x CompareSide, op String, y CompareSide) returns bool
+		let zero = ast.I128.zero()
+		let one = ast.I128.one()
+		return match op 'op'
+			">" gives self.provesAbove(s, hi: x, lo: y, gap: one)
+			">=" gives self.provesAbove(s, hi: x, lo: y, gap: zero)
+			"<" gives self.provesAbove(s, hi: y, lo: x, gap: one)
+			"<=" gives self.provesAbove(s, hi: y, lo: x, gap: zero)
+			"==" gives self.provesAbove(s, hi: x, lo: y, gap: zero) and self.provesAbove(s, hi: y, lo: x, gap: zero)
+			default panic("ranges: '{op}' bounds no difference")
+		end 'op'
+	end 'provesCompared'
+
+	// provesMidpoint is whether 'low + (high - low) / 2' lies from low to high - 1 for every value the state s describes:
+	// where high - low >= 1, half a difference d >= 1, truncated, is from 0 to d - 1. Then its sum cannot pass its type.
+	function provesMidpoint(s Count, low CompareSide, high CompareSide) returns bool
+		return self.provesAbove(s, hi: high, lo: low, gap: ast.I128.one())
+	end 'provesMidpoint'
+
+	// midpointSpan is the span of the midpoint that provesMidpoint proves: from low's lowest to one under high's highest.
+	function midpointSpan(s Count, low CompareSide, high CompareSide) returns Span
+		return Span.make(self.sideSpan(s, side: low).lo.clone(), hi: self.sideSpan(s, side: high).hi.sub(ast.I128.one()))
+	end 'midpointSpan'
+
+	// share makes the state s one whose spans another state may hold from now on, which it then changes only on copies:
+	// unless s is from before the newest mark, which nothing changes until the mark, and whatever holds its spans since, is
+	// released.
+	function share(mutates self, s Count)
+		if self.beforeMark(s) then return
+		let chunkFloor = trie.chunks.count()
+		let nodeFloor = trie.nodes.count()
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).chunkFloor = chunkFloor
+		(try list.get(s) otherwise panic("ranges: a state past the arena's")).nodeFloor = nodeFloor
+	end 'share'
+
+	// copyOf is a new unkept state that knows what s knows, which shares the spans of its locals.
 	function copyOf(mutates self, s Count) returns Count
+		let chunkFloor = trie.chunks.count()
+		let nodeFloor = trie.nodes.count()
+		self.share(s)
 		var out = (try list.get(s) otherwise panic("list: index out of range")).clone()
 		out.kept = false
+		out.chunkFloor = chunkFloor
+		out.nodeFloor = nodeFloor
 		let id = list.count()
 		list.push(out)
 		return id
 	end 'copyOf'
 
-	// joined is the state where the paths of a and b meet, which may be a or b itself. It knows what both know.
+	// joined is the state where the paths of a and b meet, which may be a or b itself. It knows what both know, and may
+	// share the spans of either, as a join remembers what it found of them.
 	function joined(mutates self, a Count, b Count) returns Count
-		let aDead = (try list.get(a) otherwise panic("list: index out of range")).dead
-		let bDead = (try list.get(b) otherwise panic("list: index out of range")).dead
+		let aDead = self.listAt(a).dead
+		let bDead = self.listAt(b).dead
 		if aDead and bDead then return deadState
 		if aDead then return b
 		if bDead or a == b then return a
-		let out = self.state((try list.get(a) otherwise panic("list: index out of range")).spans.count())
-		for i in 0 upto (try list.get(a) otherwise panic("list: index out of range")).spans.count() 'spans'
-			let both = (try list.get(a) otherwise panic("list: index out of range")).spanAt(i).unionWith((try list.get(b) otherwise panic("list: index out of range")).spanAt(i))
-			try (try list.get(out) otherwise panic("ranges: no element {out} in list")).spans.set(i, value: both) otherwise panic("ranges: no element {i} in spans")
-		end 'spans'
-		for i in 0 upto (try list.get(a) otherwise panic("list: index out of range")).fields.count() 'fields'
-			match consumes (try list.get(b) otherwise panic("list: index out of range")).at((try list.get(a) otherwise panic("list: index out of range")).fieldAt(i).at) 'other'
+		let slots = self.listAt(a).slots
+		if self.listAt(b).slots != slots then panic("ranges: a join of states of {slots} and {self.listAt(b).slots} slots")
+		let chunkFloor = trie.chunks.count()
+		let nodeFloor = trie.nodes.count()
+		let aRoot = self.listAt(a).root
+		let bRoot = self.listAt(b).root
+		let root = trie.joined(aRoot, b: bRoot, n: slots)
+		if slots > trieWidth or root == aRoot or root == bRoot 'shared'
+			self.share(a)
+			self.share(b)
+		end 'shared'
+		let out = list.count()
+		list.push(RangeState.make(root, slots: slots, chunkFloor: chunkFloor, nodeFloor: nodeFloor, dead: false, kept: false))
+		for i in 0 upto self.listAt(a).fields.count() 'fields'
+			match consumes self.listAt(b).fieldSpan(self.listAt(a).fieldAt(i).at) 'other'
 				some(other) then joinField(list, out: out, a: a, i: i, other: other)
 				none then break
 			end 'other'
 		end 'fields'
-		for i in 0 upto (try list.get(a) otherwise panic("list: index out of range")).relations.count() 'relations'
-			match consumes (try list.get(b) otherwise panic("list: index out of range")).gap((try list.get(a) otherwise panic("list: index out of range")).relationAt(i).hi, lo: (try list.get(a) otherwise panic("list: index out of range")).relationAt(i).lo) 'other'
+		for i in 0 upto self.listAt(a).relations.count() 'relations'
+			match consumes self.listAt(b).gap(self.listAt(a).relationAt(i).hi, lo: self.listAt(a).relationAt(i).lo) 'other'
 				some(gap) then joinRelation(list, out: out, a: a, i: i, other: gap)
 				none then break
 			end 'other'

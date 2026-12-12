@@ -124,8 +124,8 @@ export type OwnState
 	// lends are the places that the coroutines of async calls borrow until their promises are awaited
 	// (ownership_async.maxon).
 	export var lends as OwnLends
-	// emptied are the arrays that a walk of a drain left empty and nothing has used since, each a local or a field of one:
-	// such an array holds no element to drop, so it is dropped though its elements cannot be.
+	// emptied are the arrays that a walk of a drain left empty and nothing has used since, each a local or a field of one,
+	// in the order of pathBefore: such an array holds no element to drop, so it is dropped though its elements cannot be.
 	export var emptied as AccessPaths
 
 	export static function clean() returns OwnState
@@ -138,17 +138,14 @@ export type OwnState
 
 	// isEmptied is whether the place is an array that a drain left empty.
 	export function isEmptied(path AccessPath) returns bool
-		for i in 0 upto emptied.count() 'each'
-			if samePath(emptied.get(i), b: path) then return true
-		end 'each'
-		return false
+		let at = emptiedSlot(emptied, path: path)
+		return at < emptied.count() and samePath(emptied.get(at), b: path)
 	end 'isEmptied'
 
-	// find is the index of the fact of a local, or the count of facts when it has none.
+	// find is the index of the fact of a local, if it has one.
 	export function find(l ast.LocalID) returns Option with Count
-		for i in 0 upto facts.count() 'each'
-			if facts.get(i).local == l then return Option.some(i)
-		end 'each'
+		let at = factSlot(facts, l: l)
+		if at < facts.count() and facts.get(at).local == l then return Option.some(at)
 		return Option.none
 	end 'find'
 
@@ -176,6 +173,47 @@ export type OwnState
 		return try facts.get(at) otherwise panic("OwnState.facts: an index past the end")
 	end 'factAt'
 end 'OwnState'
+
+// factSlot is where the fact of the local l is, or would go, among facts in the order of their locals.
+function factSlot(facts OwnFacts, l ast.LocalID) returns Count
+	var lo = 0 as Count
+	var hi = facts.count()
+	while lo < hi 'search'
+		let mid = lo + (hi - lo) / 2
+		if (try facts.get(mid) otherwise panic("ownership: a search past the facts")).local < l 'below'
+			lo = mid + 1
+		end 'below' else 'above'
+			hi = mid
+		end 'above'
+	end 'search'
+	return lo
+end 'factSlot'
+
+// emptiedSlot is where the path is, or would go, among paths in the order of pathBefore.
+function emptiedSlot(paths AccessPaths, path AccessPath) returns Count
+	var lo = 0 as Count
+	var hi = paths.count()
+	while lo < hi 'search'
+		let mid = lo + (hi - lo) / 2
+		if pathBefore(try paths.get(mid) otherwise panic("ownership: a search past the paths"), b: path) 'below'
+			lo = mid + 1
+		end 'below' else 'above'
+			hi = mid
+		end 'above'
+	end 'search'
+	return lo
+end 'emptiedSlot'
+
+// pathBefore is whether the path a, of fields only, comes before the path b: by root, then field by field, a path before
+// the longer ones it begins.
+function pathBefore(a AccessPath, b AccessPath) returns bool
+	if a.root != b.root then return a.root < b.root
+	for i in 0 upto a.steps.count() 'each'
+		if i >= b.steps.count() then return false
+		if a.steps.get(i).field != b.steps.get(i).field then return a.steps.get(i).field < b.steps.get(i).field
+	end 'each'
+	return a.steps.count() < b.steps.count()
+end 'pathBefore'
 
 // withFact is the state with a local's fact set.
 function withFact(consumes s OwnState, consumes fact OwnFact) returns OwnState
@@ -210,7 +248,9 @@ end 'without'
 function emptiedAt(consumes s OwnState, path AccessPath) returns OwnState
 	var out = s
 	if out.dead or out.isEmptied(path) then return out
-	out.emptied.push(path.clone())
+	if not onlyFields(path) then panic("ownership: an emptied place that is not a local or fields of one")
+	let at = emptiedSlot(out.emptied, path: path)
+	out.emptied.insert(at, value: path.clone())
 	return out
 end 'emptiedAt'
 
@@ -257,19 +297,24 @@ end 'emptiedMoves'
 
 // mergeOwn is what two paths say: a local that holds nothing on either path holds nothing where they meet, a place that a
 // coroutine borrows on either path is borrowed where they meet, and an array is empty where they meet only if it is on both.
-function mergeOwn(consumes a OwnState, consumes b OwnState) returns OwnState
+function mergeOwn(consumes a OwnState, consumes b OwnState, mutates steps Count) returns OwnState
 	if b.dead then return a
 	if a.dead then return b
 	var common = AccessPaths.create(0)
+	var j = 0 as Count
 	for i in 0 upto a.emptied.count() 'each'
-		if b.isEmptied(a.emptied.get(i)) then common.push(a.emptied.get(i).clone())
+		while j < b.emptied.count() and pathBefore(b.emptied.get(j), b: a.emptied.get(i)) 'before'
+			j = j + 1
+		end 'before'
+		if j < b.emptied.count() and samePath(b.emptied.get(j), b: a.emptied.get(i)) then common.push(a.emptied.get(i).clone())
 	end 'each'
-	var out = mergeHeld(a, b: b)
+	steps = try steps + a.emptied.count() + j otherwise panic("ownership: a count of merge steps past memory")
+	var out = mergeHeld(a, b: b, steps: steps)
 	out.emptied = common
 	return out
 end 'mergeOwn'
 
-function mergeHeld(consumes a OwnState, consumes b OwnState) returns OwnState
+function mergeHeld(consumes a OwnState, consumes b OwnState, mutates steps Count) returns OwnState
 	var out = a
 	if b.lends.count() > 0 then out = withLendsOf(out, other: b)
 	if b.facts.count() == 0 then return out
@@ -279,12 +324,27 @@ function mergeHeld(consumes a OwnState, consumes b OwnState) returns OwnState
 		other.lends = exchange(out.lends, value: OwnLends.create(0))
 		return other
 	end 'aClean'
-	for i in 0 upto b.facts.count() 'each'
-		match out.find(b.facts.get(i).local) 'hit'
-			some(j) then try out.facts.set(j, value: mergeFacts(out.factAt(j), b: b.facts.get(i))) otherwise panic("facts: index out of range")
-			none then out = withFact(out, fact: b.facts.get(i).clone())
-		end 'hit'
-	end 'each'
+	var mine = exchange(out.facts, value: OwnFacts.create(0))
+	let walked = mine.count()
+	out.facts.reserve(walked + b.facts.count())
+	var j = 0 as Count
+	for fact in mine.drain() 'mine'
+		while j < b.facts.count() and b.facts.get(j).local < fact.local 'theirs'
+			out.facts.push(b.facts.get(j).clone())
+			j = j + 1
+		end 'theirs'
+		if j < b.facts.count() and b.facts.get(j).local == fact.local 'both'
+			out.facts.push(mergeFacts(fact, b: b.facts.get(j)))
+			j = j + 1
+		end 'both' else 'only'
+			out.facts.push(fact)
+		end 'only'
+	end 'mine'
+	while j < b.facts.count() 'rest'
+		out.facts.push(b.facts.get(j).clone())
+		j = j + 1
+	end 'rest'
+	steps = try steps + walked + j otherwise panic("ownership: a count of merge steps past memory")
 	return out
 end 'mergeHeld'
 
@@ -294,7 +354,7 @@ function sameState(a OwnState, b OwnState) returns bool
 		return false
 	end 'differ'
 	for i in 0 upto a.emptied.count() 'emptied'
-		if not b.isEmptied(a.emptied.get(i)) then return false
+		if not samePath(a.emptied.get(i), b: b.emptied.get(i)) then return false
 	end 'emptied'
 	for i in 0 upto a.facts.count() 'each'
 		if not sameFact(a.facts.get(i), b: b.facts.get(i)) then return false
@@ -703,9 +763,12 @@ export type Ownership
 	// use, as maxon reports one read of each, so a use on another path, the way out of a loop that moved it in an earlier
 	// iteration among them, says nothing more of it. A compile for fix hears every use.
 	export var movesSaid as BoolIntMap
+	// mergeSteps counts the facts and emptied arrays that the joins of paths have walked, which the tests hold to grow with
+	// the states rather than with their squares.
+	export var mergeSteps as Count
 
 	export static function make(consumes c Checker, consumes errs diag.ErrorList) returns Ownership
-		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), guarded: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: ast.LocalIDList.create(0), movesSaid: BoolIntMap.new()}
+		return Ownership{c: c, errs: errs, fn: ast.noFunc, frames: OwnFrames.create(0), projections: OwnProjections.create(0), setParams: ast.LocalIDList.create(0), initialising: ast.LocalIDList.create(0), accesses: CallAccesses.create(0), obliged: OwnObligedList.create(0), partials: 0 as Count, errsMark: 0 as Count, catches: OwnCatches.create(0), inFlight: ast.NodeIDList.create(0), lenders: OwnLenders.create(0), borrowingMatches: ast.NodeIDList.create(0), holders: OwnHolders.create(0), mutableHeld: false, draining: 0 as Count, drainPart: 0 as ast.NodeID, closureTy: ast.noType, borrowing: BoolIntMap.new(), guarded: ast.noFunc, probing: false, parallels: ParallelScopes.create(0), bindings: 0 as Count, bindingsFn: ast.noFunc, exitValue: 0 as ast.NodeID, scopeBody: 0 as diag.U32, endsBlock: false, leavingMatch: 0 as ast.NodeID, handedOn: ast.LocalIDList.create(0), linearDrains: OwnDrains.create(0), ownerFound: diag.ErrorList.create(0), stale: OwnStales.create(0), arguing: 0 as Count, lazyArgs: 0 as Count, lazyReads: ast.LocalIDList.create(0), movesSaid: BoolIntMap.new(), mergeSteps: 0 as Count}
 	end 'make'
 
 	function accessAt(at Count) returns borrowed CallAccess
@@ -1222,8 +1285,8 @@ function joinPaths(mutates o Ownership, p ast.Project, mutates ms ast.ModuleStat
 			lostOnOnePath(o, p: p, ms: ms, ob: ob, lost: b, other: a)
 		end 'each'
 	end 'obliged'
-	if loopBack then return mergeOwn(a, b: aroundLoop(b))
-	var out = mergeOwn(a, b: b)
+	if loopBack then return mergeOwn(a, b: aroundLoop(b), steps: o.mergeSteps)
+	var out = mergeOwn(a, b: b, steps: o.mergeSteps)
 	for l in awaitedOnSome 'maybes'
 		match out.find(l) 'fact'
 			some(j) then out.factAt(j).maybe = true
@@ -1244,11 +1307,8 @@ end 'awaitedWhole'
 // iteration.
 function aroundLoop(consumes s OwnState) returns OwnState
 	var out = s
-	let facts = exchange(out.facts, value: OwnFacts.create(0))
-	for fact in facts 'each'
-		var marked = fact.clone()
-		marked.aroundLoop = true
-		out.facts.push(marked)
+	for i in 0 upto out.facts.count() 'each'
+		out.facts.get(i).aroundLoop = true
 	end 'each'
 	return out
 end 'aroundLoop'

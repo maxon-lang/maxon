@@ -256,10 +256,10 @@ function rangeFunction(mutates r Ranges, p ast.Project, ms ast.ModuleState, fid 
 		if ast.isIntType(ms.types, reads: p.types, t: ty) 'int'
 			let slot = slotOf(r, local: id)
 			let st = r.st
-			try r.states.listAt(st).spans.set(slot, value: typeSpan(ms.types, reads: p.types, t: ty)) otherwise panic("ranges: no element {slot} in spans")
+			r.states.setSpan(st, slot: slot, v: typeSpan(ms.types, reads: p.types, t: ty))
 		end 'int'
 	end 'locals'
-	let outerWide = exchange(r.wide, value: r.states.listAt(r.st).spans.clone())
+	let outerWide = exchange(r.wide, value: r.states.spansOf(r.st))
 	if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isTest 'test'
 		// A test handles every error its body raises: the failure of any call, of any error type, ends the test.
 		r.handlers.push(RangeHandler.make(false, takes: ast.noType, adopts: false, site: 0 as ast.NodeID))
@@ -403,7 +403,7 @@ function rangeWrite(mutates r Ranges, p ast.Project, ms ast.ModuleState, place P
 	let st = r.st
 	r.states.listAt(st).drop(Gone.overlapping(place.clone()))
 	if ast.isIntType(ms.types, reads: p.types, t: t) 'int'
-		r.states.listAt(st).refine(place, v: s.clamp(typeSpan(ms.types, reads: p.types, t: t)))
+		r.states.refine(st, p: place, v: s.clamp(typeSpan(ms.types, reads: p.types, t: t)))
 	end 'int'
 end 'rangeWrite'
 
@@ -525,7 +525,7 @@ end 'nodeLocalOf'
 function rangeSpanAt(r Ranges, p ast.Project, ms ast.ModuleState, s Count, place Place, t ast.TypeID) returns Span
 	let typed = typeSpan(ms.types, reads: p.types, t: t)
 	if isDead(r, s: s) then return typed
-	return match consumes r.states.listAt(s).at(place) 'known'
+	return match consumes r.states.knownAt(s, place: place) 'known'
 		some(v) gives v
 		none gives typed.clamp(Span.make(ast.I128.zero(), hi: ast.I128.fromCount(maxElementCount))) if place.counted else typed
 	end 'known'
@@ -673,7 +673,7 @@ function rangeAssignTo(mutates r Ranges, p ast.Project, ms ast.ModuleState, plac
 		rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
 		if isNewTable(r, ms: ms, e: value) and not isDead(r, s: r.st) 'empty'
 			let st = r.st
-			r.states.listAt(st).refine(placeCount(place), v: Span.exactly(ast.I128.zero()))
+			r.states.refine(st, p: placeCount(place), v: Span.exactly(ast.I128.zero()))
 		end 'empty'
 		return
 	end 'other'
@@ -740,7 +740,7 @@ function rangeAssignOffset(mutates r Ranges, p ast.Project, ms ast.ModuleState, 
 		if not rangeTouch(r, place: place) then return
 		let st = r.st
 		r.states.listAt(st).shiftPlace(place, by: o.by)
-		r.states.listAt(st).refine(place, v: v.clamp(typeSpan(ms.types, reads: p.types, t: t)))
+		r.states.refine(st, p: place, v: v.clamp(typeSpan(ms.types, reads: p.types, t: t)))
 		return
 	end 'moved'
 	rangeWrite(r, p: p, ms: ms, place: place, s: v, t: t)
@@ -982,7 +982,7 @@ end 'loopCounter'
 function rangeCountedBody(mutates r Ranges, p ast.Project, ms ast.ModuleState, s ast.NodeID, top Count, local ast.LocalID, v Span, bound Option with Offset, start Option with Offset) returns Count
 	let body = r.states.copyOf(top)
 	let counter = Place.local(slotOf(r, local: local))
-	r.states.listAt(body).narrow(counter, v: v)
+	r.states.narrow(body, p: counter, v: v)
 	if isDead(r, s: body) then return body
 	match bound 'bound'
 		some(o) then rangeRelateBound(r, p: p, ms: ms, s: s, body: body, bound: o, counter: counter)
@@ -1299,6 +1299,6 @@ function rangeArmState(mutates r Ranges, p ast.Project, ms ast.ModuleState, star
 	end 'patterns'
 	let out = r.states.copyOf(start)
 	let narrowedTo = rangeSpanAt(r, p: p, ms: ms, s: start, place: subject, t: t).clamp(values)
-	r.states.listAt(out).narrow(subject, v: narrowedTo)
+	r.states.narrow(out, p: subject, v: narrowedTo)
 	return out
 end 'rangeArmState'

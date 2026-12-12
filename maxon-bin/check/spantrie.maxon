@@ -1,0 +1,281 @@
+// trieWidth is how many spans a chunk of a SpanTrie holds, and how many children a node of one has.
+let trieWidth = 32 as Count
+
+typealias TrieHandles = Array with Count
+
+// SpanTrie holds the spans of the integer locals of the states that the range analysis keeps, by slot, shared between them.
+// The spans of a state of n slots are a trie: the root is a chunk of the spans where n fits one, else a node of trieWidth
+// children, each a subtree over an equal run of the slots, down to chunks of trieWidth spans (the last one shorter). A copy
+// of a state is its root, a change to a slot copies only the path to it, and a join visits only the subtrees its two states
+// do not share and has not joined before, so their costs grow with the slots that change rather than with the slots a
+// function has. Nothing holds a chunk or a node but a handle, the index of its first entry in its arena. A state changes in
+// place only the chunks and nodes at or past its floors (RangeState), which it made after it last shared its spans, and
+// copies the others. Every span it holds is canonical: a subtree that a join keeps because both states share it is then
+// exactly the union of the two.
+type SpanTrie
+	export var chunks as SpanList
+	export var nodes as TrieHandles
+	// chunkCovers and nodeCovers hold, at the first entry of each chunk and node, a subtree of the same slots whose every
+	// span it is known to hold, itself where none other is known: a join of the two is the first, which a handler's entry
+	// that every failure joins finds again at each one. A subtree that a join learns of is never changed in place after, so
+	// what is known stays true until the subtree changes in place or is cut.
+	export var chunkCovers as TrieHandles
+	export var nodeCovers as TrieHandles
+	// chunkMark and nodeMark are where the arenas ended at the newest mark of States: a join after it learns nothing of a
+	// subtree before it, which a cut back to the mark would leave knowing of a subtree it dropped.
+	export var chunkMark as Count
+	export var nodeMark as Count
+	// touched counts the spans that copies and joins have made, which the tests hold to the slots that change.
+	export var touched as Count
+
+	static function new() returns SpanTrie
+		return SpanTrie{chunks: SpanList.create(0), nodes: TrieHandles.create(0), chunkCovers: TrieHandles.create(0), nodeCovers: TrieHandles.create(0), chunkMark: 0 as Count, nodeMark: 0 as Count, touched: 0 as Count}
+	end 'new'
+
+	// fresh is the root of a trie of n spans of 0.
+	function fresh(mutates self, n Count) returns Count
+		return self.freshBelow(reachOf(n), first: 0 as Count, n: n)
+	end 'fresh'
+
+	function freshBelow(mutates self, reach Count, first Count, n Count) returns Count
+		if reach == trieWidth 'chunk'
+			let out = chunks.count()
+			for _ in 0 upto chunkLength(first, n: n) 'each'
+				self.pushSpan(Span.exactly(ast.I128.zero()), chunk: out)
+			end 'each'
+			return out
+		end 'chunk'
+		let out = self.blankNode()
+		let cover = reach / trieWidth
+		for k in 0 upto trieWidth 'children'
+			let start = childStart(first, k: k, cover: cover)
+			if start >= n then break 'children'
+			let child = self.freshBelow(cover, first: start, n: n)
+			self.setChild(out, k: k, child: child)
+		end 'children'
+		return out
+	end 'freshBelow'
+
+	// spanAt is the span of slot in the trie at root of n slots.
+	function spanAt(root Count, n Count, slot Count) returns borrowed Span
+		var handle = root
+		var reach = reachOf(n)
+		var at = slot
+		while reach > trieWidth 'down'
+			let cover = reach / trieWidth
+			handle = self.childAt(handle, k: at / cover)
+			at = at mod cover
+			reach = cover
+		end 'down'
+		return self.chunkSpan(handle, i: at)
+	end 'spanAt'
+
+	// written is the root of the trie at root of n slots with slot's span v: the path to it is changed in place at and past
+	// the floors, and copied before them.
+	function written(mutates self, root Count, n Count, slot Count, v Span, chunkFloor Count, nodeFloor Count) returns Count
+		var out = root
+		var reach = reachOf(n)
+		var first = 0 as Count
+		var handle = root
+		var parent = 0 as Count
+		var k = 0 as Count
+		var below = false
+		while reach > trieWidth 'down'
+			var node = handle
+			if handle < nodeFloor then node = self.copiedNode(handle)
+			try nodeCovers.set(node, value: node) otherwise panic("ranges: a node past the arena")
+			if below 'linked'
+				self.setChild(parent, k: k, child: node)
+			end 'linked' else 'top'
+				out = node
+			end 'top'
+			let cover = reach / trieWidth
+			k = (try slot - first otherwise panic("ranges: a slot before its subtree")) / cover
+			handle = self.childAt(node, k: k)
+			parent = node
+			below = true
+			first = childStart(first, k: k, cover: cover)
+			reach = cover
+		end 'down'
+		var chunk = handle
+		if handle < chunkFloor then chunk = self.copiedChunk(handle, length: chunkLength(first, n: n))
+		if below 'linked'
+			self.setChild(parent, k: k, child: chunk)
+		end 'linked' else 'top'
+			out = chunk
+		end 'top'
+		let at = try chunk + (slot - first) otherwise panic("ranges: a slot past the trie")
+		try chunks.set(at, value: v.clone()) otherwise panic("ranges: a slot past the trie")
+		(try chunks.get(at) otherwise panic("ranges: a slot past the trie")).canonicalise()
+		try chunkCovers.set(chunk, value: chunk) otherwise panic("ranges: a chunk past the arena")
+		return out
+	end 'written'
+
+	// joined is the root of the trie of n slots whose every span is the union of the two at roots a and b. A subtree that
+	// both share, or whose union is one of the two, is the joined trie's too, and the other is then known to lie inside it.
+	// A root that is one chunk and that the join makes anew learns nothing of a or b, which then stay free to change in place
+	// (States.joined).
+	function joined(mutates self, a Count, b Count, n Count) returns Count
+		if n == 0 then return a
+		let reach = reachOf(n)
+		if reach == trieWidth then return self.joinedChunk(a, b: b, first: 0 as Count, n: n, learns: false)
+		return self.joinedBelow(a, b: b, reach: reach, first: 0 as Count, n: n)
+	end 'joined'
+
+	function joinedBelow(mutates self, a Count, b Count, reach Count, first Count, n Count) returns Count
+		if reach == trieWidth then return self.joinedChunk(a, b: b, first: first, n: n, learns: true)
+		if a == b or (try nodeCovers.get(a) otherwise panic("ranges: a node past the arena")) == b then return a
+		if (try nodeCovers.get(b) otherwise panic("ranges: a node past the arena")) == a then return b
+		let out = self.blankNode()
+		let cover = reach / trieWidth
+		var allA = true
+		var allB = true
+		for k in 0 upto trieWidth 'children'
+			let start = childStart(first, k: k, cover: cover)
+			if start >= n then break 'children'
+			let fromA = self.childAt(a, k: k)
+			let fromB = self.childAt(b, k: k)
+			let child = self.joinedBelow(fromA, b: fromB, reach: cover, first: start, n: n)
+			allA = allA and child == fromA
+			allB = allB and child == fromB
+			self.setChild(out, k: k, child: child)
+		end 'children'
+		if allA or allB 'either'
+			nodes.truncate(out)
+			nodeCovers.truncate(out)
+			return self.oneOf(a, b: b, isA: allA, covers: false)
+		end 'either'
+		self.learn(out, inside: b, covers: false)
+		return out
+	end 'joinedBelow'
+
+	// joinedChunk is the chunk of the union of the chunks a and b, which makes no span where the union is one of them.
+	function joinedChunk(mutates self, a Count, b Count, first Count, n Count, learns bool) returns Count
+		if a == b or (try chunkCovers.get(a) otherwise panic("ranges: a chunk past the arena")) == b then return a
+		if (try chunkCovers.get(b) otherwise panic("ranges: a chunk past the arena")) == a then return b
+		let length = chunkLength(first, n: n)
+		var allA = true
+		var allB = true
+		for i in 0 upto length 'each'
+			allA = allA and self.chunkSpan(a, i: i).holds(self.chunkSpan(b, i: i))
+			allB = allB and self.chunkSpan(b, i: i).holds(self.chunkSpan(a, i: i))
+			if not allA and not allB then break 'each'
+		end 'each'
+		if allA or allB then return self.oneOf(a, b: b, isA: allA, covers: true)
+		let out = chunks.count()
+		for i in 0 upto length 'unions'
+			let both = self.chunkSpan(a, i: i).unionWith(self.chunkSpan(b, i: i))
+			self.pushSpan(both, chunk: out)
+		end 'unions'
+		touched = try touched + length otherwise panic("ranges: a count of spans past memory")
+		if learns then self.learn(out, inside: b, covers: true)
+		return out
+	end 'joinedChunk'
+
+	// oneOf is a, or else b, the subtree a join gave, which is known from then on to hold the other.
+	function oneOf(mutates self, a Count, b Count, isA bool, covers bool) returns Count
+		if isA 'a'
+			self.learn(a, inside: b, covers: covers)
+			return a
+		end 'a'
+		self.learn(b, inside: a, covers: covers)
+		return b
+	end 'oneOf'
+
+	// learn records that the subtree at handle, a chunk where chunk and else a node, holds every span of inside, unless it
+	// is from before the newest mark.
+	function learn(mutates self, handle Count, inside Count, covers bool)
+		if covers 'chunk'
+			if handle >= chunkMark then try chunkCovers.set(handle, value: inside) otherwise panic("ranges: a chunk past the arena")
+			return
+		end 'chunk'
+		if handle >= nodeMark then try nodeCovers.set(handle, value: inside) otherwise panic("ranges: a node past the arena")
+	end 'learn'
+
+	// spans are the n spans of the trie at root, in slot order.
+	function spans(root Count, n Count) returns SpanList
+		var out = SpanList.create(0)
+		out.reserve(n)
+		for slot in 0 upto n 'each'
+			out.push(self.spanAt(root, n: n, slot: slot).clone())
+		end 'each'
+		return out
+	end 'spans'
+
+	// cut drops every chunk past chunkCount and node past nodeCount, which no state holds.
+	function cut(mutates self, chunkCount Count, nodeCount Count)
+		chunks.truncate(chunkCount)
+		chunkCovers.truncate(chunkCount)
+		nodes.truncate(nodeCount)
+		nodeCovers.truncate(nodeCount)
+	end 'cut'
+
+	function copiedChunk(mutates self, handle Count, length Count) returns Count
+		let out = chunks.count()
+		for i in 0 upto length 'each'
+			let span = self.chunkSpan(handle, i: i).clone()
+			self.pushSpan(span, chunk: out)
+		end 'each'
+		touched = try touched + length otherwise panic("ranges: a count of spans past memory")
+		return out
+	end 'copiedChunk'
+
+	function copiedNode(mutates self, handle Count) returns Count
+		let out = nodes.count()
+		for k in 0 upto trieWidth 'each'
+			let child = self.childAt(handle, k: k)
+			nodes.push(child)
+			nodeCovers.push(out)
+		end 'each'
+		return out
+	end 'copiedNode'
+
+	// blankNode is a new node whose children its maker sets, those past the last slot staying unset.
+	function blankNode(mutates self) returns Count
+		let out = nodes.count()
+		for _ in 0 upto trieWidth 'each'
+			nodes.push(0 as Count)
+			nodeCovers.push(out)
+		end 'each'
+		return out
+	end 'blankNode'
+
+	// pushSpan borrows span: a caller boxes each record that a call consumes, an allocation for every span pushed.
+	function pushSpan(mutates self, span Span, chunk Count)
+		chunks.push(span.clone())
+		chunkCovers.push(chunk)
+	end 'pushSpan'
+
+	function chunkSpan(handle Count, i Count) returns borrowed Span
+		return try chunks.get(try handle + i otherwise panic("ranges: a chunk past the arena")) otherwise panic("ranges: a chunk past the arena")
+	end 'chunkSpan'
+
+	function childAt(node Count, k Count) returns Count
+		return try nodes.get(try node + k otherwise panic("ranges: a node past the arena")) otherwise panic("ranges: a node past the arena")
+	end 'childAt'
+
+	function setChild(mutates self, node Count, k Count, child Count)
+		try nodes.set(try node + k otherwise panic("ranges: a node past the arena"), value: child) otherwise panic("ranges: a node past the arena")
+	end 'setChild'
+end 'SpanTrie'
+
+// reachOf is how many slots the root of a trie of n slots spans: trieWidth for a chunk, and trieWidth times as many for
+// each level of nodes above it.
+function reachOf(n Count) returns Count
+	var reach = trieWidth
+	while reach < n 'grow'
+		reach = try reach * trieWidth otherwise panic("ranges: a trie past memory")
+	end 'grow'
+	return reach
+end 'reachOf'
+
+// chunkLength is how many spans the chunk from slot first holds in a trie of n slots.
+function chunkLength(first Count, n Count) returns Count
+	let left = try n - first otherwise panic("ranges: a chunk past the trie")
+	if left < trieWidth then return left
+	return trieWidth
+end 'chunkLength'
+
+function childStart(first Count, k Count, cover Count) returns Count
+	return try first + (try k * cover otherwise panic("ranges: a trie past memory")) otherwise panic("ranges: a trie past memory")
+end 'childStart'

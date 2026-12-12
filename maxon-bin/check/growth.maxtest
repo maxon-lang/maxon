@@ -1,0 +1,148 @@
+// The range states of a function and the ownership states cost what changes between them, not what they hold: a function
+// of twice the locals with twice the sites costs twice as much, where a dense copy or a pairwise merge would cost four times.
+
+// GrowthSize is how many locals or sites a case of growth has, and GrowthStep which locals of them a state names.
+typealias GrowthSize = int(0 to 1000000)
+
+typealias GrowthStep = int(1 to 6)
+
+let growthLocals = 1000 as GrowthSize
+
+// tryWork is the spans that the states of a function of n locals make for two checked operations on each local inside a
+// try with a handler, as rangeOwn and rangeFallible take them: each operation changes a kept state, which is copied first,
+// and keeps the state where it fails, which joins the handler's entry.
+function tryWork(n GrowthSize) returns Count
+	var states = States.new()
+	let m = states.mark()
+	var st = states.state(n as Count)
+	var entry = deadState
+	for op in 0 upto n * 2 'ops'
+		if states.listAt(st).kept then st = states.copyOf(st)
+		states.setSpan(st, slot: op / 2, v: Span.exactly(ast.I128.fromCount(op)))
+		states.listAt(st).kept = true
+		entry = states.joined(entry, b: st)
+	end 'ops'
+	let work = states.trie.touched
+	states.release(m)
+	return work
+end 'tryWork'
+
+// ifWork is the spans that the states of a function of n locals make for n if/elses one after another, each of whose
+// conditions narrows another local on both of its paths, as rangeIfStmt walks them.
+function ifWork(n GrowthSize) returns Count
+	var states = States.new()
+	let m = states.mark()
+	var st = states.state(n as Count)
+	for i in 0 upto n 'ifs'
+		states.listAt(st).kept = true
+		let thenSide = states.copyOf(st)
+		let elseSide = states.copyOf(st)
+		states.setSpan(thenSide, slot: i as Count, v: Span.exactly(ast.I128.one()))
+		states.setSpan(elseSide, slot: i as Count, v: Span.exactly(ast.I128.fromCount(2 as Count)))
+		st = states.joined(thenSide, b: elseSide)
+	end 'ifs'
+	let work = states.trie.touched
+	states.release(m)
+	return work
+end 'ifWork'
+
+// assertLinear holds the work of n and of 2n sites to perSite a site, and the larger to at most two and a half times the
+// smaller.
+function assertLinear(small Count, large Count, sites GrowthSize, perSite Count, what String)
+	if small > (try (sites as Count) * perSite otherwise panic("growth: a count past memory")) then panic("growth: {what} of {sites} sites made {small} steps, more than {perSite} a site")
+	if (try large * 2 otherwise panic("growth: a count past memory")) > (try small * 5 otherwise panic("growth: a count past memory")) then panic("growth: {what} made {small} steps for {sites} sites and {large} for twice as many")
+end 'assertLinear'
+
+test 'the range states of a function grow with the locals that change'
+	assertLinear(tryWork(growthLocals), large: tryWork(growthLocals * 2), sites: growthLocals * 2, perSite: trieWidth * 3, what: "checked operations in a try")
+	assertLinear(ifWork(growthLocals), large: ifWork(growthLocals * 2), sites: growthLocals, perSite: trieWidth * 3, what: "if/elses")
+end 'the range states of a function grow with the locals that change'
+
+// startSpan is the span a state starts slot at: by turns above 0, below 0, from 0, and around 0 without it, so that
+// every way a span can hold or exclude 0 meets the join.
+function startSpan(slot Count) returns Span
+	let at = ast.I128.fromCount(slot)
+	let kind = slot mod 4
+	if kind == 0 then return Span.make(ast.I128.one(), hi: at.add(ast.I128.one()))
+	if kind == 1 then return Span.make(at.neg().sub(ast.I128.one()), hi: ast.I128.fromInt(-1))
+	if kind == 2 then return Span.make(ast.I128.zero(), hi: at)
+	var around = Span.make(at.neg(), hi: at)
+	around.nonZero = true
+	return around
+end 'startSpan'
+
+test 'a join of states gives what a dense union of their spans gives'
+	var states = States.new()
+	let n = 100 as Count
+	let base = states.state(n)
+	for slot in 0 upto n 'start'
+		states.setSpan(base, slot: slot, v: startSpan(slot))
+	end 'start'
+	states.listAt(base).kept = true
+	let left = states.copyOf(base)
+	let right = states.copyOf(base)
+	states.setSpan(left, slot: 3 as Count, v: Span.exactly(ast.I128.fromCount(500 as Count)))
+	states.setSpan(right, slot: 70 as Count, v: Span.make(ast.I128.fromInt(-4), hi: ast.I128.one()))
+	let joined = states.joined(left, b: right)
+	for slot in 0 upto n 'each'
+		let dense = states.spanAt(left, slot: slot).unionWith(states.spanAt(right, slot: slot))
+		if not states.spanAt(joined, slot: slot).same(dense) then panic("growth: slot {slot} of the join differs from the union")
+		var started = startSpan(slot)
+		started.canonicalise()
+		if not states.spanAt(base, slot: slot).same(started) then panic("growth: a change to a copy reached slot {slot} of the state it copied")
+	end 'each'
+	var three = Span.make(ast.I128.fromInt(-3), hi: ast.I128.fromCount(500 as Count))
+	three.nonZero = true
+	if not states.spanAt(joined, slot: 3 as Count).same(three) then panic("growth: the join lost slot 3")
+	if not states.spanAt(joined, slot: 70 as Count).same(Span.make(ast.I128.fromInt(-4), hi: ast.I128.fromCount(70 as Count))) then panic("growth: the join lost slot 70")
+	let again = states.joined(joined, b: right)
+	if states.listAt(again).root != states.listAt(joined).root then panic("growth: a join with a state it holds made new spans")
+end 'a join of states gives what a dense union of their spans gives'
+
+// ownWith is the state whose facts are moves of the locals from 0 below n that step divides, and whose emptied arrays are
+// those locals too.
+function ownWith(n GrowthSize, step GrowthStep) returns OwnState
+	var s = OwnState.clean()
+	var l = n
+	while l > 0 'locals'
+		l = l - 1
+		if l mod (step as GrowthSize) == 0 'taken'
+			s = withFact(s, fact: OwnFact.make(l as ast.LocalID, site: 0 as diag.U32, kind: OwnFactKind.factMoved, dest: OwnDest.of(OwnDestKind.destVariable)))
+			s = emptiedAt(s, path: AccessPath.at(l as ast.LocalID))
+		end 'taken'
+	end 'locals'
+	return s
+end 'ownWith'
+
+test 'a merge of ownership states keeps the facts of either and the emptied arrays of both, in order'
+	let n = 600 as GrowthSize
+	var steps = 0 as Count
+	let merged = mergeOwn(ownWith(n, step: 2 as GrowthStep), b: ownWith(n, step: 3 as GrowthStep), steps: steps)
+	var facts = 0 as Count
+	var emptied = 0 as Count
+	for l in 0 upto n 'locals'
+		let id = l as ast.LocalID
+		if merged.has(id) != (l mod 2 == 0 or l mod 3 == 0) then panic("growth: local {l} has a fact after the merge: {merged.has(id)}")
+		if merged.isEmptied(AccessPath.at(id)) != (l mod 6 == 0) then panic("growth: local {l} is emptied after the merge: {merged.isEmptied(AccessPath.at(id))}")
+		if merged.has(id) then facts = facts + 1
+		if l mod 6 == 0 then emptied = emptied + 1
+	end 'locals'
+	if merged.facts.count() != facts or merged.emptied.count() != emptied then panic("growth: the merge holds {merged.facts.count()} facts and {merged.emptied.count()} emptied arrays, not {facts} and {emptied}")
+	for i in 1 upto merged.facts.count() 'order'
+		if merged.facts.get(i - 1).local >= merged.facts.get(i).local then panic("growth: the merged facts are out of order at {i}")
+		if i < merged.emptied.count() and not pathBefore(merged.emptied.get(i - 1), b: merged.emptied.get(i)) then panic("growth: the merged emptied arrays are out of order at {i}")
+	end 'order'
+end 'a merge of ownership states keeps the facts of either and the emptied arrays of both, in order'
+
+// mergeWork is the steps that a merge takes of the states of n locals whose facts and emptied arrays are the locals that
+// two and three divide.
+function mergeWork(n GrowthSize) returns Count
+	var steps = 0 as Count
+	_ = mergeOwn(ownWith(n, step: 2 as GrowthStep), b: ownWith(n, step: 3 as GrowthStep), steps: steps)
+	return steps
+end 'mergeWork'
+
+test 'a merge of ownership states grows with the facts and emptied arrays they hold'
+	let n = 3000 as GrowthSize
+	assertLinear(mergeWork(n), large: mergeWork(n * 2), sites: n, perSite: 2 as Count, what: "ownership merges")
+end 'a merge of ownership states grows with the facts and emptied arrays they hold'
