@@ -302,10 +302,9 @@ When no `// --- file:` markers are present, behavior is unchanged (single-file t
    - Test name is prefixed with spec filename (e.g., `abs.float`)
    - ALL `maxon` blocks in Tests MUST have output blocks
 
-5. **Lint rules.** maxon compiles every case with its lint rules enforced, so a case's scaffolding uses every
-   result it computes and every declaration it makes. This compiler has no `lint` yet (it returns in a later
-   release, see [CLI_REFERENCE.md](CLI_REFERENCE.md#commands)), so a case is compiled without them; write the
-   scaffolding as if they applied.
+5. **Lint rules.** The runner compiles every case with the lint rules, as `maxon lint` does (see
+   [CLI_REFERENCE.md](CLI_REFERENCE.md#commands)), so a case's scaffolding uses every result it computes and every
+   declaration it makes.
 
 ## Documentation Examples
 

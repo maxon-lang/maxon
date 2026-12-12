@@ -116,7 +116,7 @@ service Station
 		var found = diag.ErrorList.create(0)
 		var timing = TaskTiming.of(ctx.compile.options)
 		var state = TaskState.skipped
-		if outcome.opens(stage, stopped: stopped) 'run'
+		if outcome.opens(stage, stopped: stopped, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options)) 'run'
 			timing.startClock()
 			let slot = ctx.compile.compiled.slotOf(m)
 			try outcome.known.set(slot, value: moduleTask(ctx.compile, work: work, stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage), memory: ctx.memory, timing: timing, errs: found)) otherwise panic("Outcome.known: an index past the end")
@@ -262,14 +262,14 @@ service ProjectStation
 		var found = diag.ErrorList.create(0)
 		var timing = TaskTiming.of(ctx.compile.options)
 		var state = TaskState.skipped
-		if outcome.opens(stage, stopped: stopped) 'run'
+		if outcome.opens(stage, stopped: stopped, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options)) 'run'
 			timing.startClock()
 			if isModuleStage(stage) 'kept'
 				appendErrors(found, found: ctx.compile.keptErrors(ctx.graph.taskAt(task).module, stage: stage))
 			end 'kept' else if stage == Stage.order 'order'
 				next = orderProject(ctx, known: outcome.known, refused: outcome.recovered, starts: starts, found: found)
 			end 'order' else 'other'
-				projectTask(ctx, stage: stage, known: outcome.known, found: found)
+				projectTask(ctx, stage: stage, known: outcome.known, failedBefore: outcome.refusedEarlier(stage), found: found)
 			end 'other'
 			timing.stopClock()
 			state = outcome.ended(found, stage: stage)
@@ -318,13 +318,13 @@ service ProjectStation
 	end 'extendedBy'
 
 	// projectTask runs the task of stage, a stage of the project other than the order, which knows known.
-	function projectTask(mutates self, ctx frozen with Context, stage Stage, known Known, mutates found diag.ErrorList)
+	function projectTask(mutates self, ctx frozen with Context, stage Stage, known Known, failedBefore bool, mutates found diag.ErrorList)
 		match projectStageOf(stage) 's'
 			parsed then parsedTask(ctx.compile, known: known, errs: found)
 			order then panic("driver: the order is run by orderProject")
 			entry then check.projectEntry(entryPlan, errs: found)
 			endCheck then return
-			program then _ = holdProgram(ctx.compile, p: p, known: known, reported: ready.reported, errs: found)
+			program then _ = holdProgram(ctx.compile, p: p, known: known, ready: ready, failedBefore: failedBefore, errs: found)
 			link then self.linkOrDrop(ctx.compile, known: known)
 		end 's'
 	end 'projectTask'
@@ -373,8 +373,8 @@ service ProjectStation
 			end 'again'
 		end 'retry'
 		var kept = KeptChecks.none()
-		if ctx.compile.recheck.isSome() then kept = KeptChecks.of(ctx.graph, states: states, errors: errors, modules: p.modules.count(), orderParts: exchange(orderParts, value: OrderParts.create(0)))
-		keepEarliestErrors(ctx.graph, states: states, errors: errors, earlier: earlier, errs: errs)
+		if ctx.compile.recheck.isSome() then kept = KeptChecks.of(ctx.graph, states: states, errors: errors, modules: p.modules.count(), orderParts: exchange(orderParts, value: OrderParts.create(0)), effects: everyModuleEffects(ctx.compile, known: known))
+		keepEarliestErrors(ctx.graph, states: states, errors: errors, earlier: earlier, options: ctx.compile.options, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options), errs: errs)
 		if timings.enabled then reportTimings(timings, p: p, goal: ctx.compile.goal, compiled: ctx.compile.compiled)
 		if trace.enabled() then trace.write(timingNames(p), graph: ctx.graph)
 		if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
@@ -563,7 +563,7 @@ end 'PreparedCompile'
 // and recheck, for a check of the store, what the kept modules' tasks found when they last ran, which the compile's end
 // answers with the checked state.
 function prepareCompile(consumes p ast.Project, consumes memory project.SourceFiles, consumes compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes ready frozen with Ready, consumes errs diag.ErrorList, consumes trace Trace, consumes recheck Option with Recheck) returns PreparedCompile
-	if goal != Goal.instances and goal != Goal.units and goal != Goal.executable 'goal'
+	if not endsInProjectTask(goal) 'goal'
 		panic("driver: a compile of services ends in a task of the project, which the goal {goal} has none of at its end")
 	end 'goal'
 	var held = p

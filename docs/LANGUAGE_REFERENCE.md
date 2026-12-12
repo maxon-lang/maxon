@@ -3503,7 +3503,7 @@ it. Two names for one record that only exist at run time are beyond what the com
 
 A call on its own line is a statement and its result is dropped. `_ = expr` discards a value that something made
 (a call's result); a bare name or other expression that is not a call cannot stand alone as a statement (**E2001**).
-The purity and unused-result rules of maxon's `lint` return in a later release.
+The purity and unused-result rules (`E3064`, `E3065`) are lint rules, which `maxon lint` checks and `build` and `check` leave out.
 
 ---
 
@@ -4931,8 +4931,8 @@ visibility:
 | `export` | every file |
 | `public` | every file |
 
-The checks for unused declarations (maxon's E3219 and E3092) are lint rules, and `lint` returns in a later release;
-every compile accepts a program that holds an unused declaration.
+The checks for unused declarations (E3219 and E3092) are lint rules: `maxon lint`, the spec runner and the language
+server report them, and `build`, `check` and `fix` accept a program that holds an unused declaration.
 
 ```text
 project/

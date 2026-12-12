@@ -24,21 +24,24 @@ end 'KeptTask'
 // KeptStages are a module's tasks, by stage (Stage.ordinal), or none for a module that had no task.
 typealias KeptStages = Array with KeptTask
 
-// KeptChecks are what the tasks of a compile found, by module, and the order part of each module whose check ran whole
-// (OrderParts): what a later compile that keeps a module gives in place of its tasks, and holds its order part to.
+// KeptChecks are what the tasks of a compile found, by module, the order part of each module whose check ran whole
+// (OrderParts) and the effect facts of each module (everyModuleEffects): what a later compile that keeps a module gives in
+// place of its tasks, holds its order part to, and judges the discards of the program by. A module is kept only while none
+// of the modules it reaches changed, so its facts, which name the functions it calls in them, still hold.
 type KeptChecks
 	var tasks as Array with KeptStages
 	var orderParts as OrderParts
+	var effects as opt.ModuleEffectsList
 
 	static function none() returns KeptChecks
 		var tasks as Array with KeptStages
 		tasks = Array.create(0)
-		return KeptChecks{tasks: tasks, orderParts: OrderParts.create(0)}
+		return KeptChecks{tasks: tasks, orderParts: OrderParts.create(0), effects: opt.ModuleEffectsList.create(0)}
 	end 'none'
 
 	// of is what the tasks of graph found, as states and errors hold them by task, of a project of the count modules, with the
 	// order parts the order decided.
-	static function of(graph TaskGraph, states TaskStates, errors ErrorLists, modules Count, consumes orderParts OrderParts) returns KeptChecks
+	static function of(graph TaskGraph, states TaskStates, errors ErrorLists, modules Count, consumes orderParts OrderParts, consumes effects opt.ModuleEffectsList) returns KeptChecks
 		var tasks as Array with KeptStages
 		tasks = Array.create(0)
 		for _ in 0 upto modules 'modules'
@@ -56,7 +59,7 @@ type KeptChecks
 			end 'first'
 			try tasks.get(m).set(stage.ordinal, value: KeptTask.make(states.get(t), errors: (try errors.get(t) otherwise panic("errors: index out of range")).clone())) otherwise panic("driver: a stage past the stages")
 		end 'tasks'
-		return KeptChecks{tasks: tasks, orderParts: orderParts}
+		return KeptChecks{tasks: tasks, orderParts: orderParts, effects: effects}
 	end 'of'
 
 	// holds is whether the tasks of module m are kept.
@@ -76,6 +79,11 @@ type KeptChecks
 		return task.errors.clone()
 	end 'errorsOf'
 
+	// factsOf are the effect facts of module m as the check that kept it last made them.
+	function factsOf(m Count) returns frozen with opt.ModuleEffects
+		return share(try effects.get(m) otherwise panic("driver: module {m} is past the effect facts kept"))
+	end 'factsOf'
+
 	function orderPartOf(m Count) returns table.Digest
 		if not ran(m) then panic("driver: module {m} is kept, and its check did not run whole")
 		return (try orderParts.get(m) otherwise panic("driver: module {m} is past the order parts")).clone()
@@ -86,16 +94,19 @@ type KeptChecks
 		var held as Array with KeptStages
 		held = Array.create(0)
 		var parts = OrderParts.create(0)
+		var facts = opt.ModuleEffectsList.create(0)
 		for (m, keeps) in kept.enumerated() 'modules'
 			if keeps 'kept'
 				held.push((try tasks.get(m as Count) otherwise panic("driver: a kept module with no tasks")).clone())
 				parts.push(orderPartOf(m as Count))
+				facts.push(factsOf(m as Count))
 			end 'kept' else 'compiled'
 				held.push(KeptStages.create(0))
 				parts.push(table.Digest.none())
+				facts.push(freeze(opt.ModuleEffects.empty(try m as diag.ModuleID otherwise panic("driver: a module past the handles"))))
 			end 'compiled'
 		end 'modules'
-		return KeptChecks{tasks: held, orderParts: parts}
+		return KeptChecks{tasks: held, orderParts: parts, effects: facts}
 	end 'keeping'
 end 'KeptChecks'
 
@@ -113,7 +124,7 @@ type Recheck
 end 'Recheck'
 
 // CheckedRun is what a check of the store ended with (CompileEnd.checked): the version it checked, the project as its last task
-// left it, its errors as `maxon check` prints them, what each of its tasks found (KeptChecks), the kept modules whose order part
+// left it, its errors as `maxon lint` prints them, what each of its tasks found (KeptChecks), the kept modules whose order part
 // changed (Ordered.stale), where it ended at the order, and the modules it compiled.
 type CheckedRun
 	var version as Count
@@ -335,20 +346,21 @@ end 'StoreWork'
 // CheckStore is the checked state of the project at root, checked with options, from one check to the next: a check
 // discovers the project afresh, as `maxon check` does, with the files given lying over the disk, and compiles the modules
 // that are not fresh (StoredCheck.fresh), as one compile, or two where a kept module's order part changed. A changed list of
-// modules empties it. Its diagnostics are those `maxon check` prints for the same texts with the same options.
+// modules empties it. Its diagnostics are those `maxon lint` prints for the same texts with the same options.
 type CheckStore implements lsp.Checker
 	var root as lsp.ProjectRoot
 	var options as Options
 	var gates as project.WorkGates
 	var stored as Option with StoredCheck
 
-	// make is the store of the project at root, which holds nothing yet. It uses no build cache: its compiles lower nothing, and
-	// a compile that can be stopped has none (compileOf). A selection with tests checks as `check --tests` does.
+	// make is the store of the project at root, which holds nothing yet. It uses no build cache: a compile that can be stopped has
+	// none (compileOf). Its checks are `maxon lint`'s, with the lint tier, and a selection with tests checks as `lint --tests` does.
 	static function make(consumes root lsp.ProjectRoot, consumes options Options, consumes gates project.WorkGates) returns CheckStore
 		var held = options
 		held.cacheDir = ""
 		held.keepsRunning = true
 		held.checksTests = root.readsTests()
+		held.checkedTier = diag.CodeTier.lint
 		return CheckStore{root: root, options: held, gates: gates, stored: Option.none}
 	end 'make'
 

@@ -798,6 +798,26 @@ The compiler reports it as:
 - `Duplicate typealias '{name}': '{qualified}' is already declared {declaredBy}`
 - `Duplicate typealias '{name}'`
 
+### E3064 — `semanticDiscardedPureResult`
+
+The result of a call of a function that has no effect is discarded, by a bare call statement or by '\_ =': the call does nothing. Delete the call, or use its result.
+
+A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+
+The compiler reports it as:
+
+- `result of pure function '{subject}' must be used`
+
+### E3065 — `semanticDiscardedImpureResult`
+
+The result of a call of a function that has an effect is dropped by a bare call statement. Use the result, or discard it explicitly with '\_ = f()'.
+
+A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
+
+The compiler reports it as:
+
+- `result of '{subject}' is not used (use '_ = expr' to discard)`
+
 ### E3066 — `semanticEnumNotComparable`
 
 A union is compared with '==' or '!='.
@@ -875,6 +895,12 @@ A typealias refers back to itself through the aliases it implements, or an inter
 The compiler reports it as:
 
 - `typealias '{aliasName}' forms a type cycle: the alias it implements refers back to '{aliasName}'`
+
+### E3092 — `semanticUnusedExportedSymbol`
+
+An 'export' declaration is named by no file outside its directory's subtree. Remove 'export', or use it from outside the directory.
+
+A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 
 ### E3098 — `promiseStorageMismatch`
 
@@ -1246,6 +1272,12 @@ An unsigned value is negated.
 The compiler reports it as:
 
 - `unary '-' cannot negate a value of '{alias}': it holds 0 to u64.max, so the negation of any value above 0 is outside it. Write a deliberately wrapping negation over a 'bits(64)' typealias, or convert the value to a signed typealias first with 'as'`
+
+### E3219 — `semanticUnusedUnexportedDeclaration`
+
+An unexported top-level declaration that nothing live in its directory names, or a local 'let' or 'var' that nothing reads. Delete it, or use it.
+
+A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.
 
 ### E3220 — `semanticModuleLetCallsAFunction`
 

@@ -5,10 +5,9 @@ holds it in `docs/`, beside `stdlib/`, with the documents it links.
 For the full specification see [LANGUAGE_REFERENCE.md](LANGUAGE_REFERENCE.md) and [BNF_SYNTAX.md](BNF_SYNTAX.md);
 for the standard library's API see [STDLIB_REFERENCE.md](STDLIB_REFERENCE.md).
 
-Before handing code back, run `maxon check <file or directory>` (and `maxon check --tests` for a project's tests) and
-`maxon fmt --check <path>`: every rule below is a diagnostic of the compiler, and the layout is part of the syntax
-(see [Layout](#layout)). `maxon lint` returns in a later release; see
-[Not yet in this compiler](CLI_REFERENCE.md#commands).
+Before handing code back, run `maxon lint <file or directory>` (and `maxon lint --tests` for a project's tests) and
+`maxon fmt --check <path>`: every rule below is a diagnostic of the compiler, `lint` is `check` with the lint rules
+too, and the layout is part of the syntax (see [Layout](#layout)).
 
 ---
 
@@ -1611,8 +1610,8 @@ Operators: `and`, `or`, `not`, plus parentheses for grouping. There is no `wasm3
 ### Purity and discarded results
 
 A call's result that exists must be used or discarded on purpose: `_ = call()` discards one (a discard of a value that
-already exists, `_ = x`, is E3067). `maxon lint` and its rules for unused declarations and discarded results return in a later
-release; the compiler does not refuse an unused name.
+already exists, `_ = x`, is E3067). The rules for unused declarations (E3219, E3092) and discarded results (E3064, E3065)
+are `maxon lint`'s: `build` and `check` do not refuse an unused name.
 
 ### Files and paths
 

@@ -1,0 +1,23 @@
+let LintTestsDiscardedCaseDirName = "cli-lint-with-tests-reports-a-discarded-pure-result-in-a-test-file"
+
+let LintTestsDiscardedSource = "typealias Tally = int(0 to 1000)\n\ntypealias Small = int(0 to 500)\n\nfunction doubled(n Small) returns Tally\n\treturn n * 2\nend 'doubled'\n"
+
+let LintTestsDiscardedFile = "let DoubledInput = 4\n\nlet ExpectedDoubled = 8\n\ntest 'doubling answers past a dropped result'\n\tdoubled(DoubledInput)\n\tExpect.equal(doubled(DoubledInput), expected: ExpectedDoubled)\nend 'doubling answers past a dropped result'\n"
+
+let LintTestsDiscardedFinding = "error E3064: app/use.maxtest:6:2: result of pure function 'doubled' must be used\n"
+
+let LintTestsNoMainLine = "error E3001: No 'main' function found\n"
+
+test 'lint --tests reports a pure result a test file drops, and lint without it and maxon test do not'
+	let root = harness.freshOutsideCheckoutDir(LintTestsDiscardedCaseDirName)
+	let tree = harness.stagingDir("{root.join("tree")}")
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintTestsDiscardedSource), harness.TreeFile.make("app/use.maxtest", content: LintTestsDiscardedFile)]
+	harness.stageTree(tree, files: files)
+	let withTests = harness.spawnCompiler(["lint", "--tests", "app"], staged: tree)
+	harness.expectRun(withTests, staged: tree, exitCode: 1, stdout: "", stderr: LintTestsDiscardedFinding, tree: files, what: "`maxon lint --tests app`")
+	let withoutTests = harness.spawnCompiler(["lint", "app"], staged: tree)
+	harness.expectRun(withoutTests, staged: tree, exitCode: 1, stdout: "", stderr: LintTestsNoMainLine, tree: files, what: "`maxon lint app`, which reads no file of tests and so reports only the missing main")
+	let tested = harness.spawnCompiler(["test", "app"], staged: tree)
+	if not tested.succeeded() then panic("`maxon test app` of the program failed: the lint rules stay out of `maxon test`. {tested.stdout}{tested.stderr}")
+	harness.discardStagedDir(root)
+end 'lint --tests reports a pure result a test file drops, and lint without it and maxon test do not'

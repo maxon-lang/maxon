@@ -128,6 +128,7 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	if t != ast.noType and not failedSince(errs, mark: mark) and ms.tree().kindOf(value) == ast.NodeKind.spawnExpr 'oneShot'
 		noteOneShot(c, p: p, ms: ms, spawn: value, owner: t, errs: errs)
 	end 'oneShot'
+	if t != ast.noType and not failedSince(errs, mark: mark) then noteDiscard(c, p: p, ms: ms, statement: s, value: value, door: ast.DiscardDoor.explicit, offset: offsetOf(c, p: p, ms: ms, node: s))
 	if c.acts != acts or t == ast.noType or failedSince(errs, mark: mark) then return
 	var fix = diag.Fix.none()
 	if not lacksCap(c, p: p, ms: ms, wantCopy: true, t: t).missing 'plain'
@@ -136,11 +137,49 @@ function checkDiscard(mutates c Checker, p ast.Project, mutates ms ast.ModuleSta
 	checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: s), code: diag.errDiscardOfExistingValue, msg: discardText(), fix: fix, errs: errs)
 end 'checkDiscard'
 
+// noteDiscard records, where the check records them (Checker.recordsDiscards), the call value whose result the statement
+// takes none of through door, its finding standing at offset; a value under a try is its call. A value that is no call of a
+// function is not recorded, nor a call of one that returns nothing or of a chainable method, its receiver in and the
+// receiver's type out, whose result is never refused.
+function noteDiscard(mutates c Checker, p ast.Project, ms ast.ModuleState, statement ast.NodeID, value ast.NodeID, door ast.DiscardDoor, offset diag.U32)
+	if not c.recordsDiscards then return
+	var call = value
+	if ms.tree().kindOf(call) == ast.NodeKind.tryExpr then call = ast.tryExprE(ms.tree(), id: call)
+	if ms.tree().kindOf(call) != ast.NodeKind.callExpr then return
+	let resolved = resolvedCallee(c, call: call)
+	if not resolved.isSome() then return
+	let callee = resolved.unwrap()
+	// A call that names no function, of a closure or a named function through a value among them, is no site: maxon files one
+	// only for a call that names its callee (directCallDefining), and its call through a value is an indirect call it never judges.
+	if callee == ast.noFunc then return
+	if keepsNoResult(p, ms: ms, f: callee) then return
+	c.typing.discards.push(discardSite(ms.tree(), statement: statement, value: value, call: call, callee: callee, door: door, offset: offset, subject: funcTitle(p, ms: ms, f: callee), firstLocal: c.firstStmtLocal))
+end 'noteDiscard'
+
+// resolvedCallee is the function the check recorded for the call node, or none where it recorded no call there.
+function resolvedCallee(c Checker, call ast.NodeID) returns Option with ast.FuncID
+	var slot as Count
+	if not c.typing.calls.find(call as Count, slot: slot) then return Option.none
+	return Option.some(c.typing.calls.valueAt(slot).fn)
+end 'resolvedCallee'
+
+function keepsNoResult(p ast.Project, ms ast.ModuleState, f ast.FuncID) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)
+	return entry.retTy == p.builtins.voidTy or entry.retTy == p.builtins.neverTy or (entry.hasReceiver and entry.retTy == entry.ownerTy)
+end 'keepsNoResult'
+
 function discardText() returns String
 	return "'_ =' of a value that already exists does nothing: it neither uses the value nor ends it, and an owned value lives on until its scope ends. Delete the line for a plain value; to end an owned one, pass it to a function that consumes it, close it if it is linear, or let its scope end"
 end 'discardText'
 
 function checkStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
+	let outer = c.firstStmtLocal
+	c.firstStmtLocal = c.nextSlot
+	checkStmtOfKind(c, p: p, ms: ms, s: s, errs: errs)
+	c.firstStmtLocal = outer
+end 'checkStmt'
+
+function checkStmtOfKind(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s ast.NodeID, mutates errs diag.ErrorList)
 	let k = ms.tree().kindOf(s)
 	if k == ast.NodeKind.letStmt 'let'
 		checkLet(c, p: p, ms: ms, s: s, errs: errs)
@@ -209,7 +248,7 @@ function checkStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleState,
 	// A precondition is lowered with the function's declaration (requiresOfBody) and never evaluated.
 	if k == ast.NodeKind.requiresStmt then return
 	panic("the node {s} of kind {k.name} is no statement")
-end 'checkStmt'
+end 'checkStmtOfKind'
 
 function requiresMisplacedText() returns String
 	return "a 'requires' line states a precondition of its function, so it stands in the function's own body before every other statement, where the whole body knows it: move it there, or test the condition with 'if' here"
@@ -267,6 +306,7 @@ function checkExprStmt(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 		// inferDiverging marked the statement by the function the callee's name is bound to, which the typed call must be.
 		if inferred and not never then panic("check: a call that inferDiverging found never comes back calls a function that does")
 		if never then ast.setExprStmtDiverges(ms.ownTree, id: s)
+		if not catches then noteDiscard(c, p: p, ms: ms, statement: s, value: e, door: ast.DiscardDoor.statement, offset: offsetOf(c, p: p, ms: ms, node: e))
 	end 'typed'
 end 'checkExprStmt'
 

@@ -1,0 +1,26 @@
+let LintTestsCaseDirName = "cli-lint-with-tests-lints-and-fixes-the-files-of-tests"
+
+let LintTestsSource = "typealias Numbers = Array with Count\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let LintTestsFile = "test 'counts'\n\tlet xs = Numbers.create(0)\n\txs.push(1)\n\tif xs.count() != 1 then panic(\"one\")\nend 'counts'\n"
+
+let LintTestsRepaired = "test 'counts'\n\tvar xs = Numbers.create(0)\n\txs.push(1)\n\tif xs.count() != 1 then panic(\"one\")\nend 'counts'\n"
+
+let LintTestsFinding = "error E2013: app/main.maxtest:3:2: 'xs' is a let and cannot be reassigned\n"
+
+test 'lint reads the files of tests only with --tests, and lint --tests --fix repairs them'
+	let root = harness.freshOutsideCheckoutDir(LintTestsCaseDirName)
+	let tree = harness.stagingDir("{root.join("tree")}")
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintTestsSource), harness.TreeFile.make("app/main.maxtest", content: LintTestsFile)]
+	harness.stageTree(tree, files: files)
+	let source = harness.spawnCompiler(["lint", "app"], staged: tree)
+	harness.expectRun(source, staged: tree, exitCode: 0, stdout: "Linted app\n", stderr: "", tree: files, what: "`maxon lint app`, which reads no file of tests")
+	let sourceFixed = harness.spawnCompiler(["lint", "--fix", "app"], staged: tree)
+	harness.expectRun(sourceFixed, staged: tree, exitCode: 0, stdout: "Linted app\n", stderr: "", tree: files, what: "`maxon lint --fix app`, which repairs no file of tests")
+	let tests = harness.spawnCompiler(["lint", "--tests", "app"], staged: tree)
+	harness.expectRun(tests, staged: tree, exitCode: 1, stdout: "", stderr: LintTestsFinding, tree: files, what: "`maxon lint --tests app`")
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: LintTestsSource), harness.TreeFile.make("app/main.maxtest", content: LintTestsRepaired)]
+	let testsFixed = harness.spawnCompiler(["lint", "--tests", "--fix", "app"], staged: tree)
+	harness.expectRun(testsFixed, staged: tree, exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxtest\nLinted app\n", stderr: "", tree: repaired, what: "`maxon lint --tests --fix app`")
+	harness.discardStagedDir(root)
+end 'lint reads the files of tests only with --tests, and lint --tests --fix repairs them'

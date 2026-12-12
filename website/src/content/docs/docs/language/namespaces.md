@@ -39,8 +39,8 @@ visibility:
 | `export` | every file |
 | `public` | every file |
 
-The checks for unused declarations (maxon's E3219 and E3092) are lint rules, and `lint` returns in a later release;
-every compile accepts a program that holds an unused declaration.
+The checks for unused declarations (E3219 and E3092) are lint rules: `maxon lint`, the spec runner and the language
+server report them, and `build`, `check` and `fix` accept a program that holds an unused declaration.
 
 ```text
 project/

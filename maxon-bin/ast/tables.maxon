@@ -718,6 +718,40 @@ export type CallFacts
 	end 'none'
 end 'CallFacts'
 
+// DiscardDoor is how a statement takes none of a call's result: written alone as a statement, or given to '_ =' or to a tuple
+// whose every target is '_', which E3065 admits and E3064 does not.
+export enum DiscardDoor
+	statement
+	explicit
+end 'DiscardDoor'
+
+// DiscardSite is a call whose result its statement takes none of, which the lint judges once the effect facts of its callee are
+// known: the statement, the call, the function the call runs (a built-in row's for an intrinsic), the door, and where the
+// finding stands, the name a bare call is written by or the start of the statement, and the callee's name as a finding gives it;
+// start is where the statement begins, linesBegin until linesUntil the lines it stands on, and alone whether nothing but blanks
+// shares them, which a fix that deletes the statement asks. firstLocal is the slot of the first local the statement declares
+// (LocalEntry.slot): slots are given in the order the check declares locals, so those from there on that the statement writes
+// are its own, and a write to one changes nothing outside it.
+export type DiscardSite
+	export var statement as NodeID
+	export var call as NodeID
+	export var callee as FuncID
+	export var door as DiscardDoor
+	export var offset as diag.U32
+	export var subject as String
+	export var start as diag.U32
+	export var linesBegin as diag.U32
+	export var linesUntil as diag.U32
+	export var alone as bool
+	export var firstLocal as Count
+
+	export static function make(statement NodeID, call NodeID, callee FuncID, door DiscardDoor, offset diag.U32, consumes subject String, start diag.U32, linesBegin diag.U32, linesUntil diag.U32, alone bool, firstLocal Count) returns DiscardSite
+		return DiscardSite{statement: statement, call: call, callee: callee, door: door, offset: offset, subject: subject, start: start, linesBegin: linesBegin, linesUntil: linesUntil, alone: alone, firstLocal: firstLocal}
+	end 'make'
+end 'DiscardSite'
+
+export typealias DiscardSites = Array with DiscardSite
+
 export type Typing
 	export var module as diag.ModuleID
 	export var types as NodeTypes
@@ -777,6 +811,9 @@ export type Typing
 	// counts are the uses of the count of the own Self of an extension of FixedArray, which states none, each with where it
 	// reads it: a countof, a literal, and a call of a static that takes a count.
 	export var counts as NodeCountMap
+	// discards are, in a compile that checks the lint tier, the calls whose result a statement takes none of (DiscardSite), in the
+	// order the check met them; none otherwise.
+	export var discards as DiscardSites
 	// declared is whether the declare stage reached the module, which is what gives its nodes their results: a module that it
 	// did not reach has none.
 	export var declared as bool
@@ -809,7 +846,7 @@ export type Typing
 		let bx = NodeBoxMap.new()
 		let si = NodeTypeMap.new()
 		let rr = NodeBoolMap.new()
-		return Typing{module: module, types: tm, arith: am, names: nm, members: mm, calls: cm, structLits: sm, patterns: pm, arms: ak, closures: clm, iterations: im, hooks: hk, jumps: jm, locals: ls, nodeLocals: nlm, indexes: ixm, drains: drm, expansions: exm, funcLocals: flm, funcUses: fum, fieldUses: fdum, consumed: con, lentTries: lt, rebrands: NodeBoolMap.new(), castLiterals: NodeBoolMap.new(), boxes: bx, staticInstances: si, ownerHandles: NodeTypeMap.new(), rawReads: rr, mergedStops: NodeSlotMap.new(), mergedBusy: NodeSlotMap.new(), facts: CallFacts.none(), counts: NodeCountMap.new(), declared: false}
+		return Typing{module: module, types: tm, arith: am, names: nm, members: mm, calls: cm, structLits: sm, patterns: pm, arms: ak, closures: clm, iterations: im, hooks: hk, jumps: jm, locals: ls, nodeLocals: nlm, indexes: ixm, drains: drm, expansions: exm, funcLocals: flm, funcUses: fum, fieldUses: fdum, consumed: con, lentTries: lt, rebrands: NodeBoolMap.new(), castLiterals: NodeBoolMap.new(), boxes: bx, staticInstances: si, ownerHandles: NodeTypeMap.new(), rawReads: rr, mergedStops: NodeSlotMap.new(), mergedBusy: NodeSlotMap.new(), facts: CallFacts.none(), counts: NodeCountMap.new(), discards: DiscardSites.create(0), declared: false}
 	end 'new'
 
 	export function allocLocal(mutates self, consumes entry LocalEntry) returns LocalID

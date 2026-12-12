@@ -134,11 +134,23 @@ type Options
 	var defines as projectfile.Defines
 	// home is where the compiler's runtime, library and own source are (ast.Home), which every project of the compile holds.
 	var home as ast.Home
+	// checkedTier is the widest tier of codes the compile checks (diag.CodeTier): build, or lint, which checks the build tier's
+	// codes as well (checksTier).
+	var checkedTier as diag.CodeTier
 
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run).
 	static function new(consumes home ast.Home) returns Options
-		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, attachable: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept}
+		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, countAllocations: false, countsBoundsTests: false, honoursHashEnvironment: false, attachable: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build}
 	end 'new'
+
+	// checksTier is whether the compile checks the codes of tier, which the pass of every rule asks with its own code's tier
+	// before it runs.
+	function checksTier(tier diag.CodeTier) returns bool
+		return match tier 'tier'
+			build gives true
+			lint gives checkedTier == diag.CodeTier.lint
+		end 'tier'
+	end 'checksTier'
 
 	// timesTasks is whether a compile reads the clock around each task, for --timings or --trace.
 	function timesTasks() returns bool
@@ -309,12 +321,16 @@ export function run(args Array with String) returns ExitCode
 	if command == commandline.runCommandName then return runCommand(rest, output: output, options: options)
 	if command == commandline.lspCommandName then return lspCommand(words, options: options)
 	if command == commandline.mcpCommandName then return mcp.serve(words)
+	if command == commandline.lintCommandName then return lintCommand(rest, options: options)
 	if rest.count() < 2 'unnamed'
 		printError(usage(command))
 		return usageExitCode
 	end 'unnamed'
 	let path = rest.get(1).clone()
-	if command == commandline.checkCommandName then return checkPath(path, options: options)
+	if command == commandline.checkCommandName 'check'
+		if refusesSecondPath(command, paths: positionals) then return commandline.refusedExitCode
+		return checkPath(path, options: options)
+	end 'check'
 	if command == commandline.executeCommandName then return executeProgram(path, arguments: wordsFrom(rest, first: 2), options: options)
 	if command == commandline.fmtCommandName then return formatCommand(rest)
 	if command == commandline.interpCommandName then return interpCommand(rest, honoursHashEnvironment: options.honoursHashEnvironment, home: options.home)
@@ -338,7 +354,7 @@ function buildCommand(rest StringArray, output String, options Options) returns 
 	return match consumes projectfile.buildNamingOf(words, dir: dir) 'naming'
 		byProject gives buildThroughSteps(projectfile.directoryStep(dir, command: projectfile.DirectoryCommand.build, words: words), output: output, options: options)
 		byTarget(projectFile, name) gives buildThroughSteps(projectfile.targetStep(projectFile, target: name), output: output, options: options)
-		byPaths gives buildPaths(words, output: output, options: options)
+		byPaths gives buildPaths(wordsFrom(rest, first: 1), output: output, options: options)
 		refused(refusal) gives printRefusal(refusal)
 	end 'naming'
 end 'buildCommand'
@@ -464,28 +480,34 @@ function testFileRefusal(command String, path String) returns Option with String
 	return Option.some("{command}: '{path}' is a file of tests, not a program: `{commandline.programName} {commandline.testCommandName} {path}` builds and runs its tests\n")
 end 'testFileRefusal'
 
-function buildPaths(words ast.StringList, output String, options Options) returns ExitCode
-	let path = try words.first() otherwise panic("driver: a build of paths names none")
+function buildPaths(paths StringArray, output String, options Options) returns ExitCode
+	let path = try paths.first() otherwise panic("driver: a build of paths names none")
 	let testFile = testFileRefusal(commandline.buildCommandName, path: path)
 	if testFile.isSome() 'testFile'
 		printError(testFile.unwrap())
 		return commandline.refusedExitCode
 	end 'testFile'
-	if words.count() > 1 'several'
-		printError("error: unexpected extra argument: {words.get(1)}\nA program is built from one path, the directory that holds its source, or its one file: name the directory that holds every file of the program, or build each program on its own.\n{commandline.usageOf(commandline.buildCommandName)}\n")
-		return commandline.refusedExitCode
-	end 'several'
+	if refusesSecondPath(commandline.buildCommandName, paths: paths) then return commandline.refusedExitCode
 	return match consumes projectfile.pathOutput(path, requested: output, target: options.target) 'output'
 		named(exe) gives buildPath(path, output: exe, options: options, hold: Option.none).unstopped().code
 		refused(refusal) gives printRefusal(refusal)
 	end 'output'
 end 'buildPaths'
 
+// refusesSecondPath refuses the paths of a command that compiles one program where they name a second, naming the fix, and is
+// whether it does: a program is one source root (docs/DIFFERENCES.md, "Where it differs from Maxon"), where maxon compiles every
+// path given as one program.
+function refusesSecondPath(command String, paths StringArray) returns bool
+	if paths.count() < 2 then return false
+	printError("error: unexpected extra argument: {paths.get(1)}\nA program is compiled from one path, the directory that holds its source, or its one file: name the directory that holds every file of the program, or {command} each program on its own.\n{commandline.usageOf(command)}\n")
+	return true
+end 'refusesSecondPath'
+
 // runsAtBackgroundPriority is whether a command is one that keeps every core busy: it puts the compiler's own process at
 // background priority before it starts anything, so a foreground job preempts it, and the compilers and executables it
 // starts inherit that. `execute` and `run` are not, since the program they start is the user's.
 function runsAtBackgroundPriority(command String) returns bool
-	return isRunner(command) or command == "build" or command == "check"
+	return isRunner(command) or command == commandline.buildCommandName or command == commandline.checkCommandName or command == commandline.lintCommandName
 end 'runsAtBackgroundPriority'
 
 // endsChildrenWithItself is whether a command starts child programs that must end with it however it dies (a runner, or `mcp`,

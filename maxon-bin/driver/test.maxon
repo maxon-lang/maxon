@@ -1030,7 +1030,7 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 		end 'copies'
 	end 'tests'
 	let tests = jobs.count()
-	let shared = prepareCachedRuntime(options.target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: options.verifiesIr, home: options.home)
+	let shared = prepareCachedRuntime(options.target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: options.verifiesIr, tier: diag.CodeTier.build, home: options.home)
 	var corpus = options.clone()
 	corpus.honours = probedHonours(options, jobs: jobs, shared: shared)
 	let tally = CorpusTally.make(tests, slowest: options.slowest, copies: options.copies, honours: corpus.honours.clone())
@@ -1050,20 +1050,22 @@ end 'tierPrefix'
 // prepareSharedRuntime is the runtime of the target that every compile of a run of tests links with, checked and compiled
 // once. It panics when the runtime does not compile, since no test could then say anything about the program it compiles.
 function prepareSharedRuntime(target ast.Target, home ast.Home) returns SharedRuntime
-	return prepareCachedRuntime(target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: false, home: home)
+	return prepareCachedRuntime(target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, home: home)
 end 'prepareSharedRuntime'
 
 // prepareCachedRuntime is prepareSharedRuntime for programs compiled with the build cache at cacheDir, or with none when it is
 // empty: the compiler's digest, which every key holds, is read once for the run. With sharesLibrary the standard library is
 // compiled once too, for the programs whose options ask for it, with its IR as the interpreter runs it where keepsLowered.
-// With verifies the runtime's and the library's functions are verified as they are compiled (--verify-ir).
-function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary bool, keepsLowered bool, verifies bool, home ast.Home) returns SharedRuntime
+// With verifies the runtime's and the library's functions are verified as they are compiled (--verify-ir). The library is
+// compiled for the programs checked to tier, whose lint reads its effect facts.
+function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary bool, keepsLowered bool, verifies bool, tier diag.CodeTier, home ast.Home) returns SharedRuntime
 	var errs = diag.ErrorList.create(0)
 	var options = testOptions(home)
 	options.target = target.clone()
 	options.sharesLibrary = sharesLibrary
 	options.keepsLowered = keepsLowered
 	options.verifyIr = verifies
+	options.checkedTier = tier
 	if cacheDir != "" then takeCache(options, dir: cacheDir, compiler: compilerIdentity())
 	let shared = SharedRuntime.prepare(options, errs: errs)
 	if errs.count() > 0 then panic("test: the runtime does not compile: {joinErrors(errs)}")

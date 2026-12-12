@@ -76,7 +76,6 @@ ticktick
 ```
 
 <!-- test: static-method-statement.error.value-returning-static-is-still-refused -->
-<!-- skip: language difference: maxon's lint rules, which its spec runner compiles with, are its lint command's, and minimaxon has no lint until after the cutover (docs/DIFFERENCES.md: After the cutover: `lint`) -->
 The NEGATIVE half. A static whose result falls off the statement is still refused — but under the
 DISCARD code, which names the callee and points at the member the author wrote. Accepting the shape
 strands no box: a program carrying this diagnostic never reaches codegen.

@@ -655,7 +655,14 @@ const tsvRows = (rel) =>
     .map((line, index) => ({ fields: line.split('\t'), line: index + 1, text: line }))
     .filter((row) => row.text !== '' && !row.text.startsWith('#'));
 
-// A code's documentation is its meaning in codes.tsv, then the messages messages.tsv gives it, as the compiler words them.
+// TIER_NOTES is what the error codes' page says of a code of each tier of codes.tsv: every compile checks a build code.
+const TIER_NOTES = {
+  build: '',
+  lint: 'A lint rule: `maxon lint`, `maxon spec-test` and the language server report it, and `build`, `check` and `fix` leave it out.',
+};
+
+// A code's documentation is its meaning in codes.tsv, then what its tier says of the compiles that check it, then the
+// messages messages.tsv gives it, as the compiler words them.
 function readRegistry() {
   const messages = new Map();
   for (const row of tsvRows(ERROR_MESSAGES_SOURCE)) {
@@ -669,13 +676,14 @@ function readRegistry() {
 
   const cases = [];
   for (const row of tsvRows(ERROR_CODE_REGISTRY)) {
-    const [constant, code, maxonCase, , meaning] = row.fields;
-    if (row.fields.length < 5 || !/^E\d{4}$/.test(code ?? '')) {
-      fail(`${ERROR_CODE_REGISTRY}:${row.line}: not a row of constant, code, maxon, halts and meaning`);
+    const [constant, code, maxonCase, , meaning, tier] = row.fields;
+    if (row.fields.length < 6 || !/^E\d{4}$/.test(code ?? '') || !Object.hasOwn(TIER_NOTES, tier ?? '')) {
+      fail(`${ERROR_CODE_REGISTRY}:${row.line}: not a row of constant, code, maxon, halts, meaning and tier (build or lint)`);
       continue;
     }
     const name = maxonCase !== '-' ? maxonCase : constant.replace(/^Err/, '').replace(/^./, (c) => c.toLowerCase());
     const doc = [meaning];
+    if (TIER_NOTES[tier] !== '') doc.push('', TIER_NOTES[tier]);
     const worded = messages.get(constant) ?? [];
     if (worded.length > 0) {
       doc.push('', 'The compiler reports it as:', '');

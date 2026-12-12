@@ -1,0 +1,442 @@
+// The verdicts on the results that a program's statements discard (E3064, E3065), which the program's task gives once it has
+// joined the effect facts of every module over the calls (EffectJoin).
+
+// Summary is what the join knows of a function or of a body of a closure: whether running it has an effect whatever it is
+// given; what of its parameters it writes through (written), and what of them or from outside it returns at each depth below
+// what it returns (returning), each an effect of a caller only by what the caller binds them to; and the parameters it calls
+// as closures. What it returns of the records it made is no part of returning: a call of it made them, so they are its
+// caller's own. unknown is whether it calls a function that no facts give, a body the check did not finish, whose effect
+// no verdict may rest on.
+type Summary
+	var effect as bool
+	var fails as bool
+	var unknown as bool
+	var written as Reach
+	var returning as ReachLevels
+	var called as ParamIndexes
+
+	static function of(f FunctionEffects) returns Summary
+		return Summary{effect: f.effect or not f.drops.isEmpty(), fails: f.fails, unknown: false, written: Reach.nothing(), returning: noLevels(), called: f.called.clone()}
+	end 'of'
+
+	// none is the summary of running nothing.
+	static function none() returns Summary
+		return Summary{effect: false, fails: false, unknown: false, written: Reach.nothing(), returning: noLevels(), called: ParamIndexes.create(0)}
+	end 'none'
+
+	// unknownBody is the summary of a function that no facts give.
+	static function unknownBody() returns Summary
+		return Summary{effect: false, fails: true, unknown: true, written: Reach.nothing(), returning: noLevels(), called: ParamIndexes.create(0)}
+	end 'unknownBody'
+
+	function copy() returns Summary
+		return Summary{effect: effect, fails: fails, unknown: unknown, written: written.copy(), returning: copyLevels(returning), called: called.clone()}
+	end 'copy'
+
+	// free is whether a call of it has no effect whatever its caller binds its parameters to.
+	function free() returns bool
+		return not unknown and not self.impure()
+	end 'free'
+
+	// impure is whether its facts show a call of it may have an effect, whatever the calls of functions no facts give do.
+	function impure() returns bool
+		return effect or written.paramsAny() != 0 as Word64 or not called.isEmpty()
+	end 'impure'
+
+	function grew(than Summary) returns bool
+		return effect != than.effect or fails != than.fails or unknown != than.unknown or not written.same(than.written) or not sameLevels(returning, b: than.returning) or called.count() != than.called.count()
+	end 'grew'
+
+	// addCalled adds a call of a closure's body or a named function whose summary is callee.
+	function addCalled(mutates self, callee Summary)
+		if callee.impure() then effect = true
+		if callee.unknown then unknown = true
+		if callee.fails then fails = true
+	end 'addCalled'
+
+	// addWritten adds a write of what reach, which reaches no call's record, says: of what came from outside, an effect.
+	function addWritten(mutates self, reach Reach)
+		if reach.other then effect = true
+		written = written.union(reach).paramsOnly()
+		written.other = false
+	end 'addWritten'
+
+	// addCalledOf adds a call of what reach says as a closure: of the one parameter it reaches, alone, that parameter, and
+	// of anything else an effect.
+	function addCalledOf(mutates self, reach Reach)
+		let only = reach.onlyParam()
+		if not only.isSome() 'unknown'
+			effect = true
+			return
+		end 'unknown'
+		if not called.contains(only.clone().unwrap()) then called.push(only.clone().unwrap())
+	end 'addCalledOf'
+end 'Summary'
+
+// JoinCall is a call of a function by name, with the node of the function its name gives among the facts, if any, and what
+// each of its arguments is bound to: the node of a closure's body or of a named function, by kind, or what a value reaches.
+type JoinCall
+	var callee as Option with Count
+	var args as ArgBindings
+
+	static function of(consumes callee Option with Count, consumes args ArgBindings) returns JoinCall
+		return JoinCall{callee: callee, args: args}
+	end 'of'
+end 'JoinCall'
+
+typealias JoinCalls = Array with JoinCall
+
+// JoinNode is a function of a module's facts, or a body of a closure that one holds, with its calls resolved to nodes and
+// what its own facts say it writes and returns (FunctionEffects).
+type JoinNode
+	var calls as JoinCalls
+	var writes as Reach
+	var returned as ReachLevels
+
+	static function of(consumes calls JoinCalls, f FunctionEffects) returns JoinNode
+		return JoinNode{calls: calls, writes: f.writes.copy(), returned: copyLevels(f.returned)}
+	end 'of'
+end 'JoinNode'
+
+typealias JoinNodes = Array with JoinNode
+
+typealias Summaries = Array with Summary
+
+typealias NodesByName = table.StringMap with Count
+
+// EffectJoin is the least fixpoint of the effects of every function that the facts of a program hold, by node: the functions of each
+// module in order, each followed by the bodies of its closures, depth first. A function has an effect when its own facts say
+// so, which a drop of what may release more than memory makes them, or when a call of it has one by what it binds the
+// callee's parameters to: a write through one bound to what the caller did not make, a call of one bound to a body or a
+// function that is not free, or to anything but a closure, a function or the caller's own parameter. A call of a name that
+// no module's facts give a function of, one whose body did not check clean among them, makes the caller's summary unknown
+// (Summary.unknown), and so does a call of such a function handed as an argument.
+// A write to the record a call returned, or to one at a depth below it, reaches what the callee's summary says it returns at
+// that depth, bound to the call's arguments: a record the callee made stays the caller's own.
+export type EffectJoin
+	var nodes as JoinNodes
+	var summaries as Summaries
+	var named as NodesByName
+
+	export static function of(modules ModuleEffectsList) returns EffectJoin
+		var named = NodesByName.new()
+		var next = 0 as Count
+		for facts in modules 'names'
+			for f in facts.functions 'functions'
+				let name = nameAt(facts.funcNames, ref: f.decl)
+				if not named.has(name) then named.insert(name, value: next)
+				next = try next + nodesOf(f) otherwise panic("opt: nodes past memory")
+			end 'functions'
+		end 'names'
+		var join = EffectJoin{nodes: JoinNodes.create(0), summaries: Summaries.create(0), named: named}
+		for facts in modules 'modules'
+			for f in facts.functions 'functions'
+				join.add(facts, f: f)
+			end 'functions'
+		end 'modules'
+		join.settle()
+		return join
+	end 'of'
+
+	// freeNamed is whether the function the name ref of facts gives is free, which a name that gives none is not.
+	export function freeNamed(facts ModuleEffects, ref Count) returns bool
+		let node = named.copied(nameAt(facts.funcNames, ref: ref))
+		if not node.isSome() then return false
+		return self.summaryAt(node.clone().unwrap()).free()
+	end 'freeNamed'
+
+	// freeCalls is whether every function that the names callees of facts give is free.
+	export function freeCalls(facts ModuleEffects, callees FuncRefs) returns bool
+		for callee in callees 'callees'
+			if not self.freeNamed(facts, ref: callee) then return false
+		end 'callees'
+		return true
+	end 'freeCalls'
+
+	// freeBuiltin is whether the lowering of a call of a built-in that call records has no effect, nor any function it calls.
+	export function freeBuiltin(facts ModuleEffects, call LoweredEffects) returns bool
+		return not call.effect and call.drops.isEmpty() and self.freeCalls(facts, callees: call.callees)
+	end 'freeBuiltin'
+
+	// calledSummary is the summary of a call of each function that the names callees of facts give, each by its own summary,
+	// whatever the call binds its parameters to: a callee that calls one of them is not free (maxon's rule, §2b of the
+	// design).
+	export function calledSummary(facts ModuleEffects, callees FuncRefs) returns Summary
+		var s = Summary.none()
+		for callee in callees 'callees'
+			s.addCalled(self.namedSummary(named.copied(nameAt(facts.funcNames, ref: callee))))
+		end 'callees'
+		return s
+	end 'calledSummary'
+
+	// siteSummary is the summary of the call at site: that of each function its lowerings called (calledSummary), with an effect
+	// where one called through an interface value's table.
+	function siteSummary(facts ModuleEffects, site DiscardFact) returns Summary
+		var s = self.calledSummary(facts, callees: site.callees)
+		if site.witnessed then s.effect = true
+		return s
+	end 'siteSummary'
+
+	// deletes is whether the statement of site, of the facts of its module, may be deleted: it stands alone on its lines, the
+	// module lowered it, and no lowering of it emitted what has an effect or may fail, nor called a function that does.
+	export function deletes(facts ModuleEffects, site DiscardFact) returns bool
+		if not site.alone or site.ops.isEmpty() then return false
+		for ops in site.ops 'lowerings'
+			if ops.effect or ops.fails or not ops.drops.isEmpty() then return false
+			let called = self.calledSummary(facts, callees: ops.callees)
+			if not called.free() or called.fails then return false
+		end 'lowerings'
+		return true
+	end 'deletes'
+
+	// addBoundCalls adds to s a call of what call binds each parameter called, of its callee, to: a closure's body or a named
+	// function by its summary, a named function no facts give as unknown, and any other value as Summary.addCalledOf says.
+	function addBoundCalls(mutates s Summary, call JoinCall, called ParamIndexes)
+		for param in called 'called'
+			let arg = argAt(call, param: param)
+			match arg.kind 'kind'
+				closure or
+				function then s.addCalled(self.summaryAt(arg.at))
+				absent then s.unknown = true
+				value then s.addCalledOf(arg.reach())
+			end 'kind'
+		end 'called'
+	end 'addBoundCalls'
+
+	// namedSummary is the summary of the function at node, or unknownBody where no facts give one.
+	function namedSummary(node Option with Count) returns Summary
+		if not node.isSome() then return Summary.unknownBody()
+		return self.summaryAt(node.clone().unwrap())
+	end 'namedSummary'
+
+	// add adds the node of f, a function of facts or a body of a closure, and then those of its bodies.
+	function add(mutates self, facts ModuleEffects, f FunctionEffects)
+		let at = nodes.count()
+		var calls = JoinCalls.create(0)
+		for call in f.calls 'calls'
+			var args = ArgBindings.create(0)
+			for arg in call.args 'args'
+				args.push(self.resolved(facts, f: f, at: at, arg: arg))
+			end 'args'
+			calls.push(JoinCall.of(named.copied(nameAt(facts.funcNames, ref: call.callee)), args: args))
+		end 'calls'
+		summaries.push(Summary.of(f))
+		nodes.push(JoinNode.of(calls, f: f))
+		for body in f.bodies 'bodies'
+			self.add(facts, f: body)
+		end 'bodies'
+	end 'add'
+
+	// resolved is what arg, an argument of a call that f makes, whose node is at, is bound to: a closure's body or a named
+	// function by its node, a named function that no facts give as absent, and else as it is.
+	function resolved(facts ModuleEffects, f FunctionEffects, at Count, arg ArgBinding) returns ArgBinding
+		return match arg.kind 'kind'
+			closure gives ArgBinding.of(ArgKind.closure, at: bodyNode(f, at: at, body: arg.at))
+			function gives self.functionBinding(facts, ref: arg.at)
+			value or
+			absent gives arg.copy()
+		end 'kind'
+	end 'resolved'
+
+	function functionBinding(facts ModuleEffects, ref Count) returns ArgBinding
+		let node = named.copied(nameAt(facts.funcNames, ref: ref))
+		if not node.isSome() then return ArgBinding.of(ArgKind.absent, at: ref)
+		return ArgBinding.of(ArgKind.function, at: node.clone().unwrap())
+	end 'functionBinding'
+
+	function summaryAt(node Count) returns Summary
+		return (try summaries.get(node) otherwise panic("opt: a node past the join's")).copy()
+	end 'summaryAt'
+
+	function nodeAt(node Count) returns borrowed JoinNode
+		return try nodes.get(node) otherwise panic("opt: a node past the join's")
+	end 'nodeAt'
+
+	function callAt(node Count, call Count) returns borrowed JoinCall
+		return try self.nodeAt(node).calls.get(call) otherwise panic("opt: a call past the node's")
+	end 'callAt'
+
+	// settle sweeps the nodes until no summary grows; a summary only grows, so the sweeps end.
+	function settle(mutates self)
+		var grew = true
+		while grew 'sweeps'
+			grew = false
+			for n in 0 upto nodes.count() 'nodes'
+				let before = self.summaryAt(n)
+				let after = self.swept(n, from: before)
+				if after.grew(before) 'grown'
+					try summaries.set(n, value: after) otherwise panic("opt: a node past the join's")
+					grew = true
+				end 'grown'
+			end 'nodes'
+		end 'sweeps'
+	end 'settle'
+
+	// swept is the summary of node n that its own facts and its calls give, from what the summaries say now.
+	function swept(n Count, from Summary) returns Summary
+		var s = from.copy()
+		let node = self.nodeAt(n)
+		var written = node.writes.copy()
+		for call in node.calls 'calls'
+			if not call.callee.isSome() 'unknown'
+				s.unknown = true
+				s.fails = true
+				continue 'calls'
+			end 'unknown'
+			let callee = self.summaryAt(call.callee.clone().unwrap())
+			if callee.effect then s.effect = true
+			if callee.unknown then s.unknown = true
+			if callee.fails then s.fails = true
+			written = written.union(mapped(call, reach: callee.written))
+			self.addBoundCalls(s, call: call, called: callee.called)
+		end 'calls'
+		s.addWritten(self.resolvedReach(n, reach: written))
+		var returning = ReachLevels.create(0)
+		for reach in node.returned 'depths'
+			returning.push(self.resolvedReach(n, reach: reach))
+		end 'depths'
+		s.returning = unionLevels(s.returning, b: returning)
+		return s
+	end 'swept'
+
+	// resolvedReach is what reach, of node n, reaches of its parameters and from outside, with the records its calls returned,
+	// at each depth, resolved by what their callees' summaries say (callGives), until none is left.
+	function resolvedReach(n Count, reach Reach) returns Reach
+		var out = reach.copy()
+		var done = Reach.nothing()
+		var left = true
+		while left 'resolve'
+			let fresh = out.results.clone()
+			let seen = done.results.clone()
+			done = out.copy()
+			for depth in 0 upto fresh.count() 'depths'
+				let calls = table.itemAt(fresh, at: depth) - table.itemAt(seen, at: depth)
+				for k in 0 upto self.nodeAt(n).calls.count() 'calls'
+					if k >= trackedCalls then break 'calls'
+					if inMask(calls, index: k) then out = out.union(self.callGives(n, call: k, depth: depth))
+				end 'calls'
+			end 'depths'
+			left = not out.same(done)
+		end 'resolve'
+		return out.paramsOnly()
+	end 'resolvedReach'
+
+	// callGives is what the record that the call of node n at the place call returned reaches at depth below it: what the
+	// callee's summary says it returns at that depth, bound to the call's arguments. A call of a name that no facts give a
+	// function of gives nothing that is known: the call already makes n's summary unknown (swept), so no write through what it
+	// gave may count as an effect.
+	function callGives(n Count, call Count, depth Count) returns Reach
+		let c = self.callAt(n, call: call)
+		if not c.callee.isSome() then return Reach.nothing()
+		let callee = self.summaryAt(c.callee.clone().unwrap())
+		return mapped(c, reach: levelAt(callee.returning, depth: depth))
+	end 'callGives'
+end 'EffectJoin'
+
+// mapped is what reach, of the parameters of call's callee, is of its caller, by what the call binds them to: at each
+// depth, what the argument gives at that depth.
+function mapped(call JoinCall, reach Reach) returns Reach
+	var out = Reach.nothing()
+	out.other = reach.other
+	for depth in 0 upto reach.params.count() 'depths'
+		let atDepth = table.itemAt(reach.params, at: depth)
+		for j in 0 upto trackedParams 'params'
+			if inMask(atDepth, index: j) then out = out.union(argReach(call, param: j, depth: depth))
+		end 'params'
+	end 'depths'
+	return out
+end 'mapped'
+
+// argReach is what the argument of call at param reaches at depth: a named function nothing, a closure, whose captures the
+// caller does not tell apart, anything, and so does a parameter that the call passes nothing at.
+function argReach(call JoinCall, param Count, depth Count) returns Reach
+	let arg = argAt(call, param: param)
+	return match arg.kind 'kind'
+		closure gives Reach.outside()
+		function or
+		absent gives Reach.nothing()
+		value gives levelAt(arg.levels, depth: depth)
+	end 'kind'
+end 'argReach'
+
+// nodesOf is how many nodes the join gives f: its own and those of its bodies.
+function nodesOf(f FunctionEffects) returns Count
+	var count = 1 as Count
+	for body in f.bodies 'bodies'
+		count = try count + nodesOf(body) otherwise panic("opt: nodes past memory")
+	end 'bodies'
+	return count
+end 'nodesOf'
+
+// bodyNode is the node of the body of f, whose node is at, that body is the index of among its bodies.
+function bodyNode(f FunctionEffects, at Count, body Count) returns Count
+	var node = try at + 1 otherwise panic("opt: nodes past memory")
+	for i in 0 upto body 'before'
+		node = try node + nodesOf(try f.bodies.get(i) otherwise panic("opt: a body past the function's")) otherwise panic("opt: nodes past memory")
+	end 'before'
+	return node
+end 'bodyNode'
+
+function nameAt(names ast.StringList, ref Count) returns String
+	return (try names.get(ref) otherwise panic("opt: a name past the facts'")).clone()
+end 'nameAt'
+
+// argAt is what the argument of call at param is bound to; a parameter that the call passes nothing at is bound to anything.
+function argAt(call JoinCall, param Count) returns ArgBinding
+	if param >= call.args.count() then return ArgBinding.unknown()
+	return call.args.get(param).copy()
+end 'argAt'
+
+// judgeDiscards gives the verdict on each call whose result a statement of the modules of program discards, with the facts of
+// those modules and of earlier's, which only name functions (EffectJoin). The callee is judged by its own summary, whatever
+// the call binds its parameters to, and a call through an interface value's table as an effect (siteSummary): E3064 where it
+// is free, whichever way the statement discards it, and E3065 where its facts show an effect and the statement is the call
+// alone. A summary that is neither rests on a body no facts give,
+// one the check did not finish among them, and gets no verdict. A call of a built-in is judged by what its lowering emitted at
+// the call, and is never refused for its effect.
+export function judgeDiscards(program ModuleEffectsList, earlier ModuleEffectsList, mutates errs diag.ErrorList)
+	var all = ModuleEffectsList.create(0)
+	for facts in program 'program'
+		all.push(share(facts))
+	end 'program'
+	for facts in earlier 'earlier'
+		all.push(share(facts))
+	end 'earlier'
+	let join = EffectJoin.of(all)
+	for facts in program 'modules'
+		for site in facts.discards 'sites'
+			let builtin = builtinAt(facts, call: site.call)
+			if builtin.isSome() 'builtin'
+				if join.freeBuiltin(facts, call: builtin.clone().unwrap()) then reportDiscard(join, facts: facts, site: site, pure: true, errs: errs)
+				continue 'sites'
+			end 'builtin'
+			let called = join.siteSummary(facts, site: site)
+			if called.free() 'pure'
+				reportDiscard(join, facts: facts, site: site, pure: true, errs: errs)
+			end 'pure' else if called.impure() and site.door == ast.DiscardDoor.statement 'impure'
+				reportDiscard(join, facts: facts, site: site, pure: false, errs: errs)
+			end 'impure'
+		end 'sites'
+	end 'modules'
+end 'judgeDiscards'
+
+// builtinAt is the record of the lowering of the call of a built-in at the node call of facts' module, if the call is one.
+function builtinAt(facts ModuleEffects, call ast.NodeID) returns Option with LoweredEffects
+	for builtin in facts.builtins 'builtins'
+		if builtin.node == call then return Option.some(builtin.copy())
+	end 'builtins'
+	return Option.none
+end 'builtinAt'
+
+// reportDiscard reports site: E3064 where its call has no effect (pure), whose fix deletes the statement's lines where it may be
+// deleted (EffectJoin.deletes), and else E3065, whose fix writes '_ = ' before the statement. A site is a statement, never a
+// condition.
+function reportDiscard(join EffectJoin, facts ModuleEffects, site DiscardFact, pure bool, mutates errs diag.ErrorList)
+	if pure 'pure'
+		var fix = diag.Fix.none()
+		if join.deletes(facts, site: site) then fix = check.deletedLinesFix(facts.module, begin: site.linesBegin, until: site.linesUntil)
+		diag.pushFixedError(errs, code: diag.errDiscardedPureResult, message: diag.discardedPureResult(site.subject), module: facts.module, offset: site.offset, fix: fix)
+		return
+	end 'pure'
+	diag.pushFixedError(errs, code: diag.errDiscardedImpureResult, message: diag.discardedImpureResult(site.subject), module: facts.module, offset: site.offset, fix: check.discardResultFix(facts.module, at: site.start))
+end 'reportDiscard'
