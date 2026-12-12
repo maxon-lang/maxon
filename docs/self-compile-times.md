@@ -824,6 +824,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-11 | 08189c7a | Debug info by default, the build cache kept for it, the sidecar's globals and constant words filled | 236418 | 4343 | 4380 | 4228 | 10681406 | 934.1 | — | vm x64-linux |  | 2329 |
 | 2026-12-11 | bd2595c8 | fmt: the old engine cases are layout tests of the new formatter, and every layout test checks the content kept | 236451 | 2068 | 2039 | 2054 | 10481316 | 979.8 | — | joyces-macbook-pro.local arm64-macos |  | 1224 |
 | 2026-12-11 | 3db693b1 | runtime: each Linux run has a reaper, and every host follows one rule for a run's tree | 236536 | 2994 | 3620 | 3607 | 10685990 | 1236.0 | 1276.0 | desky x64-windows | C2 +21.3%, ms per 1000 lines +20.7%, Cached +60.0% | 3066 |
+| 2026-12-11 | 7f901edf | debugger: the command set is one table, and a stop's reason and a trap's holders are closed sets | 236635 | 3239 | 3322 | 3099 | 10677414 | 987.2 | 1019.7 | desky x64-windows |  | 1984 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
