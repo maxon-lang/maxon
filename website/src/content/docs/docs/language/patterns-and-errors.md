@@ -292,8 +292,9 @@ These rules cover the mistakes code generators make most often when writing Maxo
 4. **Construct records through a static factory.** `Point{x: 1}` is legal only inside `Point`'s own body;
    elsewhere call `Point.create(1)`.
 
-5. **Prefer `let`.** A `var` that is never reassigned is an error, even when it is written through (`push`, a
-   field store). Every declared name must be used; write `_` for one you do not need.
+5. **Prefer `let`.** Make a name a `var` only when it is reassigned: writing through a name (`push`, a field store)
+   is not a reassignment. The compiler reports neither a `var` that is never reassigned nor a name that is never used,
+   so this is the author's discipline; write `_` for a value you do not need.
 
 6. **Handle every throwing call.** Write `try call() otherwise <fallback>`, `otherwise panic("why")` when
    failure is impossible, or a bare `try` inside a function that `throws` the same error type.
