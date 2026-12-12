@@ -84,7 +84,7 @@ function readSupport() returns Support throws RuleError
 		let src = try output.readText(file) otherwise (error) 'unread'
 			throw RuleError.file(error)
 		end 'unread'
-		for (i, line) in splitBytes(src.replace("\r\n", with: "\n"), sep: 10 as Byte).enumerated() 'lines'
+		for (i, line) in src.lines().enumerated() 'lines'
 			let number = try i + 1 otherwise panic("rule: a line past a word")
 			lines.push(SupportLine.make(file.clone(), line: number, text: line.clone()))
 		end 'lines'
@@ -215,7 +215,8 @@ function readDeclaration(mutates s Support, line SupportLine) throws Problem
 	if not sc.done() then return
 	var v = Range.exactly(try supportBound(value.unwrap(), line: line))
 	if named.isSome() 'named'
-		let key = tsv.withoutPrefix(named.unwrap(), prefix: "ir.")
+		let namedType = named.unwrap()
+		let key = try namedType.cutPrefix("ir.") otherwise namedType
 		if not s.types.contains(key) then return
 		v = (try s.types.get(key) otherwise panic("rule: a type the map holds has no range")).clone()
 	end 'named'
@@ -275,9 +276,9 @@ end 'isHexOrUnderscore'
 function fitsType(text String, ty String, vars Vars, s Support) returns bool
 	if not s.types.contains(ty) then return false
 	let target = try s.types.get(ty) otherwise panic("rule: a type the map holds has no range")
-	var t = tsv.trimmed(text)
+	var t = text.trim()
 	while t.startsWith("(") and t.endsWith(")") and t.byteLength() >= 2 and balanced(t.sliceBytes(1, endPos: t.byteLength() - 1)) 'parens'
-		t = tsv.trimmed(t.sliceBytes(1, endPos: t.byteLength() - 1))
+		t = t.sliceBytes(1, endPos: t.byteLength() - 1).trim()
 	end 'parens'
 	if isWholeName(t) 'name'
 		if vars.has(t) 'variable'
@@ -293,7 +294,8 @@ function fitsType(text String, ty String, vars Vars, s Support) returns bool
 	let name = word.unwrap()
 	if not sc.literal("(") or not t.endsWith(")") or not balanced(t.sliceBytes(name.byteLength(), endPos: t.byteLength())) then return false
 	if not s.functions.contains(name) then return false
-	let returned = tsv.withoutPrefix(try s.functions.get(name) otherwise panic("rule: a function the map holds has no type"), prefix: "ir.")
+	let returnType = try s.functions.get(name) otherwise panic("rule: a function the map holds has no type")
+	let returned = try returnType.cutPrefix("ir.") otherwise returnType
 	if not s.types.contains(returned) then return false
 	return (try s.types.get(returned) otherwise panic("rule: a type the map holds has no range")).within(target)
 end 'fitsType'

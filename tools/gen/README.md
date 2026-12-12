@@ -78,7 +78,7 @@ case's `text()` writes the `path:line: what` that `main` prints (`CodeError`, `M
 - `panic` takes a string literal, so a message held in a value is panicked as `panic("{error.text()}")`; `end` and
   `implements` are words of the language, so a variable or a field is not named so (`stop`, `conforms` in `builtin/`).
 - Go's `strings.Cut` has no counterpart in the library over bytes (`findFirst` gives a grapheme's `StringIndex`), so `Cut`
-  stays in `builtin/types.maxon`, proposed as an addition to the library (`strings.TrimSpace` is `tsv.trimmed`); the Go's
+  stays in `builtin/types.maxon`, proposed as an addition to the library (`strings.TrimSpace` is the library's `trim()`); the Go's
   regular expressions over the library's files became `declaredFunction` and `declaresType` (`builtin/check.maxon`), and
   the one over the interpreter's source `entryDeclared` (`builtin/outputs.maxon`).
 - A function of the Go that took a closure (`withRows` of its tests, the columns' `of`) is a loop at each place or a function

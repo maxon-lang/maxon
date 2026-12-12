@@ -242,7 +242,8 @@ end 'scanDecimal'
 // rangeType is the scalar of an `int(lo to hi)` or a `bits(n)`, which the source names name.
 function rangeType(text String, place String, consumes name ScalarName) returns Scalar throws Problem
 	if text.startsWith("bits(") 'bits'
-		let scanned = match consumes scanDecimal(tsv.withoutSuffix(tail(text, at: 5), suffix: ")")) 'scanned'
+		let digits = tail(text, at: 5)
+		let scanned = match consumes scanDecimal(try digits.cutSuffix(")") otherwise digits) 'scanned'
 			some(v) gives v
 			none throws Problem.badPattern(place.clone(), ty: text.clone())
 		end 'scanned'
@@ -259,11 +260,13 @@ function rangeType(text String, place String, consumes name ScalarName) returns 
 		if bits == 64 then read = ReadMode.wordRead
 		return Scalar.make(name, width: width, read: read)
 	end 'bits'
-	let inner = tsv.withoutSuffix(tsv.withoutPrefix(text, prefix: "int("), suffix: ")")
+	let opened = try text.cutPrefix("int(") otherwise text
+	let inner = try opened.cutSuffix(")") otherwise opened
 	let to = try inner.findFirst(" to ") otherwise throw Problem.badRange(place.clone(), ty: text.clone())
 	let cut = to.bytePos()
-	let loText = tsv.trimmed(inner.sliceBytes(0, endPos: cut))
-	let hiText = tsv.trimmed(tail(inner, at: plus(cut, b: 4)))
+	let loText = inner.sliceBytes(0, endPos: cut).trim()
+	let hiSpan = tail(inner, at: plus(cut, b: 4))
+	let hiText = hiSpan.trim()
 	let lo = try bound(loText) otherwise (error) 'lo'
 		throw Problem.badBound(place.clone(), ty: text.clone(), error: error)
 	end 'lo'

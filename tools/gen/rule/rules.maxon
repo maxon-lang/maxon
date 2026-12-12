@@ -208,20 +208,6 @@ function indexOf(text String, sep String) returns Option with Count
 	return Option.some(at.bytePos())
 end 'indexOf'
 
-// splitBytes are the pieces of text that sep, one byte, separates, as Go's strings.Split gives them.
-function splitBytes(text String, sep Byte) returns StringArray
-	var out = StringArray.create(0)
-	var start = 0 as Count
-	for i in 0 upto text.byteLength() 'bytes'
-		if text.byteAt(i) == sep 'sep'
-			out.push(text.sliceBytes(start, endPos: i).clone())
-			start = i + 1
-		end 'sep'
-	end 'bytes'
-	out.push(text.sliceBytes(start, endPos: text.byteLength()).clone())
-	return out
-end 'splitBytes'
-
 // isNumber is whether text is a decimal integer: an optional minus and digits.
 function isNumber(text String) returns bool
 	let n = text.byteLength()
@@ -241,13 +227,13 @@ function parseRules(file String, src String) returns Rules throws Problem
 	var text as Option with String
 	text = Option.none
 	var line = 0 as Count
-	for (i, raw) in splitBytes(src.replace("\r\n", with: "\n"), sep: 10 as Byte).enumerated() 'lines'
+	for (i, raw) in src.lines().enumerated() 'lines'
 		var l = raw.clone()
 		match indexOf(l, sep: commentMark) 'comment'
 			some(c) then l = l.sliceBytes(0, endPos: c).clone()
 			none then break
 		end 'comment'
-		l = tsv.trimmed(l)
+		l = l.trim().clone()
 		if l == "" then continue 'lines'
 		if l.startsWith(andMark) or l.startsWith(arrow) 'goesOn'
 			if not text.isSome() then throw Problem.at(file.clone(), line: plusOne(i as Count), rule: l.clone(), what: "a line that starts with {l.sliceBytes(0, endPos: 2)} goes on with a rule, and there is none before it")
@@ -296,9 +282,9 @@ end 'parseRule'
 
 // conditionOf is the condition of a rule's left side lhs, after the && at andAt.
 function conditionOf(src RuleLine, lhs String, andAt Count) returns String throws Problem
-	let cond = tsv.trimmed(lhs.sliceBytes(try andAt + andMark.byteLength() otherwise panic("rule: a place past a Count"), endPos: lhs.byteLength()))
+	let cond = lhs.sliceBytes(try andAt + andMark.byteLength() otherwise panic("rule: a place past a Count"), endPos: lhs.byteLength()).trim()
 	if cond == "" then throw src.fail("{andMark} is followed by no condition")
-	return cond
+	return cond.clone()
 end 'conditionOf'
 
 // TokenKind is what a piece of a pattern is: one of ( ) : as itself, a word, or a bracket and what it holds.
@@ -343,7 +329,7 @@ function tokenize(r RuleLine, s String) returns Tokens throws Problem
 				some(j) then closedAt = j
 				none then throw r.fail("a [ is not closed")
 			end 'closes'
-			out.push(Token.make(TokenKind.bracket, text: tsv.trimmed(s.sliceBytes(i + 1, endPos: closedAt))))
+			out.push(Token.make(TokenKind.bracket, text: s.sliceBytes(i + 1, endPos: closedAt).trim().clone()))
 			i = try closedAt + 1 otherwise panic("rule: a bracket that closes past the end of its text")
 		end 'bracket' else if isWordByte(c) 'word'
 			var j = i
@@ -442,7 +428,7 @@ end 'checkVariable'
 function parseOp(r RuleLine, mutates p TermParser, bind Option with String) returns Term throws Problem
 	let head = try nextToken(r, p: p)
 	if head.kind != TokenKind.word then throw r.fail("an operation starts with its name")
-	var parts = splitBytes(head.text, sep: dotByte)
+	var parts = head.text.split(".")
 	var suffixes = StringArray.create(0)
 	for (i, s) in parts.enumerated() 'parts'
 		if i > 0 then suffixes.push(s.clone())

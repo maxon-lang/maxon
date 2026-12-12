@@ -55,7 +55,7 @@ union Expect
 
 	// holds is whether the output holds what is expected.
 	function holds(text String) returns bool
-		let all = outputLines(text)
+		let all = text.lines()
 		return match self 'expect'
 			contains(t) gives text.contains(t)
 			lineStarts or
@@ -101,15 +101,6 @@ union Expect
 end 'Expect'
 
 typealias Expects = Array with Expect
-
-// outputLines are the lines of a program's output without their line ends.
-function outputLines(text String) returns StringArray
-	var out = StringArray.create(0)
-	for line in sys.lines(text.replace("\r\n", with: "\n")) 'lines'
-		out.push(line.clone())
-	end 'lines'
-	return out
-end 'outputLines'
 
 function anyLine(all StringArray, expect Expect) returns bool
 	for line in all 'lines'
@@ -410,7 +401,7 @@ typealias SessionSteps = Array with SessionStep
 
 // lineOf is the line of source that starts with marker, once its indentation is left out.
 function lineOf(source String, marker String) returns Count
-	for (i, line) in sys.lines(source).enumerated() 'lines'
+	for (i, line) in source.lines().enumerated() 'lines'
 		if line.trim().startsWith(marker) then return try i as Count + 1 otherwise panic("gate: a line past the count")
 	end 'lines'
 	panic("the program has no line that starts with {marker}")
@@ -636,7 +627,7 @@ end 'firstBytes'
 
 // walkedTypes is whether the dump has a line `  types (<n>` of a count that is not 0.
 function walkedTypes(dump String) returns bool
-	for line in outputLines(dump) 'lines'
+	for line in dump.lines() 'lines'
 		if not line.startsWith("  types (") or line.byteLength() < 10 then continue 'lines'
 		let first = line.byteAt(9)
 		if isDigit(first) and first != lowestDigit then return true
@@ -826,7 +817,7 @@ function paramsHeld(suite Suite, exe String, t String) throws sys.Failure
 	if not rva.isSome() then throw sys.fail("debug info: the layout of {exe} gives no ImageTextRva: {firstBytes(layout, count: 200)}")
 	let name = "export::{paramsLoop}"
 	let marker = "{functionIndent}{name}{rangeOpen}"
-	for line in outputLines(dump) 'lines'
+	for line in dump.lines() 'lines'
 		if not line.startsWith(marker) then continue 'lines'
 		let range = lineRange(line, indent: functionIndent, what: "function")
 		try arm64EntryOnly(try sys.readBytes(exe), rva: rva.unwrap(), range: range, breakpoint: functionBreakpoint(line, range: range), what: "{name} of {exe}")
@@ -1143,7 +1134,7 @@ function outputSessions(suite Suite, root String) throws sys.Failure
 	let expected = outputEvents(lines(outputLinesSaid))
 	for commands in ["--commands=continue", "--commands=break said;run;continue"] 'sessions'
 		let out = try batchRan(suite, session: exe, commands: commands)
-		let events = outputLines(out.standardOutput)
+		let events = out.standardOutput.lines()
 		let session = "the batch session {commands} of the output program"
 		if events.count() == 0 then throw Difference.make("the last line of {session}", expected: endedReady, actual: "no line").failure(out.standardOutput)
 		let last = events.get(events.count() - 1)
@@ -1494,7 +1485,7 @@ function steppedSession(suite Suite, root String) throws sys.Failure
 	var answered = 0 as Count
 	var said = StringArray.create(0)
 	var others = StringArray.create(0)
-	for line in outputLines(out.standardOutput) 'lines'
+	for line in out.standardOutput.lines() 'lines'
 		if line.startsWith(outputEventPrefix) 'output'
 			said.push(line.clone())
 			continue 'lines'
@@ -1563,7 +1554,7 @@ function downSessions(suite Suite, root String) throws sys.Failure
 	try batchEvents(suite, session: exe, steps: refused)
 	let out = try batchRan(suite, session: exe, commands: commandsArgument(refused))
 	var said = StringArray.create(0)
-	for line in outputLines(out.standardOutput) 'lines'
+	for line in out.standardOutput.lines() 'lines'
 		if line.startsWith(outputEventPrefix) then said.push(line.clone())
 	end 'lines'
 	let expected = outputEvent("ann")
@@ -2102,7 +2093,7 @@ end 'startIn'
 // functionStart is the start of the function of the name in a dump of the functions, `    <name>  [0x<hex>, ...`.
 function functionStart(dump String, name String) returns Option with Count
 	let marker = "{functionIndent}{name}{rangeOpen}"
-	for line in outputLines(dump) 'lines'
+	for line in dump.lines() 'lines'
 		if not line.startsWith(marker) then continue 'lines'
 		let range = rangeAt(line, from: functionIndent.byteLength())
 		if not range.isSome() then return Option.none
@@ -2147,7 +2138,7 @@ function sessionDifference(output String, session String, steps SessionSteps, en
 	end 'steps'
 	// The program's output events have no fixed place among a command's events; outputSessions holds them.
 	var events = StringArray.create(0)
-	for line in outputLines(output) 'lines'
+	for line in output.lines() 'lines'
 		if not line.startsWith(outputEventPrefix) then events.push(line.clone())
 	end 'lines'
 	for e in ending 'ending'
