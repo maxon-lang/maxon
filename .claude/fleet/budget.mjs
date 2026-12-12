@@ -15,7 +15,8 @@ export const STOP_ACTION = 'stop';
 export const HELD_ACTION = 'held';
 // A cloud session sends READY within minutes of its start; a request older than this has failed, and the step asks again.
 const CLOUD_REQUEST_MINUTES = 60;
-export const PACE = { start: 'start', pause: 'pause' };
+export const WAIT_ACTION = 'wait';
+export const PACE = { start: 'start', wait: WAIT_ACTION, pause: 'pause' };
 export const ORCHESTRATOR_ID = 'orchestrator';
 export const STATE = { working: 'working', idle: 'idle', paused: 'paused' };
 
@@ -38,11 +39,12 @@ function openLimits(sample, now) {
     .map(limit => [limit.key, { used: limit.used, resetsAt: limit.resetsAt }]));
 }
 
-function burnRate(history, key, current, now) {
+// After a start the rate is read only from samples taken since it, so the projection carries the new session's spend.
+function burnRate(history, key, current, now, startedAt) {
   const points = history.filter(point =>
     point.limits?.[key] &&
     Math.abs(point.limits[key].resetsAt - current.resetsAt) < SAME_WINDOW_TOLERANCE_SECONDS &&
-    point.at >= now - HISTORY_HOURS * SECONDS_PER_HOUR);
+    point.at >= Math.max(now - HISTORY_HOURS * SECONDS_PER_HOUR, startedAt ?? 0));
   if (points.length < 2) return null;
   const first = points[0];
   const last = points[points.length - 1];
@@ -51,8 +53,9 @@ function burnRate(history, key, current, now) {
   return (last.limits[key].used - first.limits[key].used) / spanHours;
 }
 
-function windowPace(current, rate, now, limit) {
+function windowPace(current, rate, now, limit, startedAt) {
   if (current.used >= limit) return { pace: PACE.pause, projected: current.used, why: `at ${current.used}%` };
+  if (rate === null && startedAt !== null) return { pace: PACE.wait, projected: null, why: `burn rate since the start at ${new Date(startedAt * 1000).toISOString()} not yet measured` };
   if (rate === null) return { pace: PACE.start, projected: null, why: 'burn rate not yet measured' };
 
   const hoursLeft = (current.resetsAt - now) / SECONDS_PER_HOUR;
@@ -64,6 +67,7 @@ function windowPace(current, rate, now, limit) {
 
 function paceAction(pace, working, spent) {
   if (spent) return working > 0 ? `${STOP_ACTION} ${working}` : STOP_ACTION;
+  if (pace === PACE.wait) return `${WAIT_ACTION}: no further start until the burn rate since the last one is measured (${MIN_RATE_SPAN_MINUTES} min of samples)`;
   return working === 0 || pace === PACE.start ? 'start 1' : `${PAUSE_ACTION} 1`;
 }
 
@@ -78,7 +82,7 @@ function startStep(acct, workers, requested, orchestratorAccount) {
 }
 
 function slowest(paces) {
-  return paces.includes(PACE.pause) ? PACE.pause : PACE.start;
+  return [PACE.pause, PACE.wait].find(pace => paces.includes(pace)) ?? PACE.start;
 }
 
 // `heartbeats` are the heartbeat rows; `histories` and `usages` are `{ key: account, data }` entries as `fleet.mjs` reads them
@@ -86,7 +90,8 @@ function slowest(paces) {
 // stored comment now differs, for the caller to write if it may. Nothing passed in is modified.
 // `holds` are the user's rulings that keep an account off work until a time, and `clouds` the cloud workers requested and not
 // yet heard from, both `{ key, data }` entries; the fleet panel passes neither.
-export function planBudget({ heartbeats, histories, usages, names, now, holds = [], clouds = [] }) {
+// `starts` holds, per account, the time of the last session started on it (`{ key: account, data: { at } }`).
+export function planBudget({ heartbeats, histories, usages, names, now, holds = [], clouds = [], starts = [] }) {
   const ageMinutes = at => (now - at) / SECONDS_PER_MINUTE;
   const live = heartbeats.filter(row => ageMinutes(row.at) < LIVE_HEARTBEAT_MINUTES);
   const heard = heartbeats.flatMap(row => row.usage ? [row.account, usageAccount(row)] : [row.account]);
@@ -124,9 +129,10 @@ export function planBudget({ heartbeats, histories, usages, names, now, holds = 
     history = history.filter(point => point === newest || point.at >= now - HISTORY_HOURS * SECONDS_PER_HOUR);
     if (JSON.stringify(history) !== recorded) changed.push({ account: acct, comment: stored?.comment, history });
 
+    const startedAt = starts.find(entry => entry.key === acct)?.data.at ?? null;
     const windows = Object.entries(limits).map(([key, current]) => {
-      const rate = burnRate(history, key, current, now);
-      const paced = windowPace(current, rate, now, limit);
+      const rate = burnRate(history, key, current, now, startedAt);
+      const paced = windowPace(current, rate, now, limit, startedAt);
       return {
         key,
         used: current.used,

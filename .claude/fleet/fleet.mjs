@@ -274,7 +274,7 @@ function readFleet() {
   const names = new Map(pick(ACCOUNT_NAME_KIND).map(entry => [entry.key, entry.data.name]));
   const retired = new Set(pick(RETIRED_KIND).map(entry => entry.key));
   const beats = pick('heartbeat');
-  return { issue, finished: pick(FINISHED_KIND), retired, heartbeats: beats.filter(entry => !retired.has(entry.key)), retiredBeats: beats.filter(entry => retired.has(entry.key)), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), usages: pick(USAGE_KIND), holds: pick(HOLD_KIND), clouds: pick(CLOUD_KIND), notices: pick(NOTICE_KIND), names };
+  return { issue, finished: pick(FINISHED_KIND), retired, heartbeats: beats.filter(entry => !retired.has(entry.key)), retiredBeats: beats.filter(entry => retired.has(entry.key)), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), usages: pick(USAGE_KIND), holds: pick(HOLD_KIND), clouds: pick(CLOUD_KIND), starts: pick(START_KIND), notices: pick(NOTICE_KIND), names };
 }
 
 function configDir() {
@@ -977,8 +977,10 @@ function commandAssign(options) {
   const message = `${ASSIGN_KIND} ${task.number} /${process} maxon-lang/maxon#${numbers[0]} — ${goal}\n\n${taskBody}\n\n${trailer}`;
   const sent = postMessage(ORCHESTRATOR_ID, to, message);
 
+  // A requested cloud worker's start was recorded when it was requested.
   const request = fleet.clouds.find(entry => entry.key === to);
   if (request) api('DELETE', `repos/${repo()}/issues/comments/${request.comment.id}`, { repeat: REPEAT.safe });
+  else recordStart(fleet, acct);
   console.log(`task ${task.number} opened for ${to}: ${task.html_url}; ${references} claimed; ASSIGN ${sent.id} sent`);
 }
 
@@ -995,6 +997,10 @@ function nextCloudId(fleet) {
   return `cloud-${Math.max(0, ...used) + 1}`;
 }
 
+function recordStart(fleet, acct) {
+  upsertComment(fleet.issue, fleet.starts.find(entry => entry.key === acct)?.comment, START_KIND, acct, { at: Math.round(nowSeconds()) });
+}
+
 // A cloud session bills the account of the app that starts it: the orchestrator's own on its account, a worker's on any other.
 function commandCloud(options) {
   const acct = required(options, 'account');
@@ -1003,7 +1009,10 @@ function commandCloud(options) {
   const id = nextCloudId(fleet);
   const prompt = CLOUD_PROMPT(id);
   const orchestrator = fleet.heartbeats.find(entry => entry.key === ORCHESTRATOR_ID)?.data.account;
-  const record = by => api('POST', `repos/${repo()}/issues/${fleet.issue.number}/comments`, { repeat: REPEAT.once, body: { body: jsonBody(CLOUD_KIND, id, { account: acct, by, at: Math.round(nowSeconds()) }) } });
+  const record = by => {
+    api('POST', `repos/${repo()}/issues/${fleet.issue.number}/comments`, { repeat: REPEAT.once, body: { body: jsonBody(CLOUD_KIND, id, { account: acct, by, at: Math.round(nowSeconds()) }) } });
+    recordStart(fleet, acct);
+  };
 
   if (acct === orchestrator) {
     record(ORCHESTRATOR_ID);
@@ -1149,12 +1158,12 @@ function commandStatus() {
 }
 
 function budgetPlan(fleet = readFleet()) {
-  const { issue, heartbeats, histories, usages, names, holds, clouds } = fleet;
+  const { issue, heartbeats, histories, usages, names, holds, clouds, starts } = fleet;
   // A heartbeat sent before its task was closed still reads `working`; the task, not the heartbeat, says whether the worker is busy.
   const open = new Set(openIssues(LABELS.task).map(task => String(task.number)));
   const current = heartbeats.map(entry => entry.data)
     .map(data => data.state === STATE.working && data.task !== undefined && !open.has(String(data.task)) ? { ...data, state: STATE.idle } : data);
-  const { plan, changed } = planBudget({ heartbeats: current, histories, usages, names, holds, clouds, now: nowSeconds() });
+  const { plan, changed } = planBudget({ heartbeats: current, histories, usages, names, holds, clouds, starts, now: nowSeconds() });
   for (const { account, comment, history } of changed) upsertComment(issue, comment, 'history', account, history);
   return plan;
 }
@@ -1173,6 +1182,8 @@ const RETIRED_KIND = 'retired';
 const HOLD_KIND = 'hold';
 // A cloud worker requested and not yet heard from, with the account it will bill.
 const CLOUD_KIND = 'cloud';
+// The last session started on an account: `budget` allows no further start there until it has a burn rate measured since.
+const START_KIND = 'start';
 // What the wake has already done once about a finding (a PING, a PAUSE, a question about a red main), keyed by what it
 // acted on, so that a later round or a restarted wake does not do it again.
 const NOTICE_KIND = 'notice';
