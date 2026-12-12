@@ -758,8 +758,19 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		return usageExitCode
 	end 'results'
 	let width = RunWidth.of(runWorkers(), executables: executables)
-	// The executables of a target run through its runner, which the host has for its own target and, on Windows, for x64 Linux's.
-	let runner = runnerFor(given.target)
+	// The executables of a target run through its runner, which the host has for its own target and, on Windows, for x64 Linux's
+	// where WSL runs a program. A compile-only run starts none, so it asks for none (the ask probes WSL) and may compile for a
+	// target that nothing here runs.
+	if not corpus.compilesOnly 'runner'
+		let choice = runnerFor(given.target)
+		let found = choice.runner()
+		if not found.isSome() 'noRunner'
+			let advice = ", so its spec tests run on another host: {commandline.compileOnlyFlag} compiles them for {given.target.name()}" if mode == TestMode.specs else ""
+			printError("test: {noRunnerText(given.target, choice: choice)}{advice}\n")
+			return usageExitCode
+		end 'noRunner'
+		corpus.runner = found.unwrap()
+	end 'runner'
 	if mode == TestMode.specs 'specs'
 		if corpusFlags 'corpusFlags'
 			printError("test: {commandline.behavioursFlag}, {commandline.repeatFlag}N, and {commandline.workerCountsFlag} are for the corpus, not the spec files\n")
@@ -774,11 +785,6 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			printError("test: {commandline.interpretFlag} runs what {commandline.compileOnlyFlag} does not run: give one\n")
 			return usageExitCode
 		end 'compileOnlyInterpret'
-		if not runner.isSome() and not corpus.compilesOnly 'noRunner'
-			printError("test: no runner on {hostTarget().name()} starts the executables of {given.target.name()}, so its spec tests run on another host: {commandline.compileOnlyFlag} compiles them for {given.target.name()}\n")
-			return usageExitCode
-		end 'noRunner'
-		if runner.isSome() then corpus.runner = runner.unwrap()
 		corpus.target = given.target.clone()
 		corpus.verifiesIr = given.verifyIr
 		corpus.preemptsFast = given.preemptsFast
@@ -792,12 +798,6 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	corpus.target = given.target.clone()
 	corpus.verifiesIr = given.verifyIr
 	corpus.preemptsFast = given.preemptsFast
-	if not runner.isSome() and not corpus.compilesOnly 'noRunner'
-		printError("test: no runner on {hostTarget().name()} starts the executables of {given.target.name()}\n")
-		return usageExitCode
-	end 'noRunner'
-	// A compile-only run starts no executable, so a target that nothing here runs may be compiled for.
-	if runner.isSome() then corpus.runner = runner.unwrap()
 	if paths.count() == 0 'nearest'
 		let nearest = given.home.tests.clone()
 		if not nearest.isSome() 'none'

@@ -27,8 +27,8 @@
 // one as a group, so a wider word would probe another id.
 let highestProbedProcessId = 2147483647 as Count
 
-// osProcessIsAlive is whether a process of the id is running: false for 0 and for an id past what a host hands out, and for a
-// process that has ended, whether or not its parent has waited for it.
+// osProcessIsAlive is whether a process of the id is running: false for 0 and for an id past what a host hands out, for a process
+// whose exit is under way, and for one that has ended, whether or not its parent has waited for it.
 function osProcessIsAlive(pid Count) returns bool
 	if pid == 0 or pid > highestProbedProcessId then return false
 	return processRunning(pid)
@@ -1203,13 +1203,38 @@ end 'foundReport'
 #if os(Linux) or os(macOS)
 	let probeSignal = 0 as Count
 
-	// processRunning is whether a process of the id has not ended: kill delivers nothing for signal 0 and answers whether the
-	// id names a process (a refusal names one that is not this process's to signal), and a process the kernel still lists
-	// after it has ended, one its parent has not waited for, has ended too. The state is read first and the probe sent after, so
-	// that an answer of "ended" is never followed by one of "running": a process that is waited for between the two reads as
-	// gone, which the probe then says, where the other order saw it named by the probe and found its state unreadable.
+	// What a look at a process reads of it (pidLook): nothing (no state could be read), running, stopped, exiting (processExiting) or
+	// ended, the last that holds of them in this order (lookOf).
+	let lookUnread = 0 as Count
+
+	let lookRunning = 1 as Count
+
+	let lookStopped = 2 as Count
+
+	let lookExiting = 3 as Count
+
+	let lookEnded = 4 as Count
+
+	// lookOf is what a look that read a process's state reads of it, the same on every host: an ended process, then one whose exit is
+	// under way, which runs nothing of its program and is not stopped by a stop, and then a stopped one.
+	function lookOf(ended bool, exiting bool, stopped bool) returns Count
+		if ended then return lookEnded
+		if exiting then return lookExiting
+		if stopped then return lookStopped
+		return lookRunning
+	end 'lookOf'
+
+	// processRunning is whether a process of the id runs: kill delivers nothing for signal 0 and answers whether the id names a
+	// process (a refusal names one that is not this process's to signal), and a process the kernel still lists after it has ended,
+	// one its parent has not waited for, has ended too, as has one whose exit is under way (processExiting). The state is read first
+	// and the probe sent after, so that an answer of "ended" is never followed by one of "running": a process that is waited for
+	// between the two reads as gone, which the probe then says, where the other order saw it named by the probe and found its state
+	// unreadable.
 	function processRunning(pid Count) returns bool
-		if processEnded(pid) then return false
+		let look = allocUncounted(stopLookBytes)
+		let state = pidLook(pid, look: look)
+		freeUncounted(look)
+		if state == lookEnded or state == lookExiting then return false
 		return processNamed(pid)
 	end 'processRunning'
 
@@ -1772,8 +1797,10 @@ end 'foundReport'
 	// orphan), and gives the list. A process that is not linked, or that has ended since it was opened, is given back and not added: the
 	// one rule by which a process is stopped, killed and waited for as a member, in the end of a tree and in that of the descendants. A
 	// member the end passes through (passed) is added unstopped, and another run's reaper is added unreported (roleUnreported); a
-	// reaper is known by its arguments once its stop is confirmed, when it can no longer exec, and a process that was inside its exit
-	// when stopped, its arguments already gone, has ended by then and is given back: a reaper that saw its program end is met so.
+	// reaper is known by its arguments once its stop is confirmed, when it can no longer exec, and a process whose exit is under way
+	// when its stop is confirmed (processExiting) is waited for, at most descendantEndBoundMs, and given back unnamed: it is left
+	// running by nothing, and its children are its subreaper's by its end, where the next listing finds them. A reaper that saw its
+	// program end is met so.
 	function memberAdopted(list Count, member Count, linked bool, passed bool, name Count, nameLength Count, greenThread bool) returns Count
 		if not linked or (not passed and signalOpen(member, number: stopSignal) == processSignalNotFound) 'unlinked'
 			memberRelease(member)
@@ -1786,7 +1813,12 @@ end 'foundReport'
 		let look = 0 if passed else allocUncounted(stopLookBytes)
 		if not passed 'stopped'
 			endHold(greenThread, hold: testHoldMemberStopped)
-			confirmStopped(member, greenThread: greenThread)
+			if confirmStopped(member, greenThread: greenThread) == lookExiting 'exiting'
+				_ = memberEnded(member, deadline: __Raw.wrappingAdd(monotonicNanos(), right: descendantEndBoundMs * nanosPerMilli), greenThread: greenThread)
+				freeUncounted(look)
+				memberRelease(member)
+				return list
+			end 'exiting'
 			// The name is read before the check that the member has not ended, so that the id was its own when it was read. The
 			// listing's name is not the one shown: a process can execute between the listing and its stop.
 			var start = 0 as Count
@@ -1812,24 +1844,34 @@ end 'foundReport'
 	// marked stopped can still be inside a fork, whose child the list would miss.
 	let stopConfirmRounds = 1000 as Count
 
-	// confirmStopped waits until the process of a record that an end stopped reads stopped, or has ended (stopSettled), a bounded
-	// number of looks, and sends the stop again, by the record's identity, at every look that reads it running: macOS can answer a
-	// SIGSTOP as delivered and never apply it (one sent to a shell that is forking was measured so, and a second stop takes at once),
-	// and Linux applies one only as the process returns to user mode, so a process inside its exit reads running, its arguments
-	// already gone, until it has ended. What an end reads of a member after its stop (its arguments, whether it has ended) holds
-	// only once this has returned. A stop is idempotent, so the resend touches nothing that took the first. Every look reads into one
-	// buffer, which is given back where the confirmation ends.
-	function confirmStopped(record Count, greenThread bool)
+	// confirmStopped waits until the process of a record that an end stopped reads anything but running (stopLook): stopped, exiting,
+	// ended or unreadable, a bounded number of looks, and gives what it read last, lookEnded where the stop found it gone. It sends the
+	// stop again, by the record's identity, at every look that reads it running: macOS can answer a SIGSTOP as delivered and never
+	// apply it (one sent to a shell that is forking was measured so, and a second stop takes at once), and Linux applies one only as
+	// the process returns to user mode. A process whose exit is under way takes no stop and reads exiting at once. What an end reads
+	// of a member after its stop (its arguments, whether it has ended) holds only once this has returned. A stop is idempotent, so the
+	// resend touches nothing that took the first. Every look reads into one buffer, which is given back where the confirmation ends.
+	function confirmStopped(record Count, greenThread bool) returns Count
 		let look = allocUncounted(stopLookBytes)
+		var state = lookRunning
 		for _ in 0 upto stopConfirmRounds 'looks'
-			if stopSettled(record, look: look) or signalOpen(record, number: stopSignal) == processSignalNotFound 'settled'
-				freeUncounted(look)
-				return
-			end 'settled'
+			state = stopLook(record, look: look)
+			if state == lookRunning and signalOpen(record, number: stopSignal) == processSignalNotFound then state = lookEnded
+			if state != lookRunning then break 'looks'
 			descendantPause(greenThread)
 		end 'looks'
 		freeUncounted(look)
+		return state
 	end 'confirmStopped'
+
+	// stopLook is what the process of a record reads (pidLook), read into a buffer of stopLookBytes. Linux asks the pidfd first
+	// whether the record's process has ended, so that a stat of another process that took its id is read only where it has.
+	function stopLook(record Count, look Count) returns Count
+		#if os(Linux)
+			if hostEnded(record) then return lookEnded
+		#endif
+		return pidLook(wordAt(record, offset: openPidOffset), look: look)
+	end 'stopLook'
 
 	// adoptChild opens the process of a listed id as a member and adds it to the list, as memberAdopted does, where it is the child of
 	// the member of a record (memberOf). A process whose identity the host will not let this user read, and that is not one that is
@@ -1910,7 +1952,7 @@ end 'foundReport'
 		if root != osProcessId() 'stopping'
 			let stopped = signalOpen(record, number: stopSignal)
 			if stopped != 0 then return stopped
-			confirmStopped(record, greenThread: true)
+			_ = confirmStopped(record, greenThread: true)
 		end 'stopping'
 		if endBelow(record, leavers: true, killRoot: true, leads: leadsGroup(record), deadline: deadline) then return 0
 		setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
@@ -2068,13 +2110,78 @@ end 'foundReport'
 		return state == stateZombie or state == stateDead or state == stateDeadLegacy
 	end 'endedState'
 
-	// processEnded is whether the process of an id is one that has ended and that its parent has not waited for.
-	function processEnded(pid Count) returns bool
-		let scratch = allocUncounted(statScratchBytes)
-		let ended = endedState(statState(fieldAt(scratch, offset: detailsStatBytes), read: statRead(pid, scratch: scratch)))
-		freeUncounted(scratch)
-		return ended
-	end 'processEnded'
+	// pfExiting is the bit of a stat's flags (field 9, the leader's PF_* word) that the kernel sets as the leader's exit begins, which
+	// reads running for milliseconds after on a large heap (its memory is given back first) before it is a zombie.
+	let pfExiting = 4 as Count
+
+	// statLeaderAlone is whether a stat that was read counts no thread but the leader, or gives no count. The stat of a process is its
+	// leader's: a leader whose own thread left reads a zombie, its flags exiting, while the other threads of its process run, and the
+	// process runs with them until the count is the leader's alone, when the pidfd turns readable too.
+	function statLeaderAlone(numbers Count, read Count) returns bool
+		return not statHas(read, wanted: statBitThreads) or __Raw.loadWord(numbers, offset: statThreadsOffset) <= 1
+	end 'statLeaderAlone'
+
+	// statShowsEnded is whether a stat that was read is of a process that has ended: its leader is a zombie or dead, and no other
+	// thread of it is left (statLeaderAlone).
+	function statShowsEnded(numbers Count, read Count) returns bool
+		return endedState(statState(numbers, read: read)) and statLeaderAlone(numbers, read: read)
+	end 'statShowsEnded'
+
+	// processExiting is whether a stat that was read is of a thread whose exit is under way: PF_EXITING is set in its flags, or it is
+	// a zombie or dead. A process's exit is under way where it is so of every thread of it (statAsksThreads, groupLook).
+	function processExiting(numbers Count, read Count) returns bool
+		return endedState(statState(numbers, read: read)) or (statHas(read, wanted: statBitFlags) and (__Raw.loadWord(numbers, offset: statFlagsOffset) and pfExiting) != 0)
+	end 'processExiting'
+
+	// statLook is what a stat that was read says of its process or thread by itself (lookOf): ended (statShowsEnded), exiting
+	// (processExiting), stopped or running.
+	function statLook(numbers Count, read Count) returns Count
+		let state = statState(numbers, read: read)
+		return lookOf(statShowsEnded(numbers, read: read), exiting: processExiting(numbers, read: read), stopped: state == stateStopped or state == stateTraced)
+	end 'statLook'
+
+	// statAsksThreads is whether a stat that was read is of a leader whose exit is under way while other threads of its process are
+	// left, so that what the process does is what those threads do (groupLook): an exit of the group (a kill, exit_group) has begun
+	// in every one, a leader that left by itself leaves the others running.
+	function statAsksThreads(numbers Count, read Count) returns bool
+		return processExiting(numbers, read: read) and not statLeaderAlone(numbers, read: read)
+	end 'statAsksThreads'
+
+	// pidLook is what the stats of the process of an id say of it, read into a buffer of stopLookBytes, or lookUnread where its stat
+	// could not be read.
+	function pidLook(pid Count, look Count) returns Count
+		let read = statRead(pid, scratch: look)
+		if failed(read) then return lookUnread
+		let numbers = fieldAt(look, offset: detailsStatBytes)
+		if statAsksThreads(numbers, read: read) then return groupLook(pid, look: look)
+		return statLook(numbers, read: read)
+	end 'pidLook'
+
+	// groupLook is what the threads of the process of an id but its leader say of it (statLook), read one at a time into a buffer of
+	// stopLookBytes: running where one runs, stopped where one is stopped and none runs, and else exiting, since every thread's exit
+	// is under way or it has gone, as is the whole list where the process has been waited for since.
+	function groupLook(pid Count, look Count) returns Count
+		var unlisted = 0 as Count
+		let fd = procOpen("/proc/{pid}/task", flags: linuxOpenDirectory, unlistedAddress: __Raw.addressOf(unlisted))
+		if failed(fd) then return lookUnread
+		let tids = taskIdsRead(fd, unlistedAddress: __Raw.addressOf(unlisted))
+		var group = lookExiting
+		for i in 0 upto idsCount(tids) 'threads'
+			let tid = __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0)
+			if tid == pid then continue 'threads'
+			let length = readSmallFile("/proc/{pid}/task/{tid}/stat", buffer: look, room: detailsStatBytes)
+			if failed(length) then continue 'threads'
+			let numbers = fieldAt(look, offset: detailsStatBytes)
+			let thread = statLook(numbers, read: statParse(look, length: length, numbers: numbers))
+			if thread == lookStopped then group = lookStopped
+			if thread == lookRunning 'running'
+				group = lookRunning
+				break 'threads'
+			end 'running'
+		end 'threads'
+		freeUncounted(tids)
+		return group
+	end 'groupLook'
 
 	// startedProcessLeft is whether this process is the real parent of the process of an id, and stores at an address whether that
 	// process has ended (set) or not (0).
@@ -2083,7 +2190,7 @@ end 'foundReport'
 		let numbers = fieldAt(scratch, offset: detailsStatBytes)
 		let read = statRead(pid, scratch: scratch)
 		let started = statHas(read, wanted: statBitParent) and __Raw.loadWord(numbers, offset: statParentOffset) == osProcessId()
-		__Raw.storeWord(leftAddress, offset: 0, value: set if endedState(statState(numbers, read: read)) else 0)
+		__Raw.storeWord(leftAddress, offset: 0, value: set if statShowsEnded(numbers, read: read) else 0)
 		freeUncounted(scratch)
 		return started
 	end 'startedProcessLeft'
@@ -2244,13 +2351,27 @@ end 'foundReport'
 		let fd = procOpen("/proc/{pid}/task", flags: linuxOpenDirectory, unlistedAddress: unlistedAddress)
 		if failed(fd) then return candidates
 		endHold(greenThread, hold: testHoldChildrenOpened)
+		let tids = taskIdsRead(fd, unlistedAddress: unlistedAddress)
 		var list = candidates
-		let buffer = allocUncounted(directoryBufferBytes)
 		let text = allocUncounted(childrenFileBytes)
 		let stat = allocUncounted(statScratchBytes)
+		for i in 0 upto idsCount(tids) 'threads'
+			list = threadChildrenAdd(pid, tid: __Raw.loadWord(idsAt(tids, index: i, each: wordBytes), offset: 0), candidates: list, text: text, stat: stat, unlistedAddress: unlistedAddress)
+		end 'threads'
+		freeUncounted(stat)
+		freeUncounted(text)
+		freeUncounted(tids)
+		return list
+	end 'hostChildrenAdd'
+
+	// taskIdsRead reads the ids of the threads that an open directory of a process's threads, /proc/<pid>/task, lists, closes it and
+	// gives the list of their words. The directory of a process that has been waited for since its open lists nothing: the read
+	// answers ENOENT. A read that failed otherwise is said at the address (unlistedUnlessGone).
+	function taskIdsRead(fd Count, unlistedAddress Count) returns Count
+		var tids = idsNew(wordBytes)
+		let buffer = allocUncounted(directoryBufferBytes)
 		var listing = true
 		while listing 'batches'
-			// The directory of a process that has been waited for since its open lists nothing: the read answers ENOENT.
 			let filled = __Raw.syscall3(linuxSysGetdents64, arg1: fd, arg2: buffer, arg3: directoryBufferBytes)
 			if failed(filled) 'failed'
 				unlistedUnlessGone(filled, unlistedAddress: unlistedAddress)
@@ -2262,17 +2383,15 @@ end 'foundReport'
 				while at < filled 'records'
 					let record = __Raw.wrappingAdd(buffer, right: at)
 					let tid = pidOfName(__Raw.wrappingAdd(record, right: linuxDirentNameOffset))
-					if tid != 0 then list = threadChildrenAdd(pid, tid: tid, candidates: list, text: text, stat: stat, unlistedAddress: unlistedAddress)
+					if tid != 0 then tids = idsWithWord(tids, value: tid)
 					at = __Raw.wrappingAdd(at, right: __Raw.loadWord16(record, offset: linuxDirentLengthOffset))
 				end 'records'
 			end 'batch'
 		end 'batches'
-		freeUncounted(stat)
-		freeUncounted(text)
 		freeUncounted(buffer)
 		closeFd(fd)
-		return list
-	end 'hostChildrenAdd'
+		return tids
+	end 'taskIdsRead'
 
 	// threadChildrenAdd adds the children that the children file of a thread names, ids that spaces end, read a page at a time into a
 	// scratch of childrenFileBytes, each with its stat read into a scratch of statScratchBytes.
@@ -2315,7 +2434,7 @@ end 'foundReport'
 		if not statHas(read, wanted: statBitParent or statBitGroup or statBitSession or statBitState) then return candidates
 		let close = __Raw.loadWord(numbers, offset: statCloseOffset)
 		let nameStart = statNameStart(stat, close: close)
-		return candidatesPut(candidates, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: endedState(statState(numbers, read: read)), leader: __Raw.loadWord(numbers, offset: statSessionOffset) == pid, name: __Raw.wrappingAdd(stat, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
+		return candidatesPut(candidates, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: statShowsEnded(numbers, read: read), leader: __Raw.loadWord(numbers, offset: statSessionOffset) == pid, name: __Raw.wrappingAdd(stat, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
 	end 'candidateOfStat'
 
 	// hostLeadsGroup is whether the process of an id leads a process group, as its stat says: its group is its id.
@@ -2369,7 +2488,7 @@ end 'foundReport'
 							end 'full'
 							let close = __Raw.loadWord(numbers, offset: statCloseOffset)
 							let nameStart = statNameStart(statBuffer, close: close)
-							listedPut(table, index: count, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: endedState(statState(numbers, read: read)), leader: __Raw.loadWord(numbers, offset: statSessionOffset) == pid, name: __Raw.wrappingAdd(statBuffer, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
+							listedPut(table, index: count, pid: pid, parent: __Raw.loadWord(numbers, offset: statParentOffset), group: __Raw.loadWord(numbers, offset: statGroupOffset), ended: statShowsEnded(numbers, read: read), leader: __Raw.loadWord(numbers, offset: statSessionOffset) == pid, name: __Raw.wrappingAdd(statBuffer, right: nameStart), nameLength: __Raw.wrappingSub(close, right: nameStart))
 							count = __Raw.wrappingAdd(count, right: 1)
 						end 'read'
 					end 'process'
@@ -2393,7 +2512,7 @@ end 'foundReport'
 	// parentheses may hold any byte, and its fields are counted as proc(5) numbers them: field 3 is the state, which follows the name.
 	let statListBytes = 512 as Count
 
-	let statNumbersBytes = 80 as Count
+	let statNumbersBytes = 88 as Count
 
 	let listPathBytes = 32 as Count
 
@@ -2404,6 +2523,8 @@ end 'foundReport'
 	let statSuffix = "/stat"
 
 	let statFieldParent = 4 as Count
+
+	let statFieldFlags = 9 as Count
 
 	let statFieldGroup = 5 as Count
 
@@ -2439,6 +2560,8 @@ end 'foundReport'
 
 	let statBitState = 256 as Count
 
+	let statBitFlags = 512 as Count
+
 	let statParentOffset = 0 as Count
 
 	let statUserTimeOffset = 8 as Count
@@ -2458,6 +2581,8 @@ end 'foundReport'
 	let statStateOffset = 64 as Count
 
 	let statCloseOffset = 72 as Count
+
+	let statFlagsOffset = 80 as Count
 
 	// What a figure of a stat may be for its conversion to fit a word: a count of clock ticks of at most listTicksMost, with a tick of
 	// at most nanosPerSecond nanoseconds, is under 2^63 nanoseconds, a count of pages of at most listPagesMost of at most
@@ -2506,12 +2631,13 @@ end 'foundReport'
 	end 'digitsValue'
 
 	function statWanted(field Count) returns bool
-		return field == statFieldParent or field == statFieldGroup or field == statFieldSession or field == statFieldUserTime or field == statFieldSystemTime or field == statFieldThreads or field == statFieldStart or field == statFieldResident
+		return field == statFieldParent or field == statFieldFlags or field == statFieldGroup or field == statFieldSession or field == statFieldUserTime or field == statFieldSystemTime or field == statFieldThreads or field == statFieldStart or field == statFieldResident
 	end 'statWanted'
 
 	// statBitOf is the bit that says a wanted field was read, and statOffsetOf the place of its number.
 	function statBitOf(field Count) returns Count
 		if field == statFieldParent then return statBitParent
+		if field == statFieldFlags then return statBitFlags
 		if field == statFieldGroup then return statBitGroup
 		if field == statFieldSession then return statBitSession
 		if field == statFieldUserTime then return statBitUserTime
@@ -2524,6 +2650,7 @@ end 'foundReport'
 
 	function statOffsetOf(field Count) returns Count
 		if field == statFieldParent then return statParentOffset
+		if field == statFieldFlags then return statFlagsOffset
 		if field == statFieldGroup then return statGroupOffset
 		if field == statFieldSession then return statSessionOffset
 		if field == statFieldUserTime then return statUserTimeOffset
@@ -2792,7 +2919,7 @@ end 'foundReport'
 		if failed(read) 'unread'
 			ended = errnoOf(read) != linuxEacces and errnoOf(read) != linuxEperm
 		end 'unread' else 'read'
-			ended = statIsOther(record, numbers: numbers, read: read) or endedState(statState(numbers, read: read))
+			ended = statIsOther(record, numbers: numbers, read: read) or statShowsEnded(numbers, read: read)
 		end 'read'
 		freeUncounted(scratch)
 		return ended
@@ -2886,17 +3013,6 @@ end 'foundReport'
 	let stateTraced = 0x74 as Byte
 
 	let stopLookBytes = statScratchBytes
-
-	// stopSettled is whether the process of a record has ended, by its identity, or reads stopped or ended by its stat, read into a
-	// buffer of stopLookBytes, or has a stat no look can read: a stat that names another process is read only where the record's has
-	// ended.
-	function stopSettled(record Count, look Count) returns bool
-		if hostEnded(record) then return true
-		let read = statRead(wordAt(record, offset: openPidOffset), scratch: look)
-		if failed(read) then return true
-		let state = statState(fieldAt(look, offset: detailsStatBytes), read: read)
-		return state == stateStopped or state == stateTraced or endedState(state)
-	end 'stopSettled'
 
 	// stoppedName reads the stat of the process of an id into a look of stopLookBytes, and says whether it read one, with where its
 	// name starts in the look and its length stored at the addresses.
@@ -2994,7 +3110,7 @@ end 'foundReport'
 			detailsEnd(work)
 			return false
 		end 'other'
-		if endedState(statState(numbers, read: read)) then detailsEnd(work)
+		if statShowsEnded(numbers, read: read) then detailsEnd(work)
 		let known = statTimes(numbers, read: read, tickNanos: listTickNanos(), userAddress: fieldAt(work, offset: processDetailsUserNanosOffset), systemAddress: fieldAt(work, offset: processDetailsSystemNanosOffset))
 		if (known and processKnownTimes) != 0 then detailsKnow(work, figure: processDetailTimes)
 		return true
@@ -3209,6 +3325,26 @@ end 'foundReport'
 	let shortInfoCommOffset = 16 as Count
 
 	let shortInfoCommBytes = 16 as Count
+
+	// pbsi_flags follows pbsi_comm in struct proc_bsdshortinfo (sys/proc_info.h), and PROC_FLAG_INEXIT is its bit that the kernel
+	// sets with P_LEXIT as the process's exit begins, well before proc_exit leaves it a zombie.
+	let shortInfoFlagsOffset = 32 as Count
+
+	let procFlagInExit = 4 as Count
+
+	// processExiting is whether the short info that stateIn read is of a process whose exit is under way, which runs nothing of its
+	// program, takes no stop and ends with no help.
+	function processExiting(info Count) returns bool
+		return (__Raw.loadWord32(info, offset: shortInfoFlagsOffset) and procFlagInExit) != 0
+	end 'processExiting'
+
+	// pidLook is what the short info of the process of an id says of it (lookOf), read into a buffer of stopLookBytes, or lookUnread
+	// where no process has the id.
+	function pidLook(pid Count, look Count) returns Count
+		let state = stateIn(pid, info: look)
+		if state == 0 then return lookUnread
+		return lookOf(state == stateZombie, exiting: processExiting(look), stopped: state == stateStopped)
+	end 'pidLook'
 
 	// stateIn is the state of the process of an id, or 0 where no process has it, read into a buffer of at least shortInfoBytes that
 	// the caller gives: a caller that asks for many processes (the listing's refused arm, a stop's confirmation) reads them all into
@@ -3770,12 +3906,6 @@ end 'foundReport'
 
 	let stopLookBytes = shortInfoBytes
 
-	// stopSettled is whether the process of a record reads stopped, ended or gone, read into a buffer of stopLookBytes.
-	function stopSettled(record Count, look Count) returns bool
-		let state = stateIn(wordAt(record, offset: openPidOffset), info: look)
-		return state == 0 or state == stateStopped or state == stateZombie
-	end 'stopSettled'
-
 	// stoppedName reads the short info of the process of an id into a look of stopLookBytes, and says whether it read one, with where
 	// its name (pbsi_comm) starts in the look and its length stored at the addresses.
 	function stoppedName(pid Count, look Count, startAddress Count, lengthAddress Count) returns bool
@@ -4032,16 +4162,16 @@ end 'foundReport'
 
 	let imagePathUnits = 2048 as Count
 
-	// processRunning is whether a process of the id has not ended: one that cannot be opened for a reason but that the id names
-	// none is one that is not this process's to open, and one that is opened has ended unless a wait for it times out, since an
-	// ended process stays openable while any handle of it is held.
+	// processRunning is whether a process of the id runs: one that cannot be opened for a reason but that the id names none is one
+	// that is not this process's to open, and one that is opened runs while a wait for it times out, since an ended process stays
+	// openable while any handle of it is held, and its exit is not under way (processExiting).
 	function processRunning(pid Count) returns bool
 		if (pid and processIdGranuleMask) != 0 then return false
 		let process = __Raw.callImport3("OpenProcess", arg1: processQueryLimited or processSynchronize, arg2: 0, arg3: pid)
 		if process == 0 then return win32Error() != errorInvalidParameter
-		let waited = dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: noWait))
+		let running = dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: noWait)) == waitTimeout and not processExiting(process)
 		closeHandle(process)
-		return waited == waitTimeout
+		return running
 	end 'processRunning'
 
 	// hostTrack puts this process in the nested jobs that a run's child is put in (jobsNested), whose outer one nothing this process
@@ -4097,12 +4227,41 @@ end 'foundReport'
 		return narrow
 	end 'imageName'
 
-	// jobMemberRunning is whether the process that a handle names is in the job and has not exited. The handle was opened before
-	// the question and is the one acted on after it, so an id that another process took between the listing and the open is a
-	// process that is not in the job, whatever the id was.
-	function jobMemberRunning(process Count, job Count) returns bool
+	// jobMemberUnended is whether the process that a handle names is in the job and its handle is not signalled yet. The handle was
+	// opened before the question and is the one acted on after it, so an id that another process took between the listing and the
+	// open is a process that is not in the job, whatever the id was.
+	function jobMemberUnended(process Count, job Count) returns bool
 		return processInJob(process, job: job) and dword(__Raw.callImport2("WaitForSingleObject", arg1: process, arg2: noWait)) == waitTimeout
+	end 'jobMemberUnended'
+
+	// jobMemberRunning is whether the process that a handle names is in the job and runs: unended, and not exiting (processExiting).
+	function jobMemberRunning(process Count, job Count) returns bool
+		return jobMemberUnended(process, job: job) and not processExiting(process)
 	end 'jobMemberRunning'
+
+	// What NtQueryInformationProcess(ProcessBasicInformation) answers in its extended form (PROCESS_EXTENDED_BASIC_INFORMATION, x64),
+	// which a record whose first word is its own size asks for: the flags after the basic record, whose IsProcessDeleting bit the
+	// kernel sets as the process's exit begins.
+	let processBasicInformationClass = 0 as Count
+
+	let processExtendedBasicBytes = 64 as Count
+
+	let processExtendedFlagsOffset = 56 as Count
+
+	let processDeletingFlag = 4 as Count
+
+	// processExiting is whether the exit of an open process is under way: its last thread has ended and the system tears it down,
+	// which takes a few milliseconds on a loaded machine before its handle is signalled. Such a process ends with no help and refuses
+	// both the name of its image and TerminateProcess (ACCESS_DENIED); a console host whose last client has gone is the usual one.
+	function processExiting(process Count) returns bool
+		let record = allocUncounted(processExtendedBasicBytes)
+		__Raw.storeWord(record, offset: 0, value: processExtendedBasicBytes)
+		let status = __Raw.callHost5(ntdllFunction("NtQueryInformationProcess"), arg1: process, arg2: processBasicInformationClass, arg3: record, arg4: processExtendedBasicBytes, arg5: 0)
+		let flags = __Raw.loadWord32(record, offset: processExtendedFlagsOffset)
+		freeUncounted(record)
+		if not ntSuccess(status) then panic("NtQueryInformationProcess refused the basic information of an open process: status {dword(status)}")
+		return (flags and processDeletingFlag) != 0
+	end 'processExiting'
 
 	// processOpenedToEnd opens the process of an id with the access to end it, to ask about it and to wait for it, which keeps its id
 	// from any other process while the handle is open, or gives 0 with the system's error left to read.
@@ -4180,7 +4339,7 @@ end 'foundReport'
 	end 'isConsoleHost'
 
 	// jobMembersEnded ends the members of a job by its list of ids, round after round, at most descendantEndBoundMs from its start:
-	// each listed id is opened, and a process that is in the job and has not exited (jobMemberRunning, asked of the handle that is
+	// each listed id is opened, and a process that is in the job and whose handle is not signalled (jobMemberUnended, asked of the handle that is
 	// acted on, so that an id another process took between the listing and the open is left) is held, then each held one is
 	// terminated and waited for. The handles are opened before any end: a process that the job's end or its own reaches leaves the
 	// job's list before its handle is signalled, so only a handle opened before tells when it has ended. Where the job is to be ended
@@ -4189,7 +4348,7 @@ end 'foundReport'
 	// refused for any reason but that its id names none any more is withheld: the job's end may still reach it, so the job is listed
 	// again for it, and one still listed and refused once the bound has passed, or once another member ran on, still runs. The job
 	// is listed again until a round finds none running or withheld, or one that ran on. This process is never ended. Where a list of
-	// found processes is given, the address of its word, the first round names in it each member it holds but a console host (isConsoleHost). It gives how many members
+	// found processes is given, the address of its word, the first round names in it each member it holds but one whose exit is under way (processExiting), which nothing left running, and a console host (isConsoleHost). It gives how many members
 	// still ran after the bound, a listing that failed counting one, since the members are then not known to have ended, and notes
 	// the first that ran on at an address (noteUnended).
 	function jobMembersEnded(job Count, foundAddress Count, refusedAddress Count, greenThread bool, unendedAddress Count) returns Count
@@ -4223,11 +4382,11 @@ end 'foundReport'
 					end 'withheld'
 					continue 'members'
 				end 'refused'
-				if not jobMemberRunning(process, job: job) 'over'
+				if not jobMemberUnended(process, job: job) 'over'
 					closeHandle(process)
 					continue 'members'
 				end 'over'
-				if first and room != 0 and not isConsoleHost(process) 'named'
+				if first and room != 0 and not processExiting(process) and not isConsoleHost(process) 'named'
 					var nameLength = 0 as Count
 					let name = imageName(process, room: room, lengthAddress: __Raw.addressOf(nameLength))
 					__Raw.storeWord(foundAddress, offset: 0, value: foundPush(__Raw.loadWord(foundAddress, offset: 0), pid: pid, name: name, nameLength: nameLength))

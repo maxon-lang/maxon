@@ -37,31 +37,61 @@ union TargetRunner
 	wsl
 end 'TargetRunner'
 
-// runnerFor is the runner of the target's executables on the system the compiler runs on, or none when there is none.
-function runnerFor(target ast.Target) returns Option with TargetRunner
+// RunnerChoice is the runner of a target's executables on the system the compiler runs on, or why there is none: no runner
+// exists here for the target, or WSL would run it and its default distribution runs no program (Wsl.readiness).
+union RunnerChoice
+	runs(runner TargetRunner)
+	absent
+	wslUnready(problem String)
+
+	function runner() returns Option with TargetRunner
+		return match self 'choice'
+			runs(runner) gives Option.some(runner.clone())
+			absent or
+			wslUnready gives Option.none
+		end 'choice'
+	end 'runner'
+end 'RunnerChoice'
+
+// runnerFor is the runner of the target's executables on the system the compiler runs on. WSL counts only once its probe has
+// run a program, since wsl.exe without a distribution starts and fails every command; the probe starts a process, so it is
+// asked once per run, and only by a run that starts executables.
+function runnerFor(target ast.Target) returns RunnerChoice
 	let host = hostTarget()
-	if target.arch == host.arch and target.system == host.system then return Option.some(TargetRunner.native)
+	if target.arch == host.arch and target.system == host.system then return RunnerChoice.runs(TargetRunner.native)
 	return match host.system 'host'
 		windows gives runnerOnWindows(target)
 		linux or
-		macos gives Option.none
+		macos gives RunnerChoice.absent
 	end 'host'
 end 'runnerFor'
 
 // runnerOnWindows is the runner on Windows of the executables of another target: WSL runs x64 Linux's, and no target of
 // another architecture has a runner on Windows (an arm64 executable would need an emulator).
-function runnerOnWindows(target ast.Target) returns Option with TargetRunner
+function runnerOnWindows(target ast.Target) returns RunnerChoice
 	return match target.system 'system'
 		linux gives runnerOnWsl(target)
 		windows or
-		macos gives Option.none
+		macos gives RunnerChoice.absent
 	end 'system'
 end 'runnerOnWindows'
 
-function runnerOnWsl(target ast.Target) returns Option with TargetRunner
-	if target.arch == ast.TargetArch.x64 then return Option.some(TargetRunner.wsl)
-	return Option.none
+function runnerOnWsl(target ast.Target) returns RunnerChoice
+	if target.arch != ast.TargetArch.x64 then return RunnerChoice.absent
+	let problem = Wsl.readiness().problem()
+	if problem.isSome() then return RunnerChoice.wslUnready(problem.unwrap())
+	return RunnerChoice.runs(TargetRunner.wsl)
 end 'runnerOnWsl'
+
+// noRunnerText is the refusal of a run that would start the target's executables where the choice found no runner.
+function noRunnerText(target ast.Target, choice RunnerChoice) returns String
+	let refused = "no runner on {hostTarget().name()} starts the executables of {target.name()}"
+	return match choice 'choice'
+		runs gives panic("noRunnerText: the host has a runner for {target.name()}")
+		absent gives refused
+		wslUnready(problem) gives "{refused}: {problem}"
+	end 'choice'
+end 'noRunnerText'
 
 // runnerName is how a message names the runner.
 function runnerName(runner TargetRunner) returns String

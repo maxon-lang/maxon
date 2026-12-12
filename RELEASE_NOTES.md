@@ -27,6 +27,11 @@ release's version as its heading when the release is cut.
   entry is added or removed, and a file still being written has the size written, where both lagged until the directory was
   next listed or the file closed.
   Fix: a program that wanted the link itself reads its kind with `File.linkMode` and its text with `File.readLink`.
+- `Process.isAlive` answers `false` for a process whose exit has begun, where it answered `true` until the exit had ended: on Linux
+  for the milliseconds a large heap takes to be given back, on macOS until the process is a zombie, and on Windows until it is
+  signalled. On Linux a process whose main thread has left while another of its threads runs answers `true`, where it answered
+  `false`, and `Process.endDescendants` ends and answers it, where it left it running.
+  Fix: a program that read a process's figures after `isAlive` answered `false` opens it first (`Process.open`) and waits for its end with `waitExit`.
 - A project's walk claims each directory and file once, by its physical path through every symbolic link and junction. A
   link inside the project to a directory the walk reaches anyway (a sibling, or a directory above the link) is refused with
   `E1907` at the link, where its modules compiled twice or, for a link above it, the walk did not end. A directory that cannot

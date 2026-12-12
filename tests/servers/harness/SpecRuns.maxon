@@ -205,6 +205,34 @@ public function specRunEnds(caseDirName String, files TreeFileArray, arguments S
 	staged.discard()
 end 'specRunEnds'
 
+// laneRunnerProblem is why the host's runner for LaneWithRunner runs no program, or none: on Windows that lane runs under WSL,
+// which a host can have with no distribution, and spec-test then refuses the lane as one with no runner.
+public function laneRunnerProblem() returns Option with String
+	#if os(Windows)
+		return Wsl.readiness().problem()
+	#else
+		return Option.none
+	#endif
+end 'laneRunnerProblem'
+
+// laneRunEnds stages the spec files, runs `spec-test` over them for LaneWithRunner and holds the run to passing every one of its
+// cases, or, where the host's runner for the lane runs no program, to spec-test's refusal of a lane with no runner, which names
+// why; then it removes what it staged.
+public function laneRunEnds(staged StagedSpecs, cases Count, refusedExitCode Count)
+	let ran = ranSpecTest(staged, arguments: ["--target={LaneWithRunner}"])
+	let problem = laneRunnerProblem()
+	var exitCode = 0 as Count
+	var stdout = passedSummary(cases)
+	var stderr = ""
+	if problem.isSome() 'refused'
+		exitCode = refusedExitCode
+		stdout = ""
+		stderr = "test: no runner on {HostLane} starts the executables of {LaneWithRunner}: {problem.unwrap()}, so its spec tests run on another host: --compile-only compiles them for {LaneWithRunner}\n"
+	end 'refused'
+	expectSpecRun(staged, ran: ran, exitCode: exitCode, stdout: stdout, stderr: stderr)
+	staged.discard()
+end 'laneRunEnds'
+
 // specRunRefused is specRunEnds for a run that is refused: it prints nothing on standard output and says why on standard
 // error.
 public function specRunRefused(caseDirName String, files TreeFileArray, arguments StringArray, exitCode Count, stderr String)
@@ -278,7 +306,7 @@ public let SurvivorPidFileName = "survivor.pid"
 	// BackgroundCommand is a command of the host's shell that starts the sleeper in the background and returns.
 	public let BackgroundShell = "cmd"
 
-	public let BackgroundCommand = ["/c", "start /b ping -n 61 127.0.0.1 >nul"]
+	public let BackgroundCommand = ["/c", "start /b ping -n 61 127.0.0.1"]
 #else
 	let SleeperName = "sleep"
 
@@ -290,7 +318,7 @@ public let SurvivorPidFileName = "survivor.pid"
 
 	public let BackgroundShell = "sh"
 
-	public let BackgroundCommand = ["-c", "sleep 61 >/dev/null 2>&1 &"]
+	public let BackgroundCommand = ["-c", "sleep 61 &"]
 #endif
 
 public enum SleeperLife
@@ -360,12 +388,14 @@ public function recordedPid(staged StagedSpecs, fileName String, ran MxCollected
 	return try Pid.fromString(spelled) otherwise panic("the gate could not run — {path} holds '{spelled}', which is not a process id.")
 end 'recordedPid'
 
-// requireEnded holds a process to having ended by the time a run returned, and ends it before it says it had not.
-public function requireEnded(pid Pid, what String)
+// requireEnded holds a process to having ended by the time a run returned, and ends it before it says it had not, with what the run
+// said.
+public function requireEnded(pid Pid, what String, ran MxCollectedOutput)
 	if not Process.isAlive(pid) then return
-	let handle = try Process.open(pid) otherwise panic("{what}: the process {pid} was still running after the run.")
-	try handle.kill() otherwise panic("{what}: the process {pid} was still running after the run, and could not be ended.")
-	panic("{what}: the process {pid} was still running after the run.")
+	let left = "{what}: the process {pid} was still running after the run"
+	let handle = try Process.open(pid) otherwise panic("{left}. The run said: {ran.stdout}{ran.stderr}")
+	try handle.kill() otherwise panic("{left}, and could not be ended. The run said: {ran.stdout}{ran.stderr}")
+	panic("{left}. The run said: {ran.stdout}{ran.stderr}")
 end 'requireEnded'
 
 // leftRunningReason is why a case that left the processes running fails, each as `<pid> <image name>`.

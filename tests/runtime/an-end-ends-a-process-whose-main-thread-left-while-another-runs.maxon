@@ -1,0 +1,147 @@
+// A process whose main thread has left while another of its threads runs is running, and an end of the descendants ends it: its
+// stat is its leader's, which reads a zombie, its flags exiting, until the last of its threads has gone. This program is the child
+// too, run again: the child's main green thread runs on the main thread until it parks (mainRun), and there it leaves by exit, which
+// ends the calling thread alone, while the monitor's thread, which never returns, runs on. The child is held so until the end
+// kills it. Process.isAlive answers true for it, the end answers it, and it has ended after the end.
+// unsupported-targets: x64-windows, arm64-macos
+//> the child's main thread left while another of its threads runs: true
+//> the child is alive: true
+//> the end answered the child: true
+//> the child has ended after the end: true
+
+let leaverMode = "leaver"
+
+let zombieState = 0x5A as Byte
+
+let deadState = 0x58 as Byte
+
+let settleNanos = 1000000 as Count
+
+let settleLooks = 5000 as Count
+
+let readRoom = 4096 as Count
+
+function main() returns ExitCode
+	let own = osArgs()
+	let mode = modeOf(own)
+	dropArguments(own)
+	if streq(mode, right: leaverMode) then leave()
+	let child = spawnDetached(leaverMode)
+	let left = awaitLeaderLeft(child)
+	print("the child's main thread left while another of its threads runs: {left}\n")
+	print("the child is alive: {osProcessIsAlive(child)}\n")
+	let name = commOf(child)
+	let report = bytesNew()
+	bytesFill(report, count: readRoom, value: 0)
+	let needed = osEndDescendants(report, capacity: readRoom)
+	let answered = bytesToStringSpan(report, at: 0, count: needed) if needed != endFailed and needed <= readRoom else ""
+	print("the end answered the child: {answered == "{child} {name}"}\n")
+	dropBytes(report)
+	let ended = awaitEnded(child)
+	print("the child has ended after the end: {ended}\n")
+	if not ended then _ = signalProcess(child, signal: linuxSigkill)
+	return 0
+end 'main'
+
+// leave is the child's main: on the main thread, where nothing has parked it yet, it ends that thread alone.
+function leave()
+	let process = __Raw.syscall0(linuxSysGetpid)
+	if __Raw.syscall0(linuxSysGettid) != process then panic("main's green thread left the main thread before it parked")
+	_ = __Raw.syscall1(linuxSysExit, arg1: 0)
+	panic("the main thread outlived its exit")
+end 'leave'
+
+// awaitLeaderLeft waits until the stat of the process of an id reads its leader a zombie with another thread of it left, and says
+// whether it came to.
+function awaitLeaderLeft(pid Count) returns bool
+	let scratch = alloc(statScratchBytes)
+	let numbers = fieldAt(scratch, offset: detailsStatBytes)
+	var left = false
+	for _ in 0 upto settleLooks 'looks'
+		let read = statRead(pid, scratch: scratch)
+		left = statState(numbers, read: read) == zombieState and statHas(read, wanted: statBitThreads) and __Raw.loadWord(numbers, offset: statThreadsOffset) >= 2
+		if left then break 'looks'
+		greenSleep(settleNanos)
+	end 'looks'
+	free(scratch)
+	return left
+end 'awaitLeaderLeft'
+
+// awaitEnded waits until the process of an id has ended: its stat is gone, or reads its leader a zombie or dead with no other
+// thread left; and says whether it came to.
+function awaitEnded(pid Count) returns bool
+	let scratch = alloc(statScratchBytes)
+	let numbers = fieldAt(scratch, offset: detailsStatBytes)
+	var ended = false
+	for _ in 0 upto settleLooks 'looks'
+		let read = statRead(pid, scratch: scratch)
+		let state = statState(numbers, read: read)
+		ended = failed(read) or ((state == zombieState or state == deadState) and __Raw.loadWord(numbers, offset: statThreadsOffset) <= 1)
+		if ended then break 'looks'
+		greenSleep(settleNanos)
+	end 'looks'
+	free(scratch)
+	return ended
+end 'awaitEnded'
+
+// commOf is the name of the process of an id as /proc/<id>/comm gives it, with its line's end, which is how the end's report names
+// it too.
+function commOf(pid Count) returns String
+	let buffer = alloc(readRoom)
+	let length = readSmallFile("/proc/{pid}/comm", buffer: buffer, room: readRoom)
+	if failed(length) then panic("the child {pid} has no name to read")
+	let name = stringOfBytes(buffer, length: length)
+	free(buffer)
+	return name
+end 'commOf'
+
+function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'
+
+// spawnDetached starts this program in a mode as a detached child, its streams discarded, which no run holds, and gives its id.
+function spawnDetached(mode String) returns Count
+	var unset = 0 as Count
+	let executable = osExecutablePath(__Raw.addressOf(unset))
+	if unset != 0 then panic("the program's own path is unknown")
+	let argv = bytesNew()
+	token(argv, text: executable)
+	token(argv, text: mode)
+	let env = bytesNew()
+	let pid = subprocessSpawn(argv, argc: 2, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
+	dropBytes(env)
+	dropBytes(argv)
+	if pid == noHandle then panic("the child did not start")
+	return pid
+end 'spawnDetached'
+
+function token(argv Count, text String)
+	bytesAppendStr(argv, text: text)
+	bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
+end 'token'
+
+// modeOf is the mode that this program was started with, the text of its first argument, or empty for none.
+function modeOf(args Count) returns String
+	if collectionLength(args) < 2 then return ""
+	let offset = collectionBytes(1, elementBytes: __Raw.stringSize())
+	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+	let length = __Raw.stringLengthAt(data, offset: offset)
+	let room = __Raw.stringRoom(length)
+	if length != 0 then copyBytes(__Raw.stringBytesAt(data, offset: offset), target: room, count: length)
+	return stringOfRoom(room, length: length)
+end 'modeOf'
+
+// dropArguments frees an array of strings that osArgs made: the room of each string that is not held inline, the buffer and the box.
+function dropArguments(args Count)
+	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+	for index in 0 upto collectionLength(args) 'each'
+		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
+		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
+			__Raw.freeStringRoom(__Raw.stringBytesAt(data, offset: offset))
+		end 'room'
+	end 'each'
+	free(data)
+	free(args)
+end 'dropArguments'

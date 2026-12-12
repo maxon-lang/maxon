@@ -1,0 +1,75 @@
+// What a stat of /proc says of a process or a thread by itself (statLook), and whether a leader's stat leaves what its process does
+// to its other threads (statAsksThreads), over stats recorded from Linux: a killed process's leader reads running with PF_EXITING
+// set in its flags (field 9) for milliseconds before it is a zombie; a leader that is a zombie while the count of threads (field
+// 20) holds others is of a process whose exit has begun in every thread, or whose main thread left by itself, which the other
+// threads tell apart; a zombie alone has ended. No process can be held in the first window, so the decision is held here over
+// the text the kernel gives.
+// unsupported-targets: x64-windows, arm64-macos
+//> a leader running with its exit begun and no other thread: exiting, asks its threads: false
+//> a leader that is a zombie with another thread left: exiting, asks its threads: true
+//> a leader that is a zombie alone: ended, asks its threads: false
+//> a leader running with its exit not begun: running, asks its threads: false
+//> a thread stopped: stopped
+//> a thread asleep: running
+//> a thread running with its exit begun: exiting
+
+// The fields after the resident pages (field 24), fields 25 to 52, as the kernel writes them.
+let statTail = " 18446744073709551615 4194304 4198756 140736 0 0 0 0 0 0 0 0 0 17 3 0 0 0 0 0 4210688 4211312 4214784 140737 140737 140737 140737 0\n"
+
+let exitingLeaderAlone = "4242 (dd) R 4200 4242 4200 0 -1 4195340 120 0 0 0 0 31 0 0 20 0 1 0 98765 1077301248 9100"
+
+let zombieLeaderWithThread = "4242 (leaver) Z 4200 4242 4200 0 -1 4195340 98 0 0 0 0 0 0 0 20 0 2 0 98765 0 0"
+
+let zombieLeaderAlone = "4242 (dd) Z 4200 4242 4200 0 -1 4195340 120 0 0 0 0 31 0 0 20 0 1 0 98765 0 0"
+
+let runningLeader = "4242 (worker pool) R 4200 4242 4200 0 -1 4194304 120 0 0 0 3 1 0 0 20 0 3 0 98765 1077301248 512"
+
+let stoppedThread = "4243 (worker pool) T 4200 4242 4200 0 -1 4194368 7 0 0 0 0 0 0 0 20 0 3 0 98766 1077301248 512"
+
+let asleepThread = "4244 (worker pool) S 4200 4242 4200 0 -1 4194368 7 0 0 0 0 0 0 0 20 0 3 0 98766 1077301248 512"
+
+let exitingThread = "4245 (worker pool) R 4200 4242 4200 0 -1 4194372 7 0 0 0 0 0 0 0 20 0 3 0 98766 1077301248 512"
+
+function main() returns ExitCode
+	let scratch = alloc(statScratchBytes)
+	print("a leader running with its exit begun and no other thread: {leaderSays(scratch, text: exitingLeaderAlone)}\n")
+	print("a leader that is a zombie with another thread left: {leaderSays(scratch, text: zombieLeaderWithThread)}\n")
+	print("a leader that is a zombie alone: {leaderSays(scratch, text: zombieLeaderAlone)}\n")
+	print("a leader running with its exit not begun: {leaderSays(scratch, text: runningLeader)}\n")
+	print("a thread stopped: {lookWord(statLookOf(scratch, text: stoppedThread))}\n")
+	print("a thread asleep: {lookWord(statLookOf(scratch, text: asleepThread))}\n")
+	print("a thread running with its exit begun: {lookWord(statLookOf(scratch, text: exitingThread))}\n")
+	free(scratch)
+	return 0
+end 'main'
+
+// leaderSays is what a stat of a leader, its recorded fields to the resident pages, says of its process by itself and whether it
+// asks its other threads.
+function leaderSays(scratch Count, text String) returns String
+	let read = recordedRead(scratch, text: text)
+	let numbers = fieldAt(scratch, offset: detailsStatBytes)
+	return "{lookWord(statLook(numbers, read: read))}, asks its threads: {statAsksThreads(numbers, read: read)}"
+end 'leaderSays'
+
+function statLookOf(scratch Count, text String) returns Count
+	return statLook(fieldAt(scratch, offset: detailsStatBytes), read: recordedRead(scratch, text: text))
+end 'statLookOf'
+
+// recordedRead parses a recorded stat, its fields to the resident pages and statTail after them, in a scratch of statScratchBytes,
+// as statRead parses one it read.
+function recordedRead(scratch Count, text String) returns Count
+	let head = __Raw.stringLength(text)
+	let tail = __Raw.stringLength(statTail)
+	copyBytes(__Raw.stringBytes(text), target: scratch, count: head)
+	copyBytes(__Raw.stringBytes(statTail), target: __Raw.wrappingAdd(scratch, right: head), count: tail)
+	return statParse(scratch, length: __Raw.wrappingAdd(head, right: tail), numbers: fieldAt(scratch, offset: detailsStatBytes))
+end 'recordedRead'
+
+function lookWord(look Count) returns String
+	if look == lookRunning then return "running"
+	if look == lookStopped then return "stopped"
+	if look == lookExiting then return "exiting"
+	if look == lookEnded then return "ended"
+	if look == lookUnread then return "unread"
+	panic("a look of no kind: {look}")
+end 'lookWord'

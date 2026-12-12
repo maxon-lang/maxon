@@ -31,7 +31,7 @@ test 'a case that leaves a process running fails, naming it, and the process is 
 	let leaker = harness.recordedPid(staged, fileName: LeakerPidFile, ran: ran)
 	let ended = "{harness.failedLine(LeakSpecName, testName: "leaks.leaves-one", why: harness.leftRunningReason([leakedEntry(leaker)]))}{harness.summaryText(2, failed: 1, skipped: 0, reasons: StringArray.create(0))}"
 	harness.expectSpecRun(staged, ran: ran, exitCode: 1, stdout: ended, stderr: "")
-	harness.requireEnded(leaker, what: "the run that left a process running")
+	harness.requireEnded(leaker, what: "the run that left a process running", ran: ran)
 	staged.discard()
 end 'a case that leaves a process running fails, naming it, and the process is ended; the cases beside it pass'
 
@@ -42,7 +42,7 @@ test 'a case marked process own that leaves a process running fails the same way
 	let leaker = harness.recordedPid(staged, fileName: LeakerPidFile, ran: ran)
 	let ended = "{harness.failedLine(LeakSpecName, testName: "leaks.leaves-one", why: harness.leftRunningReason([leakedEntry(leaker)]))}{harness.summaryText(0, failed: 1, skipped: 0, reasons: StringArray.create(0))}"
 	harness.expectSpecRun(staged, ran: ran, exitCode: 1, stdout: ended, stderr: "")
-	harness.requireEnded(leaker, what: "the run that left a process running")
+	harness.requireEnded(leaker, what: "the run that left a process running", ran: ran)
 	staged.discard()
 end 'a case marked process own that leaves a process running fails the same way'
 
@@ -62,7 +62,7 @@ test 'a case whose detached grandchild outlives the only process that was its pa
 	let leaker = harness.recordedPid(staged, fileName: LeakerPidFile, ran: ran)
 	let ended = "{harness.failedLine(LeakSpecName, testName: "leaks.orphans-one", why: harness.leftRunningReason([leakedEntry(leaker)]))}{harness.summaryText(0, failed: 1, skipped: 0, reasons: StringArray.create(0))}"
 	harness.expectSpecRun(staged, ran: ran, exitCode: 1, stdout: ended, stderr: "")
-	harness.requireEnded(leaker, what: "the run whose case orphaned a grandchild")
+	harness.requireEnded(leaker, what: "the run whose case orphaned a grandchild", ran: ran)
 	staged.discard()
 end 'a case whose detached grandchild outlives the only process that was its parent fails, naming the grandchild'
 
@@ -84,7 +84,14 @@ test 'a case that waits for a command that leaves a process running in the backg
 	for argument in harness.BackgroundCommand 'eachArgument'
 		statements.push("arguments.push(\"{argument}\")")
 	end 'eachArgument'
-	statements.push("let ran = try MxSubprocess.run(MxExecutable.name(\"{harness.BackgroundShell}\"), arguments: arguments) otherwise return 3")
+	// The command's streams are discarded, never collected: a run waits for its pipes to end, and Windows' cmd hands every
+	// inheritable handle it holds, its standard streams among them, to what `start` launches, so the sleeper would hold
+	// collected pipes open and the case would end only at its deadline.
+	statements.push("var command = Configuration.create(MxExecutable.name(\"{harness.BackgroundShell}\"))")
+	statements.push("command.arguments = arguments")
+	statements.push("command.standardOutput = OutputDestination.discard")
+	statements.push("command.standardError = OutputDestination.discard")
+	statements.push("let ran = try command.run() otherwise return 3")
 	statements.push("return ran.exitCode() as ExitCode")
 	let commanding = harness.specCase("leaks.runs-a-command", directives: StringArray.create(0), source: harness.mainSource(statements), blocks: [harness.exitCodeBlock(0)])
 	let staged = harness.StagedSpecs.stage(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [commanding])])
@@ -106,5 +113,5 @@ test 'a case runs with the tracking of its descendants armed, on the host lane a
 	let armed = harness.programCase("leaks.is-armed", statements: ["let value = try Process.environmentVariable(\"MAXON_TRACK_DESCENDANTS\") otherwise return 1", "print(\"armed=\{value.startsWith(\"{LeakArmedMark}\") or value.startsWith(\"{LeakTrackedMark}\")\}\\n\")", "return 0"], blocks: [harness.exitCodeBlock(0), harness.stdoutBlock("armed=true")])
 	let files = [harness.specFile(LeakSpecName, cases: [armed])]
 	harness.specRunEnds(LeakCaseDirName, files: files, arguments: StringArray.create(0), exitCode: 0, stdout: harness.passedSummary(1))
-	harness.specRunEnds(LeakCaseDirName, files: files, arguments: ["{TargetFlagPrefix}{harness.LaneWithRunner}"], exitCode: 0, stdout: harness.passedSummary(1))
+	harness.laneRunEnds(harness.StagedSpecs.stage(LeakCaseDirName, files: files), cases: 1, refusedExitCode: RefusedExitCode)
 end 'a case runs with the tracking of its descendants armed, on the host lane and on a lane the host has a runner for'
