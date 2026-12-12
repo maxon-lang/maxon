@@ -224,6 +224,45 @@ written, and the build says why:
 Not repeating this build with the program it wrote: dist/maxon is built for x64-linux, and this host is x64-windows.
 ```
 
+### Breaking changes since the last build
+
+A build of a target of a `.maxproj` file, and a run of its tests, reports on standard error, before it compiles, the breaking
+changes made since the compiler release that last built the project, and then goes on as usual:
+
+```text
+This project was last built with maxon 0.4.0. Breaking changes since then:
+0.5.0: `Utf8ByteCount`, `CodepointCount` and `Utf16UnitCount` are removed.
+  Fix: use `Count`.
+```
+
+Each entry is one bullet of a `### Breaking changes` section of the [release notes](/docs/release-notes/) of a release after
+the recorded one, up to this compiler's, newest first, with its fix. A project that has no record, or whose record names this
+compiler's release or a later one, reports nothing. A compiler whose version is no release (`dev`, one built from a checkout)
+records the newest release the notes name and reports every change after the recorded release, those under `## Unreleased`
+included. The language server shows the same changes on the project file (see
+[The language server](/docs/cli/#the-language-server)), and `maxon breaking-changes` prints them on standard output, or as JSON, and the
+MCP server's `breaking_changes` answers them: these read the record and never write it, nor make its directory, which only a
+command that records makes. A read looks in the cache root a record is written in alone (see
+[Environment Variables](/docs/cli/#environment-variables)), so a record in another root is never reported.
+
+Once the command succeeds (the build is written; every selected test passed), it records this compiler's release; a command
+that fails keeps the record, so the project reports the same changes until it builds. The **compiler-version record** is one
+line, the release, in the cache root and never in the project's tree, at `<cache>/projects/v1/<key>.mxpv`: `<cache>` is the
+directory the build cache lives under (`<value>/maxon` for `MAXON_RUN_CACHE_ROOT`; see
+[Environment Variables](/docs/cli/#environment-variables)), and
+`<key>` 16 hexadecimal digits of a digest of the project directory's physical path, every symbolic link followed, so each
+spelling of the project reaches one record. A record is written whole and renamed into place, only when its line changes, and
+the directory keeps about 4,096 records, the least recently written going first. `maxon cache clear` deletes the records, and a
+trim never does. With the cache off, or a root that cannot be made (which the command's one `warning: the build cache is off`
+names), nothing is read or recorded; a project directory whose physical path cannot be resolved
+keeps no record, which a build that succeeded says in a `warning:` without changing its exit code.
+
+A record that cannot be read, or that names no release, refuses the command with exit 1, naming the record and the cure:
+
+```text
+error: the compiler-version record <path> holds 'banana', which is not a release version, X.Y.Z. Delete it, or run `maxon cache clear`.
+```
+
 ## Which project a path is in
 
 A directory given to `maxon test`, and a file of tests (`.maxtest`) given to `maxon test`, `maxon check`, `maxon fix`,

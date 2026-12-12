@@ -1,0 +1,512 @@
+// The record of the compiler release that last built a project, and the breaking changes since that release, which
+// RELEASE_NOTES.md lists (releases_gen.maxon, docs/RELEASING.md "The release notes"). The record is one line in maxon's cache
+// root (recordsFolder), never in the project's tree; `build`, `run` and `test` report from it where their run starts and write
+// it after a run that succeeds; the language server shows it on the project's project file (RecordReader), and
+// `breaking-changes` answers it (breakingChangesCommand), and neither writes it.
+
+let recordKeyDigits = 16 as Count
+
+// mostRecords bounds the records a cache root keeps: every project a compiler builds leaves one, the projects a run of tests
+// stages included.
+let mostRecords = 4096 as Count
+
+let releaseSeparator = "."
+
+let releaseComponentCount = 3 as Count
+
+let lastBuiltWording = "This project was last built with "
+
+let releaseWording = "maxon "
+
+let sentenceEnd = "."
+
+let changesSinceWording = "Breaking changes since "
+
+let thenWording = "then"
+
+let headEnd = ":"
+
+let changeSeparator = ": "
+
+let fixLabel = "Fix: "
+
+let reportFixSeparator = "\n  "
+
+let noticeFixSeparator = " "
+
+let lineEnd = "\n"
+
+let recordCure = "Delete it, or run `maxon cache clear`."
+
+let releaseShape = "a release version, X.Y.Z"
+
+// ReleaseError is text that names no release, X.Y.Z.
+union ReleaseError implements Error
+	notARelease(text String)
+
+	function text() returns String
+		return match self 'error'
+			notARelease(text) gives "'{text}' is not {releaseShape}"
+		end 'error'
+	end 'text'
+end 'ReleaseError'
+
+// ReleaseRank is where a release stands among the others: its numbers, or after every release for the release being prepared,
+// whose breaking changes RELEASE_NOTES.md lists under `## Unreleased`.
+type ReleaseRank
+	var numbers as project.CountList
+	var unreleased as bool
+
+	static function ofRelease(text String) returns ReleaseRank throws ReleaseError
+		let parts = text.split(releaseSeparator)
+		if parts.count() != releaseComponentCount then throw ReleaseError.notARelease(text.clone())
+		var numbers = project.CountList.create(0)
+		for part in parts 'parts'
+			numbers.push(try Count.fromString(part) otherwise throw ReleaseError.notARelease(text.clone()))
+		end 'parts'
+		return ReleaseRank{numbers: numbers, unreleased: false}
+	end 'ofRelease'
+
+	static function afterEveryRelease() returns ReleaseRank
+		return ReleaseRank{numbers: project.CountList.create(0), unreleased: true}
+	end 'afterEveryRelease'
+
+	function isAfter(other ReleaseRank) returns bool
+		if unreleased or other.unreleased then return unreleased and not other.unreleased
+		for (i, mine) in numbers.enumerated() 'numbers'
+			let theirs = try other.numbers.get(i) otherwise panic("releases: two releases of different lengths")
+			if mine != theirs then return mine > theirs
+		end 'numbers'
+		return false
+	end 'isAfter'
+end 'ReleaseRank'
+
+// RecordedRelease is the release a project's record names, or none where it has no record.
+union RecordedRelease
+	absent
+	recorded(text String, rank ReleaseRank)
+end 'RecordedRelease'
+
+// BreakingChange is a breaking change of RELEASE_NOTES.md: the release it is under, or unreleasedVersion, what changed, and
+// how to fix a project.
+type BreakingChange
+	var version as String
+	var change as String
+	var fix as String
+
+	static function make(consumes version String, consumes change String, consumes fix String) returns BreakingChange
+		return BreakingChange{version: version, change: change, fix: fix}
+	end 'make'
+
+	// entry is the change as a report or a notice writes it, its fix after fixSeparator.
+	function entry(fixSeparator String) returns String
+		return "{version}{changeSeparator}{change}{fixSeparator}{fixLabel}{fix}"
+	end 'entry'
+end 'BreakingChange'
+
+typealias BreakingChanges = Array with BreakingChange
+
+// RecordError is a project's record that cannot be read or names no release, which refuses the command that reads it.
+union RecordError implements Error
+	unreadable(path String)
+	malformed(path String, held String)
+
+	function text() returns String
+		return match self 'error'
+			unreadable(path) gives "the compiler-version record {path} could not be read. {recordCure}"
+			malformed(path, held) gives "the compiler-version record {path} holds '{held}', which is not {releaseShape}. {recordCure}"
+		end 'error'
+	end 'text'
+end 'RecordError'
+
+// CompilerRelease is the release this compiler records.
+union CompilerRelease
+	released(text String, rank ReleaseRank)
+	// A compiler whose version is no release records the newest one, so that the next build can read the record, and its
+	// report has no upper limit, since it may carry any change of `## Unreleased`.
+	unreleased
+end 'CompilerRelease'
+
+function compilerRelease() returns CompilerRelease
+	let rank = try ReleaseRank.ofRelease(commandline.compilerVersion) otherwise return CompilerRelease.unreleased
+	return CompilerRelease.released(commandline.compilerVersion.clone(), rank: rank)
+end 'compilerRelease'
+
+function newestRelease() returns String
+	return (try releasedVersions.get(0) otherwise panic("releases: RELEASE_NOTES.md names a release, which its generator holds it to")).clone()
+end 'newestRelease'
+
+// trustedRank is the rank of a release the generated history names, which its generator held to X.Y.Z.
+function trustedRank(text String) returns ReleaseRank
+	return try ReleaseRank.ofRelease(text) otherwise (e) 'notARelease'
+		panic("releases: the generated history names {e.text()}")
+	end 'notARelease'
+end 'trustedRank'
+
+function recordedTextOf(release CompilerRelease) returns String
+	return match release 'release'
+		released(text, _) gives text.clone()
+		unreleased gives newestRelease()
+	end 'release'
+end 'recordedTextOf'
+
+function recordedRankOf(release CompilerRelease) returns ReleaseRank
+	return match release 'release'
+		released(_, rank) gives rank.clone()
+		unreleased gives trustedRank(newestRelease())
+	end 'release'
+end 'recordedRankOf'
+
+function ceilingOf(release CompilerRelease) returns ReleaseRank
+	return match release 'release'
+		released(_, rank) gives rank.clone()
+		unreleased gives ReleaseRank.afterEveryRelease()
+	end 'release'
+end 'ceilingOf'
+
+function rankOfVersion(version String) returns ReleaseRank
+	if version == unreleasedVersion then return ReleaseRank.afterEveryRelease()
+	return trustedRank(version)
+end 'rankOfVersion'
+
+// changesAfter are the breaking changes after the recorded release up to that of the compiler release, newest first.
+function changesAfter(recorded ReleaseRank, release CompilerRelease) returns BreakingChanges
+	var changes = BreakingChanges.create(0)
+	// A downgrade reports nothing, and so does a project an unreleased compiler built: it recorded the newest release itself,
+	// and every later build would otherwise repeat the changes of `## Unreleased`.
+	if not recordedRankOf(release).isAfter(recorded) then return changes
+	let ceiling = ceilingOf(release)
+	let noted = notedBreakingChanges()
+	for change in noted 'changes'
+		let rank = rankOfVersion(change.version)
+		if rank.isAfter(recorded) and not rank.isAfter(ceiling) then changes.push(change.clone())
+	end 'changes'
+	return changes
+end 'changesAfter'
+
+// RecordPlace is where a project's record is: nowhere where there is no cache, silently, or where the project's directory has
+// no physical identity, which a write warns of.
+union RecordPlace
+	none
+	unidentified(reason String)
+	at(path String)
+end 'RecordPlace'
+
+// recordPlaceOf is where the record of the project at projectDir is, in the records' directory that mode takes: named by the
+// digest of its physical identity, so that every spelling of it, through every link, has one record.
+function recordPlaceOf(projectDir String, mode CacheRootMode) returns RecordPlace
+	var dir as String
+	match consumes recordsFolder(mode) 'folder'
+		at(found) then dir = found
+		off or
+		absent or
+		unmade then return RecordPlace.none
+	end 'folder'
+	var places = project.Places.new()
+	let identity = try places.physicalIdentityOf(project.absolutePath(projectDir)) otherwise (e) 'unresolved'
+		return RecordPlace.unidentified(e.text())
+	end 'unresolved'
+	var hasher = table.Hasher.new()
+	hasher.addText(FilePath.canonicalForCompare(identity))
+	let key = hasher.digest().hex().sliceBytes(0, endPos: recordKeyDigits).clone()
+	return RecordPlace.at(FilePath.joinedSpelling(dir, name: "{key}{recordExtension}"))
+end 'recordPlaceOf'
+
+// recordedReleaseOf is the release the record of the project at projectDir names.
+function recordedReleaseOf(projectDir String) returns RecordedRelease throws RecordError
+	return match consumes recordPlaceOf(projectDir, mode: CacheRootMode.find) 'place'
+		at(path) gives try recordedReleaseIn(path, content: readCacheFile(path))
+		none or
+		unidentified gives RecordedRelease.absent
+	end 'place'
+end 'recordedReleaseOf'
+
+// recordedReleaseIn is the release the record at record names, content being what a read of it gave.
+function recordedReleaseIn(record String, consumes content Option with String) returns RecordedRelease throws RecordError
+	var text as String
+	match consumes content 'read'
+		some(read) then text = read
+		none then return try unreadRecord(record)
+	end 'read'
+	let held = text.trim()
+	let rank = try ReleaseRank.ofRelease(held) otherwise throw RecordError.malformed(record.clone(), held: held.clone())
+	return RecordedRelease.recorded(held.clone(), rank: rank)
+end 'recordedReleaseIn'
+
+// unreadRecord is what a record that could not be read says: nothing where it is not there, as after a `cache clear` that ran
+// while it was read, and otherwise a refusal.
+function unreadRecord(record String) returns RecordedRelease throws RecordError
+	if fileTime(record).isSome() then throw RecordError.unreadable(record.clone())
+	return RecordedRelease.absent
+end 'unreadRecord'
+
+function lastBuiltSentence(recorded String) returns String
+	return "{lastBuiltWording}{releaseWording}{recorded}{sentenceEnd}"
+end 'lastBuiltSentence'
+
+// RecordVerdict is whether a command goes on after its project's record was read: one that cannot be read refuses it.
+enum RecordVerdict
+	proceed
+	refused
+end 'RecordVerdict'
+
+// RecordedChanges are the breaking changes since a recorded release up to this compiler's, with the release, or none where
+// nothing is recorded.
+union RecordedChanges
+	unrecorded
+	sinceRecorded(text String, changes BreakingChanges)
+
+	// listed are the changes, none where nothing is recorded.
+	function listed() returns BreakingChanges
+		return match self 'standing'
+			unrecorded gives BreakingChanges.create(0)
+			sinceRecorded(_, changes) gives changes.clone()
+		end 'standing'
+	end 'listed'
+end 'RecordedChanges'
+
+function recordedChangesOf(recorded RecordedRelease) returns RecordedChanges
+	return match recorded 'standing'
+		absent gives RecordedChanges.unrecorded
+		recorded(text, rank) gives RecordedChanges.sinceRecorded(text.clone(), changes: changesAfter(rank, release: compilerRelease()))
+	end 'standing'
+end 'recordedChangesOf'
+
+// reportBreakingChanges prints on standard error the breaking changes since the release that last built the project at
+// projectDir, or refuses its record.
+function reportBreakingChanges(projectDir String) returns RecordVerdict
+	let recorded = try recordedReleaseOf(projectDir) otherwise (e) 'unusable'
+		refuseRecord(e)
+		return RecordVerdict.refused
+	end 'unusable'
+	reportChangesSince(recorded, head: ReportHead.lastBuilt, onto: ReportStream.standardError)
+	return RecordVerdict.proceed
+end 'reportBreakingChanges'
+
+// refuseRecord says on standard error why a project's record refuses the command that read it.
+function refuseRecord(e RecordError)
+	printError("error: {e.text()}\n")
+end 'refuseRecord'
+
+// ReportStream is the stream a report of the breaking changes is printed on: standard error beside a build's or a run of tests'
+// own output, and standard output where `breaking-changes` answers with it.
+enum ReportStream
+	standardOutput
+	standardError
+end 'ReportStream'
+
+// ReportHead is what the first line of a report of the breaking changes says the release is: the one that last built the
+// project, or one that `breaking-changes --since=` named.
+enum ReportHead
+	lastBuilt
+	namedRelease
+end 'ReportHead'
+
+// reportChangesSince prints on stream the report of the breaking changes since the release recorded, under head, nothing where
+// there is no record or no change.
+function reportChangesSince(recorded RecordedRelease, head ReportHead, onto ReportStream)
+	let report = match recordedChangesOf(recorded) 'standing'
+		unrecorded gives ""
+		sinceRecorded(text, changes) gives changesReport(text, changes: changes, head: head)
+	end 'standing'
+	match onto 'stream'
+		standardOutput then print(report)
+		standardError then printError(report)
+	end 'stream'
+end 'reportChangesSince'
+
+// changesReport is the report of changes since the release recorded, under head, nothing where there are none.
+function changesReport(recorded String, changes BreakingChanges, head ReportHead) returns String
+	if changes.count() == 0 then return ""
+	let opening = match head 'head'
+		lastBuilt gives "{lastBuiltSentence(recorded)} {changesSinceWording}{thenWording}{headEnd}"
+		namedRelease gives "{changesSinceWording}{releaseWording}{recorded}{headEnd}"
+	end 'head'
+	var report = "{opening}{lineEnd}"
+	for change in changes 'changes'
+		report = "{report}{change.entry(reportFixSeparator)}{lineEnd}"
+	end 'changes'
+	return "{report}{lineEnd}"
+end 'changesReport'
+
+// noticesOf are the changes since the release recorded, a sentence each, as the language server shows them on the project file.
+function noticesOf(recorded String, changes BreakingChanges) returns StringArray
+	let lastBuilt = lastBuiltSentence(recorded)
+	var notices = StringArray.create(0)
+	for change in changes 'changes'
+		notices.push("{lastBuilt}{noticeFixSeparator}{change.entry(noticeFixSeparator)}")
+	end 'changes'
+	return notices
+end 'noticesOf'
+
+// recordCompilerRelease writes this compiler's release as the record of the project at projectDir. Only a run that succeeded
+// calls it (recordAfter), so a project a breaking change broke keeps reporting the change until it builds. It alone makes the
+// records' directory: every read of a record makes nothing.
+function recordCompilerRelease(projectDir String)
+	match consumes recordPlaceOf(projectDir, mode: CacheRootMode.make) 'place'
+		at(path) then keepRecord(path)
+		none then return
+		unidentified(reason) then printError("warning: no compiler-version record was kept for {projectDir}: {reason}\n")
+	end 'place'
+end 'recordCompilerRelease'
+
+// ProjectRecord is whether a compile keeps the record of the release that built a project: a build or a run of tests that a
+// project file describes keeps that project's, and every other compile none.
+export union ProjectRecord
+	unkept
+	keptFor(projectDir String)
+end 'ProjectRecord'
+
+// reportRecordedProject reports the breaking changes since the release that last built the project of a run of tests, where
+// the run keeps its record (TestFlags.recordedProject).
+function reportRecordedProject(recorded ProjectRecord) returns RecordVerdict
+	return match recorded 'project'
+		keptFor(dir) gives reportBreakingChanges(dir)
+		unkept gives RecordVerdict.proceed
+	end 'project'
+end 'reportRecordedProject'
+
+// recordAfter records this compiler's release for the project of a run that ended with code, where the run keeps its record,
+// once the run succeeded.
+function recordAfter(recorded ProjectRecord, code ExitCode)
+	if code != 0 then return
+	match recorded 'project'
+		keptFor(dir) then recordCompilerRelease(dir)
+		unkept then return
+	end 'project'
+end 'recordAfter'
+
+// keepRecord writes the record at path whole (rewriteWhole), where it does not hold the line already, and keeps the records'
+// directory to mostRecords.
+function keepRecord(path String)
+	let line = "{recordedTextOf(compilerRelease())}{lineEnd}"
+	if recordHolds(path, line: line) then return
+	rewriteWhole(path, bytes: line.toByteArray())
+	_ = deleteAll(oldestRecords(cacheFiles(project.parentDir(path)), most: mostRecords))
+end 'keepRecord'
+
+function recordHolds(path String, line String) returns bool
+	return match consumes readCacheFile(path) 'held'
+		some(text) gives text == line
+		none gives false
+	end 'held'
+end 'recordHolds'
+
+// oldestRecords are the paths of the files of the records' directory past the most it keeps, the least recently written.
+function oldestRecords(files CacheFiles, most Count) returns ast.StringList
+	var oldest = ast.StringList.create(0)
+	if files.count() <= most then return oldest
+	let excess = files.count() - most
+	var times = project.CountList.create(0)
+	for file in files 'times'
+		times.push(file.written)
+	end 'times'
+	times.sort()
+	let cutoff = try times.get(excess - 1) otherwise panic("releases: an excess of records past the records")
+	for file in files 'older'
+		if file.written < cutoff then oldest.push(file.path.clone())
+	end 'older'
+	for file in files 'atCutoff'
+		if oldest.count() < excess and file.written == cutoff then oldest.push(file.path.clone())
+	end 'atCutoff'
+	return oldest
+end 'oldestRecords'
+
+// ChangesBase is what `breaking-changes` lists the changes since: the record of the project its path is in, or the release that
+// --since= names, which needs no project.
+union ChangesBase
+	record
+	release(text String)
+end 'ChangesBase'
+
+// breakingChangesCommand is `breaking-changes [<path>] [--since=X.Y.Z] [--json]`: what a build of the project that path is in
+// (the working directory when it names none) reports of its record, or the changes since the release --since= names, on
+// standard output, as a build reports them (under a head that names the release, for --since=) or as one JSON document. It
+// reads the record and writes nothing.
+function breakingChangesCommand(rest StringArray) returns ExitCode
+	var json = false
+	var base = ChangesBase.record
+	var paths = StringArray.create(0)
+	for i in 1 upto rest.count() 'words'
+		let word = rest.get(i)
+		if word == commandline.jsonFlag 'json'
+			json = true
+		end 'json' else if hasPrefix(word, prefix: commandline.sinceFlag) 'since'
+			base = ChangesBase.release(afterPrefix(word, prefix: commandline.sinceFlag).clone())
+		end 'since' else 'path'
+			paths.push(word.clone())
+		end 'path'
+	end 'words'
+	if paths.count() > 1 then return refusedExtraArgument(paths.get(1), usage: commandline.invocationOf(commandline.breakingChangesCommandName))
+	return match consumes base 'base'
+		release(text) gives answerSinceRelease(text, json: json)
+		record gives answerFromRecord((try paths.first() otherwise Directory.currentPath().toString()).clone(), json: json)
+	end 'base'
+end 'breakingChangesCommand'
+
+function answerSinceRelease(text String, json bool) returns ExitCode
+	let rank = try ReleaseRank.ofRelease(text) otherwise (e) 'notARelease'
+		printError("error: {commandline.sinceFlag}{text}: {e.text()}\n")
+		return commandline.refusedExitCode
+	end 'notARelease'
+	return answerChangesSince(RecordedRelease.recorded(text.clone(), rank: rank), head: ReportHead.namedRelease, json: json)
+end 'answerSinceRelease'
+
+// answerFromRecord answers from the record of the project that path is in: the one whose project file governs it, as for a
+// build of path.
+function answerFromRecord(path String, json bool) returns ExitCode
+	if not project.isOnDisk(path) 'missing'
+		printError("error: no such file or directory: {path}\n")
+		return commandline.refusedExitCode
+	end 'missing'
+	let full = project.absolutePath(path)
+	let start = full.clone() if project.isDirectoryPath(full) else project.parentDir(full)
+	var walk = project.Walk.new()
+	var projectDir as String
+	match consumes project.governingProjectFile(start, walk: walk) 'governing'
+		some(file) then projectDir = project.parentDir(file)
+		none then return refuseOutsideProjects(path)
+	end 'governing'
+	let recorded = try recordedReleaseOf(projectDir) otherwise (e) 'unusable'
+		refuseRecord(e)
+		return commandline.refusedExitCode
+	end 'unusable'
+	return answerChangesSince(recorded, head: ReportHead.lastBuilt, json: json)
+end 'answerFromRecord'
+
+function refuseOutsideProjects(path String) returns ExitCode
+	printError("error: no `{project.projectFileExtension}` file is in the directory of {path} or one above it, so no project records the release that built it; name a release with {commandline.sinceFlag}X.Y.Z\n")
+	return commandline.refusedExitCode
+end 'refuseOutsideProjects'
+
+function answerChangesSince(recorded RecordedRelease, head ReportHead, json bool) returns ExitCode
+	if json 'json'
+		print("{changesJson(recorded)}\n")
+	end 'json' else 'text'
+		reportChangesSince(recorded, head: head, onto: ReportStream.standardOutput)
+	end 'text'
+	return 0
+end 'answerChangesSince'
+
+// changesJson is the answer of `breaking-changes --json`: the release recorded, where one is, this compiler's version, and the
+// changes since the release recorded, newest first.
+function changesJson(recorded RecordedRelease) returns String
+	var doc = JsonDoc.create()
+	var fields = JsonFields.new()
+	var items = JsonNodeIdArray.create(0)
+	let standing = recordedChangesOf(recorded)
+	match standing 'standing'
+		unrecorded then break
+		sinceRecorded(text, _) then fields.text(doc, key: "recordedVersion", value: text)
+	end 'standing'
+	for change in standing.listed() 'changes'
+		var entry = JsonFields.new()
+		entry.text(doc, key: "version", value: change.version)
+		entry.text(doc, key: "change", value: change.change)
+		entry.text(doc, key: "fix", value: change.fix)
+		items.push(entry.object(doc))
+	end 'changes'
+	fields.text(doc, key: "compilerVersion", value: commandline.compilerVersion)
+	fields.array(doc, key: "changes", items: items)
+	return fields.root(doc)
+end 'changesJson'

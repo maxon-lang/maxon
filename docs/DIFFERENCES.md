@@ -46,9 +46,14 @@
   a second is refused (`error: unexpected extra argument: <path>`, naming that fix, and exit 1), where maxon compiles every path
   given as one program.
 - **The build cache is minimaxon's own.** A `build` keeps each module's code unit (see "Build cache" in COMPILER.md) in the directory `modules`
-  of maxon's cache root, which it finds as maxon does (`MAXON_RUN_CACHE_ROOT`, the home directory's `.maxon/cache`, `LOCALAPPDATA` on
-  Windows, then the directory of temporary files), where maxon keeps its run, build and library caches; a host with no root compiles
-  without it, as maxon's library cache does, rather than refusing the build. `MAXON_RUN_CACHE_ROOT=off`, which names no root, turns
+  of maxon's cache root, from maxon's list (`MAXON_RUN_CACHE_ROOT`, the home directory's `.maxon/cache`, `LOCALAPPDATA` on
+  Windows, then the directory of temporary files), where maxon keeps its run, build and library caches. The root is the first whose
+  variable is set, where maxon takes the first it can make: a root that cannot be made is no cache, rather than one further down the
+  list, so a read of the cache, which makes nothing, looks in the root a write uses. Where it cannot be made, each command whose
+  programs take the cache (`build`, `check`, `fix`, `lsp`, `qualify`, `rename`, `run`, `selftest` and `test`) prints one line on
+  standard error as it starts, `warning: the build cache is off: cannot make <directory> (from <variable>): <reason>`, and
+  compiles without it. A host with no root compiles without it, as
+  maxon's library cache does, rather than refusing the build. `MAXON_RUN_CACHE_ROOT=off`, which names no root, turns
   the cache off, where maxon would take `off` for a relative directory.
 - **Lazy parameters.** maxon has none and evaluates every argument before the call; here `lazy message String` makes the
   argument run only where the callee reads it (see "Lazy parameters" in SUBSET.md), which logging is built on: a disabled call costs a
@@ -587,7 +592,15 @@
   spec test).
   There is no top-level `default` (`default Key = value`, which Maxon reads with `Key.current()` and `Key.register(value)`): it
   needs a global that the program initialises before `main` and replaces, and the read-only values of Maxon's regions.
-- **No report of the breaking changes since a project's last build.** minimaxon records and reports nothing (#413).
+- **The report of the breaking changes since a project's last build** (CLI_REFERENCE.md, "Breaking changes since the last
+  build") is maxon's, with its compiler-version record, but `build` and `test` write it on standard error, where maxon's wrote
+  it on standard output (`test --json` on standard error), and the record is at `<cache>/projects/v1/<key>.mxpv` where maxon's
+  was at `<cache>/project/v1/<key>.mxpv`, so a record maxon wrote is not read. `maxon breaking-changes [<path>] [--since=X.Y.Z]
+  [--json]` is a command maxon did not have: it prints the same report on standard output (its first line `Breaking changes since
+  maxon X.Y.Z:` under `--since`), or as a JSON document, and writes nothing. The MCP server's `breaking_changes` runs it with `--json` and answers its document as `report`, where maxon's tool
+  answered `recordedVersion`, `compilerVersion` and `changes` at the top of the answer; its `path` may be left out (the working
+  directory), and the project is the one a build of the path takes (the outermost `.maxproj` file above it), where maxon's tool
+  took the nearest.
 - **maxon's `@heap` is not taken.** maxon writes `@heap` before a `let` or a `var` to put the binding's record on the heap;
   every record is a box here and where a value lies is the compiler's choice, so no attribute stands on a binding and the
   line is a syntax error. The converter drops the word from converted code and keeps the binding; a spec test that expects
@@ -1860,13 +1873,13 @@
   missing `Mcp-Session-Id` is refused `400` rather than `404`, a duplicate in-flight request `id` within the same session is refused
   `400`, `POST` requires `Content-Type: application/json` (`415`), a foreign `MCP-Protocol-Version` on a non-initialize request is
   `400`, and session ids are 32 lowercase hex characters minted from `Random.bytes(16)`. The tools are `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `lookup_error_code` and
-  `version` (maxon's `info`), and nine `debug_*` tools that drive the debugger of `maxon debug --batch`. Each client's debug session is a child
+  `version` (maxon's `info`), `breaking_changes`, and nine `debug_*` tools that drive the debugger of `maxon debug --batch`. Each client's debug session is a child
   process `maxon debug --batch --commands=-`, kept between calls and ended by the same paths as any call's child (a deadline,
   `notifications/cancelled`, the end of the client or of the server), where maxon ran its debugger inside the server; one command is
   in flight at a time, and a second is refused at once rather than queued, `debug_stop` and `debug_start` ending the one in flight;
   the tools are served on every target, and answer the debugger's refusal where it does not run. Not served: `debug_pause`, `debug_threads`, `debug_gt` and
   `debug_trace`, a `condition` of `debug_break` and a `trace` of `debug_start` (#409), `env` and `maxProcs` of `debug_start` (#553),
-  `breaking_changes` (#413), `rebuild` (#419) and `run_scale_test` (#415).
+  `rebuild` (#419) and `run_scale_test` (#415).
 - **scriptlib and `check-scriptlib`.** minimaxon has neither, and a top-level directory named `scriptlib` is refused (`E3182`, see "Modules") (#423).
 - **`lint`.** minimaxon has no `lint` and checks none of the four rules it adds to `build` (#414).
 - **`coverage`.** minimaxon has neither the command nor the build option (#412).

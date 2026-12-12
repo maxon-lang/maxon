@@ -303,15 +303,21 @@ program the compiler accepted that it now refuses or runs differently — is a b
   Fix: call `Build.build` with the same arguments.
 ```
 
-A bullet and its `Fix:` line may each wrap onto further lines indented two spaces. The fix is concrete
-and short, and is checked against the documentation as it stands. The release notes may say how to fix
-what a release broke; commands, install steps and usage advice for the product as a whole stay on the
-website's installation page and in each archive's `INSTALL.md`.
+A bullet and its `Fix:` line may each wrap onto further lines indented two spaces, and each bullet has
+exactly one `Fix:` line. A release's breaking changes may be grouped under `####` headings, each heading
+ending the bullet above it. The fix is concrete and short, and is checked against the documentation as it
+stands. The release notes may say how to fix what a release broke; commands, install steps and usage advice
+for the product as a whole stay on the website's installation page and in each archive's `INSTALL.md`.
 
-**The compiler does not read these entries yet.** The report that told a project built with a newer compiler what changed
-since the release that last built it, and the MCP `breaking_changes` tool, return in a later release as a generator of
-`tools/gen/`; until then `RELEASE_NOTES.md` and `docs/DIFFERENCES.md` are where a user finds them. `tools/scripts/release-notes.sh --section=<version>` refuses a version the file has no heading for, and `website.yml` fails on a page
-that has drifted from it.
+**The compiler reads these entries.** The generator `tools/gen/releases/` writes the releases, newest first,
+and every breaking change with its fix into `maxon-bin/driver/releases_gen.maxon`, from which `build` and
+`test` of a project report the changes since the release that last built it, and the language server shows
+them on its project file, and `maxon breaking-changes` lists them (CLI_REFERENCE.md, "Breaking changes since the last build"). It refuses, as
+`RELEASE_NOTES.md:<line>: <what>`, a release heading that is malformed, out of order or named twice, and a
+breaking change that is empty, has no `Fix:` line or two, or is followed by a line that is neither its
+continuation, a blank line nor a heading, so the gate's `generators` step fails on a malformed entry. `tools/scripts/release-notes.sh
+--section=<version>` refuses a version the file has no heading for, and `website.yml` fails on a page that
+has drifted from it.
 
 **`## Unreleased` holds the source breaks of the release being prepared: Maxon code that compiled with the
 previous release and does not compile or behaves differently with this one.** The change that causes one adds

@@ -4,13 +4,189 @@ public let LastBuiltWording = "This project was last built with maxon"
 
 let VersionRecordLineEnd = "\n"
 
-let ProjectRecordDirName = "project"
+let ProjectRecordDirName = "projects"
 
 let ProjectRecordLayoutDirName = "v1"
 
 let ProjectRecordKeyDigits = 16
 
 let HexLetters = "abcdefABCDEF"
+
+public let MalformedRecord = "banana"
+
+public let RecordCure = "Delete it, or run `maxon cache clear`."
+
+// ReleaseShape is what a refusal of text that names no release says a release is.
+public let ReleaseShape = "a release version, X.Y.Z"
+
+public let ReportSinceThen = "Breaking changes since then:"
+
+let ReportSinceNamedRelease = "Breaking changes since maxon"
+
+let ReportHeadEnd = ":"
+
+public let ReportFixIndent = "  "
+
+public let BreakingChangesCommandName = "breaking-changes"
+
+public let SinceOptionPrefix = "--since="
+
+public let ChangesRecordedKey = "recordedVersion"
+
+let ChangesCompilerKey = "compilerVersion"
+
+public let ChangesListKey = "changes"
+
+let ChangeVersionKey = "version"
+
+let ChangeTextKey = "change"
+
+let ChangeFixKey = "fix"
+
+let RecordedProjectDirName = "proj"
+
+let RecordedCacheDirName = "cache"
+
+#if os(Windows)
+	public let HomeVariable = "USERPROFILE"
+#else
+	public let HomeVariable = "HOME"
+#endif
+
+let UserMaxonDirName = ".maxon"
+
+let UserCacheDirName = "cache"
+
+public let RecordedManifestFileName = "app.maxproj"
+
+public let RecordedManifestSource = "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
+
+public let RecordedMainSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+// RecordedProject is a project of one program staged in a case's directory, with a cache root of its own that every run of the
+// compiler over it is given, so the compiler-version record it leaves is the case's alone.
+public type RecordedProject
+	public let dir as FilePath
+	public let cacheRoot as FilePath
+
+	public static function stagedIn(caseDir FilePath) returns RecordedProject
+		let dir = stagingDir("{caseDir.join(RecordedProjectDirName)}")
+		writeStagedFile(dir.join(RecordedManifestFileName), content: RecordedManifestSource)
+		writeStagedFile(dir.join(StagedProgramFileName), content: RecordedMainSource)
+		return Self{dir: dir, cacheRoot: caseDir.join(RecordedCacheDirName)}
+	end 'stagedIn'
+
+	public function environment() returns Environment
+		return Environment.inheritUpdating([CacheRootVariable: "{self.cacheRoot}"])
+	end 'environment'
+
+	// run is the compiler under test run with arguments in the project's directory.
+	public function run(arguments StringArray) returns MxCollectedOutput
+		return spawnCompiler(arguments, staged: self.dir, what: "`maxon {joined(arguments, separator: Space)}` in {self.dir}", environment: environment())
+	end 'run'
+
+	// recordAfterBuild builds the project, which must succeed, and is the record the build left.
+	public function recordAfterBuild() returns FilePath throws TestFailure
+		let built = run([BuildCommandName])
+		try Expect.equal(built.exitCode(), expected: 0, message: "the first `maxon {BuildCommandName}` in {self.dir} exited {built.exitCode()}, so no compiler-version record was written. It wrote to stdout: {built.stdout} and to stderr: {built.stderr}")
+		return try soleVersionRecordUnder(self.cacheRoot)
+	end 'recordAfterBuild'
+
+	// rebuild builds the project again between the steps of a case, whose build is not what the case holds: a failed build leaves
+	// the case nothing to test.
+	public function rebuild()
+		let built = run([BuildCommandName])
+		if built.exitCode() != 0 then panic("the test could not run: `maxon {BuildCommandName}` in {self.dir} exited {built.exitCode()}. It wrote to stdout: {built.stdout} and to stderr: {built.stderr}")
+	end 'rebuild'
+
+	// plantedRecord builds the project and writes release over the record the build left, which it is.
+	public function plantedRecord(release String) returns FilePath throws TestFailure
+		let record = try recordAfterBuild()
+		writeStagedFile(record, content: recordLine(release))
+		return record
+	end 'plantedRecord'
+
+	// plantedHomeRecord builds the project and writes release as its record in the cache root of the home directory home, which
+	// the compiler takes where CacheRootVariable is not set.
+	public function plantedHomeRecord(release String, home FilePath) returns FilePath throws TestFailure
+		let built = try plantedRecord(release)
+		let recordsDir = stagingDir("{home.join(UserMaxonDirName).join(UserCacheDirName).join(ProjectRecordDirName).join(ProjectRecordLayoutDirName)}")
+		let record = recordsDir.join(built.filename())
+		writeStagedFile(record, content: recordLine(release))
+		return record
+	end 'plantedHomeRecord'
+end 'RecordedProject'
+
+// reportHead is the line a report of the breaking changes since release starts with.
+public function reportHead(release String) returns String
+	return "{LastBuiltWording} {release}. {ReportSinceThen}"
+end 'reportHead'
+
+// namedReleaseHead is the line a report of the breaking changes since release starts with where `breaking-changes --since=`
+// named it.
+public function namedReleaseHead(release String) returns String
+	return "{ReportSinceNamedRelease} {release}{ReportHeadEnd}"
+end 'namedReleaseHead'
+
+// reportEntriesAfter are the lines of a report from its head to the blank line that ends it, none where output holds no head.
+public function reportEntriesAfter(output String, head String) returns StringArray
+	var entries = StringArray.create(0)
+	var inReport = false
+	for line in outputLines(output) 'eachLine'
+		if not inReport 'beforeTheReport'
+			inReport = line == head
+			continue 'eachLine'
+		end 'beforeTheReport'
+		if line.isEmpty() then break 'eachLine'
+		entries.push(line.clone())
+	end 'eachLine'
+	return entries
+end 'reportEntriesAfter'
+
+// expectedReportEntriesSince are the lines a report of the breaking changes since release lists: each change, then its fix.
+public function expectedReportEntriesSince(release String) returns StringArray throws TestFailure
+	var lines = StringArray.create(0)
+	for change in try expectedBreakingChangesSince(release) 'eachChange'
+		lines.push(change.headline())
+		lines.push("{ReportFixIndent}{change.fixLine()}")
+	end 'eachChange'
+	return lines
+end 'expectedReportEntriesSince'
+
+// projectRecordsDirUnder is the directory of the cache root cacheRoot that holds the projects' records of every layout, which
+// only a write of a record makes.
+public function projectRecordsDirUnder(cacheRoot FilePath) returns FilePath
+	return cacheRoot.join(CacheVendorDirName).join(ProjectRecordDirName)
+end 'projectRecordsDirUnder'
+
+// expectChangesDocument holds the document `breaking-changes --json` printed, its root at node of doc, to the changes since the
+// release recorded that RELEASE_NOTES.md names, newest first, each with its fix.
+public function expectChangesDocument(doc JsonDoc, node JsonNodeId, recorded String, what String) throws TestFailure
+	let shown = Json.stringify(doc)
+	try Expect.equal(documentText(doc, node: node, key: ChangesRecordedKey, what: what), expected: recorded, message: "{what} did not answer `{ChangesRecordedKey}` as {recorded}: {shown}")
+	try Expect.isFalse(documentText(doc, node: node, key: ChangesCompilerKey, what: what).isEmpty(), message: "{what} answered an empty `{ChangesCompilerKey}`: {shown}")
+	let changes = try doc.getChild(node, key: ChangesListKey) otherwise panic("{what} answered no `{ChangesListKey}`: {shown}")
+	let expected = try expectedBreakingChangesSince(recorded)
+	let count = try doc.arrayLength(changes) otherwise panic("{what}'s `{ChangesListKey}` is not a list: {shown}")
+	try Expect.equal(count, expected: expected.count(), message: "{what} did not answer the {expected.count()} breaking changes RELEASE_NOTES.md names since {recorded}: {shown}")
+	for (at, change) in expected.enumerated() 'eachChange'
+		let entry = try doc.arrayAt(changes, index: at) otherwise panic("{what} answered no change {at}: {shown}")
+		try Expect.equal(documentText(doc, node: entry, key: ChangeVersionKey, what: what), expected: change.version, message: "{what}'s change {at} is not of {change.version}: {shown}")
+		try Expect.equal(documentText(doc, node: entry, key: ChangeTextKey, what: what), expected: change.change, message: "{what}'s change {at} is not `{change.change}`: {shown}")
+		try Expect.equal(documentText(doc, node: entry, key: ChangeFixKey, what: what), expected: change.fix, message: "{what}'s change {at} does not carry the fix `{change.fix}`: {shown}")
+	end 'eachChange'
+end 'expectChangesDocument'
+
+// documentText is the text at key of node in doc: a document that does not carry it is broken, never empty.
+function documentText(doc JsonDoc, node JsonNodeId, key String, what String) returns String
+	return try doc.getString(node, key: key) otherwise panic("{what} answered no text `{key}`: {Json.stringify(doc)}")
+end 'documentText'
+
+// malformedRecordRefusal is what a command that read the record at record, holding MalformedRecord, refuses it with on standard
+// error.
+public function malformedRecordRefusal(record FilePath) returns String
+	return "error: the compiler-version record {record} holds '{MalformedRecord}', which is not {ReleaseShape}. {RecordCure}\n"
+end 'malformedRecordRefusal'
 
 public function recordLine(release String) returns String
 	return "{release}{VersionRecordLineEnd}"
@@ -20,7 +196,7 @@ public function soleVersionRecordUnder(cacheRoot FilePath) returns FilePath thro
 	let records = filesUnderEndingWith(cacheRoot, suffix: VersionRecordSuffix)
 	try Expect.equal(records.count(), expected: 1, message: "a successful build of one project left {records.count()} compiler-version records (`*{VersionRecordSuffix}`) under the cache root {cacheRoot}, where one project has one: {spacedPaths(records)}")
 	let record = try records.get(0) otherwise panic("the gate could not run — a list holding one record has a first")
-	let recordDir = cacheRoot.join(CacheVendorDirName).join(ProjectRecordDirName).join(ProjectRecordLayoutDirName)
+	let recordDir = projectRecordsDirUnder(cacheRoot).join(ProjectRecordLayoutDirName)
 	let parent = try record.parent() otherwise panic("the gate could not run — a file found under a directory has a parent: {record}")
 	try Expect.equal("{parent}", expected: "{recordDir}", message: "the compiler-version record {record} is not in {recordDir}.")
 	let key = record.filename().replace(VersionRecordSuffix, with: "")

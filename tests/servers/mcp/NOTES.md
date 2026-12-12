@@ -6,9 +6,8 @@ convert is REMOVED below with the issue that brings its subject back, or is COVE
 
 ## REMOVED
 
-Counts per issue: #413: 1, #414: 1, #415: 5, #419: 8, #407's ruling: 5.
+Counts per issue: #414: 1, #415: 5, #419: 8, #407's ruling: 5.
 
-- `breaking-changes-answers-the-changes-since-a-release`: `breaking_changes` waits for #413.
 - `check-reports-a-discarded-pure-result`: the lint rules are not checked (#414); no diagnostic refuses a discarded pure result.
 - `run-scale-test-*` (4 cases: `answers-its-document-and-leaves-none`, `answers-the-corpus-and-tree-digests-and-whether-the-last-row-was-comparable`,
   `check-row-answers-the-verdict-and-runs-no-ladder`, `measures-the-lint-checks`) and `scale-defaults-agree-with-help`: `run_scale_test`
@@ -41,7 +40,7 @@ Counts per issue: #413: 1, #414: 1, #415: 5, #419: 8, #407's ruling: 5.
 
 Forms the server answers another way:
 
-- `standard`: the roster is the nine tools of the ruling and the nine `debug_*` tools, and the protocol revision is `2025-11-25` for any version asked;
+- `standard`: the roster is the nine tools of the ruling, `breaking_changes` and the nine `debug_*` tools, and the protocol revision is `2025-11-25` for any version asked;
   `info` is `version`; a refused argument is an error answer that names it (not a protocol error), and a tool that is not
   served is protocol error `-32602`.
 - `spec-test-incomplete-results-answers-error` (`run-spec-test-lists-a-harness-error-raised-outside-every-case`): a run that ends
@@ -60,6 +59,9 @@ Forms the server answers another way:
 - `reference-documents-the-agent-instructions`: the instructions are the preamble alone; the scriptlib section is not in them.
 - `lookup-error-code-answers-from-the-compiled-table`: the four `lookup_error_code` cases of `standard`; the table holds a code and
   its description, so a name and a stage are not asked.
+- `breaking-changes-answers-the-changes-since-a-release`: the tool runs `maxon breaking-changes --json`, whose document is the
+  answer's `report` where maxon's fields stood at the top of the answer, and `path` may be left out; the case holds too that no
+  records directory is made, and its second test reads a record the case planted.
 - `http-a-long-call-does-not-block-another-session` (replaces `http-a-request-queued-behind-a-long-call-keeps-its-session` and
   `http-every-request-queued-behind-a-long-call-keeps-its-session`): calls run concurrently rather than queuing behind one another,
   so another session's `tools/list` is answered while a long `execute` runs and both sessions survive.

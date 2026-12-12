@@ -163,9 +163,12 @@ export type TestFlags
 	export var color as Count
 	export var compilesOnly as bool
 	export var includesManual as bool
+	// recordedProject is the project directory whose record of the compiler release the run reports from and keeps
+	// (releases.maxon): that of a project file whose target describes the tests, as of a build of it, and none for any other run.
+	export var recordedProject as ProjectRecord
 
 	export static function new() returns TestFlags
-		return TestFlags{filters: ast.StringList.create(0), listOnly: false, build: false, json: false, isolate: false, bails: false, bailAfter: 0, timeoutMs: defaultTestTimeoutMs, showTiming: true, color: 0, compilesOnly: false, includesManual: false}
+		return TestFlags{filters: ast.StringList.create(0), listOnly: false, build: false, json: false, isolate: false, bails: false, bailAfter: 0, timeoutMs: defaultTestTimeoutMs, showTiming: true, color: 0, compilesOnly: false, includesManual: false, recordedProject: ProjectRecord.unkept}
 	end 'new'
 end 'TestFlags'
 
@@ -426,10 +429,10 @@ end 'unparsedExit'
 
 // ownTests are the files of tests of the subject that its root holds: its file, or those of the projects below its directory
 // (testsByProject) that its root is, with the other projects' files in others.
-function ownTests(subject TestSubject, walked ast.StringList, home ast.Home, mutates others ProjectTestsList) returns ast.StringList
+function ownTests(subject TestSubject, walked ast.StringList, options Options, mutates others ProjectTestsList) returns ast.StringList
 	if subject.isFile() then return walked.clone()
 	var own = ast.StringList.create(0)
-	for group in testsByProject(walked, home: home) 'projects'
+	for group in testsByProject(walked, options: options) 'projects'
 		if group.isRootedAt(subject.root) 'own'
 			own = group.rootedFiles()
 		end 'own' else 'other'
@@ -523,7 +526,7 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 	let manual = manualLeftOut(subject, includesManual: flags.includesManual, errs: walkErrs)
 	if walkErrs.count() > 0 then return unparsedExit(walkErrs)
 	var others = ProjectTestsList.create(0)
-	let files = ownTests(subject, walked: walked, home: options.home, others: others)
+	let files = ownTests(subject, walked: walked, options: options, others: others)
 	if others.count() > 0 and not flags.listOnly then return refuseOtherProjects(subject, others: others)
 	var discovery as Discovery
 	match consumes discoverTests(files, target: options.target, debugStream: options.debugStream) 'discovered'
@@ -557,6 +560,7 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 			print("{painted(notice, code: sgrYellow, color: color)}\n")
 		end 'each'
 	end 'notices'
+	if reportRecordedProject(flags.recordedProject) == RecordVerdict.refused then return commandline.refusedExitCode
 	let compileStarted = Clock.nowMs()
 	let exe = match consumes buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags) 'built'
 		some(path) gives path
@@ -565,9 +569,12 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 	if exe == "" then return usageExitCode
 	if flags.compilesOnly 'compileOnly'
 		print("ok: {total} tests of {subject.dir}{subject.file} compiled for {options.target.name()}\n")
+		recordAfter(flags.recordedProject, code: 0)
 		return 0
 	end 'compileOnly'
-	return runBuiltTests(exe, root: subject.root, groups: discovery.groups, selected: selected, leftOut: leftOut, flags: flags, color: color, compileMs: Clock.elapsedMs(compileStarted) as Count, manual: manual, pins: HashPins.forRun())
+	let code = runBuiltTests(exe, root: subject.root, groups: discovery.groups, selected: selected, leftOut: leftOut, flags: flags, color: color, compileMs: Clock.elapsedMs(compileStarted) as Count, manual: manual, pins: HashPins.forRun())
+	recordAfter(flags.recordedProject, code: code)
+	return code
 end 'runSubject'
 
 // admitted is whether the lowered patterns select the test of the name in the file shown so, every test when there are none;
@@ -999,7 +1006,7 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 	let root = subject.root.clone()
 	var under = stagedAt(staged, relative: relativeUnder(project.absolutePath(base), root: root))
 	if subject.isFile() then under = FilePath.joinedSpelling(under, name: ast.lastComponent(subject.file))
-	var tests = options.cached()
+	var tests = options.clone()
 	tests.runsTests = true
 	tests.testsUnder = under.clone()
 	tests.compilesTestsOnly = false

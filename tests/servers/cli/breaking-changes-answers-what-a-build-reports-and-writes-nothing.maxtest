@@ -1,0 +1,119 @@
+let AnsweredCaseDirName = "cli-breaking-changes-answers-what-a-build-reports"
+
+let SinceCaseDirName = "cli-breaking-changes-since-a-release-needs-no-project"
+
+let RefusedCaseDirName = "cli-breaking-changes-refuses-what-a-build-refuses"
+
+let OtherRootCaseDirName = "cli-breaking-changes-reads-only-the-root-a-build-writes"
+
+let HomeDirName = "home"
+
+let FreshRootDirName = "fresh-root"
+
+let SecondPath = "elsewhere"
+
+// The exit code of a command that could not answer, maxon's refusedExitCode.
+let UnansweredExitCode = 1
+
+test 'breaking-changes answers on standard output what a build reports of the project record, and the same as one JSON document'
+	let caseDir = harness.freshOutsideCheckoutDir(AnsweredCaseDirName)
+	let project = harness.RecordedProject.stagedIn(caseDir)
+	let record = try project.plantedRecord(harness.OlderRelease)
+	try expectReportSince(project.run([harness.BreakingChangesCommandName]), head: harness.reportHead(harness.OlderRelease), release: harness.OlderRelease, what: "`maxon breaking-changes` in the project")
+	try expectReportSince(project.run([harness.BreakingChangesCommandName, "{project.dir.join(harness.StagedProgramFileName)}"]), head: harness.reportHead(harness.OlderRelease), release: harness.OlderRelease, what: "`maxon breaking-changes` of a file of the project")
+	try expectDocumentSince(project.run([harness.BreakingChangesCommandName, JsonFlag]), release: harness.OlderRelease, what: "`maxon breaking-changes {JsonFlag}` in the project")
+	try Expect.equal(harness.fileText(record), expected: harness.recordLine(harness.OlderRelease), message: "`maxon breaking-changes` rewrote the compiler-version record {record}.")
+	harness.discardStagedDir(caseDir)
+end 'breaking-changes answers on standard output what a build reports of the project record, and the same as one JSON document'
+
+test 'breaking-changes since a release needs no project, and a read of a project never built makes nothing in the cache root'
+	let caseDir = harness.freshOutsideCheckoutDir(SinceCaseDirName)
+	let project = harness.RecordedProject.stagedIn(caseDir)
+	let since = "{harness.SinceOptionPrefix}{harness.OlderRelease}"
+	try expectReportSince(outsideProjects(project, arguments: [harness.BreakingChangesCommandName, since.clone()], dir: caseDir), head: harness.namedReleaseHead(harness.OlderRelease), release: harness.OlderRelease, what: "`maxon breaking-changes {since}` outside every project")
+	try expectDocumentSince(outsideProjects(project, arguments: [harness.BreakingChangesCommandName, since.clone(), JsonFlag], dir: caseDir), release: harness.OlderRelease, what: "`maxon breaking-changes {since} {JsonFlag}` outside every project")
+	let unrecorded = project.run([harness.BreakingChangesCommandName])
+	try Expect.equal(unrecorded.exitCode(), expected: 0, message: "`maxon breaking-changes` of a project never built exited {unrecorded.exitCode()}. It wrote to stderr: {unrecorded.stderr}")
+	try Expect.equal(unrecorded.stdout, expected: "", message: "`maxon breaking-changes` of a project never built reported changes.")
+	let document = project.run([harness.BreakingChangesCommandName, JsonFlag])
+	let doc = try Json.parse(document.stdout) otherwise panic("`maxon breaking-changes {JsonFlag}` of a project never built wrote no JSON document: {document.stdout}{document.stderr}")
+	try Expect.isFalse(doc.hasChild(doc.root, key: harness.ChangesRecordedKey), message: "`maxon breaking-changes {JsonFlag}` of a project never built answered a recorded release: {document.stdout}")
+	let changes = try doc.getChild(doc.root, key: harness.ChangesListKey) otherwise panic("`maxon breaking-changes {JsonFlag}` answered no `{harness.ChangesListKey}`: {document.stdout}")
+	try Expect.equal(try doc.arrayLength(changes) otherwise panic("`{harness.ChangesListKey}` is not a list: {document.stdout}"), expected: 0, message: "`maxon breaking-changes {JsonFlag}` of a project never built answered changes: {document.stdout}")
+	let records = harness.projectRecordsDirUnder(project.cacheRoot)
+	try Expect.isFalse(Directory.isDirectory(records), message: "a read of a project never built made {records}: only a write of a record makes it.")
+	harness.discardStagedDir(caseDir)
+end 'breaking-changes since a release needs no project, and a read of a project never built makes nothing in the cache root'
+
+test 'breaking-changes refuses a malformed record with the words of a build, and a path in no project, a release that is none and a second path'
+	let caseDir = harness.freshOutsideCheckoutDir(RefusedCaseDirName)
+	let project = harness.RecordedProject.stagedIn(caseDir)
+	let record = try project.plantedRecord(harness.MalformedRecord)
+	let wanted = harness.malformedRecordRefusal(record)
+	let built = project.run([harness.BuildCommandName])
+	try Expect.isTrue(harness.withoutCarriageReturns(built.stderr).contains(wanted), message: "`maxon build` over a malformed compiler-version record did not say `{wanted}`. It wrote to stderr: {built.stderr}")
+	let refused = project.run([harness.BreakingChangesCommandName])
+	try Expect.equal(refused.exitCode(), expected: UnansweredExitCode, message: "`maxon breaking-changes` over a malformed compiler-version record exited {refused.exitCode()}. It wrote to stdout: {refused.stdout}")
+	try Expect.equal(harness.withoutCarriageReturns(refused.stderr), expected: wanted, message: "`maxon breaking-changes` over a malformed compiler-version record did not refuse it as `maxon build` does.")
+	let outside = outsideProjects(project, arguments: [harness.BreakingChangesCommandName], dir: caseDir)
+	try Expect.equal(outside.exitCode(), expected: UnansweredExitCode, message: "`maxon breaking-changes` outside every project exited {outside.exitCode()}. It wrote to stdout: {outside.stdout} and to stderr: {outside.stderr}")
+	try Expect.contains(outside.stderr, needle: "no `.maxproj` file", message: "`maxon breaking-changes` outside every project did not say it found no project file.")
+	let unreleased = project.run([harness.BreakingChangesCommandName, "{harness.SinceOptionPrefix}{harness.MalformedRecord}"])
+	try Expect.equal(unreleased.exitCode(), expected: UnansweredExitCode, message: "`maxon breaking-changes {harness.SinceOptionPrefix}{harness.MalformedRecord}` exited {unreleased.exitCode()}.")
+	try Expect.contains(unreleased.stderr, needle: "'{harness.MalformedRecord}' is not {harness.ReleaseShape}", message: "`maxon breaking-changes {harness.SinceOptionPrefix}{harness.MalformedRecord}` did not name the value it refused.")
+	let extra = project.run([harness.BreakingChangesCommandName, "{project.dir}", SecondPath])
+	try Expect.equal(extra.exitCode(), expected: RefusedExitCode, message: "`maxon breaking-changes` of two paths exited {extra.exitCode()}, where a command line it refuses exits {RefusedExitCode}.")
+	try Expect.contains(extra.stderr, needle: SecondPath, message: "`maxon breaking-changes` of two paths did not name the second.")
+	try Expect.equal(harness.fileText(record), expected: harness.recordLine(harness.MalformedRecord), message: "a refused `maxon breaking-changes` rewrote the compiler-version record {record}.")
+	harness.discardStagedDir(caseDir)
+end 'breaking-changes refuses a malformed record with the words of a build, and a path in no project, a release that is none and a second path'
+
+test 'breaking-changes reads a record only in the cache root a build writes it in, and makes nothing in that root or in another'
+	let caseDir = harness.freshOutsideCheckoutDir(OtherRootCaseDirName)
+	let project = harness.RecordedProject.stagedIn(caseDir)
+	let home = caseDir.join(HomeDirName)
+	let homeRecord = try project.plantedHomeRecord(harness.OlderRelease, home: home)
+	let homeEntries = entriesUnder(home)
+	let freshRoot = caseDir.join(FreshRootDirName)
+	let environment = Environment.inheritUpdating([harness.CacheRootVariable: "{freshRoot}", harness.HomeVariable: "{home}"])
+	let what = "`maxon breaking-changes` with {harness.CacheRootVariable} naming {freshRoot}, which holds no record, and a record in the cache root of {harness.HomeVariable}"
+	let read = harness.spawnCompiler([harness.BreakingChangesCommandName], staged: project.dir, what: what, environment: environment)
+	try Expect.equal(read.exitCode(), expected: 0, message: "{what} exited {read.exitCode()}. It wrote to stderr: {read.stderr}")
+	try Expect.equal(read.stdout, expected: "", message: "{what} reported the record of a root a build does not write it in: {read.stdout}")
+	try Expect.isFalse(Directory.isDirectory(freshRoot), message: "{what} made {freshRoot}: a read makes nothing.")
+	let after = entriesUnder(home)
+	try Expect.equal(after.count(), expected: homeEntries.count(), message: "{what} made something in {home}: it holds {harness.joined(after, separator: harness.Space)}")
+	try Expect.equal(harness.fileText(homeRecord), expected: harness.recordLine(harness.OlderRelease), message: "{what} rewrote the record {homeRecord}.")
+	harness.discardStagedDir(caseDir)
+end 'breaking-changes reads a record only in the cache root a build writes it in, and makes nothing in that root or in another'
+
+// entriesUnder are the paths of every file and directory under dir.
+function entriesUnder(dir FilePath) returns StringArray
+	var entries = StringArray.create(0)
+	for entry in harness.listing(dir) 'eachEntry'
+		entries.push("{entry}")
+		if Directory.isDirectory(entry) then entries.append(entriesUnder(entry))
+	end 'eachEntry'
+	return entries
+end 'entriesUnder'
+
+// outsideProjects is the compiler under test run with arguments in dir, which is in no project, with the cache root of project.
+function outsideProjects(project harness.RecordedProject, arguments StringArray, dir FilePath) returns MxCollectedOutput
+	return harness.spawnCompiler(arguments, staged: dir, what: "`maxon {harness.joined(arguments, separator: harness.Space)}` in {dir}", environment: project.environment())
+end 'outsideProjects'
+
+// expectReportSince holds what answered wrote to the report of the breaking changes since release under head, whose entries a
+// build writes on standard error, and to nothing else.
+function expectReportSince(answered MxCollectedOutput, head String, release String, what String) throws TestFailure
+	let said = "It wrote to stdout: {answered.stdout} and to stderr: {answered.stderr}"
+	try Expect.equal(answered.exitCode(), expected: 0, message: "{what} exited {answered.exitCode()}. {said}")
+	let report = "{head}{harness.LineFeed}{harness.terminatedLines(try harness.expectedReportEntriesSince(release))}{harness.LineFeed}"
+	try Expect.equal(harness.withoutCarriageReturns(answered.stdout), expected: report, message: "{what} did not print exactly `{head}` and the breaking changes since {release}, as a build prints them. {said}")
+	try Expect.equal(answered.stderr, expected: "", message: "{what} wrote to standard error. {said}")
+end 'expectReportSince'
+
+function expectDocumentSince(answered MxCollectedOutput, release String, what String) throws TestFailure
+	try Expect.equal(answered.exitCode(), expected: 0, message: "{what} exited {answered.exitCode()}. It wrote to stderr: {answered.stderr}")
+	let doc = try Json.parse(answered.stdout) otherwise panic("{what} wrote no JSON document: {answered.stdout}")
+	try harness.expectChangesDocument(doc, node: doc.root, recorded: release, what: what)
+end 'expectDocumentSince'

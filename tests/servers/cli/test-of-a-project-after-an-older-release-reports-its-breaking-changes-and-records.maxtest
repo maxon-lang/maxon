@@ -1,0 +1,41 @@
+let RecordedTestsCaseDirName = "cli-test-of-a-project-after-an-older-release-reports-its-breaking-changes"
+
+let RecordedTestFileCaseDirName = "cli-test-of-one-file-of-tests-keeps-no-project-record"
+
+let RecordedTestsFileName = "checks.maxtest"
+
+let RecordedTestsSource = "test 'one is one'\n\tlet n = 1\n\tif n != 1 then panic(\"one is not one\")\nend 'one is one'\n"
+
+function stagedWithTests(caseDir FilePath) returns harness.RecordedProject
+	let project = harness.RecordedProject.stagedIn(caseDir)
+	harness.writeStagedFile(project.dir.join(RecordedTestsFileName), content: RecordedTestsSource)
+	return project
+end 'stagedWithTests'
+
+test 'a test of a project after an older release reports the breaking changes since it and records the compiler release'
+	let caseDir = harness.freshOutsideCheckoutDir(RecordedTestsCaseDirName)
+	let project = stagedWithTests(caseDir)
+	let record = try project.plantedRecord(harness.OlderRelease)
+	let ran = project.run([TestCommandName, "{project.dir}"])
+	let stderr = harness.withoutCarriageReturns(ran.stderr)
+	let said = "It wrote to stdout: {ran.stdout} and to stderr: {stderr}"
+	let head = harness.reportHead(harness.OlderRelease)
+	try Expect.equal(ran.exitCode(), expected: 0, message: "`maxon test {project.dir}` after a build recorded by maxon {harness.OlderRelease} exited {ran.exitCode()}. {said}")
+	try Expect.equal(harness.terminatedLines(harness.reportEntriesAfter(stderr, head: head)), expected: harness.terminatedLines(try harness.expectedReportEntriesSince(harness.OlderRelease)), message: "`maxon test {project.dir}` did not list under `{head}` exactly the breaking changes RELEASE_NOTES.md names since maxon {harness.OlderRelease}. {said}")
+	let expected = try harness.expectedRecordedRelease()
+	try Expect.equal(harness.fileText(record), expected: harness.recordLine(expected), message: "a run of the project's tests that passed left the record {record} not holding `{expected}`.")
+	harness.discardStagedDir(caseDir)
+end 'a test of a project after an older release reports the breaking changes since it and records the compiler release'
+
+test 'a test of one file of tests neither reports from the project record nor writes it'
+	let caseDir = harness.freshOutsideCheckoutDir(RecordedTestFileCaseDirName)
+	let project = stagedWithTests(caseDir)
+	let record = try project.plantedRecord(harness.OlderRelease)
+	let file = project.dir.join(RecordedTestsFileName)
+	let ran = project.run([TestCommandName, "{file}"])
+	let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	try Expect.equal(ran.exitCode(), expected: 0, message: "`maxon test {file}` exited {ran.exitCode()}. {said}")
+	try Expect.isFalse(ran.stderr.contains(harness.LastBuiltWording), message: "`maxon test {file}` reported the breaking changes of the project's record. {said}")
+	try Expect.equal(harness.fileText(record), expected: harness.recordLine(harness.OlderRelease), message: "`maxon test {file}` rewrote the project's record {record}.")
+	harness.discardStagedDir(caseDir)
+end 'a test of one file of tests neither reports from the project record nor writes it'

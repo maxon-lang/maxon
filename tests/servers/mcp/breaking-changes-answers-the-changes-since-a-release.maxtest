@@ -1,0 +1,48 @@
+// `breaking_changes` runs `maxon breaking-changes --json` and answers its document under `report`: the changes since the release
+// `since` names, or since the one the project's record holds, and it writes no record.
+
+let SinceCaseDirName = "mcp-breaking-changes-answers-the-changes-since-a-release"
+
+let RecordCaseDirName = "mcp-breaking-changes-answers-the-changes-since-the-project-record"
+
+let SinceArgumentName = "since"
+
+let ReportKey = "report"
+
+test 'breaking_changes answers the changes since a release under report, and writes no record'
+	let caseDir = harness.freshOutsideCheckoutDir(SinceCaseDirName)
+	let project = harness.RecordedProject.stagedIn(caseDir)
+	let answer = breakingChangesAnswer(project, members: [pathMember(project.dir), "\"{SinceArgumentName}\":{Json.quote(harness.OlderRelease)}"])
+	try expectAnsweredSince(answer, release: harness.OlderRelease)
+	let records = harness.spacedPaths(harness.filesUnderEndingWith(caseDir, suffix: harness.VersionRecordSuffix))
+	try Expect.equal(records, expected: "", message: "`{BreakingChangesTool}` wrote a compiler-version record: {records}")
+	let recordsDir = harness.projectRecordsDirUnder(project.cacheRoot)
+	try Expect.isFalse(Directory.isDirectory(recordsDir), message: "`{BreakingChangesTool}` made {recordsDir}: only a write of a record makes it.")
+	harness.discardStagedDir(caseDir)
+end 'breaking_changes answers the changes since a release under report, and writes no record'
+
+test 'breaking_changes with no since answers the changes since the release the project record holds, and keeps the record'
+	let caseDir = harness.freshOutsideCheckoutDir(RecordCaseDirName)
+	let project = harness.RecordedProject.stagedIn(caseDir)
+	let record = try project.plantedRecord(harness.OlderRelease)
+	let answer = breakingChangesAnswer(project, members: [pathMember(project.dir)])
+	try expectAnsweredSince(answer, release: harness.OlderRelease)
+	try Expect.equal(harness.fileText(record), expected: harness.recordLine(harness.OlderRelease), message: "`{BreakingChangesTool}` rewrote the compiler-version record {record}.")
+	harness.discardStagedDir(caseDir)
+end 'breaking_changes with no since answers the changes since the release the project record holds, and keeps the record'
+
+// breakingChangesAnswer is the answer of one `breaking_changes` call of the arguments members by a server given the cache root of
+// project.
+function breakingChangesAnswer(project harness.RecordedProject, members StringArray) returns JsonDoc
+	var session = McpSession.start(environment: project.environment())
+	session.handshake()
+	let answer = session.call(InitializedRequestId, tool: BreakingChangesTool, argumentsJson: argumentsOf(members))
+	_ = session.close()
+	return answer
+end 'breakingChangesAnswer'
+
+function expectAnsweredSince(answer JsonDoc, release String) throws TestFailure
+	try Expect.isFalse(toolCallIsError(answer), message: "`{BreakingChangesTool}` over a staged project was answered as an error: {toolCallText(answer)}")
+	try Expect.equal(structuredInt(answer, key: ExitCodeKey), expected: 0, message: "`{BreakingChangesTool}`'s child exited nonzero: {toolCallText(answer)}")
+	try harness.expectChangesDocument(answer, node: structuredChild(answer, key: ReportKey), recorded: release, what: "`{BreakingChangesTool}`")
+end 'expectAnsweredSince'

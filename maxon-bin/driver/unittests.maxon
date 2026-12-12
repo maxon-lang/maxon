@@ -16,7 +16,7 @@ end 'moduleTests'
 // placedTests runs the tests at path in the project it is part of (projectOfPath), or refuses them with its project file's
 // refusal.
 function placedTests(path String, options Options, flags TestFlags) returns ExitCode
-	return match consumes projectOfPath(path, home: options.home) 'project'
+	return match consumes projectOfPath(path, options: options) 'project'
 		rooted(root) gives moduleTests(path, root: root, options: options, flags: flags)
 		refused(refusal, _) gives refusedTests(refusal)
 	end 'project'
@@ -98,15 +98,22 @@ function directoryTests(dir String, target String, options Options, flags TestFl
 	end 'plan'
 end 'directoryTests'
 
-// describedTests runs the tests under the source root that the step's target describes, which is their project's root.
+// describedTests runs the tests under the source root that the step's target describes, which is their project's root, and
+// reports from and keeps the project's record of the compiler release as a build of the target does.
 function describedTests(consumes step projectfile.Step, options Options, flags TestFlags) returns ExitCode
-	return match consumes describedThroughSteps(step, home: options.home, streams: forwardedStreams(), hold: Option.none) 'step'
-		resolved(described) gives moduleTests(projectfile.sourceOf(described), root: projectfile.sourceOf(described), options: options, flags: flags)
+	return match consumes describedThroughSteps(step, options: options, streams: forwardedStreams(), hold: Option.none) 'step'
+		resolved(described) gives moduleTests(projectfile.sourceOf(described), root: projectfile.sourceOf(described), options: options, flags: recordingProject(flags, described: described))
 		ended(_) panic("test: the runs of a build's sources describe a build or are refused, and never end as a task does")
 		stopped panic("test: a command-line build is never stopped")
 		refused(refusal, _) gives refusedTests(refusal)
 	end 'step'
 end 'describedTests'
+
+function recordingProject(flags TestFlags, described projectfile.DescribedBuild) returns TestFlags
+	var recording = flags.clone()
+	recording.recordedProject = ProjectRecord.keptFor(projectfile.projectDirOf(described))
+	return recording
+end 'recordingProject'
 
 // refusedTests prints the refusal of a project file whose tests `test` was to run, which it exits from as from a word it
 // cannot take.

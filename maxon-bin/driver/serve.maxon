@@ -17,9 +17,56 @@ type LspCompiler implements lsp.Compiler
 	end 'generator'
 
 	function resolver() returns lsp.Resolver
-		return LspResolver.make(options.home.clone(), gates: gates.clone())
+		return LspResolver.make(options.clone(), gates: gates.clone())
 	end 'resolver'
+
+	// recordReading finds the record and reads what it says in a service of its own, and reads the record itself through
+	// records, which keeps its reading first (lsp.DiskRecords.keptText).
+	function recordReading(projectDir String, records lsp.DiskRecords.handle, event Count) returns lsp.RecordReading
+		let reader = spawn RecordReader.create()
+		let reading = readingThrough(reader.handle, projectDir: projectDir, records: records, event: event)
+		reader.handle.shutdown()
+		reader.wait()
+		return reading
+	end 'recordReading'
 end 'LspCompiler'
+
+function readingThrough(reader RecordReader.handle, projectDir String, records lsp.DiskRecords.handle, event Count) returns lsp.RecordReading
+	var record as String
+	match consumes await (try reader.placeOf(projectDir.clone()) otherwise panic("LspCompiler.recordReading: the record's reader ended before its question")) 'place'
+		at(path) then record = path
+		none or
+		unidentified then return lsp.RecordReading.unkept()
+	end 'place'
+	let read = await (try records.keptText(record.clone(), event: event) otherwise panic("LspCompiler.recordReading: the record of the disk ended before its question"))
+	let findings = await (try reader.findingsIn(record, content: read.text.clone()) otherwise panic("LspCompiler.recordReading: the record's reader ended before its question"))
+	return lsp.RecordReading.make(findings, kept: share(read.kept))
+end 'readingThrough'
+
+// RecordReader finds a project's record and reads what it says for a session of the language server, whose strand touches no
+// file.
+service RecordReader
+	var unused as bool
+
+	static function create() returns Self
+		return Self{unused: false}
+	end 'create'
+
+	export function placeOf(consumes projectDir String) returns RecordPlace
+		return recordPlaceOf(projectDir, mode: CacheRootMode.find)
+	end 'placeOf'
+
+	// findingsIn is what the record at record, which held content when it was read, says on its project's project file.
+	export function findingsIn(consumes record String, consumes content Option with String) returns lsp.RecordFindings
+		let recorded = try recordedReleaseIn(record, content: content) otherwise (e) 'unusable'
+			return lsp.RecordFindings.refused(e.text())
+		end 'unusable'
+		return match recordedChangesOf(recorded) 'standing'
+			unrecorded gives lsp.RecordFindings.notices(StringArray.create(0))
+			sinceRecorded(text, changes) gives lsp.RecordFindings.notices(noticesOf(text, changes: changes))
+		end 'standing'
+	end 'findingsIn'
+end 'RecordReader'
 
 // LspGenerator compiles a program to its IR for a session of the language server, as one message of a build's service
 // (BuildWork.generateIr), which the gates hold (BuildHold).
@@ -49,14 +96,14 @@ type LspGenerator implements lsp.Generator
 	end 'generate'
 end 'LspGenerator'
 
-// LspResolver runs the targets of project files for a session of the language server, with the compiler's own trees; the
-// gates hold the build of each runner (BuildHold).
+// LspResolver runs the targets of project files for a session of the language server, with the compiler's own trees and the
+// build cache of its options (describedThroughSteps); the gates hold the build of each runner (BuildHold).
 type LspResolver implements lsp.Resolver
-	var home as ast.Home
+	var options as Options
 	var gates as project.WorkGates
 
-	static function make(consumes home ast.Home, consumes gates project.WorkGates) returns LspResolver
-		return LspResolver{home: home, gates: gates}
+	static function make(consumes options Options, consumes gates project.WorkGates) returns LspResolver
+		return LspResolver{options: options, gates: gates}
 	end 'make'
 
 	// resolve gives the described root as an absolute path with no `.` or `..` part, as the session holds a document's path: a
@@ -64,7 +111,7 @@ type LspResolver implements lsp.Resolver
 	function resolve(projectFile String, target String, stop projectfile.StopRequest.handle) returns lsp.ResolveEnd
 		let step = projectfile.sourcesStep(projectFile, target: target, dir: project.parentDir(projectFile))
 		let hold = Option.some(BuildHold.make(gates.clone(), stop: stop.clone()))
-		return match consumes describedThroughSteps(step, home: home, streams: projectfile.ProgramStreams.captured(stop.clone()), hold: hold) 'end'
+		return match consumes describedThroughSteps(step, options: options, streams: projectfile.ProgramStreams.captured(stop.clone()), hold: hold) 'end'
 			resolved(described) gives lsp.ResolveEnd.resolved(lsp.Resolution.described(project.absolutePath(projectfile.sourceOf(described)), basis: projectfile.basisOf(described)))
 			refused(refusal, basis) gives lsp.ResolveEnd.resolved(lsp.Resolution.refused(refusal, basis: basis))
 			stopped gives lsp.ResolveEnd.stopped

@@ -10,12 +10,12 @@
 // and extensions' bodies and the IR of its leaves, which a caller inlines, so an edit of any other body changes M's key and
 // no summary, and the modules that name M keep their keys. A module whose stages found an error never gets an entry.
 
-// The root of maxon's caches is the first of these that names a directory the compiler can make, as maxon-bin's
-// Run/CacheRoot.maxon chooses it: <cacheRootVariable>/maxon, <home>/.maxon/cache, <local application data>/maxon on Windows,
-// then <the directory of temporary files>/maxon. Every row is a directory a variable names, never a default such as /tmp,
-// since a cache under a directory anybody can write is shared with every user of the machine. cacheRootVariable set to
-// cacheOff, a value that names no root, turns the build cache off, for the compiler's development (the gate times and checks
-// builds without it).
+// The root of maxon's caches is the first of these whose variable is set (cacheRoot): <cacheRootVariable>/maxon,
+// <home>/.maxon/cache, <local application data>/maxon on Windows, then <the directory of temporary files>/maxon. Every row is
+// a directory a variable names, never a default such as /tmp, since a cache under a directory anybody can write is shared with
+// every user of the machine. A root that cannot be made is never passed over for a later row: its builds compile without the
+// cache, and the command warns of it once (warnOfUnmadeCache). cacheRootVariable set to cacheOff, a value that names no root,
+// turns the build cache off, for the compiler's development (the gate times and checks builds without it).
 let cacheRootVariable = "MAXON_RUN_CACHE_ROOT"
 
 let cacheOff = "off"
@@ -57,21 +57,119 @@ let trimStampName = "trim.txt"
 
 let clockName = "clock"
 
-// cacheDirectory is the directory of the build cache, made if it is not there, or nothing when the cache is off (cacheIsOff) or
-// no root of maxon's can be made. A host with no root compiles without the cache, as maxon's library cache does.
-function cacheDirectory() returns String
-	if cacheIsOff() then return ""
+// projectRecordsFolder is the directory of each project's record of the compiler release that last built it (releases.maxon),
+// beside the build cache's, and recordFormatFolder that of their layout. A trim lists only the build cache's directory, so it
+// never deletes a record, which a project keeps however long it goes unbuilt.
+let projectRecordsFolder = "projects"
+
+let recordFormatFolder = "v1"
+
+let recordExtension = ".mxpv"
+
+// CacheRoot is the root of maxon's caches: none where cacheRootVariable turns the cache off, or where no variable of
+// cacheRootRows is set.
+union CacheRoot
+	off
+	unnamed
+	at(dir String, variable String)
+end 'CacheRoot'
+
+// cacheRoot is the first row of cacheRootRows whose variable is set, with that variable. Every directory of the cache is taken in
+// it alone, by a read and a write alike, so that a read never answers from a root a write does not use, nor `cache clear`
+// deletes another root's files.
+function cacheRoot() returns CacheRoot
+	if cacheIsOff() then return CacheRoot.off
 	for row in cacheRootRows() 'rows'
 		let base = try Process.environmentVariable(row.variable) otherwise continue 'rows'
-		if base == "" then continue 'rows'
-		let root = FilePath.joinedSpelling(base, name: row.folder)
-		if makeDirectories(root) 'made'
-			let dir = FilePath.joinedSpelling(root, name: moduleCacheFolder)
-			if makeDirectories(dir) then return dir
-		end 'made'
+		if base != "" then return CacheRoot.at(FilePath.joinedSpelling(base, name: row.folder), variable: row.variable.clone())
 	end 'rows'
-	return ""
-end 'cacheDirectory'
+	return CacheRoot.unnamed
+end 'cacheRoot'
+
+// UnmadeFolder is a directory of the cache root that a write could not make: the directory, the variable that named the root and
+// why it could not be made.
+type UnmadeFolder
+	let dir as String
+	let variable as String
+	let reason as String
+
+	static function make(consumes dir String, consumes variable String, consumes reason String) returns UnmadeFolder
+		return UnmadeFolder{dir: dir, variable: variable, reason: reason}
+	end 'make'
+
+	// text is what a warning of a build and a refusal of `cache` say of it.
+	function text() returns String
+		return "cannot make {dir} (from {variable}): {reason}"
+	end 'text'
+end 'UnmadeFolder'
+
+// CacheFolder is a directory of the cache root: none where the cache is off, where there is no root or, for a read, where the
+// root does not hold it, and unmade where a write could not make it.
+union CacheFolder
+	off
+	absent
+	unmade(failure UnmadeFolder)
+	at(dir String)
+end 'CacheFolder'
+
+// CacheRootMode is how a directory of the cache root is taken: a write makes it, and a read, which makes nothing, finds it there.
+enum CacheRootMode
+	make
+	find
+end 'CacheRootMode'
+
+// cacheFolder is the directory at the relative path name in the cache root, taken as mode says. A host with no root compiles
+// without the cache, as maxon's library cache does.
+function cacheFolder(name String, mode CacheRootMode) returns CacheFolder
+	return match consumes cacheRoot() 'root'
+		at(root, variable) gives folderInRoot(FilePath.joinedSpelling(root, name: name), variable: variable, mode: mode)
+		off gives CacheFolder.off
+		unnamed gives CacheFolder.absent
+	end 'root'
+end 'cacheFolder'
+
+// folderInRoot is the directory dir of the root that variable named, taken as mode says.
+function folderInRoot(consumes dir String, consumes variable String, mode CacheRootMode) returns CacheFolder
+	return match mode 'mode'
+		make gives madeFolder(dir, variable: variable)
+		find gives CacheFolder.at(dir) if project.isDirectoryPath(dir) else CacheFolder.absent
+	end 'mode'
+end 'folderInRoot'
+
+function madeFolder(consumes dir String, consumes variable String) returns CacheFolder
+	return match consumes makeDirectories(dir) 'made'
+		made gives CacheFolder.at(dir)
+		refused(reason) gives CacheFolder.unmade(UnmadeFolder.make(dir, variable: variable, reason: reason))
+	end 'made'
+end 'madeFolder'
+
+// warnOfUnmadeCache warns on standard error where the build cache's directory cannot be made in the root the environment names,
+// so that a command whose programs take the cache (Options.usesCache) is not slower without saying why. A command calls it once, as
+// it starts: its builds, the record of its project's release and a language server's runners each take the directory again, and
+// each would find it unmade.
+function warnOfUnmadeCache()
+	match consumes cacheFolder(moduleCacheFolder, mode: CacheRootMode.make) 'folder'
+		unmade(failure) then printError("warning: the build cache is off: {failure.text()}\n")
+		off or
+		absent or
+		at then return
+	end 'folder'
+end 'warnOfUnmadeCache'
+
+// recordsFolder is the directory of the projects' records of the compiler release (projectRecordsFolder).
+function recordsFolder(mode CacheRootMode) returns CacheFolder
+	return cacheFolder(FilePath.joinedSpelling(projectRecordsFolder, name: recordFormatFolder), mode: mode)
+end 'recordsFolder'
+
+// recordFiles are the files of the projects' records' directory with their times, none where no root holds it.
+function recordFiles() returns CacheFiles
+	return match recordsFolder(CacheRootMode.find) 'folder'
+		at(dir) gives cacheFiles(dir)
+		off or
+		absent or
+		unmade gives CacheFiles.create(0)
+	end 'folder'
+end 'recordFiles'
 
 // cacheIsOff is whether cacheRootVariable turns the build cache off.
 function cacheIsOff() returns bool
@@ -111,14 +209,33 @@ function cacheRootVariables() returns String
 	return named
 end 'cacheRootVariables'
 
-// makeDirectories makes dir and the directories above it that are not there, and is whether dir is there then.
-function makeDirectories(dir String) returns bool
-	if project.isDirectoryPath(dir) then return true
+// DirectoryMaking is whether makeDirectories left its directory there, or why not: the directory of the path that could not be
+// made and what is known of it, since the system says no more than that a directory was not created.
+union DirectoryMaking
+	made
+	refused(reason String)
+
+	function isMade() returns bool
+		return match self 'making'
+			made gives true
+			refused gives false
+		end 'making'
+	end 'isMade'
+end 'DirectoryMaking'
+
+// makeDirectories makes dir and the directories above it that are not there.
+function makeDirectories(dir String) returns DirectoryMaking
+	if project.isDirectoryPath(dir) then return DirectoryMaking.made
 	let above = project.parentDir(dir)
-	if above != dir and above != "." and not makeDirectories(above) then return false
-	let path = try FilePath.from(dir) otherwise return false
+	if above != dir and above != "." 'above'
+		let aboveMade = makeDirectories(above)
+		if not aboveMade.isMade() then return aboveMade
+	end 'above'
+	let path = try FilePath.from(dir) otherwise return DirectoryMaking.refused("{dir} is not a path")
 	_ = Directory.create(path)
-	return project.isDirectoryPath(dir)
+	if project.isDirectoryPath(dir) then return DirectoryMaking.made
+	if File.exists(path) then return DirectoryMaking.refused("{dir} is there and is not a directory")
+	return DirectoryMaking.refused("the system did not create {dir}")
 end 'makeDirectories'
 
 // compilerIdentity is the digest of the compiler's own executable, which every key holds, so that a compiler never reads what
@@ -924,14 +1041,20 @@ function namedSettled(c Compile, p ast.Project, m Count, settled Placed, plans A
 	return true
 end 'namedSettled'
 
-// withCache is options with the build cache that the environment names (cacheRootVariable, off for none), where they use one
-// (Options.usesCache) and the compile may (usesBuildCache). The options it gives have taken the cache, so a build done again
-// with them keeps what they say of it.
-function withCache(options Options) returns Options
+// withCache is options with the build cache that the environment names (cacheRootVariable, off for none), where their command
+// takes one (Options.usesCache), the compile makes a program, whose modules' code units are what an entry holds, and it may
+// (usesBuildCache). The options it gives have taken the cache, so a build done again with them keeps what they say of it. A
+// directory that cannot be made gives none, silently: the command warned of it once, as it started (warnOfUnmadeCache).
+function withCache(options Options, makesProgram bool) returns Options
 	var cached = options.clone()
-	if not options.usesCache then return cached
+	if not options.usesCache or not makesProgram then return cached
 	cached.usesCache = false
-	let dir = cacheDirectory()
+	let dir = match cacheFolder(moduleCacheFolder, mode: CacheRootMode.make) 'folder'
+		at(made) gives made.clone()
+		off or
+		absent or
+		unmade gives ""
+	end 'folder'
 	cached.cacheDir = dir.clone()
 	if not usesBuildCache(cached) 'unused'
 		cached.cacheDir = ""
@@ -995,9 +1118,9 @@ function writeWhole(path String, bytes ByteArray)
 	rewriteWhole(path, bytes: bytes)
 end 'writeWhole'
 
-// rewriteWhole writes bytes to a file of its own beside path and renames it over path, which, where it is there, holds the same
-// bytes: markUsed does it to set the file's time. A rename that a reader holding the file refuses deletes the file it wrote and
-// leaves the use unrecorded.
+// rewriteWhole writes bytes to a file of its own beside path and renames it over path: markUsed does it to set the time of a
+// file that holds the same bytes, and keepRecord to give a project's record its new line. A rename that a reader holding the file
+// refuses deletes the file it wrote and leaves the file as it was.
 function rewriteWhole(path String, bytes ByteArray)
 	let temporaryPath = try FilePath.from("{path}{temporarySuffix()}") otherwise return
 	let finalPath = try FilePath.from(path) otherwise return
@@ -1148,11 +1271,11 @@ end 'CacheFile'
 
 typealias CacheFiles = Array with CacheFile
 
-// isCacheFile is whether a file of the cache's directory is one the cache wrote and a trim or a clear may delete: an entry, a
-// checked state, a summary, the library's names index or a temporary file, never the stamp of the trims nor anything else that
-// is there.
+// isCacheFile is whether a file of a directory of the cache is one the cache wrote and a trim or a clear may delete: an entry, a
+// checked state, a summary, the library's names index, a project's record or a temporary file, never the stamp of the trims nor
+// anything else that is there.
 function isCacheFile(path String) returns bool
-	return path.endsWith(entryExtension) or path.endsWith(checkedExtension) or path.endsWith(speculationExtension) or path.endsWith(indexExtension) or path.endsWith(temporaryExtension)
+	return path.endsWith(entryExtension) or path.endsWith(checkedExtension) or path.endsWith(speculationExtension) or path.endsWith(indexExtension) or path.endsWith(recordExtension) or path.endsWith(temporaryExtension)
 end 'isCacheFile'
 
 // staleFiles are the paths of the files of the cache among files that were last written longer than limit seconds before now.
@@ -1218,17 +1341,16 @@ let cacheTrimVerb = "trim"
 let cacheClearVerb = "clear"
 
 // cacheCommand is `cache`: with no verb it says where the cache is and what it holds, `cache trim` deletes what a trim would
-// whether one is due or not, and `cache clear` deletes every file the cache wrote.
+// whether one is due or not, and `cache clear` deletes every file the cache wrote, the projects' records of the compiler
+// release included.
 function cacheCommand(rest StringArray) returns ExitCode
-	let dir = cacheDirectory()
-	if dir == "" 'none'
-		if cacheIsOff() 'off'
-			printError("cache: there is no build cache: {cacheRootVariable} is {cacheOff}\n")
-		end 'off' else 'unmade'
-			printError("cache: there is no build cache: none of {cacheRootVariables()} names a directory this compiler can make; set {cacheRootVariable} to a writable directory\n")
-		end 'unmade'
-		return diagnosticsExitCode
-	end 'none'
+	var dir = ""
+	match cacheFolder(moduleCacheFolder, mode: CacheRootMode.make) 'folder'
+		at(made) then dir = made.clone()
+		off then return failCacheCommand("cache: there is no build cache: {cacheRootVariable} is {cacheOff}")
+		absent then return failCacheCommand("cache: there is no build cache: none of {cacheRootVariables()} is set; {cacheRootCure()}")
+		unmade(failure) then return failCacheCommand("cache: there is no build cache: {failure.text()}; {cacheRootCure()}")
+	end 'folder'
 	let files = cacheFiles(dir)
 	if rest.count() == 1 'report'
 		var bytes = 0 as Count
@@ -1254,6 +1376,9 @@ function cacheCommand(rest StringArray) returns ExitCode
 		for i in 0 upto files.count() 'files'
 			paths.push(files.get(i).path.clone())
 		end 'files'
+		for record in recordFiles() 'records'
+			paths.push(record.path.clone())
+		end 'records'
 		print("{counted(deleteAll(paths), one: "file", many: "files")} deleted\n")
 		return 0
 	end 'clear'
@@ -1265,6 +1390,10 @@ function failCacheCommand(message String) returns ExitCode
 	printError("{message}\n")
 	return diagnosticsExitCode
 end 'failCacheCommand'
+
+function cacheRootCure() returns String
+	return "set {cacheRootVariable} to a writable directory"
+end 'cacheRootCure'
 
 // The checked state of a module is kept beside its unit, under its key, the places of the modules whose handles it holds and
 // their sources (checkedKey): a handle names a module by its place, and a node of another module by its place in that

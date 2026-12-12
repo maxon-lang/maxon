@@ -60,17 +60,18 @@ that is now refused or behaves differently — is a `- ` bullet under `### Break
 an indented `Fix: …` line: concrete, short, and checked against the documentation as it stands. Read
 `--commits-since` for any such change no commit recorded. `node website/scripts/sync-docs.mjs` fails on a
 breaking change without a `Fix:` line, and `tools/scripts/release-notes.sh --section` refuses a file that still
-has `## Unreleased`. The compiler will report these entries to a project built with a newer release (that returns in a later release), so a
-vague fix fails that project's author.
+has `## Unreleased`. The compiler reports these entries to a project an older release last built (`build`, `test`, the
+language server and `maxon breaking-changes`), so a vague fix fails that project's author.
 
 ⚠ **THE REST OF THE ENTRY STATES WHAT CHANGED.** No install steps, no "click More info", no warnings
 about how to use the product. Those belong on the website's installation page and in each archive's
 `INSTALL.md`, which already carry them; an instruction elsewhere in the notes is either stale or
 duplicated. Only a fix for what the release broke is an instruction.
 
-⛔ **THEN `node website/scripts/sync-docs.mjs`, AND COMMIT THE RESULT.** It rewrites
-the pages of the site that copy `RELEASE_NOTES.md` and `docs/`, and the preflight fails on a stale one. (The compiler's own list of
-breaking changes returns in a later release; it is not generated now.)
+⛔ **THEN `node website/scripts/sync-docs.mjs` AND `tools/gate.sh generate`, AND COMMIT THE RESULT.** The first rewrites
+the pages of the site that copy `RELEASE_NOTES.md` and `docs/`, and the preflight fails on a stale one. The second rewrites the
+compiler's own list of releases and breaking changes, `maxon-bin/driver/releases_gen.maxon`, which the gate's `generators` step
+fails on when it is stale.
 
 ## 3 · Write the website's release material
 

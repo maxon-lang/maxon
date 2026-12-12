@@ -333,6 +333,18 @@ type PendingRun
 	end 'make'
 end 'PendingRun'
 
+// RecordWatch is the reading of its project's record that the last findings of a project file were read from.
+type RecordWatch
+	var projectFile as String
+	var kept as frozen with project.DiskRecord
+
+	static function make(consumes projectFile String, consumes kept frozen with project.DiskRecord) returns RecordWatch
+		return RecordWatch{projectFile: projectFile, kept: kept}
+	end 'make'
+end 'RecordWatch'
+
+typealias RecordWatches = Array with RecordWatch
+
 // CheckEnd is how a check of a project ended: with the checker it took and the snapshot it made, or stopped, with the checker
 // it took.
 union CheckEnd
@@ -472,9 +484,10 @@ export type Session
 	// climbs are the placed climbs of the open documents that the event read (placedClimbAt); a change of the folders, which cap
 	// them, empties them.
 	var climbs as Climbs
+	var recordWatches as RecordWatches
 
 	static function make(consumes compiler Compiler, consumes capabilities String, records DiskRecords.handle) returns Session
-		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, climbs: Climbs.create(0)}
+		return Session{compiler: compiler, capabilities: capabilities, documents: Documents.create(0), projects: ProjectEntries.create(0), nextIdent: 0, folders: Folders.create(0), events: SessionEvents.create(0), sources: EventSources.create(0), shutdownRequested: false, exited: false, trusted: true, projectFiles: ProjectFiles.create(0), loads: Loads.none(), route: SessionRoute.unrouted, places: project.Places.new(), records: records.clone(), eventNumber: 0, climbs: Climbs.create(0), recordWatches: RecordWatches.create(0)}
 	end 'make'
 
 	function newIdent(mutates self) returns ProjectIdent
@@ -783,15 +796,57 @@ export type Session
 
 	// addRunFindings adds, on the project file document, the refusals of the server's runs of it, or, where the workspace is
 	// untrusted, the note that its source list waits for trust, which the targets of the document's text decide: the note is
-	// placed in that text.
+	// placed in that text. What its project's record says is added either way, since reading the record runs no project code,
+	// and the record's reading is watched (refreshRecords).
 	function addRunFindings(mutates self, mutates findings Findings, document Document)
 		let untrustedRunner = not trusted and runsTargets(self.rosterOf(document.path, held: Option.some(document.text.clone())))
 		let refusals = self.refusalsOf(document.path) if trusted else PlacedRefusals.create(0)
-		addProjectFileFindings(findings, refusals: refusals, untrustedRunner: untrustedRunner, document: document, places: places)
+		let reading = compiler.recordReading(project.parentDir(document.path), records: records, event: eventNumber)
+		self.watchRecord(document.path, kept: reading.kept)
+		addProjectFileFindings(findings, refusals: refusals, untrustedRunner: untrustedRunner, record: reading.findings, document: document, places: places)
 	end 'addRunFindings'
 
-	// refreshProjectFiles runs again each settled project file that something its resolution rested on moved under.
+	// watchRecord holds kept, the reading of its project's record that the findings of the project file at path were read from,
+	// in place of the one held before.
+	function watchRecord(mutates self, path String, kept frozen with project.DiskRecord)
+		for at in 0 upto recordWatches.count() 'watches'
+			if places.samePlace(recordWatches.get(at).projectFile, b: path) 'held'
+				recordWatches.get(at).kept = share(kept)
+				return
+			end 'held'
+		end 'watches'
+		recordWatches.push(RecordWatch.make(path.clone(), kept: share(kept)))
+	end 'watchRecord'
+
+	// refreshRecords publishes again each project file whose project's record moved since its findings were read from it, as a
+	// build that records its release moves it: an open one is checked again, which publishes it, and one the session runs but
+	// no document holds is published alone. A moved watch is dropped, and the publish watches the record again.
+	function refreshRecords(mutates self)
+		var moved = ast.StringList.create(0)
+		var still = RecordWatches.create(0)
+		let held = exchange(recordWatches, value: RecordWatches.create(0))
+		for watch in held 'watches'
+			let asked = try records.moved(share(watch.kept), event: eventNumber) otherwise panic("Session.refreshRecords: the record of the disk ended before its question")
+			if await asked 'moved'
+				moved.push(watch.projectFile.clone())
+				continue 'watches'
+			end 'moved'
+			still.push(watch.clone())
+		end 'watches'
+		recordWatches = still
+		for path in moved 'moved'
+			if isOpenPath(documents, path: path, places: places) 'open'
+				self.supersedeAt(ProjectRoot.single(path.clone()))
+				continue 'moved'
+			end 'open'
+			if projectFileAt(projectFiles, path: path, places: places).isSome() then self.publishProjectFileAlone(path)
+		end 'moved'
+	end 'refreshRecords'
+
+	// refreshProjectFiles runs again each settled project file that something its resolution rested on moved under, and
+	// publishes again each whose project's record moved (refreshRecords).
 	function refreshProjectFiles(mutates self)
+		self.refreshRecords()
 		for at in 0 upto projectFiles.count() 'files'
 			if at >= projectFiles.count() then panic("Session.refreshProjectFiles: a run dropped a project file")
 			if projectFiles.get(at).run.isSome() then continue 'files'

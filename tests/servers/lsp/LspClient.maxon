@@ -2499,58 +2499,11 @@ public let InitialDocumentVersion = 1 as DocumentVersion
 // How hover sections are stacked when a server answers with a list.
 let HoverSectionSeparator = "\n"
 
-let RecordedProjectSubdirName = "proj"
-
-let RecordedCacheDirName = "cache"
-
-let RecordedManifestFileName = "app.maxproj"
-
-let RecordedManifestSource = "export function build() returns ExitCode\n\tBuild.build(\".\", output: \"program\")\n\treturn 0\nend 'build'\n"
-
-let RecordedMainSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
-
-function recordedProjectOf(staged FilePath) returns FilePath
-	return staged.join(RecordedProjectSubdirName)
-end 'recordedProjectOf'
-
-function recordedCacheEnvironment(staged FilePath) returns Environment
-	return Environment.inheritUpdating([harness.CacheRootVariable: "{staged.join(RecordedCacheDirName)}"])
-end 'recordedCacheEnvironment'
-
-function stageRecordedProject(staged FilePath, recording String) returns FilePath throws TestFailure
-	let project = recordedProjectOf(staged)
-	if not Directory.create(project) 'couldNotCreate'
-		panic("the test could not run: could not create {project}")
-	end 'couldNotCreate'
-	harness.writeCorpusFile(project, fileName: RecordedManifestFileName, content: RecordedManifestSource)
-	harness.writeCorpusFile(project, fileName: harness.StagedProgramFileName, content: RecordedMainSource)
-	buildRecordedProject(staged)
-	let record = try harness.soleVersionRecordUnder(staged.join(RecordedCacheDirName))
-	harness.writeStagedFile(record, content: recording)
-	return record
-end 'stageRecordedProject'
-
-function buildRecordedProject(staged FilePath)
-	let project = recordedProjectOf(staged)
-	let built = harness.spawnCompiler([harness.BuildCommandName], staged: project, what: "`maxon {harness.BuildCommandName}` in {project}", environment: recordedCacheEnvironment(staged))
-	if built.exitCode() != 0 'buildFailed'
-		panic("the test could not run: `maxon {harness.BuildCommandName}` in {project} exited {built.exitCode()}, so no compiler-version record was written. It wrote to stdout: {built.stdout} and to stderr: {built.stderr}")
-	end 'buildFailed'
-end 'buildRecordedProject'
-
-function recordedDocumentUri(staged FilePath, fileName String) returns String
-	return fileUriOf(recordedProjectOf(staged).join(fileName))
-end 'recordedDocumentUri'
-
-function startedOverRecordedCache(staged FilePath) returns LspClient
-	return LspClient.start(environment: recordedCacheEnvironment(staged))
-end 'startedOverRecordedCache'
-
 function recordedManifestDiagnostics(mutates client LspClient, project FilePath) returns PublishedDiagnosticArray throws LspClientError
-	let uri = fileUriOf(project.join(RecordedManifestFileName))
+	let uri = fileUriOf(project.join(harness.RecordedManifestFileName))
 	_ = try client.initializeAtRootWithTrust(project, trusted: true)
 	try client.initialized()
-	try client.openDocument(uri, content: RecordedManifestSource)
+	try client.openDocument(uri, content: harness.RecordedManifestSource)
 	let published = try client.awaitPublishedDiagnostics(uri)
 	return published.items
 end 'recordedManifestDiagnostics'

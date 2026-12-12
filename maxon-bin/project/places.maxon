@@ -50,15 +50,22 @@ export type Places
 		return false
 	end 'holdsPlace'
 
-	// identityOf is the identity of the absolute path full.
+	// identityOf is the identity of the absolute path full. A path that exists and cannot be resolved, refused or a link loop,
+	// is known by its spelling alone, and is never taken for a path not yet made.
 	export function identityOf(mutates self, full String) returns String
+		return try self.physicalIdentityOf(full) otherwise full.clone()
+	end 'identityOf'
+
+	// physicalIdentityOf is the identity of the absolute path full, which a path along it that exists and cannot be resolved
+	// refuses.
+	export function physicalIdentityOf(mutates self, full String) returns String throws UnresolvedPlace
 		let key = FilePath.canonicalForCompare(full)
 		var slot as Count
 		if self.identities.find(key, slot: slot) then return self.identities.valueAt(slot).clone()
-		let identity = self.readIdentity(full)
+		let identity = try self.readIdentity(full)
 		self.identities.insert(key, value: identity.clone())
 		return identity
-	end 'identityOf'
+	end 'physicalIdentityOf'
 
 	// know holds identity as the identity of the absolute path full, which a walk found as readIdentity would read it.
 	function know(mutates self, full String, identity String)
@@ -68,15 +75,14 @@ export type Places
 
 	// A path the host cannot spell, as a project held in memory alone names its root, is no place on disk: its spelling is its
 	// identity.
-	function readIdentity(mutates self, full String) returns String
+	function readIdentity(mutates self, full String) returns String throws UnresolvedPlace
 		let given = try FilePath.from(full) otherwise return full.clone()
-		// Only a path that names nothing takes its ancestor's identity: one that exists and cannot be resolved, refused or a link
-		// loop, is known by its spelling alone, and is never taken for a path not yet made.
+		// Only a path that names nothing takes its ancestor's identity.
 		let physical = try given.resolvedPhysically() otherwise (e) 'unresolved'
 			match e 'reason'
-				notFound then return self.identityBelowAncestor(full)
+				notFound then return try self.identityBelowAncestor(full)
 				accessDenied or
-				failed then return full.clone()
+				failed then throw UnresolvedPlace.unresolved(full.clone(), reason: listFailureOfResolve(e))
 			end 'reason'
 		end 'unresolved'
 		return absolutePath(physical.toString())
@@ -84,12 +90,23 @@ export type Places
 
 	// identityBelowAncestor is the identity of the absolute path full, which names nothing the file system can resolve: its
 	// parent's identity with its last name, and at the root its spelling.
-	function identityBelowAncestor(mutates self, full String) returns String
+	function identityBelowAncestor(mutates self, full String) returns String throws UnresolvedPlace
 		let parent = parentDir(full)
 		if parent == full then return full.clone()
-		return FilePath.joinedSpelling(self.identityOf(parent), name: ast.lastComponent(full))
+		return FilePath.joinedSpelling(try self.physicalIdentityOf(parent), name: ast.lastComponent(full))
 	end 'identityBelowAncestor'
 end 'Places'
+
+// UnresolvedPlace is a path that exists, or lies below one that does, whose physical spelling the system will not give.
+export union UnresolvedPlace implements Error
+	unresolved(path String, reason ListingFailure)
+
+	export function text() returns String
+		return match self 'place'
+			unresolved(path, reason) gives "{path} has no physical path: {reasonPhrase(reason)}"
+		end 'place'
+	end 'text'
+end 'UnresolvedPlace'
 
 // sameSpelling is whether the absolute paths a and b are spelled alike by the host's rule: within one load's spelling, or among
 // the spellings a client named, where identity would merge two spellings that must stay apart.

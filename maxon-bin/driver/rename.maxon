@@ -865,11 +865,12 @@ type Renamer
 	var edits as RenameEditLists
 	var index as EditSlotLists
 	var missed as Count
-	// home is where the compiler's runtime and library are, which every program it checks is compiled with (ast.Home).
-	var home as ast.Home
+	// options are the command's: their home is where the compiler's runtime and library are, which every program it checks is
+	// compiled with, and a project file's runners take their build cache (describedThroughSteps).
+	var options as Options
 
-	static function new(consumes rules RenameRules, consumes home ast.Home) returns Renamer
-		return Renamer{home: home, rules: rules, slots: FileSlots.new(), edits: RenameEditLists.create(0), index: EditSlotLists.create(0), missed: 0 as Count}
+	static function new(consumes rules RenameRules, consumes options Options) returns Renamer
+		return Renamer{options: options, rules: rules, slots: FileSlots.new(), edits: RenameEditLists.create(0), index: EditSlotLists.create(0), missed: 0 as Count}
 	end 'new'
 
 	// store keeps the edit of a file; an edit at the offset of an earlier one replaces it.
@@ -978,7 +979,7 @@ end 'textOfModule'
 // the one of a case, is the source that stands in for it; a file of tests named as path is read in the project at testsRoot.
 function checkProgram(mutates r Renamer, path String, virtualText String, segments Segments, mapped bool, testsRoot Option with String)
 	var errs = diag.ErrorList.create(0)
-	var p = ast.Project.new("", home: r.home.clone())
+	var p = ast.Project.new("", home: r.options.home.clone())
 	if mapped 'case'
 		project.loadSourceInto(p, path: path, text: virtualText, errs: errs)
 	end 'case' else 'program'
@@ -1035,7 +1036,7 @@ function renameProgram(mutates r Renamer, path String, preludes StringArray) ret
 	var text = ""
 	if not isDirectory then text = readSourceText(path)
 	if isDirectory or (not text.contains(caseMarker) and preludes.count() == 0) 'whole'
-		match consumes testsRootOfPath(path, home: r.home) 'tests'
+		match consumes testsRootOfPath(path, options: r.options) 'tests'
 			found(root) then checkProgram(r, path: path, virtualText: "", segments: Segments.create(0), mapped: false, testsRoot: root)
 			refused(refusal) then return printRefusal(refusal)
 		end 'tests'
@@ -1118,7 +1119,7 @@ function readRuleFile(path String, mutates ruleTexts ast.StringList) returns boo
 end 'readRuleFile'
 
 // renameCommand is the rename command: rest holds its name, then the rules, the flags and the programs.
-function renameCommand(rest StringArray, home ast.Home) returns ExitCode
+function renameCommand(rest StringArray, options Options) returns ExitCode
 	var ruleTexts = ast.StringList.create(0)
 	var preludes = StringArray.create(0)
 	var programs = ast.StringList.create(0)
@@ -1148,7 +1149,7 @@ function renameCommand(rest StringArray, home ast.Home) returns ExitCode
 		printError(usage(commandline.renameCommandName))
 		return usageExitCode
 	end 'usage'
-	var r = Renamer.new(rules, home: home.clone())
+	var r = Renamer.new(rules, options: options.clone())
 	for i in 0 upto programs.count() 'programs'
 		let code = renameProgram(r, path: programs.get(i), preludes: preludes)
 		if code != 0 then return code
