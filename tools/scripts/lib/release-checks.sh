@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # THE PASS / FAIL / SKIPPED CONTRACT THE RELEASE CHECKS REPORT AGAINST — written ONCE, for both halves.
 #
 # ⛔ **A CHECK THAT DID NOT RUN IS NOT A CHECK THAT PASSED.** `release-preflight.sh` and
@@ -11,6 +12,31 @@
 #
 # ⇒ Source this, call `check_pass` / `check_fail` / `check_skip` once per check, and end with
 #   `check_summary <script name>`, whose status is the script's.
+#
+# It also holds the facts about a release that more than one script or workflow reads.
+
+# ⛔ **ONE LIST OF THE WORKFLOWS A PUBLISHED RELEASE STARTS.** `release.yml`'s `publish` job dispatches
+#    each of these at the tag and `release-postflight.sh` fails a release on which one did not run, so a
+#    second copy of the list is a workflow started and never checked, or checked and never started.
+#    Each name is its file under `.github/workflows/` without `.yml`.
+# shellcheck disable=SC2034 # read by the scripts that source this file
+ReleaseDownstreamWorkflows="website homebrew docker vscode-extension install-script"
+
+ExtensionDir="vscode-extension"
+ExtensionManifest="$ExtensionDir/package.json"
+# shellcheck disable=SC2034 # read by the scripts that source this file
+ExtensionChangelog="$ExtensionDir/CHANGELOG.md"
+
+# One top-level field of the extension's manifest as committed at <rev>; empty when it has none.
+extension_manifest_field() {
+	if ! command -v jq >/dev/null 2>&1; then
+		printf 'jq is not on PATH, so %s cannot be read\n' "$ExtensionManifest" >&2
+		return 1
+	fi
+
+	extension_manifest="$(git show "$1:$ExtensionManifest")" || return 1
+	printf '%s' "$extension_manifest" | jq -r --arg field "$2" '.[$field] // empty'
+}
 
 check_passes=0
 check_failures=0

@@ -68,3 +68,19 @@ test 'the lines a session writes after its last ready are held to its ending'
 	let missing = sessionDifference(sessionOutput([parkedReady, stopLine(), stoppedReady, rightLabel, stoppedReady]), session: sessionName, steps: labelSteps(), ending: ending)
 	if not missing.isSome() or not missing.unwrap().check.startsWith("a line after the ready line of the last command") then panic("a session without its ending line does not name it")
 end 'the lines a session writes after its last ready are held to its ending'
+
+function preemptedBacktrace(line Count) returns String
+	return "\{\"event\":\"backtrace\",\"green\":3,\"frames\":[\{\"frame\":0,\"function\":\"runtime::switchStacks\",\"file\":\"switch.maxon\",\"line\":4,\"col\":1\},\{\"frame\":4,\"function\":\"rt.asyncPreempt\",\"file\":\"preempt.maxon\",\"line\":9,\"col\":2\},\{\"frame\":5,\"function\":\"export::Spinner.spin\",\"file\":\"{preemptedFile}\",\"line\":{line},\"col\":3\},\{\"frame\":6,\"function\":\"export::ask$fn0\",\"file\":\"{preemptedFile}\",\"line\":16,\"col\":1\}]\}"
+end 'preemptedBacktrace'
+
+test 'a frame of a loop is matched at every line of the loop and at no other'
+	let first = lineOf(preemptedProgram, marker: "for i in 0 upto rounds")
+	let last = lineOf(preemptedProgram, marker: "end 'rounds'")
+	let expect = startsLineThen(["\{\"event\":\"backtrace\",\"green\":3,\"frames\":[", "\"function\":\"rt.asyncPreempt\""], choices: framePlaces("export::Spinner.spin", file: preemptedFile, first: first, last: last))
+	for line in 1 upto 40 'lines'
+		let inside = line >= first and line <= last
+		if expect.matchesLine(preemptedBacktrace(line)) != inside then panic("line {line} of a loop from {first} to {last}: matched is {not inside}")
+	end 'lines'
+	let other = startsLineThen(["\{\"event\":\"backtrace\",\"green\":3,\"frames\":[", "\"function\":\"rt.preempt\""], choices: framePlaces("export::Spinner.spin", file: preemptedFile, first: first, last: last))
+	if other.matchesLine(preemptedBacktrace(first)) then panic("a frame is matched without the function that the parts name before it")
+end 'a frame of a loop is matched at every line of the loop and at no other'

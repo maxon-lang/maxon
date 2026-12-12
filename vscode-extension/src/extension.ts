@@ -22,6 +22,7 @@ import {
 } from './compilerLocator';
 import { claudePluginFlag, ClaudePluginChoice, ClaudePluginName, firstRunnable, InstallMessages, installMessages, installRoot, installRootUnavailable, installedCompilerPath, parsePrintedRoot, printRootFlag } from './installerOptions';
 import { MaxonLanguageClient } from './languageClient';
+import { contributedLanguage, documentSelector, watchedFilesGlob } from './languageManifest';
 import { log, initLogger } from './logger';
 import { RestartCoordinator } from './restartCoordinator';
 import { CompilerExplorerViewProvider } from './compilerExplorerPanel';
@@ -853,16 +854,11 @@ export async function activate(ctx: vscode.ExtensionContext) {
 
 	log(`Maxon compiler path: ${compilerExecutable}`);
 
+	const language = contributedLanguage(ctx.extension.packageJSON);
 	const clientOptions: LanguageClientOptions = {
-		documentSelector: [
-			{ scheme: 'file', language: 'maxon', pattern: '**/*.maxon' },
-			{ scheme: 'file', language: 'maxon', pattern: '**/*.maxproj' },
-			{ scheme: 'file', language: 'maxon', pattern: '**/*.maxtasks' },
-			{ scheme: 'file', language: 'maxon', pattern: '**/*.maxtest' },
-			{ scheme: 'file', language: 'maxon', pattern: '**/*.test' }
-		],
+		documentSelector: documentSelector(language),
 		synchronize: {
-			fileEvents: vscode.workspace.createFileSystemWatcher('**/*.{maxon,maxproj,maxtasks,maxtest,test}'),
+			fileEvents: vscode.workspace.createFileSystemWatcher(watchedFilesGlob(language)),
 			configurationSection: 'maxon'
 		},
 		initializationOptions: () => trustInitializationOptions(vscode.workspace.isTrusted),

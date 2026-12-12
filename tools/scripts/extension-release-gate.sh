@@ -9,8 +9,10 @@
 #
 #   skip      nothing under vscode-extension/ changed in this range. Publish nothing. NOT a failure:
 #             measured, 0 of the 21 commits since v0.1.0 touch it, so this is the ordinary case.
-#   publish   it changed and the version was bumped.
-#   (exit 1)  it changed and the version was NOT bumped. Named commits, named version.
+#   publish   it changed, its version moved, and the version and the CHANGELOG are ready to ship.
+#   (exit 1)  it changed and cannot ship as it stands: the version did not move or is not
+#             YEAR.MONTH.PATCH, or the CHANGELOG's newest heading is not that version or `## Unreleased`
+#             remains. Every reason is named at once, each with its fix.
 #
 # ⚠ THE EXTENSION'S VERSION IS ITS OWN, NOT THE COMPILER'S. Lockstep would republish a byte-identical
 # extension under a new number at every compiler release and make its version history meaningless.
@@ -19,75 +21,122 @@
 # a leading zero, which the Marketplace refuses.
 #
 # Usage:
-#   tools/scripts/extension-release-gate.sh            decide against the newest release before HEAD
-#   tools/scripts/extension-release-gate.sh <tag>      decide against a given tag
+#   tools/scripts/extension-release-gate.sh [--at=<rev>] [<tag>]
+#
+#   --at=<rev>   decide for the release at <rev> (default HEAD). The manifest and the CHANGELOG are read
+#                as committed there, so an uncommitted edit counts for nothing.
+#   <tag>        the release to compare against (default the newest release tag <rev> does not contain)
 
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$repo_root"
+# The library is resolved against the repository root, which shellcheck has no way to know.
+# shellcheck disable=SC1091
+. tools/scripts/lib/release-checks.sh
 
-ExtensionPath="vscode-extension"
-ExtensionManifest="$ExtensionPath/package.json"
 ReleaseTagGlob='v[0-9]*'
+UnreleasedHeading="Unreleased"
+# YEAR.MONTH.PATCH with no leading zero in any part, and a month that exists.
+CalendarVersionPattern='^[1-9][0-9]{3}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)$'
 
-# ⛔ THE EXTENSION IS NOT PUBLISHED UNTIL IT STARTS `maxon lsp`: it still starts `lsp-server`, which the
-# compiler does not have, and vscode-extension.yml is off until the extension is updated for it. Every
-# release until then is a `skip`, so neither `release.yml`'s guard nor the preflight asks for a version
-# bump nothing publishes. The release that turns the workflow back on removes this, and the bump it then
-# demands is real.
-ExtensionPublishingOff=1
-if [ "$ExtensionPublishingOff" -eq 1 ]; then
-	echo "extension-release-gate: the extension is not published until it starts \`maxon lsp\`" >&2
-	echo "skip"
-	exit 0
-fi
+at="HEAD"
+previous=""
 
-previous="${1:-}"
+for arg in "$@"; do
+	case "$arg" in
+		--at=*) at="${arg#--at=}" ;;
+		-*)     echo "extension-release-gate: unknown argument '$arg'" >&2; exit 2 ;;
+		*)      previous="$arg" ;;
+	esac
+done
+
 if [ -z "$previous" ]; then
-	# ⛔ `--no-contains HEAD`, because the publish workflow runs AT the release's own tag: the newest tag
+	# ⛔ `--no-contains`, because the publish workflow runs AT the release's own tag: the newest tag
 	# there is the release being published, the range is empty, and the answer is a green `skip` for an
-	# extension that must ship. Excluding tags on or after HEAD gives the previous release from the tag
+	# extension that must ship. Excluding tags on or after <rev> gives the previous release from the tag
 	# and from an untagged commit alike.
-	previous="$(git tag --list "$ReleaseTagGlob" --no-contains HEAD --sort=-v:refname | head -n1)"
+	previous="$(git tag --list "$ReleaseTagGlob" --no-contains "$at" --sort=-v:refname | head -n1)"
 fi
 
-# ⚠ NO PRIOR RELEASE MEANS EVERYTHING IS NEW, so there is nothing to compare a bump against and the
-# first release publishes whatever the manifest says.
+if [ -n "$previous" ]; then
+	# ⛔ THE EXTENSION'S OWN CHANGELOG IS EXCLUDED: editing it is not a change to the
+	# extension, and counting it would demand a version bump for a file the marketplace renders rather
+	# than runs.
+	changed="$(git log --format='%h %s' "$previous..$at" -- "$ExtensionDir" ':(exclude)'"$ExtensionChangelog")"
+
+	if [ -z "$changed" ]; then
+		echo "extension-release-gate: nothing under $ExtensionDir/ changed since $previous" >&2
+		echo "skip"
+		exit 0
+	fi
+fi
+
+now="$(extension_manifest_field "$at" version)"
+
+[ -n "$now" ] || { echo "extension-release-gate: $ExtensionManifest at $at declares no version" >&2; exit 1; }
+
+refusals=0
+
+refuse() {
+	refusals=$((refusals + 1))
+	echo "extension-release-gate: $1" >&2
+	shift
+	for line in "$@"; do
+		echo "  $line" >&2
+	done
+}
+
+# ⚠ NO PRIOR RELEASE MEANS EVERYTHING IS NEW, so there is no version to compare a bump against; the
+# version and the CHANGELOG are still refused below like any other.
 if [ -z "$previous" ]; then
-	echo "extension-release-gate: no prior release tag; the first release publishes the extension as-is" >&2
-	echo "publish"
-	exit 0
+	echo "extension-release-gate: no prior release tag; the first release publishes the extension" >&2
+else
+	was="$(extension_manifest_field "$previous" version 2>/dev/null || true)"
+
+	if [ "$was" = "$now" ]; then
+		refuse "the extension changed since $previous but its version is still $now." \
+			"vsce refuses to republish an existing version, so this release would publish the compiler and" \
+			"then fail to publish the extension. Set \"version\" in $ExtensionManifest to this month's" \
+			"YEAR.MONTH.0, or bump PATCH if the extension already shipped this month." \
+			"" \
+			"Commits touching $ExtensionDir/:"
+		printf '%s\n' "$changed" | sed 's/^/    /' >&2
+	fi
 fi
 
-# ⛔ THE EXTENSION'S OWN CHANGELOG IS EXCLUDED: editing it is not a change to the
-# extension, and counting it would demand a version bump for a file the marketplace renders rather
-# than runs.
-changed="$(git log --format='%h %s' "$previous..HEAD" -- "$ExtensionPath" ':(exclude)'"$ExtensionPath/CHANGELOG.md")"
-
-if [ -z "$changed" ]; then
-	echo "extension-release-gate: nothing under $ExtensionPath/ changed since $previous" >&2
-	echo "skip"
-	exit 0
+if ! printf '%s' "$now" | grep -E "$CalendarVersionPattern" >/dev/null; then
+	refuse "the extension's version $now is not YEAR.MONTH.PATCH." \
+		"Set \"version\" in $ExtensionManifest to the year and month the release ships and its PATCH, with" \
+		"no leading zero in any part (2026.12.0, not 2026.12.00 or 2026.012.0)."
 fi
 
-manifest_version() { git show "$1:$ExtensionManifest" 2>/dev/null | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1; }
+# ⛔ THE CHANGELOG IS THE MARKETPLACE'S CHANGELOG TAB, PUBLISHED INSIDE THE `.vsix`. A version whose
+# entry is still headed `## Unreleased`, or has no heading at all, ships a page that describes nothing
+# under the number users see, and a published version cannot be corrected.
+if ! changelog="$(git show "$at:$ExtensionChangelog" 2>/dev/null | tr -d '\r')"; then
+	refuse "$ExtensionChangelog at $at does not exist." \
+		"Write it, with a \`## $now\` heading over what this version changes."
+else
+	newest="$(printf '%s\n' "$changelog" | sed -n 's/^## //p' | head -n1)"
 
-was="$(manifest_version "$previous")"
-now="$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ExtensionManifest" | head -n1)"
+	if [ "$newest" = "$UnreleasedHeading" ]; then
+		refuse "the newest heading of $ExtensionChangelog is \`## $UnreleasedHeading\`, not \`## $now\`." \
+			"Rename \`## $UnreleasedHeading\` to \`## $now\`."
+	elif [ "$newest" != "$now" ]; then
+		refuse "the newest heading of $ExtensionChangelog is \`## ${newest:-(none)}\`, not \`## $now\`." \
+			"Add \`## $now\` above it, over what this version changes."
+	elif printf '%s\n' "$changelog" | grep -Fx "## $UnreleasedHeading" >/dev/null; then
+		refuse "$ExtensionChangelog still has a \`## $UnreleasedHeading\` heading below \`## $now\`." \
+			"Move its entries under \`## $now\` and delete the heading."
+	fi
+fi
 
-[ -n "$now" ] || { echo "extension-release-gate: $ExtensionManifest declares no version" >&2; exit 1; }
-
-if [ "$was" = "$now" ]; then
-	echo "extension-release-gate: the extension changed since $previous but its version is still $now." >&2
-	echo "  vsce refuses to republish an existing version, so this release would publish the compiler and" >&2
-	echo "  then fail to publish the extension. Set \"version\" in $ExtensionManifest to this month's" >&2
-	echo "  YEAR.MONTH.0, or bump PATCH if the extension already shipped this month." >&2
-	echo "" >&2
-	echo "  Commits touching $ExtensionPath/:" >&2
-	printf '%s\n' "$changed" | sed 's/^/    /' >&2
+if [ "$refusals" -gt 0 ]; then
 	exit 1
 fi
 
-echo "extension-release-gate: $ExtensionPath/ changed since $previous and the version went $was -> $now" >&2
+if [ -n "$previous" ]; then
+	echo "extension-release-gate: $ExtensionDir/ changed since $previous and the version went $was -> $now" >&2
+fi
 echo "publish"

@@ -4,8 +4,8 @@
 # commits and publishes nothing.
 #
 # ⭐⭐ **THESE QUESTIONS ARE ALL ASKED AGAIN AT THE TAG, WHERE ANSWERING ONE COSTS A RETRY.**
-# `release.yml`'s guard refuses a tag with no release notes entry or a changed extension whose version did
-# not move, and `website.yml` fails its build on a page that has drifted from `docs/` — by which point
+# `release.yml`'s guard refuses a tag with no release notes entry or a changed extension that cannot be
+# published as it stands, and `website.yml` fails its build on a page that has drifted from `docs/` — by which point
 # the tag is pushed and four runners are building, and the fix means deleting the tag and cutting the
 # release again. Every one of them is a one-line edit while it is still asked here.
 #
@@ -83,11 +83,12 @@ else
 fi
 
 # The gate answers `skip` or `publish` on stdout and explains itself on stderr; exit 1 is a changed
-# extension whose version did not move, which `vsce` refuses at the very last step of a release.
+# extension that cannot ship as it stands — a version that did not move, which `vsce` refuses at the very
+# last step of a release, or a version or CHANGELOG not ready for one — each reason with its fix.
 if extension_decision="$(tools/scripts/extension-release-gate.sh 2>"$work/extension.err")"; then
 	check_pass extension-gate "the VS Code extension is a '$extension_decision' for this release"
 else
-	check_fail extension-gate "the extension changed and its version did not move"
+	check_fail extension-gate "the extension changed and cannot be published as it stands"
 	check_detail "$work/extension.err"
 fi
 

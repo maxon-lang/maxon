@@ -12,12 +12,17 @@ over the texts of the open buffers. The debug adapter (`maxon dap-server`) retur
 
 ## Starting the server
 
-An editor starts `maxon lsp` as a language server for `.maxon`, `.maxproj`, `.maxtasks` and `.maxtest` files and speaks to it on
-the process's standard input and output. It needs no option. Claude Code starts it through the `maxon-lsp` plugin of this
-repository's marketplace (`claude-code-plugin/`, which runs `maxon lsp` for Maxon's file types). The VS Code extension in
-this repository starts `maxon lsp` from the compiler its `maxon.serverPath` setting names, else from `PATH`, else from the
-install directory (`~/.maxon/bin`), and a compiler that has no `maxon lsp` is named in one message offering Install; the
-published extension starts `lsp-server` until its next release (#406). Its syntax highlighting does not need the server.
+An editor starts `maxon lsp` as a language server for `.maxon`, `.maxproj`, `.maxtasks` and `.maxtest` files, and for the
+`.test` spec fragments of a checkout of the compiler, and speaks to it on the process's standard input and output. It needs no
+option. Claude Code starts it through the `maxon-lsp` plugin of this repository's marketplace (`claude-code-plugin/`, which
+runs `maxon lsp` for those file types).
+
+The VS Code extension, **Maxon** on the
+[Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=maxon-lang.maxon-lsp-client) and
+[Open VSX](https://open-vsx.org/extension/maxon-lang/maxon-lsp-client), starts `maxon lsp` from the compiler its
+`maxon.serverPath` setting names, else from `PATH`, else from the install directory (`~/.maxon/bin`), and a compiler that has
+no `maxon lsp` is named in one message offering Install. It hands the server every document whose language is Maxon, an
+unsaved buffer included, which the server checks as a program of its own. Its syntax highlighting does not need the server.
 
 Any other editor needs `maxon` on its `PATH`. When the server is started for a checkout of the compiler (a workspace folder
 that holds `stdlib/`, `runtime/` and `maxon-bin/`) by any compiler but that checkout's own build, it passes the session to

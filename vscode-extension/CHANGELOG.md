@@ -2,6 +2,41 @@
 
 Versions are `YEAR.MONTH.PATCH`, the month a release shipped, and are independent of the compiler's.
 
+## Unreleased
+
+### Added
+
+- Restricted Mode: in an untrusted workspace the language server reads each project as its directory and
+  runs no `.maxproj`, the Test Explorer lists and runs no test, and a `maxon.serverPath` set in the
+  workspace is ignored. Trusting the workspace tells the running server, which reads each project again.
+- **Install** names the directory it installs the compiler into, before, during and after the install,
+  and, when `claude` is on `PATH`, asks whether to install Claude Code's `maxon-lsp` plugin too.
+- The capability word `frozen` and block labels have colours of their own, from the language server's
+  semantic tokens.
+
+### Changed
+
+- The extension starts the compiler's own language server, `maxon lsp`, from the compiler
+  `maxon.serverPath` names, else `maxon` on `PATH`, else the install directory. In a Maxon checkout
+  that compiler passes the session to the checkout's own build, and the extension asks the server which
+  compiler answers the session (`maxon/compiler`) and runs tests with that one.
+- A compiler without `maxon lsp`, which ends before it answers the editor, is named in one message
+  offering **Install**, and the server stays stopped; no other compiler is started in its place.
+- The Test Explorer and the **Maxon Spec Suite** list and run tests through the compiler:
+  `maxon test --list --json` and `maxon test --json`, and `maxon spec-test --list --json` and
+  `--save-results`. The extension reads no test declaration itself.
+- The syntax highlighting is generated from the compiler's grammar, so it follows the current syntax.
+- Every Maxon document is served by the language server, an unsaved one included, which is checked as a
+  program of its own.
+- The **Maxon Language Server** output channel is a log channel.
+
+### Removed
+
+- Debugging, the launch configurations, breakpoints and **Debug Test**, until the compiler's debug
+  adapter returns.
+- The `maxon.formatting.insertSpaces` and `maxon.formatting.tabSize` settings: formatting is
+  `maxon fmt`'s layout, which reads no editor option.
+
 ## 2026.10.1
 
 ### Changed

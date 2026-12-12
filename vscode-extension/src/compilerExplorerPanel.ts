@@ -2,13 +2,13 @@ import * as vscode from 'vscode';
 import { LanguageClient } from 'vscode-languageclient/node';
 import { log } from './logger';
 
-interface IRError {
+export interface IRError {
 	message: string;
 	line: number;
 	column: number;
 }
 
-interface GenerateIRResponse {
+export interface GenerateIRResponse {
 	ir: string;
 	errors: IRError[];
 }

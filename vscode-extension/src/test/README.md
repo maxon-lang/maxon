@@ -13,6 +13,10 @@ This directory contains tests for the Maxon VS Code extension.
 - `suite/index.ts` - Mocha test suite configuration and test file discovery
 - `suite/fixtures.ts` - the extension id (derived from `package.json`), and staging for the fixture
   projects the end-to-end tests drive the server against
+- `suite/compiler-explorer.test.ts` - `maxon.generateIR` against the compiler: a program that compiles
+  answered with its Target IR, and one that does not with no IR and its error at its 1-based line and column
+- `suite/contributions.test.ts` - every command the manifest contributes is registered, and every token
+  type of the server's legend is one VS Code colours or one the manifest contributes with a scope
 - `suite/definition.test.ts` - go to definition, end to end, judged on the answer's URI
 - `suite/lsp-integration.test.ts` - the rest of the language features, each one a real request, and
   `maxon/compiler` through the extension's one wrapper of it
@@ -23,7 +27,9 @@ This directory contains tests for the Maxon VS Code extension.
   from that root (a project with a nested project directory, two roots, a refused root, and a failure
   shown at its `failedAt`), and a spec file of the checkout listed with its `feature` by
   `spec-test --list --json`, run through its filter and read from its `--save-results` file
-- `unit/` - Tests of modules that do not import `vscode`, run under plain mocha by `npm run test:unit`
+- `unit/` - Tests of modules that do not import `vscode`, run under plain mocha by `npm run test:unit`;
+  `languageManifest.test.ts` holds the activation events, the file watcher and the Claude Code plugin's
+  `.lsp.json` to the manifest's list of file extensions
 
 ## Running Tests
 
@@ -75,6 +81,8 @@ what keeps it from climbing to the checkout root and indexing the whole tree.
 4. **Grammar** - the TextMate grammar's structure, and its snapshots (`npm run test:grammar`)
 5. **A compiler without a language server** - the one message naming it, a stopped server, and the
    server running again once `maxon.serverPath` names a compiler that has one
+6. **The manifest's contributions** - its commands registered, its token types coloured
+7. **Compiler Explorer** - `maxon.generateIR` answered by the compiler
 
 ## Prerequisites
 

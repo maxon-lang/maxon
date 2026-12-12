@@ -17,7 +17,7 @@ facts that have bitten"), places the binary alone at `.bootstrap/maxon` with `<s
 and refuses a non-host target without `--output=PATH`. `tools/gate.ps1` and `tools/gate.sh` call
 `tools/scripts/fetch-seed.sh --if-stale` unconditionally so absent or stale seeds are replaced; build-only scripts
 (`tools/scripts/build-from-seed.sh`, `tools/scripts/cross-target-gate.sh`) refuse a missing, unrecorded or mismatched
-seed naming the pinned tag and target, the recorded one or `none`, and `tools/scripts/fetch-seed.sh`. CI, `release.yml` and the VS Code extension workflow all
+seed naming the pinned tag and target, the recorded one or `none`, and `tools/scripts/fetch-seed.sh`. CI and `release.yml`
 start there. No compiler binary is committed.
 
 The compiler is built to `maxon-bin/.maxon/maxon` (`maxon.exe` on Windows): `.\tools\gate.ps1 build` (`./tools/gate.sh build`) has
@@ -179,7 +179,7 @@ empty cell, and a cell that holds several values is a comma list. Readers find a
 | `channels` | where a release ships it: `release`, `homebrew`, `install-sh`, `install-ps1`, `docker` |
 | `docker` | its Docker platform architecture |
 | `shell` | the login shell `install-script.yml` runs `install.sh` under |
-| `roles` | the single-lane CI work it hosts. `ci.yml` reads one, `vscode-suite`: the steps after the gate of `linux-x64`, `macos-arm64` and `windows-x64` ask `matrix.sh list target native roles=vscode-suite` whether the lane they run on has it, and the lane that does runs the VS Code extension suite (on Node 22, `npm test` in `vscode-extension/`, under `xvfb-run` on Linux) with `MAXON_E2E_COMPILER` set to the compiler its gate built. `cpu-probe`, `codecs`, `targets-gate` and `cross-suite` are read by no workflow or script |
+| `roles` | the single-lane CI work it hosts. `ci.yml` reads one, `vscode-suite`: the steps after the gate of `linux-x64`, `macos-arm64` and `windows-x64` ask `matrix.sh list target native roles=vscode-suite` whether the lane they run on has it, and the lane that does runs the VS Code extension suite (on the Node version `vscode-extension/.node-version` names, `npm test` in `vscode-extension/`, under `xvfb-run` on Linux, where `npm run package` then builds the `.vsix` as the publish does) with `MAXON_E2E_COMPILER` set to the compiler its gate built. `cpu-probe`, `codecs`, `targets-gate` and `cross-suite` are read by no workflow or script |
 | `suite-shards` | how many shards a matrix built with `--count shard=suite-shards` gives that lane's spec suite. No workflow builds one: `ci.yml` splits the gate by its parts |
 
 Workflows build their matrices with `tools/scripts/targets/matrix.sh`, which selects rows by `native`, `cross`
@@ -242,12 +242,15 @@ first: it is that release's exact list of builds, so a machine it does not name 
 same with the platform it is built for.
 
 The swap replaces `bin/`, `stdlib/`, `runtime/`, `examples/` and `docs/` (a release that ships no `docs/`
-leaves none), and anything else in the install directory stays as it is. Claude Code's `maxon-lsp`
-plugin runs `maxon lsp`, which only a release that carries that command can serve, and the scripts install the
-newest release, so neither script offers the plugin: each says, when asked for it, that the plugin returns in a later
-release. Both accept `--claude-plugin` / `-ClaudePlugin` and `--no-claude-plugin` / `-NoClaudePlugin`, so
-command lines written for earlier releases (and the VS Code extension's) still run. The release that carries `maxon lsp`
-changes the scripts to offer the plugin, and the two assertions of `install-script.yml` that pin the message with them.
+leaves none), and anything else in the install directory stays as it is. When `claude` is on `PATH`, each script
+offers Claude Code's `maxon-lsp` plugin (`claude plugin install maxon-lsp --marketplace maxon-lang/maxon`, the
+plugin and marketplace names of `.claude-plugin/marketplace.json`): `--claude-plugin` / `-ClaudePlugin` installs it
+without asking, `--no-claude-plugin` / `-NoClaudePlugin` neither offers nor mentions it, giving both is an error, a
+terminal is asked `[Y/n]`, and without one the script prints the install command. A plugin that is already installed
+is not offered, and a missing `claude` is a warning only under `--claude-plugin`. The plugin starts `maxon lsp`, and
+the scripts never ask the compiler they installed, so a plugin installed beside an older pinned release (`--version`
+before the one that carries `maxon lsp`) finds no server. `install-script.yml`
+asserts all of it against a fake `claude` that records its arguments, in both scripts.
 
 `install-script.yml` runs both on every platform against the latest release. `release.yml` starts it
 once a release is published, and a push that touches either script runs it too.
@@ -269,7 +272,7 @@ rebuilds.
 |---|---|
 | **Homebrew** | `tools/installer/homebrew/generate.sh` → `dist/homebrew/maxon.rb`, for the targets whose `channels` cell in `tools/scripts/targets/targets.tsv` holds `homebrew`. `homebrew.yml` installs and `brew test`s it on each of them before committing it to `maxon-lang/homebrew-tap` as `Formula/maxon.rb`. ⛔ Installs as `maxon-lang/tap/maxon` and cannot be shortened: bare `maxon` is Maxon Computer's **cask**. |
 | **Docker** | `tools/installer/docker/Dockerfile`, built by `docker.yml` from the release's own archives into `ghcr.io/maxon-lang/maxon` — `debian` (the default) and `distroless` variants, for each target whose `channels` cell holds `docker`, on the platform its `docker` column names, each built on its own runner and tested before anything is pushed. Tags `X.Y.Z` and `X.Y` (plus `X` from 1.0), with `-distroless` for the second variant; `latest` and `distroless` move only when the version is the newest release. ⚠ GHCR creates the package private: make it public once, in the organisation's package settings. |
-| **VS Code** | `vscode-extension/`, published to the Marketplace and Open VSX from the same `.vsix`. Its version is a calendar version, `YEAR.MONTH.PATCH` (`2026.9.0`), independent of the compiler's so the two are never confused: a release takes the month it ships in, a second that month bumps PATCH, no leading zeros. `tools/scripts/extension-release-gate.sh` refuses a changed extension whose version did not move. |
+| **VS Code** | `vscode-extension/`, published to the Marketplace and Open VSX from the same `.vsix`. Its version is a calendar version, `YEAR.MONTH.PATCH` (`2026.9.0`), independent of the compiler's so the two are never confused: a release takes the month it ships in, a second that month bumps PATCH, no leading zeros. `tools/scripts/extension-release-gate.sh` decides whether a release publishes it (see **The VS Code extension's version** below). |
 
 ---
 
@@ -357,24 +360,57 @@ wrote it.
 ⚠ **The VS Code extension keeps its own `vscode-extension/CHANGELOG.md`**, also hand-written, on its
 own version line. The marketplace renders it as a tab.
 
+### The VS Code extension's version
+
+A change to the extension adds its lines under the CHANGELOG's `## Unreleased` heading and leaves
+`package.json`'s `"version"` alone. The release that ships it sets the version, `YEAR.MONTH.PATCH` for the
+month it ships, and renames `## Unreleased` to that version (step 2 below). So no feature commit bumps the
+version, and no version is published without its CHANGELOG entry.
+
+`tools/scripts/extension-release-gate.sh` decides, for the release at `HEAD` (`--at=<rev>` for another) against
+the newest release tag that revision does not contain, reading the manifest and the CHANGELOG as committed:
+
+- `skip` — nothing under `vscode-extension/` but its CHANGELOG changed. The ordinary case; nothing is published.
+- `publish` — it changed, the version moved, the version is `YEAR.MONTH.PATCH` with no leading zero in any
+  part, the CHANGELOG's newest `## ` heading is that version, and no `## Unreleased` heading remains.
+- exit 1 — it changed and any of those does not hold. Every reason is named at once, with its fix.
+
+`release-preflight.sh` asks it before the tag, `release.yml`'s `guard` before any runner starts, and
+`vscode-extension.yml` decides with it whether to publish. ⚠ It compares against the previous release tag only,
+so it cannot see a version a failed attempt already published (4b).
+
 ---
 
-## Repository secrets
+## Secrets and variables
 
 A workflow with nothing to do **skips with a warning** rather than failing. A red mark on every
 release until someone adds a secret teaches people to ignore red marks.
 
-| Secret | Used by | Without it |
-|---|---|---|
-| `TAP_TOKEN` | `homebrew.yml` | The formula is generated but not pushed; commit `dist/homebrew/maxon.rb` to the tap by hand. |
-| `VSCE_PAT` | `vscode-extension.yml` | ⛔ **A hard failure when the release must publish the extension.** |
-| `OVSX_PAT` | `vscode-extension.yml` | ⛔ Likewise — VSCodium, Cursor and Windsurf install from Open VSX. |
+| Name | Kind | Used by | Without it |
+|---|---|---|---|
+| `TAP_TOKEN` | repository secret | `homebrew.yml` | The formula is generated but not pushed; commit `dist/homebrew/maxon.rb` to the tap by hand. |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | repository secrets | `website.yml` | The deploy step prints a notice and deploys nothing, and the job still succeeds; the postflight's `website-deployed` fails on it. |
+| `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` | variables of the environment `extension-publish` | `vscode-extension.yml`, its `azure/login` for the Marketplace | ⛔ **A hard failure, naming each one missing, when the release must publish the extension.** |
+| `OVSX_PAT` | secret of the environment `extension-publish` | `vscode-extension.yml`, its Open VSX publish | ⛔ Likewise — VSCodium, Cursor and Windsurf install from Open VSX. |
 
-⛔ **The two extension secrets are the exception, and only in the case that has already been
+⛔ **The extension's credentials are the exception, and only in the case that has already been
 decided.** `tools/scripts/extension-release-gate.sh` answers `skip` when nothing under `vscode-extension/`
 changed, and those steps do not run at all — which is the ordinary case. When it answers `publish`,
-a missing credential is a silent failure of something the gate just asserted: the marketplace would
-stay on an old version of an extension whose install flow points at a release that has moved on.
+a missing credential is a silent failure of something the gate just asserted: a registry would stay on
+an old version of an extension whose install flow points at a release that has moved on. Every one
+missing is named before anything is built.
+
+⭐ **The Marketplace takes no stored token.** `vscode-extension.yml`'s `publish` job runs in the GitHub
+environment `extension-publish`, signs `az` in to Microsoft Entra ID with `azure/login` over the run's OIDC
+token, and publishes with `vsce publish --azure-credential`, which asks `az` for the Marketplace's token. It
+needs, once:
+
+- an Entra app registration whose client and tenant ids are the environment's `AZURE_CLIENT_ID` and
+  `AZURE_TENANT_ID`, with a federated credential for GitHub Actions: issuer
+  `https://token.actions.githubusercontent.com`, subject `repo:maxon-lang/maxon:environment:extension-publish`,
+  audience `api://AzureADTokenExchange`. It needs no Azure subscription (`allow-no-subscriptions`);
+- that app added to the Marketplace publisher `maxon-lang`'s members, with a role that may publish;
+- `OVSX_PAT`, an Open VSX access token of a member of the `maxon-lang` namespace, as the environment's secret.
 
 `GITHUB_TOKEN` covers the release itself and nothing else; it cannot write to another repository,
 which is why the tap needs its own.
@@ -412,6 +448,11 @@ tools/scripts/release-notes.sh --commits-since
 
 Read what landed and write the `## 0.1.1` section by hand — what a user would want to know, not what
 each commit did. See **The release notes** above: rename `## Unreleased` to `## 0.1.1 — YYYY-MM-DD`, whose breaking changes are already in place, and add the other subsections. Then run `node website/scripts/sync-docs.mjs` and commit what it regenerates with the entry.
+
+When `tools/scripts/extension-release-gate.sh` does not answer `skip`, the extension ships with this release: set
+`vscode-extension/package.json`'s `"version"` to this month's `YEAR.MONTH.0` (PATCH one past the last if a version
+already shipped this month) and rename its CHANGELOG's `## Unreleased` to that version (**The VS Code extension's
+version** above), until the gate answers `publish`.
 
 ### 3. Write the website's release material
 
@@ -495,7 +536,8 @@ release skill's §5b carries the commands; this is why each is shaped as it is.
 - ⛔ **An extension version the failed attempt published is spent.** `vsce` and `ovsx` refuse to republish
   it, but `extension-release-gate.sh` compares only against the previous release tag and still answers
   `publish` — so `guard` passes and the retry fails at its last step, after the compiler is out. Its PATCH
-  is bumped on the branch.
+  is bumped on the branch, under a CHANGELOG heading of its own above the spent one, since the gate refuses a
+  newest heading that is not the manifest's version.
 - **What the failed attempt published is overwritten, not recalled.** `homebrew.yml` commits a new formula
   and `docker.yml` re-pushes `X.Y.Z`, `X.Y` and `latest`, but an archive someone already downloaded no
   longer matches the new `SHA256SUMS`.
@@ -557,9 +599,15 @@ four archives and `SHA256SUMS` are attached, `releases/latest` redirects to this
 both installers resolve), the announcement post and release notes page answer 200, the served
 `install.sh` and `install.ps1` are byte-identical to this tag's copies — `maxon upgrade` fetches
 those at run time, so a stale one breaks upgrading from every shipped compiler — the website run's
-`deploy` job did not skip and its step logged `Deployment complete`, and all five downstream
-workflows ran. A MISSING downstream run is a failure, not an absence: a release created with
+`deploy` job did not skip and its step logged `Deployment complete`, and every downstream workflow
+ran — the list `tools/scripts/lib/release-checks.sh` holds, which `release.yml`'s `publish` job also reads
+to start them. A MISSING downstream run is a failure, not an absence: a release created with
 `GITHUB_TOKEN` fires no `release: published`, so `publish` has to start them itself.
+
+When the extension gate at the tag (`extension-release-gate.sh --at=vX.Y.Z`) answers `publish`, it also asks the
+Marketplace's gallery API and Open VSX's REST API which version of `maxon-lang.maxon-lsp-client` each serves, and
+fails on one that does not serve the tag's manifest version; otherwise it names the gate's answer as the skip. It
+needs `jq`.
 
 Then, by hand, the things no script can judge:
 

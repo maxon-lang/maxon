@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import * as vscode from 'vscode';
 import * as myExtension from '../../extension';
+import { contributedLanguage, documentSelector } from '../../languageManifest';
 import { initLogger } from '../../logger';
 import { registerAll } from '../../registration';
 import { activateMaxonExtension, maxonExtension, openFixture, stageProject } from './fixtures';
@@ -82,16 +83,18 @@ suite('Language Client Test Suite', () => {
 		assert.strictEqual(doc.languageId, 'maxon', 'Document should be identified as Maxon language');
 	});
 
-	test('Language client should support file scheme', async () => {
+	test('the language client selects a Maxon file on disk and an unsaved Maxon buffer', async () => {
 		const dir = stageProject('extension-file-scheme', {
 			'main.maxon': "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
 		});
+		const selector = documentSelector(contributedLanguage(maxonExtension().packageJSON));
 
-		// The selector the extension hands the language client, asked of a real file on disk.
-		const doc = await openFixture(dir, 'main.maxon');
-		const matched = vscode.languages.match({ scheme: 'file', language: 'maxon', pattern: '**/*.maxon' }, doc);
+		const onDisk = await openFixture(dir, 'main.maxon');
+		assert.ok(vscode.languages.match(selector, onDisk) > 0, 'a .maxon file on disk does not match the language client selector');
 
-		assert.ok(matched > 0, 'a .maxon file on disk should match the language client selector');
+		const unsaved = await vscode.workspace.openTextDocument({ language: 'maxon', content: "function main() returns ExitCode\n\treturn 0\nend 'main'\n" });
+		assert.strictEqual(unsaved.uri.scheme, 'untitled');
+		assert.ok(vscode.languages.match(selector, unsaved) > 0, 'an unsaved Maxon buffer does not match the language client selector');
 	});
 });
 
