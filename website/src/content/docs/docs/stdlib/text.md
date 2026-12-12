@@ -117,6 +117,9 @@ Output: `olléh`.
 | `replace(old String, with String)` | `String` | Every occurrence replaced. An empty `old` returns a copy. |
 | `replaceFirst(old String, with String)` | `String` | The first occurrence replaced. |
 | `splitOn(chars CharacterSet = CharacterSet.whitespacesAndNewlines)` | `StringArray` | The pieces between runs of the clusters `chars` holds, none empty. |
+| `cutPrefix(prefix String)` | `borrowed String` | The string after `prefix`, as Go's `strings.CutPrefix` cuts it, a view of the receiver. Throws `StringError.notFound` where the string does not start with `prefix`; Go's `TrimPrefix` is `try text.cutPrefix(prefix) otherwise text`. |
+| `cutSuffix(suffix String)` | `borrowed String` | The string before `suffix`, as `strings.CutSuffix` cuts it. Throws `StringError.notFound` where the string does not end with `suffix`. |
+| `lines()` | `StringArray` | The lines as Go's `bufio.ScanLines` reads them: cut at each LF, a CR before it dropped, no line after a final LF (an empty string has none), a CR inside a line kept. Each line is a copy. |
 | `repeated(count Count)` | `String` | The string written `count` times. |
 | `countOccurrences(needle String)` | `Count` | How many occurrences of `needle` there are that do not overlap. |
 | `toLower()` | `String` | ASCII `A`–`Z` lowered; other characters are unchanged. |

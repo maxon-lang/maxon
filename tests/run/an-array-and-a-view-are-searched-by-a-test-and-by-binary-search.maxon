@@ -1,0 +1,132 @@
+// An array and a view of one search by a test as Go's slices.IndexFunc and ContainsFunc do (findFirstWhere throws notFound
+// where Go answers -1) and by order as slices.BinarySearch and BinarySearchFunc do: the first index whose element is not
+// below the target, and whether that element is it; a view's index is in the view. Each case's answer is Go's.
+//> search 0 0 false
+//> search 1 0 true
+//> search 4 2 false
+//> search 5 2 true
+//> search 7 3 true
+//> search 8 4 false
+//> search empty 0 false
+//> dups 2 1 true
+//> dups 4 5 false
+//> dups 0 0 false
+//> names fig 1 true
+//> names grape 2 false
+//> names a 0 false
+//> names zed 3 false
+//> view 7 1 true
+//> view 6 1 false
+//> view 1 0 false
+//> view 100 3 false
+//> by 20 1 true
+//> by 30 3 false
+//> by 5 0 false
+//> by 50 4 false
+//> index 20 1 true
+//> index 40 3 true
+//> index 7 not found false
+//> view by 20 0 true
+//> view index 40 2 true
+//> view index 10 99 false
+//> sweep 0 to 40 agrees with a linear count
+
+typealias Score = int(i64.min to i64.max)
+
+typealias Scores = Array with Score
+
+typealias Names = Array with String
+
+type Word
+	let text as String
+	let line as Score
+
+	static function make(text String, line Score) returns Word
+		return Word{text: text.clone(), line: line}
+	end 'make'
+end 'Word'
+
+typealias Words = Array with Word
+
+function searchCase(label String, sorted Scores, target Score)
+	let (at, found) = sorted.binarySearch(target)
+	print("{label} {target} {at} {found}\n")
+end 'searchCase'
+
+function viewCase(label String, sorted ArrayView with Score, target Score)
+	let (at, found) = sorted.binarySearch(target)
+	print("{label} {target} {at} {found}\n")
+end 'viewCase'
+
+function byCase(words Words, line Score)
+	let (at, found) = words.binarySearchBy(function(w Word) gives w.line.compare(line))
+	print("by {line} {at} {found}\n")
+end 'byCase'
+
+function indexCase(words Words, line Score)
+	let at = try "{words.findFirstWhere(function(w Word) gives w.line == line)}" otherwise "not found"
+	print("index {line} {at} {words.containsWhere(function(w Word) gives w.line == line)}\n")
+end 'indexCase'
+
+// sweep checks every size of a sorted array of the even numbers and every target around them against a count of the elements
+// below the target, which is where the search answers.
+function sweep() returns bool
+	for size in 0 to 40 'sizes'
+		var evens = Scores.create(0)
+		for i in 0 upto size 'fill'
+			evens.push(i * 2)
+		end 'fill'
+		for target in 0 to 81 'targets'
+			var below = 0 as Count
+			for x in evens 'count'
+				if x < target then below = try below + 1 otherwise panic("a count of at most 40")
+			end 'count'
+			let (at, found) = evens.binarySearch(target)
+			let there = evens.contains(target)
+			if at != below or found != there then return false
+		end 'targets'
+	end 'sizes'
+	return true
+end 'sweep'
+
+function main() returns ExitCode
+	let nums = [1, 3, 5, 7] as Scores
+	for target in [0, 1, 4, 5, 7, 8] 'targets'
+		searchCase("search", sorted: nums, target: target)
+	end 'targets'
+	let empty = Scores.create(0)
+	let (emptyAt, emptyFound) = empty.binarySearch(3)
+	print("search empty {emptyAt} {emptyFound}\n")
+	let dups = [1, 2, 2, 2, 3] as Scores
+	for target in [2, 4, 0] 'dups'
+		searchCase("dups", sorted: dups, target: target)
+	end 'dups'
+	let names = ["apple", "fig", "pear"] as Names
+	for target in ["fig", "grape", "a", "zed"] 'names'
+		let (at, found) = names.binarySearch(target)
+		print("names {target} {at} {found}\n")
+	end 'names'
+	let wide = [1, 3, 5, 7, 9, 11] as Scores
+	let middle = try wide.slice(2, endIndex: 5) otherwise panic("a run of the array")
+	for target in [7, 6, 1, 100] 'middle'
+		viewCase("view", sorted: middle, target: target)
+	end 'middle'
+	var words = Words.create(0)
+	words.push(Word.make("a", line: 10))
+	words.push(Word.make("b", line: 20))
+	words.push(Word.make("c", line: 20))
+	words.push(Word.make("d", line: 40))
+	for line in [20, 30, 5, 50] 'by'
+		byCase(words, line: line)
+	end 'by'
+	for line in [20, 40, 7] 'index'
+		indexCase(words, line: line)
+	end 'index'
+	let tail = words.slice(1, endIndex: 4)
+	let (viewAt, viewFound) = tail.binarySearchBy(function(w Word) gives w.line.compare(20))
+	print("view by 20 {viewAt} {viewFound}\n")
+	print("view index 40 {try tail.findFirstWhere(function(w Word) gives w.line == 40) otherwise 99} {tail.containsWhere(function(w Word) gives w.line == 40)}\n")
+	print("view index 10 {try tail.findFirstWhere(function(w Word) gives w.line == 10) otherwise 99} {tail.containsWhere(function(w Word) gives w.line == 10)}\n")
+	print("sweep 0 to 40 agrees with a linear count\n" if sweep() else "sweep disagrees with a linear count\n")
+	return 0
+end 'main'
