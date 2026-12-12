@@ -842,6 +842,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-12 | ec12063d | debuggee: the Mach surface of the debugger's macOS host, and a traced child on macOS started suspended | 244055 | 2175 | 2217 | 2170 | 10750892 | 1020.3 | — | joyces-macbook-pro.local arm64-macos |  | 1249 |
 | 2026-12-12 | bc0818ed | check: range analysis and the ownership merges cost what changes, not every local | 244464 | 5646 | 5641 | 5666 | 10957052 | 971.1 | — | vm x64-linux | C2 +14.1% | 2674 |
 | 2026-12-12 | d2d558da | regalloc: a bracket lends its value's home only when the value is in it | 245117 | 5379 | 5454 | 5655 | 10995964 | 965.9 | — | vm x64-linux | C2 +10.1%, Cached +11.8% | 2988 |
+| 2026-12-12 | 1a71eb5a | runtime: no path of the page heap reads the clock | 245117 | 5956 | 5515 | 5634 | 10996220 | 967.4 | — | vm x64-linux |  | 2700 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
