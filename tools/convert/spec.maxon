@@ -85,7 +85,7 @@ end 'FileResult'
 // LF; a block's layout follows the conversion of a program.
 function convertSpec(mutates run Run, file String, src String) returns FileResult
 	var text = src.clone()
-	if text.startsWith(utf8BOM) then text = bytesFrom(text, start: utf8BOM.byteLength())
+	text = (try text.cutPrefix(utf8BOM) otherwise text).clone()
 	text = text.replace("\r\n", with: "\n")
 	let rewritten = rewriteInteropSpec(file, text: text)
 	let lines = rewritten.text.split("\n")
@@ -96,7 +96,7 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 		let line = lines.get(i).clone()
 		if let fence = try openingFence(line) 'fence'
 			let close = closingFence(lines, open: i, fence: fence)
-			let info = bytesFrom(line, start: fence.byteLength())
+			let info = try line.cutPrefix(fence).clone() otherwise panic("convert: a line that starts with its fence")
 			let body = sliceBetween(lines, start: i + 1, stop: close)
 			if inTests and c.open and isSourceBlock(info) 'source'
 				c.convertBlock(run, body: body, firstLine: i + 2)
@@ -190,7 +190,8 @@ type SpecConverter
 	end 'of'
 
 	function startTest(mutates self, marker String)
-		let name = withoutSuffix(bytesFrom(marker, start: specTestMarker.byteLength()).trim(), suffix: specCommentClose).trim().clone()
+		let title = (try marker.cutPrefix(specTestMarker) otherwise panic("convert: a test marker that starts with its prefix")).trim()
+		let name = (try title.cutSuffix(specCommentClose) otherwise title).trim().clone()
 		tests.push(SpecTest.make(name, skips: StringArray.create(0)))
 		open = true
 		markerAt = out.count()
@@ -210,7 +211,7 @@ type SpecConverter
 		open = false
 		if not expectsSyntaxError 'rejected'
 			for kind in rejected 'kinds'
-				if not expectsRefusal(expected, message: bytesFrom(kind, start: rejectedKindPrefix.byteLength())) then kinds.push(kind.clone())
+				if not expectsRefusal(expected, message: (try kind.cutPrefix(rejectedKindPrefix) otherwise panic("convert: a rejected kind that starts with its prefix"))) then kinds.push(kind.clone())
 			end 'kinds'
 		end 'rejected'
 		if firstExpectsRegion 'region'
@@ -274,8 +275,7 @@ type SpecConverter
 	// markerHere is a section's marker line with the file it names as this library lays it out: a `// --- stdlib-overlay:`
 	// names a file of maxon's library (overlayTargets), and one with no file here skips the test.
 	function markerHere(mutates self, line String) returns String
-		if not line.startsWith(overlayMarker) then return line.clone()
-		let named = bytesFrom(line, start: overlayMarker.byteLength()).trim().clone()
+		let named = try line.cutPrefix(overlayMarker).trim().clone() otherwise return line.clone()
 		for row in overlayTargets() 'targets'
 			let pair = row.split(" ")
 			let here = try pair.get(1) otherwise panic("convert: an overlay target names no file here")
@@ -315,17 +315,11 @@ type SpecConverter
 		end 'warnings'
 		if not res.formatted and res.warnings.count() == 0 then rejected.push("{rejectedKindPrefix}{res.rejected}")
 		var section = sliceBetween(body, start: 0, stop: first)
-		section.append(withoutSuffix(converted, suffix: "\n").split("\n"))
+		section.append((try converted.cutSuffix("\n") otherwise converted).split("\n"))
 		section.append(sliceBetween(body, start: last, stop: body.count()))
 		return section
 	end 'convertSection'
 end 'SpecConverter'
-
-// withoutSuffix is text without suffix at its end, if it ends with it.
-function withoutSuffix(text String, suffix String) returns String
-	if not text.endsWith(suffix) then return text.clone()
-	return bytesBefore(text, stop: try text.byteLength() - suffix.byteLength() otherwise panic("out of range"))
-end 'withoutSuffix'
 
 // sameLayout is whether the converted lines are the original's, line for line, so that a position of the original names the
 // same text in the converted block. Trailing white space carries no position.
@@ -389,7 +383,7 @@ function caseFences(lines StringArray, from Count) returns Fences
 			continue 'lines'
 		end 'plain'
 		let close = closingFence(lines, open: i, fence: fence)
-		out.push(Fence.make(i, close: close, info: bytesFrom(line, start: fence.byteLength())))
+		out.push(Fence.make(i, close: close, info: try line.cutPrefix(fence).clone() otherwise panic("convert: a line that starts with its fence")))
 		i = try close + 1 otherwise panic("out of range")
 	end 'lines'
 	return out

@@ -18,19 +18,13 @@ let upperF = 70 as Byte
 
 let lowerF = 102 as Byte
 
-// letterDigit is the value of the digit a, the first of the letters that a base past 10 takes as digits.
-let letterDigit = 10 as Count
+export let binaryBase = 2 as Radix
 
-// DigitBase is a base whose digits are 0 to 9 and then letters, as Go's strconv reads them up to hexadecimal.
-export typealias DigitBase = int(2 to 16)
+export let octalBase = 8 as Radix
 
-export let binaryBase = 2 as DigitBase
+export let decimalBase = 10 as Radix
 
-export let octalBase = 8 as DigitBase
-
-export let decimalBase = 10 as DigitBase
-
-export let hexBase = 16 as DigitBase
+export let hexBase = 16 as Radix
 
 // maxWord is the most a word holds, maxSigned the most a signed one does, and signBit the magnitude of the least.
 export let maxWord = 18446744073709551615 as Count
@@ -51,26 +45,15 @@ export function isLower(c Byte) returns bool
 	return c >= lowerA and c <= lowerZ
 end 'isLower'
 
-// digitOf is the value of c as a digit of base, a letter in either case, or none where c is no digit of base.
-export function digitOf(c Byte, base DigitBase) returns Option with Count
-	var value as Count
-	if c >= digitZero and c <= digitNine 'decimal'
-		value = (c - digitZero) as Count
-	end 'decimal' else if c >= lowerA and c <= lowerF 'lower'
-		value = ((c - lowerA) as Count) + letterDigit
-	end 'lower' else if c >= upperA and c <= upperF 'upper'
-		value = ((c - upperA) as Count) + letterDigit
-	end 'upper' else 'none'
-		return Option.none
-	end 'none'
-	if value >= (base as Count) then return Option.none
-	return Option.some(value)
-end 'digitOf'
+// isHexDigit is whether c is of [0-9a-fA-F].
+export function isHexDigit(c Byte) returns bool
+	return isDigit(c) or (c >= lowerA and c <= lowerF) or (c >= upperA and c <= upperF)
+end 'isHexDigit'
 
 // DigitsError is why text is no integer of a base that a word holds.
 export union DigitsError implements Error
 	empty
-	notDigit(base DigitBase)
+	notDigit(base Radix)
 	pastWord
 
 	export function text() returns String
@@ -91,28 +74,15 @@ export union DigitsError implements Error
 	end 'isPastWord'
 end 'DigitsError'
 
-// valueOf is the integer that digits of base spell, every one of which is read before a word's overflow is refused, so a
-// character that is no digit is refused as that wherever it stands.
-export function valueOf(digits String, base DigitBase) returns Count throws DigitsError
-	if digits.byteLength() == 0 then throw DigitsError.empty
-	let radix = base as Count
-	var value = 0 as Count
-	var past = false
-	for i in 0 upto digits.byteLength() 'digits'
-		var d as Count
-		match digitOf(digits.byteAt(i), base: base) 'digit'
-			some(v) then d = v
-			none then throw DigitsError.notDigit(base)
-		end 'digit'
-		if past then continue 'digits'
-		if value > (maxWord - d) / radix 'over'
-			past = true
-			continue 'digits'
-		end 'over'
-		value = try value * radix + d otherwise panic("ascii: an integer past the check of its size")
-	end 'digits'
-	if past then throw DigitsError.pastWord
-	return value
+// valueOf is the integer that digits of base spell. The library reads them, and where it refuses them the refusal is told by
+// what the digits are: none, a character that is no digit wherever it stands, or a word's overflow.
+export function valueOf(digits String, base Radix) returns Count throws DigitsError
+	return try Count.fromDigits(digits, base: base) otherwise (error) 'refused'
+		match error 'why'
+			invalidFormat then throw DigitsError.empty if digits.byteLength() == 0 else DigitsError.notDigit(base)
+			outOfRange then throw DigitsError.pastWord
+		end 'why'
+	end 'refused'
 end 'valueOf'
 
 // signedOf is the signed word of a sign and a magnitude, none where the word does not hold it.

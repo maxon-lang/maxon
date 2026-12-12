@@ -18,9 +18,8 @@ function maxonType(m Model, typ String, pkg String) returns Option with String
 	var isList as bool
 	if refersToRecord(m, typ: typ, isList: isList) then return Option.some(u32Type.clone() if isList else "{pkg}NodeID")
 	let list = typ.startsWith(listPrefix)
-	let elem = typ.sliceBytes(listPrefix.byteLength(), endPos: typ.byteLength()).clone() if list else typ.clone()
-	if not elem.startsWith(pointerPrefix) then return Option.none
-	let nodeName = elem.sliceBytes(pointerPrefix.byteLength(), endPos: elem.byteLength())
+	let elem = try typ.cutPrefix(listPrefix) otherwise typ
+	let nodeName = try elem.cutPrefix(pointerPrefix) otherwise return Option.none
 	if not m.nodeByName.contains(nodeName) or m.node(m.nodeNamed(nodeName)).record then return Option.none
 	return Option.some("{pkg}{nodeName}List" if list else "{pkg}{nodeName}")
 end 'maxonType'
@@ -104,7 +103,7 @@ let listSuffix = "List"
 // elementLender is the method of a declaration's struct that lends the element at an index of its list member, of the Maxon
 // type list, and panics naming the list past its end: a list member is read by index through it.
 function elementLender(owner String, member String, list String) returns String
-	let elem = list.sliceBytes(0, endPos: try list.byteLength() - listSuffix.byteLength() otherwise panic("grammar: a list name shorter than its suffix"))
+	let elem = try list.cutSuffix(listSuffix) otherwise panic("grammar: a list name that does not end with its suffix")
 	let lender = "{singularOf(member)}At"
 	var w = "\n\texport function {lender}(at Count) returns borrowed {elem}\n"
 	w = "{w}\t\treturn try {member}.get(at) otherwise panic(\"{owner}.{member}: an index past the end\")\n"
@@ -113,10 +112,9 @@ end 'elementLender'
 
 // singularOf is the name of one element of the list member: the member less its List, or less its plural's es (aliases) or s.
 function singularOf(member String) returns String
-	if member.endsWith(listSuffix) then return member.sliceBytes(0, endPos: try member.byteLength() - listSuffix.byteLength() otherwise panic("grammar: a member shorter than its suffix")).clone()
-	if member.endsWith("iases") then return member.sliceBytes(0, endPos: member.byteLength() - 2).clone()
-	if member.endsWith("s") then return member.sliceBytes(0, endPos: member.byteLength() - 1).clone()
-	return member.clone()
+	if member.endsWith(listSuffix) then return try member.cutSuffix(listSuffix).clone() otherwise panic("grammar: a member that does not end with its suffix")
+	if member.endsWith("iases") then return try member.cutSuffix("es").clone() otherwise panic("grammar: a member that does not end with its plural")
+	return (try member.cutSuffix("s") otherwise member).clone()
 end 'singularOf'
 
 // maxonRecord is the record of the node id, lent by the tree's list where it lies: the generated accessors read and change
