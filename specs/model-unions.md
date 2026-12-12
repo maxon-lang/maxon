@@ -869,7 +869,7 @@ type Tk is noncopyable
 end 'Tk'
 
 function main() returns ExitCode
-	_ = UTArray.create(0)
+	if UTArray.create(0).count() != 0 then panic("unreachable")
 	_ = UT.have(Tk.create(2))
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
@@ -989,7 +989,7 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	_ = UTArray.create(0)
+	if UTArray.create(0).count() != 0 then panic("unreachable")
 	_ = UT.have(Tk.create(2))
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
@@ -1029,7 +1029,7 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	_ = UTArray.create(0)
+	if UTArray.create(0).count() != 0 then panic("unreachable")
 	_ = UT.have(Tk.create(2))
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
@@ -1065,7 +1065,7 @@ type Tk is noncopyable
 end 'Tk'
 
 function main() returns ExitCode
-	_ = UTArray.create(0)
+	if UTArray.create(0).count() != 0 then panic("unreachable")
 	let w = UT.have(Tk.create(2))
 	var u = UT.have(Tk.create(1))
 	match u 'x1'
@@ -1101,7 +1101,7 @@ type Tk is noncopyable
 end 'Tk'
 
 function main() returns ExitCode
-	_ = UTArray.create(0)
+	if UTArray.create(0).count() != 0 then panic("unreachable")
 	_ = UT.have(Tk.create(2))
 	var u = UT.have(Tk.create(1))
 	match u 'x1'
@@ -1137,7 +1137,7 @@ type Tk is noncopyable
 end 'Tk'
 
 function main() returns ExitCode
-	_ = UTArray.create(0)
+	if UTArray.create(0).count() != 0 then panic("unreachable")
 	_ = UT.have(Tk.create(2))
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
@@ -1210,7 +1210,7 @@ type Tk is noncopyable
 end 'Tk'
 
 function main() returns ExitCode
-	_ = UTArray.create(0)
+	if UTArray.create(0).count() != 0 then panic("unreachable")
 	_ = UT.have(Tk.create(2))
 	let u = UT.have(Tk.create(1))
 	match u 'x1'
@@ -1255,8 +1255,8 @@ type Hn
 end 'Hn'
 
 function main() returns ExitCode
-	_ = HnArray.create(0)
-	_ = Hn.create(UT.none, k: 1)
+	if HnArray.create(0).count() != 0 then panic("unreachable")
+	if Hn.create(UT.none, k: 1).k < 0 then panic("unreachable")
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
@@ -1303,8 +1303,8 @@ function eatHn(x Hn)
 end 'eatHn'
 
 function main() returns ExitCode
-	_ = HnArray.create(0)
-	_ = Hn.create(UT.none, k: 1)
+	if HnArray.create(0).count() != 0 then panic("unreachable")
+	if Hn.create(UT.none, k: 1).k < 0 then panic("unreachable")
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
@@ -1349,7 +1349,7 @@ end 'Hn'
 
 function main() returns ExitCode
 	var sink = HnArray.create(0)
-	_ = Hn.create(UT.none, k: 1)
+	if Hn.create(UT.none, k: 1).k < 0 then panic("unreachable")
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
@@ -1397,8 +1397,8 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	_ = HnArray.create(0)
-	_ = Hn.create(UT.none, k: 1)
+	if HnArray.create(0).count() != 0 then panic("unreachable")
+	if Hn.create(UT.none, k: 1).k < 0 then panic("unreachable")
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
@@ -1446,8 +1446,8 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	_ = HnArray.create(0)
-	_ = Hn.create(UT.none, k: 1)
+	if HnArray.create(0).count() != 0 then panic("unreachable")
+	if Hn.create(UT.none, k: 1).k < 0 then panic("unreachable")
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
@@ -1491,7 +1491,7 @@ type Hn
 end 'Hn'
 
 function main() returns ExitCode
-	_ = HnArray.create(0)
+	if HnArray.create(0).count() != 0 then panic("unreachable")
 	let w = Hn.create(UT.none, k: 1)
 	var h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
@@ -1583,8 +1583,8 @@ type Hn
 end 'Hn'
 
 function main() returns ExitCode
-	_ = HnArray.create(0)
-	_ = Hn.create(UT.none, k: 1)
+	if HnArray.create(0).count() != 0 then panic("unreachable")
+	if Hn.create(UT.none, k: 1).k < 0 then panic("unreachable")
 	var h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
@@ -1681,8 +1681,8 @@ type Hn
 end 'Hn'
 
 function main() returns ExitCode
-	_ = HnArray.create(0)
-	_ = Hn.create(UT.none, k: 1)
+	if HnArray.create(0).count() != 0 then panic("unreachable")
+	if Hn.create(UT.none, k: 1).k < 0 then panic("unreachable")
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
@@ -1772,8 +1772,8 @@ type Hn
 end 'Hn'
 
 function main() returns ExitCode
-	_ = HnArray.create(0)
-	_ = Hn.create(UT.none, k: 1)
+	if HnArray.create(0).count() != 0 then panic("unreachable")
+	if Hn.create(UT.none, k: 1).k < 0 then panic("unreachable")
 	let h = Hn.create(UT.have(Tk.create(1)), k: 0)
 	match h.u 'x1'
 		none then break
@@ -1816,8 +1816,11 @@ type Hd is noncopyable
 end 'Hd'
 
 function main() returns ExitCode
-	_ = HdArray.create(0)
-	_ = Hd.create(UT.none)
+	if HdArray.create(0).count() != 0 then panic("unreachable")
+	match Hd.create(UT.none).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
@@ -1913,7 +1916,10 @@ end 'Hd'
 
 function main() returns ExitCode
 	var sink = HdArray.create(0)
-	_ = Hd.create(UT.none)
+	match Hd.create(UT.none).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
@@ -1960,8 +1966,11 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	_ = HdArray.create(0)
-	_ = Hd.create(UT.none)
+	if HdArray.create(0).count() != 0 then panic("unreachable")
+	match Hd.create(UT.none).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
@@ -2008,8 +2017,11 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	_ = HdArray.create(0)
-	_ = Hd.create(UT.none)
+	if HdArray.create(0).count() != 0 then panic("unreachable")
+	match Hd.create(UT.none).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
@@ -2052,7 +2064,7 @@ type Hd is noncopyable
 end 'Hd'
 
 function main() returns ExitCode
-	_ = HdArray.create(0)
+	if HdArray.create(0).count() != 0 then panic("unreachable")
 	let w = Hd.create(UT.none)
 	var h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
@@ -2142,8 +2154,11 @@ type Hd is noncopyable
 end 'Hd'
 
 function main() returns ExitCode
-	_ = HdArray.create(0)
-	_ = Hd.create(UT.none)
+	if HdArray.create(0).count() != 0 then panic("unreachable")
+	match Hd.create(UT.none).u 'read'
+		none then break
+		have then break
+	end 'read'
 	var h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
@@ -2238,8 +2253,11 @@ type Hd is noncopyable
 end 'Hd'
 
 function main() returns ExitCode
-	_ = HdArray.create(0)
-	_ = Hd.create(UT.none)
+	if HdArray.create(0).count() != 0 then panic("unreachable")
+	match Hd.create(UT.none).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
@@ -2327,8 +2345,11 @@ type Hd is noncopyable
 end 'Hd'
 
 function main() returns ExitCode
-	_ = HdArray.create(0)
-	_ = Hd.create(UT.none)
+	if HdArray.create(0).count() != 0 then panic("unreachable")
+	match Hd.create(UT.none).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let h = Hd.create(UT.have(Tk.create(1)))
 	match h.u 'x1'
 		none then break
@@ -2380,8 +2401,11 @@ type Hx is noncopyable
 end 'Hx'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
@@ -2436,8 +2460,11 @@ function eatHx(x Hx)
 end 'eatHx'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
@@ -2490,7 +2517,10 @@ end 'Hx'
 
 function main() returns ExitCode
 	var sink = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
@@ -2546,8 +2576,11 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
@@ -2603,8 +2636,11 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
@@ -2656,7 +2692,7 @@ type Hx is noncopyable
 end 'Hx'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
+	if HxArray.create(0).count() != 0 then panic("unreachable")
 	let w = Hx.create(UT.none, h: Hd.create(UT.none))
 	var hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
@@ -2764,8 +2800,11 @@ type Hx is noncopyable
 end 'Hx'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	var hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
@@ -2878,8 +2917,11 @@ type Hx is noncopyable
 end 'Hx'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
@@ -2985,8 +3027,11 @@ type Hx is noncopyable
 end 'Hx'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.h.u 'x1'
 		none then break
@@ -3038,8 +3083,11 @@ type Hx is noncopyable
 end 'Hx'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
@@ -3094,8 +3142,11 @@ function eatHx(x Hx)
 end 'eatHx'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
@@ -3148,7 +3199,10 @@ end 'Hx'
 
 function main() returns ExitCode
 	var sink = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
@@ -3204,8 +3258,11 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
@@ -3261,8 +3318,11 @@ function lg(x Num) returns Num
 end 'lg'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
@@ -3314,7 +3374,7 @@ type Hx is noncopyable
 end 'Hx'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
+	if HxArray.create(0).count() != 0 then panic("unreachable")
 	let w = Hx.create(UT.none, h: Hd.create(UT.none))
 	var hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
@@ -3422,8 +3482,11 @@ type Hx is noncopyable
 end 'Hx'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	var hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
@@ -3536,8 +3599,11 @@ type Hx is noncopyable
 end 'Hx'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
@@ -3643,8 +3709,11 @@ type Hx is noncopyable
 end 'Hx'
 
 function main() returns ExitCode
-	_ = HxArray.create(0)
-	_ = Hx.create(UT.none, h: Hd.create(UT.none))
+	if HxArray.create(0).count() != 0 then panic("unreachable")
+	match Hx.create(UT.none, h: Hd.create(UT.none)).u 'read'
+		none then break
+		have then break
+	end 'read'
 	let hV = Hx.create(UT.have(Tk.create(1)), h: Hd.create(UT.have(Tk.create(3))))
 	match hV.u 'x1'
 		none then break
@@ -4657,10 +4726,12 @@ function main() returns ExitCode
 	var a = UTArray.create(0)
 	a.push(UT.have(Tk.create(1)))
 	for e in a 'f1'
+		var seen = 0 as Num
 		match e 'x2'
 			none then break
-			have then _ = peekArr(a)
+			have then seen = peekArr(a)
 		end 'x2'
+		if seen < 0 then panic("unreachable")
 	end 'f1'
 	return 0
 end 'main'
@@ -5451,7 +5522,10 @@ function f() returns UT
 end 'f'
 
 function main() returns ExitCode
-	_ = f()
+	match f() 'read'
+		none then break
+		have then break
+	end 'read'
 	return 0
 end 'main'
 ```
@@ -5492,10 +5566,15 @@ end 'idUT'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
+	var kept = Hd.create(UT.none)
 	match uV 'x1'
 		none then break
-		have then _ = Hd.create(idUT(uV))
+		have then kept = Hd.create(idUT(uV))
 	end 'x1'
+	match kept.u 'read'
+		none then break
+		have then break
+	end 'read'
 	return 0
 end 'main'
 ```
@@ -5746,7 +5825,10 @@ function f() returns UT
 end 'f'
 
 function main() returns ExitCode
-	_ = f()
+	match f() 'read'
+		none then break
+		have then break
+	end 'read'
 	return 0
 end 'main'
 ```
@@ -7541,7 +7623,7 @@ end 'Ht'
 
 function main() returns ExitCode
 	var h = Ht.create(UT.have(Tk.create(1)), n: 0)
-	_ = Ht.create(UT.none, n: 0)
+	if Ht.create(UT.none, n: 0).n < 0 then panic("unreachable")
 	match h.u 'x1'
 		none then break
 		have then h.n = 5
@@ -7627,7 +7709,7 @@ end 'Hi'
 
 function main() returns ExitCode
 	var h = Hi.create(Ub.u1(Bx.create(1)), n: 0)
-	_ = Hi.create(Ub.u0, n: 0)
+	if Hi.create(Ub.u0, n: 0).n < 0 then panic("unreachable")
 	match h.u 'x1'
 		u0 then break
 		u1 then h.n = 5
@@ -8827,7 +8909,10 @@ function f() returns UT
 end 'f'
 
 function main() returns ExitCode
-	_ = f()
+	match f() 'read'
+		none then break
+		have then break
+	end 'read'
 	return 0
 end 'main'
 ```
@@ -10631,10 +10716,15 @@ end 'idU'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
+	var kept = UT.none as UT
 	match u 'x1'
 		none then break
-		have then _ = idU(u)
+		have then kept = idU(u)
 	end 'x1'
+	match kept 'read'
+		none then break
+		have then break
+	end 'read'
 	return 0
 end 'main'
 ```
@@ -15618,7 +15708,10 @@ end 'Wi'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	_ = Wi.create(uV)
+	match Wi.create(uV).u 'read'
+		none then break
+		have then break
+	end 'read'
 	return 0
 end 'main'
 ```
@@ -15969,7 +16062,7 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = (u if lg(1) != 0 else u)
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -16052,7 +16145,7 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = ((u if lg(0) != 0 else u) if lg(1) != 0 else u)
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -16094,7 +16187,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
 	let c = ((u if lg(0) != 0 else v) if lg(1) != 0 else u)
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -16394,7 +16487,7 @@ function main() returns ExitCode
 	var k = 2 as Num
 	while k != 0 'w1'
 		let c = (u if lg(1) != 0 else u)
-		_ = peekUT(c)
+		if peekUT(c) < 0 then panic("unreachable")
 		u = UT.have(Tk.create(2))
 		k = lg(0)
 	end 'w1'
@@ -16573,7 +16666,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
 	let c = (u if lg(0) != 0 else v)
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```

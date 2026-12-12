@@ -1597,22 +1597,24 @@ end 'main'
 
 typealias Integer = int(i64.min to i64.max)
 
-// A managed String try-result whose value is DISCARDED (bare `try` propagate). On the ok edge the box
+// A managed String try-result whose value is DISCARDED (`_ = try` propagate). On the ok edge the box
 // must drop on the ok path (statement drain); on the error edge the result register is NULL and the
-// propagate must not touch it.
+// propagate must not touch it. makeStr writes through `made`, an effect, so its result may be discarded (E3064).
 enum MyError implements Error
 	failed
 end 'MyError'
 
-function makeStr(flag bool) returns String throws MyError
+function makeStr(flag bool, mutates made bool) returns String throws MyError
 	if flag 'c'
 		throw MyError.failed
 	end 'c'
+	made = true
 	return "hi"
 end 'makeStr'
 
 function runIt(flag bool) returns Integer throws MyError
-	try makeStr(flag)
+	var made = false
+	_ = try makeStr(flag, made: made)
 	return 5
 end 'runIt'
 

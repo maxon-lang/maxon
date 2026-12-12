@@ -1205,10 +1205,18 @@ end 'settledTarget'
 // recorded them. An expanded function is no code of the module: copies gets the ones the module's code calls, whichever
 // module declares them, each lowered to be copied into its calls (docs/SUBSET.md, "Expanded functions"), in the order they were
 // found. Where recordsCalls holds, calls gets the record of the calls that the lowering made (CallRecord), the closures' bodies'
-// among them.
-export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, callers ast.FuncIDList, recordsCalls bool, mutates calls CallRecord, mutates copies IrFunctionList, mutates errs diag.ErrorList) returns IrFunctionList
+// among them. Where soundOnly holds, as in a lint past a failure of the check, it lowers only what is sound to lower: the bodies
+// the check found clean, and the instances of their search that reaches no other (findSoundInstances).
+export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions ast.FuncIDList, callers ast.FuncIDList, soundOnly bool, recordsCalls bool, mutates calls CallRecord, mutates copies IrFunctionList, mutates errs diag.ErrorList) returns IrFunctionList
 	var lowered = IrFunctionList.create(0)
-	var instances = findInstances(p, ms: ms, callers: callers, errs: errs)
+	var lowers as ast.FuncIDList
+	var instances as InstanceSet
+	if soundOnly 'sound'
+		instances = findSoundInstances(p, ms: ms, functions: functions, callers: callers, lowers: lowers)
+	end 'sound' else 'all'
+		instances = findInstances(p, ms: ms, callers: callers, errs: errs)
+		lowers = functions.clone()
+	end 'all'
 	if errs.count() > 0 then return lowered
 	instances.recordsCalls = recordsCalls
 	if recordsCalls 'discarding'
@@ -1217,9 +1225,9 @@ export function lowerModule(p ast.Project, mutates ms ast.ModuleState, functions
 		end 'sites'
 	end 'discarding'
 	let inRuntime = ast.isRuntimeModule(p, modID: ms.module)
-	for i in 0 upto functions.count() 'functions'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: functions.get(i)).generics.count() == 0 and ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: functions.get(i)), tt: ms.types, reads: p.types) == ast.Expansion.notExpanded 'plain'
-			lowered.push(lowerFunction(p, ms: ms, fn: functions.get(i), instances: instances, inRuntime: inRuntime))
+	for i in 0 upto lowers.count() 'functions'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: lowers.get(i)).generics.count() == 0 and ast.expandedBy(ast.funcEntry(ms.funcs, funcReads: p.funcs, f: lowers.get(i)), tt: ms.types, reads: p.types) == ast.Expansion.notExpanded 'plain'
+			lowered.push(lowerFunction(p, ms: ms, fn: lowers.get(i), instances: instances, inRuntime: inRuntime))
 		end 'plain'
 	end 'functions'
 	let found = instances.list.clone()

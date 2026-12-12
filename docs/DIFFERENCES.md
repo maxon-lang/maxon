@@ -282,7 +282,9 @@
   maxon's `_ = name` and `let _ = value` of a value that exists (names, dots, literals and casts), and an arm's becomes
   `then break`; where a test's expected error is at the line the discard becomes `let ignored1 = value`, which reads the
   value as maxon's does, and so does a `let _ = value` that is the one statement of its block, where a bare `_ = name`
-  skips the test with that reason.
+  skips the test with that reason. maxon's parser accepts `let _ = f()` of a call, which its grammar refuses, and that
+  spelling escapes `E3064`; here no such spelling exists, so a spec case converted from one reads its result where it is
+  made.
 - **Two overlapping conditional conformances are refused.** maxon accepts two conditional conformances of one type to one
   interface whose conditions overlap when only one of them declares the member; here the second is `E3941`, as a second
   unconditional one is, since which one holds would otherwise depend on which declares what (see "Extensions" in SUBSET.md).

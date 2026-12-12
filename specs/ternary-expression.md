@@ -1464,7 +1464,7 @@ end 'idUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = (u if lg(peekUT(idUT(u))) != 0 else UT.none)
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -1510,7 +1510,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let t = lg(peekUT(idUT(u)))
 	let c = (u if t != 0 else UT.none)
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -1606,7 +1606,7 @@ end 'idUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = (idUT(u) if lg(peekUT(u)) != 0 else UT.none)
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -1651,7 +1651,7 @@ end 'idUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = ((u if lg(1) != 0 else UT.none) if lg(peekUT(idUT(u))) != 0 else UT.none)
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -1696,7 +1696,7 @@ end 'idUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = ((u if lg(peekUT(idUT(u))) != 0 else UT.none) if lg(1) != 0 else UT.none)
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```

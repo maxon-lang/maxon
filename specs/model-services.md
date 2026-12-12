@@ -8909,7 +8909,7 @@ function main() returns ExitCode
 	var g = Hd.create(UT.none)
 	let t = spawn Sh3.create(0)
 	let c = (stashRet(uV, h: h) if lg(1) != 0 else stashRet(uV, h: g))
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
 	try t.takeH(h) otherwise ignore
 	try t.takeH(g) otherwise ignore
 	t.handle.shutdown()
@@ -22878,7 +22878,7 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
 	s.handle.shutdown()
@@ -22926,7 +22926,7 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	_ = peekUT(uV)
+	if peekUT(uV) < 0 then panic("unreachable")
 	let sk = spawn Sk.create(uV)
 	sk.handle.shutdown()
 	sk.wait()
@@ -22975,8 +22975,8 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	_ = peekUT(u)
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
+	if peekUT(u) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
 	s.handle.shutdown()
@@ -23024,8 +23024,8 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	_ = peekUT(uV)
-	_ = peekUT(uV)
+	if peekUT(uV) < 0 then panic("unreachable")
+	if peekUT(uV) < 0 then panic("unreachable")
 	let sk = spawn Sk.create(uV)
 	sk.handle.shutdown()
 	sk.wait()
@@ -23080,7 +23080,7 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	var kV = 2 as Num
 	while kV != 0 'w1'
-		_ = peekUT(u)
+		if peekUT(u) < 0 then panic("unreachable")
 		kV = lg(0)
 	end 'w1'
 	let s = spawn Sy.create(0)
@@ -23136,7 +23136,7 @@ function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
 	var k = 2 as Num
 	while k != 0 'w1'
-		_ = peekUT(uV)
+		if peekUT(uV) < 0 then panic("unreachable")
 		k = lg(0)
 	end 'w1'
 	let sk = spawn Sk.create(uV)
@@ -23345,7 +23345,7 @@ end 'peekUT'
 function main() returns ExitCode
 	let d = UT.have(Tk.create(7))
 	let u = UT.have(Tk.create(1))
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	match d 'x1'
 		none then break
@@ -23402,7 +23402,7 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	if lg(1) != 0 'i1'
 		try s.take(u) otherwise ignore
@@ -23463,7 +23463,7 @@ function main() returns ExitCode
 	let s = spawn Sy.create(0)
 	var kV = 2 as Num
 	while kV != 0 'w1'
-		_ = peekUT(u)
+		if peekUT(u) < 0 then panic("unreachable")
 		try s.take(u) otherwise ignore
 		u = UT.have(Tk.create(2))
 		kV = lg(0)
@@ -23520,8 +23520,8 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
-	_ = peekUT(u)
-	_ = peekUT(v)
+	if peekUT(u) < 0 then panic("unreachable")
+	if peekUT(v) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	try s.take((u if lg(1) != 0 else v)) otherwise ignore
 	s.handle.shutdown()
@@ -23576,8 +23576,8 @@ end 'idUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = idUT(u)
-	_ = peekUT(c)
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
+	if peekUT(c) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	try s.take(c) otherwise ignore
 	s.handle.shutdown()
@@ -23633,11 +23633,11 @@ end 'idUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = idUT(u)
-	_ = peekUT(c)
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
+	if peekUT(c) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	try s.take(c) otherwise ignore
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -23689,8 +23689,8 @@ end 'idUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = idUT(u)
-	_ = peekUT(u)
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
+	if peekUT(u) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	try s.take(c) otherwise ignore
 	return 0
@@ -23744,10 +23744,10 @@ end 'idUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let c = idUT(u)
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
-	_ = peekUT(c)
+	if peekUT(c) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -23862,7 +23862,7 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	_ = peekUT(uV)
+	if peekUT(uV) < 0 then panic("unreachable")
 	_ = spawn Sk.create(uV)
 	let t = spawn Sy.create(0)
 	try t.take(uV) otherwise ignore
@@ -23912,10 +23912,10 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -24019,7 +24019,7 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
 	let s = spawn Sy.create(0)
 	try s.take(u) otherwise ignore
 	try s.take(u) otherwise ignore
@@ -24315,10 +24315,12 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
+	var seen = 0 as Num
 	match u 'x1'
 		none then break
-		have then _ = peekUT(u)
+		have then seen = peekUT(u)
 	end 'x1'
+	if seen < 0 then panic("unreachable")
 	try s.take(u) otherwise ignore
 	s.handle.shutdown()
 	s.wait()
@@ -24372,7 +24374,7 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
 	try s.take((u if lg(1) != 0 else u)) otherwise ignore
 	s.handle.shutdown()
 	s.wait()
@@ -24423,7 +24425,7 @@ end 'peekUT'
 
 function main() returns ExitCode
 	let uV = UT.have(Tk.create(1))
-	_ = peekUT(uV)
+	if peekUT(uV) < 0 then panic("unreachable")
 	let sk = spawn Sk.create((uV if lg(1) != 0 else uV))
 	sk.handle.shutdown()
 	sk.wait()
@@ -24524,7 +24526,7 @@ end 'peekUT'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
 	try s.take((u if lg(1) != 0 else u)) otherwise ignore
 	try s.take(u) otherwise ignore
 	return 0
@@ -24579,7 +24581,7 @@ function main() returns ExitCode
 	let s = spawn Sy.create(0)
 	var kV = 2 as Num
 	while kV != 0 'w1'
-		_ = peekUT(u)
+		if peekUT(u) < 0 then panic("unreachable")
 		try s.take((u if lg(1) != 0 else u)) otherwise ignore
 		u = UT.have(Tk.create(2))
 		kV = lg(0)
@@ -24633,7 +24635,7 @@ function main() returns ExitCode
 	let d = UT.have(Tk.create(7))
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
 	match d 'x1'
 		none then try s.take(u) otherwise ignore
 		have then try s.take(u) otherwise ignore
@@ -24688,12 +24690,12 @@ function main() returns ExitCode
 	let d = UT.have(Tk.create(7))
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
 	match d 'x1'
 		none then try s.take(u) otherwise ignore
 		have then try s.take(u) otherwise ignore
 	end 'x1'
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -24741,11 +24743,13 @@ function main() returns ExitCode
 	let d = UT.have(Tk.create(7))
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
+	var seen = 0 as Num
 	match d 'x1'
 		none then try s.take(u) otherwise ignore
-		have then _ = peekUT(u)
+		have then seen = peekUT(u)
 	end 'x1'
+	if seen < 0 then panic("unreachable")
 	s.handle.shutdown()
 	s.wait()
 	return 0
@@ -24796,12 +24800,14 @@ function main() returns ExitCode
 	let d = UT.have(Tk.create(7))
 	let u = UT.have(Tk.create(1))
 	let s = spawn Sy.create(0)
-	_ = peekUT(u)
+	if peekUT(u) < 0 then panic("unreachable")
+	var seen = 0 as Num
 	match d 'x1'
 		none then try s.take(u) otherwise ignore
-		have then _ = peekUT(u)
+		have then seen = peekUT(u)
 	end 'x1'
-	_ = peekUT(u)
+	if seen < 0 then panic("unreachable")
+	if peekUT(u) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -25130,10 +25136,10 @@ function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let v = UT.have(Tk.create(2))
 	let s = spawn Sy.create(0)
-	_ = peekUT(u)
-	_ = peekUT(v)
+	if peekUT(u) < 0 then panic("unreachable")
+	if peekUT(v) < 0 then panic("unreachable")
 	try s.take((u if lg(0) != 0 else v)) otherwise ignore
-	_ = peekUT(v)
+	if peekUT(v) < 0 then panic("unreachable")
 	return 0
 end 'main'
 ```
@@ -25296,10 +25302,12 @@ end 'readOnly'
 function main() returns ExitCode
 	let u = UT.have(Tk.create(1))
 	let sy = spawn Sy.create(0)
+	var seen = 0 as Num
 	match u 'x1'
 		none then break
-		have then _ = readOnly(u)
+		have then seen = readOnly(u)
 	end 'x1'
+	if seen < 0 then panic("unreachable")
 	sy.handle.shutdown()
 	sy.wait()
 	return 0
@@ -25356,7 +25364,7 @@ function main() returns ExitCode
 		none then break
 		have then break
 	end 'x1'
-	_ = readOnly(u)
+	if readOnly(u) < 0 then panic("unreachable")
 	sy.handle.shutdown()
 	sy.wait()
 	return 0
@@ -25403,7 +25411,7 @@ function peekUT(x UT) returns Num
 end 'peekUT'
 
 function viaRead(mutates x UT)
-	_ = peekUT(x)
+	if peekUT(x) < 0 then panic("unreachable")
 end 'viaRead'
 
 function main() returns ExitCode
@@ -25459,7 +25467,7 @@ function peekUT(x UT) returns Num
 end 'peekUT'
 
 function viaRead(mutates x UT)
-	_ = peekUT(x)
+	if peekUT(x) < 0 then panic("unreachable")
 end 'viaRead'
 
 function main() returns ExitCode
@@ -25530,10 +25538,12 @@ end 'readHdOnly'
 function main() returns ExitCode
 	let h = Hd.create(UT.have(Tk.create(1)))
 	let sy = spawn Sy.create(0)
+	var seen = 0 as Num
 	match h.u 'x1'
 		none then break
-		have then _ = readHdOnly(h)
+		have then seen = readHdOnly(h)
 	end 'x1'
+	if seen < 0 then panic("unreachable")
 	sy.handle.shutdown()
 	sy.wait()
 	return 0
@@ -25598,7 +25608,7 @@ function main() returns ExitCode
 		none then break
 		have then break
 	end 'x1'
-	_ = readHdOnly(h)
+	if readHdOnly(h) < 0 then panic("unreachable")
 	sy.handle.shutdown()
 	sy.wait()
 	return 0

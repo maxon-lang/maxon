@@ -18,6 +18,9 @@ export enum OpEffect
 	callValue
 	// drop runs the drop of its value's type (droppedType); a drop at an address also empties that place.
 	drop
+	// copy runs the copy of its value's type (copyTy), which calls through a table where the type is or holds an interface value
+	// (ast.copiesThroughTable).
+	copy
 	// effect changes or observes what is outside the function: a runtime entry that may, an import or a system call, a call
 	// through an interface's witness, raw memory, an atomic, work of another green thread, or code the IR does not show.
 	effect
@@ -102,8 +105,8 @@ export function opEffectOf(x Instr) returns OpEffect
 		opFuncValue or
 		opBox or
 		opFrameArea or
-		opIsType or
-		opCopy gives OpEffect.none
+		opIsType gives OpEffect.none
+		opCopy gives OpEffect.copy
 		opStoreSlot or
 		opMoveSlot or
 		opFrameBox or
@@ -195,17 +198,18 @@ end 'derivedFrom'
 // LoweredOps is what the lowering of one call of a built-in, or of one statement that takes none of a call's result
 // (ast.DiscardSite), emitted, recorded in a compile that checks the lint tier, which judges a discarded result of a built-in,
 // and whether such a statement may be deleted, by this: whether any instruction of it has an effect, whether one may stop the
-// program or leave the function (fails), and the functions and the drops of types it runs, which the effect facts' join
-// judges. A built-in that lowers its own operands (ownsOperands) records theirs too.
+// program or leave the function (fails), and the functions, the drops and the copies of types it runs, which the effect
+// facts' join judges. A built-in that lowers its own operands (ownsOperands) records theirs too.
 export type LoweredOps
 	export var node as ast.NodeID
 	export var effect as bool
 	export var fails as bool
 	export var callees as ast.FuncIDList
 	export var drops as ast.TypeIDList
+	export var copies as ast.TypeIDList
 
 	export static function make(node ast.NodeID) returns LoweredOps
-		return LoweredOps{node: node, effect: false, fails: false, callees: ast.FuncIDList.create(0), drops: ast.TypeIDList.create(0)}
+		return LoweredOps{node: node, effect: false, fails: false, callees: ast.FuncIDList.create(0), drops: ast.TypeIDList.create(0), copies: ast.TypeIDList.create(0)}
 	end 'make'
 end 'LoweredOps'
 
@@ -430,6 +434,7 @@ function noteEmitted(mutates record LoweredOps, f IrFunction, x Instr, own RegLi
 	if instrCanFail(x) or effect == OpEffect.aborts then record.fails = true
 	if effect == OpEffect.call then record.callees.push(callCallee(f, x: x))
 	if effect == OpEffect.drop then record.drops.push(droppedType(f, x: x))
+	if effect == OpEffect.copy then record.copies.push(copyTy(f, x: x))
 	let writesPlace = effect == OpEffect.place or x.op == Opcode.opDropAt
 	if writesPlace and not own.contains(writtenPlace(x)) then record.effect = true
 	if effect == OpEffect.operands and not allOwn(writtenArgs(f, x: x), own: own) then record.effect = true

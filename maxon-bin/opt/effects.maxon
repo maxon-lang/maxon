@@ -108,7 +108,7 @@ export type LoweredEffects
 	export var drops as TypeRefs
 
 	static function of(p ast.Project, mutates ms ast.ModuleState, call ir.LoweredOps, mutates refs EffectRefs) returns LoweredEffects
-		return LoweredEffects{node: call.node, effect: call.effect, fails: call.fails, callees: refs.funcRefs(call.callees), drops: refs.typeRefs(releasingOf(p, ms: ms, types: call.drops))}
+		return LoweredEffects{node: call.node, effect: call.effect or copiesThroughTable(p, ms: ms, types: call.copies), fails: call.fails, callees: refs.funcRefs(call.callees), drops: refs.typeRefs(releasingOf(p, ms: ms, types: call.drops))}
 	end 'of'
 
 	function copy() returns LoweredEffects
@@ -269,6 +269,14 @@ function releasingOf(p ast.Project, mutates ms ast.ModuleState, types ast.TypeID
 	end 'types'
 	return releasing
 end 'releasingOf'
+
+// copiesThroughTable is whether the copy of one of types runs code that only a table names (ast.copiesThroughTable).
+function copiesThroughTable(p ast.Project, mutates ms ast.ModuleState, types ast.TypeIDList) returns bool
+	for t in types 'types'
+		if ast.copiesThroughTable(ms.types, reads: p.types, t: t) then return true
+	end 'types'
+	return false
+end 'copiesThroughTable'
 
 // onErrorLine is whether one of errorSites stands on the line of tree's text that at stands on.
 function onErrorLine(tree ast.Tree, errorSites ast.U32List, at diag.U32) returns bool
@@ -912,6 +920,7 @@ function noteInstr(p ast.Project, mutates ms ast.ModuleState, mutates facts Func
 		if closure.kind != ArgKind.value or not param.isSome() then facts.effect = true
 		if closure.kind == ArgKind.value and param.isSome() and not facts.called.contains(param.clone().unwrap()) then facts.called.push(param.clone().unwrap())
 	end 'callValue'
+	if effect == ir.OpEffect.copy and ast.copiesThroughTable(ms.types, reads: p.types, t: ir.copyTy(f, x: x)) then facts.effect = true
 	if effect == ir.OpEffect.drop and ast.releasesOnDrop(ms.types, reads: p.types, t: ir.droppedType(f, x: x)) 'drop'
 		let t = refs.typeRef(ir.droppedType(f, x: x))
 		if not facts.drops.contains(t) then facts.drops.push(t)

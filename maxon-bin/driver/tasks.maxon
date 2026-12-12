@@ -1007,8 +1007,8 @@ end 'checkTask'
 // interpreter runs the IR as lowered (kept), with its primitives expanded as codegen's are (opt.expandModule): it tracks
 // borrows by the loads of slots, which SSA form has none of, and reports a drop of a register that holds nothing, which a
 // parameter that a moved value reaches may be. A lint leaves the IR as lowered, which its rules read. Past a failure of the
-// check (failedBefore), which only a lint's lower runs past (runsPastFailure), it lowers the bodies that checked clean alone
-// (check.bodiesFound), for their facts, and nothing more.
+// check (failedBefore), which only a lint's lower runs past (runsPastFailure), it lowers what is sound to lower alone
+// (ir.lowerModule's soundOnly), for its facts, and nothing more.
 function lowerModule(c Compile, mutates work ModuleWork, known Known, inputs ast.Inputs, failedBefore bool, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
 	var found = diag.ErrorList.create(0)
 	var view as ast.Project
@@ -1019,16 +1019,10 @@ function lowerModule(c Compile, mutates work ModuleWork, known Known, inputs ast
 		appendErrors(errs, found: found)
 		return giveTask(work, ms: ms, stage: Stage.lower)
 	end 'instances'
-	if failedBefore 'clean'
-		let functions = check.bodiesFound(work.checkState, functions: work.checked.functions)
-		let callers = check.bodiesFound(work.checkState, functions: work.checked.callers)
-		work.checked.functions = functions
-		work.checked.callers = callers
-	end 'clean'
 	var copies = ir.IrFunctionList.create(0)
 	let lints = c.options.checksTier(diag.CodeTier.lint)
 	var calls = ir.CallRecord.new()
-	var lowered = ir.lowerModule(view, ms: ms, functions: work.checked.functions, callers: work.checked.callers, recordsCalls: lints, calls: calls, copies: copies, errs: found)
+	var lowered = ir.lowerModule(view, ms: ms, functions: work.checked.functions, callers: work.checked.callers, soundOnly: failedBefore, recordsCalls: lints, calls: calls, copies: copies, errs: found)
 	// The facts are of the functions as lowered, before any expansion or pass changed them.
 	if lints and found.count() == 0 then work.effects = freeze(opt.moduleEffects(view, ms: ms, fns: lowered, calls: calls, discards: view.typingAt(ast.modIndex(work.home.module)).discards, errorSites: work.checkState.checker.errorSites))
 	if failedBefore 'facts'

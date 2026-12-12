@@ -915,10 +915,13 @@ length=2
 <!-- test: http-client.conflicting-repeated-singleton-headers-are-refused -->
 ```maxon
 function verdict(head String) returns String
-	_ = try httpParseRequestHead(head, scheme: HttpUrlScheme.http) otherwise (e) 'refused'
+	let parsed = try httpParseRequestHead(head, scheme: HttpUrlScheme.http) otherwise (e) 'refused'
 		return e.name
 	end 'refused'
-	return "accepted"
+	return match parsed 'accepted'
+		resource or
+		wholeServer gives "accepted"
+	end 'accepted'
 end 'verdict'
 
 function main() returns ExitCode
