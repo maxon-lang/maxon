@@ -888,8 +888,17 @@ let schedDescendantWalkOffset = 2704 as Count
 // schedDescendantExaminedOffset is where the scheduler's record holds how many distinct processes the last end of a tree or of the descendants examined (process.maxon, walkRecord), which a test of the runtime reads: the cost of an end, which is its tree's and not the machine's.
 let schedDescendantExaminedOffset = 2712 as Count
 
+// schedHoldsOffset is where the scheduler's record holds how many green threads' records hold greenHeld, written only by a debugger while every thread of the program is stopped: execute reads it first, and reads the record's hold only when it is not 0.
+let schedHoldsOffset = 2720 as Count
+
+// schedAllGreensOffset is where the scheduler's record holds the green thread's record carved last, the head of the list of every record ever carved (greenAllNextOffset), which carve pushes under the lock; a debugger walks it while every thread of the program is stopped.
+let schedAllGreensOffset = 2728 as Count
+
+// schedNextGreenIdOffset is where the scheduler's record holds the first id of the batch that a processor takes next (greenIdBatch), the one after noGreenId from makeScheduler on, stepped atomically.
+let schedNextGreenIdOffset = 2752 as Count
+
 // schedProcessorsOffset is where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
-let schedProcessorsOffset = 2720 as Count
+let schedProcessorsOffset = 2816 as Count
 
 // procIdOffset is where a processor holds its index among the processors.
 let procIdOffset = 0 as Count
@@ -1005,6 +1014,12 @@ let procTimerModifiedOffset = 2352 as Count
 // procProgressOffset is where a processor holds how many scheduling points it has passed: each search for a green thread to run (findRunnable) and each start of one (execute), stepped by its owner alone and read by the service table, which reuses a freed record only once every processor that was running has passed one since it was freed (servicetable.maxon, "The grace period").
 let procProgressOffset = 2432 as Count
 
+// procGreenIdNextOffset is where a processor holds the next id of the batch its thread gives the green threads it makes, which only the thread holding the processor reads and writes.
+let procGreenIdNextOffset = 2440 as Count
+
+// procGreenIdEndOffset is where a processor holds the id past its batch: the batch is spent when procGreenIdNextOffset reaches it, and both are 0 before the first.
+let procGreenIdEndOffset = 2448 as Count
+
 // procBytes is the size of a processor.
 let procBytes = 2560 as Count
 
@@ -1116,8 +1131,47 @@ let greenTimerKeyedOffset = 552 as Count
 // greenMutexNextOffset is where a green thread parked on a mutex's semaphore holds the next of the green threads parked there (mutex.maxon), under the semaphore's lock; read only while it is on that queue.
 let greenMutexNextOffset = 560 as Count
 
+// greenIdOffset is where a green thread holds its id, which newGreen takes from its processor's batch (procGreenIdNextOffset) before it stores the status, so a record that is reused gets a new one; noGreenId in a record that has never held a green thread.
+let greenIdOffset = 568 as Count
+
+// greenHoldOffset is where a green thread holds greenHeld while a debugger holds it and greenNotHeld otherwise, written only by a debugger while every thread of the program is stopped: execute reads it before it runs the green thread, when schedHoldsOffset is not 0.
+let greenHoldOffset = 576 as Count
+
+// greenAllNextOffset is where a green thread's record holds the record carved before it on the list of every record (schedAllGreensOffset), 0 for the first: written once, as carve makes the record, and never unlinked, as Go's allgs.
+let greenAllNextOffset = 584 as Count
+
 // greenBytes is the size of a green thread's record.
-let greenBytes = 568 as Count
+let greenBytes = 592 as Count
+
+// greenIdle is the status of a green thread that newGreen made and nothing has readied yet.
+let greenIdle = 0 as Count
+
+// greenRunnable is the status of a green thread on a run queue.
+let greenRunnable = 1 as Count
+
+// greenRunning is the status of a green thread that a thread runs.
+let greenRunning = 2 as Count
+
+// greenWaiting is the status of a green thread that has parked and waits for a ready.
+let greenWaiting = 3 as Count
+
+// greenNotified is the status of a green thread readied while it ran or waited on a run queue, which its next park takes as a permit and returns at once.
+let greenNotified = 4 as Count
+
+// greenDead is the status of a green thread that has finished, and of every record on a list of free records.
+let greenDead = 5 as Count
+
+// greenNotHeld is what greenHoldOffset holds while no debugger holds the green thread, as carve makes the record.
+let greenNotHeld = 0 as Count
+
+// greenHeld is what greenHoldOffset holds while a debugger holds the green thread: execute does not run it, and puts it back at the tail of the global run queue.
+let greenHeld = 1 as Count
+
+// noGreenId is the id of a record that has never held a green thread, as carve makes it: the first id is the one after it.
+let noGreenId = 0 as Count
+
+// greenIdBatch is how many ids a processor takes from schedNextGreenIdOffset at a time, with one atomic add (Go's _GoidCacheBatch).
+let greenIdBatch = 16 as Count
 
 // selectorGreenOffset is where a selector holds the green thread that waits.
 let selectorGreenOffset = 0 as Count

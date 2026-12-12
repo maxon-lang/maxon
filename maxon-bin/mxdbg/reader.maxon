@@ -29,6 +29,17 @@ export type MxdbgWindow
 	end 'make'
 end 'MxdbgWindow'
 
+// MxdbgGlobal is a global of the runtime that a reader reads in the stopped program: where it is from the image's base, and
+// its bytes.
+export type MxdbgGlobal
+	export var imageOffset as Count
+	export var bytes as Count
+
+	static function make(imageOffset Count, bytes Count) returns MxdbgGlobal
+		return MxdbgGlobal{imageOffset: imageOffset, bytes: bytes}
+	end 'make'
+end 'MxdbgGlobal'
+
 export type MxdbgReader
 	var image as ByteArray
 	var pool as MxdbgTable
@@ -243,6 +254,15 @@ export type MxdbgReader
 		return globals.count
 	end 'globalCount'
 
+	// globalNamed is the global of the name, where it is from the image's base and its bytes, or none where the image holds
+	// no such global.
+	export function globalNamed(name String) returns Option with MxdbgGlobal
+		return match consumes self.recordNamed(globals, name: name) 'global'
+			some(i) gives Option.some(MxdbgGlobal.make(self.word(globals, i: i, field: MxdbgGlobalImageOffset) as Count, bytes: self.word(globals, i: i, field: MxdbgGlobalSlotBytes) as Count))
+			none gives Option.none
+		end 'global'
+	end 'globalNamed'
+
 	export function lineCount() returns Count
 		return lines.count
 	end 'lineCount'
@@ -259,24 +279,29 @@ export type MxdbgReader
 		return figures.count
 	end 'figureCount'
 
+	// recordNamed is the record of the table t whose name is name, or none.
+	function recordNamed(t MxdbgTable, name String) returns Option with Count
+		for i in 0 upto t.count 'records'
+			if self.nameOf(t, i: i) == name then return Option.some(i)
+		end 'records'
+		return Option.none
+	end 'recordNamed'
+
 	// figureNamed is the layout figure of the name, or none.
 	export function figureNamed(name String) returns Option with MxdbgRecordFigure
-		for i in 0 upto figures.count 'figures'
-			if self.nameOf(figures, i: i) == name then return Option.some(self.figureAt(figures, i: i, field: MxdbgLayoutFigure))
-		end 'figures'
-		return Option.none
+		return match consumes self.recordNamed(figures, name: name) 'figure'
+			some(i) gives Option.some(self.figureAt(figures, i: i, field: MxdbgLayoutFigure))
+			none gives Option.none
+		end 'figure'
 	end 'figureNamed'
 
 	// figureCountNamed is the layout figure of the name when there is one and it counts something, which is not below 0.
 	export function figureCountNamed(name String) returns Option with Count
-		for i in 0 upto figures.count 'figures'
-			if self.nameOf(figures, i: i) == name 'found'
-				let figure = self.figureAt(figures, i: i, field: MxdbgLayoutFigure)
-				if figure < 0 then return Option.none
-				return Option.some(figure as Count)
-			end 'found'
-		end 'figures'
-		return Option.none
+		let figure = self.figureNamed(name)
+		if not figure.isSome() then return Option.none
+		let value = figure.unwrap()
+		if value < 0 then return Option.none
+		return Option.some(value as Count)
 	end 'figureCountNamed'
 
 	// firstAbove is the first record of the table t from lo up to hi whose word at field is above the offset, or hi when none

@@ -1,0 +1,74 @@
+// A green thread that a debugger holds (greenHoldOffset, which schedHoldsOffset counts) never runs while it is held, and runs once
+// it is released with no queue and no wake of its own: execute, the one place a green thread is switched onto, puts it back on the
+// global run queue each time it comes to it. main holds the worker as a debugger does, yields while the worker's flag stays unset,
+// then releases it and awaits it: a worker held before its first ready, one held while it waits in a park, and one held while it
+// waits in a park pinned to its thread, which the hand-off of a pinned green thread brings to execute on that thread.
+//> a held green thread ran only once released: new, parked, and parked while pinned
+
+// heldYields is how many times main yields while the worker is held: each passes the worker through execute at least once.
+let heldYields = 20 as Count
+
+// The worker's arguments: its flag, whether it pins itself to its thread, and whether it parks before it sets its flag.
+let flagArgument = 0 as Count
+
+let pinArgument = 1 as Count
+
+let parkArgument = 2 as Count
+
+let flagBytes = 8 as Count
+
+function main() returns ExitCode
+	heldRound(false, parks: false)
+	heldRound(false, parks: true)
+	heldRound(true, parks: true)
+	testWrite("a held green thread ran only once released: new, parked, and parked while pinned\n")
+	return 0
+end 'main'
+
+// heldRound holds a worker, readies it, yields while it reads the worker's flag unset, releases it and awaits it. A worker that
+// parks is readied once and held once it waits in its park.
+function heldRound(pins bool, parks bool)
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let flag = alloc(flagBytes)
+	__Raw.storeWord(flag, offset: 0, value: unset)
+	let worker = greenSpawn(__Raw.codeAddress("heldWorker"))
+	greenSetArgument(worker, index: flagArgument, value: flag)
+	greenSetArgument(worker, index: pinArgument, value: set if pins else unset)
+	greenSetArgument(worker, index: parkArgument, value: set if parks else unset)
+	if parks 'parked'
+		greenReady(worker)
+		while __Raw.atomicAdd(worker, offset: greenStatusOffset, value: 0) != greenWaiting 'park'
+			greenYield()
+		end 'park'
+	end 'parked'
+	holdGreen(scheduler, g: worker, held: true)
+	greenReady(worker)
+	for i in 0 upto heldYields 'held'
+		greenYield()
+		if __Raw.loadAcquire(flag, offset: 0) != unset then panic("a held green thread ran, at yield {i} (pinned: {pins}, parked: {parks})")
+	end 'held'
+	holdGreen(scheduler, g: worker, held: false)
+	_ = greenAwait(worker)
+	if __Raw.loadAcquire(flag, offset: 0) != set then panic("a released green thread finished without setting its flag")
+	free(flag)
+end 'heldRound'
+
+// holdGreen writes the words a debugger writes to hold a green thread or to release it.
+function holdGreen(scheduler Count, g Count, held bool)
+	__Raw.storeWord(g, offset: greenHoldOffset, value: greenHeld if held else greenNotHeld)
+	_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: 1 if held else 0)
+end 'holdGreen'
+
+// heldWorker pins itself to its thread and parks where its arguments ask, then sets its flag.
+function heldWorker(g Count) returns Count
+	let pinned = greenArgument(g, index: pinArgument) == set
+	if pinned then _ = schedPin()
+	if greenArgument(g, index: parkArgument) == set then greenPark()
+	__Raw.storeRelease(greenArgument(g, index: flagArgument), offset: 0, value: set)
+	if pinned then schedUnpin()
+	return 0
+end 'heldWorker'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

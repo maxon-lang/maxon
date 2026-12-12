@@ -313,9 +313,17 @@ goroutine's is. Where it differs from Go, and why:
   one); a thread's remote frees wait until it allocates again; and the leak check sums every thread's heap (`liveBoxes`
   walks `schedAllThreadsOffset`), which a per-processor heap must replace with a sum over the processors and the threads
   that hold none.
+- **A debugger reads the green threads through the ABI table, never a copy.** Every word it reads is a row of
+  `maxon-bin/backend/abi.tsv` whose files name `debugger`, a figure of the program's own sidecar (docs/COMPILER.md, "Green
+  threads"). The list of every record is Go's `allgs`, an intrusive list pushed under the scheduler's lock as the record is
+  carved (`carveGreen`), as the list of every thread is (Go's `allm`), never unlinked since records are never freed; ids come
+  from a batch per processor (Go's `goidcache`), and a reused record gets a new one. Go has no hold; maxon's had one at each
+  hand-off, and this has one door: `execute` is the only place a green thread is switched onto, so a held green thread
+  (`heldBack`) goes back to the global run queue there and never leaves the queues, and a release needs no wake.
 - **The monitor sleeps on a high-resolution waitable timer on Windows** (`sleepMicros`, Go's `usleep2HighRes`), where the
   system makes one (Windows 10 1803 on), and otherwise by `Sleep`, whose resolution is the system timer's (often 15.6 ms): there
-  a green thread runs 10 ms to about 30 ms before it is stopped.
+  a green thread runs 10 ms to about 30 ms before it is stopped. Any other thread that sleeps does so on a timer made for the
+  sleep: a waitable timer has one due time and wakes one waiter, so a thread that shared the monitor's would move its wake.
 - **A child of macOS inherits the raised open-file limit.** The scheduler raises the soft RLIMIT_NOFILE to the hard one as it
   is made (`ulimit.maxon`), on macOS no higher than `kern.maxfilesperproc`, as Go's syscall package does at start-up; a
   program whose code reaches no scheduler keeps the limit it was given. Go gives a child the limit the process started with

@@ -1,0 +1,78 @@
+// Every green thread's record is on the list of every record (schedAllGreensOffset, linked through greenAllNextOffset) from its
+// carve on, which a debugger walks, with an id of its own above noGreenId: main's green thread, the first made, has the first id,
+// a finished green thread's record reads greenDead, and a record that is reused gets a new id.
+//> 16 green threads on the list of records, each with an id of its own
+
+let workers = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	if idOf(greenCurrent()) != __Raw.wrappingAdd(noGreenId, right: 1) then panic("main's green thread has id {idOf(greenCurrent())}")
+	let made = alloc(workers * wordBytes)
+	for i in 0 upto workers 'spawn'
+		let g = greenSpawn(__Raw.codeAddress("listedWorker"))
+		__Raw.storeWord(made, offset: i * wordBytes, value: g)
+		greenReady(g)
+	end 'spawn'
+	for i in 0 upto workers 'wait'
+		let g = __Raw.loadWord(made, offset: i * wordBytes)
+		greenWait(g)
+		if __Raw.loadWord(g, offset: greenStatusOffset) != greenDead then panic("a finished green thread's status is {__Raw.loadWord(g, offset: greenStatusOffset)}")
+		if not listed(scheduler, g: g) then panic("green thread {idOf(g)} is not on the list of records")
+	end 'wait'
+	if not listed(scheduler, g: greenCurrent()) then panic("main's green thread is not on the list of records")
+	checkIdsDistinct(scheduler)
+	var last = noGreen
+	for i in 0 upto workers 'take'
+		last = __Raw.loadWord(made, offset: i * wordBytes)
+		_ = greenTake(last)
+	end 'take'
+	let lastId = idOf(last)
+	// The record taken last is the first of its processor's free records, and nothing runs between the take and the spawn.
+	let again = greenSpawn(__Raw.codeAddress("listedWorker"))
+	if again != last then panic("the spawn after a take did not reuse its record")
+	if idOf(again) <= lastId then panic("a reused record kept an id of its last green thread: {idOf(again)}, not above {lastId}")
+	greenReady(again)
+	_ = greenAwait(again)
+	checkIdsDistinct(scheduler)
+	free(made)
+	testWrite("{workers} green threads on the list of records, each with an id of its own\n")
+	return 0
+end 'main'
+
+function idOf(g Count) returns Count
+	return __Raw.loadWord(g, offset: greenIdOffset)
+end 'idOf'
+
+// listed is whether a green thread's record is on the list of every record.
+function listed(scheduler Count, g Count) returns bool
+	var record = __Raw.loadWord(scheduler, offset: schedAllGreensOffset)
+	while record != noGreen 'walk'
+		if record == g then return true
+		record = __Raw.loadWord(record, offset: greenAllNextOffset)
+	end 'walk'
+	return false
+end 'listed'
+
+// checkIdsDistinct holds every record on the list to an id above noGreenId that no other record has: none is carved before a
+// green thread needs it, so each has held one.
+function checkIdsDistinct(scheduler Count)
+	var record = __Raw.loadWord(scheduler, offset: schedAllGreensOffset)
+	while record != noGreen 'records'
+		if idOf(record) == noGreenId then panic("a record on the list has held no green thread")
+		var other = __Raw.loadWord(record, offset: greenAllNextOffset)
+		while other != noGreen 'others'
+			if idOf(other) == idOf(record) then panic("two records on the list have id {idOf(record)}")
+			other = __Raw.loadWord(other, offset: greenAllNextOffset)
+		end 'others'
+		record = __Raw.loadWord(record, offset: greenAllNextOffset)
+	end 'records'
+end 'checkIdsDistinct'
+
+function listedWorker(g Count) returns Count
+	return 0
+end 'listedWorker'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

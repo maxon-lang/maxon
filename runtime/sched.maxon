@@ -1314,6 +1314,7 @@ function makeScheduler(mainContext Count) returns Count
 	__Raw.storeWord(scheduler, offset: schedProcsOffset, value: procs)
 	__Raw.storeWord(scheduler, offset: schedMainThreadOffset, value: mainContext)
 	__Raw.storeWord(scheduler, offset: schedLastTakeOffset, value: neverTaken)
+	__Raw.storeWord(scheduler, offset: schedNextGreenIdOffset, value: __Raw.wrappingAdd(noGreenId, right: 1))
 	__Raw.storeWord(scheduler, offset: schedIdleProcCountOffset, value: __Raw.wrappingSub(procs, right: 1))
 	__Raw.storeWord(scheduler, offset: schedPreemptOffOffset, value: set if preemptSwitchedOff() else unset)
 	__Raw.storeWord(scheduler, offset: schedCountsSlowedOffset, value: set if countsSlowedSends() else unset)
@@ -1385,10 +1386,27 @@ function threadBlockSwitch(context Count) returns Count
 	return __Raw.loadWord(context, offset: contextSchedSwitchOffset)
 end 'threadBlockSwitch'
 
-// carve is a record of a number of bytes from the scheduler's carving block, which the runtime keeps for good: the
-// records of green threads, which free lists reuse, so the leak check does not count them.
+// carve is a record of a number of bytes from the scheduler's carving block, which the runtime keeps for good, for records that
+// a free list reuses (a green thread's, carveGreen, and a poll's group), so the leak check does not count them.
 function carve(scheduler Count, bytes Count) returns Count
 	spinLock(scheduler, offset: schedLockOffset)
+	let record = carveLocked(scheduler, bytes: bytes)
+	spinUnlock(scheduler, offset: schedLockOffset)
+	return record
+end 'carve'
+
+// carveGreen is a green thread's new record, pushed on the list of every record (schedAllGreensOffset) in the critical section
+// that carves it, never unlinked, as Go's allgs, so a debugger that stops the program walks every record there is.
+function carveGreen(scheduler Count) returns Count
+	spinLock(scheduler, offset: schedLockOffset)
+	let g = carveLocked(scheduler, bytes: greenBytes)
+	listPush(scheduler, head: schedAllGreensOffset, item: g, link: greenAllNextOffset)
+	spinUnlock(scheduler, offset: schedLockOffset)
+	return g
+end 'carveGreen'
+
+// carveLocked is carve under the scheduler's lock, which its caller holds.
+function carveLocked(scheduler Count, bytes Count) returns Count
 	var next = __Raw.loadWord(scheduler, offset: schedCarveNextOffset)
 	if __Raw.wrappingAdd(next, right: bytes) > __Raw.loadWord(scheduler, offset: schedCarveEndOffset) or next == 0 'block'
 		let block = nextBlockBytes(scheduler, offset: schedCarveBytesOffset, first: firstCarveBlockBytes, most: carveBlockBytes)
@@ -1396,9 +1414,8 @@ function carve(scheduler Count, bytes Count) returns Count
 		__Raw.storeWord(scheduler, offset: schedCarveEndOffset, value: __Raw.wrappingAdd(next, right: block))
 	end 'block'
 	__Raw.storeWord(scheduler, offset: schedCarveNextOffset, value: __Raw.wrappingAdd(next, right: bytes))
-	spinUnlock(scheduler, offset: schedLockOffset)
 	return next
-end 'carve'
+end 'carveLocked'
 
 #if os(Windows)
 	// startThread starts a thread at once, with the main thread's stack reserve, which CreateThread reserves rather than

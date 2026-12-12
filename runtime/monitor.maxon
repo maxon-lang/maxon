@@ -330,29 +330,36 @@ end 'takeExitClaim'
 	// hundredNanosPerMicro is how many of a waitable timer's units a microsecond is.
 	let hundredNanosPerMicro = 10 as Count
 
-	// sleepMicros sleeps the monitor for at least a number of microseconds, as Go's usleep2HighRes does: on a waitable
-	// timer of high resolution, set to a relative time (a negative count of 100 ns), where the system makes one (Windows 10
-	// 1803 on), and otherwise for a count of milliseconds at the system's timer resolution, by default 15.6 ms, so
-	// that the monitor's short sleeps and its asks again would come no faster than that. Either wait ends too when another process
+	// sleepMicros sleeps a thread of the scheduler for at least a number of microseconds, as Go's usleep2HighRes does: on a
+	// waitable timer of high resolution, set to a relative time (a negative count of 100 ns), where the system makes one (Windows
+	// 10 1803 on), and otherwise for a count of milliseconds at the system's timer resolution, by default 15.6 ms, so
+	// that the monitor's short sleeps and its asks again would come no faster than that. The monitor sleeps on its own timer, and
+	// any other thread on one made for the sleep: a timer has one due time and its expiry wakes one waiter, so two threads on one
+	// would move each other's wake, and one of them could wait for good. Either wait ends too when another process
 	// sets the event of the dump (askDump), which stores 1 in schedDumpOffset, as rt.dumpHandler does on Linux and macOS.
 	function sleepMicros(context Count, micros Count)
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let asked = __Raw.loadWord(scheduler, offset: schedDumpEventOffset)
-		let timer = __Raw.loadWord(scheduler, offset: schedMonitorTimerOffset)
-		if timer != 0 'precise'
-			var due = __Raw.wrappingSub(0, right: try micros * hundredNanosPerMicro otherwise panic("a sleep past a word of 100 ns"))
-			if dword(__Raw.callImport6("SetWaitableTimer", arg1: timer, arg2: __Raw.addressOf(due), arg3: 0, arg4: 0, arg5: 0, arg6: 0)) != 0 'set'
-				let handles = __Raw.frameBuffer(sleepHandlesBytes)
-				__Raw.storeWord(handles, offset: 0, value: asked)
-				__Raw.storeWord(handles, offset: wordBytes, value: timer)
-				noteDumpAsked(scheduler, waited: __Raw.callImport4("WaitForMultipleObjects", arg1: sleepHandles, arg2: handles, arg3: waitAny, arg4: waitForever))
-				return
-			end 'set'
-		end 'precise'
+		let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset) == context
+		let timer = __Raw.loadWord(scheduler, offset: schedMonitorTimerOffset) if monitor else highResolutionTimer()
+		let slept = timer != 0 and sleepOnTimer(scheduler, timer: timer, asked: asked, micros: micros)
+		if not monitor and timer != 0 then closeHandle(timer)
+		if slept then return
 		var millis = (__Raw.wrappingAdd(micros, right: nanosPerMicro - 1) / nanosPerMicro) as Count
 		if millis == 0 then millis = 1
 		noteDumpAsked(scheduler, waited: __Raw.callImport2("WaitForSingleObject", arg1: asked, arg2: millis))
 	end 'sleepMicros'
+
+	// sleepOnTimer sleeps on a waitable timer and the event of the dump, and says whether it could set the timer.
+	function sleepOnTimer(scheduler Count, timer Count, asked Count, micros Count) returns bool
+		var due = __Raw.wrappingSub(0, right: try micros * hundredNanosPerMicro otherwise panic("a sleep past a word of 100 ns"))
+		if dword(__Raw.callImport6("SetWaitableTimer", arg1: timer, arg2: __Raw.addressOf(due), arg3: 0, arg4: 0, arg5: 0, arg6: 0)) == 0 then return false
+		let handles = __Raw.frameBuffer(sleepHandlesBytes)
+		__Raw.storeWord(handles, offset: 0, value: asked)
+		__Raw.storeWord(handles, offset: wordBytes, value: timer)
+		noteDumpAsked(scheduler, waited: __Raw.callImport4("WaitForMultipleObjects", arg1: sleepHandles, arg2: handles, arg3: waitAny, arg4: waitForever))
+		return true
+	end 'sleepOnTimer'
 
 	// A sleep waits on the event of the dump and on the timer, the event first, so that the answer names it when both are set.
 	let sleepHandles = 2 as Count
