@@ -35,7 +35,7 @@ end 'Ascii'
 
 function main() returns ExitCode
 	var out = ByteArray.create(0)
-	out.push(Ascii.space)   // OK — coerces to Byte, no .rawValue needed
+	out.push(Ascii.space) // OK — coerces to Byte, no .rawValue needed
 	return 0
 end 'main'
 ```

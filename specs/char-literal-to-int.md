@@ -24,8 +24,9 @@ end 'chars'
 ### Arithmetic
 
 ```maxon
-let digit = 53  // codepoint for '5'
-let value = digit - '0'  // '0' coerced to 48, result is 5
+let digit = 53 // codepoint for '5'
+
+let value = digit - '0' // '0' coerced to 48, result is 5
 ```
 
 ## Tests

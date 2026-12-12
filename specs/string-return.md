@@ -24,6 +24,7 @@ unconditional drop is always sound and never touches read-only data.
 function build(x Integer) returns String
 	return "val {x}"
 end 'build'
+
 typealias Integer = int(i64.min to i64.max)
 ```
 

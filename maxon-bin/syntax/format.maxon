@@ -1,10 +1,3 @@
-// The first three bytes of a UTF-8 byte order mark, which the formatter drops.
-let bomFirst = 239 as Byte
-
-let bomSecond = 187 as Byte
-
-let bomThird = 191 as Byte
-
 // FormatResult is a source formatted, or the errors that stopped it: the text is then left as it was.
 export union FormatResult
 	formatted(text String)
@@ -175,9 +168,7 @@ function normalizeLines(text String) returns String
 	let length = text.byteLength()
 	var bytes = ByteArray.create(0)
 	var first = 0 as Count
-	if length >= 3 and text.byteAt(0 as Count) == bomFirst and text.byteAt(1 as Count) == bomSecond and text.byteAt(2 as Count) == bomThird 'bom'
-		first = 3 as Count
-	end 'bom'
+	if startsWithByteOrderMark(text, at: 0 as Count, limit: length) then first = byteOrderMarkLength
 	for at in first upto length 'bytes'
 		let c = text.byteAt(at)
 		if not (c == byteCR and table.successor(at) < length and text.byteAt(table.successor(at)) == byteNewline) then bytes.push(c)
@@ -265,14 +256,6 @@ function verifyFormat(file String, input Source, toks Tokens, out String)
 	end 'difference'
 end 'verifyFormat'
 
-let byteBacktick = 96 as Byte
-
-// maxonFenceTag marks a fenced block as Maxon; a block with no tag is taken to be Maxon too, and one with any other tag
-// (powershell, an IR listing) is left alone.
-let maxonFenceTag = "maxon"
-
-let codeFenceLength = 3 as Count
-
 // Span is a range of a text, as offsets into it.
 type Span
 	var begin as Count
@@ -285,152 +268,18 @@ end 'Span'
 
 typealias Spans = Array with Span
 
-// isAsciiSpace is whether c is white space as a Markdown fence tag leaves it out.
-function isAsciiSpace(c Byte) returns bool
-	return c == byteSpace or (c >= byteTab and c <= byteCR)
-end 'isAsciiSpace'
-
-// trimSpaceFrom is where the text from begin until until starts once its leading white space is left out.
-function trimSpaceFrom(text String, begin Count, until Count) returns Count
-	var at = begin
-	while at < until and isAsciiSpace(text.byteAt(at)) 'skip'
-		at = at + 1
-	end 'skip'
-	return at
-end 'trimSpaceFrom'
-
-// trimSpaceUntil is where the text from begin until until ends once its trailing white space is left out.
-function trimSpaceUntil(text String, begin Count, until Count) returns Count
-	var stop = until
-	while stop > begin and isAsciiSpace(text.byteAt(stop - 1)) 'trim'
-		stop = stop - 1
-	end 'trim'
-	return stop
-end 'trimSpaceUntil'
-
-// lineEndAt is where the line that holds offset at ends: the offset of its newline, or the text's length.
-function lineEndAt(text String, at Count) returns Count
-	let length = text.byteLength()
-	var stop = at
-	while stop < length and text.byteAt(stop) != byteNewline 'scan'
-		stop = stop + 1
-	end 'scan'
-	return stop
-end 'lineEndAt'
-
-// indentEnd is where the line from begin until until starts once the spaces and tabs that indent it are left out.
-function indentEnd(text String, begin Count, until Count) returns Count
-	var at = begin
-	while at < until and (text.byteAt(at) == byteSpace or text.byteAt(at) == byteTab) 'indent'
-		at = at + 1
-	end 'indent'
-	return at
-end 'indentEnd'
-
-// opensFence is whether the text from at until until starts with a code fence.
-function opensFence(text String, at Count, until Count) returns bool
-	let stop = try at + codeFenceLength otherwise panic("a code fence ends past the text")
-	return stop <= until and text.byteAt(at) == byteBacktick and text.byteAt(table.successor(at)) == byteBacktick and text.byteAt(table.successor(table.successor(at))) == byteBacktick
-end 'opensFence'
-
-// isMaxonFence is whether the tag after the fence from begin until until marks Maxon: it is empty or maxon.
-function isMaxonFence(text String, begin Count, until Count) returns bool
-	let first = trimSpaceFrom(text, begin: begin, until: until)
-	let last = trimSpaceUntil(text, begin: first, until: until)
-	return first == last or text.sliceBytes(first, endPos: last) == maxonFenceTag
-end 'isMaxonFence'
-
-// CodeRange is a range of a Markdown document that holds Maxon: a fenced block, whose text is a file of its own, or with
-// block unset an inline code span, which is part of one line.
-type CodeRange
-	var span as Span
-	var block as bool
-
-	static function make(begin Count, until Count, block bool) returns CodeRange
-		return CodeRange{span: Span.make(begin, until: until), block: block}
-	end 'make'
-end 'CodeRange'
-
-typealias CodeRanges = Array with CodeRange
-
-// indexOfByte is the offset of the first c from at until until, or until when there is none.
-function indexOfByte(text String, c Byte, at Count, until Count) returns Count
-	var stop = at
-	while stop < until and text.byteAt(stop) != c 'scan'
-		stop = stop + 1
-	end 'scan'
-	return stop
-end 'indexOfByte'
-
-// scanSpans adds to ranges each non-empty inline code span of the line from begin until until.
-function scanSpans(text String, begin Count, until Count, mutates ranges CodeRanges)
-	var at = begin
-	while at < until 'spans'
-		let open = indexOfByte(text, c: byteBacktick, at: at, until: until)
-		if open == until then return
-		let spanBegin = table.successor(open)
-		let close = indexOfByte(text, c: byteBacktick, at: spanBegin, until: until)
-		if close == until then return
-		if close > spanBegin then ranges.push(CodeRange.make(spanBegin, until: close, block: false))
-		at = table.successor(close)
-	end 'spans'
-end 'scanSpans'
-
-// scanMarkdown finds the Maxon in a Markdown document, in text order: the text of each fenced block that is tagged maxon
-// or not tagged, and with spans the inline code spans too, as offsets into the text.
-function scanMarkdown(text String, spans bool) returns CodeRanges
-	var found = CodeRanges.create(0)
-	let length = text.byteLength()
-	var at = 0 as Count
-	while at < length 'lines'
-		let lineEnd = lineEndAt(text, at: at)
-		let first = indentEnd(text, begin: at, until: lineEnd)
-		if opensFence(text, at: first, until: lineEnd) 'fence'
-			var blockBegin = length
-			if table.successor(lineEnd) < length then blockBegin = table.successor(lineEnd)
-			let closing = closingFence(text, begin: blockBegin)
-			if isMaxonFence(text, begin: table.successor(table.successor(table.successor(first))), until: lineEnd) 'maxon'
-				found.push(CodeRange.make(blockBegin, until: closing.begin, block: true))
-			end 'maxon'
-			at = closing.until
-			continue 'lines'
-		end 'fence'
-		if spans then scanSpans(text, begin: at, until: lineEnd, ranges: found)
-		at = table.successor(lineEnd)
-	end 'lines'
-	return found
-end 'scanMarkdown'
-
-// closingFence finds the fence that closes a block whose text starts at begin: it gives where the block's text ends (the
-// start of the closing fence's line) and where the text after the fence's line starts. An unclosed block runs to the end
-// of the document.
-function closingFence(text String, begin Count) returns Span
-	let length = text.byteLength()
-	var at = begin
-	while at < length 'lines'
-		let lineEnd = lineEndAt(text, at: at)
-		var next = length
-		if lineEnd < length then next = table.successor(lineEnd)
-		if opensFence(text, at: indentEnd(text, begin: at, until: next), until: next) 'fence'
-			return Span.make(at, until: next)
-		end 'fence'
-		at = next
-	end 'lines'
-	return Span.make(length, until: length)
-end 'closingFence'
-
 // formatMarkdown returns the Markdown document text with the Maxon in its fenced blocks formatted: a block tagged maxon
-// or not tagged that is a whole program. Prose, other blocks and blocks that do not parse stay as they are.
+// or not tagged that is a whole program and belongs to no spec case. Prose, other blocks, a case's blocks and blocks that
+// do not parse stay as they are.
 export function formatMarkdown(file String, text String) returns String
-	let blocks = scanMarkdown(text, spans: false)
+	let doc = scanDocument(text)
 	var out = ByteArray.create(0)
 	var at = 0 as Count
-	for i in 0 upto blocks.count() 'blocks'
-		let begin = blocks.get(i).span.begin
-		let until = blocks.get(i).span.until
-		appendRange(out, text: text, begin: at, until: begin)
-		out.append(formattedBlock(file, block: text.sliceBytes(begin, endPos: until)).toByteArray())
-		at = until
+	for block in doc.blocks 'blocks'
+		if block.inCase or not isMaxonTag(block.tag) then continue 'blocks'
+		appendRange(out, text: text, begin: at, until: block.begin)
+		out.append(formattedBlock(file, block: text.sliceBytes(block.begin, endPos: block.until)).toByteArray())
+		at = block.until
 	end 'blocks'
 	appendRange(out, text: text, begin: at, until: text.byteLength())
 	return String.from(out)

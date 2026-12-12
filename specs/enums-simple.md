@@ -68,7 +68,9 @@ Call methods using instance-dot-method syntax:
 
 ```maxon
 let dir = Direction.north
-let opp = dir.opposite()    // Direction.south
+
+let opp = dir.opposite() // Direction.south
+
 let vert = dir.isVertical() // true
 ```
 

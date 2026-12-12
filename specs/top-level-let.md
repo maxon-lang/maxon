@@ -16,6 +16,7 @@ Top-level `let` declarations bind values at module scope. An initializer is read
 
 ```maxon
 let CONSTANT_NAME = expression
+
 export let EXPORTED_NAME = expression
 ```
 
@@ -42,10 +43,15 @@ maps, tuples and other records are not scalars: a constant one is laid down as r
 
 ```maxon
 let PI = 3.14159265358979
+
 let TAU = PI * 2.0
+
 let MAX_SIZE = 1024
+
 let DEBUG = false
+
 let GREETING = "Hello, World!"
+
 let PRIMES = [2, 3, 5, 7, 11]
 ```
 

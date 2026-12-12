@@ -319,6 +319,10 @@ it. An example a reader is meant to be able to trust belongs under `## Tests`, w
 Prefer ` ```text ` over ` ```maxon ` for pseudo-code, desugarings and intermediate representations, so a
 reader can tell at a glance what is not a program.
 
+`maxon fmt` reads a spec file as the harness does: it leaves every block of a case as written, since the
+case tests that text, and formats a ` ```maxon ` block that belongs to no case, as in any document. The
+gate's layout step (`fmt --check .`) holds the Documentation sections to the layout.
+
 ## Test Section
 
 The **Tests** region runs from the `## Tests` heading to the end of the file, and every case in it runs. A
@@ -377,7 +381,8 @@ Subprocess is the exception: a target that can never host a child process answer
 A case holds one block of each kind: one ` ```maxon ` program, one ` ```exitcode `, one each of the portable
 ` ```stdout `, ` ```stderr ` and ` ```maxoncstderr `, one target-qualified block per target, and one
 ` ```log-trace ` block (or maxon's ` ```mm-trace `, which a case skipped here carries). ` ```RequiredData `, ` ```RequiredRdata ` and
-` ```RequiredFunctions ` blocks accumulate. A block closes on a line holding only ` ``` `.
+` ```RequiredFunctions ` blocks accumulate. A fence is three or more backticks after the line's indent, then the
+block's tag; a block closes on a line holding only as many backticks or more.
 
 Prose blocks, a bare ` ``` ` fence or ` ```text `, are skipped whole wherever they sit in the region, so
 a marker or fence quoted inside one reads as prose.

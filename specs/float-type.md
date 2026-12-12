@@ -15,6 +15,7 @@ The `float` type stores 64-bit double-precision floating-point numbers.
 
 ```maxon
 let pi = 3.14159 as FullRangeFloat
+
 let ratio = 2.5
 ```
 Float literals must include a decimal point:
@@ -24,7 +25,6 @@ Float literals must include a decimal point:
 ### Example
 
 ```maxon
-
 typealias Radius = float(f64.min to f64.max)
 
 function circleArea(radius Radius) returns Radius
@@ -33,7 +33,7 @@ end 'circleArea'
 
 function main() returns ExitCode
 	let area = circleArea(5.0)
-	return trunc(area)  // Returns 78
+	return trunc(area) // Returns 78
 end 'main'
 ```
 ```exitcode

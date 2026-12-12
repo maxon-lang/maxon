@@ -19,8 +19,11 @@ Builtin types (`int`, `float`, `bool`, `byte`) support `fromString` as static me
 
 ```maxon
 let n = try int.fromString("42") otherwise 0
+
 let f = try float.fromString("3.14") otherwise 0.0
+
 let b = try bool.fromString("true") otherwise false
+
 let y = try byte.fromString("255") otherwise 0
 ```
 
@@ -46,11 +49,9 @@ type Money implements Parsable
 		if input.byteLength() == 0 'empty'
 			throw MoneyParseError.InvalidFormat
 		end 'empty'
-
 		if input.startsWith("-") 'negative'
 			throw MoneyParseError.NegativeValue
 		end 'negative'
-
 		return Money{cents: input.byteLength()}
 	end 'fromString'
 end 'Money'

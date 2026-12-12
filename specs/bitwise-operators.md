@@ -16,9 +16,11 @@ Maxon provides bitwise operators for manipulating individual bits of integer val
 Returns 1 for each bit position where both operands have 1:
 
 ```maxon
-let a = 12       // 1100 in binary
-let b = 10       // 1010 in binary
-let c = a and b  // 1000 = 8
+let a = 12 // 1100 in binary
+
+let b = 10 // 1010 in binary
+
+let c = a and b // 1000 = 8
 ```
 
 ### Bitwise OR (`or`)
@@ -26,9 +28,11 @@ let c = a and b  // 1000 = 8
 Returns 1 for each bit position where either operand has 1:
 
 ```maxon
-let a = 12      // 1100 in binary
-let b = 10      // 1010 in binary
-let c = a or b  // 1110 = 14
+let a = 12 // 1100 in binary
+
+let b = 10 // 1010 in binary
+
+let c = a or b // 1110 = 14
 ```
 
 ### Bitwise XOR (`xor`)
@@ -36,9 +40,11 @@ let c = a or b  // 1110 = 14
 Returns 1 for each bit position where operands differ:
 
 ```maxon
-let a = 12       // 1100 in binary
-let b = 10       // 1010 in binary
-let c = a xor b  // 0110 = 6
+let a = 12 // 1100 in binary
+
+let b = 10 // 1010 in binary
+
+let c = a xor b // 0110 = 6
 ```
 
 ### Bitwise NOT (`not`)
@@ -46,8 +52,9 @@ let c = a xor b  // 0110 = 6
 Flips all bits of an integer value:
 
 ```maxon
-let a = 5        // ...0101 in binary
-let b = not a    // ...1010 = -6
+let a = 5 // ...0101 in binary
+
+let b = not a // ...1010 = -6
 ```
 
 ### Left Shift (`shl`)
@@ -56,7 +63,8 @@ Shifts bits left by the specified amount, filling with zeros:
 
 ```maxon
 let a = 1
-let b = a shl 3  // 1000 = 8
+
+let b = a shl 3 // 1000 = 8
 ```
 
 ### Right Shift (`shr`)
@@ -70,7 +78,9 @@ A bare `int` is a signed 64-bit integer, so `shr` sign-propagates by default:
 
 ```maxon
 let a = 16
-let b = a shr 2       // 4       — a non-negative value fills with zeros either way
+
+let b = a shr 2 // 4       — a non-negative value fills with zeros either way
+
 let c = (-8) shr 1 // -4, not 9223372036854775804
 ```
 
@@ -125,10 +135,14 @@ and that is legal, not an error:
 
 ```maxon
 let a = 1
-let b = a shl 64      // 0 — every bit shifted out
-let c = a shl 100     // 0
-let d = (-1) shr 100  // -1 — a sign-filling shift leaves the sign
-let e = 8 shr 100        // 0
+
+let b = a shl 64 // 0 — every bit shifted out
+
+let c = a shl 100 // 0
+
+let d = (-1) shr 100 // -1 — a sign-filling shift leaves the sign
+
+let e = 8 shr 100 // 0
 ```
 
 This matters because the hardware **masks** the count into `0..63` instead of rejecting it, which
@@ -143,9 +157,12 @@ error (**E2054**); a count that only appears at run time **panics**.
 
 ```maxon
 let a = 1
-let b = a shl -1      // E2054: shift count -1 is negative
+
+let b = a shl -1 // E2054: shift count -1 is negative
+
 let SHIFT = -1
-let c = a shl SHIFT   // E2054 — a named constant is a constant
+
+let c = a shl SHIFT // E2054 — a named constant is a constant
 ```
 
 A negative count that only appears at run time panics — `panic at <file>:<line>: negative shift count`,
@@ -157,7 +174,8 @@ A shift by a **runtime value** is legal and is guarded, not masked:
 
 ```maxon
 let count = 64
-let d = a shl count   // 0 — the same answer the folded form gives
+
+let d = a shl count // 0 — the same answer the folded form gives
 ```
 
 ## Tests

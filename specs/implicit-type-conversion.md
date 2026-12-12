@@ -75,6 +75,7 @@ Function arguments are implicitly converted to match parameter types:
 
 ```maxon
 typealias Score = int(i64.min to i64.max)
+
 typealias Weight = float(f64.min to f64.max)
 
 function takeFloat(x Weight) returns Score

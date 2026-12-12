@@ -21,10 +21,12 @@ Calculate the tangent of an angle (in radians).
 
 ```maxon
 let x = 0.0
-let y = Math.tan(x)       // 0.0
 
-let quarterPi = 0.785398  // π/4
-let z = Math.tan(quarterPi)    // 1.0 (approximately)
+let y = Math.tan(x) // 0.0
+
+let quarterPi = 0.785398 // π/4
+
+let z = Math.tan(quarterPi) // 1.0 (approximately)
 ```
 **Notes:**
 - The function works with radians, not degrees

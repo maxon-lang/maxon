@@ -50,7 +50,9 @@ Contype cases with associated values:
 
 ```maxon
 let r1 = Result.success(42)
+
 let r2 = Result.failure(404, message: "Not found")
+
 let r3 = Result.pending
 ```
 
@@ -137,7 +139,9 @@ Call methods using instance-dot-method syntax:
 
 ```maxon
 let dir = Direction.north
-let opp = dir.opposite()    // Direction.south
+
+let opp = dir.opposite() // Direction.south
+
 let vert = dir.isVertical() // true
 ```
 

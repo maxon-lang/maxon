@@ -26,7 +26,7 @@ Returns the natural logarithm of x.
 ```maxon
 function main() returns ExitCode
 	let e = 2.71828
-	let result = Math.log(e)  // ln(e) ≈ 1.0
+	let result = Math.log(e) // ln(e) ≈ 1.0
 	return trunc(result)
 end 'main'
 ```

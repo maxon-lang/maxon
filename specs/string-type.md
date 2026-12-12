@@ -16,17 +16,21 @@ The `string` type provides an efficient, UTF-8 encoded string with automatic mem
 Short strings (up to 15 bytes) are stored directly in the string value itself, requiring no heap allocation.
 
 ```maxon
-let short = "hello"        // Stored inline (5 bytes)
-let longer = "this is a longer string"  // Heap allocated
+let short = "hello" // Stored inline (5 bytes)
+
+let longer = "this is a longer string" // Heap allocated
 ```
 
 ### String Methods
 
 ```maxon
 let s = "hello"
-let len = s.count()           // Returns 5 (grapheme count)
+
+let len = s.count() // Returns 5 (grapheme count)
+
 let bytes = s.bytes().count() // Returns 5 (byte count)
-let empty = s.isEmpty()       // Returns false
+
+let empty = s.isEmpty() // Returns false
 ```
 
 ### Search Methods
@@ -43,22 +47,25 @@ s.findFirst("world")            // 6 (index, or -1 if not found)
 ### Split
 
 ```maxon
-let parts = "hello world foo".split(" ")   // ["hello", "world", "foo"]
-let csv = "a,b,c".split(",")              // ["a", "b", "c"]
+let parts = "hello world foo".split(" ") // ["hello", "world", "foo"]
+
+let csv = "a,b,c".split(",") // ["a", "b", "c"]
 ```
 
 `split(delimiter: String) returns Array with String` divides a string into an array of substrings. If the delimiter is not found, the result is a single-element array containing the original string. An empty delimiter also returns a single-element array. Consecutive delimiters produce empty strings in the result:
 
 ```maxon
-let parts = "a,,b".split(",")   // ["a", "", "b"]
+let parts = "a,,b".split(",") // ["a", "", "b"]
 ```
 
 ### String Concatenation
 
 ```maxon
 let greeting = "Hello"
+
 let name = "World"
-let message = greeting + ", " + name + "!"  // "Hello, World!"
+
+let message = greeting + ", " + name + "!" // "Hello, World!"
 ```
 
 ### Character Iteration
@@ -158,10 +165,10 @@ Strings use copy-on-write (COW) semantics for efficiency:
 ```maxon
 function main() returns ExitCode
 	let original = "hello"
-	var copy = original        // Both share the same storage
-	copy = copy.toLower()      // copy gets its own storage, original unchanged
-	print(original)            // "hello" - not modified
-	print(copy)                // "hello" - new copy
+	var copy = original // Both share the same storage
+	copy = copy.toLower() // copy gets its own storage, original unchanged
+	print(original) // "hello" - not modified
+	print(copy) // "hello" - new copy
 	return 0
 end 'main'
 ```

@@ -1,0 +1,98 @@
+public let TreePlaceholder = "<TREE>"
+
+let ProblemIndent = "  "
+
+public type TreeFile
+	public let path as String
+	public let content as String
+
+	public static function make(path String, content String) returns TreeFile
+		return Self{path: path.clone(), content: content.clone()}
+	end 'make'
+end 'TreeFile'
+
+public typealias TreeFileArray = Array with TreeFile
+
+// An expectation is written once for every host: a path of the output reads with `/`, and the staged directory, which
+// differs from run to run, reads `<TREE>`.
+public function normalizedOutput(raw String, staged FilePath) returns String
+	let named = withoutCarriageReturns(raw).replace("{staged}", with: TreePlaceholder)
+	return named.replace(WindowsPathSeparator, with: PortablePathSeparator)
+end 'normalizedOutput'
+
+function treeHolds(tree TreeFileArray, path String) returns bool
+	for file in tree 'eachFile'
+		if file.path == path then return true
+	end 'eachFile'
+	return false
+end 'treeHolds'
+
+public function stageTree(staged FilePath, files TreeFileArray)
+	for file in files 'eachFile'
+		let target = staged.join(FilePath.fromSlash(file.path))
+		let parent = try target.parent() otherwise panic("the gate could not run — {target} has no parent directory")
+		_ = stagingDir("{parent}")
+		writeStagedFile(target, content: file.content)
+	end 'eachFile'
+end 'stageTree'
+
+function relativeSlashPath(file FilePath, staged FilePath) returns String
+	let relative = try file.relativeTo(staged) otherwise panic("the gate could not run — {file} is not below the staged directory {staged}")
+	return FilePath.toSlash("{relative}")
+end 'relativeSlashPath'
+
+function stagedTreeFiles(staged FilePath) returns TreeFileArray
+	var found = TreeFileArray.create(0)
+	for file in filesUnder(staged) 'eachFile'
+		found.push(TreeFile.make(relativeSlashPath(file, staged: staged), content: fileText(file)))
+	end 'eachFile'
+	return found
+end 'stagedTreeFiles'
+
+function treeContent(tree TreeFileArray, path String) returns String
+	for file in tree 'eachFile'
+		if file.path == path then return file.content.clone()
+	end 'eachFile'
+	panic("the gate could not run — the tree holds no file {path}")
+end 'treeContent'
+
+function treeProblems(staged FilePath, expected TreeFileArray) returns StringArray
+	let found = stagedTreeFiles(staged)
+	var problems = StringArray.create(0)
+	for file in expected 'eachExpected'
+		if not treeHolds(found, path: file.path) 'missing'
+			problems.push("missing: {file.path}")
+			continue
+		end 'missing'
+		let got = treeContent(found, path: file.path)
+		if got != file.content then problems.push("differs: {file.path}\n{ProblemIndent}expected {visible(file.content)}\n{ProblemIndent}found    {visible(got)}")
+	end 'eachExpected'
+	for file in found 'eachFound'
+		if not treeHolds(expected, path: file.path) then problems.push("unexpected: {file.path}")
+	end 'eachFound'
+	return problems
+end 'treeProblems'
+
+function visible(text String) returns String
+	let tabs = text.replace(Tab, with: "\\t")
+	let lines = tabs.replace(CarriageReturn, with: "\\r")
+	return "\"{lines.replace(LineFeed, with: "\\n")}\""
+end 'visible'
+
+function exactLine(label String, expected String, found String, mutates problems StringArray)
+	if expected != found then problems.push("{label} differs\n{ProblemIndent}expected {visible(expected)}\n{ProblemIndent}found    {visible(found)}")
+end 'exactLine'
+
+public function expectRun(ran MxCollectedOutput, staged FilePath, exitCode Count, stdout String, stderr String, tree TreeFileArray, what String)
+	var problems = StringArray.create(0)
+	exactLine("exit code", expected: "{exitCode}", found: "{ran.exitCode()}", problems: problems)
+	let foundStdout = normalizedOutput(ran.stdout, staged: staged)
+	let foundStderr = normalizedOutput(ran.stderr, staged: staged)
+	exactLine("stdout", expected: stdout, found: foundStdout, problems: problems)
+	exactLine("stderr", expected: stderr, found: foundStderr, problems: problems)
+	for problem in treeProblems(staged, expected: tree) 'eachTreeProblem'
+		problems.push(problem.clone())
+	end 'eachTreeProblem'
+	if problems.isEmpty() then return
+	panic("{what} did not end as expected:\n{joined(problems, separator: LineFeed)}\nobserved: exit code {ran.exitCode()}\nstdout: {visible(foundStdout)}\nstderr: {visible(foundStderr)}")
+end 'expectRun'

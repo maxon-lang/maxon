@@ -1,0 +1,36 @@
+let UnscannedCaseDirName = "cli-dupescan-of-a-named-file-it-does-not-scan-is-refused"
+
+let UnscannedSource = "let one = 1\n"
+
+let UnscannedDocument = "# Notes\n\n```maxon\nlet one = 1\n```\n"
+
+let UnscannedDocumentRefusal = "error E1909: Notes.md:1:1: 'Notes.md' is not a Maxon source (.maxon) or a file of tests (.maxtest), the files this command reads: name one of them, or a directory\n"
+
+let UnscannedGeneratedRefusal = "error E1909: table_gen.maxon:1:1: 'table_gen.maxon' is a file a generator writes, which the scan leaves out: add --include-generated to scan it\n"
+
+let UnscannedGeneratedSummary = "\n0 groups of duplicated code in 1 file, 0 skipped because they do not lex\n"
+
+// unscannedTree is the tree of every case: a source, a Markdown document and a file a generator writes.
+function unscannedTree() returns harness.TreeFileArray
+	return [harness.TreeFile.make("Main.maxon", content: UnscannedSource), harness.TreeFile.make("Notes.md", content: UnscannedDocument), harness.TreeFile.make("table_gen.maxon", content: UnscannedSource)]
+end 'unscannedTree'
+
+test 'dupescan of a named Markdown document is refused'
+	let root = harness.freshOutsideCheckoutDir("{UnscannedCaseDirName}-document")
+	let tree = harness.stagingDir("{root.join("tree")}")
+	harness.stageTree(tree, files: unscannedTree())
+	let ran = harness.spawnCompiler(["dupescan", "Main.maxon", "Notes.md"], staged: tree)
+	harness.expectRun(ran, staged: tree, exitCode: 1, stdout: "", stderr: UnscannedDocumentRefusal, tree: unscannedTree(), what: "`maxon dupescan Main.maxon Notes.md`")
+	harness.discardStagedDir(root)
+end 'dupescan of a named Markdown document is refused'
+
+test 'dupescan of a named generated file is refused without the flag that scans it, and scans it with the flag'
+	let root = harness.freshOutsideCheckoutDir("{UnscannedCaseDirName}-generated")
+	let tree = harness.stagingDir("{root.join("tree")}")
+	harness.stageTree(tree, files: unscannedTree())
+	let refused = harness.spawnCompiler(["dupescan", "table_gen.maxon"], staged: tree)
+	harness.expectRun(refused, staged: tree, exitCode: 1, stdout: "", stderr: UnscannedGeneratedRefusal, tree: unscannedTree(), what: "`maxon dupescan table_gen.maxon`")
+	let scanned = harness.spawnCompiler(["dupescan", "--include-generated", "table_gen.maxon"], staged: tree)
+	harness.expectRun(scanned, staged: tree, exitCode: 0, stdout: UnscannedGeneratedSummary, stderr: "", tree: unscannedTree(), what: "`maxon dupescan --include-generated table_gen.maxon`")
+	harness.discardStagedDir(root)
+end 'dupescan of a named generated file is refused without the flag that scans it, and scans it with the flag'

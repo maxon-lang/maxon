@@ -23,8 +23,11 @@ Ranged typealiases require every use of `int`, `float`, and `byte` in type posit
 
 ```maxon
 typealias Age = int(0 to 150)
+
 typealias Percentage = float(0.0 to 100.0)
+
 typealias Pixel = int(0 to u8.max)
+
 typealias Temperature = int(-273 to 1000)
 ```
 
@@ -36,7 +39,9 @@ Use `type.min` and `type.max` for a type's full range:
 
 ```maxon
 typealias FullInt = int(i64.min to i64.max)
+
 typealias FullFloat = float(f64.min to f64.max)
+
 typealias FullByte = int(0 to u8.max)
 ```
 
@@ -46,6 +51,7 @@ Cast values into a ranged type with `as TypeName`:
 
 ```maxon
 typealias Age = int(0 to 150)
+
 let myAge = 25 as Age
 ```
 
@@ -64,9 +70,11 @@ When the value is a computed expression, a runtime check is emitted:
 
 ```maxon
 typealias Year = int(i64.min to i64.max)
+
 typealias Age = int(0 to 150)
+
 function makeAge(n Year) returns Year
-	let a = n as Age   // runtime check: panics if n < 0 or n > 150
+	let a = n as Age // runtime check: panics if n < 0 or n > 150
 	return a
 end 'makeAge'
 ```
@@ -89,11 +97,11 @@ Functions with a ranged return type have their return values checked:
 typealias Score = int(0 to 100)
 
 function half(s Score) returns Score
-	return s / 2    // runtime range check on return value
+	return s / 2 // runtime range check on return value
 end 'half'
 
 function bad() returns Score
-	return 200       // compile error: outside range
+	return 200 // compile error: outside range
 end 'bad'
 ```
 
@@ -103,7 +111,9 @@ Use `type.min` and `type.max` to reference bounds of specific numeric types:
 
 ```maxon
 typealias FileHandle = int(0 to u32.max)
+
 typealias SmallSigned = int(i8.min to i8.max)
+
 typealias Port = int(0 to u16.max)
 ```
 

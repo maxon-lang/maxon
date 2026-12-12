@@ -15,7 +15,7 @@ Maxon requires all local variables to be used. Declaring a variable with `var` o
 
 ```maxon
 function main() returns ExitCode
-	var x = 42  // Error: 'x' is unused
+	var x = 42 // Error: 'x' is unused
 	return 0
 end 'main'
 ```
@@ -36,7 +36,7 @@ function sideEffect() returns Integer
 end 'sideEffect'
 
 function main() returns ExitCode
-	_ = sideEffect()  // OK: underscore discards return value
+	_ = sideEffect() // OK: underscore discards return value
 	return 0
 end 'main'
 ```

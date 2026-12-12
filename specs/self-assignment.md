@@ -16,7 +16,7 @@ Maxon detects self-assignment — assigning a variable to itself — and reports
 ```maxon
 function main() returns ExitCode
 	var x = 42
-	x = x  // Error: self-assignment has no effect
+	x = x // Error: self-assignment has no effect
 	return 0
 end 'main'
 ```
@@ -26,7 +26,7 @@ error E3067: specs/self-assignment/docs-example-1.maxon:4:2: self-assignment has
 
 ```maxon
 function main() returns ExitCode
-	_ = 0  // Error: expected a function call
+	_ = 0 // Error: expected a function call
 	return 0
 end 'main'
 ```

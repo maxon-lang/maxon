@@ -21,10 +21,12 @@ Truncate a floating-point number to an integer (toward zero).
 
 ```maxon
 let x = 3.7
-let y = trunc(x)     // 3
+
+let y = trunc(x) // 3
 
 let neg = -3.7
-let z = trunc(neg)   // -3 (toward zero, removes fractional part)
+
+let z = trunc(neg) // -3 (toward zero, removes fractional part)
 ```
 **Notes:**
 - Truncates toward zero (removes decimal part)

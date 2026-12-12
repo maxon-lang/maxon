@@ -1,0 +1,62 @@
+let IgnoreCaseDirName = "cli-fmt-of-a-directory-honours-the-ignore-marker"
+
+let IgnoreTop = "let    a=1\n"
+
+let IgnoreTopFormatted = "let a = 1\n"
+
+let IgnoreMarker = "!V.maxon\n"
+
+let IgnoreVendor = "let    d=4\n"
+
+let IgnoreVendorFormatted = "let d = 4\n"
+
+let IgnoreDeep = "let    e=5\n"
+
+let IgnoreDeepFormatted = "let e = 5\n"
+
+let IgnoreFormattedSummary = "1 file formatted, 0 left alone because they do not parse, 0 skipped because they test the layout rules\n"
+
+let IgnoreCleanSummary = "0 files formatted, 0 left alone because they do not parse, 0 skipped because they test the layout rules\n"
+
+function ignoreVendorTree() returns harness.TreeFileArray
+	return [harness.TreeFile.make("vendor/.maxonignore", content: IgnoreMarker), harness.TreeFile.make("vendor/V.maxon", content: IgnoreVendor), harness.TreeFile.make("vendor/deep/D.maxon", content: IgnoreDeep)]
+end 'ignoreVendorTree'
+
+test 'fmt of a directory leaves out the directories that hold the ignore marker'
+	let root = harness.freshOutsideCheckoutDir("{IgnoreCaseDirName}-pruned")
+	let tree = harness.stagingDir("{root.join("tree")}")
+	var files = ignoreVendorTree()
+	files.push(harness.TreeFile.make("Top.maxon", content: IgnoreTop))
+	harness.stageTree(tree, files: files)
+	let ran = harness.spawnCompiler(["fmt", "."], staged: tree)
+	var formatted = ignoreVendorTree()
+	formatted.push(harness.TreeFile.make("Top.maxon", content: IgnoreTopFormatted))
+	harness.expectRun(ran, staged: tree, exitCode: 0, stdout: "formatted  Top.maxon\n{IgnoreFormattedSummary}", stderr: "", tree: formatted, what: "`maxon fmt .` of a tree with an ignored directory")
+	let again = harness.spawnCompiler(["fmt", "."], staged: tree)
+	harness.expectRun(again, staged: tree, exitCode: 0, stdout: IgnoreCleanSummary, stderr: "", tree: formatted, what: "the second `maxon fmt .` of a tree with an ignored directory")
+	harness.discardStagedDir(root)
+end 'fmt of a directory leaves out the directories that hold the ignore marker'
+
+test 'fmt of a directory below an ignore marker formats it'
+	let root = harness.freshOutsideCheckoutDir("{IgnoreCaseDirName}-above")
+	let tree = harness.stagingDir("{root.join("tree")}")
+	harness.stageTree(tree, files: ignoreVendorTree())
+	let ran = harness.spawnCompiler(["fmt", "vendor/deep"], staged: tree)
+	let formatted = [harness.TreeFile.make("vendor/.maxonignore", content: IgnoreMarker), harness.TreeFile.make("vendor/V.maxon", content: IgnoreVendor), harness.TreeFile.make("vendor/deep/D.maxon", content: IgnoreDeepFormatted)]
+	harness.expectRun(ran, staged: tree, exitCode: 0, stdout: "formatted  vendor/deep/D.maxon\n{IgnoreFormattedSummary}", stderr: "", tree: formatted, what: "`maxon fmt vendor/deep` below an ignore marker")
+	let again = harness.spawnCompiler(["fmt", "vendor/deep"], staged: tree)
+	harness.expectRun(again, staged: tree, exitCode: 0, stdout: IgnoreCleanSummary, stderr: "", tree: formatted, what: "the second `maxon fmt vendor/deep` below an ignore marker")
+	harness.discardStagedDir(root)
+end 'fmt of a directory below an ignore marker formats it'
+
+test 'fmt of a file in a directory that holds the ignore marker formats it'
+	let root = harness.freshOutsideCheckoutDir("{IgnoreCaseDirName}-named")
+	let tree = harness.stagingDir("{root.join("tree")}")
+	harness.stageTree(tree, files: [harness.TreeFile.make("vendor/.maxonignore", content: IgnoreMarker), harness.TreeFile.make("vendor/V.maxon", content: IgnoreVendor)])
+	let ran = harness.spawnCompiler(["fmt", "vendor/V.maxon"], staged: tree)
+	let formatted = [harness.TreeFile.make("vendor/.maxonignore", content: IgnoreMarker), harness.TreeFile.make("vendor/V.maxon", content: IgnoreVendorFormatted)]
+	harness.expectRun(ran, staged: tree, exitCode: 0, stdout: "formatted  vendor/V.maxon\n{IgnoreFormattedSummary}", stderr: "", tree: formatted, what: "`maxon fmt vendor/V.maxon` in an ignored directory")
+	let again = harness.spawnCompiler(["fmt", "vendor/V.maxon"], staged: tree)
+	harness.expectRun(again, staged: tree, exitCode: 0, stdout: IgnoreCleanSummary, stderr: "", tree: formatted, what: "the second `maxon fmt vendor/V.maxon` in an ignored directory")
+	harness.discardStagedDir(root)
+end 'fmt of a file in a directory that holds the ignore marker formats it'

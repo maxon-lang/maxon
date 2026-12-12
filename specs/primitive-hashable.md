@@ -25,10 +25,12 @@ Returns an integer hash value for the primitive.
 **Example:**
 ```maxon
 let x = 42
-let h = x.hash()    // returns 42
+
+let h = x.hash() // returns 42
 
 let f = 3.14
-let fh = f.hash()   // both halves of the bit pattern, folded: 300063655
+
+let fh = f.hash() // both halves of the bit pattern, folded: 300063655
 ```
 
 **Notes:**

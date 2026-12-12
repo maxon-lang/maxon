@@ -34,8 +34,10 @@ Swift's `isTotallyOrdered(belowOrEqualTo:)` semantics.
 **Example:**
 ```maxon
 let a = 10
+
 let b = 20
-let c = a.compare(b)   // returns Ordering.lessThan
+
+let c = a.compare(b) // returns Ordering.lessThan
 ```
 
 **Notes:**

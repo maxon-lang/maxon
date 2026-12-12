@@ -17,7 +17,7 @@ Maxon requires all function parameters to be used. Declaring unused parameters c
 typealias Score = int(i64.min to i64.max)
 
 function add(a Score, b Score) returns Score
-	return a  // Error: 'b' is unused
+	return a // Error: 'b' is unused
 end 'add'
 ```
 Error message:
@@ -33,7 +33,7 @@ Only declare parameters you need:
 typealias Score = int(i64.min to i64.max)
 
 function identity(a Score) returns Score
-	return a  // OK: 'a' is used
+	return a // OK: 'a' is used
 end 'identity'
 ```
 

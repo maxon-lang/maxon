@@ -20,9 +20,9 @@ Parentheses group expressions and control evaluation order.
 
 ```maxon
 function main() returns ExitCode
-	let a = 2 + 3 * 4      // 14 (multiply first)
-	let b = (2 + 3) * 4    // 20 (add first)
-	return a+b
+	let a = 2 + 3 * 4 // 14 (multiply first)
+	let b = (2 + 3) * 4 // 20 (add first)
+	return a + b
 end 'main'
 ```
 ```exitcode

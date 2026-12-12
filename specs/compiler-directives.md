@@ -13,9 +13,9 @@ Maxon supports conditional compilation via `#if` / `#else` / `#endif` directives
 **Syntax:**
 ```maxon
 #if os(Windows)
-	// Windows-only code
+// Windows-only code
 #else
-	// non-Windows code
+// non-Windows code
 #endif
 ```
 

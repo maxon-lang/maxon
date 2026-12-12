@@ -21,10 +21,12 @@ Calculate the cosine of an angle (in radians).
 
 ```maxon
 let x = 0.0
-let y = Math.cos(x)       // 1.0
+
+let y = Math.cos(x) // 1.0
 
 let pi = 3.14159265
-let z = Math.cos(pi)      // -1.0 (approximately)
+
+let z = Math.cos(pi) // -1.0 (approximately)
 ```
 **Notes:**
 - The function works with radians, not degrees

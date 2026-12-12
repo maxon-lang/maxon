@@ -21,10 +21,12 @@ Calculate the square root of a number.
 
 ```maxon
 let x = 16.0
-let y = sqrt(x)      // 4.0
+
+let y = sqrt(x) // 4.0
 
 let z = 2.0
-let w = sqrt(z)      // 1.414213... (√2)
+
+let w = sqrt(z) // 1.414213... (√2)
 ```
 **Notes:**
 - Input must be non-negative (undefined behavior for negative values)

@@ -17,7 +17,7 @@ Functions that declare a return type must return a value on all code paths.
 typealias Score = int(i64.min to i64.max)
 
 function test() returns Score
-	// Error: No return statement
+// Error: No return statement
 end 'test'
 ```
 Error message:
@@ -37,7 +37,7 @@ function test(x Score) returns Score
 	if x > 0 'check'
 		return 1
 	end 'check'
-	return 0  // Handles else case
+	return 0 // Handles else case
 end 'test'
 ```
 ## Tests

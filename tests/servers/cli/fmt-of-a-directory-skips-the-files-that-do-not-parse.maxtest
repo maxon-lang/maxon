@@ -1,0 +1,54 @@
+let SkipCaseDirName = "cli-fmt-of-a-directory-skips-the-files-that-do-not-parse"
+
+let SkipBroken = "let a = 1\n/* unterminated\n"
+
+let SkipGood = "let    g=7\n"
+
+let SkipGoodFormatted = "let g = 7\n"
+
+let SkipBlockLeftOpen = "typealias Count = int(0 to 100)\n\nfunction first(a Count) returns Count\n\tif a > 3 'big'\n\t\tlet b = 1\n\treturn a\nend 'first'\n"
+
+let SkipKeywordAsAName = "typealias Count = int(0 to 100)\n\nfunction first(stop Count) returns Count\n\tvar end = stop\n\treturn end\nend 'first'\n"
+
+let SkipStrayEnd = "typealias Count = int(0 to 100)\n\nfunction first() returns Count\n\treturn 1\nend 'first'\nend 'first'\n"
+
+let SkipNeighbour = "typealias Count = int(0 to 100)\n\nfunction second() returns Count\n\treturn  2\nend 'second'\n"
+
+let SkipNeighbourFormatted = "typealias Count = int(0 to 100)\n\nfunction second() returns Count\n\treturn 2\nend 'second'\n"
+
+let SkipThreeLeftSummary = "0 files formatted, 3 left alone because they do not parse, 0 skipped because they test the layout rules\n"
+
+test 'fmt of a directory skips a file that does not lex and formats the rest'
+	let root = harness.freshOutsideCheckoutDir("{SkipCaseDirName}-lex")
+	let tree = harness.stagingDir("{root.join("tree")}")
+	harness.stageTree(tree, files: [harness.TreeFile.make("Broken.maxon", content: SkipBroken), harness.TreeFile.make("Good.maxon", content: SkipGood)])
+	let ran = harness.spawnCompiler(["fmt", "."], staged: tree)
+	let formatted = [harness.TreeFile.make("Broken.maxon", content: SkipBroken), harness.TreeFile.make("Good.maxon", content: SkipGoodFormatted)]
+	harness.expectRun(ran, staged: tree, exitCode: 0, stdout: "skipped  error E1007: Broken.maxon:2:1: Unterminated block comment\nformatted  Good.maxon\n1 file formatted, 1 left alone because they do not parse, 0 skipped because they test the layout rules\n", stderr: "", tree: formatted, what: "`maxon fmt .` of a tree with a file that does not lex")
+	let again = harness.spawnCompiler(["fmt", "."], staged: tree)
+	harness.expectRun(again, staged: tree, exitCode: 0, stdout: "skipped  error E1007: Broken.maxon:2:1: Unterminated block comment\n0 files formatted, 1 left alone because they do not parse, 0 skipped because they test the layout rules\n", stderr: "", tree: formatted, what: "the second `maxon fmt .` of a tree with a file that does not lex")
+	harness.discardStagedDir(root)
+end 'fmt of a directory skips a file that does not lex and formats the rest'
+
+test 'fmt of a named file that does not lex is refused'
+	let root = harness.freshOutsideCheckoutDir("{SkipCaseDirName}-named")
+	let tree = harness.stagingDir("{root.join("tree")}")
+	let files = [harness.TreeFile.make("Broken.maxon", content: SkipBroken)]
+	harness.stageTree(tree, files: files)
+	let ran = harness.spawnCompiler(["fmt", "Broken.maxon"], staged: tree)
+	harness.expectRun(ran, staged: tree, exitCode: 1, stdout: "0 files formatted, 1 left alone because they do not parse, 0 skipped because they test the layout rules\n", stderr: "error E1007: Broken.maxon:2:1: Unterminated block comment\n", tree: files, what: "`maxon fmt Broken.maxon`")
+	harness.discardStagedDir(root)
+end 'fmt of a named file that does not lex is refused'
+
+test 'fmt of a directory skips the tab-indented files that do not parse and formats the rest'
+	let root = harness.freshOutsideCheckoutDir("{SkipCaseDirName}-parse")
+	let tree = harness.stagingDir("{root.join("tree")}")
+	harness.stageTree(tree, files: [harness.TreeFile.make("BlockLeftOpen.maxon", content: SkipBlockLeftOpen), harness.TreeFile.make("KeywordAsAName.maxon", content: SkipKeywordAsAName), harness.TreeFile.make("StrayEnd.maxon", content: SkipStrayEnd), harness.TreeFile.make("Neighbour.maxon", content: SkipNeighbour)])
+	let ran = harness.spawnCompiler(["fmt", "."], staged: tree)
+	let formatted = [harness.TreeFile.make("BlockLeftOpen.maxon", content: SkipBlockLeftOpen), harness.TreeFile.make("KeywordAsAName.maxon", content: SkipKeywordAsAName), harness.TreeFile.make("StrayEnd.maxon", content: SkipStrayEnd), harness.TreeFile.make("Neighbour.maxon", content: SkipNeighbourFormatted)]
+	let skipped = "skipped  error E2010: BlockLeftOpen.maxon:6:2: Expected 'end' but got 'return'\nskipped  error E2010: KeywordAsAName.maxon:4:6: Expected a name but got 'end'\nformatted  Neighbour.maxon\nskipped  error E2010: StrayEnd.maxon:6:1: Expected a declaration but got 'end'\n"
+	harness.expectRun(ran, staged: tree, exitCode: 0, stdout: "{skipped}1 file formatted, 3 left alone because they do not parse, 0 skipped because they test the layout rules\n", stderr: "", tree: formatted, what: "`maxon fmt .` of a tree with three files that do not parse")
+	let again = harness.spawnCompiler(["fmt", "."], staged: tree)
+	harness.expectRun(again, staged: tree, exitCode: 0, stdout: "skipped  error E2010: BlockLeftOpen.maxon:6:2: Expected 'end' but got 'return'\nskipped  error E2010: KeywordAsAName.maxon:4:6: Expected a name but got 'end'\nskipped  error E2010: StrayEnd.maxon:6:1: Expected a declaration but got 'end'\n{SkipThreeLeftSummary}", stderr: "", tree: formatted, what: "the second `maxon fmt .` of a tree with three files that do not parse")
+	harness.discardStagedDir(root)
+end 'fmt of a directory skips the tab-indented files that do not parse and formats the rest'

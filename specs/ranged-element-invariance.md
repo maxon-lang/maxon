@@ -12,11 +12,13 @@ category: types
 An `Array`'s element must be a typealias, so two array types are always two named aliases:
 
 ```
-typealias Narrow    = int(0 to 16)
+typealias Narrow = int(0 to 16)
+
 typealias NarrowCol = Array with Narrow
 
-typealias Wide      = int(0 to u64.max)
-typealias WideCol   = Array with Wide
+typealias Wide = int(0 to u64.max)
+
+typealias WideCol = Array with Wide
 ```
 
 `NarrowCol` and `WideCol` are **different types**, and passing one where the other is expected must be

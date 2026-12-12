@@ -15,7 +15,9 @@ The `character` type represents an Extended Grapheme Cluster (EGC) — what user
 
 ```maxon
 let letter = 'A'
+
 let accent = 'é'
+
 let emoji = '🎉'
 ```
 Character literals are enclosed in single quotes.
@@ -25,8 +27,9 @@ Character literals are enclosed in single quotes.
 An EGC represents what a user perceives as a single character, even if composed of multiple Unicode code points:
 
 ```maxon
-let family = '👨‍👩‍👧‍👦'  // Family emoji (multiple code points joined with ZWJ)
-let flag = '🇺🇸'          // Flag (regional indicator pair)
+let family = '👨‍👩‍👧‍👦' // Family emoji (multiple code points joined with ZWJ)
+
+let flag = '🇺🇸' // Flag (regional indicator pair)
 ```
 
 ### String Iteration

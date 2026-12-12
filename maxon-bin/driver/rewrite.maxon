@@ -151,7 +151,7 @@ function renameKeyword(rename Rename, paths ast.StringList) returns ExitCode
 		renamed = try renamed + edits.count() otherwise panic("rewrite: more edits than memory")
 		changedFiles = table.successor(changedFiles)
 	end 'files'
-	print("renamed {renamed} uses of '{rename.old}' in {changedFiles} files; {skipped} files or Markdown code spans that may hold it could not be lexed\n")
+	print("renamed {counted(renamed, one: "use", many: "uses")} of '{rename.old}' in {counted(changedFiles, one: "file", many: "files")}; {counted(skipped, one: "file or Markdown code span", many: "files or Markdown code spans")} that may hold it could not be lexed\n")
 	return 0
 end 'renameKeyword'
 
@@ -201,7 +201,7 @@ function rewriteAttributes(paths ast.StringList) returns ExitCode
 			ast.unwritableOutput(file, reason: ast.writeRefusal(e))
 		end 'refused'
 	end 'files'
-	print("moved {moved} attributes to lines of their own in {changedFiles} files\n")
+	print("moved {counted(moved, one: "attribute to a line of its own", many: "attributes to lines of their own")} in {counted(changedFiles, one: "file", many: "files")}\n")
 	return 0
 end 'rewriteAttributes'
 
@@ -209,13 +209,10 @@ end 'rewriteAttributes'
 // itself (the program text of the fuzz lanes), or false, having said so, where a path cannot be read or a directory listed.
 function collectNamedFiles(paths ast.StringList, mutates files ast.StringList) returns bool
 	for path in paths 'roots'
-		if not isReadable(path) 'unreadable'
-			printError("cannot read {path}\n")
-			return false
-		end 'unreadable'
+		if refusesUnreadable(path) then return false
 		if project.isDirectoryPath(path) 'directory'
 			var errs = diag.ErrorList.create(0)
-			collectSourceFiles(path, files: files, errs: errs)
+			collectSourceFiles(path, kinds: SourceKinds.laidOut, files: files, errs: errs)
 			if errs.count() > 0 'unlisted'
 				_ = report(errs)
 				return false
@@ -313,13 +310,17 @@ function lineAtOffset(text String, offset Count) returns Count
 	return line
 end 'lineAtOffset'
 
+function unparsedText(count Count) returns String
+	return "{counted(count, one: "file or Markdown block could not be parsed and is", many: "files or Markdown blocks could not be parsed and are")} listed above"
+end 'unparsedText'
+
 // rewriteSingleLineIfs is `rewrite --single-line-if`: it writes as a single-line if every block if of the .maxon and .maxtest
 // files and of the Maxon blocks of the .md files under paths that says the same in that form (singleLineIfEditsOfFile), and
 // reports the files and blocks it could not parse, which it leaves alone. With check it writes nothing: it names the line of
 // each block if it would write, and fails when there is one.
 function rewriteSingleLineIfs(paths ast.StringList, check bool) returns ExitCode
 	var files = ast.StringList.create(0)
-	if not collectSourceFilesOf(paths, files: files) then return diagnosticsExitCode
+	if not collectSourceFilesOf(paths, kinds: SourceKinds.laidOut, files: files) then return diagnosticsExitCode
 	var rewritten = 0 as Count
 	var changedFiles = 0 as Count
 	var skipped = 0 as Count
@@ -341,11 +342,11 @@ function rewriteSingleLineIfs(paths ast.StringList, check bool) returns ExitCode
 		end 'refused'
 	end 'files'
 	if check 'checked'
-		print("{rewritten} block ifs in {changedFiles} files would be written as single-line ifs; {skipped} files or Markdown blocks could not be parsed and are listed above\n")
+		print("{counted(rewritten, one: "block if", many: "block ifs")} in {counted(changedFiles, one: "file", many: "files")} would be written as single-line ifs; {unparsedText(skipped)}\n")
 		if rewritten > 0 then return diagnosticsExitCode
 		return 0
 	end 'checked'
-	print("wrote {rewritten} ifs as single-line ifs in {changedFiles} files; {skipped} files or Markdown blocks could not be parsed and are listed above\n")
+	print("wrote {counted(rewritten, one: "if as a single-line if", many: "ifs as single-line ifs")} in {counted(changedFiles, one: "file", many: "files")}; {unparsedText(skipped)}\n")
 	return 0
 end 'rewriteSingleLineIfs'
 
@@ -568,7 +569,7 @@ function rewriteOwners(roots ast.StringList, home ast.Home) returns ExitCode
 			unended = table.successor(unended)
 		end 'left'
 	end 'programs'
-	print("checked {checked} programs that spawn; wrote the ends of owners in {written} files; {unended} diagnostics are left, listed above\n")
+	print("checked {counted(checked, one: "program", many: "programs")} that spawn; wrote the ends of owners in {counted(written, one: "file", many: "files")}; {counted(unended, one: "diagnostic is", many: "diagnostics are")} left, listed above\n")
 	return 0
 end 'rewriteOwners'
 
@@ -588,10 +589,7 @@ end 'ownersProgramAt'
 // serviceProgramsOf adds to programs the programs that root holds: a file is one; a directory of the corpus of tests holds a
 // program in each of its files, and a project in each directory of its modules; any other directory is one project.
 function serviceProgramsOf(root String, mutates programs ast.StringList) returns bool
-	if not isReadable(root) 'unreadable'
-		printError("cannot read {root}\n")
-		return false
-	end 'unreadable'
+	if refusesUnreadable(root) then return false
 	if not project.isDirectoryPath(root) 'file'
 		programs.push(root.clone())
 		return true
@@ -711,9 +709,9 @@ function rewriteServices(roots ast.StringList, home ast.Home) returns ExitCode
 			end 'inRoot'
 			next = table.successor(next)
 		end 'written'
-		print("{root}: {types} types written as services in {inFiles} files\n")
+		print("{root}: {counted(types, one: "type", many: "types")} written as services in {counted(inFiles, one: "file", many: "files")}\n")
 		at = table.successor(at)
 	end 'roots'
-	print("checked {found.programs} programs; {found.unresolved} spawns were not resolved by the checker and are listed above\n")
+	print("checked {counted(found.programs, one: "program", many: "programs")}; {counted(found.unresolved, one: "spawn was not resolved by the checker and is", many: "spawns were not resolved by the checker and are")} listed above\n")
 	return 0
 end 'rewriteServices'

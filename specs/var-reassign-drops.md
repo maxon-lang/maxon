@@ -15,10 +15,10 @@ value but the LAST leaks: a binding's scope-exit drop only ever reaches its fina
 
 ```maxon
 function main() returns ExitCode
-	var s = build(1)   // owns the box from build(1)
-	s = build(2)       // build(1) is dropped HERE, before s takes build(2)
-	s = build(3)       // build(2) is dropped HERE
-	print(s)           // s == build(3), dropped at scope exit
+	var s = build(1) // owns the box from build(1)
+	s = build(2) // build(1) is dropped HERE, before s takes build(2)
+	s = build(3) // build(2) is dropped HERE
+	print(s) // s == build(3), dropped at scope exit
 	return 0
 end 'main'
 ```

@@ -91,6 +91,7 @@ Methods are called using the method call syntax - `instance.method()`:
 
 ```maxon
 let p = Point.create(10, y: 20)
+
 let h = p.hash()
 ```
 
@@ -129,6 +130,7 @@ interface Container uses Element
 end 'Container'
 
 typealias Int = int(i64.min to i64.max)
+
 typealias InternalIntArray = Array with Int
 
 type IntArray implements Container with Score
@@ -158,7 +160,7 @@ type Incomplete implements TwoMethods
 	function first() returns Score
 		return 1
 	end 'first'
-	// Missing: TwoMethods.second()
+// Missing: TwoMethods.second()
 end 'Incomplete'
 ```
 
