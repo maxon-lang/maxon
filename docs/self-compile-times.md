@@ -883,6 +883,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | 21cfe2fc | The interpreter's scheduler looks only at the first message queued on each service | 256016 | 11109 | 11758 | 13823 | 11610236 | 1012.2 | — | vm x64-linux | busy machine | 3370 |
 | 2026-12-13 | 52d3d21e | == and != on two cstrings compare their text up to the terminator | 256047 | 5644 | 5160 | 5011 | 11611580 | 1010.3 | — | cloud x64-linux |  | 2670 |
 | 2026-12-13 | e6c32d82 | The interpreter's clock moves with the work a run does, a microsecond every thousand steps | 256065 | 8075 | 8100 | 6288 | 11611772 | 1016.4 | — | vm x64-linux | busy machine | 3491 |
+| 2026-12-13 | 5cf320ac | A graph of up to 64 reached nodes finds its dominators by Cooper, Harvey and Kennedy's iteration, one pass where no edge goes back, and only a larger one by Lengauer and Tarjan | 256125 | 6069 | 6520 | 6156 | 11613628 | 1008.7 | — | vm x64-linux |  | 3316 |
 
 ## Growth with the size of a program
 
@@ -923,6 +924,7 @@ time and memory are recorded for the reader.
 | 2026-12-13 | 21cfe2fc | vm x64-linux | 6 | 59854926 | 8791.5 | 12013 | 1046.9 | 2.014 | 1.66 | 1.83 | — |
 | 2026-12-13 | 52d3d21e | cloud x64-linux | 6 | 59856647 | 8791.6 | 9386 | 1047.4 | 2.014 | 2.18 | 1.96 | — |
 | 2026-12-13 | e6c32d82 | vm x64-linux | 6 | 59856663 | 8791.6 | 12536 | 1047.3 | 2.014 | 1.93 | 1.92 | — |
+| 2026-12-13 | 5cf320ac | vm x64-linux | 6 | 59849647 | 8791.2 | 11509 | 1047.3 | 2.014 | 2.36 | 1.95 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
