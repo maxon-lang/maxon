@@ -861,6 +861,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | ebc7dcd3 | One Markdown structure reader in stdlib/text/markdown for every reader | 252681 | 5062 | 4134 | 4041 | 11481956 | 1046.7 | 1090.6 | desky x64-windows | C2 +29.3%, Cached +16.8% | 2346 |
 | 2026-12-13 | 529bbe86 | backend: arm64 macOS writes rt.sigreturn, the runtime's own signal trampoline, through __sigaction and __sigreturn | 252734 | 3115 | 2328 | 2336 | 11249452 | 1056.6 | — | joyces-macbook-pro.local arm64-macos | C2 +8.1%, Cached +5.8% | 1321 |
 | 2026-12-13 | 7de7adc8 | Directory.delete throws busy for a directory another process holds, where it threw deleteFailed | 252737 | 4916 | 5001 | 4855 | 11483364 | 1031.3 | 1071.8 | eric-pc x64-windows | C2 +8.0%, ms per 1000 lines +8.0% | 2966 |
+| 2026-12-13 | 8c1b539c | specs: subprocess-error-tree-not-ended-by-a-start-fired-no-deadline passes on x64-linux | 253102 | 5595 | 5809 | 5818 | 11510332 | 997.7 | — | vm x64-linux | Cached +11.3% | 3106 |
 
 ## Growth with the size of a program
 
@@ -879,6 +880,7 @@ time and memory are recorded for the reader.
 
 | Date | Commit | Host | Rungs | Allocations | MB allocated | CPU ms | Peak MB | g allocations | g CPU | CPU ratio | Watch |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| 2026-12-13 | 8c1b539c | vm x64-linux | 6 | 59477760 | 9801.9 | 13163 | 1263.7 | 2.014 | 2.41 | 2.10 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
