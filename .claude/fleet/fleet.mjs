@@ -1591,14 +1591,18 @@ function commandGate(options) {
 const MAIN_VERDICTS_QUERY = `query($owner: String!, $name: String!, $branch: String!, $depth: Int!) {
   repository(owner: $owner, name: $name) {
     ref(qualifiedName: $branch) {
-      target { ... on Commit { history(first: $depth) { nodes { oid status { context(name: "${CI_VERDICT_CONTEXT}") { state targetUrl } } } } } }
+      target { ... on Commit { history(first: $depth) { nodes { oid committedDate messageHeadline status { context(name: "${CI_VERDICT_CONTEXT}") { state targetUrl } } } } } }
     }
   }
 }`;
 
+// The commit a self-compile row records lands with its own row commit, which changes no code a lane runs.
+const METRICS_ROW_HEADLINE = /^Self compile time of /;
+
 // Main's last decided verdict (docs/COMPILER.md, "Continuous integration"): a commit whose verdict is undecided (pending or
 // error, a lane GitHub never gave a runner) is passed over, as the next decided run covers it. The suspects of a red are the
-// commits after the last green verdict, up to the red one (the ci-red procedure).
+// commits this verdict is the first decided one on, back to the previous decided verdict of either colour: a red that was
+// already red was asked about when it first was, so only the commits since can have broken it again.
 function redMain() {
   const [owner, name] = PUBLIC_REPO.split('/');
   const answer = JSON.parse(gh(['api', 'graphql', '-f', `query=${MAIN_VERDICTS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
@@ -1608,9 +1612,40 @@ function redMain() {
   const red = commits.findIndex(commit => VERDICTS_DECIDED.includes(verdict(commit)));
   if (red < 0 || verdict(commits[red]) !== VERDICT_RED) return [];
 
-  const green = commits.findIndex((commit, index) => index > red && verdict(commit) === VERDICT_GREEN);
-  const suspects = commits.slice(red, green < 0 ? commits.length : green).map(commit => commit.oid.slice(0, SHORT_SHA_LENGTH));
-  return [{ headSha: commits[red].oid, url: commits[red].status.context.targetUrl, suspects }];
+  const previous = commits.findIndex((commit, index) => index > red && VERDICTS_DECIDED.includes(verdict(commit)));
+  const suspects = commits.slice(red, previous < 0 ? commits.length : previous)
+    .filter(commit => !METRICS_ROW_HEADLINE.test(commit.messageHeadline))
+    .map(commit => ({ sha: commit.oid.slice(0, SHORT_SHA_LENGTH), at: commit.committedDate }));
+  const afterRed = previous >= 0 && verdict(commits[previous]) === VERDICT_RED;
+  return [{ headSha: commits[red].oid, url: commits[red].status.context.targetUrl, suspects, afterRed }];
+}
+
+// A worker reports each landing to the orchestrator: a `Landed: … at <sha> (gate …` line, or `DONE <task> <sha>`. That report,
+// not the commit's author, says whose task pushed a commit; a sha a message only mentions (another's landing, a red's range)
+// is no claim.
+const LANDED_SHA = /\bat ([0-9a-f]{7,40}) \(/g;
+const DONE_SHA = /^DONE \d+ ([0-9a-f]{7,40})\b/gm;
+const SENDER = /^FROM (\S+)/;
+const SHA_PREFIX_MATCHED = 7;
+
+function landers(suspects) {
+  const oldest = suspects.map(suspect => suspect.at).sort()[0];
+  const reports = mailboxes(ORCHESTRATOR_ID).flatMap(box => comments(box, oldest)).flatMap(comment => {
+    const from = SENDER.exec(comment.body)?.[1];
+    if (!from) return [];
+    return [...comment.body.matchAll(LANDED_SHA), ...comment.body.matchAll(DONE_SHA)].map(match => ({ from, sha: match[1] }));
+  });
+
+  const sameCommit = (a, b) => a.slice(0, SHA_PREFIX_MATCHED) === b.slice(0, SHA_PREFIX_MATCHED);
+  const byWorker = new Map();
+  const unclaimed = [];
+  for (const { sha } of suspects) {
+    const report = reports.find(candidate => sameCommit(candidate.sha, sha));
+    if (report) byWorker.set(report.from, [...(byWorker.get(report.from) ?? []), sha]);
+    else unclaimed.push(sha);
+  }
+
+  return { byWorker, unclaimed };
 }
 
 // `pause` and `hold` leave every worker as it is, so only a pace the orchestrator acts on wakes it.
@@ -1651,12 +1686,29 @@ function liveWorkers(fleet) {
   return heartbeatRows(fleet).filter(row => row.id !== ORCHESTRATOR_ID && liveness(row) !== LIVENESS.silent);
 }
 
+// Only a worker whose own landing is a suspect is asked: every other worker would spend a turn answering "not mine".
 function askAboutRed(context, run) {
-  const workers = liveWorkers(context.fleet);
-  const question = `PING ci-red\n\n${CI_WORKFLOW} is red on ${MAIN_BRANCH} at ${run.headSha.slice(0, SHORT_SHA_LENGTH)}: ${run.url}\nSuspects (after the last green verdict): ${run.suspects.join(' ')}\nDid your current task push one of these? If so, say so: you take this red ahead of the rest of your task (the ci-red procedure).`;
-  const asked = once(context, `red:${run.headSha}`, () => workers.forEach(row => postMessage(ORCHESTRATOR_ID, row.id, question)),
-    `asked ${workers.map(row => row.id).join(', ') || 'no live session'} whether their task pushed one of ${run.suspects.join(' ')}`);
-  return `${CI_WORKFLOW} is red on ${MAIN_BRANCH} at ${run.headSha}: ${run.url}; ${asked}. File the ci-red issue (file-issue) and assign it ahead of everything to the culprit, or the next free worker by the next wake`;
+  const red = `${CI_WORKFLOW} is red on ${MAIN_BRANCH} at ${run.headSha}: ${run.url}`;
+  if (run.suspects.length === 0) {
+    return run.afterRed
+      ? `${red}; no code commit is new since the previous red verdict: the same red, whose owner already has it`
+      : `${red}; no code commit is new since the last green verdict, so a case failed by chance: read the failing job, and assign the flaky case as a ci-red`;
+  }
+
+  const { byWorker, unclaimed } = landers(run.suspects);
+  const live = new Set(liveWorkers(context.fleet).map(row => row.id));
+  const asked = [...byWorker.entries()].filter(([id]) => live.has(id));
+  const absent = [...byWorker.entries()].filter(([id]) => !live.has(id));
+  const question = shas => `PING ci-red\n\n${CI_WORKFLOW} is red on ${MAIN_BRANCH} at ${run.headSha.slice(0, SHORT_SHA_LENGTH)}: ${run.url}\nThis verdict is the first on your landing ${shas.join(' ')}. Read the failing job: if your landing broke it, say so and take this red ahead of the rest of your task (the ci-red procedure); if not, say what it is.`;
+  const sent = asked.length === 0
+    ? 'asked no worker: no live worker reported landing a suspect'
+    : once(context, `red:${run.headSha}`, () => asked.forEach(([id, shas]) => postMessage(ORCHESTRATOR_ID, id, question(shas))),
+      `asked ${asked.map(([id, shas]) => `${id} (${shas.join(' ')})`).join(', ')}`);
+  const left = [
+    ...absent.map(([id, shas]) => `${shas.join(' ')} landed by ${id}, which has no live session`),
+    ...(unclaimed.length > 0 ? [`no worker reported landing ${unclaimed.join(' ')}`] : []),
+  ];
+  return `${red}; ${sent}${left.length > 0 ? `; ${left.join('; ')}` : ''}. Read the failing job, then file the ci-red issue (file-issue) and assign it ahead of everything to the culprit, or to the next free worker by the next wake`;
 }
 
 // A silent owner keeps its task: a session is often held by a permission dialog only the user can answer, so an unanswered

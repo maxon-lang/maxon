@@ -120,8 +120,9 @@ on the other account. Your fleet id is `orchestrator`.
   restarted wake does not repeat it; `--dry-run` acts on nothing), and exits with a digest, one line per finding under
   the check that found it, saying what it did and what is left to you:
   `message` (an unread message, with its id and body), or, new since it started, `main-red` (main's
-  last decided CI verdict, the commit status `ci/main-verdict`, is red: it asks every live session whether its task
-  pushed one of the suspects, the commits since the last green verdict), `silent` (the heartbeat of a session holding a
+  last decided CI verdict, the commit status `ci/main-verdict`, is red. Its suspects are the code commits this verdict is
+  the first on, back to the previous decided verdict. It asks only the live worker whose own `Landed:` or `DONE` report
+  names a suspect, and names the suspects no worker reported), `silent` (the heartbeat of a session holding a
   task is over 60 minutes old: it sends a `PING`; still silent 60 minutes later, it fires again for you to notify the user, since a
   session is often held by a permission dialog only they can answer; the task stays its owner's), `budget` (an account's action changed to `start` or `stop`, and on `stop`
   it sends every working session there a `PAUSE` handover; a change to `pause` asks nothing of you and
@@ -196,7 +197,7 @@ owner you have already sent a `PING`:
 
 1. `message`: act on every message (table below); `ack` each one. A `metrics` finding is dealt with as
    "Watching the compiler's speed and memory" says.
-2. `main-red`: the wake has asked every live session about the suspects. A red lane on main is a `ci-red`
+2. `main-red`: the wake has asked the workers whose landings are suspects, and no one else. A red lane on main is a `ci-red`
    issue (the `fleet-worker` skill's `ci-red.md`): file it, and assign it — to the culprit if one answers by
    the next wake, otherwise to the next free worker, ahead of everything else. Main's CI is yours to watch, and
    how a red is dealt with is your call: read the failing job's log first, then assign the fix, have the culprit
