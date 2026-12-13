@@ -101,8 +101,34 @@ function runBuildCase(dir String, expect Expectation, index Count, pins HashPins
 	return result
 end 'runBuildCase'
 
+// executableMark, in an expected line of a build case's standard output, makes the rest of the line a path from the case's
+// directory, written with `/` and no extension, that stands for the executable there as the host spells it: a build names the
+// output it wrote (`Compiled -> app/app`), whose separators and extension are the host's.
+let executableMark = "<exe>"
+
+// withExecutables is text with the rest of each line after executableMark spelled as the host spells that executable.
+function withExecutables(text String) returns String
+	if not text.contains(executableMark) then return text.clone()
+	var placed = ""
+	let lines = text.split("\n")
+	for (i, line) in lines.enumerated() 'lines'
+		let separator = "" if i == 0 else "\n"
+		let pieces = line.split(executableMark)
+		if pieces.count() != 2 'plain'
+			placed = "{placed}{separator}{line}"
+			continue 'lines'
+		end 'plain'
+		let before = pieces.get(0)
+		let path = pieces.get(1)
+		placed = "{placed}{separator}{before}{FilePath.fromSlash("{path}{executableExtension(hostTarget())}")}"
+	end 'lines'
+	return placed
+end 'withExecutables'
+
 function checkBuildOutput(out ProgramOutput, staged String, expect Expectation) returns TestResult
-	let verdict = checkNativeExit(out, expect: expect) if expect.build.stdoutHolds.count() > 0 else checkNativeOutput(out, exe: expect.build.command, expect: expect)
+	var spelled = expect.clone()
+	spelled.stdout = withExecutables(expect.stdout)
+	let verdict = checkNativeExit(out, expect: expect) if expect.build.stdoutHolds.count() > 0 else checkNativeOutput(out, exe: expect.build.command, expect: spelled)
 	if verdict.outcome != TestOutcome.testPassed then return verdict
 	let stdout = withoutCarriageReturns(out.stdout, loneToo: false)
 	let caseJson = Json.quote(staged)

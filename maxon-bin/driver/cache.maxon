@@ -161,15 +161,15 @@ function recordsFolder(mode CacheRootMode) returns CacheFolder
 	return cacheFolder(FilePath.joinedSpelling(projectRecordsFolder, name: recordFormatFolder), mode: mode)
 end 'recordsFolder'
 
-// recordFiles are the files of the projects' records' directory with their times, none where no root holds it.
-function recordFiles() returns CacheFiles
-	return match recordsFolder(CacheRootMode.find) 'folder'
+// filesOfFolder are the files of the records' directory folder with their times, none where no root holds it.
+function filesOfFolder(consumes folder CacheFolder) returns CacheFiles
+	return match consumes folder 'folder'
 		at(dir) gives cacheFiles(dir)
 		off or
 		absent or
 		unmade gives CacheFiles.create(0)
 	end 'folder'
-end 'recordFiles'
+end 'filesOfFolder'
 
 // cacheIsOff is whether cacheRootVariable turns the build cache off.
 function cacheIsOff() returns bool
@@ -307,9 +307,9 @@ function takeCache(mutates options Options, dir String, compiler table.Digest)
 end 'takeCache'
 
 // CompileKeyInputs are what every key of one compile holds: the compiler, the target, the options that change what a module
-// compiles to, and the runtime that a program is linked with. CompileKeyInputs.of, which cacheSetupOf alone calls, is their one
-// maker, and digestCompileKeyInputs,
-// generated from this declaration (cache.tsv), writes every field, so a field added here is in every key.
+// compiles to, and the runtime that a program is linked with. CompileKeyInputs.make is their one maker, and
+// digestCompileKeyInputs, generated from this declaration (cache.tsv), writes every field, so a field added here is in every key;
+// the `option` rows of cache.tsv name the option that feeds each field.
 export type CompileKeyInputs
 	var compiler as table.Digest
 	var target as ast.Target
@@ -330,8 +330,12 @@ export type CompileKeyInputs
 	static function of(p ast.Project, compiled ast.CompiledSet, options Options) returns CompileKeyInputs
 		var runtime = KeyedRuntime.compiled
 		if compiled.moduleCount() > 0 and not compiled.compiles(0) and p.moduleAt(0).tier.isRuntime then runtime = KeyedRuntime.linked(p.moduleAt(0).sourceDigest.clone())
-		return CompileKeyInputs{compiler: options.compiler.clone(), target: p.target.clone(), countAllocations: options.countAllocations, countsBoundsTests: options.countsBoundsTests, coverage: options.coverage, preemptsFast: options.preemptsFast, debugStream: options.debugStream, verifyIr: options.verifyIr, keepsSpans: options.debugInfo, tier: options.checkedTier, runtime: runtime}
+		return CompileKeyInputs.make(options, target: p.target, runtime: runtime)
 	end 'of'
+
+	static function make(options Options, target ast.Target, consumes runtime KeyedRuntime) returns CompileKeyInputs
+		return CompileKeyInputs{compiler: options.compiler.clone(), target: target.clone(), countAllocations: options.countAllocations, countsBoundsTests: options.countsBoundsTests, coverage: options.coverage, preemptsFast: options.preemptsFast, debugStream: options.debugStream, verifyIr: options.verifyIr, keepsSpans: options.debugInfo, tier: options.checkedTier, runtime: runtime}
+	end 'make'
 end 'CompileKeyInputs'
 
 // KeyedRuntime is what a key holds of the runtime: nothing where the compile compiles it (or has none), whose own key holds its
@@ -362,9 +366,11 @@ type ModuleDigests
 	var shown as table.Digest
 	var summary as table.Digest
 	var facts as table.Digest
+	// files are what its parse read of each of its files, which a build's record holds (BuildPlan).
+	var files as SourceReads
 
 	static function none() returns ModuleDigests
-		return ModuleDigests{source: table.Digest.none(), shown: table.Digest.none(), summary: table.Digest.none(), facts: table.Digest.none()}
+		return ModuleDigests{source: table.Digest.none(), shown: table.Digest.none(), summary: table.Digest.none(), facts: table.Digest.none(), files: SourceReads.create(0)}
 	end 'none'
 end 'ModuleDigests'
 
@@ -1305,7 +1311,7 @@ typealias CacheFiles = Array with CacheFile
 // checked state, a summary, the library's names index, a project's record or a temporary file, never the stamp of the trims nor
 // anything else that is there.
 function isCacheFile(path String) returns bool
-	return path.endsWith(entryExtension) or path.endsWith(checkedExtension) or path.endsWith(speculationExtension) or path.endsWith(indexExtension) or path.endsWith(recordExtension) or path.endsWith(temporaryExtension)
+	return path.endsWith(entryExtension) or path.endsWith(checkedExtension) or path.endsWith(speculationExtension) or path.endsWith(indexExtension) or path.endsWith(recordExtension) or path.endsWith(buildRecordExtension) or path.endsWith(buildLockExtension) or path.endsWith(temporaryExtension)
 end 'isCacheFile'
 
 // staleFiles are the paths of the files of the cache among files that were last written longer than limit seconds before now.
@@ -1406,9 +1412,12 @@ function cacheCommand(rest StringArray) returns ExitCode
 		for i in 0 upto files.count() 'files'
 			paths.push(files.get(i).path.clone())
 		end 'files'
-		for record in recordFiles() 'records'
+		for record in filesOfFolder(recordsFolder(CacheRootMode.find)) 'records'
 			paths.push(record.path.clone())
 		end 'records'
+		for record in filesOfFolder(cacheFolder(buildRecordsFolder, mode: CacheRootMode.find)) 'builds'
+			paths.push(record.path.clone())
+		end 'builds'
 		print("{counted(deleteAll(paths), one: "file", many: "files")} deleted\n")
 		return 0
 	end 'clear'

@@ -1,6 +1,7 @@
 // build: app
 //> Compiled the build runner (app.maxproj)
 //> Compiled the build runner (app.maxproj)
+//> Compiled -> <exe>./real
 // expect-file: real
 export function app() returns ExitCode
 	Build.delegate(".", target: "real-one")

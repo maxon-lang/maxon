@@ -123,7 +123,7 @@ skill and never this one.
   commit still carries `Fixes #<n>` for the issue it was assigned.
 - **A task that changes `maxon-bin/` or `runtime/` starts with a self-compile of its base commit on this
   machine:** copy `docs/self-compile-times.md` to your scratchpad and run
-  `gate selftime --table=<that copy> --note=<task> start`, before the first edit. Machines differ in speed, so a landing's figures are judged against this row, taken on the same
+  `gate selftime --table=<that copy> --note=<task>-start`, before the first edit. Machines differ in speed, so a landing's figures are judged against this row, taken on the same
   machine in the same session, and the `DONE` gives both: the start row and the landing's row (C2 ms, peak
   MB, cached ms). The row stays in the scratchpad; the repository's table gets only the landing's row.
 - **The `DONE` carries the landing's `Landed:` line whole** (gate total, slowest steps, self-compile

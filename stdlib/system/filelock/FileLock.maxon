@@ -39,6 +39,24 @@ public type FileLock
 		return try FileLock.locked(path, kind: kind, wait: false)
 	end 'tryAcquire'
 
+	/// Take the lock of the file at `path` as `acquire` does, and where another holds one that keeps it out, write `line` and a
+	/// newline once to `stream` before waiting, so that a caller that waits says so and one that finds the lock free says nothing.
+	public static function acquireAnnouncing(path FilePath, kind FileLockKind, line String, stream log.LogStream) returns FileLock throws FileWriteError
+		let attempt = try FileLock.locked(path, kind: kind, wait: false)
+		match consumes attempt 'attempt'
+			acquired(lock) then return lock
+			heldByAnother then FileLock.say(line, stream: stream)
+		end 'attempt'
+		return try FileLock.acquire(path, kind: kind)
+	end 'acquireAnnouncing'
+
+	static function say(line String, stream log.LogStream)
+		match stream 'stream'
+			standardOutput then print("{line}\n")
+			standardError then printError("{line}\n")
+		end 'stream'
+	end 'say'
+
 	static function locked(path FilePath, kind FileLockKind, wait bool) returns FileLockAttempt throws FileWriteError
 		var opened = try __ManagedFileLock.open(path.path.addressableBytes()) otherwise (e) 'openFailed'
 			throw file.writeFailureOf(e)

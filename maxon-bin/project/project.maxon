@@ -486,6 +486,40 @@ end 'runAccessTool'
 // isLeftOutDirectoryName is whether a directory of this name is left out of what discovers a program and of what a command
 // walks below the path it is given: one whose name starts with a dot (the products of a build, a tool's own files), and bin
 // and obj.
+// EntryRole is what discovery makes of an entry of a directory it lists (DirectoryListing.of).
+export enum EntryRole
+	directory
+	leftOutDirectory
+	source
+	tests
+	projectFile
+	ignoreMarker
+	other
+
+	// shapesDiscovery is whether an entry of the role, added or removed, can change what a discovery finds: a directory discovery
+	// leaves out, and a file of no role, as a build's own output is, are never read.
+	export function shapesDiscovery() returns bool
+		return match self 'role'
+			directory or
+			source or
+			tests or
+			projectFile or
+			ignoreMarker gives true
+			leftOutDirectory or
+			other gives false
+		end 'role'
+	end 'shapesDiscovery'
+end 'EntryRole'
+
+export function entryRole(entry Entry) returns EntryRole
+	if entry.isDirectory() then return EntryRole.leftOutDirectory if isLeftOutDirectoryName(entry.name) else EntryRole.directory
+	if endsWithMaxon(entry.name) then return EntryRole.source
+	if endsWithMaxtest(entry.name) then return EntryRole.tests
+	if entry.name.endsWith(projectFileExtension) then return EntryRole.projectFile
+	if entry.name == ignoreMarkerName then return EntryRole.ignoreMarker
+	return EntryRole.other
+end 'entryRole'
+
 export function isLeftOutDirectoryName(name String) returns bool
 	let startsDot = name.byteLength() > 0 and name.byteAt(0 as Count) == dotByte
 	return startsDot or name == "bin" or name == "obj"
@@ -581,19 +615,15 @@ export type DirectoryListing
 				none then break
 			end 'link'
 			let path = FilePath.joinedSpelling(dir, name: entry.name)
-			if entry.isDirectory() 'd'
-				if not isLeftOutDirectoryName(entry.name) then listing.dirs.push(entry.name.clone())
-			end 'd' else if endsWithMaxon(entry.name) 'f'
-				listing.files.push(path)
-			end 'f' else if endsWithMaxtest(entry.name) 't'
-				listing.tests.push(path)
-			end 't' else if entry.name.endsWith(projectFileExtension) 'p'
-				listing.projectFiles.push(path)
-			end 'p' else if entry.name == ignoreMarkerName 'i'
-				listing.ignored = true
-			end 'i' else 'o'
-				listing.others.push(path)
-			end 'o'
+			match entryRole(entry) 'role'
+				directory then listing.dirs.push(entry.name.clone())
+				leftOutDirectory then continue 'split'
+				source then listing.files.push(path)
+				tests then listing.tests.push(path)
+				projectFile then listing.projectFiles.push(path)
+				ignoreMarker then listing.ignored = true
+				other then listing.others.push(path)
+			end 'role'
 		end 'split'
 		listing.sort()
 		return DirectoryListed.listed(listing)
@@ -1586,7 +1616,7 @@ function fileNameAt(m ast.ParsedModule, offset diag.U32) returns String
 	panic("the offset {offset} is in no file of the module")
 end 'fileNameAt'
 
-function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory SourceFiles, digests bool, mutates errs diag.ErrorList)
+function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory SourceFiles, digests bool, mutates errs diag.ErrorList) returns Digests
 	let mPath = ms.source.path.clone()
 	var fPaths = ast.StringList.create(0)
 	var fTexts = ast.StringList.create(0)
@@ -1597,9 +1627,13 @@ function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory Sou
 		fPaths.push(fp.clone())
 		readFileText(fp, memory: memory, walk: walk, fTexts: fTexts, errs: errs)
 	end 'readF'
-	if fTexts.count() != fPaths.count() then return
+	var fileDigests = Digests.create(0)
+	if fTexts.count() != fPaths.count() then return fileDigests
 	var digest = table.Digest.none()
-	if digests then digest = sourceDigest(mPath, filePaths: fPaths, fileDigests: textDigests(fTexts))
+	if digests 'digests'
+		fileDigests = textDigests(fTexts)
+		digest = sourceDigest(mPath, filePaths: fPaths, fileDigests: fileDigests)
+	end 'digests'
 	let modID = ms.source.id
 	let res = syntax.parseModuleFiles(modID, path: mPath, filePaths: fPaths, fileTexts: fTexts, target: p.target, debugStream: p.debugStream, libraryTier: ms.source.tier.inLibraryTier(), recovers: true, minted: p.minted)
 	match consumes res 'pr'
@@ -1607,6 +1641,7 @@ function parseSingleModule(mutates ms ast.ModuleState, p ast.Project, memory Sou
 		err(unparsed, found) then keepFound(ms, p: p, parsedMod: unparsed, digest: digest, found: found, recovered: false, errs: errs)
 		recovered(parsedMod, found) then keepFound(ms, p: p, parsedMod: parsedMod, digest: digest, found: found, recovered: true, errs: errs)
 	end 'pr'
+	return fileDigests
 end 'parseSingleModule'
 
 // keepFound keeps what a parse that found the syntax errors made of the module, its text and files at least, so that a reader
@@ -1647,6 +1682,15 @@ end 'copyParsedIntoModule'
 // none where a file cannot be read: each file's digest is read through walk's view, which a recorded one whose stamp agrees
 // answers without the file's bytes.
 export function moduleSourceDigest(m ast.Module, memory SourceFiles, mutates walk Walk) returns Option with table.Digest
+	return match consumes moduleFileDigests(m, memory: memory, walk: walk) 'read'
+		some(digests) gives Option.some(sourceDigest(m.path, filePaths: m.filePaths, fileDigests: digests))
+		none gives Option.none
+	end 'read'
+end 'moduleSourceDigest'
+
+// moduleFileDigests are the digests of the files of the module m in order (contentDigest), read as moduleSourceDigest reads
+// them, or none where a file cannot be read.
+export function moduleFileDigests(m ast.Module, memory SourceFiles, mutates walk Walk) returns Option with Digests
 	var digests = Digests.create(0)
 	for path in m.filePaths 'files'
 		match consumes memory.digestOf(path, walk: walk) 'read'
@@ -1654,8 +1698,8 @@ export function moduleSourceDigest(m ast.Module, memory SourceFiles, mutates wal
 			none then return Option.none
 		end 'read'
 	end 'files'
-	return Option.some(sourceDigest(m.path, filePaths: m.filePaths, fileDigests: digests))
-end 'moduleSourceDigest'
+	return Option.some(digests)
+end 'moduleFileDigests'
 
 // sourceDigest is the digest of a module's source: its path, and each file's name and digest (contentDigest), in order. The
 // parse makes it of the files it read, the language server's store and a compile that finds the module's code in the build cache
@@ -1832,32 +1876,35 @@ export function parseModules(mutates p ast.Project, first Count, memory SourceFi
 	for i in first upto p.modules.count() 'each'
 		let module = p.moduleAt(i).id
 		var ms = ast.lendModule(p, module: module, lent: ast.Lent.source, phase: ast.Phase.parse, inputs: ast.Inputs.new())
-		parseModule(ms, p: p, memory: memory, digests: false, errs: errs)
+		_ = parseModule(ms, p: p, memory: memory, digests: false, errs: errs)
 		ast.giveBack(p, ms: ms)
 	end 'each'
 end 'parseModules'
 
 // parseModule reads a module's files, from memory when they are held there and from disk otherwise, parses them into the
 // module's tree and declarations, and gives the declarations their names and each type declaration its shell type. It makes the
-// digest of the module's source when digests is set. A syntax error abandons only what it is in, and the errors it adds are
-// marked recovered (diag.CompileError.recovered), for every compile, `fix`'s too, so that its check reaches what a compile
-// reports beside the error.
-export function parseModule(mutates ms ast.ModuleState, p ast.Project, memory SourceFiles, digests bool, mutates errs diag.ErrorList)
-	parseSingleModule(ms, p: p, memory: memory, digests: digests, errs: errs)
+// digest of the module's source when digests is set, and gives the digest of each file it read, in order, which are none where
+// digests is not set. A syntax error abandons only what it is in, and the errors it adds are marked recovered
+// (diag.CompileError.recovered), for every compile, `fix`'s too, so that its check reaches what a compile reports beside the error.
+export function parseModule(mutates ms ast.ModuleState, p ast.Project, memory SourceFiles, digests bool, mutates errs diag.ErrorList) returns Digests
+	let fileDigests = parseSingleModule(ms, p: p, memory: memory, digests: digests, errs: errs)
 	let module = ms.module
 	buildModuleTable(ms, p: p, modID: module, errs: errs)
+	return fileDigests
 end 'parseModule'
 
 // addRuntime loads the runtime's source as a module of p, so that it is checked, lowered and linked with the programs
 // compiled after it.
 export function addRuntime(mutates p ast.Project, mutates errs diag.ErrorList)
 	let first = p.modules.count()
-	discoverRuntime(p)
+	var walk = Walk.new()
+	discoverRuntime(p, walk: walk)
 	parseModules(p, first: first, memory: SourceFiles.disk(), errs: errs)
 end 'addRuntime'
 
-// discoverRuntime is addRuntime short of parsing: the runtime's module, whose files parseModule reads from disk.
-export function discoverRuntime(mutates p ast.Project)
+// discoverRuntime is addRuntime short of parsing: the runtime's module, whose files parseModule reads from disk, its directory
+// listed through walk.
+export function discoverRuntime(mutates p ast.Project, mutates walk Walk)
 	let dir = match consumes p.home.runtime.clone() 'found'
 		some(found) gives found
 		none panic("there is no runtime directory in the compiler's directory or above it")
@@ -1865,7 +1912,6 @@ export function discoverRuntime(mutates p ast.Project)
 	var m = ast.Module.new(0 as diag.ModuleID, path: ast.runtimeQualifier, text: "", files: ast.FileSpanList.create(0))
 	m.dir = dir.clone()
 	m.tier.isRuntime = true
-	var walk = Walk.new()
 	var listing = match consumes DirectoryListing.of(dir, walk: walk) 'listed'
 		listed(found) gives found
 		unlistable(refusal) panic("the runtime directory {refusal.path} cannot be listed: {reasonPhrase(refusal.reason)}")

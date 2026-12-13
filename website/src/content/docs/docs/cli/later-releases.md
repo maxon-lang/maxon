@@ -18,7 +18,7 @@ later release, and a command or option that is not here is refused, never ignore
 | Sanitizer | a sanitizing build | none |
 | Scale test | `scale-test` | none |
 | Diagnostic and measurement options of `build` | `--async-trace`, `--poison-freed`, `--census-by-tag`, `--allocations-by-tag`, `--metrics`, `--log=`, `--emit-ir-function=` | `--timings`, `--trace=<file>`, `--emit-ir` |
-| The up-to-date build | `Up to date -> <path>` and `--rebuild`, with the tree and build locks | every `build` compiles, quickly from the module cache |
+| The up-to-date build's staging and tree lock | the output renamed out of `.staging-<hex>/`, `maxon.previous`, the tree lock (`E6002`) and the MCP rebuild tool | `Up to date -> <path>`, `--rebuild` and the output's lock, the output written in place |
 
 [Breaking Changes in v0.6.0](/docs/release-notes/) lists every difference from the previous compiler, and
 [the CLI reference](/docs/cli/) lists what this compiler has.

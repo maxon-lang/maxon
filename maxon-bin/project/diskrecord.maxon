@@ -250,6 +250,57 @@ end 'contentDigest'
 
 export typealias Digests = Array with table.Digest
 
+// RecordedListing is a directory as a listing read it: its path, which entries the listing reads, and the digest of those entries
+// that shape a discovery (entriesDigest), which another listing of the same names matches only where no such entry was added,
+// removed or changed its kind.
+export type RecordedListing
+	export var path as String
+	export var names as EntryNames
+	export var digest as table.Digest
+
+	export static function make(consumes path String, consumes names EntryNames, consumes digest table.Digest) returns RecordedListing
+		return RecordedListing{path: path, names: names, digest: digest}
+	end 'make'
+
+	static function of(path String, names EntryNames, entries Entries) returns RecordedListing
+		return RecordedListing.make(path.clone(), names: names.clone(), digest: entriesDigest(entries))
+	end 'of'
+end 'RecordedListing'
+
+export typealias RecordedListings = Array with RecordedListing
+
+// entriesDigest is the digest of those of entries that shape a discovery (EntryRole.shapesDiscovery), by name, kind and the
+// place a link names, in the order of their names: a system lists a directory in no order it promises, and a build that writes
+// its output into a directory it lists does not change what it lists. A directory's name is written with a separator after it,
+// which no name holds.
+function entriesDigest(entries Entries) returns table.Digest
+	var names = ast.StringList.create(0)
+	for entry in entries 'entries'
+		if not entryRole(entry).shapesDiscovery() then continue 'entries'
+		let named = "{entry.name}/" if entry.isDirectory() else entry.name.clone()
+		let linked = match entry.link 'link'
+			some(target) gives " -> {target.identity}"
+			none gives ""
+		end 'link'
+		names.push("{named}{linked}")
+	end 'entries'
+	names.sort()
+	var h = table.Hasher.new()
+	h.addCount(names.count())
+	for name in names 'names'
+		h.addText(name)
+	end 'names'
+	return h.digest()
+end 'entriesDigest'
+
+// recordedListingNow is the directory at path as a listing of names reads it now, or none where it cannot be listed.
+export function recordedListingNow(path String, names EntryNames) returns Option with RecordedListing
+	return match consumes listEntries(path, names: names) 'listed'
+		listed(entries) gives Option.some(RecordedListing.of(path, names: names, entries: admitted(entries, names: names)))
+		unlistable gives Option.none
+	end 'listed'
+end 'recordedListingNow'
+
 // DiskRecord is the readings of places by identity, in the order they were first recorded. Its owner holds it frozen and replaces
 // it whole (merged); no reader changes it.
 export type DiskRecord
@@ -264,6 +315,21 @@ export type DiskRecord
 	export function count() returns Count
 		return identities.count()
 	end 'count'
+
+	// recordedListings are the directories the record holds a listing of, in the order they were first recorded, each with what
+	// its listing admitted.
+	export function recordedListings() returns RecordedListings
+		var listed = RecordedListings.create(0)
+		for (at, identity) in identities.enumerated() 'readings'
+			let reading = try readings.get(at as Count) otherwise panic("project: a recorded identity has no reading")
+			match reading 'kind'
+				directory(found) then listed.push(RecordedListing.of(identity, names: found.names, entries: admitted(found.entries, names: found.names)))
+				file or
+				absent then continue 'readings'
+			end 'kind'
+		end 'readings'
+		return listed
+	end 'recordedListings'
 
 	// merged is a new record of this one's readings with learned's in place of any of the same identity.
 	export function merged(learned DiskRecord) returns DiskRecord

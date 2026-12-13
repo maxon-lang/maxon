@@ -1,0 +1,139 @@
+public let CompiledReportPrefix = "Compiled -> "
+
+public let UpToDateReportPrefix = "Up to date -> "
+
+public let RebuildFlag = "--rebuild"
+
+public let NoDebugInfoFlag = "--no-debug-info"
+
+public let DefineFlagPrefix = "--define="
+
+public let GreetingConstantName = "Greeting"
+
+public let FirstGreeting = "hello"
+
+public let SecondGreeting = "world"
+
+public let WaitingReportWording = "waiting for another build of "
+
+public let BuildRecordSuffix = ".mxbr"
+
+public let BuildLockSuffix = ".lock"
+
+let CacheOffValue = "off"
+
+let BuildRecordsDirName = "builds"
+
+let ProgramDirName = "prog"
+
+let CacheDirName = "cache"
+
+let OutputStem = "program"
+
+let OtherRootsDirName = "roots"
+
+let HexLetters = "abcdefABCDEF"
+
+#if os(Windows)
+	let LocalDataVariable = "LOCALAPPDATA"
+#endif
+
+// greetingSource is a program whose one top-level string constant, GreetingConstantName, is what it prints.
+public function greetingSource(greeting String) returns String
+	return "let {GreetingConstantName} = \"{greeting}\"\n\nfunction main() returns ExitCode\n\tprint(\"\{{GreetingConstantName}\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'greetingSource'
+
+public function buildRecordsDirUnder(cacheRoot FilePath) returns FilePath
+	return cacheRoot.join(harness.CacheVendorDirName).join(BuildRecordsDirName)
+end 'buildRecordsDirUnder'
+
+// soleBuildFileUnder is the one file ending in suffix that the records directory of cacheRoot holds, named by hexadecimal digits.
+public function soleBuildFileUnder(cacheRoot FilePath, suffix String) returns FilePath throws TestFailure
+	let dir = buildRecordsDirUnder(cacheRoot)
+	let found = harness.filesUnderEndingWith(dir, suffix: suffix)
+	try Expect.equal(found.count(), expected: 1, message: "a successful build of one output left {found.count()} files ending in `{suffix}` below {dir}, where one output has one: {harness.spacedPaths(found)}")
+	let file = try found.get(0) otherwise panic("the gate could not run — a list holding one file has a first")
+	let parent = try file.parent() otherwise panic("the gate could not run — a file found under a directory has a parent: {file}")
+	try Expect.equal("{parent}", expected: "{dir}", message: "the build file {file} is not directly in {dir}.")
+	let stem = file.filename().replace(suffix, with: "")
+	try Expect.isTrue(isHexName(stem), message: "the name of the build file {file} is not hexadecimal digits and `{suffix}`.")
+	return file.clone()
+end 'soleBuildFileUnder'
+
+function isHexName(name String) returns bool
+	if name.isEmpty() then return false
+	for c in name.codepoints() 'eachDigit'
+		if not Ascii.isDigit(Character.fromCodepoint(c)) and not HexLetters.contains("{Character.fromCodepoint(c)}") then return false
+	end 'eachDigit'
+	return true
+end 'isHexName'
+
+// cacheOffEnvironment turns the build cache off and names every other root a cache could be made under, home and local data
+// and temporary areas, as rootsDir, so that what a run writes there is the run's alone.
+public function cacheOffEnvironment(rootsDir FilePath) returns Environment
+	var overrides = EnvMap.create()
+	overrides.upsert(harness.CacheRootVariable, value: CacheOffValue)
+	overrides.upsert(harness.HomeVariable, value: "{rootsDir}")
+	#if os(Windows)
+		overrides.upsert(LocalDataVariable, value: "{rootsDir}")
+	#endif
+	harness.nameTemporaryArea(overrides, dir: rootsDir)
+	return Environment.inheritUpdating(overrides)
+end 'cacheOffEnvironment'
+
+// BuildCase is the program of one directory, staged in a case's directory, with the output and the cache root that every build of it
+// is given, so the records a build leaves are the case's alone.
+public type BuildCase
+	public let caseDir as FilePath
+	public let programDir as FilePath
+	public let cacheRoot as FilePath
+	public let output as FilePath
+
+	public static function stagedIn(caseDirName String) returns BuildCase
+		let caseDir = harness.freshOutsideCheckoutDir(caseDirName)
+		let programDir = harness.stagingDir("{caseDir.join(ProgramDirName)}")
+		let built = Self{caseDir: caseDir.clone(), programDir: programDir.clone(), cacheRoot: caseDir.join(CacheDirName), output: harness.executableIn(caseDir, stem: OutputStem)}
+		built.writeGreeting(FirstGreeting)
+		return built
+	end 'stagedIn'
+
+	public function sourceFile() returns FilePath
+		return self.programDir.join(harness.StagedProgramFileName)
+	end 'sourceFile'
+
+	public function otherRootsDir() returns FilePath
+		return harness.stagingDir("{self.caseDir.join(OtherRootsDirName)}")
+	end 'otherRootsDir'
+
+	public function writeGreeting(greeting String)
+		harness.writeStagedFile(self.sourceFile(), content: greetingSource(greeting))
+	end 'writeGreeting'
+
+	public function environment() returns Environment
+		return Environment.inheritUpdating([harness.CacheRootVariable: "{self.cacheRoot}"])
+	end 'environment'
+
+	public function buildIn(environment Environment, extraArguments StringArray = StringArray.create(0)) returns MxCollectedOutput
+		return harness.spawnBuild(self.programDir, staged: self.caseDir, output: self.output, label: "build of {self.programDir}", extraArguments: extraArguments, environment: environment)
+	end 'buildIn'
+
+	public function build(extraArguments StringArray = StringArray.create(0)) returns MxCollectedOutput
+		return self.buildIn(self.environment(), extraArguments: extraArguments)
+	end 'build'
+
+	// reportLine is the one line that a successful build prints on standard output, whose report starts with prefix.
+	public function reportLine(prefix String) returns String
+		return "{prefix}{self.output}{harness.LineFeed}"
+	end 'reportLine'
+
+	// expectReport holds built to a success that printed the one line reportLine(prefix) on standard output.
+	public function expectReport(built MxCollectedOutput, prefix String, what String) throws TestFailure
+		let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
+		try Expect.equal(built.exitCode(), expected: 0, message: "{what} exited {built.exitCode()}. {said}")
+		try Expect.equal(harness.withoutCarriageReturns(built.stdout), expected: harness.withoutCarriageReturns(self.reportLine(prefix)), message: "{what} did not write exactly the one line `{prefix}{self.output}` on standard output. {said}")
+	end 'expectReport'
+
+	public function discard()
+		harness.discardStagedDir(self.caseDir)
+	end 'discard'
+end 'BuildCase'

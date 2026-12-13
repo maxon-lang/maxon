@@ -106,19 +106,20 @@ service BuildWork
 	export function prepare(path String, output String, options Options, hold Option with BuildHold) returns BuildStep
 		if gateHolds(hold, path: path) then return BuildStep.held
 		let makesProgram = output != ""
-		let cached = withCache(options, makesProgram: makesProgram)
+		var cached = withCache(options, makesProgram: makesProgram)
 		var traced = Trace.start(cached.trace)
 		var errs = diag.ErrorList.create(0)
 		var p = projectFor(cached)
-		let ready = runtimeFor(p, path: path, output: output, options: cached, errs: errs)
+		var walk = discoveryWalk(cached.buildRecord)
+		let ready = runtimeFor(p, path: path, output: output, options: cached, walk: walk, errs: errs)
 		if errs.count() > 0 then return BuildStep.refused(errs)
 		let first = p.modules.count()
 		var memory as project.SourceFiles
-		var walk = project.Walk.new()
 		match consumes discoverChecked(p, rootPath: path, files: project.SourceFiles.disk(), options: cached, walk: walk, errs: errs) 'found'
 			some(found) then memory = found
 			none then return BuildStep.refused(errs)
 		end 'found'
+		readBefore(cached.buildRecord, listings: walk.view.used.recordedListings(), runtime: ready.reads)
 		if cached.runsTests 'tests'
 			let added = project.addTestFiles(p, first: first, under: cached.testsUnder, files: memory, includesManual: cached.includesManual or cached.compilesTestsOnly, errs: errs)
 			if errs.count() > 0 then return BuildStep.refused(errs)
@@ -202,10 +203,10 @@ end 'buildWith'
 // compileProject is compilePath's compile, which leaves the diagnostics in errs for the caller to report.
 function compileProject(path String, output String, options Options, mutates errs diag.ErrorList)
 	var p = projectFor(options)
-	let ready = runtimeFor(p, path: path, output: output, options: options, errs: errs)
+	var walk = project.Walk.new()
+	let ready = runtimeFor(p, path: path, output: output, options: options, walk: walk, errs: errs)
 	if errs.count() > 0 then return
 	let first = p.modules.count()
-	var walk = project.Walk.new()
 	let testsRoot = testsRootOf(path, decided: options.testsRoot, walk: walk)
 	match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
 		some(memory) then _ = compileDiscovered(p, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
@@ -216,9 +217,9 @@ end 'compileProject'
 // runtimeFor puts the runtime in p and gives its code, checked and compiled, for a compile of the project at path that makes an
 // executable at output, or code that is linked with nothing (Options.generatesCode); a compile that makes neither, or that is
 // of the runtime's own directory, has nothing to link with.
-function runtimeFor(mutates p ast.Project, path String, output String, options Options, mutates errs diag.ErrorList) returns frozen with Ready
+function runtimeFor(mutates p ast.Project, path String, output String, options Options, mutates walk project.Walk, mutates errs diag.ErrorList) returns frozen with Ready
 	if (output != "" or options.generatesCode) and not project.isRuntimeDirectory(p.home, path: path) 'runtime'
-		return freeze(prepareRuntime(p, options: options, errs: errs))
+		return freeze(prepareRuntime(p, options: options, walk: walk, errs: errs))
 	end 'runtime'
 	return Ready.none()
 end 'runtimeFor'
@@ -231,9 +232,12 @@ type Ready
 	var units as frozen with backend.UnitList
 	var reported as Known
 	var effects as frozen with opt.SettledEffects
+	// reads are the runtime's files that its compile, or the digest of its source that found its code in the build cache, read,
+	// which a build's record holds (BuildPlan).
+	var reads as SourceReads
 
 	static function make(consumes units frozen with backend.UnitList, consumes reported Known) returns Ready
-		return Ready{units: units, reported: reported, effects: freeze(opt.SettledEffects.none())}
+		return Ready{units: units, reported: reported, effects: freeze(opt.SettledEffects.none()), reads: SourceReads.create(0)}
 	end 'make'
 
 	// linking is what a compile that reports none of the earlier compiles' functions links with.
@@ -244,7 +248,7 @@ type Ready
 	// judgedBy is linking, for a compile whose lint judges its program by the settled effect summaries of the modules the units
 	// were made of.
 	static function judgedBy(consumes units frozen with backend.UnitList, consumes effects frozen with opt.SettledEffects) returns frozen with Ready
-		return freeze(Ready{units: units, reported: Known.create(0), effects: effects})
+		return freeze(Ready{units: units, reported: Known.create(0), effects: effects, reads: SourceReads.create(0)})
 	end 'judgedBy'
 
 	// none is what a compile that links with nothing made before is given.
@@ -306,7 +310,8 @@ type SharedRuntime
 	// library's IR where options.keepsLowered does too, and with the library of each module of staging that has files of tests.
 	static function prepare(options Options, staging ast.StringList, mutates errs diag.ErrorList) returns SharedRuntime
 		var p = projectFor(options)
-		let prepared = prepareRuntime(p, options: options, errs: errs)
+		var walk = project.Walk.new()
+		let prepared = prepareRuntime(p, options: options, walk: walk, errs: errs)
 		let ready = share(prepared.units)
 		ast.dropBody(p, module: runtimeModule)
 		var library = LibraryBuild.none(options.home)
@@ -617,7 +622,8 @@ end 'compileSourceWith'
 // whose main it holds, so that it may call the runtime's functions and the __Raw intrinsics, as a program may not.
 function compileRuntimeTest(file String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
 	var p = projectFor(options)
-	project.discoverRuntime(p)
+	var walk = project.Walk.new()
+	project.discoverRuntime(p, walk: walk)
 	p.moduleAt(ast.modIndex(p.rootModule)).filePaths.push(file.clone())
 	let generated = compileDiscovered(p, memory: project.SourceFiles.disk(), first: 0, ready: Ready.none(), output: output, options: options, errs: errs)
 	return CompiledProgram.make(p, generated: generated)
@@ -626,13 +632,13 @@ end 'compileRuntimeTest'
 // prepareRuntime makes p the project of the runtime alone, checked, and gives the runtime's code, so that a program is
 // compiled by adding it to a copy of p and linking it with that code, which is the same for every program: the runtime's own
 // source is then loaded, checked and lowered once however many programs are compiled.
-function prepareRuntime(mutates p ast.Project, options Options, mutates errs diag.ErrorList) returns Ready
+function prepareRuntime(mutates p ast.Project, options Options, mutates walk project.Walk, mutates errs diag.ErrorList) returns Ready
 	let first = p.modules.count()
-	project.discoverRuntime(p)
+	project.discoverRuntime(p, walk: walk)
 	let runtimeOptions = runtimeOptionsOf(options)
 	if usesBuildCache(runtimeOptions) and not runtimeOptions.verifiesCache 'probe'
 		match consumes loadedRuntime(p, runtimeOptions: runtimeOptions) 'cached'
-			some(units) then return Ready.make(freeze(units), reported: Known.create(0))
+			some(ready) then return ready
 			none then break
 		end 'cached'
 	end 'probe'
@@ -645,14 +651,15 @@ end 'prepareRuntime'
 // under (unitKeyHasher, as the runtime names no module, with runtimeProbeInputs), and an entry exists only for a compile that
 // passed the check of the compiler's functions (checkRuntimeFunctions) of the same compiler, so a hit has nothing left to check,
 // and nothing after the runtime's compile reads its declarations, types or bodies, which are what its stages would make.
-function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Option with backend.UnitList
+function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Option with Ready
 	let setup = cacheSetupOf(p, compiled: ast.CompiledSet.from(0, count: p.modules.count()), options: runtimeOptions)
-	var digest = table.Digest.none()
+	var fileDigests as project.Digests
 	var walk = project.Walk.new()
-	match consumes project.moduleSourceDigest(p.moduleAt(0), memory: project.SourceFiles.disk(), walk: walk) 'digested'
-		some(found) then digest = found
+	match consumes project.moduleFileDigests(p.moduleAt(0), memory: project.SourceFiles.disk(), walk: walk) 'digested'
+		some(found) then fileDigests = found
 		none then return Option.none
 	end 'digested'
+	let digest = project.sourceDigest(p.moduleAt(0).path, filePaths: p.moduleAt(0).filePaths, fileDigests: fileDigests)
 	var h = unitKeyHasher(setup.base, kind: UnitKeyKind.unit, inputs: runtimeProbeInputs(), text: digest)
 	let key = h.digest()
 	let found = readEntry(setup, key: key)
@@ -660,7 +667,9 @@ function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Op
 	p.moduleAt(0).sourceDigest = digest
 	var units = backend.UnitList.create(0)
 	units.push(unitOf(found, setup: setup, key: key))
-	return Option.some(units)
+	var ready = Ready.make(freeze(units), reported: Known.create(0))
+	ready.reads = sourceReadsOf(p.moduleAt(0).filePaths, digests: fileDigests)
+	return Option.some(ready)
 end 'loadedRuntime'
 
 // runtimeOptionsOf are the options of the compile of the runtime that options ask for the program's compile: those that the
@@ -686,7 +695,11 @@ end 'runtimeOptionsOf'
 function runtimeUnits(mutates p ast.Project, first Count, options Options, mutates errs diag.ErrorList) returns Ready
 	var run = runStages(p, from: Stage.parse, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(first, count: p.modules.count()), goal: Goal.units, makesProgram: false, output: "", options: runtimeOptionsOf(options), ready: Ready.none(), errs: errs)
 	if errs.count() > 0 then ast.locateAllErrors(p.modules, errs: errs)
-	return Ready.make(freeze(exchange(run.made, value: backend.UnitList.create(0))), reported: exchange(run.reported, value: Known.create(0)))
+	var ready = Ready.make(freeze(exchange(run.made, value: backend.UnitList.create(0))), reported: exchange(run.reported, value: Known.create(0)))
+	for work in run.work 'modules'
+		ready.reads.append(work.digests.files.clone())
+	end 'modules'
+	return ready
 end 'runtimeUnits'
 
 // compileDiscovered compiles the modules of p from the one at index first on, which a project discovered after the modules

@@ -173,8 +173,34 @@ end 'a stored record is written with its fields and its load at a place'
 
 test 'a row of no kind of the table is refused at its line'
 	_ = try readTable("# a comment\nroots\tast\tFacts\n") otherwise (problem) 'refused'
-		Expect.equal(problem.text(), expected: "maxon-bin/driver/cache.tsv:2: \"roots\" is none of its column's words: write root, derived, digest, basis, only or keys")
+		Expect.equal(problem.text(), expected: "maxon-bin/driver/cache.tsv:2: \"roots\" is none of its column's words: write root, derived, digest, basis, only, keys or option")
 		return
 	end 'refused'
 	panic("a row of no kind is read")
 end 'a row of no kind of the table is refused at its line'
+
+// optionsRefusal is what the generator says of the option rows of table over options whose fields are those of fields.
+function optionsRefusal(fields String, table String) returns String
+	var w = World.new()
+	try readFile(w, module: "driver", file: "maxon-bin/driver/test.maxon", lines: "type Options\n{fields}end 'Options'\n\ntype BuildKeyInputs\n\tvar emitsIr as bool\nend 'BuildKeyInputs'\n".lines()) otherwise panic("the options are refused")
+	let read = try readTable(table) otherwise (problem) 'table'
+		return problem.text()
+	end 'table'
+	var g = Gen.make(w, table: read)
+	_ = try g.run() otherwise (error) 'refused'
+		return error.text()
+	end 'refused'
+	panic("the option rows were accepted, where a test expects a refusal")
+end 'optionsRefusal'
+
+test 'every field of the options is classified once, and a row feeds a field of its class record'
+	let fields = "\tvar emitIr as bool\n\tvar trace as String\n"
+	let unclassified = optionsRefusal(fields, table: "option\temitIr\tlink\temitsIr\n")
+	if not unclassified.contains("the field driver.Options.trace has no option row") then panic("an unclassified option is refused with {output.quoted(unclassified)}")
+	let unknown = optionsRefusal(fields, table: "option\temitIr\tlink\temitsIr\noption\ttrace\tnone\t-\noption\tgone\tnone\t-\n")
+	if not unknown.contains("gone is no field of driver.Options") then panic("a row naming no option is refused with {output.quoted(unknown)}")
+	let missing = optionsRefusal(fields, table: "option\temitIr\tlink\temitsMap\noption\ttrace\tnone\t-\n")
+	if not missing.contains("feeds driver.BuildKeyInputs.emitsMap, which is no field") then panic("a row feeding no field is refused with {output.quoted(missing)}")
+	let targetless = optionsRefusal(fields, table: "option\temitIr\tlink\t-\noption\ttrace\tnone\t-\n")
+	if not targetless.contains("a key or link row names the field it feeds") then panic("a link row with no target is refused with {output.quoted(targetless)}")
+end 'every field of the options is classified once, and a row feeds a field of its class record'

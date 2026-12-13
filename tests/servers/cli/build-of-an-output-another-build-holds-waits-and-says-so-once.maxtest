@@ -1,0 +1,105 @@
+let HeldOutputCaseDirName = "cli-build-of-an-output-another-build-holds"
+
+let WaitingLineBoundMs = 30000 as DurationMs
+
+let WaitingPollPauseMs = 1
+
+let ExitBoundMs = 60000 as WaitDeadlineMs
+
+let PiecesAroundOneWaitingLine = 2
+
+typealias KeptReader = Option with ChildOutputReader
+
+// stderrUntil reads lines of reader until one holds needle or the stream ends, and is the reader with the text read.
+function stderrUntil(consumes reader ChildOutputReader, needle String) returns (ChildOutputReader, String)
+	var owned = reader
+	var heard = ""
+	while true 'eachLine'
+		let read = try owned.readLine() otherwise return (owned, heard)
+		match consumes read 'read'
+			line(text) then heard = "{heard}{text}{harness.LineFeed}"
+			ended then return (owned, heard)
+		end 'read'
+		if heard.contains(needle) then return (owned, heard)
+	end 'eachLine'
+	panic("the read of the standard error returns when it holds the line, ends or fails")
+end 'stderrUntil'
+
+// waitedFor is stderrUntil within WaitingLineBoundMs, read beside this strand so that a build that says nothing fails the wait here
+// and not by the runner's kill of the whole process. The reader is none when the bound passed, and is abandoned with the read.
+function waitedFor(consumes reader ChildOutputReader, needle String) returns (KeptReader, String)
+	let target = needle.clone()
+	let pending = async stderrUntil(reader, needle: target)
+	let started = Clock.nowMs()
+	while not pending.isComplete() 'awaiting'
+		if Clock.elapsedMs(started) >= WaitingLineBoundMs then break 'awaiting'
+		sleep(WaitingPollPauseMs)
+	end 'awaiting'
+	if not pending.isComplete() 'silent'
+		pending.cancel()
+		return (KeptReader.none, "")
+	end 'silent'
+	let (kept, heard) = await pending
+	return (KeptReader.some(kept), heard)
+end 'waitedFor'
+
+// HeldRun is a build that the test held at its output's lock and then let go, as it ended.
+type HeldRun
+	let exitCode as ExitInt
+	let stdout as String
+	let stderr as String
+
+	static function of(exitCode ExitInt, stdout String, stderr String) returns HeldRun
+		return Self{exitCode: exitCode, stdout: stdout.clone(), stderr: stderr.clone()}
+	end 'of'
+end 'HeldRun'
+
+function abandoned(mutates build StreamingSubprocess, reason String) returns TestFailure
+	_ = build.endTree()
+	build.release()
+	return mcp.failTest(reason)
+end 'abandoned'
+
+// finishedAfterRelease waits for build, whose lock the test has just given up, to end within ExitBoundMs, and is what it wrote.
+function finishedAfterRelease(mutates build StreamingSubprocess, consumes stdout ChildOutputReader, consumes kept KeptReader, heard String, what String) returns HeldRun throws TestFailure
+	var stderr as ChildOutputReader
+	match consumes kept 'kept'
+		some(reader) then stderr = reader
+		none then throw abandoned(build, reason: "{what} said nothing on standard error in {WaitingLineBoundMs} ms while another build held its output, and did not say it was waiting.")
+	end 'kept'
+	let code = try build.wait(MxWaitDeadline.within(ExitBoundMs)) otherwise (failure) 'notExited'
+		throw abandoned(build, reason: "{what} did not end within {ExitBoundMs} ms of the other build giving its output up ({failure.displayReason()}). It had said on standard error: {heard}")
+	end 'notExited'
+	var out = stdout
+	let outBytes = try out.readToEnd() otherwise panic("the gate could not run — could not read the standard output of {what}.")
+	let errBytes = try stderr.readToEnd() otherwise panic("the gate could not run — could not read the standard error of {what}.")
+	build.release()
+	return HeldRun.of(code, stdout: String.from(outBytes), stderr: "{heard}{String.from(errBytes)}")
+end 'finishedAfterRelease'
+
+// buildHeldThenReleased starts a build of the program's output while the test holds the output's lock, waits until that build says
+// on standard error that it waits (or until WaitingLineBoundMs passes, or the stream ends), gives the lock up and is the build as it ended.
+function buildHeldThenReleased(program BuildCase, lockFile FilePath, needle String) returns HeldRun throws TestFailure
+	let what = "the build of {program.programDir} while its output was held"
+	let lock = try FileLock.acquire(lockFile, kind: FileLockKind.exclusive) otherwise panic("the gate could not run — could not take the lock {lockFile}.")
+	var build = harness.spawnServer(harness.testedCompilerPath(), arguments: harness.buildArguments(program.programDir, output: program.output, extraArguments: StringArray.create(0)), environment: program.environment(), what: what)
+	let stdout = harness.serverOutput(build, what: what)
+	let stderr = try build.takeStderr() otherwise panic("the gate could not run — the standard error of {what} could not be taken.")
+	let (kept, heard) = waitedFor(stderr, needle: needle)
+	try lock.release() otherwise panic("the gate could not run — could not give up the lock {lockFile}.")
+	return try finishedAfterRelease(build, stdout: stdout, kept: kept, heard: heard, what: what)
+end 'buildHeldThenReleased'
+
+test 'a build of an output that another build holds says once on standard error that it waits, and finds the output up to date when the hold ends'
+	let program = BuildCase.stagedIn(HeldOutputCaseDirName)
+	let first = program.build()
+	try program.expectReport(first, prefix: CompiledReportPrefix, what: "the first build of {program.programDir}")
+	let lockFile = try soleBuildFileUnder(program.cacheRoot, suffix: BuildLockSuffix)
+	let waiting = "{WaitingReportWording}{program.output}"
+	let run = try buildHeldThenReleased(program, lockFile: lockFile, needle: waiting)
+	let said = "It wrote to stdout: {run.stdout} and to stderr: {run.stderr}"
+	try Expect.equal(run.exitCode, expected: 0, message: "the build of {program.programDir} that waited for its output exited {run.exitCode}. {said}")
+	try Expect.equal(harness.withoutCarriageReturns(run.stderr).split(waiting).count(), expected: PiecesAroundOneWaitingLine, message: "the build of {program.programDir} that waited for its output did not say `{waiting}` exactly once on standard error. {said}")
+	try Expect.equal(harness.withoutCarriageReturns(run.stdout), expected: harness.withoutCarriageReturns(program.reportLine(UpToDateReportPrefix)), message: "the build of {program.programDir} that waited for its output did not write exactly the one line `{UpToDateReportPrefix}{program.output}` on standard output. {said}")
+	program.discard()
+end 'a build of an output that another build holds says once on standard error that it waits, and finds the output up to date when the hold ends'

@@ -1,0 +1,363 @@
+// A build's record: what `build` keeps, under the cache root, of the output it delivers (Options.deliversBuild), so that a build
+// of an output that nothing it was made from has changed since says Up to date and compiles nothing. The record holds the
+// digest of the build's options (BuildKeyInputs), the compiler's identity, each file the build read with the digest of the
+// bytes it read, each directory its discovery listed with the digest of what the listing admitted, and each file the build
+// wrote with its digest as written. Freshness is decided by those contents alone, never by a file's time.
+
+let buildRecordsFolder = "builds"
+
+let buildRecordExtension = ".mxbr"
+
+let buildLockExtension = ".lock"
+
+let buildRecordMagic = "maxon build record"
+
+let buildRecordFormat = 1 as Count
+
+// compiledReport and upToDateReport start the one line a delivered build writes on standard output, and waitingReport the line
+// it writes on standard error when another build holds its output: tests/servers/cli's build cases match them.
+let compiledReport = "Compiled -> "
+
+let upToDateReport = "Up to date -> "
+
+let waitingReport = "waiting for another build of "
+
+// everyEntryTag and suffixedEntriesTag write which entries a recorded listing read (project.EntryNames).
+let everyEntryTag = 0 as Count
+
+let suffixedEntriesTag = 1 as Count
+
+// SourceRead is a file a build read, or wrote, with the digest of its bytes (project.contentDigest).
+type SourceRead
+	var path as String
+	var digest as table.Digest
+
+	static function make(consumes path String, consumes digest table.Digest) returns SourceRead
+		return SourceRead{path: path, digest: digest}
+	end 'make'
+end 'SourceRead'
+
+typealias SourceReads = Array with SourceRead
+
+// sourceReadsOf are the files at paths, each with its digest of digests, in order: what a parse or a source digest read.
+function sourceReadsOf(paths ast.StringList, digests project.Digests) returns SourceReads
+	var reads = SourceReads.create(0)
+	for (i, digest) in digests.enumerated() 'files'
+		let path = try paths.get(i as Count) otherwise panic("driver: a digest of a file the module does not name")
+		reads.push(SourceRead.make(path.clone(), digest: digest.clone()))
+	end 'files'
+	return reads
+end 'sourceReadsOf'
+
+typealias VersionParts = Array with Count
+
+// KeyedDefine is a define of the build as its key holds it (projectfile.Define).
+type KeyedDefine
+	var name as String
+	var value as String
+
+	static function make(consumes name String, consumes value String) returns KeyedDefine
+		return KeyedDefine{name: name, value: value}
+	end 'make'
+end 'KeyedDefine'
+
+typealias KeyedDefines = Array with KeyedDefine
+
+// KeyedRoot is what a build's key holds of the root of the project its files of tests are read in (Options.testsRoot).
+union KeyedRoot
+	undecided
+	decided(root String)
+end 'KeyedRoot'
+
+// BuildKeyInputs are what a build's record holds of the options of the build that wrote the output: the inputs of every key of
+// its compile, and the options that change its link or what it writes beside the output. The `option` rows of cache.tsv
+// classify every field of Options as a key input (a field of CompileKeyInputs), a link input (a field of these) or no effect
+// on the output, and digestBuildKeyInputs, generated from this declaration, writes every field.
+export type BuildKeyInputs
+	var compile as CompileKeyInputs
+	var emitsIr as bool
+	var emitsMap as bool
+	var honoursHashEnvironment as bool
+	var attachable as bool
+	var countsInstanceCopies as bool
+	var productVersion as VersionParts
+	var defines as KeyedDefines
+	var entry as ast.ProgramEntry
+	var runsTests as bool
+	var testsUnder as String
+	var compilesTestsOnly as bool
+	var includesManual as bool
+	var minted as ast.StringList
+	var stagedFrom as String
+	var testsRoot as KeyedRoot
+	var stagesInLibrary as bool
+	var stagedModule as String
+	var sharesLibrary as bool
+
+	// of is the inputs of a build with options by the compiler of the digest compiler. Its key holds the runtime as compiled: the
+	// record holds the runtime's files with the rest of what the build read.
+	static function of(options Options, compiler table.Digest) returns BuildKeyInputs
+		var compile = CompileKeyInputs.make(options, target: options.target, runtime: KeyedRuntime.compiled)
+		compile.compiler = compiler.clone()
+		var version = VersionParts.create(0)
+		for part in options.productVersion 'version'
+			version.push(part)
+		end 'version'
+		var defines = KeyedDefines.create(0)
+		for define in options.defines 'defines'
+			defines.push(KeyedDefine.make(define.name.clone(), value: define.value.clone()))
+		end 'defines'
+		let root = match options.testsRoot 'root'
+			some(found) gives KeyedRoot.decided(found.clone())
+			none gives KeyedRoot.undecided
+		end 'root'
+		return BuildKeyInputs{compile: compile, emitsIr: options.emitIr, emitsMap: options.emitMap, honoursHashEnvironment: options.honoursHashEnvironment, attachable: options.attachable, countsInstanceCopies: options.timings, productVersion: version, defines: defines, entry: options.entry.clone(), runsTests: options.runsTests, testsUnder: options.testsUnder.clone(), compilesTestsOnly: options.compilesTestsOnly, includesManual: options.includesManual, minted: options.minted.clone(), stagedFrom: options.stagedFrom.clone(), testsRoot: root, stagesInLibrary: options.stagesInLibrary, stagedModule: options.stagedModule.clone(), sharesLibrary: options.sharesLibrary}
+	end 'of'
+end 'BuildKeyInputs'
+
+// buildKeyOf is the digest of the inputs of a build with options by the compiler of the digest compiler.
+function buildKeyOf(options Options, compiler table.Digest) returns table.Digest
+	var h = table.Hasher.new()
+	h.addText(buildRecordMagic)
+	h.addCount(buildRecordFormat)
+	digestBuildKeyInputs(h, v: BuildKeyInputs.of(options, compiler: compiler))
+	return h.digest()
+end 'buildKeyOf'
+
+// BuildPlan is where a delivered build keeps its record, the digests the record is held to, and what the build read before its
+// compile began: the directories its discovery listed and the runtime's files.
+type BuildPlan
+	var record as String
+	var key as table.Digest
+	var compiler as table.Digest
+	var listings as project.RecordedListings
+	var runtime as SourceReads
+
+	static function make(consumes record String, consumes key table.Digest, consumes compiler table.Digest) returns BuildPlan
+		return BuildPlan{record: record, key: key, compiler: compiler, listings: project.RecordedListings.create(0), runtime: SourceReads.create(0)}
+	end 'make'
+end 'BuildPlan'
+
+// BuildRecording is whether a compile keeps a build's record: only a delivered build does, where the build cache allows one.
+union BuildRecording
+	unkept
+	kept(plan BuildPlan)
+end 'BuildRecording'
+
+// readBefore keeps in the plan of recording what the build read before its compile: each prepare of the build reads them again,
+// and the last is the one compiled.
+function readBefore(mutates recording BuildRecording, listings project.RecordedListings, runtime SourceReads)
+	let was = exchange(recording, value: BuildRecording.unkept)
+	match consumes was 'recording'
+		kept(plan) then recording = BuildRecording.kept(planWithReads(plan, listings: listings, runtime: runtime))
+		unkept then return
+	end 'recording'
+end 'readBefore'
+
+function planWithReads(consumes plan BuildPlan, listings project.RecordedListings, runtime SourceReads) returns BuildPlan
+	var read = plan
+	read.listings = listings.clone()
+	read.runtime = runtime.clone()
+	return read
+end 'planWithReads'
+
+// discoveryWalk is the walk of a build's runtime and discovery: one that records each directory it lists where the build keeps a
+// record, so that an entry added or removed is seen.
+function discoveryWalk(recording BuildRecording) returns project.Walk
+	return match recording 'recording'
+		kept gives project.Walk.over(project.DiskView.over(freeze(project.DiskRecord.new()), gates: project.WorkGates.none()))
+		unkept gives project.Walk.new()
+	end 'recording'
+end 'discoveryWalk'
+
+// deliveredBuild is the build of path to output, which `build` delivers where the options say so (Options.deliversBuild). Where
+// the build cache allows a record (usesBuildCache), the output's lock is held from the decision until its record is written, so
+// that two builds of one output never write it at once, and an output its record finds up to date is not compiled unless
+// --rebuild asks. The record is written, and the build says Compiled, as its compile ends (deliverBuild).
+function deliveredBuild(path String, output String, options Options) returns ExitCode
+	if not options.deliversBuild then return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
+	let cached = withCache(options, makesProgram: true)
+	if not usesBuildCache(cached) then return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
+	var place as String
+	match consumes placeByIdentity(cacheFolder(buildRecordsFolder, mode: CacheRootMode.make), path: output, extension: "") 'place'
+		at(found) then place = found
+		none then return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
+		unidentified(reason) then return unrecordedBuild(path, output: output, options: options, reason: reason)
+	end 'place'
+	var lock as FileLock
+	match consumes heldBuildLock("{place}{buildLockExtension}", output: output) 'lock'
+		some(held) then lock = held
+		none then return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
+	end 'lock'
+	let record = "{place}{buildRecordExtension}"
+	let key = buildKeyOf(options, compiler: cached.compiler)
+	if not options.rebuilds and isFresh(record, key: key, compiler: cached.compiler) 'fresh'
+		print("{upToDateReport}{output}\n")
+		try lock.release() otherwise panic("driver: the lock of the build of {output} could not be given up")
+		recordAfter(options.recordedProject, code: 0)
+		return 0
+	end 'fresh'
+	// A compile that fails, or writes an output it cannot read back, leaves no record that could find the output up to date.
+	_ = deleteAll([record.clone()])
+	var planned = options.clone()
+	planned.buildRecord = BuildRecording.kept(BuildPlan.make(record.clone(), key: key, compiler: cached.compiler.clone()))
+	let code = buildPath(path, output: output, options: planned, hold: Option.none).unstopped().code
+	try lock.release() otherwise panic("driver: the lock of the build of {output} could not be given up")
+	return code
+end 'deliveredBuild'
+
+// unrecordedBuild is the build of path to output where the output has no physical identity to key its record by.
+function unrecordedBuild(path String, output String, options Options, reason String) returns ExitCode
+	printError("warning: no build record is kept for {output}: {reason}\n")
+	return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
+end 'unrecordedBuild'
+
+// heldBuildLock is the lock at path of the build of output, taken at once where no other build holds it, and otherwise after saying
+// once on standard error that this build waits for it; none, after a warning, where the lock's file cannot be opened.
+function heldBuildLock(path String, output String) returns Option with FileLock
+	let at = try FilePath.from(path) otherwise panic("driver: the build lock {path} is not a path")
+	let lock = try FileLock.acquireAnnouncing(at, kind: FileLockKind.exclusive, line: "{waitingReport}{output}", stream: LogStream.standardError) otherwise (e) 'unlocked'
+		printError("warning: no build record is kept for {output}: cannot take the lock {path}: {e.name}\n")
+		return Option.none
+	end 'unlocked'
+	return Option.some(lock)
+end 'heldBuildLock'
+
+// deliverBuild ends a delivered build that succeeded: it keeps the build's record where the build plans one, then says
+// Compiled. Every output is written by then, and their digests are read back as written.
+function deliverBuild(c Compile, known Known, code ExitCode)
+	if code != 0 or not c.options.deliversBuild then return
+	match c.options.buildRecord 'recording'
+		kept(plan) then keepBuildRecord(plan, written: writtenFiles(c.output, options: c.options), read: readsOf(plan, known: known))
+		unkept then break
+	end 'recording'
+	print("{compiledReport}{c.output}\n")
+end 'deliverBuild'
+
+// readsOf are the files a build read: the runtime's, before its compile, and those of each module its compile parsed.
+function readsOf(plan BuildPlan, known Known) returns SourceReads
+	var reads = plan.runtime.clone()
+	for product in known 'modules'
+		reads.append(product.digests.files.clone())
+	end 'modules'
+	return reads
+end 'readsOf'
+
+// writtenFiles are the files a build with options writes at output: the executable, and beside it its debug info, the map of its
+// symbols and its IR where it writes them.
+function writtenFiles(output String, options Options) returns ast.StringList
+	var files = ast.StringList.create(0)
+	files.push(output.clone())
+	if options.debugInfo then files.push(backend.sidecarPathOf(output))
+	if options.emitMap then files.push("{output}{mapExtension}")
+	if options.emitIr then files.push("{output}{irExtension}")
+	return files
+end 'writtenFiles'
+
+// keepBuildRecord writes the record of plan, of a build that read read and wrote written, whole (rewriteWhole), and keeps the
+// records' directory bounded; a written file that cannot be read back keeps no record.
+function keepBuildRecord(plan BuildPlan, written ast.StringList, read SourceReads)
+	var outputs = SourceReads.create(0)
+	for path in written 'written'
+		match consumes fileDigestNow(path) 'digest'
+			some(digest) then outputs.push(SourceRead.make(path.clone(), digest: digest))
+			none then return
+		end 'digest'
+	end 'written'
+	var w = table.ByteWriter.new()
+	w.text(buildRecordMagic)
+	w.count(buildRecordFormat)
+	w.digest(plan.key)
+	w.digest(plan.compiler)
+	writeReads(w, reads: read)
+	w.count(plan.listings.count())
+	for listing in plan.listings 'listings'
+		w.text(listing.path)
+		writeEntryNames(w, names: listing.names)
+		w.digest(listing.digest)
+	end 'listings'
+	writeReads(w, reads: outputs)
+	rewriteWhole(plan.record, bytes: w.bytes)
+	boundRecords(project.parentDir(plan.record))
+end 'keepBuildRecord'
+
+function writeReads(mutates w table.ByteWriter, reads SourceReads)
+	w.count(reads.count())
+	for read in reads 'reads'
+		w.text(read.path)
+		w.digest(read.digest)
+	end 'reads'
+end 'writeReads'
+
+function writeEntryNames(mutates w table.ByteWriter, names project.EntryNames)
+	let (tag, suffix) = match names 'names'
+		every gives (everyEntryTag, "")
+		endingIn(found) gives (suffixedEntriesTag, found.clone())
+	end 'names'
+	w.count(tag)
+	w.text(suffix)
+end 'writeEntryNames'
+
+// readEntryNames are the entries a recorded listing read, none where the record names no such kind.
+function readEntryNames(mutates r table.ByteReader) returns Option with project.EntryNames
+	let tag = r.count()
+	let suffix = r.text()
+	if tag == everyEntryTag then return Option.some(project.EntryNames.every)
+	if tag == suffixedEntriesTag then return Option.some(project.EntryNames.endingIn(suffix.clone()))
+	return Option.none
+end 'readEntryNames'
+
+// fileDigestNow is the digest of the bytes of the file at path now, or none where it cannot be read.
+function fileDigestNow(path String) returns Option with table.Digest
+	let at = try FilePath.from(path) otherwise return Option.none
+	let text = try File.readText(at) otherwise return Option.none
+	return Option.some(project.contentDigest(text))
+end 'fileDigestNow'
+
+// isFresh is whether the record at path finds its output up to date for a build of key by compiler: every file the build read
+// holds the bytes it read, every directory its discovery listed admits the entries it admitted, and every file it wrote holds
+// the bytes it wrote.
+function isFresh(path String, key table.Digest, compiler table.Digest) returns bool
+	var r as table.ByteReader
+	match consumes readCacheFile(path) 'read'
+		some(content) then r = table.ByteReader.of(content)
+		none then return false
+	end 'read'
+	if r.text() != buildRecordMagic or r.count() != buildRecordFormat then return false
+	if not r.digest().equals(key) or not r.digest().equals(compiler) then return false
+	if not readsHold(r) then return false
+	let listings = r.count()
+	for _ in 0 upto listings 'listings'
+		let dir = r.text()
+		let names = readEntryNames(r)
+		let digest = r.digest()
+		if r.broken then return false
+		let now = match consumes names 'names'
+			some(admits) gives project.recordedListingNow(dir, names: admits)
+			none gives Option.none as Option with project.RecordedListing
+		end 'names'
+		let holds = match consumes now 'now'
+			some(listing) gives listing.digest.equals(digest)
+			none gives false
+		end 'now'
+		if not holds then return false
+	end 'listings'
+	if not readsHold(r) then return false
+	return not r.broken and r.atEnd()
+end 'isFresh'
+
+// readsHold reads a list of files with their digests from r, and is whether each file holds those bytes now.
+function readsHold(mutates r table.ByteReader) returns bool
+	let files = r.count()
+	for _ in 0 upto files 'files'
+		let path = r.text()
+		let digest = r.digest()
+		if r.broken then return false
+		let holds = match consumes fileDigestNow(path) 'now'
+			some(found) gives found.equals(digest)
+			none gives false
+		end 'now'
+		if not holds then return false
+	end 'files'
+	return true
+end 'readsHold'

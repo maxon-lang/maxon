@@ -195,22 +195,29 @@ end 'RecordPlace'
 // recordPlaceOf is where the record of the project at projectDir is, in the records' directory that mode takes: named by the
 // digest of its physical identity, so that every spelling of it, through every link, has one record.
 function recordPlaceOf(projectDir String, mode CacheRootMode) returns RecordPlace
+	return placeByIdentity(recordsFolder(mode), path: projectDir, extension: recordExtension)
+end 'recordPlaceOf'
+
+// placeByIdentity is where the file of the place at path is in the directory folder, with extension: named by the digest of the
+// place's physical identity, so that every spelling of it, through every link, has one file. A project's record and an output's
+// build record are both found by it.
+function placeByIdentity(consumes folder CacheFolder, path String, extension String) returns RecordPlace
 	var dir as String
-	match consumes recordsFolder(mode) 'folder'
+	match consumes folder 'folder'
 		at(found) then dir = found
 		off or
 		absent or
 		unmade then return RecordPlace.none
 	end 'folder'
 	var places = project.Places.new()
-	let identity = try places.physicalIdentityOf(project.absolutePath(projectDir)) otherwise (e) 'unresolved'
+	let identity = try places.physicalIdentityOf(project.absolutePath(path)) otherwise (e) 'unresolved'
 		return RecordPlace.unidentified(e.text())
 	end 'unresolved'
 	var hasher = table.Hasher.new()
 	hasher.addText(FilePath.canonicalForCompare(identity))
 	let key = hasher.digest().hex().sliceBytes(0, endPos: recordKeyDigits).clone()
-	return RecordPlace.at(FilePath.joinedSpelling(dir, name: "{key}{recordExtension}"))
-end 'recordPlaceOf'
+	return RecordPlace.at(FilePath.joinedSpelling(dir, name: "{key}{extension}"))
+end 'placeByIdentity'
 
 // recordedReleaseOf is the release the record of the project at projectDir names.
 function recordedReleaseOf(projectDir String) returns RecordedRelease throws RecordError
@@ -382,8 +389,13 @@ function keepRecord(path String)
 	let line = "{recordedTextOf(compilerRelease())}{lineEnd}"
 	if readCacheFile(path).holds(line) then return
 	rewriteWhole(path, bytes: line.toByteArray())
-	_ = deleteAll(oldestRecords(cacheFiles(project.parentDir(path)), most: mostRecords))
+	boundRecords(project.parentDir(path))
 end 'keepRecord'
+
+// boundRecords keeps the records' directory dir to mostRecords, deleting the least recently written past them.
+function boundRecords(dir String)
+	_ = deleteAll(oldestRecords(cacheFiles(dir), most: mostRecords))
+end 'boundRecords'
 
 // oldestRecords are the paths of the files of the records' directory past the most it keeps, the least recently written.
 function oldestRecords(files CacheFiles, most Count) returns ast.StringList

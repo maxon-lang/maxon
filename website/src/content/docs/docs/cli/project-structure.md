@@ -74,11 +74,12 @@ end 'build'
 
 The project file is compiled **for the host**, whatever `--target` says, because this machine runs it. It is compiled on its
 own (the project's other files are outside it), to an executable in the compiler's directory of temporary files that is deleted
-once it has run, and every build compiles it again: there is no cache of the runner. The compile is **silent** apart from
-one line on standard output, ahead of the build's own report:
+once it has run, and every build compiles it again: there is no cache of the runner, and no build record. The compile is
+**silent** apart from one line on standard output, ahead of the build's own report, `Compiled -> <path>` or `Up to date -> <path>`:
 
 ```text
 Compiled the build runner (myapp.maxproj)
+Compiled -> C:\work\myapp\.maxon\myapp.exe
 ```
 
 A project file that fails to compile prints its diagnostics and `error: <file> could not be built — the reason is above`.
@@ -332,8 +333,7 @@ to choose the location.
 
 ## Not in this compiler yet
 
-The old compiler's up-to-date build (a build record beside the output, `Up to date -> <path>`, `--rebuild`), its tree lock
-and build lock (the `.maxon-tree.lock` file and the output's lock, exit code 2 when held), the staging directory that
-a build's output is renamed out of, and the renaming aside of a running compiler's image to `maxon.previous` return in a
-later release. Until then `build` always compiles (a module whose key has not changed is linked from the build cache), the
-output is written in place under no lock.
+The old compiler's tree lock (the `.maxon-tree.lock` file, `E6002` and exit code 2 when held), the staging directory
+`.staging-<hex>/` that a build's output is renamed out of, the renaming aside of a running compiler's image to
+`maxon.previous`, and the MCP server's rebuild tool return in a later release. Until then `build` writes its output in place,
+under the output's lock alone.

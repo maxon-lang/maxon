@@ -665,7 +665,7 @@ at any depth, carry the directives. A case of `tests/modules/` one of whose file
 `// run: [words]`, `// test: [words]` or `// execute: [words]` is a run of that command (`maxon-bin/driver/buildcase.maxon`): the runner copies it to a
 directory of its own (a directory below one that holds no source, so that the project around it is the case alone, whatever the
 temporary directory holds), runs its own compiler's `build`, `run`, `test` or `execute` with the words there, for the host only, and holds the
-exit code to `// expect-exit:`, standard output to the `//>` lines or, where it has any, to hold the text of each
+exit code to `// expect-exit:`, standard output to the `//>` lines (in which `<exe>` makes the rest of the line a path from the case's directory, written with `/` and no extension, that stands for the executable there as the host spells it) or, where it has any, to hold the text of each
 `// expect-stdout:` line (where `<case-json>` stands for the directory the case runs in as a JSON string spells it, quotes included), standard error to hold the text of each `// expect-stderr:` line, and each `// expect-file: <path>` to name an executable the build wrote (the host's extension added). The runner (`maxon-bin/driver/test.maxon`) compiles every program to an executable, a program that
 must fail included, because some errors come after type checking (lowering refuses what has no native code yet), in
 the same process; the runtime is loaded, checked and compiled once per run and frozen, and each test is added to a copy of
@@ -2154,6 +2154,22 @@ the name of a type with `type ` and a constant's with `const ` or `raw `. The te
 the IR (`--emit-ir`) and in a message is its plain symbol (`ir.funcSymbol`).
 
 ## Build cache
+
+`build` also keeps a **build record** of each output it delivers, `<root>/builds/<hex>.mxbr` beside the output's lock
+`<hex>.lock`, the hexadecimal digits being of the output's physical identity, as a project's record of the compiler release is
+named (`maxon-bin/driver/buildrecord.maxon`). The record holds the digest of the build's options (`BuildKeyInputs`: the inputs of every
+module's key and the options that change the link or what is written beside the output), the compiler's identity, each file the
+build read (the runtime's, the program's and the library modules' it parsed) with the digest of the bytes it read, each directory
+its discovery listed with the digest of the entries it admitted, and the digest of each file it wrote (the executable, and its
+sidecar, map and IR where it writes them). Every field of the driver's `Options` has an `option` row in
+`maxon-bin/driver/cache.tsv` that says whether it is a key input, a link input or changes nothing of the output, and
+`tools/gen/cache` fails on a field with none. A build whose record still holds, every file and listing by content and never by
+time, prints `Up to date -> <path>` and compiles nothing; any other prints `Compiled -> <path>` once it has written the output and
+the new record, and `--rebuild` compiles whatever the record says. The output's lock (the library's `FileLock`) is held from that
+decision until the record is written: a build that finds it held says `waiting for another build of <path>` once on standard error
+and waits. Only `build`'s own output has a record and a lock, never a project file's runner, `run`, `test` or `check`; with the cache
+off, or with an option that observes what a cached module does not make again (`usesBuildCache`), `build` always compiles and keeps
+no record. The records' directory keeps about 4,096 files, the least recently written going first, and `maxon cache clear` deletes them.
 
 `build` and `test <module dir>` keep each module's code unit on disk under a key that holds everything the unit is made from
 (`maxon-bin/driver/cache.maxon`), so that a module whose key did not change is linked from what an earlier compile made. The cache is
