@@ -1,0 +1,166 @@
+// The ladder of gate scale: one table of the shapes a generated program grows in (Knob), each with the size it has at rung 0, and rung r
+// doubles every knob, or the one knob that --knob= names alone.
+
+export typealias KnobSize = int(1 to 1048576)
+
+export typealias Sizes = Array with KnobSize
+
+// RungIndex bounds a ladder: a rung doubles the one below it, so the top rung of mostRungs is the sizes of rung 0 times 2^(mostRungs-1).
+export typealias RungIndex = int(0 to 9)
+
+export typealias RungCount = int(1 to 10)
+
+export let defaultRungs = 6 as RungCount
+
+// fewestRungs is the least ladder that has a difference ratio: the top pair of differences needs three rungs.
+export let fewestRungs = 3 as RungCount
+
+export let mostRungs = 10 as RungCount
+
+// Knob is a shape that grows with the rung.
+export enum Knob
+	functions
+	files
+	longIfs
+	deepBlocks
+	callChain
+	filePrivateChain
+	pressuredLoops
+	confinedDefs
+	loopNest
+	floatOps
+	floatSpillLoops
+	globalConsts
+	globalBoxes
+	structTypes
+	structAllocs
+	intDivide
+	checkedDivide
+	rangedReturnSites
+	localsPerFunction
+	enumTypes
+	matchSites
+	stringOps
+	stringSearchOps
+	stringIndexOps
+	stringTrimOps
+	stringViewOps
+	charOps
+	managedStructTypes
+	arrayOps
+	managedArrayOps
+	genericBases
+	genericInstances
+	tryCoOwnSites
+	discardSites
+	interfaceTypes
+	ifaceDispatch
+	namespacedModules
+
+	// base is the knob's size at rung 0.
+	export function base() returns KnobSize
+		match self 'knob'
+			functions then return 16
+			files then return 4
+			longIfs then return 100
+			deepBlocks then return 200
+			callChain then return 8
+			filePrivateChain then return 256
+			pressuredLoops then return 2
+			confinedDefs then return 2
+			loopNest then return 2
+			floatOps then return 64
+			floatSpillLoops then return 2
+			globalConsts then return 32
+			globalBoxes then return 32
+			structTypes then return 8
+			structAllocs then return 32
+			intDivide then return 32
+			checkedDivide then return 16
+			rangedReturnSites then return 8
+			localsPerFunction then return 128
+			enumTypes then return 4
+			matchSites then return 16
+			stringOps then return 8
+			stringSearchOps then return 8
+			stringIndexOps then return 4
+			stringTrimOps then return 1
+			stringViewOps then return 8
+			charOps then return 8
+			managedStructTypes then return 4
+			arrayOps then return 8
+			managedArrayOps then return 4
+			genericBases then return 4
+			genericInstances then return 8
+			tryCoOwnSites then return 8
+			discardSites then return 16
+			interfaceTypes then return 4
+			ifaceDispatch then return 8
+			namespacedModules then return 4
+		end 'knob'
+	end 'base'
+end 'Knob'
+
+// Growth is which knobs the rungs double: every one, or one alone, by its place in Knob.allCaseNames.
+export union Growth
+	every
+	alone(knob Count)
+
+	// sizesAt is the size of each knob, by its place in Knob.allCaseNames, at the rung.
+	export function sizesAt(rung RungIndex) returns Sizes
+		var sizes = Sizes.create(0)
+		for (i, knob) in Knob.allCases.enumerated() 'knobs'
+			let base = knob.base()
+			sizes.push(base if not self.grows(i as Count) else doubled(base, times: rung))
+		end 'knobs'
+		return sizes
+	end 'sizesAt'
+
+	function grows(knob Count) returns bool
+		match self 'growth'
+			every then return true
+			alone(k) then return k == knob
+		end 'growth'
+	end 'grows'
+
+	// words name what grows, for the report.
+	export function words() returns String
+		match self 'growth'
+			every then return "every knob"
+			alone(k) then return "the knob {try Knob.allCaseNames.get(k) otherwise panic("scale: a knob out of the table")} alone"
+		end 'growth'
+	end 'words'
+end 'Growth'
+
+// growthNamed is the growth of --knob=<name>, which must name a knob of the table.
+export function growthNamed(name String) returns Growth throws sys.Failure
+	for (i, known) in Knob.allCaseNames.enumerated() 'knobs'
+		if known == name then return Growth.alone(i as Count)
+	end 'knobs'
+	throw sys.fail("scale: no knob {name}; the knobs are {Knob.allCaseNames.joined(separator: ", ")}")
+end 'growthNamed'
+
+// doubled is base doubled times times: the one place a rung's doubling is made, so that no knob drifts out of step with another.
+function doubled(base KnobSize, times RungIndex) returns KnobSize
+	var size = base
+	for _ in 0 upto times 'double'
+		size = try size * 2 otherwise panic("scale: a knob past the most a rung can hold")
+	end 'double'
+	return size
+end 'doubled'
+
+// RungShape is the size of every knob at one rung of a ladder.
+export type RungShape
+	var sizes as Sizes
+
+	export static function make(growth Growth, rung RungIndex) returns RungShape
+		return RungShape{sizes: growth.sizesAt(rung)}
+	end 'make'
+
+	export function of(knob Knob) returns KnobSize
+		for (i, known) in Knob.allCases.enumerated() 'knobs'
+			if known == knob then return try sizes.get(i) otherwise panic("scale: a shape without a knob of the table")
+		end 'knobs'
+		panic("scale: a knob outside Knob.allCases")
+	end 'of'
+end 'RungShape'

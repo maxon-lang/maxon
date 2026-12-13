@@ -1,0 +1,136 @@
+// What gate scale makes of a ladder's figures. The difference ratio g(r) = (f(r) - f(r-1)) / (f(r-1) - f(r-2)) of a figure f by rung
+// cancels whatever the build costs at every size (the runtime, the library, the process's start), so a build linear in the program
+// gives g = 2 exactly as every knob doubles, and a cost that grows faster bends g over it.
+
+// linearBound is the most g of the allocations made at the top pair of rungs that passes. A cost of n log n, at the sizes of the
+// ladder's top rungs (log2 n about 11), gives g = 2 + 2 / (log2 n + 2), about 2.15, and a quadratic stage, whose own g is 4, gives
+// 2 + 2s when it is the share s of the growth: the bound refuses the first, and the second from about 2.5% of the growth. The count
+// of allocations is the machine's no more than the program's, so the bound is held without a margin for noise.
+export let linearBound = 2.05 as FullRangeFloat
+
+// cpuWatchRatio is the plain ratio f(top) / f(top - 1) of the build's processor time over which the run says WATCH and does not fail:
+// the time is the machine's, whose noise a verdict cannot be held to.
+export let cpuWatchRatio = 2.30 as FullRangeFloat
+
+// RungReading is what the two builds of a rung gave: the allocations and bytes, which both gave alike, the processor time and peak
+// memory of the faster, and its report's stages.
+export type RungReading
+	export var allocations as Count
+	export var bytes as Count
+	export var cpu as sys.Nanos
+	export var peakBytes as Count
+	export var stages as timings.Stages
+
+	export static function make(allocations Count, bytes Count, cpu sys.Nanos, peakBytes Count, consumes stages timings.Stages) returns RungReading
+		return RungReading{allocations: allocations, bytes: bytes, cpu: cpu, peakBytes: peakBytes, stages: stages}
+	end 'make'
+end 'RungReading'
+
+export typealias RungReadings = Array with RungReading
+
+// differenceRatio is g of the three figures of rungs r - 2, r - 1 and r. A figure that did not grow from r - 2 to r - 1 has no g: the
+// rungs measured no growth, which is a broken ladder, not a linear one.
+export function differenceRatio(older FullRangeFloat, middle FullRangeFloat, newer FullRangeFloat) returns FullRangeFloat throws sys.Failure
+	let below = middle - older
+	if below <= 0.0 then throw sys.fail("scale: the figure did not grow between the rungs below the top ({older} then {middle}): the ladder measured no growth")
+	return (newer - middle) / below
+end 'differenceRatio'
+
+// Repeat is the two builds of one rung, which must allocate alike.
+export type Repeat
+	export var rung as RungIndex
+	export var first as timings.Heap
+	export var second as timings.Heap
+
+	export static function make(rung RungIndex, first timings.Heap, second timings.Heap) returns Repeat
+		return Repeat{rung: rung, first: timings.Heap.make(first.allocations, bytes: first.bytes), second: timings.Heap.make(second.allocations, bytes: second.bytes)}
+	end 'make'
+
+	export function agrees() returns bool
+		return first.allocations == second.allocations and first.bytes == second.bytes
+	end 'agrees'
+
+	export function words() returns String
+		return "rung {rung} is nondeterministic: its two builds made {first.allocations} and {second.allocations} allocations of {first.bytes} and {second.bytes} bytes"
+	end 'words'
+end 'Repeat'
+
+// Verdict is what the run comes to: a build whose allocations grow linearly, one that bends over linearBound, or a rung whose two
+// builds disagree, which leaves nothing to judge.
+export union Verdict
+	linear(g FullRangeFloat)
+	bent(g FullRangeFloat)
+	nondeterministic(words String)
+
+	export function passes() returns bool
+		match self 'verdict'
+			linear then return true
+			bent then return false
+			nondeterministic then return false
+		end 'verdict'
+	end 'passes'
+
+	export function words() returns String
+		match self 'verdict'
+			linear(g) then return "linear: g of the allocations made at the top rungs is {g:.3}, within {linearBound:.2}"
+			bent(g) then return "BENT: g of the allocations made at the top rungs is {g:.3}, over {linearBound:.2}: a stage grows faster than the program"
+			nondeterministic(words) then return "NONDETERMINISTIC: {words}"
+		end 'verdict'
+	end 'words'
+end 'Verdict'
+
+// verdictOf judges the ladder by the allocations of its top three rungs, once every rung's two builds agree.
+export function verdictOf(readings RungReadings, repeats Repeats) returns Verdict throws sys.Failure
+	for r in repeats 'repeats'
+		if not r.agrees() then return Verdict.nondeterministic(r.words())
+	end 'repeats'
+	let g = try topRatio(readings, figure: Figure.allocations)
+	if g > linearBound then return Verdict.bent(g)
+	return Verdict.linear(g)
+end 'verdictOf'
+
+export typealias Repeats = Array with Repeat
+
+// Figure is a figure of a reading that a ratio is taken of.
+export enum Figure
+	allocations
+	bytes
+	cpu
+
+	export function of(reading RungReading) returns FullRangeFloat
+		match self 'figure'
+			allocations then return reading.allocations as FullRangeFloat
+			bytes then return reading.bytes as FullRangeFloat
+			cpu then return reading.cpu as FullRangeFloat
+		end 'figure'
+	end 'of'
+end 'Figure'
+
+// topRatio is g of the figure at the top pair of rungs.
+export function topRatio(readings RungReadings, figure Figure) returns FullRangeFloat throws sys.Failure
+	let n = readings.count()
+	if n < (fewestRungs as Count) then throw sys.fail("scale: a ladder of {n} rungs has no difference ratio; it takes {fewestRungs}")
+	return try differenceRatio(figureBelowTop(readings, figure: figure, below: 2), middle: figureBelowTop(readings, figure: figure, below: 1), newer: figureBelowTop(readings, figure: figure, below: 0))
+end 'topRatio'
+
+// plainRatio is f(top) / f(top - 1) of the figure.
+export function plainRatio(readings RungReadings, figure Figure) returns FullRangeFloat throws sys.Failure
+	let n = readings.count()
+	if n < 2 then throw sys.fail("scale: a ladder of {n} rungs has no top pair")
+	let below = figureBelowTop(readings, figure: figure, below: 1)
+	if below <= 0.0 then throw sys.fail("scale: the rung below the top has no figure to compare with")
+	return figureBelowTop(readings, figure: figure, below: 0) / below
+end 'plainRatio'
+
+// figureBelowTop is the figure of the rung that many rungs below the top, which the caller knows the ladder has.
+function figureBelowTop(readings RungReadings, figure Figure, below Count) returns FullRangeFloat
+	let rung = try readings.count() - 1 - below otherwise panic("scale: a rung below the ladder")
+	return figure.of(try readings.get(rung) otherwise panic("scale: a rung past the ladder"))
+end 'figureBelowTop'
+
+// cpuWatch is the words of a WATCH on the processor time of the top pair of rungs, or none when its ratio is within cpuWatchRatio.
+export function cpuWatch(readings RungReadings) returns Option with String throws sys.Failure
+	let ratio = try plainRatio(readings, figure: Figure.cpu)
+	if ratio <= cpuWatchRatio then return Option.none
+	return Option.some("WATCH: the processor time grew {ratio:.2}x at the top rung, over {cpuWatchRatio:.2}x")
+end 'cpuWatch'

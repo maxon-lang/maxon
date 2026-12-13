@@ -24,6 +24,28 @@ let shareColumnWidth = 8 as Count
 
 let nameIndent = "  "
 
+// heapLinePrefix starts the line of what the process allocated, which gate scale reads.
+export let heapLinePrefix = "heap:"
+
+// HeapUse is what the process allocated from its start to the report, every thread's: the figures gate scale holds a growing
+// program's build to, since unlike its times they do not depend on the machine.
+export type HeapUse
+	export var allocations as HeapCount
+	export var bytes as HeapBytes
+
+	export static function make(allocations HeapCount, bytes HeapBytes) returns HeapUse
+		return HeapUse{allocations: allocations, bytes: bytes}
+	end 'make'
+
+	export static function now() returns HeapUse
+		return HeapUse{allocations: HeapStats.allocationsMade(), bytes: HeapStats.bytesAllocated()}
+	end 'now'
+
+	function line() returns String
+		return "{heapLinePrefix} {allocations} allocations made, {bytes} bytes allocated\n"
+	end 'line'
+end 'HeapUse'
+
 // Timings holds the time of every stage and of every module, in nanoseconds. A compile that is not timed holds none.
 export type Timings
 	// enabled is whether the tasks are timed.
@@ -93,15 +115,16 @@ export type Timings
 		return sum
 	end 'total'
 
-	// report is the table of the stages and of the slowest modules among those compiled, which names holds by module.
-	export function report(title String, names TimingNames, compiled ast.CompiledSet) returns String
+	// report is the table of the stages, what the process allocated (heap), and the slowest modules among those compiled, which
+	// names holds by module.
+	export function report(title String, names TimingNames, compiled ast.CompiledSet, heap HeapUse) returns String
 		let whole = total()
 		var text = "{title}: total {millisText(whole)} ms\n"
 		text = "{text}{row("stage", time: "ms", share: "%")}{rule()}"
 		for i in 0 upto stageNanos.count() 'stages'
 			text = "{text}{row(try stageNames.get(i) otherwise panic("stageNames: index out of range"), time: millisText(stageNanos.get(i)), share: shareText(stageNanos.get(i), whole: whole))}"
 		end 'stages'
-		text = "{text}{rule()}{row("total", time: millisText(whole), share: shareText(whole, whole: whole))}"
+		text = "{text}{rule()}{row("total", time: millisText(whole), share: shareText(whole, whole: whole))}{heap.line()}"
 		text = "{text}{rangesReport(ranges.total(), whole: whole)}"
 		text = "{text}{phasesReport("lower phases", clock: lower, names: opt.OptPhase.allCaseNames)}"
 		text = "{text}{phasesReport("emit phases", clock: emit.phases, names: backend.EmitPhase.allCaseNames)}"

@@ -11,8 +11,8 @@ test 'timings'
 	names.push("alpha")
 	names.push("beta")
 	names.push("gamma")
-	let text = timings.report("compile timings", names: names, compiled: ast.CompiledSet.from(1, count: 4))
-	let want = "compile timings: total 8.0 ms\n  stage                            ms       %\n---------------------------------------------\n  parse                           4.0   50.0%\n  link                            4.0   50.0%\n---------------------------------------------\n  total                           8.0  100.0%\n\nmodules lowered: 0\n\nslowest modules\n  module                           ms       %\n---------------------------------------------\n  alpha                           3.0   37.5%\n  beta                            1.0   12.5%\n"
+	let text = timings.report("compile timings", names: names, compiled: ast.CompiledSet.from(1, count: 4), heap: HeapUse.make(12, bytes: 345))
+	let want = "compile timings: total 8.0 ms\n  stage                            ms       %\n---------------------------------------------\n  parse                           4.0   50.0%\n  link                            4.0   50.0%\n---------------------------------------------\n  total                           8.0  100.0%\nheap: 12 allocations made, 345 bytes allocated\n\nmodules lowered: 0\n\nslowest modules\n  module                           ms       %\n---------------------------------------------\n  alpha                           3.0   37.5%\n  beta                            1.0   12.5%\n"
 	if text != want then panic("timings: the report is\n{text}\nwhen it should be\n{want}")
 	if Timings.off().enabled then panic("timings: a compile without --timings is timed")
 end 'timings'
@@ -31,10 +31,18 @@ test 'timings count the modules lowered, not the lower tasks timed'
 		timings.addModule(0, module: module, nanos: 200000)
 		timings.addTask(table.PhaseClock.off(), emitted: backend.EmitClock.off(), inlined: 0, ranged: table.PhaseClock.off(), lowersModule: false)
 	end 'idle'
-	let idle = timings.report("compile timings", names: names, compiled: ast.CompiledSet.from(1, count: 3))
+	let idle = timings.report("compile timings", names: names, compiled: ast.CompiledSet.from(1, count: 3), heap: HeapUse.make(0, bytes: 0))
 	if not idle.contains("  lower                           0.4  100.0%\n") or not idle.contains("\nmodules lowered: 0\n") then panic("timings: tasks that lowered nothing report\n{idle}")
 	timings.addModule(0, module: 2, nanos: 100000)
 	timings.addTask(table.PhaseClock.off(), emitted: backend.EmitClock.off(), inlined: 0, ranged: table.PhaseClock.off(), lowersModule: true)
-	let lowered = timings.report("compile timings", names: names, compiled: ast.CompiledSet.from(1, count: 3))
+	let lowered = timings.report("compile timings", names: names, compiled: ast.CompiledSet.from(1, count: 3), heap: HeapUse.make(0, bytes: 0))
 	if not lowered.contains("\nmodules lowered: 1\n") then panic("timings: a task that lowered its module reports\n{lowered}")
 end 'timings count the modules lowered, not the lower tasks timed'
+
+test 'the heap line counts what the process allocated before the report'
+	let before = HeapUse.now()
+	var held = TimingNames.create(0)
+	held.push("a{before.allocations}")
+	let after = HeapUse.now()
+	if after.allocations <= before.allocations or after.bytes <= before.bytes then panic("timings: an allocation between two readings moved neither the count ({before.allocations} to {after.allocations}) nor the bytes ({before.bytes} to {after.bytes})")
+end 'the heap line counts what the process allocated before the report'

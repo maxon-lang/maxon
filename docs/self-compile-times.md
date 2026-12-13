@@ -861,6 +861,24 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-13 | 529bbe86 | backend: arm64 macOS writes rt.sigreturn, the runtime's own signal trampoline, through __sigaction and __sigreturn | 252734 | 3115 | 2328 | 2336 | 11249452 | 1056.6 | — | joyces-macbook-pro.local arm64-macos | C2 +8.1%, Cached +5.8% | 1321 |
 | 2026-12-13 | 7de7adc8 | Directory.delete throws busy for a directory another process holds, where it threw deleteFailed | 252737 | 4916 | 5001 | 4855 | 11483364 | 1031.3 | 1071.8 | eric-pc x64-windows | C2 +8.0%, ms per 1000 lines +8.0% | 2966 |
 
+## Growth with the size of a program
+
+One row per run of `gate scale` (`.\gate.ps1 scale`, `./gate.sh scale`; `docs/COMPILER.md`, "Tests") that a landing's
+self-compile timing makes with the compiler it just built, in the same commit as its row of the table above. A ladder of generated programs
+doubles every growth shape at each rung, and each rung is built twice with `--timings`, with the build cache off, one process and no preemption.
+Date and Commit are those of the commit measured, as in the table above, and Host is the machine's name and its target. Rungs is the length of
+the ladder. Allocations and MB allocated are the heap's allocations made and bytes allocated by the top rung's build, which both builds of a rung
+agree on exactly; CPU ms and Peak MB are the processor time and peak memory of the faster of its two builds. g allocations and g CPU are the
+difference ratios `(f(r) - f(r-1)) / (f(r-1) - f(r-2))` at the top pair of rungs, which are 2.00 for a build linear in the program; `gate scale`
+fails a run whose g of the allocations exceeds 2.05. A landing records its ladder whatever the verdict, so Watch says `BENT` for a g over 2.05 and
+`NONDETERMINISTIC` for a rung whose two builds allocated differently, and a ladder that could not be measured at all has no row. CPU ratio is the
+plain ratio of the top rung's processor time to the rung below, and Watch also says `WATCH` when that ratio is over 2.30 (the time is the machine's,
+so it is a reading and never a verdict). Watch is `—` for a linear ladder whose time grew within bounds. Only allocations decide; bytes, processor
+time and memory are recorded for the reader.
+
+| Date | Commit | Host | Rungs | Allocations | MB allocated | CPU ms | Peak MB | g allocations | g CPU | CPU ratio | Watch |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+
 ## Self-build A/B and the run-time checks in the compiler
 
 One row per measurement of `.\gate.ps1 selfab --full --note <stage>` (docs/COMPILER.md, "Tests"). A is a base revision and B the working

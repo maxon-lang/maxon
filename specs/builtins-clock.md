@@ -29,7 +29,7 @@ to measure a duration). They are `int`-valued and take no arguments.
 
 The three above all measure WALL time, so a duration taken with any of them counts every OTHER
 process on the box: a compiler phase timed on a busy machine reports the machine, and on a
-`scale-test` DOUBLING ladder that preemption reads as ratios that fit no curve of any shape.
+ladder of generated programs that doubles at each rung, preemption reads as ratios that fit no curve of any shape.
 
 `threadCpuTicks` advances only while the CALLING THREAD is scheduled on a core, so it cannot see
 preemption and it cannot see any other process. That is what makes a per-phase cost survive a

@@ -6,15 +6,6 @@ let boundsArgument = "op=bounds"
 
 let emptySlotArgument = "call=rt.panicEmptySlot"
 
-// The stage of --timings that totals the table, the line that starts a table, its header row, and the columns of a stage's row.
-let timingsTotalStage = "total"
-
-let timingsHeader = "compile timings"
-
-let timingsHeaderRow = "stage"
-
-let timingsStageCols = 3
-
 // checkStages are the stages of --timings whose time is the compiler checking function bodies.
 function isCheckStage(stage String) returns bool
 	return stage == "bodies" or stage == "verify"
@@ -58,35 +49,16 @@ function inspect(s Side, counter String) returns Report throws sys.Failure
 	return Report.make(share, counts: try countChecks(counter, path: "{s.output()}{irSuffix}"))
 end 'inspect'
 
-// checkShare reads the last table of stages that --timings prints, the program's, which follows the runtime's: rows of a
-// name, milliseconds and a percentage, under a header row and ended by the row of the total.
-export function checkShare(timings String) returns FullRangeFloat throws sys.Failure
-	var total = 0.0 as FullRangeFloat
+// checkShare is the percentage of the time of the program's table of stages, the last that --timings prints, that the check stages
+// took.
+export function checkShare(text String) returns FullRangeFloat throws sys.Failure
+	let report = try timings.read(text)
+	if report.total == 0.0 then throw sys.fail("--timings: the stages took no time in\n{text}")
 	var check = 0.0 as FullRangeFloat
-	var inTable = false
-	for line in timings.lines() 'lines'
-		if line.startsWith(timingsHeader) 'header'
-			total = 0.0
-			check = 0.0
-			inTable = true
-			continue 'lines'
-		end 'header'
-		let fields = line.splitOn()
-		if not inTable or fields.count() != timingsStageCols then continue 'lines'
-		let stage = fields.get(0)
-		let time = fields.get(1)
-		let share = fields.get(2)
-		if stage == timingsHeaderRow or not share.endsWith("%") then continue 'lines'
-		let millis = try FullRangeFloat.fromString(time) otherwise throw sys.fail("--timings: the time \"{time}\" of stage {stage} is not a number")
-		if stage == timingsTotalStage 'total'
-			total = millis
-			inTable = false
-		end 'total' else if isCheckStage(stage) 'check'
-			check = check + millis
-		end 'check'
-	end 'lines'
-	if total == 0.0 then throw sys.fail("--timings: no table of stages ended by a \"{timingsTotalStage}\" row in\n{timings}")
-	return 100.0 * check / total
+	for stage in report.stages 'stages'
+		if isCheckStage(stage.name) then check = check + stage.millis
+	end 'stages'
+	return 100.0 * check / report.total
 end 'checkShare'
 
 // countChecks counts the lines of an IR file that are a bounds test or the failure of an empty slot, as the counter's ircount

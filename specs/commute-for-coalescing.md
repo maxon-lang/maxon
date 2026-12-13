@@ -75,7 +75,7 @@ of those read a CALLEE-SAVED register, i.e. a value that crosses a call and ther
 register at all.
 
 ⚠ It is also not uniformly a win: against a control the self-compile emits fewer copies and fewer bytes
-and `fannkuch-redux` runs faster, while `scale-test`'s generated corpus emits **MORE code**, all of it from `regalloc:splitting` doing more work on a
+and `fannkuch-redux` runs faster, while the scale ladder's generated corpus emits **MORE code**, all of it from `regalloc:splitting` doing more work on a
 corpus whose pressure knob is sized to sit exactly at the register pool. Which of the two generalises
 is open.
 

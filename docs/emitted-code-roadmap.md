@@ -2099,7 +2099,7 @@ pins the CFG shapes the structured emitter handles, with exact answers on every 
   instruction is the same instruction" — and that held for the ADDRESS and NOT for the ACCESS; see the
   row for what AArch64's register-offset load actually encodes. It is landed on both lanes, at
   different depths: the address half unrestricted, the access half narrowed to the `S`-bit form.
-- **Compiler-speed work.** `scale-test` and `docs/optimization-log.md` are a different axis; a row
+- **Compiler-speed work.** `gate scale` and `docs/optimization-log.md` are a different axis; a row
   here is judged by a timed A/B on a program that exercises its shape and by `--emit-ir`, not by the
   ladder.
 

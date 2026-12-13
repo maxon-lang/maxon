@@ -113,7 +113,10 @@ the line says `line count changed, per-line watch skipped` instead, which is no 
 after a touch (the Cached column) is more than 3% over the median of the machine's last five rows that have one; the words say which;
 quote it in the report and say what in the landing could cause it (a code generator change, a larger table), or that nothing
 does. `WATCH, possibly perturbed` is a WATCH on a timing that the machine did not settle before (its row is marked `unsettled`):
-quote it as possibly perturbed, not as a regression. `settled N s` says how long the timing waited for the machine. `self compile time NOT recorded` or `its row is committed here and NOT on main` means
+quote it as possibly perturbed, not as a regression. `settled N s` says how long the timing waited for the machine. **`growth BENT` and `growth NONDETERMINISTIC`**
+are the verdict of `gate scale` on the compiler the landing built (its row is in the second table of `docs/self-compile-times.md`, recorded whatever the verdict, and it never fails the landing):
+quote them in the report and name the stage that grew faster than the program (run `gate scale`, `--knob=<name>` finds the shape); `growth WATCH` is the processor time of the top rung, a reading and no verdict;
+`growth ladder failed` says why no row was written. `self compile time NOT recorded` or `its row is committed here and NOT on main` means
 the landing happened and the row did not (the clause says the row's outcome alone; the lock's release has a clause of its
 own, above): say so, and run `.\tools\gate.ps1 selftime`, then commit and land the row. A main
 that gained only rows of that table is no change for the checks (tier `none`), and a conflict in the table is resolved by tool

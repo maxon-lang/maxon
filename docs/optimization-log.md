@@ -1,104 +1,41 @@
 # Optimization log
 
-What the compiler's cost has actually done, change by change. **This is `scale-test`'s deliverable.**
+What the compiler's cost has actually done, change by change. This is the narrative log: the reason a cost moved, the measurement
+that showed it and the correction when a reading was wrong. A change whose cost story is worth keeping adds its entry under "Notes
+on the changes", written by the author of the change.
 
-**Read the tables downwards.** Each row is one recorded change, dated. A column *is* its history, so
-the progression is the thing you see rather than something you have to reconstruct.
+**Growth with the size of a program is measured by `gate scale` and recorded in
+[`docs/self-compile-times.md`](self-compile-times.md)**, in its table "Growth with the size of a program": one row for each landing
+that times the self compile, with the allocations made, the bytes allocated, the processor time and the peak memory of the top rung,
+and the difference ratios of the top pair. `gate scale` fails the run when the allocations made grow faster than the program; the
+description of the command and the rule it holds are in [COMPILER.md](COMPILER.md), "Tests".
 
-`scale-test` renders **no verdict**. There is nothing to pass, no golden to accept, and no light to
-turn green — it is an instrument, and this document is what it is an instrument *for*. The last row
-of each table below is the previous datapoint: every run reads it and, when that row measured the same
-corpus in the same place, reports the delta from it, so you still see exactly what moved, without
-anything failing. (Its one verdict, `--check-row`, is about this document, not the numbers: whether the
-last row was minted on the tree it is committed with.)
+**The three tables below (Allocations, Bytes and CPU) are frozen.** They are the ladder of the previous compiler's `scale-test`, one
+row for each recorded change, and are never extended or edited: the compiler that measured them is gone, and a number of a corpus
+that no longer exists is not comparable with a figure of `gate scale`. Read them downwards: a column is its own history. The
+sections after them (the exponent table, the notes, the residency results) are history of the same compiler, kept as written.
 
 ⚠ **When a row's headline was measured on a HAND-BUILT ladder rather than the corpus, the ladder must
-be committed, not described.** `scale-test`'s corpus is a list of shapes someone thought to generate,
-so most optimizer passes end up building one to answer a question the corpus cannot express — and
-every one that threw it away left a number nobody could re-run. The Wave 2 rung reported a base
-column that came out **~60× different** when someone rebuilt the ladder: it had measured a different
-program, and there was nothing to check that against. **The generators live in
-`tests/ladders/` — add yours there and name it in your row.**
+be committed, not described.** A corpus is a list of shapes someone thought to generate, so a change
+that answers a question the corpus cannot express builds a ladder of its own, and a ladder thrown away
+leaves a number nobody can re-run. The Wave 2 rung reported a base column that came out **~60×
+different** when someone rebuilt the ladder: it had measured a different program, and there was nothing
+to check that against. The rows below name their generators under `tests/ladders/` (before 2026-09-02,
+under `maxon-bin/Testing/ladders/`, where the script lived on the day the number was taken); the
+generators are unchanged, so each script a row names is findable by name.
 
-⚠ **THE LADDER CORPUS MOVED TO `tests/ladders/` ON 2026-09-02, AND THE ROWS BELOW WERE NOT REWRITTEN.**
-Every row dated before then names its generator under the former path `maxon-bin/Testing/ladders/`,
-because that is where the script lived on the day the number was taken, and a dated record that says
-otherwise is asserting something false. **The generators themselves are unchanged** — same file, same
-name, same output — so every measurement below still stands and every script it names is still
-findable BY NAME under `tests/ladders/`.
-
-## How rows get here
-
-Rows are **minted by `land.yml`, not by hand**. A commit whose author read the ladder carries its note as
-a `Scale-Note: <what changed, and why the numbers moved>` trailer in its final paragraph. After the final
-merge onto `main`'s tip, the door runs
-
-```
-./maxon-bin/.maxon/maxon scale-test --note="<the commit's Scale-Note>"
-```
-
-in the merged tree with the compiler it built there, and the new dated row in all three tables joins the
-landed commit. A commit that adds or edits a row by hand is refused at the plan, and the refusal names the
-trailer. Every row is minted on one runner, at one path, with one corpus, in one fixed environment, so each
-row's deltas print against the row before it.
-
-The author still reads the ladder locally (`maxon scale-test`, which records nothing) and takes its A/B
-against a control compiler; it mints nothing. **A run without `--note` records nothing** — scale-test is run
-dozens of times a day against dirty trees and abandoned experiments, and a log of all of them would be a log
-nobody reads.
-
-**`--note` is an instruction, not a request: if you pass one, the row is written.** Even if the
-numbers are identical to the row above it. The run will tell you plainly that nothing moved, and then
-record it anyway, because the author is the one who knows whether it is a datapoint and the instrument is
-not.
-
-The note is not a formality. The instrument can see exactly *what* moved and can never see *why*,
-and six months from now a number with no reason attached is worth almost nothing. So the reason is
-demanded at the one moment it is still known: from the author, in the commit. See
-[`maxon-bin/Testing/ScaleHistory.maxon`](../maxon-bin/Testing/ScaleHistory.maxon).
-
-**A row is minted on the tree it is committed with, and it is the last row of each table.** Its `tree`
-cell is the digest of the sources the measured compiler was built from (see the next section), and
-`--note` writes a row only into that tree: run from any other directory, it refuses and records nothing.
-The door mints after the merge, so the row's tree is the landed commit's tree. Two checks hold it there:
-
-- `scale-test --check-row` (MCP `run_scale_test` with `checkRow: true`) measures nothing and exits 0
-  only when the last row carries the digest of the tree in the current directory; otherwise it exits 1,
-  showing the row's tree cell and this tree's digest.
-- `scripts/check-scale-rows.sh` checks the history: every row a commit adds is added to all three tables,
-  is the last row of each, and carries that commit's tree digest, and no existing row is altered or
-  removed. Every push to `main` runs its history checks over each commit pushed (`--range` with
-  `--history-only`, in `scale-rows.yml`, which builds nothing). The tree digest is checked where a compiler
-  is built: in CI by each `ci.yml` run on `main`, with `--range` over the commits of the push that started
-  it. CI does not check it for a push that changes nothing among the paths that start `ci.yml` (this file
-  and other prose are not among them), which starts no `ci.yml` run, nor for a push whose pending run a
-  newer push replaced, since the newer run ranges over its own push alone.
-  This file merges as a union: when two lands add a row concurrently, the door's merge keeps both, the row
-  of the land that merges last at the end, and the check catches a row left above another's.
-
-**A row on `main` is never edited.** A correction is a new row, minted from a `Scale-Note:` that names the
-row it corrects.
-
-⚠ **One run writes the last row of Allocations, Bytes and CPU together**, so those three rows agree cell
-for cell on `date`, `minted at`, `corpus`, `tree` and `change` — and the next run **refuses to read this
-file** when they do not, rather than difference itself against two different pasts. The refusal names the
-cell that differs and prints a window of both values around the character they part at.
-
-⚠ **What the tool cannot enforce is ATTRIBUTION.** The cost of a change is an A/B against a control
-compiler built from the parent commit, run from the same location — the same working directory, the two
-binaries swapped into one path in turn — and that figure goes in the note. A delta from one row to the
-next is not that figure even when the tool prints it: it also carries every commit that landed between
-the two rows' trees.
+⚠ **The cost of a change is an A/B against a control compiler built from the parent commit**, run from
+the same location (the same working directory, the two binaries swapped into one path in turn), and
+that figure goes in the entry. A difference between two rows of a table is not that figure: it also
+carries every commit that landed between the two rows' trees.
 
 ## `minted at`, `corpus` and `tree` — what a row records about its own measurement
 
-**A row is comparable only with a row of the same corpus minted in the same place.** Every run reads the
-last row of each table and decides once, for the whole row, whether it may subtract: when that row's
-`corpus` cell and its `minted at` cell both equal this run's, the allocation and byte deltas print;
-otherwise every delta is `withheld`, in the report and in the result document, and the reason is printed
-under the table — the corpus changed, the row was minted elsewhere, or the row was written before rows
-recorded its corpus or its place. The absolute counts and the rung-over-rung ratios print either way;
-only the subtraction is refused, and **nothing is normalised**. The `tree` cell never enters the decision.
+**A row is comparable only with a row of the same corpus minted in the same place.** Two rows whose
+`corpus` cells and `minted at` cells are both equal are subtracted; between rows that differ in either (the
+corpus changed, the row was minted elsewhere, or the row was written before rows recorded its corpus or
+its place) only the absolute counts and the rung-over-rung ratios are read, and **nothing is normalised**.
+The `tree` cell never enters the decision.
 
 - **`minted at` is the place**: the absolute path of the compiler that produced the row, and the corpus
   directory it compiled, which sits in the working directory. It is compared as one whole string.
@@ -109,8 +46,7 @@ only the subtraction is refused, and **nothing is normalised**. The `tree` cell 
   build reads under `maxon-bin/` (output directories and subtrees holding a `.maxonignore` excluded), and
   those under `stdlib/` and `runtime/`, each as its repository-relative path with `/` separators plus its
   bytes, in ordinal path order. One commit digests alike on every host, because `.gitattributes` forces LF
-  on every tracked source there. It is not a commit sha: it names the bytes measured, which is what lets
-  `--check-row` say whether a row was minted on the tree it is committed with.
+  on every tracked source there. It is not a commit sha: it names the bytes measured.
 
 Both digests are the first 8 bytes of a SHA-256, written as 16 lower-case hex characters.
 
@@ -174,8 +110,8 @@ swapped into one location.** Equal paths allocate equally.
 
 ⚠ **Older rows read `*(unrecorded)*` in the cells that predate them**: `minted at` on every row dated
 2026-07-31 or earlier, and `corpus` and `tree` on every row written before rows recorded them. An unrecorded
-`minted at` or `corpus` withholds every delta against that row, because an unknown cannot be shown to match
-this run's; an unrecorded `tree` withholds nothing, and fails `--check-row` when it is the last row. The
+`minted at` or `corpus` makes every subtraction against that row unreadable, because an unknown cannot be shown to match
+another row's; an unrecorded `tree` makes none unreadable. The
 absolutes remain readable and the trend is unbroken: what is gone is only the licence to subtract.
 
 ⚠ **A symlink or junction is not a different path.** Windows resolves one before a process sees its own
@@ -189,7 +125,7 @@ constant-factor wins; only rung 5 shows whether a change bent the curve.
 
 **And because the ladder doubles, the RATIO between two rungs IS the growth.** Divide a rung by the
 one before it: **2× is linear, 4× is quadratic**. That is the whole method — there is nothing fitted,
-no exponent, no residual, and no threshold for anyone to argue about. `scale-test` prints that ratio
+no exponent, no residual, and no threshold for anyone to argue about. The previous compiler's `scale-test` printed that ratio
 beside every phase; these tables carry the raw counts it is taken from.
 
 | what | how much to trust it |
@@ -226,7 +162,7 @@ memory, which nothing currently measures.
 > like any other. When it gains a knob or retunes one the generated programs change, so **every column
 > moves for a reason that has nothing to do with the compiler**. Two rows whose `corpus` cells differ
 > measured different programs: nothing on one side is comparable with anything on the other, and
-> `scale-test` withholds the delta across them. Rows whose `corpus` cell reads `*(unrecorded)*` carry no
+> the delta across them is not read. Rows whose `corpus` cell reads `*(unrecorded)*` carry no
 > such mark, so among them a row that changed the corpus is a boundary only its `change` text can show,
 > in words like "CORPUS CHANGED", "CORPUS INSTRUMENT CHANGE", "CORPUS BLIND SPOTS CLOSED", "CORPUS
 > RETUNE". ⚠ **Two of those boundaries are easy to miss.** `2026-07-25` *"CORPUS RETUNE, not a compiler
@@ -246,13 +182,10 @@ memory, which nothing currently measures.
 > that reads the totals steps up once in `bytes` — one header per box — without the compiler doing more.
 > The `allocs` column and the frees did not move: both readings sum to the same raw columns.
 
-Frees are measured and reported but not tabulated here: they track allocations almost exactly, so a
-third table would be a near-duplicate paid for in width. They are in `--result-json` for anyone who
-wants them.
+Frees were measured but are not tabulated: they track allocations almost exactly, so a third table would be a
+near-duplicate paid for in width.
 
-Dates are UTC. The columns assume a six-rung ladder; changing the ladder's length changes what the
-numbers mean, so the tool refuses to append a row of a different width rather than make the tables
-ragged.
+Dates are UTC. The columns are those of a six-rung ladder.
 
 ## Allocations
 

@@ -1225,8 +1225,8 @@ off a core reaches in a short program, and a preempted `main` is taken from the 
 A record on another processor's list is out of a spawn's reach, so at several processors a reuse count can come
 up short with nothing lost. At one processor there is one local list and the global ones, which it sheds to
 and refills from, so every record is reachable.
-Whether a spawn reuses a record or carves a fresh one does not reach the compiler's own memory, which
-`scale-test` measures bit-for-bit: records come from the scheduler's own arena, outside the counted allocator.
+Whether a spawn reuses a record or carves a fresh one does not reach the compiler's own memory, whose allocation counts are bit-for-bit reproducible:
+records come from the scheduler's own arena, outside the counted allocator.
 Every one of the second wave's hundred spawns is served from a list, so a record lost or freed on the way back
 reads below 100.
 ```maxon

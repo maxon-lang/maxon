@@ -1,7 +1,7 @@
 ---
 feature: builtins-mm-counters
 status: stable
-keywords: [builtins, __Builtins, memory, allocator, counters, instrumentation, scale-test, PhaseProbe]
+keywords: [builtins, __Builtins, memory, allocator, counters, instrumentation, PhaseProbe]
 category: system
 ---
 
@@ -64,8 +64,8 @@ so the process-wide and per-thread byte figures measure one quantity. The header
 holds each box's request less its header.
 
 All twelve take no arguments and answer an `int`. `maxon-bin/Compiler/PhaseProbe.maxon` reads the three
-process-wide totals for a main-thread phase and the three per-thread columns inside a pool worker — so
-`scale-test`, and the rows it appends to `docs/optimization-log.md`, bottom out on those six. Its byte
+process-wide totals for a main-thread phase and the three per-thread columns inside a pool worker, so the
+allocation columns of `docs/optimization-log.md` bottom out on those six. Its byte
 column is therefore the slab's request volume, each box's header included, on both sources alike.
 
 ### Why the six carry a LIVE column

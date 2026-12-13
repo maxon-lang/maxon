@@ -5,6 +5,7 @@
 // C2's build, the host and C2's rebuild with a warm cache after one module is touched (cachedRebuild); the host is the machine's
 // name and its target: the times of two machines are not comparable, even of one target, and the watch compares a machine only with
 // itself. The numbers are a record and not a benchmark, except C2's time and its cached rebuild, each the fastest of its runs (Runs).
+// C2 then runs the ladder of `gate scale`, and its row goes in the file's second table beside the row of the builds.
 
 let treeFlag = "--tree="
 
@@ -122,47 +123,41 @@ function runCommand(args StringArray) throws sys.Failure
 	let o = try Options.parse(args)
 	// The table is read before the builds, which take a while to end in a file that cannot take their row.
 	try checkTable(o.table)
-	var record = try measure(o, log: Log.printed)
+	var record = try measure(o, log: quiet.Log.printed)
 	let watch = try recordRow(o.table, record: record)
 	print("{record.row()}\n")
 	if watch.text() != "" then print("{watch.text()}\n")
+	if record.growth.words() != "" then print("{record.growth.words()}\n")
 end 'runCommand'
 
 // landingWords are what the line of a landing says of the timing.
 export function landingWords(record Record, watch Watch) returns String
 	var words = "; self compile C2 {record.c2 / sys.millisecond} ms on {record.host} ({record.millisPerThousandLines():.1} ms per 1000 lines of maxon-bin/)"
-	if record.settled > 0 then words = "{words}; settled {(record.settled as FullRangeFloat) / secondNanos:.1} s"
+	if record.settled > 0 then words = "{words}; settled {(record.settled as FullRangeFloat) / quiet.secondNanos:.1} s"
 	if watch.text() != "" then words = "{words}; {watch.text()}"
+	let growth = record.growth.words()
+	if growth != "" then words = "{words}; {growth}"
 	return words
 end 'landingWords'
 
-// commitMessage is the message of the commit that puts the row on main.
+// commitMessage is the message of the commit that puts the rows on main: the time, and the growth of the ladder in words, whatever its
+// verdict.
 export function commitMessage(record Record) returns String
-	return "Self compile time of {record.commit}: C2 {record.c2 / sys.millisecond} ms on {record.host}"
+	let subject = "Self compile time of {record.commit}: C2 {record.c2 / sys.millisecond} ms on {record.host}"
+	let growth = record.growth.words()
+	if growth == "" then return subject
+	return "{subject}\n\n{growth}"
 end 'commitMessage'
 
-// Log is where a measurement says what it builds.
-export enum Log
-	printed
-	silent
-end 'Log'
-
-function say(log Log, line String)
-	match log 'log'
-		printed then print("{line}\n")
-		silent then return
-	end 'log'
-end 'say'
-
-// checkTable fails when the file cannot take a row: it is missing or has no table of rows, or has a row that is not read.
+// checkTable fails when the file cannot take the rows: it is missing, has no table of one kind of rows, or has a row that is not read.
 export function checkTable(table String) throws sys.Failure
-	_ = try readRows(try sys.readText(table)) otherwise (error) 'unread'
+	try checkTables(try sys.readText(table)) otherwise (error) 'unread'
 		throw sys.fail("{table}: {error.text()}")
 	end 'unread'
 end 'checkTable'
 
-// recordRow marks the record by the watch against the table's rows and writes its row into the table, in the order of the dates and
-// in place of the row of its commit that a measurement made before.
+// recordRow marks the record by the watch against the table's rows and writes its rows into the table, in the order of the dates and
+// in place of the rows of its commit that a measurement made before.
 export function recordRow(table String, mutates record Record) returns Watch throws sys.Failure
 	let text = try sys.readText(table)
 	let read = try readRows(text) otherwise (error) 'unread'
@@ -198,7 +193,7 @@ end 'thisMachine'
 
 // measure builds maxon-bin/ of the options' tree with the seed, C1 and C2, and gives the record of the builds: everything but the watch.
 // The caller holds the machine's lock of the heavy commands, which the builds take every core of.
-export function measure(o Options, log Log) returns Record throws sys.Failure
+export function measure(o Options, log quiet.Log) returns Record throws sys.Failure
 	let tree = try sys.absolute(o.tree)
 	var info = StringArray.create(0)
 	info.append(["-C", tree.clone(), "log", "-1", "--abbrev=8", "--format=%h%n%cs%n%s", o.commit.clone()])
@@ -212,13 +207,13 @@ export function measure(o Options, log Log) returns Record throws sys.Failure
 	// tree.
 	let work = FilePath.joinedSpelling(FilePath.joinedSpelling(tree, name: "bin"), name: "selftime-{Process.id()}")
 	try sys.makeDirectories(work)
-	var record = try Timing.timed(tree, work: work, log: log)
-	record.date = said.get(1).clone()
-	record.commit = said.get(0).clone()
-	record.note = note
-	record.host = host
-	record.lines = lines
-	return record
+	var stamped = Record.empty()
+	stamped.date = said.get(1).clone()
+	stamped.commit = said.get(0).clone()
+	stamped.note = note
+	stamped.host = host
+	stamped.lines = lines
+	return try Timing.timed(tree, work: work, log: log, stamped: stamped)
 end 'measure'
 
 // Build is a build of maxon-bin/ as it was measured: its wall time, the most memory it held resident and the most it had committed, each 0
@@ -240,7 +235,7 @@ type Build
 
 	// measured is a build whose memory and processor time are what the system measured of its compiler.
 	static function measured(elapsed sys.Nanos, usage ProcessUse) returns Build throws sys.Failure
-		return Build{elapsed: elapsed, peakResident: sys.bytesOf(usage.peakResident), peakCommit: sys.bytesOf(usage.peakCommit), cpu: try childCpu(usage), busy: "", waited: 0, unsettled: ""}
+		return Build{elapsed: elapsed, peakResident: sys.bytesOf(usage.peakResident), peakCommit: sys.bytesOf(usage.peakCommit), cpu: try quiet.childCpu(usage), busy: "", waited: 0, unsettled: ""}
 	end 'measured'
 end 'Build'
 
@@ -259,8 +254,8 @@ end 'noteBuild'
 
 // busyWords say that a timed build of the attempt was made on a busy machine, and what comes of it.
 function busyWords(what String, busy String, attempt Count) returns String
-	if attempt < busyAttempts then return "the machine was busy during {what} ({busy}): it is timed again"
-	return "the machine was busy during {what} ({busy}) in all {busyAttempts} attempts: the row is marked {busyCell}"
+	if attempt < quiet.busyAttempts then return "the machine was busy during {what} ({busy}): it is timed again"
+	return "the machine was busy during {what} ({busy}) in all {quiet.busyAttempts} attempts: the row is marked {busyCell}"
 end 'busyWords'
 
 // Timing is the seed's build of maxon-bin/ into C1, C1's into C2, C2's builds of it, the fastest of which is the row's, and C2's
@@ -270,7 +265,7 @@ end 'busyWords'
 // busy one (watchedRun).
 type Timing implements sys.DirectoryWork
 	var tree as String
-	var log as Log
+	var log as quiet.Log
 	var record as Record
 
 	function runIn(mutates self, root String) throws sys.Failure
@@ -279,21 +274,21 @@ type Timing implements sys.DirectoryWork
 		let c1 = FilePath.joinedSpelling(root, name: "c1{exe}")
 		let c2 = FilePath.joinedSpelling(root, name: "c2{exe}")
 		let c3 = FilePath.joinedSpelling(root, name: "c3{exe}")
-		let baseline = try takeBaseline(log)
+		let baseline = try quiet.takeBaseline(log)
 		let bySeed = try build(tree, compiler: seed, output: c1) otherwise (error) 'seed'
 			throw sys.fail("selftime: the seed does not build maxon-bin/: {error.text()}")
 		end 'seed'
 		record.seed = bySeed.elapsed
-		say(log, line: "the seed builds maxon-bin/ in {bySeed.elapsed / sys.millisecond} ms")
+		quiet.say(log, line: "the seed builds maxon-bin/ in {bySeed.elapsed / sys.millisecond} ms")
 		let byC1 = try build(tree, compiler: c1, output: c2) otherwise (error) 'c1'
-			say(log, line: "selftime: C1 does not build maxon-bin/: {error.text()}")
+			quiet.say(log, line: "selftime: C1 does not build maxon-bin/: {error.text()}")
 			return
 		end 'c1'
 		record.c1 = byC1.elapsed
-		say(log, line: "C1 builds maxon-bin/ in {byC1.elapsed / sys.millisecond} ms")
+		quiet.say(log, line: "C1 builds maxon-bin/ in {byC1.elapsed / sys.millisecond} ms")
 		var uncached = UncachedRun.make(tree, compiler: c2, output: c3)
 		let best = try fastestOf(uncached, what: "the build of maxon-bin/ by {c2}", done: "C2 builds maxon-bin/", baseline: baseline, log: log) otherwise (error) 'c2'
-			say(log, line: "selftime: C2 does not build maxon-bin/: {error.text()}")
+			quiet.say(log, line: "selftime: C2 does not build maxon-bin/: {error.text()}")
 			return
 		end 'c2'
 		record.c2 = best.elapsed
@@ -302,27 +297,47 @@ type Timing implements sys.DirectoryWork
 		record.textBytes = try codeSize(c2) otherwise (error) 'size'
 			throw sys.fail("selftime: {error.text()}")
 		end 'size'
+		record.growth = measureGrowth(c2, stamped: record, log: log)
 		var rebuildLog = ""
 		let cached = try cachedRebuild(tree, compiler: c2, module: cachedModule, baseline: baseline, log: rebuildLog, said: log) otherwise (error) 'cached'
-			say(log, line: "selftime: C2 does not rebuild maxon-bin/ with its cache: {error.text()}\n{rebuildLog}")
+			quiet.say(log, line: "selftime: C2 does not rebuild maxon-bin/ with its cache: {error.text()}\n{rebuildLog}")
 			return
 		end 'cached'
 		record.cached = cached.elapsed
 		noteBuild(record, build: cached)
 	end 'runIn'
 
-	static function timed(tree String, work String, log Log) returns Record throws sys.Failure
-		var timing = Timing{tree: tree.clone(), log: log, record: Record.empty()}
+	// timed gives the stamped record, which names the commit and the machine, with the builds' figures and the ladder's put in.
+	static function timed(tree String, work String, log quiet.Log, consumes stamped Record) returns Record throws sys.Failure
+		var timing = Timing{tree: tree.clone(), log: log, record: stamped}
 		try sys.inDirectory(work, work: timing)
 		return timing.record
 	end 'timed'
 end 'Timing'
 
+// ladderRungs is the length of the ladder that a landing runs: the length `gate scale` runs by default.
+let ladderRungs = scale.defaultRungs
+
+// measureGrowth runs the ladder of programs of `gate scale` with the compiler, and gives it with its row, whatever its verdict: a
+// ladder that bends is a row that says so, and a ladder that cannot be measured is the words of why, which the record's builds do not
+// wait on.
+function measureGrowth(compiler String, stamped Record, log quiet.Log) returns GrowthOutcome
+	let ladder = try scale.measureLadder(compiler, rungs: ladderRungs, growth: scale.Growth.every, log: log) otherwise (error) 'unmeasured'
+		quiet.say(log, line: "selftime: the growth ladder is not measured: {error.text()}")
+		return GrowthOutcome.failed(sys.firstLine(error.text()))
+	end 'unmeasured'
+	let row = try scale.growthRow(stamped.date, commit: stamped.commit, host: stamped.host, ladder: ladder) otherwise (error) 'unrowed'
+		quiet.say(log, line: "selftime: the growth ladder has no row: {error.text()}")
+		return GrowthOutcome.failed(sys.firstLine(error.text()))
+	end 'unrowed'
+	return GrowthOutcome.measured(ladder, row: row)
+end 'measureGrowth'
+
 // build runs the compiler on maxon-bin/ of the tree, uncached, writes the executable to output, and gives its wall time, the peak of
 // its memory and its processor time.
 function build(tree String, compiler String, output String) returns Build throws sys.Failure
 	let args = try compilers.Builder.make().selfBuildArgs(compiler, path: output, extra: StringArray.create(0))
-	let timed = try selftouch.timedBuild(tree, cache: selftouch.cacheOff, compiler: compiler, args: args)
+	let timed = try selftouch.timedBuild(tree, env: compilers.cacheOffEnvironment(), compiler: compiler, args: args)
 	if not timed.out.succeeded then throw sys.fail("{compiler} build maxon-bin: {timed.out.ending}\n{timed.out.output}")
 	if not File.exists(try sys.pathOf(output)) then throw sys.fail("{compiler} build maxon-bin wrote no {output}")
 	return try Build.measured(timed.elapsed, usage: timed.out.usage)
@@ -366,26 +381,26 @@ end 'TouchRun'
 
 // watchedRun is a run after the machine has settled, with what the machine did beside it, timed again on a busy machine up to
 // busyAttempts times in all. Its waits are those of every attempt, and its unsettled words those of the attempt it gives.
-function watchedRun(mutates run R, what String, baseline Baseline, log Log) uses R returns Build throws sys.Failure where R implements TimedRun
+function watchedRun(mutates run R, what String, baseline quiet.Baseline, log quiet.Log) uses R returns Build throws sys.Failure where R implements TimedRun
 	var waited = 0 as sys.Nanos
 	var last = Build.none()
-	for attempt in 1 upto try busyAttempts + 1 otherwise panic("selftime: too many attempts") 'attempts'
-		let settled = try settle(what, baseline: baseline, log: log)
+	for attempt in 1 upto try quiet.busyAttempts + 1 otherwise panic("selftime: too many attempts") 'attempts'
+		let settled = try quiet.settle(what, baseline: baseline, log: log)
 		waited = try waited + settled.waited otherwise panic("selftime: a wait past i64.max")
-		let bracket = try Bracket.open()
+		let bracket = try quiet.Bracket.open()
 		last = try run.timeOnce()
 		last.busy = try bracket.verdict(last.cpu, baseline: baseline, what: what, log: log)
 		last.waited = waited
 		last.unsettled = settled.unsettled.clone()
 		if last.busy == "" then return last
-		say(log, line: busyWords(what, busy: last.busy, attempt: attempt))
+		quiet.say(log, line: busyWords(what, busy: last.busy, attempt: attempt))
 	end 'attempts'
 	return last
 end 'watchedRun'
 
 // fastestOf is the fastest of the watched runs that Runs asks for, saying each as done, with the waits of them all and the first busy
 // and unsettled words of any.
-function fastestOf(mutates run R, what String, done String, baseline Baseline, log Log) uses R returns Build throws sys.Failure where R implements TimedRun
+function fastestOf(mutates run R, what String, done String, baseline quiet.Baseline, log quiet.Log) uses R returns Build throws sys.Failure where R implements TimedRun
 	var best = Build.none()
 	var waited = 0 as sys.Nanos
 	var busy = ""
@@ -397,7 +412,7 @@ function fastestOf(mutates run R, what String, done String, baseline Baseline, l
 		if busy == "" then busy = made.busy.clone()
 		if unsettled == "" then unsettled = made.unsettled.clone()
 		let fastest = runs.add(made.elapsed)
-		say(log, line: "{done} in {made.elapsed / sys.millisecond} ms (run {runs.made})")
+		quiet.say(log, line: "{done} in {made.elapsed / sys.millisecond} ms (run {runs.made})")
 		if fastest then best = made
 	end 'runs'
 	best.waited = waited
@@ -409,7 +424,7 @@ end 'fastestOf'
 // cachedRebuild is the best time of the compiler rebuilding maxon-bin/ of the tree with a warm build cache after the module's source is
 // touched, in a copy of the tree (selftouch): it builds the copy once, which fills its cache, then touches the module and rebuilds,
 // and says each rebuild.
-function cachedRebuild(tree String, compiler String, module String, baseline Baseline, mutates log String, said Log) returns Build throws sys.Failure
+function cachedRebuild(tree String, compiler String, module String, baseline quiet.Baseline, mutates log String, said quiet.Log) returns Build throws sys.Failure
 	var modules = StringArray.create(0)
 	modules.push(module.clone())
 	var touching = TouchRun.make(try selftouch.Copy.make(tree, compiler: compiler, modules: modules))
@@ -424,7 +439,7 @@ function cachedRebuild(tree String, compiler String, module String, baseline Bas
 end 'cachedRebuild'
 
 // timedRebuilds fills the copy's cache with one build and gives the fastest of the rebuilds after a touch.
-function timedRebuilds(mutates touching TouchRun, module String, baseline Baseline, said Log) returns Build throws sys.Failure
+function timedRebuilds(mutates touching TouchRun, module String, baseline quiet.Baseline, said quiet.Log) returns Build throws sys.Failure
 	_ = try touching.copied.build(touching.log)
 	return try fastestOf(touching, what: "the rebuild after a touch of {module}", done: "C2 rebuilds maxon-bin/ with its cache after a touch of {module}", baseline: baseline, log: said)
 end 'timedRebuilds'

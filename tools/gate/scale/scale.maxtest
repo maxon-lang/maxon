@@ -1,0 +1,141 @@
+function reading(allocations Count, cpuMillis sys.Nanos) returns RungReading
+	let cpu = try cpuMillis * sys.millisecond otherwise panic("a time past i64.max")
+	return RungReading.make(allocations, bytes: allocations, cpu: cpu, peakBytes: 0, stages: timings.Stages.create(0))
+end 'reading'
+
+// ladder is three rungs whose allocations grow by steps and then by next over a constant cost, at the processor times given.
+function ladder(constant Count, steps Count, next Count, cpu Times) returns RungReadings
+	var readings = RungReadings.create(0)
+	var allocations = constant
+	for (i, millis) in cpu.enumerated() 'rungs'
+		if i == 1 then allocations = try allocations + steps otherwise panic("too many")
+		if i == 2 then allocations = try allocations + next otherwise panic("too many")
+		readings.push(reading(allocations, cpuMillis: millis))
+	end 'rungs'
+	return readings
+end 'ladder'
+
+typealias Times = Array with sys.Nanos
+
+function agreeing() returns Repeats
+	var repeats = Repeats.create(0)
+	repeats.push(Repeat.make(0, first: timings.Heap.make(5, bytes: 50), second: timings.Heap.make(5, bytes: 50)))
+	return repeats
+end 'agreeing'
+
+test 'every knob doubles at each rung, and one named alone leaves the others at their base'
+	let base = Growth.every.sizesAt(0)
+	if base.count() != Knob.allCaseNames.count() then panic("a size for each knob")
+	if base.get(0) != Knob.functions.base() or base.get(2) != Knob.longIfs.base() then panic("rung 0 is the table's bases")
+	let third = Growth.every.sizesAt(3)
+	for (i, size) in third.enumerated() 'sizes'
+		if size != base.get(i) * 8 then panic("rung 3 is 8 times rung 0 for knob {i}")
+	end 'sizes'
+	let alone = try growthNamed("longIfs") otherwise panic("longIfs is a knob")
+	let grown = alone.sizesAt(2)
+	if grown.get(2) != Knob.longIfs.base() * 4 then panic("the knob named alone doubles")
+	if grown.get(0) != Knob.functions.base() then panic("a knob not named stays at its base")
+	_ = try growthNamed("noSuchKnob") otherwise return
+	panic("an unknown knob is refused")
+end 'every knob doubles at each rung, and one named alone leaves the others at their base'
+
+test 'the difference ratio cancels the constant cost'
+	let g = try differenceRatio(1000.0, middle: 1100.0, newer: 1300.0) otherwise panic("it grew")
+	if g != 2.0 then panic("g is {g}")
+	let other = try differenceRatio(5.0, middle: 105.0, newer: 305.0) otherwise panic("it grew")
+	if other != g then panic("the constant moved g: {other}")
+	_ = try differenceRatio(10.0, middle: 10.0, newer: 20.0) otherwise return
+	panic("a figure that did not grow has no ratio")
+end 'the difference ratio cancels the constant cost'
+
+test 'a linear ladder passes, a bend fails, and two builds that disagree fail'
+	let linear = try verdictOf(ladder(100000, steps: 1000, next: 2000, cpu: [100, 200, 400]), repeats: agreeing()) otherwise panic("judged")
+	if not linear.passes() then panic("linear: {linear.words()}")
+	let atBound = try verdictOf(ladder(100000, steps: 1000, next: 2050, cpu: [100, 200, 400]), repeats: agreeing()) otherwise panic("judged")
+	if not atBound.passes() then panic("at the bound: {atBound.words()}")
+	let bent = try verdictOf(ladder(100000, steps: 1000, next: 2150, cpu: [100, 200, 400]), repeats: agreeing()) otherwise panic("judged")
+	if bent.passes() then panic("n log n passed: {bent.words()}")
+	var repeats = agreeing()
+	repeats.push(Repeat.make(1, first: timings.Heap.make(7, bytes: 70), second: timings.Heap.make(8, bytes: 70)))
+	let unrepeated = try verdictOf(ladder(100000, steps: 1000, next: 2000, cpu: [100, 200, 400]), repeats: repeats) otherwise panic("judged")
+	if unrepeated.passes() or not unrepeated.words().contains("rung 1 is nondeterministic") then panic("two builds that disagree: {unrepeated.words()}")
+end 'a linear ladder passes, a bend fails, and two builds that disagree fail'
+
+// judged is the ladder that measureLadder makes of readings whose repeats agree.
+function judged(consumes readings RungReadings) returns Ladder
+	let verdict = try verdictOf(readings, repeats: agreeing()) otherwise panic("judged")
+	let watch = try cpuWatch(readings) otherwise panic("watched")
+	return Ladder.make(readings, verdict: verdict, watch: watch)
+end 'judged'
+
+test 'the row of a ladder, its verdict that is not linear and its watch on the processor time'
+	let quiet = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1048576, next: 2097152, cpu: [100, 200, 400]))) otherwise panic("a row")
+	let want = "| 2026-12-12 | abc1234 | cloud x64-linux | 3 | 3245728 | 3.1 | 400 | — | 2.000 | 2.00 | 2.00 | — |"
+	if quiet != want then panic("the row is\n{quiet}\nwhen it should be\n{want}")
+	let watched = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: 2000, cpu: [100, 200, 500]))) otherwise panic("a row")
+	if not watched.endsWith("| 3.00 | 2.50 | WATCH: the processor time grew 2.50x at the top rung, over 2.30x |") then panic("the watched row is\n{watched}")
+	let bent = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: 2150, cpu: [100, 200, 400]))) otherwise panic("a row")
+	if not bent.endsWith("| 2.00 | 2.00 | BENT: g of the allocations made at the top rungs is 2.150, over 2.05: a stage grows faster than the program |") then panic("the bent row is\n{bent}")
+	let both = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: 2150, cpu: [100, 200, 500]))) otherwise panic("a row")
+	if not both.contains("| BENT: g of") or not both.endsWith("a stage grows faster than the program; WATCH: the processor time grew 2.50x at the top rung, over 2.30x |") then panic("the row of a bent ladder that is watched is\n{both}")
+end 'the row of a ladder, its verdict that is not linear and its watch on the processor time'
+
+test 'the program of rung 0 compiles and prints the witness that the generator computed'
+	let work = try sys.temporaryDirectoryIn(compilers.binDirectory, prefix: workPrefix) otherwise panic("a directory in bin/")
+	let dir = rungSourceDir(work, rung: 0)
+	let witness = try writeRung(dir, shape: RungShape.make(Growth.every, rung: 0)) otherwise panic("rung 0 is written")
+	let program = rungProgram(work, rung: 0)
+	var args = StringArray.create(0)
+	args.append(["build", dir.clone()])
+	args.append(hosts.outputArgs(hosts.OutputSpelling.flag, path: program))
+	let out = try sys.ran("", env: compilers.cacheOffEnvironment(), name: compilers.compilerPath(), args: args) otherwise panic("the compiler runs")
+	if not out.succeeded 'refused'
+		sys.removeTree(work)
+		panic("rung 0 does not compile:\n{out.output}")
+	end 'refused'
+	try checkWitness(program, witness: witness) otherwise (error) 'wrong'
+		sys.removeTree(work)
+		panic("{error.text()}")
+	end 'wrong'
+	sys.removeTree(work)
+end 'the program of rung 0 compiles and prints the witness that the generator computed'
+
+test 'a wrapping value wraps modulo 2^64 and compares as a word'
+	let wrapped = ScaleDomain.wrapping.compute(i64.max, op: TrackedOp.add, y: 1)
+	if wrapped != i64.min then panic("wrapping i64.max + 1 is {wrapped}, not i64.min")
+	if not ScaleDomain.wrapping.less(i64.max, than: wrapped) then panic("as a word, i64.min is above i64.max")
+	if ScaleDomain.checked.less(i64.max, than: wrapped) then panic("as a signed value, i64.min is below i64.max")
+end 'a wrapping value wraps modulo 2^64 and compares as a word'
+
+test 'a checked value that leaves ScaleInt fails'
+	_ = try ScaleDomain.checked.combine(i64.max, op: TrackedOp.add, y: 1) otherwise return
+	panic("checked i64.max + 1 gave a value")
+end 'a checked value that leaves ScaleInt fails'
+
+test 'the long function of rung 2 wraps its working set and spells its witness offsets as words'
+	let shape = RungShape.make(Growth.every, rung: 2)
+	let source = longFunctionSource(shape.of(Knob.longIfs), localCount: shape.of(Knob.localsPerFunction))
+	if not source.contains("\tlet aw = a as ScaleWide\n\tvar w0 = aw + 1\n") then panic("the long function does not compute in ScaleWide:\n{source}")
+	if not source.contains("\tvar wit = 0 as ScaleWide\n") then panic("the long function's witness is not a ScaleWide")
+	if not hasWordAboveSignedRange(source) then panic("no witness offset of the long function is a word above i64.max: its tracked values never wrapped")
+end 'the long function of rung 2 wraps its working set and spells its witness offsets as words'
+
+// hasWordAboveSignedRange is whether a witness offset `(aw + N)` of source has bit 63 set, which only a wrapped value spells.
+function hasWordAboveSignedRange(source String) returns bool
+	let marker = "(aw + "
+	for line in source.lines() 'lines'
+		let parts = line.split(marker)
+		if parts.count() != 2 then continue
+		var word = 0 as TrackedWord
+		for b in parts.get(1).bytes() 'digits'
+			if b < Digit0 or b > Digit9 then break 'digits'
+			word = word * 10 + ((b - Digit0) as TrackedWord)
+		end 'digits'
+		if (word as TrackedValue) < 0 then return true
+	end 'lines'
+	return false
+end 'hasWordAboveSignedRange'
+
+let Digit0 = 48
+
+let Digit9 = 57

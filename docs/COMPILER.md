@@ -525,7 +525,7 @@ in. The machine's lock of the heavy commands (`tools/gate/sys/machinelock.maxon`
 
 **The self compile time of a landing.** After the push, a landing whose commits change `maxon-bin/` or `runtime/` (the skip table `maxon-bin/driver/skips.tsv` alone, specs, `stdlib/`,
 tools and documents do not) times the build of `maxon-bin/` on the commit it pushed with `gate selftime` (below), under the machine's lock of the heavy commands and **not**
-under the landing lock, so no other machine waits for it; it adds the row to `docs/self-compile-times.md` and pushes that as a commit of its own (`Self compile time of <sha>:
+under the landing lock, so no other machine waits for it; it adds the row to `docs/self-compile-times.md`, and the row of `gate scale` run with the compiler it built (below) to that file's second table, and pushes that as a commit of its own (`Self compile time of <sha>:
 ...`), which changes that one file and so needs no gate, under the landing lock for the fetch, the rebase over what main gained meanwhile and the push alone. It is pushed at
 once, and not carried by the next landing's tip, because the next landing may be another machine's, whose checkout has none of this row, and a row carried in every landing
 makes the table conflict in every one; a conflict of the table when two landings add rows at once is resolved by tool to the rows of both sides, in the order of the dates of their commits,
@@ -538,7 +538,7 @@ rows, or C2's time per thousand lines of `maxon-bin/` is** (at least three rows 
 The time per thousand lines is compared only with those of the last five rows whose line count is within 3% of the new row's (`watchLinesPercent`), and only when at least three are (`watchMinLineRows`): after
 a change of the size of `maxon-bin/` the rows before it are of another size, so the line then ends `line count changed, per-line watch skipped` and only C2's time is compared, by the same 3% rule.
 **Both figures are watched:** the Cached column, C2's rebuild with a warm cache after a touch in one module, is held to the same rule against the median of the last five of the machine's
-rows that have it (at least three), and the words say which tripped (`C2 took ...`, `the cached rebuild after a touch took ...`; the Watch cell `C2 +x%`, `Cached +x%`). The coordinator reads every `Landed:` line, so a drift too slow for the per-landing `gate selfab` (1.5% of noise) is seen by the landing that crosses it. CI does not run for a push that changes only the table (`paths-ignore` of `.github/workflows/ci.yml`).
+rows that have it (at least three), and the words say which tripped (`C2 took ...`, `the cached rebuild after a touch took ...`; the Watch cell `C2 +x%`, `Cached +x%`). The coordinator reads every `Landed:` line, so a drift too slow for the per-landing `gate selfab` (1.5% of noise) is seen by the landing that crosses it. The growth of the ladder is in the line too, after the watch: `; growth linear: g of the allocations made at the top rungs is 2.000, within 2.05`, `; growth BENT: ...` for a g over 2.05, `; growth NONDETERMINISTIC: ...` for a rung whose two builds allocated differently, a `; growth WATCH: ...` after the verdict when the processor time of the top rung grew over 2.30x, and `; growth ladder failed: <why>` for a ladder that could not be measured, which leaves no row of the second table. A ladder is recorded whatever its verdict, and the row commit's message says it in a paragraph after its subject; a bent ladder is read from the line and never fails the landing. CI does not run for a push that changes only the table (`paths-ignore` of `.github/workflows/ci.yml`).
 
 `selftime` (`.\tools\gate.ps1 selftime [--tree=<dir>] [--commit=<rev>] [--note=<text>] [--table=<file>]`) builds `maxon-bin/` of the tree (the repository's own by default) with the seed in that tree's own `.bootstrap/` (which makes C1; for another tree it is a copy, with its `.tag` record, of the repository's seed when the tree's `tools/scripts/seed-tag` pins that release, else the release the tree pins, fetched by that tree's `tools/scripts/fetch-seed.sh`, and a tree that has no pin there is refused with the fix named: give `selfab` a `--base-compiler`),
 with C1 (which makes C2) and with C2, each without the build cache and inside the tree, since the compilers find `runtime/` and `stdlib/` by walking up from their own executable, and
@@ -550,7 +550,7 @@ cached rebuild: C2 rebuilding `maxon-bin/` with a warm build cache after a comme
 (`tools/gate/selftouch`, which `gate selfab` times its touches with too), which the watch does not read. Every timed build runs a fresh copy
 of its compiler beside it (`FreshCopy`), since Windows keeps one placement of the code for each executable file. The machine's name is the
 lowercased hostname (`Process.hostname`), or the value of `MAXON_SELFTIME_MACHINE` when that variable is set, which is how a cloud container, whose hostname changes, records as `cloud`. **Per OS:** the memory is the child's peak resident memory as the reap that took it measured it (`MxCollectedOutput.usage`: the peak working set on Windows, the maximum resident set on Linux and macOS); the library gives no peak commit, so that cell is `—`; the times are not comparable between machines, not even of one target. A timing is of a quiet
-machine (`tools/gate/selftime/quiet.maxon`). Its one reading of the machine is `Process.machineCpu` (each OS's own figure: `GetSystemTimes`,
+machine (`tools/gate/quiet/quiet.maxon`). Its one reading of the machine is `Process.machineCpu` (each OS's own figure: `GetSystemTimes`,
 `/proc/stat`, `host_processor_info`), whose busy time counts every process, those the system denies a listing of and those that start and end
 between two readings among them, less selftime's own processor time and the build's (`ProcessUse.cpu`). Both lines are the machine's own:
 before the seed's build it reads ten one-second windows, and the baseline B is their low quartile, capped at a tenth of the processors P, which
@@ -564,6 +564,27 @@ busy machine too its figure is kept, the row's Watch cell is `busy machine`, the
 name the busiest (from `Process.list`), and the row is compared with nothing. Neither mark's row is counted in the medians of later rows. Rows with no Host cell (written by `gate selftime`) or with a target alone are the coordinator's machine and are read as `coordinator x64-windows`
 (or `coordinator <target>`). The watch's medians and the one row of a commit are by the whole Host cell, machine and target. The row replaces an earlier row of the same commit and host, and goes where its date puts it
 in the table. The gate lowers its own priority class, as it does for every command, and the build inherits it.
+
+**The compile grows linearly with the program.** `scale` (`.\tools\gate.ps1 scale [--rungs=<n>] [--knob=<name>] [--compiler=<path>]`, `tools/gate/scale/`) builds a ladder of generated programs
+and fails when the compile's cost grows faster than the program. The generator has one table of shapes of growth, the knobs (functions, files, long chains of `if`, call chains, loops under
+register pressure, structs, strings, generics, interfaces and more), each with a base size; rung r doubles every knob, so each rung is twice the program below it, and `--knob=<name>` grows
+that one knob alone, which finds the shape whose cost bends. The ladder has 6 rungs by default and `--rungs` takes 3 to 10 (the verdict reads three). `--compiler` names the compiler under test
+(the day-to-day compiler by default). Every rung is built twice with `maxon build --timings` (the one `--timings` report that `tools/gate/timings` reads), with the build cache off,
+`MAXON_MAX_PROCS=1`, `MAXON_PREEMPT=off` and a fresh copy of the compiler, as `selftime` builds; the program's executable runs, and must print the witness that
+the generator computed from the same table, so a rung that folded to a constant or was miscompiled fails rather than measure nothing.
+
+**The verdict reads the allocations made.** The count is the machine's no more than the program's: the `heap:` line of `--timings` gives the process's allocations made and bytes allocated.
+`g(r) = (f(r) - f(r-1)) / (f(r-1) - f(r-2))` is the difference ratio of a figure f by rung, which cancels what the build costs at every size (the runtime, the library, the start of
+the process): a build linear in the program gives g = 2.00 exactly, and a cost that grows faster bends it. The run fails when g of the allocations made at the top pair of rungs exceeds
+`linearBound`, 2.05 (`tools/gate/scale/verdict.maxon`), which refuses n log n (about 2.15 at these sizes) and a quadratic stage from about 2.5% of the growth. The two builds of a rung must give
+identical allocations and bytes, or the run fails as nondeterministic. The bound is not tuned to pass: a build that exceeds it has a stage that grows faster than the program, and the
+fix is in that stage. **Never a verdict:** bytes allocated, the processor time and peak memory of the faster build of each rung, and the time of each stage are recorded and printed. The
+processor time says `WATCH`, in words, when its plain top ratio f(top) / f(top-1) exceeds 2.30, read inside the quiet-machine check (`tools/gate/quiet`) that `selftime` holds its timings to, since the
+time is the machine's. The run takes the machine's lock of the heavy commands.
+
+**The recording.** After a landing whose commits the self compile time selects (above), the step that adds the row of `docs/self-compile-times.md` also runs `scale` with the compiler it just built and appends
+a row to the table "Growth with the size of a program" of the same file, in the same commit. The ladder is the default one (`--knob` unset, 6 rungs) and runs under the machine's lock the row's builds hold, after C2's own timings. The row is written whatever the verdict: a
+bent or nondeterministic ladder is a row whose Watch cell says `BENT` or `NONDETERMINISTIC` (with the `WATCH` of the processor time after it, if any), and the `Landed:` line and the row commit's message carry the same words (above); a ladder that cannot be measured (a rung that does not build, a program that prints another witness) leaves no row, says why on the line, and fails neither the self compile row nor the landing. The union that resolves a conflict of the file keeps the rows of both tables, each in the order of its dates and one for each commit and machine (`tools/gate/selftime/table.maxon`).
 
 - **The lock** is the branch `land-lock` of origin (`lockRefName` in `tools/gate/land/git.maxon`; no CI run starts for it), a chain of commits
   that only grows. `newLockCommit` makes every one of them with `git commit-tree` on main's tree, so the checkout does not change, as a child of

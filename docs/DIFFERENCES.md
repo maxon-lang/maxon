@@ -1895,7 +1895,7 @@
   `notifications/cancelled`, the end of the client or of the server), where maxon ran its debugger inside the server; one command is
   in flight at a time, and a second is refused at once rather than queued, `debug_stop` and `debug_start` ending the one in flight;
   the tools are served on every target, and answer the debugger's refusal where it does not run. Not served: `env` and `maxProcs` of `debug_start` (#553),
-  `rebuild` (#419) and `run_scale_test` (#415).
+  `rebuild` (#419).
 - **scriptlib and `check-scriptlib`.** minimaxon has neither, and a top-level directory named `scriptlib` is refused (`E3182`, see "Modules") (#423).
 - **`coverage`.** `build --coverage` and `maxon coverage run|report` are here (see "Coverage" in COMPILER.md), with these
   differences from maxon's. Code that is never called reads `#####` (never run), where maxon's report read it as having no code
@@ -1924,9 +1924,9 @@
   test. `verify-recheck`: it tests the in-process re-check of maxon's language server; here a `check` is a fresh
   process with the build cache as its only memory, and the language server's own re-check (the store of
   `maxon lsp`, see "The language server" in COMPILER.md) is held to `maxon check` by the cases of `tests/servers/lsp`. maxon's lint of
-  its own compiler (`tools/scripts/lint-tree.sh`) waits for `lint` ("`lint`"). `scale-test` is the one whose
-  ground nothing here covers: nothing measures how compile time and memory grow with the size of a program; `gate selftime`
-  times the build of `maxon-bin/` alone (see "Tests" in COMPILER.md).
+  its own compiler (`tools/scripts/lint-tree.sh`) waits for `lint` ("`lint`"). `scale-test`: `gate scale` is its counterpart, a command
+  of the gate and not of the compiler, with no MCP tool: it builds a ladder of generated programs and holds the growth of the
+  allocations made to linear (see "Tests" in COMPILER.md), and `gate selftime` times the build of `maxon-bin/`.
 - **A directive stands at the indent of the code around it, and every branch parses.** maxon writes `#if`, `#else` and
   `#endif` at the first column whatever the depth of the code they stand among, and reads nothing of a branch the target
   leaves out; here the layout of a directive is part of the language ("Conditional compilation, tests and annotations"), so

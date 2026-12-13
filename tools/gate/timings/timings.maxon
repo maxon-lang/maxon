@@ -1,0 +1,113 @@
+// The report of a compile with --timings (maxon-bin/driver/timings.maxon), as every command of the gate reads it: the last one it
+// prints, the program's, which follows the runtime's.
+
+// reportStart starts the first line of a report, headerStage names the header row of its table of stages, and totalStage the row
+// that totals and ends the table. A stage's row is its name, its milliseconds and its share of the total.
+let reportStart = "compile timings"
+
+let headerStage = "stage"
+
+let totalStage = "total"
+
+let stageColumns = 3
+
+let shareSuffix = "%"
+
+// heapPrefix starts the line of what the compiler's process allocated, which follows the total:
+// `heap: <n> allocations made, <n> bytes allocated`, with the counts at heapAllocationsAt and heapBytesAt.
+let heapPrefix = "heap:"
+
+let heapColumns = 7
+
+let heapAllocationsAt = 1
+
+let heapBytesAt = 4
+
+// Stage is a row of the table of stages.
+export type Stage
+	export var name as String
+	export var millis as FullRangeFloat
+
+	static function make(name String, millis FullRangeFloat) returns Stage
+		return Stage{name: name.clone(), millis: millis}
+	end 'make'
+end 'Stage'
+
+export typealias Stages = Array with Stage
+
+// Heap is what the compiler's process allocated from its start to the report.
+export type Heap
+	export var allocations as Count
+	export var bytes as Count
+
+	export static function make(allocations Count, bytes Count) returns Heap
+		return Heap{allocations: allocations, bytes: bytes}
+	end 'make'
+end 'Heap'
+
+// Report is a report's table of stages and its total in milliseconds, and the line of the heap, which a compiler built before the
+// line existed does not print.
+export type Report
+	export var stages as Stages
+	export var total as FullRangeFloat
+	export var heap as Option with Heap
+
+	static function empty() returns Report
+		return Report{stages: Stages.create(0), total: 0.0, heap: Option.none}
+	end 'empty'
+
+	// millisOf is the milliseconds of the stage.
+	export function millisOf(stage String) returns FullRangeFloat throws sys.Failure
+		for s in stages 'stages'
+			if s.name == stage then return s.millis
+		end 'stages'
+		throw sys.fail("--timings: no stage {stage} in the table")
+	end 'millisOf'
+
+	// heapUse is the line of the heap, which a compiler of the repository as it is prints.
+	export function heapUse() returns Heap throws sys.Failure
+		match heap 'heap'
+			some(h) then return Heap.make(h.allocations, bytes: h.bytes)
+			none then throw sys.fail("--timings: the report has no line \"{heapPrefix} ...\" of what the compiler allocated")
+		end 'heap'
+	end 'heapUse'
+end 'Report'
+
+// read is the last report of the text that a compile with --timings wrote.
+export function read(text String) returns Report throws sys.Failure
+	var report = Report.empty()
+	var inTable = false
+	var ended = false
+	for line in text.lines() 'lines'
+		if line.startsWith(reportStart) 'start'
+			report = Report.empty()
+			inTable = true
+			ended = false
+			continue 'lines'
+		end 'start'
+		let fields = line.splitOn()
+		if ended and fields.count() == heapColumns and fields.get(0) == heapPrefix 'heap'
+			report.heap = Option.some(Heap.make(try countIn(fields, at: heapAllocationsAt, line: line), bytes: try countIn(fields, at: heapBytesAt, line: line)))
+			continue 'lines'
+		end 'heap'
+		if not inTable or fields.count() != stageColumns then continue 'lines'
+		let stage = fields.get(0)
+		let time = fields.get(1)
+		if stage == headerStage or not fields.get(2).endsWith(shareSuffix) then continue 'lines'
+		let millis = try FullRangeFloat.fromString(time) otherwise throw sys.fail("--timings: the time \"{time}\" of stage {stage} is not a number")
+		if stage == totalStage 'total'
+			report.total = millis
+			inTable = false
+			ended = true
+		end 'total' else 'stage'
+			report.stages.push(Stage.make(stage, millis: millis))
+		end 'stage'
+	end 'lines'
+	if not ended then throw sys.fail("--timings: no table of stages ended by a \"{totalStage}\" row in\n{text}")
+	return report
+end 'read'
+
+function countIn(fields StringArray, at Count, line String) returns Count throws sys.Failure
+	let field = try fields.get(at) otherwise panic("timings: a heap line has heapColumns fields")
+	return try Count.fromString(field) otherwise throw sys.fail("--timings: the count \"{field}\" in \"{line}\" is not a number")
+end 'countIn'

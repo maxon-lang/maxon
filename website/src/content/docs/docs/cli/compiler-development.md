@@ -75,8 +75,28 @@ Linux.
 The focused gate is not a list of steps of its own: each step of the full gate has a rule that says which changed paths call for it. A change
 to `maxon-bin/backend/` adds the debug-info step and the benchmarks' compile for every target, a change to `stdlib/` adds the
 library's compile for each target, and a change to `tools/gen/` or to a generator's input adds the generators. After a landing that changes
-`maxon-bin/` or `runtime/`, `gate selftime` adds a row to `docs/self-compile-times.md`, and the landing says `WATCH` when the compile of
+`maxon-bin/` or `runtime/`, `gate selftime` adds a row to `docs/self-compile-times.md`, `gate scale` adds a row to the same file's table of growth, and the landing says `WATCH` when the compile of
 the compiler is more than 3% slower than the median of the machine's last five rows.
+
+## Growth with the size of a program
+
+Compilation must stay linear in the size of the program, because the compiler compiles itself and every program grows. `gate scale` measures it:
+
+```bash
+./tools/gate.sh scale        # .\tools\gate.ps1 scale on Windows
+```
+
+It builds a ladder of generated programs with the compiler. The generator has a table of shapes of growth, the knobs (many functions, many files, one
+long chain of `if`, call chains, loops, structs, strings, generics, interfaces and more), each with a base size, and rung r doubles every knob.
+`--rungs=<n>` sets the number of rungs, 3 to 10 and 6 by default, `--knob=<name>` grows one knob alone, to find the shape whose cost bends, and
+`--compiler=<path>` names the compiler under test, the day-to-day compiler by default. Each rung is built twice with `maxon build --timings`, with the
+build cache off, one process, no preemption and a fresh copy of the compiler, and its executable runs and must print the answer the generator computed.
+
+The verdict is the difference ratio `g(r) = (f(r) - f(r-1)) / (f(r-1) - f(r-2))` of the allocations the build made, at the top two rungs, which
+cancels what the build costs at every size: a compile linear in the program gives 2.00, and the run fails above 2.05, which refuses n log n and
+a quadratic stage from about 2.5% of the growth. The two builds of a rung must make the same allocations, or the run fails as nondeterministic.
+Bytes allocated, processor time, peak memory and the time of each stage are printed and never decide; the processor time says `WATCH` when its
+ratio between the top two rungs exceeds 2.30.
 
 ## Renewing the seed
 

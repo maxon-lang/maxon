@@ -131,5 +131,5 @@ serving.
 
 ## What returns in a later release
 
-The `rebuild` and `run_scale_test` tools are not served yet. See
+The `rebuild` tool is not served yet. See
 [Returns in a Later Release](/docs/cli/later-releases/).

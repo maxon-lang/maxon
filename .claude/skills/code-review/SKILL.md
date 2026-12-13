@@ -321,9 +321,7 @@ the docs with the change, so the diff you read holds them:
 - **The landing gates:** `.\tools\gate.ps1 land` (`./tools/gate.sh land`) runs the focused gate for what changed (the `land` skill); the
   full gate (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's. Run `.\tools\gate.ps1 check --focused` first when you want the result before
   the landing.
-- **Scaling:** `scale-test` returns in a later release; until then the compile-time figures of `docs/self-compile-times.md`
-  (`gate selftime`) are the instrument, and they are an INSTRUMENT with no verdict: a curve that bends is a reading to
-  explain, never something to touch to make a number look better.
+- **Scaling:** `gate scale` (`.\tools\gate.ps1 scale`, `./tools/gate.sh scale`) fails when the compile's allocations grow faster than the program (g over 2.05 at the top pair of rungs), and a change to a pass or a table that could bend it runs it; its rows in `docs/self-compile-times.md` show the trend. The processor time's `WATCH` is a reading to explain, never something to touch to make a number look better.
 
 **Check EXIT CODES. Never grep for a success string** — a failure can print `[CMP] ERROR:`, which a
 grep for `^error` misses. 

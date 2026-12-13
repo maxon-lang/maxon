@@ -2,18 +2,20 @@ typealias Records = Array with Record
 
 let tableHead = "# Self compile times\n\n| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|\n"
 
-let tableTail = "\nNotes after the table.\n"
+// growthHead is what the growth table of a file begins with, up to its first row.
+function growthHead() returns String
+	return "\n## Growth with the size of a program\n\nProse above the table.\n\n{scale.growthHeader}\n{scale.growthRule}\n"
+end 'growthHead'
+
+function tableTail() returns String
+	return "{growthHead()}\nNotes after the tables.\n"
+end 'tableTail'
 
 let millis = 1000000
 
 function nanos(ms Count) returns sys.Nanos
 	return try (try ms * millis otherwise panic("too long")) as sys.Nanos otherwise panic("too long")
 end 'nanos'
-
-// maxonSeen is the listing's entry of the compiler, whose image has a directory in the host's own separator.
-function maxonSeen(cpu sys.Nanos) returns Seen
-	return Seen.make(200, parent: 1, name: FilePath.fromSlash("/x/maxon.exe"), start: "2", cpu: cpu, cpuKnown: true)
-end 'maxonSeen'
 
 function recordOf(host String, date String, commit String, lines Count, c2 Count, cached Count) returns Record
 	var r = Record.empty()
@@ -47,7 +49,7 @@ function tableOf(history Records) returns String
 		each.commit = "c{i}"
 		text = "{text}{each.row()}\n"
 	end 'rows'
-	return "{text}{tableTail}"
+	return "{text}{tableTail()}"
 end 'tableOf'
 
 function watched(record Record, history Records) returns Watch
@@ -113,13 +115,13 @@ test 'a row goes in the order of the dates and replaces the row of its commit an
 	var earlier = flat(2100)
 	earlier.date = "2026-11-02"
 	earlier.commit = "early000"
-	let text = "{tableHead}{later.row()}\n{tableTail}"
+	let text = "{tableHead}{later.row()}\n{tableTail()}"
 	let inserted = try insertRow(text, record: earlier) otherwise panic("not inserted")
-	if inserted != "{tableHead}{earlier.row()}\n{later.row()}\n{tableTail}" then panic("inserted as\n{inserted}")
+	if inserted != "{tableHead}{earlier.row()}\n{later.row()}\n{tableTail()}" then panic("inserted as\n{inserted}")
 	var again = earlier.clone()
 	again.c2 = nanos(2200)
 	let replaced = try insertRow(inserted, record: again) otherwise panic("not replaced")
-	if replaced != "{tableHead}{again.row()}\n{later.row()}\n{tableTail}" then panic("replaced as\n{replaced}")
+	if replaced != "{tableHead}{again.row()}\n{later.row()}\n{tableTail()}" then panic("replaced as\n{replaced}")
 	var otherMachine = again.clone()
 	otherMachine.host = pc.clone()
 	let both = try insertRow(replaced, record: otherMachine) otherwise panic("not inserted")
@@ -142,8 +144,8 @@ test 'the union of two sides keeps the rows of both in the order of the dates, m
 	theirs.date = "2026-11-02"
 	theirs.commit = "thrs0000"
 	theirs.host = pc.clone()
-	let merged = try union("{tableHead}{base.row()}\n{tableTail}", ours: "{tableHead}{base.row()}\n{ours.row()}\n{tableTail}", theirs: "{tableHead}{base.row()}\n{theirs.row()}\n{tableTail}") otherwise panic("not merged")
-	let want = "{tableHead}{base.row()}\n{ours.row()}\n{theirs.row()}\n{tableTail}"
+	let merged = try union("{tableHead}{base.row()}\n{tableTail()}", ours: "{tableHead}{base.row()}\n{ours.row()}\n{tableTail()}", theirs: "{tableHead}{base.row()}\n{theirs.row()}\n{tableTail()}") otherwise panic("not merged")
+	let want = "{tableHead}{base.row()}\n{ours.row()}\n{theirs.row()}\n{tableTail()}"
 	if merged != want then panic("merged as\n{merged}\nwant\n{want}")
 end 'the union of two sides keeps the rows of both in the order of the dates, main first on a day'
 
@@ -201,114 +203,6 @@ end 'the compiler and its runtime call for a timing, the skip table and the rest
 test 'the lines that are not blank are counted'
 	if countNonBlankLines("a\n\n  \n\tb\nc") != 3 then panic("counted {countNonBlankLines("a\n\n  \n\tb\nc")}")
 end 'the lines that are not blank are counted'
-
-test 'the listing names the processes that the timing did not start, and not the idle process'
-	var before = Snapshot.create(0)
-	before.push(maxonSeen(nanos(1000)))
-	before.push(Seen.make(100, parent: 1, name: "gate.exe", start: "1", cpu: nanos(50), cpuKnown: true))
-	before.push(Seen.make(500, parent: 1, name: "old.exe", start: "8", cpu: nanos(700), cpuKnown: true))
-	before.push(Seen.make(0, parent: 0, name: "System Idle Process", start: "", cpu: nanos(9000), cpuKnown: true))
-	var after = Snapshot.create(0)
-	after.push(Seen.make(100, parent: 1, name: "gate.exe", start: "1", cpu: nanos(60), cpuKnown: true))
-	after.push(Seen.make(101, parent: 100, name: "c2.exe", start: "3", cpu: nanos(20000), cpuKnown: true))
-	after.push(maxonSeen(nanos(2500)))
-	after.push(Seen.make(300, parent: 1, name: "test.exe", start: "4", cpu: nanos(300), cpuKnown: true))
-	after.push(Seen.make(400, parent: 1, name: "kept.exe", start: "5", cpu: 0, cpuKnown: false))
-	after.push(Seen.make(500, parent: 1, name: "new.exe", start: "9", cpu: nanos(100), cpuKnown: true))
-	after.push(Seen.make(0, parent: 0, name: "System Idle Process", start: "", cpu: nanos(12000), cpuKnown: true))
-	let found = foreignUse(before, after: after, own: 100)
-	if found.count() != 3 then panic("{found.count()} processes used time")
-	if found.get(0).name != "maxon.exe" or found.get(0).nanos != nanos(1500) then panic("the first use is {found.get(0).name} {found.get(0).nanos}")
-	if found.get(2).name != "new.exe" or found.get(2).nanos != nanos(100) then panic("a reused id is not a new process")
-	let busy = busyVerdict(nanos(1900), wall: nanos(1500), processors: 3, baseline: baselineAt(0.0, processors: 3), uses: found)
-	if busy != "other processes used 1900 ms of processor time in the 1500 ms of the build, 1.3 of 3 processors, over the line 0.69 (the most: maxon.exe 1500 ms, test.exe 300 ms, new.exe 100 ms)" then panic("the verdict is \"{busy}\"")
-end 'the listing names the processes that the timing did not start, and not the idle process'
-
-// baselineAt is a baseline of one window of this other use, which is its floor.
-function baselineAt(floor FullRangeFloat, processors Count) returns Baseline
-	var one = sys.Figures.create(0)
-	one.push(floor)
-	return baselineOf(one, processors: processors)
-end 'baselineAt'
-
-function figures(values Array with FullRangeFloat) returns sys.Figures
-	return values.clone()
-end 'figures'
-
-test 'the quantile is the least figure that at least its share of the figures is at most'
-	let odd = figures([5.0, 1.0, 3.0])
-	if sys.quantile(odd, share: 0.25) != 1.0 or sys.quantile(odd, share: 0.5) != 3.0 then panic("the quantiles of an odd count")
-	let even = figures([4.0, 1.0, 3.0, 2.0])
-	if sys.quantile(even, share: 0.25) != 1.0 or sys.quantile(even, share: 0.75) != 3.0 then panic("the quantiles of an even count")
-	if sys.quantile(figures([7.0]), share: 0.25) != 7.0 then panic("the quantile of one figure")
-end 'the quantile is the least figure that at least its share of the figures is at most'
-
-// expectBaseline checks the baseline of a 16-processor machine from the windows: its floor, whether it was capped, and its words.
-function expectBaseline(windows Array with FullRangeFloat, floor FullRangeFloat, capped bool, words String)
-	let b = baselineOf(figures(windows), processors: 16)
-	if b.floor != floor or b.capped != capped then panic("the baseline is {b.floor}, capped {b.capped}")
-	if b.words() != words then panic("the words are \"{b.words()}\"")
-end 'expectBaseline'
-
-test 'the baseline is the low quartile of its windows, capped at a tenth of the processors, and says its lines'
-	expectBaseline([1.70, 1.37, 2.57, 1.32, 2.15, 1.21, 1.24], floor: 1.24, capped: false, words: "the machine's baseline is 1.24 of 16 processors, the low quartile of 7 windows (each window: 1.70 1.37 2.57 1.32 2.15 1.21 1.24): a wait settles under 2.24 and a build is busy over 2.74")
-	expectBaseline([1.34, 2.05, 3.81, 2.24, 4.66, 1.88, 2.36, 1.65, 1.20, 2.44], floor: 1.6, capped: true, words: "the machine's baseline is 1.60 of 16 processors, the cap of 0.10 of them, over the low quartile 1.65 of 10 windows (each window: 1.34 2.05 3.81 2.24 4.66 1.88 2.36 1.65 1.20 2.44): a wait settles under 2.60 and a build is busy over 3.10")
-end 'the baseline is the low quartile of its windows, capped at a tenth of the processors, and says its lines'
-
-test 'the other use is the busy time of the machine less that of this process and of the build, and a busy build is over the baseline line'
-	if otherUse(nanos(9000), own: nanos(100), children: nanos(8000)) != nanos(900) then panic("the other use is {otherUse(nanos(9000), own: nanos(100), children: nanos(8000))}")
-	if otherUse(nanos(8000), own: nanos(100), children: nanos(8000)) != 0 then panic("a machine counted in ticks below the processes' time is not 0 other use")
-	let none = Uses.create(0)
-	let desky = baselineAt(1.2, processors: 16)
-	if busyVerdict(nanos(2200), wall: nanos(1000), processors: 16, baseline: desky, uses: none) != "" then panic("2.2 of 16 over a baseline of 1.2 is a busy machine")
-	let busy = busyVerdict(nanos(2800), wall: nanos(1000), processors: 16, baseline: desky, uses: none)
-	if busy != "other processes used 2800 ms of processor time in the 1000 ms of the build, 2.8 of 16 processors, over the line 2.70" then panic("the verdict is \"{busy}\"")
-	if busyVerdict(nanos(770), wall: nanos(1000), processors: 12, baseline: baselineAt(0.2, processors: 12), uses: none) != "" then panic("0.77 of 12 over a baseline of 0.2 is a busy machine")
-end 'the other use is the busy time of the machine less that of this process and of the build, and a busy build is over the baseline line'
-
-// settled feeds a wait over the baseline windows of a second with the other use of each, in hundredths of a processor.
-function settled(uses Counts, processors Count, baseline FullRangeFloat) returns Settling
-	var s = Settling.make(processors, baseline: baselineAt(baseline, processors: processors))
-	for u in uses 'uses'
-		if not s.wantsAnother() then break 'uses'
-		s.add(nanos(try u * 10 otherwise panic("too long")), span: nanos(1000))
-	end 'uses'
-	return s
-end 'settled'
-
-typealias Counts = Array with Count
-
-test 'a wait ends at two windows in a row under the settle line, and only the time past them is a wait'
-	let at = settled([10, 20, 90, 5], processors: 8, baseline: 0.3)
-	if at.wantsAnother() or not at.quiet or at.windows != 2 then panic("two quiet windows did not end the wait: {at.windows}")
-	if at.waited() != 0 then panic("the first two windows are a wait of {at.waited()}")
-	let after = settled([300, 200, 10, 30, 5], processors: 8, baseline: 0.3)
-	if not after.quiet or after.windows != 4 or after.waited() != nanos(2000) then panic("a load that ended: {after.windows} windows, waited {after.waited()}")
-	let words = after.words("the build", uses: Uses.create(0))
-	if words != "the machine settled under the line 0.80 before the build in 4.0 s: other processes used 0.30 of 8 processors (each window: 3.00 2.00 0.10 0.30)" then panic("the words are \"{words}\"")
-	let desky = settled([235, 235, 157, 149, 264, 171], processors: 16, baseline: 1.2)
-	if not desky.quiet or desky.windows != 4 then panic("Desky's wait that hit the bound does not settle at window 4 over its baseline: {desky.windows}")
-	let ericPc = settled([36, 8, 45, 50], processors: 12, baseline: 0.2)
-	if not ericPc.quiet or ericPc.windows != 2 then panic("ERIC-PC's wait does not settle at window 2: {ericPc.windows}")
-end 'a wait ends at two windows in a row under the settle line, and only the time past them is a wait'
-
-test 'a load that stays over the settle line hits the bound'
-	var loads = Counts.create(0)
-	for _ in 0 upto 40 'loads'
-		loads.push(100)
-	end 'loads'
-	let stuck = settled(loads, processors: 8, baseline: 0.3)
-	if stuck.quiet or stuck.wantsAnother() or stuck.spent != settleBound then panic("a stuck processor: quiet {stuck.quiet}, spent {stuck.spent}")
-	var named = Uses.create(0)
-	named.push(Use.make("coreaudiod", nanos: nanos(990)))
-	let words = stuck.words("the build", uses: named)
-	var each = StringArray.create(0)
-	for _ in 0 upto 30 'ones'
-		each.push("1.00")
-	end 'ones'
-	let ones = each.joined(separator: " ")
-	if words != "the machine did not settle under the line 0.80 before the build in 30 s: other processes used 1.00 of 8 processors (each window: {ones}) (the most: coreaudiod 990 ms)" then panic("the words are \"{words}\"")
-end 'a load that stays over the settle line hits the bound'
 
 // quietRecord and slowRecord are one commit timed on a quiet machine and 50% slower.
 function quietRecord() returns Record
@@ -373,5 +267,132 @@ test 'a figure is timed twice, and a third time only when the two runs are furth
 end 'a figure is timed twice, and a third time only when the two runs are further apart than the watch marks'
 
 test 'a figure of a busy machine is timed once more, and no further'
-	if busyAttempts != 2 then panic("a busy figure is timed {busyAttempts} times")
+	if quiet.busyAttempts != 2 then panic("a busy figure is timed {quiet.busyAttempts} times")
 end 'a figure of a busy machine is timed once more, and no further'
+
+// ladderOf is the ladder that `gate scale` makes of three rungs whose allocations grow by a thousand and then by next, over a constant
+// cost, and whose processor time is 100, 200 and then lastCpu milliseconds, its builds agreeing unless disagreeing says they do not.
+function ladderOf(next Count, lastCpu Count, disagreeing bool) returns scale.Ladder
+	let bottom = 100000 as Count
+	let middle = bottom + 1000
+	let top = try middle + next otherwise panic("too many")
+	var readings = scale.RungReadings.create(0)
+	readings.push(scale.RungReading.make(bottom, bytes: bottom, cpu: nanos(100), peakBytes: 0, stages: timings.Stages.create(0)))
+	readings.push(scale.RungReading.make(middle, bytes: middle, cpu: nanos(200), peakBytes: 0, stages: timings.Stages.create(0)))
+	readings.push(scale.RungReading.make(top, bytes: top, cpu: nanos(lastCpu), peakBytes: 0, stages: timings.Stages.create(0)))
+	var repeats = scale.Repeats.create(0)
+	repeats.push(scale.Repeat.make(0, first: timings.Heap.make(5, bytes: 50), second: timings.Heap.make(5, bytes: 50)))
+	if disagreeing then repeats.push(scale.Repeat.make(1, first: timings.Heap.make(7, bytes: 70), second: timings.Heap.make(8, bytes: 70)))
+	let verdict = try scale.verdictOf(readings, repeats: repeats) otherwise panic("judged")
+	let watch = try scale.cpuWatch(readings) otherwise panic("watched")
+	return scale.Ladder.make(readings, verdict: verdict, watch: watch)
+end 'ladderOf'
+
+// laddered is the record of a commit on a machine and a date, whose ladder is the given one, with its row.
+function laddered(host String, date String, commit String, ladder scale.Ladder) returns Record
+	var r = recordOf(host, date: date, commit: commit, lines: 190000, c2: 2000, cached: 0)
+	let row = try scale.growthRow(r.date, commit: r.commit, host: r.host, ladder: ladder) otherwise panic("a row")
+	r.growth = GrowthOutcome.measured(ladder.clone(), row: row)
+	return r
+end 'laddered'
+
+function growthLine(record Record) returns String
+	match record.growth 'growth'
+		measured(_, row) then return row.clone()
+		unmeasured then panic("a record with no ladder")
+		failed then panic("a record whose ladder failed")
+	end 'growth'
+end 'growthLine'
+
+function growthRowsOf(text String) returns Rows
+	return try (try Table.find(text, kind: Kind.growth)).parsed() otherwise panic("the growth table is not read")
+end 'growthRowsOf'
+
+function buildsRowsOf(text String) returns Rows
+	return try readRows(text) otherwise panic("the table of builds is not read")
+end 'buildsRowsOf'
+
+test 'a record puts its row in each table and leaves the other as it was'
+	let linear = ladderOf(2000, lastCpu: 400, disagreeing: false)
+	let first = laddered(coordinator, date: "2026-11-02", commit: "first000", ladder: linear)
+	let inserted = try insertRow(tableOf(Records.create(0)), record: first) otherwise panic("not inserted")
+	let want = "{tableHead}{first.row()}\n{growthHead()}{growthLine(first)}\n\nNotes after the tables.\n"
+	if inserted != want then panic("inserted as\n{inserted}\nwant\n{want}")
+	var unmeasured = flat(2100)
+	unmeasured.date = "2026-11-03"
+	unmeasured.commit = "none0000"
+	let withoutLadder = try insertRow(inserted, record: unmeasured) otherwise panic("not inserted")
+	if withoutLadder != "{tableHead}{first.row()}\n{unmeasured.row()}\n{growthHead()}{growthLine(first)}\n\nNotes after the tables.\n" then panic("a record with no ladder changed the growth table:\n{withoutLadder}")
+	var failed = flat(2200)
+	failed.date = "2026-11-04"
+	failed.commit = "fail0000"
+	failed.growth = GrowthOutcome.failed("a rung did not build")
+	let withFailure = try insertRow(withoutLadder, record: failed) otherwise panic("not inserted")
+	if growthRowsOf(withFailure).count() != 1 or buildsRowsOf(withFailure).count() != 3 then panic("a failed ladder left a row or the builds' row was lost:\n{withFailure}")
+	let both = try insertRow(withFailure, record: laddered(pc, date: "2026-11-05", commit: "pc000000", ladder: linear)) otherwise panic("not inserted")
+	if buildsRowsOf(both).count() != 4 or growthRowsOf(both).count() != 2 then panic("the rows of a machine were not each put in their table:\n{both}")
+end 'a record puts its row in each table and leaves the other as it was'
+
+test 'the row of a commit and machine is replaced in the growth table, a bent ladder included'
+	let first = laddered(coordinator, date: "2026-11-02", commit: "first000", ladder: ladderOf(2000, lastCpu: 400, disagreeing: false))
+	let inserted = try insertRow(tableOf(Records.create(0)), record: first) otherwise panic("not inserted")
+	let again = laddered(coordinator, date: "2026-11-02", commit: "first000", ladder: ladderOf(2300, lastCpu: 400, disagreeing: false))
+	let replaced = try insertRow(inserted, record: again) otherwise panic("not replaced")
+	let rows = growthRowsOf(replaced)
+	if rows.count() != 1 or not rows.get(0).text.contains("BENT: g of the allocations made at the top rungs is 2.300") then panic("the bent row did not take the place of the linear one:\n{replaced}")
+	let elsewhere = try insertRow(replaced, record: laddered(pc, date: "2026-11-02", commit: "first000", ladder: ladderOf(2000, lastCpu: 400, disagreeing: false))) otherwise panic("not inserted")
+	if growthRowsOf(elsewhere).count() != 2 then panic("a machine's growth row took another's place:\n{elsewhere}")
+end 'the row of a commit and machine is replaced in the growth table, a bent ladder included'
+
+test 'the union of two sides keeps the rows of both tables, each under its header, in the order of the dates'
+	let linear = ladderOf(2000, lastCpu: 400, disagreeing: false)
+	let base = laddered(coordinator, date: "2026-11-01", commit: "base0000", ladder: linear)
+	let baseText = try insertRow(tableOf(Records.create(0)), record: base) otherwise panic("not inserted")
+	let ours = laddered(coordinator, date: "2026-11-03", commit: "ours0000", ladder: linear)
+	let theirs = laddered(pc, date: "2026-11-02", commit: "thrs0000", ladder: ladderOf(2300, lastCpu: 400, disagreeing: false))
+	let oursText = try insertRow(baseText, record: ours) otherwise panic("not inserted")
+	let theirsText = try insertRow(baseText, record: theirs) otherwise panic("not inserted")
+	let merged = try union(baseText, ours: oursText, theirs: theirsText) otherwise panic("not merged")
+	let want = "{tableHead}{base.row()}\n{theirs.row()}\n{ours.row()}\n{growthHead()}{growthLine(base)}\n{growthLine(theirs)}\n{growthLine(ours)}\n\nNotes after the tables.\n"
+	if merged != want then panic("merged as\n{merged}\nwant\n{want}")
+	let again = try union(baseText, ours: merged, theirs: theirsText) otherwise panic("not merged")
+	if again != merged then panic("a union with a side it holds changed it:\n{again}")
+	let empty = tableOf(Records.create(0))
+	let fromEmpty = try union(empty, ours: try insertRow(empty, record: ours) otherwise panic("not inserted"), theirs: try insertRow(empty, record: theirs) otherwise panic("not inserted")) otherwise panic("not merged")
+	let wantFromEmpty = "{tableHead}{theirs.row()}\n{ours.row()}\n{growthHead()}{growthLine(theirs)}\n{growthLine(ours)}\n\nNotes after the tables.\n"
+	if fromEmpty != wantFromEmpty then panic("two sides that added to empty tables merged as\n{fromEmpty}\nwant\n{wantFromEmpty}")
+	let same = try union(baseText, ours: theirsText, theirs: theirsText) otherwise panic("not merged")
+	if growthRowsOf(same).count() != 2 or buildsRowsOf(same).count() != 2 then panic("a commit that both sides measured has more than a row in a table:\n{same}")
+end 'the union of two sides keeps the rows of both tables, each under its header, in the order of the dates'
+
+test 'a file with no growth table is refused whole'
+	let text = "{tableHead}\nNo growth table.\n"
+	_ = try insertRow(text, record: laddered(coordinator, date: "2026-11-02", commit: "first000", ladder: ladderOf(2000, lastCpu: 400, disagreeing: false))) otherwise (error) 'refused'
+		if not error.text().contains("growth with the size of a program") then panic("the refusal does not name the table: {error.text()}")
+		_ = try checkTables(text) otherwise return
+		panic("a file with no growth table can take rows")
+	end 'refused'
+	panic("a row went into a file with no growth table")
+end 'a file with no growth table is refused whole'
+
+// expectGrowthWords checks that the landing's line, after a semicolon, and the commit's message, after its subject, both say the words.
+function expectGrowthWords(record Record, words String)
+	let line = landingWords(record, watch: watched(record, history: Records.create(0)))
+	if not line.contains("; {words}") then panic("the landing's line is\n{line}\nand lacks\n{words}")
+	let message = commitMessage(record)
+	if not message.startsWith("Self compile time of {record.commit}: C2 2000 ms on {record.host}\n\n") or not message.contains(words) then panic("the commit message is\n{message}")
+end 'expectGrowthWords'
+
+test 'a landing says the growth in words, whatever the verdict: linear, bent, nondeterministic, watched, failed or none'
+	let within = "growth linear: g of the allocations made at the top rungs is 2.000, within 2.05"
+	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "line0000", ladder: ladderOf(2000, lastCpu: 400, disagreeing: false)), words: within)
+	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "bent0000", ladder: ladderOf(2300, lastCpu: 400, disagreeing: false)), words: "growth BENT: g of the allocations made at the top rungs is 2.300, over 2.05: a stage grows faster than the program")
+	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "nond0000", ladder: ladderOf(2000, lastCpu: 400, disagreeing: true)), words: "growth NONDETERMINISTIC: rung 1 is nondeterministic")
+	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "wtch0000", ladder: ladderOf(2000, lastCpu: 500, disagreeing: false)), words: "{within}; growth WATCH: the processor time grew 2.50x at the top rung, over 2.30x")
+	var failed = flat(2000)
+	failed.growth = GrowthOutcome.failed("a rung did not build")
+	expectGrowthWords(failed, words: "growth ladder failed: a rung did not build")
+	let without = landingWords(flat(2000), watch: watched(flat(2000), history: Records.create(0)))
+	if without.contains("growth") then panic("a record with no ladder says \"{without}\"")
+	if commitMessage(flat(2000)).contains("\n") then panic("the message of a record with no ladder has more than its subject")
+end 'a landing says the growth in words, whatever the verdict: linear, bent, nondeterministic, watched, failed or none'

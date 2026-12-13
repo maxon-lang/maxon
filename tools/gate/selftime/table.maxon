@@ -1,13 +1,49 @@
 // The rows of docs/self-compile-times.md that `gate selftime` writes: one row per build of maxon-bin/ measured on a machine, in the
-// table that starts at header. The file is append-only and every landing that changes the compiler adds a row, so two landings on
-// two machines add rows at the same place and conflict: the rows of both are kept, in the order of the dates of the commits they
-// measure, and a commit that one host measured twice has one row (union).
+// table that starts at buildsHeader, and one row per ladder of programs that the compiler it built went through (`gate scale`), in the
+// table of the Growth kind. The file is append-only and every landing that changes the compiler adds a row to each, so two landings on
+// two machines add rows at the same place and conflict: the rows of both are kept in each table, in the order of the dates of the
+// commits they measure, and a commit that one host measured twice has one row in each (union).
 
 // tablePath is the file of the rows, with slashes as git names it.
 export let tablePath = "docs/self-compile-times.md"
 
-// header is the header of the table that the rows are in, and the line that finds it. The separator row below it is not matched.
-let header = "| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms |"
+// buildsHeader is the header of the table of the builds, and the line that finds it. The separator row below it is not matched.
+let buildsHeader = "| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms |"
+
+// Kind is a table of the file that rows go in: each is found by its header, and the rows of one are read by its own cells.
+enum Kind
+	builds
+	growth
+
+	function header() returns String
+		match self 'kind'
+			builds then return buildsHeader.clone()
+			growth then return scale.growthHeader.clone()
+		end 'kind'
+	end 'header'
+
+	function words() returns String
+		match self 'kind'
+			builds then return "self compile times"
+			growth then return "growth with the size of a program"
+		end 'kind'
+	end 'words'
+
+	// parse reads a row of the table: none for a line that is no row.
+	function parse(line String) returns Option with Row
+		match self 'kind'
+			builds then return parseRow(line)
+			growth then return parseGrowthRow(line)
+		end 'kind'
+	end 'parse'
+end 'Kind'
+
+// The cells of a row of the growth table that the union goes by.
+let growthCellDate = 0
+
+let growthCellCommit = 1
+
+let growthCellHost = 2
 
 // absentCell is a cell of a value that the row lacks: a compiler that did not build, a memory peak that the system does not give.
 let absentCell = "—"
@@ -81,9 +117,11 @@ export type Record
 	// a wait said that reached settleBound, "" when none did.
 	export var settled as sys.Nanos
 	export var unsettled as String
+	// growth is what the ladder of programs that C2 built came to, which goes in the growth table (GrowthOutcome).
+	export var growth as GrowthOutcome
 
 	export static function empty() returns Record
-		return Record{date: "", commit: "", note: "", host: "", lines: 0, seed: 0, c1: 0, c2: 0, textBytes: 0, peakResident: 0, peakCommit: 0, watch: "", cached: 0, busy: "", settled: 0, unsettled: ""}
+		return Record{date: "", commit: "", note: "", host: "", lines: 0, seed: 0, c1: 0, c2: 0, textBytes: 0, peakResident: 0, peakCommit: 0, watch: "", cached: 0, busy: "", settled: 0, unsettled: "", growth: GrowthOutcome.unmeasured}
 	end 'empty'
 
 	// row is the line of the table that holds the record.
@@ -104,6 +142,32 @@ export type Record
 		return self.millis() / ((lines as FullRangeFloat) / linesPerThousand)
 	end 'millisPerThousandLines'
 end 'Record'
+
+// GrowthOutcome is what C2's ladder of programs (`gate scale`) came to: nothing where C2 did not build, the failure of a ladder that
+// could not be measured, which leaves no row, or the ladder with its row, whatever its verdict: a ladder that bends is a row that says
+// so.
+export union GrowthOutcome
+	unmeasured
+	failed(why String)
+	measured(ladder scale.Ladder, row String)
+
+	// words are what a landing says of the ladder, "" where there was none.
+	export function words() returns String
+		match self 'outcome'
+			unmeasured then return ""
+			failed(why) then return "growth ladder failed: {why}"
+			measured(ladder, _) then return "growth {ladder.verdict.words()}{watchedWords(ladder)}"
+		end 'outcome'
+	end 'words'
+end 'GrowthOutcome'
+
+// watchedWords are the words of a WATCH on the ladder's processor time, as a clause that follows its verdict's, "" where there is none.
+function watchedWords(ladder scale.Ladder) returns String
+	return match ladder.watch 'watch'
+		some(words) gives "; growth {words}"
+		none gives ""
+	end 'watch'
+end 'watchedWords'
 
 function millisCell(d sys.Nanos) returns String
 	if d == 0 then return absentCell.clone()
@@ -179,17 +243,22 @@ function figure(cell String) returns FullRangeFloat
 	return n as FullRangeFloat
 end 'figure'
 
+// cellsOf are the trimmed cells of a line that is a row of a table, no cells for any other line.
+function cellsOf(line String) returns StringArray
+	var cells = StringArray.create(0)
+	let afterSeparator = try line.trim().cutPrefix(cellSeparator) otherwise return cells
+	let inner = (try afterSeparator.cutSuffix(cellSeparator) otherwise afterSeparator).clone()
+	for cell in inner.split(cellSeparator) 'cells'
+		cells.push(cell.trim().clone())
+	end 'cells'
+	return cells
+end 'cellsOf'
+
 // parseRow reads a line of the table. A row that was written before the Host column has no such cell, and a row of an earlier Host
 // column has a target alone: both are the coordinator's (readHostCell); the first rows have no cell after the C2's either. It is
 // none for a line that is no row.
 export function parseRow(line String) returns Option with Row
-	let trimmed = line.trim()
-	let afterSeparator = try trimmed.cutPrefix(cellSeparator) otherwise return Option.none
-	let inner = (try afterSeparator.cutSuffix(cellSeparator) otherwise afterSeparator).clone()
-	var cells = StringArray.create(0)
-	for cell in inner.split(cellSeparator) 'cells'
-		cells.push(cell.trim().clone())
-	end 'cells'
+	let cells = cellsOf(line)
 	if cells.count() <= cellC2 then return Option.none
 	var hostText = ""
 	if cells.count() > cellHost then hostText = cells.get(cellHost).clone()
@@ -203,27 +272,39 @@ export function parseRow(line String) returns Option with Row
 	return Option.some(row)
 end 'parseRow'
 
+// parseGrowthRow reads a line of the growth table, whose rows the union and the replacement of a commit's row go by: the figures of the
+// Row that the table of builds has are 0 in it. It is none for a line that is no row.
+function parseGrowthRow(line String) returns Option with Row
+	let cells = cellsOf(line)
+	if cells.count() <= growthCellHost then return Option.none
+	let row = Row.make(line.clone(), date: cells.get(growthCellDate).clone(), commit: cells.get(growthCellCommit).clone(), host: cells.get(growthCellHost).clone(), lines: 0, c2: 0.0, cached: 0.0, perturbed: false)
+	if row.date == "" or row.commit == "" then return Option.none
+	return Option.some(row)
+end 'parseGrowthRow'
+
 // Table is the lines of a file with the place of its table's rows: lines from first up to stop.
 type Table
+	var kind as Kind
 	var lines as StringArray
 	var first as Count
 	var stop as Count
 
-	// find finds the rows of the table in the text's lines.
-	static function find(text String) returns Table throws sys.Failure
+	// find finds the rows of the kind's table in the text's lines.
+	static function find(text String, kind Kind) returns Table throws sys.Failure
 		let lines = rows.split(text)
+		let header = kind.header()
 		var at = 0 as Count
 		while at < lines.count() and lines.get(at) != header 'header'
 			at = at + 1
 		end 'header'
-		if at == lines.count() then throw sys.fail("no table of self compile times (a line {header})")
+		if at == lines.count() then throw sys.fail("no table of {kind.words()} (a line {header})")
 		let first = at + 2
-		if first > lines.count() then throw sys.fail("the table of self compile times has no separator row below its header")
+		if first > lines.count() then throw sys.fail("the table of {kind.words()} has no separator row below its header")
 		var stop = first
 		while stop < lines.count() and lines.get(stop).startsWith(cellSeparator) 'rows'
 			stop = stop + 1
 		end 'rows'
-		return Table{lines: lines, first: first, stop: stop}
+		return Table{kind: kind, lines: lines, first: first, stop: stop}
 	end 'find'
 
 	// rows reads the lines of the table's rows.
@@ -231,25 +312,32 @@ type Table
 		var out = Rows.create(0)
 		for i in first upto stop 'rows'
 			let line = try lines.get(i) otherwise panic("selftime: a row past the lines")
-			match consumes parseRow(line) 'row'
+			match consumes kind.parse(line) 'row'
 				some(row) then out.push(row)
-				none then throw sys.fail("the row \"{line}\" of the table of self compile times cannot be read")
+				none then throw sys.fail("the row \"{line}\" of the table of {kind.words()} cannot be read")
 			end 'row'
 		end 'rows'
 		return out
 	end 'parsed'
 end 'Table'
 
-// readRows are the rows of the table in a file's text, in the order the file has them.
+// readRows are the rows of the table of builds in a file's text, in the order the file has them.
 export function readRows(text String) returns Rows throws sys.Failure
-	return try (try Table.find(text)).parsed()
+	return try (try Table.find(text, kind: Kind.builds)).parsed()
 end 'readRows'
 
-// withRows is the text with the rows of its table put in the order of the commits' dates, the order they are in when the dates are
+// checkTables fails when the text cannot take the rows of both tables: one is missing, or has a row that is not read.
+export function checkTables(text String) throws sys.Failure
+	for kind in Kind.allCases 'kinds'
+		_ = try (try Table.find(text, kind: kind)).parsed()
+	end 'kinds'
+end 'checkTables'
+
+// withRows is the text with the rows of its kind's table put in the order of the commits' dates, the order they are in when the dates are
 // equal, each commit measured on a host once, by the row that comes first: the text's lines but for the rows are as they are.
 // replacing is the one row that is to take the place of an earlier row of its commit and machine.
-function withRows(text String, replacing Option with Row) returns String throws sys.Failure
-	let table = try Table.find(text)
+function withRows(text String, kind Kind, replacing Option with Row) returns String throws sys.Failure
+	let table = try Table.find(text, kind: kind)
 	let read = try table.parsed()
 	var kept = Rows.create(0)
 	var replacement = Rows.create(0)
@@ -290,18 +378,31 @@ function withRows(text String, replacing Option with Row) returns String throws 
 	return rows.joined(merged)
 end 'withRows'
 
-// insertRow is the text with the record's row in its table, replacing the row of the same commit and machine that is there.
+// insertRow is the text with the record's rows in their tables, each replacing the row of the same commit and machine that is there: its
+// row of the builds, and its ladder's where the record has one.
 export function insertRow(text String, record Record) returns String throws sys.Failure
-	let line = record.row()
-	match consumes parseRow(line) 'row'
-		some(row) then return try withRows(text, replacing: Option.some(row))
-		none then throw sys.fail("the row \"{line}\" cannot be read back")
-	end 'row'
+	let withBuilds = try withLine(text, kind: Kind.builds, line: record.row())
+	match record.growth 'growth'
+		measured(_, row) then return try withLine(withBuilds, kind: Kind.growth, line: row)
+		unmeasured then return withBuilds
+		failed then return withBuilds
+	end 'growth'
 end 'insertRow'
 
-// union merges the two sides of the file that both changed from base: the rows that either side added and none that a side deleted
-// (rows.union), in the order of the dates of the commits, one for each commit and machine. A row of main's comes before a landing's
-// of the same date.
+function withLine(text String, kind Kind, line String) returns String throws sys.Failure
+	match consumes kind.parse(line) 'row'
+		some(row) then return try withRows(text, kind: kind, replacing: Option.some(row))
+		none then throw sys.fail("the row \"{line}\" cannot be read back")
+	end 'row'
+end 'withLine'
+
+// union merges the two sides of the file that both changed from base: the rows that either side added to either table and none that a
+// side deleted (rows.union), each table in the order of the dates of the commits, one row for each commit and machine. A row of main's
+// comes before a landing's of the same date.
 export function union(base String, ours String, theirs String) returns String throws sys.Failure
-	return try withRows(rows.union(base, ours: ours, theirs: theirs), replacing: Option.none)
+	var merged = rows.union(base, ours: ours, theirs: theirs)
+	for kind in Kind.allCases 'kinds'
+		merged = try withRows(merged, kind: kind, replacing: Option.none)
+	end 'kinds'
+	return merged
 end 'union'
