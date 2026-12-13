@@ -4272,6 +4272,13 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   the corpus fails, and the spec run leaves as it is. A trap is not a violation (an index that a check rejects is a trap; one that no
   check guards is a violation, above). A violation, a trap and a timeout end the run through a
   `Halt` that every function of the run throws.
+- **What a program sees.** A program sees the machine the interpreter models, never the state of the interpreter's own process.
+  Its command line (`CommandLine.args()`, `commandLineArg`) is its own: the path of the program as the interpreter was given it
+  (the source `interp` runs, the case the corpus, `spec-test` or `test` runs, the program `fuzz` generated), the source its native
+  run is built from, and nothing after it, since no runner passes an interpreted program arguments (`programArgv`,
+  `maxon-bin/interp/program.maxon`). What it reads from outside itself is data: a file's contents, and the times `File.info` gives,
+  which are the host file system's. Those are not on the interpreter's clock, so a modified time compared with
+  `WallClock.nowUnixSeconds()` compares the host's calendar with the model's, which starts at a fixed second.
 - **What it does not run.** An operation the interpreter has no model of stops the run with a message that names it and says to
   mark the program `// native-only`, and never gives a result: `Directory.delete`, `Subprocess.runWithInput`, the process's
   environment entries, a change of the process's priority, the debug port, the sampler's and the process trace's rows of the raw surface (`maxon-bin/interp/pages.maxon`, which runs a page reservation and the words read and written in it), the subprocess rows of the raw surface, and **file
