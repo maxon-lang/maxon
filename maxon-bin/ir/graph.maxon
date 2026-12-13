@@ -4,6 +4,11 @@
 // noLoop is the loop of a node that no loop holds, and the parent of an outermost loop.
 export let noLoop = -1 as Index
 
+// iteratedDominatorNodes is the most reached nodes whose dominators findDominators iterates for: up to about this size the
+// iteration takes fewer instructions than Lengauer and Tarjan's algorithm, and its quadratic shape, a join below a long chain,
+// stays a few thousand steps.
+let iteratedDominatorNodes = 64 as Count
+
 // Graph is a graph built from a list of edges: its edges by source (succ) and by target (pred), each node's in the order
 // the edges were added; order, the nodes that the entry reaches in reverse postorder, rpo the number of each in it and
 // reached whether the entry reaches it; idom, the immediate dominator of each reached node (the entry's is itself); and
@@ -152,20 +157,80 @@ export type Graph
 		end 'number'
 	end 'reversePostorder'
 
-	// findDominators finds the immediate dominator of each reached node by Lengauer and Tarjan's algorithm with path
-	// compression, over the preorder of the walk that numbered the nodes: O(edges log nodes) whatever the graph's shape. An
-	// iteration that meets predecessors by walking up the dominators found so far is quadratic where a join of many
-	// predecessors sits below a long chain, as the handler of a `try` around thousands of branches does.
+	// findDominators finds the immediate dominator of each reached node, and leaves dom, the same by preorder number, for
+	// numberDominatorTree. Lengauer and Tarjan's algorithm is O(edges log nodes) whatever the graph's shape, but its setup
+	// costs more than the iteration's whole run on the small graphs most functions have; the iteration is quadratic only
+	// where a join of many predecessors sits below a long chain, as the handler of a `try` around thousands of branches.
 	function findDominators(mutates self, nodes Count)
 		resetCounts(idom, n: nodes)
+		dominatorWork = 0
 		let n = vertex.count()
+		if n <= iteratedDominatorNodes 'small'
+			self.iterateDominators(n)
+			dom.clear()
+			for x in 0 upto n 'byPreorder'
+				dom.push(self.preAt(self.idomAt(self.vertexAt(x))))
+			end 'byPreorder'
+		end 'small' else 'large'
+			self.lengauerTarjan(n)
+		end 'large'
+		self.numberDominatorTree(nodes)
+	end 'findDominators'
+
+	// iterateDominators is Cooper, Harvey and Kennedy's iteration over the reverse postorder, which meets a node's
+	// predecessors by walking up the dominators found so far. Each node starts from its parent in the walk, which comes before
+	// it; where the walk took no edge back, every predecessor does, so one pass is the answer.
+	function iterateDominators(mutates self, n Count)
+		let acyclic = retreatFrom.count() == 0
+		var first = true
+		var changed = true
+		while changed 'passes'
+			changed = false
+			for i in 1 upto n 'each'
+				let s = self.orderAt(i)
+				var best = self.vertexAt(table.itemAt(parent, at: self.preAt(s)))
+				for e in pred.rowStart(s) upto pred.rowEnd(s) 'preds'
+					dominatorWork = table.successor(dominatorWork)
+					let q = pred.entryAt(e)
+					if not self.reachedAt(q) or (first and self.rpoAt(q) >= i) then continue 'preds'
+					best = self.meet(q, other: best)
+				end 'preds'
+				if first or self.idomAt(s) != best 'moved'
+					try idom.set(s, value: best) otherwise panic("idom: index out of range")
+					changed = true
+				end 'moved'
+			end 'each'
+			if acyclic then break 'passes'
+			first = false
+		end 'passes'
+	end 'iterateDominators'
+
+	// meet is the nearest common node of a and other on the dominators iterateDominators has found so far.
+	function meet(mutates self, a Count, other Count) returns Count
+		var x = a
+		var y = other
+		while x != y 'climb'
+			while self.rpoAt(x) > self.rpoAt(y) 'upX'
+				dominatorWork = table.successor(dominatorWork)
+				x = self.idomAt(x)
+			end 'upX'
+			while self.rpoAt(y) > self.rpoAt(x) 'upY'
+				dominatorWork = table.successor(dominatorWork)
+				y = self.idomAt(y)
+			end 'upY'
+		end 'climb'
+		return x
+	end 'meet'
+
+	// lengauerTarjan is Lengauer and Tarjan's algorithm with path compression, over the preorder of the walk that numbered
+	// the nodes.
+	function lengauerTarjan(mutates self, n Count)
 		semi.clear()
 		label.clear()
 		ancestor.clear()
 		dom.clear()
 		bucketHead.clear()
 		bucketNext.clear()
-		dominatorWork = 0
 		for w in 0 upto n 'start'
 			semi.push(w)
 			label.push(w)
@@ -203,8 +268,7 @@ export type Graph
 			if table.itemAt(dom, at: x) != table.itemAt(semi, at: x) then try dom.set(x, value: table.itemAt(dom, at: table.itemAt(dom, at: x))) otherwise panic("dom: index out of range")
 			try idom.set(self.vertexAt(x), value: self.vertexAt(table.itemAt(dom, at: x))) otherwise panic("idom: index out of range")
 		end 'resolve'
-		self.numberDominatorTree(nodes)
-	end 'findDominators'
+	end 'lengauerTarjan'
 
 	// numberDominatorTree numbers the dominator tree that findDominators left in dom, each node before its children. A node's
 	// immediate dominator comes before it in the walk's preorder, so one pass up that order sizes each subtree and one pass
