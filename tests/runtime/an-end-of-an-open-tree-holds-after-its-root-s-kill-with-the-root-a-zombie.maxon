@@ -1,0 +1,91 @@
+// The end of an open process's tree on macOS waits after the root's kill until the root is a zombie, not only until the kqueue has
+// reported its exit: the exit's event, and the kqueue's refusal to watch a process that has begun to exit, both come before the
+// zombie, and only the zombie holds the root's group for the end's next round (adoptRound) and for a process that enters the group.
+// The root is a sleeper that this program starts into a group of its own and never waits for. The test holds the end after its kills
+// and its wait for them (testHoldEndKilled) and reads the root's state there. The end runs on a green thread of its own while main
+// answers the holds.
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+//> the root was a zombie at each hold after its kill: true
+//> the end of the open tree: 0
+
+let sleeperPath = "/bin/sleep"
+
+let sleeperSeconds = 60 as Count
+
+let ownGroup = 0 as Count
+
+let holdLookNanos = 200000 as Count
+
+// The record that the end's green thread shares with main: the word of the open root, what the end answered, and whether it has
+// returned.
+let endOpenOffset = 0 as Count
+
+let endAnswerOffset = 8 as Count
+
+let endDoneOffset = 16 as Count
+
+let endRecordBytes = 24 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let root = sleeperSpawn()
+	if failed(root) then panic("the root did not start")
+	let open = osProcessOpen(root, start: 0, check: 0)
+	if failed(open) then panic("the root {root} did not open")
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: testHoldEndKilled)
+	let record = alloc(endRecordBytes)
+	__Raw.storeWord(record, offset: endOpenOffset, value: open)
+	__Raw.storeWord(record, offset: endDoneOffset, value: unset)
+	let ender = greenSpawn(__Raw.codeAddress("endRunner"))
+	greenSetArgument(ender, index: 0, value: record)
+	greenReady(ender)
+	var holds = 0 as Count
+	var zombie = true
+	while __Raw.loadAcquire(record, offset: endDoneOffset) == unset 'holds'
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
+			greenSleep(holdLookNanos)
+			continue 'holds'
+		end 'running'
+		holds = __Raw.wrappingAdd(holds, right: 1)
+		zombie = zombie and stateOf(root) == stateZombie
+		_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: __Raw.wrappingSub(0, right: testEndHeld))
+	end 'holds'
+	_ = greenAwait(ender)
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: 0)
+	osProcessClose(open)
+	reaped(root)
+	print("the root was a zombie at each hold after its kill: {zombie and holds > 0}\n")
+	print("the end of the open tree: {__Raw.loadWord(record, offset: endAnswerOffset)}\n")
+	free(record)
+	return 0
+end 'main'
+
+// endRunner ends the tree of the open root on its own green thread and says in the record what the end answered.
+function endRunner(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	__Raw.storeWord(record, offset: endAnswerOffset, value: osProcessEndTree(__Raw.loadWord(record, offset: endOpenOffset)))
+	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
+	return 0
+end 'endRunner'
+
+// sleeperSpawn starts a sleeper into a group of its own, which nothing but this program waits for, and gives its id or -errno.
+function sleeperSpawn() returns Count
+	var at = 0 as Count
+	let words = 3 as Count
+	let vector = imageBlock(words, textBytes: __Raw.wrappingAdd(__Raw.stringLength(sleeperPath), right: 24), image: sleeperPath, atAddress: __Raw.addressOf(at))
+	__Raw.storeWord(vector, offset: wordsBytes(1), value: at)
+	_ = storedDecimal(at, value: sleeperSeconds)
+	__Raw.storeWord(vector, offset: wordsBytes(2), value: 0)
+	let input = openNullDevice()
+	if failed(input) then panic("the null device did not open")
+	let pid = groupSpawn(vector, input: input, group: ownGroup)
+	closeFd(input)
+	freeUncounted(vector)
+	return pid
+end 'sleeperSpawn'
+
+// reaped waits for a child of this program that has ended or is ending.
+function reaped(pid Count)
+	var status = 0 as Count
+	_ = waitChild(pid, status: __Raw.addressOf(status), options: 0)
+end 'reaped'

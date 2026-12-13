@@ -1638,7 +1638,7 @@ end 'foundReport'
 			let killing = not rootKilled
 			if killing then killRoot(root, leads: leads)
 			if not foundAwaited(list, from: ended, deadline: deadline, greenThread: greenThread, unendedAddress: unendedAddress) then complete = false
-			if killing and not rootEnded(root, deadline: deadline) then complete = false
+			if killing and not rootEnded(root, deadline: deadline, greenThread: greenThread) then complete = false
 			endHold(greenThread, hold: testHoldEndKilled)
 			rootKilled = true
 			ended = foundCount(list)
@@ -1954,11 +1954,15 @@ end 'foundReport'
 	end 'killRoot'
 
 	// rootEnded waits, parked on the event queue, until the process of a record has ended, at most until the deadline, and says whether
-	// it has: the identity of the record, which a process that has taken its id is not.
-	function rootEnded(record Count, deadline Count) returns bool
+	// it has: the identity of the record, which a process that has taken its id is not. Ended is what hostEnded says, as for every
+	// member (memberEnded): a wait's answer (waitForEnd) is the start of the exit on macOS, which its kqueue reports, and refuses to
+	// watch, before the root is a zombie, and only the zombie holds the group the root leads for the end's next round (adoptRound).
+	// There is no Go counterpart: Go waits only for its own children, and no process group of Go's is held by a zombie.
+	function rootEnded(record Count, deadline Count, greenThread bool) returns bool
 		if hostEnded(record) then return true
 		if monotonicNanos() > deadline then return false
-		return waitForEnd(record, deadline: eventDeadline(__Raw.wrappingSub(deadline, right: monotonicNanos()))) == processWaitEnded
+		if waitForEnd(record, deadline: eventDeadline(__Raw.wrappingSub(deadline, right: monotonicNanos()))) != processWaitEnded then return false
+		return memberEnded(record, deadline: deadline, greenThread: greenThread)
 	end 'rootEnded'
 
 	// hostEndOpenTree ends the open process of a record and what descends from it by parent, as the end of a child's tree does, and
