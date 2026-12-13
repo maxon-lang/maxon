@@ -1,81 +1,81 @@
 ---
 title: Names and Values
-description: How the parser builds SSA directly, how values are numbered, how symbols are named, and how compiler data is laid out.
+description: AST lowering, Cytron SSA construction, dense register numbering, union layouts and link names.
 sidebar:
-  order: 3
+  order: 2
 ---
 
-## Names, SSA and phis
+## From AST to SSA
 
-The parser has no AST and there is no `mem2reg`: it emits Maxon IR already in SSA
-(`maxon-bin/Compiler/Parser*.maxon`). A `let` or `var` binds its name, in the parser's `Scope`, straight to the
-value its initializer produced (`Scope.declareValueBinding`). There are no `varDecl`, `varLoad` or `varStore`
-ops, so `let x = 42` emits no op at all, and an IR pass cannot see a binding. Facts about bindings that a
-later check needs, such as the borrow checker's, must therefore be recorded by the parser.
+`maxon-bin/syntax/parser.maxon` parses each source file into an AST (`maxon-bin/ast/nodes_gen.maxon`). Type
+checking, range proofs, and ownership and borrowing checks (`maxon-bin/check/ownership*.maxon`,
+`borrows.maxon`) run on the AST before IR lowering.
 
-A loop header's phis (block arguments) are minted before the loop body is parsed. The parser first finds the
-bindings the loop's tokens assign (`assignedBindingsIn`, which reads an index of the file's writes), mints one
-phi for each, and records each binding's value from before the loop so the entry edge can pass it.
+1. **Lowering (`maxon-bin/ir/lower.maxon`, `lower_expr.maxon`).** Lowers each function into function-local
+   IR (`IrFunction` in `maxon-bin/ir/function.maxon`), using explicit frame slots (`newSlot`, slot loads,
+   stores, moves and `dropslot`) for mutable locals and block-scoped values.
+2. **SSA construction (`maxon-bin/opt/ssa.maxon`).** Runs Cytron's `mem2reg` algorithm: computes dominance
+   frontiers, places pruned block parameters (`Ssa.place`), and renames non-address-taken slots to virtual
+   registers along the dominator tree.
+3. **Cleanup and folding (`maxon-bin/opt/fold.maxon`).** Runs one worklist pass (`Fold`) that folds constants,
+   propagates copies, folds branches and switches on constants, decides guards and checks with constant
+   operands, applies `generic.rules` (and `pressure.rules` past source form), drops drops of known 0, and
+   removes unreachable blocks, trivial or dead block parameters, and dead instructions.
 
-That lookup over-approximates: an inner `var` shadowing an outer name looks like an assignment to it. A surplus
-phi is safe and a missing one would be a miscompile, so the parser errs towards surplus, and two Std passes
-remove it:
+Hot loops whose live working set still exceeds the target's register pool are refused with `E5001`
+(`maxon-bin/backend/pressure.maxon`, `spill.maxon`). When an optimization lengthens a value enough to push a
+loop over the pool, `selectOrRefuse` (`maxon-bin/backend/isel.maxon`) re-tests the unoptimized IR so the
+overflow spills instead of issuing a false `E5001`.
 
-- `PruneDeadBlockArgs` deletes phis nothing reads, as a least fixpoint, since a dead phi keeps itself alive
-  through the back edge;
-- `ElimTrivialBlockArgs` deletes a phi whose incoming values, ignoring itself, are all one value `v`, and
-  rewrites its uses to `v`.
+## Dense register numbering and IR representation
 
-Both matter beyond tidiness: a surplus phi counts as a live value across the loop, and can make the register
-allocator report a false E5001 ([Register Allocation](register-allocation.md#the-contract)).
+Each function mints dense virtual registers `ir.Reg` via `IrFunction.newReg` (`maxon-bin/ir/function.maxon`),
+with each register's `IrKind` (`kindScalar`, `kindManaged`, `kindString`, `kindVector`, `kindVector256`) stored
+in `IrFunction.regs`. Block parameters live in `IrFunction.blockParams`.
 
-## Value numbering
+Instructions (`ir.Instr`) and terminators (`ir.Term`) are flat fixed-field `type` records generated into
+`maxon-bin/ir/ir_gen.maxon` from `maxon-bin/ir/ops.tsv`, discriminated by `Opcode` and `TermKind` enums.
 
-Value numbering is born in the parser. Each op's result gets a dense, function-local `ValueId` from the
-parser's counter, which starts at the function's parameter count: parameters occupy `0..paramCount-1`. The
-same ids pass through `LowerMaxonToStd` unchanged, and a value a later tier synthesizes continues from the
-highest id minted (`ValueMinter`, `nextValueId`).
+Per-register and per-block optimizer and backend facts (`Fold`, `Ssa`, `Licm`, `Liveness`, `Spiller`,
+`Colourer`) are stored in dense `Array`s indexed by `Reg` or `BlockID` and compressed sparse graphs (`ir.Csr`). `Cse` (`maxon-bin/opt/cse.maxon`)
+uses a function-stamped open-addressed FNV table for expression lookup, and `ir.CallUses`
+(`maxon-bin/ir/uses.maxon`) uses `table.IntMap`.
 
-Because a `ValueId` is a dense index, every per-value column is an array sized by the highest id, and an id
-minted and then abandoned still costs every such column a slot. `blockArgIdBound` sizes the columns that only
-phis need.
+## Value and union layouts
 
-## Data representation
+`maxon-bin/ast/holding.maxon` (`unionForm`) selects how each union is represented:
 
-**No `Set`, no `Map`, and no hashing on a hot path.** A `ValueId`, a block index or an op index is already a
-dense index, so a hash table keyed by one spends a hash and a probe on what is an array subscript, and every
-probe into a table that doubles with the program is a cache miss. Per-value facts live in dense columns
-instead: `StdValueUseSet`, `ConstValueMap` in constant folding, the load witnesses in loop-invariant code
-motion, the available expressions in CSE (dense columns and a chain, bucketed by a key over both operands),
-and the register allocator's bitsets.
-
-**Unions are flat.** A union with any payload-carrying case is a heap box: an 8-byte tag and one 8-byte slot
-per field of its widest case. Every case of such a union is boxed, payload-free ones included, so returning
-a payload-free case still allocates. A union whose cases carry no payload is a bare tag. A union of at most
-seven payload cases and 32767 cases in all, each with no payload or one heap record, and no `implements`,
-is one tagged word and allocates nothing beyond the payload ([Unboxed unions](../MEMORY_MANAGEMENT.md#unboxed-unions)). A nested union costs
-one more box per level, so the compiler's own IR unions, such as `StdOp`, are one flat union rather than a
-union of categories.
-
-## Symbols built by joining names
-
-A symbol built by joining two names joins them with a character no name can hold, so the join is injective.
-An identifier is `[A-Za-z_][A-Za-z0-9_]*` (`Lexer.maxon`), and the `__` prefix is reserved: a declaration
-that starts with it is refused with E2051.
-
-| Join | Joins | Example |
+| Form | Condition | Representation |
 | --- | --- | --- |
-| `__` prefix | a compiler-internal symbol, kept out of the author's namespace | `__mm_alloc`, `__destruct_T` |
-| `.` | a type and a method, the spelling the author writes | `Type.method` |
-| `.` | a type and an interface, in a witness-table label | `__witness_<Type>.<Iface>` |
-| `~` | a top-level name two directories declare and its directory, rendered `dir.Name` in every diagnostic, backtrace and debug name | `alpha~Box`, `alpha~helper` |
-| `#` | a default's helper and its function and position | `__paramDefault#f#0` |
-| `$` | a lifted closure and its enclosing function, nesting | `<enclosing>$closure_<k>` |
-| `_` | a generic and its type arguments | `Box_Int` |
+| `unionCases` | Payload-free union | Bare integer tag |
+| `unionNull` | 2-case union: one payload-free case, one managed pointer payload | Single word (0 for the empty case) |
+| `unionNiche` | 2-case union: one payload-free case, one scalar payload with an immediate-reachable niche (ranged int, enum, or `bool`) | Single word using the niche value |
+| `unionString` | 2-case union: one payload-free case, one `String`, `Character`, or `cstring` payload | Two-word `String` using the string niche |
+| `unionBoxed` | Message unions, unions with >2 cases carrying a payload, two payload cases, multi-field payload cases, or a payload with no niche | Heap box holding the case index and payload |
 
-Two joins use `_`, which an identifier can hold, and each is injective for its own reason:
+Flat records without destructors are held in place (`heldInPlace`) up to nesting depth 16
+(`maxon-bin/ast/holding.maxon`).
 
-- a primitive's static method, `__<primitive>_<method>`, draws its left side from the closed set of
-  primitive names, none of which contains `_`, and must match the spelling `stdlib/Builtins.maxon` declares;
-- a generic instance name, such as `Box_Int`, is moved behind the reserved `__` prefix whenever a
-  declaration already claims the bare name, so it can never collide with one.
+## Identifiers and link names
+
+Identifiers are ASCII `[A-Za-z_][A-Za-z0-9_]*` (`maxon-bin/syntax/lexer.maxon`, `ast/tree.maxon`). Names
+starting with `__` are reserved for library and compiler-internal declarations (`__Raw`, `__Builtins`,
+`__Managed*`) and refused outside the library tier with `E2051` (`maxon-bin/check/raw.maxon`,
+`maxon-bin/diag/codes.tsv`).
+
+Link names (`maxon-bin/ast/project.maxon`, `ast/tables.maxon`, `backend/routines.maxon`) use characters that
+cannot appear in user identifiers:
+
+| Separator / form | Meaning | Example |
+| --- | --- | --- |
+| `::` (`linkSeparator`) | Module path and top-level declaration | `geometry::area`, `stdlib::Count` |
+| `.` | Type and method | `export::Counter.inc` |
+| `with` | Generic type instantiation | `(export::Box with stdlib::Count).make` |
+| `[...]` | Generic function instantiation | `export::swap[stdlib::Count, export::Counter]` |
+| `$fn` / `$when` | Lifted closure / `when` behaviour body | `closureSuffix`, `behaviourSuffix` |
+| `rt.*` | Runtime entry symbol (`maxon-bin/ir/runtime_entries.tsv`) | `rt.alloc`, `rt.hash.draw` |
+| `drop <T>` / `copy <T>` | Generated type drop and copy routines (`maxon-bin/backend/routines.maxon`) | `drop export::Node` |
+
+Default parameter expressions are lowered inline at each call site (`lowerDefault` in
+`maxon-bin/ir/lower_expr.maxon`) rather than lifted into helper functions, and witness tables are emitted as
+indexed `WitnessTable` datums (`maxon-bin/ir/interfaces.maxon`).

@@ -7,18 +7,18 @@ sidebar:
 
 A program built with `--debugstream` writes events into a shared-memory ring that `maxon monitor` reads while
 the program runs. What the flags and the command do for a user is under
-[Debugging and Profiling](../CLI_REFERENCE.md#debugging-and-profiling).
+[Commands](../CLI_REFERENCE.md#commands).
 
 ## The wire format
 
 The format is frozen: the producer and the consumer are compiled separately and must agree byte for byte.
-Its one definition is the constant registry in `maxon-bin/Compiler/Runtime/DebugStreamRuntime.maxon`, which
-the producer is built from and the decoder (`maxon-bin/Debug/DebugStreamDecoder.maxon`) imports rather than
-restating a number. The registry declares codes this producer never emits, because the decoder needs them
-all. The schema version is 2.
+The producer's constants live in `runtime/debugstream.maxon`, the consumer's decoder and constants live in
+`maxon-bin/debugger/stream.maxon`, and compile-time lowering lives in `maxon-bin/ir/debugstream.maxon`.
+The schema version is 2.
 
 **Segment.** A 128-byte header, a 2 MiB ring and a 64 KiB reserve that nothing writes, kept so both sides map
-the same length. An entry at absolute cursor position `c` lives at `base + 128 + (c & (ringSize - 1))`.
+the same length (2,162,816 bytes total). An entry at absolute cursor position `c` lives at
+`base + 128 + (c & (ringSize - 1))`.
 
 | Offset | Header field |
 | --- | --- |
@@ -29,7 +29,7 @@ the same length. An entry at absolute cursor position `c` lives at `base + 128 +
 | 32 | read cursor |
 | 40 | flags: bit 0 is "producer alive" |
 | 48 (`0x30`) | producer claim: 0 until the one process that writes this ring sets it to 1 |
-| 56 | start timestamp, in the tick-count milliseconds the producer's clock uses |
+| 56 | start timestamp, in monotonic milliseconds (`monotonicNanos() / 1_000_000`) |
 | 64, 72 | total and dropped events |
 | 96 | peak ring use |
 | 104 | schema version the producer announces |
@@ -38,66 +38,75 @@ the same length. An entry at absolute cursor position `c` lives at `base + 128 +
 16–31 the entry's total size in bytes, 8-aligned, and 32–63 milliseconds since the start timestamp. An entry
 never straddles the ring's end; the producer fills the tail with a padding entry (type 255), born committed.
 
-| Family | Codes | Payload after the header |
-| --- | --- | --- |
-| Memory manager | 1–9 (alloc, free, incref, decref, …) | allocation id; then tag index (16 bits), scope length (16) and value (32) |
-| Scheduler | `0x20`–`0x2C` (spawn, await, yield, resume, I/O) | trace id |
-| Log | `0x60`–`0x63` (phase begin and end, event, text) | green thread and processor id; category, level, a 16-bit name and a 32-bit unit; then two arguments or UTF-8 text |
+The ring carries the log family (`0x60`–`0x63`). Every entry carries the green thread id at offset 8, the
+processor id at offset 16, and a packed 64-bit fields word at offset 24:
 
-Every 16-bit name or tag field bounds the tables below to 65,535 entries.
+| Code | Event | Size | Fields word and payload |
+| --- | --- | --- | --- |
+| `0x60` | phase begin | 32 bytes | 16-bit `nameId` (bits 0–15) and 32-bit `unitId` (bits 32–63) |
+| `0x61` | phase end | 32 bytes | 16-bit `nameId` (bits 0–15) and 32-bit `unitId` (bits 32–63) |
+| `0x62` | event | 48 bytes | `category` (0–7), `level` (8–15), `nameId` (16–31), `unitId` (32–63); `arg0` at offset 32 and `arg1` at offset 40 |
+| `0x63` | text | 32 + 8-aligned text bytes (max 65,496 bytes) | `category` (0–7), `level` (8–15), 16-bit byte length (16–31), `unitId` (32–63); UTF-8 text at offset 32 |
+
+The 16-bit `nameId` field bounds the name table below to 65,535 entries.
 
 ## Names
 
-Names travel in the executable, not the ring. `__DebugStream.nameId("…")` is interned at compile time and
-lowered to a constant; two tables are written into the executable's symbol data — `MXDS_TAGS` for allocation
-tags and `MXDS_STRS` for names, each a magic, a 16-bit count and length-prefixed strings. Index 0 means "no
-name". The monitor reads both tables from the program it launched (`InternedNameBlob.maxon`); the
-`--census-by-tag` and `--allocations-by-tag` reports read the same tag table from the compiler's own
-executable.
+Names travel in the executable, not the ring. `__DebugStream.nameId("…")` is interned at compile time by the
+checker (`c.nameIds.idOf` in `maxon-bin/check/debugstream.maxon`); `maxon-bin/ir/debugstream.maxon` lowers it
+to a constant and builds the `MXDS_STRS` table (`debugStreamNameBlob`: magic, NUL, 16-bit count and
+length-prefixed strings; index 0 means "no name"), which is written into the entry unit's data and kept alive
+by the entry stub (`keepDebugStreamNames` in `maxon-bin/backend/start.maxon`). The monitor reads this table
+from the executable it launched (`traceNamesOf` and `traceNamesIn` in `maxon-bin/debugger/stream.maxon`).
 
 ## The producer
 
-A build carries the producer only with `--debugstream` and only if the program uses the heap. It stays dark
-until `__ds_init` finds a segment named by `MAXON_DEBUGSTREAM`, checks the magic and version, wins the claim
-at offset 48 and only then arms `__ds_base`.
+A build carries the producer whenever `--debugstream` is passed (`p.debugStream` in
+`maxon-bin/ir/debugstream.maxon`). It stays dark until the first `__DebugStream` call runs `dsBase()` and
+`dsAttach()` (`runtime/debugstream.maxon`), synchronized through `schedDebugStreamOffset`. `dsAttach` adopts
+the shared-memory segment named by `MAXON_DEBUGSTREAM`, checks the magic, announces `dsSchemaVersion` at
+offset 104 before checking the monitor's version at offset 8, wins the claim compare-and-swap from 0 to 1 at
+offset 48, and sets bit 0 ("producer alive") at offset 40.
 
 A segment serves exactly one producer process for its life. The first process to compare-and-swap the claim
 from 0 to 1 writes the ring; any other process that finds the segment emits nothing. The claim is never
 released, so a process the program starts, which inherits `MAXON_DEBUGSTREAM`, stays dark whether the
 program is still running or has exited.
 
-- **Without the flag**, emit sites compile to nothing: no load, no call.
-- **With the flag but no monitor**, a memory-manager or scheduler site costs a load of `__ds_base`, a compare
-  and a branch before any call; a log site always makes one call and tests inside it, because lowering
-  cannot split a block.
+- **Without `--debugstream`**, emit sites compile to nothing: no load, no call (`lowerDebugStream` returns 0).
+- **With `--debugstream`**, each site calls its runtime entry (`debugStreamEnabled`, `debugStreamPhase`,
+  `debugStreamEvent`, `debugStreamText` in `runtime/debugstream.maxon`), which checks whether the ring is
+  dark (`dsBase() == dsDark`).
 
-`__ds_reserve` claims space under a lock, writes the header uncommitted and advances the write cursor; the
-emitter writes the payload; `__ds_commit` sets the committed bit. The producer never overwrites unread data:
-with no room it drops the event and counts it. Log entries carry the current green thread and processor id,
-0 and 0 outside the scheduler.
+`dsOpenEntry` and `dsReserve` claim space under the producer spinlock, write the header uncommitted and
+advance the write cursor; the emitter writes the identity and payload (`dsWriteIdentity`); `dsCommit` sets
+the committed bit. The producer never overwrites unread data: with no room `dsDropped` drops the event and
+counts it. Log entries carry the current green thread and processor id, 0 and 0 outside the scheduler.
 
 The write cursor and the commit bit are published with release stores, so the monitor sees a header before
 the cursor that reaches it and a payload before the bit that commits it. The producer reads the monitor's read
 cursor with an acquire load before it reuses the space behind it. The monitor reads and writes these words
-through `SharedSegment.readWord` (an acquire) and `writeWord` (a release). The lock orders producers against
-each other only. On x64 the ordered accesses are plain loads and stores.
+through `SharedSegment.readWord` (an acquire) and `writeWord` (a release). The spinlock orders producers
+against each other only.
 
 ## The monitor
 
-`maxon monitor` creates and seeds the segment — magic, version, ring size, start timestamp — before it
-spawns the program with `MAXON_DEBUGSTREAM` naming it (`mds.<tag>.<start>.<pid>.<serial>`, 31 bytes),
-because a program that attaches to a half-written header traces nothing. It seeds the producer claim
-unclaimed. It refuses a producer announcing another schema version. Only the program the monitor spawns
-reports into the ring; the processes that program starts report none.
+`maxon monitor` creates and seeds the segment — version, ring size, start timestamp, unclaimed claim, and
+magic written last so a half-written header is never seen — before it spawns the program with
+`MAXON_DEBUGSTREAM` naming it (`mds.<pid>.<serial>` via `traceSegmentName` in
+`maxon-bin/debugger/stream.maxon`). It refuses a producer announcing another schema version. Only the program
+the monitor spawns reports into the ring; the processes that program starts report none.
 
-Each drain reads the committed prefix of the ring, stops at the first uncommitted entry, copies it out in at
-most two pieces across the wrap, and publishes the read cursor. An uncommitted entry left by a producer that
-exited is stepped over and counted as abandoned. The summary reports events, drops, abandoned entries and
-peak ring use. A ring the wire format does not allow — an entry shorter than its header or reaching past the
-write cursor, a write cursor behind the read cursor, a log entry shorter than its fields, a negative count or a
-peak past the ring — is refused like another schema: the monitor stops draining, names what it found on
-standard error once the program has ended, and exits with 2 (`TraceFault`, `maxon-bin/driver/monitor.maxon`).
+Each drain (`drainTrace` in `maxon-bin/debugger/stream.maxon`) reads the committed prefix of the ring one
+entry at a time (8-byte header, then payload, relying on tail padding and the 64 KiB reserve so no entry
+straddles the wrap), stops at the first uncommitted entry, and publishes the read cursor. An uncommitted entry
+left by a producer that exited is stepped over and counted as abandoned. The summary reports events, drops,
+abandoned entries and peak ring use. A ring the wire format does not allow — an entry shorter than its header
+or reaching past the write cursor, a write cursor behind the read cursor, a log entry shorter than its fields,
+a negative count or a peak past the ring — is refused like another schema: the monitor stops draining, names
+what it found on standard error once the program has ended, and exits with 2 (`TraceFault` in
+`maxon-bin/debugger/stream.maxon`, mapped to exit code 2 by `maxon-bin/driver/monitor.maxon`).
 
-The interactive debugger ([Debugger](debugger.md)) has one link to this ring: the write cursor's offset,
-which it reads out of the stopped program at every stop so `maxon debug --trace` can show the events
-leading up to it.
+The interactive debugger ([Debugger](debugger.md)) uses the same ring for `maxon debug --trace`: it calls
+`openTrace`, passes `MAXON_DEBUGSTREAM` in the debuggee's environment, and drains the ring directly via
+`TraceRing.drain` into a 4,096-line buffer (`traceLinesKept`, default `trace` reply 20 lines).

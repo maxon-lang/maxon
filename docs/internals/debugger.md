@@ -7,7 +7,7 @@ sidebar:
 
 `maxon debug` debugs a native program from outside it: breakpoints, stepping, backtraces and locals, on x64 Windows,
 and it reads the debug info of an executable on every host. What it offers a user is under
-[Debugging and Profiling](../CLI_REFERENCE.md#debugging-and-profiling); this page is an outline of its parts.
+[Commands](../CLI_REFERENCE.md#commands); this page is an outline of its parts.
 
 ## The parts
 

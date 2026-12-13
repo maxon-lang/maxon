@@ -183,7 +183,7 @@ When writing a source:
 
 ## Shared pages
 
-No directory is shared at the moment: `docs/internals/` describes the previous compiler and is not on the site. The mechanism stays for the day one is. A shared directory is not synced: **each file in `docs/internals/` is the page itself**, read in
+No directory is shared on the site at the moment; `docs/internals/` stays in the repository only. The mechanism stays for the day one is. A shared directory is not synced: **each file in `docs/internals/` is the page itself**, read in
 place by the site. There is no copy to regenerate and nothing to drift. `src/shared-docs.ts` does the
 sharing, and `SHARED_DOCS` there lists each shared directory and the route it is served under:
 
