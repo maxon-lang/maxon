@@ -239,6 +239,18 @@ type LocalHarvest
 	var readSlot as project.CountList
 	var readAt as project.CountList
 	var readValue as project.CountList
+	// The same listed once per function, so that describing each value reads only its own: by slot, the instructions of its
+	// spills in the order of the code and its reads; by value, the reloads of it, the slots that hold only it and the copies
+	// of it, each in its list's order, and its brackets; and the slots that hold more than one value (mixedSlots).
+	var storesBySlot as ir.Csr
+	var readsBySlot as ir.Csr
+	var reloadsByRoot as ir.Csr
+	var slotsByValue as ir.Csr
+	var copiesByRoot as ir.Csr
+	var bracketsByValue as ir.Csr
+	var mixedSlots as project.CountList
+	var keys as project.CountList
+	var targets as project.CountList
 	// By block, stamped with mark: whether the walk of a slot passed it (stamp), whether the value being described is live
 	// into it (liveStamp), and where its last use there is (useStamp, lastUse); and the first of its pieces, which pieceNext
 	// chains (blockHead), with the blocks that have one.
@@ -284,16 +296,17 @@ type LocalHarvest
 	var nameLocals as project.CountList
 	var namePlaced as project.CountList
 	// By body of the function (ownBody, or s + 1 for its inline site s), the stretches of its code whose rows are in the body
-	// or in a site inside it, in the order of the code (bodyRanges): only there does a stop have a frame of the body, which
+	// or in a site inside it, in the order of the code (bodyStarts, bodyStops): only there does a stop have a frame of the body, which
 	// reads the locals it declares. lastRange is each body's last stretch so far.
 	var rangeKey as project.CountList
 	var rangeStart as project.CountList
 	var rangeStop as project.CountList
 	var lastRange as project.CountList
-	var bodyRanges as ir.Csr
+	var bodyStarts as ir.Csr
+	var bodyStops as ir.Csr
 
 	static function new() returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), readValue: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), liveStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingRecord: project.CountList.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyRanges: ir.Csr.new()}
+		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), readValue: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), liveStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingRecord: project.CountList.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyStarts: ir.Csr.new(), bodyStops: ir.Csr.new(), storesBySlot: ir.Csr.new(), readsBySlot: ir.Csr.new(), reloadsByRoot: ir.Csr.new(), slotsByValue: ir.Csr.new(), copiesByRoot: ir.Csr.new(), bracketsByValue: ir.Csr.new(), mixedSlots: project.CountList.create(0), keys: project.CountList.create(0), targets: project.CountList.create(0)}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled and c coloured and rewrote.
@@ -425,6 +438,8 @@ type LocalHarvest
 				end 'bracket'
 			end 'spill'
 		end 'spills'
+		// reachingValue reads the spills by slot.
+		self.indexSlots()
 		readValue.clear()
 		for r in 0 upto readAt.count() 'reads'
 			let slot = try readSlot.get(r) otherwise panic("readSlot: index out of range")
@@ -442,7 +457,41 @@ type LocalHarvest
 			end 'one'
 		end 'reloads'
 		self.findCopies(fn, c: c, vregs: vregs)
+		self.indexFamilies(vregs)
 	end 'findFamilies'
+
+	function indexSlots(mutates self)
+		let slots = nodesOver(storeSlot, atLeast: nodesOver(readSlot, atLeast: slotValue.count()))
+		storesBySlot.build(storeSlot, targets: storeAt, nodes: slots)
+		readsBySlot.buildIndexes(readSlot, nodes: slots)
+	end 'indexSlots'
+
+	function indexFamilies(mutates self, vregs Count)
+		keys.clear()
+		for i in 0 upto reloads.count() 'reloads'
+			keys.push(table.itemAt(rootOf, at: table.itemAt(reloads, at: i)))
+		end 'reloads'
+		reloadsByRoot.build(keys, targets: reloads, nodes: nodesOver(keys, atLeast: vregs))
+		keys.clear()
+		targets.clear()
+		mixedSlots.clear()
+		for slot in 0 upto slotValue.count() 'slots'
+			let held = table.itemAt(slotValue, at: slot)
+			if held == mixedSlot 'mixed'
+				mixedSlots.push(slot)
+			end 'mixed' else if held != noValue 'one'
+				keys.push(held)
+				targets.push(slot)
+			end 'one'
+		end 'slots'
+		slotsByValue.build(keys, targets: targets, nodes: nodesOver(keys, atLeast: vregs))
+		keys.clear()
+		for i in 0 upto copyFrom.count() 'copies'
+			keys.push(table.itemAt(rootOf, at: table.itemAt(copyFrom, at: i)))
+		end 'copies'
+		copiesByRoot.build(keys, targets: copyTo, nodes: nodesOver(keys, atLeast: vregs))
+		bracketsByValue.buildIndexes(bracketValue, nodes: nodesOver(bracketValue, atLeast: vregs))
+	end 'indexFamilies'
 
 	// reachingValue is the value that every spill to the slot that reaches the read at instruction at stores, or mixedSlot
 	// where they store more than one, or noValue where none reaches it: a slot that several values take turns in.
@@ -569,17 +618,26 @@ type LocalHarvest
 		while at < family.count() 'members'
 			let member = family.get(at)
 			self.addStretches(fn, s: s, c: c, m: member, key: key, binding: binding)
-			for i in 0 upto reloads.count() 'reloads'
-				let m = try reloads.get(i) otherwise panic("reloads: index out of range")
-				if (try rootOf.get(m) otherwise panic("rootOf: index out of range")) == member then self.addStretches(fn, s: s, c: c, m: m, key: key, binding: binding)
+			for e in reloadsByRoot.rowStart(member) upto reloadsByRoot.rowEnd(member) 'reloads'
+				self.addStretches(fn, s: s, c: c, m: reloadsByRoot.entryAt(e), key: key, binding: binding)
 			end 'reloads'
-			for slot in 0 upto slotValue.count() 'slots'
-				let held = try slotValue.get(slot) otherwise panic("slotValue: index out of range")
-				if held == member or held == mixedSlot then self.addSlotPieces(fn, s: s, c: c, slot: slot, m: member, key: key, binding: binding)
+			// The slots go in ascending order, its own and the mixed ones merged: where pieces tie, the one added first wins.
+			var own = slotsByValue.rowStart(member)
+			var mixed = 0 as Count
+			while own < slotsByValue.rowEnd(member) or mixed < mixedSlots.count() 'slots'
+				var slot as Count
+				if mixed == mixedSlots.count() or (own < slotsByValue.rowEnd(member) and slotsByValue.entryAt(own) < table.itemAt(mixedSlots, at: mixed)) 'own'
+					slot = slotsByValue.entryAt(own)
+					own = table.successor(own)
+				end 'own' else 'mixed'
+					slot = table.itemAt(mixedSlots, at: mixed)
+					mixed = table.successor(mixed)
+				end 'mixed'
+				self.addSlotPieces(fn, s: s, c: c, slot: slot, m: member, key: key, binding: binding)
 			end 'slots'
-			for i in 0 upto copyFrom.count() 'copies'
-				let target = try copyTo.get(i) otherwise panic("copyTo: index out of range")
-				if (try rootOf.get(copyFrom.get(i)) otherwise panic("rootOf: index out of range")) == member and not family.contains(target) then family.push(target)
+			for e in copiesByRoot.rowStart(member) upto copiesByRoot.rowEnd(member) 'copies'
+				let target = copiesByRoot.entryAt(e)
+				if not family.contains(target) then family.push(target)
 			end 'copies'
 			at = at + 1
 		end 'members'
@@ -653,12 +711,10 @@ type LocalHarvest
 
 	// lastStore is the last spill to the slot from instruction from up to before, or noValue.
 	function lastStore(slot Count, from Count, before Count) returns Count
-		var last = noValue
-		for i in 0 upto storeAt.count() 'stores'
-			let k = storeAt.get(i)
-			if (try storeSlot.get(i) otherwise panic("storeSlot: index out of range")) == slot and k >= from and k < before and (last == noValue or k > last) then last = k
-		end 'stores'
-		return last
+		let after = storesBySlot.firstAtLeast(slot, value: before)
+		if after == storesBySlot.rowStart(slot) then return noValue
+		let last = storesBySlot.entryAt(table.predecessor(after))
+		return last if last >= from else noValue
 	end 'lastStore'
 
 	// addSlotPieces adds where the spill slot holds the value m: from each reload or restore of m from it back to the spill
@@ -667,8 +723,9 @@ type LocalHarvest
 		let disp = spillFrameDisp(fn.arch, slot: try slot as SpillSlot otherwise panic("backend: a spill slot past 2 GiB"))
 		mark = table.successor(mark)
 		work.clear()
-		for r in 0 upto readAt.count() 'reads'
-			if (try readSlot.get(r) otherwise panic("readSlot: index out of range")) == slot and (try readValue.get(r) otherwise panic("readValue: index out of range")) == m 'read'
+		for e in readsBySlot.rowStart(slot) upto readsBySlot.rowEnd(slot) 'reads'
+			let r = readsBySlot.entryAt(e)
+			if (try readValue.get(r) otherwise panic("readValue: index out of range")) == m 'read'
 				let k = try readAt.get(r) otherwise panic("readAt: index out of range")
 				let b = s.graph.blockAtAt(k)
 				self.addSlotPiece(s, c: c, slot: slot, b: b, hi: table.successor(k), key: key, binding: binding, disp: disp)
@@ -760,8 +817,9 @@ type LocalHarvest
 	end 'addWindowPoints'
 
 	function addBracketPoints(mutates self, m Count, b Count)
-		for i in 0 upto bracketValue.count() 'brackets'
-			if bracketValue.get(i) == m and (try bracketBlock.get(i) otherwise panic("bracketBlock: index out of range")) == b 'here'
+		for e in bracketsByValue.rowStart(m) upto bracketsByValue.rowEnd(m) 'brackets'
+			let i = bracketsByValue.entryAt(e)
+			if (try bracketBlock.get(i) otherwise panic("bracketBlock: index out of range")) == b 'here'
 				insertSorted(points, value: try bracketFrom.get(i) otherwise panic("bracketFrom: index out of range"))
 				insertSorted(points, value: try bracketTo.get(i) otherwise panic("bracketTo: index out of range"))
 			end 'here'
@@ -792,8 +850,9 @@ type LocalHarvest
 	end 'inRegister'
 
 	function inBracket(m Count, b Count, k Count) returns bool
-		for i in 0 upto bracketValue.count() 'brackets'
-			if bracketValue.get(i) == m and (try bracketBlock.get(i) otherwise panic("bracketBlock: index out of range")) == b and (try bracketFrom.get(i) otherwise panic("bracketFrom: index out of range")) <= k and k < (try bracketTo.get(i) otherwise panic("bracketTo: index out of range")) 'inside'
+		for e in bracketsByValue.rowStart(m) upto bracketsByValue.rowEnd(m) 'brackets'
+			let i = bracketsByValue.entryAt(e)
+			if (try bracketBlock.get(i) otherwise panic("bracketBlock: index out of range")) == b and (try bracketFrom.get(i) otherwise panic("bracketFrom: index out of range")) <= k and k < (try bracketTo.get(i) otherwise panic("bracketTo: index out of range")) 'inside'
 				return true
 			end 'inside'
 		end 'brackets'
@@ -907,7 +966,8 @@ type LocalHarvest
 				at = ir.spanSite(u.lineOrigins, s: u.siteCallAt(table.predecessor(at)))
 			end 'up'
 		end 'rows'
-		bodyRanges.buildIndexes(rangeKey, nodes: bodies)
+		bodyStarts.build(rangeKey, targets: rangeStart, nodes: bodies)
+		bodyStops.build(rangeKey, targets: rangeStop, nodes: bodies)
 	end 'findBodies'
 
 	function addBodyRange(mutates self, body Count, start Count, stop Count)
@@ -930,21 +990,10 @@ type LocalHarvest
 			self.pend(i, start: start, stop: stop)
 			return
 		end 'own'
-		var lo = bodyRanges.rowStart(body)
-		var hi = bodyRanges.rowEnd(body)
-		while lo < hi 'search'
-			let mid = lo + (hi - lo) / 2
-			if table.itemAt(rangeStop, at: bodyRanges.entryAt(mid)) > start 'after'
-				hi = mid
-			end 'after' else 'before'
-				lo = table.successor(mid)
-			end 'before'
-		end 'search'
-		for e in lo upto bodyRanges.rowEnd(body) 'ranges'
-			let range = bodyRanges.entryAt(e)
-			let from = table.itemAt(rangeStart, at: range)
+		for e in bodyStops.firstAtLeast(body, value: table.successor(start)) upto bodyStops.rowEnd(body) 'ranges'
+			let from = bodyStarts.entryAt(e)
 			if from >= stop then return
-			let to = table.itemAt(rangeStop, at: range)
+			let to = bodyStops.entryAt(e)
 			self.pend(i, start: from if from > start else start, stop: to if to < stop else stop)
 		end 'ranges'
 	end 'pendWithinBody'
@@ -1108,6 +1157,15 @@ function bucketByKey(places project.CountList, keyOf project.CountList, keyCount
 	end 'place'
 	first.truncate(table.successor(keyCount))
 end 'bucketByKey'
+
+// nodesOver is the rows a Csr over keys needs, and atLeast where that is more.
+function nodesOver(keys project.CountList, atLeast Count) returns Count
+	var nodes = atLeast
+	for key in keys 'keys'
+		if key >= nodes then nodes = table.successor(key)
+	end 'keys'
+	return nodes
+end 'nodesOver'
 
 // orderByCount lists the places of counts by their counts, places of one count in their own order.
 function orderByCount(mutates order project.CountList, counts project.CountList)
