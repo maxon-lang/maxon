@@ -71,14 +71,20 @@ function trackedSet(mutates tracked TrackedValueArray, slot KnobIndex, value Tra
 	try tracked.set(slot, value: value) otherwise panic("ScaleCorpus: working-local slot {slot} was written before it was declared — the tracker and the emitted prelude have gone out of step")
 end 'trackedSet'
 
-function workingLocalsDecl(domain ScaleDomain, mutates tracked TrackedValueArray) returns String
+// seededValue is the value of the domain's seed plus one more than offset, as a seeded local holds it.
+function seededValue(domain ScaleDomain, offset KnobIndex) returns TrackedValue
+	return domain.compute(domain.compute(corpusSeedValue(), op: TrackedOp.add, y: offset as TrackedValue), op: TrackedOp.add, y: 1)
+end 'seededValue'
+
+// seededLocalsDecl declares count locals, each named prefix and its index and set to its seededValue, and tracks each.
+function seededLocalsDecl(domain ScaleDomain, prefix String, count KnobSize, mutates tracked TrackedValueArray) returns String
 	var out = ""
-	for w in 0 upto WorkingLocalsPerFunction as ElementIndex 'decl'
-		out = "{out}\tvar w{w} = {domain.seedName()} + {w + 1}\n"
-		tracked.push(domain.compute(domain.compute(corpusSeedValue(), op: TrackedOp.add, y: w as TrackedValue), op: TrackedOp.add, y: 1))
+	for v in 0 upto count as ElementIndex 'decl'
+		out = "{out}\tvar {prefix}{v} = {domain.seedName()} + {v + 1}\n"
+		tracked.push(seededValue(domain, offset: v as KnobIndex))
 	end 'decl'
 	return out
-end 'workingLocalsDecl'
+end 'seededLocalsDecl'
 
 function fillerLocalsDecl(domain ScaleDomain, localCount KnobSize, mutates tracked TrackedValueArray) returns String
 	var out = ""
@@ -87,8 +93,7 @@ function fillerLocalsDecl(domain ScaleDomain, localCount KnobSize, mutates track
 		out = "{out}\tvar l{v} = 0 as {domain.alias()}\n"
 		out = "{out}\tl{v} = {domain.seedName()} + {v + 1}\n"
 		out = "{out}\tw{slot} = w{slot} + l{v}\n"
-		let filler = domain.compute(domain.compute(corpusSeedValue(), op: TrackedOp.add, y: v as TrackedValue), op: TrackedOp.add, y: 1)
-		trackedSet(tracked, slot: slot, value: domain.compute(trackedAt(tracked, slot: slot), op: TrackedOp.add, y: filler))
+		trackedSet(tracked, slot: slot, value: domain.compute(trackedAt(tracked, slot: slot), op: TrackedOp.add, y: seededValue(domain, offset: v as KnobIndex)))
 	end 'fill'
 	return out
 end 'fillerLocalsDecl'
@@ -98,7 +103,7 @@ function scopedLocalsDecl(domain ScaleDomain, localCount KnobSize, mutates track
 	var out = ""
 	out = "{out}\tvar wit = 0 as {domain.alias()}\n"
 	out = "{out}{domain.opening()}"
-	out = "{out}{workingLocalsDecl(domain, tracked: tracked)}"
+	out = "{out}{seededLocalsDecl(domain, prefix: "w", count: WorkingLocalsPerFunction, tracked: tracked)}"
 	out = "{out}{fillerLocalsDecl(domain, localCount: localCount, tracked: tracked)}"
 	return out
 end 'scopedLocalsDecl'
@@ -354,6 +359,16 @@ end 'witnessVerdict'
 function accWitnessTail(driverName String) returns String
 	return driverWitnessTail(driverName, valueExpr: "acc", expected: corpusSeedValue())
 end 'accWitnessTail'
+
+// witnessedSites is the driver that runs the sites in turn over acc and then checks acc against the seed.
+function witnessedSites(driverName String, sites String) returns String
+	return "\n{witnessedDriverHeader(driverName)}{sites}{accWitnessTail(driverName)}"
+end 'witnessedSites'
+
+// accSiteBody is a site's body that binds a value, adds what it reads of it to acc, the seed's share neutralized, and probes acc.
+function accSiteBody(binding String, added String) returns String
+	return "\t\tlet {binding}\n\t\tacc = acc + {added}\n{accProbe("\t\t")}"
+end 'accSiteBody'
 
 function neutralizeText(contribution TrackedValue) returns String
 	if contribution == 0 then return ""
@@ -703,10 +718,7 @@ function pressuredLoopsSource(loopCount KnobSize) returns String
 	var total = corpusSeedValue()
 	for loopIndex in 0 upto loopCount as ElementIndex 'eachLoop'
 		var live = TrackedValueArray.create(PressuredValuesPerLoop as ElementIndex, zeroed: false)
-		for v in 0 upto PressuredValuesPerLoop as ElementIndex 'declValues'
-			out = "{out}\tvar s{loopIndex}_{v} = a + {v + 1}\n"
-			live.push(ScaleDomain.checked.compute(ScaleDomain.checked.compute(corpusSeedValue(), op: TrackedOp.add, y: v as TrackedValue), op: TrackedOp.add, y: 1))
-		end 'declValues'
+		out = "{out}{seededLocalsDecl(ScaleDomain.checked, prefix: "s{loopIndex}_", count: PressuredValuesPerLoop, tracked: live)}"
 		out = "{out}\tvar i{loopIndex} = 0 as {ScaleIntAlias}\n"
 		out = "{out}\twhile i{loopIndex} < {GeneratedLoopTrips} 'p{loopIndex}'\n"
 		out = "{out}\t\tlet r{loopIndex} = {OpaqueCalleeName}(i{loopIndex})\n"
@@ -836,14 +848,16 @@ function floatGroupDivisor(group KnobIndex) returns FloatGroupDivisor
 	return try (floatGroupDivisorWhole(group) + 0.25) as FloatGroupDivisor otherwise panic("out of range")
 end 'floatGroupDivisor'
 
-function floatWorkingDecl(mutates tracked TrackedFloatArray) returns String
+// seededFloatsDecl declares count float locals, each named prefix and its index and set to the seed plus its index and a half,
+// and tracks each.
+function seededFloatsDecl(prefix String, count KnobSize, mutates tracked TrackedFloatArray) returns String
 	var out = ""
-	for f in 0 upto WorkingFloatsPerFunction as ElementIndex 'decl'
-		out = "{out}\tvar f{f} = (a + {f}.5) as {ScaleFloatAlias}\n"
-		tracked.push(TrackedFloat.create((ScaleDomain.checked.compute(corpusSeedValue(), op: TrackedOp.add, y: f as TrackedValue)) as TrackedFloatValue + 0.5))
+	for v in 0 upto count as ElementIndex 'decl'
+		out = "{out}\tvar {prefix}{v} = (a + {v}.5) as {ScaleFloatAlias}\n"
+		tracked.push(TrackedFloat.create((ScaleDomain.checked.compute(corpusSeedValue(), op: TrackedOp.add, y: v as TrackedValue)) as TrackedFloatValue + 0.5))
 	end 'decl'
 	return out
-end 'floatWorkingDecl'
+end 'seededFloatsDecl'
 
 function floatSumAndWitness(driverName String, tracked TrackedFloatArray) returns String
 	var out = ""
@@ -865,7 +879,7 @@ function floatOpsSource(groupCount KnobSize) returns String
 	out = "{out}{driverHeader(FloatsDriver)}"
 	out = "{out}\tvar wit = 0 as {ScaleIntAlias}\n"
 	var tracked = TrackedFloatArray.create(0)
-	out = "{out}{floatWorkingDecl(tracked)}"
+	out = "{out}{seededFloatsDecl("f", count: WorkingFloatsPerFunction, tracked: tracked)}"
 	for i in 0 upto groupCount as ElementIndex 'eachGroup'
 		let groupIndex = i as KnobIndex
 		let p = (i mod (WorkingFloatsPerFunction as ElementIndex)) as KnobIndex
@@ -910,10 +924,7 @@ function floatSpillSource(loopCount KnobSize) returns String
 	var total = 0.0 as TrackedFloatValue
 	for loopIndex in 0 upto loopCount as ElementIndex 'eachLoop'
 		var live = TrackedFloatArray.create(floatsPerLoop as ElementIndex, zeroed: false)
-		for v in 0 upto floatsPerLoop as ElementIndex 'declValues'
-			out = "{out}\tvar g{loopIndex}_{v} = (a + {v + 1}.25) as {ScaleFloatAlias}\n"
-			live.push(TrackedFloat.create((ScaleDomain.checked.compute(corpusSeedValue(), op: TrackedOp.add, y: v as TrackedValue)) as TrackedFloatValue + 1.25))
-		end 'declValues'
+		out = "{out}{seededFloatsDecl("g{loopIndex}_", count: floatsPerLoop, tracked: live)}"
 		out = "{out}\tvar j{loopIndex} = 0 as {ScaleIntAlias}\n"
 		out = "{out}\twhile j{loopIndex} < {GeneratedLoopTrips} 'q{loopIndex}'\n"
 		out = "{out}\t\tlet k{loopIndex} = {OpaqueCalleeName}(j{loopIndex})\n"
@@ -2127,13 +2138,16 @@ end 'managedArrayOpsSource'
 function genericBasesSource(baseCount KnobSize) returns String
 	var out = ""
 	out = "{out}// Generated by ScaleCorpus: the generic-bases knob — {baseCount} generic bases alternating `uses T` and `uses A, B`, each instantiated once.\n"
+	var sites = ""
 	for t in 0 upto baseCount as ElementIndex 'eachBase'
 		let baseName = "{GenericBasePrefix}{t}"
 		let instName = "{GenericBaseInstPrefix}{t}"
 		let arity = t mod (GenericBaseArityShapeCount as ElementIndex)
+		var body as String
 		if arity == 0 'oneParam'
 			out = "{out}{genericBoxDecl(baseName, fetch: GenericBoxFetch.none)}"
 			out = "{out}\ntypealias {instName} = {baseName} with {ScaleIntAlias}\n"
+			body = accSiteBody("gv{t} = {instName}.create(a)", added: "gv{t}.get(){neutralizeText(corpusSeedValue())}")
 		end 'oneParam' else if arity == 1 'twoParam'
 			out = "{out}\ntype {baseName} uses A, B where A implements Copyable\n"
 			out = "{out}\texport var first as A\n"
@@ -2148,30 +2162,13 @@ function genericBasesSource(baseCount KnobSize) returns String
 			out = "{out}\tend 'firstVal'\n"
 			out = "{out}end '{baseName}'\n"
 			out = "{out}\ntypealias {instName} = {baseName} with ({ScaleIntAlias}, {ScaleIntAlias})\n"
+			body = accSiteBody("gv{t} = {instName}.create(a, b: a + {t mod 5 + 1})", added: "gv{t}.firstVal(){neutralizeText(corpusSeedValue())}")
 		end 'twoParam' else 'noArityEmitter'
-			panic("genericBasesSource: GenericBaseArityShapeCount is {GenericBaseArityShapeCount} but arity shape {arity} has no declaration branch — add one beside `uses T` and `uses A, B`, or lower the constant")
+			panic("genericBasesSource: GenericBaseArityShapeCount is {GenericBaseArityShapeCount} but arity shape {arity} has no branch — add one beside `uses T` and `uses A, B`, or lower the constant")
 		end 'noArityEmitter'
+		sites = "{sites}{ownedSiteBlock("gb{t}", body: body)}"
 	end 'eachBase'
-	out = "{out}\n"
-	out = "{out}{witnessedDriverHeader(GenericBasesDriver)}"
-	for t in 0 upto baseCount as ElementIndex 'eachUse'
-		var body = ""
-		let arity = t mod (GenericBaseArityShapeCount as ElementIndex)
-		if arity == 0 'oneParamUse'
-			add(body, piece: "\t\tlet gv{t} = {GenericBaseInstPrefix}{t}.create(a)\n")
-			add(body, piece: "\t\tacc = acc + gv{t}.get(){neutralizeText(corpusSeedValue())}\n")
-			add(body, piece: accProbe("\t\t"))
-		end 'oneParamUse' else if arity == 1 'twoParamUse'
-			add(body, piece: "\t\tlet gv{t} = {GenericBaseInstPrefix}{t}.create(a, b: a + {t mod 5 + 1})\n")
-			add(body, piece: "\t\tacc = acc + gv{t}.firstVal(){neutralizeText(corpusSeedValue())}\n")
-			add(body, piece: accProbe("\t\t"))
-		end 'twoParamUse' else 'noArityUse'
-			panic("genericBasesSource: GenericBaseArityShapeCount is {GenericBaseArityShapeCount} but arity shape {arity} has no USE branch — the declaration loop above and this one realize the same shape set, so both need the branch")
-		end 'noArityUse'
-		out = "{out}{ownedSiteBlock("gb{t}", body: body)}"
-	end 'eachUse'
-	out = "{out}{accWitnessTail(GenericBasesDriver)}"
-	return out
+	return "{out}{witnessedSites(GenericBasesDriver, sites: sites)}"
 end 'genericBasesSource'
 
 let GenericInstanceElemFloor = 1000
@@ -2182,38 +2179,24 @@ function genericInstancesSource(instanceCount KnobSize) returns String
 	var out = ""
 	out = "{out}// Generated by ScaleCorpus: the generic-instances knob — {instanceCount} instantiations of one fixed base, each with its OWN type argument (trivial ranged int / managed holder).\n"
 	out = "{out}{genericBoxDecl(GenericInstanceBaseName, fetch: GenericBoxFetch.none)}"
+	var sites = ""
 	for i in 0 upto instanceCount as ElementIndex 'eachInstance'
 		let shape = i mod (GenericInstanceArgShapeCount as ElementIndex)
+		var body as String
 		if shape == 0 'trivialArg'
 			out = "{out}\ntypealias {GenericInstanceElemPrefix}{i} = int(0 to {GenericInstanceElemFloor + i})\n\n"
 			out = "{out}typealias {GenericInstancePrefix}{i} = {GenericInstanceBaseName} with {GenericInstanceElemPrefix}{i}\n"
+			body = accSiteBody("xv{i} = {GenericInstancePrefix}{i}.create((a and {GenericInstanceArgMask}) as {GenericInstanceElemPrefix}{i})", added: "{asScaleInt("xv{i}.get()")}{neutralizeText(corpusSeedValue() and GenericInstanceArgMask)}")
 		end 'trivialArg' else if shape == 1 'managedArg'
 			out = "{out}{managedFieldTypeDecl("{GenericInstanceHoldPrefix}{i}", managedFieldName: ManagedLabelFieldName, managedTypeName: StringTypeSpelling)}"
 			out = "{out}\ntypealias {GenericInstancePrefix}{i} = {GenericInstanceBaseName} with {GenericInstanceHoldPrefix}{i}\n"
+			body = accSiteBody("xb{i} = {GenericInstancePrefix}{i}.create({GenericInstanceHoldPrefix}{i}.create(\"generic managed instance {i} payload for the heap\", value: a))", added: "xb{i}.value.value{neutralizeText(corpusSeedValue())}")
 		end 'managedArg' else 'noArgEmitter'
-			panic("genericInstancesSource: GenericInstanceArgShapeCount is {GenericInstanceArgShapeCount} but argument shape {shape} has no declaration branch — add one beside the trivial-ranged-int and managed-holder branches, or lower the constant")
+			panic("genericInstancesSource: GenericInstanceArgShapeCount is {GenericInstanceArgShapeCount} but argument shape {shape} has no branch — add one beside the trivial-ranged-int and managed-holder branches, or lower the constant")
 		end 'noArgEmitter'
+		sites = "{sites}{ownedSiteBlock("xi{i}", body: body)}"
 	end 'eachInstance'
-	out = "{out}\n"
-	out = "{out}{witnessedDriverHeader(GenericInstancesDriver)}"
-	for i in 0 upto instanceCount as ElementIndex 'eachUse'
-		var body = ""
-		let shape = i mod (GenericInstanceArgShapeCount as ElementIndex)
-		if shape == 0 'trivialUse'
-			add(body, piece: "\t\tlet xv{i} = {GenericInstancePrefix}{i}.create((a and {GenericInstanceArgMask}) as {GenericInstanceElemPrefix}{i})\n")
-			add(body, piece: "\t\tacc = acc + {asScaleInt("xv{i}.get()")}{neutralizeText(corpusSeedValue() and GenericInstanceArgMask)}\n")
-			add(body, piece: accProbe("\t\t"))
-		end 'trivialUse' else if shape == 1 'managedUse'
-			add(body, piece: "\t\tlet xb{i} = {GenericInstancePrefix}{i}.create({GenericInstanceHoldPrefix}{i}.create(\"generic managed instance {i} payload for the heap\", value: a))\n")
-			add(body, piece: "\t\tacc = acc + xb{i}.value.value{neutralizeText(corpusSeedValue())}\n")
-			add(body, piece: accProbe("\t\t"))
-		end 'managedUse' else 'noArgUse'
-			panic("genericInstancesSource: GenericInstanceArgShapeCount is {GenericInstanceArgShapeCount} but argument shape {shape} has no USE branch — the declaration loop above and this one realize the same shape set, so both need the branch")
-		end 'noArgUse'
-		out = "{out}{ownedSiteBlock("xi{i}", body: body)}"
-	end 'eachUse'
-	out = "{out}{accWitnessTail(GenericInstancesDriver)}"
-	return out
+	return "{out}{witnessedSites(GenericInstancesDriver, sites: sites)}"
 end 'genericInstancesSource'
 
 let TryCoOwnFetchFallbackValue = 41
@@ -2248,22 +2231,20 @@ function tryCoOwnSource(siteCount KnobSize) returns String
 	out = "{out}\ntypealias {TryCoOwnStringBoxAlias} = {TryCoOwnBaseName} with {StringTypeSpelling}\n"
 	out = "{out}{tryCoOwnConsumerDecl(TryCoOwnHolderConsumerName, parameterTypeName: TryCoOwnHolderName, valueText: "v.value")}"
 	out = "{out}{tryCoOwnConsumerDecl(TryCoOwnStringConsumerName, parameterTypeName: StringTypeSpelling, valueText: "v.byteLength()")}"
-	out = "{out}\n"
-	out = "{out}{witnessedDriverHeader(TryCoOwnDriver)}"
+	var sites = ""
 	for i in 0 upto siteCount as ElementIndex 'eachSite'
 		let siteIndex = i as KnobIndex
 		let spelling = i mod (TryCoOwnSpellingCount as ElementIndex)
 		let throwsHere = tryCoOwnTakesErrorEdge(siteIndex)
 		if spelling == 0 'aggregateSite'
-			out = "{out}{tryCoOwnSite(siteIndex, spelling: tryCoOwnAggregateSpelling(siteIndex), throwsHere: throwsHere)}"
+			sites = "{sites}{tryCoOwnSite(siteIndex, spelling: tryCoOwnAggregateSpelling(siteIndex), throwsHere: throwsHere)}"
 		end 'aggregateSite' else if spelling == 1 'stringSite'
-			out = "{out}{tryCoOwnSite(siteIndex, spelling: tryCoOwnStringSpelling(siteIndex), throwsHere: throwsHere)}"
+			sites = "{sites}{tryCoOwnSite(siteIndex, spelling: tryCoOwnStringSpelling(siteIndex), throwsHere: throwsHere)}"
 		end 'stringSite' else 'noSpellingEmitter'
 			panic("tryCoOwnSource: TryCoOwnSpellingCount is {TryCoOwnSpellingCount} but spelling {spelling} has no emitter — add one beside the aggregate and String branches, or lower the constant")
 		end 'noSpellingEmitter'
 	end 'eachSite'
-	out = "{out}{accWitnessTail(TryCoOwnDriver)}"
-	return out
+	return "{out}{witnessedSites(TryCoOwnDriver, sites: sites)}"
 end 'tryCoOwnSource'
 
 function discardSitesSource(siteCount KnobSize) returns String

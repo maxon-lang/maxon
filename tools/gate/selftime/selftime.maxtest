@@ -120,15 +120,15 @@ test 'a row goes in the order of the dates and replaces the row of its commit an
 	earlier.date = "2026-11-02"
 	earlier.commit = "early000"
 	let text = "{tableHead}{later.row()}\n{tableTail()}"
-	let inserted = try insertRow(text, record: earlier) otherwise panic("not inserted")
+	let inserted = withRow(text, record: earlier)
 	if inserted != "{tableHead}{earlier.row()}\n{later.row()}\n{tableTail()}" then panic("inserted as\n{inserted}")
 	var again = earlier.clone()
 	again.c2 = nanos(2200)
-	let replaced = try insertRow(inserted, record: again) otherwise panic("not replaced")
+	let replaced = withRow(inserted, record: again)
 	if replaced != "{tableHead}{again.row()}\n{later.row()}\n{tableTail()}" then panic("replaced as\n{replaced}")
 	var otherMachine = again.clone()
 	otherMachine.host = pc.clone()
-	let both = try insertRow(replaced, record: otherMachine) otherwise panic("not inserted")
+	let both = withRow(replaced, record: otherMachine)
 	if not both.contains(again.row()) or not both.contains(otherMachine.row()) then panic("a machine's row took another's place:\n{both}")
 end 'a row goes in the order of the dates and replaces the row of its commit and machine'
 
@@ -285,7 +285,7 @@ test 'a record that did not settle is compared, reads as possibly perturbed, and
 	expectLeftOutOfMedians(unsettled)
 	let row = parseRow(unsettled.row()).unwrap()
 	if not row.perturbed then panic("an unsettled row is read as quiet")
-	let merged = try union(tableOf(Records.create(0)), ours: tableOf(repeated(unsettled, times: 1)), theirs: tableOf(repeated(quietRecord(), times: 1))) otherwise panic("the union failed")
+	let merged = try union(emptyTable(), ours: tableOf(repeated(unsettled, times: 1)), theirs: tableOf(repeated(quietRecord(), times: 1))) otherwise panic("the union failed")
 	if not merged.contains("unsettled, C2 +50.0%") then panic("the union lost the unsettled row")
 end 'a record that did not settle is compared, reads as possibly perturbed, and its row is in no later median'
 
@@ -349,6 +349,23 @@ function ladderOf(next Count, lastCpu Count, disagreeing bool) returns scale.Lad
 	return scale.Ladder.make(readings, verdict: verdict, watch: watch)
 end 'ladderOf'
 
+function linearLadder() returns scale.Ladder
+	return ladderOf(2000, lastCpu: 400, disagreeing: false)
+end 'linearLadder'
+
+function bentLadder() returns scale.Ladder
+	return ladderOf(2300, lastCpu: 400, disagreeing: false)
+end 'bentLadder'
+
+function emptyTable() returns String
+	return tableOf(Records.create(0))
+end 'emptyTable'
+
+// withRow is text with the record's row inserted, which the test needs to succeed.
+function withRow(text String, record Record) returns String
+	return try insertRow(text, record: record) otherwise panic("the row of {record.commit} is not inserted")
+end 'withRow'
+
 // laddered is the record of a commit on a machine and a date, whose ladder is the given one, with its row.
 function laddered(host String, date String, commit String, ladder scale.Ladder) returns Record
 	var r = recordOf(host, date: date, commit: commit, lines: 190000, c2: 2000, cached: 0)
@@ -374,52 +391,52 @@ function buildsRowsOf(text String) returns Rows
 end 'buildsRowsOf'
 
 test 'a record puts its row in each table and leaves the other as it was'
-	let linear = ladderOf(2000, lastCpu: 400, disagreeing: false)
+	let linear = linearLadder()
 	let first = laddered(coordinator, date: "2026-11-02", commit: "first000", ladder: linear)
-	let inserted = try insertRow(tableOf(Records.create(0)), record: first) otherwise panic("not inserted")
+	let inserted = withRow(emptyTable(), record: first)
 	let want = "{tableHead}{first.row()}\n{growthHead()}{growthLine(first)}\n\nNotes after the tables.\n"
 	if inserted != want then panic("inserted as\n{inserted}\nwant\n{want}")
 	var unmeasured = flat(2100)
 	unmeasured.date = "2026-11-03"
 	unmeasured.commit = "none0000"
-	let withoutLadder = try insertRow(inserted, record: unmeasured) otherwise panic("not inserted")
+	let withoutLadder = withRow(inserted, record: unmeasured)
 	if withoutLadder != "{tableHead}{first.row()}\n{unmeasured.row()}\n{growthHead()}{growthLine(first)}\n\nNotes after the tables.\n" then panic("a record with no ladder changed the growth table:\n{withoutLadder}")
 	var failed = flat(2200)
 	failed.date = "2026-11-04"
 	failed.commit = "fail0000"
 	failed.growth = GrowthOutcome.failed("a rung did not build")
-	let withFailure = try insertRow(withoutLadder, record: failed) otherwise panic("not inserted")
+	let withFailure = withRow(withoutLadder, record: failed)
 	if growthRowsOf(withFailure).count() != 1 or buildsRowsOf(withFailure).count() != 3 then panic("a failed ladder left a row or the builds' row was lost:\n{withFailure}")
-	let both = try insertRow(withFailure, record: laddered(pc, date: "2026-11-05", commit: "pc000000", ladder: linear)) otherwise panic("not inserted")
+	let both = withRow(withFailure, record: laddered(pc, date: "2026-11-05", commit: "pc000000", ladder: linear))
 	if buildsRowsOf(both).count() != 4 or growthRowsOf(both).count() != 2 then panic("the rows of a machine were not each put in their table:\n{both}")
 end 'a record puts its row in each table and leaves the other as it was'
 
 test 'the row of a commit and machine is replaced in the growth table, a bent ladder included'
-	let first = laddered(coordinator, date: "2026-11-02", commit: "first000", ladder: ladderOf(2000, lastCpu: 400, disagreeing: false))
-	let inserted = try insertRow(tableOf(Records.create(0)), record: first) otherwise panic("not inserted")
-	let again = laddered(coordinator, date: "2026-11-02", commit: "first000", ladder: ladderOf(2300, lastCpu: 400, disagreeing: false))
-	let replaced = try insertRow(inserted, record: again) otherwise panic("not replaced")
+	let first = laddered(coordinator, date: "2026-11-02", commit: "first000", ladder: linearLadder())
+	let inserted = withRow(emptyTable(), record: first)
+	let again = laddered(coordinator, date: "2026-11-02", commit: "first000", ladder: bentLadder())
+	let replaced = withRow(inserted, record: again)
 	let rows = growthRowsOf(replaced)
 	if rows.count() != 1 or not rows.get(0).text.contains("BENT: g of the allocations made at the top rungs is 2.300") then panic("the bent row did not take the place of the linear one:\n{replaced}")
-	let elsewhere = try insertRow(replaced, record: laddered(pc, date: "2026-11-02", commit: "first000", ladder: ladderOf(2000, lastCpu: 400, disagreeing: false))) otherwise panic("not inserted")
+	let elsewhere = withRow(replaced, record: laddered(pc, date: "2026-11-02", commit: "first000", ladder: linearLadder()))
 	if growthRowsOf(elsewhere).count() != 2 then panic("a machine's growth row took another's place:\n{elsewhere}")
 end 'the row of a commit and machine is replaced in the growth table, a bent ladder included'
 
 test 'the union of two sides keeps the rows of both tables, each under its header, in the order of the dates'
-	let linear = ladderOf(2000, lastCpu: 400, disagreeing: false)
+	let linear = linearLadder()
 	let base = laddered(coordinator, date: "2026-11-01", commit: "base0000", ladder: linear)
-	let baseText = try insertRow(tableOf(Records.create(0)), record: base) otherwise panic("not inserted")
+	let baseText = withRow(emptyTable(), record: base)
 	let ours = laddered(coordinator, date: "2026-11-03", commit: "ours0000", ladder: linear)
-	let theirs = laddered(pc, date: "2026-11-02", commit: "thrs0000", ladder: ladderOf(2300, lastCpu: 400, disagreeing: false))
-	let oursText = try insertRow(baseText, record: ours) otherwise panic("not inserted")
-	let theirsText = try insertRow(baseText, record: theirs) otherwise panic("not inserted")
+	let theirs = laddered(pc, date: "2026-11-02", commit: "thrs0000", ladder: bentLadder())
+	let oursText = withRow(baseText, record: ours)
+	let theirsText = withRow(baseText, record: theirs)
 	let merged = try union(baseText, ours: oursText, theirs: theirsText) otherwise panic("not merged")
 	let want = "{tableHead}{base.row()}\n{theirs.row()}\n{ours.row()}\n{growthHead()}{growthLine(base)}\n{growthLine(theirs)}\n{growthLine(ours)}\n\nNotes after the tables.\n"
 	if merged != want then panic("merged as\n{merged}\nwant\n{want}")
 	let again = try union(baseText, ours: merged, theirs: theirsText) otherwise panic("not merged")
 	if again != merged then panic("a union with a side it holds changed it:\n{again}")
-	let empty = tableOf(Records.create(0))
-	let fromEmpty = try union(empty, ours: try insertRow(empty, record: ours) otherwise panic("not inserted"), theirs: try insertRow(empty, record: theirs) otherwise panic("not inserted")) otherwise panic("not merged")
+	let empty = emptyTable()
+	let fromEmpty = try union(empty, ours: withRow(empty, record: ours), theirs: withRow(empty, record: theirs)) otherwise panic("not merged")
 	let wantFromEmpty = "{tableHead}{theirs.row()}\n{ours.row()}\n{growthHead()}{growthLine(theirs)}\n{growthLine(ours)}\n\nNotes after the tables.\n"
 	if fromEmpty != wantFromEmpty then panic("two sides that added to empty tables merged as\n{fromEmpty}\nwant\n{wantFromEmpty}")
 	let same = try union(baseText, ours: theirsText, theirs: theirsText) otherwise panic("not merged")
@@ -428,7 +445,7 @@ end 'the union of two sides keeps the rows of both tables, each under its header
 
 test 'a file with no growth table is refused whole'
 	let text = "{tableHead}\nNo growth table.\n"
-	_ = try insertRow(text, record: laddered(coordinator, date: "2026-11-02", commit: "first000", ladder: ladderOf(2000, lastCpu: 400, disagreeing: false))) otherwise (error) 'refused'
+	_ = try insertRow(text, record: laddered(coordinator, date: "2026-11-02", commit: "first000", ladder: linearLadder())) otherwise (error) 'refused'
 		if not error.text().contains("growth with the size of a program") then panic("the refusal does not name the table: {error.text()}")
 		_ = try checkTables(text) otherwise return
 		panic("a file with no growth table can take rows")
@@ -446,8 +463,8 @@ end 'expectGrowthWords'
 
 test 'a landing says the growth in words, whatever the verdict: linear, bent, nondeterministic, watched, failed or none'
 	let within = "growth linear: g of the allocations made at the top rungs is 2.000, within 2.05"
-	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "line0000", ladder: ladderOf(2000, lastCpu: 400, disagreeing: false)), words: within)
-	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "bent0000", ladder: ladderOf(2300, lastCpu: 400, disagreeing: false)), words: "growth BENT: g of the allocations made at the top rungs is 2.300, over 2.05: a stage grows faster than the program")
+	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "line0000", ladder: linearLadder()), words: within)
+	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "bent0000", ladder: bentLadder()), words: "growth BENT: g of the allocations made at the top rungs is 2.300, over 2.05: a stage grows faster than the program")
 	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "nond0000", ladder: ladderOf(2000, lastCpu: 400, disagreeing: true)), words: "growth NONDETERMINISTIC: rung 1 is nondeterministic")
 	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "wtch0000", ladder: ladderOf(2000, lastCpu: 500, disagreeing: false)), words: "{within}; growth WATCH: the processor time grew 2.50x at the top rung, over 2.30x")
 	var failed = flat(2000)
