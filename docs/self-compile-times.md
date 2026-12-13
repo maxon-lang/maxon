@@ -873,6 +873,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | 5d028b3c | The start-gate case finds the runner's child by its parent's id and a creation after the runner, and waits for its exit | 254600 | 4705 | 4705 | 4664 | 11517220 | 1061.9 | 1103.5 | eric-pc x64-windows |  | 3039 |
 | 2026-12-13 | 0f2addf0 | debugger: maxon debug and maxon dap run on arm64 macOS, through the program's Mach task | 255840 | 4363 | 4126 | 2382 | 11420204 | 1079.4 | — | joyces-macbook-pro.local arm64-macos | C2 +4.7% | 1351 |
 | 2026-12-13 | 0aedaed0 | LocalHarvest describes each value once, however many bindings name it | 254723 | 10725 | 11251 | 10561 | 11529788 | 1008.8 | — | vm x64-linux | busy machine | 3766 |
+| 2026-12-13 | 0366e79f | inliner: a function is hot from a loop through callers up to two levels | 255822 | 4163 | 4110 | 4116 | 11556836 | 1072.9 | 1115.9 | desky x64-windows |  | 2591 |
 
 ## Growth with the size of a program
 
@@ -903,6 +904,7 @@ time and memory are recorded for the reader.
 | 2026-12-13 | 5d028b3c | eric-pc x64-windows | 6 | 59715530 | 9870.1 | 11890 | 1286.5 | 2.014 | 2.40 | 2.08 | — |
 | 2026-12-13 | 0f2addf0 | joyces-macbook-pro.local arm64-macos | 6 | 59525798 | 8645.7 | 4786 | 1029.6 | 2.014 | 2.20 | 1.93 | — |
 | 2026-12-13 | 0aedaed0 | vm x64-linux | 6 | 59843066 | 8769.7 | 11482 | 1046.9 | 2.014 | 2.34 | 1.93 | — |
+| 2026-12-13 | 0366e79f | desky x64-windows | 6 | 59852668 | 8772.6 | 8265 | 1049.5 | 2.014 | 2.17 | 1.92 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
