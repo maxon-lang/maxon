@@ -463,6 +463,15 @@
 	// where the relay ended before it said (the reaper was ended from outside, statusLost), the child's pidfd. It never waits.
 	function childExited(wait Count, child Count) returns bool
 		if isReaped(wait) then return true
+		lookHold(wait)
+		let exited = relayExited(wait, child: child)
+		__Raw.storeRelease(wait, offset: waitLookOffset, value: unset)
+		return exited
+	end 'childExited'
+
+	// relayExited is childExited under the look at the child (lookHold), which another green thread may have made first.
+	function relayExited(wait Count, child Count) returns bool
+		if isReaped(wait) then return true
 		if wordAt(wait, offset: waitLostOffset) != noEntry then return hostEnded(child)
 		let entry = wordAt(wait, offset: waitProcessOffset)
 		let record = fieldAt(runOfWait(wait), offset: runRelayRecordOffset)
@@ -481,7 +490,7 @@
 			return hostEnded(child)
 		end 'read'
 		panic("a read of a run's relay left the loop that only its answers leave")
-	end 'childExited'
+	end 'relayExited'
 
 	// markLost says in the wait that the child's status is lost, and gives the wait for its exit an entry of the child's own pidfd.
 	// A release that evicted the run's entry before the watch was made would not see the watch, so the watch is evicted here then.

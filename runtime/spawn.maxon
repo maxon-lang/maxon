@@ -306,15 +306,12 @@ let childAttached = 0 as Count
 
 let childStreaming = 1 as Count
 
-// A child's states: not waited for, being waited for by a green thread, and waited for, its output in a result, and having its
-// tree ended, which only the caller of subprocessEndTree is in.
+// A child's states: not waited for, being waited for by a green thread, and waited for, its output in a result.
 let childIdle = 0 as Count
 
 let childCollecting = 1 as Count
 
 let childCollected = 2 as Count
-
-let childEnding = 3 as Count
 
 // An open process (process.maxon's osProcessOpen) is the third kind that the handle table names.
 let processKind = 3 as Count
@@ -472,6 +469,14 @@ end 'childHold'
 function childDrop(child Count)
 	_ = __Raw.atomicAdd(child, offset: childUsersOffset, value: stepDown)
 end 'childDrop'
+
+// awaitNoUsers waits until no call holds a child that a release has taken out of the table (childHold), so that none uses what the
+// release frees.
+function awaitNoUsers(child Count)
+	while __Raw.atomicAdd(child, offset: childUsersOffset, value: 0) != 0 'users'
+		greenYield()
+	end 'users'
+end 'awaitNoUsers'
 
 // handleFindHolding is handleFind that adds one to the word of the record at the offset hold where it finds one, under the lock.
 function handleFindHolding(word Count, kind Count, remove bool, hold Count) returns Count
@@ -806,13 +811,15 @@ function subprocessWaitCollect(handle Count, ms Count) returns Count
 	let run = wordAt(child, offset: childRunOffset)
 	let wait = waitOf(run)
 	let expired = awaitChild(wait, deadlineMs: ms)
+	closeEnd(wait)
 	finishRun(run)
 	let status = wordAt(wait, offset: waitStatusOffset)
 	let result = alloc(resultBytes)
 	__Raw.storeWord(result, offset: resultKindOffset, value: resultKind)
-	if expired 'late'
+	let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
+	if expired or runEnded != unset 'late'
 		var lateKind = resultTimedOut
-		if wordAt(wait, offset: waitSurvivedOffset) != 0 then lateKind = resultTreeNotEnded
+		if wordAt(wait, offset: waitSurvivedOffset) != 0 or runEnded == runEndedSurvived then lateKind = resultTreeNotEnded
 		__Raw.storeWord(result, offset: resultStatusKindOffset, value: lateKind)
 		__Raw.storeWord(result, offset: resultStatusCodeOffset, value: killedCodeOf(status))
 	end 'late' else if runStatusLost(wait) 'lost'
@@ -904,53 +911,68 @@ end 'subprocessDumpGrace'
 let endTreeSurvived = 0xFFFFFFFFFFFFFFFD as Count
 
 // subprocessEndTree ends the child and every process it started, and gives 0 once none is left running, -3 when part of the tree
-// still runs after the bound that the end is given (the failure recorded as ERROR_GEN_FAILURE), and -1 for a word that names no child
-// that no wait has taken, or for a kill that the system refused (its error recorded). A child whose tree is ended and that is waited
-// for after answers what became of it as any other. A child with a dump grace is asked for its dump first (askedForDump).
+// still runs after the bound that the end is given (the failure recorded as ERROR_GEN_FAILURE), and -1 for a word that names no live
+// child, for an attached child whose wait has given its result, or for a kill that the system refused (its error recorded). It may
+// come while a wait is parked on the child, which sees the child's exit that the end makes. It and a deadline make one end of the
+// tree (endClaim): one that finds the tree ended answers what that end left. A child whose tree is ended and that is waited for after
+// answers what became of it as any other. A child with a dump grace is asked for its dump first (askedForDump).
 function subprocessEndTree(handle Count) returns Count
+	return endTreeOfHandle(handle, endsRun: false)
+end 'subprocessEndTree'
+
+// subprocessEndRunTree is subprocessEndTree made as the end of the child's run: a later collect or wait of the child answers a timeout,
+// or the tree's survival where part of it still ran after the end, as a deadline's does (waitRunEndedOffset).
+function subprocessEndRunTree(handle Count) returns Count
+	return endTreeOfHandle(handle, endsRun: true)
+end 'subprocessEndRunTree'
+
+// endTreeOfHandle is endTreeOf for the child that a handle names, and -1 for a word that names no live child.
+function endTreeOfHandle(handle Count, endsRun bool) returns Count
 	let child = childHold(handle)
 	if child == 0 'none'
 		setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
 		return noHandle
 	end 'none'
-	var answer = 0 as Count
-	if wordAt(child, offset: childModeOffset) == childStreaming 'streaming'
-		answer = endTreeOf(child)
-	end 'streaming' else 'attached'
-		if __Raw.compareExchange(child, offset: childStateOffset, expected: childIdle, desired: childEnding) != childIdle 'taken'
-			setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
-			childDrop(child)
-			return noHandle
-		end 'taken'
-		answer = endTreeOf(child)
-		__Raw.storeRelease(child, offset: childStateOffset, value: childIdle)
-	end 'attached'
+	let answer = endTreeOf(waitOf(wordAt(child, offset: childRunOffset)), endsRun: endsRun)
 	childDrop(child)
 	return answer
-end 'subprocessEndTree'
+end 'endTreeOfHandle'
 
-// endTreeOf ends the tree of a child and gives subprocessEndTree's answer for it: 0, -3 for a tree still running after the bound, or
-// -1 for a kill that the system refused.
-function endTreeOf(child Count) returns Count
-	let wait = waitOf(wordAt(child, offset: childRunOffset))
-	askedForDump(wait)
-	let refused = endTree(wait)
-	if refused != 0 'refused'
-		setLastError(systemFailure(failureStepProgram, code: win32CodeOf(refused)))
+// endTreeOf ends the tree of a child's wait where no end has been made, and gives subprocessEndTree's answer for it: 0, -3 for a tree
+// still running after the bound, or -1 for a kill that the system refused, which leaves the end to be made, and for a run whose wait
+// has given its result.
+function endTreeOf(wait Count, endsRun bool) returns Count
+	let state = endClaim(wait)
+	if state == endClosed 'closed'
+		setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
 		return noHandle
-	end 'refused'
+	end 'closed'
+	// The run's end is said before the kill, so a wait that the kill wakes reads it.
+	if endsRun then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedTree)
+	if state == endNotMade 'unmade'
+		askedForDump(wait)
+		let refused = endTree(wait)
+		if refused != 0 'refused'
+			__Raw.storeRelease(wait, offset: waitKilledOffset, value: endNotMade)
+			setLastError(systemFailure(failureStepProgram, code: win32CodeOf(refused)))
+			return noHandle
+		end 'refused'
+	end 'unmade'
+	var answer = 0 as Count
 	if not treeEnded(wait) 'survived'
 		setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
-		return endTreeSurvived
+		answer = endTreeSurvived
+		if endsRun then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedSurvived)
 	end 'survived'
-	return 0
+	__Raw.storeRelease(wait, offset: waitKilledOffset, value: endMade)
+	return answer
 end 'endTreeOf'
 
 // subprocessReleaseHandle gives back a child's slot and what it still holds; a word that names no child is skipped. A child that
 // no wait has taken is given up, with the pipes it holds closed, and left running, as maxon's is: it is reaped by the event queue once
-// it ends (renounceRun). A handle that a wait is parked on, or that
-// subprocessEndTree is ending, is a program error, which stops the program as it does in maxon; a streaming child's is given back
-// once the calls that use it have returned (releaseStreaming).
+// it ends (renounceRun), once the calls that hold it have returned (awaitNoUsers). A handle that a wait is parked on is a program
+// error, which stops the program as it does in maxon; a streaming child's is given back once the calls that use it have returned
+// (releaseStreaming).
 function subprocessReleaseHandle(handle Count)
 	let child = handleFind(handle, kind: childKind, remove: false)
 	if child == 0 then return
@@ -959,10 +981,9 @@ function subprocessReleaseHandle(handle Count)
 		return
 	end 'streaming'
 	let state = wordAt(child, offset: childStateOffset)
-	if state == childCollecting or state == childEnding 'busy'
-		panic("subprocessReleaseHandle: the handle is released while a wait is parked on it")
-	end 'busy'
+	if state == childCollecting then panic("subprocessReleaseHandle: the handle is released while a wait is parked on it")
 	if handleFind(handle, kind: childKind, remove: true) == 0 then return
+	awaitNoUsers(child)
 	let run = wordAt(child, offset: childRunOffset)
 	if state == childIdle then renounceRun(run)
 	free(run)

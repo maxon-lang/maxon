@@ -147,13 +147,15 @@ end 'wordAt'
 // A run's wait is a record of words that the green threads serving the run share: the event entry of the child's exit, the
 // child (its pid, or its process handle on Windows) for killChild, the run's deadline (eventNoDeadline for none) as the event
 // queue's clock reads it, whether the deadline ended a wait, what the child ended with (its wait status, or on Windows its
-// exit code), the child's process id and when it started (the event queue's clock, in nanoseconds), whether the tree of the child
-// was ended, whether part of it was still running after that, whether a POSIX child has been waited for (its status kept), how many of
+// exit code), the child's process id and when it started (the event queue's clock, in nanoseconds), where the end of the child's
+// tree stands (endClaim), whether part of it was still running after that, whether a POSIX child has been waited for (its status
+// kept), how many of
 // the processes of the tree that a Windows end of it (endTree) found were still running after its bound (on macOS, whether the end saw
 // a process outside the child's group still running then), the dump grace in milliseconds
 // (askedForDump, 0 for none), on Linux the pid of the run's reaper and the entry of the child's own exit once the reaper ended before it
-// relayed the child's status (noEntry until then: the status is lost, runStatusLost), what the reap that took the child's status
-// measured of it (a usage), and a record for each of the two output streams and for the input.
+// relayed the child's status (noEntry until then: the status is lost, runStatusLost), whether a green thread is asking whether the
+// child has exited (lookHold), what an end of the child's run left (runEndedTree), what the reap that took the child's status measured of it (a usage), and a record for each of the
+// two output streams and for the input.
 let waitProcessOffset = 0
 
 let waitChildOffset = 8
@@ -182,7 +184,11 @@ let waitReaperOffset = 96
 
 let waitLostOffset = 104
 
-let waitUsageOffset = 112
+let waitLookOffset = 112
+
+let waitRunEndedOffset = 120
+
+let waitUsageOffset = 128
 
 let waitOutputOffset = waitUsageOffset + usageBytes
 
@@ -644,12 +650,63 @@ function startHelper(code Count, argument Count) returns Count
 	return helper
 end 'startHelper'
 
-// killTree ends the child's tree, which the deadline of a run does, and says in the wait that it has.
-function killTree(wait Count)
-	askedForDump(wait)
-	_ = endTree(wait)
-	__Raw.storeWord(wait, offset: waitKilledOffset, value: set)
-end 'killTree'
+// The states of the end of a child's tree (waitKilledOffset): not made; made; held by the one green thread that makes it or reads
+// what it left (endClaim); and closed, an attached run whose wait has given its result, after which what an end reads is let go.
+let endNotMade = 0 as Count
+
+let endMade = 1 as Count
+
+let endHeld = 2 as Count
+
+let endClosed = 3 as Count
+
+// What an end of the child's run (subprocessEndRunTree) left in its wait (waitRunEndedOffset): unset for none, the tree ended, or
+// part of it still running after the end. No wait resets it, since a later wait of a streaming child answers it.
+let runEndedTree = 1 as Count
+
+let runEndedSurvived = 2 as Count
+
+// endClaim makes the caller the one green thread that ends the child's tree or reads what its end left, once no other is, and gives
+// the state it took the end from, endNotMade or endMade; or gives endClosed, and takes nothing, once the attached run's wait has given
+// its result. The deadline, an end that the caller asks for (endTreeOf) and the close of the end (closeEnd) may come at once from
+// green threads of their own; the caller gives the end back with the state it leaves it in.
+function endClaim(wait Count) returns Count
+	while true 'claim'
+		let state = __Raw.loadAcquire(wait, offset: waitKilledOffset)
+		if state == endClosed then return endClosed
+		if state != endHeld and __Raw.compareExchange(wait, offset: waitKilledOffset, expected: state, desired: endHeld) == state then return state
+		sleepMs(treePollMs)
+	end 'claim'
+	panic("the claim of the end of a child's tree left the loop that only its answers leave")
+end 'endClaim'
+
+// endRun is the end that a run's deadline makes once it has said so in the wait (markExpired): it asks a child with a dump grace for
+// its dump and ends the child's tree, where no end has been made.
+function endRun(wait Count)
+	let state = endClaim(wait)
+	if state == endClosed then panic("a deadline ends the tree of a run whose wait has given its result")
+	if state == endNotMade 'unmade'
+		askedForDump(wait)
+		_ = endTree(wait)
+	end 'unmade'
+	__Raw.storeRelease(wait, offset: waitKilledOffset, value: endMade)
+end 'endRun'
+
+// closeEnd closes the end of an attached run's tree once its wait has its answer, before what an end reads is let go (finishRun): an
+// end that is under way is waited out, and none is made after.
+function closeEnd(wait Count)
+	if endClaim(wait) == endClosed then panic("the end of a run's tree is closed twice")
+	__Raw.storeRelease(wait, offset: waitKilledOffset, value: endClosed)
+end 'closeEnd'
+
+// lookHold makes the caller the one green thread that asks the system whether the child of a wait has exited (childExited), once no
+// other is, until it stores unset back. A POSIX look takes what it finds, the relay's STATUS or the child's reap: a second look made
+// at once would find nothing, and park for an exit that the first took.
+function lookHold(wait Count)
+	while __Raw.compareExchange(wait, offset: waitLookOffset, expected: unset, desired: set) != unset 'held'
+		greenYield()
+	end 'held'
+end 'lookHold'
 
 // noDumpGrace is the dump grace of a child that is not asked for its dump.
 let noDumpGrace = 0 as Count
@@ -680,7 +737,7 @@ function streamDeadline(wait Count) returns Count
 end 'streamDeadline'
 
 // waitForExit parks the running green thread until the child of a wait has exited, which it says, until the wait's deadline, which
-// ends the child's tree (killTree) and is waited on, or until the entry of the child's exit is evicted or the green thread is
+// ends the child's tree (endRun) and is waited on, or until the entry of the child's exit is evicted or the green thread is
 // cancelled, which it says too. An entry may hold an event of its last owner, and one that was taken by an earlier wait is not
 // there again, so a wake says nothing of the child (childExited does), which is asked before every wait.
 function waitForExit(wait Count) returns bool
@@ -695,7 +752,7 @@ function waitForExit(wait Count) returns bool
 		if status == eventReady then continue 'exit'
 		if status != eventExpired then return false
 		markExpired(wait)
-		killTree(wait)
+		endRun(wait)
 		deadline = eventNoDeadline
 	end 'exit'
 	panic("a wait for a child's exit left the loop that only its answers leave")
@@ -807,7 +864,7 @@ end 'awaitChild'
 // endDeadlineTree is what a deadline that ended a wait leaves to do once the wait has: a child that exited before the deadline left
 // processes that hold its pipes, which the deadline ends too, and the wait says whether part of the tree was still running after.
 function endDeadlineTree(wait Count)
-	if wordAt(wait, offset: waitKilledOffset) == 0 then killTree(wait)
+	endRun(wait)
 	if not treeEnded(wait) then __Raw.storeWord(wait, offset: waitSurvivedOffset, value: set)
 end 'endDeadlineTree'
 
@@ -1254,11 +1311,13 @@ end 'osRunCommandLine'
 	// childExited is whether the child has exited, which its handle says (exitedNow), and keeps its exit code in the wait then.
 	function childExited(wait Count, child Count) returns bool
 		if not exitedNow(wait) then return false
+		lookHold(wait)
 		var exitCode = 0 as Count
 		_ = __Raw.callImport2("GetExitCodeProcess", arg1: child, arg2: __Raw.addressOf(exitCode))
 		__Raw.storeWord(wait, offset: waitStatusOffset, value: exitCode)
 		let usage = fieldAt(wait, offset: waitUsageOffset)
 		if wordAt(usage, offset: usageKnownOffset) == 0 then noteChildUsage(usage, child: child)
+		__Raw.storeRelease(wait, offset: waitLookOffset, value: unset)
 		return true
 	end 'childExited'
 
@@ -1976,12 +2035,12 @@ end 'osRunCommandLine'
 
 	// isReaped is whether the child has been waited for already, its wait status kept in the wait.
 	function isReaped(wait Count) returns bool
-		return wordAt(wait, offset: waitReapedOffset) != 0
+		return __Raw.loadAcquire(wait, offset: waitReapedOffset) != 0
 	end 'isReaped'
 
 	// markReaped says in a run's wait that the child has been waited for, which a wait for a child that is gone fails at.
 	function markReaped(wait Count)
-		__Raw.storeWord(wait, offset: waitReapedOffset, value: set)
+		__Raw.storeRelease(wait, offset: waitReapedOffset, value: set)
 	end 'markReaped'
 
 	// noteDetached has the event queue reap a detached child once it has ended: a child that nothing waits for stays a zombie of

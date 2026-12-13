@@ -412,10 +412,12 @@ function subprocessWaitExit(handle Count, ms Count) returns Count
 	let wait = childWait(child)
 	__Raw.storeWord(wait, offset: waitDeadlineOffset, value: runDeadline(ms))
 	__Raw.storeWord(wait, offset: waitExpiredOffset, value: unset)
-	__Raw.storeWord(wait, offset: waitKilledOffset, value: unset)
+	// An end made before this wait leaves its deadline free to end what of the tree survived; one under way stays its maker's.
+	_ = __Raw.compareExchange(wait, offset: waitKilledOffset, expected: endMade, desired: endNotMade)
 	__Raw.storeWord(wait, offset: waitSurvivedOffset, value: unset)
 	var answer = noHandle
 	if waitForExit(wait) 'exited'
+		let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
 		if wordAt(wait, offset: waitExpiredOffset) != 0 'late'
 			endDeadlineTree(wait)
 			answer = waitTimedOutAnswer
@@ -423,7 +425,12 @@ function subprocessWaitExit(handle Count, ms Count) returns Count
 				setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
 				answer = endTreeSurvived
 			end 'survived'
-		end 'late' else 'ended'
+		end 'late' else if runEnded == runEndedSurvived 'runSurvived'
+			setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
+			answer = endTreeSurvived
+		end 'runSurvived' else if runEnded == runEndedTree 'runEnded'
+			answer = waitTimedOutAnswer
+		end 'runEnded' else 'ended'
 			answer = exitAnswer(wait, signal: false)
 		end 'ended'
 	end 'exited' else 'aborted'
@@ -493,9 +500,7 @@ function releaseStreaming(handle Count, child Count)
 	// A wait for the exit of a child whose status is lost parks on the child's own entry, which markLost evicts where it comes later.
 	let lost = __Raw.loadAcquire(wait, offset: waitLostOffset)
 	if lost != noEntry then eventEvict(lost)
-	while __Raw.atomicAdd(child, offset: childUsersOffset, value: 0) != 0 'users'
-		greenYield()
-	end 'users'
+	awaitNoUsers(child)
 	drainInFlight(fieldAt(wait, offset: waitInputOffset))
 	renounceRun(run)
 	freeStream(fieldAt(wait, offset: waitOutputOffset))

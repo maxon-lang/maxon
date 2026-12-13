@@ -1,0 +1,76 @@
+// An end of an attached child's tree may come while a green thread's collect has taken the child: the end answers 0, the collect
+// wakes and says that the kill ended the child, and an end after the collect gave its result answers -1. The end waits until the
+// child's state says the collect has taken it, so the end never comes before the collect.
+//> the end of the tree beside the collect: 0
+//> the collect says the kill ended the child: true
+//> the end of the tree after the collect gave its result: -1
+
+#if os(Windows)
+	let besideSleeper = "cmd.exe\0/c\0ping -n 60 127.0.0.1 > nul\0"
+
+	let besideSleeperTokens = 3 as Count
+
+	// A child ended by the kill of its tree exits with the kill's code.
+	let besideEndedKind = 0 as Count
+
+	let besideEndedCode = 1 as Count
+#else
+	let besideSleeper = "sleep\0600\0"
+
+	let besideSleeperTokens = 2 as Count
+
+	// A child ended by the kill of its tree is ended by SIGKILL.
+	let besideEndedKind = 1 as Count
+
+	let besideEndedCode = 9 as Count
+#endif
+
+// besidePollNanos is how long the end sleeps between its looks at whether the collect has taken the child.
+let besidePollNanos = 1000000 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("besideCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function besideCoordinator(g Count) returns Count
+	let blob = bytesNew()
+	appendBytesOf(blob, address: __Raw.stringBytes(besideSleeper), length: __Raw.stringLength(besideSleeper))
+	let handle = subprocessSpawn(blob, argc: besideSleeperTokens, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputCollect, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	free(collectionData(blob))
+	free(blob)
+	if handle == noHandle then panic("a spawn of a child that runs long failed")
+	let collector = greenSpawn(__Raw.codeAddress("besideCollect"))
+	greenSetArgument(collector, index: 0, value: handle)
+	greenReady(collector)
+	while not besideTaken(handle) 'taken'
+		greenSleep(besidePollNanos)
+	end 'taken'
+	besideWrite("the end of the tree beside the collect: {itoa(subprocessEndTree(handle), unsigned: false)}\n")
+	let result = greenAwait(collector)
+	let killed = subprocessResultStatusKind(result) == besideEndedKind and subprocessResultStatusCode(result) == besideEndedCode
+	besideWrite("the collect says the kill ended the child: {killed}\n")
+	subprocessResultRelease(result)
+	besideWrite("the end of the tree after the collect gave its result: {itoa(subprocessEndTree(handle), unsigned: false)}\n")
+	subprocessReleaseHandle(handle)
+	return 0
+end 'besideCoordinator'
+
+function besideCollect(g Count) returns Count
+	return subprocessWaitCollect(greenArgument(g, index: 0), ms: 0)
+end 'besideCollect'
+
+// besideTaken is whether a collect has taken the child of a handle.
+function besideTaken(handle Count) returns bool
+	let child = childHold(handle)
+	if child == 0 then panic("the child to end has no record")
+	let taken = __Raw.loadAcquire(child, offset: childStateOffset) == childCollecting
+	childDrop(child)
+	return taken
+end 'besideTaken'
+
+function besideWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'besideWrite'
