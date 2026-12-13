@@ -871,6 +871,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | ec5dacd5 | The test of the back edge's rows is built for x64 on every host | 254581 | 5966 | 5917 | 6132 | 11604092 | 1007.8 | — | vm x64-linux |  | 3106 |
 | 2026-12-13 | 9c88e58f | isCalledFromLoop walks each function of a module once, keyed by its index in the module's list | 254600 | 5832 | 5721 | 5861 | 11522428 | 1007.2 | — | vm x64-linux |  | 3208 |
 | 2026-12-13 | 5d028b3c | The start-gate case finds the runner's child by its parent's id and a creation after the runner, and waits for its exit | 254600 | 4705 | 4705 | 4664 | 11517220 | 1061.9 | 1103.5 | eric-pc x64-windows |  | 3039 |
+| 2026-12-13 | 0f2addf0 | debugger: maxon debug and maxon dap run on arm64 macOS, through the program's Mach task | 255840 | 4363 | 4126 | 2382 | 11420204 | 1079.4 | — | joyces-macbook-pro.local arm64-macos | C2 +4.7% | 1351 |
 
 ## Growth with the size of a program
 
@@ -899,6 +900,7 @@ time and memory are recorded for the reader.
 | 2026-12-13 | ec5dacd5 | vm x64-linux | 6 | 59641764 | 9858.7 | 14177 | 1279.1 | 2.014 | 2.68 | 2.28 | — |
 | 2026-12-13 | 9c88e58f | vm x64-linux | 6 | 59646057 | 9859.6 | 13560 | 1287.5 | 2.014 | 2.48 | 2.19 | — |
 | 2026-12-13 | 5d028b3c | eric-pc x64-windows | 6 | 59715530 | 9870.1 | 11890 | 1286.5 | 2.014 | 2.40 | 2.08 | — |
+| 2026-12-13 | 0f2addf0 | joyces-macbook-pro.local arm64-macos | 6 | 59525798 | 8645.7 | 4786 | 1029.6 | 2.014 | 2.20 | 1.93 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
