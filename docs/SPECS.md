@@ -497,9 +497,9 @@ one of its own directories. Under `--interpret` the interpreter runs each case a
 beside it at the same depth: the interpreter ends a run at what it does not model, before the case removes what it made,
 so that directory is removed at the run's end without naming its entries, and only an entry it cannot remove fails the run.
 What it cannot remove of an ended run's is one line on stderr, and changes no exit
-code. Removing waits up to about 2 s for a file another process holds open against deletion (on Windows a
-process outside the run can hold a program that has just run for a moment), and gives an entry that a case denied itself its
-access back once.
+code. Removing waits up to about 2 s for an entry another process holds against deletion (on Windows a
+process outside the run can hold a program that has just run, or the directory it ran in, for a moment), and gives an
+entry that a case denied itself its access back once.
 
 On every native lane a case that leaves a process running FAILS, naming each one as `<pid> <name>`, and
 the process is ended. A process's name is certain once its exec has finished, so one that a case started through a shell

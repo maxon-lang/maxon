@@ -96,13 +96,13 @@ Remove a file, a directory with everything under it, or a directory link.
 
 **Parameters:**
 - `path`: The entry to remove
-- `waitForBusy`: How long to wait for a file another process holds open. `WaitDeadline.none`, the default, removes in one pass and waits for nothing
+- `waitForBusy`: How long to wait for an entry another process holds. `WaitDeadline.none`, the default, removes in one pass and waits for nothing
 
 **Returns:** The paths that could not be removed; empty when everything is gone. A path nothing is at removes nothing and reports nothing.
 
 A directory link (a symbolic link on POSIX, a junction or directory symbolic link on Windows) is removed as an entry: what it points at is never entered, listed or removed. An entry the process may not list or delete is reported and the walk goes on, so one stuck entry does not hide the rest; a directory holding a reported entry is itself reported only through that entry.
 
-With `WaitDeadline.within(ms)`, a file whose removal is refused as `busy` (`FileAccessError.busy`: another process holds it open without sharing its deletion) is waited for. After the pass, each entry that stayed is asked once more, at once and then at pauses that start at 1 ms and double up to 100 ms, and once the busy files are gone the directories that stayed only because of them are removed. The wait ends at once when an entry stays for any other reason — access denied, a directory that cannot be listed or deleted — and it ends when the deadline passes, which covers the whole call: no pause runs past it. The answer is what stays at return.
+With `WaitDeadline.within(ms)`, an entry whose removal is refused as `busy` is waited for: a file another process holds open without sharing its deletion (`FileAccessError.busy`), or a directory that is another process's working directory (`DirectoryDeleteError.busy`). After the pass, each entry that stayed is asked once more, at once and then at pauses that start at 1 ms and double up to 100 ms, and once the busy entries are gone the directories that stayed only because of them are removed. The wait ends at once when an entry stays for any other reason — access denied, a directory that cannot be listed or deleted — and it ends when the deadline passes, which covers the whole call: no pause runs past it. The answer is what stays at return.
 
 ### Directory.removeContents
 
@@ -112,7 +112,7 @@ Remove everything inside a directory and keep the directory.
 
 **Parameters:**
 - `path`: The directory to empty
-- `waitForBusy`: How long to wait for a file another process holds open, as `removeTree` waits
+- `waitForBusy`: How long to wait for an entry another process holds, as `removeTree` waits
 
 **Returns:** The paths that could not be removed, as `removeTree` reports them. A path that is not a directory removes nothing and reports nothing.
 
@@ -1372,6 +1372,111 @@ the waiting call answered only the held file true
 it waited out its deadline true
 it gave up soon after the deadline true
 the holder ended once released true
+```
+
+<!-- test: remove-tree-waiting-for-busy-waits-for-a-directory-a-process-runs-in -->
+<!-- deadline: starts Windows PowerShell, whose start on a machine whose cores are shared takes most of the ten seconds a test's executable has -->
+<!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
+A directory that is another process's working directory is busy to a delete (`DirectoryDeleteError.busy`) and is
+waited for as a busy file is. The PowerShell child makes the held directory its working directory, announces, and
+ends once the file `release` beside it is gone: the waiting call deletes that file itself, after it has been refused
+the held directory, which lists first, so the child ends only while the call waits. A one-pass call made before it
+reports exactly the held directory. Only Windows refuses to remove a directory a process runs in; a POSIX host
+removes it at once, and wasm32-wasi starts no child process.
+```maxon
+let waitForBusyMs = 60000
+
+let holderEndMs = 30000
+
+let holderAnnouncement = "holding"
+
+function holderArguments(held FilePath, release FilePath) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("-NoProfile")
+	arguments.push("-NonInteractive")
+	arguments.push("-Command")
+	arguments.push("$ErrorActionPreference = 'Stop'; [System.IO.Directory]::SetCurrentDirectory('{held}'); [Console]::Out.WriteLine('{holderAnnouncement}'); [Console]::Out.Flush(); while ([System.IO.File]::Exists('{release}')) \{ Start-Sleep -Milliseconds 10 \}")
+	return arguments
+end 'holderArguments'
+
+function heldAnnounced(mutates holder StreamingSubprocess) returns bool
+	var output = try holder.takeStdout() otherwise return false
+	let announcement = try output.readLine() otherwise return false
+	return match announcement 'announcement'
+		line(text) gives text.trim() == holderAnnouncement
+		ended gives false
+	end 'announcement'
+end 'heldAnnounced'
+
+function endedCleanly(holder StreamingSubprocess) returns bool
+	let status = try holder.wait(deadline: MxWaitDeadline.within(holderEndMs)) otherwise return false
+	return status == 0
+end 'endedCleanly'
+
+function deleteOutcome(directory FilePath) returns String
+	try Directory.delete(directory) otherwise (refusal) 'refused'
+		return refusal.name
+	end 'refused'
+	return "deleted"
+end 'deleteOutcome'
+
+function answersOnly(unremoved FilePathArray, entry FilePath) returns bool
+	var namesEntry = false
+	for stuck in unremoved 'eachStuck'
+		namesEntry = namesEntry or "{stuck}" == "{entry}"
+	end 'eachStuck'
+	return unremoved.count() == 1 and namesEntry
+end 'answersOnly'
+
+function main() returns ExitCode
+	let base = Directory.currentPath().join("test_remove_tree_waiting_cwd_3f9a")
+	let held = base.join("held")
+	let release = base.join("release")
+	try Directory.createAll(held) otherwise 'couldNotCreate'
+		return 1
+	end 'couldNotCreate'
+	try File.writeText(release, content: "x") otherwise return 2
+	var holder = try StreamingSubprocess.spawn(MxExecutable.name("powershell"), arguments: holderArguments(held, release: release)) otherwise return 3
+	let announced = heldAnnounced(holder)
+	let refusal = deleteOutcome(held)
+	let onePass = Directory.removeTree(held)
+	let started = Clock.nowMs()
+	let unremoved = Directory.removeTree(base, waitForBusy: WaitDeadline.within(waitForBusyMs))
+	let tookMs = Clock.elapsedMs(started)
+	holder.closeStdin()
+	let ended = endedCleanly(holder)
+	holder.release()
+	let onePassReportedTheHeldDirectory = answersOnly(onePass, entry: held)
+	let treeGone = unremoved.isEmpty() and not Directory.exists(base)
+	let answeredInside = tookMs < waitForBusyMs / 2
+	print("the holder announced its hold {announced}\n")
+	print("the held directory refused its delete as {refusal}\n")
+	print("the one-pass call reported only the held directory {onePassReportedTheHeldDirectory}\n")
+	print("the waiting call removed the whole tree {treeGone}\n")
+	print("it answered far inside its deadline {answeredInside}\n")
+	print("the holder ended cleanly {ended}\n")
+	if not (onePassReportedTheHeldDirectory and treeGone and answeredInside) 'disagreed'
+		print("one pass left {onePass.count()}, the waiting call left {unremoved.count()} after {tookMs} ms, base stands {Directory.exists(base)}\n")
+	end 'disagreed'
+	if not Directory.removeTree(base).isEmpty() 'stillStuck'
+		return 4
+	end 'stillStuck'
+	if Directory.exists(base) 'stillThere'
+		return 5
+	end 'stillThere'
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+the holder announced its hold true
+the held directory refused its delete as busy
+the one-pass call reported only the held directory true
+the waiting call removed the whole tree true
+it answered far inside its deadline true
+the holder ended cleanly true
 ```
 
 <!-- test: remove-tree-reports-a-dangling-link-it-cannot-remove -->

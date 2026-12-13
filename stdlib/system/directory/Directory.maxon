@@ -62,12 +62,20 @@ enum StuckAnswer
 	gone
 end 'StuckAnswer'
 
+enum EntryDeletion
+	deleted
+	filled
+	busy
+	refused
+end 'EntryDeletion'
+
 /// Static directory operations.
 extension Directory
 	/// The bound for removing what a program has just run or been: `Directory.removeTree(path, waitForBusy:
 	/// Directory.afterRunWait)` asks an entry refused as `busy` again until it goes or 2 seconds have passed, and stops
-	/// at once for any other reason. On Windows an ended process's image stays busy to a delete for a moment, with no signal
-	/// of its release, so removing the executable of a child that has just exited needs it; a POSIX host seldom does.
+	/// at once for any other reason. On Windows an ended process's image, and the directory it ran in, stay busy to a
+	/// delete for a moment, with no signal of their release, so removing the executable of a child that has just exited,
+	/// or its working directory, needs it; a POSIX host seldom does.
 	public static let afterRunWait = WaitDeadline.within(2000)
 
 	/// The directory of temporary files, as Go's os.TempDir names it: on Windows what GetTempPathW gives (TMP, TEMP,
@@ -152,7 +160,7 @@ extension Directory
 
 	/// Remove `path` and everything below it, and answer the entries that could not be removed; an empty
 	/// answer means nothing is left. A path that does not exist answers empty. A link is removed as one
-	/// entry and never followed. `waitForBusy` `none` removes in one pass; `within(ms)` asks a file
+	/// entry and never followed. `waitForBusy` `none` removes in one pass; `within(ms)` asks an entry
 	/// refused as `busy` again, at growing pauses, until it goes or the deadline, which covers the whole
 	/// call, passes. Any other reason an entry stays ends the wait at once.
 	public static function removeTree(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none) returns FilePathArray
@@ -160,7 +168,7 @@ extension Directory
 	end 'removeTree'
 
 	/// Remove everything inside the directory `path` and keep the directory, answering the entries that
-	/// could not be removed and waiting for busy files as `removeTree` does.
+	/// could not be removed and waiting for busy entries as `removeTree` does.
 	public static function removeContents(path FilePath, waitForBusy WaitDeadline = WaitDeadline.none) returns FilePathArray
 		return Directory.removeReporting(path, scope: RemovalScope.contents, waitForBusy: waitForBusy)
 	end 'removeContents'
@@ -221,15 +229,12 @@ extension Directory
 	end 'outweighing'
 
 	static function reaskEntry(entry FilePath) returns StuckAnswer
-		try File.delete(entry) otherwise (refusal) 'stays'
-			return match refusal 'why'
-				notFound gives StuckAnswer.gone
-				busy gives StuckAnswer.stillBusy
-				accessDenied or
-				failed gives StuckAnswer.stuckOtherwise
-			end 'why'
-		end 'stays'
-		return StuckAnswer.gone
+		return match Directory.deleteOneEntry(entry) 'deletion'
+			deleted gives StuckAnswer.gone
+			busy gives StuckAnswer.stillBusy
+			filled or
+			refused gives StuckAnswer.stuckOtherwise
+		end 'deletion'
 	end 'reaskEntry'
 
 	static function pauseForBusyFiles(pauseMs clock.DurationMs, remainingMs clock.DurationMs)
@@ -250,32 +255,33 @@ extension Directory
 		end 'eachEntry'
 	end 'removeEntriesOf'
 
-	// Deleted as a file first, and emptied only once `Directory.delete` refuses it as not empty: a link,
-	// to a file or to a directory, goes in one of those two calls as one entry, so the walk never enters
-	// a link and removes nothing outside the tree.
 	static function removeEntry(entry FilePath, mutates unremoved FilePathArray)
-		try File.delete(entry) otherwise (notAFile) 'notDeletedAsAFile'
-			match notAFile 'why'
-				notFound then return
-				accessDenied or
-				busy or
-				failed then Directory.removeDirectory(entry, unremoved: unremoved)
-			end 'why'
-			return
-		end 'notDeletedAsAFile'
+		match Directory.deleteOneEntry(entry) 'deletion'
+			deleted then return
+			filled then Directory.removeFilledDirectory(entry, unremoved: unremoved)
+			busy or
+			refused then unremoved.push(entry.clone())
+		end 'deletion'
 	end 'removeEntry'
 
-	static function removeDirectory(directory FilePath, mutates unremoved FilePathArray)
-		try Directory.delete(directory) otherwise (refusal) 'notDeletedAsADirectory'
-			// Compared, not matched: the seed's DirectoryDeleteError has no busy, which a match would have to name.
-			if refusal == DirectoryDeleteError.notFound then return
-			if refusal == DirectoryDeleteError.notEmpty 'filled'
-				Directory.removeFilledDirectory(directory, unremoved: unremoved)
-				return
-			end 'filled'
-			unremoved.push(directory.clone())
-		end 'notDeletedAsADirectory'
-	end 'removeDirectory'
+	// Deleted as a file first, and as a directory once `File.delete` refuses it: a link, to a file or to a
+	// directory, goes in one of those two calls as one entry, so the walk never enters a link and removes
+	// nothing outside the tree. `Directory.delete` refuses a busy file as no directory, so the file's own
+	// refusal decides there.
+	static function deleteOneEntry(entry FilePath) returns EntryDeletion
+		try File.delete(entry) otherwise (asFile) 'notAFile'
+			if asFile == FileAccessError.notFound then return EntryDeletion.deleted
+			try Directory.delete(entry) otherwise (asDirectory) 'notADirectory'
+				return match asDirectory 'why'
+					notFound gives EntryDeletion.deleted
+					notEmpty gives EntryDeletion.filled
+					busy gives EntryDeletion.busy
+					deleteFailed gives EntryDeletion.busy if asFile == FileAccessError.busy else EntryDeletion.refused
+				end 'why'
+			end 'notADirectory'
+		end 'notAFile'
+		return EntryDeletion.deleted
+	end 'deleteOneEntry'
 
 	static function removeFilledDirectory(directory FilePath, mutates unremoved FilePathArray)
 		let before = unremoved.count()
