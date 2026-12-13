@@ -1,0 +1,29 @@
+// ChainLength is how many functions a chain of calls has.
+typealias ChainLength = int(0 to 100000)
+
+let chainFunctions = 2000 as ChainLength
+
+// chainLoopWork asks isCalledFromLoop of each of n functions, each calling the one before it and none in a loop, callees
+// first as inlining asks, and answers the steps its walks took.
+function chainLoopWork(n ChainLength) returns Count
+	var fns = ir.IrFunctionList.create(0)
+	for i in 0 upto n as Count 'chain'
+		var f = ir.IrFunction.new((i + 1) as ast.FuncID, name: "f{i}", paramCount: 0)
+		if i > 0 then f.callees.push(i as ast.FuncID)
+		fns.push(f)
+	end 'chain'
+	var o = Optimizer.new()
+	findCallers(o, ownFns: fns, slot: 0)
+	for i in 0 upto fns.count() 'ask'
+		if isCalledFromLoop(o, f: fns.get(i), ownFns: fns) then panic("f{i}: called from a loop where no function loops")
+	end 'ask'
+	return o.plan.loopWalkSteps
+end 'chainLoopWork'
+
+test 'isCalledFromLoop walks each caller of a module once however long its chains'
+	let small = chainLoopWork(chainFunctions)
+	let large = chainLoopWork(chainFunctions * 2)
+	let bound = (chainFunctions as Count) * 2
+	if small > bound then panic("isCalledFromLoop took {small} steps for a chain of {chainFunctions} functions")
+	if large > bound * 2 then panic("isCalledFromLoop took {large} steps for a chain of {chainFunctions * 2} functions")
+end 'isCalledFromLoop walks each caller of a module once however long its chains'
