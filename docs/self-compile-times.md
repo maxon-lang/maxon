@@ -879,6 +879,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | 0febde6a | Green threads that one take of events readies start the idle processors, as Go's injectglist does | 255822 | 4929 | 4729 | 4762 | 11557220 | 1062.3 | 1103.2 | eric-pc x64-windows |  | 2958 |
 | 2026-12-13 | 35246f3d | The interpreter models Process.machineCpu on the clock every other time it gives reads | 255822 | 10766 | 11604 | 12613 | 11568508 | 1011.4 | — | vm x64-linux | busy machine | 3369 |
 | 2026-12-13 | 3ee39bd0 | Compile time: a task view decides each slot's place once, a type's kind is in its handle, spilling's loop work is linear | 255883 | 4185 | 4005 | 3929 | 11594020 | 1072.8 | 1116.6 | desky x64-windows |  | 2336 |
+| 2026-12-13 | 4c15ab59 | Loop rotation is linear in the loops of a function | 255933 | 6426 | 6238 | 6144 | 11607676 | 1013.7 | — | vm x64-linux |  | 3184 |
 
 ## Growth with the size of a program
 
@@ -915,6 +916,7 @@ time and memory are recorded for the reader.
 | 2026-12-13 | 0febde6a | eric-pc x64-windows | 6 | 59862593 | 8774.2 | 9859 | 1046.2 | 2.014 | 2.16 | 1.91 | — |
 | 2026-12-13 | 35246f3d | vm x64-linux | 6 | 59858912 | 8774.5 | 13146 | 1045.2 | 2.014 | 2.47 | 2.16 | — |
 | 2026-12-13 | 3ee39bd0 | desky x64-windows | 6 | 59847020 | 8784.1 | 7671 | 1054.2 | 2.014 | 2.11 | 1.90 | — |
+| 2026-12-13 | 4c15ab59 | vm x64-linux | 6 | 59854926 | 8791.5 | 11332 | 1037.2 | 2.014 | 2.22 | 1.92 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
