@@ -4,7 +4,8 @@
 // docs/self-compile-times.md. A row holds the lines of maxon-bin/, the three wall times, the size of C2's code, the peak of the memory of
 // C2's build, the host and C2's rebuild with a warm cache after one module is touched (cachedRebuild); the host is the machine's
 // name and its target: the times of two machines are not comparable, even of one target, and the watch compares a machine only with
-// itself. The numbers are a record and not a benchmark, except C2's time and its cached rebuild, each the fastest of its runs (Runs).
+// itself. The numbers are a record and not a benchmark, except the figures the watch reads: C2's time, the peak of its memory and its
+// cached rebuild, each the median of timedRuns runs.
 // C2 then runs the ladder of `gate scale`, and its row goes in the file's second table beside the row of the builds.
 
 let treeFlag = "--tree="
@@ -21,39 +22,29 @@ let usage = "selftime: it takes --tree=<dir> --commit=<rev> --note=<text> --tabl
 // hostname is different every time, is `cloud` in every row.
 let machineVariable = "MAXON_SELFTIME_MACHINE"
 
-// agreedRuns is how many times a watched figure is timed when its runs agree: C2's build of maxon-bin/, and its rebuild after a touch.
-let agreedRuns = 2
+// timedRuns is how many times each watched build is made, C2's build of maxon-bin/ and its rebuild after a touch, of which the row has
+// the median: one run, or the fastest of two or three, falls anywhere in the spread of one binary's runs (~7% on a quiet VM). It is odd,
+// so that the median is a run's own reading.
+let timedRuns = 5
 
-// mostRuns is how many times it is timed when they do not: two runs further apart than the watch marks a row for would decide the
-// mark by which of them came out, so one more is made.
-let mostRuns = 3
+// Readings are what the runs of a watched build read of one figure, in the order they were made.
+typealias Readings = Array with Count
 
-// Runs are the timings of one watched figure so far, of which the fastest is the row's.
-type Runs
-	var made as Count
-	var fastest as sys.Nanos
-	var slowest as sys.Nanos
+// medianReading is the middle of the readings, of which there is an odd count.
+function medianReading(readings Readings) returns Count
+	var sorted = readings.clone()
+	sorted.sort()
+	return try sorted.get(sorted.count() / 2) otherwise panic("selftime: the median of no runs")
+end 'medianReading'
 
-	static function none() returns Runs
-		return Runs{made: 0, fastest: 0, slowest: 0}
-	end 'none'
-
-	function wantsAnother() returns bool
-		if made < agreedRuns then return true
-		if made >= mostRuns then return false
-		return percentOver(slowest as FullRangeFloat, base: fastest as FullRangeFloat) > watchPercent
-	end 'wantsAnother'
-
-	// add counts a run, and gives whether it is the fastest so far.
-	function add(mutates self, elapsed sys.Nanos) returns bool
-		let first = made == 0
-		made = try made + 1 otherwise panic("selftime: too many runs")
-		if elapsed > slowest then slowest = elapsed
-		if not first and elapsed >= fastest then return false
-		fastest = elapsed
-		return true
-	end 'add'
-end 'Runs'
+// readingsSpread is the spread of the readings (spreadPercent).
+function readingsSpread(readings Readings) returns FullRangeFloat
+	var figures = sys.Figures.create(0)
+	for reading in readings 'readings'
+		figures.push(reading as FullRangeFloat)
+	end 'readings'
+	return spreadPercent(figures)
+end 'readingsSpread'
 
 // cachedModule is the module whose touch the Cached column times: one in the middle of the graph, which the back end and the driver
 // name and which names the front end, so that the rebuild compiles it again and links every module.
@@ -219,7 +210,8 @@ end 'measure'
 // Build is a build of maxon-bin/ as it was measured: its wall time, the most memory it held resident and the most it had committed, each 0
 // where the system does not say, the processor time its compiler used, what the machine did beside it (busyVerdict), "" on a quiet
 // machine, and the waits for the machine to settle before it: their time past the windows that every wait takes, and the words of
-// one that did not settle.
+// one that did not settle. A watched build (medianOf) is the median of its runs, each figure on its own, and has the spread of the
+// runs' wall times and of their peaks of resident memory (spreadPercent), which a single build has as 0.
 type Build
 	var elapsed as sys.Nanos
 	var peakResident as Count
@@ -228,21 +220,24 @@ type Build
 	var busy as String
 	var waited as sys.Nanos
 	var unsettled as String
+	var elapsedSpread as FullRangeFloat
+	var residentSpread as FullRangeFloat
 
 	static function none() returns Build
-		return Build{elapsed: 0, peakResident: 0, peakCommit: 0, cpu: 0, busy: "", waited: 0, unsettled: ""}
+		return Build{elapsed: 0, peakResident: 0, peakCommit: 0, cpu: 0, busy: "", waited: 0, unsettled: "", elapsedSpread: 0.0, residentSpread: 0.0}
 	end 'none'
 
 	// measured is a build whose memory and processor time are what the system measured of its compiler.
 	static function measured(elapsed sys.Nanos, usage ProcessUse) returns Build throws sys.Failure
-		return Build{elapsed: elapsed, peakResident: sys.bytesOf(usage.peakResident), peakCommit: sys.bytesOf(usage.peakCommit), cpu: try quiet.childCpu(usage), busy: "", waited: 0, unsettled: ""}
+		return Build{elapsed: elapsed, peakResident: sys.bytesOf(usage.peakResident), peakCommit: sys.bytesOf(usage.peakCommit), cpu: try quiet.childCpu(usage), busy: "", waited: 0, unsettled: "", elapsedSpread: 0.0, residentSpread: 0.0}
 	end 'measured'
 end 'Build'
 
-// noteMemory puts the memory of the build whose time is the record's C2 time in the record.
+// noteMemory puts the memory of C2's build of maxon-bin/ in the record.
 function noteMemory(mutates record Record, build Build)
 	record.peakResident = build.peakResident
 	record.peakCommit = build.peakCommit
+	record.peakSpread = build.residentSpread
 end 'noteMemory'
 
 // noteBuild puts what the watch reads of a watched figure in the record: the waits, and the first busy and the first unsettled words.
@@ -258,7 +253,7 @@ function busyWords(what String, busy String, attempt Count) returns String
 	return "the machine was busy during {what} ({busy}) in all {quiet.busyAttempts} attempts: the row is marked {busyCell}"
 end 'busyWords'
 
-// Timing is the seed's build of maxon-bin/ into C1, C1's into C2, C2's builds of it, the fastest of which is the row's, and C2's
+// Timing is the seed's build of maxon-bin/ into C1, C1's into C2, C2's builds of it, the median of which is the row's, and C2's
 // cached rebuild. A compiler that cannot build maxon-bin/ leaves its own cell and the cells after it empty, as the first rows have
 // them, except the seed, whose failure is the repository's. The seed's and C1's builds exist to make C2 and no watch reads their
 // times, so each runs once whatever the machine does beside it; only C2's figures wait for a settled machine and are timed again on a
@@ -287,13 +282,14 @@ type Timing implements sys.DirectoryWork
 		record.c1 = byC1.elapsed
 		quiet.say(log, line: "C1 builds maxon-bin/ in {byC1.elapsed / sys.millisecond} ms")
 		var uncached = UncachedRun.make(tree, compiler: c2, output: c3)
-		let best = try fastestOf(uncached, what: "the build of maxon-bin/ by {c2}", done: "C2 builds maxon-bin/", baseline: baseline, log: log) otherwise (error) 'c2'
+		let byC2 = try medianOf(uncached, what: "the build of maxon-bin/ by {c2}", done: "C2 builds maxon-bin/", baseline: baseline, log: log) otherwise (error) 'c2'
 			quiet.say(log, line: "selftime: C2 does not build maxon-bin/: {error.text()}")
 			return
 		end 'c2'
-		record.c2 = best.elapsed
-		noteMemory(record, build: best)
-		noteBuild(record, build: best)
+		record.c2 = byC2.elapsed
+		record.c2Spread = byC2.elapsedSpread
+		noteMemory(record, build: byC2)
+		noteBuild(record, build: byC2)
 		record.textBytes = try codeSize(c2) otherwise (error) 'size'
 			throw sys.fail("selftime: {error.text()}")
 		end 'size'
@@ -304,6 +300,7 @@ type Timing implements sys.DirectoryWork
 			return
 		end 'cached'
 		record.cached = cached.elapsed
+		record.cachedSpread = cached.elapsedSpread
 		noteBuild(record, build: cached)
 	end 'runIn'
 
@@ -398,50 +395,68 @@ function watchedRun(mutates run R, what String, baseline quiet.Baseline, log qui
 	return last
 end 'watchedRun'
 
-// fastestOf is the fastest of the watched runs that Runs asks for, saying each as done, with the waits of them all and the first busy
-// and unsettled words of any.
-function fastestOf(mutates run R, what String, done String, baseline quiet.Baseline, log quiet.Log) uses R returns Build throws sys.Failure where R implements TimedRun
-	var best = Build.none()
-	var waited = 0 as sys.Nanos
-	var busy = ""
-	var unsettled = ""
-	var runs = Runs.none()
-	while runs.wantsAnother() 'runs'
-		let made = try watchedRun(run, what: what, baseline: baseline, log: log)
-		waited = try waited + made.waited otherwise panic("selftime: a wait past i64.max")
-		if busy == "" then busy = made.busy.clone()
-		if unsettled == "" then unsettled = made.unsettled.clone()
-		let fastest = runs.add(made.elapsed)
-		quiet.say(log, line: "{done} in {made.elapsed / sys.millisecond} ms (run {runs.made})")
-		if fastest then best = made
+// medianOf makes timedRuns watched runs, saying each as done, and gives their median (medianRuns).
+function medianOf(mutates run R, what String, done String, baseline quiet.Baseline, log quiet.Log) uses R returns Build throws sys.Failure where R implements TimedRun
+	var runs = Builds.create(0)
+	for made in 1 upto try timedRuns + 1 otherwise panic("selftime: too many runs") 'runs'
+		let timed = try watchedRun(run, what: what, baseline: baseline, log: log)
+		quiet.say(log, line: "{done} in {timed.elapsed / sys.millisecond} ms (run {made} of {timedRuns})")
+		runs.push(timed)
 	end 'runs'
-	best.waited = waited
-	best.busy = busy
-	best.unsettled = unsettled
-	return best
-end 'fastestOf'
+	let median = medianRuns(runs)
+	quiet.say(log, line: "{done} in {median.elapsed / sys.millisecond} ms, the median of {timedRuns} runs, which spread {median.elapsedSpread:.1}%")
+	return median
+end 'medianOf'
 
-// cachedRebuild is the best time of the compiler rebuilding maxon-bin/ of the tree with a warm build cache after the module's source is
+typealias Builds = Array with Build
+
+// medianRuns is the median of the runs of a watched build, each figure on its own, with the spreads of its wall time and its peak of
+// resident memory, the waits of them all and the first busy and unsettled words of any.
+function medianRuns(runs Builds) returns Build
+	var elapsed = Readings.create(0)
+	var resident = Readings.create(0)
+	var committed = Readings.create(0)
+	var cpu = Readings.create(0)
+	var median = Build.none()
+	for run in runs 'runs'
+		elapsed.push(run.elapsed as Count)
+		resident.push(run.peakResident)
+		committed.push(run.peakCommit)
+		cpu.push(run.cpu as Count)
+		median.waited = try median.waited + run.waited otherwise panic("selftime: a wait past i64.max")
+		if median.busy == "" then median.busy = run.busy.clone()
+		if median.unsettled == "" then median.unsettled = run.unsettled.clone()
+	end 'runs'
+	median.elapsed = try medianReading(elapsed) as sys.Nanos otherwise panic("selftime: a median past the wall times")
+	median.peakResident = medianReading(resident)
+	median.peakCommit = medianReading(committed)
+	median.cpu = try medianReading(cpu) as sys.Nanos otherwise panic("selftime: a median past the processor times")
+	median.elapsedSpread = readingsSpread(elapsed)
+	median.residentSpread = readingsSpread(resident)
+	return median
+end 'medianRuns'
+
+// cachedRebuild is the median time of the compiler rebuilding maxon-bin/ of the tree with a warm build cache after the module's source is
 // touched, in a copy of the tree (selftouch): it builds the copy once, which fills its cache, then touches the module and rebuilds,
 // and says each rebuild.
 function cachedRebuild(tree String, compiler String, module String, baseline quiet.Baseline, mutates log String, said quiet.Log) returns Build throws sys.Failure
 	var modules = StringArray.create(0)
 	modules.push(module.clone())
 	var touching = TouchRun.make(try selftouch.Copy.make(tree, compiler: compiler, modules: modules))
-	let best = try timedRebuilds(touching, module: module, baseline: baseline, said: said) otherwise (error) 'failed'
+	let median = try timedRebuilds(touching, module: module, baseline: baseline, said: said) otherwise (error) 'failed'
 		log = touching.log.clone()
 		touching.copied.remove()
 		throw error
 	end 'failed'
 	log = touching.log.clone()
 	touching.copied.remove()
-	return best
+	return median
 end 'cachedRebuild'
 
-// timedRebuilds fills the copy's cache with one build and gives the fastest of the rebuilds after a touch.
+// timedRebuilds fills the copy's cache with one build and gives the median of the rebuilds after a touch.
 function timedRebuilds(mutates touching TouchRun, module String, baseline quiet.Baseline, said quiet.Log) returns Build throws sys.Failure
 	_ = try touching.copied.build(touching.log)
-	return try fastestOf(touching, what: "the rebuild after a touch of {module}", done: "C2 rebuilds maxon-bin/ with its cache after a touch of {module}", baseline: baseline, log: said)
+	return try medianOf(touching, what: "the rebuild after a touch of {module}", done: "C2 rebuilds maxon-bin/ with its cache after a touch of {module}", baseline: baseline, log: said)
 end 'timedRebuilds'
 
 // countSelfLines is the lines of the tree's maxon-bin/ that are not blank, which is what the rows have counted since the first.

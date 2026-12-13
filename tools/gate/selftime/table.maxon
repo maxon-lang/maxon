@@ -70,6 +70,8 @@ let cellLines = 3
 
 let cellC2 = 6
 
+let cellPeak = 8
+
 let cellHost = 10
 
 let cellWatch = 11
@@ -97,20 +99,25 @@ export type Record
 	export var host as String
 	// lines are the lines of maxon-bin/ that are not blank.
 	export var lines as Count
-	// seed, c1 and c2 are the wall time of the seed, of C1 and of C2 (the best of its runs) building maxon-bin/.
+	// seed, c1 and c2 are the wall time of the seed, of C1 and of C2 (the median of its runs) building maxon-bin/.
 	export var seed as sys.Nanos
 	export var c1 as sys.Nanos
 	export var c2 as sys.Nanos
 	// textBytes is the size of C2's code (codeSize).
 	export var textBytes as Count
-	// peakResident and peakCommit are the most physical memory and the most committed memory of the C2 build whose time is c2.
+	// peakResident and peakCommit are the most physical memory and the most committed memory of C2's build, each the median of its runs.
 	export var peakResident as Count
 	export var peakCommit as Count
 	// watch is the cell of the Watch column: what rose over the median of the host's last rows, "" when nothing did.
 	export var watch as String
-	// cached is the wall time of C2 rebuilding maxon-bin/ with a warm build cache after one module's source is touched (the best of its
-	// runs), which the rows before the column lack.
+	// cached is the wall time of C2 rebuilding maxon-bin/ with a warm build cache after one module's source is touched (the median of
+	// its runs), which the rows before the column lack.
 	export var cached as sys.Nanos
+	// c2Spread, cachedSpread and peakSpread are the spreads of the runs of c2, cached and peakResident (spreadPercent), which the watch
+	// reads and the row does not hold.
+	export var c2Spread as FullRangeFloat
+	export var cachedSpread as FullRangeFloat
+	export var peakSpread as FullRangeFloat
 	// busy says what the machine did beside a build whose every attempt was on a busy machine (busyVerdict), "" when none was.
 	export var busy as String
 	// settled is how long the timed builds waited for the machine to settle, past the windows that every wait takes; unsettled is what
@@ -121,7 +128,7 @@ export type Record
 	export var growth as GrowthOutcome
 
 	export static function empty() returns Record
-		return Record{date: "", commit: "", note: "", host: "", lines: 0, seed: 0, c1: 0, c2: 0, textBytes: 0, peakResident: 0, peakCommit: 0, watch: "", cached: 0, busy: "", settled: 0, unsettled: "", growth: GrowthOutcome.unmeasured}
+		return Record{date: "", commit: "", note: "", host: "", lines: 0, seed: 0, c1: 0, c2: 0, textBytes: 0, peakResident: 0, peakCommit: 0, watch: "", cached: 0, c2Spread: 0.0, cachedSpread: 0.0, peakSpread: 0.0, busy: "", settled: 0, unsettled: "", growth: GrowthOutcome.unmeasured}
 	end 'empty'
 
 	// row is the line of the table that holds the record.
@@ -174,9 +181,13 @@ function millisCell(d sys.Nanos) returns String
 	return "{d / sys.millisecond}"
 end 'millisCell'
 
+function megabytes(bytes Count) returns FullRangeFloat
+	return (bytes as FullRangeFloat) / (bytesPerMegabyte as FullRangeFloat)
+end 'megabytes'
+
 function megabytesCell(bytes Count) returns String
 	if bytes == 0 then return absentCell.clone()
-	return "{(bytes as FullRangeFloat) / (bytesPerMegabyte as FullRangeFloat):.1}"
+	return "{megabytes(bytes):.1}"
 end 'megabytesCell'
 
 function countCell(n Count) returns String
@@ -215,12 +226,14 @@ export type Row
 	export var c2 as FullRangeFloat
 	// cached is C2's cached rebuild after a touch in milliseconds, 0 for a row without the column or without the rebuild.
 	export var cached as FullRangeFloat
+	// peak is the Peak MB cell, 0 for a row without it.
+	export var peak as FullRangeFloat
 	// perturbed is whether the row was measured on a busy machine (busyCell) or one that did not settle (unsettledCell), which the
 	// watch leaves out.
 	export var perturbed as bool
 
-	static function make(consumes text String, consumes date String, consumes commit String, consumes host String, lines Count, c2 FullRangeFloat, cached FullRangeFloat, perturbed bool) returns Row
-		return Row{text: text, date: date, commit: commit, host: host, lines: lines, c2: c2, cached: cached, perturbed: perturbed}
+	static function make(consumes text String, consumes date String, consumes commit String, consumes host String, lines Count, c2 FullRangeFloat, cached FullRangeFloat, peak FullRangeFloat, perturbed bool) returns Row
+		return Row{text: text, date: date, commit: commit, host: host, lines: lines, c2: c2, cached: cached, peak: peak, perturbed: perturbed}
 	end 'make'
 
 	// sameMeasurement is whether two rows are of one commit measured on one machine (the whole Host cell).
@@ -239,9 +252,14 @@ end 'sameCommit'
 
 // figure is the number of a cell, 0 for one that is no number (an absent value).
 function figure(cell String) returns FullRangeFloat
-	let n = try Count.fromString(cell) otherwise 0
-	return n as FullRangeFloat
+	return try FullRangeFloat.fromString(cell) otherwise 0.0
 end 'figure'
+
+// figureAt is the number of the row's cell at the place, 0 for a row of the first columns, which ends before it.
+function figureAt(cells StringArray, at Count) returns FullRangeFloat
+	if cells.count() <= at then return 0.0
+	return figure(cells.get(at))
+end 'figureAt'
 
 // cellsOf are the trimmed cells of a line that is a row of a table, no cells for any other line.
 function cellsOf(line String) returns StringArray
@@ -262,12 +280,12 @@ export function parseRow(line String) returns Option with Row
 	if cells.count() <= cellC2 then return Option.none
 	var hostText = ""
 	if cells.count() > cellHost then hostText = cells.get(cellHost).clone()
-	var cached = 0.0 as FullRangeFloat
-	if cells.count() > cellCached then cached = figure(cells.get(cellCached))
+	let cached = figureAt(cells, at: cellCached)
+	let peak = figureAt(cells, at: cellPeak)
 	let watch = cells.get(cellWatch).clone() if cells.count() > cellWatch else ""
 	let perturbed = watch == busyCell or watch.startsWith(unsettledCell)
 	let lines = try Count.fromString(cells.get(cellLines)) otherwise 0
-	let row = Row.make(line.clone(), date: cells.get(cellDate).clone(), commit: cells.get(cellCommit).clone(), host: readHostCell(hostText), lines: lines, c2: figure(cells.get(cellC2)), cached: cached, perturbed: perturbed)
+	let row = Row.make(line.clone(), date: cells.get(cellDate).clone(), commit: cells.get(cellCommit).clone(), host: readHostCell(hostText), lines: lines, c2: figure(cells.get(cellC2)), cached: cached, peak: peak, perturbed: perturbed)
 	if row.date == "" or row.commit == "" then return Option.none
 	return Option.some(row)
 end 'parseRow'
@@ -277,7 +295,7 @@ end 'parseRow'
 function parseGrowthRow(line String) returns Option with Row
 	let cells = cellsOf(line)
 	if cells.count() <= growthCellHost then return Option.none
-	let row = Row.make(line.clone(), date: cells.get(growthCellDate).clone(), commit: cells.get(growthCellCommit).clone(), host: cells.get(growthCellHost).clone(), lines: 0, c2: 0.0, cached: 0.0, perturbed: false)
+	let row = Row.make(line.clone(), date: cells.get(growthCellDate).clone(), commit: cells.get(growthCellCommit).clone(), host: cells.get(growthCellHost).clone(), lines: 0, c2: 0.0, cached: 0.0, peak: 0.0, perturbed: false)
 	if row.date == "" or row.commit == "" then return Option.none
 	return Option.some(row)
 end 'parseGrowthRow'

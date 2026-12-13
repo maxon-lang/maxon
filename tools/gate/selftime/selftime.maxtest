@@ -17,6 +17,10 @@ function nanos(ms Count) returns sys.Nanos
 	return try (try ms * millis otherwise panic("too long")) as sys.Nanos otherwise panic("too long")
 end 'nanos'
 
+function mebibytes(megabytes Count) returns Count
+	return try megabytes * bytesPerMegabyte otherwise panic("too large")
+end 'mebibytes'
+
 function recordOf(host String, date String, commit String, lines Count, c2 Count, cached Count) returns Record
 	var r = Record.empty()
 	r.date = date.clone()
@@ -149,13 +153,44 @@ test 'the union of two sides keeps the rows of both in the order of the dates, m
 	if merged != want then panic("merged as\n{merged}\nwant\n{want}")
 end 'the union of two sides keeps the rows of both in the order of the dates, main first on a day'
 
-test 'a C2 time more than three percent over the median of the last five rows is marked'
-	let over = watched(flat(2070), history: repeated(flat(2000), times: 5))
-	if over.cell != "C2 +3.5%, ms per 1000 lines +3.5%" then panic("the cell is \"{over.cell}\"")
-	if over.words != "WATCH: C2 took 2070 ms, 3.5% over the median 2000 ms; C2 took 10.9 ms per 1000 lines of maxon-bin/, 3.5% over the median 10.5 of the 5 rows of about this many lines (medians of the last 5 rows of coordinator x64-windows, over 3% is marked)" then panic("the words are {over.words}")
-	let under = watched(flat(2050), history: repeated(flat(2000), times: 5))
-	if under.marked() or under.text() != "" then panic("2.5% over is marked: {under.words}")
-end 'a C2 time more than three percent over the median of the last five rows is marked'
+// spread is five rows of the machine whose C2 times are about the given one, 4% apart from the least to the most, as a quiet
+// machine's rows are.
+function spread(c2 Count) returns Records
+	var out = Records.create(0)
+	for permille in [990, 1000, 1010, 980, 1020] 'rows'
+		out.push(flat((try c2 * permille otherwise panic("too long")) / 1000))
+	end 'rows'
+	return out
+end 'spread'
+
+test 'a figure is marked when it rises past the spread of the rows it is compared with, per thousand lines of maxon-bin/'
+	let over = watched(flat(2100), history: spread(2000))
+	if over.cell != "C2 +5.0%" then panic("the cell is \"{over.cell}\"")
+	if over.words != "WATCH: C2's build took 11.05 ms per 1000 lines, 5.0% over the median 10.53 of 5 rows, whose spread is 4.0% (its runs' 0.0%) (per 1000 lines of maxon-bin/ against the last rows of coordinator x64-windows; a figure is marked past the wider of their spread and its own runs')" then panic("the words are {over.words}")
+	let within = watched(flat(2070), history: spread(2000))
+	if within.marked() or within.text() != "" then panic("3.5% over rows 4% apart is marked: {within.words}")
+end 'a figure is marked when it rises past the spread of the rows it is compared with, per thousand lines of maxon-bin/'
+
+test 'the spread of the record own runs is the line when it is the wider'
+	var noisy = flat(2100)
+	noisy.c2Spread = 6.0
+	if watched(noisy, history: spread(2000)).marked() then panic("a rise inside the record's own runs is marked")
+	noisy.c2Spread = 4.5
+	if watched(noisy, history: spread(2000)).cell != "C2 +5.0%" then panic("a rise past both spreads is not marked")
+end 'the spread of the record own runs is the line when it is the wider'
+
+test 'a tree that grew is compared per line, never in milliseconds'
+	var smaller = Records.create(0)
+	for r in spread(1600) 'rows'
+		var each = r.clone()
+		each.lines = 152000
+		smaller.push(each)
+	end 'rows'
+	let grown = watched(flat(2000), history: smaller)
+	if grown.marked() or grown.text() != "" then panic("a tree 25% larger and 25% slower is marked: {grown.words}")
+	let slower = watched(flat(2200), history: smaller)
+	if slower.cell != "C2 +10.0%" then panic("the cell is \"{slower.cell}\"")
+end 'a tree that grew is compared per line, never in milliseconds'
 
 test 'the watch says nothing with fewer than three rows of the machine, and other machines rows are not counted'
 	if watched(flat(9000), history: repeated(flat(1000), times: 2)).marked() then panic("two rows marked a row")
@@ -165,25 +200,40 @@ test 'the watch says nothing with fewer than three rows of the machine, and othe
 end 'the watch says nothing with fewer than three rows of the machine, and other machines rows are not counted'
 
 test 'only the last five rows of the machine count'
-	var history = repeated(flat(1000), times: 5)
-	history.append(repeated(flat(2000), times: 5))
+	var history = spread(1000)
+	history.append(spread(2000))
 	if watched(flat(2050), history: history).marked() then panic("the older rows were counted")
 end 'only the last five rows of the machine count'
 
-test 'a time per thousand lines that rose is marked while the time did not, and a changed line count skips it'
-	let smaller = watched(flat(2000), history: repeated(recordOf(coordinator, date: "2026-11-01", commit: "x", lines: 195000, c2: 1950, cached: 0), times: 5))
-	if smaller.cell != "ms per 1000 lines +5.3%" then panic("the cell is \"{smaller.cell}\"")
-	let changed = watched(flat(2000), history: repeated(recordOf(coordinator, date: "2026-11-01", commit: "x", lines: 150000, c2: 2000, cached: 0), times: 5))
-	if changed.marked() or changed.text() != "line count changed, per-line watch skipped" then panic("the watch says \"{changed.text()}\"")
-end 'a time per thousand lines that rose is marked while the time did not, and a changed line count skips it'
-
-test 'a cached rebuild more than three percent over the median of the rows that have one is marked'
-	var history = repeated(recordOf(coordinator, date: "2026-11-01", commit: "x", lines: 190000, c2: 2000, cached: 500), times: 3)
+test 'the cached rebuild is held to the same rule on the rows that have one'
+	var history = Records.create(0)
+	for cached in [500, 505, 510] 'rows'
+		history.push(recordOf(coordinator, date: "2026-11-01", commit: "x", lines: 190000, c2: 2000, cached: cached))
+	end 'rows'
 	history.push(flat(2000))
-	let w = watched(recordOf(coordinator, date: "2026-11-02", commit: "y", lines: 190000, c2: 2000, cached: 520), history: history)
-	if w.cell != "Cached +4.0%" then panic("the cell is \"{w.cell}\"")
-	if not w.words.contains("the cached rebuild after a touch took 520 ms, 4.0% over the median 500 ms") then panic("the words are {w.words}")
-end 'a cached rebuild more than three percent over the median of the rows that have one is marked'
+	let w = watched(recordOf(coordinator, date: "2026-11-02", commit: "y", lines: 190000, c2: 2000, cached: 530), history: history)
+	if w.cell != "Cached +5.0%" then panic("the cell is \"{w.cell}\"")
+	if not w.words.contains("the cached rebuild after a touch took 2.79 ms per 1000 lines, 5.0% over the median 2.66 of 3 rows, whose spread is 2.0%") then panic("the words are {w.words}")
+	var noisy = recordOf(coordinator, date: "2026-11-02", commit: "y", lines: 190000, c2: 2000, cached: 530)
+	noisy.cachedSpread = 5.5
+	if watched(noisy, history: history).marked() then panic("a rise inside the rebuild's own runs is marked")
+end 'the cached rebuild is held to the same rule on the rows that have one'
+
+test 'the peak of the memory of C2 build is held to the same rule'
+	var history = Records.create(0)
+	for megabytes in [500, 505, 510, 495, 500] 'rows'
+		var r = flat(2000)
+		r.peakResident = mebibytes(megabytes)
+		history.push(r)
+	end 'rows'
+	var record = flat(2000)
+	record.peakResident = mebibytes(540)
+	let w = watched(record, history: history)
+	if w.cell != "Peak MB +8.0%" then panic("the cell is \"{w.cell}\"")
+	if not w.words.contains("the peak memory of C2's build was 2.84 MB per 1000 lines, 8.0% over the median 2.63 of 5 rows, whose spread is 3.0%") then panic("the words are {w.words}")
+	record.peakResident = 0
+	if watched(record, history: history).marked() then panic("a record with no peak is marked")
+end 'the peak of the memory of C2 build is held to the same rule'
 
 test 'the machine is the lowercased hostname unless the variable names it'
 	if (try machine("", hostname: "DESKY") otherwise panic("refused")) != "desky" then panic("the hostname is not lowercased")
@@ -226,7 +276,7 @@ test 'a record that did not settle is compared, reads as possibly perturbed, and
 	unsettled.unsettled = "the machine did not settle"
 	let w = watched(unsettled, history: repeated(quietRecord(), times: 5))
 	if not w.marked() or not w.cell.startsWith("unsettled, C2 +50.0%") then panic("an unsettled record is marked \"{w.cell}\"")
-	if not w.text().startsWith("WATCH, possibly perturbed: C2 took 3000 ms") then panic("the watch says \"{w.text()}\"")
+	if not w.text().startsWith("WATCH, possibly perturbed: C2's build took 15.79 ms per 1000 lines") then panic("the watch says \"{w.text()}\"")
 	var calm = unsettled.clone()
 	calm.c2 = nanos(2000)
 	let c = watched(calm, history: repeated(quietRecord(), times: 5))
@@ -249,22 +299,33 @@ test 'a record of a busy machine is not compared, and its row is in no later med
 	expectLeftOutOfMedians(busy)
 end 'a record of a busy machine is not compared, and its row is in no later median'
 
-test 'a figure is timed twice, and a third time only when the two runs are further apart than the watch marks'
-	var runs = Runs.none()
-	if not runs.wantsAnother() then panic("no run is enough")
-	runs.add(nanos(2000))
-	if not runs.wantsAnother() then panic("one run is enough")
-	runs.add(nanos(2050))
-	if runs.wantsAnother() then panic("two runs 2.5% apart are timed again")
-	if runs.fastest != nanos(2000) then panic("the fastest is {runs.fastest}")
-	var apart = Runs.none()
-	apart.add(nanos(2070))
-	apart.add(nanos(2000))
-	if not apart.wantsAnother() then panic("two runs 3.5% apart are not timed again")
-	if apart.fastest != nanos(2000) then panic("the fastest is {apart.fastest}")
-	apart.add(nanos(2500))
-	if apart.wantsAnother() then panic("a fourth run is made")
-end 'a figure is timed twice, and a third time only when the two runs are further apart than the watch marks'
+// runOf is a watched run of a build with its wall time and its peak of resident memory in milliseconds and megabytes.
+function runOf(ms Count, megabytes Count) returns Build
+	var b = Build.none()
+	b.elapsed = nanos(ms)
+	b.peakResident = mebibytes(megabytes)
+	b.waited = nanos(10)
+	return b
+end 'runOf'
+
+test 'a watched build is the median of its runs, each figure on its own, with their spreads, their waits and their first marks'
+	if timedRuns mod 2 != 1 then panic("an even count of runs has no run's median")
+	var runs = Builds.create(0)
+	runs.push(runOf(2000, megabytes: 520))
+	runs.push(runOf(2300, megabytes: 500))
+	var busy = runOf(1900, megabytes: 510)
+	busy.busy = "first"
+	runs.push(busy)
+	var later = runOf(2100, megabytes: 505)
+	later.busy = "second"
+	later.unsettled = "did not settle"
+	runs.push(later)
+	runs.push(runOf(2050, megabytes: 515))
+	let m = medianRuns(runs)
+	if m.elapsed != nanos(2050) or m.peakResident != mebibytes(510) then panic("the median is {m.elapsed} ns and {m.peakResident} bytes")
+	if m.waited != nanos(50) or m.busy != "first" or m.unsettled != "did not settle" then panic("the runs' waits and marks are {m.waited}, \"{m.busy}\", \"{m.unsettled}\"")
+	if "{m.elapsedSpread:.1}" != "19.5" or "{m.residentSpread:.1}" != "3.9" then panic("the spreads are {m.elapsedSpread} and {m.residentSpread}")
+end 'a watched build is the median of its runs, each figure on its own, with their spreads, their waits and their first marks'
 
 test 'a figure of a busy machine is timed once more, and no further'
 	if quiet.busyAttempts != 2 then panic("a busy figure is timed {quiet.busyAttempts} times")

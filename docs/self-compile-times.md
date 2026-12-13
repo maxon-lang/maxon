@@ -44,7 +44,7 @@ wall time of each building `maxon-bin/`. The Go compiler was removed on 2026-11-
 Seed is the wall time of the host's seed building `maxon-bin/` into C1, C1 that of C1 building it into C2, and C2 that of C2
 building it again, each without the build cache. Rows since 2026-11-29 are written by `gate selftime`, which
 `gate land` runs after each push that changes `maxon-bin/` or `runtime/` (not the skip table), so every such landing has a row;
-a row is one build each for the seed and C1, and for C2 the fastest of three. Date is the date of the commit measured (as
+a row is one build each for the seed and C1; C2's time and Peak MB are each the median of five builds (rows before 2026-12-13, the fastest of two or three). Date is the date of the commit measured (as
 `git log --format=%cs` gives it; the day of the measurement in the older rows), Commit its first eight digits, and Stage that commit's subject; the rows are in the order
 of the dates, a commit measured again on a host replaces its row, and a conflict between two landings' rows is resolved by
 tool to the union of the rows in that order, with one row for each commit and machine. `maxon-bin/` lines are the lines that are not
@@ -54,9 +54,10 @@ build held at once (its peak working set on Windows, its maximum resident set on
 had committed, which only Windows tells: `—` on the other hosts, and on rows before 2026-11-22. The numbers of one host are
 not those of another, even of one target: Host is the machine's name and its target (`eric-pc x64-windows`, `coordinator
 x64-windows`, `cloud x64-linux`), the name being the lowercased hostname or the value of `MAXON_SELFTIME_MACHINE` when that is
-set, and the watch compares a row only with the last five rows of its own Host cell. Watch is empty, or says what rose more
-than 3% over the median of that machine's last five rows (with at least three): C2's time, or C2's time per thousand lines of
-`maxon-bin/` (`gate land` says it in words on its `Landed:` line). Before each of C2's timed builds and rebuilds `gate selftime` waits,
+set, and the watch compares a row only with the last five rows of its own Host cell. Watch is empty, or says which of C2's time,
+Cached ms and Peak MB rose, per thousand lines of `maxon-bin/`, over the median of that machine's last five rows that have it (with
+at least three) by more than the wider of those rows' spread (least to most, in percent of their median) and the spread of the row's
+own five runs (`gate land` says it in words on its `Landed:` line); rows before 2026-12-13 were marked over a fixed 3%. Before each of C2's timed builds and rebuilds `gate selftime` waits,
 in windows of a second and for at most 30 s, until the other processes' use of the machine's processors is back to this machine's
 baseline (read once a run, before the seed's build, and printed with its lines) plus a margin, and says each wait; `busy machine` marks a row whose build stayed busy through both of its attempts, and is compared with nothing; a
 Watch cell that begins `unsettled` marks a row with a build the machine did not settle before in 30 s, whose rises read as possibly
@@ -64,8 +65,8 @@ perturbed. Neither row is counted in a later row's medians. A row without a Host
 column existed) or with a target alone is the coordinator's machine, and is read as `coordinator x64-windows` (or `coordinator`
 and its target). The rows up to 2026-11-29 were taken on the coordinator's machine, except the row of 134702cd, which was
 taken on `eric-pc` and whose cell was corrected. Cached ms is C2 rebuilding `maxon-bin/` with a warm build cache after one comment
-line is added to a source file of `check`, a module in the middle of the graph (best of three, in a copy of the tree with a cache
-of its own): what a change of one module costs; rows before 2026-11-29 have none, and the watch does not read it.
+line is added to a source file of `check`, a module in the middle of the graph (the median of five, each after a touch of its own, in a copy
+of the tree with a cache of its own): what a change of one module costs; rows before 2026-11-29 have none.
 
 | Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms |
 |---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|
