@@ -868,6 +868,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | d12ebd00 | An interpreted run's bound is its step limit alone | 253658 | 5576 | 5765 | 5432 | 11567164 | 1004.6 | — | vm x64-linux |  | 2925 |
 | 2026-12-13 | 69816453 | A block that no code falls into opens a row of the statement its code is, and a row that only continues a statement is no line entry | 253702 | 5942 | 5984 | 5726 | 11569084 | 1008.7 | — | vm x64-linux |  | 3120 |
 | 2026-12-13 | 6267083a | Region bounds: where T implements sendable / isolated is one predicate at the bound door, E3215 | 254581 | 4068 | 4061 | 4064 | 11596836 | 1070.4 | 1114.7 | desky x64-windows |  | 2575 |
+| 2026-12-13 | ec5dacd5 | The test of the back edge's rows is built for x64 on every host | 254581 | 5966 | 5917 | 6132 | 11604092 | 1007.8 | — | vm x64-linux |  | 3106 |
 
 ## Growth with the size of a program
 
@@ -893,6 +894,7 @@ time and memory are recorded for the reader.
 | 2026-12-13 | d12ebd00 | vm x64-linux | 6 | 59591298 | 9832.4 | 12806 | 1259.6 | 2.014 | 2.31 | 2.11 | — |
 | 2026-12-13 | 69816453 | vm x64-linux | 6 | 59612211 | 9857.7 | 13813 | 1286.2 | 2.014 | 3.19 | 2.38 | WATCH: the processor time grew 2.38x at the top rung, over 2.30x |
 | 2026-12-13 | 6267083a | desky x64-windows | 6 | 59681494 | 9860.2 | 9468 | 1288.7 | 2.014 | 2.40 | 2.08 | — |
+| 2026-12-13 | ec5dacd5 | vm x64-linux | 6 | 59641764 | 9858.7 | 14177 | 1279.1 | 2.014 | 2.68 | 2.28 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
