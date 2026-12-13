@@ -3479,7 +3479,7 @@ what a later pass such as reference counting or an optimization changes.
   result is defined only at the start of the next segment), where each register is defined (`Defs`), and the segments'
   `ir.Graph` (`maxon-bin/ir/graph.maxon`): built from an edge list, it holds the successor and predecessor lists as `ir.Csr`
   rows (`maxon-bin/ir/csr.maxon`, the one compressed-row type the compiler builds and walks), the reverse postorder with the
-  retreating edges of the same walk, and the immediate dominators (Cooper, Harvey and Kennedy: `commonDominatorOf`,
+  retreating edges of the same walk, and the immediate dominators (Lengauer and Tarjan, over the walk's preorder; queried by `commonDominatorOf` and
   `dominates`). The backend's block graph (`MirGraph`) and its slot zeroing hold the same `ir.Graph`, and `ir.GraphLoops`
   finds the natural loops of any of them. Its arrays are reused from one function to the next. `opt.Analysis` adds the dominator tree, the dominance frontiers, the loop nesting depth of each
   segment (natural loops from the retreating edges, each of which must go to a segment that dominates its source: lowering
