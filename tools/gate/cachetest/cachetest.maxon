@@ -181,13 +181,21 @@ type Run
 		let exe = exeOf(cachedName)
 		let previous = try sys.readBytes(exe)
 		let previousTime = try modifiedTime(exe)
-		try endedAlike(try self.attempt(env, name: cachedName, flags: noFlags), uncached: uncached, what: what)
+		try self.endedAlike(try self.attempt(env, name: cachedName, flags: noFlags), uncached: uncached, what: what)
 		if uncached.succeeded 'succeeded'
 			try self.alike(cachedName, other: uncachedName, what: "after {what} the cached build's executable differs from the uncached one")
 			return
 		end 'succeeded'
 		if (try sys.readBytes(exe)) != previous or (try modifiedTime(exe)) != previousTime then throw sys.fail("after {what} the cached build failed, as the uncached one does, and still wrote the executable")
 	end 'heldToUncached'
+
+	// endedAlike holds the cached build to the uncached one: the same ending, and the same output but for the executable each names.
+	function endedAlike(cached sys.Ran, uncached sys.Ran, what String) throws sys.Failure
+		let cachedWrote = withOutputMarked(cached.output, output: exeOf(cachedName))
+		if cached.ending != uncached.ending or cachedWrote != withOutputMarked(uncached.output, output: exeOf(uncachedName)) 'differs'
+			throw sys.fail("after {what} the cached build ended with {cached.ending}, writing \"{cached.output}\", and the uncached build with {uncached.ending}, writing \"{uncached.output}\"")
+		end 'differs'
+	end 'endedAlike'
 
 	// tested runs the project's tests with the cache, which must pass.
 	function tested() throws sys.Failure
@@ -224,27 +232,16 @@ function loweredNothing(report String) returns bool
 	return false
 end 'loweredNothing'
 
-function endedAlike(cached sys.Ran, uncached sys.Ran, what String) throws sys.Failure
-	if cached.ending != uncached.ending or diagnosticsOf(cached.output) != diagnosticsOf(uncached.output) 'differs'
-		throw sys.fail("after {what} the cached build ended with {cached.ending}, writing \"{cached.output}\", and the uncached build with {uncached.ending}, writing \"{uncached.output}\"")
-	end 'differs'
-end 'endedAlike'
-
 // rebuildFlag makes every build of the test compile, whatever its build record finds: each is a compile the test holds to another.
 let rebuildFlag = "--rebuild"
 
-// compiledReport starts the line a build that succeeds writes, which names its own output: builds of different outputs are held
-// to their diagnostics without it.
-let compiledReport = "Compiled -> "
+let outputMark = "<output>"
 
-// diagnosticsOf is what a build wrote but its line that names its output.
-function diagnosticsOf(output String) returns String
-	var kept = ""
-	for line in output.split("\n") 'lines'
-		if not line.startsWith(compiledReport) then kept = "{kept}{line}\n"
-	end 'lines'
-	return kept
-end 'diagnosticsOf'
+// withOutputMarked is what a build wrote with the path of the output it was told to write spelled as outputMark, so that builds
+// of one project to two outputs, which differ in that path alone, compare byte for byte.
+function withOutputMarked(written String, output String) returns String
+	return written.replace(output, with: outputMark)
+end 'withOutputMarked'
 
 function modifiedTime(path String) returns String throws sys.Failure
 	let filePath = try sys.pathOf(path)
@@ -601,7 +598,7 @@ function heldInProgramTier(r Run, what String, flags StringArray) throws sys.Fai
 	if uncached.succeeded or not uncached.output.contains(libraryTierRefusal) 'unrefused'
 		throw sys.fail("the uncached build in the program's tier does not refuse the reader with {libraryTierRefusal}: it ended with {uncached.ending}, writing \"{uncached.output}\"")
 	end 'unrefused'
-	try endedAlike(try r.attempt(r.env, name: cachedName, flags: flags), uncached: uncached, what: what)
+	try r.endedAlike(try r.attempt(r.env, name: cachedName, flags: flags), uncached: uncached, what: what)
 end 'heldInProgramTier'
 
 let entryLabel = "entry"
@@ -638,7 +635,7 @@ function runEntry(root String, compiler String, env EnvMap, uncachedEnv EnvMap) 
 	var flags = StringArray.create(0)
 	flags.push(countAllocationsFlag)
 	let uncached = try r.attempt(r.uncachedEnv, name: uncachedName, flags: flags)
-	try endedAlike(try r.attempt(r.env, name: cachedName, flags: flags), uncached: uncached, what: "runs of the tests")
+	try r.endedAlike(try r.attempt(r.env, name: cachedName, flags: flags), uncached: uncached, what: "runs of the tests")
 	let ran = try sys.ran("", env: sys.noEnvironment(), name: r.exeOf(cachedName), args: StringArray.create(0))
 	if not ran.exitedWith(entryExit) then throw sys.fail("the program of the cached build, whose entry is {entryModule}'s main, ended with {ran.ending}, not exit code {entryExit}")
 end 'runEntry'
