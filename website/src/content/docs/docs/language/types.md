@@ -195,8 +195,8 @@ function main() returns ExitCode
 end 'main'
 ```
 
-- `Character` supports `==` and ordering (`<`, `>`); `String` supports only `==` and `!=`
-  (ordering a `String` is **E3005**).
+- `Character` and `String` support `==` and ordering (`<`, `>`); a `String` is ordered by its bytes, a shorter one that
+  the other starts with first.
 - `+` is not defined on `String`; build text with interpolation (`"{a}{b}"`) or `append`.
 - A `Character` and a `String` never compare: `'a' == "a"` is **E3005**.
 - A character literal next to an integer operand becomes its codepoint (see

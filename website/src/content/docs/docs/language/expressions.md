@@ -103,8 +103,9 @@ end 'handle'
 | `==` `!=` | equal, not equal |
 | `<` `>` `<=` `>=` | ordering |
 
-All produce `bool`. Numbers, `bool` and `Character` support every comparison; `String` supports only `==`
-and `!=`. Comparing two records with `==` calls the type's `equals` method (see
+All produce `bool`. Numbers, `Character` and `String` support every comparison, a `String` ordered by its bytes;
+`bool` supports only `==` and `!=`. A `cstring` (library tiers only) supports only `==` and `!=`, which compare its text byte for byte up to
+its NUL terminator, never its address. Comparing two records with `==` calls the type's `equals` method (see
 [Equality and Copying](/docs/language/composite-types/#equality-and-copying)); unions cannot be compared
 (**E3066**). Comparing values of different types is **E3005**, two brands of one instance included.
 

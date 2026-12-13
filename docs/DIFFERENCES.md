@@ -430,6 +430,9 @@
   zero-terminated copy itself (`cStringOf`) and frees it before it returns, where maxon grows the String's own buffer by a
   byte. The words carry the length, so a row of bytes takes it as it is. `String.fromCString(cs)` is a new String of the
   bytes before the first zero byte, as maxon's. This is a cost, not a language difference.
+- **`==` and `!=` of two `cstring` values compare their text**, the bytes before each one's first zero byte, where maxon
+  compares the two addresses: a cstring is text, so two of equal text made of different Strings are equal, as the Strings
+  are. A `cstring` has no order: `<`, `<=`, `>` and `>=` of two are `E3005`.
 - `String` implements `Hashable`, `Equatable` and `Cloneable` through the library's extension (`stdlib/core/String.maxon`), which the conversion wrote from
   the header of maxon's `String.maxon`, with the methods that the built-in `String` lacks (`hash()`) from maxon's source, and which is edited by hand since `String.maxon` graduated; the
   built-in `equals` meets `Equatable` and is called in place through a bound, and `Cloneable`'s `clone()` is the copy every
