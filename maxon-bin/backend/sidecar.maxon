@@ -231,11 +231,11 @@ end 'isShell'
 
 // writeRows writes the line table: a row where control enters a line is a line entry, the first of each function's too, and
 // a row that repeats the span of the row before: the unit writes one where a block that only jumps enter, one of them from
-// another statement, begins. A row that carries a coverage point's span is a coverage row, and the first is that point's
-// code (covered). An arm's row is a coverage row alone, no statement and no line entry, and the row after it is compared with
-// the row before it, so an arm's counter adds no step or stop for a debugger. At the first row of an inline site's code,
-// before the body's row, each site that begins there, outermost first, has a call-entry row at its call's place, where a stop
-// shows the caller's line.
+// another statement, begins. A row that continues the statement of the code that enters it is none. A row that carries a
+// coverage point's span is a coverage row, and the first is that point's code (covered). An arm's row is a coverage row
+// alone, no statement and no line entry, and the row after it is compared with the row before it, so an arm's counter adds
+// no step or stop for a debugger. At the first row of an inline site's code, before the body's row, each site that begins
+// there, outermost first, has a call-entry row at its call's place, where a stop shows the caller's line.
 function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSources, lines CodeLines, firstFile project.CountList, mutates covered CoveredSpans)
 	var f = 0 as Count
 	var lastFunction = lines.functions.count()
@@ -273,7 +273,7 @@ function writeRows(mutates w mxdbg.MxdbgWriter, p ast.Project, shells ShellSourc
 			continue 'rows'
 		end 'transparent'
 		let coverageBit = mxdbg.MxdbgLineFlagCoverage if role == ast.SpanRole.statement else 0 as mxdbg.MxdbgIndex
-		writePlacedLine(w, offset: offset, place: place, flags: rule.flagsOf(place, span: span) or coverageBit)
+		writePlacedLine(w, offset: offset, place: place, flags: rule.flagsOf(place, span: span, continues: lines.rowContinuesAt(r)) or coverageBit)
 	end 'rows'
 end 'writeRows'
 
@@ -294,10 +294,11 @@ type LineEntryRule
 	end 'new'
 
 	// flagsOf is the flags of a placed row of a span, which becomes the row before the next. A call-entry row is never a
-	// jump-target block repeating the row before, so it is a line entry only where control enters the function or a new line.
-	function flagsOf(mutates self, place SourcePlace, span ir.Word, isCallEntry bool = false) returns mxdbg.MxdbgIndex
+	// jump-target block repeating the row before, so it is a line entry only where control enters the function or a new line,
+	// and a row that continues the statement of the code that enters it is never one.
+	function flagsOf(mutates self, place SourcePlace, span ir.Word, isCallEntry bool = false, continues bool = false) returns mxdbg.MxdbgIndex
 		var flags = mxdbg.MxdbgLineFlagStatement
-		if entersFunction or place.file != lastFile or place.line != lastLine or (not isCallEntry and span == lastSpan) then flags = flags or mxdbg.MxdbgLineFlagLineEntry
+		if not continues and (entersFunction or place.file != lastFile or place.line != lastLine or (not isCallEntry and span == lastSpan)) then flags = flags or mxdbg.MxdbgLineFlagLineEntry
 		lastFile = place.file
 		lastLine = place.line
 		lastSpan = span

@@ -509,10 +509,12 @@ export type CodeUnit
 	export var preemptible as bool
 	// lines are where the code of each statement starts, of the functions whose IR kept spans (docs/COMPILER.md, "Debug info"): a row
 	// is an offset of the code, in lineOffsets, and the span there, in lineSpans, whose origin among lineOrigins names a site
-	// among the unit's inline sites, siteCallees and siteCalls, as an IR function's names its own. A row holds until the next;
+	// among the unit's inline sites, siteCallees and siteCalls, as an IR function's names its own, and in lineContinues whether it
+	// only goes on with the statement of the code that enters it, which no line entry is. A row holds until the next;
 	// code that no statement made, such as a spill, is the code of the row before it.
 	export var lineOffsets as project.CountList
 	export var lineSpans as ir.SpanList
+	export var lineContinues as Array with bool
 	export var lineOrigins as ir.SpanOrigins
 	export var siteCallees as ast.StringList
 	export var siteCalls as ir.SpanList
@@ -544,7 +546,7 @@ export type CodeUnit
 	var tableEnds as bool
 
 	export static function new() returns CodeUnit
-		return CodeUnit{asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), sections: CodeSectionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugConstWords: ConstWords.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, tableEnd: 0, tableEnds: false}
+		return CodeUnit{asm: Asm.new(), data: DataSection.new(), codeSymbols: SymbolDefList.create(0), dataSymbols: SymbolDefList.create(0), sections: CodeSectionList.create(0), needed: RoutineSet.new(), preemptible: false, lineOffsets: project.CountList.create(0), lineSpans: ir.SpanList.create(0), lineContinues: Array.create(0), lineOrigins: ir.SpanOrigins.create(0), siteCallees: ast.StringList.create(0), siteCalls: ir.SpanList.create(0), debugFrames: DebugFrameList.create(0), debugLocals: DebugLocalList.create(0), debugTypeRoots: ast.TypeIDList.create(0), debugRootAt: table.IntMap.new(), debugTypes: UnitDebugTypes.new(), debugConstWords: ConstWords.create(0), originBase: 0, siteBase: 0, opensRows: false, rowStart: 0, firstRow: 0, blockOpens: false, tableEnd: 0, tableEnds: false}
 	end 'new'
 
 	// addSites makes the inline sites and the origins of the function to be written next, whose callees' link names are
@@ -596,9 +598,20 @@ export type CodeUnit
 		tableEnds = false
 		let last = table.predecessor(lineOffsets.count())
 		let s = (try lineSpans.get(last) otherwise panic("lineSpans: index out of range")) if span == ir.noSpan else ir.movedSpan(span, base: originBase)
-		lineOffsets.push(tableEnd)
-		lineSpans.push(s)
+		self.pushRow(tableEnd, span: s, continues: span == ir.noSpan)
 	end 'rowAfterTable'
+
+	function pushRow(mutates self, at Count, span ir.Word, continues bool)
+		lineOffsets.push(at)
+		lineSpans.push(span)
+		lineContinues.push(continues)
+	end 'pushRow'
+
+	function popRow(mutates self)
+		_ = try lineOffsets.pop() otherwise panic("backend: a row after none")
+		_ = try lineSpans.pop() otherwise panic("backend: a row after none")
+		_ = try lineContinues.pop() otherwise panic("backend: a row after none")
+	end 'popRow'
 
 	// noteBlockStart says that a block begins here that the code before it does not fall into and a branch from another
 	// statement's code enters, so that the first span noted in it gets a row of its own even where the span is the one of
@@ -610,8 +623,9 @@ export type CodeUnit
 	end 'noteBlockStart'
 
 	// noteSpan says that the code written from at on is the span's, of the function being written: a row where it differs
-	// from the row before, the first at the function's start, and one in place of a row at at, whose code was none.
-	export function noteSpan(mutates self, span ir.Word, at Count)
+	// from the row before, the first at the function's start, and one in place of a row at at, whose code was none. A row
+	// that continues goes on with the statement of the code that enters it.
+	export function noteSpan(mutates self, span ir.Word, at Count, continues bool = false)
 		self.rowAfterTable(span, at: at)
 		if span == ir.noSpan then return
 		let s = ir.movedSpan(span, base: originBase)
@@ -619,25 +633,21 @@ export type CodeUnit
 		blockOpens = false
 		if opensRows 'first'
 			opensRows = false
-			lineOffsets.push(rowStart)
-			lineSpans.push(s)
+			self.pushRow(rowStart, span: s, continues: false)
 			return
 		end 'first'
 		let last = table.predecessor(lineOffsets.count())
 		if (try lineSpans.get(last) otherwise panic("lineSpans: index out of range")) == s and not opened then return
 		if (try lineOffsets.get(last) otherwise panic("lineOffsets: index out of range")) == at 'empty'
 			try lineSpans.set(last, value: s) otherwise panic("lineSpans: index out of range")
+			try lineContinues.set(last, value: continues) otherwise panic("lineContinues: index out of range")
 			if last > 0 'merge'
 				let before = try lineSpans.get(last - 1) otherwise panic("backend: a row before the first")
-				if before == s and not opened 'same'
-					_ = try lineSpans.pop() otherwise panic("backend: a row after none")
-					_ = try lineOffsets.pop() otherwise panic("backend: a row after none")
-				end 'same'
+				if before == s and not opened then self.popRow()
 			end 'merge'
 			return
 		end 'empty'
-		lineOffsets.push(at)
-		lineSpans.push(s)
+		self.pushRow(at, span: s, continues: continues)
 	end 'noteSpan'
 
 	export function defineCode(mutates self, symbol String)
@@ -678,8 +688,7 @@ export type CodeUnit
 		asm.importFixups.truncate(s.importFixups)
 		asm.endLabels()
 		while lineOffsets.count() > 0 and lineOffsets.get(lineOffsets.count() - 1) >= s.code 'rows'
-			_ = lineOffsets.pop()
-			try lineSpans.pop() otherwise panic("backend: no row")
+			self.popRow()
 		end 'rows'
 	end 'rewindSection'
 
@@ -730,6 +739,10 @@ export type CodeUnit
 	function lineSpanAt(at Count) returns borrowed ir.Word
 		return try lineSpans.get(at) otherwise panic("CodeUnit.lineSpans: an index past the end")
 	end 'lineSpanAt'
+
+	function lineContinuesAt(at Count) returns bool
+		return try lineContinues.get(at) otherwise panic("CodeUnit.lineContinues: an index past the end")
+	end 'lineContinuesAt'
 
 	function siteCalleeAt(at Count) returns borrowed String
 		return try siteCallees.get(at) otherwise panic("CodeUnit.siteCallees: an index past the end")

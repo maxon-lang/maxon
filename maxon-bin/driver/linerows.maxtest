@@ -1,0 +1,42 @@
+// spunProgram is the debug info step's preempted program: Spinner.spin is inlined into ask, and the copy of total on its
+// loop's back edge is a block of its own that the layout places past the code after the loop, entered only by the loop's
+// own branch.
+let spunProgram = "service Spinner implements StopsNow\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\texport function spin(rounds Count) returns Count\n\t\tvar total = 0 as Count\n\t\tfor i in 0 upto rounds 'rounds'\n\t\t\ttotal = (try total + i otherwise 0) mod 1000003\n\t\tend 'rounds'\n\t\treturn total\n\tend 'spin'\nend 'Spinner'\n\nfunction ask(spinner Spinner.handle, rounds Count) returns Count\n\treturn try await spinner.spin(rounds) otherwise 0\nend 'ask'\n\nfunction main() returns ExitCode\n\tlet s = spawn Spinner.create()\n\tlet h = s.handle\n\tlet long = async ask(h, rounds: 4000000000)\n\tsleep(10)\n\tprint(\"woke\\n\")\n\tlong.cancel()\n\ts.stopNow()\n\treturn 0\nend 'main'\n"
+
+test 'the copies on the back edge of a loop are code of the loop wherever the layout places them, and no line entry'
+	let reader = builtSidecar(spunProgram, of: "spun", coverage: false)
+	let call = spunLine("return try await")
+	let first = spunLine("for i in")
+	let last = spunLine("end 'rounds'")
+	var callFile = mxdbg.MxdbgNoSourceFile
+	var inCopy = false
+	var leftLoop = false
+	var lines = ""
+	for r in 0 upto reader.lineCount() 'rows'
+		let line = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineLine) as Count
+		let file = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFileId)
+		let flags = reader.word(reader.lines, i: r, field: mxdbg.MxdbgLineFlags)
+		if not inCopy 'seek'
+			inCopy = line == call and (flags and mxdbg.MxdbgLineFlagCallEntry) != 0
+			callFile = file
+			continue 'rows'
+		end 'seek'
+		if file != callFile or (line != call and (line < spunLine("var total") or line > spunLine("return total"))) then break 'rows'
+		lines = "{lines} {line}"
+		let looping = line >= first and line <= last
+		if looping and leftLoop 'latch'
+			if (flags and mxdbg.MxdbgLineFlagLineEntry) != 0 then panic("the row of the back edge's copies at line {line} is a line entry, so a breakpoint on the line stops twice in each round: it only continues the statement whose branch enters it")
+			return
+		end 'latch'
+		if leftLoop or (line == call and lines.contains(" {first}")) then leftLoop = true
+	end 'rows'
+	panic("no row of the loop at lines {first} to {last} follows the row of the call at line {call} past the loop in the copy of spin, whose rows have the lines{lines}: the back edge's copies take the call's line")
+end 'the copies on the back edge of a loop are code of the loop wherever the layout places them, and no line entry'
+
+// spunLine is the line of spunProgram that starts with the marker.
+function spunLine(marker String) returns Count
+	for (i, line) in spunProgram.lines().enumerated() 'lines'
+		if line.trim().startsWith(marker) then return try i as Count + 1 otherwise panic("a line past the count")
+	end 'lines'
+	panic("spunProgram has no line that starts with {marker}")
+end 'spunLine'

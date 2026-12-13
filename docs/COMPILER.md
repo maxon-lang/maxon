@@ -2535,10 +2535,14 @@ where each local is, `debug --symbolize` and `--dump-info`, which read it, and t
   (`MirFunction.pos`, written by `MirFunction.emit`), and the passes after it carry the column as they lay the instructions out
   again (`keepSpan`, `padSpans`): the classes' legalization, the dead code removal, the layout, block parameters in memory,
   spilling's edits and the rewrite out of SSA. What allocation adds (a spill, a reload, a copy, the parallel copy of an edge)
-  has no span, so it is the code of the statement around it, maxon's rule.
+  has no span, so it is the code of the statement around it, maxon's rule: in a block that no code falls into, the code of the
+  block's first span, or in a block with none, such as the copies on an edge, of the statement whose branch enters it.
 - **Rows.** The encoders note a row where the span of the code changes (`CodeUnit.noteSpan`); the function's first row is at
   its start, so its prologue is its first statement's code. The link places each unit's rows with its live sections
-  (`describeLines`), and the sidecar writer places each span in its file by the module's line starts (`writeSidecar`).
+  (`describeLines`), and the sidecar writer places each span in its file by the module's line starts (`writeSidecar`). A row
+  whose span is not its own code's but that of the statement whose branch enters it (the copies of an edge, or code after a
+  jump table with no span) continues that statement (`CodeUnit.lineContinues`) and is no line entry, so a breakpoint on the
+  line stops once each time control passes it.
 - **Names in the IR.** A build that writes debug info gives a function the list of the locals and parameters of its source,
   in the one debug list that holds its inline sites too (`IrFunction.debug`, `maxon-bin/ir/bindings.maxon`), so a build without
   it makes nothing more per function: each one's name and type as the instance has it, and what holds it as the
