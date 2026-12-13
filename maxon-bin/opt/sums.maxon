@@ -4,51 +4,102 @@
 // the sum it is bounded by can wrap (TripCounter). Both ask covers, so a sum whose check the one took off is still one
 // that cannot wrap to the other.
 
-// PassedSums are sums whose checks passed on a path, each as its register beside its constant and whether it is unsigned.
+// noSum is the place, plus one, of no sum.
+let noSum = 0 as Count
+
+// PassedSums are sums whose checks passed on a path, each as its register beside what the passed sums of that register up to
+// it cover together. A sum of most >= 0 covers every constant between 0 and most, one of most < 0 every constant between
+// most and 0, and an unsigned one every constant whose bits are at most most's: so the signed sums of a register cover one
+// range, low to high, around 0, and its unsigned sums 0 to unsignedHigh.
 export type PassedSums
 	var bases as ir.RegList
-	var bys as ir.WordList
-	var unsigned as Array with bool
+	var signedLow as ir.WordList
+	var signedHigh as ir.WordList
+	var unsignedHigh as Array with Count
+	var signedSeen as Array with bool
+	var unsignedSeen as Array with bool
+	// By register, its latest sum (latestOf), and by sum, the sum of the same register before it (earlier), each as its place
+	// plus one, or noSum: one register can hold a sum for nearly every check on a path, so each sum carries what its
+	// register's sums cover, and covers reads only the latest.
+	var latestOf as Array with Count
+	var earlier as Array with Count
+	// coverSteps counts the sums covers has read, so that a test can hold it to one a question.
+	export var coverSteps as Count
 
 	export static function new() returns PassedSums
-		return PassedSums{bases: ir.RegList.create(0), bys: ir.WordList.create(0), unsigned: Array.create(0)}
+		return PassedSums{bases: ir.RegList.create(0), signedLow: ir.WordList.create(0), signedHigh: ir.WordList.create(0), unsignedHigh: Array.create(0), signedSeen: Array.create(0), unsignedSeen: Array.create(0), latestOf: Array.create(0), earlier: Array.create(0), coverSteps: 0}
 	end 'new'
 
 	export function count() returns Count
 		return bases.count()
 	end 'count'
 
-	// truncate forgets the sums from place n on.
+	// truncate forgets the sums from place n on, the latest first, so that each register's latest is the one before them.
 	export function truncate(mutates self, n Count)
+		var i = bases.count()
+		while i > n 'forget'
+			i = table.predecessor(i)
+			try latestOf.set(ir.regIndex(bases.get(i)), value: table.itemAt(earlier, at: i)) otherwise panic("opt: a passed sum of a register it has no latest of")
+		end 'forget'
 		bases.truncate(n)
-		bys.truncate(n)
-		unsigned.truncate(n)
+		signedLow.truncate(n)
+		signedHigh.truncate(n)
+		unsignedHigh.truncate(n)
+		signedSeen.truncate(n)
+		unsignedSeen.truncate(n)
+		earlier.truncate(n)
 	end 'truncate'
 
 	export function learn(mutates self, base ir.Reg, by ir.Word, isUnsigned bool)
+		let r = ir.regIndex(base)
+		while latestOf.count() <= r 'room'
+			latestOf.push(noSum)
+		end 'room'
+		let before = table.itemAt(latestOf, at: r)
+		var low = 0 as ir.Word
+		var high = 0 as ir.Word
+		var bits = 0 as Count
+		var anySigned = false
+		var anyUnsigned = false
+		if before != noSum 'chain'
+			let j = table.predecessor(before)
+			low = table.itemAt(signedLow, at: j)
+			high = table.itemAt(signedHigh, at: j)
+			bits = table.itemAt(unsignedHigh, at: j)
+			anySigned = table.itemAt(signedSeen, at: j)
+			anyUnsigned = table.itemAt(unsignedSeen, at: j)
+		end 'chain'
+		if isUnsigned 'unsigned'
+			anyUnsigned = true
+			if ir.bitsOfWord(by) > bits then bits = ir.bitsOfWord(by)
+		end 'unsigned' else 'signed'
+			anySigned = true
+			if by > high then high = by
+			if by < low then low = by
+		end 'signed'
+		earlier.push(before)
+		latestOf.set(r, value: table.successor(bases.count()))
 		bases.push(base)
-		bys.push(by)
-		unsigned.push(isUnsigned)
+		signedLow.push(low)
+		signedHigh.push(high)
+		unsignedHigh.push(bits)
+		signedSeen.push(anySigned)
+		unsignedSeen.push(anyUnsigned)
 	end 'learn'
 
 	// covers is whether base + by, unsigned where isUnsigned says so, cannot wrap: a passed sum of the same register and
-	// signedness added a constant that by lies between 0 and.
-	export function covers(base ir.Reg, by ir.Word, isUnsigned bool) returns bool
-		for i in 0 upto bases.count() 'passed'
-			if table.itemAt(unsigned, at: i) != isUnsigned or bases.get(i) != base then continue 'passed'
-			if addsWithin(by, most: table.itemAt(bys, at: i), unsigned: isUnsigned) then return true
-		end 'passed'
-		return false
+	// signedness covers by.
+	export function covers(mutates self, base ir.Reg, by ir.Word, isUnsigned bool) returns bool
+		let r = ir.regIndex(base)
+		if r >= latestOf.count() then return false
+		let sum = table.itemAt(latestOf, at: r)
+		if sum == noSum then return false
+		coverSteps = table.successor(coverSteps)
+		let i = table.predecessor(sum)
+		if isUnsigned then return table.itemAt(unsignedSeen, at: i) and ir.bitsOfWord(by) <= table.itemAt(unsignedHigh, at: i)
+		return table.itemAt(signedSeen, at: i) and by >= table.itemAt(signedLow, at: i) and by <= table.itemAt(signedHigh, at: i)
 	end 'covers'
 end 'PassedSums'
-
-// addsWithin is whether by lies between 0 and most, as unsigned words where unsigned says so: a value that most is added to
-// without wrapping has by added to it without wrapping too.
-function addsWithin(by ir.Word, most ir.Word, unsigned bool) returns bool
-	if unsigned then return ir.bitsOfWord(by) <= ir.bitsOfWord(most)
-	if most >= 0 then return by >= 0 and by <= most
-	return by <= 0 and by >= most
-end 'addsWithin'
 
 // orderedByWords is whether the comparison how of base + a with base + b, of the signedness unsigned says, is decided by a
 // and b alone, and sets holds to what it says. It is where the larger word, K, is that of a sum that cannot wrap

@@ -1,0 +1,56 @@
+// SumsCount is how many registers a case of passed sums has.
+typealias SumsCount = int(0 to 100000)
+
+let sumsRegisters = 2000 as SumsCount
+
+// passedSumsWork learns two sums for each of n registers, as a path of checked sums of many registers does, asks covers of
+// each register once within and once past them, forgets the later half and asks again, and answers the sums covers read.
+function passedSumsWork(n SumsCount) returns Count
+	var passed = PassedSums.new()
+	for i in 0 upto n 'learn'
+		passed.learn(ir.regOf(i as Count), by: 4, isUnsigned: false)
+	end 'learn'
+	for i in 0 upto n 'again'
+		passed.learn(ir.regOf(i as Count), by: 8, isUnsigned: true)
+	end 'again'
+	for i in 0 upto n 'ask'
+		if not passed.covers(ir.regOf(i as Count), by: 3, isUnsigned: false) or passed.covers(ir.regOf(i as Count), by: 9, isUnsigned: true) then panic("register {i}: a passed sum covers the wrong constants")
+	end 'ask'
+	let half = n / 2
+	passed.truncate(n + half)
+	for i in 0 upto n 'forgotten'
+		if passed.covers(ir.regOf(i as Count), by: 8, isUnsigned: true) != (i < half) then panic("register {i}: covers answers a forgotten sum")
+	end 'forgotten'
+	return passed.coverSteps
+end 'passedSumsWork'
+
+// oneRegisterWork learns n sums of one register, a + 1 to a + n, each signed but every third unsigned, asks covers of a + i,
+// a + (n + i) and a - i for each i up to n, forgets the later half and asks again, and answers the sums covers read.
+function oneRegisterWork(n SumsCount) returns Count
+	var passed = PassedSums.new()
+	let a = ir.regOf(0)
+	for i in 1 to n 'learn'
+		passed.learn(a, by: i as ir.Word, isUnsigned: i mod 3 == 0)
+	end 'learn'
+	for i in 1 to n 'ask'
+		if not passed.covers(a, by: i as ir.Word, isUnsigned: false) then panic("a + {i}: the passed sums of its register do not cover it")
+		if passed.covers(a, by: (n + i) as ir.Word, isUnsigned: false) or passed.covers(a, by: -(i as ir.Word), isUnsigned: false) then panic("a + {n + i}: covered past its passed sums")
+	end 'ask'
+	let half = n / 2
+	passed.truncate(half)
+	if not passed.covers(a, by: half as ir.Word, isUnsigned: false) or passed.covers(a, by: (half + 1) as ir.Word, isUnsigned: false) then panic("a + {half}: covers answers a forgotten sum")
+	return passed.coverSteps
+end 'oneRegisterWork'
+
+test 'covers reads only the passed sums of its register'
+	let small = passedSumsWork(sumsRegisters)
+	let large = passedSumsWork(sumsRegisters * 2)
+	if small > (sumsRegisters as Count) * 6 then panic("covers read {small} sums for {sumsRegisters} registers: more than its register's")
+	if large > small * 2 then panic("covers read {small} sums for {sumsRegisters} registers and {large} for twice as many")
+end 'covers reads only the passed sums of its register'
+
+test 'covers reads one sum however many its register holds'
+	let questions = (sumsRegisters as Count) * 3 + 2
+	if oneRegisterWork(sumsRegisters) > questions then panic("covers read more than one sum a question for {sumsRegisters} sums of one register")
+	if oneRegisterWork(sumsRegisters * 2) > questions * 2 then panic("covers read more than one sum a question for {sumsRegisters * 2} sums of one register")
+end 'covers reads one sum however many its register holds'
