@@ -22,7 +22,9 @@ The VS Code extension, **Maxon** on the
 [Open VSX](https://open-vsx.org/extension/maxon-lang/maxon-lsp-client), starts `maxon lsp` from the compiler its
 `maxon.serverPath` setting names, else from `PATH`, else from the install directory (`~/.maxon/bin`), and a compiler that has
 no `maxon lsp` is named in one message offering Install. It hands the server every document whose language is Maxon, an
-unsaved buffer included, which the server checks as a program of its own. Its syntax highlighting does not need the server.
+unsaved buffer included, which the server checks as a program of its own. It also debugs programs and tests through `maxon dap`
+with the compiler the language server names (`maxon/compiler`), on hosts where `maxon debug` runs (x64 Windows; on other hosts,
+launch is refused with `maxon debug`'s message). Its syntax highlighting does not need the server.
 
 Any other editor needs `maxon` on its `PATH`. When the server is started for a checkout of the compiler (a workspace folder
 that holds `stdlib/`, `runtime/` and `maxon-bin/`) by any compiler but that checkout's own build, it passes the session to

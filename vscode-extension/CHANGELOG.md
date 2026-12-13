@@ -9,11 +9,6 @@ Versions are `YEAR.MONTH.PATCH`, the month a release shipped, and are independen
 - Restricted Mode: in an untrusted workspace the language server reads each project as its directory and
   runs no `.maxproj`, the Test Explorer lists and runs no test, debugging is refused, and a `maxon.serverPath`
   set in the workspace is ignored. Trusting the workspace tells the running server, which reads each project again.
-- Debugging through the compiler's Debug Adapter Protocol server, `maxon dap`, started from the session's
-  compiler (`maxon/compiler`): the `maxon` debugger type (`program`, `args`, `env`, `cwd`, `stopOnEntry`,
-  `trace`, `stopTimeoutSeconds`, `maxProcs`), breakpoints for `maxon`, initial configurations, and a **Debug**
-  profile in the Test Explorer (**Debug Test**, delegating test launch and verdict to `maxon dap`'s `test`
-  target and `maxonTestVerdict` event).
 - **Install** names the directory it installs the compiler into, before, during and after the install,
   and, when `claude` is on `PATH`, asks whether to install Claude Code's `maxon-lsp` plugin too.
 - The capability word `frozen` and block labels have colours of their own, from the language server's
@@ -21,6 +16,10 @@ Versions are `YEAR.MONTH.PATCH`, the month a release shipped, and are independen
 
 ### Changed
 
+- Debugging now runs through `maxon dap` (started from the session's compiler, `maxon/compiler`, with
+  **Debug Test** delegating test launch and verdict to `maxon dap`'s `test` target and `maxonTestVerdict`
+  event, and `stopTimeoutSeconds` bounded at 0.001–3600 s). Debugging runs on x64 Windows only until #408;
+  on other hosts, launch is refused with `maxon debug`'s message.
 - The extension starts the compiler's own language server, `maxon lsp`, from the compiler
   `maxon.serverPath` names, else `maxon` on `PATH`, else the install directory. In a Maxon checkout
   that compiler passes the session to the checkout's own build, and the extension asks the server which

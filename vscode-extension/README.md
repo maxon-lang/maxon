@@ -30,10 +30,11 @@ Visual Studio Code extension that provides syntax highlighting and Language Serv
 - Language configuration: comment support, bracket pairing, and auto-closing pairs
 - **Code formatting**: the language server's formatter, applied on save by default
 - **Compiler Explorer**: View the Target IR the compiler lowers a program to
-- **Test Explorer**: The tests of your `*.maxtest` files, listed and run by `maxon test`
+- **Test Explorer**: The tests of your `*.maxtest` files, listed and run by `maxon test`, with a **Debug** profile (**Debug Test**) that debugs a selected test through `maxon dap`'s `test` target and reports its compiler verdict
+- **Debugging**: Launch a `.maxon` file, project directory or debug-info executable through `maxon dap` using the compiler `maxon/compiler` names, with source and conditional breakpoints, function breakpoints, green-thread call stacks, Variables, Watch, hover, Debug Console, stepping and pause. Debugging runs only where `maxon debug` runs (x64 Windows until #408); on other hosts, launch is refused with `maxon debug`'s message.
 
-The language features come from the Maxon compiler itself, which serves the Language Server
-Protocol (`maxon lsp`). This extension is its client.
+The language and debugging features come from the Maxon compiler itself, which serves the Language Server
+Protocol (`maxon lsp`) and the Debug Adapter Protocol (`maxon dap`). This extension is its client.
 
 ## Requirements
 - Visual Studio Code 1.107.0 or later, or an editor built on it
@@ -120,6 +121,7 @@ A test run and a project's `.maxproj` file each run the workspace's code, so in 
   run carries one information diagnostic saying its source list applies once the workspace is trusted.
 - **The Test Explorer lists no test**, since listing one runs its project's `.maxproj`, and **a test
   it or the spec suite is asked to run** is marked with a refusal that names trust.
+- **Debugging is refused**, since launching a program or test builds and runs the workspace's code.
 - **The compiler comes from your user `maxon.serverPath`, `PATH` or the install.** A `maxon.serverPath`
   set in the workspace is passed over, and the language server passes no checkout's session to that
   checkout's own build.
