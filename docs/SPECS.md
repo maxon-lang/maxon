@@ -502,7 +502,8 @@ process outside the run can hold a program that has just run for a moment), and 
 access back once.
 
 On every native lane a case that leaves a process running FAILS, naming each one as `<pid> <name>`, and
-the process is ended. The harness sets `MAXON_TRACK_DESCENDANTS` for every execution; the program's runtime
+the process is ended. A process's name is certain once its exec has finished, so one that a case started through a shell
+(`sh -c "sleep 3600 &"`) may be named for the shell. The harness sets `MAXON_TRACK_DESCENDANTS` for every execution; the program's runtime
 arms itself from it, and at the end of the case, after `main` returns and its green threads have finished,
 ends each descendant still running and names it on a stderr line of its own, written in one write as
 `@@maxon-spec@@!<pid> <name>`, a tab and the token. The token is `<harness pid>-<serial>`; the harness arms
