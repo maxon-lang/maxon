@@ -71,9 +71,9 @@ end 'main'
 <!-- test: async-tcp.trace-connect-error -->
 <!-- AsyncTrace -->
 Verify that a connect to a HOSTNAME parks twice, once to resolve the name and once to dial it, and that
-its failure still reaches `try await`. `localhost` is a name, so the listener's bind parks on the resolver
-too. That listener exists only to hand out a free port, and it is closed before the dial, so the dial is
-refused without a live host.
+its failure still reaches `try await`. The dial is to port 1, which nothing listens on, so it is refused
+without a live host: a port a listener let go is free to any program running beside the case, which may
+answer the dial, but port 1 is below the range of ports every system hands out.
 ```maxon
 function connect(port NetworkPort) returns ExitCode throws NetworkError
 	var discardedSocket = try TcpClient.connect("localhost", port: port)
@@ -82,10 +82,7 @@ function connect(port NetworkPort) returns ExitCode throws NetworkError
 end 'connect'
 
 function main() returns ExitCode
-	let listener = try TcpListener.bind("localhost", port: 0) otherwise return 1
-	let port = listener.port()
-	try listener.close() otherwise ignore
-	let p = async connect(port)
+	let p = async connect(1)
 	let result = try await p otherwise 99
 	return result
 end 'main'
@@ -94,10 +91,6 @@ end 'main'
 99
 ```
 ```stderr
-io_yield #0 [net_listen]
-io_resume #0 [net_listen]
-io_yield #0 [net_close]
-io_resume #0 [net_close]
 spawn #1
 io_yield #1 [net_connect]
 io_resume #1 [net_connect]

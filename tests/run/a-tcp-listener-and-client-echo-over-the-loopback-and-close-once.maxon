@@ -3,7 +3,7 @@
 // empty read, and each socket is closed by its close, which throws NetworkError. Address literals are read by the library: a
 // malformed one, a host holding a NUL and the empty host fail to resolve without reaching a resolver, and an IPv6 one, which
 // needs a host with IPv6, binds in a program of its own. A name is resolved: localhost through the system's resolver on macOS
-// and Windows and /etc/hosts on Linux. A connect to a port whose listener has closed fails.
+// and Windows and /etc/hosts on Linux. A connect to a port nothing listens on fails.
 // native-only
 //> the server heard: ping
 //> the server read the end
@@ -14,6 +14,11 @@
 //> empty: resolveFailed
 //> a closed port: connectFailed
 let PieceBytes = 64
+
+// ClosedPort is port 1, not one a listener let go: a released port is free to a program running beside the test, which may
+// answer the connect, but port 1 is below the range of ports every system hands out, and no user's listener on Linux can take
+// it, so no program relays it to Windows' loopback either.
+let ClosedPort = 1 as NetworkPort
 
 function client(port NetworkPort) returns String
 	var connection = try TcpClient.connect("127.0.0.1", port: port) otherwise (e) 'refused'
@@ -62,10 +67,7 @@ function main() returns ExitCode
 	print("1::2::3: {verdict("1::2::3")}\n")
 	print("127.0.0.1\\0junk: {verdict("127.0.0.1\0junk")}\n")
 	print("empty: {verdict("")}\n")
-	var closed = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 3
-	let closedPort = closed.port()
-	try closed.close() otherwise return 4
-	var refused = try TcpClient.connect("127.0.0.1", port: closedPort) otherwise (e) 'refused'
+	var refused = try TcpClient.connect("127.0.0.1", port: ClosedPort) otherwise (e) 'refused'
 		print("a closed port: {e.name}\n")
 		return 0
 	end 'refused'

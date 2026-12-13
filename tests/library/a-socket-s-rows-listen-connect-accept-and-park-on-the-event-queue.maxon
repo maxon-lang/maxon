@@ -3,8 +3,8 @@
 // server's read comes before the client has written, which sleeps first, so it parks the green thread on the event queue
 // until the bytes come; the echo goes back the other way. A read whose deadline of 50 ms passes on a silent peer throws timedOut
 // and timedOut says so, and the socket reads again once the deadline is cleared, parking until the peer writes. The client's
-// shutdown of its sending is the server's read of 0, every socket is closed, and a connect to a port whose listener has closed
-// throws connectFailed.
+// shutdown of its sending is the server's read of 0, every socket is closed, and a connect to a port nothing listens on throws
+// connectFailed.
 // native-only
 //> listened on a port of the system's
 //> accepted a connection
@@ -17,6 +17,11 @@
 typealias Bytes = __ManagedMemory with Byte
 
 let pieceBytes = 64 as Count
+
+// closedPort is port 1, not one a listener let go: a released port is free to a program running beside the test, which may
+// answer the connect, but port 1 is below the range of ports every system hands out, and no user's listener on Linux can take
+// it, so no program relays it to Windows' loopback either.
+let closedPort = 1 as NetworkPort
 
 function loopback() returns ByteArray
 	var address = ByteArray.create(0)
@@ -141,9 +146,6 @@ function main() returns ExitCode
 	print(await talk)
 	try __Builtins.socketClose(listener) otherwise return 7
 	if served != 0 then return served
-	let closed = try __Builtins.socketListen(loopback().managed, 0) otherwise return 8
-	let closedPort = try __Builtins.socketBoundPort(closed) otherwise return 9
-	try __Builtins.socketClose(closed) otherwise return 10
 	let refused = try __Builtins.socketConnect(loopback().managed, closedPort, 5000) otherwise (e) 'refused'
 		print("a connect to a closed port: {socketFailure(e)}\n")
 		return 0

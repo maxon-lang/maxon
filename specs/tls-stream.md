@@ -4044,7 +4044,7 @@ RSA PKCS1: client[echo:ping tls13 tls13/chaCha20Poly1305Sha256 alpn=none] server
 ```
 
 <!-- test: tls-stream.configuration-is-checked -->
-A setter refuses what no handshake could use with `invalidConfiguration`: no TLS version, an empty or 256-byte protocol name, no roots, an empty server name, and no client roots. Dialling nothing is `connectFailed`, an unresolvable name `resolveFailed`, and binding a port a live listener holds `bindFailed`.
+A setter refuses what no handshake could use with `invalidConfiguration`: no TLS version, an empty or 256-byte protocol name, no roots, an empty server name, and no client roots. Dialling a port nothing listens on is `connectFailed`, an unresolvable name `resolveFailed`, and binding a port a live listener holds `bindFailed`. The closed port is port 1: a port a listener let go is free to any program running beside the case, which may answer the dial, but port 1 is below the range of ports every system hands out, and no user's listener on Linux can take it, so no program relays it to Windows' loopback either.
 ```maxon
 function digit(symbol Byte) returns Byte
 	if symbol >= 0x61 'letter'
@@ -4110,6 +4110,8 @@ let leafP256Hex = "3082015930820100a00302010202010a300a06082a8648ce3d040302300f3
 
 let keyP256Hex = "3041020100301306072a8648ce3d020106082a8648ce3d0301070427302502010104200f9999d9198528f9f986f8315fe0c7aaf7b2aef840198d77b859dc4f4a8c4a2b"
 
+let closedPort = 1 as NetworkPort
+
 function refused(label String, failure TlsError) returns String
 	return "{label}: {describe(failure)}"
 end 'refused'
@@ -4161,10 +4163,7 @@ function main() returns ExitCode
 	try server.requestClientCertificates(RootCertificates.create(0)) otherwise (error) 'requestNone'
 		print("{refused("server request with no roots", failure: error)}\n")
 	end 'requestNone'
-	let probe = try TcpListener.bind("127.0.0.1", port: 0) otherwise return 1
-	let freePort = probe.port()
-	try probe.close() otherwise ignore
-	print("connect to a closed port: {connectOutcome("127.0.0.1", port: freePort)}\n")
+	print("connect to a closed port: {connectOutcome("127.0.0.1", port: closedPort)}\n")
 	print("connect to an unresolvable name: {connectOutcome("this.host.does.not.exist.invalid", port: 443)}\n")
 	let held = try TlsListener.bind("127.0.0.1", port: 0, options: server) otherwise return 2
 	print("bind a port in use: {bindOutcome(held.port(), options: server)}\n")
