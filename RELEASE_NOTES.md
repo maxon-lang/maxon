@@ -15,6 +15,12 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- `sendable` and `isolated` after `implements` in a `where` clause are region bounds, whatever the program declares: an
+  interface named `sendable` or `isolated` no longer bounds a type parameter. `where T implements sendable` judges each
+  argument by what may cross between threads (`E3215`), so a type that implements the interface is refused where it is
+  shared with the caller, and the interface's requirements are no longer callable on `T` (`E2015`); a function's or an
+  extension's `where` that writes the word is `E3215`.
+  Fix: rename the interface, with its `implements` clauses and the bounds that name it.
 - `Process.endDescendants()` throws `DescendantsEndError` where it panicked: `unlisted` when the host could not list every
   descendant, and `survived(pid)` with the id of the first descendant still running five seconds after its kill.
   Fix: call it with `try`, as `let left = try Process.endDescendants() otherwise panic("the descendants did not end")`, or

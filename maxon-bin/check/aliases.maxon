@@ -87,12 +87,28 @@ end 'pushIfInstanceAlias'
 // arguments.
 function namedAliases(p ast.Project, ms ast.ModuleState, tr ast.NodeID, mutates out DeclRefList, mutates offs ast.U32List)
 	match consumes ast.nodeDecl(p, ms: ms, node: tr as Count) 'bound'
-		some(ref) then pushIfInstanceAlias(p, ref: ref, off: ms.tree().startOf(tr), out: out, offs: offs)
+		some(ref) then namedThroughConformer(p, ms: ms, tr: tr, ref: ref, out: out, offs: offs)
 		none then break
 	end 'bound'
 	namedAliasesOfList(p, ms: ms, ref: ast.typeRefTypeArgsRef(ms.tree(), id: tr), out: out, offs: offs)
 	namedAliasesOfList(p, ms: ms, ref: ast.typeRefElemsRef(ms.tree(), id: tr), out: out, offs: offs)
 end 'namedAliases'
+
+// namedThroughConformer appends the typealias ref that tr names, and, where tr names it through the conformance of a type the
+// module declares (conformerAliasAt), the typealiases that the conformance's clause names, which bind the interface's
+// associated types and so come first.
+function namedThroughConformer(p ast.Project, ms ast.ModuleState, tr ast.NodeID, ref ast.DeclRef, mutates out DeclRefList, mutates offs ast.U32List)
+	pushIfInstanceAlias(p, ref: ref.clone(), off: ms.tree().startOf(tr), out: out, offs: offs)
+	match consumes conformerAliasAt(p, ms: ms, tr: tr, ref: ref) 'conformer'
+		some(found) then namedConformerClause(p, ms: ms, site: found.site, out: out, offs: offs)
+		none then return
+	end 'conformer'
+end 'namedThroughConformer'
+
+function namedConformerClause(p ast.Project, ms ast.ModuleState, site ConformanceSite, mutates out DeclRefList, mutates offs ast.U32List)
+	let clause = site.clauseIn(ms.module)
+	if clause.isSome() then namedAliases(p, ms: ms, tr: clause.unwrap(), out: out, offs: offs)
+end 'namedConformerClause'
 
 // namedAliasesOfList appends the typealiases of instances that each type reference of the list ref names.
 function namedAliasesOfList(p ast.Project, ms ast.ModuleState, ref diag.U32, mutates out DeclRefList, mutates offs ast.U32List)

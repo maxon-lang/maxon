@@ -1076,7 +1076,8 @@ end 'wrap'
 -  **Declaring.** A function, a `type` or a `union` declares type parameters with `uses`: after the name of a type or
   a union (`type Pair uses A, B`), after the parameter list of a function (`function swap(mutates a T, mutates b T)
   uses T`). A `where` clause ends the line, after `implements` or `returns`, and names the bounds a parameter must
-  meet: `where T implements Shape and Named, U implements Other`. It constrains the declaration's own parameters, and
+  meet: `where T implements Shape and Named, U implements Other`; `sendable` and `isolated` there are region bounds of a
+  generic type's own parameters (see "A region bound" in DIFFERENCES.md, `E3215`). It constrains the declaration's own parameters, and
   for a method those of its type (`E3916` for any other), each once (`E3006`). A type, an enum or a union says which interfaces it implements with `implements`
   too: `type Square implements Shape, Named`. An interface lists method signatures, each
   with its receiver convention (`mutates self`, `consumes self`, `destructs self`, or none for a `let` receiver), and may name `Self`. It

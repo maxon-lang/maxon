@@ -1148,6 +1148,9 @@ same body, whatever its form (generic instance, ranged, function or tuple), is
 Inside the `type` or `extension` body that declares it, a nested typealias is spelled by its bare name in a
 type position, a static call (`Items.create()`) and a construction (`Items from [ ... ]`) alike. Inside the
 declaring type it shadows a file-scope typealias of the same name at each of them.
+Outside the body, the typealias is spelled `Owner.Alias` at each of those positions, a type, a static call
+(`Outer.Items.create(2)`) and a construction alike, and an interface extension's typealias is spelled through a
+conformer (`Digits.Items`), at that conformer's binding.
 
 A nested typealias follows the rule a method does (see [Static Methods](#static-methods)). An `extension` of a
 type that declares a nested typealias the type's own body declares is
@@ -1797,14 +1800,22 @@ type Tagged uses T where T implements Digest
 end 'Tagged'
 ```
 
-- Several interfaces on one parameter: `where T is Hashable and Equatable`.
-- Several parameters: `where K is Hashable, V is Cloneable`.
+- Several interfaces on one parameter: `where T implements Hashable and Equatable`.
+- Several parameters: `where K implements Hashable, V implements Cloneable`.
 - An instantiation whose argument does not conform is **E3017** (`Type 'X' does not satisfy constraint
   'Digest' required by type parameter 'T' of 'Tagged'`). Each written `Base with Args` is judged once, where it
   is written: at a `typealias`'s name, at the base name of an instance written inside its arguments
   (`typealias Tallies = Array with (Map with (Unhashable, Tally))` reports at `Map`), at a literal, or at a bare
   generic name that the enclosing generic type binds. An alias used as an argument is judged only at its own
   declaration.
+- `sendable` and `isolated` are **region bounds**: `where T implements sendable` admits a type argument whose values
+  may cross between threads, a plain value (a scalar, `String`, `Character`, `cstring`, an enum, a record packed in a
+  word), a service handle or `frozen with` data that can be shared and is not `noncopyable`; `where T implements
+  isolated` admits a plain value, a service handle or a `noncopyable` type. The word is the bound whatever the program
+  declares, so an interface of either name bounds nothing. A type parameter meets one only where its own type's `where`
+  declares it. Each written `Base with Args` is judged against them at the sites above, a typealias that a body, an
+  extension or a conformer gives (`Pool with Digits.Items`) included, and an argument that fails is **E3215** there. Only
+  a generic type's own `where` writes one: a function's, a method's or an extension's is **E3215**.
 - A constraint can bind an associated type: `where S is Cursor with E`.
 - In the body, `T.member` reaches a member through the parameter, whatever top-level type or alias shares
   its spelling. A `static` requirement dispatches on a concrete type, so calling one through `T`

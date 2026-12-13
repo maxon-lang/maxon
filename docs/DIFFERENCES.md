@@ -1531,11 +1531,24 @@
 - A type takes no capability word in a nested position: the converter leaves out maxon's `immutable` (or `isolated`)
   before a type argument (`Array with immutable Key`), a tuple's element (`(immutable Key, Value)`), a field's or a
   variable's type, the target of a cast or a typealias and a function type's parts, since an element here has the one
-  owner its container gives it, so nothing else changes a key that a map holds. A receiver's `immutable self` and a
-  region bound of a `where` are not types, and the converter still marks them unsupported. A function's own parameter
-  and result are not nested, and the next item maps their words. Written by hand, `mutable`, `immutable` or `isolated`
+  owner its container gives it, so nothing else changes a key that a map holds. A receiver's `immutable self` is not a
+  type, and the converter still marks it unsupported; a region bound of a `where` is no type either, and converts as
+  the next item says. A function's own parameter
+  and result are not nested, and the item on services below maps their words. Written by hand, `mutable`, `immutable` or `isolated`
   before a type is `E2010` at the word (they are names where no type follows), and `let` is no name of a union case's payload: it
   is refused where it stands, while a function's parameter may be named by it, as by any keyword.
+- A region bound is spelled as an interface bound is, `where T implements sendable` or `where T implements isolated`
+  (#447), and the converter writes maxon's `where T is sendable` so. The word is the bound whatever the program declares:
+  an interface named `sendable` or `isolated` bounds nothing there, and its requirements are not callable on `T`
+  (`E2015`). Only a generic type's own `where` may write one; a function's, a method's or an extension's `where` that
+  does is `E3215` at the word. Every `Base with Args` the program writes is judged once against its base's region
+  bounds, by the one predicate that judges its interface bounds: `sendable` takes a value (a scalar, `String`,
+  `Character`, `cstring`, an enum, a record packed in a word), a service handle, or `frozen with` data whose graph can be
+  shared and is not `noncopyable`; `isolated` takes a value, a service handle or a `noncopyable` type; a type parameter
+  meets either only where its own type's `where` declares the word. An argument that does not is `E3215` where the
+  instance is written: at a typealias's name, at the base name of an instance written inside another's arguments, at a
+  literal's head, or at a bare generic name the enclosing type binds, and also where the argument is a typealias that a
+  body, an extension or an interface extension's conformer gives (`Pool with Digits.Items`).
 - An interface value that owns a frozen value has no capability of its own (see "Immutable values" in SUBSET.md): its type is the
   interface's, whatever it holds, so a frozen value goes in one only where every requirement of the interface reads its
   receiver, and one that writes it is `E3197` at the box, naming the requirement, where maxon's interface value keeps the

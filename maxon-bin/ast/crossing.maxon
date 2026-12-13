@@ -308,6 +308,86 @@ export function unsendableToService(mutates tt TypeSlot, reads TypeTable, t Type
 	return unsendableFrom(tt, reads: reads, t: t, functions: false, borrows: false)
 end 'unsendableToService'
 
+// RegionWord is a region bound of a generic type's 'where' (`where T implements sendable`). The words stand where a type
+// does and name none, so no declaration of the program is looked up for them.
+export enum RegionWord
+	sendable
+	isolated
+end 'RegionWord'
+
+export typealias RegionWordList = Array with RegionWord
+
+// regionWordOf is the region word that the bound tr of a 'where' writes: a bare name of a case of RegionWord, with no
+// qualifier and no type arguments. The resolver and the checker both read a bound through it.
+export function regionWordOf(t Tree, tr NodeID) returns Option with RegionWord
+	if typeRefIsTuple(t, id: tr) or t.listLen(typeRefTypeArgsRef(t, id: tr)) > 0 or t.listLen(typeRefQualifierRef(t, id: tr)) > 0 then return Option.none
+	let name = typeRefName(t, id: tr)
+	for word in RegionWord.allCases 'words'
+		if word.name == name then return Option.some(word)
+	end 'words'
+	return Option.none
+end 'regionWordOf'
+
+// isRegionValue is whether a value of the type t is its own copy, so that both region words take it bare: a scalar, a
+// String, a Character, a C string, an enum, a handle of a service, or a record that packs in a word.
+export function isRegionValue(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return match typeKind(tt, reads: reads, t: t) 'k'
+		primBool gives true
+		primString gives true
+		primCharacter gives true
+		primCString gives true
+		intRange gives true
+		constInt gives true
+		floatRange gives true
+		constFloat gives true
+		enumTy gives true
+		builtinService gives true
+		record gives packedRecordHasZero(tt, reads: reads, t: t)
+		invalid gives false
+		primVoid gives false
+		primNever gives false
+		builtinSlotKey gives false
+		builtinLogSink gives false
+		builtinVector128 gives false
+		builtinVector256 gives false
+		builtinOwner gives false
+		builtinReply gives false
+		builtinCursor gives false
+		builtinView gives false
+		builtinPromise gives false
+		typeParam gives false
+		interfaceTy gives false
+		funcTy gives false
+		unionTy gives false
+		builtinArray gives false
+		builtinGroups gives false
+		builtinFrozen gives false
+	end 'k'
+end 'isRegionValue'
+
+// isSendableBoundParam is whether the type t is a type parameter that its declaration bounds `sendable`: what fills it is
+// judged by the bound where the instance is written, so no crossing judges it again.
+export function isSendableBoundParam(tt TypeSlot, reads TypeTable, t TypeID) returns bool
+	return typeKind(tt, reads: reads, t: t) == TypeKind.typeParam and typeEntry(tt, reads: reads, t: t).regionBounds.contains(RegionWord.sendable)
+end 'isSendableBoundParam'
+
+// unprovenParamNoun names the type parameter t and the declaration whose 'where' would bound it, `'T' of 'Outer'`.
+export function unprovenParamNoun(tt TypeSlot, reads TypeTable, t TypeID) returns String
+	let owner = typeEntry(tt, reads: reads, t: t).paramOwner
+	if owner == noType then return "'{typeName(tt, reads: reads, t: t)}'"
+	return "'{typeName(tt, reads: reads, t: t)}' of '{typeName(tt, reads: reads, t: owner)}'"
+end 'unprovenParamNoun'
+
+// unprovenParamRemedy is how the program proves a region word of the type parameter t: only a type's or a union's own
+// 'where' can, and nothing bounds a function's type parameter or an interface's associated type that way.
+export function unprovenParamRemedy(tt TypeSlot, reads TypeTable, t TypeID, word RegionWord) returns String
+	let owner = typeEntry(tt, reads: reads, t: t).paramOwner
+	let name = typeName(tt, reads: reads, t: t)
+	if owner == noType then return "a generic function's `where` clause cannot bound '{name}' `{word.name}`: write the instance over a concrete type, or in a generic type that declares `where {name} implements {word.name}`"
+	if typeKind(tt, reads: reads, t: owner) == TypeKind.interfaceTy then return "an interface's associated type carries no region bound"
+	return "declare `where {name} implements {word.name}` on '{typeName(tt, reads: reads, t: owner)}'"
+end 'unprovenParamRemedy'
+
 // unsendableFrom asks holdsBorrow of t alone: holdsBorrow looks through every part unsendableWithin walks, so no part of a type
 // that holds no borrow holds one.
 function unsendableFrom(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool) returns Option with String
@@ -346,7 +426,7 @@ function unsendableWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, functi
 		builtinCursor gives Option.none if borrows else Option.some("'{name}' borrows the buffer it walks")
 		builtinView gives Option.none if borrows else Option.some("'{name}' borrows the array it views")
 		builtinPromise gives Option.some("'{name}' is a promise, whose coroutine belongs to the strand that started it")
-		typeParam gives Option.some("'{name}' is a type parameter, whose layout the send does not know")
+		typeParam gives Option.none if isSendableBoundParam(tt, reads: reads, t: t) else Option.some("{unprovenParamNoun(tt, reads: reads, t: t)} is a type parameter that is not bounded `{RegionWord.sendable.name}`: {unprovenParamRemedy(tt, reads: reads, t: t, word: RegionWord.sendable)}")
 		interfaceTy gives Option.none
 		funcTy gives Option.none if functions else Option.some("'{name}' is a function value, a closure that a message could call only by waiting on what it cannot see")
 		record gives recordUnsendable(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
@@ -503,6 +583,7 @@ export function instanceCrossings(mutates tt TypeSlot, reads TypeTable, ft FuncS
 		var refused = false
 		for spec in entry.params 'specs'
 			if refused then break 'specs'
+			if isSendableBoundParam(tt, reads: reads, t: spec.ty) then continue 'specs'
 			if typeKind(tt, reads: reads, t: spec.ty) == TypeKind.typeParam 'opaque'
 				out.push(CrossingRefusal.make(diag.errNotSendable, message: "parameter `{spec.name}` of the message `{name}.{entry.name}` is an opaque type parameter, whose layout is not known at the send, and this `spawn` makes `{name}` a service — whose messages hand their arguments to another green thread. Send a `.clone()`, send the scalar it is derived from, or drop the parameter from the message"))
 				refused = true
@@ -517,7 +598,7 @@ export function instanceCrossings(mutates tt TypeSlot, reads TypeTable, ft FuncS
 		end 'specs'
 		if refused then continue 'methods'
 		let reply = replyTypeOf(entry)
-		if not mentionsTypeParam(tt, reads: reads, t: reply) then continue 'methods'
+		if not mentionsTypeParam(tt, reads: reads, t: reply) or isSendableBoundParam(tt, reads: reads, t: reply) then continue 'methods'
 		let at = substituteType(tt, reads: reads, t: reply, params: params, args: args)
 		let refusal = unsendableToService(tt, reads: reads, t: at)
 		if refusal.isSome() then out.push(CrossingRefusal.make(diag.errNotSendable, message: "the message '{entry.name}' replies with a '{typeName(tt, reads: reads, t: at)}', which cannot cross back to the sender: {refusal.unwrap()}; reply with the value it is derived from"))

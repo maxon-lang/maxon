@@ -281,7 +281,7 @@ function requireCapabilities(mutates c Checker, p ast.Project, mutates ms ast.Mo
 	if copies or ast.reachesInterface(ms.types, reads: p.types, have: iface, want: p.builtins.droppableTy) 'extends'
 		let capName = capabilityName(copies)
 		let own = ast.selfType(ms.types, reads: p.types, declTy: nt)
-		let lacking = lacksCap(c, p: p, ms: ms, wantCopy: copies, t: own)
+		let lacking = lacksCap(c, p: p, ms: ms, need: CapNeed.of(copies), t: own)
 		if lacking.missing 'lacks'
 			failAt(c, p: p, ms: ms, node: site, code: lackCode(copies), msg: "'{nameOfType(p, ms: ms, t: own)}' cannot implement {ifaceName}, which extends {capName}: {lackWhyText(ms.types, reads: p.types, info: lacking, capName: capName)}; {lackFixText(ms.types, reads: p.types, info: lacking, capName: capName)}", errs: errs)
 			return false
@@ -543,20 +543,203 @@ end 'brandedName'
 // stop at the first the argument fails, since each says only that the value has no such method.
 export function verifyBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bounds PendingBoundList, mutates errs diag.ErrorList)
 	var failedSame = false
+	var judged = ast.StringList.create(0)
 	for i in 0 upto bounds.count() 'each'
 		if i > 0 and failedSame and bounds.get(i).receiverTy != ast.noType and sameArgument(bounds.get(i), b: bounds.get((i - 1))) 'skipped'
 			continue 'each'
 		end 'skipped'
 		let mark = errs.count()
 		c.boundedFn = bounds.get(i).withinFn
-		if bounds.get(i).receiverTy != ast.noType 'conditional'
+		if bounds.get(i).regionWord.isSome() 'region'
+			requireRegionBound(c, p: p, ms: ms, bound: bounds.get(i), judged: judged, errs: errs)
+		end 'region' else if bounds.get(i).receiverTy != ast.noType 'conditional'
 			requireCondition(c, p: p, ms: ms, bound: bounds.get(i), errs: errs)
 		end 'conditional' else 'bound'
 			requireConforms(c, p: p, ms: ms, off: bounds.get(i).off, arg: bounds.get(i).argTy, iface: bounds.get(i).ifaceTy, param: bounds.get(i).paramTy, inFn: bounds.get(i).inFn, errs: errs)
 		end 'bound'
 		failedSame = failedSince(errs, mark: mark)
 	end 'each'
+	c.boundedFn = ast.noFunc
+	judgeNamedAssociatedBounds(c, p: p, ms: ms, judged: judged, errs: errs)
 end 'verifyBounds'
+
+// requireRegionBound checks one type argument against a region word of its parameter's 'where', at the instance the
+// program wrote. One over an interface's associated types is judged at each conformer's binding instead.
+function requireRegionBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound PendingBound, mutates judged ast.StringList, mutates errs diag.ErrorList)
+	let word = bound.regionWord.clone().unwrap()
+	match consumes associatedOwner(p, ms: ms, t: bound.argTy) 'associated'
+		some(iface) then publishAssociatedBound(c, p: p, ms: ms, written: ast.AssociatedRegionBound.make(iface, param: bound.paramTy, arg: bound.argTy, word: word, off: bound.off), judged: judged, errs: errs)
+		none then judgeRegionArgument(c, p: p, ms: ms, word: word, param: bound.paramTy, arg: bound.argTy, at: c.modID, off: bound.off, site: "", judged: judged, errs: errs)
+	end 'associated'
+end 'requireRegionBound'
+
+// publishAssociatedBound judges an instance over an interface's associated types at the conformers the module sees, and
+// keeps it in the module's tables for the modules that name the module, where other conformers meet the extension
+// (judgeNamedAssociatedBounds).
+function publishAssociatedBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, consumes written ast.AssociatedRegionBound, mutates judged ast.StringList, mutates errs diag.ErrorList)
+	let conformers = conformerCandidates(c, p: p, ms: ms, ext: c.modID)
+	requireConformerRegionBounds(c, p: p, ms: ms, bound: written, at: c.modID, conformers: conformers, judged: judged, errs: errs)
+	ms.tables.pushAssociatedBound(written)
+end 'publishAssociatedBound'
+
+// judgeNamedAssociatedBounds judges the instances over associated types that the extensions of each module the module names
+// wrote (ast.AssociatedRegionBound) at the conformers that meet the extension here and in no verify that the extension's module
+// waits on or that waits on it: those the module and its extensions give, and those of a named module that neither names the
+// extension's module nor is named by it. Two modules that both name such a pair report it alike, which the sorted list says once.
+function judgeNamedAssociatedBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates judged ast.StringList, mutates errs diag.ErrorList)
+	for ext in heldNamedModules(c, p: p, ms: ms) 'named'
+		let count = p.moduleAt(ast.modIndex(ext)).tables.associatedBoundCount()
+		if count == 0 then continue 'named'
+		let conformers = conformerCandidates(c, p: p, ms: ms, ext: ext)
+		for k in 0 upto count 'bounds'
+			let written = p.moduleAt(ast.modIndex(ext)).tables.associatedBound(k).clone()
+			requireConformerRegionBounds(c, p: p, ms: ms, bound: written, at: ext, conformers: conformers, judged: judged, errs: errs)
+		end 'bounds'
+	end 'named'
+end 'judgeNamedAssociatedBounds'
+
+// heldNamedModules are the modules the module names but itself, whose tables its stage reads in the project.
+function heldNamedModules(c Checker, p ast.Project, ms ast.ModuleState) returns ast.ModuleIDList
+	var out = ast.ModuleIDList.create(0)
+	for i in 0 upto ast.namedCount(p, ms: ms, module: c.modID) 'named'
+		let dep = ast.namedModule(p, ms: ms, module: c.modID, index: i)
+		if dep == c.modID then continue 'named'
+		p.moduleAt(ast.modIndex(dep)).tables.requireHeld(dep)
+		out.push(dep)
+	end 'named'
+	return out
+end 'heldNamedModules'
+
+function namesModule(p ast.Project, ms ast.ModuleState, module diag.ModuleID, named diag.ModuleID) returns bool
+	for i in 0 upto ast.namedCount(p, ms: ms, module: module) 'named'
+		if ast.namedModule(p, ms: ms, module: module, index: i) == named then return true
+	end 'named'
+	return false
+end 'namesModule'
+
+// judgeRegionArgument reports, at off of the module at, why arg cannot be the type parameter param, which its 'where' bounds
+// by word. An argument over type parameters reads the same wherever it is written, so it is judged once, at the first site
+// queued, which judged holds: aliases are queued before the uses that name them.
+function judgeRegionArgument(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, word ast.RegionWord, param ast.TypeID, arg ast.TypeID, at diag.ModuleID, off diag.U32, site String, mutates judged ast.StringList, mutates errs diag.ErrorList)
+	if ast.mentionedTypeParams(ms.types, reads: p.types, t: arg).count() > 0 'open'
+		let key = "{param}|{arg}|{word.ordinal}"
+		if judged.contains(key) then return
+		judged.push(key)
+	end 'open'
+	match consumes regionBoundRefusal(c, p: p, ms: ms, word: word, param: param, t: arg) 'refused'
+		some(why) then checkFail(at, off: off, code: diag.errRegionBound, msg: "{site}{why}", errs: errs)
+		none then return
+	end 'refused'
+end 'judgeRegionArgument'
+
+// associatedOwner is the interface whose associated types the type t mentions, which only an extension of that interface
+// writes, or none.
+function associatedOwner(p ast.Project, ms ast.ModuleState, t ast.TypeID) returns Option with ast.TypeID
+	for param in ast.mentionedTypeParams(ms.types, reads: p.types, t: t) 'params'
+		let owner = ast.typeEntry(ms.types, reads: p.types, t: param).paramOwner
+		if owner != ast.noType and ast.typeKind(ms.types, reads: p.types, t: owner) == ast.TypeKind.interfaceTy then return Option.some(owner)
+	end 'params'
+	return Option.none
+end 'associatedOwner'
+
+// requireConformerRegionBounds judges an instance over the associated types of an interface, which an extension of the
+// module at wrote, once for each of conformers that implements the interface where the module sees it, at that conformer's
+// binding: an extension of an interface declares its members for each conformer, so each is a written instance of its own,
+// and a conformer that binds its own type parameter is judged from its own 'where'.
+function requireConformerRegionBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, bound ast.AssociatedRegionBound, at diag.ModuleID, conformers ast.TypeIDList, mutates judged ast.StringList, mutates errs diag.ErrorList)
+	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: bound.iface).typeParams)
+	for conformer in conformers 'conformers'
+		let conformance = conformanceTo(p, ms: ms, from: c.modID, t: conformer, iface: bound.iface)
+		if conformance == ast.noType then continue 'conformers'
+		let arg = ast.substituteType(ms.types, reads: p.types, t: bound.arg, params: params, args: ast.typeArgsOf(ms.types, reads: p.types, t: conformance))
+		let site = conformerSite(p, ms: ms, bound: bound, at: at, conformer: conformer)
+		judgeRegionArgument(c, p: p, ms: ms, word: bound.word, param: bound.param, arg: arg, at: at, off: bound.off, site: site, judged: judged, errs: errs)
+	end 'conformers'
+end 'requireConformerRegionBounds'
+
+// conformerSite is how a report of bound names the member that the extension declares for conformer: the alias
+// `Conformer.Name` where the report points at an alias's name, and the conformer anywhere else in the extension.
+function conformerSite(p ast.Project, ms ast.ModuleState, bound ast.AssociatedRegionBound, at diag.ModuleID, conformer ast.TypeID) returns String
+	let shown = nameOfType(p, ms: ms, t: conformer)
+	return match consumes ast.extensionAliasAt(p, ms: ms, module: at, owner: bound.iface, off: bound.off) 'alias'
+		some(name) gives "in '{shown}.{name}', "
+		none gives "for the conformer '{shown}', "
+	end 'alias'
+end 'conformerSite'
+
+// conformerCandidates are the types that a conformance seen from the module may be of, for an extension of the module ext, each
+// once: those that the module and the modules it names declare, and those that their extensions give a conformance. Where ext is
+// another module, a named module that names ext or that ext names is left out: it judges its own, and ext those of the modules
+// it names.
+function conformerCandidates(c Checker, p ast.Project, ms ast.ModuleState, ext diag.ModuleID) returns ast.TypeIDList
+	var out = ast.TypeIDList.create(0)
+	appendDeclaredTypes(p, ms: ms, module: c.modID, tables: ms.tables, out: out)
+	for dep in heldNamedModules(c, p: p, ms: ms) 'named'
+		if ext != c.modID and (dep == ext or namesModule(p, ms: ms, module: dep, named: ext) or namesModule(p, ms: ms, module: ext, named: dep)) then continue 'named'
+		appendDeclaredTypes(p, ms: ms, module: dep, tables: p.moduleAt(ast.modIndex(dep)).tables, out: out)
+	end 'named'
+	return out
+end 'conformerCandidates'
+
+function appendDeclaredTypes(p ast.Project, ms ast.ModuleState, module diag.ModuleID, tables ast.ModuleTables, mutates out ast.TypeIDList)
+	for i in 0 upto p.moduleAt(ast.modIndex(module)).decls.count() 'decls'
+		let ref = ast.DeclRef.make(module, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
+		let kind = ast.declKindOf(p, ref: ref)
+		if kind != ast.DeclKind.typeDecl and kind != ast.DeclKind.unionDecl and kind != ast.DeclKind.enumDecl then continue 'decls'
+		match consumes ast.declType(p, ms: ms, ref: ref) 'typed'
+			some(t) then appendOnce(out, t: t)
+			none then continue 'decls'
+		end 'typed'
+	end 'decls'
+	for i in 0 upto tables.extConformCount() 'conforms'
+		appendOnce(out, t: tables.extConform(i).owner)
+	end 'conforms'
+end 'appendDeclaredTypes'
+
+function appendOnce(mutates out ast.TypeIDList, t ast.TypeID)
+	if not out.contains(t) then out.push(t)
+end 'appendOnce'
+
+// regionBoundRefusal is why the type t cannot be the type parameter param, which its 'where' bounds by word, or none when
+// it can: the one judge of a region bound. A type parameter meets a word only where its own declaration's 'where' gives
+// it, since a generic body is checked once against its bounds, and neither word proves the other. Whether a value moves
+// between owners is the one ownership answer, lacksCap, asked for one owner (CapNeed.oneOwner), which takes the
+// parameters an argument mentions as values, so that an aggregate is `noncopyable` here only when it is whatever they are.
+export function regionBoundRefusal(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, word ast.RegionWord, param ast.TypeID, t ast.TypeID) returns Option with String
+	let shown = nameOfType(p, ms: ms, t: t)
+	let paramName = nameOfType(p, ms: ms, t: param)
+	let head = "so it cannot be {ast.unprovenParamNoun(ms.types, reads: p.types, t: param)}, which declares `where {paramName} implements {word.name}`"
+	let kind = ast.typeKind(ms.types, reads: p.types, t: t)
+	if kind == ast.TypeKind.typeParam 'param'
+		if ast.typeEntry(ms.types, reads: p.types, t: t).regionBounds.contains(word) then return Option.none
+		return Option.some("{ast.unprovenParamNoun(ms.types, reads: p.types, t: t)} is not bounded `{word.name}`, {head}: {ast.unprovenParamRemedy(ms.types, reads: p.types, t: t, word: word)}")
+	end 'param'
+	let notAValue = "the bound takes a value, a service handle, or a `frozen with` type that is not `noncopyable`"
+	if kind == ast.TypeKind.funcTy then return Option.some("'{shown}' is a function type, {head}: {notAValue}")
+	if kind == ast.TypeKind.interfaceTy then return Option.some("'{shown}' is an interface type, {head}: {notAValue}")
+	let moves = lacksCap(c, p: p, ms: ms, need: CapNeed.oneOwner, t: t).missing
+	if word == ast.RegionWord.isolated 'isolated'
+		if moves or ast.isRegionValue(ms.types, reads: p.types, t: t) then return Option.none
+		return Option.some("'{shown}' is not isolated, {head}: the bound takes a value, a service handle or a `noncopyable` type")
+	end 'isolated'
+	if kind == ast.TypeKind.builtinPromise then return Option.some("'{shown}' is a promise, {head}: {notAValue}")
+	if moves then return Option.some("'{shown}' is `noncopyable`, {head}: a noncopyable value moves between owners instead of being shared; bound '{paramName}' with `isolated` instead")
+	if ast.isRegionValue(ms.types, reads: p.types, t: t) then return Option.none
+	if kind != ast.TypeKind.builtinFrozen then return Option.some("'{shown}' is not sendable, {head}: a plain value is shared with the caller; use `frozen with {shown}`, or a value or a service handle")
+	let held = ast.typeArgAt(ms.types, reads: p.types, t: t, index: 0)
+	let heldName = nameOfType(p, ms: ms, t: held)
+	if ast.typeKind(ms.types, reads: p.types, t: held) == ast.TypeKind.funcTy then return Option.some("'{heldName}' is a function type, {head}: {notAValue}")
+	if ast.typeKind(ms.types, reads: p.types, t: held) == ast.TypeKind.interfaceTy then return Option.some("'{heldName}' is an interface type, {head}: {notAValue}")
+	if ast.typeKind(ms.types, reads: p.types, t: held) == ast.TypeKind.builtinPromise then return Option.some("'{heldName}' is a promise, {head}: {notAValue}")
+	if lacksCap(c, p: p, ms: ms, need: CapNeed.oneOwner, t: held).missing then return Option.some("'{heldName}' is `noncopyable`, {head}: a noncopyable value moves between owners instead of being shared; bound '{paramName}' with `isolated` instead")
+	for over in ast.mentionedTypeParams(ms.types, reads: p.types, t: held) 'over'
+		if not ast.isSendableBoundParam(ms.types, reads: p.types, t: over) then return Option.some("'{shown}' is built over {ast.unprovenParamNoun(ms.types, reads: p.types, t: over)}, which is not bounded `{word.name}`, {head}: {ast.unprovenParamRemedy(ms.types, reads: p.types, t: over, word: word)}")
+	end 'over'
+	return match consumes ast.unsendableToService(ms.types, reads: p.types, t: held) 'graph'
+		some(why) gives Option.some("'{shown}' cannot be shared with another thread, {head}: {why}")
+		none gives Option.none
+	end 'graph'
+end 'regionBoundRefusal'
 
 // requireCondition checks one bound of the 'where' of a conditional extension at a call of a method it declares. The
 // method is one of the instances that meet it, so where the type argument does not, the value has no such method, which
@@ -616,7 +799,7 @@ function requireConforms(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if p.builtins.isCapability(iface) and iface != p.builtins.awaitableTy 'structural'
 		// A type argument is judged as a part of the values of the generic type, as maxon judges it: a promise is Droppable
 		// there, since the drop of what holds it cancels it (partLacks), where a promise of its own in a local is must-use.
-		let lacking = partLacks(c, p: p, ms: ms, wantCopy: iface == p.builtins.copyableTy, t: arg)
+		let lacking = partLacks(c, p: p, ms: ms, need: CapNeed.of(iface == p.builtins.copyableTy), t: arg)
 		if lacking.missing 'lacks'
 			let why = lackWhyText(ms.types, reads: p.types, info: lacking, capName: ifaceName)
 			let fix = lackFixText(ms.types, reads: p.types, info: lacking, capName: ifaceName)

@@ -455,7 +455,7 @@ function requireInstanceState(mutates c Checker, p ast.Project, mutates ms ast.M
 	if ast.typeEntry(ms.types, reads: p.types, t: state).typeArgs.count() == 0 then return
 	if refusesHeldPromise(c, p: p, ms: ms, node: e, state: state, errs: errs) then return
 	if ast.ends(p, tt: ms.types, reads: p.types, nt: state) then return
-	let lacking = lacksCap(c, p: p, ms: ms, wantCopy: false, t: state)
+	let lacking = lacksCap(c, p: p, ms: ms, need: CapNeed.droppable, t: state)
 	if not lacking.missing then return
 	let why = lackWhyText(ms.types, reads: p.types, info: lacking, capName: "Droppable")
 	let name = ast.typeName(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: state))
@@ -756,7 +756,7 @@ end 'requireMessages'
 // where it has one way to end that takes nothing.
 function requireEnds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, td ast.TypeDecl, state ast.TypeID, mutates errs diag.ErrorList)
 	if ast.ends(p, tt: ms.types, reads: p.types, nt: state) then return
-	let lacking = lacksCap(c, p: p, ms: ms, wantCopy: false, t: state)
+	let lacking = lacksCap(c, p: p, ms: ms, need: CapNeed.droppable, t: state)
 	if not lacking.missing 'droppable'
 		stateOwnersUnended(c, p: p, ms: ms, td: td, state: state, errs: errs)
 		return
@@ -795,7 +795,7 @@ function endsFix(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, s
 	let orig = ast.originOf(ms.types, reads: p.types, t: state)
 	for f in ast.typeEntry(ms.types, reads: p.types, t: orig).fields.clone() 'fields'
 		let fTy = ast.fieldType(ms.types, reads: p.types, owner: state, index: f.index)
-		if not ast.isManagedType(ms.types, reads: p.types, t: fTy) or not lacksCap(c, p: p, ms: ms, wantCopy: false, t: fTy).missing 'droppable'
+		if not ast.isManagedType(ms.types, reads: p.types, t: fTy) or not lacksCap(c, p: p, ms: ms, need: CapNeed.droppable, t: fTy).missing 'droppable'
 			continue 'fields'
 		end 'droppable'
 		match consumes endingOf(c, p: p, ms: ms, t: fTy, depth: 1) 'ending'
@@ -847,17 +847,21 @@ end 'refusesUncrossingResult'
 // (requireInstanceCrossing).
 function requireCrossing(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, what String, fn ast.FuncID, params ast.ParamSpecList, mutates errs diag.ErrorList)
 	let mark = errs.count()
-	crossingParams(c, p: p, ms: ms, e: e, what: what, params: params, errs: errs)
+	let declared = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fn).params.clone()
+	crossingParams(c, p: p, ms: ms, e: e, what: what, params: params, declared: declared, errs: errs)
 	if errs.count() != mark then c.crossingsRefused.insert(fn as Count, value: true)
 end 'requireCrossing'
 
-// crossingParams is requireCrossing's refusal of each of params that cannot cross.
-function crossingParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, what String, params ast.ParamSpecList, mutates errs diag.ErrorList)
-	for param in params 'params'
+// crossingParams is requireCrossing's refusal of each of params that cannot cross. One that fn declares at a bare
+// `sendable`-bounded type parameter is the bound's, which judges it once, at the instance (E3215).
+function crossingParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, what String, params ast.ParamSpecList, declared ast.ParamSpecList, mutates errs diag.ErrorList)
+	for (i, param) in params.enumerated() 'params'
 		if param.conv != ast.Convention.convLet and param.conv != ast.Convention.convConsumes 'byAddress'
 			failAt(c, p: p, ms: ms, node: e, code: diag.errNotSendable, msg: "the parameter '{param.name}' of {what} is {param.conv.keyword()}, and nothing is lent to a service, which runs after the sender's frame may be gone: take the value, and reply with what changed", errs: errs)
 			continue 'params'
 		end 'byAddress'
+		let declaredTy = (try declared.get(i) otherwise panic("a parameter of {what} that it does not declare")).ty
+		if ast.isSendableBoundParam(ms.types, reads: p.types, t: declaredTy) then continue 'params'
 		if ast.mentionsTypeParam(ms.types, reads: p.types, t: param.ty) then continue 'params'
 		let refusal = unsendable(p, ms: ms, t: param.ty)
 		if refusal.isSome() 'unsendable'

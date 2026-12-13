@@ -4068,16 +4068,14 @@ end 'main'
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
-error E3171: <fragment>:3:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T is sendable` on `Maker`
+error E3171: <fragment>:3:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T implements sendable` on `Maker`
 ```
 
 <!-- test: error.a-shared-value-over-a-sendable-type-parameter-is-not-built -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 <!-- positions: moved -->
 With the bound the alias is still refused: a `SharedValue` is built over a concrete type only.
 ```maxon
-// TODO: region bound 'sendable' in where clause is not supported in minimaxon
 type Maker uses T where T implements sendable
 	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 	typealias TCell = SharedValue with T
@@ -4104,11 +4102,9 @@ error E3171: <fragment>:3:20: `T` cannot be a registry value or a `SharedValue`:
 
 <!-- test: error.a-shared-value-over-a-type-parameter-bounded-isolated -->
 <!-- skip: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue) -->
-<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
 <!-- positions: moved -->
 An `isolated` bound is not the `sendable` one.
 ```maxon
-// TODO: region bound 'isolated' in where clause is not supported in minimaxon
 type Maker uses T where T implements isolated
 	// TODO: language difference: maxon's SharedValue, a mutable cell that every thread reads and writes, is dropped: a setting that changes lives in one service and changing it is a message, and a reader that needs it on a hot path keeps its own copy, refreshed by a message (docs/DIFFERENCES.md: there is no SharedValue)
 	typealias TCell = SharedValue with T
@@ -4130,7 +4126,7 @@ end 'main'
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
-error E3171: <fragment>:3:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T is sendable` on `Maker`
+error E3171: <fragment>:3:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T implements sendable` on `Maker`
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-is-refused-though-a-method-above-it-builds-one -->
@@ -4164,7 +4160,7 @@ end 'main'
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
-error E3171: <fragment>:15:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T is sendable` on `Maker`
+error E3171: <fragment>:15:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T implements sendable` on `Maker`
 ```
 
 <!-- test: error.a-shared-value-over-an-interfaces-type-parameter -->
@@ -4272,7 +4268,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3171: <fragment>:32:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T is sendable` on `Maker`
+error E3171: <fragment>:32:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T implements sendable` on `Maker`
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-is-refused-though-an-extension-above-it-builds-one -->
@@ -4308,7 +4304,7 @@ end 'main'
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
-error E3171: <fragment>:11:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T is sendable` on `Maker`
+error E3171: <fragment>:11:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T implements sendable` on `Maker`
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-in-an-extension-of-its-type -->
@@ -4340,7 +4336,7 @@ end 'main'
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
-error E3171: <fragment>:11:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Bag` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T is sendable` on `Bag`
+error E3171: <fragment>:11:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Bag` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T implements sendable` on `Bag`
 ```
 
 <!-- test: error.a-shared-value-over-a-container-instance -->
@@ -4419,7 +4415,7 @@ end 'main'
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
-error E3171: <fragment>:13:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T is sendable` on `Maker`
+error E3171: <fragment>:13:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T implements sendable` on `Maker`
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-is-refused-though-a-parameter-above-it-is-read -->
@@ -4451,7 +4447,7 @@ end 'main'
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
-error E3171: <fragment>:13:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T is sendable` on `Maker`
+error E3171: <fragment>:13:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T implements sendable` on `Maker`
 ```
 
 <!-- test: error.a-shared-value-over-a-type-parameter-nested-in-another-alias -->
@@ -4480,7 +4476,7 @@ end 'main'
 typealias Tally = int(0 to u64.max)
 ```
 ```maxoncstderr
-error E3171: <fragment>:3:31: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T is sendable` on `Maker`
+error E3171: <fragment>:3:31: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T implements sendable` on `Maker`
 ```
 
 <!-- test: a-shared-value-alias-in-an-interface-extension-over-another-alias-of-it -->
@@ -4568,5 +4564,5 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3171: <fragment>:4:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T is sendable` on `Maker`
+error E3171: <fragment>:4:20: `T` cannot be a registry value or a `SharedValue`: it is a type parameter of `Maker` that is not bounded `sendable` — a shared value is read by every thread at once, so a share walk must be able to mark everything it reaches. Declare `where T implements sendable` on `Maker`
 ```

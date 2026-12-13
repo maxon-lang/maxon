@@ -139,13 +139,22 @@ end 'repeatsEarlier'
 // whereBounds resolves the bounds of a 'where' list into bounds, each over the parameter its constraint bounds, in the order
 // they are written. It stops at the first bound it refuses, which it has reported and bounds does not hold, and is false
 // then, so that no later bound of the list is reported.
-function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, constraints ast.ConstraintList, mutates bounds ast.ParamBoundList, mutates errs diag.ErrorList) returns bool
+// A region word (ast.regionWordOf) names no interface: only a generic type's own 'where' may write one, so site decides
+// whether it bounds its parameter or is refused.
+function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, constraints ast.ConstraintList, site WhereSite, mutates bounds ast.ParamBoundList, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
 	for i in 0 upto constraints.count() 'each'
 		let cs = constraints.get(i).clone()
 		let constrained = boundedParamOf(c, p: p, ms: ms, cs: cs)
 		for bi in 0 upto ms.tree().listLen(cs.bounds) 'bounds'
-			let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: ms.tree().listAt(cs.bounds, index: bi) as ast.NodeID, isBound: true, selfTy: ast.noType, errs: errs)
+			let tr = ms.tree().listAt(cs.bounds, index: bi) as ast.NodeID
+			let region = ast.regionWordOf(ms.tree(), tr: tr)
+			if region.isSome() 'region'
+				declareRegionBound(c, p: p, ms: ms, param: constrained, word: region.unwrap(), site: site, tr: tr, errs: errs)
+				if failedSince(errs, mark: mark) then return false
+				continue 'bounds'
+			end 'region'
+			let iface = resolveBoundTypeRef(c, p: p, ms: ms, tr: tr, isBound: true, selfTy: ast.noType, errs: errs)
 			if failedSince(errs, mark: mark) then return false
 			bounds.push(ast.ParamBound.make(constrained, ifaceTy: iface))
 		end 'bounds'
@@ -153,11 +162,36 @@ function whereBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleStat
 	return true
 end 'whereBounds'
 
+// WhereSite is the declaration whose 'where' is read.
+enum WhereSite
+	genericType
+	function
+	extension
+	interface
+end 'WhereSite'
+
+// declareRegionBound gives the type parameter param the region word of a generic type's 'where', and refuses it in any
+// other 'where': a generic type's bound is checked at every instance the program writes, which a function's, an
+// extension's or an interface's would never be.
+function declareRegionBound(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, param ast.TypeID, word ast.RegionWord, site WhereSite, tr ast.NodeID, mutates errs diag.ErrorList)
+	let owner = match site 'site'
+		genericType gives ""
+		function gives "a function's"
+		extension gives "an extension's"
+		interface gives "an interface's"
+	end 'site'
+	if owner != "" 'refused'
+		checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: tr), code: diag.errRegionBound, msg: "{owner} `where` clause cannot bound a type parameter with `sendable` or `isolated`: those bounds belong to a generic type's own `where` clause, where every instantiation is checked against them", errs: errs)
+		return
+	end 'refused'
+	if not ast.typeEntry(ms.types, reads: p.types, t: param).regionBounds.contains(word) then ms.types.openEntry(param).regionBounds.push(word)
+end 'declareRegionBound'
+
 // declareBounds gives each type parameter the bounds its declaration's constraints name. A bound is a handle to an
 // interface, so it needs nothing from the interface's own declaration.
-function declareBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, constraints ast.ConstraintList, mutates errs diag.ErrorList)
+function declareBounds(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, constraints ast.ConstraintList, site WhereSite, mutates errs diag.ErrorList)
 	var bounds = ast.ParamBoundList.create(0)
-	_ = whereBounds(c, p: p, ms: ms, constraints: constraints, bounds: bounds, errs: errs)
+	_ = whereBounds(c, p: p, ms: ms, constraints: constraints, site: site, bounds: bounds, errs: errs)
 	for bound in bounds 'declare'
 		declareParamBound(p, ms: ms, param: bound.paramTy, iface: bound.ifaceTy)
 	end 'declare'
@@ -197,7 +231,7 @@ end 'declareImpliedBounds'
 // constraints name. The parameters of a type and of a union were made with its shell, and only get their bounds.
 function declareFunctionTypeParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, params ast.TypeParamList, constraints ast.ConstraintList, mutates generics ast.TypeIDList, mutates errs diag.ErrorList)
 	if allocFunctionTypeParams(c, p: p, ms: ms, params: params, generics: generics, errs: errs) 'made'
-		declareBounds(c, p: p, ms: ms, constraints: constraints, errs: errs)
+		declareBounds(c, p: p, ms: ms, constraints: constraints, site: WhereSite.function, errs: errs)
 	end 'made'
 end 'declareFunctionTypeParams'
 
@@ -224,7 +258,7 @@ end 'allocFunctionTypeParams'
 // gives them their bounds. A parameter that repeats one is refused where the shell is made.
 function declareNominalTypeParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, params ast.TypeParamList, constraints ast.ConstraintList, mutates errs diag.ErrorList)
 	registerNominalTypeParams(c, p: p, ms: ms, owner: owner, params: params)
-	declareBounds(c, p: p, ms: ms, constraints: constraints, errs: errs)
+	declareBounds(c, p: p, ms: ms, constraints: constraints, site: WhereSite.interface, errs: errs)
 end 'declareNominalTypeParams'
 
 function registerNominalTypeParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, params ast.TypeParamList)
@@ -702,7 +736,7 @@ end 'declareDeclTypeParams'
 // the module's typealiases, when declareDeclBoundsAfter gives them.
 function declareNominalParamsBefore(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, params ast.TypeParamList, constraints ast.ConstraintList, waits bool, mutates errs diag.ErrorList)
 	registerNominalTypeParams(c, p: p, ms: ms, owner: owner, params: params)
-	if not waits then declareBounds(c, p: p, ms: ms, constraints: constraints, errs: errs)
+	if not waits then declareBounds(c, p: p, ms: ms, constraints: constraints, site: WhereSite.genericType, errs: errs)
 end 'declareNominalParamsBefore'
 
 // declareInterfaceParamsBefore declares the associated types of an interface and their bounds, unless they wait for the
@@ -717,8 +751,8 @@ function declareDeclBoundsAfter(mutates c Checker, p ast.Project, mutates ms ast
 	let ref = ast.DeclRef.make(c.modID, ordinal: ord)
 	let mark = errs.count()
 	match p.moduleAt(c.modIdx).declAt(ord as Count).clone() 'k'
-		typeDecl(td) then declareBounds(c, p: p, ms: ms, constraints: td.whereList, errs: errs)
-		unionDecl(ud) then declareBounds(c, p: p, ms: ms, constraints: ud.whereList, errs: errs)
+		typeDecl(td) then declareBounds(c, p: p, ms: ms, constraints: td.whereList, site: WhereSite.genericType, errs: errs)
+		unionDecl(ud) then declareBounds(c, p: p, ms: ms, constraints: ud.whereList, site: WhereSite.genericType, errs: errs)
 		interfaceDecl(ifd) then declareInterfaceTypeParams(c, p: p, ms: ms, owner: declTypeOf(p, ms: ms, ref: ref), ifd: ifd, errs: errs)
 		funcDecl(_) then break
 		constDecl(_) then break

@@ -754,32 +754,34 @@ end 'callPrimitiveStatic'
 // after a type (nestedTypeNamed), or none; it is false where it refused the name.
 function headType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, obj ast.NodeID, sets named ast.TypeID, mutates errs diag.ErrorList) returns bool
 	if ms.tree().kindOf(obj) == ast.NodeKind.nameExpr then return typeNamed(c, p: p, ms: ms, name: obj, named: named, errs: errs)
-	named = nestedTypeNamed(c, p: p, ms: ms, e: obj)
-	return true
+	let mark = errs.count()
+	named = nestedTypeNamed(c, p: p, ms: ms, e: obj, errs: errs)
+	return not failedSince(errs, mark: mark)
 end 'headType'
 
 // nestedTypeNamed is the type named after a type that the expression e names: the message union of a type, `Api.Message`,
 // which the parser declares and a program writes before one of its cases to make a message, as a test of a policy's admit
-// does, a service's request union, `Calc.request`, which the checker makes here (requestUnionOf), or the companion of a
-// union, `Shape.unionCases` or `Calc.request.unionCases`, before one of its cases or its lookups; noType for any other
-// expression.
-function nestedTypeNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID) returns ast.TypeID
+// does, a service's request union, `Calc.request`, which the checker makes here (requestUnionOf), the companion of a
+// union, `Shape.unionCases` or `Calc.request.unionCases`, before one of its cases or its lookups, or a typealias of the type
+// (memberAliasType); noType for any other expression.
+function nestedTypeNamed(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, mutates errs diag.ErrorList) returns ast.TypeID
 	if ms.tree().kindOf(e) != ast.NodeKind.memberExpr then return ast.noType
 	let member = ast.memberExprName(ms.tree(), id: e).clone()
-	var kind = ast.TypeKind.record
-	if member == ast.unionCasesMember 'companion'
-		kind = ast.TypeKind.unionTy
-	end 'companion' else if member != ast.messageUnionMember and member != ast.requestUnionMember 'other'
-		return ast.noType
-	end 'other'
 	let head = ast.memberExprObj(ms.tree(), id: e)
-	var owner = nestedTypeNamed(c, p: p, ms: ms, e: head)
+	var owner = nestedTypeNamed(c, p: p, ms: ms, e: head, errs: errs)
 	if owner == ast.noType 'named'
 		var named as ast.TypeID
 		_ = typeNamedQuietly(c, p: p, ms: ms, name: head, named: named)
 		owner = named
 	end 'named'
-	if owner == ast.noType or ast.typeKind(ms.types, reads: p.types, t: owner) != kind then return ast.noType
+	if owner == ast.noType then return ast.noType
+	var kind = ast.TypeKind.record
+	if member == ast.unionCasesMember 'companion'
+		kind = ast.TypeKind.unionTy
+	end 'companion' else if member != ast.messageUnionMember and member != ast.requestUnionMember 'alias'
+		return memberAliasType(c, p: p, ms: ms, e: e, owner: owner, member: member, errs: errs)
+	end 'alias'
+	if ast.typeKind(ms.types, reads: p.types, t: owner) != kind then return ast.noType
 	let declared = ast.nestedTypeOf(p, ms: ms, nt: owner, member: member)
 	if declared != ast.noType then return declared
 	if member == ast.requestUnionMember and ast.typeEntry(ms.types, reads: p.types, t: owner).hasDecl 'request'
@@ -1711,7 +1713,7 @@ function copyCall(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		failAt(c, p: p, ms: ms, node: call, code: diag.errPromiseBorrowed, msg: "a promise cannot be borrowed through 'clone': it owns a green thread, and a green thread has exactly one owner — so reading one out of the thing that holds it MOVES it. `{nameOfType(p, ms: ms, t: t)}` is or holds a promise, and a promise owns a green thread that exactly one owner may reclaim — so a copy would give two of them one thread. `await` the promise and copy a value holding its RESULT", errs: errs)
 		return ast.noType
 	end 'promise'
-	let lacking = lacksCap(c, p: p, ms: ms, wantCopy: true, t: t)
+	let lacking = lacksCap(c, p: p, ms: ms, need: CapNeed.copyable, t: t)
 	if lacking.missing 'noCopy'
 		let why = lackWhyText(ms.types, reads: p.types, info: lacking, capName: "Copyable")
 		let fix = lackFixText(ms.types, reads: p.types, info: lacking, capName: "Copyable")

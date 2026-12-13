@@ -629,14 +629,22 @@ type Tagged uses T where T implements Digest
 end 'Tagged'
 ```
 
-- Several interfaces on one parameter: `where T is Hashable and Equatable`.
-- Several parameters: `where K is Hashable, V is Cloneable`.
+- Several interfaces on one parameter: `where T implements Hashable and Equatable`.
+- Several parameters: `where K implements Hashable, V implements Cloneable`.
 - An instantiation whose argument does not conform is **E3017** (`Type 'X' does not satisfy constraint
   'Digest' required by type parameter 'T' of 'Tagged'`). Each written `Base with Args` is judged once, where it
   is written: at a `typealias`'s name, at the base name of an instance written inside its arguments
   (`typealias Tallies = Array with (Map with (Unhashable, Tally))` reports at `Map`), at a literal, or at a bare
   generic name that the enclosing generic type binds. An alias used as an argument is judged only at its own
   declaration.
+- `sendable` and `isolated` are **region bounds**: `where T implements sendable` admits a type argument whose values
+  may cross between threads, a plain value (a scalar, `String`, `Character`, `cstring`, an enum, a record packed in a
+  word), a service handle or `frozen with` data that can be shared and is not `noncopyable`; `where T implements
+  isolated` admits a plain value, a service handle or a `noncopyable` type. The word is the bound whatever the program
+  declares, so an interface of either name bounds nothing. A type parameter meets one only where its own type's `where`
+  declares it. Each written `Base with Args` is judged against them at the sites above, a typealias that a body, an
+  extension or a conformer gives (`Pool with Digits.Items`) included, and an argument that fails is **E3215** there. Only
+  a generic type's own `where` writes one: a function's, a method's or an extension's is **E3215**.
 - A constraint can bind an associated type: `where S is Cursor with E`.
 - In the body, `T.member` reaches a member through the parameter, whatever top-level type or alias shares
   its spelling. A `static` requirement dispatches on a concrete type, so calling one through `T`

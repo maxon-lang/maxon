@@ -69,10 +69,12 @@ function interfaceStaticRefusal(kind String, name String) returns String
 end 'interfaceStaticRefusal'
 
 // addExtensionMethod declares a method that an extension adds to the type nt, filed under key. The extension's 'where'
-// is the method's, before its own: the method is one of the instances whose type arguments meet it.
-function addExtensionMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, consumes method ast.FuncDecl, nt ast.TypeID, key ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+// is the method's, before its own, where conditioned says the extension's was accepted: the method is one of the instances
+// whose type arguments meet it.
+function addExtensionMethod(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, consumes method ast.FuncDecl, nt ast.TypeID, key ast.TypeID, conditioned bool, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	var m = method
-	var bounds = xd.whereList.clone()
+	var bounds = ast.ConstraintList.create(0)
+	if conditioned then bounds = xd.whereList.clone()
 	bounds.append(m.whereList)
 	m.whereList = bounds
 	let off = offsetOf(c, p: p, ms: ms, node: m.id)
@@ -95,6 +97,7 @@ function addExtensionMethod(mutates c Checker, p ast.Project, mutates ms ast.Mod
 	end 'ofInterface'
 	ms.tables.pushExtMethod(ast.ExtMethod.make(key, name: m.name.clone(), func: fid))
 	addFunction(c, p: p, ms: ms, f: m, fid: fid, nt: nt, declared: declared, errs: errs)
+	if not conditioned then return
 	var conditional = 0 as Count
 	for i in 0 upto xd.whereList.count() 'conditions'
 		conditional = try conditional + ms.tree().listLen(xd.whereList.get(i).bounds) otherwise panic("too many bounds")
@@ -103,12 +106,14 @@ function addExtensionMethod(mutates c Checker, p ast.Project, mutates ms ast.Mod
 end 'addExtensionMethod'
 
 // addExtensionMethods adds each method of the extension xd under key, to the type nt, and a static one to familySelf where the
-// extension has one (familySelfParam).
-function addExtensionMethods(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, nt ast.TypeID, familySelf ast.TypeID, key ast.TypeID, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
+// extension has one (familySelfParam). The caller judges the extension's 'where' once, as an extension's; one it refused has
+// its methods declared without it, as a refused type's methods are declared, so that neither a method nor a call of one
+// reports it again.
+function addExtensionMethods(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, xd ast.ExtensionDecl, nt ast.TypeID, familySelf ast.TypeID, key ast.TypeID, conditioned bool, mutates declared ast.FuncIDList, mutates errs diag.ErrorList)
 	for i in 0 upto xd.methods.count() 'methods'
 		var owner = nt
 		if xd.methods.get(i).isStatic and familySelf != ast.noType then owner = familySelf
-		addExtensionMethod(c, p: p, ms: ms, xd: xd, method: xd.methods.get(i).clone(), nt: owner, key: key, declared: declared, errs: errs)
+		addExtensionMethod(c, p: p, ms: ms, xd: xd, method: xd.methods.get(i).clone(), nt: owner, key: key, conditioned: conditioned, declared: declared, errs: errs)
 	end 'methods'
 end 'addExtensionMethods'
 
@@ -125,13 +130,14 @@ function declareExtension(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	let key = ast.extensionKey(p, ms: ms, t: nt).unwrap()
 	let interfaces = conformedInterfaces(c, p: p, ms: ms, interfaces: xd.conforms, capabilities: false, selfTy: nt, errs: errs)
 	var conditions = ast.ParamBoundList.create(0)
-	if interfaces.count() > 0 and not whereBounds(c, p: p, ms: ms, constraints: xd.whereList, bounds: conditions, errs: errs) then return
-	for iface in interfaces 'conforms'
-		ms.tables.pushExtConform(ast.ExtConform.make(key, iface: iface, site: xd.id, conditions: conditions.clone()))
+	let conditioned = whereBounds(c, p: p, ms: ms, constraints: xd.whereList, site: WhereSite.extension, bounds: conditions, errs: errs)
+	if conditioned 'conforms'
+		for iface in interfaces 'each'
+			ms.tables.pushExtConform(ast.ExtConform.make(key, iface: iface, site: xd.id, conditions: conditions.clone()))
+		end 'each'
 	end 'conforms'
-	if failedSince(errs, mark: mark) then return
 	let familySelf = familySelfParam(c, p: p, ms: ms, xd: xd, family: nt)
-	addExtensionMethods(c, p: p, ms: ms, xd: xd, nt: nt, familySelf: familySelf, key: key, declared: declared, errs: errs)
+	addExtensionMethods(c, p: p, ms: ms, xd: xd, nt: nt, familySelf: familySelf, key: key, conditioned: conditioned, declared: declared, errs: errs)
 end 'declareExtension'
 
 // familySelfParam is the `Self` of the static functions of an extension of the primitive family, or none where the extension
@@ -164,7 +170,9 @@ function declareInterfaceExtension(mutates c Checker, p ast.Project, mutates ms 
 	let bound = ast.selfType(ms.types, reads: p.types, declTy: iface)
 	ms.types.openEntry(selfParam).bounds.push(ast.ParamBound.make(selfParam, ifaceTy: bound))
 	ms.types.openEntry(selfParam).mayBorrow = true
-	addExtensionMethods(c, p: p, ms: ms, xd: xd, nt: selfParam, familySelf: ast.noType, key: iface, declared: declared, errs: errs)
+	var conditions = ast.ParamBoundList.create(0)
+	let conditioned = whereBounds(c, p: p, ms: ms, constraints: xd.whereList, site: WhereSite.extension, bounds: conditions, errs: errs)
+	addExtensionMethods(c, p: p, ms: ms, xd: xd, nt: selfParam, familySelf: ast.noType, key: iface, conditioned: conditioned, declared: declared, errs: errs)
 end 'declareInterfaceExtension'
 
 // checkExtensionConformances checks each interface the module's extensions say a type implements against the type's methods,
@@ -369,7 +377,7 @@ function bindMemberRef(mutates c Checker, p ast.Project, mutates ms ast.ModuleSt
 	end 'interface'
 	match consumes memberOwnerType(p, ms: ms, owner: ref.owner) 'owner'
 		some(ot) then bindMemberOf(c, p: p, ms: ms, ref: ref, ownerTy: ot, off: off, errs: errs)
-		none then checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: '{ownerName}.{ref.member}' names a typealias through '{ownerName}', which is not a type, an enum or a union; name it through the type that declares it", errs: errs)
+		none then checkFail(c.modID, off: off, code: diag.errUnknownType, msg: "{diag.unknownType("{ownerName}.{ref.member}")}: '{ownerName}' is not a type, an enum or a union, so it declares no typealias; name it through the type that declares it", errs: errs)
 	end 'owner'
 end 'bindMemberRef'
 
@@ -444,35 +452,399 @@ function typeOfDecl(p ast.Project, ms ast.ModuleState, ref ast.DeclRef) returns 
 end 'typeOfDecl'
 
 function bindMemberOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ref ast.MemberRef, ownerTy ast.TypeID, off diag.U32, mutates errs diag.ErrorList)
-	let ownerName = ast.typeName(ms.types, reads: p.types, t: ownerTy)
-	if ast.typeEntry(ms.types, reads: p.types, t: ownerTy).typeParams.count() > 0 'generic'
-		checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: '{ownerName}.{ref.member}' names a typealias through the generic type '{ownerName}', whose typealiases are at its own type parameters: write it inside the type or an extension of it", errs: errs)
-		return
-	end 'generic'
-	match consumes ast.bodyAlias(p, ms: ms, t: ownerTy, member: ref.member) 'body'
-		some(found) then bindMemberDecl(c, p: p, ms: ms, node: ref.node, found: found, off: off, errs: errs)
-		none then bindExtensionMember(c, p: p, ms: ms, ref: ref, ownerTy: ownerTy, off: off, errs: errs)
-	end 'body'
+	match consumes memberAlias(c, p: p, ms: ms, owner: ref.owner, ownerTy: ownerTy, member: ref.member, off: off, errs: errs) 'alias'
+		found(decl) then ms.tables.bindMemberDecl(ref.node, d: decl)
+		refused then return
+		absent then refuseAbsentMember(c, p: p, ms: ms, ownerTy: ownerTy, member: ref.member, off: off, errs: errs)
+	end 'alias'
 end 'bindMemberOf'
 
-function bindExtensionMember(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ref ast.MemberRef, ownerTy ast.TypeID, off diag.U32, mutates errs diag.ErrorList)
+// refuseAbsentMember refuses a type written Owner.member that names no typealias of the type ownerTy.
+function refuseAbsentMember(mutates c Checker, p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList)
+	if refusesGenericMemberOwner(c, p: p, ms: ms, ownerTy: ownerTy, member: member, off: off, errs: errs) then return
+	checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType("{ast.typeName(ms.types, reads: p.types, t: ownerTy)}.{member}"), errs: errs)
+end 'refuseAbsentMember'
+
+// refusesGenericMemberOwner refuses Owner.member where Owner is generic, and is whether it did.
+function refusesGenericMemberOwner(mutates c Checker, p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns bool
+	if ast.typeEntry(ms.types, reads: p.types, t: ownerTy).typeParams.count() == 0 then return false
 	let ownerName = ast.typeName(ms.types, reads: p.types, t: ownerTy)
+	checkFail(c.modID, off: off, code: diag.errUnsupportedFeature, msg: "Unsupported: '{ownerName}.{member}' names a typealias through the generic type '{ownerName}', whose typealiases are at its own type parameters: write it inside the type or an extension of it", errs: errs)
+	return true
+end 'refusesGenericMemberOwner'
+
+// MemberAlias is what Owner.member names among the typealiases of the type Owner, as the reading module sees them.
+union MemberAlias
+	found(decl ast.DeclRef)
+	// refused is a typealias the module may not name there, already reported.
+	refused
+	absent
+end 'MemberAlias'
+
+// memberAlias is the typealias that Owner.member names, Owner being the declaration owner of the type ownerTy: one the body of
+// owner declares, one that an extension the module sees adds, or one that an extension of an interface declares for each
+// conformer. A type written Owner.member and an expression head (a static call, `from`, a static let) both name it here, so
+// the two positions cannot disagree.
+function memberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+	match consumes declaredMemberAlias(c, p: p, ms: ms, owner: owner, ownerTy: ownerTy, member: member, off: off, errs: errs) 'declared'
+		found(decl) then return admittedMemberAlias(c, p: p, ms: ms, decl: decl, ownerTy: ownerTy, member: member, off: off, errs: errs)
+		refused then return MemberAlias.refused
+		absent then return MemberAlias.absent
+	end 'declared'
+end 'memberAlias'
+
+// admittedMemberAlias is the typealias decl found as Owner.member, unless Owner is generic or the module may not name decl.
+function admittedMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, consumes decl ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+	if refusesGenericMemberOwner(c, p: p, ms: ms, ownerTy: ownerTy, member: member, off: off, errs: errs) then return MemberAlias.refused
+	if refusesHiddenDecl(c, p: p, ref: decl, off: off, errs: errs) then return MemberAlias.refused
+	return MemberAlias.found(decl)
+end 'admittedMemberAlias'
+
+function declaredMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+	match consumes ast.bodyAlias(p, ms: ms, t: ownerTy, member: member) 'body'
+		some(found) then return MemberAlias.found(found)
+		none then return extendedMemberAlias(c, p: p, ms: ms, owner: owner, ownerTy: ownerTy, member: member, off: off, errs: errs)
+	end 'body'
+end 'declaredMemberAlias'
+
+function extendedMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.DeclRef, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
 	match consumes ast.extensionKey(p, ms: ms, t: ownerTy) 'key'
-		some(key) then bindExtensionAlias(c, p: p, ms: ms, ref: ref, key: key, ownerName: ownerName, off: off, errs: errs)
-		none then checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType("{ownerName}.{ref.member}"), errs: errs)
+		some(key) then return extensionMemberAlias(c, p: p, ms: ms, owner: owner, key: key, ownerTy: ownerTy, member: member, off: off, errs: errs)
+		none then return conformerMemberAlias(p, ms: ms, owner: owner, member: member)
 	end 'key'
-end 'bindExtensionMember'
+end 'extendedMemberAlias'
 
-function bindExtensionAlias(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, ref ast.MemberRef, key ast.TypeID, ownerName String, off diag.U32, mutates errs diag.ErrorList)
-	match consumes ast.extensionAlias(p, ms: ms, from: c.modID, owner: key, name: ref.member) 'lookup'
-		found(declared) then bindMemberDecl(c, p: p, ms: ms, node: ref.node, found: declared, off: off, errs: errs)
-		ambiguous(first, second) then checkFail(c.modID, off: off, code: diag.errAmbiguousExtension, msg: "'{ownerName}.{ref.member}' is ambiguous here: an extension in {ast.describeModule(p, modID: first.module)} and an extension in {ast.describeModule(p, modID: second.module)} both add the typealias '{ref.member}' to '{ownerName}', and {ast.describeModule(p, modID: c.modID)} sees both; a type cannot name it through its module, so rename or remove one of the two", errs: errs)
-		absent then checkFail(c.modID, off: off, code: diag.errUnknownType, msg: diag.unknownType("{ownerName}.{ref.member}"), errs: errs)
+function extensionMemberAlias(mutates c Checker, p ast.Project, ms ast.ModuleState, owner ast.DeclRef, key ast.TypeID, ownerTy ast.TypeID, member String, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+	match consumes ast.extensionAlias(p, ms: ms, from: c.modID, owner: key, name: member) 'lookup'
+		found(declared) then return MemberAlias.found(declared)
+		ambiguous(first, second) then return refuseAmbiguousMember(c, p: p, ms: ms, ownerTy: ownerTy, member: member, first: first.module, second: second.module, off: off, errs: errs)
+		absent then return conformerMemberAlias(p, ms: ms, owner: owner, member: member)
 	end 'lookup'
-end 'bindExtensionAlias'
+end 'extensionMemberAlias'
 
-// bindMemberDecl binds the type written at node to the typealias found, unless the module may not name it.
-function bindMemberDecl(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, found ast.DeclRef, off diag.U32, mutates errs diag.ErrorList)
-	if refusesHiddenDecl(c, p: p, ref: found, off: off, errs: errs) then return
-	ms.tables.bindMemberDecl(node, d: found.clone())
-end 'bindMemberDecl'
+function refuseAmbiguousMember(mutates c Checker, p ast.Project, ms ast.ModuleState, ownerTy ast.TypeID, member String, first diag.ModuleID, second diag.ModuleID, off diag.U32, mutates errs diag.ErrorList) returns MemberAlias
+	let ownerName = ast.typeName(ms.types, reads: p.types, t: ownerTy)
+	checkFail(c.modID, off: off, code: diag.errAmbiguousExtension, msg: "'{ownerName}.{member}' is ambiguous here: an extension in {ast.describeModule(p, modID: first)} and an extension in {ast.describeModule(p, modID: second)} both add the typealias '{member}' to '{ownerName}', and {ast.describeModule(p, modID: c.modID)} sees both; a type cannot name it through its module, so rename or remove one of the two", errs: errs)
+	return MemberAlias.refused
+end 'refuseAmbiguousMember'
+
+function conformerMemberAlias(p ast.Project, ms ast.ModuleState, owner ast.DeclRef, member String) returns MemberAlias
+	match consumes conformerAlias(p, ms: ms, owner: owner, member: member) 'conformer'
+		some(found) then return MemberAlias.found(found.alias)
+		none then return MemberAlias.absent
+	end 'conformer'
+end 'conformerMemberAlias'
+
+// memberAliasType is the type that the expression head e, written Owner.member, names through a typealias of the type owner
+// (memberAlias), bound to e as a type written so is; noType where it names none, and the result of memberAlias otherwise.
+function memberAliasType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, owner ast.TypeID, member String, mutates errs diag.ErrorList) returns ast.TypeID
+	if not ast.typeEntry(ms.types, reads: p.types, t: owner).hasDecl then return ast.noType
+	let decl = ast.typeEntry(ms.types, reads: p.types, t: owner).decl.clone()
+	if not memberOwnerType(p, ms: ms, owner: decl).isSome() then return ast.noType
+	let off = exprOffset(c, p: p, ms: ms, node: e)
+	match consumes memberAlias(c, p: p, ms: ms, owner: decl, ownerTy: owner, member: member, off: off, errs: errs) 'alias'
+		found(ref) then return boundMemberAliasType(c, p: p, ms: ms, e: e, owner: decl, member: member, off: off, ref: ref, errs: errs)
+		refused then return ast.noType
+		absent then return ast.noType
+	end 'alias'
+end 'memberAliasType'
+
+function boundMemberAliasType(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, e ast.NodeID, owner ast.DeclRef, member String, off diag.U32, ref ast.DeclRef, mutates errs diag.ErrorList) returns ast.TypeID
+	ms.tables.bindMemberDecl(e, d: ref.clone())
+	let declared = ast.declType(p, ms: ms, ref: ref.clone())
+	if not declared.isSome() then return ast.noType
+	let through = conformerAliasOf(p, ms: ms, owner: owner, member: member, ref: ref)
+	if not through.isSome() then return declared.unwrap()
+	return atConformerBinding(c, p: p, ms: ms, owner: owner, found: through.unwrap(), off: off, tName: "{ast.declName(p, ref: owner)}.{member}", target: declared.unwrap(), errs: errs)
+end 'boundMemberAliasType'
+
+// ConformerAlias is a typealias that an extension of the interface iface declares for each conformer, found through the site
+// that gives a conformer its conformance to iface.
+type ConformerAlias
+	var alias as ast.DeclRef
+	var iface as ast.TypeID
+	var site as ConformanceSite
+
+	static function make(consumes alias ast.DeclRef, iface ast.TypeID, consumes site ConformanceSite) returns Self
+		return Self{alias: alias, iface: iface, site: site}
+	end 'make'
+end 'ConformerAlias'
+
+// A ConformanceSite gives a conformer one of its conformances. The aliases stage runs before the declare stage gives a
+// module's conformers their conformances, so a program's are read from the 'implements' clauses as written; the library's are
+// given before any module's stages.
+union ConformanceSite
+	// written is the clause, of the declaration writer, that writes the interface's instance: the conformer's own or an
+	// extension's.
+	written(writer ast.DeclRef, clause ast.NodeID)
+	// typed is the interface's instance that a conformance of the library binds.
+	typed(head ast.TypeID)
+
+	// clauseIn is the clause that the site writes in the module, or none.
+	function clauseIn(module diag.ModuleID) returns Option with ast.NodeID
+		match self 'k'
+			written(writer, clause) then return writtenClauseIn(writer, clause: clause, module: module)
+			typed(_) then return Option.none
+		end 'k'
+	end 'clauseIn'
+end 'ConformanceSite'
+
+typealias ConformanceSiteList = Array with ConformanceSite
+
+function writtenClauseIn(writer ast.DeclRef, clause ast.NodeID, module diag.ModuleID) returns Option with ast.NodeID
+	if writer.module != module then return Option.none
+	return Option.some(clause)
+end 'writtenClauseIn'
+
+// ConformanceClauses is the 'implements' clause of a declaration and the declaration it gives conformances to: the
+// declaration itself for a type, a union or an enum, and the declaration an extension names.
+type ConformanceClauses
+	var owner as ast.DeclRef
+	var clauses as diag.U32
+
+	static function make(consumes owner ast.DeclRef, clauses diag.U32) returns Self
+		return Self{owner: owner, clauses: clauses}
+	end 'make'
+end 'ConformanceClauses'
+
+// conformerAlias is the typealias named member that an extension of an interface seen from the module declares for each
+// conformer, which the declaration owner implements by a conformance the module sees (conformanceSites), or none.
+function conformerAlias(p ast.Project, ms ast.ModuleState, owner ast.DeclRef, member String) returns Option with ConformerAlias
+	let sites = conformanceSites(p, ms: ms, owner: owner)
+	for site in sites 'sites'
+		let named = siteInterface(p, ms: ms, site: site)
+		if not named.isSome() then continue 'sites'
+		let iface = named.unwrap()
+		match consumes ast.extensionAlias(p, ms: ms, from: ms.module, owner: iface, name: member) 'lookup'
+			found(declared) then return Option.some(ConformerAlias.make(declared, iface: iface, site: site.clone()))
+			ambiguous(_, _) then continue 'sites'
+			absent then continue 'sites'
+		end 'lookup'
+	end 'sites'
+	return Option.none
+end 'conformerAlias'
+
+// conformanceSites are the conformances of the declaration owner that code in the module of ms sees: owner's own, then those
+// that the extensions of the module and of the modules it names give it, by ast.seenInterfaces' rule.
+function conformanceSites(p ast.Project, ms ast.ModuleState, owner ast.DeclRef) returns ConformanceSiteList
+	var out = ConformanceSiteList.create(0)
+	appendOwnSites(p, ms: ms, owner: owner, out: out)
+	appendExtensionSites(p, ms: ms, module: ms.module, owner: owner, outside: false, out: out)
+	for i in 0 upto ast.namedCount(p, ms: ms, module: ms.module) 'deps'
+		let dep = ast.namedModule(p, ms: ms, module: ms.module, index: i)
+		if dep != ms.module then appendExtensionSites(p, ms: ms, module: dep, owner: owner, outside: true, out: out)
+	end 'deps'
+	return out
+end 'conformanceSites'
+
+// appendOwnSites appends the conformances of owner's declaration: the clauses a program's declaration writes, or the
+// conformances a library type was given, since the library has no resolution of its clauses here.
+function appendOwnSites(p ast.Project, ms ast.ModuleState, owner ast.DeclRef, mutates out ConformanceSiteList)
+	if owner.module != diag.stdlibID 'program'
+		appendWrittenSites(p, ms: ms, writer: owner, owner: owner, outside: false, out: out)
+		return
+	end 'program'
+	let declared = ast.declType(p, ms: ms, ref: owner)
+	if not declared.isSome() then return
+	for head in ast.typeEntry(ms.types, reads: p.types, t: declared.unwrap()).conforms 'heads'
+		out.push(ConformanceSite.typed(head))
+	end 'heads'
+end 'appendOwnSites'
+
+// appendExtensionSites appends the clauses of the extensions of the module that give owner a conformance.
+function appendExtensionSites(p ast.Project, ms ast.ModuleState, module diag.ModuleID, owner ast.DeclRef, outside bool, mutates out ConformanceSiteList)
+	for i in 0 upto p.moduleAt(ast.modIndex(module)).decls.count() 'decls'
+		if not p.moduleAt(ast.modIndex(module)).declAt(i).isExtension() then continue 'decls'
+		appendWrittenSites(p, ms: ms, writer: ast.DeclRef.make(module, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations")), owner: owner, outside: outside, out: out)
+	end 'decls'
+end 'appendExtensionSites'
+
+// appendWrittenSites appends the clauses of the declaration writer when they give owner its conformances: each of them inside
+// writer's module, and outside it only one of a type or to an interface that the module declares (ast.conformsOf).
+function appendWrittenSites(p ast.Project, ms ast.ModuleState, writer ast.DeclRef, owner ast.DeclRef, outside bool, mutates out ConformanceSiteList)
+	let found = conformanceClauses(p, ms: ms, writer: writer)
+	if not found.isSome() then return
+	let written = found.unwrap()
+	if written.owner.module != owner.module or written.owner.ordinal != owner.ordinal then return
+	let foreign = outside and owner.module != writer.module
+	if writer.module == ms.module 'own'
+		appendClauseSites(p, tree: ms.tree(), writer: writer, clauses: written.clauses, foreign: foreign, out: out)
+		return
+	end 'own'
+	appendClauseSites(p, tree: p.moduleAt(ast.modIndex(writer.module)).tree, writer: writer, clauses: written.clauses, foreign: foreign, out: out)
+end 'appendWrittenSites'
+
+function appendClauseSites(p ast.Project, tree ast.Tree, writer ast.DeclRef, clauses diag.U32, foreign bool, mutates out ConformanceSiteList)
+	for i in 0 upto tree.listLen(clauses) 'clauses'
+		let clause = tree.listAt(clauses, index: i) as ast.NodeID
+		if foreign and not namesOwnInterface(p, module: writer.module, clause: clause) then continue 'clauses'
+		out.push(ConformanceSite.written(writer.clone(), clause: clause))
+	end 'clauses'
+end 'appendClauseSites'
+
+// namesOwnInterface is whether the clause of the module names an interface the module declares.
+function namesOwnInterface(p ast.Project, module diag.ModuleID, clause ast.NodeID) returns bool
+	let named = clauseDecl(p, module: module, clause: clause)
+	return named.isSome() and named.unwrap().module == module
+end 'namesOwnInterface'
+
+// conformanceClauses is the 'implements' clause of the declaration writer and the declaration it gives conformances to, or
+// none where writer declares none.
+function conformanceClauses(p ast.Project, ms ast.ModuleState, writer ast.DeclRef) returns Option with ConformanceClauses
+	match p.moduleAt(ast.modIndex(writer.module)).declAt(writer.ordinal as Count) 'k'
+		typeDecl(td) then return Option.some(ConformanceClauses.make(writer.clone(), clauses: td.conforms))
+		enumDecl(ed) then return Option.some(ConformanceClauses.make(writer.clone(), clauses: ed.conforms))
+		unionDecl(ud) then return Option.some(ConformanceClauses.make(writer.clone(), clauses: ud.conforms))
+		extensionDecl(xd) then return extensionClauses(p, ms: ms, module: writer.module, xd: xd)
+		funcDecl(_) then return Option.none
+		constDecl(_) then return Option.none
+		aliasDecl(_) then return Option.none
+		interfaceDecl(_) then return Option.none
+	end 'k'
+end 'conformanceClauses'
+
+function extensionClauses(p ast.Project, ms ast.ModuleState, module diag.ModuleID, xd ast.ExtensionDecl) returns Option with ConformanceClauses
+	match consumes extensionTarget(p, ms: ms, module: module, xd: xd) 'target'
+		some(owner) then return Option.some(ConformanceClauses.make(owner, clauses: xd.conforms))
+		none then return Option.none
+	end 'target'
+end 'extensionClauses'
+
+// extensionTarget is the declaration that the extension xd of the module names, or none for an extension of `int` or of a name
+// that is no declaration.
+function extensionTarget(p ast.Project, ms ast.ModuleState, module diag.ModuleID, xd ast.ExtensionDecl) returns Option with ast.DeclRef
+	if xd.isInt then return Option.none
+	if module == ms.module then return ast.nodeDecl(p, ms: ms, node: xd.target as Count)
+	return p.resolutionAt(ast.modIndex(module)).decls.copied(xd.target as Count)
+end 'extensionTarget'
+
+// siteInterface is the interface that the site gives a conformance to, or none where its clause names no declared interface.
+function siteInterface(p ast.Project, ms ast.ModuleState, site ConformanceSite) returns Option with ast.TypeID
+	match site 'k'
+		written(writer, clause) then return clauseInterface(p, ms: ms, module: writer.module, clause: clause)
+		typed(head) then return Option.some(ast.originOf(ms.types, reads: p.types, t: head))
+	end 'k'
+end 'siteInterface'
+
+// clauseInterface is the interface that the type reference clause of an 'implements' clause of the module names, as its resolve
+// bound it, or none where it names no declared interface.
+function clauseInterface(p ast.Project, ms ast.ModuleState, module diag.ModuleID, clause ast.NodeID) returns Option with ast.TypeID
+	let named = clauseDecl(p, module: module, clause: clause)
+	if not named.isSome() or ast.declKindOf(p, ref: named.clone().unwrap()) != ast.DeclKind.interfaceDecl then return Option.none
+	return ast.declType(p, ms: ms, ref: named.unwrap())
+end 'clauseInterface'
+
+function clauseDecl(p ast.Project, module diag.ModuleID, clause ast.NodeID) returns Option with ast.DeclRef
+	return p.resolutionAt(ast.modIndex(module)).decls.copied(clause as Count)
+end 'clauseDecl'
+
+// memberOwnerRef is the declaration that Owner names in the type written Owner.member at tr, or none where tr is no such type.
+function memberOwnerRef(p ast.Project, ms ast.ModuleState, tr ast.NodeID) returns Option with ast.DeclRef
+	for ref in ast.resolutionOf(p, ms: ms).memberRefs 'each'
+		if ref.node == tr then return Option.some(ref.owner.clone())
+	end 'each'
+	return Option.none
+end 'memberOwnerRef'
+
+// conformerAliasAt is the typealias ref where the type written Owner.member at tr names it through Owner's conformance
+// (conformerAliasOf).
+function conformerAliasAt(p ast.Project, ms ast.ModuleState, tr ast.NodeID, ref ast.DeclRef) returns Option with ConformerAlias
+	if not ms.tables.memberDecl(tr as Count).isSome() then return Option.none
+	let owner = memberOwnerRef(p, ms: ms, tr: tr)
+	if not owner.isSome() then return Option.none
+	return conformerAliasOf(p, ms: ms, owner: owner.unwrap(), member: ast.typeRefName(ms.tree(), id: tr), ref: ref)
+end 'conformerAliasAt'
+
+// conformerAliasOf is the typealias ref where Owner.member, in a type or an expression head, names it through Owner's
+// conformance (conformerAlias), or none where it names one of Owner's own or none.
+function conformerAliasOf(p ast.Project, ms ast.ModuleState, owner ast.DeclRef, member String, ref ast.DeclRef) returns Option with ConformerAlias
+	if ast.declKindOf(p, ref: owner) == ast.DeclKind.interfaceDecl then return Option.none
+	let found = conformerAlias(p, ms: ms, owner: owner, member: member)
+	if not found.isSome() then return Option.none
+	let alias = found.clone().unwrap().alias.clone()
+	if alias.module != ref.module or alias.ordinal != ref.ordinal then return Option.none
+	return found
+end 'conformerAliasOf'
+
+function throughConformer(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, tr ast.NodeID, off diag.U32, tName String, ref ast.DeclRef, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let through = conformerAliasAt(p, ms: ms, tr: tr, ref: ref)
+	if not through.isSome() then return target
+	return atConformerBinding(c, p: p, ms: ms, owner: memberOwnerRef(p, ms: ms, tr: tr).unwrap(), found: through.unwrap(), off: off, tName: tName, target: target, errs: errs)
+end 'throughConformer'
+
+// atConformerBinding is the type target of the typealias found, which an extension of an interface declares, at the types
+// that owner's conformance binds the interface's associated types to. Before the declare stage gives owner its conformances,
+// the binding is the head its module's aliases stage typed (ConformanceHead).
+function atConformerBinding(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, found ConformerAlias, off diag.U32, tName String, target ast.TypeID, mutates errs diag.ErrorList) returns ast.TypeID
+	let head = conformanceHeadFor(c, p: p, ms: ms, owner: owner, found: found)
+	if head == ast.noType 'unbound'
+		// The conformance's clause failed, which the declare stage of Owner's module reports.
+		diag.pushConsequence(errs, code: diag.errUnknownType, message: diag.unknownType(tName), module: c.modID, offset: off)
+		return ast.noType
+	end 'unbound'
+	let params = ast.cloneTypeArgs(ast.typeEntry(ms.types, reads: p.types, t: found.iface).typeParams)
+	return ast.substituteType(ms.types, reads: p.types, t: target, params: params, args: ast.typeArgsOf(ms.types, reads: p.types, t: head))
+end 'atConformerBinding'
+
+// conformanceHeadFor is the instance of the interface found that the declaration owner implements by found's site: a library
+// conformance's own, or the head that the aliases stage of the clause's module typed, which the module types here when it has
+// not yet (a typealias of its own that names it comes before publishConformanceHeads), or noType where the clause failed.
+function conformanceHeadFor(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, found ConformerAlias) returns ast.TypeID
+	match found.site 'site'
+		typed(head) then return head
+		written(writer, clause) then return writtenHead(c, p: p, ms: ms, owner: owner, writer: writer, clause: clause, iface: found.iface)
+	end 'site'
+end 'conformanceHeadFor'
+
+function writtenHead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, writer ast.DeclRef, clause ast.NodeID, iface ast.TypeID) returns ast.TypeID
+	match consumes ast.conformanceHeadOf(p, ms: ms, ref: writer, iface: iface) 'typed'
+		some(head) then return head
+		none then break
+	end 'typed'
+	if writer.module != c.modID then return ast.noType
+	return typeConformanceHead(c, p: p, ms: ms, owner: owner, writer: writer, iface: iface, clause: clause)
+end 'writtenHead'
+
+// typeConformanceHead types the clause of the module's declaration writer that gives owner its conformance to an instance of
+// iface, and keeps it in the module's tables (ConformanceHead). The declare stage types the clause again as the conformance,
+// and reports what fails in it and queues its checks, so this typing reports nothing and leaves no check (dropPendingSince).
+function typeConformanceHead(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.DeclRef, writer ast.DeclRef, iface ast.TypeID, clause ast.NodeID) returns ast.TypeID
+	let marks = c.bodyMarks.clone()
+	let declaring = c.declaringAlias
+	markPending(c)
+	c.declaringAlias = false
+	var dropped = diag.ErrorList.create(0)
+	let selfTy = ast.selfType(ms.types, reads: p.types, declTy: typeOfDecl(p, ms: ms, ref: owner).unwrap())
+	var head = resolveBoundTypeRef(c, p: p, ms: ms, tr: clause, isBound: false, selfTy: selfTy, errs: dropped)
+	dropPendingSince(c)
+	c.bodyMarks = marks
+	c.declaringAlias = declaring
+	if dropped.count() > 0 or ast.originOf(ms.types, reads: p.types, t: head) != iface then head = ast.noType
+	if head != ast.noType then ms.tables.pushConformanceHead(ast.ConformanceHead.make(writer.ordinal, iface: iface, head: head))
+	return head
+end 'typeConformanceHead'
+
+// publishConformanceHeads types, at the end of the aliases stage, the heads of the conformances that the module's
+// declarations and extensions give to interfaces that have associated types, where it has not typed them yet, for the aliases
+// stages of the modules that name it.
+export function publishConformanceHeads(mutates c Checker, p ast.Project, mutates ms ast.ModuleState)
+	for i in 0 upto p.moduleAt(c.modIdx).decls.count() 'decls'
+		let writer = ast.DeclRef.make(c.modID, ordinal: try i as ast.DeclOrdinal otherwise panic("too many declarations"))
+		match consumes conformanceClauses(p, ms: ms, writer: writer) 'written'
+			some(found) then publishHeadsOf(c, p: p, ms: ms, writer: writer, found: found)
+			none then continue 'decls'
+		end 'written'
+	end 'decls'
+end 'publishConformanceHeads'
+
+function publishHeadsOf(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, writer ast.DeclRef, found ConformanceClauses)
+	for k in 0 upto ms.tree().listLen(found.clauses) 'clauses'
+		let tr = ms.tree().listAt(found.clauses, index: k) as ast.NodeID
+		let named = clauseInterface(p, ms: ms, module: c.modID, clause: tr)
+		if not named.isSome() then continue 'clauses'
+		let iface = named.unwrap()
+		if ast.typeEntry(ms.types, reads: p.types, t: iface).typeParams.count() == 0 then continue 'clauses'
+		if ms.tables.conformanceHead(writer.ordinal, iface: iface).isSome() then continue 'clauses'
+		_ = typeConformanceHead(c, p: p, ms: ms, owner: found.owner, writer: writer, iface: iface, clause: tr)
+	end 'clauses'
+end 'publishHeadsOf'

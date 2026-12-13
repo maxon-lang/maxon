@@ -415,6 +415,9 @@ same body, whatever its form (generic instance, ranged, function or tuple), is
 Inside the `type` or `extension` body that declares it, a nested typealias is spelled by its bare name in a
 type position, a static call (`Items.create()`) and a construction (`Items from [ ... ]`) alike. Inside the
 declaring type it shadows a file-scope typealias of the same name at each of them.
+Outside the body, the typealias is spelled `Owner.Alias` at each of those positions, a type, a static call
+(`Outer.Items.create(2)`) and a construction alike, and an interface extension's typealias is spelled through a
+conformer (`Digits.Items`), at that conformer's binding.
 
 A nested typealias follows the rule a method does (see [Static Methods](/docs/language/composite-types/#static-methods)). An `extension` of a
 type that declares a nested typealias the type's own body declares is

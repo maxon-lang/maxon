@@ -5,7 +5,7 @@ keywords: [region, bound, sendable, isolated, where, generic, instantiation, uni
 category: semantics
 ---
 
-# `where T is sendable` and `where T is isolated`
+# `where T implements sendable` and `where T implements isolated`
 
 ## Documentation
 
@@ -20,7 +20,6 @@ clause cannot spell either bound.
 ## Tests
 
 <!-- test: a-sendable-bound-refuses-a-plain-record -->
-<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 <!-- positions: moved -->
 `Pool with Job` binds `T` to a mutable record the caller keeps, which a `sendable` bound refuses.
 
@@ -35,11 +34,10 @@ type Job
 	end 'create'
 end 'Job'
 
-// TODO: region bound 'sendable' in where clause is not supported in minimaxon
 type Pool uses T where T implements sendable
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Pool'
@@ -53,11 +51,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3215: <fragment>:20:11: 'Job' is not sendable, so it cannot be 'T' of 'Pool', which declares `where T is sendable`: a plain record is shared with the caller; use `immutable Job`, or a value or a service handle
+error E3215: <fragment>:20:11: 'Job' is not sendable, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: a plain record is shared with the caller; use `immutable Job`, or a value or a service handle
 ```
 
 <!-- test: a-sendable-bound-accepts-an-immutable-record -->
-<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 `immutable Job` is shared read-only, so the bound holds.
 
 ```maxon
@@ -71,16 +68,15 @@ type Job
 	end 'create'
 end 'Job'
 
-// TODO: region bound 'sendable' in where clause is not supported in minimaxon
 type Pool uses T where T implements sendable
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Pool'
 
-typealias FrozenPool = Pool with Job
+typealias FrozenPool = Pool with frozen with Job
 
 function main() returns ExitCode
 	let pool = FrozenPool.create(freeze(Job.create(2)))
@@ -96,17 +92,15 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-accepts-a-value -->
-<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 A value type is copied, so it is sendable as it stands.
 
 ```maxon
 typealias Tally = int(0 to 1024)
 
-// TODO: region bound 'sendable' in where clause is not supported in minimaxon
 type Pool uses T where T implements sendable
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Pool'
@@ -127,7 +121,6 @@ end 'main'
 ```
 
 <!-- test: a-sendable-bound-refuses-a-unique-type -->
-<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 <!-- positions: moved -->
 A `unique` value is never sendable as a type: whether it can be sent depends on the value.
 
@@ -142,11 +135,10 @@ type Token is noncopyable
 	end 'create'
 end 'Token'
 
-// TODO: region bound 'sendable' in where clause is not supported in minimaxon
 type Pool uses T where T implements sendable
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Pool'
@@ -160,11 +152,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3215: <fragment>:20:11: 'Token' is `unique`, so it cannot be 'T' of 'Pool', which declares `where T is sendable`: a unique value moves between owners instead of being shared; bound 'T' with `isolated` instead
+error E3215: <fragment>:20:11: 'Token' is `unique`, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: a unique value moves between owners instead of being shared; bound 'T' with `isolated` instead
 ```
 
 <!-- test: an-isolated-bound-refuses-a-plain-record -->
-<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
 <!-- positions: moved -->
 `Cell with Job` is a mutable record the caller keeps, which an `isolated` bound refuses.
 
@@ -179,11 +170,10 @@ type Job
 	end 'create'
 end 'Job'
 
-// TODO: region bound 'isolated' in where clause is not supported in minimaxon
 type Cell uses T where T implements isolated
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Cell'
@@ -197,11 +187,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3215: <fragment>:20:11: 'Job' is not isolated, so it cannot be 'T' of 'Cell', which declares `where T is isolated`: the bound takes a value, a service handle or a `unique` type
+error E3215: <fragment>:20:11: 'Job' is not isolated, so it cannot be 'T' of 'Cell', which declares `where T implements isolated`: the bound takes a value, a service handle or a `unique` type
 ```
 
 <!-- test: an-isolated-bound-accepts-a-unique-type -->
-<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
 A `unique` type is owned and move-only, so an `isolated` bound takes it.
 
 ```maxon
@@ -215,11 +204,10 @@ type Token is noncopyable
 	end 'create'
 end 'Token'
 
-// TODO: region bound 'isolated' in where clause is not supported in minimaxon
 type Cell uses T where T implements isolated
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Cell'
@@ -240,12 +228,10 @@ end 'main'
 ```
 
 <!-- test: a-function-where-clause-cannot-spell-a-region-bound -->
-<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 <!-- positions: moved -->
 A bound belongs to a generic type, where every instantiation is checked; a function's clause would be a bound nothing checks.
 
 ```maxon
-// TODO: region bound 'sendable' in where clause is not supported in minimaxon
 function larger(a T, b T) uses T returns T where T implements sendable
 	return a
 end 'larger'
@@ -259,8 +245,39 @@ end 'main'
 error E3215: <fragment>:2:44: a function's `where` clause cannot bound a type parameter with `sendable` or `isolated`: those bounds belong to a generic type's own `where` clause, where every instantiation is checked against them
 ```
 
+<!-- test: an-extension-where-clause-cannot-spell-a-region-bound -->
+<!-- positions: moved -->
+An extension's clause is no bound of the type either: an instance written elsewhere is checked against the type's own `where`, never against the clause of an extension that adds a conformance. The refusal is the one error: a call of the extension's method is no second.
+
+```maxon
+interface Shown
+	function shown() returns String
+end 'Shown'
+
+type Box uses T
+	export var item as T
+
+	static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+end 'Box'
+
+extension Box implements Shown where T implements sendable
+	function shown() returns String
+		return "box"
+	end 'shown'
+end 'Box'
+
+function main() returns ExitCode
+	print("{Box.create(1).item} {Box.create(2).shown()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3215: <fragment>:13:51: an extension's `where` clause cannot bound a type parameter with `sendable` or `isolated`: those bounds belong to a generic type's own `where` clause, where every instantiation is checked against them
+```
+
 <!-- test: a-sendable-bound-refuses-a-type-parameter-its-owner-does-not-bound -->
-<!-- skip: region bound 'sendable' in where clause is not supported in minimaxon -->
 <!-- positions: moved -->
 `Outer uses T` holds `Pool with T` and declares no bound on `T`, so the instance is refused once, where `Outer` writes it; `JobOuter` fills `T` with a plain record and adds no report.
 
@@ -275,11 +292,10 @@ type Job
 	end 'create'
 end 'Job'
 
-// TODO: region bound 'sendable' in where clause is not supported in minimaxon
 type Pool uses T where T implements sendable
 	export var item as T
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{item: item}
 	end 'create'
 end 'Pool'
@@ -288,7 +304,7 @@ type Outer uses T
 	typealias Inner = Pool with T
 	export var pool as Inner
 
-	static function create(item T) returns Self
+	static function create(consumes item T) returns Self
 		return Self{pool: Inner.create(item)}
 	end 'create'
 end 'Outer'
@@ -302,11 +318,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3215: <fragment>:21:12: 'T' of 'Outer' is not bounded `sendable`, so it cannot be 'T' of 'Pool', which declares `where T is sendable`: declare `where T is sendable` on 'Outer'
+error E3215: <fragment>:21:12: 'T' of 'Outer' is not bounded `sendable`, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: declare `where T implements sendable` on 'Outer'
 ```
 
 <!-- test: a-generic-function-where-clause-with-a-bound-is-refused-at-its-template -->
-<!-- skip: region bound 'isolated' in where clause is not supported in minimaxon -->
 <!-- positions: moved -->
 A generic function whose `where` clause bounds `T` with `isolated` is refused where it is declared, with the same rule as an extension's.
 
@@ -321,7 +336,6 @@ type Job
 	end 'create'
 end 'Job'
 
-// TODO: region bound 'isolated' in where clause is not supported in minimaxon
 function hold(item T) uses T returns T where T implements isolated
 	return item
 end 'hold'
@@ -334,4 +348,57 @@ end 'main'
 ```
 ```maxoncstderr
 error E3215: <fragment>:12:40: a function's `where` clause cannot bound a type parameter with `sendable` or `isolated`: those bounds belong to a generic type's own `where` clause, where every instantiation is checked against them
+```
+
+<!-- test: a-sendable-bound-refuses-a-container-instance-named-through-a-conformance-an-extension-gives -->
+`extension Digits implements Seq with Tally` gives `Digits` its conformance, as a clause of its own declaration would, so
+`Digits.Items` is the `Array with Tally` that `extension Seq` declares for it, and `Pool with Digits.Items` is refused.
+
+```maxon
+typealias Tally = int(0 to 1024)
+
+type Pool uses T where T implements sendable
+	export var item as T
+
+	static function create(consumes item T) returns Self
+		return Self{item: item}
+	end 'create'
+end 'Pool'
+
+interface Seq uses Item
+	function first() returns Item
+end 'Seq'
+
+type Digits
+	export var n as Tally
+
+	static function create(n Tally) returns Self
+		return Self{n: n}
+	end 'create'
+end 'Digits'
+
+extension Digits implements Seq with Tally
+	function first() returns Tally
+		return self.n
+	end 'first'
+end 'Digits'
+
+extension Seq
+	typealias Items = Array with Item
+
+	function all() returns Items
+		return Items.create(0)
+	end 'all'
+end 'Seq'
+
+typealias ItemsPool = Pool with Digits.Items
+
+function main() returns ExitCode
+	let pool = ItemsPool.create(Digits.create(3).all())
+	print("{pool.item.count()}\n")
+	return 0
+end 'main'
+```
+```maxoncstderr
+error E3215: <fragment>:38:11: 'Array with Tally' is not sendable, so it cannot be 'T' of 'Pool', which declares `where T implements sendable`: a plain value is shared with the caller; use `frozen with Array with Tally`, or a value or a service handle
 ```

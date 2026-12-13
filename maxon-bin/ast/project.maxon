@@ -457,6 +457,11 @@ export type ModuleTables
 		(try open.get(k) otherwise panic("open: index out of range")).extConforms.push(e)
 	end 'pushExtConform'
 
+	export function pushAssociatedBound(mutates self, consumes b AssociatedRegionBound)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).associatedBounds.push(b)
+	end 'pushAssociatedBound'
+
 	// extMethodCount and the rest read what the module's extensions add, all parts as one list in the order of the parts, an
 	// index running through them; a part past seen stops the read.
 	export function extMethodCount() returns Count
@@ -470,6 +475,26 @@ export type ModuleTables
 	export function extConformCount() returns Count
 		return extCount(ExtList.conforms)
 	end 'extConformCount'
+
+	export function associatedBoundCount() returns Count
+		return extCount(ExtList.associatedBounds)
+	end 'associatedBoundCount'
+
+	// conformanceHead is the head of the conformance of the type declared at ord to the interface iface that the aliases stage
+	// typed (ConformanceHead), or none.
+	export function conformanceHead(ord DeclOrdinal, iface TypeID) returns Option with TypeID
+		for k in 0 upto partCount() 'parts'
+			for entry in part(k).heads 'heads'
+				if entry.ordinal == ord and entry.iface == iface then return Option.some(entry.head)
+			end 'heads'
+		end 'parts'
+		return Option.none
+	end 'conformanceHead'
+
+	export function pushConformanceHead(mutates self, consumes h ConformanceHead)
+		let k = written()
+		(try open.get(k) otherwise panic("open: index out of range")).heads.push(h)
+	end 'pushConformanceHead'
 
 	export function extMethod(i Count) returns borrowed ExtMethod
 		var at = i
@@ -488,6 +513,12 @@ export type ModuleTables
 		let k = extPart(ExtList.conforms, at: at)
 		return part(k).extConformAt(at)
 	end 'extConform'
+
+	export function associatedBound(i Count) returns borrowed AssociatedRegionBound
+		var at = i
+		let k = extPart(ExtList.associatedBounds, at: at)
+		return part(k).associatedBoundAt(at)
+	end 'associatedBound'
 
 	function extCount(list ExtList) returns Count
 		var n = 0 as Count
@@ -515,6 +546,7 @@ enum ExtList
 	methods
 	aliases
 	conforms
+	associatedBounds
 end 'ExtList'
 
 // TablesPart is what one stage of a module decided about its declarations.
@@ -541,6 +573,12 @@ type TablesPart
 	var extMethods as ExtMethodList
 	var extAliases as ExtAliasList
 	var extConforms as ExtConformList
+	// associatedBounds are the instances over the associated types of interfaces that the module's extensions of them write
+	// and a region bound holds, which the verify of each module that names the module judges for the conformers it sees.
+	var associatedBounds as AssociatedRegionBoundList
+	// heads are the conformances that the module's declarations and extensions write, which a type written Owner.member reads
+	// before the declare stage.
+	var heads as ConformanceHeadList
 	// memberDecls are the typealiases that the types written Owner.member are bound to, and the static lets that the values
 	// written so are, by their node, which a check stage finds after the resolve, as an extension of Owner may add them.
 	var memberDecls as NodeDeclMap
@@ -564,7 +602,7 @@ type TablesPart
 	var refusedMembers as NodeIDList
 
 	static function new() returns Self
-		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), memberDecls: NodeDeclMap.new(), elemBrands: OrdinalBrandMap.new(), tupleBrands: OrdinalBrandMap.new(), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0)}
+		return Self{declTypes: TypeIDList.create(0), paramTypes: NodeTypeMap.new(), declFuncs: FuncIDList.create(0), nodeFuncs: NodeFuncMap.new(), declConsts: OrdinalConstMap.new(), rawTypes: TypeRawMap.new(), localsAt: FuncLocalsMap.new(), funcLocals: FuncLocalsList.create(0), extMethods: ExtMethodList.create(0), extAliases: ExtAliasList.create(0), extConforms: ExtConformList.create(0), associatedBounds: AssociatedRegionBoundList.create(0), heads: ConformanceHeadList.create(0), memberDecls: NodeDeclMap.new(), elemBrands: OrdinalBrandMap.new(), tupleBrands: OrdinalBrandMap.new(), refusedDecls: OrdinalList.create(0), refusedRaws: TypeIDList.create(0), refusedMembers: NodeIDList.create(0)}
 	end 'new'
 
 	function setDeclType(mutates self, ord DeclOrdinal, t TypeID)
@@ -602,6 +640,7 @@ type TablesPart
 			methods gives extMethods.count()
 			aliases gives extAliases.count()
 			conforms gives extConforms.count()
+			associatedBounds gives associatedBounds.count()
 		end 'l'
 	end 'extLength'
 
@@ -620,6 +659,10 @@ type TablesPart
 	function extConformAt(at Count) returns borrowed ExtConform
 		return try extConforms.get(at) otherwise panic("TablesPart.extConforms: an index past the end")
 	end 'extConformAt'
+
+	function associatedBoundAt(at Count) returns borrowed AssociatedRegionBound
+		return try associatedBounds.get(at) otherwise panic("TablesPart.associatedBounds: an index past the end")
+	end 'associatedBoundAt'
 
 	function extMethodAt(at Count) returns borrowed ExtMethod
 		return try extMethods.get(at) otherwise panic("TablesPart.extMethods: an index past the end")
@@ -646,6 +689,15 @@ export function declType(p Project, ms ModuleState, ref DeclRef) returns Option 
 	p.moduleAt(modIndex(ref.module)).tables.requireHeld(ref.module)
 	return p.moduleAt(modIndex(ref.module)).tables.declType(ref.ordinal)
 end 'declType'
+
+// conformanceHeadOf is the head of the conformance of the type declared at ref to the interface iface that the aliases stage
+// of its module typed (ConformanceHead), or none.
+export function conformanceHeadOf(p Project, ms ModuleState, ref DeclRef, iface TypeID) returns Option with TypeID
+	if ref.module == diag.stdlibID then return p.stdlib.tables.conformanceHead(ref.ordinal, iface: iface)
+	if ref.module == ms.module then return ms.tables.conformanceHead(ref.ordinal, iface: iface)
+	p.moduleAt(modIndex(ref.module)).tables.requireHeld(ref.module)
+	return p.moduleAt(modIndex(ref.module)).tables.conformanceHead(ref.ordinal, iface: iface)
+end 'conformanceHeadOf'
 
 // elemBrandOf is the brand of the elements of a value of brand b (ModuleTables.elemBrands), noBrand where they carry none.
 export function elemBrandOf(p Project, ms ModuleState, b Brand) returns Brand

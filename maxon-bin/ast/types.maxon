@@ -434,6 +434,39 @@ end 'ExtConform'
 
 export typealias ExtConformList = Array with ExtConform
 
+// AssociatedRegionBound is an instance that an extension of the interface iface writes over iface's associated types, whose
+// argument arg the parameter param bounds by word, at off of the extension's module: a written instance for each conformer of
+// iface, which a module that sees both the extension and the conformer judges, whichever modules declare them.
+export type AssociatedRegionBound
+	export var iface as TypeID
+	export var param as TypeID
+	export var arg as TypeID
+	export var word as RegionWord
+	export var off as diag.U32
+
+	export static function make(iface TypeID, param TypeID, arg TypeID, word RegionWord, off diag.U32) returns AssociatedRegionBound
+		return AssociatedRegionBound{iface: iface, param: param, arg: arg, word: word, off: off}
+	end 'make'
+end 'AssociatedRegionBound'
+
+export typealias AssociatedRegionBoundList = Array with AssociatedRegionBound
+
+// ConformanceHead is the instance of the interface iface that the 'implements' clause of the declaration at ordinal writes, the
+// conformer's own or an extension's, typed by the aliases stage of its module, where a type written Owner.member names a typealias that an extension of iface
+// declares for each conformer: what binds iface's associated types for Owner before the declare stage gives Owner its
+// conformances.
+export type ConformanceHead
+	export var ordinal as DeclOrdinal
+	export var iface as TypeID
+	export var head as TypeID
+
+	export static function make(ordinal DeclOrdinal, iface TypeID, head TypeID) returns ConformanceHead
+		return ConformanceHead{ordinal: ordinal, iface: iface, head: head}
+	end 'make'
+end 'ConformanceHead'
+
+export typealias ConformanceHeadList = Array with ConformanceHead
+
 // A Witness is the conformance that an instance of a generic function uses for one bound of its type parameters: the
 // parameter and the interface as the generic declares them, and the module whose declaration says the type argument
 // implements it (the type's own module for its body). The methods that meet the bound are those that module sees, so
@@ -476,6 +509,10 @@ export type TypeEntry
 	export var typeArgs as TypeIDList
 	export var conforms as TypeIDList
 	export var bounds as ParamBoundList
+	// regionBounds are the region words the 'where' of a generic type gives its type parameter (regionWordOf).
+	export var regionBounds as RegionWordList
+	// paramOwner is, on a type parameter of a type, a union or an interface, that declaration's type; none on a function's.
+	export var paramOwner as TypeID
 	export var fields as FieldInfoList
 	export var cases as CaseInfoList
 	export var hasExplicitRaw as bool
@@ -513,7 +550,7 @@ export type TypeEntry
 
 	export static function make(kind TypeKind, consumes name String) returns TypeEntry
 		let z = I128.zero()
-		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z, bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: FuncIDList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, mayBorrow: false, family: noType, refused: false, statesPreconditions: false, threadBound: false}
+		return TypeEntry{id: noType, kind: kind, name: name, inferred: false, minVal: z.clone(), maxVal: z, bitsWidth: 0 as Count, hasDecl: false, decl: DeclRef.make(0 as diag.ModuleID, ordinal: 0 as DeclOrdinal), isNoncopyable: false, isService: false, requiresService: false, origin: noType, declaring: false, typeParams: TypeIDList.create(0), typeArgs: TypeIDList.create(0), conforms: TypeIDList.create(0), bounds: ParamBoundList.create(0), regionBounds: RegionWordList.create(0), paramOwner: noType, fields: FieldInfoList.create(0), cases: CaseInfoList.create(0), hasExplicitRaw: false, rawKind: RawKind.integer, methods: MethodRefList.create(0), sigs: FuncIDList.create(0), boundIface: noType, dropFunc: noFunc, selfParam: noType, paramConvs: ConventionList.create(0), isTuple: false, mutatesCaptures: false, isBrand: false, brandKey: "", supertype: noType, mayBorrow: false, family: noType, refused: false, statesPreconditions: false, threadBound: false}
 	end 'make'
 
 	// inDeclOf is the entry of a type that the compiler makes, whose code is named in the declaration of owner, as the error
@@ -2333,6 +2370,23 @@ export function mentionsTypeParam(tt TypeSlot, reads TypeTable, t TypeID) return
 	end 'each'
 	return false
 end 'mentionsTypeParam'
+
+// mentionedTypeParams are the type parameters the type is or has anywhere in its arguments, each once, in the order met.
+export function mentionedTypeParams(tt TypeSlot, reads TypeTable, t TypeID) returns TypeIDList
+	var found = TypeIDList.create(0)
+	collectTypeParams(tt, reads: reads, t: t, found: found)
+	return found
+end 'mentionedTypeParams'
+
+function collectTypeParams(tt TypeSlot, reads TypeTable, t TypeID, mutates found TypeIDList)
+	if typeKind(tt, reads: reads, t: t) == TypeKind.typeParam 'param'
+		if not found.contains(t) then found.push(t)
+		return
+	end 'param'
+	for typeArg in typeEntry(tt, reads: reads, t: t).typeArgs 'each'
+		collectTypeParams(tt, reads: reads, t: typeArg, found: found)
+	end 'each'
+end 'collectTypeParams'
 
 // holdsGrowingInstance is whether the type holds an instance of origin, itself or in its arguments, over an argument that
 // is built from type parameters without being one: the instances of origin that a program needs are then never all

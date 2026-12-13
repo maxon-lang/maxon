@@ -1,8 +1,8 @@
 // The headers of declarations: types, unions, enums, functions and typealiases.
 
-function transformTypeOrUnionHeader(mutates line SourceLine, kwIdx Count, mutates w Warner)
+function transformTypeOrUnionHeader(mutates line SourceLine, kwIdx Count)
 	rewriteHeaderIs(line.code, from: try kwIdx + 2 otherwise panic("out of range"))
-	transformWhereInLine(line, from: try kwIdx + 2 otherwise panic("out of range"), w: w)
+	transformWhereInLine(line, from: try kwIdx + 2 otherwise panic("out of range"))
 end 'transformTypeOrUnionHeader'
 
 // rewriteHeaderIs writes maxon's `is unique` in a type's header, before its `where`, as `is noncopyable`. Any other word after the
@@ -37,12 +37,9 @@ function isRangeTypealias(toks Tokens, kwIdx Count) returns bool
 	return eq.found and textAt(toks, at: try eq.at + 1 otherwise panic("out of range")) == "int"
 end 'isRangeTypealias'
 
-function transformEnumHeader(mutates line SourceLine, kwIdx Count, mutates w Warner)
-	transformWhereInLine(line, from: try kwIdx + 2 otherwise panic("out of range"), w: w)
-end 'transformEnumHeader'
-
-// transformWhereInLine rewrites `where T is Bound` into `where T implements Bound`.
-function transformWhereInLine(mutates line SourceLine, from Count, mutates w Warner)
+// transformWhereInLine rewrites `where T is Bound` into `where T implements Bound`, a region bound (`sendable`, `isolated`)
+// as any other.
+function transformWhereInLine(mutates line SourceLine, from Count)
 	var whereIdx = Found.nowhere()
 	var i = from
 	while i < line.code.count() 'find'
@@ -62,9 +59,7 @@ function transformWhereInLine(mutates line SourceLine, from Count, mutates w War
 			if depth > 0 then depth = depth - 1
 		end 'close' else if text == "is" 'is'
 			if depth == 0 and k > (try whereIdx.at + 1 otherwise panic("out of range")) and kindAt(line.code, at: k - 1) == TokKind.ident then setText(line.code, at: k, text: "implements")
-		end 'is' else if text == "sendable" or text == "isolated" 'region'
-			if depth == 0 then w.warn(line, message: "region bound '{text}' in where clause is not supported in minimaxon")
-		end 'region'
+		end 'is'
 	end 'clause'
 end 'transformWhereInLine'
 
@@ -81,7 +76,7 @@ function transformFunctionHeader(mutates line SourceLine, fnIdx Count, typeParam
 	line.code = rebuilt
 	// Inspect the clauses after ')'.
 	let after = try lp.at + 1 + newParams.count() + 1 otherwise panic("out of range")
-	transformWhereInLine(line, from: after, w: w)
+	transformWhereInLine(line, from: after)
 	var i = after
 	while i < line.code.count() 'clauses'
 		if isWordAt(line.code, at: i, word: "returns") and i + 1 < line.code.count() and isCapabilityWord(textAt(line.code, at: i + 1)) 'capability'
@@ -218,8 +213,8 @@ end 'transformTypealias'
 // owner, so one that nothing else changes is what every owned value already is (docs/DIFFERENCES.md, "Where it differs from Maxon").
 // The word on a function's parameter or result is kept, for capabilityType to map, since what a parameter takes and a
 // result gives decides what crosses between threads. A receiver's `immutable self` and a region bound of a `where` are no
-// type, and are left for their warnings, and a capability word that names a function or a variable (`isolated(x)`, `not
-// immutable`) is a name.
+// type: the receiver's word is left for its warning and the bound is kept as written. A capability word that names a
+// function or a variable (`isolated(x)`, `not immutable`) is a name.
 function stripTypeCapabilities(toks Tokens) returns Tokens
 	let declIdx = skipModifiers(toks)
 	let isTypealias = textAt(toks, at: declIdx) == "typealias"

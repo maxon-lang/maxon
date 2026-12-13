@@ -1269,6 +1269,10 @@ The compiler reports it as:
 - `this drops '{name}', which was never awaited, cancelled, stored or returned: 'await {name}', call '{name}.cancel()', store it or return it`
 - `this drops a promise that was never awaited, cancelled, stored or returned: 'await' it, call '.cancel()' on it, store it or return it`
 
+### E3215 — `semanticRegionBoundRefused`
+
+A type argument does not meet a `sendable` or `isolated` bound of its generic type's `where`, or a `where` other than a generic type's writes one. `sendable` takes a value (a scalar, `String`, `Character`, `cstring`, an enum, a record maxon packs in a word), a service handle, or `frozen with` data whose graph can be shared and is not `noncopyable`; `isolated` takes a value, a service handle or a `noncopyable` type; a type parameter meets either only where its own type's `where` declares that word. Give the argument the kind the bound takes, declare the word on the type parameter, or move the bound to a generic type's own `where`. An argument is refused where its instance is written, also when it is a typealias that a body, an extension or a conformance gives (`Pool with Digits.Items`).
+
 ### E3216 — `semanticServiceStateHoldsAPromise`
 
 The state of a service holds a promise.
