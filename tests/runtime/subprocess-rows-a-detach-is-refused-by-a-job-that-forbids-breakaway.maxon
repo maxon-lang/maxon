@@ -1,8 +1,9 @@
 // A detached child leaves the jobs of its parent, which a job that does not allow breakaway refuses: the spawn answers -2, not -1,
 // and records the system's code (access denied, 5), and once the job allows the breakaway the same spawn answers the child's process
 // id. On Windows this program puts itself in a job of its own whose limits allow no breakaway, then in one that does; no other system
-// has jobs, where a detach is never refused and both spawns answer a process id. The child is this program run again, which ends at
-// once.
+// has jobs, where a detach is never refused and both spawns answer a process id. The child is this program run again, which runs
+// until the file that its parent names is deleted: the parent opens the child while that file holds it, so the id it opens is the
+// child's, then deletes the file and waits for the child's exit.
 //> a detach that the job forbids is refused, and records access denied: true
 //> a detach that the job allows answers a process id: true
 
@@ -14,9 +15,7 @@ let detachRefusedAnswer = 0xFFFFFFFFFFFFFFFE as Count
 
 let detachAccessDenied = 5 as Count
 
-// detachSettleMs lets the children that were started end, which a system that holds the program's executable open while one runs
-// needs before the runner deletes it.
-let detachSettleMs = 500 as Count
+let detachWatchMs = 10 as Count
 
 function detachWrite(text String)
 	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
@@ -29,30 +28,48 @@ function detachAppend(blob Count, text String)
 	__Raw.storeByte(at, offset: 0, value: 0)
 end 'detachAppend'
 
-// detachSelf starts this program as a detached child that ends at once, and gives what the spawn answered.
-function detachSelf() returns Count
+// detachSelf starts this program as a detached child held by the file that hold names, and gives what the spawn answered. A child
+// that started is waited for: opened while the file holds it, released by the file's delete, and waited for until it has ended.
+function detachSelf(hold String) returns Count
 	var unset = 0 as Count
 	let executable = osExecutablePath(__Raw.addressOf(unset))
 	if unset != 0 then panic("the program's own path is unknown")
+	var failed = 0 as Count
+	osWriteTextMode(hold, content: "", executable: false, errorAddress: __Raw.addressOf(failed))
+	if failed != 0 then panic("the hold file {hold} was not written")
 	let blob = bytesNew()
 	detachAppend(blob, text: executable)
 	detachAppend(blob, text: detachMode)
-	let answer = subprocessSpawn(blob, argc: 2, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
+	detachAppend(blob, text: hold)
+	let answer = subprocessSpawn(blob, argc: 3, cwd: "", env: 0, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
 	free(collectionData(blob))
 	free(blob)
+	var open = processOpenNotFound
+	if answer != detachNoHandle and answer != detachRefusedAnswer 'started'
+		open = osProcessOpen(answer, start: 0, check: 0)
+		if open == processOpenNotFound or open == processOpenNotPermitted or open == processOpenFailed then panic("the held child {answer} did not open")
+	end 'started'
+	osDelete(hold, errorAddress: __Raw.addressOf(failed))
+	if failed != 0 then panic("the hold file {hold} was not deleted")
+	if open != processOpenNotFound 'opened'
+		if osProcessWait(open, ms: 0) != processWaitEnded then panic("the wait for the child {answer} did not see it end")
+		osProcessClose(open)
+	end 'opened'
 	return answer
 end 'detachSelf'
 
-// detachModeOf is whether the first argument of this program is the detach mode.
-function detachIsChild() returns bool
+// detachHoldOf is the hold file that this program was started with as a detached child, or empty where it is the parent.
+function detachHoldOf() returns String
 	let args = osArgs()
-	var child = false
-	if collectionLength(args) >= 2 'some'
-		let offset = collectionBytes(1, elementBytes: __Raw.stringSize())
-		let data = __Raw.loadWord(args, offset: arrayDataOffset)
-		child = __Raw.stringLengthAt(data, offset: offset) == __Raw.stringLength(detachMode)
-	end 'some'
 	let data = __Raw.loadWord(args, offset: arrayDataOffset)
+	var hold = ""
+	if collectionLength(args) >= 3 'child'
+		let offset = collectionBytes(2, elementBytes: __Raw.stringSize())
+		let length = __Raw.stringLengthAt(data, offset: offset)
+		let room = __Raw.stringRoom(length)
+		if length != 0 then copyBytes(__Raw.stringBytesAt(data, offset: offset), target: room, count: length)
+		hold = stringOfRoom(room, length: length)
+	end 'child'
 	for index in 0 upto collectionLength(args) 'each'
 		let offset = collectionBytes(index, elementBytes: __Raw.stringSize())
 		if not holdsInline(__Raw.stringLengthAt(data, offset: offset)) 'room'
@@ -61,8 +78,18 @@ function detachIsChild() returns bool
 	end 'each'
 	free(data)
 	free(args)
-	return child
-end 'detachIsChild'
+	return hold
+end 'detachHoldOf'
+
+// detachHeld keeps this child running while the file that hold names is there.
+function detachHeld(hold String)
+	while true 'held'
+		var failed = 0 as Count
+		_ = osReadText(hold, errorAddress: __Raw.addressOf(failed))
+		if failed != 0 then return
+		sleepMs(detachWatchMs)
+	end 'held'
+end 'detachHeld'
 
 #if os(Windows)
 	// currentProcess is the pseudo handle of this process, which a job takes.
@@ -102,9 +129,15 @@ end 'detachIsChild'
 #endif
 
 function main() returns ExitCode
-	if detachIsChild() then return 0
+	let own = detachHoldOf()
+	if __Raw.stringLength(own) != 0 'child'
+		detachHeld(own)
+		return 0
+	end 'child'
+	var unset = 0 as Count
+	let hold = "{osTemporaryPath(__Raw.addressOf(unset))}/maxon-a-detach-s-hold-{itoa(osProcessId(), unsigned: true)}"
 	let job = detachEnterJob()
-	let forbidden = detachSelf()
+	let forbidden = detachSelf(hold)
 	#if os(Windows)
 		let refused = forbidden == detachRefusedAnswer and failureCodeOf(subprocessLastErrorCode()) == detachAccessDenied
 	#else
@@ -112,8 +145,7 @@ function main() returns ExitCode
 	#endif
 	detachWrite("a detach that the job forbids is refused, and records access denied: {refused}\n")
 	detachAllowBreakaway(job)
-	let allowed = detachSelf()
+	let allowed = detachSelf(hold)
 	detachWrite("a detach that the job allows answers a process id: {allowed != detachNoHandle and allowed != detachRefusedAnswer}\n")
-	sleepMs(detachSettleMs)
 	return 0
 end 'main'

@@ -6,7 +6,8 @@
 // starts a leaf with no flags, which says on its output, through the middle, whether it has a console that has no window (a console
 // that CREATE_NO_WINDOW made has none, where one the system made for a child given none has one). A middle started with the hidden window, which has a console of its own, starts a leaf with no flags, which
 // says whether the middle is among the processes of its console. A middle that freed its console detaches a leaf, which writes the
-// same verdict as the first to a file named for the case and this program's id, read here once it holds a line.
+// same verdict as the first to a file named for the case and this program's id, read here once it holds a line; the leaf runs until
+// this program releases it, and this program waits for its exit, so no process of the case outlives it.
 // unsupported-targets: x64-linux, arm64-linux, arm64-macos
 //> a child of a program with no console has a console with no window to show: true
 //> a child of a program with a console shares it: true
@@ -165,13 +166,30 @@ end 'dropArguments'
 		return 0
 	end 'sharing'
 
-	// detaching frees the console of this middle program and detaches the leaf that writes whether its console is hidden to a file.
+	// detaching frees the console of this middle program, detaches the leaf that writes whether its console is hidden to a file and
+	// runs on while the file of its hold is there, and says the leaf's process id on its output.
 	function detaching(path String) returns ExitCode
 		if not freeConsole() then return consoleKept
-		let pid = spawnSelf(hiddenLeafMode, argument: "", output: spawnOutputFile, path: path, flags: spawnFlagDetach)
+		let pid = spawnSelf(hiddenLeafMode, argument: holdOf(path), output: spawnOutputFile, path: path, flags: spawnFlagDetach)
 		if pid == noHandle or pid == detachRefused then return leafUnstarted
+		say(itoa(pid, unsigned: true))
 		return 0
 	end 'detaching'
+
+	// holdOf is the file whose presence keeps the detached leaf that writes the verdict file at a path running.
+	function holdOf(path String) returns String
+		return "{path}.hold"
+	end 'holdOf'
+
+	// heldWhile keeps this leaf running while the file that a path names is there.
+	function heldWhile(path String)
+		while true 'held'
+			var failed = 0 as Count
+			_ = osReadText(path, errorAddress: __Raw.addressOf(failed))
+			if failed != 0 then return
+			sleepMs(watchMs)
+		end 'held'
+	end 'heldWhile'
 
 	// lineOf waits for the file that a path names to hold a line, as long as fileBoundMs, and gives its text, or empty where it has
 	// none.
@@ -189,19 +207,37 @@ end 'dropArguments'
 	end 'lineOf'
 
 	// detachedVerdict runs the middle program that detaches the leaf, holding its run until the leaf's file holds a line, and gives
-	// that line.
+	// that line. The leaf runs while its hold file is there, so the id the middle names is the leaf's when it is opened; the hold is
+	// then deleted and the leaf waited for until it has ended.
 	function detachedVerdict() returns String
 		var unset = 0 as Count
 		let path = "{osTemporaryPath(__Raw.addressOf(unset))}\\maxon-a-detached-child-s-console-{itoa(osProcessId(), unsigned: true)}.txt"
-		let handle = spawnSelf(detachingMode, argument: path, output: spawnOutputDiscard, path: "", flags: 0)
+		var failed = 0 as Count
+		osWriteTextMode(holdOf(path), content: "", executable: false, errorAddress: __Raw.addressOf(failed))
+		if failed != 0 then panic("the hold file of the detached leaf was not written")
+		let handle = spawnSelf(detachingMode, argument: path, output: spawnOutputCollect, path: "", flags: 0)
 		if handle == noHandle then panic("the middle program did not start")
 		let result = subprocessWaitCollect(handle, ms: middleDeadlineMs)
 		let code = subprocessResultStatusCode(result)
+		let out = subprocessResultStdout(result)
+		let leafPid = textOf(out)
+		free(collectionData(out))
+		free(out)
 		subprocessResultRelease(result)
-		var text = ""
-		if code == 0 then text = lineOf(path)
 		subprocessReleaseHandle(handle)
-		var failed = 0 as Count
+		var text = ""
+		var leaf = processOpenNotFound
+		if code == 0 'started'
+			leaf = osProcessOpen(parsePid(leafPid), start: 0, check: 0)
+			if leaf == processOpenNotFound or leaf == processOpenNotPermitted or leaf == processOpenFailed then panic("the held leaf {leafPid} did not open")
+			text = lineOf(path)
+		end 'started'
+		osDelete(holdOf(path), errorAddress: __Raw.addressOf(failed))
+		if failed != 0 then panic("the hold file of the detached leaf was not deleted")
+		if leaf != processOpenNotFound 'opened'
+			if osProcessWait(leaf, ms: 0) != processWaitEnded then panic("the wait for the leaf {leafPid} did not see it end")
+			osProcessClose(leaf)
+		end 'opened'
 		osDelete(path, errorAddress: __Raw.addressOf(failed))
 		return text
 	end 'detachedVerdict'
@@ -216,6 +252,7 @@ end 'dropArguments'
 	function modeRun(mode String, argument String) returns ExitCode
 		if streq(mode, right: hiddenLeafMode) 'hidden'
 			say("{hiddenConsole()}\n")
+			if __Raw.stringLength(argument) != 0 then heldWhile(argument)
 			return 0
 		end 'hidden'
 		if streq(mode, right: sharedLeafMode) 'shared'
