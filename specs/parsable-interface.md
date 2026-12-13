@@ -636,7 +636,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:3:18: 'int' has no static method named 'frobnicate' — a primitive type's statics are the free functions `stdlib/Builtins.maxon` declares, and it declares none of that name
+error E2073: <fragment>:3:18: 'int' has no static method named 'frobnicate' — a primitive type's statics come from `extension` declarations on it, and none of that name exists
 ```
 
 <!-- test: error.unknown-byte-static-is-refused-like-the-other-primitives -->
@@ -651,7 +651,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:3:19: 'byte' has no static method named 'frobnicate' — a primitive type's statics are the free functions `stdlib/Builtins.maxon` declares, and it declares none of that name
+error E2073: <fragment>:3:19: 'byte' has no static method named 'frobnicate' — a primitive type's statics come from `extension` declarations on it, and none of that name exists
 ```
 
 <!-- test: error.unknown-static-of-a-user-type-named-byte-is-an-ordinary-undefined-function -->

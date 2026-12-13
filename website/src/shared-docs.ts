@@ -6,7 +6,7 @@ import { docsLoader } from '@astrojs/starlight/loaders';
 import type { MdastPluginEntry, MdastVisitorContext } from 'satteri';
 import type { Definition, Link } from 'mdast';
 
-// Repository directories whose pages the site reads in place. None for now: `docs/internals/` describes the previous compiler.
+// Repository directories whose pages the site reads in place. None for now: `docs/internals/` stays in the repository only.
 export const SHARED_DOCS: readonly { dir: string; route: string }[] = [];
 
 type SharedDoc = (typeof SHARED_DOCS)[number];

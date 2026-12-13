@@ -125,7 +125,16 @@ build. Run `node website/scripts/sync-docs.mjs` and commit the regenerated pages
 - a file under a generated directory that no source produces;
 - in `RELEASE_NOTES.md`, a `## ` heading that is neither `## Unreleased` nor `## X.Y.Z — YYYY-MM-DD`,
   sections out of newest-first order, a `### ` heading other than Breaking changes, Added, Changed, Fixed
-  or Removed, and a breaking change that is not a `- ` bullet followed by an indented `Fix:` line.
+  or Removed, and a breaking change that is not a `- ` bullet followed by an indented `Fix:` line;
+- a backticked repository path in `docs/**/*.md` (outside fenced code blocks and the append-only historical
+  logs `docs/optimization-log.md` and `docs/emitted-code-roadmap.md`) or in `maxon-bin/diag/messages.tsv`
+  that is not a tracked path in the repository (`git ls-files`, case-sensitive; a directory counts if a
+  tracked file lies under it). A repository path is a single backticked token starting with a top-level
+  directory (`maxon-bin/`, `runtime/`, `stdlib/`, `docs/`, `tools/`, `specs/`, `tests/`, `website/`,
+  `vscode-extension/`) that has a dot-extension, a trailing `/`, or a nested path (`dir/sub/...`) — so
+  single-slash protocol names like MCP's `tools/list` and `tools/call` do not match — or a root/sibling
+  `UPPER.md` file. Tokens containing globs or placeholders (`*`, `?`, `<`, `>`, `[`, `]`, `{`, `}`, `…`,
+  `...`) and anything under the build-output directory `maxon-bin/.maxon` are skipped.
 
 **Links in a source are written for a reader of the repository**, and the sync turns each into the route
 of the page that holds its target:

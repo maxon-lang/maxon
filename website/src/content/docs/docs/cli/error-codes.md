@@ -472,7 +472,7 @@ The compiler reports it as:
 - `'{base}' is {noun}, so '{base}.{member}' names no value: a static member is read through a concrete type`
 - `'{typeName}' is a type parameter and '{member}' is an instance requirement of '{interfaceName}', so '{written}' names no static: call it on a value of type '{typeName}'`
 - `'{typeName}' has no static method named '{member}' — the compiler owns that type name, so a static of its own can only come from the module that declares it or from an 'extension' of it, and no declaration of that name exists`
-- `'{typeName}' has no static method named '{member}' — a primitive type's statics are the free functions 'stdlib/Builtins.maxon' declares, and it declares none of that name`
+- `'{typeName}' has no static method named '{member}' — a primitive type's statics come from 'extension' declarations on it, and none of that name exists`
 - `'Array' static method '{member}' — the compiler provides two: 'create()' and 'init(managed)'`
 - `'__ManagedMemory' static '{member}' — the statics are 'create(count, elementSize)' and 'fromCString(cstr)'; 'createCursor' is an INSTANCE method, so write it on a receiver`
 - `'__ManagedMemoryCursor' static method '{member}' — a cursor has no static surface at all, not even 'create()': one exists only because a '__ManagedMemory' handed it out, and 'createCursor()' is what mints one`

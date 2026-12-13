@@ -122,7 +122,7 @@ tools/scripts/release.sh --package --target=arm64-linux # cross-build another
 ```
 
 It builds, **runs the whole suite** (unless `--skip-tests`, which `release.yml` passes: see below), stages `maxon` + `stdlib/` + `runtime/` + `examples/` + `docs/` (the agent rules and every document they link, transitively) + both
-licences + a generated `INSTALL.md`, and archives the result into `dist/`.
+licences + a generated INSTALL.md, and archives the result into `dist/`.
 
 ⛔ **`stdlib/` AND `runtime/` BOTH SHIP, AS SIBLINGS OF THE BINARY.** The compiler resolves `stdlib/` by
 walking up from its own executable and reaches `runtime/` beside it, so an archive carrying one without
@@ -310,7 +310,7 @@ A bullet and its `Fix:` line may each wrap onto further lines indented two space
 exactly one `Fix:` line. A release's breaking changes may be grouped under `####` headings, each heading
 ending the bullet above it. The fix is concrete and short, and is checked against the documentation as it
 stands. The release notes may say how to fix what a release broke; commands, install steps and usage advice
-for the product as a whole stay on the website's installation page and in each archive's `INSTALL.md`.
+for the product as a whole stay on the website's installation page and in each archive's INSTALL.md.
 
 **The compiler reads these entries.** The generator `tools/gen/releases/` writes the releases, newest first,
 and every breaking change with its fix into `maxon-bin/driver/releases_gen.maxon`, from which `build` and

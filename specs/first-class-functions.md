@@ -3077,7 +3077,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:3:14: 'int' has no static method named 'max' — a primitive type's statics are the free functions `stdlib/Builtins.maxon` declares, and it declares none of that name
+error E2073: <fragment>:3:14: 'int' has no static method named 'max' — a primitive type's statics come from `extension` declarations on it, and none of that name exists
 ```
 
 <!-- test: error.an-unknown-static-of-bool-is-refused-for-what-it-lacks -->
@@ -3088,7 +3088,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:3:15: 'bool' has no static method named 'x' — a primitive type's statics are the free functions `stdlib/Builtins.maxon` declares, and it declares none of that name
+error E2073: <fragment>:3:15: 'bool' has no static method named 'x' — a primitive type's statics come from `extension` declarations on it, and none of that name exists
 ```
 
 <!-- test: error.an-unknown-static-of-byte-is-refused-for-what-it-lacks -->
@@ -3100,7 +3100,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:3:15: 'byte' has no static method named 'max' — a primitive type's statics are the free functions `stdlib/Builtins.maxon` declares, and it declares none of that name
+error E2073: <fragment>:3:15: 'byte' has no static method named 'max' — a primitive type's statics come from `extension` declarations on it, and none of that name exists
 ```
 
 <!-- test: error.a-member-of-a-directory-it-does-not-declare-is-refused -->
@@ -3296,7 +3296,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:2:13: 'int' has no static method named 'nope' — a primitive type's statics are the free functions `stdlib/Builtins.maxon` declares, and it declares none of that name
+error E2073: <fragment>:2:13: 'int' has no static method named 'nope' — a primitive type's statics come from `extension` declarations on it, and none of that name exists
 ```
 
 <!-- test: error.an-unknown-static-of-byte-at-module-scope-is-refused-for-what-it-lacks -->
@@ -3309,7 +3309,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E2073: <fragment>:2:14: 'byte' has no static method named 'nope' — a primitive type's statics are the free functions `stdlib/Builtins.maxon` declares, and it declares none of that name
+error E2073: <fragment>:2:14: 'byte' has no static method named 'nope' — a primitive type's statics come from `extension` declarations on it, and none of that name exists
 ```
 
 <!-- test: error.a-requirement-through-a-type-parameter-outranks-a-top-level-type-of-that-name -->

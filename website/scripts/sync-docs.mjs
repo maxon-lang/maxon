@@ -13,10 +13,11 @@
 // otherwise publish something wrong without a sound — prose silently dropped, a dead anchor, or a stale
 // hand-written page.
 
-import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 
 const websiteDir = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = join(websiteDir, '..');
@@ -129,6 +130,12 @@ const ERROR_CODES_PAGE = 'cli/error-codes.md';
 const ERROR_CODE_REGISTRY = 'maxon-bin/diag/codes.tsv';
 const ERROR_CODE_REGISTRY_LINK = '../' + ERROR_CODE_REGISTRY;
 const ERROR_MESSAGES_SOURCE = 'maxon-bin/diag/messages.tsv';
+// Top-level repository directories whose backticked paths in `docs/**/*.md` and `messages.tsv` must exist in the tree.
+const REPO_PATH_PREFIXES = ['maxon-bin/', 'runtime/', 'stdlib/', 'docs/', 'tools/', 'specs/', 'tests/', 'website/', 'vscode-extension/'];
+// Build-output directory under a tracked tree: skipped by prefix rule so clean checkouts and built trees agree.
+const BUILD_OUTPUT_PREFIX = 'maxon-bin/.maxon';
+// Append-only historical measurement logs whose rows record paths as they existed on the date each row was taken.
+const HISTORICAL_DOCS = new Set(['docs/optimization-log.md', 'docs/emitted-code-roadmap.md']);
 // The stage bands are the ones the header of codes.tsv names ("the stage digit is 1 lexer, 2 parser, ...").
 const STAGE_BANDS_SOURCE = ERROR_CODE_REGISTRY;
 
@@ -859,6 +866,113 @@ function addServedRoutes(site) {
   }
 }
 
+// Tracked file and directory sets under `root`: `git ls-files` when `.git` is present (case-sensitive and
+// independent of untracked build outputs), or a recursive walk when running on an extracted archive or test fixture.
+export function trackedRepoPaths(root) {
+  const files = new Set();
+  if (existsSync(join(root, '.git'))) {
+    const raw = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf-8', maxBuffer: 64 * 1024 * 1024 });
+    for (const entry of raw.split('\0')) {
+      if (entry) files.add(entry.replace(/\\/g, '/'));
+    }
+  } else {
+    const walk = (dir) => {
+      for (const entry of readdirSync(join(root, dir), { withFileTypes: true })) {
+        if (entry.name === '.git' || entry.name === 'node_modules') continue;
+        const next = dir ? `${dir}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) walk(next);
+        else files.add(next);
+      }
+    };
+    walk('');
+  }
+
+  const dirs = new Set();
+  for (const file of files) {
+    let dir = dirname(file);
+    while (dir !== '.' && dir !== '' && !dirs.has(dir)) {
+      dirs.add(dir);
+      dir = dirname(dir);
+    }
+  }
+  return { files, dirs };
+}
+
+// Extract the candidate repository path from a backticked code span, or null when the span is not a
+// single repository path (multi-word code, glob, placeholder, build output, or non-path identifier).
+export function citedRepoPathOf(rawSpan) {
+  let token = rawSpan.trim();
+  if (!token || /\s/.test(token)) return null;
+  // Strip a trailing #anchor or :line / :line-line suffix.
+  token = token.replace(/#[^#]*$/, '').replace(/:\d+(?:-\d+)?$/, '');
+  if (!token) return null;
+  // Skip globs and placeholders.
+  if (/[*?<>[\]{}…]|\.\.\./.test(token)) return null;
+  // Normalize Windows separators and strip leading ./
+  token = token.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (REPO_PATH_PREFIXES.some((prefix) => token.startsWith(prefix))) {
+    const hasTrailingSlash = token.endsWith('/');
+    const clean = token.replace(/\/+$/, '');
+    if (clean === BUILD_OUTPUT_PREFIX || clean.startsWith(`${BUILD_OUTPUT_PREFIX}/`)) return null;
+    // A single-slash `dir/word` with no trailing slash and no dot-extension is ambiguous with protocol
+    // method names such as MCP's `tools/list` and `tools/call`; require a dot-extension, a trailing `/`,
+    // or a nested path (`dir/sub/...`).
+    const parts = clean.split('/');
+    const last = parts[parts.length - 1];
+    if (!hasTrailingSlash && parts.length === 2 && !last.includes('.')) return null;
+    return clean;
+  }
+  // Root-level or sibling markdown documents (e.g. `README.md`, `RELEASE_NOTES.md`, `COMPILER.md`).
+  if (/^[A-Z][A-Z0-9_-]*\.md$/.test(token)) return token;
+  return null;
+}
+
+// Check every backticked repository path in `docs/**/*.md` (outside fenced code blocks and historical logs)
+// and in `maxon-bin/diag/messages.tsv` under `root`, returning a list of problem messages.
+export function checkCitedRepoPathsIn(root) {
+  const { files, dirs } = trackedRepoPaths(root);
+  const found = [];
+
+  const checkFile = (relPath, isMarkdown) => {
+    const full = join(root, relPath);
+    if (!existsSync(full)) return;
+    const lines = readText(full).split('\n');
+    const fenced = isMarkdown ? scanMarkdown(lines).fenced : null;
+    const relDir = dirname(relPath);
+
+    lines.forEach((line, index) => {
+      if (fenced && fenced[index]) return;
+      if (!isMarkdown && (line.trim() === '' || line.startsWith('#'))) return;
+      for (const [start, end] of codeSpanRanges(line)) {
+        let open = start;
+        while (open < end && line[open] === '`') open += 1;
+        const inner = line.slice(open, end - (open - start));
+        const candidate = citedRepoPathOf(inner);
+        if (!candidate) continue;
+        const exists =
+          files.has(candidate) ||
+          dirs.has(candidate) ||
+          (!candidate.includes('/') && files.has(`${relDir}/${candidate}`));
+        if (!exists) {
+          found.push(`${relPath}:${index + 1}: cited repository path \`${candidate}\` does not exist`);
+        }
+      }
+    });
+  };
+
+  for (const relPath of [...files].sort()) {
+    if (relPath.startsWith(`${SOURCES_DIR}/`) && relPath.endsWith('.md') && !HISTORICAL_DOCS.has(relPath)) {
+      checkFile(relPath, true);
+    }
+  }
+  checkFile(ERROR_MESSAGES_SOURCE, false);
+  return found;
+}
+
+function checkCitedRepoPaths() {
+  for (const problem of checkCitedRepoPathsIn(repoRoot)) fail(problem);
+}
+
 async function main() {
   const check = process.argv.includes('--check');
   const renderers = await loadRenderers();
@@ -917,6 +1031,8 @@ async function main() {
     resolveLinks(page.body, { route: page.route, model: undefined }, (index) => `${contentFromRepo}/${page.contentRel}:${page.firstLine + index}`, site);
   }
 
+  checkCitedRepoPaths();
+
   const writes = [];
   for (const output of outputs) {
     const page = frontMatterOf(`${DOCS_DIR}/${output.page}`);
@@ -960,4 +1076,6 @@ async function main() {
   console.log(`\nsync-docs: ${drifted === 0 ? 'everything matches' : drifted + ' output(s) rewritten'}; ${site.linksResolved} link(s) resolve`);
 }
 
-await main();
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}
