@@ -256,6 +256,10 @@ release's version as its heading when the release is cut.
   `spawnFailed`; a `match` over `RunProcessError` that lists every case, with no `default`, no longer compiles (E2026).
   Fix: match `treeNotEnded(cause, ...)` and read `deadline(elapsedMs)` from the cause; build one with
   `TreeEndCause.deadline(ms)`; add a `treeNotEnded` arm to a `match` over `RunProcessError`.
+- `DirectoryDeleteError` has a fourth case, `busy`: `Directory.delete` of a directory that another process holds (on Windows,
+  its working directory or an open handle that does not share deletion; on Linux and macOS, `EBUSY`) throws it where it threw
+  `deleteFailed`. A `match` over `DirectoryDeleteError` that lists every case, with no `default`, no longer compiles (E2026).
+  Fix: add a `busy` arm, which may wait and ask again, as `Directory.removeTree(path, waitForBusy:)` does.
 
 ### Fixed
 
