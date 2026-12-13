@@ -1,0 +1,66 @@
+// SharedNames is how many bindings, and how many diamonds of blocks, a case of the harvest gives one value.
+typealias SharedNames = int(0 to 1000)
+
+let sharedNames = 64 as SharedNames
+
+// sharedValueFunction is a function whose bindings all name the value of its parameter, which is live through a chain of
+// diamonds of blocks up to its return, as where value numbering merges the values of several bindings into one.
+function sharedValueFunction(decl ast.FuncID, bindings SharedNames, diamonds SharedNames) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "shared", paramCount: 1)
+	b.f.keepsSpans = true
+	let span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: 0)
+	let v = b.reg()
+	b.emit(ir.newLoadParam(v, param: 0))
+	for i in 0 upto bindings as Count 'bindings'
+		let binding = b.f.debug.count()
+		b.f.debug.push(ir.DebugEntry.local("d{i}", ty: ast.noType, param: ir.noBinding, slot: ir.noBinding, byRef: false, body: ir.ownBody))
+		ir.holdIn(b.f, binding: binding, r: v)
+	end 'bindings'
+	for d in 0 upto diamonds as Count 'diamonds'
+		let bound = b.constant(d as ir.Word)
+		let low = b.cmp(ir.CmpOp.cmpLe, left: v, right: bound, unsigned: false)
+		let first = d * 2
+		b.finish(ir.withSpan(ir.newBranch(low, ifTrue: ir.block(first + 1), ifFalse: ir.block(first + 2)), span: span))
+		b.finish(ir.withSpan(ir.newJump(ir.block(first + 2)), span: span))
+	end 'diamonds'
+	b.finish(ir.withSpan(ir.newRet(v), span: span))
+	while b.f.spans.count() < b.f.instrs.count() 'spans'
+		b.f.spans.push(span)
+	end 'spans'
+	return b.f
+end 'sharedValueFunction'
+
+// The harvest describes a value once however many bindings name it: the records it makes are about one per block of the
+// value, not one per block for each binding, and each binding is placed where the value is.
+test 'the harvest describes a value that several bindings name once'
+	var p = ir.irProject()
+	let decl = addFunction(p, name: "shared", errTy: ast.noType)
+	let f = sharedValueFunction(decl, bindings: sharedNames, diamonds: sharedNames)
+	var ms = ast.lendProject(p)
+	var sel = Selector.new(true, target: p.target)
+	let refusals = selectFunction(sel, p: p, ms: ms, f: f, symbol: "shared", instance: false, closure: false, rule: HotLoops.refuse)
+	ast.giveBack(p, ms: ms)
+	if refusals.count() > 0 then panic("the function of the case is refused")
+	let names = sharedNames as Count
+	let blocks = names * 2 + 1
+	let bound = (names + blocks) * 2
+	let records = sel.harvest.outBinding.count()
+	if records > bound then panic("the harvest made {records} records of one value that {names} bindings name over {blocks} blocks, more than {bound}: it describes the value again for each binding")
+	// The records of one name are consecutive, in the order of the code.
+	var starts = project.CountList.create(0)
+	for r in 0 upto sel.u.debugLocals.count() 'records'
+		if r == 0 or sel.u.debugLocals.get(r).name != sel.u.debugLocals.get(r - 1).name then starts.push(r)
+	end 'records'
+	starts.push(sel.u.debugLocals.count())
+	if starts.count() != names + 1 then panic("{table.predecessor(starts.count())} names have records, not {names}")
+	let held = table.itemAt(starts, at: 1)
+	for n in 1 upto names 'names'
+		let from = table.itemAt(starts, at: n)
+		if table.itemAt(starts, at: n + 1) - from != held then panic("name {n} has {table.itemAt(starts, at: n + 1) - from} records, and the first {held}")
+		for k in 0 upto held 'each'
+			let mine = sel.u.debugLocals.get(from + k)
+			let firsts = sel.u.debugLocals.get(k)
+			if mine.kind != firsts.kind or mine.value != firsts.value or mine.start != firsts.start or mine.stop != firsts.stop then panic("record {k} of {mine.name} is not where {firsts.name}'s is")
+		end 'each'
+	end 'names'
+end 'the harvest describes a value that several bindings name once'
