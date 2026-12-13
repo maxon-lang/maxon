@@ -65,12 +65,6 @@ let fairnessTicks = 61 as Count
 // stealWork does.
 let stealTries = 4 as Count
 
-// A thread that waits for a word another holds pauses for lockPauses pause instructions between tries for lockSpinRounds
-// rounds, then yields its processor between them (spinBackoff): a lock is held for a few loads and stores.
-let lockSpinRounds = 4 as Count
-
-let lockPauses = 64 as Count
-
 // randomStep is the increment of each thread's Weyl sequence, which picks the processor a steal tries first: 2^64 over the
 // golden ratio, odd, so the sequence goes through every word before it repeats.
 let randomStep = 0x9E3779B97F4A7C15 as Count
@@ -250,20 +244,17 @@ function exitCodeAfter(scheduler Count, code Count) returns Count
 end 'exitCodeAfter'
 
 // regainProc gives the main thread a processor again after a drain, which may have ended with it stopped and holding none,
-// since the entry goes on to count the boxes left: every processor is idle, and none takes work again, which only this takes
-// a processor for after the decision (idleProcPop).
+// since the entry goes on to count the boxes left. It is Go's exitsyscall0 without its stopm: the drain's end is decided only
+// while every processor is idle (drainDue), and none is taken after it but here (idleProcGet), so an idle one is always there
+// and nothing would hand one to a thread that parked for it.
 function regainProc(context Count)
+	if __Raw.loadWord(context, offset: contextProcOffset) != noProc then return
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	while __Raw.loadWord(context, offset: contextProcOffset) == noProc 'regain'
-		spinLock(scheduler, offset: schedLockOffset)
-		let proc = idleProcPop(scheduler)
-		spinUnlock(scheduler, offset: schedLockOffset)
-		if proc != noProc 'got'
-			acquireProc(context, proc: proc)
-		end 'got' else 'wait'
-			yieldThread()
-		end 'wait'
-	end 'regain'
+	lock(scheduler, offset: schedLockOffset)
+	let proc = idleProcPop(scheduler)
+	unlock(scheduler, offset: schedLockOffset)
+	if proc == noProc then panic("the drain's end was decided while a processor was held")
+	acquireProc(context, proc: proc)
 end 'regainProc'
 
 // workerMain is what a thread the runtime makes runs, with its context, which rt.threadStart has stored in the
@@ -324,27 +315,21 @@ function pinnedGreen(context Count) returns Count
 end 'pinnedGreen'
 
 // stopPinned is Go's stoplockedm: a thread whose pinned green thread has parked, yielded or lost the thread's processor
-// runs no other green thread, so it hands its processor to another thread and waits until the thread that takes the
-// green thread from a queue hands it one to run it with (startPinned). The handed processor is the wake's signal, read
-// after the flag is set, so a hand-off that comes before the wait is not lost. The thread counts as waiting for its pinned
-// green thread (incidleLocked) once its processor is handed off, so that the scheduler never finds every thread idle while that
-// processor is in transit.
+// runs no other green thread, so it hands its processor to another thread and parks (waitStopped) until the thread that takes
+// the green thread from a queue hands it one to run it with and wakes it (startPinned), whose wake the park note keeps when it
+// comes first. The thread counts as waiting for its pinned green thread (incidleLocked) once its processor is handed off, so
+// that the scheduler never finds every thread idle while that processor is in transit.
 function stopPinned(context Count)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	__Raw.storeRelease(context, offset: contextStoppedOffset, value: set)
 	if __Raw.loadWord(context, offset: contextProcOffset) != noProc 'held'
 		handOffProc(scheduler, proc: releaseProc(context))
 	end 'held'
 	incidleLocked(scheduler)
-	while true 'wait'
-		_ = __Raw.atomicExchange(context, offset: contextStoppedOffset, value: set)
-		let proc = __Raw.atomicExchange(context, offset: contextNextProcOffset, value: noProc)
-		if proc != noProc 'handed'
-			__Raw.storeWord(context, offset: contextStoppedOffset, value: unset)
-			acquireProc(context, proc: proc)
-			return
-		end 'handed'
-		waitStopped(context)
-	end 'wait'
+	waitStopped(context)
+	let proc = __Raw.atomicExchange(context, offset: contextNextProcOffset, value: noProc)
+	if proc == noProc then panic("a pinned thread was woken with no processor")
+	acquireProc(context, proc: proc)
 end 'stopPinned'
 
 // startPinned is Go's startlockedm: a green thread taken from a queue that is pinned to another thread runs there, on
@@ -377,9 +362,9 @@ function findRunnable(context Count) returns Count
 			return noGreen
 		end 'mainEnded'
 		if __Raw.wrappingAdd(__Raw.loadWord(proc, offset: procSchedTickOffset), right: 1) mod fairnessTicks == 0 and globalQueued(scheduler) 'fair'
-			spinLock(scheduler, offset: schedLockOffset)
+			lock(scheduler, offset: schedLockOffset)
 			let fair = globalGet(scheduler, proc: proc, most: 1)
-			spinUnlock(scheduler, offset: schedLockOffset)
+			unlock(scheduler, offset: schedLockOffset)
 			if fair != noGreen then return fair
 		end 'fair'
 		runTimers(context, proc: proc)
@@ -390,9 +375,9 @@ function findRunnable(context Count) returns Count
 		let own = runqGet(proc)
 		if own != noGreen then return own
 		if globalQueued(scheduler) 'global'
-			spinLock(scheduler, offset: schedLockOffset)
+			lock(scheduler, offset: schedLockOffset)
 			let global = globalGet(scheduler, proc: proc, most: 0)
-			spinUnlock(scheduler, offset: schedLockOffset)
+			unlock(scheduler, offset: schedLockOffset)
 			if global != noGreen then return global
 		end 'global'
 		if __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0 and __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) != 0 'take'
@@ -405,10 +390,10 @@ function findRunnable(context Count) returns Count
 		end 'steal'
 		sweepForQuiet(scheduler)
 		lostWakeHold(scheduler, mark: 0, waitFor: testNoProcSeen)
-		spinLock(scheduler, offset: schedLockOffset)
+		lock(scheduler, offset: schedLockOffset)
 		if globalQueued(scheduler) 'late'
 			let late = globalGet(scheduler, proc: proc, most: 0)
-			spinUnlock(scheduler, offset: schedLockOffset)
+			unlock(scheduler, offset: schedLockOffset)
 			return late
 		end 'late'
 		if idleProc(context, scheduler: scheduler) and takeProcForQueued(context, scheduler: scheduler) then continue 'top'
@@ -429,9 +414,9 @@ function startedAfterMain(scheduler Count, proc Count) returns Count
 	while true 'take'
 		var entry = runqGet(proc)
 		if entry == noGreen and globalQueued(scheduler) 'global'
-			spinLock(scheduler, offset: schedLockOffset)
+			lock(scheduler, offset: schedLockOffset)
 			entry = globalGet(scheduler, proc: proc, most: 1)
-			spinUnlock(scheduler, offset: schedLockOffset)
+			unlock(scheduler, offset: schedLockOffset)
 		end 'global'
 		if entry == noGreen then return noGreen
 		if isBehaviourEntry(entry) 'behaviour'
@@ -448,7 +433,7 @@ end 'startedAfterMain'
 // starts, and no timer or event is waited for. It says whether the thread was handed a processor again, and false on the main
 // thread once every processor is idle (drainEnded).
 function idleAfterMain(context Count, scheduler Count) returns bool
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	_ = idleProc(context, scheduler: scheduler)
 	return stopThread(context)
 end 'idleAfterMain'
@@ -482,17 +467,93 @@ let testSpinnerIdled = 64 as Count
 // spinning thread waits for it before it stops spinning.
 let testRequeueDone = 128 as Count
 
-// lostWakeHold marks a point of the lost-wake hold reached (mark, or 0 for none) and waits until the point waitFor names is
+// lostWakeHold marks a point of the lost-wake hold reached (mark, or 0 for none) and sleeps until the point waitFor names is
 // reached, where a test holds it; one load of the word otherwise.
 function lostWakeHold(scheduler Count, mark Count, waitFor Count)
 	let holds = __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset)
 	if (holds and testHoldLostWake) == 0 then return
-	if (holds and mark) != mark then _ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: mark)
-	var round = 0 as Count
-	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and waitFor) != waitFor 'held'
-		round = spinBackoff(round)
-	end 'held'
+	if (holds and mark) != mark then testHoldsChange(scheduler, clear: 0, add: mark)
+	holdUntil(scheduler, bits: waitFor, value: waitFor)
 end 'lostWakeHold'
+
+// The park hold: a bit of schedTestHoldsOffset that a test of the runtime sets (testHoldPark) to hold a thread that has joined the
+// idle ones before its park (stopThread), so that the waker that takes it off the list wakes its park note before it sleeps on it.
+let testHoldPark = 8388608 as Count
+
+// testParkHeld is set by the thread held before its park (parkHold), and cleared by the test to let it park.
+let testParkHeld = 16777216 as Count
+
+// parkHold marks testParkHeld and sleeps until the test clears it, where a test holds the park (testHoldPark); one load of the word
+// otherwise.
+function parkHold(scheduler Count)
+	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testHoldPark) == 0 then return
+	testHoldsChange(scheduler, clear: 0, add: testParkHeld)
+	holdUntil(scheduler, bits: testParkHeld, value: 0)
+end 'parkHold'
+
+// holdUntil sleeps until the bits of schedTestHoldsOffset that bits names hold value (holdSleep).
+function holdUntil(scheduler Count, bits Count, value Count)
+	while true 'held'
+		lock(scheduler, offset: schedHoldLockOffset)
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and bits) == value 'reached'
+			unlock(scheduler, offset: schedHoldLockOffset)
+			return
+		end 'reached'
+		holdSleep(scheduler)
+	end 'held'
+end 'holdUntil'
+
+// everyHold clears every bit of schedTestHoldsOffset, as a test's store of the word does (testHoldsChange).
+let everyHold = 0xFFFFFFFFFFFFFFFF as Count
+
+// testHoldsChange is the one door of schedTestHoldsOffset, which only a test of the runtime and the holds it sets change: it clears
+// the bits of clear and sets those of add, then wakes every thread that sleeps on a hold to look at the word again (holdWake).
+function testHoldsChange(scheduler Count, clear Count, add Count)
+	var v = __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset)
+	while true 'change'
+		let seen = __Raw.compareExchange(scheduler, offset: schedTestHoldsOffset, expected: v, desired: __Raw.wrappingSub(v, right: v and clear) or add)
+		if seen == v then break 'change'
+		v = seen
+	end 'change'
+	holdWake(scheduler)
+end 'testHoldsChange'
+
+// holdSleep is Go's lock_sema.go notesleep for a thread held by a test, which has found its hold's predicate false under
+// schedHoldLockOffset: it pushes itself on the hold's sleepers, lets the lock go and sleeps until a change of the holds, or of
+// the state word a held waiter waits on (eventDeliveredHeld), wakes it, after which its caller looks again. The predicate is
+// read under the lock, which every wake takes after its change, so no wake falls between the read and the sleep, and a sleeper
+// leaves the list only by the wake that pops it, so its block's wait link is never reused while it is listed.
+function holdSleep(scheduler Count)
+	let context = __Raw.threadContext()
+	let block = semaBlock(context)
+	__Raw.storeWord(block, offset: threadBlockWaitNextOffset, value: __Raw.loadWord(scheduler, offset: schedHoldSleepersOffset))
+	__Raw.storeWord(scheduler, offset: schedHoldSleepersOffset, value: context)
+	unlock(scheduler, offset: schedHoldLockOffset)
+	semasleep(block)
+	__Raw.storeWord(block, offset: threadBlockWaitNextOffset, value: noThread)
+end 'holdSleep'
+
+// holdWake is Go's lock_sema.go notewakeup for every thread that sleeps on a test's hold (holdSleep), each sleeper's link read
+// before its wake.
+function holdWake(scheduler Count)
+	lock(scheduler, offset: schedHoldLockOffset)
+	var sleeper = __Raw.loadWord(scheduler, offset: schedHoldSleepersOffset)
+	__Raw.storeWord(scheduler, offset: schedHoldSleepersOffset, value: noThread)
+	unlock(scheduler, offset: schedHoldLockOffset)
+	while sleeper != noThread 'wake'
+		let block = threadBlockSwitch(sleeper)
+		sleeper = __Raw.loadWord(block, offset: threadBlockWaitNextOffset)
+		semawakeup(block)
+	end 'wake'
+end 'holdWake'
+
+// eventDeliveredHeld wakes the threads held on a test's hold after an event is delivered to a state word, where a test holds a
+// waiter that published itself there until it is (heldUntilDelivered): one load of the word otherwise.
+function eventDeliveredHeld()
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	if scheduler == noScheduler then return
+	if __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) != 0 then holdWake(scheduler)
+end 'eventDeliveredHeld'
 
 // testHoldEventWait is the bit of schedTestHoldsOffset that a test of the runtime sets to hold the thread that has claimed the event
 // queue before its take (endHold), so that what the test signals meanwhile is readied by that one take.
@@ -531,14 +592,14 @@ end 'stopSpinning'
 // which must come after stopSpinning's atomic step: a readier whose put follows the read then sees this thread's spinning
 // ended, and wakes a thread itself unless another spins, which checks in its turn.
 function takeProcForQueued(context Count, scheduler Count) returns bool
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	var proc = noProc
 	if globalQueued(scheduler) then proc = idleProcGet(scheduler)
-	spinUnlock(scheduler, offset: schedLockOffset)
+	unlock(scheduler, offset: schedLockOffset)
 	if proc == noProc and ringsQueued(scheduler) 'rings'
-		spinLock(scheduler, offset: schedLockOffset)
+		lock(scheduler, offset: schedLockOffset)
 		proc = idleProcGet(scheduler)
-		spinUnlock(scheduler, offset: schedLockOffset)
+		unlock(scheduler, offset: schedLockOffset)
 	end 'rings'
 	if proc == noProc then return false
 	acquireProc(context, proc: proc)
@@ -623,7 +684,7 @@ function waitInEventQueue(context Count, scheduler Count) returns bool
 	// The claim is given back inside the hold that puts what the take readied where a thread runs it, so that the decision of the
 	// drain's end (endDrain), which does not decide while the claim is held, never sees a thread that holds events and has not
 	// queued them as gone.
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	let proc = idleProcGet(scheduler)
 	if proc == noProc 'none'
 		__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: took)
@@ -631,7 +692,7 @@ function waitInEventQueue(context Count, scheduler Count) returns bool
 		return false
 	end 'none'
 	__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: took)
-	spinUnlock(scheduler, offset: schedLockOffset)
+	unlock(scheduler, offset: schedLockOffset)
 	acquireProc(context, proc: proc)
 	let first = eventsReadied(scheduler, proc: proc, list: list)
 	if first != noGreen then runqPut(proc, g: first, next: false)
@@ -666,7 +727,7 @@ end 'eventsReadied'
 function injectGreenList(scheduler Count, proc Count, list Count)
 	if proc == noProc 'unowned'
 		let queued = globalPutList(scheduler, list: list)
-		spinUnlock(scheduler, offset: schedLockOffset)
+		unlock(scheduler, offset: schedLockOffset)
 		startIdle(scheduler, most: queued)
 		return
 	end 'unowned'
@@ -681,9 +742,9 @@ function injectGreenList(scheduler Count, proc Count, list Count)
 	end 'share'
 	if shared > 0 'global'
 		setEntryLink(last, next: noGreen)
-		spinLock(scheduler, offset: schedLockOffset)
+		lock(scheduler, offset: schedLockOffset)
 		globalPutBatch(scheduler, first: list, last: last, count: shared)
-		spinUnlock(scheduler, offset: schedLockOffset)
+		unlock(scheduler, offset: schedLockOffset)
 		startIdle(scheduler, most: shared)
 	end 'global'
 	// Each link is read before its green thread is queued: once on the ring a thief may run it, and its link is reused.
@@ -714,9 +775,9 @@ end 'startIdle'
 // that readies the quiesce waiter, the thread leaves the list again and runs it.
 function stopThread(context Count) returns bool
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	if drainEnded(context, scheduler: scheduler) 'ended'
-		spinUnlock(scheduler, offset: schedLockOffset)
+		unlock(scheduler, offset: schedLockOffset)
 		return false
 	end 'ended'
 	putIdleThread(scheduler, context: context)
@@ -725,11 +786,12 @@ function stopThread(context Count) returns bool
 		_ = takeIdleThread(scheduler, context: context)
 		__Raw.storeWord(context, offset: contextStoppedOffset, value: unset)
 		let proc = idleProcGet(scheduler)
-		spinUnlock(scheduler, offset: schedLockOffset)
+		unlock(scheduler, offset: schedLockOffset)
 		acquireProc(context, proc: proc)
 		return true
 	end 'answered'
-	spinUnlock(scheduler, offset: schedLockOffset)
+	unlock(scheduler, offset: schedLockOffset)
+	parkHold(scheduler)
 	releaseKept(__Raw.loadWord(context, offset: contextHeapOffset))
 	waitStopped(context)
 	let proc = __Raw.atomicExchange(context, offset: contextNextProcOffset, value: noProc)
@@ -794,7 +856,7 @@ end 'liveCount'
 function endDrain(scheduler Count)
 	let main = __Raw.loadWord(scheduler, offset: schedMainThreadOffset)
 	let list = takeEventsAtOnce(__Raw.threadContext(), scheduler: scheduler)
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	let claim = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset)
 	let held = claim == 0 or claim == takeInHand
 	let runnable = list != noGreen or globalQueued(scheduler)
@@ -804,7 +866,7 @@ function endDrain(scheduler Count)
 		if __Raw.loadWord(main, offset: contextStoppedOffset) == set and takeIdleThread(scheduler, context: main) 'stopped'
 			woken = true
 		end 'stopped'
-		spinUnlock(scheduler, offset: schedLockOffset)
+		unlock(scheduler, offset: schedLockOffset)
 		if woken then wakeThread(main)
 		// A thread that claimed the event queue after the claim was read above waits there for good unless it is broken, and may be
 		// the main thread: the decision is stored with an exchange so that either that thread sees it (waitInEventQueue looks as it
@@ -825,7 +887,17 @@ function putIdleThread(scheduler Count, context Count)
 	__Raw.storeWord(context, offset: contextStoppedOffset, value: set)
 	listPush(scheduler, head: schedIdleThreadsOffset, item: context, link: contextIdleNextOffset)
 	_ = addWord(scheduler, offset: schedIdleThreadCountOffset, change: 1)
+	stopWaitParked(scheduler)
 end 'putIdleThread'
+
+// stopWaitParked is stopTheWorldWithSema's count of a thread that parks (Go's sched.stopwait), under the lock: the park that
+// leaves quiesceForCount waiting for none wakes it (Go's sched.stopnote).
+function stopWaitParked(scheduler Count)
+	let wait = __Raw.loadWord(scheduler, offset: schedStopWaitOffset)
+	if wait == 0 then return
+	__Raw.storeWord(scheduler, offset: schedStopWaitOffset, value: __Raw.wrappingSub(wait, right: 1))
+	if wait == 1 then notewakeup(scheduler, offset: schedStopNoteOffset)
+end 'stopWaitParked'
 
 // getIdleThread is Go's mget, under the lock: the thread that joined the idle ones last, or noThread. The waker that takes it
 // off hands it a processor and wakes it.
@@ -857,18 +929,18 @@ end 'startThreadFor'
 // takeThreadFor is startThreadFor's work: the thread and the processor taken under the scheduler's lock, and the thread
 // woken or made. It says whether there was a processor to start one for.
 function takeThreadFor(scheduler Count, proc Count, spinning bool) returns bool
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	var p = proc
 	if p == noProc 'any'
 		p = idleProcGet(scheduler)
 		if p == noProc 'none'
-			spinUnlock(scheduler, offset: schedLockOffset)
+			unlock(scheduler, offset: schedLockOffset)
 			if spinning then _ = __Raw.atomicAdd(scheduler, offset: schedSpinningOffset, value: stepDown)
 			return false
 		end 'none'
 	end 'any'
 	let thread = getIdleThread(scheduler)
-	spinUnlock(scheduler, offset: schedLockOffset)
+	unlock(scheduler, offset: schedLockOffset)
 	if thread == noThread 'new'
 		newThread(scheduler, proc: p, spinning: spinning)
 		return true
@@ -907,14 +979,14 @@ function handOffProc(scheduler Count, proc Count)
 	if __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) == 0 and __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) == 0 'nobody'
 		if startSpinning(scheduler, proc: proc) then return
 	end 'nobody'
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	if globalQueued(scheduler) 'late'
-		spinUnlock(scheduler, offset: schedLockOffset)
+		unlock(scheduler, offset: schedLockOffset)
 		startThreadFor(scheduler, proc: proc, spinning: false)
 		return
 	end 'late'
 	if onlyBusyProc(scheduler) and eventsPending(scheduler) and __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) != 0 'eventQueue'
-		spinUnlock(scheduler, offset: schedLockOffset)
+		unlock(scheduler, offset: schedLockOffset)
 		startThreadFor(scheduler, proc: proc, spinning: false)
 		return
 	end 'eventQueue'
@@ -951,7 +1023,7 @@ end 'idleProcPut'
 // under the lock (drainDue), and endDrain, which takes the lock itself, decides only after it is let go.
 function unlockForDrain(scheduler Count)
 	let due = drainDue(scheduler)
-	spinUnlock(scheduler, offset: schedLockOffset)
+	unlock(scheduler, offset: schedLockOffset)
 	if due then endDrain(scheduler)
 end 'unlockForDrain'
 
@@ -1065,9 +1137,9 @@ function runqPutSlow(proc Count, g Count, head Count, tail Count) returns bool
 	setEntryLink(last, next: g)
 	setEntryLink(g, next: noGreen)
 	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	globalPutBatch(scheduler, first: first, last: g, count: __Raw.wrappingAdd(half, right: 1))
-	spinUnlock(scheduler, offset: schedLockOffset)
+	unlock(scheduler, offset: schedLockOffset)
 	return true
 end 'runqPutSlow'
 
@@ -1151,10 +1223,10 @@ end 'runqGrab'
 // runNextBackoff is Go's pause before a thief takes the runnext of a processor that is running: the green thread there
 // has just readied it and is likely about to block, so its own processor runs it next with its data hot, rather than the
 // two trading it between cores. A message between two green threads costs well under a microsecond, so Go waits
-// runNextBackoffMicros, and yields the thread on Windows, whose timers are too coarse for that.
+// runNextBackoffMicros, and yields the thread (Go's osyield) on Windows, whose timers are too coarse for that.
 function runNextBackoff()
 	#if os(Windows)
-		yieldThread()
+		osyield()
 	#else
 		sleepMicros(__Raw.threadContext(), micros: runNextBackoffMicros)
 	#endif
@@ -1243,73 +1315,220 @@ function runqPutUnspilled(proc Count, g Count)
 	__Raw.storeRelease(proc, offset: procRunqTailOffset, value: __Raw.wrappingAdd(tail, right: 1))
 end 'runqPutUnspilled'
 
-// The runtime's locks, the scheduler's, the page heap's and every other: a word taken by a compare-exchange from 0 to 1 and
-// given back by a store, held for a few loads and stores, or a system call, and never across a wait. Runtime code is never
-// stopped by the monitor, so a holder is only ever descheduled by the system. spinLock is the first try and a call that
-// ends it, so that its callers copy it (a thin body) and a lock taken at once costs no call.
-function spinLock(record Count, offset Count)
-	if lockTaken(record, offset: offset) then return
-	spinLockWait(record, offset: offset)
-end 'spinLock'
+// The runtime's locks, the scheduler's, the page heap's and every other, are Go's runtime mutex of lock_spinbit.go: a word
+// whose low byte holds mutexLocked and mutexSleeping, whose next bits mutexSpinning and mutexStackLocked, and whose bits above
+// mutexMMask the newest sleeper's context, whose block's wait link names the next. A lock is held for a few loads and stores, or
+// a system call, never across a wait of a green thread. lock and unlock are the first try and a call that ends it, so that
+// their callers copy them (a thin body) and a lock taken at once costs no call.
+let mutexSleeping = 0x2 as Count
 
-function lockTaken(record Count, offset Count) returns bool
-	return __Raw.compareExchange(record, offset: offset, expected: unset, desired: set) == unset
-end 'lockTaken'
+let mutexSpinning = 0x100 as Count
 
-// spinLockWait takes a lock that another holds.
-function spinLockWait(record Count, offset Count)
-	var round = 0 as Count
-	while true 'take'
-		round = spinBackoff(round)
-		if lockTaken(record, offset: offset) then return
-	end 'take'
-end 'spinLockWait'
+let mutexStackLocked = 0x200 as Count
 
-function spinUnlock(record Count, offset Count)
-	_ = __Raw.atomicExchange(record, offset: offset, value: unset)
-end 'spinUnlock'
+let mutexMMask = 0x3FF as Count
 
-// spinBackoff waits out one round of a spin on a word that another thread holds, a lock, a claim or a link it has still to
-// store, and gives the next round's number. Every such spin of the runtime waits through it: the holder may have been
-// descheduled by the system, and a waiter that never yields keeps it from running on a loaded machine.
-function spinBackoff(round Count) returns Count
-	if round >= lockSpinRounds 'yield'
-		yieldThread()
-		return round
-	end 'yield'
-	for i in 0 upto lockPauses 'pauses'
+// mutexKey8 is the low byte of a lock's word, which Go's key8 names and its 8-bit operations change alone.
+let mutexKey8 = 0xFF as Count
+
+let mutexActiveSpinCount = 4 as Count
+
+// mutexActiveSpinSize is how many pause instructions a round of a waiter's spin is (Go's procyield(mutexActiveSpinSize)).
+let mutexActiveSpinSize = 30 as Count
+
+let mutexPassiveSpinCount = 1 as Count
+
+// mutexTailWakePeriod is how seldom an unlock wakes the oldest sleeper rather than the newest, so that none starves.
+let mutexTailWakePeriod = 16 as Count
+
+// lock is Go's lock, the door of lock2: one compare-exchange that sets mutexLocked where it is clear.
+function lock(record Count, offset Count)
+	let v = __Raw.loadWord(record, offset: offset)
+	if (v and mutexLocked) == 0 and __Raw.compareExchange(record, offset: offset, expected: v, desired: v or mutexLocked) == v then return
+	lock2(record, offset: offset)
+end 'lock'
+
+// unlock is Go's unlock, the door of unlock2: one compare-exchange from a word with no sleeper and no spinner.
+function unlock(record Count, offset Count)
+	if __Raw.compareExchange(record, offset: offset, expected: mutexLocked, desired: 0) == mutexLocked then return
+	unlock2(record, offset: offset)
+end 'unlock'
+
+// lock2 is Go's lock2: four rounds of pauses where the machine has more than one processor and one yield, then the waiter pushes
+// itself on the lock's sleepers and sleeps on its thread's sema until an unlock wakes it. It differs from Go in two ways: it has
+// no count of the locks a thread holds, since the monitor never stops runtime code, and no profile of the contention, which the
+// runtime does not keep. A thread with no block has no sema: one waits only before the scheduler is made, when no other thread
+// runs, so a wait there is a fatal error.
+function lock2(record Count, offset Count)
+	let v8 = xchg8(record, offset: offset, value: mutexLocked)
+	if (v8 and mutexLocked) == 0 'free'
+		if (v8 and mutexSleeping) != 0 then or8(record, offset: offset, bits: mutexSleeping)
+		return
+	end 'free'
+	let context = __Raw.threadContext()
+	let block = semaBlock(context)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let spin = __Raw.loadWord(scheduler, offset: schedSpinOffset)
+	let lowLatency = mutexPreferLowLatency(scheduler, record: record, offset: offset)
+	var weSpin = false
+	var atTail = false
+	var i = 0 as Count
+	var v = __Raw.loadAcquire(record, offset: offset)
+	while true 'tryAcquire'
+		if (v and mutexLocked) == 0 'unlocked'
+			if weSpin 'spinner'
+				var next = __Raw.wrappingSub(v, right: v and mutexSpinning) or mutexSleeping or mutexLocked
+				if __Raw.wrappingSub(next, right: next and mutexMMask) == 0 then next = __Raw.wrappingSub(next, right: mutexSleeping)
+				if __Raw.compareExchange(record, offset: offset, expected: v, desired: next) == v then return
+			end 'spinner' else 'other'
+				let prev8 = xchg8(record, offset: offset, value: mutexLocked or mutexSleeping)
+				if (prev8 and mutexLocked) == 0 then return
+			end 'other'
+			v = __Raw.loadAcquire(record, offset: offset)
+			i = __Raw.wrappingAdd(i, right: 1)
+			continue 'tryAcquire'
+		end 'unlocked'
+		if not weSpin and (v and mutexSpinning) == 0 and __Raw.compareExchange(record, offset: offset, expected: v, desired: v or mutexSpinning) == v 'spinning'
+			v = v or mutexSpinning
+			weSpin = true
+		end 'spinning'
+		if weSpin or atTail or lowLatency 'spin'
+			if i < spin 'active'
+				procyield(mutexActiveSpinSize)
+				v = __Raw.loadAcquire(record, offset: offset)
+				i = __Raw.wrappingAdd(i, right: 1)
+				continue 'tryAcquire'
+			end 'active'
+			if i < __Raw.wrappingAdd(spin, right: mutexPassiveSpinCount) 'passive'
+				osyield()
+				v = __Raw.loadAcquire(record, offset: offset)
+				i = __Raw.wrappingAdd(i, right: 1)
+				continue 'tryAcquire'
+			end 'passive'
+		end 'spin'
+		if (v and mutexLocked) == 0 then lockFatal("runtime lock: sleeping while the lock is available")
+		__Raw.storeWord(block, offset: threadBlockWaitNextOffset, value: mutexWaitListHead(scheduler, v: v))
+		var next = __Raw.wrappingSub(context, right: context and mutexMMask) or (v and mutexMMask) or mutexSleeping
+		if weSpin then next = __Raw.wrappingSub(next, right: next and mutexSpinning)
+		if __Raw.compareExchange(record, offset: offset, expected: v, desired: next) == v 'slept'
+			weSpin = false
+			semasleep(block)
+			atTail = __Raw.loadWord(block, offset: threadBlockWaitNextOffset) == 0
+			i = 0
+		end 'slept'
+		__Raw.storeWord(block, offset: threadBlockWaitNextOffset, value: 0)
+		v = __Raw.loadAcquire(record, offset: offset)
+		i = __Raw.wrappingAdd(i, right: 1)
+	end 'tryAcquire'
+end 'lock2'
+
+// unlock2 is Go's unlock2 with no profile of the contention: the low byte cleared at once, and a sleeper woken where the lock had
+// one.
+function unlock2(record Count, offset Count)
+	let prev8 = xchg8(record, offset: offset, value: 0)
+	if (prev8 and mutexLocked) == 0 then lockFatal("unlock of an unlocked runtime lock")
+	if (prev8 and mutexSleeping) != 0 then unlock2Wake(record, offset: offset)
+end 'unlock2'
+
+// unlock2Wake is Go's unlock2Wake: unless a spinner will take the lock, it takes the sleepers' stack lock and pops the newest
+// sleeper, or one in mutexTailWakePeriod the oldest, and wakes it.
+function unlock2Wake(record Count, offset Count)
+	let context = __Raw.threadContext()
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let lowLatency = mutexPreferLowLatency(scheduler, record: record, offset: offset)
+	var v = __Raw.loadAcquire(record, offset: offset)
+	let antiStarve = nextRandom(context) mod mutexTailWakePeriod == 0
+	if not (antiStarve or (v and mutexSpinning) == 0 or lowLatency) then return
+	while true 'stackLock'
+		if __Raw.wrappingSub(v, right: v and mutexMMask) == 0 or (v and mutexStackLocked) != 0 then return
+		if __Raw.compareExchange(record, offset: offset, expected: v, desired: v or mutexStackLocked) == v then break 'stackLock'
+		v = __Raw.loadAcquire(record, offset: offset)
+	end 'stackLock'
+	var committed = noThread
+	while true 'wake'
+		var headM = __Raw.wrappingSub(v, right: v and mutexMMask)
+		let flags = v and __Raw.wrappingSub(mutexMMask, right: mutexStackLocked)
+		let mp = mutexWaitListHead(scheduler, v: v)
+		var wakem = committed
+		if committed == noThread 'choose'
+			if (v and mutexSpinning) == 0 or lowLatency then wakem = mp
+			if antiStarve 'tail'
+				wakem = mp
+				var prev = mp
+				while waitNext(wakem) != noThread 'walk'
+					prev = wakem
+					wakem = waitNext(wakem)
+				end 'walk'
+				if wakem != mp 'unlink'
+					committed = wakem
+					__Raw.storeWord(threadBlockSwitch(prev), offset: threadBlockWaitNextOffset, value: waitNext(wakem))
+				end 'unlink'
+			end 'tail'
+		end 'choose'
+		if wakem == mp 'popped'
+			let after = waitNext(mp)
+			headM = __Raw.wrappingSub(after, right: after and mutexMMask)
+		end 'popped'
+		if __Raw.compareExchange(record, offset: offset, expected: v, desired: headM or flags) == v 'done'
+			if wakem != noThread then semawakeup(threadBlockSwitch(wakem))
+			return
+		end 'done'
+		v = __Raw.loadAcquire(record, offset: offset)
+	end 'wake'
+end 'unlock2Wake'
+
+// mutexWaitListHead is Go's mutexWaitListHead: the context whose high bits a lock's word holds. Every context but the main
+// thread's is kept on a page of its own (newContext), so its address is its high bits; the main thread's is the entry's, Go's m0,
+// compared by its high bits.
+function mutexWaitListHead(scheduler Count, v Count) returns Count
+	let highBits = __Raw.wrappingSub(v, right: v and mutexMMask)
+	if highBits == 0 then return noThread
+	let main = __Raw.loadWord(scheduler, offset: schedMainThreadOffset)
+	if highBits == __Raw.wrappingSub(main, right: main and mutexMMask) then return main
+	return highBits
+end 'mutexWaitListHead'
+
+// mutexPreferLowLatency is Go's mutexPreferLowLatency: the scheduler's lock keeps its waiters spinning and awake.
+function mutexPreferLowLatency(scheduler Count, record Count, offset Count) returns bool
+	return record == scheduler and offset == schedLockOffset
+end 'mutexPreferLowLatency'
+
+// waitNext is the next of the waiters a context is among (Go's mWaitList.next).
+function waitNext(context Count) returns Count
+	return __Raw.loadWord(threadBlockSwitch(context), offset: threadBlockWaitNextOffset)
+end 'waitNext'
+
+// xchg8 is Go's goXchg8 on a lock's word: the low byte exchanged by a compare-exchange of the word, the rest kept, and the byte
+// it held given.
+function xchg8(record Count, offset Count, value Count) returns Count
+	var v = __Raw.loadAcquire(record, offset: offset)
+	var seen = __Raw.compareExchange(record, offset: offset, expected: v, desired: __Raw.wrappingSub(v, right: v and mutexKey8) or value)
+	while seen != v 'exchange'
+		v = seen
+		seen = __Raw.compareExchange(record, offset: offset, expected: v, desired: __Raw.wrappingSub(v, right: v and mutexKey8) or value)
+	end 'exchange'
+	return v and mutexKey8
+end 'xchg8'
+
+// or8 is Go's Or8 on a lock's word, by a compare-exchange of the word.
+function or8(record Count, offset Count, bits Count)
+	var v = __Raw.loadAcquire(record, offset: offset)
+	while true 'or'
+		let seen = __Raw.compareExchange(record, offset: offset, expected: v, desired: v or bits)
+		if seen == v then return
+		v = seen
+	end 'or'
+end 'or8'
+
+// procyield is Go's procyield: a number of pause instructions.
+function procyield(cycles Count)
+	for i in 0 upto cycles 'pauses'
 		__Raw.spinPause()
 	end 'pauses'
-	return __Raw.wrappingAdd(round, right: 1)
-end 'spinBackoff'
+end 'procyield'
 
-// lockFlagged takes a lock that is a flag of a word holding more beside it, as a service's ring of slowed senders and list
-// of arms are. It gives the word without the flag, and its holder lets the lock go with a release store of the word it
-// leaves. As spinLock is, it is the first try and a call that ends it.
-function lockFlagged(record Count, offset Count, flag Count) returns Count
-	let word = __Raw.loadAcquire(record, offset: offset)
-	if flagTaken(record, offset: offset, flag: flag, word: word) then return word
-	return lockFlaggedWait(record, offset: offset, flag: flag)
-end 'lockFlagged'
-
-// flagTaken is whether word, read at offset of record, is clear of the flag and a compare-exchange set the flag there.
-function flagTaken(record Count, offset Count, flag Count, word Count) returns bool
-	return (word and flag) == 0 and __Raw.compareExchange(record, offset: offset, expected: word, desired: __Raw.wrappingAdd(word, right: flag)) == word
-end 'flagTaken'
-
-// lockFlaggedWait takes a flag lock that another holds.
-function lockFlaggedWait(record Count, offset Count, flag Count) returns Count
-	var round = 0 as Count
-	while true 'lock'
-		round = spinBackoff(round)
-		let word = __Raw.loadAcquire(record, offset: offset)
-		if flagTaken(record, offset: offset, flag: flag, word: word) then return word
-	end 'lock'
-	panic("a flag lock's spin ended without the lock")
-end 'lockFlaggedWait'
-
-// yieldThread gives the processor the thread runs on to another thread of the system.
-function yieldThread()
+// osyield is Go's osyield: the processor the thread runs on given to another thread of the system.
+function osyield()
 	#if os(Windows)
 		_ = __Raw.callImport0("SwitchToThread")
 	#endif
@@ -1319,40 +1538,190 @@ function yieldThread()
 	#if os(macOS)
 		_ = __Raw.callImport0("sched_yield")
 	#endif
-end 'yieldThread'
+end 'osyield'
 
-// waitStopped waits until a waker clears the context's stopped flag (wakeThread). A wake before the wait makes the wait
-// return at once: on Windows the auto-reset event stays set, on Linux the futex sees the flag already 0, and on macOS the
-// parker reads it under its mutex. The flag is read as an acquire, so what the waker stored before its exchange, the
-// processor it hands over among it, is seen after.
-function waitStopped(context Count)
-	while __Raw.loadAcquire(context, offset: contextStoppedOffset) == set 'wait'
-		#if os(Windows)
-			_ = __Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(context, offset: contextParkEventOffset), arg2: waitForever)
-		#endif
-		#if os(Linux)
-			futexWait(__Raw.wrappingAdd(context, right: contextStoppedOffset), value: set)
-		#endif
-		#if os(macOS)
-			parkWhileSet(__Raw.loadWord(context, offset: contextParkEventOffset), word: __Raw.wrappingAdd(context, right: contextStoppedOffset))
-		#endif
-		countParkWake(__Raw.loadWord(context, offset: contextSchedulerOffset))
-	end 'wait'
-end 'waitStopped'
+// semaBlock is the block of the running thread's context, which holds its sema (Go's semacreate, made with the block).
+function semaBlock(context Count) returns Count
+	let block = threadBlockSwitch(context)
+	if block == noThreadBlock then lockFatal("a runtime wait on a thread with no sema, before the scheduler is made")
+	return block
+end 'semaBlock'
 
-// wakeThread wakes a stopped thread, which the waker has taken off the idle list.
-function wakeThread(context Count)
-	_ = __Raw.atomicExchange(context, offset: contextStoppedOffset, value: unset)
-	#if os(Windows)
-		_ = __Raw.callImport1("SetEvent", arg1: __Raw.loadWord(context, offset: contextParkEventOffset))
-	#endif
+// semasleep is Go's semasleep with no timeout, on the running thread's block: it takes one count, sleeping until there is one.
+// On Linux it is lock_futex.go's, a futex on the low 32 bits of the count's word; on Windows os_windows.go's, an auto-reset event;
+// on macOS os_darwin.go's, a count under a pthread mutex and condition.
+function semasleep(block Count)
 	#if os(Linux)
-		futexWakeOne(__Raw.wrappingAdd(context, right: contextStoppedOffset))
+		var v = __Raw.wrappingSub(__Raw.atomicAdd(block, offset: threadBlockSemaOffset, value: stepDown), right: 1)
+		while (v and semaSignBit) != 0 'sleep'
+			futexWait(__Raw.wrappingAdd(block, right: threadBlockSemaOffset), value: v and semaCountMask)
+			v = __Raw.loadAcquire(block, offset: threadBlockSemaOffset)
+		end 'sleep'
+	#endif
+	#if os(Windows)
+		_ = __Raw.callImport2("WaitForSingleObject", arg1: __Raw.loadWord(block, offset: threadBlockSemaOffset), arg2: waitForever)
 	#endif
 	#if os(macOS)
-		unpark(__Raw.loadWord(context, offset: contextParkEventOffset))
+		let mutex = __Raw.wrappingAdd(block, right: threadBlockSemaMutexOffset)
+		_ = __Raw.callImport1("pthread_mutex_lock", arg1: mutex)
+		while __Raw.loadWord(block, offset: threadBlockSemaOffset) == 0 'sleep'
+			_ = __Raw.callImport2("pthread_cond_wait", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaCondOffset), arg2: mutex)
+		end 'sleep'
+		__Raw.storeWord(block, offset: threadBlockSemaOffset, value: __Raw.wrappingSub(__Raw.loadWord(block, offset: threadBlockSemaOffset), right: 1))
+		_ = __Raw.callImport1("pthread_mutex_unlock", arg1: mutex)
 	#endif
+end 'semasleep'
+
+// semawakeup is Go's semawakeup of the thread whose block it is: one count, which wakes it where it sleeps.
+function semawakeup(block Count)
+	#if os(Linux)
+		let v = __Raw.wrappingAdd(__Raw.atomicAdd(block, offset: threadBlockSemaOffset, value: 1), right: 1)
+		if (v and semaCountMask) == 0 then futexWakeOne(__Raw.wrappingAdd(block, right: threadBlockSemaOffset))
+	#endif
+	#if os(Windows)
+		_ = __Raw.callImport1("SetEvent", arg1: __Raw.loadWord(block, offset: threadBlockSemaOffset))
+	#endif
+	#if os(macOS)
+		let mutex = __Raw.wrappingAdd(block, right: threadBlockSemaMutexOffset)
+		_ = __Raw.callImport1("pthread_mutex_lock", arg1: mutex)
+		__Raw.storeWord(block, offset: threadBlockSemaOffset, value: __Raw.wrappingAdd(__Raw.loadWord(block, offset: threadBlockSemaOffset), right: 1))
+		_ = __Raw.callImport1("pthread_cond_signal", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaCondOffset))
+		_ = __Raw.callImport1("pthread_mutex_unlock", arg1: mutex)
+	#endif
+end 'semawakeup'
+
+// The futex sema's count is the low 32 bits of its word (Go's int32 waitsema), negative while its thread sleeps.
+let semaCountMask = 0xFFFFFFFF as Count
+
+let semaSignBit = 0x80000000 as Count
+
+// A note is Go's: one wake, kept until it is cleared, for one sleeper. On Linux it is lock_futex.go's, a key of 0 or 1 that the
+// sleeper's futex waits on; on Windows and macOS lock_sema.go's, a key of 0, noteWoken, or the context that sleeps on it.
+let noteWoken = 1 as Count
+
+// noteclear is Go's noteclear.
+function noteclear(record Count, offset Count)
+	__Raw.storeRelease(record, offset: offset, value: 0)
+end 'noteclear'
+
+// notewakeup is Go's notewakeup.
+function notewakeup(record Count, offset Count)
+	#if os(Linux)
+		if __Raw.atomicExchange(record, offset: offset, value: noteWoken) != 0 then lockFatal("notewakeup: double wakeup")
+		futexWakeOne(__Raw.wrappingAdd(record, right: offset))
+	#else
+		let v = __Raw.atomicExchange(record, offset: offset, value: noteWoken)
+		if v == noteWoken then lockFatal("notewakeup: double wakeup")
+		if v != 0 then semawakeup(threadBlockSwitch(v))
+	#endif
+end 'notewakeup'
+
+// notesleep is Go's notesleep, on the running thread.
+function notesleep(record Count, offset Count)
+	#if os(Linux)
+		while __Raw.loadAcquire(record, offset: offset) == 0 'sleep'
+			futexWait(__Raw.wrappingAdd(record, right: offset), value: 0)
+		end 'sleep'
+	#else
+		let context = __Raw.threadContext()
+		let block = semaBlock(context)
+		if __Raw.compareExchange(record, offset: offset, expected: 0, desired: context) != 0 'woken'
+			if __Raw.loadAcquire(record, offset: offset) != noteWoken then lockFatal("notesleep: the note is out of sync")
+			return
+		end 'woken'
+		semasleep(block)
+	#endif
+end 'notesleep'
+
+// waitStopped is Go's mPark, the park of a thread with no processor on its note (Go's m.park): one notesleep and its noteclear,
+// which consume the one wake of the stop (wakeThread), whether it came before the sleep or after. Every stop is woken exactly
+// once, by the waker that took the thread off the idle list or handed a pinned thread its processor, so a note woken twice is a
+// fatal error. The thread clears its own idle flag once woken: a waker that cleared it could clear the flag of the thread's next
+// stop. What the waker stored before its wake, the processor it hands over among it, is seen after the note's exchange.
+function waitStopped(context Count)
+	let block = semaBlock(context)
+	notesleep(block, offset: threadBlockParkOffset)
+	noteclear(block, offset: threadBlockParkOffset)
+	__Raw.storeRelease(context, offset: contextStoppedOffset, value: unset)
+	countParkWake(__Raw.loadWord(context, offset: contextSchedulerOffset))
+end 'waitStopped'
+
+// wakeThread wakes a stopped thread, which the waker has taken off the idle list or handed its processor: Go's notewakeup of its
+// m.park.
+function wakeThread(context Count)
+	notewakeup(threadBlockSwitch(context), offset: threadBlockParkOffset)
 end 'wakeThread'
+
+// newContext is a thread's context, kept until the process ends. Go's lockVerifyMSize: a lock's word holds a sleeper's context in
+// the bits above mutexMMask, which a context kept on a page of its own leaves clear.
+function newContext() returns Count
+	let context = keep(contextBytes)
+	if (context and mutexMMask) != 0 then runtimeFatal("a thread's context is not aligned past the flags of a runtime lock's word")
+	return context
+end 'newContext'
+
+// newThreadBlock is a thread's block with its sema made (Go's semacreate, here eager): the thread's event on Windows, its mutex
+// and condition on macOS; on Linux the count's word starts at 0.
+function newThreadBlock() returns Count
+	let block = keep(threadBlockBytes)
+	#if os(Windows)
+		__Raw.storeWord(block, offset: threadBlockSemaOffset, value: newEvent())
+	#endif
+	#if os(macOS)
+		newSemaOf(block)
+	#endif
+	return block
+end 'newThreadBlock'
+
+// waitingTag marks a published word that holds its newest waiter's context in place of its busy value (wordWait). Every context,
+// request slot and box is a multiple of a word, so the tag is part of none, and neither is a busy value of 0 or 1.
+let waitingTag = 2 as Count
+
+// wordWait is Go's lock_sema.go notesleep with a data word as the key: while the word at an offset of a record holds its busy value,
+// the thread spins as lock2 does, then pushes itself on the word's waiters, the word becoming its context plus waitingTag and its
+// block's wait link naming the waiter before, and sleeps on its sema until the word's publisher wakes it (wordPublish). It gives
+// the word once it holds neither.
+function wordWait(record Count, offset Count, busy Count) returns Count
+	let context = __Raw.threadContext()
+	let spin = __Raw.loadWord(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedSpinOffset)
+	var i = 0 as Count
+	while true 'wait'
+		let v = __Raw.loadAcquire(record, offset: offset)
+		if v != busy and (v and waitingTag) == 0 then return v
+		if i < spin 'active'
+			procyield(mutexActiveSpinSize)
+			i = __Raw.wrappingAdd(i, right: 1)
+			continue 'wait'
+		end 'active'
+		if i < __Raw.wrappingAdd(spin, right: mutexPassiveSpinCount) 'passive'
+			osyield()
+			i = __Raw.wrappingAdd(i, right: 1)
+			continue 'wait'
+		end 'passive'
+		let block = semaBlock(context)
+		__Raw.storeWord(block, offset: threadBlockWaitNextOffset, value: __Raw.wrappingSub(v, right: waitingTag) if v != busy else noThread)
+		if __Raw.compareExchange(record, offset: offset, expected: v, desired: context or waitingTag) == v 'pushed'
+			// The publisher's exchange sees the tag and wakes this once, after it has read the link: the sleep is owed even
+			// where the word is published before it.
+			semasleep(block)
+			__Raw.storeWord(block, offset: threadBlockWaitNextOffset, value: noThread)
+		end 'pushed'
+	end 'wait'
+	panic("a wait on a published word left without its value")
+end 'wordWait'
+
+// wordPublish is Go's lock_sema.go notewakeup for wordWait: the word's value exchanged in, and every waiter it held woken, each
+// waiter's link read before its wake, after which its block is its own again.
+function wordPublish(record Count, offset Count, value Count)
+	let old = __Raw.atomicExchange(record, offset: offset, value: value)
+	if (old and waitingTag) == 0 then return
+	var waiter = __Raw.wrappingSub(old, right: waitingTag)
+	while waiter != noThread 'wake'
+		let block = threadBlockSwitch(waiter)
+		waiter = __Raw.loadWord(block, offset: threadBlockWaitNextOffset)
+		semawakeup(block)
+	end 'wake'
+end 'wordPublish'
 
 // makeScheduler makes the scheduler's record and the processors, the event queue, and the main thread's part as thread 0 with
 // processor 0. On Linux and macOS it opens the null device at each standard fd that the process started with closed
@@ -1365,6 +1734,7 @@ function makeScheduler(mainContext Count) returns Count
 	let procs = workerCount()
 	let scheduler = keep(try schedProcessorsOffset + procs * wordBytes otherwise panic("too many processors for memory"))
 	__Raw.storeWord(scheduler, offset: schedProcsOffset, value: procs)
+	__Raw.storeWord(scheduler, offset: schedSpinOffset, value: mutexActiveSpinCount if availableProcessors() > 1 else 0)
 	__Raw.storeWord(scheduler, offset: schedMainThreadOffset, value: mainContext)
 	__Raw.storeWord(scheduler, offset: schedLastTakeOffset, value: neverTaken)
 	__Raw.storeWord(scheduler, offset: schedNextGreenIdOffset, value: __Raw.wrappingAdd(noGreenId, right: 1))
@@ -1403,28 +1773,22 @@ end 'makeScheduler'
 // its event, the code a preemption calls, its random state, and its place on the list of every such thread.
 function initThread(scheduler Count, context Count)
 	__Raw.storeWord(context, offset: contextSchedulerOffset, value: scheduler)
-	__Raw.storeWord(context, offset: contextSchedSwitchOffset, value: keep(threadBlockBytes))
-	#if os(Windows)
-		__Raw.storeWord(context, offset: contextParkEventOffset, value: newEvent())
-	#endif
-	#if os(macOS)
-		__Raw.storeWord(context, offset: contextParkEventOffset, value: newParker())
-	#endif
+	__Raw.storeWord(context, offset: contextSchedSwitchOffset, value: newThreadBlock())
 	__Raw.storeWord(context, offset: contextPreemptCodeOffset, value: __Raw.codeAddress("asyncPreempted"))
 	#if os(Linux) or os(macOS)
 		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
 	#endif
 	__Raw.storeWord(context, offset: contextRandomOffset, value: __Raw.wrappingAdd(context, right: randomStep))
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	listPush(scheduler, head: schedAllThreadsOffset, item: context, link: contextAllNextOffset)
 	let machine = addWord(scheduler, offset: schedMachinesOffset, change: 1)
 	__Raw.storeWord(threadBlockSwitch(context), offset: threadBlockMachineOffset, value: machine)
-	spinUnlock(scheduler, offset: schedLockOffset)
+	unlock(scheduler, offset: schedLockOffset)
 end 'initThread'
 
 // newThread is Go's newm: a thread of its own context that runs proc, started at once.
 function newThread(scheduler Count, proc Count, spinning bool)
-	let context = keep(contextBytes)
+	let context = newContext()
 	initThread(scheduler, context: context)
 	__Raw.storeWord(context, offset: contextNextProcOffset, value: proc)
 	__Raw.storeWord(context, offset: contextSpinningOffset, value: set if spinning else unset)
@@ -1442,19 +1806,19 @@ end 'threadBlockSwitch'
 // carve is a record of a number of bytes from the scheduler's carving block, which the runtime keeps for good, for records that
 // a free list reuses (a green thread's, carveGreen, and a poll's group), so the leak check does not count them.
 function carve(scheduler Count, bytes Count) returns Count
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	let record = carveLocked(scheduler, bytes: bytes)
-	spinUnlock(scheduler, offset: schedLockOffset)
+	unlock(scheduler, offset: schedLockOffset)
 	return record
 end 'carve'
 
 // carveGreen is a green thread's new record, pushed on the list of every record (schedAllGreensOffset) in the critical section
 // that carves it, never unlinked, as Go's allgs, so a debugger that stops the program walks every record there is.
 function carveGreen(scheduler Count) returns Count
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	let g = carveLocked(scheduler, bytes: greenBytes)
 	listPush(scheduler, head: schedAllGreensOffset, item: g, link: greenAllNextOffset)
-	spinUnlock(scheduler, offset: schedLockOffset)
+	unlock(scheduler, offset: schedLockOffset)
 	return g
 end 'carveGreen'
 
@@ -1555,8 +1919,8 @@ function stepCount(record Count, offset Count)
 end 'stepCount'
 
 // countParkWake counts a return of a thread's wait, for any reason (Scheduler.counters().parkWakes, maxon's MOffParkWakes):
-// a wait on its stopped flag or in the event queue. Several threads may wait at once, and a wake is far rarer than a
-// schedule, so the count is one word of the scheduler's, stepped atomically.
+// its park on its note (waitStopped) or its wait in the event queue. Several threads may wait at once, and a wake is far rarer
+// than a schedule, so the count is one word of the scheduler's, stepped atomically.
 function countParkWake(scheduler Count)
 	_ = __Raw.atomicAdd(scheduler, offset: schedParkWakesOffset, value: 1)
 end 'countParkWake'
@@ -1777,7 +2141,7 @@ function quiesceForCount(context Count)
 	sweepTimers(scheduler)
 	var parked = 0 as Count
 	while true 'quiesce'
-		spinLock(scheduler, offset: schedLockOffset)
+		lock(scheduler, offset: schedLockOffset)
 		var thread = __Raw.loadWord(scheduler, offset: schedIdleThreadsOffset)
 		while thread != noThread 'take'
 			parked = __Raw.wrappingAdd(parked, right: 1)
@@ -1791,9 +2155,14 @@ function quiesceForCount(context Count)
 			if thread != context then others = __Raw.wrappingAdd(others, right: 1)
 			thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
 		end 'count'
-		spinUnlock(scheduler, offset: schedLockOffset)
-		if parked >= others then return
+		if parked >= others 'all'
+			unlock(scheduler, offset: schedLockOffset)
+			return
+		end 'all'
+		__Raw.storeWord(scheduler, offset: schedStopWaitOffset, value: __Raw.wrappingSub(others, right: parked))
+		noteclear(scheduler, offset: schedStopNoteOffset)
+		unlock(scheduler, offset: schedLockOffset)
 		if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 then breakEventWait(scheduler)
-		yieldThread()
+		notesleep(scheduler, offset: schedStopNoteOffset)
 	end 'quiesce'
 end 'quiesceForCount'

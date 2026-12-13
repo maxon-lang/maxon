@@ -111,7 +111,7 @@ end 'pagesFor'
 // zeroFrom to zeroTo zeroed and the others as the pages held them. The search and the bitmaps are under the lock; the
 // zeroing is not, since the run is the caller's once it is marked.
 function pageAlloc(pages Count, count Count, zeroFrom Count, zeroTo Count) returns Count
-	spinLock(pages, offset: pagesLockOffset)
+	lock(pages, offset: pagesLockOffset)
 	var arena = pages
 	var first = findRun(arena, count: count)
 	while first == noPage 'arenas'
@@ -127,7 +127,7 @@ function pageAlloc(pages Count, count Count, zeroFrom Count, zeroTo Count) retur
 	let zeroStart = dirtyStart(arena, first: first, from: zeroFrom, to: zeroTo)
 	let zeroEnd = dirtyEnd(arena, first: first, from: zeroFrom, to: zeroTo)
 	takeRun(pages, arena: arena, first: first, count: count)
-	spinUnlock(pages, offset: pagesLockOffset)
+	unlock(pages, offset: pagesLockOffset)
 	let run = pageAddress(arena, page: first)
 	if zeroEnd > zeroStart then zeroRange(run, from: zeroStart, count: zeroedSpan(zeroStart, to: zeroEnd))
 	return run
@@ -136,7 +136,7 @@ end 'pageAlloc'
 // pageFree gives a run of count pages back to the page heap, free for the next run at once, and in a process without the
 // monitor runs a release pass when its frees have made one due.
 function pageFree(pages Count, run Count, count Count)
-	spinLock(pages, offset: pagesLockOffset)
+	lock(pages, offset: pagesLockOffset)
 	let arena = arenaOf(pages, address: run)
 	let first = pageIndex(arena, address: run)
 	setBits(arena, bitmap: bitmapUsed, first: first, count: count, value: false)
@@ -151,31 +151,31 @@ function pageFree(pages Count, run Count, count Count)
 		let freed = addWord(pages, offset: pagesFreedOffset, change: count)
 		if freed >= scavengeFreedPages then releasePass(pages, goal: retainGoal(pages), timedAt: passUntimed)
 	end 'unmonitored'
-	spinUnlock(pages, offset: pagesLockOffset)
+	unlock(pages, offset: pagesLockOffset)
 end 'pageFree'
 
 // pageExtend grows a run of count pages by more pages in place, when the pages after it are free, and says whether it grew
 // the run. It zeroes nothing: its one caller, growInPlace, grows a buffer whose room past its length is not zeroed (grownBox).
 function pageExtend(pages Count, run Count, count Count, more Count) returns bool
-	spinLock(pages, offset: pagesLockOffset)
+	lock(pages, offset: pagesLockOffset)
 	let arena = arenaOf(pages, address: run)
 	let at = __Raw.wrappingAdd(pageIndex(arena, address: run), right: count)
 	let past = __Raw.wrappingAdd(at, right: more)
 	if past > __Raw.loadWord(arena, offset: arenaPagesOffset) or countBits(arena, bitmap: bitmapUsed, first: at, count: more) != 0 'taken'
-		spinUnlock(pages, offset: pagesLockOffset)
+		unlock(pages, offset: pagesLockOffset)
 		return false
 	end 'taken'
 	takeRun(pages, arena: arena, first: at, count: more)
-	spinUnlock(pages, offset: pagesLockOffset)
+	unlock(pages, offset: pagesLockOffset)
 	return true
 end 'pageExtend'
 
 // pagesMonitored hands the page heap's release passes to the monitor, before its first round: from then on its rounds
 // decide them, and a free no longer counts toward one.
 function pagesMonitored(pages Count)
-	spinLock(pages, offset: pagesLockOffset)
+	lock(pages, offset: pagesLockOffset)
 	__Raw.storeWord(pages, offset: pagesMonitoredOffset, value: set)
-	spinUnlock(pages, offset: pagesLockOffset)
+	unlock(pages, offset: pagesLockOffset)
 end 'pagesMonitored'
 
 // pagesTick is the monitor's part of the page heap, at its clock's reading now: a release pass when the last was a period
@@ -186,14 +186,14 @@ end 'pagesMonitored'
 function pagesTick(pages Count, now Count)
 	let last = __Raw.loadWord(pages, offset: pagesScavengedAtOffset)
 	if last != passUntimed and __Raw.wrappingSub(now, right: last) < scavengePeriodNanos then return
-	spinLock(pages, offset: pagesLockOffset)
+	lock(pages, offset: pagesLockOffset)
 	let timed = __Raw.loadWord(pages, offset: pagesScavengedAtOffset)
 	if timed == passUntimed 'start'
 		__Raw.storeWord(pages, offset: pagesScavengedAtOffset, value: now)
 	end 'start' else if __Raw.wrappingSub(now, right: timed) >= scavengePeriodNanos 'due'
 		releasePass(pages, goal: retainGoal(pages), timedAt: now)
 	end 'due'
-	spinUnlock(pages, offset: pagesLockOffset)
+	unlock(pages, offset: pagesLockOffset)
 end 'pagesTick'
 
 // newArena reserves an arena that has a free run of count pages after its header, arenaPages or a multiple of it, commits
@@ -315,11 +315,11 @@ end 'releasePass'
 // scavengeNow runs a release pass at once, under the lock, that leaves no committed free page that was free at the last pass
 // too, and answers the bytes it gave back.
 function scavengeNow(pages Count) returns Count
-	spinLock(pages, offset: pagesLockOffset)
+	lock(pages, offset: pagesLockOffset)
 	let before = __Raw.loadWord(pages, offset: pagesRetainedOffset)
 	releasePass(pages, goal: 0, timedAt: passUntimed)
 	let given = __Raw.wrappingSub(before, right: __Raw.loadWord(pages, offset: pagesRetainedOffset))
-	spinUnlock(pages, offset: pagesLockOffset)
+	unlock(pages, offset: pagesLockOffset)
 	return runBytes(given)
 end 'scavengeNow'
 

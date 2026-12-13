@@ -11,8 +11,8 @@
 // A lock is a compare-exchange where nothing contends, and an unlock an atomic add.
 //
 // The semaphore (Go's sema) is a count and a queue of parked green threads, linked through greenMutexNextOffset, under a
-// spin lock of its own held for a few loads and stores. A release with a waiter queued hands its unit to the first waiter and
-// readies it; one with none adds it to the count. A waiter that has waited before (a woken waiter that lost to an arrival)
+// runtime lock of its own (lock2) held for a few loads and stores. A release with a waiter queued hands its unit to the first
+// waiter and readies it; one with none adds it to the count. A waiter that has waited before (a woken waiter that lost to an arrival)
 // queues at the front, as Go's LIFO acquire does, so it does not lose its place.
 
 let mutexStateOffset = 0 as Count
@@ -158,13 +158,13 @@ function semAcquire(m Count, lifo bool)
 	let count = __Raw.loadAcquire(m, offset: mutexCountOffset)
 	if count > 0 and __Raw.compareExchange(m, offset: mutexCountOffset, expected: count, desired: count - 1) == count then return
 	let g = greenCurrent()
-	spinLock(m, offset: mutexQueueLockOffset)
+	lock(m, offset: mutexQueueLockOffset)
 	// A release adds to the count under the lock, but the fast path above takes from it without: so does this, by a
 	// compare-exchange, until it takes a unit or finds none, after which no release can add one before this waiter is queued.
 	var held = __Raw.loadAcquire(m, offset: mutexCountOffset)
 	while held > 0 'unit'
 		if __Raw.compareExchange(m, offset: mutexCountOffset, expected: held, desired: held - 1) == held 'taken'
-			spinUnlock(m, offset: mutexQueueLockOffset)
+			unlock(m, offset: mutexQueueLockOffset)
 			return
 		end 'taken'
 		held = __Raw.loadAcquire(m, offset: mutexCountOffset)
@@ -175,7 +175,7 @@ function semAcquire(m Count, lifo bool)
 		__Raw.storeWord(g, offset: greenMutexNextOffset, value: noGreen)
 		fifoAppend(m, head: mutexHeadOffset, tail: mutexTailOffset, first: g, last: g, link: greenMutexNextOffset)
 	end 'back'
-	spinUnlock(m, offset: mutexQueueLockOffset)
+	unlock(m, offset: mutexQueueLockOffset)
 	// A release that dequeued this green thread readies it; one that comes before the park leaves a permit the park takes.
 	park(__Raw.threadContext())
 end 'semAcquire'
@@ -183,16 +183,16 @@ end 'semAcquire'
 // semRelease gives a unit to the semaphore of the mutex whose words begin at m: to its first waiter, which it readies, or,
 // with none queued, to its count.
 function semRelease(m Count)
-	spinLock(m, offset: mutexQueueLockOffset)
+	lock(m, offset: mutexQueueLockOffset)
 	let head = __Raw.loadWord(m, offset: mutexHeadOffset)
 	if head == noGreen 'none'
 		_ = __Raw.atomicAdd(m, offset: mutexCountOffset, value: 1)
-		spinUnlock(m, offset: mutexQueueLockOffset)
+		unlock(m, offset: mutexQueueLockOffset)
 		return
 	end 'none'
 	let rest = __Raw.loadWord(head, offset: greenMutexNextOffset)
 	__Raw.storeWord(m, offset: mutexHeadOffset, value: rest)
 	if rest == noGreen then __Raw.storeWord(m, offset: mutexTailOffset, value: noGreen)
-	spinUnlock(m, offset: mutexQueueLockOffset)
+	unlock(m, offset: mutexQueueLockOffset)
 	ready(__Raw.threadContext(), g: head)
 end 'semRelease'

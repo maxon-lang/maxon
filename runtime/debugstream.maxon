@@ -95,11 +95,9 @@ let dsEntryAlignBias = 7 as Count
 
 let dsEntryAlignMask = 0xFFFFFFFFFFFFFFF8 as Count
 
-// What the scheduler's word holds before the first thread attaches, while the thread that claimed it attaches; then the
-// stream's state, a kept block.
+// What the scheduler's word holds before the first thread attaches, which it does once under schedDebugStreamLockOffset (Go's
+// sync.Once under a runtime lock); then the stream's state, a kept block.
 let dsUnattached = 0 as Count
-
-let dsAttaching = 1 as Count
 
 // The stream's state: the segment's base (dsDark for a dark producer) and the lock of the ring.
 let dsStateBase = 0 as Count
@@ -197,19 +195,15 @@ function dsBase() returns Count
 	let scheduler = schedulerOf(__Raw.threadContext())
 	var state = __Raw.loadAcquire(scheduler, offset: schedDebugStreamOffset)
 	if state == dsUnattached 'unattached'
-		if __Raw.compareExchange(scheduler, offset: schedDebugStreamOffset, expected: dsUnattached, desired: dsAttaching) == dsUnattached 'claimed'
-			let made = keep(dsStateBytes)
-			__Raw.storeWord(made, offset: dsStateBase, value: dsAttach())
-			__Raw.storeRelease(scheduler, offset: schedDebugStreamOffset, value: made)
-			return __Raw.loadWord(made, offset: dsStateBase)
-		end 'claimed'
+		lock(scheduler, offset: schedDebugStreamLockOffset)
 		state = __Raw.loadAcquire(scheduler, offset: schedDebugStreamOffset)
+		if state == dsUnattached 'attach'
+			state = keep(dsStateBytes)
+			__Raw.storeWord(state, offset: dsStateBase, value: dsAttach())
+			__Raw.storeRelease(scheduler, offset: schedDebugStreamOffset, value: state)
+		end 'attach'
+		unlock(scheduler, offset: schedDebugStreamLockOffset)
 	end 'unattached'
-	var round = 0 as Count
-	while state == dsAttaching 'attaching'
-		round = spinBackoff(round)
-		state = __Raw.loadAcquire(scheduler, offset: schedDebugStreamOffset)
-	end 'attaching'
 	return __Raw.loadWord(state, offset: dsStateBase)
 end 'dsBase'
 
@@ -253,13 +247,13 @@ end 'dsRefused'
 // dsReserve places the header of an entry of a type and a size, uncommitted, and gives the entry's address, or dsNoEntry where the
 // ring has no room, which drops the event and counts it.
 function dsReserve(base Count, eventType Count, size Count) returns Count
-	let lock = dsState()
-	spinLock(lock, offset: dsStateLock)
+	let state = dsState()
+	lock(state, offset: dsStateLock)
 	let ring = __Raw.loadWord(base, offset: dsOffBufferSize)
 	let mask = __Raw.wrappingSub(ring, right: 1)
 	var used = __Raw.wrappingSub(__Raw.loadWord(base, offset: dsOffWriteCursor), right: __Raw.loadAcquire(base, offset: dsOffReadCursor))
 	if used > __Raw.loadWord(base, offset: dsOffPeakUsed) then __Raw.storeWord(base, offset: dsOffPeakUsed, value: used)
-	if __Raw.wrappingAdd(used, right: size) > ring then return dsDropped(base, lock: lock)
+	if __Raw.wrappingAdd(used, right: size) > ring then return dsDropped(base, state: state)
 	var cursor = __Raw.loadWord(base, offset: dsOffWriteCursor)
 	var position = cursor and mask
 	if __Raw.wrappingAdd(position, right: size) > ring 'wraps'
@@ -270,7 +264,7 @@ function dsReserve(base Count, eventType Count, size Count) returns Count
 		cursor = __Raw.wrappingAdd(cursor, right: padding)
 		__Raw.storeRelease(base, offset: dsOffWriteCursor, value: cursor)
 		used = __Raw.wrappingSub(cursor, right: __Raw.loadAcquire(base, offset: dsOffReadCursor))
-		if __Raw.wrappingAdd(used, right: size) > ring then return dsDropped(base, lock: lock)
+		if __Raw.wrappingAdd(used, right: size) > ring then return dsDropped(base, state: state)
 		position = 0
 	end 'wraps'
 	let entry = __Raw.wrappingAdd(base, right: __Raw.wrappingAdd(dsHeaderBytes, right: position))
@@ -281,14 +275,14 @@ function dsReserve(base Count, eventType Count, size Count) returns Count
 	__Raw.storeWord(entry, offset: 0, value: header)
 	__Raw.storeRelease(base, offset: dsOffWriteCursor, value: __Raw.wrappingAdd(cursor, right: size))
 	_ = addWord(base, offset: dsOffTotalEvents, change: 1)
-	spinUnlock(lock, offset: dsStateLock)
+	unlock(state, offset: dsStateLock)
 	return entry
 end 'dsReserve'
 
 // dsDropped counts an event the ring had no room for and lets the lock go.
-function dsDropped(base Count, lock Count) returns Count
+function dsDropped(base Count, state Count) returns Count
 	_ = addWord(base, offset: dsOffDroppedEvents, change: 1)
-	spinUnlock(lock, offset: dsStateLock)
+	unlock(state, offset: dsStateLock)
 	return dsNoEntry
 end 'dsDropped'
 

@@ -4900,16 +4900,17 @@ the kernel's is as large as the shell's soft limit. To start a worker the runtim
 context in the stack's top word and calls `rt.threadStart` with that word's address (`callCode1`), which clones the thread
 (`CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD | CLONE_SETTLS`, maxon's worker flags but the join) with the
 word as both its stack and its thread pointer; the new thread starts after the `clone`, gives itself a signal stack and calls
-`workerMain` with the word it finds at its stack pointer. A thread with no processor waits on a futex on its context's stopped
-flag in place of an event (`FUTEX_WAIT_PRIVATE` while the flag is 1, and a waker's `FUTEX_WAKE_PRIVATE` after it puts 0 there, so
-a wake before the wait makes the wait return at once, as a set event does), yields with `sched_yield`, and counts the
+`workerMain` with the word it finds at its stack pointer. A thread's sema is a futex count in its block, and a note a futex
+word of 0 or 1 (Go's lock_futex.go: `FUTEX_WAIT_PRIVATE` while the note is 0, and a waker's `FUTEX_WAKE_PRIVATE` after it puts 1
+there, so a wake before the sleep makes the sleep return at once); a thread with no processor parks on its block's note, as a
+Windows thread parks on a note over its event (lock_sema.go). A thread yields with `sched_yield` (`osyield`), and counts the
 processors by its affinity mask (`sched_getaffinity`), as maxon's does. The process ends with `exit_group`.
 
 **Green threads.** The compiler holds what green threads need of it, and the runtime schedules them (`runtime/README.md`,
 "The scheduler and Go's"). A thread's context is Go's M, the OS thread: beside its scheduler, the link of every such
-thread, its event, heap and random state it has the processor it runs (Go's P), the green thread it runs, its block (the
-switch record of its scheduler, Go's g0, and the room its clock and its take of events go through), the pair of switch records a
-switch is given, whether it is in a blocking call, whether it spins, whether it is the main thread's drain, the pending
+thread, its heap and random state it has the processor it runs (Go's P), the green thread it runs, its block (the
+switch record of its scheduler, Go's g0, the room its clock and its take of events go through, its sema, the link of the
+waiters it is among and its park note, Go's m.park), its idle flag, the pair of switch records a switch is given, whether it is in a blocking call, whether it spins, whether it is the main thread's drain, the pending
 preemption, what stops the thread (a handle on Windows, the thread id on Linux), the code `rt.asyncPreempt` and the
 preemption signal call, the processor it is handed, the idle list's link, and the code a thread the runtime starts runs
 (`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set).
@@ -4972,7 +4973,7 @@ so the code at `run` must have released and freed what the behaviour holds by th
   global run queue, under the scheduler's lock, which a processor takes from once in 61 schedules (the 61st, 122nd, ... of
   its slices that start a tick, counted as maxon counts them: the first slice of a processor, a program's main, is not
   one) and when its own is empty. A thread with nothing to run spins, stealing half of another processor's ring (at most half the busy processors'
-  worth of threads spin), and then gives its processor back and stops on its event, or waits in the event queue when a timer
+  worth of threads spin), and then gives its processor back and parks on its note, or waits in the event queue when a timer
   or an event entry is pending. A green thread readied while a processor is idle and no thread spins starts one. The green
   threads a take of the event queue readies go through Go's injectglist (`injectGreenList`): a thread that holds no processor
   puts them all on the global run queue in one batch and starts a thread on an idle processor for each while one is idle, and

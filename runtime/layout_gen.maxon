@@ -81,7 +81,7 @@ let serviceHandledOffset = 56 as Count
 // serviceReleaseAtOffset is where a service holds the mark of the oldest sender slowed on it, written under the lock of its list, or noMark for none: a start that brings serviceHandledOffset to it lets the senders go whose marks it has passed.
 let serviceReleaseAtOffset = 64 as Count
 
-// serviceMutedOffset is where a service holds the senders slowed on it, a ring of entries named by its newest, whose link names the oldest, 0 for none, with mutedLock added while one holds it.
+// serviceMutedOffset is where a service holds the senders slowed on it, a ring of entries named by its newest, whose link names the oldest, 0 for none, changed under serviceMutedLockOffset.
 let serviceMutedOffset = 72 as Count
 
 // serviceMostOffset is where a service holds the most messages a slowed send found queued with its own, which only a slowed send writes: every count past turnBehaviours is one.
@@ -93,7 +93,7 @@ let serviceLinkOffset = 88 as Count
 // serviceWaitOffset is where a service holds 0, waitListed while it is listed on another that slows it, or the record of its message whose release is kept while it is muted.
 let serviceWaitOffset = 96 as Count
 
-// serviceArmedOffset is where a service holds the posted records armed on event entries that would post to it, linked through their prev and next words, 0 for none, with armedLock added while one holds it.
+// serviceArmedOffset is where a service holds the posted records armed on event entries that would post to it, linked through their prev and next words, 0 for none, or armedEnded once the service has ended, changed under serviceArmedLockOffset.
 let serviceArmedOffset = 104 as Count
 
 // servicePostedOffset is where a service holds how many posted messages are queued on it and have not started, stepped atomically: what a slowed sender's mark counts of them, as the gate counts sent ones.
@@ -117,8 +117,14 @@ let servicePendingOffset = 152 as Count
 // serviceParentOffset is where a service that its owner ended in a message, a factory or a finish of another holds that service's record, whose children count counts it until it has completed (rt.service.adopt), written before serviceParented is set; a free record of the service table holds the next one free here.
 let serviceParentOffset = 160 as Count
 
+// serviceMutedLockOffset is where a service holds the lock of its ring of slowed senders (serviceMutedOffset), a runtime lock (lock2): only its holder changes the ring.
+let serviceMutedLockOffset = 168 as Count
+
+// serviceArmedLockOffset is where a service holds the lock of its armed list (serviceArmedOffset), a runtime lock (lock2): only its holder changes the list.
+let serviceArmedLockOffset = 176 as Count
+
 // serviceBytes is the size of a service.
-let serviceBytes = 168 as Count
+let serviceBytes = 184 as Count
 
 // behaviourLinkOffset is where a runnable behaviour's record links to the next entry of the global run queue.
 let behaviourLinkOffset = 0 as Count
@@ -207,7 +213,7 @@ let contextSchedulerOffset = 0 as Count
 // contextAllNextOffset is where a thread's context holds the next of every thread that runs green threads (Go's allm), a list that only grows.
 let contextAllNextOffset = 8 as Count
 
-// contextParkEventOffset is where a thread's context holds the event it waits on while it has no processor, on Windows, and the mutex and condition it waits on, on macOS.
+// contextParkEventOffset is a word of a thread's context that holds nothing: free.
 let contextParkEventOffset = 16 as Count
 
 // contextHeapOffset is where a thread's context holds the address of its heap's record, 0 until the thread's first alloc makes it.
@@ -258,7 +264,7 @@ let contextSignalCodeOffset = 136 as Count
 // contextNextProcOffset is where a thread's context holds the processor that the thread that woke it hands it (Go's m.nextp), 0 for none.
 let contextNextProcOffset = 144 as Count
 
-// contextStoppedOffset is where a thread's context holds 1 while it waits with no processor for one, the word a Linux thread waits on with a futex.
+// contextStoppedOffset is where a thread's context holds 1 from its join of the idle threads (putIdleThread), or a pinned thread's stop (stopPinned), until it wakes from its park (waitStopped): the idle flag, which the park itself does not read.
 let contextStoppedOffset = 152 as Count
 
 // contextIdleNextOffset is where a thread's context holds the next of the threads that wait with no processor, a list the scheduler's lock guards.
@@ -741,7 +747,7 @@ let schedEventWakeSigOffset = 192 as Count
 // schedEventWaitersOffset is where the scheduler's record holds how many green threads wait on an event entry, stepped atomically.
 let schedEventWaitersOffset = 200 as Count
 
-// schedExitClaimOffset is where the scheduler's record holds the context of the thread that holds the claim of exiting and stopping threads (Go's suspendLock), 0 for none: the monitor holds it while a thread it stops is suspended, and a thread that ends the process takes it for good, so ExitProcess never meets a thread the monitor suspended.
+// schedExitClaimOffset is where the scheduler's record holds the claim of exiting and stopping threads (Go's suspendLock), a runtime lock's word (lock2): the monitor tries it while a thread it stops is suspended, and a thread that ends the process takes it for good (takeExitClaim, which stores itself in schedExitingOffset), so ExitProcess never meets a thread the monitor suspended.
 let schedExitClaimOffset = 208 as Count
 
 // schedMainThreadOffset is where the scheduler's record holds the main thread's context.
@@ -912,7 +918,7 @@ let schedMainGreenOffset = 2680 as Count
 // schedWaitCreateOffset is where the scheduler's record holds, on Windows, the address of ntdll's NtCreateWaitCompletionPacket, found by name with its two siblings when the event queue is made, 0 where ntdll lacks any of the three (Wine): the wait timer then has no packet, and a child's exit cannot be watched.
 let schedWaitCreateOffset = 2688 as Count
 
-// schedTestHoldsOffset is where the scheduler's record holds the bits that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise (the event queue's testHoldPublishedWaiter, a take's testHoldTakenRead and testHoldDeliveringRead, an act through a key's testHoldKeyed, an end's testHoldEndRound, testHoldEndKilled, testHoldListedOpen, testHoldMemberStopped, testHoldChildrenOpened and testMembersOutlive, a start's testHoldStartOnWay and testHoldStartHeld, the scheduler's testHoldLostWake and testHoldEventWait), or to have it take a path that its host cannot be made to (macOS's testRefuseWatch) or end a run's tree within a shorter bound (macOS's testShortTreeEnd), 0 in every other program, read with one load where each bit is acted on.
+// schedTestHoldsOffset is where the scheduler's record holds the bits that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise (the event queue's testHoldPublishedWaiter, a take's testHoldTakenRead and testHoldDeliveringRead, an act through a key's testHoldKeyed, an end's testHoldEndRound, testHoldEndKilled, testHoldListedOpen, testHoldMemberStopped, testHoldChildrenOpened and testMembersOutlive, a start's testHoldStartOnWay and testHoldStartHeld, the scheduler's testHoldLostWake, testHoldPark and testHoldEventWait), or to have it take a path that its host cannot be made to (macOS's testRefuseWatch) or end a run's tree within a shorter bound (macOS's testShortTreeEnd), 0 in every other program, read with one load where each bit is acted on.
 let schedTestHoldsOffset = 2696 as Count
 
 // schedDescendantWalkOffset is where the scheduler's record holds how the walks of an end find the children of a process (process.maxon, hostWalksChildren): undecided (0) until the first walk, then by the files of the children of each thread on Linux, or by an index of the listing of every process, for the life of the process.
@@ -936,8 +942,32 @@ let schedAllGreensOffset = 2728 as Count
 // schedNextGreenIdOffset is where the scheduler's record holds the first id of the batch that a processor takes next (greenIdBatch), the one after noGreenId from makeScheduler on, stepped atomically.
 let schedNextGreenIdOffset = 2752 as Count
 
+// schedExitingOffset is where the scheduler's record holds the context of the thread that took the exit claim for good (takeExitClaim), 0 before: exit re-enters on the same thread, which finds the claim its own.
+let schedExitingOffset = 2816 as Count
+
+// schedHoldSleepersOffset is where the scheduler's record holds the newest thread that sleeps on a test's hold (holdSleep), linked through its block's wait link, under schedHoldLockOffset, 0 for none.
+let schedHoldSleepersOffset = 2824 as Count
+
+// schedHoldLockOffset is where the scheduler's record holds the lock of its sleepers on a test's hold (schedHoldSleepersOffset), a runtime lock (lock2).
+let schedHoldLockOffset = 2832 as Count
+
+// schedStartsNoteOffset is where the scheduler's record holds, on Windows, the note that the start which leaves the closed gate of the starts empty wakes the process's end with (startsClosed).
+let schedStartsNoteOffset = 2840 as Count
+
+// schedStopWaitOffset is where the scheduler's record holds how many threads the quiesce of the threads before a count still waits to park (Go's sched.stopwait), under the lock, 0 while none waits.
+let schedStopWaitOffset = 2848 as Count
+
+// schedStopNoteOffset is where the scheduler's record holds the note that the thread whose park ends the quiesce's wait wakes it with (Go's sched.stopnote).
+let schedStopNoteOffset = 2856 as Count
+
+// schedDebugStreamLockOffset is where the scheduler's record holds the lock that the attach of the debug stream is made once under (dsBase), a runtime lock (lock2).
+let schedDebugStreamLockOffset = 2864 as Count
+
+// schedSpinOffset is where the scheduler's record holds how many rounds a lock's waiter pauses before it yields (Go's mutexActiveSpinCount where numCPUStartup is above 1, else 0), written once by makeScheduler.
+let schedSpinOffset = 2872 as Count
+
 // schedProcessorsOffset is where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
-let schedProcessorsOffset = 2816 as Count
+let schedProcessorsOffset = 2880 as Count
 
 // procIdOffset is where a processor holds its index among the processors.
 let procIdOffset = 0 as Count
@@ -1287,8 +1317,23 @@ let threadBlockChangesOffset = 2312 as Count
 // threadBlockMachineOffset is where a thread's block holds the thread's number among those the scheduler started, from 1 in the order they started, which Scheduler.currentMachine gives.
 let threadBlockMachineOffset = 2376 as Count
 
-// threadBlockBytes is the size of a thread's block: room for eventSlots events of windowsEntryBytes each, the larger of the two systems', the pinned green thread, the changes of one call and the thread's number.
-let threadBlockBytes = 2384 as Count
+// threadBlockSemaOffset is where a thread's block holds its sleep's count on Linux and macOS, and its auto-reset event on Windows.
+let threadBlockSemaOffset = 2384 as Count
+
+// threadBlockSemaMutexOffset is where a thread's block holds its sleep's pthread_mutex_t on macOS, macosPthreadMutexBytes.
+let threadBlockSemaMutexOffset = 2392 as Count
+
+// threadBlockSemaCondOffset is where a thread's block holds its sleep's pthread_cond_t on macOS, macosPthreadCondBytes.
+let threadBlockSemaCondOffset = 2456 as Count
+
+// threadBlockWaitNextOffset is where a thread's block holds the next of the waiters it is among while it sleeps (Go's mWaitList.next): a lock's, a published word's or a test's hold's, 0 for none.
+let threadBlockWaitNextOffset = 2504 as Count
+
+// threadBlockParkOffset is where a thread's block holds the note it parks on while it has no processor (Go's m.park).
+let threadBlockParkOffset = 2512 as Count
+
+// threadBlockBytes is the size of a thread's block: room for eventSlots events of windowsEntryBytes each, the larger of the two systems', the pinned green thread, the changes of one call, the thread's number, its sleep, its wait link and its park note.
+let threadBlockBytes = 2520 as Count
 
 // windowsEntryKeyOffset is where an OVERLAPPED_ENTRY holds the completion key.
 let windowsEntryKeyOffset = 0 as Count
@@ -2710,6 +2755,9 @@ let entryLinkOffset = 48 as Count
 	// entrySequenceOffset is where an event entry holds its sequence, which entryGive advances, above the count of the takes that are delivering an event of it, stepped atomically: the key the system reports the entry's events with holds the low bits of the sequence it was made at, and a take counts itself in and drops an event whose key's sequence is not the entry's, as Go's netpoll does with fdseq.
 	let entrySequenceOffset = 128 as Count
 
+	// entryGiveNoteOffset is where an event entry holds the context of the thread whose release of the entry (entryGive) waits for the takes that deliver an event of it, 0 for none: the take that leaves the count at 0 wakes it.
+	let entryGiveNoteOffset = 136 as Count
+
 	// eventEntryBytes is the size of an event entry: three lines on Windows, two on Linux and macOS.
 	let eventEntryBytes = 192 as Count
 #else
@@ -2718,6 +2766,9 @@ let entryLinkOffset = 48 as Count
 
 	// entrySequenceOffset is where an event entry holds its sequence, which entryGive advances, above the count of the takes that are delivering an event of it, stepped atomically: the key the system reports the entry's events with holds the low bits of the sequence it was made at, and a take counts itself in and drops an event whose key's sequence is not the entry's, as Go's netpoll does with fdseq.
 	let entrySequenceOffset = 64 as Count
+
+	// entryGiveNoteOffset is where an event entry holds the context of the thread whose release of the entry (entryGive) waits for the takes that deliver an event of it, 0 for none: the take that leaves the count at 0 wakes it.
+	let entryGiveNoteOffset = 72 as Count
 
 	// eventEntryBytes is the size of an event entry: three lines on Windows, two on Linux and macOS.
 	let eventEntryBytes = 128 as Count

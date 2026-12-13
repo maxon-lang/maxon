@@ -48,9 +48,9 @@ let nanosPerMicro = 1000 as Count
 
 // startMonitor starts the monitor's thread, which makeScheduler does once, so that every program that runs the scheduler has one.
 function startMonitor(scheduler Count)
-	let context = keep(contextBytes)
+	let context = newContext()
 	__Raw.storeWord(context, offset: contextSchedulerOffset, value: scheduler)
-	__Raw.storeWord(context, offset: contextSchedSwitchOffset, value: keep(threadBlockBytes))
+	__Raw.storeWord(context, offset: contextSchedSwitchOffset, value: newThreadBlock())
 	__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("monitorMain"))
 	#if os(Windows)
 		__Raw.storeWord(scheduler, offset: schedRegistersOffset, value: keep(__Raw.wrappingAdd(windowsContextBytes, right: windowsContextAlignment + windowsRegionBytes)))
@@ -121,7 +121,7 @@ function takeEventsIfStale(context Count, scheduler Count, now Count)
 	// asks the scheduler again as it lets go.
 	decidleLocked(scheduler)
 	let list = takeEventsAtOnce(context, scheduler: scheduler)
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	_ = __Raw.compareExchange(scheduler, offset: schedLastTakeOffset, expected: takeInHand, desired: now)
 	let due = drainDue(scheduler)
 	injectGreenList(scheduler, proc: noProc, list: list)
@@ -235,21 +235,19 @@ function preemptOne(scheduler Count, proc Count, again bool) returns bool
 	return true
 end 'preemptOne'
 
-// The exit claim, Go's suspendLock on Windows: a thread the monitor has suspended may hold a lock of the system's that
-// ExitProcess takes, so the monitor suspends a thread only while it holds the claim, and a thread that ends the process
-// takes the claim for good first; once it has, the monitor stops no thread again. The claim holds the claimer's context,
-// so a thread that has it may end the process again (checkLeaks after mainRunCounted).
+// The exit claim, Go's suspendLock of os_windows.go: a thread the monitor has suspended may hold a lock of the system's that
+// ExitProcess takes, so the monitor suspends a thread only while it holds the claim, a runtime lock, and a thread that ends
+// the process takes the claim for good first; once it has, the monitor stops no thread again. schedExitingOffset holds the
+// claimer's context, so a thread that has it may end the process again (checkLeaks after mainRunCounted).
 
-// takeExitClaim takes the exit claim for good for the running thread, waiting out a suspension the monitor has under way.
+// takeExitClaim is Go's lock of suspendLock before ExitProcess, which is never let go: it takes the claim for good for the
+// running thread, sleeping out a suspension the monitor has under way.
 function takeExitClaim(context Count)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	if scheduler == noScheduler then return
-	var round = 0 as Count
-	while true 'claim'
-		let holder = __Raw.compareExchange(scheduler, offset: schedExitClaimOffset, expected: noThread, desired: context)
-		if holder == noThread or holder == context then return
-		round = spinBackoff(round)
-	end 'claim'
+	if __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == context then return
+	lock(scheduler, offset: schedExitClaimOffset)
+	__Raw.storeRelease(scheduler, offset: schedExitingOffset, value: context)
 end 'takeExitClaim'
 
 #if os(Windows)
@@ -269,9 +267,9 @@ end 'takeExitClaim'
 			return
 		end 'pending'
 		let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset)
-		if __Raw.compareExchange(scheduler, offset: schedExitClaimOffset, expected: noThread, desired: monitor) != noThread 'exiting'
-			return
-		end 'exiting'
+		// Go's preemptM takes suspendLock with a blocking lock. This tries the lock's door alone: an exit holds the claim for good
+		// and its hooks still need the monitor, which a blocking lock would put to sleep for good.
+		if __Raw.compareExchange(scheduler, offset: schedExitClaimOffset, expected: 0, desired: mutexLocked) != 0 then return
 		let counted = preemptCounts(scheduler) != 0
 		var start = 0 as Count
 		if counted then start = nanotime(monitor)
@@ -298,7 +296,7 @@ end 'takeExitClaim'
 			_ = __Raw.callImport1("ResumeThread", arg1: handle)
 			if counted then countStop(scheduler, finding: finding, start: start, now: nanotime(monitor))
 		end 'suspended'
-		_ = __Raw.atomicExchange(scheduler, offset: schedExitClaimOffset, value: noThread)
+		unlock(scheduler, offset: schedExitClaimOffset)
 	end 'preemptThread'
 
 	// writableByOthers is whether a thread other than the stack's own may write the word at an address: its page is

@@ -13,7 +13,7 @@ allocator code.
 
 1. **Page heap (`runtime/pages.maxon`).** Manages OS virtual memory in 8 KiB pages (`pageBytes = 8192`,
    `pageShift = 13`), reserving 64 MiB arenas (`arenaPages = 8192`) from the OS. Protected by a single
-   `spinLock` (`pagesLockOffset`). Supports whole-page allocation (`pageAlloc`), freeing (`pageFree`), and
+   `lock` (`pagesLockOffset`). Supports whole-page allocation (`pageAlloc`), freeing (`pageFree`), and
    in-place extension (`pageExtend`).
 2. **Per-thread heap (`runtime/heap.maxon`).** Each OS thread owns a 512-byte-aligned heap record
    (`heapAlignBytes = 512`, `heapRecordBytes = 2592`) reachable from `contextHeapOffset`. Every allocated

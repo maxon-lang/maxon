@@ -74,7 +74,7 @@ let logKindRootFile = 2 as Count
 
 let logKindCustom = 3 as Count
 
-// The table's record: its spin lock, how many records it has carved, and the first of Logger.file's records.
+// The table's record: its lock (lock2), how many records it has carved, and the first of Logger.file's records.
 let logTableLockOffset = 0 as Count
 
 let logTableCarvedOffset = 8 as Count
@@ -131,9 +131,9 @@ end 'standardHandle'
 // carveLogRecord is a new record of the kind, its id set, carved under the table's lock: the next of the segment being carved,
 // and a new segment when the last is full.
 function carveLogRecord(table Count, kind Count) returns Count
-	spinLock(table, offset: logTableLockOffset)
+	lock(table, offset: logTableLockOffset)
 	let record = carveLogRecordLocked(table, kind: kind)
-	spinUnlock(table, offset: logTableLockOffset)
+	unlock(table, offset: logTableLockOffset)
 	return record
 end 'carveLogRecord'
 
@@ -252,14 +252,14 @@ function logOpenFile(path Count, errorAddress Count) returns Count
 	let second = __Raw.loadWord(identity, offset: wordBytes)
 	freeUncounted(identity)
 	let table = logTable()
-	spinLock(table, offset: logTableLockOffset)
+	lock(table, offset: logTableLockOffset)
 	var record = __Raw.loadWord(table, offset: logTableSharedOffset)
 	while record != noLogRecord 'shared'
 		if __Raw.loadWord(record, offset: logIdentityOffset) == first and __Raw.loadWord(record, offset: logIdentitySecondOffset) == second then break 'shared'
 		record = __Raw.loadWord(record, offset: logNextSharedOffset)
 	end 'shared'
 	if record != noLogRecord 'found'
-		spinUnlock(table, offset: logTableLockOffset)
+		unlock(table, offset: logTableLockOffset)
 		_ = closeFileHandle(handle, writes: false)
 		succeed(errorAddress)
 		return __Raw.loadWord(record, offset: logIdOffset)
@@ -269,7 +269,7 @@ function logOpenFile(path Count, errorAddress Count) returns Count
 	__Raw.storeWord(record, offset: logIdentityOffset, value: first)
 	__Raw.storeWord(record, offset: logIdentitySecondOffset, value: second)
 	listPush(table, head: logTableSharedOffset, item: record, link: logNextSharedOffset)
-	spinUnlock(table, offset: logTableLockOffset)
+	unlock(table, offset: logTableLockOffset)
 	succeed(errorAddress)
 	return __Raw.loadWord(record, offset: logIdOffset)
 end 'logOpenFile'

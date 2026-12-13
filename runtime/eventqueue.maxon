@@ -230,6 +230,7 @@ end 'eventExitSeen'
 // wakes and asks again, or keeps the event for its next wait, as the take of a host's event does (eventQueuedInto).
 function eventKick(entry Count)
 	let waiter = __Raw.atomicExchange(entry, offset: eventRead, value: eventQueued)
+	eventDeliveredHeld()
 	if waiter <= eventClaimedByCancel or isArmedWord(waiter) then return
 	ready(__Raw.threadContext(), g: waiter)
 end 'eventKick'
@@ -280,24 +281,29 @@ end 'eventProcessOrphan'
 	// did.
 	function takeHeld(scheduler Count, hold Count, letGo Count) returns bool
 		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and hold) == 0 then return false
-		_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: testTakenReadHeld)
-		var round = 0 as Count
-		while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and hold) != 0 and (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and letGo) == 0 'held'
-			round = spinBackoff(round)
+		testHoldsChange(scheduler, clear: 0, add: testTakenReadHeld)
+		while true 'held'
+			lock(scheduler, offset: schedHoldLockOffset)
+			let holds = __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset)
+			if (holds and hold) == 0 or (holds and letGo) != 0 'released'
+				unlock(scheduler, offset: schedHoldLockOffset)
+				return true
+			end 'released'
+			holdSleep(scheduler)
 		end 'held'
-		return true
+		panic("a held take's sleep left without its release")
 	end 'takeHeld'
 
 	// takenReadDelivered ends the mark of a held take once it has delivered its event.
 	function takenReadDelivered(scheduler Count, held bool)
-		if held then _ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: __Raw.wrappingSub(0, right: testTakenReadHeld))
+		if held then testHoldsChange(scheduler, clear: testTakenReadHeld, add: 0)
 	end 'takenReadDelivered'
 
 	// releaseDrainMarked marks testReleaseDraining once, where a test holds a delivering take, for a release that waits for a take.
 	function releaseDrainMarked(scheduler Count)
 		let holds = __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset)
 		if (holds and testHoldDeliveringRead) != 0 and (holds and testReleaseDraining) == 0 'marked'
-			_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: testReleaseDraining)
+			testHoldsChange(scheduler, clear: 0, add: testReleaseDraining)
 		end 'marked'
 	end 'releaseDrainMarked'
 
@@ -441,9 +447,14 @@ end 'eventWaitOnce'
 // thread.
 function heldUntilDelivered(entry Count, mode Count)
 	enterBlocking()
-	var round = 0 as Count
-	while __Raw.loadAcquire(entry, offset: mode) != eventQueued 'held'
-		round = spinBackoff(round)
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	while true 'held'
+		lock(scheduler, offset: schedHoldLockOffset)
+		if __Raw.loadAcquire(entry, offset: mode) == eventQueued 'delivered'
+			unlock(scheduler, offset: schedHoldLockOffset)
+			break 'held'
+		end 'delivered'
+		holdSleep(scheduler)
 	end 'held'
 	exitBlocking()
 end 'heldUntilDelivered'
@@ -507,6 +518,7 @@ function eventQueuedInto(entry Count, mode Count, list Count) returns Count
 		return armedDelivered(__Raw.wrappingSub(seen, right: postedEntryTag), list: list)
 	end 'armed'
 	let waiter = __Raw.atomicExchange(entry, offset: mode, value: eventQueued)
+	eventDeliveredHeld()
 	if isArmedWord(waiter) 'armedSince'
 		// Armed after the read above: the event is the arm's.
 		_ = __Raw.compareExchange(entry, offset: mode, expected: eventQueued, desired: eventNobody)
@@ -619,7 +631,7 @@ function deliveryEntered(key Count) returns Count
 	let entry = entryOfKey(key)
 	let word = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: 1)
 	if keySequence(word / sequenceStep) == keySequence(key) then return entry
-	_ = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: stepDown)
+	deliveryLeft(entry)
 	return noEntry
 end 'deliveryEntered'
 
@@ -659,9 +671,19 @@ end 'eventKeyed'
 // deliveryDone counts a take out of the delivery of an event of an entry, and gives the entry back where the take is to (an
 // orphan's that it reaped), which it could not while counted in.
 function deliveryDone(scheduler Count, entry Count, giving bool)
-	_ = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: stepDown)
+	deliveryLeft(entry)
 	if giving then entryGive(scheduler, entry: entry)
 end 'deliveryDone'
+
+// deliveryLeft counts a take out of the delivery of an event of an entry. Where that leaves no take delivering and a release waits
+// for it (entryGive), it wakes the release: Go's lock_sema.go notewakeup, with the note's key the release's context.
+function deliveryLeft(entry Count)
+	let before = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: stepDown)
+	if (before and deliveringMask) != 1 then return
+	if __Raw.loadAcquire(entry, offset: entryGiveNoteOffset) == noThread then return
+	let giver = __Raw.atomicExchange(entry, offset: entryGiveNoteOffset, value: noThread)
+	if giver != noThread then semawakeup(threadBlockSwitch(giver))
+end 'deliveryLeft'
 
 // freeListOf is the offset in the scheduler's record of the free list that an entry of a kind is taken from and given back to: a
 // process's entries have a list of their own, since a notification that the system keeps for one of them may arrive after the
@@ -678,9 +700,9 @@ end 'freeListOf'
 // empty: an edge its last owner kept is never its new owner's, whose arm it would post at once with nothing come.
 function entryTake(scheduler Count, kind Count, handle Count) returns Count
 	let list = freeListOf(kind)
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	var entry = listPop(scheduler, head: list, link: entryLinkOffset)
-	spinUnlock(scheduler, offset: schedLockOffset)
+	unlock(scheduler, offset: schedLockOffset)
 	if entry == noEntry then entry = entryBlockMake(scheduler, list: list)
 	__Raw.storeWord(entry, offset: eventRead, value: eventNobody)
 	__Raw.storeWord(entry, offset: eventWrite, value: eventNobody)
@@ -710,12 +732,12 @@ function entryBlockMake(scheduler Count, list Count) returns Count
 		__Raw.storeWord(last, offset: entryLinkOffset, value: next)
 		last = next
 	end 'link'
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	__Raw.storeWord(last, offset: entryLinkOffset, value: __Raw.loadWord(scheduler, offset: list))
 	__Raw.storeWord(scheduler, offset: list, value: second)
 	__Raw.storeWord(page, offset: entryPageNextOffset, value: __Raw.loadWord(scheduler, offset: schedEntryPagesOffset))
 	__Raw.storeRelease(scheduler, offset: schedEntryPagesOffset, value: page)
-	spinUnlock(scheduler, offset: schedLockOffset)
+	unlock(scheduler, offset: schedLockOffset)
 	return first
 end 'entryBlockMake'
 
@@ -735,21 +757,29 @@ end 'entryOfPage'
 
 // entryGive puts an entry on the free list, its state words as they are: its next take empties them. It advances the entry's
 // sequence first and then waits until no take is delivering an event of it, so that no event of its owner reaches it once it
-// is free: a take that counted itself in before the advance delivers to the owner, and one after it finds its key old.
+// is free: a take that counted itself in before the advance delivers to the owner, and one after it finds its key old. The wait
+// is Go's lock_sema.go notesleep on entryGiveNoteOffset, whose key is this thread's context, which the take that leaves the
+// count at 0 wakes (deliveryLeft); a wake that a later take makes is looked at again, so the note is set before each look.
 function entryGive(scheduler Count, entry Count)
 	_ = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: sequenceStep)
-	var round = 0 as Count
-	while (__Raw.loadAcquire(entry, offset: entrySequenceOffset) and deliveringMask) != 0 'delivering'
+	let block = semaBlock(__Raw.threadContext())
+	while true 'delivering'
+		_ = __Raw.atomicExchange(entry, offset: entryGiveNoteOffset, value: __Raw.threadContext())
+		if (__Raw.loadAcquire(entry, offset: entrySequenceOffset) and deliveringMask) == 0 'none'
+			// A take that counted itself out since the note was set took it and wakes this once: the wake is consumed here.
+			if __Raw.atomicExchange(entry, offset: entryGiveNoteOffset, value: noThread) == noThread then semasleep(block)
+			break 'delivering'
+		end 'none'
 		#if os(Linux) or os(macOS)
 			releaseDrainMarked(scheduler)
 		#endif
-		round = spinBackoff(round)
+		semasleep(block)
 	end 'delivering'
 	let list = freeListOf(__Raw.loadWord(entry, offset: entryKindOffset))
 	__Raw.storeRelease(entry, offset: entryKindOffset, value: entryKindFree)
-	spinLock(scheduler, offset: schedLockOffset)
+	lock(scheduler, offset: schedLockOffset)
 	listPush(scheduler, head: list, item: entry, link: entryLinkOffset)
-	spinUnlock(scheduler, offset: schedLockOffset)
+	unlock(scheduler, offset: schedLockOffset)
 end 'entryGive'
 
 // eventWaitCut is a delay of a take that waits, cut to the longest wait the system is given.
@@ -1226,7 +1256,10 @@ end 'tookBreak'
 			return false
 		end 'untied'
 		__Raw.storeWord(entry, offset: entryPacketOffset, value: packet)
-		if outcome == packetSignalled then __Raw.storeRelease(entry, offset: eventRead, value: eventQueued)
+		if outcome == packetSignalled 'signalled'
+			__Raw.storeRelease(entry, offset: eventRead, value: eventQueued)
+			eventDeliveredHeld()
+		end 'signalled'
 		return true
 	end 'waitPacketTie'
 

@@ -526,8 +526,8 @@
   `__Builtins.sleep` and `cpuCount`. `counters()` is maxon's `SchedulerCounters`, fourteen `SchedulerEventCount`s each read
   on its own: `steals`, `retakes`, `maxActiveWorkers` (every thread that runs green threads, since none ends), `recycledThreads`,
   `timerStarts`, `syscalls` (the blocking brackets entered), `slices`, `preempts` (the monitor's asks honoured), `parkWakes` (the
-  returns of a thread's wait on its event or in the event queue's, not the monitor's sleeps), `netpollBlocks` (the parks on an
-  event entry), `idleProcessors`, `threadRecordsCarved`, `timerScanSteps` and `globalPushes`; the interpreter's scheduler
+  returns of a thread's park on its note or of its wait in the event queue's, not the monitor's sleeps), `netpollBlocks` (the
+  parks on an event entry), `idleProcessors`, `threadRecordsCarved`, `timerScanSteps` and `globalPushes`; the interpreter's scheduler
   answers one active worker and 0 for the rest. maxon's `parallelBoundary` and `currentStackBytes` are dropped (above).
   `quiesce()` is maxon's: the calling green thread waits until nothing else can run and answers how many green threads and
   behaviours are left live (`GreenThreadCount` there, a `Count` here), and one green thread waits at a time: a second ends the

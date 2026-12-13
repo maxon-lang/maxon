@@ -156,14 +156,14 @@ end 'handleOf'
 function tableTake() returns Count
 	let scheduler = schedulerOf(__Raw.threadContext())
 	let table = __Raw.loadWord(scheduler, offset: schedServiceTableOffset)
-	spinLock(table, offset: svcTableLockOffset)
+	lock(table, offset: svcTableLockOffset)
 	var record = listPop(table, head: svcTableReadyOffset, link: serviceParentOffset)
 	if record == noServiceRecord 'advance'
 		advanceGrace(table, scheduler: scheduler)
 		record = listPop(table, head: svcTableReadyOffset, link: serviceParentOffset)
 	end 'advance'
 	if record != noServiceRecord 'reuse'
-		spinUnlock(table, offset: svcTableLockOffset)
+		unlock(table, offset: svcTableLockOffset)
 		// Its last service's pending words, which a send that found it live may have read until the grace period passed.
 		freeUncounted(__Raw.atomicExchange(record, offset: servicePendingOffset, value: 0))
 		return record
@@ -171,7 +171,7 @@ function tableTake() returns Count
 	let index = carvedIndex(table, carvedOffset: svcTableCarvedOffset, lockOffset: svcTableLockOffset, capacity: svcSegments * svcSegmentRecords, full: "more services live at once than the service table holds")
 	let directory = __Raw.loadWord(scheduler, offset: schedServiceDirectoryOffset)
 	let made = segmentRecord(directory, index: index, shift: svcSegmentShift, records: svcSegmentRecords, recordBytes: serviceBytes)
-	spinUnlock(table, offset: svcTableLockOffset)
+	unlock(table, offset: svcTableLockOffset)
 	__Raw.storeRelease(made, offset: serviceHandleOffset, value: __Raw.wrappingAdd(index, right: firstServiceGeneration))
 	return made
 end 'tableTake'
@@ -181,15 +181,15 @@ end 'tableTake'
 function tableRelease(record Count)
 	let table = __Raw.loadWord(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), offset: schedServiceTableOffset)
 	let handle = __Raw.loadAcquire(record, offset: serviceHandleOffset)
-	spinLock(table, offset: svcTableLockOffset)
+	lock(table, offset: svcTableLockOffset)
 	if handle < serviceGenerationUnit 'retired'
 		// A retired record keeps its pending words: no grace period is waited out for a record never reused.
 		_ = addWord(table, offset: svcTableRetiredOffset, change: 1)
-		spinUnlock(table, offset: svcTableLockOffset)
+		unlock(table, offset: svcTableLockOffset)
 		return
 	end 'retired'
 	listPush(table, head: svcTablePendingOffset, item: record, link: serviceParentOffset)
-	spinUnlock(table, offset: svcTableLockOffset)
+	unlock(table, offset: svcTableLockOffset)
 end 'tableRelease'
 
 // sweepServiceTable frees the pending words that the records on the table's free lists still hold, and the posted record the

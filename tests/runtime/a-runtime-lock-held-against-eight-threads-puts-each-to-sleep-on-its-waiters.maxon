@@ -1,0 +1,72 @@
+// A runtime lock that its owner holds while eight threads ask for it puts each of them to sleep on the lock's waiters (lock2),
+// the newest in the lock's word and each linked to the one before through its block, rather than leaving them to spin and yield
+// the processor: the owner finds all eight there before it lets the lock go, and each then takes the lock once.
+//> 8 threads slept on the held lock and each took it once
+
+let lockWaiters = 8 as Count
+
+// The test's record: the lock's word and how many takes of it the waiters made.
+let lockWordOffset = 0 as Count
+
+let lockTakesOffset = 8 as Count
+
+let lockRecordBytes = 16 as Count
+
+let lockPollNanos = 1000000 as Count
+
+function main() returns ExitCode
+	let owner = greenSpawn(__Raw.codeAddress("lockOwner"))
+	greenReady(owner)
+	_ = greenAwait(owner)
+	return 0
+end 'main'
+
+// lockOwner holds the lock while it starts the waiters, each a thread of the scheduler's list whose context names the record in
+// its word of the hash state, which only the main thread's holds otherwise.
+function lockOwner(g Count) returns Count
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let record = keep(lockRecordBytes)
+	lock(record, offset: lockWordOffset)
+	for i in 0 upto lockWaiters 'start'
+		let context = newContext()
+		initThread(scheduler, context: context)
+		__Raw.storeWord(context, offset: contextHashOffset, value: record)
+		__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("lockWaiter"))
+		startThread(context)
+	end 'start'
+	while lockSleepers(scheduler, record: record) < lockWaiters 'asleep'
+		greenSleep(lockPollNanos)
+	end 'asleep'
+	unlock(record, offset: lockWordOffset)
+	while __Raw.loadAcquire(record, offset: lockTakesOffset) < lockWaiters 'taken'
+		greenSleep(lockPollNanos)
+	end 'taken'
+	lockWrite("{lockWaiters} threads slept on the held lock and each took it once\n")
+	return 0
+end 'lockOwner'
+
+// lockSleepers counts the waiters asleep on the lock, from the newest its word names along their wait links.
+function lockSleepers(scheduler Count, record Count) returns Count
+	var count = 0 as Count
+	var waiter = mutexWaitListHead(scheduler, v: __Raw.loadAcquire(record, offset: lockWordOffset))
+	while waiter != noThread 'walk'
+		count = __Raw.wrappingAdd(count, right: 1)
+		waiter = waitNext(waiter)
+	end 'walk'
+	return count
+end 'lockSleepers'
+
+// lockWaiter takes the lock once, then stops on the idle list as a worker does, which the leak check waits for.
+function lockWaiter(context Count) returns Count
+	setThreadIdentity(context)
+	let record = __Raw.loadWord(context, offset: contextHashOffset)
+	lock(record, offset: lockWordOffset)
+	_ = __Raw.atomicAdd(record, offset: lockTakesOffset, value: 1)
+	unlock(record, offset: lockWordOffset)
+	if stopThread(context) then scheduleLoop(context)
+	panic("a waiter was woken after the drain")
+end 'lockWaiter'
+
+function lockWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'lockWrite'

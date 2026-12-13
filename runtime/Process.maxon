@@ -216,15 +216,15 @@ end 'descendantTracking'
 function descendantsBeforeStart() returns Count
 	let tracking = descendantTracking(schedulerOfThread())
 	if tracking == trackOff then return 0
-	spinLock(tracking, offset: trackHostLockOffset)
+	lock(tracking, offset: trackHostLockOffset)
 	if __Raw.loadWord(tracking, offset: trackLatchOffset) != unset 'latched'
 		_ = addWord(tracking, offset: trackLatchHeldOffset, change: 1)
-		spinUnlock(tracking, offset: trackHostLockOffset)
+		unlock(tracking, offset: trackHostLockOffset)
 		awaitExit()
 	end 'latched'
 	_ = addWord(tracking, offset: trackHostStartingOffset, change: 1)
 	_ = addWord(tracking, offset: trackStartsBegunOffset, change: 1)
-	spinUnlock(tracking, offset: trackHostLockOffset)
+	unlock(tracking, offset: trackHostLockOffset)
 	endHold(true, hold: testHoldStartOnWay)
 	return tracking
 end 'descendantsBeforeStart'
@@ -238,13 +238,13 @@ function descendantsAfterStart(tracking Count, pid Count, started bool)
 	// The host's entry of the child is read before the lock, which a start holds only for loads and stores.
 	let entry = allocUncounted(startedEntryBytes)
 	if recorded then hostStartedEntry(pid, entry: entry)
-	spinLock(tracking, offset: trackHostLockOffset)
+	lock(tracking, offset: trackHostLockOffset)
 	if recorded 'record'
 		let slot = trackedSlot(tracking, listOffset: trackHostOffset, countOffset: trackHostCountOffset, capacityOffset: trackHostCapacityOffset, each: startedEntryBytes)
 		copyBytes(entry, target: slot, count: startedEntryBytes)
 	end 'record'
 	_ = addWord(tracking, offset: trackHostStartingOffset, change: stepDown)
-	spinUnlock(tracking, offset: trackHostLockOffset)
+	unlock(tracking, offset: trackHostLockOffset)
 	freeUncounted(entry)
 end 'descendantsAfterStart'
 
@@ -268,10 +268,10 @@ let latchSleepMicros = 1000000 as Count
 // startsOnTheirWay is how many starts are on their way (descendantsBeforeStart), and stores at an address how many have begun, both
 // read under the tracking's lock.
 function startsOnTheirWay(tracking Count, begunAddress Count) returns Count
-	spinLock(tracking, offset: trackHostLockOffset)
+	lock(tracking, offset: trackHostLockOffset)
 	let starting = __Raw.loadWord(tracking, offset: trackHostStartingOffset)
 	__Raw.storeWord(begunAddress, offset: 0, value: __Raw.loadWord(tracking, offset: trackStartsBegunOffset))
-	spinUnlock(tracking, offset: trackHostLockOffset)
+	unlock(tracking, offset: trackHostLockOffset)
 	return starting
 end 'startsOnTheirWay'
 
@@ -311,14 +311,22 @@ function descendantsEndDeadline(tracking Count) returns Count
 	return treeEndDeadline()
 end 'descendantsEndDeadline'
 
-// endHold waits, where a test of the runtime holds the runtime at a point (the bit of hold), until the test lets it go.
+// endHold sleeps, where a test of the runtime holds the runtime at a point (the bit of hold), until the test lets it go
+// (holdSleep). A green thread sleeps in a blocking call, so that its processor runs the party that lets it go.
 function endHold(greenThread bool, hold Count)
 	let scheduler = schedulerOfThread()
 	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and hold) == 0 then return
-	_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: testEndHeld)
-	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0 'held'
-		descendantPause(greenThread)
+	testHoldsChange(scheduler, clear: 0, add: testEndHeld)
+	if greenThread then enterBlocking()
+	while true 'held'
+		lock(scheduler, offset: schedHoldLockOffset)
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'released'
+			unlock(scheduler, offset: schedHoldLockOffset)
+			break 'held'
+		end 'released'
+		holdSleep(scheduler)
 	end 'held'
+	if greenThread then exitBlocking()
 end 'endHold'
 
 // decideTracking arms the tracking where the program tracks always or a token asks for it, and gives its record, or trackOff.
@@ -409,9 +417,9 @@ end 'osEndDescendants'
 // last round waits for the starts on their way, so that every child already started is ended. The latch is never opened again.
 function osEndDescendantsForExit(buffer Count, capacity Count) returns Count
 	let tracking = trackingToEnd()
-	spinLock(tracking, offset: trackHostLockOffset)
+	lock(tracking, offset: trackHostLockOffset)
 	__Raw.storeWord(tracking, offset: trackLatchOffset, value: set)
-	spinUnlock(tracking, offset: trackHostLockOffset)
+	unlock(tracking, offset: trackHostLockOffset)
 	return descendantsEnded(tracking, buffer: buffer, capacity: capacity)
 end 'osEndDescendantsForExit'
 
@@ -687,13 +695,13 @@ let processExitUnknown = 0xFFFFFFFFFFFFFFFF as Count
 // wait that has not made its entry yet finds the record closed when it lists it (waiterAdd).
 function endWaits(record Count)
 	__Raw.storeRelease(record, offset: openClosingOffset, value: set)
-	spinLock(record, offset: openLockOffset)
+	lock(record, offset: openLockOffset)
 	var entry = __Raw.loadWord(record, offset: openWaitersOffset)
 	while entry != noEntry 'waits'
 		eventEvict(entry)
 		entry = __Raw.loadWord(entry, offset: entryLinkOffset)
 	end 'waits'
-	spinUnlock(record, offset: openLockOffset)
+	unlock(record, offset: openLockOffset)
 	while __Raw.atomicAdd(record, offset: openUsersOffset, value: 0) != 0 'users'
 		greenYield()
 	end 'users'
@@ -702,18 +710,18 @@ end 'endWaits'
 // waiterAdd lists the event entry of a wait among the record's, which a close ends, and says whether it did: not once the record is
 // closed. The list is the entries themselves, linked through the word that a free entry holds its successor in.
 function waiterAdd(record Count, entry Count) returns bool
-	spinLock(record, offset: openLockOffset)
+	lock(record, offset: openLockOffset)
 	let open = __Raw.loadWord(record, offset: openClosingOffset) == unset
 	if open then listPush(record, head: openWaitersOffset, item: entry, link: entryLinkOffset)
-	spinUnlock(record, offset: openLockOffset)
+	unlock(record, offset: openLockOffset)
 	return open
 end 'waiterAdd'
 
 // waiterRemove takes the event entry of a wait out of the record's list, which waiterAdd put it in: once it is out no close touches it.
 function waiterRemove(record Count, entry Count)
-	spinLock(record, offset: openLockOffset)
+	lock(record, offset: openLockOffset)
 	let listed = listRemove(record, head: openWaitersOffset, item: entry, link: entryLinkOffset)
-	spinUnlock(record, offset: openLockOffset)
+	unlock(record, offset: openLockOffset)
 	if not listed then panic("runtime: the entry of a wait for a process was taken out of a list that did not hold it")
 end 'waiterRemove'
 
@@ -737,13 +745,13 @@ end 'processMarkEnded'
 
 // kickWaiters wakes the waits that are parked on a record, each to ask again, but for the wait whose entry is own.
 function kickWaiters(record Count, own Count)
-	spinLock(record, offset: openLockOffset)
+	lock(record, offset: openLockOffset)
 	var entry = __Raw.loadWord(record, offset: openWaitersOffset)
 	while entry != 0 'waits'
 		if entry != own then eventKick(entry)
 		entry = __Raw.loadWord(entry, offset: entryLinkOffset)
 	end 'waits'
-	spinUnlock(record, offset: openLockOffset)
+	unlock(record, offset: openLockOffset)
 end 'kickWaiters'
 
 // processRecordsOfSame marks the other open records of the record's process (the same id, start time and identity: a start that the
@@ -755,7 +763,7 @@ function processRecordsOfSame(record Count, mark bool) returns bool
 	let start = wordAt(record, offset: openStartOffset)
 	let identity = wordAt(record, offset: openIdentityOffset)
 	var found = false
-	spinLock(table, offset: tableLockOffset)
+	lock(table, offset: tableLockOffset)
 	let used = __Raw.loadWord(table, offset: tableUsedOffset)
 	for slot in 0 upto used 'slots'
 		let at = slotAddress(table, slot: slot)
@@ -767,7 +775,7 @@ function processRecordsOfSame(record Count, mark bool) returns bool
 			end 'same'
 		end 'live'
 	end 'slots'
-	spinUnlock(table, offset: tableLockOffset)
+	unlock(table, offset: tableLockOffset)
 	return found
 end 'processRecordsOfSame'
 
@@ -1066,12 +1074,12 @@ function notifyMain(g Count) returns Count
 	let entry = __Raw.loadWord(watch, offset: notifyEntryOffset)
 	let answer = waitOnEntry(open, entry: entry, deadline: eventNoDeadline)
 	var posting = false
-	spinLock(watch, offset: notifyLockOffset)
+	lock(watch, offset: notifyLockOffset)
 	if __Raw.loadWord(watch, offset: notifyStateOffset) == notifyArmed 'settle'
 		posting = answer == processWaitEnded
 		__Raw.storeWord(watch, offset: notifyStateOffset, value: notifyPosted if posting else notifyDropped)
 	end 'settle'
-	spinUnlock(watch, offset: notifyLockOffset)
+	unlock(watch, offset: notifyLockOffset)
 	waiterRemove(open, entry: entry)
 	eventExitFree(entry)
 	_ = __Raw.atomicAdd(open, offset: openUsersOffset, value: stepDown)
@@ -1089,19 +1097,19 @@ end 'notifyMain'
 // evicted under the open record's lock as a close evicts it; the record of a posted one is live until it starts, which the watch's
 // lock orders against this: a start that comes after the stop reads the mark that it set.
 function notifyStop(watch Count)
-	spinLock(watch, offset: notifyLockOffset)
+	lock(watch, offset: notifyLockOffset)
 	let state = __Raw.loadWord(watch, offset: notifyStateOffset)
 	if state == notifyArmed 'armed'
 		__Raw.storeWord(watch, offset: notifyStateOffset, value: notifyDropped)
 		let open = __Raw.loadWord(watch, offset: notifyOpenOffset)
-		spinLock(open, offset: openLockOffset)
+		lock(open, offset: openLockOffset)
 		eventEvict(__Raw.loadWord(watch, offset: notifyEntryOffset))
-		spinUnlock(open, offset: openLockOffset)
+		unlock(open, offset: openLockOffset)
 	end 'armed' else if state == notifyPosted 'posted'
 		__Raw.storeWord(watch, offset: notifyStateOffset, value: notifyDropped)
 		setPostedMark(__Raw.loadWord(watch, offset: notifyRecordOffset), bit: postedCancelled)
 	end 'posted'
-	spinUnlock(watch, offset: notifyLockOffset)
+	unlock(watch, offset: notifyLockOffset)
 end 'notifyStop'
 
 // osProcessNotifyCancel is the cancel of the library's ExitWatch: a notify that has not been handled is dropped (never handled), as a
@@ -1121,9 +1129,9 @@ end 'osProcessNotifyCancel'
 // started, which no cancel takes back, and the record gives back its hold of the watch.
 function notifyRecordStarts(record Count)
 	let watch = __Raw.loadWord(record, offset: postedProcessOffset())
-	spinLock(watch, offset: notifyLockOffset)
+	lock(watch, offset: notifyLockOffset)
 	if __Raw.loadWord(watch, offset: notifyStateOffset) == notifyPosted then __Raw.storeWord(watch, offset: notifyStateOffset, value: notifyStarted)
-	spinUnlock(watch, offset: notifyLockOffset)
+	unlock(watch, offset: notifyLockOffset)
 	notifyRelease(watch)
 end 'notifyRecordStarts'
 
@@ -1732,9 +1740,9 @@ end 'foundReport'
 	// and none on macOS, whose runs have no reaper.
 	function reaperLive(tracking Count, pid Count) returns bool
 		if tracking == trackOff then return false
-		spinLock(tracking, offset: trackHostLockOffset)
+		lock(tracking, offset: trackHostLockOffset)
 		let live = entriesHave(__Raw.loadWord(tracking, offset: trackReapersOffset), count: __Raw.loadWord(tracking, offset: trackReapersCountOffset), each: wordBytes, value: pid)
-		spinUnlock(tracking, offset: trackHostLockOffset)
+		unlock(tracking, offset: trackHostLockOffset)
 		return live
 	end 'reaperLive'
 
@@ -2362,7 +2370,7 @@ end 'foundReport'
 			return
 		end 'busy'
 		if __Raw.loadWord(tracking, offset: trackHostStartingOffset) != 0 'starting'
-			spinUnlock(tracking, offset: trackHostLockOffset)
+			unlock(tracking, offset: trackHostLockOffset)
 			return
 		end 'starting'
 		let own = osProcessId()
@@ -2380,7 +2388,7 @@ end 'foundReport'
 			freeUncounted(children)
 		end 'listed'
 		walkRelease(walk)
-		spinUnlock(tracking, offset: trackHostLockOffset)
+		unlock(tracking, offset: trackHostLockOffset)
 	end 'reapAdoptedOrphans'
 
 	// runReaperHeld puts the reaper of a run that has started in the tracking's list of the reapers, where it stays until it is waited
@@ -2390,10 +2398,10 @@ end 'foundReport'
 	function runReaperHeld(pid Count)
 		let tracking = descendantTracking(schedulerOfThread())
 		if tracking == trackOff then return
-		spinLock(tracking, offset: trackHostLockOffset)
+		lock(tracking, offset: trackHostLockOffset)
 		let slot = trackedSlot(tracking, listOffset: trackReapersOffset, countOffset: trackReapersCountOffset, capacityOffset: trackReapersCapacityOffset, each: wordBytes)
 		__Raw.storeWord(slot, offset: 0, value: pid)
-		spinUnlock(tracking, offset: trackHostLockOffset)
+		unlock(tracking, offset: trackHostLockOffset)
 	end 'runReaperHeld'
 
 	// descendantReaped takes a child that the runtime has waited for off the tracking's lists of the children the process started and
@@ -2401,10 +2409,10 @@ end 'foundReport'
 	function descendantReaped(pid Count)
 		let tracking = descendantTracking(schedulerOfThread())
 		if tracking == trackOff then return
-		spinLock(tracking, offset: trackHostLockOffset)
+		lock(tracking, offset: trackHostLockOffset)
 		wordsRemove(__Raw.loadWord(tracking, offset: trackHostOffset), counted: tracking, countOffset: trackHostCountOffset, value: pid)
 		wordsRemove(__Raw.loadWord(tracking, offset: trackReapersOffset), counted: tracking, countOffset: trackReapersCountOffset, value: pid)
-		spinUnlock(tracking, offset: trackHostLockOffset)
+		unlock(tracking, offset: trackHostLockOffset)
 	end 'descendantReaped'
 
 	// pidOfName is the id that a name of /proc is, or 0 for a name that is not a number.
@@ -3968,7 +3976,7 @@ end 'foundReport'
 	// tracking's list (hostStartedEntry), while the child holds it (holderHolds), alive or a zombie.
 	function startedHeld(tracking Count, held Count) returns Count
 		var grown = held
-		spinLock(tracking, offset: trackHostLockOffset)
+		lock(tracking, offset: trackHostLockOffset)
 		let list = __Raw.loadWord(tracking, offset: trackHostOffset)
 		for i in 0 upto __Raw.loadWord(tracking, offset: trackHostCountOffset) 'entries'
 			let entry = __Raw.wrappingAdd(list, right: entriesBytes(i, each: startedEntryBytes))
@@ -3976,7 +3984,7 @@ end 'foundReport'
 			let unique = __Raw.loadWord(entry, offset: startedUniqueOffset)
 			if group != 0 and holderHolds(group, unique: unique) then grown = heldPushed(grown, group: group, holder: group, unique: unique)
 		end 'entries'
-		spinUnlock(tracking, offset: trackHostLockOffset)
+		unlock(tracking, offset: trackHostLockOffset)
 		return grown
 	end 'startedHeld'
 

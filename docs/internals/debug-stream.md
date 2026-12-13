@@ -78,7 +78,7 @@ program is still running or has exited.
   `debugStreamEvent`, `debugStreamText` in `runtime/debugstream.maxon`), which checks whether the ring is
   dark (`dsBase() == dsDark`).
 
-`dsOpenEntry` and `dsReserve` claim space under the producer spinlock, write the header uncommitted and
+`dsOpenEntry` and `dsReserve` claim space under the ring's runtime lock (`lock`, Go's lock2), write the header uncommitted and
 advance the write cursor; the emitter writes the identity and payload (`dsWriteIdentity`); `dsCommit` sets
 the committed bit. The producer never overwrites unread data: with no room `dsDropped` drops the event and
 counts it. Log entries carry the current green thread and processor id, 0 and 0 outside the scheduler.
@@ -86,7 +86,7 @@ counts it. Log entries carry the current green thread and processor id, 0 and 0 
 The write cursor and the commit bit are published with release stores, so the monitor sees a header before
 the cursor that reaches it and a payload before the bit that commits it. The producer reads the monitor's read
 cursor with an acquire load before it reuses the space behind it. The monitor reads and writes these words
-through `SharedSegment.readWord` (an acquire) and `writeWord` (a release). The spinlock orders producers
+through `SharedSegment.readWord` (an acquire) and `writeWord` (a release). The lock orders producers
 against each other only.
 
 ## The monitor

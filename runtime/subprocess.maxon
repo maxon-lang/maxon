@@ -1270,22 +1270,23 @@ end 'osRunCommandLine'
 		end 'enter'
 	end 'startsEntered'
 
+	// startsLeft counts a start out of the gate; the one that leaves a closed gate empty wakes the end that closed it (startsClosed).
 	function startsLeft()
-		_ = __Raw.atomicAdd(schedulerOf(__Raw.threadContext()), offset: schedStartsGateOffset, value: stepDown)
+		let scheduler = schedulerOf(__Raw.threadContext())
+		if __Raw.atomicAdd(scheduler, offset: schedStartsGateOffset, value: stepDown) == __Raw.wrappingAdd(startsClosedBit, right: 1) 'last'
+			notewakeup(scheduler, offset: schedStartsNoteOffset)
+		end 'last'
 	end 'startsLeft'
 
 	// startsClosed closes the gate of the starts for good and waits until no start is between the creation of its child and its
-	// guard, as the process is about to end.
+	// guard, as the process is about to end: the stopwait of Go's stopTheWorldWithSema, a count and a note (notesleep) that the
+	// last start out wakes. Its caller holds the exit claim, so there is one closer, which an exit that runs again on its thread finds closed, and the note
+	// is woken once.
 	function startsClosed(context Count)
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		if scheduler == noScheduler then return
-		var round = 0 as Count
-		while true 'close'
-			let gate = __Raw.loadAcquire(scheduler, offset: schedStartsGateOffset)
-			if gate == startsClosedBit then return
-			if (gate and startsClosedBit) == 0 then _ = __Raw.compareExchange(scheduler, offset: schedStartsGateOffset, expected: gate, desired: gate or startsClosedBit)
-			round = spinBackoff(round)
-		end 'close'
+		if (__Raw.loadAcquire(scheduler, offset: schedStartsGateOffset) and startsClosedBit) != 0 then return
+		if __Raw.atomicAdd(scheduler, offset: schedStartsGateOffset, value: startsClosedBit) != 0 then notesleep(scheduler, offset: schedStartsNoteOffset)
 	end 'startsClosed'
 
 	// guardJoined puts a child that was created suspended in the guard's jobs of its run (runGuardOffset and runGuardInnerOffset) and

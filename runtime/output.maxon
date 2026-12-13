@@ -141,12 +141,24 @@ let fatalExitCode = 70 as Count
 
 // runtimeFatal writes the fatal error of a reason and exits with fatalExitCode.
 function runtimeFatal(reason String)
+	writeFatal(reason)
+	exitProgram(fatalExitCode, ending: ProgramEnd.aborted)
+end 'runtimeFatal'
+
+// lockFatal is Go's throw from a runtime lock, sleep or note: runtimeFatal without the exit claim, which is a runtime lock
+// itself, so that a broken lock ends the process without a wait on one.
+function lockFatal(reason String)
+	writeFatal(reason)
+	__Raw.exitProcess(fatalExitCode)
+end 'lockFatal'
+
+// writeFatal writes the fatal error of a reason, with no lock.
+function writeFatal(reason String)
 	let handle = standardError()
 	writeHandle(handle, text: fatalPrefix)
 	writeHandle(handle, text: reason)
 	writeHandle(handle, text: fatalEnd)
-	exitProgram(fatalExitCode, ending: ProgramEnd.aborted)
-end 'runtimeFatal'
+end 'writeFatal'
 
 // runtimeAbort writes the abort of a code and its name and exits with the code.
 function runtimeAbort(code Count, name String)
@@ -237,13 +249,13 @@ function standardError() returns Count
 	return __Raw.loadWord(__Raw.stderrAddress(), offset: 0)
 end 'standardError'
 
-// exitProcess ends the process, every thread of it, with a code. On Windows it closes the gate of the starts first, so that
-// every child the system has made for a start is in the guard that ends it with the process (startsClosed), and takes the exit
-// claim, so that ExitProcess never meets a thread the monitor has suspended.
+// exitProcess ends the process, every thread of it, with a code. On Windows it takes the exit claim first, so that ExitProcess
+// never meets a thread the monitor has suspended and one thread alone closes the gate of the starts, and then closes it, so that
+// every child the system has made for a start is in the guard that ends it with the process (startsClosed).
 function exitProcess(code Count)
 	#if os(Windows)
-		startsClosed(__Raw.threadContext())
 		takeExitClaim(__Raw.threadContext())
+		startsClosed(__Raw.threadContext())
 	#endif
 	__Raw.exitProcess(code)
 end 'exitProcess'

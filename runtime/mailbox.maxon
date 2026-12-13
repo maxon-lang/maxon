@@ -48,7 +48,7 @@ end 'queueOn'
 // linkBehind links a record's slot after prev, the slot it found in its service's tail, as a release, which the releaser
 // of prev follows to the record once it reads the link as an acquire.
 function linkBehind(prev Count, record Count)
-	__Raw.storeRelease(prev, offset: requestNextOffset, value: requestSlot(record))
+	wordPublish(prev, offset: requestNextOffset, value: requestSlot(record))
 end 'linkBehind'
 
 // releaseService hands the service of a behaviour that has run to the behaviour queued after it, for the releases of
@@ -56,7 +56,7 @@ end 'linkBehind'
 // the release that empties its queue makes it catch up (caughtUpIfSlowing).
 //
 // When no slot is linked after this one, the service goes idle by a compare-exchange of its tail from this slot to 0; when
-// that fails, a behaviour has exchanged itself into the tail and is about to link, so this waits for its link. The next
+// that fails, a behaviour has exchanged itself into the tail and is about to link (linkBehind), so this waits for its link (wordWait). The next
 // behaviour's hold on the service is taken here, before the thunk's drop, and it is made runnable (handOn).
 //
 // Why the compare-exchange and a concurrent acquire's exchange of the same tail cannot both win: they are locked operations
@@ -83,15 +83,9 @@ function releaseService(record Count, svc Count)
 end 'releaseService'
 
 // linkedSlot is the slot of the behaviour queued after the one of a slot, which is queued: the acquirer that exchanged the
-// tail for its own slot stores the link only after the exchange, so this waits for it.
+// tail for its own slot publishes the link only after the exchange (linkBehind), so this waits for it.
 function linkedSlot(slot Count) returns Count
-	var round = 0 as Count
-	while true 'link'
-		let next = __Raw.loadAcquire(slot, offset: requestNextOffset)
-		if next != notQueued then return next
-		round = spinBackoff(round)
-	end 'link'
-	panic("the wait for a queued behaviour's link ended without it")
+	return wordWait(slot, offset: requestNextOffset, busy: notQueued)
 end 'linkedSlot'
 
 // handOn gives a behaviour that a release made runnable to the green thread that runs the released one, which runs it

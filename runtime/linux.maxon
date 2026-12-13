@@ -564,16 +564,16 @@
 	// else sees it, so that it waits as an open file's fd does (fileEntryOf decides that from what it is). An open that a file
 	// system holds (a hung NFS server's, a FUSE daemon's) holds every spawn back as long.
 	function openWriterBytes(path Count, length Count, flags Count, mode Count) returns Count
-		let lock = writersLock()
+		let forkLock = writersLock()
 		let cPath = cPathOfBytes(path, length: length)
 		enterBlocking()
-		holdForkShared(lock)
+		holdForkShared(forkLock)
 		var fd = __Raw.wrappingSub(0, right: errnoTooManyFiles)
-		if takeWriterSlot(lock) 'listed'
+		if takeWriterSlot(forkLock) 'listed'
 			fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: flags or linuxOpenNonblock, arg4: mode)
-			replaceWriter(lock, fd: noFd, with: noFd if failed(fd) else fd)
+			replaceWriter(forkLock, fd: noFd, with: noFd if failed(fd) else fd)
 		end 'listed'
-		releaseForkShared(lock)
+		releaseForkShared(forkLock)
 		if failed(fd) and errnoOf(fd) == linuxEnxio 'unreadFifo'
 			fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: flags, arg4: mode)
 		end 'unreadFifo' else if not failed(fd) 'opened'
@@ -594,14 +594,14 @@
 	// so that no clone comes between them: a clone in flight has made its child close the fd before its execve, and the clone's
 	// hold of the lock lasts till then, so the close waits for it and the file can be run once the close has returned.
 	function closeFileHandle(fd Count, writes bool) returns Count
-		let lock = writersLock() if writes else noForkLock
+		let forkLock = writersLock() if writes else noForkLock
 		enterBlocking()
 		var result = 0 as Count
 		if writes 'writer'
-			holdForkShared(lock)
-			replaceWriter(lock, fd: fd, with: noFd)
+			holdForkShared(forkLock)
+			replaceWriter(forkLock, fd: fd, with: noFd)
 			result = __Raw.syscall1(linuxSysClose, arg1: fd)
-			releaseForkShared(lock)
+			releaseForkShared(forkLock)
 		end 'writer' else 'reader'
 			result = __Raw.syscall1(linuxSysClose, arg1: fd)
 		end 'reader'
@@ -694,16 +694,16 @@
 	// shared.
 	function writeFile(path String, data Count, length Count, executable bool) returns Count
 		let cPath = cPathOf(path)
-		let lock = forkLock()
+		let forkLock = forkLock()
 		enterBlocking()
-		holdForkShared(lock)
+		holdForkShared(forkLock)
 		let fd = __Raw.syscall4(linuxSysOpenat, arg1: atCwd(), arg2: cPath, arg3: linuxOpenReplace, arg4: linuxExecutableFileMode if executable else linuxFileMode)
 		var errno = osErrorOf(fd)
 		if errno == 0 'opened'
 			errno = writeAll(fd, data: data, length: length)
 			closeFd(fd)
 		end 'opened'
-		releaseForkShared(lock)
+		releaseForkShared(forkLock)
 		exitBlocking()
 		freeUncounted(cPath)
 		return errno
@@ -944,26 +944,26 @@
 
 	// holdForkShared takes the fork lock as one of the holders that may hold it at once (a write of a file, the open or the
 	// close of a file open for writing), once no clone holds it or waits to.
-	function holdForkShared(lock Count)
-		if lock == noForkLock then return
+	function holdForkShared(forkLock Count)
+		if forkLock == noForkLock then return
 		while true 'take'
-			let state = __Raw.loadAcquire(lock, offset: 0)
+			let state = __Raw.loadAcquire(forkLock, offset: 0)
 			if (state and forkHeldBit) != 0 'cloning'
-				futexWait(lock, value: state)
-			end 'cloning' else if __Raw.compareExchange(lock, offset: 0, expected: state, desired: __Raw.wrappingAdd(state, right: 1)) == state 'taken'
+				futexWait(forkLock, value: state)
+			end 'cloning' else if __Raw.compareExchange(forkLock, offset: 0, expected: state, desired: __Raw.wrappingAdd(state, right: 1)) == state 'taken'
 				return
 			end 'taken'
 		end 'take'
 	end 'holdForkShared'
 
 	// releaseForkShared gives back a shared hold, and wakes a clone that waits for the last one to end.
-	function releaseForkShared(lock Count)
-		if lock == noForkLock then return
+	function releaseForkShared(forkLock Count)
+		if forkLock == noForkLock then return
 		while true 'give'
-			let state = __Raw.loadAcquire(lock, offset: 0)
+			let state = __Raw.loadAcquire(forkLock, offset: 0)
 			let left = __Raw.wrappingSub(state, right: 1)
-			if __Raw.compareExchange(lock, offset: 0, expected: state, desired: left) == state 'given'
-				if left == forkHeldBit then futexWakeAll(lock)
+			if __Raw.compareExchange(forkLock, offset: 0, expected: state, desired: left) == state 'given'
+				if left == forkHeldBit then futexWakeAll(forkLock)
 				return
 			end 'given'
 		end 'give'
@@ -971,28 +971,28 @@
 
 	// holdForkAlone takes the fork lock for a clone: it sets forkHeldBit, which keeps new shared holds out, and then waits for
 	// the shared holds there are to end.
-	function holdForkAlone(lock Count)
-		if lock == noForkLock then return
+	function holdForkAlone(forkLock Count)
+		if forkLock == noForkLock then return
 		while true 'take'
-			let state = __Raw.loadAcquire(lock, offset: 0)
+			let state = __Raw.loadAcquire(forkLock, offset: 0)
 			if (state and forkHeldBit) != 0 'cloning'
-				futexWait(lock, value: state)
-			end 'cloning' else if __Raw.compareExchange(lock, offset: 0, expected: state, desired: state or forkHeldBit) == state 'taken'
+				futexWait(forkLock, value: state)
+			end 'cloning' else if __Raw.compareExchange(forkLock, offset: 0, expected: state, desired: state or forkHeldBit) == state 'taken'
 				break 'take'
 			end 'taken'
 		end 'take'
 		while true 'drain'
-			let state = __Raw.loadAcquire(lock, offset: 0)
+			let state = __Raw.loadAcquire(forkLock, offset: 0)
 			if state == forkHeldBit then return
-			futexWait(lock, value: state)
+			futexWait(forkLock, value: state)
 		end 'drain'
 	end 'holdForkAlone'
 
 	// releaseForkAlone gives back a clone's hold, and wakes the shared holds and the clones that wait for it.
-	function releaseForkAlone(lock Count)
-		if lock == noForkLock then return
-		_ = __Raw.atomicExchange(lock, offset: 0, value: 0)
-		futexWakeAll(lock)
+	function releaseForkAlone(forkLock Count)
+		if forkLock == noForkLock then return
+		_ = __Raw.atomicExchange(forkLock, offset: 0, value: 0)
+		futexWakeAll(forkLock)
 	end 'releaseForkAlone'
 
 	// The writers' list: the fds of the files open for writing through an open file, in no order, the first of the
@@ -1011,28 +1011,28 @@
 	end 'writersLock'
 
 	// writersOf is the scheduler's record of a fork lock that is not noForkLock, which holds the writers' list.
-	function writersOf(lock Count) returns Count
-		return __Raw.wrappingSub(lock, right: schedForkLockOffset)
+	function writersOf(forkLock Count) returns Count
+		return __Raw.wrappingSub(forkLock, right: schedForkLockOffset)
 	end 'writersOf'
 
 	// writerSlot is the address of the slot of the writers' list at an index.
-	function writerSlot(lock Count, index Count) returns Count
-		return __Raw.wrappingAdd(writersOf(lock), right: __Raw.wrappingAdd(schedWritersOffset, right: (index mod schedWriterSlots) * wordBytes))
+	function writerSlot(forkLock Count, index Count) returns Count
+		return __Raw.wrappingAdd(writersOf(forkLock), right: __Raw.wrappingAdd(schedWritersOffset, right: (index mod schedWriterSlots) * wordBytes))
 	end 'writerSlot'
 
 	// takeWriterSlot takes a slot of the writers' list for an open that the caller is about to make, holding the fork lock
 	// shared, and gives whether one was left. The slot holds noFd until the open's fd takes its place, or it is given back
 	// (replaceWriter), in the same hold, so a clone never finds one taken.
-	function takeWriterSlot(lock Count) returns bool
-		let scheduler = writersOf(lock)
-		spinLock(scheduler, offset: schedLockOffset)
+	function takeWriterSlot(forkLock Count) returns bool
+		let scheduler = writersOf(forkLock)
+		lock(scheduler, offset: schedLockOffset)
 		let count = __Raw.loadWord(scheduler, offset: schedWriterCountOffset)
 		let room = count < schedWriterSlots
 		if room 'room'
-			__Raw.storeWord(writerSlot(lock, index: count), offset: 0, value: noFd)
+			__Raw.storeWord(writerSlot(forkLock, index: count), offset: 0, value: noFd)
 			__Raw.storeWord(scheduler, offset: schedWriterCountOffset, value: __Raw.wrappingAdd(count, right: 1))
 		end 'room'
-		spinUnlock(scheduler, offset: schedLockOffset)
+		unlock(scheduler, offset: schedLockOffset)
 		return room
 	end 'takeWriterSlot'
 
@@ -1040,16 +1040,16 @@
 	// in the place of the noFd of a slot taken for it, or noFd in the place of a closed fd or of the slot of an open that
 	// failed, which takes it off the list, the last of the list moved into its slot. An fd that is not on the list changes
 	// nothing.
-	function replaceWriter(lock Count, fd Count, with Count)
-		let scheduler = writersOf(lock)
-		spinLock(scheduler, offset: schedLockOffset)
+	function replaceWriter(forkLock Count, fd Count, with Count)
+		let scheduler = writersOf(forkLock)
+		lock(scheduler, offset: schedLockOffset)
 		let count = __Raw.loadWord(scheduler, offset: schedWriterCountOffset)
 		for index in 0 upto count 'find'
-			let slot = writerSlot(lock, index: index)
+			let slot = writerSlot(forkLock, index: index)
 			if __Raw.loadWord(slot, offset: 0) == fd 'found'
 				if with == noFd 'unlisted'
 					let last = __Raw.wrappingSub(count, right: 1)
-					__Raw.storeWord(slot, offset: 0, value: __Raw.loadWord(writerSlot(lock, index: last), offset: 0))
+					__Raw.storeWord(slot, offset: 0, value: __Raw.loadWord(writerSlot(forkLock, index: last), offset: 0))
 					__Raw.storeWord(scheduler, offset: schedWriterCountOffset, value: last)
 				end 'unlisted' else 'listed'
 					__Raw.storeWord(slot, offset: 0, value: with)
@@ -1057,16 +1057,16 @@
 				break 'find'
 			end 'found'
 		end 'find'
-		spinUnlock(scheduler, offset: schedLockOffset)
+		unlock(scheduler, offset: schedLockOffset)
 	end 'replaceWriter'
 
 	// closeWriters is the first step of the child of a clone that holds the fork lock alone: it closes its copy of each fd on the
 	// writers' list, with raw system calls, allocating nothing and taking no lock. A process with no scheduler has no list, and
 	// no file open for writing through an open file, whose open makes the scheduler.
-	function closeWriters(lock Count)
-		if lock == noForkLock then return
-		for index in 0 upto __Raw.loadWord(writersOf(lock), offset: schedWriterCountOffset) 'writers'
-			closeFd(__Raw.loadWord(writerSlot(lock, index: index), offset: 0))
+	function closeWriters(forkLock Count)
+		if forkLock == noForkLock then return
+		for index in 0 upto __Raw.loadWord(writersOf(forkLock), offset: schedWriterCountOffset) 'writers'
+			closeFd(__Raw.loadWord(writerSlot(forkLock, index: index), offset: 0))
 		end 'writers'
 	end 'closeWriters'
 

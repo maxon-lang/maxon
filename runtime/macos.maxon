@@ -790,40 +790,16 @@
 		return entries
 	end 'osList'
 
-	// A thread's parker, which its context names (contextParkEventOffset): a mutex and the condition a stopped thread waits
-	// on under it.
-	let parkerCondOffset = macosPthreadMutexBytes
-
-	let parkerBytes = (macosPthreadMutexBytes + macosPthreadCondBytes) as Count
-
-	// newParker is a parker, kept until the process ends.
-	function newParker() returns Count
-		let parker = keep(parkerBytes)
-		if intResult(__Raw.callImport2("pthread_mutex_init", arg1: parker, arg2: noAttributes)) != 0 'mutex'
+	// newSemaOf makes the mutex and condition of a thread's sema in its block (Go's os_darwin.go semacreate), kept until the process
+	// ends.
+	function newSemaOf(block Count)
+		if intResult(__Raw.callImport2("pthread_mutex_init", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaMutexOffset), arg2: noAttributes)) != 0 'mutex'
 			panic("cannot make a thread's mutex")
 		end 'mutex'
-		if intResult(__Raw.callImport2("pthread_cond_init", arg1: __Raw.wrappingAdd(parker, right: parkerCondOffset), arg2: noAttributes)) != 0 'cond'
+		if intResult(__Raw.callImport2("pthread_cond_init", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaCondOffset), arg2: noAttributes)) != 0 'cond'
 			panic("cannot make a thread's condition")
 		end 'cond'
-		return parker
-	end 'newParker'
-
-	// parkWhileSet sleeps on a parker while the word at an address is set, which a waker clears before it signals the
-	// parker under its mutex, so that no wake falls between the read and the wait.
-	function parkWhileSet(parker Count, word Count)
-		_ = __Raw.callImport1("pthread_mutex_lock", arg1: parker)
-		while __Raw.loadWord(word, offset: 0) == set 'wait'
-			_ = __Raw.callImport2("pthread_cond_wait", arg1: __Raw.wrappingAdd(parker, right: parkerCondOffset), arg2: parker)
-		end 'wait'
-		_ = __Raw.callImport1("pthread_mutex_unlock", arg1: parker)
-	end 'parkWhileSet'
-
-	// unpark wakes the thread that sleeps on a parker.
-	function unpark(parker Count)
-		_ = __Raw.callImport1("pthread_mutex_lock", arg1: parker)
-		_ = __Raw.callImport1("pthread_cond_signal", arg1: __Raw.wrappingAdd(parker, right: parkerCondOffset))
-		_ = __Raw.callImport1("pthread_mutex_unlock", arg1: parker)
-	end 'unpark'
+	end 'newSemaOf'
 
 	// startThread starts a worker's thread at once, with the main thread's stack reserve, which pthread maps and the
 	// system commits a page at a time. The thread starts in rt.threadStart with its context, and nothing joins it. Its
