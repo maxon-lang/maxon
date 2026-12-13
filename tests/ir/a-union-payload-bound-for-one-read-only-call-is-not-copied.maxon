@@ -1,0 +1,39 @@
+// Matching a union stored in a field and passing its bound ByteArray payload to a read-only call borrows the payload in
+// place with no copy, drop, or allocation.
+// expect-ir: Reader.stampInto has no copy
+// expect-ir: Reader.stampInto has no drop
+// expect-ir: Reader.stampInto has no alloc
+
+union Backing
+	small(bytes ByteArray)
+	large(bytes ByteArray)
+end 'Backing'
+
+function stamp(source ByteArray, mutates output ByteArray)
+	try output.set(0, value: try source.count() as Byte otherwise 0) otherwise panic("the output holds a byte")
+end 'stamp'
+
+type Reader
+	let backing as Backing
+
+	static function create(consumes backing Backing) returns Reader
+		return Self{backing: backing}
+	end 'create'
+
+	function stampInto(mutates output ByteArray)
+		match backing 'backing'
+			small(bytes) then stamp(bytes, output: output)
+			large(bytes) then stamp(bytes, output: output)
+		end 'backing'
+	end 'stampInto'
+end 'Reader'
+
+function main() returns ExitCode
+	var payload = ByteArray.create(0)
+	payload.resize(9)
+	let reader = Reader.create(Backing.large(payload))
+	var output = ByteArray.create(0)
+	output.resize(1)
+	reader.stampInto(output)
+	return try output.get(0) otherwise 0
+end 'main'

@@ -94,6 +94,34 @@ function disownTemp(mutates l Lowerer, v Reg)
 	l.scopes.push(scope)
 end 'disownTemp'
 
+// keepTempsForBlock moves the temporaries of the innermost statement scope into the enclosing block scope so a projected
+// let borrowing from a built constant keeps that owner alive until the block ends.
+function keepTempsForBlock(mutates l Lowerer)
+	let top = table.predecessor(l.scopes.count())
+	if l.scopeAt(top).block or l.scopeAt(top).drops.count() == 0 then return
+	var blockScope = l.scopes.count()
+	var i = top
+	while i > 0 'scopes'
+		i = i - 1
+		if l.scopeAt(i).block 'block'
+			blockScope = i
+			break 'scopes'
+		end 'block'
+	end 'scopes'
+	if blockScope == l.scopes.count() then panic("lower: a temporary outside any block")
+	var drops = l.scopeAt(top).drops.clone()
+	l.scopeAt(top).drops.clear()
+	for d in drops 'each'
+		if d.lazy or d.inSlot 'alreadySlot'
+			l.scopeAt(blockScope).drops.push(d.clone())
+		end 'alreadySlot' else 'reg'
+			let slot = l.b.f.newSlot(regKind(l, v: d.reg))
+			emit(l, i: newStoreSlot(slot, src: d.reg, borrow: false))
+			l.scopeAt(blockScope).drops.push(PendingDrop.ofSlot(slot, ty: d.ty.clone()))
+		end 'reg'
+	end 'each'
+end 'keepTempsForBlock'
+
 // dropValue drops an owned value now.
 function dropValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID)
 	if owning(regKind(l, v: v)) 'managed'
