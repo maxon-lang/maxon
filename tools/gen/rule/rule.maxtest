@@ -111,16 +111,16 @@ test 'instruction selection rules are checked against the instruction set'
 	end 'cases'
 end 'instruction selection rules are checked against the instruction set'
 
-// readLine reads one line of the backend's source, at line 3 of a file of it.
-function readLine(mutates s Support, line String) throws Problem
-	let l = SupportLine.make("maxon-bin/backend/a.maxon", line: 3, text: line.clone())
+// readLine reads one line of the backend's source, or of the module the backend names by qualifier, at line 3 of a file of it.
+function readLine(mutates s Support, line String, qualifier String) throws Problem
+	let l = SupportLine.make("maxon-bin/backend/a.maxon", line: 3, text: line.clone(), qualifier: qualifier.clone())
 	try readType(s, line: l)
 	try readDeclaration(s, line: l)
 end 'readLine'
 
 function supportProblem(line String) returns String
 	var s = Support.empty()
-	try readLine(s, line: line) otherwise (problem) 'refused'
+	try readLine(s, line: line, qualifier: "") otherwise (problem) 'refused'
 		return problem.text()
 	end 'refused'
 	panic("{output.quoted(line)} is taken")
@@ -129,7 +129,7 @@ end 'supportProblem'
 test 'an integer of the backend is read as Go reads one of base 0'
 	var s = Support.empty()
 	for line in StringArray from ["typealias Small = int(-010 to 255)", "let octal = 017", "let hex = 0x_F_F"] 'lines'
-		try readLine(s, line: line) otherwise (problem) 'refused'
+		try readLine(s, line: line, qualifier: "") otherwise (problem) 'refused'
 			panic("{problem.text()}")
 		end 'refused'
 	end 'lines'
@@ -146,6 +146,26 @@ test 'an integer of the backend that no 64-bit type holds is refused at its line
 	Expect.equal(supportProblem("let big = 99999999999999999999"), expected: "maxon-bin/backend/a.maxon:3: \"99999999999999999999\" is past 64 bits, which no integer type of the backend holds", message: "past 64 bits")
 	Expect.contains(supportProblem("let trailing = 0xF_"), needle: "an underscore stands only between digits", message: "a trailing underscore")
 end 'an integer of the backend that no 64-bit type holds is refused at its line'
+
+test 'a constant or a function of target fits where the backend names it qualified'
+	var s = Support.empty()
+	for line in StringArray from ["typealias Imm32 = int(-2147483648 to 2147483647)", "typealias Imm8 = int(-128 to 127)"] 'backend'
+		try readLine(s, line: line, qualifier: "") otherwise (problem) 'refused'
+			panic("{problem.text()}")
+		end 'refused'
+	end 'backend'
+	for line in StringArray from ["export typealias RegNum = int(0 to 63)", "export let slotsOffset = 5248", "export let first = 32 as RegNum", "export function numberOf(r Count) returns RegNum"] 'target'
+		try readLine(s, line: line, qualifier: "target.") otherwise (problem) 'refused'
+			panic("{problem.text()}")
+		end 'refused'
+	end 'target'
+	let vars = Vars.empty()
+	Expect.isTrue(fitsType("(target.slotsOffset)", ty: "Imm32", vars: vars, s: s), message: "a qualified constant")
+	Expect.isFalse(fitsType("target.slotsOffset", ty: "Imm8", vars: vars, s: s), message: "a qualified constant past the type")
+	Expect.isTrue(fitsType("target.first", ty: "Imm8", vars: vars, s: s), message: "a qualified constant of target's own type")
+	Expect.isTrue(fitsType("target.numberOf(r)", ty: "Imm8", vars: vars, s: s), message: "a qualified call returning target's own type")
+	Expect.isFalse(fitsType("slotsOffset", ty: "Imm32", vars: vars, s: s), message: "a bare name of target")
+end 'a constant or a function of target fits where the backend names it qualified'
 
 test 'a row of no kind of the commutative table is refused at its line'
 	_ = try readCommutative("# a comment\ncommuted\tBinOp\tadd\n") otherwise (problem) 'refused'

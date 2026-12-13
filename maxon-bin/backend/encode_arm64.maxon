@@ -214,7 +214,7 @@ function arm64PairForwards(lay BlockLayout, first MInstr, next MInstr, at Count)
 	let loads = arm64WordLoad(first)
 	let base = first.b
 	let low = (first.aux if first.aux < next.aux else next.aux) as FullRangeInt
-	let high = low + arm64PairBytes
+	let high = low + target.arm64PairBytes
 	let here = lay.encodingPos
 	let from = try lay.loopFrom.get(here) otherwise panic("backend: a position past the layout")
 	let to = try lay.loopTo.get(here) otherwise panic("backend: a position past the layout")
@@ -347,8 +347,8 @@ end 'arm64FrameAccess'
 
 // arm64OperandRegister is register operand i of a form as its encoder takes it, of the class the form names it, or x0
 // for one the form does not have, which its encoder does not read.
-function arm64OperandRegister(x MInstr, index Count, count Count) returns Arm64Register
-	if index >= count then return Arm64Register.x0
+function arm64OperandRegister(x MInstr, index Count, count Count) returns target.Arm64Register
+	if index >= count then return target.Arm64Register.x0
 	let r = operandAt(x, index: index)
 	return match operandClass(x.form, index: index) 'class'
 		gpr gives arm64GeneralRegister(r)
@@ -391,20 +391,20 @@ end 'arm64SavedDisp'
 // arm64SavedWords is the words of the frame that a callee-saved register takes: a general register one, and a vector
 // register two, since a value the convention keeps in one across a call may be a 128-bit vector.
 function arm64SavedWords(r Count) returns Count
-	return 1 if r < arm64FirstVector else vectorSlotWords
+	return 1 if r < target.arm64FirstVector else vectorSlotWords
 end 'arm64SavedWords'
 
 // arm64FrameSize is the bytes a function's frame takes below its caller's stack pointer: the outgoing arguments, the frame
 // record, the slots and the callee-saved registers, a multiple of the stack's alignment.
 function arm64FrameSize(fn MirFunction) returns Count
 	var words = 0 as Count
-	for r in 0 upto arm64RegisterFileSize 'registers'
+	for r in 0 upto target.arm64RegisterFileSize 'registers'
 		if maskHas(fn.savedRegs, number: regNumOfCount(r)) 'saved'
 			words = try words + arm64SavedWords(r) otherwise panic("backend: a frame past memory")
 		end 'saved'
 	end 'registers'
 	let saved = try words * wordBytes otherwise panic("backend: a frame past memory")
-	return alignUp(try fn.outgoingBytes + arm64FrameRecordBytes + fn.frameBytes() + saved otherwise panic("backend: a frame past memory"), alignment: arm64StackAlignment)
+	return target.alignUp(try fn.outgoingBytes + arm64FrameRecordBytes + fn.frameBytes() + saved otherwise panic("backend: a frame past memory"), alignment: arm64StackAlignment)
 end 'arm64FrameSize'
 
 // arm64EncodeFrameSetup is the prologue: the frame made room for below the stack pointer, touching each page of a frame
@@ -414,7 +414,7 @@ end 'arm64FrameSize'
 function arm64EncodeFrameSetup(mutates u CodeUnit, fn MirFunction, framed bool)
 	if not framed then return
 	let size = arm64FrameSize(fn)
-	let sp = Arm64Register.sp
+	let sp = target.Arm64Register.sp
 	if fn.outgoingBytes == 0 and size <= arm64PreIndexReach 'pair'
 		encodeArm64Stp64Pre(u.asm.code, first: arm64FramePointer, second: arm64LinkRegister, base: sp, disp: (0 - (size as FullRangeInt)) as Imm32)
 		u.asm.arm64Mov(arm64FramePointer, src: sp)
@@ -441,7 +441,7 @@ end 'arm64EncodeFrameSetup'
 // its slots, the general ones and then the vector ones whole, each in the order of the register file.
 function arm64SaveCallee(mutates u CodeUnit, fn MirFunction, load bool)
 	var word = 0 as Count
-	for r in 0 upto arm64RegisterFileSize 'registers'
+	for r in 0 upto target.arm64RegisterFileSize 'registers'
 		if maskHas(fn.savedRegs, number: regNumOfCount(r)) 'saved'
 			arm64FrameAccess(u, load: load, r: physOfCount(r), disp: arm64SavedDisp(fn, word: word))
 			word = try word + arm64SavedWords(r) otherwise panic("backend: a frame past memory")
@@ -455,7 +455,7 @@ function arm64EncodeFrameTeardown(mutates u CodeUnit, fn MirFunction, framed boo
 	if not framed then return
 	arm64SaveCallee(u, fn: fn, load: true)
 	let size = arm64FrameSize(fn)
-	let sp = Arm64Register.sp
+	let sp = target.Arm64Register.sp
 	if fn.outgoingBytes == 0 and size <= arm64PreIndexReach 'pair'
 		encodeArm64Ldp64Post(u.asm.code, first: arm64FramePointer, second: arm64LinkRegister, base: sp, disp: imm32Of(size))
 		return

@@ -88,16 +88,16 @@ function lackedFigure(mutates lacks bool) returns Count
 end 'lackedFigure'
 
 // StackGuards are what a host holds a memory fault to, to tell a stack overflow from another fault as the program's own
-// fault handler does (backend.isStackOverflow): the paths to the guards of the stacks a thread knows, by the figures of the
+// fault handler does (target.isStackOverflow): the paths to the guards of the stacks a thread knows, by the figures of the
 // program's sidecar, and where the image holds the key of a thread's context slot (g.tlsOffset).
 export type StackGuards
-	var paths as backend.GuardPaths
+	var paths as target.GuardPaths
 	var keyOffset as Count
 
 	// read is the guards a sidecar describes, none for a sidecar that lacks a figure of them or the key's global.
 	export static function read(reader mxdbg.MxdbgReader) returns Option with StackGuards
 		var lacks = false
-		let paths = backend.stackGuardPaths(figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks), contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), greenStack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), pooledStackLow: figureOf(reader, name: mxdbg.PooledStackLowOffsetFigureName, lacks: lacks))
+		let paths = target.stackGuardPaths(figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks), contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), greenStack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), pooledStackLow: figureOf(reader, name: mxdbg.PooledStackLowOffsetFigureName, lacks: lacks))
 		if lacks then return Option.none
 		return match consumes reader.globalNamed(tlsOffsetGlobal) 'key'
 			some(g) gives Option.some(StackGuards{paths: paths, keyOffset: g.imageOffset})
@@ -120,7 +120,7 @@ export type StackGuards
 				guards.push(host.knownWord(plus(at, by: path.guard)))
 			end 'paths'
 		end 'context'
-		return backend.isStackOverflow(address, stackPointer: stackPointer, guards: guards)
+		return target.isStackOverflow(address, stackPointer: stackPointer, guards: guards)
 	end 'isOverflow'
 end 'StackGuards'
 
@@ -273,7 +273,7 @@ function greenFrames(engine DebugEngine with H, threads ProgramThreads, record G
 	if record.stack == 0 or record.sp == 0 then return PhysicalFrames.create(0)
 	let back = engine.host.readWord(record.sp)
 	if not back.isSome() then return PhysicalFrames.create(0)
-	return physicalFrames(engine, seed: PhysicalFrame.make(back.unwrap(), sp: plus(record.sp, by: backend.switchReturnBytes(engine.arch)), fp: record.fp, link: Option.none, top: false))
+	return physicalFrames(engine, seed: PhysicalFrame.make(back.unwrap(), sp: plus(record.sp, by: target.switchReturnBytes(engine.arch)), fp: record.fp, link: Option.none, top: false))
 end 'greenFrames'
 
 // threadFrames are the frames of an OS thread, from its registers, none where they cannot be read.

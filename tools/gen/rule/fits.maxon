@@ -1,10 +1,17 @@
-// The Maxon that a rule's expressions call is in maxon-bin/backend: constants, functions, and the types of the fields they become.
-// A conversion of an expression to a field's type is a try only where the expression can be out of the type's range, since
-// the compiler refuses a try that covers nothing that can fail (docs/SUBSET.md, "Checked arithmetic"); the generator knows the types
-// of what it can see and no more, so an expression it cannot place keeps its try.
+// The Maxon that a rule's expressions call is in maxon-bin/backend and in the module it names for the targets' facts, target:
+// constants, functions, and the types of the fields they become. A conversion of an expression to a field's type is a try only
+// where the expression can be out of the type's range, since the compiler refuses a try that covers nothing that can fail
+// (docs/SUBSET.md, "Checked arithmetic"); the generator knows the types of what it can see and no more, so an expression it
+// cannot place keeps its try.
 
-// supportDir is where the Maxon of the backend lives, from which the declarations that rules name are read.
-let supportDir = "maxon-bin/backend"
+// backendDir is where the Maxon of the backend lives, whose declarations rules name bare.
+let backendDir = "maxon-bin/backend"
+
+// targetDir is the module of the targets' facts, whose declarations rules name qualified by targetQualifier, as backend's
+// source does.
+let targetDir = "maxon-bin/target"
+
+let targetQualifier = "target."
 
 // generatedPrefix starts the name of the files this generator itself writes, which are no source of types.
 let generatedPrefix = "lower_"
@@ -52,15 +59,26 @@ function i64Range() returns Range
 	return Range.make(source.Bound.exact(true, magnitude: ascii.signBit), hi: source.Bound.exact(false, magnitude: ascii.maxSigned))
 end 'i64Range'
 
-// SupportLine is a line of the backend's source, with its file and its number there, which a refusal names.
+// SupportLine is a line of the backend's source or target's, with its file and its number there, which a refusal names, and
+// the qualifier by which the backend names what it declares.
 type SupportLine
 	var file as String
 	var line as Count
 	var text as String
+	var qualifier as String
 
-	static function make(consumes file String, line Count, consumes text String) returns SupportLine
-		return SupportLine{file: file, line: line, text: text}
+	static function make(consumes file String, line Count, consumes text String, consumes qualifier String) returns SupportLine
+		return SupportLine{file: file, line: line, text: text, qualifier: qualifier}
 	end 'make'
+
+	// typeKey is the key of a type the line names: the backend's spelling of it, or a built-in's name.
+	function typeKey(named String, s Support) returns String
+		let cut = try named.cutPrefix("ir.") otherwise named
+		if cut.contains(".") then return cut.clone()
+		let own = "{qualifier}{cut}"
+		if s.types.contains(own) then return own
+		return cut.clone()
+	end 'typeKey'
 
 	// fail is a refusal of the line.
 	function fail(what String) returns Problem
@@ -71,24 +89,12 @@ end 'SupportLine'
 typealias SupportLines = Array with SupportLine
 
 // readSupport reads the typealiases, the constants of a literal and the return types of the functions of the backend's
-// hand-written files, in the order of their names.
+// hand-written files and target's, in the order of their names.
 function readSupport() returns Support throws RuleError
 	var s = Support.empty()
-	let names = try output.maxonFiles(supportDir) otherwise (error) 'unlisted'
-		throw RuleError.file(error)
-	end 'unlisted'
 	var lines = SupportLines.create(0)
-	for name in names 'read'
-		if name.startsWith(generatedPrefix) then continue 'read'
-		let file = "{supportDir}/{name}"
-		let src = try output.readText(file) otherwise (error) 'unread'
-			throw RuleError.file(error)
-		end 'unread'
-		for (i, line) in src.lines().enumerated() 'lines'
-			let number = try i + 1 otherwise panic("rule: a line past a word")
-			lines.push(SupportLine.make(file.clone(), line: number, text: line.clone()))
-		end 'lines'
-	end 'read'
+	try readSupportLines(backendDir, qualifier: "", lines: lines)
+	try readSupportLines(targetDir, qualifier: targetQualifier, lines: lines)
 	// A constant names its type, which may be declared in a file that comes after its own.
 	for line in lines 'types'
 		try readType(s, line: line) otherwise (problem) 'type'
@@ -102,6 +108,23 @@ function readSupport() returns Support throws RuleError
 	end 'declarations'
 	return s
 end 'readSupport'
+
+function readSupportLines(dir String, qualifier String, mutates lines SupportLines) throws RuleError
+	let names = try output.maxonFiles(dir) otherwise (error) 'unlisted'
+		throw RuleError.file(error)
+	end 'unlisted'
+	for name in names 'read'
+		if name.startsWith(generatedPrefix) then continue 'read'
+		let file = "{dir}/{name}"
+		let src = try output.readText(file) otherwise (error) 'unread'
+			throw RuleError.file(error)
+		end 'unread'
+		for (i, line) in src.lines().enumerated() 'lines'
+			let number = try i + 1 otherwise panic("rule: a line past a word")
+			lines.push(SupportLine.make(file.clone(), line: number, text: line.clone(), qualifier: qualifier.clone()))
+		end 'lines'
+	end 'read'
+end 'readSupportLines'
 
 // supportBound is an integer of the backend's source, which a 64-bit integer type holds.
 function supportBound(text String, line SupportLine) returns source.Bound throws Problem
@@ -181,7 +204,7 @@ function readType(mutates s Support, line SupportLine) throws Problem
 	if not lo.isSome() or not sc.literal(" to ") then return
 	let hi = sc.decimal()
 	if not hi.isSome() or not sc.literal(")") then return
-	s.types.upsert(name.unwrap(), value: Range.make(try supportBound(lo.unwrap(), line: line), hi: try supportBound(hi.unwrap(), line: line)))
+	s.types.upsert("{line.qualifier}{name.unwrap()}", value: Range.make(try supportBound(lo.unwrap(), line: line), hi: try supportBound(hi.unwrap(), line: line)))
 end 'readType'
 
 // readDeclaration takes in one line of source that declares a function, with the type it returns, or a constant of a
@@ -195,7 +218,7 @@ function readDeclaration(mutates s Support, line SupportLine) throws Problem
 		if name.isSome() and sc.literal("(") 'params'
 			let returned = returnedType(line.text, from: sc.at)
 			if returned.isSome() 'returns'
-				s.functions.upsert(name.unwrap(), value: returned.unwrap())
+				s.functions.upsert("{line.qualifier}{name.unwrap()}", value: line.typeKey(returned.unwrap(), s: s))
 				return
 			end 'returns'
 		end 'params'
@@ -215,12 +238,11 @@ function readDeclaration(mutates s Support, line SupportLine) throws Problem
 	if not sc.done() then return
 	var v = Range.exactly(try supportBound(value.unwrap(), line: line))
 	if named.isSome() 'named'
-		let namedType = named.unwrap()
-		let key = try namedType.cutPrefix("ir.") otherwise namedType
+		let key = line.typeKey(named.unwrap(), s: s)
 		if not s.types.contains(key) then return
 		v = (try s.types.get(key) otherwise panic("rule: a type the map holds has no range")).clone()
 	end 'named'
-	s.constants.upsert(name.unwrap(), value: v)
+	s.constants.upsert("{line.qualifier}{name.unwrap()}", value: v)
 end 'readDeclaration'
 
 // returnedType is what `.*\) returns ([\w.]+)` takes of a line from where its parameters open: the type after the last ")
@@ -275,7 +297,7 @@ end 'isHexOrUnderscore'
 // function that returns a type inside it, or the constant operand of the pattern, a word, where ty holds every word.
 function fitsType(text String, ty String, vars Vars, s Support) returns bool
 	if not s.types.contains(ty) then return false
-	let target = try s.types.get(ty) otherwise panic("rule: a type the map holds has no range")
+	let range = try s.types.get(ty) otherwise panic("rule: a type the map holds has no range")
 	var t = text.trim()
 	while t.startsWith("(") and t.endsWith(")") and t.byteLength() >= 2 and balanced(t.sliceBytes(1, endPos: t.byteLength() - 1)) 'parens'
 		t = t.sliceBytes(1, endPos: t.byteLength() - 1).trim()
@@ -283,27 +305,27 @@ function fitsType(text String, ty String, vars Vars, s Support) returns bool
 	if isWholeName(t) 'name'
 		if vars.has(t) 'variable'
 			let b = vars.get(t)
-			return not b.reg and b.kind == ir.Kind.word and i64Range().within(target)
+			return not b.reg and b.kind == ir.Kind.word and i64Range().within(range)
 		end 'variable'
 		if not s.constants.contains(t) then return false
-		return (try s.constants.get(t) otherwise panic("rule: a constant the map holds has no range")).within(target)
+		return (try s.constants.get(t) otherwise panic("rule: a constant the map holds has no range")).within(range)
 	end 'name'
 	var sc = Scan.of(t)
-	let word = sc.word(false)
+	let word = sc.word(true)
 	if not word.isSome() then return false
 	let name = word.unwrap()
 	if not sc.literal("(") or not t.endsWith(")") or not balanced(t.sliceBytes(name.byteLength(), endPos: t.byteLength())) then return false
 	if not s.functions.contains(name) then return false
-	let returnType = try s.functions.get(name) otherwise panic("rule: a function the map holds has no type")
-	let returned = try returnType.cutPrefix("ir.") otherwise returnType
+	let returned = try s.functions.get(name) otherwise panic("rule: a function the map holds has no type")
 	if not s.types.contains(returned) then return false
-	return (try s.types.get(returned) otherwise panic("rule: a type the map holds has no range")).within(target)
+	return (try s.types.get(returned) otherwise panic("rule: a type the map holds has no range")).within(range)
 end 'fitsType'
 
+// isWholeName is whether text is one name, which another module's may qualify.
 function isWholeName(text String) returns bool
-	if text == "" then return false
+	if text == "" or not isNameStart(text.byteAt(0)) or text.endsWith(".") then return false
 	for i in 0 upto text.byteLength() 'bytes'
-		if not isWord(text.byteAt(i)) then return false
+		if not isQualified(text.byteAt(i)) then return false
 	end 'bytes'
 	return true
 end 'isWholeName'

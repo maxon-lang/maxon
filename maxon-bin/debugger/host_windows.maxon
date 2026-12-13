@@ -155,7 +155,7 @@ export type WindowsHost implements DebugHost
 	function imageExtent() returns Option with Count
 		let signature = self.readMemory(plus(loadedAt, by: peSignatureOffsetAt), count: dwordBytes)
 		if not signature.isSome() then return Option.none
-		let at = plus(loadedAt, by: plus(word(signature.unwrap(), at: 0, width: dwordBytes), by: plus(peOptionalHeaderAt, by: peSizeOfImageAt)))
+		let at = plus(loadedAt, by: plus(word(signature.unwrap(), at: 0, width: dwordBytes), by: plus(target.peOptionalHeaderAt, by: peSizeOfImageAt)))
 		let size = self.readMemory(at, count: dwordBytes)
 		if not size.isSome() then return Option.none
 		return Option.some(word(size.unwrap(), at: 0, width: dwordBytes))
@@ -224,7 +224,7 @@ export type WindowsHost implements DebugHost
 	// contextSlotOf is the slot of a thread's TEB at the offset the key is among its inline thread-local slots.
 	export function contextSlotOf(id Count, key Count) returns Option with Count
 		return match consumes self.entryOf(id) 'entry'
-			some(entry) gives Option.some(plus(entry.block, by: plus(backend.tebTlsSlotsOffset, by: key)))
+			some(entry) gives Option.some(plus(entry.block, by: plus(target.tebTlsSlotsOffset, by: key)))
 			none gives Option.none
 		end 'entry'
 	end 'contextSlotOf'
@@ -443,9 +443,9 @@ let terminatedExitCode = 1 as Count
 // and its xmm registers after them.
 function registersOfContext(context ByteArray) returns RegisterFile
 	let arch = ast.TargetArch.x64
-	let first = backend.firstVectorOf(arch)
+	let first = target.firstVectorOf(arch)
 	let general = contextWords(context, at: contextGprAt, stride: wordBytes, count: first)
-	let vectorLows = contextWords(context, at: contextXmmAt, stride: xmmBytes, count: try backend.registerFileSize(arch) - first otherwise panic("debugger: a register file with fewer registers than general ones"))
+	let vectorLows = contextWords(context, at: contextXmmAt, stride: xmmBytes, count: try target.registerFileSize(arch) - first otherwise panic("debugger: a register file with fewer registers than general ones"))
 	return RegisterFile.make(arch, pc: word(context, at: contextRipAt, width: wordBytes), general: general, vectorLows: vectorLows)
 end 'registersOfContext'
 
@@ -461,7 +461,7 @@ end 'contextWords'
 // faultClassOf is a fault by its exception code: the system tells a stack overflow by its own code, so the handler's table
 // of codes decides it.
 function faultClassOf(code Count) returns FaultClass
-	return match consumes backend.windowsFaultOf(code) 'named'
+	return match consumes target.windowsFaultOf(code) 'named'
 		some(fault) gives FaultClass.named(fault)
 		none gives FaultClass.unnamed(code, host: HostKind.debugPort)
 	end 'named'

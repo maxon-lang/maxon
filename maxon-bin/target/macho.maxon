@@ -1,0 +1,155 @@
+// machoPageBytes is the page of arm64 macOS's memory, which every segment is aligned to.
+export let machoPageBytes = 0x4000 as Count
+
+export let mhMagic64 = 0xFEEDFACF as Count
+
+// The processor of the image: CPU_TYPE_X86_64 and CPU_TYPE_ARM64.
+export let machoCpuX64 = 0x01000007 as Count
+
+export let machoCpuArm64 = 0x0100000C as Count
+
+export let lcSegment64 = 0x19 as Count
+
+export let lcMain = 0x80000028 as Count
+
+export let lcCodeSignature = 0x1D as Count
+
+export let lcUuid = 0x1B as Count
+
+export let machoTextSegment = "__TEXT"
+
+export let machoLinkeditSegment = "__LINKEDIT"
+
+export let machHeaderSize = 32 as Count
+
+export let segmentCommandBaseSize = 72 as Count
+
+export let machoUuidBytes = 16 as Count
+
+// machoNameFieldBytes is a segment's or a section's name, padded with NULs.
+export let machoNameFieldBytes = 16 as Count
+
+// The fields of a load command and of a segment's, by their offset in it.
+export let lcSizeField = 4 as Count
+
+export let lcDataOffsetField = 8 as Count
+
+export let lcDataSizeField = 12 as Count
+
+export let segNameField = 8 as Count
+
+export let segVmsizeField = 32 as Count
+
+export let segFileoffField = 40 as Count
+
+export let segFilesizeField = 48 as Count
+
+export let sectSizeField = 40 as Count
+
+export let sectOffsetField = 48 as Count
+
+export let mhNcmdsField = 16 as Count
+
+export let uuidField = 8 as Count
+
+export let machoU32Bytes = 4 as Count
+
+export let machoU64Bytes = 8 as Count
+
+// MachOCommand is a load command of a Mach-O file: its kind and where it starts and how long it is in the file.
+export type MachOCommand
+	export var kind as Count
+	export var start as Count
+	export var size as Count
+
+	static function make(kind Count, start Count, size Count) returns MachOCommand
+		return MachOCommand{kind: kind, start: start, size: size}
+	end 'make'
+end 'MachOCommand'
+
+export typealias MachOCommands = Array with MachOCommand
+
+// machoCommandsOf reads the load commands of a file that buildMachOImage laid out.
+export function machoCommandsOf(file ByteArray) returns MachOCommands
+	if readLittle(file, at: 0, width: machoU32Bytes) != mhMagic64 then panic("macho: not a 64-bit Mach-O file")
+	var out = MachOCommands.create(0)
+	var at = machHeaderSize
+	for _ in 0 upto readLittle(file, at: mhNcmdsField, width: machoU32Bytes) 'commands'
+		let size = readLittle(file, at: sum(at, b: lcSizeField), width: machoU32Bytes)
+		if size == 0 or sum(at, b: size) > file.count() 'size'
+			panic("macho: a load command of {size} bytes at {at} past the file")
+		end 'size'
+		out.push(MachOCommand.make(readLittle(file, at: at, width: machoU32Bytes), start: at, size: size))
+		at = sum(at, b: size)
+	end 'commands'
+	return out
+end 'machoCommandsOf'
+
+export function machoCommandOfKind(commands MachOCommands, kind Count) returns MachOCommand
+	for i in 0 upto commands.count() 'commands'
+		if commands.get(i).kind == kind then return commands.get(i).clone()
+	end 'commands'
+	panic("macho: no load command {kind}")
+end 'machoCommandOfKind'
+
+export function machoSegmentNamed(file ByteArray, commands MachOCommands, name String) returns MachOCommand
+	for i in 0 upto commands.count() 'commands'
+		if commands.get(i).kind == lcSegment64 and machoNameAt(file, at: sum(commands.get(i).start, b: segNameField)) == name 'found'
+			return commands.get(i).clone()
+		end 'found'
+	end 'commands'
+	panic("macho: no segment {name}")
+end 'machoSegmentNamed'
+
+// machoNameAt is the name of a segment or a section in the field at an offset of the file, up to its first NUL.
+export function machoNameAt(file ByteArray, at Count) returns String
+	var name = ByteArray.create(0)
+	for i in 0 upto machoNameFieldBytes 'bytes'
+		let c = try file.get(sum(at, b: i)) otherwise panic("file: index out of range")
+		if c == 0 then break 'bytes'
+		name.push(c)
+	end 'bytes'
+	return String.from(name)
+end 'machoNameAt'
+
+// signedMachO is an image's file, whose signature is still to come, with its UUID and its signature, named identifier: the UUID
+// is the first bytes of the digest of the code, so that builds of one program agree and different programs differ, and the
+// signature is appended at the offset LC_CODE_SIGNATURE names. Its end is __LINKEDIT's end in the file and the file's end,
+// which codesign requires before it removes or replaces a signature; only __LINKEDIT's memory is whole pages. An
+// attachable image's signature carries the get-task-allow entitlement (signatureBlobs).
+export function signedMachO(consumes unsigned ByteArray, identifier String, attachable bool) returns ByteArray
+	var file = unsigned
+	let commands = machoCommandsOf(file)
+	let text = machoSegmentNamed(file, commands: commands, name: machoTextSegment)
+	let linkedit = machoSegmentNamed(file, commands: commands, name: machoLinkeditSegment)
+	let signature = machoCommandOfKind(commands, kind: lcCodeSignature)
+	let uuid = machoCommandOfKind(commands, kind: lcUuid)
+	let textSection = sum(text.start, b: segmentCommandBaseSize)
+	let codeOffset = readLittle(file, at: sum(textSection, b: sectOffsetField), width: machoU32Bytes)
+	let codeEnd = sum(codeOffset, b: readLittle(file, at: sum(textSection, b: sectSizeField), width: machoU64Bytes))
+	let digest = rangeDigest(file, start: codeOffset, stop: codeEnd)
+	for i in 0 upto machoUuidBytes 'uuid'
+		try file.set(sum(uuid.start, b: sum(uuidField, b: i)), value: try digest.get(i) otherwise panic("digest: index out of range")) otherwise panic("file: index out of range")
+	end 'uuid'
+	let signatureOffset = readLittle(file, at: sum(signature.start, b: lcDataOffsetField), width: machoU32Bytes)
+	if signatureOffset != file.count() 'last'
+		panic("macho: the signature at {signatureOffset} is not the end of the {file.count()}-byte file")
+	end 'last'
+	let blobs = signatureBlobs(attachable)
+	let size = codeSignatureSize(identifier, codeLimit: signatureOffset, blobs: blobs)
+	let linkeditOffset = readLittle(file, at: sum(linkedit.start, b: segFileoffField), width: machoU64Bytes)
+	let linkeditSize = try sum(signatureOffset, b: size) - linkeditOffset otherwise panic("macho: the signature before __LINKEDIT")
+	writeLittle(file, at: sum(signature.start, b: lcDataSizeField), width: machoU32Bytes, value: size)
+	writeLittle(file, at: sum(linkedit.start, b: segVmsizeField), width: ast.wordBytes, value: alignUp(linkeditSize, alignment: machoPageBytes))
+	writeLittle(file, at: sum(linkedit.start, b: segFilesizeField), width: ast.wordBytes, value: linkeditSize)
+	let execSegLimit = readLittle(file, at: sum(text.start, b: segFilesizeField), width: machoU64Bytes)
+	let sig = buildCodeSignature(file, identifier: identifier, codeLimit: signatureOffset, execSegLimit: execSegLimit, blobs: blobs)
+	file.append(sig)
+	return file
+end 'signedMachO'
+
+// machoIdentifierOf is the name a file at path is signed under: its last component without its extension, as ld64 names
+// it.
+export function machoIdentifierOf(path FilePath) returns String
+	return project.withoutExtension(ast.lastComponent(path.toString()))
+end 'machoIdentifierOf'

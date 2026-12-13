@@ -66,7 +66,7 @@ let rThunkBase = RoutineReg.thunkBase
 let rThunkWord = RoutineReg.thunkWord
 
 // x64RoutineRegister is the x64 register of a role: the registers the routines were written in.
-function x64RoutineRegister(r RoutineReg) returns X64Register
+function x64RoutineRegister(r RoutineReg) returns target.X64Register
 	return match r 'role'
 		work gives rax
 		second gives rcx
@@ -89,23 +89,23 @@ end 'x64RoutineRegister'
 // arm64RoutineRegister is the arm64 register of a role: of the registers every call may leave holding anything, the
 // ones the internal convention passes no value in, x8 and x10 to x14. The roles of a copy of bytes share the thunk's
 // registers, since no thunk copies bytes.
-function arm64RoutineRegister(r RoutineReg) returns Arm64Register
+function arm64RoutineRegister(r RoutineReg) returns target.Arm64Register
 	return match r 'role'
-		work gives Arm64Register.x10
-		second gives Arm64Register.x11
-		third gives Arm64Register.x12
-		copyTo gives Arm64Register.x13
-		copyFrom gives Arm64Register.x14
+		work gives target.Arm64Register.x10
+		second gives target.Arm64Register.x11
+		third gives target.Arm64Register.x12
+		copyTo gives target.Arm64Register.x13
+		copyFrom gives target.Arm64Register.x14
 		frame gives arm64FramePointer
-		stack gives Arm64Register.sp
+		stack gives target.Arm64Register.sp
 		arg gives arm64ArgWord()
 		result gives arm64ResultWord()
 		error gives arm64InternalError
 		argWord gives arm64InternalArg(1)
 		argThird gives arm64InternalArg(2)
 		resultWord gives arm64InternalSecondResult
-		thunkBase gives Arm64Register.x13
-		thunkWord gives Arm64Register.x14
+		thunkBase gives target.Arm64Register.x13
+		thunkWord gives target.Arm64Register.x14
 	end 'role'
 end 'arm64RoutineRegister'
 
@@ -127,7 +127,7 @@ function x64RoutinePrologue(mutates u CodeUnit, bytes Count)
 end 'x64RoutinePrologue'
 
 function arm64RoutinePrologue(mutates u CodeUnit, bytes Count)
-	arm64EnterFrame(u, below: alignUp(bytes, alignment: arm64StackAlignment))
+	arm64EnterFrame(u, below: target.alignUp(bytes, alignment: arm64StackAlignment))
 	u.asm.arm64Store(arm64FramePointer, disp: routineArg as FullRangeInt, src: arm64ArgWord())
 end 'arm64RoutinePrologue'
 
@@ -154,7 +154,7 @@ function x64LeaveFrame(mutates u CodeUnit)
 end 'x64LeaveFrame'
 
 function arm64LeaveFrame(mutates u CodeUnit)
-	u.asm.arm64Mov(Arm64Register.sp, src: arm64FramePointer)
+	u.asm.arm64Mov(target.Arm64Register.sp, src: arm64FramePointer)
 	u.asm.arm64Leave()
 end 'arm64LeaveFrame'
 
@@ -173,7 +173,7 @@ end 'rEnterStub'
 function arm64EnterFrame(mutates u CodeUnit, below Count)
 	let start = u.asm.pos()
 	u.asm.arm64Enter()
-	if below > 0 then u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(below)))
+	if below > 0 then u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Negated(arm64Disp(below)))
 	let size = try arm64FrameRecordBytes + below otherwise panic("backend: a frame past memory")
 	_ = describeWrittenFrame(u, start: start, size: size)
 end 'arm64EnterFrame'
@@ -374,7 +374,7 @@ function rLockAdd(mutates u CodeUnit, a ast.TargetArch, base RoutineReg, disp Im
 	end 'arch'
 end 'rLockAdd'
 
-function arm64LockAdd(mutates u CodeUnit, base Arm64Register, disp Imm32, src Arm64Register)
+function arm64LockAdd(mutates u CodeUnit, base target.Arm64Register, disp Imm32, src target.Arm64Register)
 	var at = base
 	if disp != 0 'offset'
 		u.asm.arm64AddImm(arm64AddressScratch, src: base, value: disp as FullRangeInt)
@@ -445,41 +445,41 @@ enum CopyEnds
 end 'CopyEnds'
 
 // arm64CopyToEnd holds the end of a copy's target, as third holds the end of its source.
-let arm64CopyToEnd = Arm64Register.x8
+let arm64CopyToEnd = target.Arm64Register.x8
 
 // arm64CopyFirst and arm64CopySecond are the registers of pair k of those arm64CopyBytes holds the bytes it copies in:
 // x0 to x7, four pairs.
-function arm64CopyFirst(k Count) returns Arm64Register
+function arm64CopyFirst(k Count) returns target.Arm64Register
 	return match k 'pair'
-		0 gives Arm64Register.x0
-		1 gives Arm64Register.x2
-		2 gives Arm64Register.x4
-		3 gives Arm64Register.x6
+		0 gives target.Arm64Register.x0
+		1 gives target.Arm64Register.x2
+		2 gives target.Arm64Register.x4
+		3 gives target.Arm64Register.x6
 		default panic("backend: arm64CopyBytes holds its data in four pairs")
 	end 'pair'
 end 'arm64CopyFirst'
 
-function arm64CopySecond(k Count) returns Arm64Register
+function arm64CopySecond(k Count) returns target.Arm64Register
 	return match k 'pair'
-		0 gives Arm64Register.x1
-		1 gives Arm64Register.x3
-		2 gives Arm64Register.x5
-		3 gives Arm64Register.x7
+		0 gives target.Arm64Register.x1
+		1 gives target.Arm64Register.x3
+		2 gives target.Arm64Register.x5
+		3 gives target.Arm64Register.x7
 		default panic("backend: arm64CopyBytes holds its data in four pairs")
 	end 'pair'
 end 'arm64CopySecond'
 
 // arm64PairDisp is the offset of pair k from a base, or before an end base the offset of pair k of the last of them.
 function arm64PairDisp(k Count, of Count, fromEnd bool) returns Imm32
-	let at = try k * arm64PairBytes otherwise panic("backend: a pair's offset past its field")
+	let at = try k * target.arm64PairBytes otherwise panic("backend: a pair's offset past its field")
 	if not fromEnd then return try at as Imm32 otherwise panic("backend: a pair's offset past its field")
-	let span = try of * arm64PairBytes otherwise panic("backend: a pair's offset past its field")
+	let span = try of * target.arm64PairBytes otherwise panic("backend: a pair's offset past its field")
 	return try ((at as FullRangeInt) - (span as FullRangeInt)) as Imm32 otherwise panic("backend: a pair's offset past its field")
 end 'arm64PairDisp'
 
 // arm64PairRun loads, or stores, the first starts pairs of words from base and the last ends pairs before endBase, in
 // the pairs of registers numbered from 0.
-function arm64PairRun(mutates u CodeUnit, store bool, base Arm64Register, endBase Arm64Register, starts Count, ends Count)
+function arm64PairRun(mutates u CodeUnit, store bool, base target.Arm64Register, endBase target.Arm64Register, starts Count, ends Count)
 	let pairs = try starts + ends otherwise panic("backend: arm64CopyBytes holds its data in four pairs")
 	for r in 0 upto pairs 'pairs'
 		let fromEnd = r >= starts
@@ -510,7 +510,7 @@ end 'arm64BranchOnCount'
 
 // arm64AccessEnds loads, or stores, the width's bytes at base in the first register of pair 0 and those that end at
 // endBase in its second. A load or a store reads no third register, immediate or condition of its machine form.
-function arm64AccessEnds(mutates u CodeUnit, width CopyEnds, store bool, base Arm64Register, endBase Arm64Register)
+function arm64AccessEnds(mutates u CodeUnit, width CopyEnds, store bool, base target.Arm64Register, endBase target.Arm64Register)
 	let first = arm64CopyFirst(0)
 	let last = arm64CopySecond(0)
 	let back = try (0 - (width.bytes() as FullRangeInt)) as Imm32 otherwise panic("backend: a case of a copy of bytes past an offset")
@@ -569,12 +569,12 @@ function arm64CopyBytes(mutates u CodeUnit)
 	u.asm.bind(large)
 	let loop = u.asm.newLabel()
 	u.asm.bind(loop)
-	arm64CopyPairs(u, starts: copyLoopBytes / arm64PairBytes, ends: 0)
+	arm64CopyPairs(u, starts: copyLoopBytes / target.arm64PairBytes, ends: 0)
 	u.asm.arm64AddImm(from, src: from, value: copyLoopBytes)
 	u.asm.arm64AddImm(to, src: to, value: copyLoopBytes)
 	encodeArm64SubRegImm(u.asm.code, dest: count, src: count, imm: copyLoopBytes as Arm64Imm12)
 	arm64BranchOnCount(u, bytes: copyLoopBytes, cond: MCond.above, label: loop)
-	arm64CopyPairs(u, starts: 0, ends: copyLoopBytes / arm64PairBytes)
+	arm64CopyPairs(u, starts: 0, ends: copyLoopBytes / target.arm64PairBytes)
 	u.asm.bind(done)
 end 'arm64CopyBytes'
 
@@ -605,14 +605,14 @@ end 'rOpenArgs'
 
 function arm64OpenArgs(mutates u CodeUnit, count Count)
 	if count > 0 'room'
-		u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(arm64ArgRoom(count))))
+		u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Negated(arm64Disp(arm64ArgRoom(count))))
 	end 'room'
 end 'arm64OpenArgs'
 
 function rPassArg(mutates u CodeUnit, a ast.TargetArch, slot Count, src RoutineReg)
 	match a 'arch'
 		x64 then u.asm.push(x64RoutineRegister(src))
-		arm64 then u.asm.arm64Store(Arm64Register.sp, disp: arm64Disp(try slot * wordBytes otherwise panic("routines: an argument past memory")), src: arm64RoutineRegister(src))
+		arm64 then u.asm.arm64Store(target.Arm64Register.sp, disp: arm64Disp(try slot * wordBytes otherwise panic("routines: an argument past memory")), src: arm64RoutineRegister(src))
 	end 'arch'
 end 'rPassArg'
 
@@ -620,13 +620,13 @@ function rCloseArgs(mutates u CodeUnit, a ast.TargetArch, count Count)
 	if count == 0 then return
 	match a 'arch'
 		x64 then u.asm.addImm(rsp, imm: imm32Of(try count * wordBytes otherwise panic("routines: a call past memory")))
-		arm64 then u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Disp(arm64ArgRoom(count)))
+		arm64 then u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Disp(arm64ArgRoom(count)))
 	end 'arch'
 end 'rCloseArgs'
 
 // arm64ArgRoom is the room on the stack of count words of arguments, which keeps the stack pointer aligned.
 function arm64ArgRoom(count Count) returns Count
-	return alignUp(try count * wordBytes otherwise panic("routines: a call past memory"), alignment: arm64StackAlignment)
+	return target.alignUp(try count * wordBytes otherwise panic("routines: a call past memory"), alignment: arm64StackAlignment)
 end 'arm64ArgRoom'
 
 // rLoadArgWord loads into the register of the internal convention's word argument i the word at base plus disp.
@@ -672,34 +672,34 @@ end 'rAddImmArg'
 // rLoadPlace loads into the register of a place in one, by its number in the register file, the word at base plus disp:
 // a float's bits into its vector register.
 function rLoadPlace(mutates u CodeUnit, a ast.TargetArch, place Count, float bool, base RoutineReg, disp Imm32)
-	let number = try place as RegNum otherwise panic("routines: a place past the register file")
+	let number = try place as target.RegNum otherwise panic("routines: a place past the register file")
 	match a 'arch'
 		x64 then x64LoadPlace(u, number: number, float: float, base: x64RoutineRegister(base), disp: disp)
 		arm64 then arm64LoadPlace(u, number: number, float: float, base: arm64RoutineRegister(base), disp: disp)
 	end 'arch'
 end 'rLoadPlace'
 
-function x64LoadPlace(mutates u CodeUnit, number RegNum, float bool, base X64Register, disp Imm32)
+function x64LoadPlace(mutates u CodeUnit, number target.RegNum, float bool, base target.X64Register, disp Imm32)
 	if float 'vector'
-		u.asm.loadFloatWord(x64RegisterOf(try (number - x64FirstVector) as RegNum otherwise panic("routines: a float in a general register")), base: base, disp: disp)
+		u.asm.loadFloatWord(target.x64RegisterOf(try (number - target.x64FirstVector) as target.RegNum otherwise panic("routines: a float in a general register")), base: base, disp: disp)
 	end 'vector' else 'word'
-		u.asm.load(x64RegisterOf(number), base: base, disp: disp)
+		u.asm.load(target.x64RegisterOf(number), base: base, disp: disp)
 	end 'word'
 end 'x64LoadPlace'
 
-function arm64LoadPlace(mutates u CodeUnit, number RegNum, float bool, base Arm64Register, disp Imm32)
+function arm64LoadPlace(mutates u CodeUnit, number target.RegNum, float bool, base target.Arm64Register, disp Imm32)
 	if float 'vector'
-		u.asm.arm64LoadVector(try (number as Count) - arm64FirstVector otherwise panic("routines: a float in a general register"), base: base, disp: disp as FullRangeInt)
+		u.asm.arm64LoadVector(try (number as Count) - target.arm64FirstVector otherwise panic("routines: a float in a general register"), base: base, disp: disp as FullRangeInt)
 	end 'vector' else 'word'
-		u.asm.arm64Load(arm64RegisterOf(number), base: base, disp: disp as FullRangeInt)
+		u.asm.arm64Load(target.arm64RegisterOf(number), base: base, disp: disp as FullRangeInt)
 	end 'word'
 end 'arm64LoadPlace'
 
 // rResultFromFloat moves the bits of the convention's float result into its word result.
 function rResultFromFloat(mutates u CodeUnit, a ast.TargetArch)
 	match a 'arch'
-		x64 then u.asm.moveFromVector(resultWord(), src: x64RegisterOf((x64InternalFloatResult - x64FirstVector) as RegNum))
-		arm64 then encodeArm64FmovXD(u.asm.code, dest: arm64ResultWord(), src: arm64VectorOfNumber((arm64InternalFloatResult as Count) - arm64FirstVector))
+		x64 then u.asm.moveFromVector(resultWord(), src: target.x64RegisterOf((x64InternalFloatResult - target.x64FirstVector) as target.RegNum))
+		arm64 then encodeArm64FmovXD(u.asm.code, dest: arm64ResultWord(), src: arm64VectorOfNumber((arm64InternalFloatResult as Count) - target.arm64FirstVector))
 	end 'arch'
 end 'rResultFromFloat'
 

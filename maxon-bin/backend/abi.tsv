@@ -1,7 +1,7 @@
-# The ABI table: what the runtime (runtime/), the compiler's code (maxon-bin/ast, maxon-bin/ir, maxon-bin/backend), the compiler's
+# The ABI table: what the runtime (runtime/), the compiler's code (maxon-bin/ast, maxon-bin/ir, maxon-bin/backend, maxon-bin/target), the compiler's
 # own children (maxon-bin/toolchild), the library's sampler (stdlib/system/sampler) and a debugger must agree on, each row naming
 # which of them get it, so that none keeps a copy that can drift. tools/gen/abi writes runtime/layout_gen.maxon,
-# maxon-bin/ast/layout_gen.maxon, maxon-bin/ir/layout_gen.maxon, maxon-bin/backend/layout_gen.maxon,
+# maxon-bin/ast/layout_gen.maxon, maxon-bin/ir/layout_gen.maxon, maxon-bin/backend/layout_gen.maxon, maxon-bin/target/layout_gen.maxon,
 # maxon-bin/toolchild/layout_gen.maxon, stdlib/system/sampler/layout_gen.maxon and maxon-bin/mxdbg/contract_gen.maxon from its
 # const, arm64 and entry rows, and maxon-bin/backend/imports_gen.maxon from its
 # import rows. Columns are apart by tabs, a list's words by spaces, and - is an empty cell. A row's first column says what it is:
@@ -9,7 +9,8 @@
 # const	name	value	scale	to	arm64	doc
 #   a named number, written as `let name = value` with the comment `name is doc`: its value, decimal or 0x and hex digits,
 #   counted in words (words: the file has it times wordBytes) or as it is (plain: the word size itself, a bit, a count, a
-#   system's number); the files that get it (runtime, ast, ir, backend, toolchild: the bound a parent of a `maxon <command>`
+#   system's number); the files that get it (runtime, ast, ir, backend, target: a fact of a target that the backend and the
+#   debugger both read, one value on every target, toolchild: the bound a parent of a `maxon <command>`
 #   child waits for its exit by, one value on every target, sampler: a record the library's Sampler shares with the runtime's
 #   sample routine, in bytes, one value on every target, and debugger: a figure of every sidecar under the row's
 #   name, in bytes, which a debugger reads in place of a copy of its own, so that it reads the layout of the runtime the program was
@@ -181,8 +182,8 @@ const	contextSpinningOffset	12	words	runtime	-	where a thread's context holds 1 
 const	contextDrainsOffset	13	words	runtime	-	where a thread's context holds 1 on the main thread, which runs the scheduler while main runs as a green thread, and whose search for work ends, in an executable that counts its allocations, once main has returned and every processor is idle.
 const	contextSignalPendingOffset	14	words	runtime	-	where a thread's context holds 1 while a preemption the monitor sent it is not yet answered (Go's m.signalPending), on Linux and macOS; on Windows the thread's cycle count when the monitor last suspended it, which the thread must pass before the monitor suspends it again.
 const	contextThreadOffset	15	words	runtime	-	where a thread's context holds what the monitor stops the thread by: on Windows a handle that may suspend it and read and set its registers, on Linux its thread id.
-const	asyncPreemptArm64FrameBytes	98	words	backend debugger	-	the size of arm64's rt.asyncPreempt frame, which a walk adds to the stack pointer of a stop inside its prologue past its first instruction to find the stopped code's, whose word below holds the address the stop wrote.
-const	asyncPreemptArm64PrologueBytes	264	plain	backend debugger	-	how many bytes of arm64's rt.asyncPreempt come before its frame record holds the stopped code's frame pointer and address: inside them a walk finds the stopped code by the stack pointer.
+const	asyncPreemptArm64FrameBytes	98	words	target debugger	-	the size of arm64's rt.asyncPreempt frame, which a walk adds to the stack pointer of a stop inside its prologue past its first instruction to find the stopped code's, whose word below holds the address the stop wrote.
+const	asyncPreemptArm64PrologueBytes	264	plain	target debugger	-	how many bytes of arm64's rt.asyncPreempt come before its frame record holds the stopped code's frame pointer and address: inside them a walk finds the stopped code by the stack pointer.
 const	contextPreemptCodeOffset	16	words	runtime backend	-	where a thread's context holds the address of the runtime's code that rt.asyncPreempt calls with the context once it has saved every register, which parks the green thread it stopped.
 const	contextSignalCodeOffset	17	words	runtime backend	-	where a thread's context holds the address of the runtime's code that the Linux preemption signal's handler calls with the signal's context.
 const	contextNextProcOffset	18	words	runtime	-	where a thread's context holds the processor that the thread that woke it hands it (Go's m.nextp), 0 for none.
@@ -242,6 +243,7 @@ const	switchKeptXmms	10	plain	backend	-	how many xmm registers a switch record h
 
 # The words of a Windows thread's TEB that bound the stack it runs on, which the kernel reads to grow the stack a page
 # at a time and to raise a stack overflow, and which a switch to another stack therefore moves with it.
+const	tebTlsSlotsOffset	0x1480	plain	target	-	where a thread's TEB, which gs addresses, holds its inline thread-local slots (TlsSlots), a word each; a slot that TlsAlloc gives from tebTlsSlots on lives elsewhere, which a read of the context could not reach.
 const	tebStackBaseOffset	1	words	backend	-	where the TEB holds the top of the running stack (NT_TIB.StackBase).
 const	tebStackLimitOffset	2	words	backend	-	where the TEB holds the lowest committed address of the running stack (NT_TIB.StackLimit).
 const	tebDeallocationStackOffset	0x28F	words	backend	-	where the TEB holds the lowest address of the running stack's reserve (DeallocationStack, 0x1478).
@@ -1266,11 +1268,11 @@ const	macosStackSizeOffset	8	plain	backend	-	where a stack_t holds ss_size.
 const	macosStackFlagsOffset	16	plain	backend	-	where a stack_t holds ss_flags, 32 bits.
 const	macosStackRecordBytes	24	plain	backend	-	the size of a stack_t.
 # The ucontext_t a handler is given holds a pointer to the registers of the code the signal stopped.
-const	macosUcontextMcontextOffset	48	plain	runtime backend	-	where a ucontext_t holds uc_mcontext, the address of the stopped code's registers, after uc_onstack, uc_sigmask, uc_stack, uc_link and uc_mcsize.
-const	macosMcontextFpOffset	0xF8	plain	runtime backend	-	where an mcontext64 holds the stopped code's frame pointer: __ss, after the 16 bytes of __es, holds x0 to x28, fp, lr, sp and pc.
-const	macosMcontextLrOffset	0x100	plain	backend	-	where an mcontext64 holds the stopped code's link register.
-const	macosMcontextSpOffset	0x108	plain	runtime backend	-	where an mcontext64 holds the stopped code's stack pointer.
-const	macosMcontextPcOffset	0x110	plain	runtime backend	-	where an mcontext64 holds the address of the stopped code, its program counter.
+const	macosUcontextMcontextOffset	48	plain	runtime target	-	where a ucontext_t holds uc_mcontext, the address of the stopped code's registers, after uc_onstack, uc_sigmask, uc_stack, uc_link and uc_mcsize.
+const	macosMcontextFpOffset	0xF8	plain	runtime target	-	where an mcontext64 holds the stopped code's frame pointer: __ss, after the 16 bytes of __es, holds x0 to x28, fp, lr, sp and pc.
+const	macosMcontextLrOffset	0x100	plain	target	-	where an mcontext64 holds the stopped code's link register.
+const	macosMcontextSpOffset	0x108	plain	runtime target	-	where an mcontext64 holds the stopped code's stack pointer.
+const	macosMcontextPcOffset	0x110	plain	runtime target	-	where an mcontext64 holds the address of the stopped code, its program counter.
 # The sample of a thread (__prof_mach_sample, which the library's Sampler calls): its registers, as thread_get_state reads them
 # into the sample's record, ARM_THREAD_STATE64, x0 to x28, fp, lr, sp, pc and cpsr, as an mcontext64's __ss holds them; then
 # three words the Sampler writes after them, which say where in the trampoline the sampled program's signals are delivered

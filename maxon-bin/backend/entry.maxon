@@ -11,10 +11,6 @@ let stdErrorHandle = -12
 // they call: the shadow space, and the word above it that a function's output or input goes to.
 let windowsShadowSize = 40
 
-// tebTlsSlotsOffset is where a thread's TEB, which gs addresses, holds its inline thread-local slots (TlsSlots), a word
-// each; a slot that TlsAlloc gives from tebTlsSlots on lives elsewhere, which a read of the context could not reach.
-export let tebTlsSlotsOffset = 0x1480
-
 let tebTlsSlots = 64
 
 // dwordSlot is the word above the entry's shadow space where a DWORD that a DLL function returned is zero-extended, since
@@ -201,7 +197,7 @@ end 'emitGreenRoutines'
 
 // callRuntime calls an entry of the runtime by the internal convention with the word a register holds as its one
 // argument. The entries the stub calls take one word each: main's exit code, the thread's context or the message.
-function callRuntime(mutates u CodeUnit, entry ir.Rt, arg X64Register)
+function callRuntime(mutates u CodeUnit, entry ir.Rt, arg target.X64Register)
 	if arg != argWord() then u.asm.mov(argWord(), src: arg)
 	u.asm.callSymbol(ir.rtSymbol(entry))
 end 'callRuntime'
@@ -254,7 +250,7 @@ end 'emitStubExit'
 
 // x64SystemArg is the register of a word of a call of the system that the stub makes: a DLL function's on Windows, a
 // system call's on Linux.
-function x64SystemArg(system ast.TargetSystem, index Count) returns X64Register
+function x64SystemArg(system ast.TargetSystem, index Count) returns target.X64Register
 	return match system 'system'
 		windows gives x64WindowsHostArg(index)
 		linux gives x64LinuxSyscallArg(index)
@@ -324,10 +320,10 @@ end 'emitTlsStore'
 
 // threadContextRegister is where a thread's start holds the thread's context across its calls: a register the internal
 // convention keeps, so that workerMain and the DLL functions leave it.
-function threadContextRegister() returns X64Register
+function threadContextRegister() returns target.X64Register
 	let kept = x64InternalCalleeSaved() and x64WindowsHostCalleeSaved() and classMask(x64Arch, class: RegClass.gpr)
-	for r in 0 upto x64FirstVector 'registers'
-		if maskHas(kept, number: regNumOfCount(r)) then return x64RegisterOf(regNumOfCount(r))
+	for r in 0 upto target.x64FirstVector 'registers'
+		if maskHas(kept, number: regNumOfCount(r)) then return target.x64RegisterOf(regNumOfCount(r))
 	end 'registers'
 	panic("backend: no general register that both conventions keep")
 end 'threadContextRegister'
@@ -344,9 +340,9 @@ end 'threadSaves'
 // keeps too.
 function emitThreadSaves(mutates u CodeUnit) returns Count
 	var pushed = 0 as Count
-	for r in 0 upto x64FirstVector 'saved'
+	for r in 0 upto target.x64FirstVector 'saved'
 		if maskHas(threadSaves(), number: regNumOfCount(r)) 'save'
-			u.asm.push(x64RegisterOf(regNumOfCount(r)))
+			u.asm.push(target.x64RegisterOf(regNumOfCount(r)))
 			pushed = table.successor(pushed)
 		end 'save'
 	end 'saved'
@@ -354,10 +350,10 @@ function emitThreadSaves(mutates u CodeUnit) returns Count
 end 'emitThreadSaves'
 
 function emitThreadRestores(mutates u CodeUnit)
-	var r = x64FirstVector as Count
+	var r = target.x64FirstVector as Count
 	while r > 0 'saved'
 		r = r - 1
-		if maskHas(threadSaves(), number: regNumOfCount(r)) then u.asm.pop(x64RegisterOf(regNumOfCount(r)))
+		if maskHas(threadSaves(), number: regNumOfCount(r)) then u.asm.pop(target.x64RegisterOf(regNumOfCount(r)))
 	end 'saved'
 end 'emitThreadRestores'
 
@@ -365,7 +361,7 @@ end 'emitThreadRestores'
 // address and the pushes leave rsp off the alignment a DLL function's call needs.
 function threadFrameBytes(pushed Count) returns Count
 	let above = try (pushed + 1) * wordBytes otherwise panic("backend: a thread's start past memory")
-	let below = try alignUp(above + windowsShadowSize, alignment: x64StackAlignment) - above otherwise panic("backend: a thread's start past memory")
+	let below = try target.alignUp(above + windowsShadowSize, alignment: x64StackAlignment) - above otherwise panic("backend: a thread's start past memory")
 	return below
 end 'threadFrameBytes'
 
@@ -412,118 +408,15 @@ let exceptionCodeOffset = 0
 
 let exceptionAddressOffset = 16
 
-// Fault is every fault the runtime's handlers name in a panic line, which a debugger's stop names the same way.
-export enum Fault
-	stackOverflow
-	accessViolation
-	divideByZero
-	integerOverflow
-
-	// words are what the panic line says the fault was, as maxon's runtime words it, after "panic: " and before the
-	// faulting address.
-	export function words() returns String
-		return match self 'fault'
-			stackOverflow gives "stack overflow"
-			accessViolation gives "nil pointer or invalid memory access"
-			divideByZero gives "integer divide by zero"
-			integerOverflow gives "integer overflow"
-		end 'fault'
-	end 'words'
-end 'Fault'
-
 // faultLineOpening is a fault's panic line up to the faulting address.
-function faultLineOpening(fault Fault) returns String
+function faultLineOpening(fault target.Fault) returns String
 	return "panic: {fault.words()} at {faultRipKey}0x"
 end 'faultLineOpening'
 
-// WindowsFault is a Windows exception code that the handler converts, as maxon's does, and the fault it is.
-export type WindowsFault
-	export var code as Count
-	export var fault as Fault
-
-	static function make(code Count, fault Fault) returns WindowsFault
-		return WindowsFault{code: code, fault: fault}
-	end 'make'
-end 'WindowsFault'
-
-export typealias WindowsFaults = Array with WindowsFault
-
-// windowsFaults are the exception codes the handler converts, each with its fault, in the order it tests them.
-export function windowsFaults() returns WindowsFaults
-	var faults = WindowsFaults.create(0)
-	faults.push(WindowsFault.make(0xC00000FD, fault: Fault.stackOverflow))
-	faults.push(WindowsFault.make(0xC0000005, fault: Fault.accessViolation))
-	faults.push(WindowsFault.make(0xC0000094, fault: Fault.divideByZero))
-	faults.push(WindowsFault.make(0xC0000095, fault: Fault.integerOverflow))
-	return faults
-end 'windowsFaults'
-
-// windowsFaultOf is the fault a Windows exception code is, none for a code the handler leaves to the system.
-export function windowsFaultOf(code Count) returns Option with Fault
-	for f in windowsFaults() 'faults'
-		if f.code == code then return Option.some(f.fault)
-	end 'faults'
-	return Option.none
-end 'windowsFaultOf'
-
-// stackFaultReach is maxon's StackFaultReachBytes, how far from the faulting stack pointer, on either side, a fault is a
-// stack overflow: a frame's first touch is within a page of it, and the probe of a large frame at it, while a nil or a
-// wild address is nowhere near a live stack. Being beside the stack pointer is not enough, though, since another mapping
-// may lie beside a stack whose end is far away (pages a program reserved and gave back, just above the top of the main
-// thread's stack, faulted as an overflow so): the stack pointer must also be within stackFaultReach of the guard of a
-// stack the thread knows (stackGuardPaths), which it is only when that stack is spent. maxon classifies by the stack
-// pointer alone.
-export let stackFaultReach = 0x10000
-
-// GuardPath is how a thread's context leads to the lowest address of the guard of a stack the thread knows: from the context
-// a load at each offset of pointers in turn, each of a pointer that is 0 where the thread has no such stack, and then the
-// load at guard, of the guard's address, which is 0 for a stack the handler knows nothing of.
-export type GuardPath
-	export var pointers as project.CountList
-	export var guard as Count
-
-	static function make(consumes pointers project.CountList, guard Count) returns GuardPath
-		return GuardPath{pointers: pointers, guard: guard}
-	end 'make'
-end 'GuardPath'
-
-export typealias GuardPaths = Array with GuardPath
-
-// stackGuardPaths are the paths to the guards of the stacks a thread knows, by the offsets of a program's runtime: its own
-// stack's (contextStackGuardOffset), and the pooled stack of the green thread it runs (contextGreenOffset, greenStackOffset,
-// pooledStackLowOffset). The fault handlers walk them in machine code (runtimeStackGuardPaths), and a debugger through
-// the program's memory by the figures of its sidecar.
-export function stackGuardPaths(contextStackGuard Count, contextGreen Count, greenStack Count, pooledStackLow Count) returns GuardPaths
-	var green = project.CountList.create(0)
-	green.push(contextGreen)
-	green.push(greenStack)
-	var paths = GuardPaths.create(0)
-	paths.push(GuardPath.make(project.CountList.create(0), guard: contextStackGuard))
-	paths.push(GuardPath.make(green, guard: pooledStackLow))
-	return paths
-end 'stackGuardPaths'
-
 // runtimeStackGuardPaths are the paths of the runtime this compiler builds, which its fault handlers walk.
-function runtimeStackGuardPaths() returns GuardPaths
-	return stackGuardPaths(contextStackGuardOffset, contextGreen: contextGreenOffset, greenStack: greenStackOffset, pooledStackLow: pooledStackLowOffset)
+function runtimeStackGuardPaths() returns target.GuardPaths
+	return target.stackGuardPaths(contextStackGuardOffset, contextGreen: contextGreenOffset, greenStack: greenStackOffset, pooledStackLow: pooledStackLowOffset)
 end 'runtimeStackGuardPaths'
-
-// withinStackFaultReach is whether a lies within stackFaultReach of b, as the handlers' reach tests judge it: a - b +
-// stackFaultReach below 2 * stackFaultReach, unsigned, so that a may lie a whole stackFaultReach below b and less above it.
-export function withinStackFaultReach(a Count, b Count) returns bool
-	if a >= b then return a - b < stackFaultReach
-	return b - a <= stackFaultReach
-end 'withinStackFaultReach'
-
-// isStackOverflow is whether a memory fault at an address is a stack overflow, as the handlers judge one: beside the
-// stack pointer, with the stack pointer beside one of the guards stackGuardPaths reach.
-export function isStackOverflow(faultAddress Count, stackPointer Count, guards project.CountList) returns bool
-	if not withinStackFaultReach(faultAddress, b: stackPointer) then return false
-	for guard in guards 'guards'
-		if withinStackFaultReach(stackPointer, b: guard) then return true
-	end 'guards'
-	return false
-end 'isStackOverflow'
 
 // The handler's frame below the shadow space: WriteFile's fifth argument, the count it writes back, the fault line's tail
 // from faultDigitsSlot (FaultTail), the faulting address and the code's start. faultFrameSize keeps rsp 16-byte aligned at
@@ -619,7 +512,7 @@ function emitFaultHandler(mutates u CodeUnit)
 	u.asm.loadWord32(rdx, base: rax, disp: exceptionCodeOffset)
 	u.asm.load(r11, base: rax, disp: exceptionAddressOffset)
 	u.asm.store(rsp, disp: faultAddressSlot, src: r11)
-	for f in windowsFaults() 'faults'
+	for f in target.windowsFaults() 'faults'
 		emitFaultArm(u, code: try f.code as FullRangeInt otherwise panic("backend: a Windows exception code past a word"), fault: f.fault, report: report)
 	end 'faults'
 	u.asm.addImm(rsp, imm: faultFrameSize)
@@ -686,7 +579,7 @@ function emitAddressDigits(mutates u CodeUnit, from Count, at Count)
 end 'emitAddressDigits'
 
 // emitFaultArm goes to report with the panic line's opening in rax when the exception code in rdx is code.
-function emitFaultArm(mutates u CodeUnit, code FullRangeInt, fault Fault, report LabelID)
+function emitFaultArm(mutates u CodeUnit, code FullRangeInt, fault target.Fault, report LabelID)
 	let next = u.asm.newLabel()
 	u.asm.movImm(r10, imm: code)
 	u.asm.cmp(rdx, right: r10)

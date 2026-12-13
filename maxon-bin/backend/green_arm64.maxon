@@ -14,11 +14,11 @@
 let arm64SwitchGeneralCount = 11
 
 // arm64SwitchGeneralRegister is the general register a switch record holds in slot.
-function arm64SwitchGeneralRegister(slot Count) returns Arm64Register
-	if slot == 0 then return Arm64Register.x19
+function arm64SwitchGeneralRegister(slot Count) returns target.Arm64Register
+	if slot == 0 then return target.Arm64Register.x19
 	if slot == 1 then return arm64FramePointer
-	if slot == 2 then return Arm64Register.x20
-	if slot < arm64SwitchGeneralCount then return arm64RegisterOf((slot + 18) as RegNum)
+	if slot == 2 then return target.Arm64Register.x20
+	if slot < arm64SwitchGeneralCount then return target.arm64RegisterOf((slot + 18) as target.RegNum)
 	panic("backend: a switch record has no slot {slot} for an arm64 general register")
 end 'arm64SwitchGeneralRegister'
 
@@ -59,11 +59,11 @@ end 'requireArm64SwitchLayout'
 
 // The scratch registers of the switch, which the internal convention lets a call change: the record it leaves and the
 // one it goes to, apart from its argument.
-let arm64SwitchFrom = Arm64Register.x9
+let arm64SwitchFrom = target.Arm64Register.x9
 
-let arm64SwitchTo = Arm64Register.x10
+let arm64SwitchTo = target.Arm64Register.x10
 
-let arm64SwitchSp = Arm64Register.x11
+let arm64SwitchSp = target.Arm64Register.x11
 
 // emitArm64GreenRoutines writes the stub's code of green threads.
 function emitArm64GreenRoutines(mutates u CodeUnit, system ast.TargetSystem)
@@ -77,11 +77,11 @@ end 'emitArm64GreenRoutines'
 
 // The registers of rt.stackWipe, which the internal convention lets a call change: the lowest address it zeroes, the one
 // it zeroes next, and 8, its step.
-let arm64WipeLow = Arm64Register.x9
+let arm64WipeLow = target.Arm64Register.x9
 
-let arm64WipeCursor = Arm64Register.x10
+let arm64WipeCursor = target.Arm64Register.x10
 
-let arm64WipeStep = Arm64Register.x11
+let arm64WipeStep = target.Arm64Register.x11
 
 // emitArm64StackWipe writes rt.stackWipe: given a count of bytes and a floor, it zeroes the vector registers the internal
 // convention lets a call change, then the words below the stack pointer from the top down to the higher of the floor and
@@ -91,15 +91,15 @@ function emitArm64StackWipe(mutates u CodeUnit)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtStackWipe))
 	let changed = changedVectors(ast.TargetArch.arm64)
 	for n in changed 'vectors'
-		encodeArm64EorVec16(u.asm.code, dest: arm64RegisterOf(n), left: arm64RegisterOf(n), right: arm64RegisterOf(n))
+		encodeArm64EorVec16(u.asm.code, dest: target.arm64RegisterOf(n), left: target.arm64RegisterOf(n), right: target.arm64RegisterOf(n))
 	end 'vectors'
-	let zeroed = arm64RegisterOf(try changed.get(0) otherwise panic("backend: no changed vector register to wipe with"))
+	let zeroed = target.arm64RegisterOf(try changed.get(0) otherwise panic("backend: no changed vector register to wipe with"))
 	let floorReady = u.asm.newLabel()
 	let blocks = u.asm.newLabel()
 	let blocksDone = u.asm.newLabel()
 	let loop = u.asm.newLabel()
 	let done = u.asm.newLabel()
-	u.asm.arm64Mov(arm64WipeCursor, src: Arm64Register.sp)
+	u.asm.arm64Mov(arm64WipeCursor, src: target.Arm64Register.sp)
 	u.asm.arm64Sub(arm64WipeLow, left: arm64WipeCursor, right: arm64ArgWord())
 	u.asm.arm64Cmp(arm64WipeLow, right: arm64InternalArg(1))
 	u.asm.arm64BranchIf(MCond.aboveEqual, label: floorReady)
@@ -135,7 +135,7 @@ function emitArm64VectorRegistersStore(mutates u CodeUnit)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtVectorRegistersStore))
 	let changed = changedVectors(ast.TargetArch.arm64)
 	for (i, n) in changed.enumerated() 'vectors'
-		encodeArm64StrQOff(u.asm.code, src: arm64RegisterOf(n), base: arm64ArgWord(), disp: imm32Of(try i * vectorBytes otherwise panic("backend: a vector past memory")))
+		encodeArm64StrQOff(u.asm.code, src: target.arm64RegisterOf(n), base: arm64ArgWord(), disp: imm32Of(try i * vectorBytes otherwise panic("backend: a vector past memory")))
 	end 'vectors'
 	u.asm.arm64MovImm(arm64ResultWord(), value: changed.count() as FullRangeInt)
 	u.asm.arm64Ret()
@@ -156,10 +156,10 @@ function emitArm64StackSwitch(mutates u CodeUnit)
 		u.asm.arm64Store(arm64SwitchFrom, disp: arm64SwitchGeneralDisp(slot), src: arm64SwitchGeneralRegister(slot))
 	end 'saveGprs'
 	emitArm64SwitchVectors(u, record: arm64SwitchFrom, saves: true)
-	u.asm.arm64Mov(arm64SwitchSp, src: Arm64Register.sp)
+	u.asm.arm64Mov(arm64SwitchSp, src: target.Arm64Register.sp)
 	u.asm.arm64Store(arm64SwitchFrom, disp: arm64Disp(switchSpOffset), src: arm64SwitchSp)
 	u.asm.arm64Load(arm64SwitchSp, base: arm64SwitchTo, disp: arm64Disp(switchSpOffset))
-	u.asm.arm64Mov(Arm64Register.sp, src: arm64SwitchSp)
+	u.asm.arm64Mov(target.Arm64Register.sp, src: arm64SwitchSp)
 	emitArm64SwitchVectors(u, record: arm64SwitchTo, saves: false)
 	for slot in 0 upto arm64SwitchGeneralCount 'loadGprs'
 		u.asm.arm64Load(arm64SwitchGeneralRegister(slot), base: arm64SwitchTo, disp: arm64SwitchGeneralDisp(slot))
@@ -170,12 +170,12 @@ function emitArm64StackSwitch(mutates u CodeUnit)
 end 'emitArm64StackSwitch'
 
 // emitArm64SwitchVectors saves the d registers the internal convention keeps into a switch record, or loads them.
-function emitArm64SwitchVectors(mutates u CodeUnit, record Arm64Register, saves bool)
+function emitArm64SwitchVectors(mutates u CodeUnit, record target.Arm64Register, saves bool)
 	let kept = arm64InternalCalleeSaved()
 	var nth = 0 as Count
-	for r in arm64FirstVector upto arm64RegisterFileSize 'vectors'
+	for r in target.arm64FirstVector upto target.arm64RegisterFileSize 'vectors'
 		if maskHas(kept, number: regNumOfCount(r)) 'kept'
-			let n = r - arm64FirstVector
+			let n = r - target.arm64FirstVector
 			if saves 'save'
 				u.asm.arm64StoreVector(record, disp: arm64SwitchVectorDisp(nth), n: n)
 			end 'save' else 'load'
@@ -191,8 +191,8 @@ end 'emitArm64SwitchVectors'
 function emitArm64GreenStart(mutates u CodeUnit)
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtGreenStart))
-	u.asm.arm64Mov(arm64ArgWord(), src: Arm64Register.x19)
-	u.asm.arm64CallRegister(Arm64Register.x20)
+	u.asm.arm64Mov(arm64ArgWord(), src: target.Arm64Register.x19)
+	u.asm.arm64CallRegister(target.Arm64Register.x20)
 	u.asm.arm64Brk()
 end 'emitArm64GreenStart'
 
@@ -221,7 +221,7 @@ let preemptRecordDisp = 768
 // every register as it was. Nothing keeps a value below the stack pointer, so the frame overwrites nothing.
 function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	let resume = arm64ResumeRegister
-	let resumeDisp = arm64Disp(try asyncPreemptArm64FrameBytes - wordBytes otherwise panic("backend: a frame below zero"))
+	let resumeDisp = arm64Disp(try target.asyncPreemptArm64FrameBytes - wordBytes otherwise panic("backend: a frame below zero"))
 	let vectorsEnd = arm64Disp(try preemptVectorsDisp + preemptVectorCount * preemptVectorBytes otherwise panic("backend: a frame past memory"))
 	let generalsEnd = arm64Disp(try preemptGeneralSlots * wordBytes otherwise panic("backend: a frame past memory"))
 	if vectorsEnd > preemptRecordDisp or preemptRecordDisp + wordBytes != resumeDisp or generalsEnd > preemptFlagsDisp 'layout'
@@ -230,39 +230,39 @@ function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtAsyncPreempt))
 	let start = u.asm.pos()
-	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(asyncPreemptArm64FrameBytes)))
+	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Negated(arm64Disp(target.asyncPreemptArm64FrameBytes)))
 	for r in 0 upto preemptGeneralSlots 'saveGprs'
 		if arm64Preserved(r) 'saved'
-			u.asm.arm64Store(Arm64Register.sp, disp: arm64Disp(r * wordBytes), src: arm64RegisterOf(regNumOfCount(r)))
+			u.asm.arm64Store(target.Arm64Register.sp, disp: arm64Disp(r * wordBytes), src: target.arm64RegisterOf(regNumOfCount(r)))
 		end 'saved'
 	end 'saveGprs'
 	encodeArm64MrsNzcv(u.asm.code, dest: resume)
-	u.asm.arm64Store(Arm64Register.sp, disp: preemptFlagsDisp, src: resume)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: preemptFlagsDisp, src: resume)
 	for n in 0 upto preemptVectorCount 'saveVectors'
-		u.asm.arm64StoreVectorWhole(Arm64Register.sp, disp: arm64Disp(preemptVectorsDisp + n * preemptVectorBytes), n: n)
+		u.asm.arm64StoreVectorWhole(target.Arm64Register.sp, disp: arm64Disp(preemptVectorsDisp + n * preemptVectorBytes), n: n)
 	end 'saveVectors'
-	u.asm.arm64Store(Arm64Register.sp, disp: arm64Disp(preemptRecordDisp), src: Arm64Register.x29)
-	u.asm.arm64AddImm(Arm64Register.x29, src: Arm64Register.sp, value: arm64Disp(preemptRecordDisp))
+	u.asm.arm64Store(target.Arm64Register.sp, disp: arm64Disp(preemptRecordDisp), src: target.Arm64Register.x29)
+	u.asm.arm64AddImm(target.Arm64Register.x29, src: target.Arm64Register.sp, value: arm64Disp(preemptRecordDisp))
 	// A walk of a program finds the stopped code inside this prologue by the two rows its sidecar carries, so the code must
 	// keep to them.
-	let prologue = describeWrittenFrame(u, start: start, size: asyncPreemptArm64FrameBytes)
-	if prologue != asyncPreemptArm64PrologueBytes then panic("backend: rt.asyncPreempt's prologue is {prologue} bytes, and asyncPreemptArm64PrologueBytes says {asyncPreemptArm64PrologueBytes}")
+	let prologue = describeWrittenFrame(u, start: start, size: target.asyncPreemptArm64FrameBytes)
+	if prologue != target.asyncPreemptArm64PrologueBytes then panic("backend: rt.asyncPreempt's prologue is {prologue} bytes, and asyncPreemptArm64PrologueBytes says {target.asyncPreemptArm64PrologueBytes}")
 	emitArm64LoadContext(u, system: system, dst: resume)
 	u.asm.arm64Mov(arm64ArgWord(), src: resume)
 	u.asm.arm64Load(resume, base: resume, disp: arm64Disp(contextPreemptCodeOffset))
 	u.asm.arm64CallRegister(resume)
 	for n in 0 upto preemptVectorCount 'loadVectors'
-		u.asm.arm64LoadVectorWhole(n, base: Arm64Register.sp, disp: arm64Disp(preemptVectorsDisp + n * preemptVectorBytes))
+		u.asm.arm64LoadVectorWhole(n, base: target.Arm64Register.sp, disp: arm64Disp(preemptVectorsDisp + n * preemptVectorBytes))
 	end 'loadVectors'
-	u.asm.arm64Load(resume, base: Arm64Register.sp, disp: preemptFlagsDisp)
+	u.asm.arm64Load(resume, base: target.Arm64Register.sp, disp: preemptFlagsDisp)
 	encodeArm64MsrNzcv(u.asm.code, src: resume)
 	for r in 0 upto preemptGeneralSlots 'loadGprs'
 		if arm64Preserved(r) 'saved'
-			u.asm.arm64Load(arm64RegisterOf(regNumOfCount(r)), base: Arm64Register.sp, disp: arm64Disp(r * wordBytes))
+			u.asm.arm64Load(target.arm64RegisterOf(regNumOfCount(r)), base: target.Arm64Register.sp, disp: arm64Disp(r * wordBytes))
 		end 'saved'
 	end 'loadGprs'
-	u.asm.arm64Load(resume, base: Arm64Register.sp, disp: resumeDisp)
-	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Disp(asyncPreemptArm64FrameBytes))
+	u.asm.arm64Load(resume, base: target.Arm64Register.sp, disp: resumeDisp)
+	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Disp(target.asyncPreemptArm64FrameBytes))
 	u.asm.arm64JumpRegister(resume)
 end 'emitArm64AsyncPreempt'
 
@@ -270,13 +270,13 @@ end 'emitArm64AsyncPreempt'
 // which no code writes.
 function arm64Preserved(r Count) returns bool
 	let n = regNumOfCount(r)
-	return n != arm64RegNumOf(arm64ResumeRegister) and n != arm64RegNumOf(Arm64Register.x18)
+	return n != arm64RegNumOf(arm64ResumeRegister) and n != arm64RegNumOf(target.Arm64Register.x18)
 end 'arm64Preserved'
 
 // emitArm64LoadContext reads the running thread's context into a register, as a read of __Raw.threadContext does
 // (arm64.rules); a read of the TSD slot changes the scratch register too, which every caller here has saved or holds
 // nothing in.
-function emitArm64LoadContext(mutates u CodeUnit, system ast.TargetSystem, dst Arm64Register)
+function emitArm64LoadContext(mutates u CodeUnit, system ast.TargetSystem, dst target.Arm64Register)
 	match arm64ThreadContext(system) 'context'
 		threadRegister then encodeArm64MrsTpidr(u.asm.code, dest: dst)
 		tlsSlot then emitArm64LoadTsdContext(u, dst: dst)
@@ -285,7 +285,7 @@ end 'emitArm64LoadContext'
 
 // emitArm64LoadTsdContext reads the slot of the thread's TSD array, which tpidrro_el0 points at, that the key in
 // rt.tlsOffset names.
-function emitArm64LoadTsdContext(mutates u CodeUnit, dst Arm64Register)
+function emitArm64LoadTsdContext(mutates u CodeUnit, dst target.Arm64Register)
 	encodeArm64MrsTpidrro(u.asm.code, dest: dst)
 	encodeArm64AndRegMask(u.asm.code, dest: dst, src: dst, imm: arm64TsdMask as FullRangeInt)
 	u.asm.arm64LoadSymbol(arm64Scratch, symbol: ir.rtSymbol(ir.Rt.rtTlsOffset))
@@ -297,7 +297,7 @@ end 'emitArm64LoadTsdContext'
 // libSystem's trampoline on macOS: it calls the code that contextSignalCodeOffset of the thread's context names with that
 // context, which may make the stopped code resume in rt.asyncPreempt, and returns.
 function emitArm64PreemptHandler(mutates u CodeUnit, system ast.TargetSystem)
-	let code = Arm64Register.x9
+	let code = target.Arm64Register.x9
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtPreemptHandler))
 	arm64EnterFrame(u, below: 0)

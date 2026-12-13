@@ -10,17 +10,17 @@
 
 // The registers the stub works in: x9 to x14, which no system call's word is passed in, and x19, which keeps the main
 // stack's reserve across the calls that guard it.
-let stubTemp = Arm64Register.x9
+let stubTemp = target.Arm64Register.x9
 
-let stubSecond = Arm64Register.x10
+let stubSecond = target.Arm64Register.x10
 
-let stubThird = Arm64Register.x11
+let stubThird = target.Arm64Register.x11
 
-let stubFourth = Arm64Register.x12
+let stubFourth = target.Arm64Register.x12
 
-let stubFifth = Arm64Register.x13
+let stubFifth = target.Arm64Register.x13
 
-let stubReserve = Arm64Register.x19
+let stubReserve = target.Arm64Register.x19
 
 // Arm64StubCall is a call of the system that the stub makes on every arm64 system, whose words are in x0 to x5: a system
 // call on Linux, a libSystem function on macOS, whose host convention passes its first words in those registers too.
@@ -83,7 +83,7 @@ function arm64StubSyscall(mutates u CodeUnit, number FullRangeInt)
 end 'arm64StubSyscall'
 
 // arm64StubArg is the register of a system call's word at an index.
-function arm64StubArg(index Count) returns Arm64Register
+function arm64StubArg(index Count) returns target.Arm64Register
 	return arm64LinuxSyscallArg(index)
 end 'arm64StubArg'
 
@@ -144,7 +144,7 @@ end 'MapNumbers'
 // emitArm64LinuxEntry writes the executable's entry point, where the kernel starts the process with sp at the argument
 // count and every other register 0.
 function emitArm64LinuxEntry(mutates u CodeUnit, count bool)
-	u.asm.arm64Mov(stubTemp, src: Arm64Register.sp)
+	u.asm.arm64Mov(stubTemp, src: target.Arm64Register.sp)
 	u.asm.arm64StoreSymbol(ir.rtSymbol(ir.Rt.rtProcessStart), src: stubTemp)
 	u.asm.arm64MovImm(stubTemp, value: linuxStdoutFd)
 	u.asm.arm64StoreSymbol(ir.rtSymbol(ir.Rt.rtStdout), src: stubTemp)
@@ -202,7 +202,7 @@ function emitArm64MainStack(mutates u CodeUnit, system ast.TargetSystem, unmappe
 	emitArm64HandlerAddresses(u, context: stubTemp, handler: stubSecond, system: system)
 	u.asm.arm64MovImm(stubTemp, value: stackReserveBytes)
 	u.asm.arm64Add(stubTemp, left: stubReserve, right: stubTemp)
-	u.asm.arm64Mov(Arm64Register.sp, src: stubTemp)
+	u.asm.arm64Mov(target.Arm64Register.sp, src: stubTemp)
 end 'emitArm64MainStack'
 
 // emitArm64Map maps bytes of zeroed pages of no file, readable and writable, a reserve that the system commits a page at
@@ -241,7 +241,7 @@ function emitArm64ThreadStart(mutates u CodeUnit)
 	u.asm.arm64Ret()
 	u.asm.bind(child)
 	emitArm64SignalStack(u, system: ast.TargetSystem.linux)
-	u.asm.arm64Load(arm64ArgWord(), base: Arm64Register.sp, disp: 0)
+	u.asm.arm64Load(arm64ArgWord(), base: target.Arm64Register.sp, disp: 0)
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtWorkerMain))
 	u.asm.arm64MovImm(arm64StubArg(0), value: workerExitCode)
 	arm64StubSyscall(u, number: arm64LinuxSysExit)
@@ -269,18 +269,18 @@ end 'Arm64StackRecord'
 function emitArm64SignalStack(mutates u CodeUnit, system ast.TargetSystem)
 	let skip = u.asm.newLabel()
 	let record = Arm64StackRecord.of(system)
-	let room = alignUp(record.bytes, alignment: arm64StackAlignment)
+	let room = target.alignUp(record.bytes, alignment: arm64StackAlignment)
 	emitArm64Map(u, system: system, bytes: faultStackGuarantee, reserve: false)
 	arm64BranchIfFailed(u, system: system, to: skip)
-	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(room)))
-	u.asm.arm64Store(Arm64Register.sp, disp: record.sp, src: arm64LinuxSyscallResult)
-	u.asm.arm64Store(Arm64Register.sp, disp: record.flags, src: arm64ZeroRegister)
+	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Negated(arm64Disp(room)))
+	u.asm.arm64Store(target.Arm64Register.sp, disp: record.sp, src: arm64LinuxSyscallResult)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: record.flags, src: arm64ZeroRegister)
 	u.asm.arm64MovImm(stubTemp, value: faultStackGuarantee)
-	u.asm.arm64Store(Arm64Register.sp, disp: record.size, src: stubTemp)
-	u.asm.arm64Mov(arm64StubArg(0), src: Arm64Register.sp)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: record.size, src: stubTemp)
+	u.asm.arm64Mov(arm64StubArg(0), src: target.Arm64Register.sp)
 	u.asm.arm64MovImm(arm64StubArg(1), value: noOldStack)
 	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubSignalStack)
-	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Disp(room))
+	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Disp(room))
 	u.asm.bind(skip)
 end 'emitArm64SignalStack'
 
@@ -288,10 +288,10 @@ end 'emitArm64SignalStack'
 // a struct sigaction below the stack pointer.
 function emitArm64FaultActions(mutates u CodeUnit, system ast.TargetSystem)
 	let signals = Arm64SignalLayout.of(system)
-	let room = alignUp(signals.sigactionBytes, alignment: arm64StackAlignment)
-	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(room)))
+	let room = target.alignUp(signals.sigactionBytes, alignment: arm64StackAlignment)
+	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Negated(arm64Disp(room)))
 	u.asm.arm64Address(stubTemp, symbol: faultSymbol)
-	u.asm.arm64Store(Arm64Register.sp, disp: signals.sigactionHandlerOffset, src: stubTemp)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: signals.sigactionHandlerOffset, src: stubTemp)
 	match system 'system'
 		linux then emitArm64LinuxSigactionFields(u)
 		macos then emitArm64MacosSigactionFields(u)
@@ -300,21 +300,21 @@ function emitArm64FaultActions(mutates u CodeUnit, system ast.TargetSystem)
 	emitArm64FaultAction(u, system: system, signal: signals.segv)
 	emitArm64FaultAction(u, system: system, signal: signals.bus)
 	emitArm64FaultAction(u, system: system, signal: signals.fpe)
-	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Disp(room))
+	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Disp(room))
 end 'emitArm64FaultActions'
 
 // emitArm64LinuxSigactionFields writes the fields of a struct sigaction past its handler, whose restorer is the stub's.
 function emitArm64LinuxSigactionFields(mutates u CodeUnit)
 	u.asm.arm64MovImm(stubTemp, value: linuxFaultActionFlags)
-	u.asm.arm64Store(Arm64Register.sp, disp: linuxSigactionFlagsOffset, src: stubTemp)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: linuxSigactionFlagsOffset, src: stubTemp)
 	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
-	u.asm.arm64Store(Arm64Register.sp, disp: linuxSigactionRestorerOffset, src: stubTemp)
-	u.asm.arm64Store(Arm64Register.sp, disp: linuxSigactionMaskOffset, src: arm64ZeroRegister)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: linuxSigactionRestorerOffset, src: stubTemp)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: linuxSigactionMaskOffset, src: arm64ZeroRegister)
 end 'emitArm64LinuxSigactionFields'
 
 function emitArm64FaultAction(mutates u CodeUnit, system ast.TargetSystem, signal FullRangeInt)
 	u.asm.arm64MovImm(arm64StubArg(0), value: signal)
-	u.asm.arm64Mov(arm64StubArg(1), src: Arm64Register.sp)
+	u.asm.arm64Mov(arm64StubArg(1), src: target.Arm64Register.sp)
 	u.asm.arm64MovImm(arm64StubArg(2), value: noOldAction)
 	// rt_sigaction takes the size of the mask too, which libSystem's sigaction does not.
 	if system == ast.TargetSystem.linux then u.asm.arm64MovImm(arm64StubArg(3), value: linuxSignalMaskBytes)
@@ -333,24 +333,24 @@ function emitArm64FaultHandler(mutates u CodeUnit, system ast.TargetSystem)
 	let overflowed = u.asm.newLabel()
 	let near = u.asm.newLabel()
 	let spent = u.asm.newLabel()
-	let frame = alignUp(faultFrameSize, alignment: arm64StackAlignment)
+	let frame = target.alignUp(faultFrameSize, alignment: arm64StackAlignment)
 	let line = stubSecond
 	// The walk to a stack's guard is done before line is set.
 	let walk = stubSecond
 	let signals = Arm64SignalLayout.of(system)
 	let info = arm64HostArg(system, index: 1)
-	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(frame)))
+	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Negated(arm64Disp(frame)))
 	emitArm64StoppedRegister(u, system: system, dst: stubTemp, pc: true)
-	u.asm.arm64Store(Arm64Register.sp, disp: faultAddressSlot, src: stubTemp)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: faultAddressSlot, src: stubTemp)
 	u.asm.arm64CmpImm(arm64ArgWord(), value: signals.fpe)
 	u.asm.arm64BranchIf(MCond.notEqual, label: memory)
 	u.asm.arm64LoadWord32(stubTemp, base: info, disp: signals.codeOffset)
 	u.asm.arm64CmpImm(stubTemp, value: signals.integerOverflow)
 	u.asm.arm64BranchIf(MCond.equal, label: overflowed)
-	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(Fault.divideByZero)))
+	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.divideByZero)))
 	u.asm.arm64Jump(report)
 	u.asm.bind(overflowed)
-	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(Fault.integerOverflow)))
+	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.integerOverflow)))
 	u.asm.arm64Jump(report)
 	u.asm.bind(memory)
 	u.asm.arm64Load(stubTemp, base: info, disp: signals.addressOffset)
@@ -374,27 +374,27 @@ function emitArm64FaultHandler(mutates u CodeUnit, system ast.TargetSystem)
 	end 'paths'
 	u.asm.arm64Jump(wild)
 	u.asm.bind(spent)
-	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(Fault.stackOverflow)))
+	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.stackOverflow)))
 	u.asm.arm64Jump(report)
 	u.asm.bind(wild)
-	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(Fault.accessViolation)))
+	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.accessViolation)))
 	u.asm.bind(report)
 	u.asm.arm64Load(arm64StubArg(2), base: line, disp: 0)
 	u.asm.arm64AddImm(arm64StubArg(1), src: line, value: wordBytes)
 	emitArm64StderrWrite(u, system: system)
 	let tail = FaultTail.layout()
 	u.asm.arm64AddressPast(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtCodeStart), addend: 0)
-	u.asm.arm64Store(Arm64Register.sp, disp: faultBaseSlot, src: stubTemp)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: faultBaseSlot, src: stubTemp)
 	emitArm64AddressDigits(u, from: faultAddressSlot, at: tail.ripAt)
 	u.asm.arm64AddressData(stubSecond, dataOffset: u.data.countedTextOffset(diagBaseTag()))
 	for i in 0 upto tail.tagBytes 'tag'
 		encodeArm64LdrbOff(u.asm.code, dest: stubFourth, base: stubSecond, disp: imm32Of(slotPast(wordBytes, by: i)))
-		encodeArm64StrbOff(u.asm.code, src: stubFourth, base: Arm64Register.sp, disp: imm32Of(slotPast(tail.tagAt, by: i)))
+		encodeArm64StrbOff(u.asm.code, src: stubFourth, base: target.Arm64Register.sp, disp: imm32Of(slotPast(tail.tagAt, by: i)))
 	end 'tag'
 	emitArm64AddressDigits(u, from: faultBaseSlot, at: tail.baseAt)
 	u.asm.arm64MovImm(stubFourth, value: newlineByte)
-	encodeArm64StrbOff(u.asm.code, src: stubFourth, base: Arm64Register.sp, disp: imm32Of(tail.newlineAt))
-	u.asm.arm64AddImm(arm64StubArg(1), src: Arm64Register.sp, value: faultDigitsSlot)
+	encodeArm64StrbOff(u.asm.code, src: stubFourth, base: target.Arm64Register.sp, disp: imm32Of(tail.newlineAt))
+	u.asm.arm64AddImm(arm64StubArg(1), src: target.Arm64Register.sp, value: faultDigitsSlot)
 	u.asm.arm64MovImm(arm64StubArg(2), value: tail.bytes)
 	emitArm64StderrWrite(u, system: system)
 	let alone = u.asm.newLabel()
@@ -410,17 +410,17 @@ end 'emitArm64FaultHandler'
 // emitArm64BesideGuard goes to overflow when the faulting stack pointer in stubThird is within stackFaultReach of the guard
 // whose lowest address is in guard, a register other than stubFifth, which it works in; a guard of 0 is no stack's, and
 // never near it.
-function emitArm64BesideGuard(mutates u CodeUnit, guard Arm64Register, overflow LabelID)
+function emitArm64BesideGuard(mutates u CodeUnit, guard target.Arm64Register, overflow LabelID)
 	u.asm.arm64Sub(stubFifth, left: stubThird, right: guard)
 	emitArm64WithinReach(u, value: stubFifth, scratch: guard, overflow: overflow)
 end 'emitArm64BesideGuard'
 
 // emitArm64WithinReach goes to overflow when the difference in value lies within stackFaultReach on either side of 0,
 // working in value and scratch.
-function emitArm64WithinReach(mutates u CodeUnit, value Arm64Register, scratch Arm64Register, overflow LabelID)
-	u.asm.arm64MovImm(scratch, value: stackFaultReach)
+function emitArm64WithinReach(mutates u CodeUnit, value target.Arm64Register, scratch target.Arm64Register, overflow LabelID)
+	u.asm.arm64MovImm(scratch, value: target.stackFaultReach)
 	u.asm.arm64Add(value, left: value, right: scratch)
-	u.asm.arm64MovImm(scratch, value: 2 * stackFaultReach)
+	u.asm.arm64MovImm(scratch, value: 2 * target.stackFaultReach)
 	u.asm.arm64Cmp(value, right: scratch)
 	u.asm.arm64BranchIf(MCond.below, label: overflow)
 end 'emitArm64WithinReach'
@@ -449,7 +449,7 @@ end 'Arm64SignalLayout'
 
 // emitArm64StoppedRegister reads the program counter, or the stack pointer, of the code a signal stopped, from the context
 // its handler is handed in x2: Linux's ucontext_t holds the registers, and macOS's the address of a record of them.
-function emitArm64StoppedRegister(mutates u CodeUnit, system ast.TargetSystem, dst Arm64Register, pc bool)
+function emitArm64StoppedRegister(mutates u CodeUnit, system ast.TargetSystem, dst target.Arm64Register, pc bool)
 	let context = arm64HostArg(system, index: 2)
 	match system 'system'
 		linux then u.asm.arm64Load(dst, base: context, disp: arm64LinuxUcontextPcOffset if pc else arm64LinuxUcontextSpOffset)
@@ -458,9 +458,9 @@ function emitArm64StoppedRegister(mutates u CodeUnit, system ast.TargetSystem, d
 	end 'system'
 end 'emitArm64StoppedRegister'
 
-function emitArm64MacosStoppedRegister(mutates u CodeUnit, dst Arm64Register, context Arm64Register, pc bool)
-	u.asm.arm64Load(dst, base: context, disp: macosUcontextMcontextOffset)
-	u.asm.arm64Load(dst, base: dst, disp: macosMcontextPcOffset if pc else macosMcontextSpOffset)
+function emitArm64MacosStoppedRegister(mutates u CodeUnit, dst target.Arm64Register, context target.Arm64Register, pc bool)
+	u.asm.arm64Load(dst, base: context, disp: target.macosUcontextMcontextOffset)
+	u.asm.arm64Load(dst, base: dst, disp: target.macosMcontextPcOffset if pc else target.macosMcontextSpOffset)
 end 'emitArm64MacosStoppedRegister'
 
 // emitArm64StderrWrite writes the x2 bytes at x1 to standard error.
@@ -476,13 +476,13 @@ function emitArm64AddressDigits(mutates u CodeUnit, from Count, at Count)
 	let digits = stubSecond
 	let nibble = stubThird
 	let byte = stubFourth
-	u.asm.arm64Load(value, base: Arm64Register.sp, disp: arm64Disp(from))
+	u.asm.arm64Load(value, base: target.Arm64Register.sp, disp: arm64Disp(from))
 	u.asm.arm64AddressData(digits, dataOffset: u.data.countedTextOffset(hexDigits))
 	u.asm.arm64AddImm(digits, src: digits, value: wordBytes)
 	for i in 0 upto addressDigits 'digits'
 		encodeArm64AndRegMask(u.asm.code, dest: nibble, src: value, imm: nibbleMask)
 		u.asm.arm64LoadByte(byte, base: digits, index: nibble)
-		encodeArm64StrbOff(u.asm.code, src: byte, base: Arm64Register.sp, disp: imm32Of(slotPast(at, by: addressDigits - 1 - i)))
+		encodeArm64StrbOff(u.asm.code, src: byte, base: target.Arm64Register.sp, disp: imm32Of(slotPast(at, by: addressDigits - 1 - i)))
 		encodeArm64UbfmRegReg(u.asm.code, dest: value, src: value, immr: nibbleBits, imms: arm64SignShift)
 	end 'digits'
 end 'emitArm64AddressDigits'

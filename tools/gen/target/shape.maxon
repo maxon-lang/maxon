@@ -1,0 +1,87 @@
+// The register files that both the code generator and the debugger read, maxon-bin/target/registers_gen.maxon: each compiled
+// target's general registers as an enum, their numbers, the size of each file, where its vector registers start, which
+// registers hold the stack, the frame and the return address, and the host conventions' argument registers by number.
+
+let shapeOutput = "maxon-bin/target/registers_gen.maxon"
+
+// registerEnum is the name of the enum of a target's general registers.
+function registerEnum(t Target) returns String
+	return "{output.upperFirst(t.name)}Register"
+end 'registerEnum'
+
+// emitShape is the Maxon file of the register files of the compiled targets.
+function emitShape(table Table) returns String throws CheckError
+	var most = 0 as Count
+	var compiled = Targets.create(0)
+	for t in table.targets 'compiled'
+		if not t.compiled then continue 'compiled'
+		if t.registers.count() > most then most = t.registers.count()
+		compiled.push(t.clone())
+	end 'compiled'
+	var b = "{note}\n// RegNum is a register's number in a target's register file.\nexport typealias RegNum = int(0 to {try most - 1 otherwise panic("target: no register file")})\n\n"
+	for t in compiled 'enums'
+		b = try emitRegisterEnum(b, t: t)
+		b = "{b}// {t.name}FirstVector is the number of the first vector register in the register file, after the general registers.\nexport let {t.name}FirstVector = {names(t, vector: false).count()}\n\n"
+		b = "{b}// {t.name}RegisterFileSize is how many registers the register file has.\nexport let {t.name}RegisterFileSize = {t.registers.count()}\n\n"
+	end 'enums'
+	var sizes = StringArray.create(0)
+	var firsts = StringArray.create(0)
+	var stacks = StringArray.create(0)
+	var frames = StringArray.create(0)
+	var links = StringArray.create(0)
+	for t in compiled 'shape'
+		sizes.push("{t.name}RegisterFileSize")
+		firsts.push("{t.name}FirstVector")
+		stacks.push("{try registerNumber(t, name: t.stack)}")
+		frames.push("{try registerNumber(t, name: t.frame)}")
+		match t.link 'link'
+			some(link) then links.push("Option.some({try registerNumber(t, name: link)} as Count)")
+			none then links.push("Option.none")
+		end 'link'
+	end 'shape'
+	b = archFunction(b, targets: compiled, name: "registerFileSize", doc: "how many registers an architecture's register file has, its vector ones last", ty: "Count", values: sizes)
+	b = archFunction(b, targets: compiled, name: "firstVectorOf", doc: "the number in an architecture's register file of its first vector register, after the general ones", ty: "Count", values: firsts)
+	b = archFunction(b, targets: compiled, name: "stackPointerNumber", doc: "the number of the architecture's stack pointer in its register file", ty: "Count", values: stacks)
+	b = archFunction(b, targets: compiled, name: "framePointerNumber", doc: "the number of the architecture's frame pointer in its register file, which a slot is measured from", ty: "Count", values: frames)
+	b = archFunction(b, targets: compiled, name: "linkRegisterNumber", doc: "the number of the register a call leaves its return address in, none where a call pushes it", ty: "Option with Count", values: links)
+	for t in compiled 'hosts'
+		for c in t.conventions 'conventions'
+			if c.role == Role.host then b = try emitArgNumbers(b, t: t, c: c)
+		end 'conventions'
+	end 'hosts'
+	return "{b.trimEnd(CharacterSet.newlines)}\n"
+end 'emitShape'
+
+// emitRegisterEnum is b with the enum of a target's general registers and the register of each number.
+function emitRegisterEnum(consumes b String, t Target) returns String throws CheckError
+	let e = registerEnum(t)
+	var out = "{b}export enum {e}\n"
+	for r in names(t, vector: false) 'registers'
+		out = "{out}\t{r}\n"
+	end 'registers'
+	out = "{out}end '{e}'\n\n// {t.name}RegisterOf is the general register with a number of the register file.\n"
+	out = "{out}export function {t.name}RegisterOf(number RegNum) returns {e}\n\treturn match number 'number'\n"
+	for (i, r) in names(t, vector: false).enumerated() 'numbers'
+		out = "{out}\t\t{i} gives {e}.{r}\n"
+	end 'numbers'
+	return "{out}\t\tdefault panic(\"target: a register number that is no general register of {t.name}\")\n\tend 'number'\nend '{t.name}RegisterOf'\n\n"
+end 'emitRegisterEnum'
+
+// archFunction is b with a function of an architecture, of one value for each compiled target.
+function archFunction(consumes b String, targets Targets, name String, doc String, ty String, values StringArray) returns String
+	var out = "{b}// {name} is {doc}.\nexport function {name}(arch ast.TargetArch) returns {ty}\n\treturn match arch 'arch'\n"
+	for (i, t) in targets.enumerated() 'targets'
+		out = "{out}\t\t{t.name} gives {try values.get(i) otherwise panic("target: a value missing for {t.name}")}\n"
+	end 'targets'
+	return "{out}\tend 'arch'\nend '{name}'\n\n"
+end 'archFunction'
+
+// emitArgNumbers is b with the numbers in the register file of a host convention's integer argument registers.
+function emitArgNumbers(consumes b String, t Target, c Convention) returns String throws CheckError
+	var out = "{b}// {c.prefix}ArgNumber is the number in the register file of the register of an argument of the {c.title} convention.\n"
+	out = "{out}export function {c.prefix}ArgNumber(index Count) returns RegNum\n\treturn match index 'index'\n"
+	for (i, a) in c.args.enumerated() 'args'
+		out = "{out}\t\t{i} gives {try registerNumber(t, name: a)} as RegNum\n"
+	end 'args'
+	return "{out}\t\tdefault panic(\"target: an argument past the registers of the {c.title} convention\")\n\tend 'index'\nend '{c.prefix}ArgNumber'\n\n"
+end 'emitArgNumbers'

@@ -74,7 +74,7 @@ end 'emitArm64MacosSetContext'
 function emitArm64MacosThreadStart(mutates u CodeUnit)
 	let host = ast.TargetSystem.macos
 	arm64EnterFrame(u, below: arm64FrameRecordBytes)
-	u.asm.arm64Store(Arm64Register.sp, disp: 0, src: stubReserve)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: 0, src: stubReserve)
 	u.asm.arm64Mov(stubReserve, src: arm64HostArg(host, index: 0))
 	emitArm64MacosWorkerGuard(u)
 	emitArm64SignalStack(u, system: host)
@@ -95,7 +95,7 @@ end 'emitArm64MacosThreadStart'
 // the page above: pthread's top is a page past the size). The handler holds the stack pointer to stackFaultReach of it,
 // which a page does not change.
 function emitArm64MacosWorkerGuard(mutates u CodeUnit)
-	u.asm.arm64Mov(stubTemp, src: Arm64Register.sp)
+	u.asm.arm64Mov(stubTemp, src: target.Arm64Register.sp)
 	u.asm.arm64MovImm(stubSecond, value: macosPageBytes - 1)
 	u.asm.arm64Add(stubTemp, left: stubTemp, right: stubSecond)
 	encodeArm64AndRegMask(u.asm.code, dest: stubTemp, src: stubTemp, imm: 0 - macosPageBytes)
@@ -108,27 +108,14 @@ end 'emitArm64MacosWorkerGuard'
 // is the stub's rt.sigreturn.
 function emitArm64MacosSigactionFields(mutates u CodeUnit)
 	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
-	u.asm.arm64Store(Arm64Register.sp, disp: macosTrampolineActionTrampolineOffset, src: stubTemp)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: macosTrampolineActionTrampolineOffset, src: stubTemp)
 	// The mask, 32 bits, and the flags, the 32 bits after it, are one word.
 	u.asm.arm64MovImm(stubTemp, value: macosFaultActionFlags shl macosSigactionMaskBits)
-	u.asm.arm64Store(Arm64Register.sp, disp: macosTrampolineActionMaskOffset, src: stubTemp)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: macosTrampolineActionMaskOffset, src: stubTemp)
 end 'emitArm64MacosSigactionFields'
 
 // macosSigactionMaskBits is the width of a struct sigaction's mask, which its flags follow.
 let macosSigactionMaskBits = 32
-
-// The words the kernel delivers a signal to the trampoline with, by their place among the host convention's arguments:
-// the handler, the style of its arguments (which the trampoline does not read, as libSystem's does not), the signal, the
-// siginfo, the ucontext and the token __sigreturn checks it by.
-let deliveredHandler = 0
-
-let deliveredSignal = 2
-
-let deliveredInfo = 3
-
-let deliveredContext = 4
-
-let deliveredToken = 5
 
 // The words a handler is called with, by their place among the host convention's arguments, and the words of __sigreturn.
 let handlerSignal = 0
@@ -143,33 +130,27 @@ let sigreturnFlavor = 1
 
 let sigreturnToken = 2
 
-// macosDeliveredContextNumber is the number, in the register file of arm64, of the register the ucontext is delivered to
-// rt.sigreturn in on macOS: where a walk reads it while the trampoline's prologue has not yet kept it.
-export function macosDeliveredContextNumber() returns Count
-	return arm64RegNumOf(arm64HostArg(ast.TargetSystem.macos, index: deliveredContext)) as Count
-end 'macosDeliveredContextNumber'
-
 // emitArm64MacosSignalTrampoline writes rt.sigreturn on macOS: the trampoline that __sigaction names, which the kernel
 // delivers each signal to on the stack the handler runs on, as libSystem's _sigtramp. It calls the handler with the
 // signal, the siginfo and the ucontext, then returns to the stopped code by __sigreturn, which does not come back. Its
 // section is its own, so an executable whose runtime names it nowhere leaves it out.
 function emitArm64MacosSignalTrampoline(mutates u CodeUnit)
 	let host = ast.TargetSystem.macos
-	let handler = Arm64Register.x9
+	let handler = target.Arm64Register.x9
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtSigreturn))
 	let start = u.asm.pos()
 	u.asm.arm64Enter()
 	// The ucontext and the token are the pair macosTrampolineContextBelow under the frame record, above the stack pointer
 	// until __sigreturn: the one place a walk of the stack reads the stopped code's context from (symbols.deliveredContext).
-	u.asm.arm64Push(arm64HostArg(host, index: deliveredContext), second: arm64HostArg(host, index: deliveredToken))
+	u.asm.arm64Push(arm64HostArg(host, index: target.deliveredContext), second: arm64HostArg(host, index: target.deliveredToken))
 	expectTrampolineBytes(u, start: start, bytes: macosTrampolinePrologueBytes, what: "prologue")
 	_ = describeWrittenFrame(u, start: start, size: try arm64FrameRecordBytes + macosTrampolineContextBelow otherwise panic("backend: a frame past memory"))
 	// Each word is read before the handler's argument of the same register is written.
-	u.asm.arm64Mov(handler, src: arm64HostArg(host, index: deliveredHandler))
-	u.asm.arm64Mov(arm64HostArg(host, index: handlerSignal), src: arm64HostArg(host, index: deliveredSignal))
-	u.asm.arm64Mov(arm64HostArg(host, index: handlerInfo), src: arm64HostArg(host, index: deliveredInfo))
-	u.asm.arm64Mov(arm64HostArg(host, index: handlerContext), src: arm64HostArg(host, index: deliveredContext))
+	u.asm.arm64Mov(handler, src: arm64HostArg(host, index: target.deliveredHandler))
+	u.asm.arm64Mov(arm64HostArg(host, index: handlerSignal), src: arm64HostArg(host, index: target.deliveredSignal))
+	u.asm.arm64Mov(arm64HostArg(host, index: handlerInfo), src: arm64HostArg(host, index: target.deliveredInfo))
+	u.asm.arm64Mov(arm64HostArg(host, index: handlerContext), src: arm64HostArg(host, index: target.deliveredContext))
 	u.asm.arm64CallRegister(handler)
 	u.asm.arm64Load(arm64HostArg(host, index: sigreturnContext), base: arm64FramePointer, disp: arm64Negated(arm64Disp(macosTrampolineContextBelow)))
 	u.asm.arm64Load(arm64HostArg(host, index: sigreturnToken), base: arm64FramePointer, disp: arm64Negated(arm64Disp(macosTrampolineContextBelow - wordBytes)))

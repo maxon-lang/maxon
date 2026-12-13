@@ -4,8 +4,8 @@
 
 // arm64SetField puts a field into the instruction word at an offset of the code, over the bits of mask.
 function arm64SetField(mutates code ByteArray, at Count, mask Arm64Bits, field Arm64Bits)
-	let word = ((readLittle(code, at: at, width: arm64WordBytes) as Arm64Bits) and not mask) or field
-	writeLittle(code, at: at, width: arm64WordBytes, value: word as Count)
+	let word = ((target.readLittle(code, at: at, width: arm64WordBytes) as Arm64Bits) and not mask) or field
+	target.writeLittle(code, at: at, width: arm64WordBytes, value: word as Count)
 end 'arm64SetField'
 
 function arm64FieldMask(at Count, bits Count) returns Arm64Bits
@@ -119,21 +119,21 @@ extension Asm
 		self.addImportFixup(kind, at: arm64LastWord(code), name: name)
 	end 'arm64NoteImport'
 
-	export function arm64Mov(mutates self, dst Arm64Register, src Arm64Register)
-		if dst == Arm64Register.sp or src == Arm64Register.sp 'stack'
+	export function arm64Mov(mutates self, dst target.Arm64Register, src target.Arm64Register)
+		if dst == target.Arm64Register.sp or src == target.Arm64Register.sp 'stack'
 			encodeArm64AddRegImm(code, dest: dst, src: src, imm: 0)
 			return
 		end 'stack'
 		encodeArm64MovRegReg(code, dest: dst, src: src)
 	end 'arm64Mov'
 
-	export function arm64MovImm(mutates self, dst Arm64Register, value FullRangeInt)
+	export function arm64MovImm(mutates self, dst target.Arm64Register, value FullRangeInt)
 		encodeArm64MovImm(code, dest: dst, value: value)
 	end 'arm64MovImm'
 
 	// arm64AddImm adds a constant to src into dst, either of which may be the stack pointer: by the 12 bits of the add or
 	// the sub, by them shifted by 12 and the rest where 24 bits hold it, and otherwise by the address scratch register.
-	export function arm64AddImm(mutates self, dst Arm64Register, src Arm64Register, value FullRangeInt)
+	export function arm64AddImm(mutates self, dst target.Arm64Register, src target.Arm64Register, value FullRangeInt)
 		match arm64ImmWay(value) 'way'
 			plain then encodeArm64AddRegImm(code, dest: dst, src: src, imm: try value as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
 			negated then encodeArm64SubRegImm(code, dest: dst, src: src, imm: try arm64Negated(value) as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
@@ -142,7 +142,7 @@ extension Asm
 	end 'arm64AddImm'
 
 	// arm64AddWide adds a constant that no 12 bits of an add or a sub hold.
-	function arm64AddWide(mutates self, dst Arm64Register, src Arm64Register, value FullRangeInt)
+	function arm64AddWide(mutates self, dst target.Arm64Register, src target.Arm64Register, value FullRangeInt)
 		let magnitude = value if value >= 0 else arm64Negated(value)
 		if magnitude < arm64WideImmediate 'split'
 			let high = try (magnitude shr arm64Imm12Bits) as Arm64Imm12 otherwise panic("backend: an immediate past 24 bits")
@@ -160,30 +160,30 @@ extension Asm
 			panic("backend: a wide constant added to the address scratch register, which holds it")
 		end 'scratch'
 		encodeArm64MovImm(code, dest: arm64AddressScratch, value: value)
-		if dst == Arm64Register.sp or src == Arm64Register.sp 'stack'
+		if dst == target.Arm64Register.sp or src == target.Arm64Register.sp 'stack'
 			panic("backend: a constant past 24 bits added to the stack pointer")
 		end 'stack'
 		encodeArm64AddRegReg(code, dest: dst, left: src, right: arm64AddressScratch)
 	end 'arm64AddWide'
 
-	export function arm64Add(mutates self, dst Arm64Register, left Arm64Register, right Arm64Register)
+	export function arm64Add(mutates self, dst target.Arm64Register, left target.Arm64Register, right target.Arm64Register)
 		encodeArm64AddRegReg(code, dest: dst, left: left, right: right)
 	end 'arm64Add'
 
-	export function arm64Sub(mutates self, dst Arm64Register, left Arm64Register, right Arm64Register)
+	export function arm64Sub(mutates self, dst target.Arm64Register, left target.Arm64Register, right target.Arm64Register)
 		encodeArm64SubRegReg(code, dest: dst, left: left, right: right)
 	end 'arm64Sub'
 
-	export function arm64Mul(mutates self, dst Arm64Register, left Arm64Register, right Arm64Register)
+	export function arm64Mul(mutates self, dst target.Arm64Register, left target.Arm64Register, right target.Arm64Register)
 		encodeArm64MulRegReg(code, dest: dst, left: left, right: right)
 	end 'arm64Mul'
 
-	export function arm64Cmp(mutates self, left Arm64Register, right Arm64Register)
+	export function arm64Cmp(mutates self, left target.Arm64Register, right target.Arm64Register)
 		encodeArm64CmpRegReg(code, left: left, right: right)
 	end 'arm64Cmp'
 
 	// arm64CmpImm compares with a constant that 12 bits hold, or whose negation they hold.
-	export function arm64CmpImm(mutates self, left Arm64Register, value FullRangeInt)
+	export function arm64CmpImm(mutates self, left target.Arm64Register, value FullRangeInt)
 		match arm64ImmWay(value) 'way'
 			plain then encodeArm64CmpRegImm(code, left: left, imm: try value as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
 			negated then encodeArm64CmnRegImm(code, left: left, imm: try arm64Negated(value) as Arm64Imm12 otherwise panic("backend: an immediate past 12 bits"))
@@ -193,7 +193,7 @@ extension Asm
 
 	// arm64Load and arm64Store move the word at base plus disp: by the scaled offset of the access where it holds disp, by
 	// the unscaled one where that does, and otherwise at the address that the address scratch register is given.
-	export function arm64Load(mutates self, dst Arm64Register, base Arm64Register, disp FullRangeInt)
+	export function arm64Load(mutates self, dst target.Arm64Register, base target.Arm64Register, disp FullRangeInt)
 		let way = self.arm64Reach(base, disp: disp)
 		match way 'way'
 			scaled then encodeArm64Ldr64Off(code, dest: dst, base: base, disp: arm64Field32(disp))
@@ -202,7 +202,7 @@ extension Asm
 		end 'way'
 	end 'arm64Load'
 
-	export function arm64Store(mutates self, base Arm64Register, disp FullRangeInt, src Arm64Register)
+	export function arm64Store(mutates self, base target.Arm64Register, disp FullRangeInt, src target.Arm64Register)
 		let way = self.arm64Reach(base, disp: disp)
 		match way 'way'
 			scaled then encodeArm64Str64Off(code, src: src, base: base, disp: arm64Field32(disp))
@@ -213,58 +213,58 @@ extension Asm
 
 	// arm64Reach is the way a word access at base plus disp reaches it, having given the address scratch register that
 	// address where neither field of the access holds disp.
-	function arm64Reach(mutates self, base Arm64Register, disp FullRangeInt) returns Arm64OffsetWay
+	function arm64Reach(mutates self, base target.Arm64Register, disp FullRangeInt) returns Arm64OffsetWay
 		let way = arm64OffsetWay(disp)
 		if way == Arm64OffsetWay.added then self.arm64AddImm(arm64AddressScratch, src: base, value: disp)
 		return way
 	end 'arm64Reach'
 
 	// arm64LoadVector and arm64StoreVector move the d register n at base plus disp, which the scaled offset holds.
-	export function arm64LoadVector(mutates self, n Count, base Arm64Register, disp FullRangeInt)
+	export function arm64LoadVector(mutates self, n Count, base target.Arm64Register, disp FullRangeInt)
 		encodeArm64LdrDOff(code, dest: arm64VectorOfNumber(n), base: base, disp: try disp as Imm32 otherwise panic("backend: an offset past 32 bits"))
 	end 'arm64LoadVector'
 
-	export function arm64StoreVector(mutates self, base Arm64Register, disp FullRangeInt, n Count)
+	export function arm64StoreVector(mutates self, base target.Arm64Register, disp FullRangeInt, n Count)
 		encodeArm64StrDOff(code, src: arm64VectorOfNumber(n), base: base, disp: try disp as Imm32 otherwise panic("backend: an offset past 32 bits"))
 	end 'arm64StoreVector'
 
 	// arm64LoadVectorWhole and arm64StoreVectorWhole move all 128 bits of the vector register n at base plus disp, which the
 	// scaled offset of a q register holds.
-	export function arm64LoadVectorWhole(mutates self, n Count, base Arm64Register, disp FullRangeInt)
+	export function arm64LoadVectorWhole(mutates self, n Count, base target.Arm64Register, disp FullRangeInt)
 		encodeArm64LdrQOff(code, dest: arm64VectorOfNumber(n), base: base, disp: try disp as Imm32 otherwise panic("backend: an offset past 32 bits"))
 	end 'arm64LoadVectorWhole'
 
-	export function arm64StoreVectorWhole(mutates self, base Arm64Register, disp FullRangeInt, n Count)
+	export function arm64StoreVectorWhole(mutates self, base target.Arm64Register, disp FullRangeInt, n Count)
 		encodeArm64StrQOff(code, src: arm64VectorOfNumber(n), base: base, disp: try disp as Imm32 otherwise panic("backend: an offset past 32 bits"))
 	end 'arm64StoreVectorWhole'
 
-	export function arm64LoadWord32(mutates self, dst Arm64Register, base Arm64Register, disp FullRangeInt)
+	export function arm64LoadWord32(mutates self, dst target.Arm64Register, base target.Arm64Register, disp FullRangeInt)
 		encodeArm64Ldr32Off(code, dest: dst, base: base, disp: try disp as Imm32 otherwise panic("backend: an offset past 32 bits"))
 	end 'arm64LoadWord32'
 
-	export function arm64LoadByte(mutates self, dst Arm64Register, base Arm64Register, index Arm64Register)
+	export function arm64LoadByte(mutates self, dst target.Arm64Register, base target.Arm64Register, index target.Arm64Register)
 		encodeArm64LdrbIdx(code, dest: dst, base: base, index: index)
 	end 'arm64LoadByte'
 
-	export function arm64StoreByte(mutates self, base Arm64Register, index Arm64Register, src Arm64Register)
+	export function arm64StoreByte(mutates self, base target.Arm64Register, index target.Arm64Register, src target.Arm64Register)
 		encodeArm64StrbIdx(code, src: src, base: base, index: index)
 	end 'arm64StoreByte'
 
 	// arm64Push and arm64Pop keep two registers below the stack pointer, which moves by 16 bytes as AAPCS64 keeps it
 	// aligned, and take them back.
-	export function arm64Push(mutates self, first Arm64Register, second Arm64Register)
-		encodeArm64Stp64Pre(code, first: first, second: second, base: Arm64Register.sp, disp: 0 - arm64PairBytes)
+	export function arm64Push(mutates self, first target.Arm64Register, second target.Arm64Register)
+		encodeArm64Stp64Pre(code, first: first, second: second, base: target.Arm64Register.sp, disp: 0 - target.arm64PairBytes)
 	end 'arm64Push'
 
-	export function arm64Pop(mutates self, first Arm64Register, second Arm64Register)
-		encodeArm64Ldp64Post(code, first: first, second: second, base: Arm64Register.sp, disp: arm64PairBytes)
+	export function arm64Pop(mutates self, first target.Arm64Register, second target.Arm64Register)
+		encodeArm64Ldp64Post(code, first: first, second: second, base: target.Arm64Register.sp, disp: target.arm64PairBytes)
 	end 'arm64Pop'
 
 	// arm64Enter and arm64Leave are the frame record of a routine or a stub that calls: the caller's frame pointer and the
 	// return address pushed, the frame pointer at them, and the two popped back.
 	export function arm64Enter(mutates self)
 		self.arm64Push(arm64FramePointer, second: arm64LinkRegister)
-		self.arm64Mov(arm64FramePointer, src: Arm64Register.sp)
+		self.arm64Mov(arm64FramePointer, src: target.Arm64Register.sp)
 	end 'arm64Enter'
 
 	export function arm64Leave(mutates self)
@@ -276,7 +276,7 @@ extension Asm
 	end 'arm64Ret'
 
 	export function arm64Brk(mutates self)
-		encodeArm64Brk(code, imm: 0)
+		target.encodeTrap(code, arch: ast.TargetArch.arm64)
 	end 'arm64Brk'
 
 	export function arm64Svc(mutates self)
@@ -284,12 +284,12 @@ extension Asm
 	end 'arm64Svc'
 
 	// arm64Address puts the address of a symbol in dst, its page and then its low bits.
-	export function arm64Address(mutates self, dst Arm64Register, symbol String)
+	export function arm64Address(mutates self, dst target.Arm64Register, symbol String)
 		self.arm64AddressPast(dst, symbol: symbol, addend: 0)
 	end 'arm64Address'
 
 	// arm64AddressPast puts in dst the address addend bytes past a symbol.
-	function arm64AddressPast(mutates self, dst Arm64Register, symbol String, addend Count)
+	function arm64AddressPast(mutates self, dst target.Arm64Register, symbol String, addend Count)
 		encodeArm64Adrp(code, dest: dst, pages: 0)
 		self.arm64NoteSymbol(FixupKind.page21, symbol: symbol, addend: addend)
 		encodeArm64AddPageOff(code, dest: dst, src: dst, offset: 0)
@@ -305,12 +305,12 @@ extension Asm
 	end 'arm64Count'
 
 	// arm64ShrImm is lsr: the bits of src from shift up, in dst.
-	export function arm64ShrImm(mutates self, dst Arm64Register, src Arm64Register, shift Arm64Imm6)
+	export function arm64ShrImm(mutates self, dst target.Arm64Register, src target.Arm64Register, shift Arm64Imm6)
 		encodeArm64UbfmRegReg(code, dest: dst, src: src, immr: shift, imms: arm64SignShift as Arm64Imm6)
 	end 'arm64ShrImm'
 
 	// arm64AddressData puts the address of an offset of the data section in dst.
-	export function arm64AddressData(mutates self, dst Arm64Register, dataOffset Count)
+	export function arm64AddressData(mutates self, dst target.Arm64Register, dataOffset Count)
 		encodeArm64Adrp(code, dest: dst, pages: 0)
 		self.arm64NoteData(FixupKind.page21, dataOffset: dataOffset)
 		encodeArm64AddPageOff(code, dest: dst, src: dst, offset: 0)
@@ -319,14 +319,14 @@ extension Asm
 
 	// arm64LoadSymbol and arm64StoreSymbol read and write the word a symbol names, through the page of the address scratch
 	// register.
-	export function arm64LoadSymbol(mutates self, dst Arm64Register, symbol String)
+	export function arm64LoadSymbol(mutates self, dst target.Arm64Register, symbol String)
 		encodeArm64Adrp(code, dest: arm64AddressScratch, pages: 0)
 		self.arm64NoteSymbol(FixupKind.page21, symbol: symbol, addend: 0)
 		encodeArm64Ldr64PageOff(code, dest: dst, base: arm64AddressScratch, offset: 0)
 		self.arm64NoteSymbol(FixupKind.pageOffset12Word, symbol: symbol, addend: 0)
 	end 'arm64LoadSymbol'
 
-	export function arm64StoreSymbol(mutates self, symbol String, src Arm64Register)
+	export function arm64StoreSymbol(mutates self, symbol String, src target.Arm64Register)
 		if src == arm64AddressScratch then panic("backend: the stub stores the address scratch register through itself")
 		encodeArm64Adrp(code, dest: arm64AddressScratch, pages: 0)
 		self.arm64NoteSymbol(FixupKind.page21, symbol: symbol, addend: 0)
@@ -345,7 +345,7 @@ extension Asm
 		self.arm64NoteSymbol(FixupKind.branch26, symbol: symbol, addend: 0)
 	end 'arm64JumpSymbol'
 
-	export function arm64CallRegister(mutates self, reg Arm64Register)
+	export function arm64CallRegister(mutates self, reg target.Arm64Register)
 		encodeArm64Blr(code, target: reg)
 	end 'arm64CallRegister'
 
@@ -359,7 +359,7 @@ extension Asm
 		encodeArm64Blr(code, target: arm64Scratch)
 	end 'arm64CallImport'
 
-	export function arm64JumpRegister(mutates self, reg Arm64Register)
+	export function arm64JumpRegister(mutates self, reg target.Arm64Register)
 		encodeArm64Br(code, target: reg)
 	end 'arm64JumpRegister'
 
@@ -373,16 +373,13 @@ extension Asm
 		self.arm64UseLabel(label, kind: FixupKind.branch19)
 	end 'arm64BranchIf'
 
-	export function arm64BranchIfZero(mutates self, reg Arm64Register, label LabelID)
+	export function arm64BranchIfZero(mutates self, reg target.Arm64Register, label LabelID)
 		encodeArm64Cbz(code, src: reg, rel: 0)
 		self.arm64UseLabel(label, kind: FixupKind.branch19)
 	end 'arm64BranchIfZero'
 
-	export function arm64BranchIfNotZero(mutates self, reg Arm64Register, label LabelID)
+	export function arm64BranchIfNotZero(mutates self, reg target.Arm64Register, label LabelID)
 		encodeArm64Cbnz(code, src: reg, rel: 0)
 		self.arm64UseLabel(label, kind: FixupKind.branch19)
 	end 'arm64BranchIfNotZero'
 end 'Asm'
-
-// arm64PairBytes is the room of a pair of words on the stack.
-let arm64PairBytes = 16

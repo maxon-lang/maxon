@@ -256,7 +256,7 @@ end 'CoverageImage'
 // emitCoverage lays out the .mxcov image of a coverage build, and none in any other.
 function emitCoverage(mutates u CodeUnit, target ast.Target, coverage Option with CoverageImage)
 	match coverage 'coverage'
-		some(image) then emitCoverageImage(u, target: target, image: image)
+		some(image) then emitCoverageImage(u, platform: target, image: image)
 		none then return
 	end 'coverage'
 end 'emitCoverage'
@@ -265,22 +265,22 @@ end 'emitCoverage'
 // its symbol, and the status of a run that never reaches the exit door says it was aborted; the link stamps the code's build id
 // in it (stampCoverageImage). rt.dumpCoverageAtExit, which the link puts in place of the exit door's rt.coverageAtExit, passes
 // the image and its path to rt.dumpCoverage with the status it was given.
-function emitCoverageImage(mutates u CodeUnit, target ast.Target, image CoverageImage)
+function emitCoverageImage(mutates u CodeUnit, platform ast.Target, image CoverageImage)
 	let points = image.points()
 	let head = u.data.startPiece(false)
 	u.data.bytes.append(mxdbg.mxcovHeader(points))
 	u.defineDataAt(coverageImageSymbol, offset: head)
 	var base = 0 as Count
 	for run in image.runs 'runs'
-		u.defineDataAt(run.symbol, offset: sum(head, b: mxdbg.covCounterOffset(base)))
-		base = sum(base, b: run.count)
+		u.defineDataAt(run.symbol, offset: target.sum(head, b: mxdbg.covCounterOffset(base)))
+		base = target.sum(base, b: run.count)
 	end 'runs'
 	for _ in 0 upto points 'counters'
-		pushU64(u.data.bytes, v: 0)
+		target.pushU64(u.data.bytes, v: 0)
 	end 'counters'
-	u.defineDataAt(coveragePathSymbol, offset: sum(head, b: mxdbg.covCounterOffset(points)))
-	u.data.bytes.append(systemPath(image.path, system: target.system))
-	let a = target.arch
+	u.defineDataAt(coveragePathSymbol, offset: target.sum(head, b: mxdbg.covCounterOffset(points)))
+	u.data.bytes.append(systemPath(image.path, system: platform.system))
+	let a = platform.arch
 	beginLeafRoutine(u, a: a, symbol: ir.dumpCoverageAtExitSymbol)
 	rAddress(u, a: a, dst: rArgWord, symbol: coverageImageSymbol)
 	rAddress(u, a: a, dst: rArgThird, symbol: coveragePathSymbol)
@@ -292,9 +292,9 @@ function systemPath(path String, system ast.TargetSystem) returns ByteArray
 	var bytes = ByteArray.create(0)
 	if system == ast.TargetSystem.windows 'wide'
 		for unit in path.utf16() 'units'
-			pushU16(bytes, v: unit as Count)
+			target.pushU16(bytes, v: unit as Count)
 		end 'units'
-		pushU16(bytes, v: 0)
+		target.pushU16(bytes, v: 0)
 		return bytes
 	end 'wide'
 	bytes.append(path.toByteArray())

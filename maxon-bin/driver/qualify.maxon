@@ -127,6 +127,7 @@ function loadedQualifications(mutates p ast.Project, first Count) returns Projec
 		for nameItem in p.resolutionAt(m).unbound 'names'
 			let name = nameItem.name.clone()
 			let offset = nameItem.offset
+			if enclosingTypeDeclares(p, m: m, item: nameItem) then continue 'names'
 			let owner = ast.owningModule(p, m: p.moduleAt(m).id, name: name)
 			if not owner.declared then continue 'names'
 			let file = ast.findFileIndex(p.moduleAt(m).files, offset: offset)
@@ -142,6 +143,106 @@ function loadedQualifications(mutates p ast.Project, first Count) returns Projec
 	end 'modules'
 	return result
 end 'loadedQualifications'
+
+// enclosingTypeDeclares is whether the type whose body holds the bare name item of the module at m has a method of that name,
+// which the name then calls on self, as the check reads it (check.siblingMethod), whatever another module declares: the
+// resolve leaves the name unbound, since only the check knows the type's methods.
+function enclosingTypeDeclares(p ast.Project, m Count, item ast.UnboundName) returns bool
+	if not item.enclosing.isSome() then return false
+	let ordinal = item.enclosing.clone().unwrap()
+	var seen = ast.DeclRefList.create(0)
+	return match p.moduleAt(m).declAt(ordinal as Count) 'body'
+		extensionDecl(xd) gives declaresFunction(xd.methods, name: item.name) or extendedTypeDeclares(p, m: m, xd: xd, name: item.name, seen: seen)
+		typeDecl(_) gives typeDeclares(p, ref: ast.DeclRef.make(p.moduleAt(m).id, ordinal: ordinal), name: item.name, seen: seen)
+		enumDecl(_) gives typeDeclares(p, ref: ast.DeclRef.make(p.moduleAt(m).id, ordinal: ordinal), name: item.name, seen: seen)
+		unionDecl(_) gives typeDeclares(p, ref: ast.DeclRef.make(p.moduleAt(m).id, ordinal: ordinal), name: item.name, seen: seen)
+		funcDecl(_) gives panic("qualify: a function's body is no type's")
+		constDecl(_) gives panic("qualify: a constant's value is no type's body")
+		aliasDecl(_) gives panic("qualify: a typealias is no type's body")
+		interfaceDecl(_) gives panic("qualify: an interface's requirements leave no name unbound in a type's body")
+	end 'body'
+end 'enclosingTypeDeclares'
+
+function extendedTypeDeclares(p ast.Project, m Count, xd ast.ExtensionDecl, name String, mutates seen ast.DeclRefList) returns bool
+	if xd.isInt then return false
+	return match p.resolutionAt(m).decls.copied(xd.target as Count) 'extended'
+		some(ref) gives typeDeclares(p, ref: ref, name: name, seen: seen)
+		none gives false
+	end 'extended'
+end 'extendedTypeDeclares'
+
+// typeDeclares is whether the type or interface at ref has a method of the name: its own, an extension's of it in any module, or
+// one of an interface it or an extension implements, or that it extends.
+function typeDeclares(p ast.Project, ref ast.DeclRef, name String, mutates seen ast.DeclRefList) returns bool
+	if seen.contains(ref) then return false
+	seen.push(ref.clone())
+	if ref.module == diag.stdlibID then return false
+	let m = ast.modIndex(ref.module)
+	let own = match ast.moduleDecl(p, ref: ref) 'own'
+		typeDecl(td) gives declaresFunction(td.methods, name: name) or interfacesDeclare(p, m: m, list: td.conforms, name: name, seen: seen)
+		enumDecl(ed) gives declaresFunction(ed.methods, name: name) or interfacesDeclare(p, m: m, list: ed.conforms, name: name, seen: seen)
+		unionDecl(ud) gives declaresFunction(ud.methods, name: name) or interfacesDeclare(p, m: m, list: ud.conforms, name: name, seen: seen)
+		interfaceDecl(ifd) gives requires(ifd.methods, name: name) or interfacesDeclare(p, m: m, list: ifd.parents, name: name, seen: seen)
+		extensionDecl(_) gives false
+		funcDecl(_) gives false
+		constDecl(_) gives false
+		aliasDecl(_) gives false
+	end 'own'
+	if own then return true
+	var found = false
+	for e in 0 upto p.moduleCount() 'modules'
+		for decl in p.moduleAt(e).decls 'decls'
+			match decl 'd'
+				extensionDecl(xd) then found = extends(p, m: e, xd: xd, ref: ref) and (declaresFunction(xd.methods, name: name) or interfacesDeclare(p, m: e, list: xd.conforms, name: name, seen: seen))
+				typeDecl(_) then continue 'decls'
+				enumDecl(_) then continue 'decls'
+				unionDecl(_) then continue 'decls'
+				interfaceDecl(_) then continue 'decls'
+				funcDecl(_) then continue 'decls'
+				constDecl(_) then continue 'decls'
+				aliasDecl(_) then continue 'decls'
+			end 'd'
+			if found then return true
+		end 'decls'
+	end 'modules'
+	return false
+end 'typeDeclares'
+
+// extends is whether the extension xd of the module at m extends the type at ref.
+function extends(p ast.Project, m Count, xd ast.ExtensionDecl, ref ast.DeclRef) returns bool
+	if xd.isInt then return false
+	return match p.resolutionAt(m).decls.copied(xd.target as Count) 'extended'
+		some(extended) gives extended == ref
+		none gives false
+	end 'extended'
+end 'extends'
+
+// interfacesDeclare is whether an interface that the list of the module at m names has a method of the name.
+function interfacesDeclare(p ast.Project, m Count, list diag.U32, name String, mutates seen ast.DeclRefList) returns bool
+	var found = false
+	for i in 0 upto p.moduleAt(m).tree.listLen(list) 'interfaces'
+		match p.resolutionAt(m).decls.copied(p.moduleAt(m).tree.listAt(list, index: i) as Count) 'named'
+			some(ref) then found = typeDeclares(p, ref: ref, name: name, seen: seen)
+			none then continue 'interfaces'
+		end 'named'
+		if found then return true
+	end 'interfaces'
+	return false
+end 'interfacesDeclare'
+
+function declaresFunction(methods ast.FuncDeclList, name String) returns bool
+	for f in methods 'methods'
+		if f.name == name then return true
+	end 'methods'
+	return false
+end 'declaresFunction'
+
+function requires(methods ast.FuncSigList, name String) returns bool
+	for f in methods 'methods'
+		if f.name == name then return true
+	end 'methods'
+	return false
+end 'requires'
 
 // orderedByOffset is the qualifications in the order of their offsets, which keeps the order of those at one offset.
 function orderedByOffset(items Qualifications) returns Qualifications

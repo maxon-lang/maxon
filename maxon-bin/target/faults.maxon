@@ -1,0 +1,102 @@
+// Fault is every fault the runtime's handlers name in a panic line, which a debugger's stop names the same way.
+export enum Fault
+	stackOverflow
+	accessViolation
+	divideByZero
+	integerOverflow
+
+	// words are what the panic line says the fault was, as maxon's runtime words it, after "panic: " and before the
+	// faulting address.
+	export function words() returns String
+		return match self 'fault'
+			stackOverflow gives "stack overflow"
+			accessViolation gives "nil pointer or invalid memory access"
+			divideByZero gives "integer divide by zero"
+			integerOverflow gives "integer overflow"
+		end 'fault'
+	end 'words'
+end 'Fault'
+
+// WindowsFault is a Windows exception code that the handler converts, as maxon's does, and the fault it is.
+export type WindowsFault
+	export var code as Count
+	export var fault as Fault
+
+	static function make(code Count, fault Fault) returns WindowsFault
+		return WindowsFault{code: code, fault: fault}
+	end 'make'
+end 'WindowsFault'
+
+export typealias WindowsFaults = Array with WindowsFault
+
+// windowsFaults are the exception codes the handler converts, each with its fault, in the order it tests them.
+export function windowsFaults() returns WindowsFaults
+	var faults = WindowsFaults.create(0)
+	faults.push(WindowsFault.make(0xC00000FD, fault: Fault.stackOverflow))
+	faults.push(WindowsFault.make(0xC0000005, fault: Fault.accessViolation))
+	faults.push(WindowsFault.make(0xC0000094, fault: Fault.divideByZero))
+	faults.push(WindowsFault.make(0xC0000095, fault: Fault.integerOverflow))
+	return faults
+end 'windowsFaults'
+
+// windowsFaultOf is the fault a Windows exception code is, none for a code the handler leaves to the system.
+export function windowsFaultOf(code Count) returns Option with Fault
+	for f in windowsFaults() 'faults'
+		if f.code == code then return Option.some(f.fault)
+	end 'faults'
+	return Option.none
+end 'windowsFaultOf'
+
+// stackFaultReach is maxon's StackFaultReachBytes, how far from the faulting stack pointer, on either side, a fault is a
+// stack overflow: a frame's first touch is within a page of it, and the probe of a large frame at it, while a nil or a
+// wild address is nowhere near a live stack. Being beside the stack pointer is not enough, though, since another mapping
+// may lie beside a stack whose end is far away (pages a program reserved and gave back, just above the top of the main
+// thread's stack, faulted as an overflow so): the stack pointer must also be within stackFaultReach of the guard of a
+// stack the thread knows (stackGuardPaths), which it is only when that stack is spent. maxon classifies by the stack
+// pointer alone.
+export let stackFaultReach = 0x10000
+
+// GuardPath is how a thread's context leads to the lowest address of the guard of a stack the thread knows: from the context
+// a load at each offset of pointers in turn, each of a pointer that is 0 where the thread has no such stack, and then the
+// load at guard, of the guard's address, which is 0 for a stack the handler knows nothing of.
+export type GuardPath
+	export var pointers as project.CountList
+	export var guard as Count
+
+	static function make(consumes pointers project.CountList, guard Count) returns GuardPath
+		return GuardPath{pointers: pointers, guard: guard}
+	end 'make'
+end 'GuardPath'
+
+export typealias GuardPaths = Array with GuardPath
+
+// stackGuardPaths are the paths to the guards of the stacks a thread knows, by the offsets of a program's runtime: its own
+// stack's (contextStackGuardOffset), and the pooled stack of the green thread it runs (contextGreenOffset, greenStackOffset,
+// pooledStackLowOffset). The fault handlers walk them in machine code (runtimeStackGuardPaths), and a debugger through
+// the program's memory by the figures of its sidecar.
+export function stackGuardPaths(contextStackGuard Count, contextGreen Count, greenStack Count, pooledStackLow Count) returns GuardPaths
+	var green = project.CountList.create(0)
+	green.push(contextGreen)
+	green.push(greenStack)
+	var paths = GuardPaths.create(0)
+	paths.push(GuardPath.make(project.CountList.create(0), guard: contextStackGuard))
+	paths.push(GuardPath.make(green, guard: pooledStackLow))
+	return paths
+end 'stackGuardPaths'
+
+// withinStackFaultReach is whether a lies within stackFaultReach of b, as the handlers' reach tests judge it: a - b +
+// stackFaultReach below 2 * stackFaultReach, unsigned, so that a may lie a whole stackFaultReach below b and less above it.
+export function withinStackFaultReach(a Count, b Count) returns bool
+	if a >= b then return a - b < stackFaultReach
+	return b - a <= stackFaultReach
+end 'withinStackFaultReach'
+
+// isStackOverflow is whether a memory fault at an address is a stack overflow, as the handlers judge one: beside the
+// stack pointer, with the stack pointer beside one of the guards stackGuardPaths reach.
+export function isStackOverflow(faultAddress Count, stackPointer Count, guards project.CountList) returns bool
+	if not withinStackFaultReach(faultAddress, b: stackPointer) then return false
+	for guard in guards 'guards'
+		if withinStackFaultReach(stackPointer, b: guard) then return true
+	end 'guards'
+	return false
+end 'isStackOverflow'

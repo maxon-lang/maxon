@@ -377,7 +377,7 @@ end 'LinkUnits'
 // link is the executable of the units for the system, with the code reachable from the entry symbol, and the scheduler
 // only when the program needs it (choice). With mapsSymbols it also gives the map of the code's symbols (see
 // symbolMapText), and with describesLines the lines of its code (describeLines).
-export function link(units LinkUnits, entry String, choice SchedulerChoice, target ast.Target, stamp ImageStamp, mapsSymbols bool, describesLines bool, countsCopies bool) returns Linked
+export function link(units LinkUnits, entry String, choice SchedulerChoice, platform ast.Target, stamp ImageStamp, mapsSymbols bool, describesLines bool, countsCopies bool) returns Linked
 	var copies = InstanceCopies.make(countsCopies)
 	var links = LinkUnitList.create(0)
 	for i in 0 upto units.count() 'units'
@@ -435,24 +435,24 @@ export function link(units LinkUnits, entry String, choice SchedulerChoice, targ
 			markLive(links, units: units, symbols: symbols, defined: defined, start: start)
 		end 'again'
 	end 'choose'
-	let sizes = layOut(links, arch: target.arch)
+	let sizes = layOut(links, arch: platform.arch)
 	let preemptible = PreemptibleTable.of(links, wanted: namedByLiveCode(links, id: preemptibleCode))
-	let tableAt = alignUp(sizes.data, alignment: linkDataAlignment)
+	let tableAt = target.alignUp(sizes.data, alignment: linkDataAlignment)
 	let dataSize = try tableAt + preemptible.bytes() otherwise panic("link: data past memory")
 	let pointers = livePointers(links, units: units)
-	let imports = LinkImports.of(target.system, links: links, units: units)
+	let imports = LinkImports.of(platform.system, links: links, units: units)
 	let trampoline = liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
-	var image = buildImage(target, layout: ImageLayout.make(sizes.code, constSize: sizes.constant, dataSize: dataSize, entryOffset: codeOffset(links, t: start), pointers: pointers.clone(), signalTrampoline: trampoline), imports: imports.names, stamp: stamp)
+	var image = buildImage(platform, layout: ImageLayout.make(sizes.code, constSize: sizes.constant, dataSize: dataSize, entryOffset: codeOffset(links, t: start), pointers: pointers.clone(), signalTrampoline: trampoline), imports: imports.names, stamp: stamp)
 	var code = ByteArray.create(0)
 	var parts = ImageParts.make(ByteArray.create(sizes.constant), data: ByteArray.create(dataSize))
 	var depths = StackDepths.of(links)
 	for i in 0 upto links.count() 'copy'
-		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, tableAt: tableAt, arch: target.arch, depths: depths, units: units, symbols: symbols)
+		copyAndPatch(code, parts: parts, links: links, unit: i, u: units.at(i), defined: defined, image: image, imports: imports, tableAt: tableAt, arch: platform.arch, depths: depths, units: units, symbols: symbols)
 	end 'copy'
 	preemptible.write(parts.data, at: tableAt, image: image)
-	writePointers(target.system, image: image, data: parts.data, pointers: pointers)
+	writePointers(platform.system, image: image, data: parts.data, pointers: pointers)
 	var lines = CodeLines.none()
-	if describesLines then lines = describeLines(links, units: units, code: code, image: image, symbols: symbols, defined: defined, target: target)
+	if describesLines then lines = describeLines(links, units: units, code: code, image: image, symbols: symbols, defined: defined, target: platform)
 	stampCoverageImage(parts.data, links: links, symbols: symbols, defined: defined, lines: lines, describesLines: describesLines)
 	placeCode(image, at: 0, bytes: code)
 	placeConstants(image, bytes: parts.constants)
@@ -670,13 +670,13 @@ function layOut(mutates links LinkUnitList, arch ast.TargetArch) returns LinkSiz
 	var dataSize = 0 as Count
 	for i in 0 upto links.count() 'units'
 		place(links.get(i), boundary: boundary)
-		if links.get(i).hasCode then codeSize = alignUp(codeSize, alignment: boundary)
+		if links.get(i).hasCode then codeSize = target.alignUp(codeSize, alignment: boundary)
 		links.get(i).codeBase = codeSize
 		codeSize = try codeSize + links.get(i).codeSize otherwise panic("link: code past memory")
-		if links.get(i).hasData then dataSize = alignUp(dataSize, alignment: linkDataAlignment)
+		if links.get(i).hasData then dataSize = target.alignUp(dataSize, alignment: linkDataAlignment)
 		links.get(i).dataBase = dataSize
 		dataSize = try dataSize + links.get(i).dataSize otherwise panic("link: data past memory")
-		if links.get(i).hasConst then constSize = alignUp(constSize, alignment: vectorAlignment)
+		if links.get(i).hasConst then constSize = target.alignUp(constSize, alignment: vectorAlignment)
 		links.get(i).constBase = constSize
 		constSize = try constSize + links.get(i).constSize otherwise panic("link: data past memory")
 	end 'units'
@@ -693,7 +693,7 @@ function place(mutates l LinkUnit, boundary Count)
 			end 'boundary'
 			let length = try l.sectionAt(s + 1).code - l.sectionAt(s).code otherwise panic("link: a section that ends before it starts")
 			l.hasCode = true
-			l.codeSize = alignUp(l.codeSize, alignment: alignment)
+			l.codeSize = target.alignUp(l.codeSize, alignment: alignment)
 			l.codeSize = try l.codeSize + fitLine(l.codeSize, bytes: length) otherwise panic("link: code past memory")
 			try l.codeAt.set(s, value: l.codeSize) otherwise panic("LinkUnit.codeAt: an index past the end")
 			l.codeSize = try l.codeSize + length otherwise panic("link: code past memory")
@@ -714,7 +714,7 @@ end 'place'
 
 // placePiece puts the piece p, of length bytes, on alignment past size bytes of its kind of data, and is their size after it.
 function placePiece(mutates dataAt project.CountList, p Count, size Count, alignment Count, length Count) returns Count
-	let at = alignUp(size, alignment: alignment)
+	let at = target.alignUp(size, alignment: alignment)
 	try dataAt.set(p, value: at) otherwise panic("LinkUnit.dataAt: an index past the end")
 	return try at + length otherwise panic("link: data past memory")
 end 'placePiece'
@@ -875,12 +875,12 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 	for d in 0 upto u.data.depths.count() 'depths'
 		let piece = containing(l.pieces, offset: u.data.depths.get(d).pos)
 		if not l.liveDataAt(piece) then continue 'depths'
-		let target = (try defined.get(lookupSymbol(symbols, symbol: u.data.depths.get(d).symbol)) otherwise panic("defined: index out of range")).clone()
-		if target.kind != LinkTargetKind.linkCode 'notCode'
+		let destination = (try defined.get(lookupSymbol(symbols, symbol: u.data.depths.get(d).symbol)) otherwise panic("defined: index out of range")).clone()
+		if destination.kind != LinkTargetKind.linkCode 'notCode'
 			panic("link: the stack depth of {u.data.depths.get(d).symbol}, which is not code")
 		end 'notCode'
-		let bytes = depths.below(links, units: units, defined: defined, unit: target.unit, section: target.part)
-		writeLittle(parts.constants, at: try l.constBase + l.dataAtAt(piece) + (u.data.depths.get(d).pos - l.pieceAt(piece)) otherwise panic("link: data past memory"), width: wordBytes, value: bytes)
+		let bytes = depths.below(links, units: units, defined: defined, unit: destination.unit, section: destination.part)
+		target.writeLittle(parts.constants, at: try l.constBase + l.dataAtAt(piece) + (u.data.depths.get(d).pos - l.pieceAt(piece)) otherwise panic("link: data past memory"), width: wordBytes, value: bytes)
 	end 'depths'
 	for s in 0 upto l.liveCode.count() 'sections'
 		if not l.liveCode.get(s) then continue 'sections'
@@ -891,8 +891,8 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 		appendRange(code, src: u.asm.code, begin: begin.code, finish: finish.code)
 		for j in begin.dataFixups upto finish.dataFixups 'dataFixups'
 			let fixup = u.asm.dataFixupAt(j).clone()
-			let target = pieceRva(l, piece: l.dataPieceAt(j), offset: fixup.dataOffset, image: image)
-			linkPatch(code, kind: fixup.kind, pos: movedPos(at, fixupPos: fixup.pos, sectionStart: begin.code), textRva: image.textRva, target: target)
+			let destination = pieceRva(l, piece: l.dataPieceAt(j), offset: fixup.dataOffset, image: image)
+			linkPatch(code, kind: fixup.kind, pos: movedPos(at, fixupPos: fixup.pos, sectionStart: begin.code), textRva: image.textRva, target: destination)
 		end 'dataFixups'
 		for j in begin.importFixups upto finish.importFixups 'importFixups'
 			let fixup = u.asm.importFixupAt(j).clone()
@@ -902,18 +902,18 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 			linkPatch(code, kind: fixup.kind, pos: movedPos(at, fixupPos: fixup.pos, sectionStart: begin.code), textRva: image.textRva, target: try image.iatRva + slot otherwise panic("link: an address past the image"))
 		end 'importFixups'
 		for j in begin.symbolFixups upto finish.symbolFixups 'symbolFixups'
-			let target = (try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")).clone()
+			let destination = (try defined.get(l.targetAt(j)) otherwise panic("defined: index out of range")).clone()
 			var address = 0 as Count
-			if target.kind == LinkTargetKind.linkPreemptibleCode 'table'
+			if destination.kind == LinkTargetKind.linkPreemptibleCode 'table'
 				address = try image.dataRva + tableAt otherwise panic("link: an address past the image")
-			end 'table' else if target.kind == LinkTargetKind.linkData 'dataTarget'
-				address = pieceRva(try links.get(target.unit) otherwise panic("links: index out of range"), piece: target.part, offset: target.offset, image: image)
-			end 'dataTarget' else if target.kind == LinkTargetKind.linkCode 'codeTarget'
-				address = try image.textRva + codeOffset(links, t: target) otherwise panic("link: an address past the image")
-			end 'codeTarget' else if target.kind == LinkTargetKind.linkCodeStart 'codeStart'
+			end 'table' else if destination.kind == LinkTargetKind.linkData 'dataTarget'
+				address = pieceRva(try links.get(destination.unit) otherwise panic("links: index out of range"), piece: destination.part, offset: destination.offset, image: image)
+			end 'dataTarget' else if destination.kind == LinkTargetKind.linkCode 'codeTarget'
+				address = try image.textRva + codeOffset(links, t: destination) otherwise panic("link: an address past the image")
+			end 'codeTarget' else if destination.kind == LinkTargetKind.linkCodeStart 'codeStart'
 				address = image.textRva
 			end 'codeStart' else 'unknown'
-				panic("link: a live fixup has a target of kind {target.kind.name}")
+				panic("link: a live fixup has a destination of kind {destination.kind.name}")
 			end 'unknown'
 			let fixup = u.asm.symbolFixupAt(j).clone()
 			let reached = try address + fixup.addend otherwise panic("link: an address past the image")
@@ -1065,11 +1065,11 @@ type PreemptibleTable
 	function write(mutates data ByteArray, at Count, image Image)
 		if not wanted then return
 		let table = try image.dataRva + at otherwise panic("link: an address past the image")
-		writeLittle(data, at: at, width: wordBytes, value: starts.count())
+		target.writeLittle(data, at: at, width: wordBytes, value: starts.count())
 		for i in 0 upto starts.count() 'ranges'
 			let slot = try at + (1 + i * 2) * wordBytes otherwise panic("link: data past memory")
-			writeLittle(data, at: slot, width: wordBytes, value: belowTable(try image.textRva + starts.get(i) otherwise panic("link: an address past the image"), table: table))
-			writeLittle(data, at: try slot + wordBytes otherwise panic("link: data past memory"), width: wordBytes, value: belowTable(try image.textRva + (try ends.get(i) otherwise panic("ends: index out of range")) otherwise panic("link: an address past the image"), table: table))
+			target.writeLittle(data, at: slot, width: wordBytes, value: belowTable(try image.textRva + starts.get(i) otherwise panic("link: an address past the image"), table: table))
+			target.writeLittle(data, at: try slot + wordBytes otherwise panic("link: data past memory"), width: wordBytes, value: belowTable(try image.textRva + (try ends.get(i) otherwise panic("ends: index out of range")) otherwise panic("link: an address past the image"), table: table))
 		end 'ranges'
 	end 'write'
 end 'PreemptibleTable'

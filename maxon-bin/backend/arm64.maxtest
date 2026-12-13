@@ -1,13 +1,13 @@
 // The words are those of the Arm Architecture Reference Manual's encodings and of the Go toolchain's arm64 assembler,
 // which golden.maxtest checks every form against (testdata/arm64.golden and arm64.literal).
 test 'arm64 encoder'
-	let x0 = Arm64Register.x0
-	let x1 = Arm64Register.x1
-	let x2 = Arm64Register.x2
-	let x16 = Arm64Register.x16
-	let x29 = Arm64Register.x29
-	let x30 = Arm64Register.x30
-	let sp = Arm64Register.sp
+	let x0 = target.Arm64Register.x0
+	let x1 = target.Arm64Register.x1
+	let x2 = target.Arm64Register.x2
+	let x16 = target.Arm64Register.x16
+	let x29 = target.Arm64Register.x29
+	let x30 = target.Arm64Register.x30
+	let sp = target.Arm64Register.sp
 	var c = ByteArray.create(0)
 	encodeArm64AddRegReg(c, dest: x0, left: x1, right: x2)
 	expectEncoded(c, expected: "2000028b", label: "addRegReg")
@@ -37,8 +37,8 @@ end 'arm64 encoder'
 
 // The logical immediates of each element size, which the encoder finds by maxon's algorithm.
 test 'arm64 logical immediates'
-	let x1 = Arm64Register.x1
-	let x30 = Arm64Register.x30
+	let x1 = target.Arm64Register.x1
+	let x30 = target.Arm64Register.x30
 	var c = ByteArray.create(0)
 	encodeArm64AndRegMask(c, dest: x1, src: x30, imm: 0xFF00)
 	expectEncoded(c, expected: "c11f7892", label: "and 0xff00")
@@ -57,9 +57,9 @@ end 'arm64 logical immediates'
 
 // A word is set in the fewest moves of a halfword, from 0s or from ones.
 test 'arm64 move immediate'
-	let x0 = Arm64Register.x0
-	let x1 = Arm64Register.x1
-	let x2 = Arm64Register.x2
+	let x0 = target.Arm64Register.x0
+	let x1 = target.Arm64Register.x1
+	let x2 = target.Arm64Register.x2
 	var c = ByteArray.create(0)
 	encodeArm64MovImm(c, dest: x0, value: 0)
 	expectEncoded(c, expected: "000080d2", label: "mov 0")
@@ -198,7 +198,7 @@ function a64Far() returns MirFunction
 	let none = MRegList.create(0)
 	_ = fn.startBlock()
 	let past = fn.addEdge(back, args: none)
-	fn.emit(newArm64Referring(Arm64Form.cbz, a: arm64PhysReg(Arm64Register.x0), b: noMReg, ref: MRef.edge, aux: past))
+	fn.emit(newArm64Referring(Arm64Form.cbz, a: arm64PhysReg(target.Arm64Register.x0), b: noMReg, ref: MRef.edge, aux: past))
 	mirJump(fn, target: long, args: none)
 	_ = fn.startBlock()
 	for _ in 0 upto a64FarNops 'nops'
@@ -231,7 +231,7 @@ test 'arm64 branch relaxation'
 	let word = arm64WordBytes as Imm32
 	let nops = a64FarNops as Imm32
 	var head = ByteArray.create(0)
-	encodeArm64Cbnz(head, src: Arm64Register.x0, rel: 2 * word)
+	encodeArm64Cbnz(head, src: target.Arm64Register.x0, rel: 2 * word)
 	encodeArm64B(head, rel: (nops + 1) * word)
 	a64ExpectWords(u.asm.code, at: 0, expected: head, label: "the far cbz")
 	let backAt = (2 + a64FarNops) * arm64WordBytes
@@ -256,8 +256,8 @@ let macosSigreturnAdrp = 44
 // The stub of arm64 macOS writes rt.sigreturn as the trampoline the kernel delivers a signal to, in a section of its own
 // that only it is in, which calls nothing but the handler and __sigreturn.
 test 'macos signal trampoline'
-	let target = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
-	let u = emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: Option.none), options: RuntimeOptions.make(false), target: target)
+	let macos = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+	let u = emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: Option.none), options: RuntimeOptions.make(false), target: macos)
 	let symbol = ir.rtSymbol(ir.Rt.rtSigreturn)
 	var at = 0 as Count
 	var defined = 0 as Count
@@ -275,14 +275,14 @@ test 'macos signal trampoline'
 	end 'sections'
 	if not begins then panic("{symbol} does not begin a section of its own")
 	let expected = try Hex.decode(macosTrampolineWords) otherwise panic("the trampoline's words are no hex")
-	if stop != sum(at, b: expected.count()) then panic("{symbol}'s section ends at {stop}, and the trampoline at {sum(at, b: expected.count())}")
+	if stop != target.sum(at, b: expected.count()) then panic("{symbol}'s section ends at {stop}, and the trampoline at {target.sum(at, b: expected.count())}")
 	a64ExpectWords(u.asm.code, at: at, expected: expected, label: symbol)
-	let adrp = sum(at, b: macosSigreturnAdrp)
+	let adrp = target.sum(at, b: macosSigreturnAdrp)
 	var imports = 0 as Count
 	for f in u.asm.importFixups 'imports'
 		if f.pos < at or f.pos >= stop then continue
 		if f.name != "__sigreturn" then panic("{symbol} calls {f.name}, and only __sigreturn was expected")
-		if f.pos != adrp and f.pos != sum(adrp, b: arm64WordBytes) then panic("{symbol} names __sigreturn at {f.pos}, outside its adrp and ldr")
+		if f.pos != adrp and f.pos != target.sum(adrp, b: arm64WordBytes) then panic("{symbol} names __sigreturn at {f.pos}, outside its adrp and ldr")
 		imports = table.successor(imports)
 	end 'imports'
 	if imports != 2 then panic("{symbol} names __sigreturn {imports} times, and its adrp and ldr were expected")

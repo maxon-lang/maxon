@@ -19,9 +19,7 @@ let elfProgramHeaderCount = 3 as Count
 // refuse, as maxon's writer notes.
 let elfEmptyDataBytes = 8 as Count
 
-// The identification: the magic, a 64-bit little-endian file of the current version for the System V ABI.
-let elfMagic = 0x464C457F as Count
-
+// The identification after the magic: a 64-bit little-endian file of the current version for the System V ABI.
 let elfClass64 = 2 as Count
 
 let elfDataLittleEndian = 1 as Count
@@ -34,13 +32,6 @@ let elfAbiSystemV = 0 as Count
 let elfIdentPadBytes = 8 as Count
 
 let elfTypeExecutable = 2 as Count
-
-// The machine of the image: EM_X86_64 and EM_AARCH64. Nothing else of the file depends on the processor.
-let elfMachineX64 = 0x3E as Count
-
-let elfMachineArm64 = 0xB7 as Count
-
-let elfProgramLoad = 1 as Count
 
 let elfSegmentExecute = 1 as Count
 
@@ -56,58 +47,58 @@ let elfNoSections = 0 as Count
 // offset in the code. The data's pointers hold the image's own addresses, which writePointers fills in, so the layout's
 // pointers need no table here.
 export function buildElfImage(arch ast.TargetArch, layout ImageLayout) returns Image
-	let headersSize = sum(elfHeaderBytes, b: product(elfProgramHeaderBytes, b: elfProgramHeaderCount))
-	let codeOffset = alignUp(headersSize, alignment: codeBoundary(arch))
-	let codeEnd = sum(codeOffset, b: layout.codeSize)
-	let constOffset = alignUp(codeEnd, alignment: elfPageBytes)
+	let headersSize = target.sum(elfHeaderBytes, b: target.product(elfProgramHeaderBytes, b: elfProgramHeaderCount))
+	let codeOffset = target.alignUp(headersSize, alignment: codeBoundary(arch))
+	let codeEnd = target.sum(codeOffset, b: layout.codeSize)
+	let constOffset = target.alignUp(codeEnd, alignment: elfPageBytes)
 	let constLength = layout.constSize if layout.constSize > 0 else elfEmptyDataBytes
-	let dataOffset = alignUp(sum(constOffset, b: constLength), alignment: elfPageBytes)
+	let dataOffset = target.alignUp(target.sum(constOffset, b: constLength), alignment: elfPageBytes)
 	let dataLength = layout.dataSize if layout.dataSize > 0 else elfEmptyDataBytes
 	var w = ByteArray.create(0)
-	pushU32(w, v: elfMagic)
-	pushU8(w, v: elfClass64)
-	pushU8(w, v: elfDataLittleEndian)
-	pushU8(w, v: elfVersionCurrent)
-	pushU8(w, v: elfAbiSystemV)
-	pushZeros(w, n: elfIdentPadBytes)
-	pushU16(w, v: elfTypeExecutable)
-	pushU16(w, v: elfMachineOf(arch))
-	pushU32(w, v: elfVersionCurrent)
-	pushU64(w, v: sum(elfLoadAddress, b: sum(codeOffset, b: layout.entryOffset)))
-	pushU64(w, v: elfHeaderBytes)
-	pushU64(w, v: elfNoSections)
-	pushU32(w, v: 0)
-	pushU16(w, v: elfHeaderBytes)
-	pushU16(w, v: elfProgramHeaderBytes)
-	pushU16(w, v: elfProgramHeaderCount)
-	pushU16(w, v: elfNoSections)
-	pushU16(w, v: elfNoSections)
-	pushU16(w, v: elfNoSections)
+	target.pushU32(w, v: target.elfMagic)
+	target.pushU8(w, v: elfClass64)
+	target.pushU8(w, v: elfDataLittleEndian)
+	target.pushU8(w, v: elfVersionCurrent)
+	target.pushU8(w, v: elfAbiSystemV)
+	target.pushZeros(w, n: elfIdentPadBytes)
+	target.pushU16(w, v: elfTypeExecutable)
+	target.pushU16(w, v: elfMachineOf(arch))
+	target.pushU32(w, v: elfVersionCurrent)
+	target.pushU64(w, v: target.sum(elfLoadAddress, b: target.sum(codeOffset, b: layout.entryOffset)))
+	target.pushU64(w, v: elfHeaderBytes)
+	target.pushU64(w, v: elfNoSections)
+	target.pushU32(w, v: 0)
+	target.pushU16(w, v: elfHeaderBytes)
+	target.pushU16(w, v: elfProgramHeaderBytes)
+	target.pushU16(w, v: elfProgramHeaderCount)
+	target.pushU16(w, v: elfNoSections)
+	target.pushU16(w, v: elfNoSections)
+	target.pushU16(w, v: elfNoSections)
 	pushProgramHeader(w, flags: elfSegmentRead or elfSegmentExecute, fileOffset: 0, size: codeEnd)
 	pushProgramHeader(w, flags: elfSegmentRead, fileOffset: constOffset, size: constLength)
 	pushProgramHeader(w, flags: elfSegmentRead or elfSegmentWrite, fileOffset: dataOffset, size: dataLength)
-	var file = ByteArray.create(sum(dataOffset, b: dataLength))
-	copyInto(file, at: 0, src: w)
+	var file = ByteArray.create(target.sum(dataOffset, b: dataLength))
+	target.copyInto(file, at: 0, src: w)
 	return Image.make(file, format: ast.ImageFormat.elf, base: elfLoadAddress, textRva: codeOffset, constRva: constOffset, dataRva: dataOffset, iatRva: 0, importSlots: 0, codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataOffset)
 end 'buildElfImage'
 
 // elfMachineOf is the e_machine of an image of an architecture.
 function elfMachineOf(arch ast.TargetArch) returns Count
 	return match arch 'arch'
-		x64 gives elfMachineX64
-		arm64 gives elfMachineArm64
+		x64 gives target.elfMachineX64
+		arm64 gives target.elfMachineArm64
 	end 'arch'
 end 'elfMachineOf'
 
 // pushProgramHeader writes the header of a PT_LOAD segment that maps size bytes of the file from fileOffset at the address
 // that is as far from the load address, with as many bytes in memory as in the file.
 function pushProgramHeader(mutates w ByteArray, flags Count, fileOffset Count, size Count)
-	pushU32(w, v: elfProgramLoad)
-	pushU32(w, v: flags)
-	pushU64(w, v: fileOffset)
-	pushU64(w, v: sum(elfLoadAddress, b: fileOffset))
-	pushU64(w, v: sum(elfLoadAddress, b: fileOffset))
-	pushU64(w, v: size)
-	pushU64(w, v: size)
-	pushU64(w, v: elfPageBytes)
+	target.pushU32(w, v: target.elfProgramLoad)
+	target.pushU32(w, v: flags)
+	target.pushU64(w, v: fileOffset)
+	target.pushU64(w, v: target.sum(elfLoadAddress, b: fileOffset))
+	target.pushU64(w, v: target.sum(elfLoadAddress, b: fileOffset))
+	target.pushU64(w, v: size)
+	target.pushU64(w, v: size)
+	target.pushU64(w, v: elfPageBytes)
 end 'pushProgramHeader'

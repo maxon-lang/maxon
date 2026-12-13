@@ -78,6 +78,8 @@ type Resolver
 	// inTypeBody is whether the code being resolved is in the body of a type, an enum, a union or an extension, where the check
 	// finds the methods of the enclosing type that a bare name may call.
 	export var inTypeBody as bool
+	// declOrdinal is the module's declaration being resolved.
+	export var declOrdinal as ast.DeclOrdinal
 	// closureDepth is how many bodies of closures enclose the code being resolved, each of which captures the
 	// names it uses from the one around it.
 	export var closureDepth as Count
@@ -96,7 +98,7 @@ type Resolver
 	export var aliasWalks as AliasWalkList
 
 	static function make(modID diag.ModuleID, consumes tree ast.Tree, consumes res ast.Resolution) returns Resolver
-		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), aliasWalks: AliasWalkList.create(0)}
+		return Resolver{modID: modID, tree: tree, res: res, scopes: ScopeStack.create(0), fields: BoolStrMap.new(), typeParams: TypeParamMap.new(), members: ast.DeclRefIndex.new(), fileAliases: ast.DeclRefIndex.new(), expandsMembers: false, extended: "", inTypeBody: false, declOrdinal: 0, closureDepth: 0 as Count, inClosure: false, labels: OpenLabels.create(0), notedValues: BoolStrMap.new(), notedTypes: BoolStrMap.new(), notedStatics: BoolStrMap.new(), aliasWalks: AliasWalkList.create(0)}
 	end 'make'
 
 	function scopeAt(at Count) returns borrowed BoolStrMap
@@ -320,7 +322,11 @@ end 'bareLookupAt'
 
 // recordUnbound notes a bare name that nothing declares, unless it names a primitive type, which declares nothing.
 function recordUnbound(mutates r Resolver, name String, off diag.U32)
-	if not isPrimTypeName(name) then r.res.unbound.push(ast.UnboundName.make(name.clone(), offset: off))
+	if isPrimTypeName(name) then return
+	var enclosing as Option with ast.DeclOrdinal
+	enclosing = Option.none
+	if r.inTypeBody then enclosing = Option.some(r.declOrdinal)
+	r.res.unbound.push(ast.UnboundName.make(name.clone(), offset: off, enclosing: enclosing))
 end 'recordUnbound'
 
 // isModuleRoot is whether name may start a qualified name written in module: `export`, `stdlib`, a child of the root that its
@@ -2355,6 +2361,7 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 	let shadowed = shadowedAliases(r, p: p)
 	for i in 0 upto declCount 'eachD'
 		r.typeParams = TypeParamMap.new()
+		r.declOrdinal = try i as ast.DeclOrdinal otherwise panic("resolve: more declarations than an ordinal holds")
 		let d = p.moduleAt(modIdx).declAt(i).clone()
 		if shadowed.count() > 0 then r.fileAliases = fileAliasesAt(r, p: p, shadowed: shadowed, offset: d.offset(r.tree))
 		resolveTopDecl(r, p: p, ms: ms, d: d, errs: errs)
