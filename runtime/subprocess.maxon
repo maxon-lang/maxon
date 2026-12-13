@@ -751,14 +751,11 @@ end 'streamDeadline'
 // cancelled, which it says too. An event that was taken by an earlier wait is not there again, and a wake says nothing of the
 // child (childExited does), which is asked before every wait.
 function waitForExit(wait Count) returns bool
-	let process = wordAt(wait, offset: waitProcessOffset)
 	let child = wordAt(wait, offset: waitChildOffset)
 	var deadline = wordAt(wait, offset: waitDeadlineOffset)
 	while true 'exit'
 		if childExited(wait, child: child) then return true
-		// A run whose status is lost waits for the child's own exit (markLost).
-		let lost = __Raw.loadAcquire(wait, offset: waitLostOffset)
-		let status = eventWait(process if lost == noEntry else lost, mode: eventRead, deadline: deadline)
+		let status = eventWait(exitEntryOf(wait), mode: eventRead, deadline: deadline)
 		if status == eventReady then continue 'exit'
 		if status != eventExpired then return false
 		markExpired(wait)
@@ -767,6 +764,14 @@ function waitForExit(wait Count) returns bool
 	end 'exit'
 	panic("a wait for a child's exit left the loop that only its answers leave")
 end 'waitForExit'
+
+// exitEntryOf is the entry that the wait for a run's child parks on (waitForExit): the run's, or the child's own once the run's
+// status is lost (markLost).
+function exitEntryOf(wait Count) returns Count
+	let lost = __Raw.loadAcquire(wait, offset: waitLostOffset)
+	if lost != noEntry then return lost
+	return wordAt(wait, offset: waitProcessOffset)
+end 'exitEntryOf'
 
 // exitWaiterMain waits for the child of a run to exit, in the run's wait that is its green thread's argument (waitForExit), until
 // the run's deadline.
@@ -2166,10 +2171,17 @@ end 'osRunCommandLine'
 		return __Raw.loadAcquire(wait, offset: waitReapedOffset) != 0
 	end 'isReaped'
 
-	// markReaped says in a run's wait that the child has been waited for, which a wait for a child that is gone fails at.
-	function markReaped(wait Count)
-		__Raw.storeRelease(wait, offset: waitReapedOffset, value: set)
-	end 'markReaped'
+	// recordLook is the one place a look at the child (lookHold) records what it took from the system, a word of the wait (the child
+	// reaped, waitReapedOffset, which a second wait for it would fail at; its status lost, waitLostOffset), and wakes
+	// the wait for the exit that may be parked on it (waitForExit): the look took what the event queue's take would have reported, so
+	// no event may come for it (an edge-triggered relay re-polled after its STATUS is read says only that it is writable). The kick
+	// leaves an event for a wait that has not yet parked. The entry is the one a wait parks on before the store, which may change it
+	// (markLost); a run that is not watched yet has none, and no wait.
+	function recordLook(wait Count, fact Count, value Count)
+		let entry = exitEntryOf(wait)
+		__Raw.storeRelease(wait, offset: fact, value: value)
+		if entry != noEntry then eventKick(entry)
+	end 'recordLook'
 
 	// noteDetached has the event queue reap a detached child once it has ended: a child that nothing waits for stays a zombie of
 	// this process until something does, and no thread of the runtime may wait for it, since a thread parked on a child that never
