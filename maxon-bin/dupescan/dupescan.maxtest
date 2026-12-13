@@ -590,10 +590,22 @@ test 'two matches whose arms differ only in the cases they destructure, bare or 
 	end 'forms'
 end 'two matches whose arms differ only in the cases they destructure, bare or after their type, are no group'
 
+// nonPeriodicMatch builds a match whose five arms have distinct bodies (not periodic), so that the test pins the alike
+// rule for patterns that bind nothing rather than the period rule for alike arms.
+function nonPeriodicMatch(name String, patterns StringArray) returns String
+	let p0 = try patterns.get(0) otherwise panic("dupescan: missing pattern 0")
+	let p1 = try patterns.get(1) otherwise panic("dupescan: missing pattern 1")
+	let p2 = try patterns.get(2) otherwise panic("dupescan: missing pattern 2")
+	let p3 = try patterns.get(3) otherwise panic("dupescan: missing pattern 3")
+	let p4 = try patterns.get(4) otherwise panic("dupescan: missing pattern 4")
+	return "function {name}(k Kind, path String, line Count) returns String\n\treturn match k 'kind'\n\t\t{p0} gives formatHead(path, line: line, tag: \"head\")\n\t\t{p1} gives formatBody(path, line: line + 1, scale: 2)\n\t\t{p2} gives formatTail(path, line: line * 3, width: 8)\n\t\t{p3} gives formatNote(path, line: line + 4, depth: 1)\n\t\t{p4} gives formatEnd(path, line: line + 5, count: 9)\n\tend 'kind'\nend '{name}'\n"
+end 'nonPeriodicMatch'
+
 test 'two matches whose arms differ only in members, cases without payload or literals they compare are a group'
-	for patterns in [["badRow", "badCell", "missing", "duplicate", "tooWide", "unread", "noRows", "notCode", "unknown", "tooLong"], ["\"row\"", "\"cell\"", "\"missing\"", "\"twice\"", "\"wide\"", "\"unread\"", "\"rows\"", "\"code\"", "\"unknown\"", "\"long\""]] 'patterns'
-		requireScopes(scanned(caseTexts(patterns)), scopes: ["first", "second"])
-	end 'patterns'
+	let members = [nonPeriodicMatch("first", patterns: ["badRow", "badCell", "missing", "duplicate", "tooWide"]), nonPeriodicMatch("second", patterns: ["unread", "noRows", "notCode", "unknown", "tooLong"])]
+	let literals = [nonPeriodicMatch("first", patterns: ["\"row\"", "\"cell\"", "\"missing\"", "\"twice\"", "\"wide\""]), nonPeriodicMatch("second", patterns: ["\"unread\"", "\"rows\"", "\"code\"", "\"unknown\"", "\"long\""])]
+	requireScopes(scanned(members), scopes: ["first", "second"])
+	requireScopes(scanned(literals), scopes: ["first", "second"])
 end 'two matches whose arms differ only in members, cases without payload or literals they compare are a group'
 
 // Each arm is a statement of its own: the other arm's callee leaves the copied arm alike.
@@ -1700,6 +1712,60 @@ test 'a copy whose bulk is not its or-chain is a group though the chains test ot
 	let second = chainCopy("sumSecond", values: "items", members: memberNames("beta", count: 9))
 	requireGroup(scannedDefault([first, second]), first: "1-12", second: "1-12")
 end 'a copy whose bulk is not its or-chain is a group though the chains test other members'
+
+// matchTable is a function whose body is a match table of alike arms over the members.
+function matchTable(name String, members StringArray) returns String
+	var arms = ""
+	for m in members 'members'
+		arms = "{arms}\t\t{m} gives \"{m}\"\n"
+	end 'members'
+	return "function {name}(k Kind) returns String\n\treturn match k 'kind'\n{arms}\t\tdefault gives \"\"\n\tend 'kind'\nend '{name}'\n"
+end 'matchTable'
+
+// matchTableCopy is a function whose statements but its match table are another's renamed, the match table over its own
+// members.
+function matchTableCopy(name String, values String, members StringArray) returns String
+	var arms = ""
+	for m in members 'members'
+		arms = "{arms}\t\t{m} gives \"{m}\"\n"
+	end 'members'
+	return "function {name}({values} Array with Count, limit Count, k Kind) returns Count\n\tvar total = 0 as Count\n\tfor v in {values} 'each'\n\t\tif v > limit then continue 'each'\n\t\ttotal = try total + v otherwise panic(\"sum overflows\")\n\t\tprint(\"added \{v\}\\n\")\n\tend 'each'\n\tlet scale = try limit * 3 + total otherwise panic(\"scale overflows\")\n\treport(total, scale: scale, label: \"total\")\n\tlet label = match k 'kind'\n{arms}\t\tdefault gives \"\"\n\tend 'kind'\n\tprint(label)\n\treturn try total * 2 otherwise panic(\"double overflows\")\nend '{name}'\n"
+end 'matchTableCopy'
+
+// patternAlternatives is a function whose match arm lists the members joined by `or`.
+function patternAlternatives(name String, members StringArray) returns String
+	var head = ""
+	for i in 0 upto members.count() 'members'
+		let m = members.get(i).clone()
+		if forward(i, by: 1) < members.count() 'more'
+			head = "{head}\t\t{m} or\n"
+		end 'more' else 'last'
+			head = "{head}\t\t{m} gives true\n"
+		end 'last'
+	end 'members'
+	return "function {name}(k Kind) returns bool\n\treturn match k 'kind'\n{head}\t\tdefault gives false\n\tend 'kind'\nend '{name}'\n"
+end 'patternAlternatives'
+
+test 'two tables of alike match arms over different members are no group'
+	let groups = scannedDefault([matchTable("firstName", members: memberNames("alpha", count: 12)), matchTable("secondName", members: memberNames("beta", count: 14))])
+	if groups.count() != 0 then panic("dupescan: the groups are{shownGroups(groups)}")
+end 'two tables of alike match arms over different members are no group'
+
+test 'a match table written word for word in two functions is a group'
+	let members = memberNames("alpha", count: 14)
+	requireGroup(scannedDefault([matchTable("firstName", members: members), matchTable("secondName", members: members)]), first: "1-19", second: "1-19")
+end 'a match table written word for word in two functions is a group'
+
+test 'a copy whose bulk is not its match table is a group though the tables test other members'
+	let first = matchTableCopy("sumFirst", values: "values", members: memberNames("alpha", count: 6))
+	let second = matchTableCopy("sumSecond", values: "items", members: memberNames("beta", count: 9))
+	requireGroup(scannedDefault([first, second]), first: "1-21", second: "1-24")
+end 'a copy whose bulk is not its match table is a group though the tables test other members'
+
+test 'two match arms whose pattern alternatives list nine and eleven different members are no group'
+	let groups = scannedDefault([patternAlternatives("isFirst", members: memberNames("alpha", count: 9)), patternAlternatives("isSecond", members: memberNames("beta", count: 11))])
+	if groups.count() != 0 then panic("dupescan: the groups are{shownGroups(groups)}")
+end 'two match arms whose pattern alternatives list nine and eleven different members are no group'
 
 // argumentCopy is a function of two calls whose unlabelled arguments are each alike the one after it, under names of the
 // prefix.

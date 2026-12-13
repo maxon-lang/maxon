@@ -74,9 +74,9 @@ end 'Stretch'
 
 typealias Stretches = Array with Stretch
 
-// OperandChain is a maximal chain of two or more operands of one binary operator at one level of a statement's parse,
-// `a or b or c`, its operands from first up to limit in the table's, in order. An operand in parentheses of its own is one
-// operand, whatever operators it holds.
+// OperandChain is a maximal chain of two or more operands: those of one binary operator at one level of a statement's
+// parse (`a or b or c`, where an operand in parentheses of its own is one operand), the arms of a `match`, or the
+// `or`-joined patterns of a `match` arm. Its operands lie from first up to limit in the table's, in order.
 type OperandChain
 	var first as Count
 	var limit as Count
@@ -228,9 +228,9 @@ function tableOf(m ast.ParsedModule, toks syntax.Tokens) returns SyntaxTable
 	return built
 end 'tableOf'
 
-// addOperandChains adds the operand chains of the statements, in the order of their first tokens and, of two that start
-// together, of their first operators. Each operand is the tokens between two operators of its chain, the first from where
-// the chain starts and the last up to where it ends. It reads the statements' owners, so alikeOwners runs before it.
+// addOperandChains adds the operand chains of the statements — binary chains, each match's arms, and each arm's
+// `or`-joined patterns — in the order of their first tokens and, of two that start together, the longer chain first.
+// It reads the statements' owners, so alikeOwners runs before it.
 function addOperandChains(tree ast.Tree, toks syntax.Tokens, mutates into SyntaxTable)
 	let n = tree.records.count()
 	var held = Flags.create(n)
@@ -243,45 +243,114 @@ function addOperandChains(tree ast.Tree, toks syntax.Tokens, mutates into Syntax
 	var drafts = ChainDrafts.create(0)
 	for at in 1 upto n 'roots'
 		let id = ast.nodeOf(at)
-		if tree.kindOf(id) != ast.NodeKind.binaryExpr or table.itemAt(held, at: at) then continue 'roots'
-		// A chain inside a string's interpolation is part of the string's token, which is never an operand's.
-		if not tokenAt(toks, offset: tree.startOf(id) as Count).isSome() then continue 'roots'
-		var operators = Links.create(0)
-		addOperators(tree, toks: toks, id: id, held: held, operators: operators)
-		if table.itemAt(into.owners, at: table.itemAt(operators, at: 0)) == outsideStatements then continue 'roots'
-		// A chain that ends in an operand whose end the parse does not know (a match, or a try that leaves with a
-		// statement) cannot be cut into its operands, so it counts whole, as any statement that repeats no period does.
-		let found = ast.exprExtent(tree, e: id)
-		if not found.isSome() then continue 'roots'
-		let extent = found.unwrap()
-		drafts.push(ChainDraft.make(firstTokenFrom(toks, offset: extent.begin as Count), limit: firstTokenFrom(toks, offset: extent.until as Count), operators: operators))
+		let kind = tree.kindOf(id)
+		if kind == ast.NodeKind.binaryExpr and not table.itemAt(held, at: at) 'binary'
+			// A chain inside a string's interpolation is part of the string's token, which is never an operand's.
+			if not tokenAt(toks, offset: tree.startOf(id) as Count).isSome() then continue 'roots'
+			var operators = Links.create(0)
+			addOperators(tree, toks: toks, id: id, held: held, operators: operators)
+			if table.itemAt(into.owners, at: table.itemAt(operators, at: 0)) == outsideStatements then continue 'roots'
+			// A chain that ends in an operand whose end the parse does not know (a match, or a try that leaves with a
+			// statement) cannot be cut into its operands, so it counts whole, as any statement that repeats no period does.
+			let found = ast.exprExtent(tree, e: id)
+			if not found.isSome() then continue 'roots'
+			let extent = found.unwrap()
+			drafts.push(ChainDraft.make(operandsBetween(firstTokenFrom(toks, offset: extent.begin as Count), limit: firstTokenFrom(toks, offset: extent.until as Count), separators: operators)))
+		end 'binary' else if kind == ast.NodeKind.matchCore 'match'
+			let arms = matchArmRegions(tree, toks: toks, id: id)
+			if arms.count() >= 2 and table.itemAt(into.owners, at: arms.get(0).start) != outsideStatements 'arms'
+				drafts.push(ChainDraft.make(arms))
+			end 'arms'
+		end 'match' else if kind == ast.NodeKind.matchArm 'arm'
+			let patterns = armPatternRegions(tree, toks: toks, id: id, owners: into.owners)
+			if patterns.count() >= 2 then drafts.push(ChainDraft.make(patterns))
+		end 'arm'
 	end 'roots'
 	drafts.sortBy(chainDraftOrder)
 	for d in drafts 'chains'
 		let first = into.operands.count()
-		var start = d.start
-		for op in d.operators 'operators'
-			addOperand(start, limit: op, into: into)
-			start = forward(op, by: 1)
-		end 'operators'
-		addOperand(start, limit: d.limit, into: into)
+		for r in d.operands 'operands'
+			addOperand(r.start, limit: r.limit, into: into)
+		end 'operands'
 		into.chains.push(OperandChain.make(first, limit: into.operands.count()))
 	end 'chains'
 end 'addOperandChains'
+
+function operandsBetween(start Count, limit Count, separators Links) returns Regions
+	var operands = Regions.create(0)
+	var at = start
+	for sep in separators 'separators'
+		if sep <= at then panic("dupescan: an operand of a chain with no token")
+		operands.push(Region.make(at, limit: sep))
+		at = forward(sep, by: 1)
+	end 'separators'
+	if limit <= at then panic("dupescan: an operand of a chain with no token")
+	operands.push(Region.make(at, limit: limit))
+	return operands
+end 'operandsBetween'
+
+// armPatternRegions returns the token regions of a match arm's `or`-joined patterns when there are at least two and the
+// arm lies inside a statement; otherwise it returns an empty list.
+function armPatternRegions(tree ast.Tree, toks syntax.Tokens, id ast.NodeID, owners Links) returns Regions
+	let empty = Regions.create(0)
+	let ref = ast.matchArmPatternsRef(tree, id: id)
+	let n = tree.listLen(ref)
+	if n < 2 then return empty
+	let firstOffset = tree.startOf(tree.listAt(ref, index: 0) as ast.NodeID) as Count
+	if not tokenAt(toks, offset: firstOffset).isSome() then return empty
+	let first = firstTokenFrom(toks, offset: firstOffset)
+	if table.itemAt(owners, at: first) == outsideStatements then return empty
+	let bodyNode = ast.matchArmValue(tree, id: id) if ast.matchArmValue(tree, id: id) != 0 else ast.matchArmAction(tree, id: id)
+	if bodyNode == 0 then return empty
+	let bodyOffset = tree.startOf(bodyNode) as Count
+	if not tokenAt(toks, offset: bodyOffset).isSome() then return empty
+	var patLimit = firstTokenFrom(toks, offset: bodyOffset)
+	if patLimit > first 'keyword'
+		let beforeKind = (try toks.get(backward(patLimit, by: 1)) otherwise panic("dupescan: a match arm past its tokens")).kind
+		if beforeKind == syntax.TokenKind.kw_then or beforeKind == syntax.TokenKind.kw_gives then patLimit = backward(patLimit, by: 1)
+	end 'keyword'
+	var operands = Regions.create(0)
+	for i in 0 upto n 'patterns'
+		let start = firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: i) as ast.NodeID) as Count)
+		var limit = patLimit
+		if forward(i, by: 1) < n 'next'
+			let nextStart = firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: forward(i, by: 1)) as ast.NodeID) as Count)
+			var at = nextStart
+			var foundOr = false
+			while at > start 'findOr'
+				at = backward(at, by: 1)
+				if (try toks.get(at) otherwise panic("dupescan: a pattern past its tokens")).kind == syntax.TokenKind.kw_or 'or'
+					limit = at
+					foundOr = true
+					break 'findOr'
+				end 'or'
+			end 'findOr'
+			if not foundOr then return empty
+		end 'next'
+		if limit <= start then return empty
+		operands.push(Region.make(start, limit: limit))
+	end 'patterns'
+	return operands
+end 'armPatternRegions'
 
 function addOperand(start Count, limit Count, mutates into SyntaxTable)
 	if limit <= start then panic("dupescan: an operand of a chain with no token")
 	into.operands.push(Region.make(start, limit: limit))
 end 'addOperand'
 
-// ChainDraft is a chain of operands as the parse gives it: where it starts and ends, and its operators' tokens, in order.
+// ChainDraft is a chain of two or more operands as the parse gives it: where it starts and ends, and its operands'
+// token regions, in order.
 type ChainDraft
 	var start as Count
 	var limit as Count
-	var operators as Links
+	var operands as Regions
 
-	static function make(start Count, limit Count, consumes operators Links) returns ChainDraft
-		return ChainDraft{start: start, limit: limit, operators: operators}
+	static function make(consumes operands Regions) returns ChainDraft
+		let n = operands.count()
+		if n < 2 then panic("dupescan: a chain with fewer than two operands")
+		let start = (try operands.get(0) otherwise panic("dupescan: an empty chain")).start
+		let limit = (try operands.get(backward(n, by: 1)) otherwise panic("dupescan: an empty chain")).limit
+		return ChainDraft{start: start, limit: limit, operands: operands}
 	end 'make'
 end 'ChainDraft'
 
@@ -290,7 +359,9 @@ typealias ChainDrafts = Array with ChainDraft
 function chainDraftOrder(x ChainDraft, y ChainDraft) returns Ordering
 	let byStart = table.countOrder(x.start, b: y.start)
 	if byStart != Ordering.equalTo then return byStart
-	return table.countOrder(table.itemAt(x.operators, at: 0), b: table.itemAt(y.operators, at: 0))
+	let byLimit = table.countOrder(y.limit, b: x.limit)
+	if byLimit != Ordering.equalTo then return byLimit
+	return table.countOrder(y.operands.count(), b: x.operands.count())
 end 'chainDraftOrder'
 
 // addOperators adds the operators of the binary expression's chain, in order: those of the operands it holds at its level
@@ -366,23 +437,32 @@ function alikeOwners(tree ast.Tree, toks syntax.Tokens, mutates into SyntaxTable
 	into.ownerCount = count
 end 'alikeOwners'
 
-// addArms adds the tokens of each arm of every match of the tree: from its first up to the next arm's first, or for the
-// last arm up to the dedent that closes the arms, since an arm's patterns may go on over lines after an `or`.
+// matchArmRegions returns the token regions of each arm of one matchCore: from its first up to the next arm's first,
+// or for the last arm up to the dedent that closes the arms, since an arm's patterns may go on over lines after an `or`.
+function matchArmRegions(tree ast.Tree, toks syntax.Tokens, id ast.NodeID) returns Regions
+	var arms = Regions.create(0)
+	let ref = ast.matchCoreArmsRef(tree, id: id)
+	let n = tree.listLen(ref)
+	for i in 0 upto n 'arms'
+		let start = firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: i) as ast.NodeID) as Count)
+		var limit = start
+		if forward(i, by: 1) < n 'next'
+			limit = firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: forward(i, by: 1)) as ast.NodeID) as Count)
+		end 'next' else 'last'
+			limit = armsDedent(toks, from: start)
+		end 'last'
+		if limit > start then arms.push(Region.make(start, limit: limit))
+	end 'arms'
+	return arms
+end 'matchArmRegions'
+
+// addArms adds the tokens of each arm of every match of the tree.
 function addArms(tree ast.Tree, toks syntax.Tokens, mutates arms Regions)
 	for at in 1 upto tree.records.count() 'records'
 		let id = ast.nodeOf(at)
 		if tree.kindOf(id) != ast.NodeKind.matchCore then continue 'records'
-		let ref = ast.matchCoreArmsRef(tree, id: id)
-		let n = tree.listLen(ref)
-		for i in 0 upto n 'arms'
-			let start = firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: i) as ast.NodeID) as Count)
-			var limit = start
-			if forward(i, by: 1) < n 'next'
-				limit = firstTokenFrom(toks, offset: tree.startOf(tree.listAt(ref, index: forward(i, by: 1)) as ast.NodeID) as Count)
-			end 'next' else 'last'
-				limit = armsDedent(toks, from: start)
-			end 'last'
-			arms.push(Region.make(start, limit: limit))
+		for arm in matchArmRegions(tree, toks: toks, id: id) 'arms'
+			arms.push(arm.clone())
 		end 'arms'
 	end 'records'
 end 'addArms'
