@@ -1,0 +1,70 @@
+// A deadline of a run's wait ends a process of the child's group that executed after the child had ended and been waited for. The
+// child, a shell, starts a job in its own group and says the job's id; the job waits until the shell's id is gone (kill -0 finds a
+// zombie, so only once the run's wait has reaped the shell) and then executes a sleeper, which holds the shell's output, so the run
+// waits on until its deadline. On macOS the tree is the groups the run holds: the sleeper is of it as a member of the shell's group,
+// whose id is held by the anchor that this process put into the group as the wait reaped the shell.
+// native-only
+// unsupported-targets: x64-windows
+//> the deadline ended the tree: kind=2
+//> the shell said the job: true
+//> the job has ended: true
+
+let script = "p=$$; (while kill -0 $p 2>/dev/null; do :; done; exec sleep 61) & echo $!"
+
+let deadlineMilliseconds = 1000
+
+// The wait that a job left running is given once this program has killed it.
+let endsWithinMs = 5000 as Count
+
+// kindOf is the kind of a deadline's end: 2 for timedOut, 3 for treeNotEnded, 0 for any other failure.
+function kindOf(e MxSubprocessError) returns Count
+	if e.timedOut() then return 2
+	if e.deadlineFired() then return 3
+	return 0
+end 'kindOf'
+
+// endedOrLeft says whether the process of an id has ended; one that has not is ended by this program's own kill, so that nothing
+// outlives the test.
+function endedOrLeft(id Pid) returns bool
+	let handle = try Process.open(id) otherwise return true
+	let ended = try handle.hasEnded() otherwise (e) 'unasked'
+		handle.close()
+		return false
+	end 'unasked'
+	if not ended 'left'
+		try handle.kill() otherwise panic("the job that was left refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the job that was left was not waited for")
+	end 'left'
+	handle.close()
+	return ended
+end 'endedOrLeft'
+
+function main() returns ExitCode
+	var arguments = StringArray.create(0)
+	arguments.push("-c")
+	arguments.push(script.clone())
+	let shell = try FilePath.from("/bin/sh") otherwise return 1
+	try 'run'
+		_ = MxSubprocess.run(MxExecutable.path(shell), arguments: arguments, deadline: MxWaitDeadline.within(deadlineMilliseconds))
+		print("the run ended before its deadline\n")
+		return 1
+	end 'run' otherwise (e) 'ended'
+		let output = match e 'kind'
+			timeout(_, out, _) gives out.clone()
+			treeNotEnded(_, out, _, _) gives out.clone()
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge or
+			statusLost gives ""
+		end 'kind'
+		print("the deadline ended the tree: kind={kindOf(e)}\n")
+		let said = try int.fromString(output.trim()) otherwise 0
+		let job = try said as Pid otherwise return 1
+		print("the shell said the job: {said != 0}\n")
+		if said != 0 then print("the job has ended: {endedOrLeft(job)}\n")
+	end 'ended'
+	return 0
+end 'main'

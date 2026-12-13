@@ -4,6 +4,93 @@ function checkoutHome() returns ast.Home
 	return project.homeFrom(Directory.currentPath().toString())
 end 'checkoutHome'
 
+// TestProcess is the scratch.Registry that a test's compiles run in, as a process's run in the one its entry point creates; the
+// test ends it.
+type TestProcess
+	var registry as scratch.Registry.owner
+
+	static function start() returns TestProcess
+		return TestProcess{registry: spawn scratch.Registry.create()}
+	end 'start'
+
+	// options are those of a compile at home in this process.
+	function options(consumes home ast.Home) returns Options
+		return Options.new(home, scratches: registry.handle)
+	end 'options'
+
+	// scratches is the registry that holds what the test makes (emptyTemporaryDirectory), until removeMadeTree removes it.
+	function scratches() returns scratch.Registry.handle
+		return registry.handle.clone()
+	end 'scratches'
+
+	function ended(destructs self)
+		registry.handle.shutdown()
+		registry.wait()
+	end 'ended'
+end 'TestProcess'
+
+// TestDirectory is a directory that a test made empty for itself (emptyTemporaryDirectory), held in a process of its own until
+// ended removes it. The test works at path: the directory, or the directory of tests in it.
+type TestDirectory
+	var process as TestProcess
+	let root as FilePath
+	var path as String
+
+	static function make(use String, of String) returns TestDirectory
+		let process = TestProcess.start()
+		let root = emptyTemporaryDirectory(process.scratches(), use: use, of: of)
+		let path = root.toString()
+		return TestDirectory{process: process, root: root, path: path}
+	end 'make'
+
+	static function ofTests(use String, of String) returns TestDirectory
+		var made = TestDirectory.make(use, of: of)
+		made.path = made.madeBelow(project.testsDirName)
+		return made
+	end 'ofTests'
+
+	// madeBelow is the directory called name at path, which it makes.
+	function madeBelow(name String) returns String
+		let below = FilePath.joinedSpelling(path, name: name)
+		makeTestDirectory(below)
+		return below
+	end 'madeBelow'
+
+	function ended(destructs self)
+		removeMadeTree(process.scratches(), directory: root)
+		process.ended()
+	end 'ended'
+end 'TestDirectory'
+
+// testCommandIn is the exit code of the test command's words run as mode, at home, in a process of its own.
+function testCommandIn(words StringArray, consumes home ast.Home, mode TestMode) returns ExitCode
+	var process = TestProcess.start()
+	let exit = testCommand(words, given: process.options(home), mode: mode)
+	process.ended()
+	return exit
+end 'testCommandIn'
+
+function makeTestDirectory(path String)
+	let at = try FilePath.from(path) otherwise panic("{path} is not a path")
+	try Directory.createAll(at) otherwise panic("the directory {path} cannot be made")
+end 'makeTestDirectory'
+
+// checkedInTest is frontEnd of p in a process of its own.
+function checkedInTest(mutates p ast.Project, makesProgram bool, mutates errs diag.ErrorList) returns check.Checked
+	var process = TestProcess.start()
+	let checked = frontEnd(p, makesProgram: makesProgram, options: process.options(p.home.clone()), errs: errs)
+	process.ended()
+	return checked
+end 'checkedInTest'
+
+// loweredInTest is lowerSource of the program of text, called path, in a process of its own.
+function loweredInTest(path String, text String) returns diag.ErrorList
+	var process = TestProcess.start()
+	let errs = lowerSource(path, text: text, given: process.options(ast.Home.none()))
+	process.ended()
+	return errs
+end 'loweredInTest'
+
 function loadProjectAt(path String, mutates errs diag.ErrorList) returns ast.Project
 	return match consumes project.loadProject(path, home: checkoutHome(), errs: errs) 'pr'
 		some(pv) gives pv
@@ -14,7 +101,7 @@ end 'loadProjectAt'
 function expectChecked(path String)
 	var errs = diag.ErrorList.create(0)
 	var p = loadProjectAt(path, errs: errs)
-	_ = frontEnd(p, makesProgram: false, errs: errs)
+	_ = checkedInTest(p, makesProgram: false, errs: errs)
 	if errs.count() > 0 'failed'
 		ast.locateAllErrors(p, errs: errs)
 		panic("{path}: unexpected error {(try errs.get(0) otherwise panic("errs: index out of range")).format()}")
@@ -24,7 +111,7 @@ end 'expectChecked'
 function expectCheckError(path String, code String, line Count, col Count)
 	var errs = diag.ErrorList.create(0)
 	var p = loadProjectAt(path, errs: errs)
-	_ = frontEnd(p, makesProgram: false, errs: errs)
+	_ = checkedInTest(p, makesProgram: false, errs: errs)
 	ast.locateAllErrors(p, errs: errs)
 	expectFirstErrorAt(path, errs: errs, code: code, line: line, col: col)
 end 'expectCheckError'
@@ -85,7 +172,7 @@ test 'files of tests'
 	let files = heldSuite(emptyMain, suite: "enum ApiError implements Error\n\tnotFound\nend 'ApiError'\n\nfunction lookup() throws ApiError\n\tthrow ApiError.notFound\nend 'lookup'\n\ntest 'a call that throws needs no try'\n\tlookup()\nend 'a call that throws needs no try'\n\ntest 'a bare try takes any error'\n\ttry lookup()\nend 'a bare try takes any error'\n")
 	var errs = diag.ErrorList.create(0)
 	var p = loadTestFiles(files, errs: errs)
-	let checked = frontEnd(p, makesProgram: false, errs: errs)
+	let checked = checkedInTest(p, makesProgram: false, errs: errs)
 	if errs.count() > 0 'failed'
 		ast.locateAllErrors(p, errs: errs)
 		panic("test files: unexpected error {(try errs.get(0) otherwise panic("errs: index out of range")).format()}")
@@ -100,7 +187,7 @@ test 'files of tests'
 	let clash = heldSuite(emptyMain, suite: "test 'adds two'\n\tlet x = 1\nend 'adds two'\n\ntest 'adds-two'\n\tlet y = 1\nend 'adds-two'\n")
 	var clashErrs = diag.ErrorList.create(0)
 	var q = loadTestFiles(clash, errs: clashErrs)
-	_ = frontEnd(q, makesProgram: false, errs: clashErrs)
+	_ = checkedInTest(q, makesProgram: false, errs: clashErrs)
 	ast.locateAllErrors(q, errs: clashErrs)
 	expectFirstCode(clashErrs, code: "E3107", what: "two tests that compile to one symbol are not refused")
 	let outside = heldMain("test 'a test'\n\tlet x = 1\nend 'a test'\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n")
@@ -118,7 +205,7 @@ test 'the second entry function is the later one in the order of the paths of th
 	addHeld(files, name: "a0/m.maxon", text: emptyMain)
 	var errs = diag.ErrorList.create(0)
 	var p = loadTestFiles(files, errs: errs)
-	_ = frontEnd(p, makesProgram: true, errs: errs)
+	_ = checkedInTest(p, makesProgram: true, errs: errs)
 	ast.locateAllErrors(p, errs: errs)
 	#if os(Windows)
 		let second = "m.maxon"

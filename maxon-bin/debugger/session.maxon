@@ -75,21 +75,34 @@ function splitCommands(spelling String) returns StringArray
 	return commands
 end 'splitCommands'
 
+typealias AskedReads = Array with Promise with jsonrpc.ClientRead
+
+typealias EarlyReads = Array with jsonrpc.ClientRead
+
 // CommandFeed is where a session's command lines come from: a list, or the lines of standard input.
 type CommandFeed
 	var listed as StringArray
 	var at as Count
 	var fromInput as bool
+	// carried holds at most one read of standard input, which a motion's wait under the order asked and the next read takes, so
+	// that no line is read out of turn.
+	var carried as AskedReads
+	// early holds what those reads gave before the next command was read, in order: lines, kept only where the commands come
+	// from standard input, and then its end.
+	var early as EarlyReads
+	var inputOver as bool
 
 	static function make(consumes listed StringArray, fromInput bool) returns CommandFeed
-		return CommandFeed{listed: listed, at: 0, fromInput: fromInput}
+		return CommandFeed{listed: listed, at: 0, fromInput: fromInput, carried: AskedReads.create(0), early: EarlyReads.create(0), inputOver: false}
 	end 'make'
 
 	// next is the next command line. A settlement the pending motion came to while the line was awaited goes into held, for
 	// the head of the next answer: nothing is written between a ready line and the next command.
 	function next(mutates self, input jsonrpc.ClientInput.handle, mutates session DebugSession with H, mutates held DebugReplies) uses H returns jsonrpc.ClientRead where H implements DebugHost
+		if early.count() > 0 then return early.remove(0)
 		if fromInput 'input'
-			return match consumes session.awaitClient(jsonrpc.askNext(input), relaysOutput: false) 'awaited'
+			let read = (carried.pop() if carried.count() > 0 else jsonrpc.askNext(input))
+			return match consumes session.awaitClient(read, relaysOutput: false) 'awaited'
 				message(read) gives read
 				settled(replies, asked) gives heldThenAwaited(replies, asked: asked, held: held)
 				output(lines, asked) gives unrelayed(asked)
@@ -99,6 +112,41 @@ type CommandFeed
 		at = at + 1
 		return jsonrpc.ClientRead.message(listed.get(at - 1).clone())
 	end 'next'
+
+	// inputEnded is whether standard input has ended or failed, looked at without waiting. A line read meanwhile is held for the
+	// next command where the commands come from standard input, and passed over where they are listed, as the input then
+	// carries the order alone.
+	function inputEnded(mutates self, input jsonrpc.ClientInput.handle) returns bool
+		if inputOver then return true
+		var read = (carried.pop() if carried.count() > 0 else jsonrpc.askNext(input))
+		if not read.isComplete() 'waiting'
+			carried.push(read)
+			return false
+		end 'waiting'
+		match consumes (await read) 'read'
+			message(text) then self.heldIfACommand(text)
+			ended then self.endedBy(jsonrpc.ClientRead.ended)
+			broken(detail) then self.endedBy(jsonrpc.ClientRead.broken(detail))
+		end 'read'
+		return inputOver
+	end 'inputEnded'
+
+	function heldIfACommand(mutates self, consumes line String)
+		if fromInput then early.push(jsonrpc.ClientRead.message(line))
+	end 'heldIfACommand'
+
+	function endedBy(mutates self, consumes read jsonrpc.ClientRead)
+		early.push(read)
+		inputOver = true
+	end 'endedBy'
+
+	// abandon cancels the read a motion's wait left asked, which no command will take, before the service that reads standard
+	// input ends.
+	function abandon(mutates self)
+		while carried.count() > 0 'carried'
+			carried.pop().cancel()
+		end 'carried'
+	end 'abandon'
 end 'CommandFeed'
 
 // heldThenAwaited holds a settlement and awaits the line still asked: no motion is pending once one settled, so nothing is
@@ -119,10 +167,13 @@ enum Rendering
 	text
 end 'Rendering'
 
-// AtEndOfInput is what becomes of a program that has not ended when the commands end.
+// AtEndOfInput is what becomes of a program that has not ended when the commands end. Under the order
+// (commandline.exitOnStdinEofFlag) nothing is waited for: the end of standard input also ends a motion's wait, and the order's
+// exit ends what the session leaves.
 enum AtEndOfInput
 	terminate
 	letFinish
+	ordered
 end 'AtEndOfInput'
 
 // FrontEnd is what tells one session from another: its commands, how its answers are written, where the program's output
@@ -134,16 +185,16 @@ export type FrontEnd
 	var atEnd as AtEndOfInput
 
 	// batch answers the commands listed, or, with none, the lines of standard input.
-	export static function batch(consumes listed Option with StringArray) returns FrontEnd
+	export static function batch(consumes listed Option with StringArray, ordered bool) returns FrontEnd
 		let fromInput = not listed.isSome()
 		let commands = (listed.unwrap() if not fromInput else StringArray.create(0))
 		let feed = CommandFeed.make(commands, fromInput: fromInput)
-		return FrontEnd{feed: feed, rendering: Rendering.events, output: ProgramOutput.events, atEnd: AtEndOfInput.terminate}
+		return FrontEnd{feed: feed, rendering: Rendering.events, output: ProgramOutput.events, atEnd: AtEndOfInput.ordered if ordered else AtEndOfInput.terminate}
 	end 'batch'
 
-	export static function conversation() returns FrontEnd
+	export static function conversation(ordered bool) returns FrontEnd
 		let feed = CommandFeed.make(StringArray.create(0), fromInput: true)
-		return FrontEnd{feed: feed, rendering: Rendering.text, output: ProgramOutput.inherited, atEnd: AtEndOfInput.letFinish}
+		return FrontEnd{feed: feed, rendering: Rendering.text, output: ProgramOutput.inherited, atEnd: AtEndOfInput.ordered if ordered else AtEndOfInput.letFinish}
 	end 'conversation'
 
 	// prompt asks for the next command.
@@ -171,14 +222,16 @@ export type FrontEnd
 	end 'write'
 
 	// settledWithin advances the motion a command began, or the pause it asked, until it settles or the stop timeout passes,
-	// writing the program's output after each slice; a timeout leaves the motion pending.
-	function settledWithin(mutates session DebugSession with H) uses H returns DebugReplies where H implements DebugHost
+	// writing the program's output after each slice; a timeout leaves the motion pending, as the end of standard input does under
+	// the order.
+	function settledWithin(mutates self, mutates session DebugSession with H, input jsonrpc.ClientInput.handle) uses H returns DebugReplies where H implements DebugHost
 		let started = Clock.nowMs()
 		while true 'slices'
 			match consumes session.advance(motionSliceMs) 'progress'
 				settled(reply) then return [reply]
 				running then self.write(session.takeOutput(), replies: DebugReplies.create(0), sources: session.engine.sources)
 			end 'progress'
+			if atEnd == AtEndOfInput.ordered and self.feed.inputEnded(input) then return DebugReplies.create(0)
 			if Clock.remainingMs(started, deadlineMs: session.engine.budgetMs as DurationMs) == 0 then return [DebugReply.timedOut(session.engine.waitingFor())]
 		end 'slices'
 		panic("debugger: the slices of a command's motion ended")
@@ -381,17 +434,18 @@ function answerLocally(consumes engineSession DebugSession with H, consumes fron
 		let replies = session.run(line)
 		face.write(session.takeOutput(), replies: replies, sources: session.engine.sources)
 		if session.motionAsked 'moving'
-			let settled = face.settledWithin(session)
+			let settled = face.settledWithin(session, input: input.handle)
 			face.write(session.takeOutput(), replies: settled, sources: session.engine.sources)
 		end 'moving'
 		if session.over or session.outputFailure().isSome() then break 'commands'
 		face.prompt(session.engine.state)
 	end 'commands'
 	face.write(session.takeOutput(), replies: held, sources: session.engine.sources)
+	face.feed.abandon()
 	jsonrpc.endInput(input)
 	if face.rendering == Rendering.text then print("\n")
 	if not session.outputFailure().isSome() 'ending'
-		let replies = session.ending(face.atEnd == AtEndOfInput.letFinish)
+		let replies = session.ending(face.atEnd)
 		face.write(session.takeOutput(), replies: replies, sources: session.engine.sources)
 	end 'ending'
 	let outputFailure = session.outputFailure()

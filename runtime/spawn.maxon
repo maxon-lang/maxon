@@ -87,6 +87,9 @@ let noHandle = 0xFFFFFFFFFFFFFFFF as Count
 // What a detach answers where the child could not leave the job this process runs in.
 let detachRefused = 0xFFFFFFFFFFFFFFFE as Count
 
+// What a start answers where it failed after its child ran and its end of the child's tree did not finish (failureClassTreeNotEnded).
+let startTreeNotEnded = 0xFFFFFFFFFFFFFFFD as Count
+
 // A spawn that fails says so in a word: the code in its low 32 bits, the step of the spawn that failed above them, and what
 // the code is, in the bits above the step. A code of a system (a Win32 error, or an errno) is what the system's call failed with;
 // the others are codes of the contract's own, for a spawn that is refused before anything starts, and for one that could not set
@@ -109,6 +112,10 @@ let failureClassSetup = 2 as Count
 // The class of a detach whose child could not leave the job this process runs in, which does not allow breakaway: a failure of the
 // system's call (its code is the system's), which the row answers apart from a spawn that failed.
 let failureClassBreakaway = 3 as Count
+
+// The class of an attached start that failed after its child ran and whose end of the child's tree did not finish: processes it
+// started may still run, which the start's setup failure would deny, so the start answers the tree's failure (treeNotEnded).
+let failureClassTreeNotEnded = 4 as Count
 
 // The steps: the program, the standard streams (which a file kind opens) and the working directory.
 let failureStepProgram = 0 as Count
@@ -188,10 +195,18 @@ function setupFailure() returns Count
 	return failureWord(failureClassSetup, step: failureStepProgram, code: codeGeneralFailure)
 end 'setupFailure'
 
+function treeNotEndedFailure() returns Count
+	return failureWord(failureClassTreeNotEnded, step: failureStepProgram, code: codeGeneralFailure)
+end 'treeNotEndedFailure'
+
 // reportRunFailure ends an entry that runs a child, osRun and its kin, with the failure that its start gave: the case of
-// SubprocessError that the system's error is for a call of the system that failed in the program's step, and a spawn that failed
-// anywhere else.
+// SubprocessError that the system's error is for a call of the system that failed in the program's step, treeNotEnded for a start
+// whose end of its child's tree did not finish, and a spawn that failed anywhere else.
 function reportRunFailure(errorAddress Count, failure Count)
+	if failureClassOf(failure) == failureClassTreeNotEnded 'tree'
+		failWith(errorAddress, errorCase: treeNotEnded)
+		return
+	end 'tree'
 	if failureClassOf(failure) == failureClassSystem and failureStepOf(failure) == failureStepProgram 'program'
 		endWithError(errorAddress, osError: failureCodeOf(failure), table: spawnFailures())
 		return
@@ -658,7 +673,8 @@ end 'storeText'
 // discarded, inherited or files, it leads a tree of its own (a session on POSIX; on Windows a job of its own, named for its id:
 // leadOwnTree), which no walk of a tree by parent reaches, and no handle names it; on Windows it stays in the outer job of each run
 // whose tree this process is of (jobsNested), whose end ends it. The answer is its process id, or -2 (detachRefused) where the job that this process runs in does not allow the breakaway, with the
-// code of the system's refusal recorded. A child of a POSIX system that has ended is waited for when the event queue takes its exit (eventProcessOrphan).
+// code of the system's refusal recorded. An attached start that failed after its child ran answers -3 (startTreeNotEnded) where its end
+// of the child's tree did not finish. A child of a POSIX system that has ended is waited for when the event queue takes its exit (eventProcessOrphan).
 function subprocessSpawn(argv Count, argc Count, cwd String, env Count, envInherit Count, stdinKind Count, stdinData String, stdoutKind Count, stdoutData String, stdoutLimit Count, stderrKind Count, stderrData String, stderrLimit Count, flags Count, stdinLength Count) returns Count
 	let refused = spawnRefusal(argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: stdinKind, stdinData: stdinData, stdoutKind: stdoutKind, stdoutData: stdoutData, stderrKind: stderrKind, stderrData: stderrData, flags: flags, stdinLength: stdinLength)
 	return spawnServed(refused, argv: argv, argc: argc, cwd: cwd, env: env, envInherit: envInherit, stdinKind: stdinKind, stdinData: stdinData, stdinLength: stdinLength, stdoutKind: stdoutKind, stdoutData: stdoutData, stdoutLimit: stdoutLimit, stderrKind: stderrKind, stderrData: stderrData, stderrLimit: stderrLimit, flags: flags, mode: childAttached)
@@ -704,6 +720,7 @@ function spawnAnswer(request Count, held Count, mode Count) returns Count
 		free(run)
 		setLastError(lastErrorOf(failure))
 		if failureClassOf(failure) == failureClassBreakaway then return detachRefused
+		if failureClassOf(failure) == failureClassTreeNotEnded then return startTreeNotEnded
 		return noHandle
 	end 'failed'
 	if detached 'detached'

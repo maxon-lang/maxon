@@ -1,0 +1,91 @@
+// A program that ends while the zombie of a released shell holds the shell's group leaves no box live. The holder, this program run
+// again, starts a shell that starts a sleeper in its own group, says its id and ends; once the shell has ended the holder releases it,
+// so that its reap is the event queue's, which on macOS leaves the shell a zombie while the sleeper runs in its group, and the holder
+// returns from main with the zombie held. The end of the program settles what it holds, and its count of live boxes is 0, which this
+// program reads from the holder's exit code; the sleeper runs on, and this program ends it by its own kill.
+// native-only
+// unsupported-targets: x64-windows
+//> the holder said its sleeper: true
+//> the holder exited with: 0
+
+let script = "sleep 61 >/dev/null 2>&1 & echo $!"
+
+let holderMode = "holder"
+
+// How long the holder looks for the shell to have ended, and how long it pauses between two looks.
+let lookBoundMs = 10000 as Milliseconds
+
+let lookPauseMs = 10 as Milliseconds
+
+// The wait that the sleeper is given once this program has killed it.
+let endsWithinMs = 5000 as Count
+
+// jobOf reads the id of the job that the shell says.
+function jobOf(mutates shell StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try shell.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the shell's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the shell did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the shell said an id that is none")
+end 'jobOf'
+
+// shellEnded looks, as long as lookBoundMs, for the shell to have ended, which reaps nothing.
+function shellEnded(shell StreamingSubprocess) returns bool
+	var waited = 0 as Milliseconds
+	while waited < lookBoundMs 'looks'
+		let ended = try shell.hasEnded() otherwise return false
+		if ended then return true
+		sleep(lookPauseMs)
+		waited = waited + lookPauseMs
+	end 'looks'
+	return false
+end 'shellEnded'
+
+// holder releases the shell once it has ended, says the sleeper's id and returns while the sleeper runs.
+function holder() returns ExitCode
+	var arguments = StringArray.create(0)
+	arguments.push("-c")
+	arguments.push(script.clone())
+	let path = try FilePath.from("/bin/sh") otherwise return 3
+	var shell = try StreamingSubprocess.spawn(MxExecutable.path(path), arguments: arguments) otherwise return 4
+	let job = try jobOf(shell) otherwise (e) 'unsaid'
+		shell.release()
+		return 5
+	end 'unsaid'
+	let ended = shellEnded(shell)
+	shell.release()
+	print("{job}\n")
+	return 0 if ended else 6
+end 'holder'
+
+// endedByKill ends the process of an id by its own kill, and says whether it was running.
+function endedByKill(id Pid) returns bool
+	let handle = try Process.open(id) otherwise return false
+	let ended = try handle.hasEnded() otherwise true
+	if not ended 'running'
+		try handle.kill() otherwise panic("the sleeper refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the sleeper was not waited for")
+	end 'running'
+	handle.close()
+	return not ended
+end 'endedByKill'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return holder()
+	let own = try Process.executablePath() otherwise return 1
+	var arguments = StringArray.create(0)
+	arguments.push(holderMode)
+	let ran = try MxSubprocess.run(MxExecutable.path(own.clone()), arguments: arguments) otherwise (e) 'unrun'
+		print("the holder did not run: {e.displayReason()}\n")
+		return 1
+	end 'unrun'
+	let said = try int.fromString(ran.stdout.trim()) otherwise 0
+	let job = try said as Pid otherwise return 1
+	print("the holder said its sleeper: {said != 0 and endedByKill(job)}\n")
+	print("the holder exited with: {ran.status.code()}\n")
+	if not ran.status.isSuccess() then print("the holder said on its standard error: {ran.stderr.trim()}\n")
+	return 0
+end 'main'

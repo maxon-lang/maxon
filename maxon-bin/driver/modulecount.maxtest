@@ -21,11 +21,10 @@ type AllocationLadder
 	// of is the ladder of compiles with no build cache, to an executable where output says so. A compile of the smallest project
 	// runs first and is not counted: what the process does once, whatever it compiles, is not the compile's.
 	static function of(output bool) returns AllocationLadder
-		let work = emptyTemporaryDirectory("minimaxon-modulecount", of: "output" if output else "check")
-		let dir = work.toString()
-		_ = compileAllocations(dir, count: fewestModules, output: output)
-		let ladder = AllocationLadder{fewest: compileAllocations(dir, count: fewestModules, output: output), twice: compileAllocations(dir, count: 2 * fewestModules, output: output), most: compileAllocations(dir, count: 4 * fewestModules, output: output)}
-		removeMadeTree(work)
+		var work = TestDirectory.make("minimaxon-modulecount", of: "output" if output else "check")
+		_ = compileAllocations(work, count: fewestModules, output: output)
+		let ladder = AllocationLadder{fewest: compileAllocations(work, count: fewestModules, output: output), twice: compileAllocations(work, count: 2 * fewestModules, output: output), most: compileAllocations(work, count: 4 * fewestModules, output: output)}
+		work.ended()
 		return ladder
 	end 'of'
 
@@ -42,13 +41,13 @@ test 'the check of a project allocates linearly in its count of modules'
 end 'the check of a project allocates linearly in its count of modules'
 
 // compileAllocations is how many allocations the compile of a project of count one-function modules, written in work, made.
-function compileAllocations(work String, count Count, output bool) returns FullRangeFloat
-	let dir = FilePath.joinedSpelling(work, name: "modules{count}")
+function compileAllocations(work TestDirectory, count Count, output bool) returns FullRangeFloat
+	let dir = FilePath.joinedSpelling(work.path, name: "modules{count}")
 	writeModules(dir, count: count)
-	let exe = FilePath.joinedSpelling(work, name: "out{count}") if output else ""
+	let exe = FilePath.joinedSpelling(work.path, name: "out{count}") if output else ""
 	var errs = diag.ErrorList.create(0)
 	let before = HeapStats.allocationsMade()
-	compileProject(dir, output: exe, options: Options.new(checkoutHome()), errs: errs)
+	compileProject(dir, output: exe, options: work.process.options(checkoutHome()), errs: errs)
 	let made = try HeapStats.allocationsMade() - before otherwise panic("the heap's count of allocations fell")
 	if errs.count() > 0 then panic("the project of {count} modules does not compile: {formattedErrors(errs)}")
 	return made as FullRangeFloat

@@ -81,10 +81,12 @@ type LspGenerator implements lsp.Generator
 	// generate tests stop before each message, and is stopped where stop was asked for while the gate held the compile.
 	function generate(path String, text String, serial Count, stop projectfile.StopRequest.handle) returns lsp.IrAnswer
 		let hold = Option.some(BuildHold.make(gates.clone(), stop: stop.clone()))
+		let output = ast.temporaryName("maxon-lsp-ir-{Process.id()}-{serial}{executableExtension(hostTarget())}")
+		scratch.registered(options.scratches, path: output)
 		let work = spawn BuildWork.create()
 		var answer = lsp.IrAnswer.stopped
 		while not stopAsked(hold) 'held'
-			match consumes await (try work.handle.generateIr(path.clone(), text: text.clone(), serial: serial, options: options.clone(), hold: hold.clone()) otherwise panic("LspGenerator.generate: the build's service ended before its generate")) 'step'
+			match consumes await (try work.handle.generateIr(path.clone(), text: text.clone(), output: output.clone(), options: options.clone(), hold: hold.clone()) otherwise panic("LspGenerator.generate: the build's service ended before its generate")) 'step'
 				held then continue 'held'
 				answered(given) then answer = given
 			end 'step'
@@ -92,6 +94,8 @@ type LspGenerator implements lsp.Generator
 		end 'held'
 		work.handle.shutdown()
 		work.wait()
+		_ = project.deleteFile(output)
+		scratch.withdrawn(options.scratches, path: output)
 		return answer
 	end 'generate'
 end 'LspGenerator'

@@ -53,7 +53,7 @@ test 'a row the table cannot read is refused at its line'
 end 'a row the table cannot read is refused at its line'
 
 // cellRefusals are cells of the small table, each written over by another that its column does not hold, and the refusal.
-let cellRefusals = [["\t2\twords\t", "\t0x\twords\t", ":2: \"0x\" is no number"], ["\tir backend ast\t", "\tir front\t", ":2: \"front\" is none of its column's words: write runtime, ir, backend, ast or debugger"], ["\t2\twords\t", "\t2\tword\t", ":2: \"word\" is none of its column's words: write plain or words"], ["\t63\t", "\tsixty\t", ":3: \"sixty\" is no number"], ["entryOverlappedOffset\t1\t", "entryOverlappedOffset\t-1\t", ":7: \"-1\" is past the integers of its column: write one from 0 to 18446744073709551615"], ["import\topen\t2", "import\topen\ttwo", ":10: \"two\" is no number"]]
+let cellRefusals = [["\t2\twords\t", "\t0x\twords\t", ":2: \"0x\" is no number"], ["\tir backend ast\t", "\tir front\t", ":2: \"front\" is none of its column's words: write runtime, ir, backend, ast, debugger or toolchild"], ["\t2\twords\t", "\t2\tword\t", ":2: \"word\" is none of its column's words: write plain or words"], ["\t63\t", "\tsixty\t", ":3: \"sixty\" is no number"], ["entryOverlappedOffset\t1\t", "entryOverlappedOffset\t-1\t", ":7: \"-1\" is past the integers of its column: write one from 0 to 18446744073709551615"], ["import\topen\t2", "import\topen\ttwo", ":10: \"two\" is no number"]]
 
 test 'a cell that its column does not hold is refused at its line'
 	for c in cellRefusals 'cells'
@@ -84,20 +84,34 @@ end 'the event entry is whole lines and its fields do not overlap'
 // debuggerRows are rows a debugger reads: an offset the runtime has too, and a value only the debugger's file has.
 let debuggerRows = "const\tgreenIdOffset\t3\twords\truntime debugger\t-\twhere it holds its id.\nconst\tgreenHeld\t1\tplain\tdebugger\t-\tthe hold.\n"
 
+// destinationOutputs is what the small table generates with rows added that go to a destination of their own and to the runtime,
+// which the generator accepts: the destination's file holds none of the small table's rows, and the runtime's holds runtimeLine.
+function destinationOutputs(rows String, destination String, runtimeLine String) returns output.Outputs
+	let table = "{smallTable()}{rows}"
+	let outs = try generate(table) otherwise panic("the rows of {destination} are refused: {tableProblem(table)}")
+	if fixture.outputCode(outs, path: destination).contains("wordBytes") then panic("a row that {destination} does not read is in its file")
+	if not fixture.outputCode(outs, path: runtimeOutput).contains(runtimeLine) then panic("a row of the runtime's and {destination}'s is not in the runtime's file")
+	return outs
+end 'destinationOutputs'
+
 test 'a row a debugger reads is a figure of every sidecar under its name, in bytes'
-	let table = "{smallTable()}{debuggerRows}"
-	let outs = try generate(table) otherwise panic("the debugger's rows are refused: {tableProblem(table)}")
+	let outs = destinationOutputs(debuggerRows, destination: contractOutput, runtimeLine: "let greenIdOffset = 24 as Count\n")
 	let contract = fixture.outputCode(outs, path: contractOutput)
 	Expect.contains(contract, needle: "\n// GreenIdOffsetFigureName names the figure of greenIdOffset, which is where it holds its id.\nexport let GreenIdOffsetFigureName = \"greenIdOffset\"\n", message: "the name of a figure")
 	Expect.contains(contract, needle: "\tfigures.push(MxdbgContractFigure.make(GreenIdOffsetFigureName.clone(), figure: 24))\n\tfigures.push(MxdbgContractFigure.make(GreenHeldFigureName.clone(), figure: 1))\n\treturn figures\n", message: "each figure in bytes, in the table's order")
-	if contract.contains("wordBytes") then panic("a row the debugger does not read is in its file")
-	Expect.contains(fixture.outputCode(outs, path: runtimeOutput), needle: "let greenIdOffset = 24 as Count\n", message: "a row of the runtime's and the debugger's")
 	if fixture.outputCode(outs, path: runtimeOutput).contains("greenHeld") then panic("a row of the debugger's alone is in the runtime's file")
 end 'a row a debugger reads is a figure of every sidecar under its name, in bytes'
+
+test 'a row of the tool child is a plain unexported let of its layout'
+	let outs = destinationOutputs("const\tboundMs\t5000\tplain\truntime toolchild\t-\tthe bound.\n", destination: toolchildOutput, runtimeLine: "let boundMs = 5000 as Count\n")
+	Expect.contains(fixture.outputCode(outs, path: toolchildOutput), needle: "\n// boundMs is the bound.\nlet boundMs = 5000\n", message: "a row of the tool child's")
+end 'a row of the tool child is a plain unexported let of its layout'
 
 test 'a row a debugger reads has one figure on every target'
 	Expect.equal(tableProblem("{smallTable()}const\tsplit\t1\tplain\tdebugger\t2\tsplit.\n"), expected: "maxon-bin/backend/abi.tsv: split goes to the debugger, whose figure has one value on every target, and the arm64 kernel's differs")
 	Expect.equal(tableProblem("{smallTable()}arm64\tonly\t1\tplain\tdebugger\tonly.\n"), expected: "maxon-bin/backend/abi.tsv: only goes to the debugger, whose figure has one value on every target, and the arm64 kernel's differs")
+	Expect.equal(tableProblem("{smallTable()}const\tsplit\t1\tplain\ttoolchild\t2\tsplit.\n"), expected: "maxon-bin/backend/abi.tsv: split goes to the tool child's layout, which has one value on every target, and the arm64 kernel's differs")
+	Expect.equal(tableProblem("{smallTable()}arm64\tonly\t1\tplain\ttoolchild\tonly.\n"), expected: "maxon-bin/backend/abi.tsv: only goes to the tool child's layout, which has one value on every target, and the arm64 kernel's differs")
 	Expect.equal(tableProblem("{smallTable()}const\tbig\t0x10000000\twords\tdebugger\t-\tbig.\n"), expected: "maxon-bin/backend/abi.tsv: big goes to the debugger, and its 2147483648 bytes are past a figure of the sidecar, at most 2147483647")
 end 'a row a debugger reads has one figure on every target'
 

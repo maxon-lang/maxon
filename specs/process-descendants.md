@@ -23,15 +23,12 @@ running when the call finds it is a descendant to end. A program that calls
 processes it started before that call.
 
 Windows keeps every descendant in a job object and Linux makes the process the subreaper of its orphans, so
-neither can lose one. macOS has neither: a process that ended leaves its children to `launchd`. The tracking
-there records the kernel's unique id of every process this one starts afterwards and marks this process's
-environment with `MAXON_TRACK_DESCENDANTS=D<pid>`, which every process started afterwards inherits. The call
-finds the live descendants as the union of three sets: the process tree below this process; every process
-whose original parent is a recorded child, because the kernel keeps a process's original parent across its
-reparenting to `launchd`, for Apple's own programs too; and every process whose environment carries the
-mark, which covers a descendant of any depth that is not an Apple program, because the kernel hides the
-environment of those. The one descendant it can miss is an Apple program whose parent ended without ever
-being recorded: two generations of ended processes between this process and it.
+neither can lose one. macOS has neither: a process that ended leaves its children to `launchd`. There the call
+finds the live members of the process groups this process holds: every child it starts leads a group of its
+own, which the process holds while the group has a member, so what the child starts in its group is found
+whatever became of its parent, and so is a process this one started itself. A process that leaves its group
+(one started detached, or a Maxon program's own child, which leads a group of its own) is found while this
+process is its parent, and not once its parent has ended.
 
 ## Tests
 
@@ -272,7 +269,8 @@ armed=0 ended=true found=0
 The program runs itself as a child. The child detaches a long sleeper, names its id on stdout and exits, so
 the sleeper outlives the only process that was its parent. Under Linux the sleeper is reparented to the
 nearest subreaper, which is the process that asked to track its descendants; under Windows it stays in the
-job the tracking created. Either way it is found, named and ended.
+job the tracking created. Either way it is found, named and ended. On macOS a detached process leads a session
+of its own and its parent has ended, so the call does not find it, and the program ends it by its own kill.
 ```maxon
 let EndsWithinMs = 30000
 
@@ -316,6 +314,7 @@ function main() returns ExitCode
 			named = entry.name.toLower().startsWith("ping") or entry.name.equals("sleep")
 		end 'ours'
 	end 'eachEntry'
+	if not listed then endLeft(try pid as Pid otherwise panic("out of range"))
 	var waitedMs = 0 as DurationMs
 	while Process.isAlive(try pid as Pid otherwise panic("out of range")) and waitedMs < EndsWithinMs 'untilEnded'
 		sleep(PollMs)
@@ -324,6 +323,15 @@ function main() returns ExitCode
 	print("armed={armed.count()} alive={alive} listed={listed} named={named} onlyOne={found.count() == 1} ended={not Process.isAlive(try pid as Pid otherwise panic("out of range"))}\n")
 	return 0
 end 'main'
+
+// endLeft ends a sleeper that the end of the descendants left, as macOS's leaves a process whose parent has ended, and waits for
+// it, so that nothing outlives the case.
+function endLeft(pid Pid)
+	let handle = try Process.open(pid) otherwise return
+	try handle.kill() otherwise panic("the sleeper that was left refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the sleeper that was left was not waited for")
+	handle.close()
+end 'endLeft'
 ```
 ```exitcode
 0
@@ -331,13 +339,18 @@ end 'main'
 ```stdout
 armed=0 alive=true listed=true named=true onlyOne=true ended=true
 ```
+```Stdout:arm64-macos
+armed=0 alive=true listed=false named=false onlyOne=false ended=true
+```
 
 <!-- test: process-descendants.a-first-call-lists-everything-the-program-started-before-it -->
 <!-- process: own -->
 The program runs itself as a probe whose environment carries no armed token, the shape of a program run outside
 the harness. The probe starts a detached sleeper, then runs itself as an orphaner that detaches a second sleeper
 and exits. Only then does the probe call `Process.endDescendants()` for the first time: it lists the first
-sleeper, which was started before the call, and the second, whose parent had ended before the call.
+sleeper, which was started before the call, and the second, whose parent had ended before the call. On macOS the
+second leads a session of its own and its parent has ended, so the call does not find it, and the probe ends it by
+its own kill.
 ```maxon
 let EndsWithinMs = 30000
 
@@ -389,6 +402,8 @@ function runAsProbe() returns ExitCode
 			listedOrphan = true
 		end 'theOrphan'
 	end 'eachEntry'
+	if not listedDirect then endLeft(direct)
+	if not listedOrphan then endLeft(try orphan as Pid otherwise panic("out of range"))
 	var waitedMs = 0 as DurationMs
 	while (Process.isAlive(direct) or Process.isAlive(try orphan as Pid otherwise panic("out of range"))) and waitedMs < EndsWithinMs 'untilEnded'
 		sleep(PollMs)
@@ -398,6 +413,15 @@ function runAsProbe() returns ExitCode
 	print("found={found.count()} direct={listedDirect} orphan={listedOrphan} ended={ended}\n")
 	return 0
 end 'runAsProbe'
+
+// endLeft ends a sleeper that the end of the descendants left, as macOS's leaves a process whose parent has ended, and waits for
+// it, so that nothing outlives the case.
+function endLeft(pid Pid)
+	let handle = try Process.open(pid) otherwise return
+	try handle.kill() otherwise panic("the sleeper that was left refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the sleeper that was left was not waited for")
+	handle.close()
+end 'endLeft'
 
 function main() returns ExitCode
 	let args = CommandLine.args()
@@ -421,6 +445,9 @@ end 'main'
 ```
 ```stdout
 exit=0 found=2 direct=true orphan=true ended=true
+```
+```Stdout:arm64-macos
+exit=0 found=1 direct=true orphan=false ended=true
 ```
 
 <!-- test: process-descendants.an-armed-case-that-leaves-a-sleeper-reports-it-in-a-framed-line -->
@@ -594,7 +621,9 @@ exit=0 childSaid=sawD=true ended=true framed=false
 <!-- process: own -->
 The armed child runs the program a second time, as a grandchild that inherits the token. The grandchild leaves a
 sleeper and returns; its first byte reads `D`, so it does not arm and reports nothing. Only the child's exit
-gate finds the sleeper, so exactly one framed line reaches the parent.
+gate finds the sleeper, so exactly one framed line reaches the parent. On macOS the sleeper leads a session of its
+own and its parent has ended, so the child's exit gate does not find it either, and the parent ends it by its own
+kill.
 ```maxon
 let EndsWithinMs = 30000
 
@@ -681,6 +710,7 @@ function main() returns ExitCode
 			listed = true
 		end 'ours'
 	end 'eachFrame'
+	if not listed and sleeper != 0 then endLeft(sleeper)
 	var waitedMs = 0 as DurationMs
 	while Process.isAlive(sleeper) and waitedMs < EndsWithinMs 'untilEnded'
 		sleep(PollMs)
@@ -690,12 +720,24 @@ function main() returns ExitCode
 	print("exit={child.status.code()} framed={framed.count()} listed={listed} grandchildInert={grandchildInert} ended={not Process.isAlive(sleeper)}\n")
 	return 0
 end 'main'
+
+// endLeft ends a sleeper that the end of the descendants left, as macOS's leaves a process whose parent has ended, and waits for
+// it, so that nothing outlives the case.
+function endLeft(pid Pid)
+	let handle = try Process.open(pid) otherwise return
+	try handle.kill() otherwise panic("the sleeper that was left refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(EndsWithinMs)) otherwise panic("the sleeper that was left was not waited for")
+	handle.close()
+end 'endLeft'
 ```
 ```exitcode
 0
 ```
 ```stdout
 exit=0 framed=1 listed=true grandchildInert=true ended=true
+```
+```Stdout:arm64-macos
+exit=0 framed=0 listed=false grandchildInert=true ended=true
 ```
 
 <!-- test: process-descendants.a-shell-that-is-forking-when-the-audit-finds-it-leaves-nothing-behind -->

@@ -146,11 +146,13 @@ function compileBaseOf(options Options) returns table.Digest
 end 'compileBaseOf'
 
 test 'two compiles that differ only in whether they keep spans have two keys for every module'
-	var plain = Options.new(ast.Home.none())
+	var process = TestProcess.start()
+	var plain = process.options(ast.Home.none())
 	plain.debugInfo = false
 	var recording = plain.clone()
 	recording.debugInfo = true
 	if compileBaseOf(plain).equals(compileBaseOf(recording)) then panic("a compile that keeps spans keys its modules as one that keeps none")
+	process.ended()
 end 'two compiles that differ only in whether they keep spans have two keys for every module'
 
 // libraryTierSource is a program that reads standard input through a built-in of the library tiers, which a module compiled in
@@ -160,17 +162,16 @@ let libraryTierSource = "function main() returns ExitCode\n\tlet arrived = ByteA
 let libraryTierRefusal = "E3185"
 
 test 'two spec cases of one source in two tiers do not share an entry of the build cache of their run'
-	let dir = emptyTemporaryDirectory("cache-tiers", of: "spec").toString()
-	let cacheDir = FilePath.joinedSpelling(dir, name: "cache")
-	try project.makeDirectories(cacheDir) otherwise panic("cache: cannot create {cacheDir}")
-	let shared = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), home: project.findHome())
+	var made = TestDirectory.make("cache-tiers", of: "spec")
+	let cacheDir = made.madeBelow("cache")
+	let shared = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), given: made.process.options(project.findHome()))
 	var staged = SpecTest.make("tiers")
 	staged.directives.push("{tierDirective}: {libraryTier}")
 	var errs = diag.ErrorList.create(0)
-	_ = compileSpecSource(shared, exe: FilePath.joinedSpelling(dir, name: "staged{executableExtension(hostTarget())}"), test: staged, source: libraryTierSource, sections: SourceSections.create(0), verifies: false, preemptsFast: false, keepsLowered: false, errs: errs)
+	_ = compileSpecSource(shared, exe: FilePath.joinedSpelling(made.path, name: "staged{executableExtension(hostTarget())}"), test: staged, source: libraryTierSource, sections: SourceSections.create(0), verifies: false, preemptsFast: false, keepsLowered: false, errs: errs)
 	if errs.count() > 0 then panic("the case staged in the library tier is refused: {joinErrors(errs)}")
-	_ = compileSpecSource(shared, exe: FilePath.joinedSpelling(dir, name: "program{executableExtension(hostTarget())}"), test: SpecTest.make("tiers"), source: libraryTierSource, sections: SourceSections.create(0), verifies: false, preemptsFast: false, keepsLowered: false, errs: errs)
-	removeMadeTree(FilePath.init(dir))
+	_ = compileSpecSource(shared, exe: FilePath.joinedSpelling(made.path, name: "program{executableExtension(hostTarget())}"), test: SpecTest.make("tiers"), source: libraryTierSource, sections: SourceSections.create(0), verifies: false, preemptsFast: false, keepsLowered: false, errs: errs)
+	made.ended()
 	if errs.count() != 1 or errs.get(0).code != libraryTierRefusal 'refused'
 		panic("the case of the program's tier, compiled after the same source in the library tier, reports {joinErrors(errs)}, not {libraryTierRefusal} alone")
 	end 'refused'

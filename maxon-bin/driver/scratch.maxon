@@ -7,20 +7,22 @@ type Scratch
 	var directory as String
 	var suffix as String
 	var made as Count
+	var scratches as scratch.Registry.handle
 
 	// make is the scratch of a run of a kind of tests whose executables' names end with suffix, their target's: an empty
-	// directory of its own, made after the directories that runs of the kind which have ended left are removed.
-	static function make(kind String, suffix String) returns Scratch
+	// directory of its own, which scratches holds, made after the directories that runs of the kind which have ended left are
+	// removed.
+	static function make(scratches scratch.Registry.handle, kind String, suffix String) returns Scratch
 		let prefix = "minimaxon-{kind}-"
 		let own = try FilePath.from(ast.temporaryPath(scratch.ownName(prefix))) otherwise panic("test: the scratch directory of {kind} is no path")
 		removeEndedScratchIn(try FilePath.from(project.parentDir(own.toString())) otherwise panic("test: the directory of temporary files is no path"), prefix: prefix, command: kind)
 		var directory as String
-		let problem = scratch.fresh(own, made: directory)
+		let problem = scratch.freshRegistered(scratches, directory: own, made: directory)
 		if problem.isSome() 'unmade'
 			ast.unwritableOutput(own.toString(), reason: problem.unwrap())
 			panic("unwritableOutput ends the compiler")
 		end 'unmade'
-		return Scratch{kind: kind.clone(), directory: directory, suffix: suffix.clone(), made: 0}
+		return Scratch{kind: kind.clone(), directory: directory, suffix: suffix.clone(), made: 0, scratches: scratches.clone()}
 	end 'make'
 
 	// nextExecutable is the path of an executable that no other test of this run, and no other run, builds to.
@@ -38,7 +40,7 @@ type Scratch
 	// finish removes the run's directory, naming each entry that stays on standard error, and is how many stayed: what a run
 	// leaves in its own directory fails it.
 	function finish() returns Count
-		return removeNamingStuck(FilePath.init(directory), command: kind, where: "in the run's temporary directory").count()
+		return removeNamingStuck(scratches, directory: FilePath.init(directory), command: kind, where: "in the run's temporary directory").count()
 	end 'finish'
 end 'Scratch'
 
@@ -54,10 +56,11 @@ let leftoverEntryPrefix = "left "
 // the same on every system, maxon's PortablePathSeparator.
 let leftoverPathSeparator = "/"
 
-// removeNamingStuck removes the directory and what it holds (project.removeAfterRun), says on standard error under command's
-// name which entries stayed and where they were, and is those entries.
-function removeNamingStuck(directory FilePath, command String, where String) returns FilePathArray
+// removeNamingStuck removes the directory and what it holds (project.removeAfterRun), which scratches holds and then lets go of,
+// says on standard error under command's name which entries stayed and where they were, and is those entries.
+function removeNamingStuck(scratches scratch.Registry.handle, directory FilePath, command String, where String) returns FilePathArray
 	let stuck = project.removeAfterRun(directory)
+	scratch.withdrawn(scratches, path: directory.toString())
 	for entry in stuck 'stuck'
 		printError(stuckNotice(entry, command: command, where: where))
 	end 'stuck'
@@ -73,17 +76,17 @@ let madeDirectoryWhere = "in a directory a test made"
 
 // removeMadeTree removes a directory that a test or a case made for itself, naming on standard error what stays, so that no
 // caller drops what the removal could not remove. What it names is a leak that a run's own sweep removes again, and fails nothing.
-function removeMadeTree(directory FilePath)
-	_ = removeNamingStuck(directory, command: commandline.testCommandName, where: madeDirectoryWhere)
+function removeMadeTree(scratches scratch.Registry.handle, directory FilePath)
+	_ = removeNamingStuck(scratches, directory: directory, command: commandline.testCommandName, where: madeDirectoryWhere)
 end 'removeMadeTree'
 
-// discardScratchDirectory adds what is left in the directory to left, a line each, and removes it, saying what it could not,
-// which it answers.
-function discardScratchDirectory(directory FilePath, label String, command String, mutates left ast.StringList) returns FilePathArray
+// discardScratchDirectory adds what is left in the directory, which scratches holds, to left, a line each, and removes it,
+// saying what it could not, which it answers.
+function discardScratchDirectory(scratches scratch.Registry.handle, directory FilePath, label String, command String, mutates left ast.StringList) returns FilePathArray
 	for leftover in leftoversIn(directory, label: label) 'leftovers'
 		left.push(leftover.clone())
 	end 'leftovers'
-	return removeNamingStuck(directory, command: command, where: "in a test's scratch directory")
+	return removeNamingStuck(scratches, directory: directory, command: command, where: "in a test's scratch directory")
 end 'discardScratchDirectory'
 
 // leftoversIn are the entries of the directory, sorted by name, each `left <label>/<name>`, maxon's; a directory that is not

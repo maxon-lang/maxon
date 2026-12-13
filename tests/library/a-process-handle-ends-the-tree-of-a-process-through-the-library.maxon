@@ -1,6 +1,7 @@
 // `ProcessHandle.killTree()` ends the process that a handle names and the tree below it, whoever started it, and says `ended`. A
-// child of this program (this program run again) starts a grandchild of its own, which stays in the child's tree on every host, and
-// says its id; the child's handle, opened by its id, ends both, and the grandchild's own handle finds it ended. The same end by
+// child of this program starts a grandchild of its own, which stays in the child's tree on every host, and says its id: on Windows
+// the child is this program run again, and on Linux and macOS a shell that starts this program in the background, which keeps the
+// shell's group (the child of a spawn leads a group of its own there, and macOS's tree is the groups an end holds); the child's handle, opened by its id, ends both, and the grandchild's own handle finds it ended. The same end by
 // `StreamingSubprocess.endTree()`, which ends the tree of a child through the runtime's other row, answers `ended` as well, over the
 // one `TreeEnd`. Then a child that starts a grandchild outside its tree and ends, so that the grandchild is an orphan whose root has
 // ended: where the host keeps the root's id for the handle (Windows, whose handle pins it and whose creation times link the orphan)
@@ -83,6 +84,25 @@ function spawnSelf(mode String) returns StreamingSubprocess throws MxSubprocessE
 	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
 	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: selfArguments(mode))
 end 'spawnSelf'
+
+// The child's script on Linux and macOS: it starts the grandchild (this program, $1, idle) in the background, says its id and goes on.
+let treeScript = "\"$1\" child idle >/dev/null 2>&1 & printf '%s\\n' \"$!\"; sleep 60"
+
+// spawnTree starts a child that has a grandchild in its tree: on Windows this program in its tree mode, elsewhere the shell of
+// treeScript.
+function spawnTree() returns StreamingSubprocess throws MxSubprocessError
+	#if os(Windows)
+		return try spawnSelf("tree")
+	#else
+		let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+		var arguments = StringArray.create(0)
+		arguments.push("-c")
+		arguments.push(treeScript.clone())
+		arguments.push("sh")
+		arguments.push(own.path.clone())
+		return try StreamingSubprocess.spawn(MxExecutable.name("sh"), arguments: arguments)
+	#endif
+end 'spawnTree'
 
 // idle is the grandchild: it runs until it is ended.
 function idle() returns ExitCode
@@ -211,7 +231,7 @@ end 'endsSoon'
 
 // theKillTree ends the tree of a child through a handle opened by its id.
 function theKillTree() returns bool
-	var streaming = try spawnSelf("tree") otherwise return false
+	var streaming = try spawnTree() otherwise return false
 	let root = try streaming.processId() otherwise return false
 	let id = try grandchildOf(streaming) otherwise return false
 	let grandchild = try Process.open(id) otherwise return false
@@ -233,7 +253,7 @@ end 'theKillTree'
 
 // theEndTree ends the tree of a child through the child's own endTree.
 function theEndTree() returns bool
-	var streaming = try spawnSelf("tree") otherwise return false
+	var streaming = try spawnTree() otherwise return false
 	let id = try grandchildOf(streaming) otherwise return false
 	let grandchild = try Process.open(id) otherwise return false
 	print("the end of a child's tree by the child's own endTree: {treeText(streaming.endTree())}\n")

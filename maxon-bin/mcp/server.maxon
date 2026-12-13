@@ -1,10 +1,5 @@
 let TickMs = 100 as DurationMs
 
-let ExitWaitMs = 5000 as WaitDeadlineMs
-
-// ClosingGraceMs is how long a debugger whose input was closed may take to end its program before its tree is ended.
-let ClosingGraceMs = 5000 as DurationMs
-
 let CleanExitCode = 0 as ExitCode
 
 let SessionFraming = jsonrpc.Framing.line
@@ -122,7 +117,9 @@ type RunningCall
 	var role as CallRole
 	var tool as String
 	var compiler as FilePath
-	var process as StreamingSubprocess
+	var child as toolchild.ToolChild
+	// settled is how the child's end went, once the server ended it (settle) or its output ended.
+	var settled as Option with toolchild.ChildEnd
 	var stdout as String
 	var stderr as String
 	var outputsEnded as OutputsEnded
@@ -130,9 +127,9 @@ type RunningCall
 	var callDir as Option with FilePath
 	var debug as DebugState
 
-	static function make(key CallKey, consumes request CallRequest, consumes role CallRole, consumes tool String, consumes compiler FilePath, consumes process StreamingSubprocess, consumes callDir Option with FilePath) returns RunningCall
+	static function make(key CallKey, consumes request CallRequest, consumes role CallRole, consumes tool String, consumes compiler FilePath, consumes child toolchild.ToolChild, consumes callDir Option with FilePath) returns RunningCall
 		let client = request.owner.client
-		return Self{key: key, client: client, request: Option.some(request), role: role, tool: tool, compiler: compiler, process: process, stdout: "", stderr: "", outputsEnded: 0, fate: CallFate.running, callDir: callDir, debug: DebugState.fresh()}
+		return Self{key: key, client: client, request: Option.some(request), role: role, tool: tool, compiler: compiler, child: child, settled: Option.none, stdout: "", stderr: "", outputsEnded: 0, fate: CallFate.running, callDir: callDir, debug: DebugState.fresh()}
 	end 'make'
 
 	// took keeps what one of the child's output streams held until it ended, and is whether both have ended.
@@ -145,28 +142,44 @@ type RunningCall
 		return self.outputsEnded == BothOutputs
 	end 'took'
 
-	function endTree(mutates self)
-		let ending = self.process.endTree()
-		match ending 'ending'
-			ended then return
-			survived or
-			unconfirmed then reportProblem("the process tree of a {self.tool} call could not be ended: {ending.displayReason()}")
-		end 'ending'
-	end 'endTree'
-
-	// stop ends the tree of a running call, and is whether it was running.
-	function stop(mutates self, becomes CallFate) returns bool
+	// order orders the child of a running call to end (toolchild.ToolChild.closeInput), and is whether it was running; settle
+	// then waits for its end.
+	function order(mutates self, becomes CallFate) returns bool
 		if self.fate != CallFate.running then return false
 		self.fate = becomes
-		self.endTree()
+		self.child.closeInput()
+		return true
+	end 'order'
+
+	// settle waits, until deadline, for the end of a child whose input is closed, and ends what is left of its tree, saying so
+	// where it could not be ended.
+	function settle(mutates self, deadline InstantMs)
+		let ending = self.child.settle(deadline)
+		match ending 'ending'
+			notEnded(reason) then reportProblem("the process tree of a {self.tool} call could not be ended: {reason}")
+			exited or
+			lost then break
+		end 'ending'
+		self.settled = Option.some(ending)
+	end 'settle'
+
+	// stop ends a running call's child by the order, and is whether it was running.
+	function stop(mutates self, becomes CallFate) returns bool
+		if not self.order(becomes) then return false
+		self.settle(toolchild.sharedDeadline())
 		return true
 	end 'stop'
 
-	// abandon ends the call with no answer.
+	// abandon ends the call by the order with no answer.
 	function abandon(mutates self)
-		self.request = Option.none
-		_ = self.stop(CallFate.ended)
+		if self.abandoned() then self.settle(toolchild.sharedDeadline())
 	end 'abandon'
+
+	// abandoned closes the call's child, which is to give no answer, and is whether it was running: settle ends it.
+	function abandoned(mutates self) returns bool
+		self.request = Option.none
+		return self.order(CallFate.ended)
+	end 'abandoned'
 
 	function isLate() returns bool
 		return match self.request 'request'
@@ -182,24 +195,16 @@ type RunningCall
 		end 'request'
 	end 'isAskedBy'
 
-	// cancelFor ends a running call that owner asked for, with no answer, and is whether it did.
+	// cancelFor closes a running call that owner asked for, with no answer, and is whether it did: settle ends it.
 	function cancelFor(mutates self, owner CallOwner) returns bool
 		if self.fate != CallFate.running or not self.isAskedBy(owner) then return false
-		self.abandon()
-		return true
+		return self.abandoned()
 	end 'cancelFor'
 
-	// isTimed is whether the call has a clock running: a request in flight, or a debugger whose input was closed.
+	// isTimed is whether the call has a clock running: a request in flight.
 	function isTimed() returns bool
-		return self.request.isSome() or self.debug.closedSince.isSome()
+		return self.request.isSome()
 	end 'isTimed'
-
-	function closedTooLong() returns bool
-		return match self.debug.closedSince 'closed'
-			some(since) gives Clock.elapsedMs(since) > ClosingGraceMs
-			none gives false
-		end 'closed'
-	end 'closedTooLong'
 
 	function isBuilding() returns bool
 		return match self.role 'role'
@@ -234,7 +239,7 @@ type RunningCall
 	// send writes one command line to the debugger, which answers it with its next ready line.
 	function send(mutates self, line String, consumes asked CallRequest)
 		self.awaitAnswer(asked, awaited: Awaited.nextReady)
-		try self.process.writeStdinLine(line) otherwise (failure) 'unwritten'
+		try self.child.process.writeStdinLine(line) otherwise (failure) 'unwritten'
 			self.failStream("the command could not be written to the debugger: {failure.displayReason()}")
 		end 'unwritten'
 	end 'send'
@@ -280,13 +285,13 @@ type RunningCall
 		return debugReplyOf(asked, answer: answer)
 	end 'readyReply'
 
-	// endSession ends the debug session for by: a request in flight is answered as ended by it and the tree ended; otherwise
-	// the debugger's input is closed, which lets it end its program and exit.
+	// endSession ends the debug session for by: a request in flight is answered as ended by it; either way the debugger is
+	// ended by the order, which lets it end its program and exit.
 	function endSession(mutates self, by String) returns Option with OutgoingReply
 		let taken = exchange(self.request, value: Option.none as Option with CallRequest)
 		match consumes taken 'request'
 			some(given) then return Option.some(self.interruptedReply(given, by: by))
-			none then self.closeInput()
+			none then _ = self.stop(CallFate.ended)
 		end 'request'
 		return Option.none
 	end 'endSession'
@@ -296,11 +301,6 @@ type RunningCall
 		let answer = self.debugAnswer(asked.tool, state: EndedState, error: Option.some("{by} ended the debug session while this call ran"))
 		return debugReplyOf(asked, answer: answer)
 	end 'interruptedReply'
-
-	function closeInput(mutates self)
-		self.process.closeStdin()
-		self.debug.closedSince = Option.some(Clock.nowMs())
-	end 'closeInput'
 
 	// debugAnswer takes what the session has said since its previous answer into the answer of a debug call.
 	function debugAnswer(mutates self, toolName String, state String, consumes error Option with String) returns DebugAnswer
@@ -330,6 +330,9 @@ end 'OutgoingReply'
 typealias OutgoingReplies = Array with OutgoingReply
 
 typealias RunningCalls = Array with RunningCall
+
+// CallPlaces are places of calls in the session's list.
+typealias CallPlaces = Array with Count
 
 typealias ClientIds = Array with ClientId
 
@@ -498,13 +501,13 @@ export type Session
 	// spawnChild runs a call's child and reads its output beside the session, or is why it did not start, once the call's
 	// scratch directory is removed.
 	function spawnChild(mutates self, consumes request CallRequest, consumes role CallRole, arguments StringArray, consumes compiler FilePath, key CallKey, consumes callDir Option with FilePath) returns Option with Unstarted
-		var process = try StreamingSubprocess.spawn(MxExecutable.path(compiler.clone()), arguments: arguments) otherwise (failure) 'unspawned'
+		var child = try toolchild.ToolChild.spawn(compiler, arguments: arguments) otherwise (failure) 'unspawned'
 			discardCallDir(callDir)
 			let problem = checkout.slotBeingWrittenText(compiler) if checkout.spawnFoundTheSlotBusy(failure) else "{compiler} did not start: {failure.displayReason()}"
 			return Option.some(Unstarted.make(problem, compiler: Option.some("{compiler}")))
 		end 'unspawned'
-		let stdout = try process.takeStdout() otherwise panic("Session.spawnChild: the output of a child just spawned is not taken yet")
-		let stderr = try process.takeStderr() otherwise panic("Session.spawnChild: the error output of a child just spawned is not taken yet")
+		let stdout = try child.process.takeStdout() otherwise panic("Session.spawnChild: the output of a child just spawned is not taken yet")
+		let stderr = try child.process.takeStderr() otherwise panic("Session.spawnChild: the error output of a child just spawned is not taken yet")
 		let readsLines = match role 'role'
 			debugs gives true
 			answers or
@@ -517,7 +520,7 @@ export type Session
 		end 'whole'
 		self.events.push(async outputEvent(stderr, key: key, stream: OutputStream.errors))
 		let tool = request.tool.clone()
-		self.calls.push(RunningCall.make(key, request: request, role: role, tool: tool, compiler: compiler, process: process, callDir: callDir))
+		self.calls.push(RunningCall.make(key, request: request, role: role, tool: tool, compiler: compiler, child: child, callDir: callDir))
 		self.armTick()
 		return Option.none
 	end 'spawnChild'
@@ -648,9 +651,9 @@ export type Session
 	end 'failDebug'
 
 	// discardScratch removes the server's scratch directory as the session ends.
-	function discardScratch()
+	function discardScratch(scratches scratch.Registry.handle)
 		match self.scratch 'server'
-			ready(dir) then removeScratchDir(dir)
+			ready(dir) then removeServerScratch(scratches, dir: dir)
 			missing then return
 		end 'server'
 	end 'discardScratch'
@@ -661,24 +664,33 @@ export type Session
 		self.events.push(async tickEvent())
 	end 'armTick'
 
-	// ticked ends the tree of each call past its request's deadline or its closing grace, and ticks on while a clock runs.
+	// ticked ends each call past its request's deadline, and ticks on while a clock runs.
 	function ticked(mutates self)
 		self.ticking = false
 		var runs = false
+		var closed = CallPlaces.create(0)
 		for at in 0 upto self.calls.count() 'calls'
 			if self.calls.get(at).fate != CallFate.running then continue 'calls'
 			if self.calls.get(at).isLate() 'late'
-				_ = calls.get(at).stop(CallFate.timedOut)
+				if calls.get(at).order(CallFate.timedOut) then closed.push(at)
 				continue 'calls'
 			end 'late'
-			if self.calls.get(at).closedTooLong() 'closed'
-				_ = calls.get(at).stop(CallFate.ended)
-				continue 'calls'
-			end 'closed'
 			if self.calls.get(at).isTimed() then runs = true
 		end 'calls'
+		self.settleClosed(closed)
 		if runs then self.armTick()
 	end 'ticked'
+
+	// settleClosed settles the calls at closed, whose children this event ordered to end, against one shared deadline: every
+	// input is closed before the first wait, so ending several children waits one bound.
+	function settleClosed(mutates self, closed CallPlaces)
+		if closed.count() == 0 then return
+		let deadline = toolchild.sharedDeadline()
+		for at in closed 'closed'
+			if at >= self.calls.count() then panic("Session.settleClosed: a call past the session's")
+			calls.get(at).settle(deadline)
+		end 'closed'
+	end 'settleClosed'
 
 	function finishOutput(mutates self, key CallKey, stream OutputStream, consumes text String)
 		let at = self.placeOf(key)
@@ -716,7 +728,7 @@ export type Session
 		if at >= self.calls.count() then panic("Session.finishCall: a call past the session's")
 		var call = self.calls.remove(at)
 		let exitCode = exitOf(call)
-		call.process.release()
+		call.child.process.release()
 		match consumes exchange(call.request, value: Option.none as Option with CallRequest) 'request'
 			some(given) then self.answerEnded(call, request: given, exitCode: exitCode)
 			none then discardCallDir(call.callDir)
@@ -786,9 +798,14 @@ export type Session
 
 	// cancel stops a matching call only while it is still running: a call that has already timed out keeps its timeout answer.
 	function cancel(mutates self, owner CallOwner)
+		var closed = CallPlaces.create(0)
 		for at in 0 upto self.calls.count() 'calls'
-			if calls.get(at).cancelFor(owner) then self.cancelled.push(owner.clone())
+			if calls.get(at).cancelFor(owner) 'cancelled'
+				self.cancelled.push(owner.clone())
+				closed.push(at)
+			end 'cancelled'
 		end 'calls'
+		self.settleClosed(closed)
 	end 'cancel'
 
 	function takeCancelled(mutates self) returns CallOwners
@@ -796,9 +813,11 @@ export type Session
 	end 'takeCancelled'
 
 	function endClient(mutates self, client ClientId)
+		var closed = CallPlaces.create(0)
 		for at in 0 upto self.calls.count() 'calls'
-			if self.calls.get(at).client == client then calls.get(at).abandon()
+			if self.calls.get(at).client == client and calls.get(at).abandoned() then closed.push(at)
 		end 'calls'
+		self.settleClosed(closed)
 		var kept = OutgoingReplies.create(0)
 		for reply in self.replies.drain() 'replies'
 			if not reply.owner.belongsTo(client) then kept.push(reply)
@@ -812,9 +831,11 @@ export type Session
 
 	// abandonAll ends every running call's tree, takes every request and drains remaining events without answering.
 	function abandonAll(mutates self)
+		var closed = CallPlaces.create(0)
 		for at in 0 upto self.calls.count() 'calls'
-			calls.get(at).abandon()
+			if calls.get(at).abandoned() then closed.push(at)
 		end 'calls'
+		self.settleClosed(closed)
 		while self.events.count() > 0 'drain'
 			match consumes self.nextEvent() 'event'
 				arrival(given) then given.discard()
@@ -840,14 +861,27 @@ function deadlineIf(timedOut bool, deadlineMs DurationMs) returns Option with St
 	return Option.none
 end 'deadlineIf'
 
-// exitOf is the exit code of a call's child, whose output has ended; a child that keeps running past that is ended.
+// exitOf is the exit code of a call's child, whose output has ended: one the server ended has settled already, and any other is
+// ended by the order now, since a child that keeps running past the end of its output is to end as well.
 function exitOf(mutates call RunningCall) returns Option with ExitInt
-	let code = try call.process.wait(MxWaitDeadline.within(ExitWaitMs)) otherwise 'unwaited'
-		call.endTree()
-		return Option.none
-	end 'unwaited'
-	return Option.some(code)
+	if not call.settled.isSome() 'unsettled'
+		call.child.closeInput()
+		call.settle(toolchild.sharedDeadline())
+	end 'unsettled'
+	return match call.settled 'settled'
+		some(given) gives exitCodeOf(given)
+		none panic("exitOf: a call settled above")
+	end 'settled'
 end 'exitOf'
+
+// exitCodeOf is the exit code of a child whose end went as end said, none where it was not seen.
+function exitCodeOf(ending toolchild.ChildEnd) returns Option with ExitInt
+	return match ending 'ending'
+		exited(code) gives Option.some(code)
+		lost or
+		notEnded gives Option.none
+	end 'ending'
+end 'exitCodeOf'
 
 // receive is the one place a message text becomes a Handled outcome for client.
 function receive(mutates session Session, methods SessionMethods, client ClientId, text String) returns jsonrpc.Handled
@@ -916,25 +950,25 @@ function slotChosen(consumes slot FilePath) returns Chosen
 end 'slotChosen'
 
 // serve runs a session of the Model Context Protocol over standard input and output, or over loopback HTTP when `--http` is
-// given, until the transport ends or a signal arrives.
-export function serve(words StringArray) returns ExitCode
-	return match consumes parseMcpOptions(words) 'start'
-		stdio gives serveOver(Transport.stdio(StdioTransport.start()))
-		http(config) gives serveHttp(config)
+// given, until the transport ends or a signal arrives; ordered is whether it was given the order's flag (parseMcpOptions).
+export function serve(words StringArray, scratches scratch.Registry.handle, ordered bool) returns ExitCode
+	return match consumes parseMcpOptions(words, ordered: ordered) 'start'
+		stdio gives serveOver(Transport.stdio(StdioTransport.start()), scratches: scratches)
+		http(config) gives serveHttp(config, scratches: scratches)
 		refused(problem) gives refusedStart(problem)
 	end 'start'
 end 'serve'
 
-function serveHttp(config HttpConfig) returns ExitCode
+function serveHttp(config HttpConfig, scratches scratch.Registry.handle) returns ExitCode
 	return match consumes HttpEndpoint.start(config) 'started'
-		started(endpoint) gives announceAndServe(endpoint)
+		started(endpoint) gives announceAndServe(endpoint, scratches: scratches)
 		failed(problem) gives refusedStart(problem)
 	end 'started'
 end 'serveHttp'
 
-function announceAndServe(consumes endpoint HttpEndpoint) returns ExitCode
+function announceAndServe(consumes endpoint HttpEndpoint, scratches scratch.Registry.handle) returns ExitCode
 	endpoint.announce()
-	return serveOver(Transport.http(endpoint))
+	return serveOver(Transport.http(endpoint), scratches: scratches)
 end 'announceAndServe'
 
 function refusedStart(problem String) returns ExitCode
@@ -944,10 +978,10 @@ end 'refusedStart'
 
 // serveOver runs the session loop over transport until the transport ends or an interrupt or terminate signal arrives,
 // taking every ending through one cleanup path that ends running calls, abandons held answers and removes the scratch directory.
-function serveOver(consumes transport Transport) returns ExitCode
+function serveOver(consumes transport Transport, scratches scratch.Registry.handle) returns ExitCode
 	var active = transport
 	let methods = sessionMethods()
-	var session = Session.make(serverScratch())
+	var session = Session.make(serverScratch(scratches))
 	active.openInitialClients(session)
 	let alarm = try InterruptAlarm.start([Signal.interrupt, Signal.terminate]) otherwise panic("mcp: interrupt and terminate are watched on every host")
 	session.events.push(async signalEvent(alarm.handle))
@@ -964,7 +998,7 @@ function serveOver(consumes transport Transport) returns ExitCode
 	alarm.wait()
 	let closing = active.closeForShutdown()
 	session.abandonAll()
-	session.discardScratch()
+	session.discardScratch(scratches)
 	closing.finish(streamEnded)
 	return code
 end 'serveOver'
@@ -1188,7 +1222,7 @@ union ServerScratch
 end 'ServerScratch'
 
 // serverScratch removes the scratch directories that servers which have ended left, and makes this server's.
-function serverScratch() returns ServerScratch
+function serverScratch(scratches scratch.Registry.handle) returns ServerScratch
 	let area = try Directory.temporary() otherwise 'refused'
 		return ServerScratch.missing(ast.noTemporaryDirectoryProblem())
 	end 'refused'
@@ -1196,7 +1230,7 @@ function serverScratch() returns ServerScratch
 		reportProblem(problem)
 	end 'problems'
 	var made as String
-	let madeProblem = scratch.fresh(area.join(scratch.ownName(ScratchPrefix)), made: made)
+	let madeProblem = scratch.freshRegistered(scratches, directory: area.join(scratch.ownName(ScratchPrefix)), made: made)
 	if madeProblem.isSome() then return ServerScratch.missing(madeProblem.unwrap())
 	return ServerScratch.ready(FilePath.init(made))
 end 'serverScratch'
@@ -1206,6 +1240,12 @@ function removeScratchDir(dir FilePath)
 		reportProblem("could not remove {stuck}, in the server's scratch directory")
 	end 'stuck'
 end 'removeScratchDir'
+
+// removeServerScratch removes the server's scratch directory, which scratches holds and then lets go of.
+function removeServerScratch(scratches scratch.Registry.handle, dir FilePath)
+	removeScratchDir(dir)
+	scratch.withdrawn(scratches, path: dir.toString())
+end 'removeServerScratch'
 
 function discardCallDir(callDir Option with FilePath)
 	match callDir 'call'

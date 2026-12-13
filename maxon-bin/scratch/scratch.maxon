@@ -8,6 +8,146 @@ export function ownName(prefix String) returns String
 	return "{prefix}{Process.id()}"
 end 'ownName'
 
+typealias Registration = stdlib.Reply with bool
+
+typealias Registrations = Array with Registration
+
+// RegistryState is whether the process still runs its command, has been ordered to end (close), or has finished its command
+// (finish): whichever of the last two comes first decides how the process exits.
+enum RegistryState
+	open
+	ordered
+	finished
+end 'RegistryState'
+
+// Registry holds every scratch directory and temporary executable that this process has made and not removed, so that the exit
+// an order makes (toolchild.exitOnOrder) removes them: a maker registers a path and awaits the answer before it makes it, and
+// withdraws it once it has removed it itself. An order closes the registry before it ends what the process started: a register
+// or a finish after the close is never answered, so its maker waits for the exit and makes nothing that would outlive it, as a
+// start after the exit end's latch never begins, and a command whose run the order's end killed does not exit with that run's
+// failure.
+export service Registry
+	var paths as StringArray
+	var state as RegistryState
+	var unanswered as Registrations
+
+	export static function create() returns Self
+		return Self{paths: StringArray.create(0), state: RegistryState.open, unanswered: Registrations.create(0)}
+	end 'create'
+
+	// register holds path until it is withdrawn or removed, and answers true; once the registry is closed it never answers.
+	export function register(mutates self, path String) returns bool throws ReplyStopped
+		let asked = reply.later()
+		if self.state != RegistryState.open 'closed'
+			self.unanswered.push(asked)
+			return
+		end 'closed'
+		self.paths.push(path.clone())
+		asked.answer(true)
+		return
+	end 'register'
+
+	// withdraw lets go of path, which its maker has removed; once the registry is closed, the order's removal takes it.
+	export function withdraw(mutates self, path String)
+		if self.state != RegistryState.open then return
+		for at in 0 upto paths.count() 'paths'
+			if (try paths.get(at) otherwise panic("scratch.Registry.withdraw: the index is below the count")) == path 'found'
+				_ = try paths.remove(at) otherwise panic("scratch.Registry.withdraw: the path was just found")
+				return
+			end 'found'
+		end 'paths'
+		panic("scratch.Registry.withdraw: {path} was never registered")
+	end 'withdraw'
+
+	// waiting is how many registers and finishes are parked unanswered, which a test reads to know that one has arrived.
+	export function waiting() returns Count
+		return unanswered.count()
+	end 'waiting'
+
+	// close is an order's first step: no register or finish is answered after it. A process that finished its command first
+	// exits by that, and the order does nothing.
+	export function close(mutates self)
+		if self.state == RegistryState.open then self.state = RegistryState.ordered
+	end 'close'
+
+	// finish is a command's own end, which answers true unless an order closed the registry first; then it never answers, and
+	// the order exits the process.
+	export function finish(mutates self) returns bool throws ReplyStopped
+		let asked = reply.later()
+		if self.state == RegistryState.ordered 'ordered'
+			self.unanswered.push(asked)
+			return
+		end 'ordered'
+		self.state = RegistryState.finished
+		asked.answer(true)
+		return
+	end 'finish'
+
+	// removeAll closes the registry, removes every path that is registered and is the entries that stayed.
+	export function removeAll(mutates self) returns StringArray
+		self.close()
+		return removedEvery(exchange(paths, value: StringArray.create(0)))
+	end 'removeAll'
+
+	// removeAllThenExit is the last message of a process that an order closed (close): it removes every path that is
+	// registered, names after lead each entry that stayed, and exits with code. The exit is made here, where the paths are,
+	// because the order may be taken on a service's green thread, which can await no reply. After a finish it does nothing.
+	export function removeAllThenExit(mutates self, code ExitCode, lead String)
+		match state 'state'
+			ordered then break
+			finished then return
+			open then panic("scratch.Registry.removeAllThenExit: the order did not close the registry first")
+		end 'state'
+		for entry in self.removeAll() 'stuck'
+			printError("{lead}: could not remove {entry}, which this process made, at its exit\n")
+		end 'stuck'
+		Process.exit(code)
+	end 'removeAllThenExit'
+end 'Registry'
+
+// removedEvery removes every path of paths and is the entries that stayed.
+function removedEvery(consumes paths StringArray) returns StringArray
+	var stuck = StringArray.create(0)
+	for path in paths 'paths'
+		for entry in project.removeAfterRun(FilePath.init(path)) 'stuck'
+			stuck.push(entry.toString())
+		end 'stuck'
+	end 'paths'
+	return stuck
+end 'removedEvery'
+
+// finished is a command's own end, which returns only where no order has closed registry first (Registry.finish).
+export function finished(registry Registry.handle)
+	_ = try await registry.finish() otherwise panic("scratch: the registry ended before the process")
+end 'finished'
+
+// registered registers path with registry (Registry) before its maker makes it.
+export function registered(registry Registry.handle, path String)
+	_ = try await registry.register(path.clone()) otherwise panic("scratch: the registry ended before the process")
+end 'registered'
+
+// withdrawn withdraws path, which its maker has removed, from registry (Registry).
+export function withdrawn(registry Registry.handle, path String)
+	try registry.withdraw(path.clone()) otherwise panic("scratch: the registry ended before the process")
+end 'withdrawn'
+
+// freshRegistered is fresh of a directory that registry holds, by the physical path it sets made to, until its maker withdraws
+// that path; a directory it could not make is withdrawn. The path asked for is held from before the make until the physical
+// one is, so that no moment of the make is outside the registry.
+export function freshRegistered(registry Registry.handle, directory FilePath, sets made String) returns Option with String
+	let asked = directory.toString()
+	registered(registry, path: asked)
+	let problem = fresh(directory, made: made)
+	if problem.isSome() 'unmade'
+		withdrawn(registry, path: asked)
+		return problem
+	end 'unmade'
+	if made == asked then return problem
+	registered(registry, path: made)
+	withdrawn(registry, path: asked)
+	return problem
+end 'freshRegistered'
+
 // fresh makes the directory empty, sets made to its physical path and is none, or is the problem, maxon's.
 export function fresh(directory FilePath, sets made String) returns Option with String
 	made = ""

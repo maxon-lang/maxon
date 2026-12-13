@@ -55,14 +55,12 @@ enum McpOptionKind
 	http
 	idleTimeout
 	maxSessions
-	exitOnStdinEof
 end 'McpOptionKind'
 
 typealias SeenMcpOptions = Array with McpOptionKind
 
 function optionKindOf(word String) returns Option with McpOptionKind
 	if word == commandline.mcpHttpFlag or word.startsWith(commandline.mcpHttpFlagPrefix) then return Option.some(McpOptionKind.http)
-	if word == commandline.mcpExitOnStdinEofFlag then return Option.some(McpOptionKind.exitOnStdinEof)
 	if word.startsWith(commandline.mcpIdleTimeoutFlagPrefix) then return Option.some(McpOptionKind.idleTimeout)
 	return Option.some(McpOptionKind.maxSessions) if word.startsWith(commandline.mcpMaxSessionsFlagPrefix) else Option.none
 end 'optionKindOf'
@@ -84,12 +82,13 @@ function parseHttpPortWord(word String) returns Option with NetworkPort
 	return Option.some(try parsed.unwrap() as NetworkPort otherwise panic("parseMcpOptions: port checked within NetworkPort range"))
 end 'parseHttpPortWord'
 
-function parseMcpOptions(words StringArray) returns McpStart
+// parseMcpOptions is how the server starts on words; ordered is whether it was given the order's flag
+// (commandline.exitOnStdinEofFlag), with which an HTTP server, too, ends at the end of its standard input.
+function parseMcpOptions(words StringArray, ordered bool) returns McpStart
 	var httpMode = false
 	var port = EphemeralPort
 	var idleTimeoutSeconds = commandline.mcpDefaultIdleTimeoutSeconds
 	var maxSessions = commandline.mcpDefaultMaxSessions
-	var exitOnStdinEof = false
 	var seen = SeenMcpOptions.create(0)
 	var firstHttpOnly = Option.none as Option with String
 	for word in words 'words'
@@ -102,7 +101,7 @@ function parseMcpOptions(words StringArray) returns McpStart
 			if not parsedPort.isSome() then return McpStart.refused("{word} is invalid: expected a port from {commandline.mcpMinPort} to {commandline.mcpMaxPort} (the HTTP transport is loopback-only on {LoopbackHost})")
 			httpMode = true
 			port = parsedPort.unwrap()
-		end 'httpOpt' else if kind == McpOptionKind.idleTimeout or kind == McpOptionKind.maxSessions 'bounded'
+		end 'httpOpt' else 'bounded'
 			noteHttpOnly(firstHttpOnly, word: word)
 			let option = BoundedOption.idleTimeout() if kind == McpOptionKind.idleTimeout else BoundedOption.maxSessions()
 			let parsed = parseBoundedDecimal(try word.cutPrefix(option.prefix) otherwise panic("mcp: the flag begins with its prefix"), low: option.low, high: option.high)
@@ -112,10 +111,7 @@ function parseMcpOptions(words StringArray) returns McpStart
 			end 'idle' else 'sessions'
 				maxSessions = parsed.unwrap()
 			end 'sessions'
-		end 'bounded' else 'eof'
-			noteHttpOnly(firstHttpOnly, word: word)
-			exitOnStdinEof = true
-		end 'eof'
+		end 'bounded'
 	end 'words'
 	if not httpMode 'stdioMode'
 		return match consumes firstHttpOnly 'httpOnly'
@@ -124,7 +120,7 @@ function parseMcpOptions(words StringArray) returns McpStart
 		end 'httpOnly'
 	end 'stdioMode'
 	let idleMs = try (idleTimeoutSeconds * (MillisecondsPerSecond as Count)) as DurationMs otherwise panic("parseMcpOptions: idle timeout within DurationMs range")
-	return McpStart.http(HttpConfig.make(port, idleTimeoutMs: idleMs, maxSessions: maxSessions, exitOnStdinEof: exitOnStdinEof))
+	return McpStart.http(HttpConfig.make(port, idleTimeoutMs: idleMs, maxSessions: maxSessions, exitOnStdinEof: ordered))
 end 'parseMcpOptions'
 
 function noteHttpOnly(mutates first Option with String, word String)

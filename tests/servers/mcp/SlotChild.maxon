@@ -1,0 +1,68 @@
+// The slot compiler of a staged checkout is a program standing in for a `maxon <command>` child, so a case can give the server
+// a child that answers the order as a case needs (an end that did not finish, or no end) without a switch in the compiler.
+
+let SlotCallId = 2
+
+public let SlotPingId = 3
+
+public let UnendedMarker = "the process tree of a version call could not be ended"
+
+public type SlotOutcome
+	public var answer as JsonDoc
+	public var tookMs as DurationMs
+	public var code as ExitInt
+	public var errors as String
+
+	static function make(consumes answer JsonDoc, tookMs DurationMs, code ExitInt, consumes errors String) returns SlotOutcome
+		return Self{answer: answer, tookMs: tookMs, code: code, errors: errors}
+	end 'make'
+end 'SlotOutcome'
+
+// AwaitTheOrderStatements read a program's standard input to its end, which is the order a compiler's parent gives it to end.
+public let AwaitTheOrderStatements = "\tvar reader = Console.stdin()\n\twhile true 'draining'\n\t\tlet chunk = try reader.readBytes(4096) otherwise break 'draining'\n\t\tif chunk.isEmpty() then break 'draining'\n\tend 'draining'\n"
+
+// slotSource is a program that awaits the order (AwaitTheOrderStatements), then runs afterTheOrder, its body's last lines.
+public function slotSource(afterTheOrder String) returns String
+	return "function main() returns ExitCode\n{AwaitTheOrderStatements}{afterTheOrder}end 'main'\n"
+end 'slotSource'
+
+// stagedSlotCheckout is a staged checkout in the case directory caseDirName whose slot is source, built, and is the checkout.
+function stagedSlotCheckout(caseDirName String, source String) returns FilePath
+	let program = harness.stagedProgram(caseDirName, source: source)
+	let caseDir = try program.parent() otherwise panic("a staged program sits in a directory: {program}")
+	let built = harness.buildStagedSource(program, staged: caseDir, what: "the slot of {caseDirName}")
+	let checkout = harness.stagedCheckoutIn(caseDir)
+	let slot = harness.checkoutSlotPath(checkout)
+	try File.writeBinary(slot, content: harness.fileBytes(built), mode: FilePermission.executable) otherwise panic("the gate could not run — could not write the staged slot {slot}.")
+	return checkout
+end 'stagedSlotCheckout'
+
+// cancelSlotCall makes a call the checkout's slot answers, cancels it, and pings: the ping's answer follows the cancel's end
+// of the call's child.
+function cancelSlotCall(mutates session McpSession, checkout FilePath) returns SlotOutcome throws McpClientError
+	try session.tryHandshake()
+	try session.trySend(toolCallRequest(SlotCallId, tool: VersionTool, argumentsJson: pathArgument(checkout.join(harness.StagedProgramFileName))))
+	let started = Clock.nowMs()
+	try session.trySend(cancelledNotification(SlotCallId))
+	try session.trySend(methodRequest(SlotPingId, method: PingMethod))
+	let answer = try session.tryResponse()
+	let tookMs = Clock.elapsedMs(started)
+	let code = try session.managed.closeAndWait()
+	let errors = harness.serverErrors(session.managed.process)
+	return SlotOutcome.make(answer, tookMs: tookMs, code: code, errors: errors)
+end 'cancelSlotCall'
+
+// cancelledSlotCall cancels a call whose child is the slot built from source, and is what the server answered and reported.
+public function cancelledSlotCall(caseDirName String, source String) returns SlotOutcome
+	let checkout = stagedSlotCheckout(caseDirName, source: source)
+	let caseDir = harness.testScratchDir().join(caseDirName)
+	var session = McpSession.start()
+	let outcome = try cancelSlotCall(session, checkout: checkout) otherwise (e) 'failed'
+		session.managed.abort()
+		harness.discardStagedDir(caseDir)
+		panic("the cancel of a call on a staged slot failed: {e.message()}")
+	end 'failed'
+	session.managed.finish(outcome.code != 0)
+	harness.discardStagedDir(caseDir)
+	return outcome
+end 'cancelledSlotCall'

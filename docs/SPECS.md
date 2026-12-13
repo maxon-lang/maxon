@@ -514,9 +514,9 @@ ended by then; a case that
 starts a detached child polls `Process.isAlive` until it answers `false`; a case that holds no pid ends its
 children with `Process.endDescendants()`. A host that refuses the tracking
 ends the program with the fatal `the host refused to track this process's descendants`. On macOS a
-descendant is found through the process tree, through the token in its environment, and through the
-spawns the program recorded; an Apple platform binary two or more generations below a recorded spawn,
-whose ancestors in between all ended before the check ran, escapes it.
+descendant is found in the process groups the program holds: each start leads its own group, and a process
+that leaves its group (a detached start, or a child that a Maxon program the case started starts) is found
+while the program is its parent, and not once its parent has ended.
 
 ### The hash seed and tier
 

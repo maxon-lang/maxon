@@ -147,11 +147,31 @@ type Options
 	var rebuilds as bool
 	// buildRecord is where a delivered build keeps its record, and what it read before its compile began.
 	var buildRecord as BuildRecording
+	// scratches is the process's one scratch.Registry, which every scratch directory and temporary executable a command makes is
+	// registered with, so that an order's exit removes them (toolchild.exitOnOrder).
+	var scratches as scratch.Registry.handle
+	// ordered is whether the command's standard input carries the order alone (commandline.exitOnStdinEofFlag), which no program
+	// it runs may read: programInput.
+	var ordered as bool
 
-	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run).
-	static function new(consumes home ast.Home) returns Options
-		return Options{home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, countAllocations: false, countsBoundsTests: false, coverage: false, honoursHashEnvironment: false, attachable: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept}
+	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run), in
+	// the process whose registry is scratches.
+	static function new(consumes home ast.Home, scratches scratch.Registry.handle) returns Options
+		return Options{scratches: scratches.clone(), home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, countAllocations: false, countsBoundsTests: false, coverage: false, honoursHashEnvironment: false, attachable: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false}
 	end 'new'
+
+	// blank is the options of a compile by the same compiler in the same process: self's home, registry and order, and none of
+	// its other options.
+	function blank() returns Options
+		return self.atHome(home)
+	end 'blank'
+
+	// atHome is blank at another home: the options of a compile of a program staged with tiers of its own (StagedTiers).
+	function atHome(other ast.Home) returns Options
+		var options = Options.new(other.clone(), scratches: scratches)
+		options.ordered = ordered
+		return options
+	end 'atHome'
 
 	// checksTier is whether the compile checks the codes of tier, which the pass of every rule asks with its own code's tier
 	// before it runs.
@@ -161,6 +181,18 @@ type Options
 			lint gives checkedTier == diag.CodeTier.lint
 		end 'tier'
 	end 'checksTier'
+
+	// forwardedStreams are the streams of a program that a command runs on the compiler's behalf: the compiler's own output and
+	// error, and programInput.
+	function forwardedStreams() returns projectfile.ProgramStreams
+		return projectfile.ProgramStreams.forwarded(programInput())
+	end 'forwardedStreams'
+
+	// programInput is the standard input of a program the command runs as though it had been started by name: the compiler's
+	// own, unless that carries the order.
+	function programInput() returns InputSource
+		return InputSource.none if ordered else InputSource.inherit
+	end 'programInput'
 
 	// timesTasks is whether a compile reads the clock around each task, for --timings or --trace.
 	function timesTasks() returns bool
@@ -203,8 +235,8 @@ end 'RunImage'
 // first word that names a command is the command and the options may stand anywhere after the program's name; what follows the
 // word execute, or commandline.programArgumentsMark, is a program's. A line with an option that the command does not take, or
 // that no command takes, is refused before anything runs (commandline.refusesCommandLine).
-export function run(args Array with String) returns ExitCode
-	var options = Options.new(project.findHome())
+export function run(args Array with String, scratches scratch.Registry.handle) returns ExitCode
+	var options = Options.new(project.findHome(), scratches: scratches)
 	var command = ""
 	var words = StringArray.create(0)
 	var seen = StringArray.create(0)
@@ -265,7 +297,9 @@ export function run(args Array with String) returns ExitCode
 				options.checksTests = true
 			end 'tests' else if arg == commandline.codegenFlag 'codegen'
 				options.generatesCode = true
-			end 'codegen' else if arg == commandline.timingsFlag 'timings'
+			end 'codegen' else if arg == commandline.exitOnStdinEofFlag 'ordered'
+				options.ordered = true
+			end 'ordered' else if arg == commandline.timingsFlag 'timings'
 				options.timings = true
 			end 'timings' else if hasPrefix(arg, prefix: commandline.traceFlag) 'trace'
 				options.trace = afterPrefix(arg, prefix: commandline.traceFlag).clone()
@@ -315,12 +349,24 @@ export function run(args Array with String) returns ExitCode
 	if runsAtBackgroundPriority(command) then _ = Process.enterBackgroundPriority()
 	if endsChildrenWithItself(command) then _ = __Builtins.endChildrenWithProcess()
 	if options.usesCache then warnOfUnmadeCache()
+	if not options.ordered then return dispatch(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
+	if readsInputAsData(command) then toolchild.exitOnOrder(options.scratches, endedCode: dispatch(command, rest: rest, words: words, positionals: positionals, output: output, options: options))
+	let watch = toolchild.watchOrder(options.scratches)
+	let code = dispatch(command, rest: rest, words: words, positionals: positionals, output: output, options: options)
+	scratch.finished(options.scratches)
+	watch.shutdown()
+	return code
+end 'run'
+
+// dispatch runs command, whose words follow it in rest, the options and program words among them in words and the rest in
+// positionals.
+function dispatch(command String, rest StringArray, words StringArray, positionals StringArray, output String, options Options) returns ExitCode
 	if command == commandline.corpusCommandName then return testCommand(rest, given: options, mode: TestMode.corpus)
 	if command == commandline.specTestCommandName then return testCommand(rest, given: options, mode: TestMode.specs)
 	if command == commandline.testCommandName then return testCommand(rest, given: options, mode: TestMode.projectTests)
 	if command == commandline.selftestCommandName then return selftestCommand(rest, given: options)
-	if command == commandline.fuzzCommandName then return fuzzCommand(rest, home: options.home)
-	if command == commandline.rewriteCommandName then return rewriteCommand(rest, home: options.home)
+	if command == commandline.fuzzCommandName then return fuzzCommand(rest, given: options)
+	if command == commandline.rewriteCommandName then return rewriteCommand(rest, given: options)
 	if command == commandline.fixCommandName then return fixCommand(rest, options: options)
 	if command == commandline.dupescanCommandName then return dupescanCommand(rest)
 	if command == commandline.qualifyCommandName then return qualifyCommand(rest, options: options)
@@ -328,9 +374,9 @@ export function run(args Array with String) returns ExitCode
 	if command == commandline.ircountCommandName then return irCountCommand(rest)
 	if command == commandline.cacheCommandName then return cacheCommand(rest)
 	if command == commandline.breakingChangesCommandName then return breakingChangesCommand(rest)
-	if command == commandline.debugCommandName then return debugCommand(rest)
+	if command == commandline.debugCommandName then return debugCommand(rest, ordered: options.ordered)
 	if command == commandline.coverageCommandName then return coverageCommand(rest)
-	if command == commandline.monitorCommandName then return monitorCommand(rest)
+	if command == commandline.monitorCommandName then return monitorCommand(rest, input: options.programInput())
 	if command == commandline.initCommandName then return projectfile.initCommand(positionals)
 	if command == commandline.helpCommandName then return commandline.helpCommand(positionals, targets: targetRoster())
 	if command == commandline.upgradeCommandName then return upgradeCommand(positionals, words: words, home: options.home)
@@ -338,7 +384,7 @@ export function run(args Array with String) returns ExitCode
 	if command == commandline.buildCommandName then return buildCommand(rest, output: output, options: options)
 	if command == commandline.runCommandName then return runCommand(rest, output: output, options: options)
 	if command == commandline.lspCommandName then return lspCommand(words, options: options)
-	if command == commandline.mcpCommandName then return mcp.serve(words)
+	if command == commandline.mcpCommandName then return mcp.serve(words, scratches: options.scratches, ordered: options.ordered)
 	if command == commandline.dapCommandName then return dapCommand(words)
 	if command == commandline.lintCommandName then return lintCommand(rest, options: options)
 	if rest.count() < 2 'unnamed'
@@ -352,9 +398,16 @@ export function run(args Array with String) returns ExitCode
 	end 'check'
 	if command == commandline.executeCommandName then return executeProgram(path, arguments: wordsFrom(rest, first: 2), options: options)
 	if command == commandline.fmtCommandName then return formatCommand(rest)
-	if command == commandline.interpCommandName then return interpCommand(rest, honoursHashEnvironment: options.honoursHashEnvironment, home: options.home)
+	if command == commandline.interpCommandName then return interpCommand(rest, honoursHashEnvironment: options.honoursHashEnvironment, given: options)
 	panic("driver: the command {command} has no dispatch")
-end 'run'
+end 'dispatch'
+
+// readsInputAsData is whether a command reads its standard input as its own data, so that with the order's flag the end of that
+// input is its own end, after which it exits by the order (toolchild.exitOnOrder) with its usual code; every other command's
+// input carries the order alone, which a watch reads (toolchild.watchOrder).
+function readsInputAsData(command String) returns bool
+	return command == commandline.debugCommandName or command == commandline.lspCommandName or command == commandline.mcpCommandName or command == commandline.dapCommandName
+end 'readsInputAsData'
 
 // refusedOptionValue refuses a flag whose value is malformed, as maxon refuses one before any command runs.
 function refusedOptionValue(arg String) returns ExitCode
@@ -381,7 +434,7 @@ end 'buildCommand'
 // buildThroughSteps compiles and runs the program of each run of a project file until one describes the build, and builds it
 // to output, the executable that --output= names or "".
 function buildThroughSteps(consumes step projectfile.Step, output String, options Options) returns ExitCode
-	return match consumes describedThroughSteps(step, options: options, streams: forwardedStreams(), hold: Option.none) 'step'
+	return match consumes describedThroughSteps(step, options: options, streams: options.forwardedStreams(), hold: Option.none) 'step'
 		resolved(described) gives buildDescribed(described, output: output, options: options)
 		ended(code) gives code
 		refused(refusal, _) gives printRefusal(refusal)
@@ -397,11 +450,6 @@ union StepsEnd
 	refused(refusal projectfile.Refusal, basis projectfile.Basis)
 	stopped
 end 'StepsEnd'
-
-// forwardedStreams are the streams of a program that a command runs on the compiler's behalf: the compiler's own three.
-function forwardedStreams() returns projectfile.ProgramStreams
-	return projectfile.ProgramStreams.forwarded(InputSource.inherit)
-end 'forwardedStreams'
 
 // describedThroughSteps compiles and runs the program of each run of a project file, with its standard streams where streams
 // says, until one describes a build or the runs end; hold holds each runner's build (buildPath). Each runner is built with the
@@ -420,19 +468,33 @@ end 'describedThroughSteps'
 // refusal of a program that could not be built.
 function describedAfterRunner(request projectfile.RunRequest, options Options, streams projectfile.ProgramStreams, hold Option with BuildHold) returns StepsEnd
 	let runner = projectfile.runnerPath(request, extension: executableExtension(hostTarget()))
-	var runnerOptions = Options.new(options.home.clone())
+	var runnerOptions = options.blank()
 	runnerOptions.entry = ast.ProgramEntry.ofProjectFile(request.entry.clone())
 	runnerOptions.keepsRunning = true
 	runnerOptions.answersErrors = true
 	runnerOptions.usesCache = options.usesCache
+	scratch.registered(options.scratches, path: runner)
 	var built as PathBuild
 	match consumes buildPath(request.manifest, output: runner, options: runnerOptions, hold: hold) 'built'
 		built(ended) then built = ended
-		stopped then return StepsEnd.stopped
+		stopped then return stoppedWithout(options.scratches, runner: runner)
 	end 'built'
-	if built.code != 0 then return describedThroughSteps(projectfile.unbuiltRunner(request, diagnostics: exchange(built.errors, value: diag.ErrorList.create(0))), options: options, streams: streams, hold: hold)
-	return describedThroughSteps(projectfile.stepAfterRun(request, runner: runner, streams: streams), options: options, streams: streams, hold: hold)
+	var next as projectfile.Step
+	if built.code != 0 'unbuilt'
+		removeTemporaryExecutable(options.scratches, exe: runner)
+		next = projectfile.unbuiltRunner(request, diagnostics: exchange(built.errors, value: diag.ErrorList.create(0)))
+	end 'unbuilt' else 'built'
+		next = projectfile.stepAfterRun(request, runner: runner, streams: streams)
+		scratch.withdrawn(options.scratches, path: runner)
+	end 'built'
+	return describedThroughSteps(next, options: options, streams: streams, hold: hold)
 end 'describedAfterRunner'
+
+// stoppedWithout is the end of a build that hold stopped while it compiled the runner, once runner is removed.
+function stoppedWithout(scratches scratch.Registry.handle, runner String) returns StepsEnd
+	removeTemporaryExecutable(scratches, exe: runner)
+	return StepsEnd.stopped
+end 'stoppedWithout'
 
 // buildDescribed compiles the build a project file described, in the project of the directory that holds it. Either side can
 // turn the debug info off and neither can force it on: a project file that says false never wants it.
@@ -459,7 +521,7 @@ function builtAndRepeated(source String, output String, debugInfo bool, rebuild 
 	built.keepsRunning = rebuild
 	let code = deliveredBuild(source, output: output, options: built)
 	if code != 0 or not rebuild then return code
-	return exitOf(projectfile.repeatedWithOutput(output, target: options.target))
+	return exitOf(projectfile.repeatedWithOutput(output, target: options.target, input: options.programInput()))
 end 'builtAndRepeated'
 
 // refusedCoverage refuses --coverage on a build that writes no debug info: the sidecar places the points the counts are of.
@@ -564,13 +626,19 @@ let dotByte = 46 as Byte
 // executeProgram builds the program to a temporary executable, runs it and passes on what it wrote and its exit code.
 function executeProgram(path String, arguments StringArray, options Options) returns ExitCode
 	let exe = temporaryExecutable(path, suffix: executableExtension(options.target))
-	let built = compilePath(path, output: exe, options: options)
-	if built != 0 then return built
-	let code = exitOf(projectfile.forwarded(exe, arguments: arguments))
-	let exePath = try FilePath.from(exe) otherwise panic("driver: the temporary executable has no path")
-	if project.removeAfterRun(exePath).count() > 0 then panic("driver: cannot delete {exe}")
+	scratch.registered(options.scratches, path: exe)
+	var code = compilePath(path, output: exe, options: options)
+	if code == 0 then code = exitOf(projectfile.forwarded(exe, arguments: arguments, input: options.programInput()))
+	removeTemporaryExecutable(options.scratches, exe: exe)
 	return code
 end 'executeProgram'
+
+// removeTemporaryExecutable removes exe, which scratches holds and then lets go of, whether or not a compile made it.
+function removeTemporaryExecutable(scratches scratch.Registry.handle, exe String)
+	let exePath = try FilePath.from(exe) otherwise panic("driver: the temporary executable {exe} has no path")
+	if project.removeAfterRun(exePath).count() > 0 then panic("driver: cannot delete {exe}")
+	scratch.withdrawn(scratches, path: exe)
+end 'removeTemporaryExecutable'
 
 // wordsFrom is the arguments of rest from the index first on.
 function wordsFrom(rest StringArray, first Count) returns StringArray

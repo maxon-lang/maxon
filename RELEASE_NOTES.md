@@ -204,16 +204,16 @@ release's version as its heading when the release is cut.
   last name, and an extension is never read from a name's leading dot.
   Fix: write a portable path with `/`, or pass it through `FilePath.fromSlash`; rename a file or a directory whose name holds
   a `\` meant as a separator.
-- On Linux and macOS a deadline and `StreamingSubprocess.endTree()` end a process that a process of the run's tree started
-  with `runDetached()`, and what that process starts, where they left it. A run's tree is every process its child starts, and
-  theirs, at any depth, whatever became of their parents, on every host, and a detach made inside it belongs to it, as on
-  Windows. On Linux the detach is ended also once its parent has exited; on macOS only while its parent lives. A program's own
-  `runDetached()` belongs to none of its runs, and a deadline and `endTree()` still leave it.
+- On Linux a deadline and `StreamingSubprocess.endTree()` end a process that a process of the run's tree started with
+  `runDetached()`, and what that process starts, where they left it, also once its parent has exited. A Linux run's tree is
+  every process its child starts, and theirs, at any depth, whatever became of their parents, and a detach made inside it
+  belongs to it, as on Windows. A program's own `runDetached()` belongs to none of its runs, and a deadline and `endTree()`
+  still leave it.
   Fix: start a process that is to outlive a run's deadline from a program outside that run, not from a process of its tree.
 - On Linux a deadline and `StreamingSubprocess.endTree()` end a process of the run's tree whose parent had ended, where they
   left it: a grandchild that leads a group of its own, and the child of a nested run that the run's child made. Each Linux run
-  has a reaper that every process of its tree descends from, so none escapes by losing its parent; macOS still leaves a
-  process whose parent ended before the end began and that is in none of the groups the end reaches.
+  has a reaper that every process of its tree descends from, so none escapes by losing its parent; macOS leaves every process
+  outside the process groups the run holds.
   Fix: start a process that is to outlive a run's deadline from a program outside that run, not from a process of its tree.
 - On Linux a run's child is a child of the run's reaper, not of the program: its `getppid`, its `/proc/<pid>/stat` and
   `status`, `ps`, and the `parent` of its `Process.list()` entry name a process of the runtime called `maxon-reaper`, one more
@@ -238,6 +238,24 @@ release's version as its heading when the release is cut.
   Fix: call `try Directory.createAll(path) otherwise ...`, which makes the parents and accepts a directory that is there
   (Go's `os.MkdirAll`) and throws `DirectoryCreateError`; or `Directory.createTemporary(pattern)` for a new directory with a
   unique name (Go's `os.MkdirTemp`).
+- On macOS a deadline, `StreamingSubprocess.endTree()`, `ProcessHandle.killTree()` and `Process.endDescendants()`, and so the
+  exit gate of `maxon test` and `spec-test`, reach only the live members of the process groups the run, the root or the
+  program holds: each child a run starts leads a group of its own, which the run holds while the child is unreaped and, once a
+  wait has reaped it, through an anchor, a process of the runtime (`maxon-anchor`) that the wait puts into the group. A process that leaves its group is left running and
+  no end reports it: a grandchild that a child's own Maxon program starts, which leads a group of its own, and a process that
+  calls `setpgid`, which 0.6.0's deadline, `endTree()` and `killTree()` reached by its parent while that parent lived; and a
+  detach, or a process whose parent ended outside the groups, which 0.6.0's `endDescendants()` found by its parent
+  unique id or by the `D<pid>` mark of `MAXON_TRACK_DESCENDANTS` in its environment. Linux and Windows are unchanged.
+  Fix: keep a process that an end must reach in the child's group (start it from a shell as a background job, not detached
+  and not through a nested Maxon run), or end it yourself by its id (`Process.open(pid)`, then `kill()`).
+- `MxSubprocessError.treeNotEnded(elapsedMs, stdout, stderr, osError)` is `treeNotEnded(cause, stdout, stderr, osError)`, its
+  `cause` a `TreeEndCause`: `deadline(elapsedMs)`, or `start`. On macOS a start (`MxSubprocess.run`, `Configuration.run()`,
+  a spawn of `StreamingSubprocess`) whose child ran but whose exit could not be watched, and whose end of the child's tree did
+  not finish, throws it with `TreeEndCause.start` where it threw `spawnFailed`; its `deadlineFired()` is false.
+  `RunProcessError`, which `__Builtins.runProcess` throws, has a third case, `treeNotEnded`, for the same start, which threw
+  `spawnFailed`; a `match` over `RunProcessError` that lists every case, with no `default`, no longer compiles (E2026).
+  Fix: match `treeNotEnded(cause, ...)` and read `deadline(elapsedMs)` from the cause; build one with
+  `TreeEndCause.deadline(ms)`; add a `treeNotEnded` arm to a `match` over `RunProcessError`.
 
 ### Fixed
 

@@ -13,7 +13,8 @@ let appendingTestSource = "test 'names are joined'\n\tvar all = Names.create(0)\
 // files of the module of the first of the project's modules that holds the file are in held.
 function checkTestFile(path String, checksTests bool, mutates held ast.StringList) returns diag.ErrorList
 	var errs = diag.ErrorList.create(0)
-	var options = Options.new(ast.Home.none())
+	var process = TestProcess.start()
+	var options = process.options(ast.Home.none())
 	options.checksTests = checksTests
 	var p = projectFor(options)
 	let first = p.moduleCount()
@@ -23,6 +24,7 @@ function checkTestFile(path String, checksTests bool, mutates held ast.StringLis
 	held.append(p.moduleAt(ast.modIndex(p.rootModule)).filePaths.clone())
 	_ = compileDiscovered(p, memory: memory.unwrap(), first: first, ready: Ready.none(), output: "", options: options, errs: errs)
 	ast.locateAllErrors(p, errs: errs)
+	process.ended()
 	return errs
 end 'checkTestFile'
 
@@ -30,11 +32,13 @@ end 'checkTestFile'
 // with its files of tests when checksTests.
 function checkedFiles(root String, files project.SourceFiles, checksTests bool) returns ast.StringList
 	var errs = diag.ErrorList.create(0)
-	var options = Options.new(ast.Home.none())
+	var process = TestProcess.start()
+	var options = process.options(ast.Home.none())
 	options.checksTests = checksTests
 	var p = projectFor(options)
 	var walk = project.Walk.new()
 	if not discoverChecked(p, rootPath: root, files: files, options: options, walk: walk, errs: errs).isSome() then panic("the project at {root} was not found")
+	process.ended()
 	return p.moduleAt(ast.modIndex(p.rootModule)).filePaths.clone()
 end 'checkedFiles'
 
@@ -55,61 +59,62 @@ function requireClean(errs diag.ErrorList, what String)
 end 'requireClean'
 
 // testedModuleOf is the directory that testedModule makes, with the texts module and tests for the module and its file of tests.
-function testedModuleOf(test String, module String, tests String) returns String
-	let root = testedModule(test)
-	writeFixed(FilePath.joinedSpelling(root, name: "names.maxon"), text: module)
-	writeFixed(FilePath.joinedSpelling(root, name: "names.maxtest"), text: tests)
-	return root
+function testedModuleOf(test String, module String, tests String) returns TestDirectory
+	let made = testedModule(test)
+	writeFixed(FilePath.joinedSpelling(made.path, name: "names.maxon"), text: module)
+	writeFixed(FilePath.joinedSpelling(made.path, name: "names.maxtest"), text: tests)
+	return made
 end 'testedModuleOf'
 
 test 'a file of tests that names its module is checked with the module'
-	let root = testedModuleOf("check", module: runnableModuleSource, tests: fixedTestSource)
+	var made = testedModuleOf("check", module: runnableModuleSource, tests: fixedTestSource)
 	var held = ast.StringList.create(0)
-	requireClean(checkTestFile(FilePath.joinedSpelling(root, name: "names.maxtest"), checksTests: false, held: held), what: "check of a file of tests")
-	removeMadeTree(FilePath.init(root))
+	requireClean(checkTestFile(FilePath.joinedSpelling(made.path, name: "names.maxtest"), checksTests: false, held: held), what: "check of a file of tests")
+	made.ended()
 end 'a file of tests that names its module is checked with the module'
 
 test 'a file of tests is the only one that a check with the tests of its project reads'
-	let root = testedModuleOf("check-tests", module: runnableModuleSource, tests: fixedTestSource)
-	writeFixed(FilePath.joinedSpelling(root, name: "other.maxtest"), text: otherTestSource)
+	var made = testedModuleOf("check-tests", module: runnableModuleSource, tests: fixedTestSource)
+	writeFixed(FilePath.joinedSpelling(made.path, name: "other.maxtest"), text: otherTestSource)
 	var held = ast.StringList.create(0)
-	let named = FilePath.joinedSpelling(root, name: "names.maxtest")
+	let named = FilePath.joinedSpelling(made.path, name: "names.maxtest")
 	requireClean(checkTestFile(named, checksTests: true, held: held), what: "check --tests of a file of tests")
 	var tests = 0 as Count
 	for file in held 'files'
 		if project.endsWithMaxtest(file) then tests = table.successor(tests)
 	end 'files'
 	if tests != 1 then panic("the project holds {tests} files of tests, not the one named: {held.count()} files")
-	removeMadeTree(FilePath.init(root))
+	made.ended()
 end 'a file of tests is the only one that a check with the tests of its project reads'
 
 test 'a held file of tests is the file on disk, read once and only by a check with tests'
-	let root = testedModule("held")
-	let tests = FilePath.joinedSpelling(root, name: "names.maxtest")
-	let unsaved = FilePath.joinedSpelling(root, name: "unsaved.maxtest")
+	var made = testedModule("held")
+	let tests = FilePath.joinedSpelling(made.path, name: "names.maxtest")
+	let unsaved = FilePath.joinedSpelling(made.path, name: "unsaved.maxtest")
 	var held = project.SourceFileList.create(0)
 	held.push(project.SourceFile.make(tests.clone(), text: fixedTestSource))
 	held.push(project.SourceFile.make(unsaved.clone(), text: otherTestSource))
-	let withTests = checkedFiles(root, files: project.SourceFiles.overDisk(held.clone()), checksTests: true)
+	let withTests = checkedFiles(made.path, files: project.SourceFiles.overDisk(held.clone()), checksTests: true)
 	requireListedTimes(withTests, path: tests, times: 1, what: "a check with tests over a held file of tests")
 	requireListedTimes(withTests, path: unsaved, times: 1, what: "a check with tests over a file of tests held alone")
-	let production = checkedFiles(root, files: project.SourceFiles.overDisk(held.clone()), checksTests: false)
+	let production = checkedFiles(made.path, files: project.SourceFiles.overDisk(held.clone()), checksTests: false)
 	requireListedTimes(production, path: tests, times: 0, what: "a check over a held file of tests")
 	requireListedTimes(production, path: unsaved, times: 0, what: "a check over a file of tests held alone")
-	requireListedTimes(checkedFiles(root, files: project.SourceFiles.disk(), checksTests: true), path: tests, times: 1, what: "a check with tests on disk")
-	removeMadeTree(FilePath.init(root))
+	requireListedTimes(checkedFiles(made.path, files: project.SourceFiles.disk(), checksTests: true), path: tests, times: 1, what: "a check with tests on disk")
+	made.ended()
 end 'a held file of tests is the file on disk, read once and only by a check with tests'
 
 test 'a rename of a file of tests changes that file alone'
-	let root = testedModuleOf("rename", module: appendingModuleSource, tests: appendingTestSource)
-	let module = FilePath.joinedSpelling(root, name: "names.maxon")
-	let tests = FilePath.joinedSpelling(root, name: "names.maxtest")
+	var made = testedModuleOf("rename", module: appendingModuleSource, tests: appendingTestSource)
+	let module = FilePath.joinedSpelling(made.path, name: "names.maxon")
+	let tests = FilePath.joinedSpelling(made.path, name: "names.maxtest")
 	var rest = StringArray.create(0)
 	rest.push(commandline.renameCommandName)
 	rest.push("Array.append=push")
 	rest.push(tests.clone())
-	if renameCommand(rest, options: Options.new(ast.Home.none())) != 0 then panic("rename of a file of tests failed")
+	let renamed = renameCommand(rest, options: made.process.options(ast.Home.none()))
+	if renamed != 0 then panic("rename of a file of tests failed")
 	if readText(module) != appendingModuleSource then panic("rename changed the module around the file of tests:\n{readText(module)}")
 	if readText(tests) == appendingTestSource then panic("rename left the file of tests as it was")
-	removeMadeTree(FilePath.init(root))
+	made.ended()
 end 'a rename of a file of tests changes that file alone'

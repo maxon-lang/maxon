@@ -82,8 +82,6 @@ let NumberIdLead = "n"
 
 let TextIdLead = "s"
 
-let ChildExitDeadlineMs = 2000 as WaitDeadlineMs
-
 let ReapDeadlineMs = 3000 as DurationMs
 
 let StderrRetentionBytes = 16384 as Count
@@ -330,14 +328,14 @@ end 'InFlightRequest'
 
 type RelayChild
 	let generation as Generation
-	var process as StreamingSubprocess
+	var tool as toolchild.ToolChild
 	var stdoutOpen as bool
 	var stderrOpen as bool
 	var stderr as CappedRetention
 	var swallowed as IdKeys
 
-	static function make(generation Generation, consumes process StreamingSubprocess) returns RelayChild
-		return Self{generation: generation, process: process, stdoutOpen: true, stderrOpen: true, stderr: CappedRetention.create(StderrRetentionBytes), swallowed: IdKeys.create(0)}
+	static function make(generation Generation, consumes tool toolchild.ToolChild) returns RelayChild
+		return Self{generation: generation, tool: tool, stdoutOpen: true, stderrOpen: true, stderr: CappedRetention.create(StderrRetentionBytes), swallowed: IdKeys.create(0)}
 	end 'make'
 
 	function drained() returns bool
@@ -743,7 +741,7 @@ type Relay
 
 	function attach(mutates self, stamp FileStamp, initial bool) returns AttachOutcome
 		if not stamp.exists() then return AttachOutcome.detached
-		var process = try StreamingSubprocess.spawn(MxExecutable.path(self.slot.clone()), arguments: self.childArguments) otherwise (failure) 'unspawned'
+		var tool = try toolchild.ToolChild.spawn(self.slot, arguments: self.childArguments) otherwise (failure) 'unspawned'
 			if checkout.spawnFoundTheSlotBusy(failure) 'beingWritten'
 				self.awaitTheWrite()
 				return AttachOutcome.beingWritten
@@ -751,11 +749,11 @@ type Relay
 			self.spawnFailed = stamp.clone()
 			return AttachOutcome.failed("could not start the compiler at {self.slot}: {failure.displayReason()}")
 		end 'unspawned'
-		let stdout = try process.takeStdout() otherwise panic("Relay.attach: the output of a child just spawned is not taken yet")
-		let stderr = try process.takeStderr() otherwise panic("Relay.attach: the error output of a child just spawned is not taken yet")
+		let stdout = try tool.process.takeStdout() otherwise panic("Relay.attach: the output of a child just spawned is not taken yet")
+		let stderr = try tool.process.takeStderr() otherwise panic("Relay.attach: the error output of a child just spawned is not taken yet")
 		self.nextGeneration = try self.nextGeneration + 1 otherwise panic("Relay.attach: more children than a word counts")
 		let generation = self.nextGeneration
-		self.children.push(RelayChild.make(generation, process: process))
+		self.children.push(RelayChild.make(generation, tool: tool))
 		self.retireCurrent()
 		self.current = Option.some(generation)
 		self.attached = stamp.clone()
@@ -799,7 +797,7 @@ type Relay
 	function sendTo(generation Generation, body String)
 		for child in self.children 'eachChild'
 			if child.generation == generation 'found'
-				try child.process.writeStdin(contentLengthFrame(body)) otherwise return
+				try child.tool.process.writeStdin(contentLengthFrame(body)) otherwise return
 				return
 			end 'found'
 		end 'eachChild'
@@ -819,22 +817,28 @@ type Relay
 		self.endChild(generation)
 	end 'retire'
 
-	function endChild(generation Generation)
-		for child in self.children 'eachChild'
+	// endChild ends the child of generation by the order (toolchild.ToolChild.end), saying so where it could not be ended. The
+	// relay ends one child at a time: a retired one as its successor attaches, and the current one at its own end.
+	function endChild(mutates self, generation Generation)
+		var ending = Option.none as Option with toolchild.ChildEnd
+		for mutates child in self.children 'eachChild'
 			if child.generation == generation 'found'
-				self.reportUnended(child.process.endTree())
-				return
+				ending = Option.some(child.tool.end())
+				break 'eachChild'
 			end 'found'
 		end 'eachChild'
-		panic("Relay.endChild: the relay holds every child it ends")
+		match consumes ending 'ending'
+			some(given) then self.reportUnended(given)
+			none then panic("Relay.endChild: the relay holds every child it ends")
+		end 'ending'
 	end 'endChild'
 
-	function reportUnended(consumes ending TreeEnd)
-		match ending 'ended'
-			ended then return
-			survived or
-			unconfirmed then self.report("the compiler at {self.slot} could not be ended: {ending.displayReason()}")
-		end 'ended'
+	function reportUnended(ending toolchild.ChildEnd)
+		match ending 'ending'
+			notEnded(reason) then self.report("the compiler at {self.slot} could not be ended: {reason}")
+			exited or
+			lost then return
+		end 'ending'
 	end 'reportUnended'
 
 	function failInFlight(mutates self, sparesInitialize bool)
@@ -977,7 +981,7 @@ type Relay
 	function release(consumes child RelayChild)
 		var held = child
 		self.reportStderr(held.stderr.take())
-		held.process.release()
+		held.tool.process.release()
 	end 'release'
 
 	function forwardStderr(mutates self)
@@ -1006,24 +1010,9 @@ type Relay
 	end 'shutDown'
 
 	function endGracefully(mutates self, generation Generation)
-		self.awaitExit(generation)
 		self.current = Option.none
 		self.endChild(generation)
 	end 'endGracefully'
-
-	function awaitExit(generation Generation)
-		for child in self.children 'eachChild'
-			if child.generation == generation 'found'
-				child.process.closeStdin()
-				_ = try child.process.wait(MxWaitDeadline.within(ChildExitDeadlineMs)) otherwise (failure) 'notExited'
-					self.report("the compiler at {self.slot} did not end when its input closed: {failure.displayReason()}")
-					return
-				end 'notExited'
-				return
-			end 'found'
-		end 'eachChild'
-		panic("Relay.awaitExit: the relay holds every child it ends")
-	end 'awaitExit'
 
 	function reapChildren(mutates self)
 		self.arrivals.push(async arrivalAfter(ReapDeadlineMs, arrival: RelayArrival.reapDeadline))

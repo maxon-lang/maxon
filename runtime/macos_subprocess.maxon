@@ -24,9 +24,21 @@
 	// waitMeasured is wait4 for a child of a run with the options, which keeps the child's wait status in the run's wait and, where
 	// it took the child, what the system measured of the child in the wait's usage: the one way a child that has a wait is waited
 	// for, so that every reap of it measures it. It gives the pid, 0 for a child that has not ended, or -errno.
+	//
+	// The child leads its group, which its zombie holds until it is reaped, and the reap is the group-aware one (groupHeldForReap):
+	// a look that must not block reaps only a child it read ended, so that no reap passes the hold, and a group that could not be held
+	// leaves the end of the tree not seen (waitSweptOffset). The hold is readied once, before the first wait4: an interrupted wait4 is
+	// asked again alone, so that a retry puts no second anchor into the group.
 	function waitMeasured(pid Count, wait Count, options Count) returns Count
+		let state = stateOf(pid)
+		if options == waitNoHang and state != 0 and state != stateZombie then return 0
+		if state != 0 and not groupHeldForReap(pid) then __Raw.storeWord(wait, offset: waitSweptOffset, value: set)
 		let rusage = allocUncounted(macosRusageBytes)
-		let result = checkedInt(__Raw.callImport4("wait4", arg1: pid, arg2: fieldAt(wait, offset: waitStatusOffset), arg3: options, arg4: rusage))
+		var result as Count
+		while true 'wait4'
+			result = checkedInt(__Raw.callImport4("wait4", arg1: pid, arg2: fieldAt(wait, offset: waitStatusOffset), arg3: options, arg4: rusage))
+			if not interrupted(result) then break 'wait4'
+		end 'wait4'
 		if result == pid then noteRusage(fieldAt(wait, offset: waitUsageOffset), rusage: rusage)
 		freeUncounted(rusage)
 		return result
@@ -61,11 +73,6 @@
 	function waitChild(pid Count, status Count, options Count) returns Count
 		return checkedInt(__Raw.callImport3("waitpid", arg1: pid, arg2: status, arg3: options))
 	end 'waitChild'
-
-	// signalGroup sends a signal to the process group that the child leads, which the child's pid names, and gives 0 or -errno.
-	function signalGroup(pid Count, signal Count) returns Count
-		return checkedInt(__Raw.callImport2("kill", arg1: __Raw.wrappingSub(0, right: pid), arg2: signal))
-	end 'signalGroup'
 
 	// launchChild spawns the child of a run that startChild filled, of the program's path, the vector of the arguments, the
 	// zero-terminated directory unless it is noDirectory and the vector of the environment, and keeps its pid in the run's wait. It
@@ -111,26 +118,56 @@
 		if directory != noDirectory 'directory'
 			failure = firstFailure(failure, result: __Raw.callImport2("posix_spawn_file_actions_addchdir_np", arg1: actions, arg2: directory))
 		end 'directory'
+		// posix_spawnattr_setsigdefault reads a sigset_t, 32 bits, from the word's lower half.
+		var defaults = defaultSignals()
 		if isDetached(request) 'detached'
 			failure = firstFailure(failure, result: __Raw.callImport2("posix_spawnattr_setflags", arg1: attributes, arg2: macosSpawnCloexecDefault or macosSpawnSetSid or macosSpawnSetSigdef))
 		end 'detached' else 'attached'
 			var flags = (macosSpawnCloexecDefault or macosSpawnSetPgroup or macosSpawnSetSigdef) as Count
-			if (wordAt(request, offset: requestFlagsOffset) and spawnFlagTraced) != 0 then flags = flags or macosSpawnStartSuspended
+			if (wordAt(request, offset: requestFlagsOffset) and spawnFlagTraced) != 0 'traced'
+				flags = flags or macosSpawnStartSuspended
+				// A traced child stays stopped until its debugger resumes it. When this process ends first, the kernel sends the
+				// child's group, orphaned, SIGHUP and then SIGCONT: SIGHUP's default action makes that the child's end, where an
+				// inherited ignored SIGHUP would let the SIGCONT resume it, untraced.
+				defaults = defaults or signalSetBit(macosSighup)
+			end 'traced'
 			failure = firstFailure(failure, result: __Raw.callImport2("posix_spawnattr_setflags", arg1: attributes, arg2: flags))
 			failure = firstFailure(failure, result: __Raw.callImport2("posix_spawnattr_setpgroup", arg1: attributes, arg2: 0))
 		end 'attached'
-		// posix_spawnattr_setsigdefault reads a sigset_t, 32 bits, from the word's lower half.
-		var defaults = defaultSignals()
 		failure = firstFailure(failure, result: __Raw.callImport2("posix_spawnattr_setsigdefault", arg1: attributes, arg2: __Raw.addressOf(defaults)))
 		if failure != 0 then return __Raw.wrappingSub(0, right: failure)
-		// posix_spawn writes a pid_t, 32 bits, into the word's lower half, and may block in the kernel while holding the processor.
 		var pid = 0 as Count
-		enterBlocking()
-		let error = intResult(__Raw.callImport6("posix_spawn", arg1: __Raw.addressOf(pid), arg2: path, arg3: actions, arg4: attributes, arg5: vector, arg6: envp))
-		exitBlocking()
+		let error = spawnProgram(path, actions: actions, attributes: attributes, vector: vector, envp: envp, pidAddress: __Raw.addressOf(pid))
 		if error != 0 then return __Raw.wrappingSub(0, right: error)
 		return pid
 	end 'spawnWith'
+
+	// spawnProgram is posix_spawn of a program with its file actions, attributes and vectors, which stores the pid at an address and
+	// gives 0 or the error. posix_spawn writes a pid_t, 32 bits, into the word's lower half, and may block in the kernel while holding
+	// the processor.
+	function spawnProgram(path Count, actions Count, attributes Count, vector Count, envp Count, pidAddress Count) returns Count
+		__Raw.storeWord(pidAddress, offset: 0, value: 0)
+		enterBlocking()
+		let error = intResult(__Raw.callImport6("posix_spawn", arg1: pidAddress, arg2: path, arg3: actions, arg4: attributes, arg5: vector, arg6: envp))
+		exitBlocking()
+		return error
+	end 'spawnProgram'
+
+	// spawnObjects makes the file actions and the attributes of a spawn in their blocks and gives 0, or the error of the one refused,
+	// with neither left made.
+	function spawnObjects(actions Count, attributes Count) returns Count
+		let actionsError = intResult(__Raw.callImport1("posix_spawn_file_actions_init", arg1: actions))
+		if actionsError != 0 then return actionsError
+		let attributesError = intResult(__Raw.callImport1("posix_spawnattr_init", arg1: attributes))
+		if attributesError != 0 then _ = __Raw.callImport1("posix_spawn_file_actions_destroy", arg1: actions)
+		return attributesError
+	end 'spawnObjects'
+
+	// spawnObjectsDestroy takes down what spawnObjects made.
+	function spawnObjectsDestroy(actions Count, attributes Count)
+		_ = __Raw.callImport1("posix_spawnattr_destroy", arg1: attributes)
+		_ = __Raw.callImport1("posix_spawn_file_actions_destroy", arg1: actions)
+	end 'spawnObjectsDestroy'
 
 	// defaultSignals is the set of the signals whose default action the child gets (POSIX_SPAWN_SETSIGDEF): every signal but SIGHUP
 	// and SIGINT, so that one this process was started with ignored, SIGPIPE above all, is not handed down ignored, and a program
@@ -140,7 +177,7 @@
 		var set = 0 as Count
 		var signal = 1 as Count
 		while signal <= macosLastSignal 'signals'
-			if signal != macosSighup and signal != macosSigint and signal != macosSigkill and signal != macosSigstop then set = set or ((1 as Count) shl (signal - 1))
+			if signal != macosSighup and signal != macosSigint and signal != macosSigkill and signal != macosSigstop then set = set or signalSetBit(signal)
 			signal = signal + 1
 		end 'signals'
 		return set
@@ -151,37 +188,31 @@
 	function spawnChild(run Count, request Count, path Count, vector Count, directory Count, envp Count) returns Count
 		let actions = allocUncounted(macosSpawnObjectBytes)
 		let attributes = allocUncounted(macosSpawnObjectBytes)
-		var result = 0 as Count
-		let actionsError = intResult(__Raw.callImport1("posix_spawn_file_actions_init", arg1: actions))
-		if actionsError != 0 'actionsRefused'
-			result = __Raw.wrappingSub(0, right: actionsError)
-		end 'actionsRefused' else 'actionsMade'
-			let attributesError = intResult(__Raw.callImport1("posix_spawnattr_init", arg1: attributes))
-			if attributesError != 0 'attributesRefused'
-				result = __Raw.wrappingSub(0, right: attributesError)
-			end 'attributesRefused' else 'attributesMade'
-				result = spawnWith(run, request: request, path: path, vector: vector, directory: directory, envp: envp, actions: actions, attributes: attributes)
-				_ = __Raw.callImport1("posix_spawnattr_destroy", arg1: attributes)
-			end 'attributesMade'
-			_ = __Raw.callImport1("posix_spawn_file_actions_destroy", arg1: actions)
-		end 'actionsMade'
+		let error = spawnObjects(actions, attributes: attributes)
+		var result = __Raw.wrappingSub(0, right: error)
+		if error == 0 'made'
+			result = spawnWith(run, request: request, path: path, vector: vector, directory: directory, envp: envp, actions: actions, attributes: attributes)
+			spawnObjectsDestroy(actions, attributes: attributes)
+		end 'made'
 		freeUncounted(actions)
 		freeUncounted(attributes)
 		return result
 	end 'spawnChild'
 
 	// watchChild makes the child's exit the run's event entry, which wakes the run's wait for it. A child it cannot watch is ended
-	// and waited for, and the start fails.
+	// and waited for, and the start fails: with the setup's failure when the end finished, and treeNotEndedFailure when it did not.
 	function watchChild(run Count) returns Count
 		let wait = waitOf(run)
 		let pid = wordAt(wait, offset: waitPidOffset)
 		let watch = eventProcessNew(pid)
 		if watch == noEntry 'unwatched'
-			endAndReap(run, pid: pid)
+			let ended = endAndReap(run, pid: pid)
 			closeOurEnds(wait)
+			if not ended then return treeNotEndedFailure()
 			return setupFailure()
 		end 'unwatched'
 		__Raw.storeWord(wait, offset: waitChildOffset, value: pid)
+		__Raw.storeWord(wait, offset: waitSweptOffset, value: unset)
 		__Raw.storeWord(wait, offset: waitProcessOffset, value: watch)
 		return 0
 	end 'watchChild'
@@ -204,24 +235,6 @@
 		eventProcessFree(wordAt(waitOf(run), offset: waitProcessOffset))
 	end 'finishRun'
 
-	// reap waits for the child to end and gives its wait status.
-	function reap(run Count, pid Count) returns Count
-		let wait = waitOf(run)
-		while true 'wait'
-			let result = waitMeasured(pid, wait: wait, options: noWaitOptions)
-			if not interrupted(result) then return __Raw.loadWord32(fieldAt(wait, offset: waitStatusOffset), offset: 0)
-		end 'wait'
-		panic("a wait for a child left the loop that only its answer leaves")
-	end 'reap'
-
-	// reapChild waits for a child that has not run, or that is ended, and gives its wait status.
-	function reapChild(run Count, pid Count) returns Count
-		enterBlocking()
-		let status = reap(run, pid: pid)
-		exitBlocking()
-		return status
-	end 'reapChild'
-
 	// childWaited waits for the child with the options of wait4, its wait status kept in the wait, and gives whether it had ended
 	// (and it is waited for then): a child that has not been waited for may always be.
 	function childWaited(wait Count, child Count, options Count) returns bool
@@ -233,70 +246,54 @@
 
 	// reapedWith is childWaited under the look at the child (lookHold), where no other green thread has waited for it.
 	function reapedWith(wait Count, child Count, options Count) returns bool
-		while true 'wait'
-			let result = waitMeasured(child, wait: wait, options: options)
-			if interrupted(result) then continue 'wait'
-			if failed(result) then panic("cannot wait for a child that has not been waited for")
-			if result == child then markReaped(wait)
-			return result == child
-		end 'wait'
-		panic("a wait for a child left the loop that only its answer leaves")
+		let result = waitMeasured(child, wait: wait, options: options)
+		if failed(result) then panic("cannot wait for a child that has not been waited for")
+		if result == child then markReaped(wait)
+		return result == child
 	end 'reapedWith'
 
-	// killChild sends the kill to the processes of the child's group: every child leads a group of its own. It gives the errno of a
-	// kill that was refused, or 0: a group with no member left is ended.
-	function killChild(pid Count) returns Count
-		let result = signalGroup(pid, signal: killSignal)
-		if failed(result) and not noSuchProcess(result) then return errnoOf(result)
-		return 0
-	end 'killChild'
+	// The bit of schedTestHoldsOffset that gives a run's end shortTreeEndMs in place of treeEndBoundMs, so that a test which holds the
+	// end past its bound waits less than a gate test may.
+	let testShortTreeEnd = 4096 as Count
 
-	// endTree ends the child and every process of its group, which is every one it started that did not leave it, and every
-	// process that descends from a member of the group by parent but leads a group of its own (endOwnGroupsBelow), as maxon's
-	// tree end walks the session; it gives the errno of a kill that was refused, or 0. The processes of the group are ending when it
-	// returns (treeEnded); those outside it have ended, or the wait says that one had not by the bound (waitSweptOffset), since no
-	// look after the group's end finds them by parent.
-	//
-	// A process that is inside a fork when a signal is sent to its group can leave the process that the fork makes out of it (macOS
-	// does), and that one would outlive the kill and hold what the tree holds, the child's pipes. So the kill is sent again, as long
-	// as treeEndBoundMs, until the leader has ended, which a leader that has ended forks no more, and once more after it: that one
-	// reaches everything the leader started. The leader is waited for as it ends, its wait status kept in the wait, so that a wait
-	// for the child after finds it ended and says by what.
-	//
-	// macOS refuses a kill of a group whose members have all ended and are not waited for yet (EPERM, where Linux gives ESRCH):
-	// the leader until it is waited for here, and the processes it started until the system, their parent once the leader is
-	// gone, has waited for them. So a refusal is the tree's answer only when it lasts: the kill is sent again until it is not
-	// refused, or treeEndBoundMs has passed and the refusal is given.
-	//
-	// THE ID OF THE CHILD. While the child has not been waited for, its id is its own: a process that has ended stays a zombie, which
-	// keeps the id, until its parent waits for it. Once it has been waited for (by an earlier wait, which a run's deadline that comes
-	// after its end finds, or by this end's own look) the id is free for another process as soon as no member of the group holds it, and
-	// a group is named by that id alone: a process that took it, and leads a group of its own, would have the group's kill and the walk
-	// below it. So nothing is done by the id once it has been waited for and a process has it (reapedIdTaken): no process of the tree has
-	// it then, since a member of the group keeps the id from every other process, and the tree is gone. What remains is the window
-	// between that look and a signal, which an id needs the system's counter to wrap to be taken in.
-	function endTree(wait Count) returns Count
+	let shortTreeEndMs = 100
+
+	// runTreeEnded ends the tree of a run's child, the groups the run holds: round after round of the one rule of membership
+	// (adoptRound) it stops each process it adds, then kills every member newest first by its identity, the child last with its group,
+	// which the unreaped child holds, and waits for them, and lists the groups again until they hold no live member but their holders
+	// (endWalked, as the end of the descendants does), at most treeEndBoundMs. It says whether the end was complete. A child that a
+	// wait has reaped is no record: the list holds its id alone, which reaches its group only through this process's anchor of it
+	// (adoptAnchor). The child is reaped after the end, by the run's wait or treeEnded.
+	function runTreeEnded(wait Count) returns bool
 		let pid = wordAt(wait, offset: waitPidOffset)
-		let deadline = treeEndDeadline()
-		__Raw.storeWord(wait, offset: waitSweptOffset, value: unset)
-		var leaderEnded = false
-		while true 'ending'
-			reapAdoptedOrphans(true)
-			if (leaderEnded or isReaped(wait)) and reapedIdTaken(pid) then return 0
-			// What descends from a member but leads a group of its own is ended first, while its parent is still the member.
-			if not endOwnGroupsBelow(pid, deadline: deadline) then __Raw.storeWord(wait, offset: waitSweptOffset, value: set)
-			let refused = killChild(pid)
-			if leaderEnded and refused == 0 then return 0
-			if not leaderEnded and exitedNow(wait) 'leader'
-				// The kill after the leader's end reaches everything it was starting as the earlier ones went out.
-				leaderEnded = true
-				continue 'ending'
-			end 'leader'
-			if monotonicNanos() > deadline then return refused
-			sleepMs(treePollMs)
-		end 'ending'
-		panic("the end of a child's tree left the loop that only its answers leave")
+		let short = (__Raw.loadAcquire(schedulerOfThread(), offset: schedTestHoldsOffset) and testShortTreeEnd) != 0
+		let boundMs = shortTreeEndMs if short else treeEndBoundMs
+		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: boundMs * nanosPerMilli)
+		var opened = 0 as Count
+		let root = noMember if isReaped(wait) else memberOpen(pid, answerAddress: __Raw.addressOf(opened))
+		let walk = walkNew(pid)
+		var complete = 0 as Count
+		var unended = 0 as Count
+		let list = endWalked(trackOff, walk: walk, found: foundNew(pid, record: root), leavers: false, greenThread: true, deadline: deadline, root: root, leads: root != noMember, completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended))
+		walkRelease(walk)
+		foundRelease(list)
+		if root != noMember then memberRelease(root)
+		return complete != 0
+	end 'runTreeEnded'
+
+	// endTree ends the run's tree (runTreeEnded) and gives 0: no signal goes by an id that the tree does not hold. An end that was not
+	// complete, a member still running after treeEndBoundMs or a listing the host could not give, leaves the end not seen
+	// (waitSweptOffset).
+	function endTree(wait Count) returns Count
+		if not runTreeEnded(wait) then __Raw.storeWord(wait, offset: waitSweptOffset, value: set)
+		return 0
 	end 'endTree'
+
+	// endedNow is whether the child of a wait has ended, a look that never blocks and does not wait for it: its zombie holds its id and
+	// its group's until an end is over.
+	function endedNow(wait Count) returns bool
+		return isReaped(wait) or stateOf(wordAt(wait, offset: waitPidOffset)) == stateZombie
+	end 'endedNow'
 
 	// exitedNow is whether the child of a wait has ended, a look that never blocks: a child that has ended is waited for, its wait
 	// status kept in the wait.
@@ -304,35 +301,35 @@
 		return isReaped(wait) or childWaited(wait, child: wordAt(wait, offset: waitPidOffset), options: waitNoHang)
 	end 'exitedNow'
 
-	// endAndReap ends a child that no wait has taken where the caller may block, and waits for it: the kill, the wait for the leader,
-	// which the kill ends, and the kill again, for what the leader was starting as the first went out (endTree).
-	function endAndReap(run Count, pid Count)
-		_ = killChild(pid)
-		if not isReaped(waitOf(run)) 'unreaped'
-			_ = reapChild(run, pid: pid)
-			if not reapedIdTaken(pid) then _ = killChild(pid)
+	// endAndReap ends the tree of a child that no wait has taken, where the caller may block, by the one end of a run's tree
+	// (runTreeEnded), waits for the child, and says whether the end was complete.
+	function endAndReap(run Count, pid Count) returns bool
+		let wait = waitOf(run)
+		let ended = runTreeEnded(wait)
+		if not isReaped(wait) 'unreaped'
+			enterBlocking()
+			_ = childWaited(wait, child: pid, options: noWaitOptions)
+			exitBlocking()
 		end 'unreaped'
+		return ended
 	end 'endAndReap'
 
-	// reapedIdTaken is whether a process has the id of a child that has been waited for: a process that has ended and is not waited for
-	// holds its id, and so does a member of its group, so an id that a process has is another's (endTree).
-	function reapedIdTaken(pid Count) returns bool
-		return processNamed(pid)
-	end 'reapedIdTaken'
-
-	// treeEnded waits, as long as treeEndBoundMs, until the child has been waited for and its group has no member, and says whether it
-	// came to: a group outlives its leader, and a member that has ended stays in it until its parent has waited for it. A process that
-	// has the child's id once the child was waited for is another's, which no member of the group lets take it (reapedIdTaken), so the
-	// group is gone, and a group of that id is not the child's to wait for. A process outside the group that the end (endTree) saw
-	// still running after its bound leaves the tree not ended.
+	// treeEnded waits, as long as treeEndBoundMs, until the child has ended and its group has no member that has not ended but this
+	// process's anchors (groupLiveOthers, a listing of the group that the unreaped child holds), reaps the child then, and says whether
+	// it came to with every end seen (waitSweptOffset). A child that a wait reaped before had its group held by an anchor where a member
+	// lived on (groupHeldForReap), which the end reached and waited for by identity, so its end's word answers.
 	function treeEnded(wait Count) returns bool
 		let pid = wordAt(wait, offset: waitPidOffset)
 		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
 		while true 'poll'
-			reapAdoptedOrphans(true)
-			if exitedNow(wait) and (reapedIdTaken(pid) or noSuchProcess(signalGroup(pid, signal: noSignal))) 'gone'
-				return wordAt(wait, offset: waitSweptOffset) == unset
-			end 'gone'
+			if endedNow(wait) 'ended'
+				if isReaped(wait) then return wordAt(wait, offset: waitSweptOffset) == unset
+				var live = 0 as Count
+				if groupLiveOthers(pid, except: pid, countAddress: __Raw.addressOf(live)) and live == 0 'gone'
+					_ = exitedNow(wait)
+					return wordAt(wait, offset: waitSweptOffset) == unset
+				end 'gone'
+			end 'ended'
 			if osClockMillis() >= bound then return false
 			sleepMs(treePollMs)
 		end 'poll'

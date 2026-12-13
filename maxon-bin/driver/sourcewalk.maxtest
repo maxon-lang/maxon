@@ -17,13 +17,13 @@ end 'markIgnored'
 
 // walkedTree is a directory of the temporary files, made empty, whose name is the process's and the test's, holding a source
 // file, and one more in each directory named, which it makes.
-function walkedTree(test String, dirs Array with String) returns String
-	let root = emptyTemporaryDirectory("source-walk", of: test).toString()
-	writeFixed(FilePath.joinedSpelling(root, name: "kept.maxon"), text: walkedSource)
+function walkedTree(test String, dirs Array with String) returns TestDirectory
+	let made = TestDirectory.make("source-walk", of: test)
+	writeFixed(FilePath.joinedSpelling(made.path, name: "kept.maxon"), text: walkedSource)
 	for name in dirs 'dirs'
-		_ = walkedDirectory(root, name: name, file: "inside.maxon")
+		_ = walkedDirectory(made.path, name: name, file: "inside.maxon")
 	end 'dirs'
-	return root
+	return made
 end 'walkedTree'
 
 function expectWalkedFiles(mutates found ast.StringList, root String, keptDir String, label String)
@@ -43,10 +43,10 @@ function walkedFiles(path String, label String) returns ast.StringList
 end 'walkedFiles'
 
 test 'a walk leaves out the directories below its path that discovery leaves out'
-	let root = walkedTree("below", dirs: [".maxon", ".claude", "bin", "obj", "module"])
-	var files = walkedFiles(root, label: "the walk")
-	expectWalkedFiles(files, root: root, keptDir: "module", label: "the walk")
-	removeMadeTree(FilePath.init(root))
+	var tree = walkedTree("below", dirs: [".maxon", ".claude", "bin", "obj", "module"])
+	var files = walkedFiles(tree.path, label: "the walk")
+	expectWalkedFiles(files, root: tree.path, keptDir: "module", label: "the walk")
+	tree.ended()
 end 'a walk leaves out the directories below its path that discovery leaves out'
 
 // expectInsideWalked fails unless found is the one file inside.maxon of dir.
@@ -56,31 +56,31 @@ function expectInsideWalked(found ast.StringList, dir String, label String)
 end 'expectInsideWalked'
 
 test 'a walk reads the directory it is given whatever its name'
-	let root = walkedTree("named", dirs: [".maxon"])
-	let named = FilePath.joinedSpelling(root, name: ".maxon")
+	var tree = walkedTree("named", dirs: [".maxon"])
+	let named = FilePath.joinedSpelling(tree.path, name: ".maxon")
 	let files = walkedFiles(named, label: "the walk of a named directory")
 	expectInsideWalked(files, dir: named, label: "the walk of a named directory")
-	removeMadeTree(FilePath.init(root))
+	tree.ended()
 end 'a walk reads the directory it is given whatever its name'
 
 test 'a corpus walk leaves out left-out directories below its root and under modules'
-	let root = walkedTree("corpus", dirs: [".maxon", "bin", "obj", "ignored", "sub"])
-	markIgnored(FilePath.joinedSpelling(root, name: "ignored"))
-	let modulesRoot = FilePath.joinedSpelling(root, name: modulesDir)
+	var tree = walkedTree("corpus", dirs: [".maxon", "bin", "obj", "ignored", "sub"])
+	markIgnored(FilePath.joinedSpelling(tree.path, name: "ignored"))
+	let modulesRoot = FilePath.joinedSpelling(tree.path, name: modulesDir)
 	makeTestDirectory(modulesRoot)
 	for name in ["kept", ".hidden", "ignored"] 'projects'
 		_ = walkedDirectory(modulesRoot, name: name, file: "main.maxon")
 	end 'projects'
 	markIgnored(FilePath.joinedSpelling(modulesRoot, name: "ignored"))
-	var programs = programsOf(root, root: root, includesBenchmarks: false)
+	var programs = programsOf(tree.path, root: tree.path, includesBenchmarks: false)
 	programs.sort()
 	let keptProject = FilePath.joinedSpelling(modulesRoot, name: "kept")
-	let keptSub = FilePath.joinedSpelling(FilePath.joinedSpelling(root, name: "sub"), name: "inside.maxon")
-	if programs.count() != 3 or programs.get(0) != FilePath.joinedSpelling(root, name: "kept.maxon") or programs.get(1) != keptProject or programs.get(2) != keptSub then panic("the corpus walk found {programs.count()} entries, not kept.maxon, the kept project and sub's: {programs.joined(separator: ", ")}")
-	let named = FilePath.joinedSpelling(root, name: ".maxon")
+	let keptSub = FilePath.joinedSpelling(FilePath.joinedSpelling(tree.path, name: "sub"), name: "inside.maxon")
+	if programs.count() != 3 or programs.get(0) != FilePath.joinedSpelling(tree.path, name: "kept.maxon") or programs.get(1) != keptProject or programs.get(2) != keptSub then panic("the corpus walk found {programs.count()} entries, not kept.maxon, the kept project and sub's: {programs.joined(separator: ", ")}")
+	let named = FilePath.joinedSpelling(tree.path, name: ".maxon")
 	var namedPrograms = programsOf(named, root: named, includesBenchmarks: false)
 	expectInsideWalked(namedPrograms, dir: named, label: "the corpus walk of a named directory")
-	let testsRoot = FilePath.joinedSpelling(root, name: project.testsDirName)
+	let testsRoot = FilePath.joinedSpelling(tree.path, name: project.testsDirName)
 	makeTestDirectory(testsRoot)
 	let testsDot = FilePath.joinedSpelling(testsRoot, name: ".maxon")
 	makeTestDirectory(testsDot)
@@ -97,22 +97,23 @@ test 'a corpus walk leaves out left-out directories below its root and under mod
 		if corpusRootOfDirectory(ownRoot) != ownRoot then panic("corpusRootOfDirectory did not keep {ownRoot} as its own root")
 	end 'ownRoots'
 	if corpusRootOfDirectory(testsSub) != testsRoot then panic("corpusRootOfDirectory did not keep {testsRoot} for {testsSub}")
-	removeMadeTree(FilePath.init(root))
+	tree.ended()
 end 'a corpus walk leaves out left-out directories below its root and under modules'
 
 test 'copySourceTree skips left-out directory names and keeps ignore markers'
-	let root = walkedTree("tier-copy", dirs: [".maxon", "bin", "obj", "sub"])
-	markIgnored(FilePath.joinedSpelling(root, name: "sub"))
-	let copy = emptyTemporaryDirectory("source-walk", of: "tier-copy-out").toString()
-	removeMadeTree(FilePath.init(copy))
-	copySourceTree(root, to: copy)
+	var tree = walkedTree("tier-copy", dirs: [".maxon", "bin", "obj", "sub"])
+	markIgnored(FilePath.joinedSpelling(tree.path, name: "sub"))
+	var copy = TestDirectory.make("source-walk", of: "tier-copy-out")
+	removeMadeTree(copy.process.scratches(), directory: copy.root)
+	copySourceTree(tree.path, to: copy.path)
+	scratch.registered(copy.process.scratches(), path: copy.path)
 	for omitted in [".maxon", "bin", "obj"] 'omitted'
-		if project.isDirectoryPath(FilePath.joinedSpelling(copy, name: omitted)) then panic("copySourceTree copied {omitted}")
+		if project.isDirectoryPath(FilePath.joinedSpelling(copy.path, name: omitted)) then panic("copySourceTree copied {omitted}")
 	end 'omitted'
-	let copiedMarker = FilePath.joinedSpelling(FilePath.joinedSpelling(copy, name: "sub"), name: project.ignoreMarkerName)
+	let copiedMarker = FilePath.joinedSpelling(FilePath.joinedSpelling(copy.path, name: "sub"), name: project.ignoreMarkerName)
 	if not File.exists(try FilePath.from(copiedMarker) otherwise panic("not a path")) then panic("copySourceTree dropped {project.ignoreMarkerName}")
-	let copiedSource = FilePath.joinedSpelling(FilePath.joinedSpelling(copy, name: "sub"), name: "inside.maxon")
+	let copiedSource = FilePath.joinedSpelling(FilePath.joinedSpelling(copy.path, name: "sub"), name: "inside.maxon")
 	if not File.exists(try FilePath.from(copiedSource) otherwise panic("not a path")) then panic("copySourceTree dropped sub/inside.maxon")
-	removeMadeTree(FilePath.init(root))
-	removeMadeTree(FilePath.init(copy))
+	tree.ended()
+	copy.ended()
 end 'copySourceTree skips left-out directory names and keeps ignore markers'

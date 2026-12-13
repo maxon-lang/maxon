@@ -1,13 +1,15 @@
-# The ABI table: what the runtime (runtime/), the compiler's code (maxon-bin/ast, maxon-bin/ir, maxon-bin/backend) and a debugger
-# must agree on, each row naming which of them get it, so that none keeps a copy that can drift. tools/gen/abi writes
-# runtime/layout_gen.maxon, maxon-bin/ast/layout_gen.maxon, maxon-bin/ir/layout_gen.maxon, maxon-bin/backend/layout_gen.maxon and
+# The ABI table: what the runtime (runtime/), the compiler's code (maxon-bin/ast, maxon-bin/ir, maxon-bin/backend), the compiler's
+# own children (maxon-bin/toolchild) and a debugger must agree on, each row naming which of them get it, so that none keeps a
+# copy that can drift. tools/gen/abi writes runtime/layout_gen.maxon, maxon-bin/ast/layout_gen.maxon,
+# maxon-bin/ir/layout_gen.maxon, maxon-bin/backend/layout_gen.maxon, maxon-bin/toolchild/layout_gen.maxon and
 # maxon-bin/mxdbg/contract_gen.maxon from its const, arm64 and entry rows, and maxon-bin/backend/imports_gen.maxon from its
 # import rows. Columns are apart by tabs, a list's words by spaces, and - is an empty cell. A row's first column says what it is:
 #
 # const	name	value	scale	to	arm64	doc
 #   a named number, written as `let name = value` with the comment `name is doc`: its value, decimal or 0x and hex digits,
 #   counted in words (words: the file has it times wordBytes) or as it is (plain: the word size itself, a bit, a count, a
-#   system's number); the files that get it (runtime, ast, ir, backend, and debugger: a figure of every sidecar under the row's
+#   system's number); the files that get it (runtime, ast, ir, backend, toolchild: the bound a parent of a `maxon <command>`
+#   child waits for its exit by, one value on every target, and debugger: a figure of every sidecar under the row's
 #   name, in bytes, which a debugger reads in place of a copy of its own, so that it reads the layout of the runtime the program was
 #   built with; such a row has one value on every target); and, for a Linux row, the value the arm64 kernel has
 #   where it differs from x64's (- where it does not, none where arm64 has no such call or flag). The runtime's source is
@@ -260,7 +262,7 @@ const	windowsProcessMemoryCountersPeakPagefileOffset	64	plain	runtime	-	where a 
 # The end of a tree and of the descendants: its one bound, and what an end of the descendants (rt.os.endDescendants,
 # rt.os.endDescendantsForExit) gives where it failed, which the library (stdlib/system/process) cannot name and so repeats, read as
 # signed words: two answers that no report's length is, and the place of the report's buffer that holds the survivor of the second.
-const	treeEndBoundMs	5000	plain	runtime	-	how long an end of a tree or of the descendants may take to find, stop and end every process of it, maxon's five seconds.
+const	treeEndBoundMs	5000	plain	runtime toolchild	-	how long an end of a tree or of the descendants may take to find, stop and end every process of it, maxon's five seconds.
 const	descendantsEndUnlisted	0xFFFFFFFFFFFFFFFF	plain	runtime	-	what an end of the descendants gives where the host could not list every descendant, -1 read as a signed word.
 const	descendantsEndSurvived	0xFFFFFFFFFFFFFFFE	plain	runtime	-	what an end of the descendants gives where a descendant still ran after treeEndBoundMs, -2 read as a signed word, its id the word of the report's buffer at descendantsSurvivorOffset.
 const	descendantsSurvivorOffset	0	plain	runtime	-	where a failed end of the descendants (descendantsEndSurvived) writes the id of the first descendant that still ran, in the report's buffer, which holds no report then.
@@ -465,13 +467,15 @@ const	schedEntryPagesOffset	333	words	runtime	-	where the scheduler's record hol
 const	schedDumpEventOffset	334	words	runtime	-	where the scheduler's record holds, on Windows, the named event Local\maxon-dump-<pid> that another process sets to ask for the dump of the runtime's state (runtime/dump.maxon), which makeScheduler makes before it starts the monitor and every sleep of the monitor waits on with its timer.
 const	schedMainGreenOffset	335	words	runtime	-	where the scheduler's record holds main's green thread, written once as runMainGreen makes it, which the dump of the runtime's state (runtime/dump.maxon) names; 0 before.
 const	schedWaitCreateOffset	336	words	runtime	-	where the scheduler's record holds, on Windows, the address of ntdll's NtCreateWaitCompletionPacket, found by name with its two siblings when the event queue is made, 0 where ntdll lacks any of the three (Wine): the wait timer then has no packet, and a child's exit cannot be watched.
-const	schedTestHoldsOffset	337	words	runtime	-	where the scheduler's record holds the bits that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise (the event queue's testHoldPublishedWaiter, an end's testHoldEndRound, testHoldEndKilled, testHoldListedOpen, testHoldMemberStopped, testHoldChildrenOpened and testMembersOutlive, a start's testHoldStartOnWay, the scheduler's testHoldLostWake), 0 in every other program, read with one load where each bit is acted on.
+const	schedTestHoldsOffset	337	words	runtime	-	where the scheduler's record holds the bits that a test of the runtime (tests/runtime) sets to hold the runtime at a point that its timing cannot reach otherwise (the event queue's testHoldPublishedWaiter, an end's testHoldEndRound, testHoldEndKilled, testHoldListedOpen, testHoldMemberStopped, testHoldChildrenOpened and testMembersOutlive, a start's testHoldStartOnWay, the scheduler's testHoldLostWake), or to have it take a path that its host cannot be made to (macOS's testRefuseWatch) or end a run's tree within a shorter bound (macOS's testShortTreeEnd), 0 in every other program, read with one load where each bit is acted on.
 const	schedDescendantWalkOffset	338	words	runtime	-	where the scheduler's record holds how the walks of an end find the children of a process (process.maxon, hostWalksChildren): undecided (0) until the first walk, then by the files of the children of each thread on Linux, or by an index of the listing of every process, for the life of the process.
 const	schedDescendantExaminedOffset	339	words	runtime	-	where the scheduler's record holds how many distinct processes the last end of a tree or of the descendants examined (process.maxon, walkRecord), which a test of the runtime reads: the cost of an end, which is its tree's and not the machine's.
+const	schedAnchorPipeOffset	342	words	runtime	-	where the scheduler's record holds, on macOS, the read end of the pipe of the anchors (macos_anchor.maxon) plus one, 0 until the first anchor makes the pipe; its write end, which no child inherits, is closed only by the program's end, which every anchor reads as its own.
+const	schedTreesOffset	343	words	runtime	-	where the scheduler's record holds, on macOS, the program's record of its trees (macos_anchor.maxon, treesRecord), 0 until the first: the children that the event queue reaps and leaves zombies while each holds its group's id for a member that has not ended, and the table of launchd's children that predate the program.
 # What a debugger reads of the scheduler (docs/COMPILER.md, "Green threads"): how many records hold greenHeld and the list of
-# every record, on a line that every start of a green thread reads and that only a carve and a debugger write; and the ids'
-# counter, on a line of its own (words 342, 343 and 345 to 351 are left empty), since a processor steps it once in greenIdBatch
-# green threads.
+# every record, on a line that every start of a green thread reads and that only a carve, a debugger and macOS's two words that are
+# written once (342 and 343) write; and the ids' counter, on a line of its own (words 345 to 351 are left empty), since a
+# processor steps it once in greenIdBatch green threads.
 const	schedHoldsOffset	340	words	runtime debugger	-	where the scheduler's record holds how many green threads' records hold greenHeld, written only by a debugger while every thread of the program is stopped: execute reads it first, and reads the record's hold only when it is not 0.
 const	schedAllGreensOffset	341	words	runtime debugger	-	where the scheduler's record holds the green thread's record carved last, the head of the list of every record ever carved (greenAllNextOffset), which carve pushes under the lock; a debugger walks it while every thread of the program is stopped.
 const	schedNextGreenIdOffset	344	words	runtime debugger	-	where the scheduler's record holds the first id of the batch that a processor takes next (greenIdBatch), the one after noGreenId from makeScheduler on, stepped atomically.
@@ -1191,7 +1195,7 @@ const	macosAddrinfoAddrOffset	32	plain	runtime	-	where a struct addrinfo holds a
 # through itself: the handler, the mask and the flags, 16 bytes.
 const	macosSigfpe	8	plain	runtime backend	-	SIGFPE.
 const	macosSigkill	9	plain	runtime	-	SIGKILL.
-const	macosSighup	1	plain	runtime	-	SIGHUP, which a child keeps ignored when this process was started with it ignored, as Go's children do.
+const	macosSighup	1	plain	runtime	-	SIGHUP, which a child keeps ignored when this process was started with it ignored, as Go's children do, but a traced one, which takes its default action, so that the SIGHUP of its orphaned group ends it.
 const	macosSigint	2	plain	runtime	-	SIGINT, which a child keeps ignored when this process was started with it ignored, as Go's children do.
 const	macosSigquit	3	plain	runtime	-	SIGQUIT, which asks a program that runs the scheduler for the dump of its state (runtime/dump.maxon) unless a watch has it.
 const	macosSigstop	17	plain	runtime	-	SIGSTOP, whose action cannot be changed.
@@ -1241,6 +1245,8 @@ const	macosEvfiltWrite	0xFFFE	plain	runtime	-	EVFILT_WRITE, -2 in 16 bits: an ev
 const	macosEvfiltProc	0xFFFB	plain	runtime	-	EVFILT_PROC, -5 in 16 bits: an event of a process, of the kinds its fflags ask for.
 const	macosNoteExit	0x80000000	plain	runtime	-	NOTE_EXIT: the fflags of EVFILT_PROC that ask for the process's exit.
 const	macosNoteTrigger	0x1000000	plain	runtime	-	NOTE_TRIGGER: the fflags that trigger a user event.
+const	macosEvfiltTimer	0xFFF9	plain	runtime	-	EVFILT_TIMER, -7 in 16 bits: an event of no fd that comes once its data, in milliseconds, has passed.
+const	macosEvAddOneshot	0x11	plain	runtime	-	EV_ADD | EV_ONESHOT: registers an event that is taken off the kqueue as it is reported.
 
 # Threads and parking.
 const	macosPthreadAttrBytes	64	plain	runtime	-	the size of a pthread_attr_t.

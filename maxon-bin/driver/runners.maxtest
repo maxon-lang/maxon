@@ -33,13 +33,15 @@ let stallSource = "function main() returns ExitCode\n\tprint(\"before the stall\
 
 let stallDeadlineMs = 750 as Count
 
+let runnerUse = "runner-runs"
+
 // runOnce compiles source as name in a temporary directory of its own, runs it natively for no longer than deadlineMs, and removes
 // the directory.
 function runOnce(name String, source String, deadlineMs Count, what String) returns ExecutableRun
-	let shared = prepareSharedRuntime(hostTarget(), home: project.findHome())
-	let root = emptyTemporaryDirectory("runner-runs", of: name)
-	let run = runSource(shared, dir: root.toString(), name: name, source: source, target: hostTarget(), runner: TargetRunner.native, deadlineMs: deadlineMs, what: what, pins: HashPins.forRun(), serial: 0)
-	removeMadeTree(root)
+	var made = TestDirectory.make(runnerUse, of: name)
+	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
+	let run = runSource(shared, dir: made.path, name: name, source: source, target: hostTarget(), runner: TargetRunner.native, deadlineMs: deadlineMs, what: what, pins: HashPins.forRun(), serial: 0)
+	made.ended()
 	return run
 end 'runOnce'
 
@@ -78,13 +80,13 @@ test 'a program parked at its deadline is reported with the dump of its runtime 
 end 'a program parked at its deadline is reported with the dump of its runtime state'
 
 test 'a fed program parked at its deadline is reported with the dump of its runtime state'
-	let shared = prepareSharedRuntime(hostTarget(), home: project.findHome())
-	let root = emptyTemporaryDirectory("runner-runs", of: "fed-parked")
-	let exe = compileSource(shared, dir: root.toString(), name: "parked", source: acceptSource, target: hostTarget(), what: "the parked program")
+	var made = TestDirectory.make(runnerUse, of: "fed-parked")
+	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
+	let exe = compileSource(shared, dir: made.path, name: "parked", source: acceptSource, target: hostTarget(), what: "the parked program")
 	var environment = StringArray.create(0)
 	environment.push("{ir.maxProcsVariable}=2")
 	let run = runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: StandardInput.fedAfter("never shown", fedLine: "hello"), deadlineMs: stallDeadlineMs, pins: HashPins.forRun(), serial: 0)
-	removeMadeTree(root)
+	made.ended()
 	let report = timedOutOf(run, what: "the fed parked program")
 	requireDump(report, route: "with a fed standard input")
 	if not findText(report, needle: "{ir.maxProcsVariable}=2").isSome() then panic("runners: the report of a fed program names no worker count of its environment: {report}")
@@ -131,13 +133,13 @@ function rerunAssignments(note String) returns StringArray
 end 'rerunAssignments'
 
 test 'an interpreted run that fails names the pins it ran under, and its rerun command prints the same'
-	let root = emptyTemporaryDirectory("interpreted-pins", of: "map-order")
-	let file = root.join("order.maxon").toString()
+	var made = TestDirectory.make("interpreted-pins", of: "map-order")
+	let file = FilePath.joinedSpelling(made.path, name: "order.maxon")
 	try File.writeText(FilePath.init(file), content: mapOrderSource) otherwise panic("runners: {file} cannot be written")
 	var errs = diag.ErrorList.create(0)
 	var p = ast.Project.new("", home: project.findHome())
 	project.loadSourceInto(p, path: file, text: mapOrderSource, errs: errs)
-	let generated = lowerForInterpreter(p, errs: errs)
+	let generated = lowerForInterpreter(p, options: made.process.options(project.findHome()), errs: errs)
 	if errs.count() > 0 then panic("runners: the program of a map's keys does not compile: {joinErrors(errs)}")
 	let compiled = CompiledProgram.make(p, generated: generated)
 	let failed = interpretedFailure(compiled, seed: firstPinnedSeed)
@@ -153,7 +155,7 @@ test 'an interpreted run that fails names the pins it ran under, and its rerun c
 	arguments.push(commandline.interpCommandName.clone())
 	arguments.push(file.clone())
 	let rerun = runExecutable(compiler.toString(), runner: TargetRunner.native, directory: inheritedDirectory, environment: rerunAssignments(note), arguments: arguments, input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0)
-	removeMadeTree(root)
+	made.ended()
 	let again = match consumes rerun 'rerun'
 		ran(out) gives out.stdout
 		leftRunning(running) gives panic("runners: the rerun left {running.joined(separator: ", ")} running")

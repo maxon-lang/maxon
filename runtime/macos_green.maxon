@@ -28,6 +28,9 @@
 	// noFilterFlags is the fflags of a change that asks its filter for nothing of its own.
 	let noFilterFlags = 0 as Count
 
+	// noFilterData is the data of a change whose filter takes none: every filter but the reap timer's (armReapTimer).
+	let noFilterData = 0 as Count
+
 	// stackGrew is false: the system commits a stack's pages as they are touched and does not say how many were, so a
 	// pooled stack keeps what its green threads touched, and only the cap on the pools bounds it.
 	function stackGrew(stack Count) returns bool
@@ -106,7 +109,7 @@
 
 	// changeUserEvent makes one change of the user event of an ident of the kqueue, which reports it with a key.
 	function changeUserEvent(eventQueue Count, ident Count, flags Count, fflags Count, key Count)
-		let result = submitChanges(eventQueue, ident: ident, flags: flags, fflags: fflags, key: key, filter: macosEvfiltUser, changes: oneChange)
+		let result = submitChanges(eventQueue, ident: ident, flags: flags, fflags: fflags, key: key, filter: macosEvfiltUser, changes: oneChange, data: noFilterData)
 		if failed(result) then panic("cannot change a user event of the event queue")
 	end 'changeUserEvent'
 
@@ -116,21 +119,21 @@
 	// a take is still reading when it passes a break on or gives an orphan's entry back, and not a box, which would be live
 	// while the thread makes the change, after a drain whose last processor's thread breaks the wait as the main thread counts
 	// the live boxes (endDrain).
-	function submitChanges(queue Count, ident Count, flags Count, fflags Count, key Count, filter Count, changes Count) returns Count
+	function submitChanges(queue Count, ident Count, flags Count, fflags Count, key Count, filter Count, changes Count, data Count) returns Count
 		let first = __Raw.wrappingAdd(threadBlockSwitch(__Raw.threadContext()), right: threadBlockChangesOffset)
-		fillKevent(first, ident: ident, filter: filter, flags: flags, fflags: fflags, key: key)
+		fillKevent(first, ident: ident, filter: filter, flags: flags, fflags: fflags, key: key, data: data)
 		if changes == bothFilters 'write'
-			fillKevent(__Raw.wrappingAdd(first, right: macosKeventBytes), ident: ident, filter: macosEvfiltWrite, flags: flags, fflags: fflags, key: key)
+			fillKevent(__Raw.wrappingAdd(first, right: macosKeventBytes), ident: ident, filter: macosEvfiltWrite, flags: flags, fflags: fflags, key: key, data: data)
 		end 'write'
 		return checkedInt(__Raw.callImport6("kevent", arg1: queue, arg2: first, arg3: changes, arg4: noEvents, arg5: noKevents, arg6: noTimeout))
 	end 'submitChanges'
 
-	function fillKevent(change Count, ident Count, filter Count, flags Count, fflags Count, key Count)
+	function fillKevent(change Count, ident Count, filter Count, flags Count, fflags Count, key Count, data Count)
 		__Raw.storeWord(change, offset: 0, value: ident)
 		__Raw.storeWord16(change, offset: macosKeventFilterOffset, value: filter)
 		__Raw.storeWord16(change, offset: macosKeventFlagsOffset, value: flags)
 		__Raw.storeWord32(change, offset: macosKeventFflagsOffset, value: fflags)
-		__Raw.storeWord(change, offset: macosKeventDataOffset, value: 0)
+		__Raw.storeWord(change, offset: macosKeventDataOffset, value: data)
 		__Raw.storeWord(change, offset: macosKeventUdataOffset, value: key)
 	end 'fillKevent'
 
@@ -159,7 +162,9 @@
 			let key = __Raw.loadWord(event, offset: macosKeventUdataOffset)
 			if key == eventBreakKey 'break'
 				tookBreak(scheduler, delay: delay)
-			end 'break' else if __Raw.loadAcquire(key, offset: entryKindOffset) != entryKindFree and not takeOrphan(scheduler, entry: key) and __Raw.loadAcquire(key, offset: entryKindOffset) != entryKindFree 'entry'
+			end 'break' else if key == eventReapKey 'reap'
+				heldZombiesLook()
+			end 'reap' else if __Raw.loadAcquire(key, offset: entryKindOffset) != entryKindFree and not takeOrphan(scheduler, entry: key) and __Raw.loadAcquire(key, offset: entryKindOffset) != entryKindFree 'entry'
 				if __Raw.loadWord16(event, offset: macosKeventFilterOffset) == macosEvfiltWrite 'write'
 					list = eventQueuedInto(key, mode: eventWrite, list: list)
 				end 'write' else 'read'
@@ -170,6 +175,23 @@
 		end 'events'
 		return list
 	end 'takeEvents'
+
+	// eventReapKey is the ident and the key of the reap timer (armReapTimer): no entry's address, and not eventBreakKey.
+	let eventReapKey = 3 as Count
+
+	// armReapTimer has the kqueue report eventReapKey once, heldZombiesLookMs from now (EVFILT_TIMER, whose data is milliseconds), for
+	// the take that sees it to look at the held zombies again (heldZombiesLook). An arm while one is pending moves it.
+	function armReapTimer()
+		let scheduler = schedulerOf(__Raw.threadContext())
+		let result = submitChanges(__Raw.loadWord(scheduler, offset: schedEventQueueOffset), ident: eventReapKey, flags: macosEvAddOneshot, fflags: noFilterFlags, key: eventReapKey, filter: macosEvfiltTimer, changes: oneChange, data: heldZombiesLookMs)
+		if failed(result) then panic("cannot arm the event queue's reap timer")
+	end 'armReapTimer'
+
+	// disarmReapTimer takes the reap timer off the kqueue, which has taken it off itself (ENOENT) where it has been reported.
+	function disarmReapTimer(scheduler Count)
+		let result = submitChanges(__Raw.loadWord(scheduler, offset: schedEventQueueOffset), ident: eventReapKey, flags: macosEvDelete, fflags: noFilterFlags, key: eventReapKey, filter: macosEvfiltTimer, changes: oneChange, data: noFilterData)
+		if failed(result) and errnoOf(result) != macosEnoent then panic("cannot take the event queue's reap timer off")
+	end 'disarmReapTimer'
 
 	// sendBreak breaks the wait of the thread in the event queue.
 	function sendBreak(scheduler Count)
@@ -199,12 +221,17 @@
 		_ = changeHandle(scheduler, entry: entry, flags: macosEvDelete, changes: bothFilters)
 	end 'entryUnregister'
 
+	// The bit of schedTestHoldsOffset that makes processWatch refuse.
+	let testRefuseWatch = 2048 as Count
+
 	// processWatch has the kqueue report the exit of a process, the pid an entry holds: its EVFILT_PROC filter with NOTE_EXIT,
 	// and gives the entry, or noEntry. The kernel refuses the filter with ESRCH from the moment the process starts to exit, before
 	// it can be waited for, so a process that ended before the filter was added is never reported: its entry is given with its
 	// event kept, as though the exit had come, and its first wait ends at once. The caller waits for the process after a wake
-	// only once the system says it has ended, and watches it again otherwise (processArm).
+	// only once the system says it has ended, and watches it again otherwise (processArm). A test of the runtime refuses every watch
+	// with testRefuseWatch, as kevent refuses one it has no room for, which a test cannot cause otherwise.
 	function processWatch(scheduler Count, process Count) returns Count
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testRefuseWatch) != 0 then return noEntry
 		let entry = entryTake(scheduler, kind: entryKindProcess, handle: process)
 		let result = changeProcess(scheduler, entry: entry, flags: macosEvAddClear)
 		if not failed(result) then return entry
@@ -235,7 +262,7 @@
 	// changeExit makes a change of flags to the exit filter of a pid in a kqueue, which reports it with a key, and gives kevent's
 	// result, -errno where it failed.
 	function changeExit(queue Count, pid Count, flags Count, key Count) returns Count
-		return submitChanges(queue, ident: pid, flags: flags, fflags: macosNoteExit, key: key, filter: macosEvfiltProc, changes: oneChange)
+		return submitChanges(queue, ident: pid, flags: flags, fflags: macosNoteExit, key: key, filter: macosEvfiltProc, changes: oneChange, data: noFilterData)
 	end 'changeExit'
 
 	// processWatchClose has nothing to close: the filter left the kqueue with the entry, and a pid is no handle.
@@ -297,7 +324,7 @@
 	function changeHandle(scheduler Count, entry Count, flags Count, changes Count) returns bool
 		let queue = __Raw.loadWord(scheduler, offset: schedEventQueueOffset)
 		let fd = __Raw.loadWord(entry, offset: entryHandleOffset)
-		return not failed(submitChanges(queue, ident: fd, flags: flags, fflags: noFilterFlags, key: entry, filter: macosEvfiltRead, changes: changes))
+		return not failed(submitChanges(queue, ident: fd, flags: flags, fflags: noFilterFlags, key: entry, filter: macosEvfiltRead, changes: changes, data: noFilterData))
 	end 'changeHandle'
 
 	// entryUserNew gives a user event's entry a user event of its own, its address the event's ident and its key,

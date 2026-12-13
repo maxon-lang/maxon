@@ -1,0 +1,188 @@
+// A parent that starts a `maxon <command>` child and ends its runs holds the child's standard input and ends it by closing
+// that input (commandline.exitOnStdinEofFlag): the child ends every program it runs and exits, and the parent then ends what
+// is left of the child's tree. The parent waits for that exit only against a child that does not keep the order.
+
+// exitAllowanceMs is what a child may take after the end of the programs it ran (treeEndBoundMs): removing its scratch
+// directories and exiting.
+let exitAllowanceMs = 1000
+
+// shortestWaitMs is the wait of a deadline that has passed: it ends the tree of a child that has not exited at once.
+let shortestWaitMs = 1 as WaitDeadlineMs
+
+// orderReadBytes is the most of standard input that the watch of the order reads at once: the input carries nothing but its end.
+let orderReadBytes = 4096 as BytePos
+
+// ChildWait is what the parent's wait for the child's exit gave: the child's exit code, or its wait's failure, whose deadline
+// already ended the child's tree.
+export union ChildWait
+	exited(code ExitInt)
+	timedOut
+	treeNotEnded(reason String)
+	lost(reason String)
+end 'ChildWait'
+
+// ChildEnd is how a child's end went: it exited with code, its exit was lost while its tree ended, or its tree could not be
+// ended, for the reason given.
+export union ChildEnd
+	exited(code ExitInt)
+	lost(reason String)
+	notEnded(reason String)
+end 'ChildEnd'
+
+// endOf is how a child's end went, from what the wait for its exit gave and what the end of its tree answered after it.
+export function endOf(wait ChildWait, tree TreeEnd) returns ChildEnd
+	match wait 'wait'
+		timedOut then return ChildEnd.notEnded("it did not exit within {endBoundMs()} ms of the close of its input")
+		treeNotEnded(reason) then return ChildEnd.notEnded(reason.clone())
+		exited or
+		lost then break
+	end 'wait'
+	match tree 'tree'
+		ended then break
+		survived or
+		unconfirmed then return ChildEnd.notEnded(tree.displayReason())
+	end 'tree'
+	return match wait 'answered'
+		exited(code) gives exitedOrNotEnded(code)
+		lost(reason) gives ChildEnd.lost(reason.clone())
+		timedOut or
+		treeNotEnded panic("toolchild.endOf: a wait that ended the tree itself was answered above")
+	end 'answered'
+end 'endOf'
+
+function exitedOrNotEnded(code ExitInt) returns ChildEnd
+	if code == commandline.treeNotEndedExitCode as ExitInt then return ChildEnd.notEnded("it could not end every program it ran")
+	return ChildEnd.exited(code)
+end 'exitedOrNotEnded'
+
+// endBoundMs is the one bound a parent waits for a child's exit by after closing its input.
+export function endBoundMs() returns WaitDeadlineMs
+	return (treeEndBoundMs + exitAllowanceMs) as WaitDeadlineMs
+end 'endBoundMs'
+
+// waitOf is what a wait for the child's exit within deadlineMs gave.
+function waitOf(mutates process StreamingSubprocess, deadlineMs WaitDeadlineMs) returns ChildWait
+	let code = try process.wait(MxWaitDeadline.within(deadlineMs)) otherwise (failure) 'unwaited'
+		return match failure 'failure'
+			timeout gives ChildWait.timedOut
+			treeNotEnded gives ChildWait.treeNotEnded(failure.displayReason())
+			statusLost or
+			ioFailed gives ChildWait.lost(failure.displayReason())
+			executableNotFound or
+			spawnFailed or
+			busy or
+			detachRefused or
+			inputTooLarge panic("toolchild.waitOf: a wait failed as only a start fails: {failure.displayReason()}")
+		end 'failure'
+	end 'unwaited'
+	return ChildWait.exited(code)
+end 'waitOf'
+
+// ToolChild is a running `maxon <command>` whose standard input its parent holds. Its process's output and input are the
+// parent's to use; its end is end, or closeInput and settle for several children ended against one shared deadline.
+export type ToolChild
+	export var process as StreamingSubprocess
+
+	// spawn starts the compiler at executable on arguments, given the order's flag ahead of its command, since every word after
+	// `execute` is the program's.
+	export static function spawn(executable FilePath, arguments StringArray) returns ToolChild throws MxSubprocessError
+		var words = StringArray.create(0)
+		words.push(commandline.exitOnStdinEofFlag)
+		words.append(arguments.clone())
+		let process = try StreamingSubprocess.spawn(MxExecutable.path(executable.clone()), arguments: words)
+		return Self{process: process}
+	end 'spawn'
+
+	// end orders the child to end, waits for its exit and ends what is left of its tree.
+	export function end(mutates self) returns ChildEnd
+		self.closeInput()
+		return self.settle(sharedDeadline())
+	end 'end'
+
+	// closeInput is the order: the child takes the end of its input as one.
+	export function closeInput(mutates self)
+		self.process.closeStdin()
+	end 'closeInput'
+
+	// settle waits, until deadline, for the exit of a child whose input is closed, then ends what is left of its tree.
+	export function settle(mutates self, deadline InstantMs) returns ChildEnd
+		let wait = waitOf(self.process, deadlineMs: remainingMs(deadline))
+		return endOf(wait, tree: self.process.endTree())
+	end 'settle'
+end 'ToolChild'
+
+// exitOnOrder is a child's side of the order: it ends every program this process started, closing the process to new starts
+// first, so that a runner whose run ended starts no next one; has scratches remove what it holds; and exits with endedCode, or,
+// where a program could not be ended, with commandline.treeNotEndedExitCode after a line naming it. It never returns: a start
+// after the close waits for the exit, and the registry's last message exits. The registry is closed before the end, so that a
+// command whose run the end kills cannot finish (scratch.finished) and exit with that run's failure; a command that finished
+// first, or a registry its process's own exit has ended, exits as it would have, and the order waits for that exit.
+export function exitOnOrder(scratches scratch.Registry.handle, endedCode ExitCode)
+	try scratches.close() otherwise awaitExit()
+	var code = endedCode
+	let unended = unendedOnExit()
+	if unended.isSome() 'unended'
+		printError("{commandline.programName}: {unended.unwrap()}\n")
+		code = commandline.treeNotEndedExitCode
+	end 'unended'
+	try scratches.removeAllThenExit(code, lead: commandline.programName) otherwise awaitExit()
+	awaitExit()
+end 'exitOnOrder'
+
+// awaitExit parks the green thread until another one exits the process.
+function awaitExit()
+	sleep(ForeverMs)
+	panic("toolchild.awaitExit: the process did not exit")
+end 'awaitExit'
+
+// OrderWatch reads a command's standard input, which carries the order alone, on a green thread of its own, since a read of
+// standard input blocks the thread that makes it and the command's own may be in a run; the input's end, or a read that
+// fails because its parent is gone, is the order (exitOnOrder).
+export service OrderWatch
+	var scratches as scratch.Registry.handle
+
+	export static function create(consumes scratches scratch.Registry.handle) returns Self
+		return Self{scratches: scratches}
+	end 'create'
+
+	export function watch(mutates self)
+		var reader = Console.stdin()
+		while true 'draining'
+			let chunk = try reader.readBytes(orderReadBytes) otherwise break 'draining'
+			if chunk.isEmpty() then break 'draining'
+		end 'draining'
+		exitOnOrder(self.scratches, endedCode: commandline.orderEndedExitCode)
+	end 'watch'
+end 'OrderWatch'
+
+// watchOrder starts the watch of the order for a command whose standard input carries nothing else; its owner is shut down
+// and never waited for, since its read of the input may never end.
+export function watchOrder(scratches scratch.Registry.handle) returns OrderWatch.owner
+	let watch = spawn OrderWatch.create(scratches.clone())
+	try watch.handle.watch() otherwise panic("toolchild.watchOrder: the watch ended as it started")
+	return watch
+end 'watchOrder'
+
+// unendedOnExit ends every program this process started as a process about to exit (Process.endDescendantsForExit), and is
+// none, or what could not be ended.
+function unendedOnExit() returns Option with String
+	_ = try Process.endDescendantsForExit() otherwise (failure) 'unended'
+		return match failure 'failure'
+			unlisted gives Option.some("could not list every program it started, to end them")
+			survived(pid) gives Option.some("process {pid}, which it started, did not end")
+		end 'failure'
+	end 'unended'
+	return Option.none
+end 'unendedOnExit'
+
+// sharedDeadline is the instant by which children whose input is closed now must have exited.
+export function sharedDeadline() returns InstantMs
+	return try Clock.nowMs() + (endBoundMs() as InstantMs) otherwise panic("toolchild.sharedDeadline: the clock is past a word")
+end 'sharedDeadline'
+
+// remainingMs is what is left of deadline, at least the shortest wait a deadline has.
+function remainingMs(deadline InstantMs) returns WaitDeadlineMs
+	let now = Clock.nowMs()
+	if now >= deadline then return shortestWaitMs
+	return (deadline - now) as WaitDeadlineMs
+end 'remainingMs'

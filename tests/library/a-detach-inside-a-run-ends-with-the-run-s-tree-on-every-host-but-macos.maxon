@@ -1,9 +1,10 @@
-// A process that a child of a run starts by `runDetached()` belongs to the run's tree: a deadline of a wait
-// (StreamingSubprocess.wait) and an `endTree()` end it with the run, while its parent lives on every host, and after its parent has
-// exited on Windows and Linux. On Windows the detach leaves the inner job that holds the child and stays in the run's outer job,
-// which nothing leaves, and whose members are the tree; on Linux the run's reaper adopts it when its parent ends. On macOS a process
-// whose parent ended before the end began and that is in none of the groups the end reaches is left, the documented limit, which
-// this program ends by its own kill. The detached process is this program run again, which runs until it is ended. In the first
+// A process that a child of a run starts by `runDetached()` belongs to the run's tree on Windows and Linux: a deadline of a wait
+// (StreamingSubprocess.wait) and an `endTree()` end it with the run, while its parent lives and after its parent has exited. On
+// Windows the detach leaves the inner job that holds the child and stays in the run's outer job, which nothing leaves, and whose
+// members are the tree; on Linux the run's reaper adopts it when its parent ends. On macOS the tree is the groups the run holds, and a
+// detach leads a session of its own, so it is outside the tree whether its parent lives or not: the end leaves it and reports
+// nothing of it, and this program ends it by its own kill. The detached process is this program run again, which runs until it is
+// ended. In the first
 // trial the child starts it, says its id and reads its input to the end; in the second a middle process of the child starts it, says
 // its id and ends, and the child, which has waited for the middle process, says the id and reads its input to the end.
 // native-only
@@ -19,9 +20,9 @@
 //> parent exited: after the end the detached process has ended as the host's rule says: true
 
 #if os(macOS)
-	let endsAfterParentExit = false
+	let detachInTree = false
 #else
-	let endsAfterParentExit = true
+	let detachInTree = true
 #endif
 
 let idleMs = 60000 as Milliseconds
@@ -167,7 +168,7 @@ end 'trial'
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 2 then return child(args.get(2))
-	let alive = trial("parent running", mode: "keep", ends: true)
-	let exited = trial("parent exited", mode: "hand", ends: endsAfterParentExit)
+	let alive = trial("parent running", mode: "keep", ends: detachInTree)
+	let exited = trial("parent exited", mode: "hand", ends: detachInTree)
 	return 0 if alive and exited else 1
 end 'main'

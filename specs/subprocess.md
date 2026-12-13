@@ -607,17 +607,18 @@ end 'main'
 ⭐⭐ **A DEADLINE ENDS THE CHILD'S WHOLE PROCESS TREE, A GRANDCHILD THAT LEADS ITS OWN PROCESS GROUP
 INCLUDED.** On Linux and macOS every Maxon program leads a process group
 of its own, so a child that is itself a Maxon program starts its grandchild outside the group the child leads. A kill that reaches only the child's group leaves that grandchild running,
-reparented, after the parent was told the tree had ended.
+reparented, after the parent was told the tree had ended. On Linux the run's reaper holds the grandchild, and the deadline ends
+it. On macOS the tree is the process groups the run holds, so the deadline leaves it, and the parent ends it by its id.
 
 The case runs itself three ways. The child starts a grandchild that sleeps far past every deadline, prints the
 grandchild's process id and waits for it. The parent passes both deadlines, `wait(WaitDeadline.within(...))` on a streaming
-child and `deadline:` on a collected run, and after each it gives the grandchild two seconds to be gone.
+child and `deadline:` on a collected run, and after each it gives the grandchild a second to be gone.
 ```maxon
 let sleeperMs = 30000
 
-let deadlineMs = 3000
+let deadlineMs = 2000
 
-let graceMs = 2000
+let graceMs = 1000
 
 let pollMs = 50
 
@@ -673,8 +674,19 @@ function streamingVerdict(me MxExecutable) returns String throws MxSubprocessErr
 		timedOut = e.timedOut()
 	end 'expired'
 	child.release()
-	return "wait: timed out {timedOut}, grandchild ended {endsWithinGrace(pid)}"
+	return "wait: timed out {timedOut}, grandchild ended {endedOrLeft(pid)}"
 end 'streamingVerdict'
+
+// endedOrLeft says whether the grandchild ended within the grace; one that did not is ended by its own kill, so that nothing
+// outlives the case.
+function endedOrLeft(pid Pid) returns bool
+	if endsWithinGrace(pid) then return true
+	let handle = try Process.open(pid) otherwise return false
+	try handle.kill() otherwise panic("the grandchild that the deadline left refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the grandchild that the deadline left was not waited for")
+	handle.close()
+	return false
+end 'endedOrLeft'
 
 function collectedVerdict(me MxExecutable) returns String
 	var partial = ""
@@ -694,7 +706,7 @@ function collectedVerdict(me MxExecutable) returns String
 		end 'kind'
 	end 'expired'
 	let pid = try grandchildIdFrom(partial) otherwise panic("the child prints the grandchild's id before the deadline")
-	return "deadline: timed out {timedOut}, grandchild ended {endsWithinGrace(pid)}"
+	return "deadline: timed out {timedOut}, grandchild ended {endedOrLeft(pid)}"
 end 'collectedVerdict'
 
 function main() returns ExitCode
@@ -720,13 +732,19 @@ end 'main'
 wait: timed out true, grandchild ended true
 deadline: timed out true, grandchild ended true
 ```
+```Stdout:arm64-macos
+wait: timed out true, grandchild ended false
+deadline: timed out true, grandchild ended false
+```
 
 <!-- test: subprocess-endtree-ends-the-grandchild-the-child-started -->
 **`endTree()` ENDS THE CHILD'S WHOLE PROCESS TREE AT ONCE, THE KILL A DEADLINE SENDS WITHOUT WAITING FOR ONE.**
 The case runs itself three ways. The child starts a grandchild that sleeps far past the case, prints the
 grandchild's process id and waits for it. The parent reads the id, calls `endTree()` on the still-running child, and
 gives the grandchild two seconds to be gone. The call answers only once the child itself is gone, so the parent's own
-`pollExit()` right after it reports the child as exited.
+`pollExit()` right after it reports the child as exited. On macOS the tree is the process groups the run holds, and the
+grandchild, which the child's own run starts, leads a group of its own: the end leaves it, and the parent ends it by
+its id, so no process outlives the case.
 ```maxon
 let sleeperMs = 30000
 
@@ -805,16 +823,28 @@ function main() returns ExitCode
 	end 'read'
 	let pid = try grandchildIdFrom(announced) otherwise panic("the child prints the grandchild's id")
 	let treeEnded = treeEndedCleanly(child.endTree())
-	print("tree ended {treeEnded}, child exited {exited(child.pollExit())}, grandchild ended {endsWithinGrace(pid)}\n")
+	let grandchildEnded = endsWithinGrace(pid)
+	print("tree ended {treeEnded}, child exited {exited(child.pollExit())}, grandchild ended {grandchildEnded}\n")
+	if not grandchildEnded then endLeftover(pid)
 	child.release()
 	return 0
 end 'main'
+
+function endLeftover(pid Pid)
+	let handle = try Process.open(pid) otherwise return
+	try handle.kill() otherwise panic("the grandchild that the end left refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(graceMs)) otherwise panic("the grandchild that the end left was not waited for")
+	handle.close()
+end 'endLeftover'
 ```
 ```exitcode
 0
 ```
 ```stdout
 tree ended true, child exited true, grandchild ended true
+```
+```Stdout:arm64-macos
+tree ended true, child exited true, grandchild ended false
 ```
 
 <!-- test: subprocess-a-deadline-ends-the-sleep-the-shell-was-forking -->
@@ -1034,7 +1064,8 @@ armed=0 laps=50 endedCleanly=50 leaked=0
 `the-tree-end-of-a-reaped-child-awaits-what-its-group-left`'s subject with a member of the reaped shell's group
 that has started a child of its own. Every Maxon child leads a process group of its own, so that child is in
 no group the shell led, but it belongs to the session and descends from the member. The tree end ends it
-with the member, and asking for the program's live descendants right after finds none.
+with the member, and asking for the program's live descendants right after finds none. On macOS the tree is the
+groups the run holds, so the end leaves that child and the program ends it by its own kill.
 ```maxon
 let SleeperLifeMs = 60000
 
@@ -1062,7 +1093,7 @@ function main() returns ExitCode
 	end 'sleeper'
 	if mode == "member" 'member'
 		var sleeper = try StreamingSubprocess.spawn(me, arguments: argumentsFor("sleeper")) otherwise return 3
-		print("ready\n")
+		print("ready {try sleeper.processId() otherwise 0}\n")
 		sleep(SleeperLifeMs)
 		sleeper.release()
 		return 0
@@ -1084,23 +1115,41 @@ function main() returns ExitCode
 	let endedCleanly = treeEndedCleanly(shell.endTree())
 	shell.release()
 	let leaked = (try Process.endDescendants() otherwise panic("the descendants did not end")).count()
-	print("armed={armed.count()} ready={ready.trim()} endedCleanly={endedCleanly} leaked={leaked}\n")
+	let sleeperPid = try int.fromString(ready.trim().replace("ready ", with: "")) otherwise panic("the member prints its child's id")
+	let sleeperEnded = endedOrLeft(try sleeperPid as Pid otherwise panic("out of range"))
+	print("armed={armed.count()} endedCleanly={endedCleanly} leaked={leaked} sleeperEnded={sleeperEnded}\n")
 	return 0
 end 'main'
+
+// endedOrLeft says whether the process of an id has ended, which the tree end waited for before it returned; one that has not is
+// ended by its own kill, so that nothing outlives the case.
+function endedOrLeft(pid Pid) returns bool
+	let handle = try Process.open(pid) otherwise return true
+	let ended = try handle.hasEnded() otherwise panic("the sleeper's end could not be asked")
+	if not ended 'left'
+		try handle.kill() otherwise panic("the sleeper that was left refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(SleeperLifeMs)) otherwise panic("the sleeper that was left was not waited for")
+	end 'left'
+	handle.close()
+	return ended
+end 'endedOrLeft'
 ```
 ```exitcode
 0
 ```
 ```stdout
-armed=0 ready=ready endedCleanly=true leaked=0
+armed=0 endedCleanly=true leaked=0 sleeperEnded=true
+```
+```Stdout:arm64-macos
+armed=0 endedCleanly=true leaked=0 sleeperEnded=false
 ```
 
 <!-- test: subprocess-a-deadline-ends-the-process-the-child-started-detached -->
 **A DEADLINE ENDS THE PROCESS THE CHILD STARTED DETACHED.** Detaching is stated at the spawn, with `runDetached()`. A
 process that a run's child starts detached belongs to the run's tree: on Windows it leaves the job that holds the child
 but stays in the run's outer job, which nothing leaves, and whose members are the tree; on Linux the run's reaper holds
-it; on macOS the end reaches the process groups of the tree and what descends from their members. The deadline ends it
-on every host. (A program's own `runDetached()` belongs to none of its runs.)
+it, and the deadline ends it. On macOS the tree is the process groups the run holds, and a detached process leads a
+session of its own, so the deadline leaves it there. (A program's own `runDetached()` belongs to none of its runs.)
 
 The case runs itself three ways. The child starts a detached grandchild, prints its process id and sleeps far
 past the deadline. The parent ends the child with a `deadline:` and looks at the grandchild: it is gone. A grandchild
@@ -1193,6 +1242,9 @@ end 'main'
 ```stdout
 timed out true, detached grandchild ended with the child's tree true
 ```
+```Stdout:arm64-macos
+timed out true, detached grandchild ended with the child's tree false
+```
 
 <!-- test: subprocess-a-detached-launch-of-a-directory-is-access-denied-not-a-job-refusal -->
 A detached launch whose executable is a directory is refused by the operating system as access denied, and
@@ -1218,17 +1270,19 @@ threw spawnFailed
 
 <!-- test: subprocess-error-tree-not-ended-names-its-cause -->
 A deadline whose kill reaped the child but could not end the rest of its process tree throws
-`treeNotEnded(timeoutMs, stdout, stderr, osError)`: the output the child had produced, as `timeout` carries
-it, and the operating system's error code for the part of the tree that could not be ended. It is not a
-timeout the kill completed, so `timedOut()` is false for it.
+`treeNotEnded(cause, stdout, stderr, osError)` with the cause `deadline(elapsedMs)`: the output the child had
+produced, as `timeout` carries it, and the operating system's error code for the part of the tree that could
+not be ended. The deadline fired, so `deadlineFired()` is true; it is not a timeout the kill completed, so
+`timedOut()` is false.
 ```maxon
 function main() returns ExitCode
-	let e = MxSubprocessError.treeNotEnded(300, stdout: "", stderr: "", osError: 13)
+	let e = MxSubprocessError.treeNotEnded(TreeEndCause.deadline(300), stdout: "", stderr: "", osError: 13)
 	print("{e.displayReason()}\n")
 	print("timedOut {e.timedOut()}\n")
+	print("deadlineFired {e.deadlineFired()}\n")
 	print("name {e.name}\n")
 	let payload = match e 'kind'
-		treeNotEnded(timeoutMs, stdout, stderr, osError) gives "timeoutMs {timeoutMs}, stdout [{stdout}], stderr [{stderr}], osError {osError}"
+		treeNotEnded(cause, stdout, stderr, osError) gives "cause {cause.name}, stdout [{stdout}], stderr [{stderr}], osError {osError}"
 		executableNotFound or
 		spawnFailed or
 		busy or
@@ -1248,8 +1302,30 @@ end 'main'
 ```stdout
 timed out after 300ms, but the child's process tree could not be fully ended: os error 13
 timedOut false
+deadlineFired true
 name treeNotEnded
-timeoutMs 300, stdout [], stderr [], osError 13
+cause deadline, stdout [], stderr [], osError 13
+```
+
+<!-- test: subprocess-error-tree-not-ended-by-a-start-fired-no-deadline -->
+An attached start whose child ran, and whose end of the child's tree did not finish, throws `treeNotEnded`
+with the cause `start`. No deadline fired, so `deadlineFired()` is false, and the text names the start.
+```maxon
+function main() returns ExitCode
+	let e = MxSubprocessError.treeNotEnded(TreeEndCause.start, stdout: "", stderr: "", osError: 4)
+	print("{e.displayReason()}\n")
+	print("timedOut {e.timedOut()}\n")
+	print("deadlineFired {e.deadlineFired()}\n")
+	return 0
+end 'main'
+```
+```exitcode
+0
+```
+```stdout
+the start failed after the child ran, but the child's process tree could not be fully ended: os error 4
+timedOut false
+deadlineFired false
 ```
 
 <!-- test: subprocess-error-detach-refused-names-its-cause -->

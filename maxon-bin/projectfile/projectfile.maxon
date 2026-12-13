@@ -631,7 +631,7 @@ function runManifestProgram(request RunRequest, runner String, streams ProgramSt
 	if request.kind == RunKind.built and streams.forwardsOutput() then print("Compiled the build runner ({file})\n")
 	let description = "{runner}{buildDescriptionSuffix}"
 	let stale = leftBehind(description)
-	if stale != "" then return ProgramRun.notRun(Refusal.saying(stale))
+	if stale != "" then return ProgramRun.notRun(Refusal.saying("{stale}{leftBehind(runner)}"))
 	return match consumes runRunner(runner, description: description, request: request, streams: streams) 'ran'
 		exited(code, retained) gives afterRunnerExit(code, retained: retained, runner: runner, description: description, file: file)
 		refused(refusal) gives notRunWithout(refusal, runner: runner, description: description)
@@ -904,9 +904,10 @@ function stopAsked(consumes stop RunStop.handle) returns CapturedArrival
 end 'stopAsked'
 
 // forwarded runs the program at path with the arguments as though it had been started by name, as maxon's `execute` runs one:
-// the compiler's environment, working directory and standard streams are its own, and its exit code is the compiler's.
-export function forwarded(path String, arguments StringArray) returns ProgramExit
-	return runProgram(path, arguments: arguments, overrides: EnvMap.create(), directory: WorkingDirectory.inherit, streams: ProgramStreams.forwarded(InputSource.inherit), speaker: forwardSpeaker)
+// the compiler's environment, working directory, output and error are its own, its standard input is input, and its exit code
+// is the compiler's.
+export function forwarded(path String, arguments StringArray, consumes input InputSource) returns ProgramExit
+	return runProgram(path, arguments: arguments, overrides: EnvMap.create(), directory: WorkingDirectory.inherit, streams: ProgramStreams.forwarded(input), speaker: forwardSpeaker)
 end 'forwarded'
 
 // The variable that marks a build as the second stage of one that asked to build again with the program it wrote, which ends
@@ -917,8 +918,9 @@ let secondStageValue = "1"
 
 // repeatedWithOutput is what follows a build that asked to build again with the program it wrote to written, for target: the
 // program runs with this compiler's own arguments, as maxon's repeatedWithOutput does, unless this host cannot run it or this
-// build is already the second stage, each of which ends the build as though such a run exited 0.
-export function repeatedWithOutput(written String, target ast.Target) returns ProgramExit
+// build is already the second stage, each of which ends the build as though such a run exited 0. The program's standard input
+// is input.
+export function repeatedWithOutput(written String, target ast.Target, consumes input InputSource) returns ProgramExit
 	let host = ast.Target.host()
 	if target.name() != host.name() 'cannotRunHere'
 		print("Not repeating this build with the program it wrote: {written} is built for {target.name()}, and this host is {host.name()}.\n")
@@ -933,7 +935,7 @@ export function repeatedWithOutput(written String, target ast.Target) returns Pr
 	print("Repeating this build with the program it just wrote, {program}\n")
 	var overrides = EnvMap.create()
 	overrides.upsert(secondStageVariable.clone(), value: secondStageValue.clone())
-	return runProgram(program, arguments: invocationArguments(), overrides: overrides, directory: WorkingDirectory.inherit, streams: ProgramStreams.forwarded(InputSource.inherit), speaker: forwardSpeaker)
+	return runProgram(program, arguments: invocationArguments(), overrides: overrides, directory: WorkingDirectory.inherit, streams: ProgramStreams.forwarded(input), speaker: forwardSpeaker)
 end 'repeatedWithOutput'
 
 // BuildStage is whether this build is the first of one that asks to build again, its second, or cannot tell.

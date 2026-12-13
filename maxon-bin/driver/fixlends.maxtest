@@ -5,7 +5,7 @@
 let lentWriteProgram = "type Box\n\texport var n as Count\n\n\tstatic function make() returns Self\n\t\treturn Self\{n: 0\}\n\tend 'make'\nend 'Box'\n\ntypealias Boxes = Array with Box\n\nfunction bump(mutates b Box)\n\tb.n = try b.n + 1 otherwise 0\nend 'bump'\n\nfunction set(boxes Boxes)\n\t(try boxes.get(0) otherwise panic(\"there\")).n = 1\nend 'set'\n\nfunction main() returns ExitCode\n\tlet boxes = Boxes from [Box.make()]\n\tbump(try boxes.get(0) otherwise panic(\"there\"))\n\tset(boxes)\n\treturn 0\nend 'main'\n"
 
 test 'a write through a lent place gets no copy'
-	let outcome = fixSource("lent.maxon", text: lentWriteProgram, home: ast.Home.none(), choices: false)
+	let outcome = fixedInTest("lent.maxon", text: lentWriteProgram, choices: false)
 	if outcome.left != diag.errAssignToImmutable then panic("fix left {outcome.left}, not the refusal of the write")
 	let fixed = try outcome.files.get(0) otherwise panic("fix gave no file")
 	if fixed.text != lentWriteProgram then panic("fix changed the program:\n{fixed.text}")
@@ -31,16 +31,24 @@ test 'a consumed receiver that can change in place is copied only as a choice'
 	requireFixed("receiver.maxon", text: receiverChoiceProgram, choices: true, written: receiverCopy)
 end 'a consumed receiver that can change in place is copied only as a choice'
 
+// fixedInTest is fixSource of the program of text, called path, in a process of its own.
+function fixedInTest(path String, text String, choices bool) returns FixOutcome
+	var process = TestProcess.start()
+	let outcome = fixSource(path, text: text, given: process.options(ast.Home.none()), choices: choices)
+	process.ended()
+	return outcome
+end 'fixedInTest'
+
 // requireFixed holds fix of the program, with or without choices, to a text that holds written.
 function requireFixed(path String, text String, choices bool, written String)
-	let outcome = fixSource(path, text: text, home: ast.Home.none(), choices: choices)
+	let outcome = fixedInTest(path, text: text, choices: choices)
 	let fixed = try outcome.files.get(0) otherwise panic("fix gave no file")
 	if not fixed.text.contains(written) then panic("{path}: fix wrote:\n{fixed.text}")
 end 'requireFixed'
 
 // requireUnfixed holds fix of the program, without choices, to leaving it as it was and the error of the code first.
 function requireUnfixed(path String, text String, code String)
-	let outcome = fixSource(path, text: text, home: ast.Home.none(), choices: false)
+	let outcome = fixedInTest(path, text: text, choices: false)
 	if outcome.left != code then panic("{path}: fix left {outcome.left}, not {code}")
 	let fixed = try outcome.files.get(0) otherwise panic("fix gave no file")
 	if fixed.text != text then panic("{path}: fix changed the program:\n{fixed.text}")
@@ -59,7 +67,9 @@ end 'a let lent a constant is copied where it is kept'
 function fixedError(path String, text String, code String) returns diag.CompileError
 	var files = project.SourceFileList.create(0)
 	files.push(project.SourceFile.make(path.clone(), text: text.clone()))
-	let errs = checkFixing(FixProgram.make(path.clone(), name: path.clone(), single: true, files: files, candidates: ast.knownTargets(), home: ast.Home.none()), libraries: noFixLibraries())
+	var process = TestProcess.start()
+	let errs = checkFixing(FixProgram.make(path.clone(), name: path.clone(), single: true, files: files, candidates: ast.knownTargets(), given: process.options(ast.Home.none())), libraries: noFixLibraries())
+	process.ended()
 	for e in errs 'each'
 		if e.code == code then return e.clone()
 	end 'each'

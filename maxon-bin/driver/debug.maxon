@@ -18,11 +18,11 @@ let debugSuccessExit = 0 as ExitCode
 // line> <exe>` or a session: a batch,
 // `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] [--trace] [--env=NAME=VALUE]... [--cwd=<dir>] <exe> [-- <program args>...]`, or a conversation,
 // the same without --batch and --commands, whose commands are read from standard input.
-function debugCommand(args StringArray) returns ExitCode
-	if args.count() >= 2 and args.get(1) == commandline.batchFlag then return debugSession(args, from: 2, batch: true)
+function debugCommand(args StringArray, ordered bool) returns ExitCode
+	if args.count() >= 2 and args.get(1) == commandline.batchFlag then return debugSession(args, from: 2, batch: true, ordered: ordered)
 	if args.count() >= 2 and hasPrefix(args.get(1), prefix: commandline.completePrefix) then return completeLine(args)
 	if args.count() >= 2 and args.get(1) != commandline.symbolizeFlag and args.get(1) != commandline.dumpInfoFlag 'conversation'
-		return debugSession(args, from: 1, batch: false)
+		return debugSession(args, from: 1, batch: false, ordered: ordered)
 	end 'conversation'
 	if args.count() < 3 'usage'
 		printError(usage(commandline.debugCommandName))
@@ -59,7 +59,7 @@ end 'printedCompletions'
 
 // debugSession reads a session's options from the argument at from on, loads the sidecar beside the executable and runs
 // the session: a batch of the commands --commands names, or a conversation, which takes no --commands.
-function debugSession(args StringArray, from Count, batch bool) returns ExitCode
+function debugSession(args StringArray, from Count, batch bool, ordered bool) returns ExitCode
 	var commands = ""
 	var hasCommands = false
 	var budgetMs = debugger.defaultStopTimeoutMs
@@ -115,16 +115,16 @@ function debugSession(args StringArray, from Count, batch bool) returns ExitCode
 		return debugFailureExit
 	end 'path'
 	program.executable = launched.unwrap()
-	var front = debugger.FrontEnd.conversation()
+	var front = debugger.FrontEnd.conversation(ordered)
 	if batch and commands == debugger.commandsFromInput 'fromInput'
-		front = debugger.FrontEnd.batch(Option.none)
+		front = debugger.FrontEnd.batch(Option.none, ordered: ordered)
 	end 'fromInput' else if batch 'listed'
 		let script = debugger.batchCommands(commands)
 		if not script.isSome() 'unreadable'
 			printError("debug: the commands file '{commands}' cannot be read\n")
 			return debugFailureExit
 		end 'unreadable'
-		front = debugger.FrontEnd.batch(script)
+		front = debugger.FrontEnd.batch(script, ordered: ordered)
 	end 'listed'
 	var host as debugger.HostKind
 	match consumes debugger.hostChoice(ast.Target.host()) 'host'

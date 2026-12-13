@@ -42,14 +42,17 @@ type StagedTiers
 	var root as String
 	var files as StagedFiles
 	var stagesRuntime as bool
+	var scratches as scratch.Registry.handle
 
-	// stage copies the tier of home that each of sections names to a directory under root and writes the section to it: a
-	// library section at the top of the library's file it names, a runtime section as a new file of the runtime.
-	static function stage(home ast.Home, sections SourceSections, root String) returns StagedTiers
-		removeMadeTree(FilePath.init(root))
+	// stage copies the tier of home that each of sections names to a directory under root, which scratches holds until removed,
+	// and writes the section to it: a library section at the top of the library's file it names, a runtime section as a new
+	// file of the runtime.
+	static function stage(scratches scratch.Registry.handle, home ast.Home, sections SourceSections, root String) returns StagedTiers
 		let at = try FilePath.from(root) otherwise panic("spec: {root} is no path")
-		try Directory.createAll(at) otherwise panic("spec: the directory {root} cannot be made")
-		var staged = StagedTiers{home: home.clone(), root: root.clone(), files: StagedFiles.create(0), stagesRuntime: false}
+		var made as String
+		let problem = scratch.freshRegistered(scratches, directory: at, made: made)
+		if problem.isSome() then panic("spec: {problem.unwrap()}")
+		var staged = StagedTiers{home: home.clone(), root: made, files: StagedFiles.create(0), stagesRuntime: false, scratches: scratches.clone()}
 		for section in sections 'sections'
 			match section.kind 'kind'
 				file then panic("spec: a file of the program is no section of a tier")
@@ -59,6 +62,11 @@ type StagedTiers
 		end 'sections'
 		return staged
 	end 'stage'
+
+	// remove removes the directory the tiers are staged in.
+	function remove()
+		removeMadeTree(scratches, directory: FilePath.init(root))
+	end 'remove'
 
 	// stageSection writes a section to the file it names in the staged copy of its tier: a library section above the text of
 	// that file, a blank line apart, as the layout keeps declarations, and a runtime section as a new file. A test whose block
@@ -93,7 +101,7 @@ type StagedTiers
 	// the staged runtime, compiled anew, whose errors go to errs as the test's own.
 	function runtimeFrom(shared SharedRuntime, mutates errs diag.ErrorList) returns SharedRuntime
 		if not stagesRuntime then return shared.atHome(home)
-		var options = testOptions(home)
+		var options = testOptions(shared.blankOptions().atHome(home))
 		options.target = shared.p.target.clone()
 		options.verifyIr = shared.verifiesIr
 		takeCache(options, dir: shared.cacheDir, compiler: shared.compiler)

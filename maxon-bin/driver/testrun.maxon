@@ -555,7 +555,7 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 	end 'notices'
 	if reportRecordedProject(flags.recordedProject) == RecordVerdict.refused then return commandline.refusedExitCode
 	let compileStarted = Clock.nowMs()
-	let prepared = preparedRun(subject)
+	let prepared = preparedRun(subject, scratches: options.scratches)
 	if not prepared.isSome() then return usageExitCode
 	let scratch = prepared.unwrap()
 	let exe = scratch.runBinary(options.target)
@@ -760,7 +760,7 @@ end 'mergedByLine'
 function listTests(subject TestSubject, discovery Discovery, chosen Chosen, others ProjectTestsList, lowered ast.StringList, options Options, flags TestFlags, color bool) returns ExitCode
 	var binary = ""
 	if flags.build and chosenCount(chosen.selected) > 0 'build'
-		let prepared = preparedRun(subject)
+		let prepared = preparedRun(subject, scratches: options.scratches)
 		if not prepared.isSome() then return usageExitCode
 		let scratch = prepared.unwrap()
 		// The binary is what --build delivers, so it outlives the run's scratch, in the build directory.
@@ -982,7 +982,7 @@ end 'subjectBase'
 // preparedRun makes the subject's test build directory, under the marker that keeps it out of the user's builds, and the run's
 // scratch directories in it and in the system's temporary area (RunScratch), in which the run stages and builds; none when one
 // could not be made, which it has said why.
-function preparedRun(subject TestSubject) returns Option with RunScratch
+function preparedRun(subject TestSubject, scratches scratch.Registry.handle) returns Option with RunScratch
 	let base = subjectBase(subject)
 	let marked = FilePath.joinedSpelling(FilePath.joinedSpelling(base, name: productsDirName), name: testBuildDirName)
 	var buildRoot = marked.clone()
@@ -997,7 +997,7 @@ function preparedRun(subject TestSubject) returns Option with RunScratch
 		_ = refuseTestRun("could not write {reportPathDisplay(marker)}, which is what keeps this run's generated source out of your own build")
 		return Option.none
 	end 'noMarker'
-	let scratch = RunScratch.prepare(buildRoot)
+	let scratch = RunScratch.prepare(scratches, buildDirectory: buildRoot)
 	if scratch.problem != "" 'noScratch'
 		_ = refuseTestRun(scratch.problem)
 		return Option.none
@@ -1345,20 +1345,22 @@ type RunScratch
 	var problem as String
 	// root is the build directory, which holds inside, the run's own, beside those of the runs of the same directory at once.
 	var root as String
+	var scratches as scratch.Registry.handle
 
-	// prepare makes the run's scratch directories, empty, after removing those that runs which have ended left.
-	static function prepare(buildDirectory String) returns RunScratch
+	// prepare makes the run's scratch directories, empty, which scratches holds, after removing those that runs which have ended
+	// left.
+	static function prepare(scratches scratch.Registry.handle, buildDirectory String) returns RunScratch
 		let inProject = (try FilePath.from(buildDirectory) otherwise panic("test: the build directory {buildDirectory} is not a path")).anchoredAt(Directory.currentPath())
 		removeEndedScratchIn(inProject, prefix: projectScratchDirPrefix, command: commandline.testCommandName)
 		let area = try Directory.temporary() otherwise 'refused'
-			return RunScratch{outside: "", inside: "", problem: ast.noTemporaryDirectoryProblem(), root: inProject.toString()}
+			return RunScratch{outside: "", inside: "", problem: ast.noTemporaryDirectoryProblem(), root: inProject.toString(), scratches: scratches.clone()}
 		end 'refused'
 		removeEndedScratchIn(area, prefix: outsideScratchDirPrefix, command: commandline.testCommandName)
 		var outside as String
 		var inside as String
-		let problem = freshPair(area.join(scratch.ownName(outsideScratchDirPrefix)), insideDir: inProject.join(scratch.ownName(projectScratchDirPrefix)), outside: outside, inside: inside)
-		if problem.isSome() then return RunScratch{outside: "", inside: "", problem: problem.unwrap(), root: inProject.toString()}
-		return RunScratch{outside: outside, inside: inside, problem: "", root: inProject.toString()}
+		let problem = freshPair(scratches, outsideDir: area.join(scratch.ownName(outsideScratchDirPrefix)), insideDir: inProject.join(scratch.ownName(projectScratchDirPrefix)), outside: outside, inside: inside)
+		if problem.isSome() then return RunScratch{outside: "", inside: "", problem: problem.unwrap(), root: inProject.toString(), scratches: scratches.clone()}
+		return RunScratch{outside: outside, inside: inside, problem: "", root: inProject.toString(), scratches: scratches.clone()}
 	end 'prepare'
 
 	// stagedTree is where the run stages the sources of its tests: its own, so that a run of the same directory at once never
@@ -1376,26 +1378,32 @@ type RunScratch
 	function end()
 		if problem != "" then return
 		var ignored = ast.StringList.create(0)
-		_ = discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, command: commandline.testCommandName, left: ignored)
-		_ = discardScratchDirectory(FilePath.init(inside), label: TestScratch.insideProjectVariable, command: commandline.testCommandName, left: ignored)
+		discardPair(scratches, outside: outside, inside: inside, left: ignored)
 	end 'end'
 end 'RunScratch'
 
-// freshPair makes a pair of scratch directories empty, the one outside the project and the one in it, setting each made, and
-// is none, or the problem that left the pair unmade: the outside one is removed again where the inside one cannot be made.
-function freshPair(outsideDir FilePath, insideDir FilePath, sets outside String, sets inside String) returns Option with String
-	let outsideProblem = scratch.fresh(outsideDir, made: outside)
+// freshPair makes a pair of scratch directories empty, which scratches holds, the one outside the project and the one in it,
+// setting each made, and is none, or the problem that left the pair unmade: the outside one is removed again where the inside
+// one cannot be made.
+function freshPair(scratches scratch.Registry.handle, outsideDir FilePath, insideDir FilePath, sets outside String, sets inside String) returns Option with String
+	let outsideProblem = scratch.freshRegistered(scratches, directory: outsideDir, made: outside)
 	if outsideProblem.isSome() 'noOutsideScratch'
 		inside = ""
 		return outsideProblem
 	end 'noOutsideScratch'
-	let insideProblem = scratch.fresh(insideDir, made: inside)
+	let insideProblem = scratch.freshRegistered(scratches, directory: insideDir, made: inside)
 	if insideProblem.isSome() 'noProjectScratch'
 		var ignored = ast.StringList.create(0)
-		_ = discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, command: commandline.testCommandName, left: ignored)
+		_ = discardScratchDirectory(scratches, directory: FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, command: commandline.testCommandName, left: ignored)
 	end 'noProjectScratch'
 	return insideProblem
 end 'freshPair'
+
+// discardPair adds what is left in a pair that freshPair made to left and removes it.
+function discardPair(scratches scratch.Registry.handle, outside String, inside String, mutates left ast.StringList)
+	_ = discardScratchDirectory(scratches, directory: FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, command: commandline.testCommandName, left: left)
+	_ = discardScratchDirectory(scratches, directory: FilePath.init(inside), label: TestScratch.insideProjectVariable, command: commandline.testCommandName, left: left)
+end 'discardPair'
 
 function scratchLeftoverReport(headline String, leftovers ast.StringList) returns String
 	var report = headline.clone()
@@ -1418,11 +1426,10 @@ function launchTests(plan LaunchPlan, indices Indices) returns Launch
 	let token = trackingToken(serial)
 	var outside as String
 	var inside as String
-	let problem = freshPair(FilePath.init(plan.scratch.outside).join("{serial}"), insideDir: FilePath.init(plan.scratch.inside).join("{serial}"), outside: outside, inside: inside)
+	let problem = freshPair(plan.scratch.scratches, outsideDir: FilePath.init(plan.scratch.outside).join("{serial}"), insideDir: FilePath.init(plan.scratch.inside).join("{serial}"), outside: outside, inside: inside)
 	if problem.isSome() then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{problem.unwrap()}")
 	var launch = runLaunch(plan, select: select, token: token, outside: outside, inside: inside)
-	_ = discardScratchDirectory(FilePath.init(outside), label: TestScratch.outsideCheckoutVariable, command: commandline.testCommandName, left: launch.leftovers)
-	_ = discardScratchDirectory(FilePath.init(inside), label: TestScratch.insideProjectVariable, command: commandline.testCommandName, left: launch.leftovers)
+	discardPair(plan.scratch.scratches, outside: outside, inside: inside, left: launch.leftovers)
 	return launch
 end 'launchTests'
 

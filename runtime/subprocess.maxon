@@ -716,10 +716,10 @@ let noDumpGrace = 0 as Count
 // green sleep, as the end of the tree's is, so the run's streams go on reading what the child writes of its dump.
 function askedForDump(wait Count)
 	let grace = wordAt(wait, offset: waitDumpGraceOffset)
-	if grace == noDumpGrace or exitedNow(wait) then return
+	if grace == noDumpGrace or endedNow(wait) then return
 	if not askDump(wordAt(wait, offset: waitPidOffset)) then return
 	let bound = try osClockMillis() + grace otherwise panic("a dump grace past the end of the clock")
-	while not exitedNow(wait) 'grace'
+	while not endedNow(wait) 'grace'
 		if osClockMillis() >= bound then return
 		sleepMs(treePollMs)
 	end 'grace'
@@ -1042,15 +1042,19 @@ end 'osRunInput'
 	end 'commandLineBlob'
 #endif
 
-// The cases of RunProcessError (maxon's stdlib/Subprocess.maxon): the child could not be started, or its status could not be read.
+// The cases of RunProcessError (maxon's stdlib/Subprocess.maxon): the child could not be started, its status could not be read,
+// or the start failed after the child ran and its end of the child's tree did not finish (failureClassTreeNotEnded).
 let runProcessSpawnFailed = 0 as Count
 
 let runProcessStatusLost = 1 as Count
 
+let runProcessTreeNotEnded = 2 as Count
+
 // osRunCommandLine is maxon's __Builtins.runProcess: it runs a whole command line, as CreateProcessW takes it on Windows and as
 // /bin/sh -c takes it elsewhere (commandLineBlob), with this process's standard streams, and gives the child's exit code once it has exited. The wait parks the green thread
 // on the child's exit, as every run's does. A line that holds a NUL, which the system would end it at, or a start the system
-// refuses, fails with spawnFailed.
+// refuses, fails with spawnFailed, and a start that failed after the child ran, whose end of the child's tree did not finish, with
+// treeNotEnded.
 function osRunCommandLine(line String, errorAddress Count) returns Count
 	if bytesHoldNul(__Raw.stringBytes(line), length: __Raw.stringLength(line)) 'nul'
 		failWith(errorAddress, errorCase: runProcessSpawnFailed)
@@ -1061,7 +1065,7 @@ function osRunCommandLine(line String, errorAddress Count) returns Count
 	let run = allocUncounted(runRecordBytes)
 	let failure = runRequest(request, blob: blob, run: run, deadlineMs: noDeadline)
 	if failure != 0 'failed'
-		failWith(errorAddress, errorCase: runProcessSpawnFailed)
+		failWith(errorAddress, errorCase: runProcessTreeNotEnded if failureClassOf(failure) == failureClassTreeNotEnded else runProcessSpawnFailed)
 		return 0
 	end 'failed'
 	// The streams are this process's, so they hold no text: their rooms go as an expired run's do.
@@ -1258,10 +1262,10 @@ end 'osRunCommandLine'
 	// The answer of WaitForSingleObject for a handle that is signalled.
 	let waitObjectSignalled = 0
 
-	// exitedNow is whether the child of a wait has ended, which its handle says, a look that never blocks.
-	function exitedNow(wait Count) returns bool
+	// endedNow is whether the child of a wait has ended, which its handle says, a look that never blocks.
+	function endedNow(wait Count) returns bool
 		return dword(__Raw.callImport2("WaitForSingleObject", arg1: wordAt(wait, offset: waitChildOffset), arg2: 0)) == waitObjectSignalled
-	end 'exitedNow'
+	end 'endedNow'
 
 	// GetProcessTimes writes four FILETIMEs, a word of 100 ns ticks each, which noteChildUsage gives one block of: the process's
 	// creation and exit times, which it does not use, and then its kernel (system) and user times.
@@ -1306,9 +1310,9 @@ end 'osRunCommandLine'
 		return dword(__Raw.callImport3("K32GetProcessMemoryInfo", arg1: process, arg2: counters, arg3: windowsProcessMemoryCountersBytes)) != 0
 	end 'readMemoryCounters'
 
-	// childExited is whether the child has exited, which its handle says (exitedNow), and keeps its exit code in the wait then.
+	// childExited is whether the child has exited, which its handle says (endedNow), and keeps its exit code in the wait then.
 	function childExited(wait Count, child Count) returns bool
-		if not exitedNow(wait) then return false
+		if not endedNow(wait) then return false
 		lookHold(wait)
 		var exitCode = 0 as Count
 		_ = __Raw.callImport2("GetExitCodeProcess", arg1: child, arg2: __Raw.addressOf(exitCode))
@@ -2015,21 +2019,34 @@ end 'osRunCommandLine'
 	end 'startChild'
 
 	// orphanEnded is whether a child that nothing waits for has ended, which it waits for if so: without waiting for one that has
-	// not, and a pid that is not a child of this process, one that something else waited for, is gone.
+	// not, and a pid that is not a child of this process, one that something else waited for, is gone. On macOS one whose zombie holds
+	// its group's id is left to the reap timer (heldZombieDeferred), and has ended.
 	function orphanEnded(pid Count) returns bool
+		#if os(macOS)
+			if heldZombieDeferred(pid, ending: false) then return true
+		#endif
 		let result = waitChild(pid, status: 0, options: waitNoHang)
 		if failed(result) then return not interrupted(result)
 		return result == pid
 	end 'orphanEnded'
 
 	// orphanReap waits for a child that nothing waits for, which the event queue says has ended (on macOS, has started to exit, which
-	// the one wait here blocks the moment of), and ends with it, or with the wait's failure where it is no child of this process.
+	// the one wait here blocks the moment of), and ends with it, or with the wait's failure where it is no child of this process. On
+	// macOS one whose zombie holds its group's id is left to the reap timer instead (heldZombieDeferred).
 	function orphanReap(pid Count)
+		#if os(macOS)
+			if heldZombieDeferred(pid, ending: true) then return
+		#endif
+		orphanWaited(pid)
+	end 'orphanReap'
+
+	// orphanWaited is the wait of orphanReap, which no group's hold defers.
+	function orphanWaited(pid Count)
 		while true 'wait'
 			let result = waitChild(pid, status: 0, options: noWaitOptions)
 			if not interrupted(result) then return
 		end 'wait'
-	end 'orphanReap'
+	end 'orphanWaited'
 
 	// isReaped is whether the child has been waited for already, its wait status kept in the wait.
 	function isReaped(wait Count) returns bool

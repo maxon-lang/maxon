@@ -131,18 +131,20 @@ service BuildWork
 	end 'prepare'
 
 	// generateIr is, where the gate of hold does not hold the generate of path, the IR of the program text as
-	// `build --emit-ir` writes it: the whole compile, linked to a temporary executable named for serial and deleted.
-	export function generateIr(path String, text String, serial Count, options Options, hold Option with BuildHold) returns IrStep
+	// `build --emit-ir` writes it: the whole compile, linked to output, a temporary executable that the caller has registered
+	// and removes, since a message may not wait on the registry.
+	// generateIr's output is named in the compiler's temporary directory, which only a generate that passes its gate makes
+	// (ast.temporaryName): a generate stopped while held leaves nothing there.
+	export function generateIr(path String, text String, output String, options Options, hold Option with BuildHold) returns IrStep
 		if gateHolds(hold, path: path) then return IrStep.held
+		ast.makeTemporaryFolder()
 		var errs = diag.ErrorList.create(0)
 		var irOptions = options.clone()
 		irOptions.keepsIrText = true
 		irOptions.keepsRunning = true
 		let shared = SharedRuntime.prepare(irOptions, staging: ast.StringList.create(0), errs: errs)
 		if errs.count() > 0 then return IrStep.answered(lsp.IrAnswer.refused(errs))
-		let output = ast.temporaryPath("maxon-lsp-ir-{Process.id()}-{serial}{executableExtension(hostTarget())}")
 		let compiled = compileSourceWith(shared, path: path, text: text, output: output, options: irOptions, errs: errs)
-		_ = project.deleteFile(output)
 		if errs.count() > 0 'refused'
 			diag.sortErrors(errs)
 			return IrStep.answered(lsp.IrAnswer.refused(errs))
@@ -305,6 +307,8 @@ type SharedRuntime
 	// verifiesIr is whether the runtime's and the library's functions passed the verifier as they were compiled (--verify-ir),
 	// which a program compiled with it may then link with in place of compiling them again.
 	var verifiesIr as bool
+	// scratches is the registry of the process that prepared the runtime (Options.scratches).
+	var scratches as scratch.Registry.handle
 
 	// prepare is the runtime of the options' target, with the library where options.sharesLibrary asks for it, with the
 	// library's IR where options.keepsLowered does too, and with the library of each module of staging that has files of tests.
@@ -330,12 +334,13 @@ type SharedRuntime
 			end 'staging'
 		end 'shares'
 		let shares = library.compiled
-		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: library, staged: staged, sharesLibrary: shares, keepsLibraryFunctions: shares and options.keepsLowered, verifiesIr: options.verifyIr}
+		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: library, staged: staged, sharesLibrary: shares, keepsLibraryFunctions: shares and options.keepsLowered, verifiesIr: options.verifyIr, scratches: options.scratches.clone()}
 	end 'prepare'
 
-	// none is the runtime of a run that compiles no executable: nothing is loaded or checked.
-	static function none() returns SharedRuntime
-		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none())), ready: noReadyUnits(), cacheDir: "", compiler: table.Digest.none(), library: LibraryBuild.none(ast.Home.none()), staged: LibraryBuilds.create(0), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: false}
+	// none is the runtime of a run that compiles no executable, in the process whose registry is scratches: nothing is loaded or
+	// checked.
+	static function none(scratches scratch.Registry.handle) returns SharedRuntime
+		return SharedRuntime{p: freeze(ast.Project.new("", home: ast.Home.none())), ready: noReadyUnits(), cacheDir: "", compiler: table.Digest.none(), library: LibraryBuild.none(ast.Home.none()), staged: LibraryBuilds.create(0), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: false, scratches: scratches.clone()}
 	end 'none'
 
 	// atHome is this runtime for programs whose library is the one at home's and is not shared, as a spec test that stages a
@@ -343,8 +348,13 @@ type SharedRuntime
 	function atHome(home ast.Home) returns SharedRuntime
 		var held = copyOfProject(p)
 		held.home = home.clone()
-		return SharedRuntime{p: freeze(held), ready: share(ready), cacheDir: cacheDir.clone(), compiler: compiler.clone(), library: LibraryBuild.none(home), staged: LibraryBuilds.create(0), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: verifiesIr}
+		return SharedRuntime{p: freeze(held), ready: share(ready), cacheDir: cacheDir.clone(), compiler: compiler.clone(), library: LibraryBuild.none(home), staged: LibraryBuilds.create(0), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: verifiesIr, scratches: scratches.clone()}
 	end 'atHome'
+
+	// blankOptions are the options of a compile at this runtime's home in the process that prepared it (Options.blank).
+	function blankOptions() returns Options
+		return Options.new(p.home.clone(), scratches: scratches)
+	end 'blankOptions'
 
 	// compilesOnLibrary is whether a program compiled with options can be compiled on the shared library: one that is not staged
 	// in a module that has files of tests, which library was compiled without, or one staged in a module the run compiled the
@@ -467,7 +477,7 @@ end 'holdsBuildOf'
 // are the same as every program's that is compiled on it, and no cache; and --verify-ir, so that the library's functions are
 // verified once, here, for every program that is compiled on it.
 function libraryOptionsOf(options Options) returns Options
-	var libraryOptions = Options.new(options.home.clone())
+	var libraryOptions = options.blank()
 	libraryOptions.target = options.target.clone()
 	libraryOptions.countAllocations = options.countAllocations
 	libraryOptions.countsBoundsTests = options.countsBoundsTests
@@ -675,7 +685,7 @@ end 'loadedRuntime'
 // runtimeOptionsOf are the options of the compile of the runtime that options ask for the program's compile: those that the
 // runtime's own code depends on.
 function runtimeOptionsOf(options Options) returns Options
-	var runtimeOptions = Options.new(options.home.clone())
+	var runtimeOptions = options.blank()
 	runtimeOptions.timings = options.timings
 	runtimeOptions.cacheDir = options.cacheDir.clone()
 	runtimeOptions.compiler = options.compiler.clone()
@@ -871,29 +881,30 @@ end 'hiddenInLibrary'
 
 // frontEnd checks the modules of p, which are parsed: the errors are those of the first stage that has any. makesProgram says
 // that the compile makes an executable, whose root needs a main even when it is the runtime's own project.
-export function frontEnd(mutates p ast.Project, makesProgram bool, mutates errs diag.ErrorList) returns check.Checked
-	return checkLoaded(p, goal: Goal.checked, makesProgram: makesProgram, errs: errs)
+function frontEnd(mutates p ast.Project, makesProgram bool, options Options, mutates errs diag.ErrorList) returns check.Checked
+	return checkLoaded(p, goal: Goal.checked, makesProgram: makesProgram, options: options, errs: errs)
 end 'frontEnd'
 
 // declareFront is frontEnd as far as the constants.
-export function declareFront(mutates p ast.Project, mutates errs diag.ErrorList) returns check.Checked
-	return checkLoaded(p, goal: Goal.declared, makesProgram: false, errs: errs)
+function declareFront(mutates p ast.Project, options Options, mutates errs diag.ErrorList) returns check.Checked
+	return checkLoaded(p, goal: Goal.declared, makesProgram: false, options: options, errs: errs)
 end 'declareFront'
 
-function checkLoaded(mutates p ast.Project, goal Goal, makesProgram bool, mutates errs diag.ErrorList) returns check.Checked
-	var run = stagesOfLoaded(p, goal: goal, makesProgram: makesProgram, errs: errs)
+function checkLoaded(mutates p ast.Project, goal Goal, makesProgram bool, options Options, mutates errs diag.ErrorList) returns check.Checked
+	var run = stagesOfLoaded(p, goal: goal, makesProgram: makesProgram, options: options, errs: errs)
 	return exchange(run.checked, value: check.Checked.none())
 end 'checkLoaded'
 
-// stagesOfLoaded runs the stages of every module of p, which are parsed, from their resolve, as far as goal.
-function stagesOfLoaded(mutates p ast.Project, goal Goal, makesProgram bool, mutates errs diag.ErrorList) returns Run
-	return runStages(p, from: Stage.resolve, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(0, count: p.moduleCount()), goal: goal, makesProgram: makesProgram, output: "", options: Options.new(p.home.clone()), ready: Ready.none(), errs: errs)
+// stagesOfLoaded runs the stages of every module of p, which are parsed, from their resolve, as far as goal, with none of
+// options' own options but their process's registry.
+function stagesOfLoaded(mutates p ast.Project, goal Goal, makesProgram bool, options Options, mutates errs diag.ErrorList) returns Run
+	return runStages(p, from: Stage.resolve, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(0, count: p.moduleCount()), goal: goal, makesProgram: makesProgram, output: "", options: Options.new(p.home.clone(), scratches: options.scratches), ready: Ready.none(), errs: errs)
 end 'stagesOfLoaded'
 
 // lowerLoaded checks the modules of p, which are parsed, and lowers their functions, which is nothing when an error stopped
 // the check.
-function lowerLoaded(mutates p ast.Project, mutates errs diag.ErrorList) returns Generated
-	var run = stagesOfLoaded(p, goal: Goal.lowered, makesProgram: true, errs: errs)
+function lowerLoaded(mutates p ast.Project, options Options, mutates errs diag.ErrorList) returns Generated
+	var run = stagesOfLoaded(p, goal: Goal.lowered, makesProgram: true, options: options, errs: errs)
 	return run.generated()
 end 'lowerLoaded'
 

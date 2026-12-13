@@ -1,0 +1,95 @@
+// An anchor exits once the group it holds has no other member that runs. A run's shell starts a job in its own group, says its id and
+// ends; the job waits until the shell's id is gone (kill -0 finds a zombie, so only once the run's wait has reaped it) and executes a
+// sleeper. On macOS the wait puts an anchor, this program's own image and its child, into the shell's group before it reaps the shell.
+// This program kills the sleeper, and the anchor's next look at its group finds no member but itself, and it exits: the listing holds no
+// child of this program, looked for as long as a bound.
+// native-only
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+//> the job became the sleeper: true
+//> an anchor holds the job's group: true
+//> the job has ended: true
+//> the anchor has exited: true
+
+let script = "p=$$; (while kill -0 $p 2>/dev/null; do :; done; exec sleep 61) >/dev/null 2>&1 & echo $!"
+
+let sleeperName = "sleep"
+
+// How long the program looks for a process to change, and how long it pauses between two looks.
+let lookBoundMs = 10000 as Milliseconds
+
+let lookPauseMs = 10 as Milliseconds
+
+// The wait for the end of the killed job.
+let endsWithinMs = 5000 as Count
+
+// jobOfShell runs the shell and gives the id of the job it said.
+function jobOfShell() returns Pid throws MxSubprocessError
+	var arguments = StringArray.create(0)
+	arguments.push("-c")
+	arguments.push(script.clone())
+	let shell = try FilePath.from("/bin/sh") otherwise throw MxSubprocessError.spawnFailed("no path of the shell")
+	let ran = try MxSubprocess.run(MxExecutable.path(shell), arguments: arguments)
+	let number = try int.fromString(ran.stdout.trim()) otherwise throw MxSubprocessError.ioFailed("the shell did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the shell said an id that is none")
+end 'jobOfShell'
+
+// becameSleeper looks, as long as lookBoundMs, for the process of an id to be the sleeper.
+function becameSleeper(job Pid) returns bool
+	var waited = 0 as Milliseconds
+	while waited < lookBoundMs 'looks'
+		let entry = try Process.entry(job) otherwise return false
+		if entry.name() == sleeperName then return true
+		sleep(lookPauseMs)
+		waited = waited + lookPauseMs
+	end 'looks'
+	return false
+end 'becameSleeper'
+
+// childCount is how many processes of the listing are this program's children.
+function childCount() returns Count
+	let own = Process.id()
+	let entries = try Process.list() otherwise panic("the processes could not be listed")
+	var count = 0 as Count
+	for entry in entries 'entries'
+		if entry.parent == own then count = try count + 1 otherwise panic("more processes than a count holds")
+	end 'entries'
+	return count
+end 'childCount'
+
+// childrenGone looks, as long as lookBoundMs, for the listing to hold no child of this program.
+function childrenGone() returns bool
+	var waited = 0 as Milliseconds
+	while waited < lookBoundMs 'looks'
+		if childCount() == 0 then return true
+		sleep(lookPauseMs)
+		waited = waited + lookPauseMs
+	end 'looks'
+	return false
+end 'childrenGone'
+
+// killed kills the process of an id and waits for its end.
+function killed(id Pid) returns bool
+	let handle = try Process.open(id) otherwise return false
+	try handle.kill() otherwise (e) 'unkilled'
+		handle.close()
+		return false
+	end 'unkilled'
+	_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise (e) 'unwaited'
+		handle.close()
+		return false
+	end 'unwaited'
+	handle.close()
+	return true
+end 'killed'
+
+function main() returns ExitCode
+	let job = try jobOfShell() otherwise (e) 'unrun'
+		print("the shell did not run: {e.displayReason()}\n")
+		return 1
+	end 'unrun'
+	print("the job became the sleeper: {becameSleeper(job)}\n")
+	print("an anchor holds the job's group: {childCount() == 1}\n")
+	print("the job has ended: {killed(job)}\n")
+	print("the anchor has exited: {childrenGone()}\n")
+	return 0
+end 'main'

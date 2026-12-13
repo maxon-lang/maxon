@@ -1,5 +1,5 @@
 // The check that the table does not contradict itself: the event entry is whole cache lines and its fields do not overlap,
-// no libSystem function is listed twice, and a row a debugger reads is one figure on every target.
+// no libSystem function is listed twice, and a row a debugger or the tool child's layout reads is one value on every target.
 
 // entryLineBytes is the cache line of x64 and of the arm64 Linux machines, which the size of an event entry is a multiple of.
 let entryLineBytes = 64 as Count
@@ -19,7 +19,7 @@ export union CheckError implements Error
 	pastEnd(line Count, windows bool, name String)
 	overlaps(line Count, windows bool, name String, other String, word Count)
 	importTwice(line Count, name String)
-	debuggerArm64(name String)
+	splitArm64(name String, reader String)
 	pastFigure(name String, value Count)
 
 	export function text() returns String
@@ -29,7 +29,7 @@ export union CheckError implements Error
 			pastEnd(line, windows, name) gives "{at(line)}windows={windows}: {name} is past the end of the entry"
 			overlaps(line, windows, name, other, word) gives "{at(line)}windows={windows}: {name} overlaps {other} at word {word}"
 			importTwice(line, name) gives "{at(line)}libSystem function {name} is listed twice"
-			debuggerArm64(name) gives "{tablePath}: {name} goes to the debugger, whose figure has one value on every target, and the arm64 kernel's differs"
+			splitArm64(name, reader) gives "{tablePath}: {name} goes to {reader}, and the arm64 kernel's differs"
 			pastFigure(name, value) gives "{tablePath}: {name} goes to the debugger, and its {value} bytes are past a figure of the sidecar, at most {mostFigure}"
 		end 'error'
 	end 'text'
@@ -92,16 +92,31 @@ end 'entrySize'
 // mostFigure is the largest figure a sidecar's record holds (mxdbg's MxdbgRecordFigure).
 let mostFigure = 2147483647 as Count
 
-// checkFigures refuses a row a debugger reads that has another value, or none, on the arm64 kernel, since a sidecar holds one
-// figure of it, or whose value in bytes is past a figure.
+// oneValueReader is a file of one value for every target, which a row of the arm64 kernel's own value cannot go to: a sidecar
+// holds one figure of a row, and the compiler that holds the tool child's layout runs on every target.
+function oneValueReader(dest Dest) returns String
+	return match dest 'dest'
+		debugger gives "the debugger, whose figure has one value on every target"
+		toolchild gives "the tool child's layout, which has one value on every target"
+		runtime or
+		ir or
+		backend or
+		ast panic("oneValueReader: {dest} gets the arm64 kernel's value of a row")
+	end 'dest'
+end 'oneValueReader'
+
+// checkFigures refuses a row a debugger or the tool child's layout reads that has another value, or none, on the arm64 kernel,
+// and a row a debugger reads whose value in bytes is past a figure.
 function checkFigures(table Table) throws CheckError
 	for c in table.consts 'consts'
+		if c.to.toolchild and not c.arm64.isSame() then throw CheckError.splitArm64(c.name.clone(), reader: oneValueReader(Dest.toolchild))
 		if not c.to.debugger then continue 'consts'
-		if not c.arm64.isSame() then throw CheckError.debuggerArm64(c.name.clone())
+		if not c.arm64.isSame() then throw CheckError.splitArm64(c.name.clone(), reader: oneValueReader(Dest.debugger))
 		let bytes = c.bytes(table.wordBytes())
 		if bytes > mostFigure then throw CheckError.pastFigure(c.name.clone(), value: bytes)
 	end 'consts'
 	for c in table.arm64Only 'arm64'
-		if c.to.debugger then throw CheckError.debuggerArm64(c.name.clone())
+		if c.to.debugger then throw CheckError.splitArm64(c.name.clone(), reader: oneValueReader(Dest.debugger))
+		if c.to.toolchild then throw CheckError.splitArm64(c.name.clone(), reader: oneValueReader(Dest.toolchild))
 	end 'arm64'
 end 'checkFigures'

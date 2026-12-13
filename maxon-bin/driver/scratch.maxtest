@@ -10,7 +10,8 @@ function holdAgainstOwner(file FilePath, immutable bool)
 end 'holdAgainstOwner'
 
 test 'an entry that a removal of a made directory cannot remove is named with its command and where it was'
-	let root = emptyTemporaryDirectory(stayingUse, of: "named")
+	var process = TestProcess.start()
+	let root = emptyTemporaryDirectory(process.scratches(), use: stayingUse, of: "named")
 	let holder = root.join("holder")
 	let held = holder.join("file")
 	try Directory.createAll(holder) otherwise panic("the directory {holder} cannot be made")
@@ -21,7 +22,7 @@ test 'an entry that a removal of a made directory cannot remove is named with it
 	if not project.runAccessTool("attrib", windowsArguments: ["+R", held.toString()], chmodArguments: ["555", holder.toString()]) 'held'
 		panic("the hold on {held} cannot be taken")
 	end 'held'
-	let stays = removeNamingStuck(root, command: commandline.testCommandName, where: madeDirectoryWhere)
+	let stays = removeNamingStuck(process.scratches(), directory: root, command: commandline.testCommandName, where: madeDirectoryWhere)
 	let named = stays.count() == 1 and stays.get(0).toString() == held.toString()
 	let wanted = "test: could not remove {held.toString()}, in a directory a test made\n"
 	let notice = stuckNotice(held, command: commandline.testCommandName, where: madeDirectoryWhere)
@@ -29,9 +30,11 @@ test 'an entry that a removal of a made directory cannot remove is named with it
 	if not project.runAccessTool("attrib", windowsArguments: ["-R", held.toString()], chmodArguments: ["755", holder.toString()]) 'released'
 		panic("the hold on {held} cannot be released")
 	end 'released'
-	removeMadeTree(root)
+	scratch.registered(process.scratches(), path: root.toString())
+	removeMadeTree(process.scratches(), directory: root)
 	if Directory.isDirectory(root) then panic("the removal left {root} when what held {held} was released")
 	if notice != wanted then panic("the notice of an entry that stays is \"{notice}\", want \"{wanted}\"")
 	if stays.count() == 0 then panic("the removal answered nothing for {held}, which a hold refuses a delete of")
 	if not named then panic("the removal answered {stays.count()} entries, want only {held}")
+	process.ended()
 end 'an entry that a removal of a made directory cannot remove is named with its command and where it was'

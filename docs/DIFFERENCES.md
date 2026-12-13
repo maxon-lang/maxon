@@ -1031,11 +1031,12 @@
   and `survived(osError)` for -3, and throws `notPermitted` for -2 (the host refused the end of the root, nothing ended, as `kill`
   and `signal` throw it) and `notFound` for -1 (a handle that no longer names a tree); `unconfirmed(reason)` is
   `StreamingSubprocess.endTree`'s alone (its kill refused and no wait saw the child end, or the child released), never `killTree`'s. **Linux and macOS: success means that every process FOUND was
-  ended, not that no descendant remains.** The shape that escapes: root, then a middle process that has exited, then a grandchild
-  that was re-parented to init or launchd: it is ended only if it is in a process group that the root leads, and otherwise it is
-  left running and the answer is still `ended`; the group's kill ends every member of the group, a process placed in it that does
-  not descend from the root included; and a tree whose root has ended can no longer be found: `notFound`. Session
-  leaders (`setsid`, a detached start) are exempt there. **Windows**: the orphans of an ended root are still found (an
+  ended, not that no descendant remains.** On Linux the shape that escapes: root, then a middle process that has exited, then a
+  grandchild that was re-parented to init: it is ended only if it is in a process group that the root leads, and otherwise it is
+  left running and the answer is still `ended`; session leaders (`setsid`, a detached start) are exempt there. On macOS the tree is
+  the root and the live members of the process group it leads, while it holds that group, so every descendant in another group
+  is left. On both the group's kill ends every member of the group, a process placed in it that does not descend from the root
+  included, and a tree whose root has ended can no longer be found: `notFound`. **Windows**: the orphans of an ended root are still found (an
   open handle keeps the root's id from being recycled, and the creation times link them), and the answer is `ended`; a detached
   descendant, which leads a job of its own, is left, as POSIX leaves it; and what stays unlinked is a process whose parent had ended
   before the end began, other than the root, whose id the end does not hold (a parent links a child by its id only while the end
@@ -1298,20 +1299,26 @@
   once none is left running, `-1` for a word that names no open process, for a root that has ended on Linux and macOS and for a root
   whose id another process has taken, `-2` where the end of the root was refused (nothing was ended) and `-3` where part of the tree
   still ran, or the tree still made processes, five seconds after the end began (`descendantEndBoundMs`), its error the last failure's. **The tree is the host's, and every act on it is
-  tied to the identity of the process it is on, never to an id alone.** On Linux and macOS it is the process, stopped first, by its own
+  tied to the identity of the process it is on, never to an id alone.** On Linux it is the process, stopped first, by its own
   identity, so that it forks no more, and what descends from it by parent, walked down from the root through the children of each
-  member (on Linux `/proc/<pid>/task/<tid>/children`, so that no process outside the tree is read; where a kernel has no such file, and
-  on macOS, one listing of every process a round, indexed by parent), round after round and each stopped as found until a round finds
+  member (`/proc/<pid>/task/<tid>/children`, so that no process outside the tree is read; where a kernel has no such file, one
+  listing of every process a round, indexed by parent), round after round and each stopped as found until a round finds
   none, then killed newest first, the root last with the process group it leads
   where it leads one (a kill of every member of the group, a process
   placed in it that does not descend from the root included), and waited for, then walked again after the kills until a round finds
   none, for what a fork that raced a stop made; there is no cap on the rounds, and an end that has not finished by the bound fails; a
   descendant that leads a session of its own (`setsid`, a detached start) is exempt and so is what is below it, and a process whose
   parent had ended before the end began is init's and no part of it. A process the listing names is a member only once it is
-  opened (the pidfd and start time of Linux, the unique id of macOS: `memberOpen`), is the child of a member that is alive (its parent
-  by `/proc/<pid>/stat` on Linux, by the parent's unique id that macOS records at the start, and started no earlier than the parent) and
-  that parent has not ended since; it is then stopped, killed and waited for by that identity, so that an id taken meanwhile is never
-  signalled. **A root that has ended has no tree on Linux and macOS**: its children are init's, an id that names a process now may be any
+  opened (the pidfd and start time: `memberOpen`), is the child of a member that is alive (its parent by `/proc/<pid>/stat`, and
+  started no earlier than the parent) and that parent has not ended since; it is then stopped, killed and waited for by that
+  identity, so that an id taken meanwhile is never signalled. On macOS it is the process, stopped first, by its own identity, and
+  the live members of the process group it leads while it holds that group (its id its own, alive or a zombie), by the one rule
+  of a tree's membership that a run's end and the end of the descendants use (`adoptRound`, below): each member is opened by its
+  unique id (`memberOpen`), stopped, killed newest first, the root last with its group, and waited for by that identity, and the
+  end is not over while the group lists a live member other than its holder: a child that a stopped member was forking is in
+  neither the listing nor the group's kill while the kernel creates it, and the end looks again, within the bound, until the
+  group lists none. A descendant in another group (one that leads a group or a session of its own) is outside the tree there.
+  **A root that has ended has no tree on Linux and macOS**: its children are init's, an id that names a process now may be any
   process, and nothing below it is touched, so the answer is `-1` (as a signal to it answers), whether or not the id has been taken
   (before, the end walked the children of whatever process held the id). **This is a host difference**: on Windows the orphans of
   an ended root are still found, through the record's pinned handle and the creation times, and
@@ -1336,19 +1343,19 @@
   it re-aims a record at another id and keeps the identity its open pinned, which no test can otherwise reach, the counter of ids having
   to wrap; no library function calls it. The interpreter halts on the rows.
   **The end of this process's own descendants (`Process.endDescendants`, the gate at exit) holds the same rule.** On Linux and macOS
-  its root is a record of this process's own identity, a listed process is a descendant only once it is opened and is the child of
-  a member the list holds (this process's record for its children, which on Linux are the orphans the subreaper adopted), and it is
-  stopped, killed and waited for by that record (`walkRound` on Linux, the walk the end of a tree makes, and `adoptRound` on macOS,
-  which lists every process for the orphans that launchd adopted; `memberAdopted`). On macOS an
-  orphan that launchd adopted is opened first too: it is a descendant by its parent's unique id (the one the kernel recorded, against the
-  children this process started) or by the entry in its environment, read of the process the record names and counted only if that
-  process had not ended since. A live descendant that the host refuses to open is not left unreported: the listing is incomplete
+  its root is a record of this process's own identity, a listed process is a descendant only once it is opened, and it is stopped,
+  killed and waited for by that record (`memberAdopted`). On Linux it is the child of a member the list holds (this process's record
+  for its children, which are the orphans the subreaper adopted too), found by `walkRound`, the walk the end of a tree makes. On
+  macOS it is a live member of a process group this process holds (one whose leader is a child it started and has not reaped, or
+  that an anchor of it is a member of), found by `adoptRound`, the one rule of membership that the end of a run's tree uses too,
+  over a listing of every process, and nothing else is: a process that leaves its group (a detach, the child of another Maxon
+  program's run) is found while this process is its parent, and not once its parent has ended. An
+  anchor is ended with its group and never answered. A live descendant that the host refuses to open is not left unreported: the listing is incomplete
   and the gate's fatal says so: that is a process whose identity cannot be read, never a setuid child (`/usr/bin/top`, `sudo`), whose
   proc_bsdinfo macOS refuses to the user but whose unique id and parent's (flavor 17) read, so it is opened by those (`hostMemberOpen`)
   and ended; on Linux `pidfd_open` and `/proc/<pid>/stat` are open to the user whatever the process is, so no child is out of reach.
-  **A limit that main had before this change and keeps:** on macOS a run child whose shell exits at once, leaving an Apple binary behind
-  (`sleep 151 & echo $!`), is spared by the exit gate: the kernel reports the orphan's parent unique id as launchd's, which is no child
-  this process started, and an Apple binary's environment is hidden, so neither the unique id nor the needle finds it. The orphans a
+  A run child whose shell exits at once, leaving a process behind in its group (`sleep 151 & echo $!`), is reached
+  through the shell's group, which the shell's unreaped zombie or an anchor holds. The orphans a
   Linux subreaper waits for (`reapAdoptedOrphans`) are waited for by id, which is
   safe: an ended child that only that wait takes holds its id until it is taken. The windows that remain are those of the tree end:
   a signal by id where Linux has no pidfd and on macOS (microseconds after the identity was read). Windows already acts by handle:
@@ -2165,9 +2172,10 @@
   running after that bound makes it, a member that refuses its open and is still listed then (as `Process.endDescendants`, which
   does not end its own job, counts it too), a list that the system would not give, or a job that still counts a process five seconds
   after the end. No message of the job is read: Windows does not promise to deliver them, and the tree is what the job holds.
-  **One rule gives the tree of a run on every host: every process the child starts, and every process they start, at any depth,
-  whatever became of their parents; a detach made by a process inside the tree belongs to it, and a program's own `runDetached`
-  belongs to none of its runs** (it leaves every run of the program that starts it, and outlives that program). Windows holds it by
+  **The tree of a run on Windows and Linux is every process the child starts, and every process they start, at any depth,
+  whatever became of their parents, and a detach made by a process inside the tree belongs to it; on macOS it is the process
+  groups the run holds; and on every host a program's own `runDetached` belongs to none of its runs** (it leaves every run of the
+  program that starts it, and outlives that program). Windows holds it by
   the job: a detached start that a process of a run's tree makes leads a job of its own, named `Local\maxon-tree-<pid>` for its id
   and held open by the process, which keeps it out of every walk of a tree by parent (`killTree`), and it stays in the run's outer
   job and ends with the run's tree, its deadline and `endTree`, as `Process.endDescendants` ends a detached descendant. **On Linux
@@ -2199,19 +2207,38 @@
   and the child is reaped by the next subreaper (or init), not by the release. The reaper is the same executable: the argument its start passes first is
   reserved (a string that begins with the control byte 0x01; a program started with it and without both of the reaper's descriptors open
   exits with 127 and a message that names it), the launch needs `/proc` mounted, and a start whose reaper cannot be started fails
-  as `spawnFailed` with a reason that names `/proc/self/exe` and the error number, never as a program not found. **On macOS** the
-  tree is the child's process group (the child leads one of its own) and what descends by parent from a member of a group the end
-  reaches, each member opened by its unique id and ended through it; a session leader (`setsid`, a detached start) is ended like
-  any other member, so a detach made inside the tree ends while its parent lives. **A limit of macOS**, which has no subreaper for
-  it: a process whose parent ended before the end began, and that is in none of the groups the end reaches, is left (`launchd`
-  adopted it), a grandchild that leads a group of its own and a detach among them. A child that no wait has taken keeps its id (a
-  zombie holds it), so on macOS the end by the group is its own; once the child has been waited for, its id is free as soon as no
-  member of the group holds it, and where a process has it the end does nothing by it (the group is gone: `reapedIdTaken`), the
-  microseconds between that look and a signal being the host's window. A POSIX child that a signal ended is `signalled` (the code is the
+  as `spawnFailed` with a reason that names `/proc/self/exe` and the error number, never as a program not found. **On macOS the tree
+  is the process groups the run holds, and nothing else**: the child leads a process group of its own, and the tree is the live
+  members of the groups the end holds, the one rule of membership that the end of this process's descendants and the end of an
+  open process's tree (`processEndTree`) use too (`adoptRound`). Each member is opened by its unique id and ended through it. An end
+  kills, lists the held groups again and repeats until each lists no live member other than its holders, within five seconds, and
+  then answers that the tree was not ended: a child that a stopped member was forking is in neither a listing nor the group's kill
+  while the kernel creates it, and the held group keeps its id until the child is listed, which the end's next look then reaches.
+  **A process that leaves its group is outside the tree**, as macOS has no subreaper and every name the kernel keeps for a process
+  past its parent's end (its group, its session, its parent unique id) is one the process can leave by its own act: one that leads
+  a group or a session of its own (`setsid`, `setpgid`, a detach made inside the tree, the child of a nested Maxon run, which leads
+  a group of its own) is left running by every end and reported by none. **A group's id is used only while it is held**, Go's rule that `os.Process.Signal` sends nothing after
+  `Wait` extended from a process to its group: it is signalled (`kill(-g)`) or listed (`kern.proc.pgrp`) only while its leader is
+  this process's child and not reaped (its zombie holds the id) or while an anchor of this process is a member of it, so no signal
+  reaches a process that took the id. A child that leads a group is reaped one way only (`groupHeldForReap`): a run's wait, which needs
+  `wait4`'s usage, first puts an anchor into a group that has another live member, and the event queue's reap of a renounced run's or
+  a detached child (`heldZombieDeferred`) leaves the leader a zombie, looked at again on a timer, until its group has no other live
+  member. An anchor (`runtime/macos_anchor.maxon`) is the program's image started again with the reserved first argument (the control
+  byte 0x01, then `maxon-anchor`) and the group's id, into that group: it runs before the scheduler, reads a pipe from the program and
+  writes to the null device, exits when the pipe ends or once its group has no live member but itself, is ended with its group, and is
+  answered by no end, as a Linux reaper is not. A run's end watches the child's end through the dump grace without reaping it, then
+  stops, kills and waits for every member, and reaps the child last (`runTreeEnded`). A start whose child ran but whose exit the
+  kqueue refused to watch ends the child's tree by that one end and reaps it (`endAndReap`), then fails: `spawnFailed` where the end
+  finished, and where it did not the runtime's -3, which the library throws as `treeNotEnded` with the cause
+  `TreeEndCause.start`, since processes the child started may still run. A stop that meets a process inside its exec
+  is lost, and the process runs on in its new image until its kill, so the name an end reports for it can be the image it was
+  leaving. A POSIX child that a signal ended is `signalled` (the code is the
   signal's number) in a result, whose record keeps the raw wait status, while `Subprocess.run` goes on giving 128 plus the signal;
   a child whose tree was killed and that the kill ended reports the kill's code (1). `Subprocess.run`'s deadline ends the tree too.
   `subprocessReleaseHandle` closes the handles of a child that no wait took and leaves it running, as maxon's does; on Linux and macOS the event
-  queue waits for it once it ends, so that it is no zombie.
+  queue waits for it once it ends, so that it is no zombie, except that on macOS a child whose group still has another live member
+  stays a zombie, holding the group's id, until the group has none (above). A program that ends holding such a zombie reaps those
+  whose group has emptied and leaves the rest to the system.
   A handle and a result are `generation * 2^32 + slot`, a `SlotKey`'s word, where maxon's handle is `generation * 64 + slot`, and the
   last failure is one word for the process, as maxon's. A spawn copies the input's bytes into the child's record, where maxon borrows
   the caller's until the wait ends: a cstring of a short `String` is two words that hold its bytes, which are gone once the row has
@@ -2289,8 +2316,9 @@
   `subprocessSendSignal` stay absent as built-ins, as in maxon, whose compiler does not provide them and whose library and spec tests
   call neither, and the bare `subp*` names stay unprovided; what ends or signals a process of any id is the rows `processSignal` and
   `processEndTree` below (`ProcessHandle.signal`, `kill` and `killTree`, which the library gives, a departure from maxon, which has
-  no handle of a process that is not its child: "Where it differs from Maxon"). A tree end walks the processes below each member of the
-  child's group by parent, as maxon's walks the session, so a member's own child that leads a group of its own is ended too.
+  no handle of a process that is not its child: "Where it differs from Maxon"). On Windows and Linux a tree end reaches the processes
+  below each member of the child's group, as maxon's walks the session, so a member's own child that leads a group of its own is
+  ended too; on macOS the tree is the groups the run holds, and that child is left.
   The pumps over a streaming child are maxon's `helpers/stream/childPump.maxon`, `stdinFeed.maxon`, `childRun.maxon` and
   `streamCapture.maxon`, written by hand in the module (`childPump.maxon`, `stdinFeed.maxon`, `childRun.maxon`,
   `streamCapture.maxon` of `stdlib/system/subprocess`; not converted, so not in `stdlib/files.txt`): `ChildPump` (`of`, `next`,

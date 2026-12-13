@@ -213,9 +213,9 @@ function runFixes(paths ast.StringList, checkOnly bool, options Options, choices
 	end 'paths'
 	var window = 0 as Count
 	window = try runWorkers() * testsPerWorker otherwise panic("fix: more workers than memory")
-	let scratch = Scratch.make("fix", suffix: executableExtension(hostTarget()))
+	let scratch = Scratch.make(options.scratches, kind: "fix", suffix: executableExtension(hostTarget()))
 	let board = spawn FixBoard.create(jobs.count(), scratch: scratch.clone())
-	let bench = freeze(FixBench.make(options.clone(), shared: prepareSharedRuntimes(needed, home: options.home), libraries: prepareFixLibraries(checked, home: options.home), skips: codeSkipTable(), files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board.handle))
+	let bench = freeze(FixBench.make(options.clone(), shared: prepareSharedRuntimes(needed, given: options), libraries: prepareFixLibraries(checked, given: options), skips: codeSkipTable(), files: files, jobs: jobs, checkOnly: checkOnly, choices: choices, unit: unit, scratch: scratch, window: window, board: board.handle))
 	try board.start(share(bench)) otherwise panic("fix: the board ended before the run")
 	parallel _ in 0 upto window 'lanes'
 		runFixLane(bench)
@@ -254,7 +254,7 @@ end 'settleFix'
 // fixJob is what the job at index comes to.
 function fixJob(bench frozen with FixBench, index Count) returns FixResult
 	return match (try bench.jobs.get(index) otherwise panic("jobs: index out of range")) 'job'
-		spec(value) gives fixSpecTestAt(bench.shared, libraries: bench.libraries, home: bench.options.home, exe: bench.scratch.executableAt(index), skips: bench.skips, display: (try bench.files.get(value.file) otherwise panic("files: index out of range")).display, text: (try bench.files.get(value.file) otherwise panic("files: index out of range")).text, test: value.test, checkOnly: bench.checkOnly, choices: bench.choices)
+		spec(value) gives fixSpecTestAt(bench.shared, libraries: bench.libraries, given: bench.options, exe: bench.scratch.executableAt(index), skips: bench.skips, display: (try bench.files.get(value.file) otherwise panic("files: index out of range")).display, text: (try bench.files.get(value.file) otherwise panic("files: index out of range")).text, test: value.test, checkOnly: bench.checkOnly, choices: bench.choices)
 		program(path) gives fixProgramAt(path, libraries: bench.libraries, checkOnly: bench.checkOnly, options: bench.options, choices: bench.choices)
 	end 'job'
 end 'fixJob'
@@ -282,7 +282,7 @@ end 'SpecFix'
 // fixSpecText is what a run of fix makes of the tests of one spec file, display naming it, whose text is text, fixed one after
 // another (runFixes fixes them on the lanes of a parallel loop): the edits of the text, what it said and its tally. exe is
 // where a compile of a test may make its executable.
-function fixSpecText(display String, text String, exe String, home ast.Home, choices bool) returns SpecFix
+function fixSpecText(display String, text String, exe String, given Options, choices bool) returns SpecFix
 	var loaded as LoadedSpec
 	match consumes LoadedSpec.fromText(display, display: display, text: text.clone()) 'spec'
 		loaded(parsed) then loaded = parsed
@@ -293,12 +293,12 @@ function fixSpecText(display String, text String, exe String, home ast.Home, cho
 	for test in loaded.tests 'targets'
 		markFixTargets(needed, checked: checked, test: test)
 	end 'targets'
-	let shared = prepareSharedRuntimes(needed, home: home)
-	let libraries = prepareFixLibraries(checked, home: home)
+	let shared = prepareSharedRuntimes(needed, given: given)
+	let libraries = prepareFixLibraries(checked, given: given)
 	let skips = codeSkipTable()
 	var all = FixResult.new()
 	for test in loaded.tests 'tests'
-		var result = fixSpecTestAt(shared, libraries: libraries, home: home, exe: exe, skips: skips, display: loaded.display, text: loaded.text, test: test, checkOnly: false, choices: choices)
+		var result = fixSpecTestAt(shared, libraries: libraries, given: given, exe: exe, skips: skips, display: loaded.display, text: loaded.text, test: test, checkOnly: false, choices: choices)
 		all.say(result.out)
 		all.tally.add(result.tally)
 		for edit in result.edits 'edits'

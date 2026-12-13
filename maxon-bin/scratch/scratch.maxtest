@@ -1,0 +1,80 @@
+let testPrefix = "minimaxon-registry-test-"
+
+let entryFile = "entry"
+
+// arrivalBoundMs bounds the wait for a register to reach the registry: a send takes its place at once, but one that backpressure
+// slowed may park first.
+let arrivalBoundMs = 10000 as InstantMs
+
+// madeEntry is an empty directory of the temporary files named for what, with one file in it.
+function madeEntry(what String) returns FilePath
+	let directory = FilePath.init(ast.temporaryPath(ownName("{testPrefix}{what}-")))
+	_ = project.removeAfterRun(directory)
+	try Directory.createAll(directory) otherwise panic("scratch test: cannot make {directory.toString()}")
+	try File.writeText(directory.join(entryFile), content: "") otherwise panic("scratch test: cannot write in {directory.toString()}")
+	return directory
+end 'madeEntry'
+
+test 'a registered path that its maker withdrew is left to it, and removeAll removes what is still registered'
+	let registry = spawn Registry.create()
+	let kept = madeEntry("kept")
+	let left = madeEntry("left")
+	registered(registry.handle, path: kept.toString())
+	registered(registry.handle, path: left.toString())
+	withdrawn(registry.handle, path: left.toString())
+	let stuck = await (try registry.handle.removeAll() otherwise panic("scratch test: the registry ended"))
+	Expect.equal(stuck.count(), expected: 0)
+	Expect.isFalse(File.exists(kept.join(entryFile)), message: "removeAll left a registered directory")
+	Expect.isTrue(File.exists(left.join(entryFile)), message: "removeAll removed a withdrawn directory")
+	_ = project.removeAfterRun(left)
+	registry.handle.shutdown()
+	registry.wait()
+end 'a registered path that its maker withdrew is left to it, and removeAll removes what is still registered'
+
+test 'a register after removeAll is never answered, and a withdraw after it does nothing'
+	let registry = spawn Registry.create()
+	_ = await (try registry.handle.removeAll() otherwise panic("scratch test: the registry ended"))
+	let asked = try registry.handle.register("late") otherwise panic("scratch test: the registry ended")
+	awaitWaiting(registry.handle)
+	try registry.handle.withdraw("never registered") otherwise panic("scratch test: the registry ended")
+	Expect.isFalse(asked.isComplete(), message: "a register after removeAll was answered")
+	registry.handle.shutdown()
+	let answered = try await asked otherwise false
+	Expect.isFalse(answered, message: "a register after removeAll was answered")
+	registry.wait()
+end 'a register after removeAll is never answered, and a withdraw after it does nothing'
+
+test 'a finish after the close of an order is never answered'
+	let registry = spawn Registry.create()
+	try registry.handle.close() otherwise panic("scratch test: the registry ended")
+	let asked = try registry.handle.finish() otherwise panic("scratch test: the registry ended")
+	awaitWaiting(registry.handle)
+	Expect.isFalse(asked.isComplete(), message: "a finish after the order's close was answered")
+	registry.handle.shutdown()
+	let answered = try await asked otherwise false
+	Expect.isFalse(answered, message: "a finish after the order's close was answered")
+	registry.wait()
+end 'a finish after the close of an order is never answered'
+
+test 'an order after a finish neither removes nor exits'
+	let registry = spawn Registry.create()
+	let kept = madeEntry("finished")
+	registered(registry.handle, path: kept.toString())
+	finished(registry.handle)
+	try registry.handle.close() otherwise panic("scratch test: the registry ended")
+	try registry.handle.removeAllThenExit(1, lead: "scratch test") otherwise panic("scratch test: the registry ended")
+	Expect.equal(await (try registry.handle.waiting() otherwise panic("scratch test: the registry ended")), expected: 0)
+	Expect.isTrue(File.exists(kept.join(entryFile)), message: "an order after a finish removed what the registry held")
+	_ = project.removeAfterRun(kept)
+	registry.handle.shutdown()
+	registry.wait()
+end 'an order after a finish neither removes nor exits'
+
+// awaitWaiting waits for a request the registry parks unanswered to reach it.
+function awaitWaiting(registry Registry.handle)
+	let deadline = try Clock.nowMs() + arrivalBoundMs otherwise panic("scratch test: the clock is past a word")
+	while await (try registry.waiting() otherwise panic("scratch test: the registry ended")) == 0 'arrival'
+		if Clock.nowMs() >= deadline then panic("scratch test: the request did not reach the registry within {arrivalBoundMs} ms")
+		Scheduler.yield()
+	end 'arrival'
+end 'awaitWaiting'

@@ -1,0 +1,145 @@
+// An end of a run's tree that first asks the child for its dump (a dump grace) ends what the child orphans during the grace: what
+// holds the run's tree does not depend on a member's parent. The child, this
+// program run again, watches quit, which takes the place of its dump; it starts a middle process, which starts the first grandchild
+// (each by a run, so that it leads a group of its own on Linux and macOS), and says the grandchild's id. Asked for its dump, it kills
+// the middle process and waits for it, starts the second grandchild, says its id and ends. On Linux the run's reaper holds both.
+// On macOS each grandchild leads a group of its own, which no end of the run holds, so neither is in the run's tree there.
+// native-only
+// unsupported-targets: x64-windows, arm64-macos
+//> the first grandchild runs: true
+//> the end of the tree: ended
+//> the grandchild whose parent ended during the grace has ended: true
+//> the grandchild started during the grace has ended: true
+
+let idleMs = 60000 as Milliseconds
+
+// The most the child may take to end once it is asked for its dump.
+let dumpGraceMs = 10000
+
+// The wait that a process that is to have ended is given.
+let endsWithinMs = 5000 as Count
+
+function selfArguments(mode String) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("child")
+	arguments.push(mode.clone())
+	return arguments
+end 'selfArguments'
+
+function spawnMode(mode String) returns StreamingSubprocess throws MxSubprocessError
+	let own = try Process.executablePath() otherwise throw MxSubprocessError.spawnFailed("this program's path is unknown")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: selfArguments(mode))
+end 'spawnMode'
+
+// idOfLine is the id that a child said on the next line of its output.
+function idOfLine(mutates out ChildOutputReader) returns Pid throws MxSubprocessError
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("a child's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("a child did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("a child said an id that is none")
+end 'idOfLine'
+
+// idle is a grandchild: it runs until it is ended.
+function idle() returns ExitCode
+	sleep(idleMs)
+	return 0
+end 'idle'
+
+// middle starts the first grandchild, says its id and runs until the child ends it.
+function middle() returns ExitCode
+	var grandchild = try spawnMode("idle") otherwise return 3
+	let id = try grandchild.processId() otherwise return 4
+	print("{id}\n")
+	sleep(idleMs)
+	grandchild.release()
+	return 0
+end 'middle'
+
+function askedForDump(mutates watch InterruptWatch) returns bool
+	return match watch.next() 'reading'
+		value(signal) gives signal == Signal.quit
+		unsupported gives false
+		denied gives false
+		ended gives false
+	end 'reading'
+end 'askedForDump'
+
+// away is the child: it says the first grandchild's id, and once it is asked for its dump it ends the middle process, starts the
+// second grandchild, says its id and ends.
+function away() returns ExitCode
+	var watch = try InterruptWatch.watch([Signal.quit]) otherwise return 3
+	let code = served(watch)
+	watch.cancel()
+	return code
+end 'away'
+
+function served(mutates watch InterruptWatch) returns ExitCode
+	var started = try spawnMode("middle") otherwise return 4
+	var middleOut = try started.takeStdout() otherwise return 5
+	let first = try idOfLine(middleOut) otherwise return 6
+	print("{first}\n")
+	if not askedForDump(watch) then return 7
+	try started.kill() otherwise return 8
+	_ = try started.wait() otherwise return 9
+	started.release()
+	var second = try spawnMode("idle") otherwise return 10
+	let id = try second.processId() otherwise return 11
+	second.release()
+	print("{id}\n")
+	return 0
+end 'served'
+
+function child(mode String) returns ExitCode
+	if mode == "idle" then return idle()
+	if mode == "middle" then return middle()
+	if mode == "away" then return away()
+	return 12
+end 'child'
+
+function treeText(found TreeEnd) returns String
+	return match found 'found'
+		ended gives "ended"
+		survived(code) gives "survived {code}"
+		unconfirmed(reason) gives "unconfirmed: {reason}"
+	end 'found'
+end 'treeText'
+
+// endedOrLeft says whether the process of an id has ended, which a tree end that reached it waited for before it returned; one that
+// has not is ended by its own kill, so that nothing outlives the test.
+function endedOrLeft(id Pid) returns bool
+	let handle = try Process.open(id) otherwise return true
+	let ended = try handle.hasEnded() otherwise (e) 'unasked'
+		handle.close()
+		return false
+	end 'unasked'
+	if not ended 'left'
+		try handle.kill() otherwise panic("the grandchild that was left refused its kill")
+		_ = try handle.waitExit(WaitDeadline.within(endsWithinMs)) otherwise panic("the grandchild that was left was not waited for")
+	end 'left'
+	handle.close()
+	return ended
+end 'endedOrLeft'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 then return child(args.get(2))
+	var run = try spawnMode("away") otherwise return 1
+	run.setDumpGrace(MxWaitDeadline.within(dumpGraceMs))
+	var out = try run.takeStdout() otherwise return 1
+	let first = try idOfLine(out) otherwise return 1
+	print("the first grandchild runs: {Process.isAlive(first)}\n")
+	print("the end of the tree: {treeText(run.endTree())}\n")
+	let second = try idOfLine(out) otherwise (e) 'unsaid'
+		_ = endedOrLeft(first)
+		print("the child did not say the second grandchild: {e.displayReason()}\n")
+		return 1
+	end 'unsaid'
+	print("the grandchild whose parent ended during the grace has ended: {endedOrLeft(first)}\n")
+	print("the grandchild started during the grace has ended: {endedOrLeft(second)}\n")
+	_ = try run.wait() otherwise 0
+	run.release()
+	return 0
+end 'main'

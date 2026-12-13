@@ -4,22 +4,17 @@ let TestCallDeadlineMs = 1000 as DurationMs
 
 let DefaultPingBody = "\{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"\}"
 
-function spawnQuickChild() returns StreamingSubprocess
-	#if os(Windows)
-		let exe = MxExecutable.name("cmd.exe")
-		let args = ["/c", "exit", "0"]
-	#else
-		let exe = MxExecutable.name("sh")
-		let args = ["-c", "exit 0"]
-	#endif
-	return try StreamingSubprocess.spawn(exe, arguments: args) otherwise panic("could not spawn quick shell child")
+// spawnQuickChild is a child that ends at once: `maxon version` of the compiler under test, started as the server starts one.
+function spawnQuickChild() returns toolchild.ToolChild
+	let compiler = try TestCompiler.path() otherwise panic("the compiler under test has no path")
+	return try toolchild.ToolChild.spawn(compiler, arguments: ["version"]) otherwise panic("could not spawn the quick child")
 end 'spawnQuickChild'
 
 function makeCall(key CallKey, client ClientId, id JsonInt, fate CallFate) returns RunningCall
-	let process = spawnQuickChild()
+	let child = spawnQuickChild()
 	let compiler = try FilePath.from("maxon") otherwise panic("maxon is a valid path")
 	let request = CallRequest.make(CallOwner.of(client, id: jsonrpc.RequestId.number(id)), tool: "version", since: Clock.nowMs(), deadlineMs: TestCallDeadlineMs)
-	var call = RunningCall.make(key, request: request, role: CallRole.answers(ChildCommand.version, product: Product.nothing), tool: "version", compiler: compiler, process: process, callDir: Option.none)
+	var call = RunningCall.make(key, request: request, role: CallRole.answers(ChildCommand.version, product: Product.nothing), tool: "version", compiler: compiler, child: child, callDir: Option.none)
 	call.fate = fate
 	return call
 end 'makeCall'
@@ -204,27 +199,33 @@ test 'finishOutput suppresses abandoned or cancelled calls and keeps timed-out a
 end 'finishOutput suppresses abandoned or cancelled calls and keeps timed-out answers on late cancel'
 
 test 'parseMcpOptions validates http port, host spellings, bounds and http-only flags'
-	let bareHttp = match parseMcpOptions(["--http"]) 'bare'
+	let bareHttp = match parseMcpOptions(["--http"], ordered: false) 'bare'
 		http(cfg) gives cfg.port == 0 and cfg.idleTimeoutMs == 300000 and cfg.maxSessions == 8 and not cfg.exitOnStdinEof
 		stdio or
 		refused gives false
 	end 'bare'
 	if not bareHttp then panic("bare --http did not produce default HttpConfig")
-	let customHttp = match parseMcpOptions(["--http=8080", "--idle-timeout=15", "--max-sessions=3", "--exit-on-stdin-eof"]) 'custom'
+	let customHttp = match parseMcpOptions(["--http=8080", "--idle-timeout=15", "--max-sessions=3"], ordered: true) 'custom'
 		http(cfg) gives cfg.port == TestHttpPort and cfg.idleTimeoutMs == 15000 and cfg.maxSessions == 3 and cfg.exitOnStdinEof
 		stdio or
 		refused gives false
 	end 'custom'
 	if not customHttp then panic("custom --http flags did not parse")
-	for bad in ["--http=0", "--http=65536", "--http=abc", "--http=0.0.0.0:80", "--http=localhost", "--idle-timeout=5", "--max-sessions=2", "--exit-on-stdin-eof"] 'bad'
-		let ok = match parseMcpOptions([bad.clone()]) 'res'
+	let orderedStdio = match parseMcpOptions(StringArray.create(0), ordered: true) 'orderedStdio'
+		stdio gives true
+		http or
+		refused gives false
+	end 'orderedStdio'
+	if not orderedStdio then panic("the order's flag without --http did not serve stdio")
+	for bad in ["--http=0", "--http=65536", "--http=abc", "--http=0.0.0.0:80", "--http=localhost", "--idle-timeout=5", "--max-sessions=2"] 'bad'
+		let ok = match parseMcpOptions([bad.clone()], ordered: false) 'res'
 			refused(problem) gives problem.contains(bad)
 			stdio or
 			http gives false
 		end 'res'
 		if not ok then panic("expected refusal naming {bad}")
 	end 'bad'
-	let hostProblem = match parseMcpOptions(["--http=0.0.0.0:80"]) 'host'
+	let hostProblem = match parseMcpOptions(["--http=0.0.0.0:80"], ordered: false) 'host'
 		refused(problem) gives problem.clone()
 		stdio or
 		http panic("host spelling must be refused")

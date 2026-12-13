@@ -23,17 +23,14 @@ let concurrentSampleFirst = 1 as Count
 
 let concurrentSampleCount = 8 as Count
 
-function fuzzSampleOptions(proofs bool, concurrent bool) returns FuzzOptions
-	var options = FuzzOptions.new(checkoutHome())
+// requireSampleChecks checks the programs of the seeds as a run of the generator of proofs and concurrent judges them, without
+// running them, and panics at the first refusal the run fails for.
+function requireSampleChecks(proofs bool, concurrent bool, generator String, seeds project.CountList)
+	var process = TestProcess.start()
+	var options = FuzzOptions.new(process.options(checkoutHome()))
 	options.proofs = proofs
 	options.concurrent = concurrent
-	return options
-end 'fuzzSampleOptions'
-
-// requireSampleChecks checks the programs of the seeds as a run of the options' generator judges them, without running them,
-// and panics at the first refusal the run fails for.
-function requireSampleChecks(options FuzzOptions, generator String, seeds project.CountList)
-	let found = libraryText(options.home, name: libraryFileOf(options))
+	let found = libraryText(options.base.home, name: libraryFileOf(options))
 	if not found.isSome() then panic("fuzz: no {libraryFileOf(options)} in the checkout")
 	let library = found.unwrap()
 	let libraries = proofLibraries(options)
@@ -42,10 +39,11 @@ function requireSampleChecks(options FuzzOptions, generator String, seeds projec
 		let fault = refusalFault(judged.outcome, options: options)
 		if fault.isSome() then panic("fuzz: the {generator}'s seed {seed}: {fault.unwrap()}")
 	end 'seeds'
+	process.ended()
 end 'requireSampleChecks'
 
 function requireMainSampleChecks(seeds project.CountList)
-	requireSampleChecks(fuzzSampleOptions(false, concurrent: false), generator: "main generator", seeds: seeds)
+	requireSampleChecks(false, concurrent: false, generator: "main generator", seeds: seeds)
 end 'requireMainSampleChecks'
 
 // seedsFrom are the seeds from first, count of them.
@@ -64,7 +62,9 @@ test 'the services lane program passes the checker'
 	if not program.isSome() then panic("fuzz: no {servicesProgramFileName} in the checkout")
 	var errs = diag.ErrorList.create(0)
 	var p = ast.Project.new("", home: home.clone())
-	_ = loadServices(p, program: program.unwrap(), errs: errs)
+	var process = TestProcess.start()
+	_ = loadServices(p, program: program.unwrap(), options: process.options(home.clone()), errs: errs)
+	process.ended()
 	if errs.count() > 0 'refused'
 		diag.sortErrors(errs)
 		panic("fuzz: the checker refuses the services lane's program: {joinErrors(errs)}")
@@ -88,9 +88,9 @@ test 'main generator programs with scopes and names are refused only by rules it
 end 'main generator programs with scopes and names are refused only by rules it aims at'
 
 test 'a sample of the proof generator programs passes the checker after the fix'
-	requireSampleChecks(fuzzSampleOptions(true, concurrent: false), generator: "proof generator", seeds: seedsFrom(proofSampleFirst, count: proofSampleCount))
+	requireSampleChecks(true, concurrent: false, generator: "proof generator", seeds: seedsFrom(proofSampleFirst, count: proofSampleCount))
 end 'a sample of the proof generator programs passes the checker after the fix'
 
 test 'a sample of the concurrency generator programs passes the checker'
-	requireSampleChecks(fuzzSampleOptions(false, concurrent: true), generator: "concurrency generator", seeds: seedsFrom(concurrentSampleFirst, count: concurrentSampleCount))
+	requireSampleChecks(false, concurrent: true, generator: "concurrency generator", seeds: seedsFrom(concurrentSampleFirst, count: concurrentSampleCount))
 end 'a sample of the concurrency generator programs passes the checker'

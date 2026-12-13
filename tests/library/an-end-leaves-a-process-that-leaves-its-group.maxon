@@ -1,0 +1,77 @@
+// An end of the descendants leaves a process that leaves its group on macOS, whose tree is the groups an end holds and nothing
+// else. A shell that this program starts leads a group of its own, which it holds while this program has not reaped it; it starts a
+// job in the background, in that group, and goes on as a sleeper. The job moves into a group of its own (perl's setpgrp, which is
+// setpgid(0, 0)), only then says its id, and executes a sleeper. The end ends the shell and never stops, ends or answers the job,
+// which runs on until this program ends it by its own handle.
+// native-only
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+//> the end answered the shell: true
+//> the end answered the job: false
+//> the job runs after the end: true
+//> the job has ended by its own kill: true
+
+let script = "/usr/bin/perl -e 'setpgrp(0, 0); print \"$$\\n\"; close STDOUT; exec \"/bin/sleep\", \"61\"' </dev/null 2>/dev/null & exec /bin/sleep 60"
+
+// How long the program looks for the job to have ended once it is killed, and how long it pauses between two looks.
+let endBoundMs = 10000 as Milliseconds
+
+let lookMs = 10 as Milliseconds
+
+// jobOf is the id that the job said, the first line of the shell's output.
+function jobOf(mutates shell StreamingSubprocess) returns Pid throws MxSubprocessError
+	var out = try shell.takeStdout()
+	let said = try out.readLine() otherwise throw MxSubprocessError.ioFailed("the job's output could not be read")
+	let text = match said 'said'
+		line(text) gives text.clone()
+		ended gives ""
+	end 'said'
+	let number = try int.fromString(text.trim()) otherwise throw MxSubprocessError.ioFailed("the job did not say an id")
+	return try number as Pid otherwise throw MxSubprocessError.ioFailed("the job said an id that is none")
+end 'jobOf'
+
+// endsSoon says whether the process of a handle has ended within endBoundMs.
+function endsSoon(handle ProcessHandle) returns bool
+	var waited = 0 as Milliseconds
+	while waited < endBoundMs 'looks'
+		let ended = try handle.hasEnded() otherwise true
+		if ended then return true
+		sleep(lookMs)
+		waited = waited + lookMs
+	end 'looks'
+	return false
+end 'endsSoon'
+
+// endedByItsKill says whether the process of a handle ends within endBoundMs once it is killed.
+function endedByItsKill(handle ProcessHandle) returns bool
+	try handle.kill() otherwise return false
+	return endsSoon(handle)
+end 'endedByItsKill'
+
+function main() returns ExitCode
+	// The first end arms the tracking of the descendants, as every program that ends them does.
+	_ = try Process.endDescendants() otherwise panic("the descendants did not end")
+	var arguments = StringArray.create(0)
+	arguments.push("-c")
+	arguments.push(script.clone())
+	let shellPath = try FilePath.from("/bin/sh") otherwise return 1
+	var shell = try StreamingSubprocess.spawn(MxExecutable.path(shellPath), arguments: arguments) otherwise return 2
+	let shellId = try shell.processId() otherwise return 3
+	let job = try jobOf(shell) otherwise return 4
+	let handle = try Process.open(job) otherwise return 5
+	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
+	var answeredShell = false
+	var answeredJob = false
+	for entry in found 'entries'
+		if entry.pid == shellId then answeredShell = true
+		if entry.pid == job then answeredJob = true
+	end 'entries'
+	print("the end answered the shell: {answeredShell}\n")
+	print("the end answered the job: {answeredJob}\n")
+	let running = not (try handle.hasEnded() otherwise true)
+	print("the job runs after the end: {running}\n")
+	print("the job has ended by its own kill: {endedByItsKill(handle)}\n")
+	handle.close()
+	_ = try shell.wait() otherwise 0
+	shell.release()
+	return 0
+end 'main'

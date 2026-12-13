@@ -20,6 +20,18 @@ function leakedEntry(pid Pid) returns String
 	return "{pid} {harness.SleeperImageName}"
 end 'leakedEntry'
 
+// endSurvivor holds the detached grandchild that macOS's tree leaves (it leads a session of its own) to be running after the run, and
+// ends it through a handle: the sleeper lives for a minute, which the run does not, so the process the handle opens is the sleeper.
+function endSurvivor(pid Pid, ran MxCollectedOutput)
+	let left = "the detached grandchild {pid}, which macOS's tree leaves,"
+	let handle = try Process.open(pid) otherwise panic("{left} had ended by the end of the run. The run said: {ran.stdout}{ran.stderr}")
+	let ended = try handle.hasEnded() otherwise panic("{left} could not be asked whether it had ended")
+	if ended then panic("{left} had ended by the end of the run. The run said: {ran.stdout}{ran.stderr}")
+	try handle.kill() otherwise panic("{left} refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(LeakEndsWithinMs)) otherwise panic("{left} was not waited for")
+	handle.close()
+end 'endSurvivor'
+
 function passingCase(name String) returns String
 	return harness.printingCase(name, text: name, code: 0)
 end 'passingCase'
@@ -46,7 +58,7 @@ test 'a case marked process own that leaves a process running fails the same way
 	staged.discard()
 end 'a case marked process own that leaves a process running fails the same way'
 
-test 'a case whose detached grandchild outlives the only process that was its parent fails, naming the grandchild'
+test 'a case whose detached grandchild outlives the only process that was its parent fails, naming the grandchild, except on macOS, whose tree leaves a process that left its group'
 	var detaching = harness.startedSleeperStatements(harness.SleeperLife.lasting)
 	detaching.push("print(\"sleeper=\{pid\}\\n\")")
 	detaching.push("return 0")
@@ -60,11 +72,16 @@ test 'a case whose detached grandchild outlives the only process that was its pa
 	let staged = harness.StagedSpecs.stage(LeakCaseDirName, files: [harness.specFile(LeakSpecName, cases: [orphaning])])
 	let ran = harness.ranSpecTest(staged, arguments: StringArray.create(0))
 	let leaker = harness.recordedPid(staged, fileName: LeakerPidFile, ran: ran)
-	let ended = "{harness.failedLine(LeakSpecName, testName: "leaks.orphans-one", why: harness.leftRunningReason([leakedEntry(leaker)]))}{harness.summaryText(0, failed: 1, skipped: 0, reasons: StringArray.create(0))}"
-	harness.expectSpecRun(staged, ran: ran, exitCode: 1, stdout: ended, stderr: "")
-	harness.requireEnded(leaker, what: "the run whose case orphaned a grandchild", ran: ran)
+	#if os(macOS)
+		harness.expectSpecRun(staged, ran: ran, exitCode: 0, stdout: harness.passedSummary(1), stderr: "")
+		endSurvivor(leaker, ran: ran)
+	#else
+		let ended = "{harness.failedLine(LeakSpecName, testName: "leaks.orphans-one", why: harness.leftRunningReason([leakedEntry(leaker)]))}{harness.summaryText(0, failed: 1, skipped: 0, reasons: StringArray.create(0))}"
+		harness.expectSpecRun(staged, ran: ran, exitCode: 1, stdout: ended, stderr: "")
+		harness.requireEnded(leaker, what: "the run whose case orphaned a grandchild", ran: ran)
+	#endif
 	staged.discard()
-end 'a case whose detached grandchild outlives the only process that was its parent fails, naming the grandchild'
+end 'a case whose detached grandchild outlives the only process that was its parent fails, naming the grandchild, except on macOS, whose tree leaves a process that left its group'
 
 test 'a case that polls the process it detached until it has ended passes and reports nothing'
 	var statements = harness.startedSleeperStatements(harness.SleeperLife.brief)

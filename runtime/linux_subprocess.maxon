@@ -193,16 +193,13 @@
 		let nameBytes = __Raw.wrappingAdd(nameLength, right: 1)
 		let markedBytes = __Raw.wrappingAdd(nameBytes, right: 1)
 		let textBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.wrappingAdd(imageLength, right: 1), right: __Raw.wrappingAdd(nameBytes, right: markedBytes)), right: reaperDecimalsBytes)
-		let block = allocUncounted(__Raw.wrappingAdd(wordsBytes(words), right: textBytes))
+		var at = 0 as Count
+		let block = imageBlock(words, textBytes: textBytes, image: selfImagePath, atAddress: __Raw.addressOf(at))
 		let arguments = fieldAt(block, offset: wordBytes)
-		var at = fieldAt(block, offset: wordsBytes(words))
-		__Raw.storeWord(block, offset: 0, value: at)
-		at = storedText(at, bytes: __Raw.stringBytes(selfImagePath), length: imageLength)
 		__Raw.storeWord(arguments, offset: 0, value: at)
 		at = storedText(at, bytes: __Raw.stringBytes(reaperName), length: nameLength)
 		__Raw.storeWord(arguments, offset: reaperMarkerIndex * wordBytes, value: at)
-		__Raw.storeByte(at, offset: 0, value: reaperMarkByte)
-		at = storedText(fieldAt(at, offset: 1), bytes: __Raw.stringBytes(reaperName), length: nameLength)
+		at = storedMarker(at, name: reaperName)
 		__Raw.storeWord(arguments, offset: reaperRelayIndex * wordBytes, value: at)
 		at = storedDecimal(at, value: relay)
 		__Raw.storeWord(arguments, offset: reaperPidfdIndex * wordBytes, value: at)
@@ -214,20 +211,6 @@
 		__Raw.storeWord(arguments, offset: wordsBytes(__Raw.wrappingAdd(reaperVectorIndex, right: argc)), value: 0)
 		return block
 	end 'reaperVector'
-
-	// storedText copies bytes and a terminator to an address and gives the address after them.
-	function storedText(at Count, bytes Count, length Count) returns Count
-		copyBytes(bytes, target: at, count: length)
-		__Raw.storeByte(at, offset: length, value: terminatorByte)
-		return fieldAt(at, offset: __Raw.wrappingAdd(length, right: 1))
-	end 'storedText'
-
-	// storedDecimal writes the decimal digits of a number that is not negative and a terminator at an address and gives the address
-	// after them.
-	function storedDecimal(at Count, value Count) returns Count
-		let digits = itoa(value, unsigned: true)
-		return storedText(at, bytes: __Raw.stringBytes(digits), length: __Raw.stringLength(digits))
-	end 'storedDecimal'
 
 	// releaseReaperArguments closes this process's copies of what only the reaper keeps, once the clone has returned, and frees the
 	// reaper's vector.
@@ -501,10 +484,10 @@
 		if evicted(wordAt(wait, offset: waitProcessOffset)) then eventEvict(watch)
 	end 'markLost'
 
-	// exitedNow is whether the child of a wait has ended, a look that never blocks (childExited).
-	function exitedNow(wait Count) returns bool
+	// endedNow is whether the child of a wait has ended, a look that never blocks (childExited).
+	function endedNow(wait Count) returns bool
 		return childExited(wait, child: wordAt(wait, offset: waitChildOffset))
-	end 'exitedNow'
+	end 'endedNow'
 
 	// endTree ends every process of the run's tree: the reaper's descendants, walked from it, each opened (a pidfd and its start time),
 	// stopped, killed and waited for by that identity (endWalked, leavers false: a detach made inside the tree is the tree's). The
@@ -530,7 +513,7 @@
 	function treeEnded(wait Count) returns bool
 		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
 		while true 'poll'
-			if exitedNow(wait) 'exited'
+			if endedNow(wait) 'exited'
 				if wordAt(wait, offset: waitLostOffset) != noEntry then return true
 				if not treeLive(wordAt(wait, offset: waitReaperOffset)) then return true
 			end 'exited'

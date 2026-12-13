@@ -37,9 +37,12 @@ type EditSequence
 	var files as project.SourceFileList
 	var store as CheckStore
 	var version as Count
+	var process as TestProcess
 
 	static function start() returns EditSequence
-		var s = EditSequence{files: project.SourceFileList.create(0), store: CheckStore.make(lsp.ProjectRoot.directory(editRoot), options: Options.new(checkoutHome()), gates: project.WorkGates.none()), version: 0}
+		let process = TestProcess.start()
+		let store = CheckStore.make(lsp.ProjectRoot.directory(editRoot), options: process.options(checkoutHome()), gates: project.WorkGates.none())
+		var s = EditSequence{files: project.SourceFileList.create(0), store: store, version: 0, process: process}
 		s.put("", file: "main.maxon", text: rootText)
 		s.put("top", file: "top.maxon", text: topText)
 		s.put("mid", file: "mid.maxon", text: midText)
@@ -94,7 +97,7 @@ type EditSequence
 	function step(mutates self, what String, rechecked StringArray)
 		version = table.successor(version)
 		let snapshot = checkedBy(store, files: project.SourceFiles.overDisk(files.clone()), version: version)
-		var fresh = CheckStore.make(lsp.ProjectRoot.directory(editRoot), options: Options.new(checkoutHome()), gates: project.WorkGates.none())
+		var fresh = CheckStore.make(lsp.ProjectRoot.directory(editRoot), options: process.options(checkoutHome()), gates: project.WorkGates.none())
 		let expected = checkedBy(fresh, files: project.SourceFiles.overDisk(files.clone()), version: version)
 		if snapshot.version != version then panic("{what}: the snapshot is of version {snapshot.version}, not {version}")
 		let got = formattedErrors(snapshot.errors)
@@ -122,6 +125,10 @@ type EditSequence
 			stopped then return
 		end 'answer'
 	end 'stoppedStep'
+
+	function ended(destructs self)
+		process.ended()
+	end 'ended'
 end 'EditSequence'
 
 // recordedCheck is the store's check of files, which reads the disk through a record of its own.
@@ -212,6 +219,7 @@ test 'the store checks again exactly the edited modules and those that reach the
 	s.edited("top", file: "top.maxon", was: "\tlow.add(t, w: 5)\n", now: "\tlow.add(t, w: 6)\n", what: "then an edit of the top module, the middle one kept from the check before", rechecked: ",top".split(commaText))
 	s.edited("", file: "main.maxon", was: "\treturn 0\n", now: "\tlet named = __DebugStream.nameId(\"r\")\n\treturn 0\n", what: "a name that moves the name ids of k", rechecked: ",k".split(commaText))
 	s.step("nothing edited", rechecked: StringArray.create(0))
+	s.ended()
 end 'the store checks again exactly the edited modules and those that reach them, as a fresh check reports'
 
 test 'a check stopped before it begins leaves the store as it was, and the next check reports what a fresh check reports'
@@ -220,6 +228,7 @@ test 'a check stopped before it begins leaves the store as it was, and the next 
 	s.replace("low", file: "low.maxon", was: "\tlet m = n\n", now: "\tlet m = n\n\tlet unused = m\n")
 	s.stoppedStep("a body edit, stopped")
 	s.step("the body edit checked, keeping what the first check kept", rechecked: lowAndUp.split(commaText))
+	s.ended()
 end 'a check stopped before it begins leaves the store as it was, and the next check reports what a fresh check reports'
 
 let keptMainText = "function main() returns ExitCode\n\treturn 0 if shelf.shelved() == 0 else 1\nend 'main'\n"
@@ -250,13 +259,13 @@ function onlyErrorOf(snapshot frozen with lsp.Snapshot, what String) returns dia
 end 'onlyErrorOf'
 
 test 'a module kept by a settled stamp that agrees keeps the text it was checked in, and its error is placed there, whatever the disk holds now'
-	let root = emptyTemporaryDirectory("store", of: "kept-text")
-	let shelfDir = root.join("shelf")
+	var made = TestDirectory.make("store", of: "kept-text")
+	let shelfDir = made.root.join("shelf")
 	try Directory.createAll(shelfDir) otherwise panic("the directory {shelfDir} cannot be made")
-	writtenSettled(root.join("main.maxon"), text: keptMainText)
+	writtenSettled(made.root.join("main.maxon"), text: keptMainText)
 	let shelf = shelfDir.join("shelved.maxon")
 	writtenSettled(shelf, text: keptShelfText)
-	var store = CheckStore.make(lsp.ProjectRoot.directory(root.toString()), options: Options.new(checkoutHome()), gates: project.WorkGates.none())
+	var store = CheckStore.make(lsp.ProjectRoot.directory(made.path.clone()), options: made.process.options(checkoutHome()), gates: project.WorkGates.none())
 	// A moment of reading an hour ahead of the clock settles every place staged here, whose stamps the record then keeps.
 	let moment = Timestamp.fromUnixSeconds(try WallClock.nowUnixSeconds() + 3600 otherwise panic("the clock reads past the last second"))
 	let records = spawn lsp.DiskRecords.at(project.WorkGates.none(), moment: moment)
@@ -265,7 +274,7 @@ test 'a module kept by a settled stamp that agrees keeps the text it was checked
 	let second = checkedThrough(store, files: project.SourceFiles.disk(), version: 2, records: records.handle)
 	records.handle.shutdown()
 	records.wait()
-	removeMadeTree(root)
+	made.ended()
 	let error = onlyErrorOf(second, what: "the second check")
 	if formattedErrors(second.errors) != formattedErrors(first.errors) then panic("the second check reports\n{formattedErrors(second.errors)}where the first reported\n{formattedErrors(first.errors)}")
 	if programModules(second) != "" then panic("the second check checked again [{programModules(second)}] of a project whose stamps all agree with the record's")

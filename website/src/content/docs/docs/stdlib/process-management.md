@@ -175,12 +175,16 @@ end 'interrupt'
 - **Exit code.** `waitExit` gives the process's exit code as a `Reading with ProcessExitCode` on Windows only, for any process. On Linux and macOS
   it is `unsupported` for every process, a child of this program included: a child's status belongs to the wait that reaps it, and a spawned
   child's code is its `StreamingSubprocess.waitExit`'s.
-- **`killTree`.** On Linux and macOS, success means that every process FOUND was ended, not that no descendant remains. A grandchild whose
-  parent has exited was re-parented to init or launchd and is no part of the tree unless it is in a process group the root leads; a tree
-  whose root has ended can no longer be found (`notFound`). A descendant that leads a session of its own (`setsid`, a detached start)
-  is exempt. On Windows the orphans of an ended root are still found, and a detached descendant, which leads a job of its own, is
+- **`killTree`.** On Linux and macOS, success means that every process FOUND was ended, not that no descendant remains. On Linux the
+  tree is the root and what descends from it by parent: a grandchild whose parent has exited was re-parented to init and is no part
+  of the tree unless it is in a process group the root leads, and a descendant that leads a session of its own (`setsid`, a
+  detached start) is exempt. On macOS the tree is the root and the live members of the process group the root leads, while the
+  root holds that group, as a run's tree is the groups the run holds ([MxSubprocessError](/docs/stdlib/io/#mxsubprocesserror)): a descendant in
+  another group (one that leads a group or a session of its own, the child of a Maxon program's run among them) is left. A tree
+  whose root has ended can no longer be found (`notFound`). On Windows the orphans of an ended root are still found, and a detached descendant, which leads a job of its own, is
   exempt as on Linux and macOS. The tree of a run's child, which a deadline and `StreamingSubprocess.endTree()` end, is not this
-  one: it is every process the child started and theirs, whatever became of their parents ([MxSubprocessError](/docs/stdlib/io/#mxsubprocesserror)).
+  one: on Windows and Linux it is every process the child started and theirs, whatever became of their parents, and on macOS the
+  groups the run holds ([MxSubprocessError](/docs/stdlib/io/#mxsubprocesserror)).
 - **Signals.** Windows signals only `kill`, with the exit code 1; every other `Signal` is `unsupported` there.
 - **Listing.** On Linux the resident memory of a listing's entry is the kernel's approximate figure and can read low, even 0, for a small process,
   while `details()` of an opened process gives the exact one: open the process when the true figure matters. `peakCommit` is Windows's peak

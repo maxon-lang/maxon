@@ -372,9 +372,11 @@ end 'TerminationStatus'
 /// of why it hung. Both fields are empty where the layer that threw was not
 /// collecting output — see `StreamingSubprocess.wait`.
 ///
-/// `treeNotEnded` is a deadline whose kill could not fully end the child's
-/// process tree. It carries the output as `timeout` does; `deadlineFired()` is
-/// true for it and `timedOut()` false.
+/// `treeNotEnded` is an end of the child's process tree that could not fully end
+/// it, and its `cause` says what ended the tree: a deadline, or a start that failed
+/// after the child ran. A deadline's carries the output as `timeout` does; a start's
+/// carries none. `deadlineFired()` is true for a deadline's and false for a start's,
+/// and `timedOut()` is false for both.
 ///
 /// `statusLost` is a child that ended while another process took its exit status, so a wait or a collect
 /// has no status to report. It carries the output as `timeout` does; the fields are empty where the layer
@@ -390,7 +392,7 @@ public union MxSubprocessError implements Error
 	busy
 	ioFailed(reason String)
 	timeout(elapsedMs clock.DurationMs, stdout String, stderr String)
-	treeNotEnded(elapsedMs clock.DurationMs, stdout String, stderr String, osError process.OsErrorCode)
+	treeNotEnded(cause TreeEndCause, stdout String, stderr String, osError process.OsErrorCode)
 	detachRefused(osError process.OsErrorCode)
 	inputTooLarge
 	statusLost(stdout String, stderr String)
@@ -405,7 +407,7 @@ public union MxSubprocessError implements Error
 			busy gives "the executable is open for writing by another process or handle, so the operating system will not run it"
 			ioFailed(reason) gives "I/O failed: {reason}"
 			timeout(elapsedMs, _, _) gives "timed out after {elapsedMs}ms, and the kill was sent to the child's whole process tree"
-			treeNotEnded(elapsedMs, _, _, osError) gives "timed out after {elapsedMs}ms, but the child's process tree could not be fully ended: os error {osError}"
+			treeNotEnded(cause, _, _, osError) gives "{cause.displayReason()}, but the child's process tree could not be fully ended: os error {osError}"
 			detachRefused(osError) gives "runDetached: the process could not leave the job this program runs in, because that job does not allow breakaway (os error {osError}); run the program outside that job or allow breakaway on it"
 			inputTooLarge gives "stdin payload too large"
 			statusLost gives "the child ended, and its exit status went to another process, so it is not available"
@@ -427,12 +429,12 @@ public union MxSubprocessError implements Error
 		end 'e'
 	end 'timedOut'
 
-	/// True for `timeout` and `treeNotEnded`: the deadline fired, whether or not
-	/// the child's process tree ended.
+	/// True for `timeout`, and for a `treeNotEnded` whose cause is a deadline: the
+	/// deadline fired, whether or not the child's process tree ended.
 	public function deadlineFired() returns bool
 		return match self 'e'
-			timeout or
-			treeNotEnded gives true
+			timeout gives true
+			treeNotEnded(cause, _, _, _) gives cause.deadlineFired()
 			executableNotFound or
 			spawnFailed or
 			busy or
@@ -443,6 +445,30 @@ public union MxSubprocessError implements Error
 		end 'e'
 	end 'deadlineFired'
 end 'MxSubprocessError'
+
+/// What ended the child's process tree in a `treeNotEnded`: a deadline that passed
+/// after `elapsedMs`, or an attached start that failed after its child ran, whose
+/// end of the tree did not finish, so processes the child started may still run.
+public union TreeEndCause
+	deadline(elapsedMs clock.DurationMs)
+	start
+
+	/// The opening of `treeNotEnded`'s rendering, which names the cause.
+	public function displayReason() returns String
+		return match self 'c'
+			deadline(elapsedMs) gives "timed out after {elapsedMs}ms"
+			start gives "the start failed after the child ran"
+		end 'c'
+	end 'displayReason'
+
+	/// True for `deadline`.
+	public function deadlineFired() returns bool
+		return match self 'c'
+			deadline gives true
+			start gives false
+		end 'c'
+	end 'deadlineFired'
+end 'TreeEndCause'
 
 // =============================================================================
 // Collected output
@@ -571,7 +597,7 @@ public type MxSubprocess
 		let stderrTriple = outputTripleFromDestination(config.standardError)
 		let flags = attachedFlagsFor(config.platformOptions)
 		let handle = __Builtins.subprocessSpawn(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), operands.environment.block.addressableBytes(), operands.environment.source, stdinTriple.kind, stdinTriple.data.cstr(), stdoutTriple.kind, stdoutTriple.data.cstr(), stdoutTriple.limit, stderrTriple.kind, stderrTriple.data.cstr(), stderrTriple.limit, flags, stdinTriple.data.byteLength())
-		if handle == SpawnFailedAnswer then throw spawnFailure(operands.executablePath)
+		if handle == SpawnFailedAnswer or handle == StartTreeNotEndedAnswer then throw startFailure(handle, launchPath: operands.executablePath)
 		let pid = __Builtins.subprocessGetPid(handle)
 		__Builtins.subprocessDumpGrace(handle, runtimeWaitMs(config.dumpGrace))
 		let result = __Builtins.subprocessWaitCollect(handle, runtimeWaitMs(config.deadline))
@@ -897,7 +923,7 @@ function terminationStatusFromKind(statusKind ResultStatusKind, statusCode ExitI
 		exited then return TerminationStatus.exited(statusCode)
 		signalled then return TerminationStatus.signalled(statusCode)
 		timedOut then throw MxSubprocessError.timeout(durationMs, stdout: stdout.clone(), stderr: stderr.clone())
-		treeNotEnded then throw MxSubprocessError.treeNotEnded(durationMs, stdout: stdout.clone(), stderr: stderr.clone(), osError: osError)
+		treeNotEnded then throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(durationMs), stdout: stdout.clone(), stderr: stderr.clone(), osError: osError)
 		reapedElsewhere then throw MxSubprocessError.statusLost(stdout.clone(), stderr: stderr.clone())
 	end 's'
 end 'terminationStatusFromKind'
@@ -956,6 +982,14 @@ function spawnFailure(launchPath String) returns MxSubprocessError
 	if code == OsErrorSharingViolation and preparation == SpawnPreparation.none then return MxSubprocessError.busy
 	return MxSubprocessError.spawnFailed(lastErrorMessage())
 end 'spawnFailure'
+
+// What an attached start that failed throws: `treeNotEnded` where the child ran and the end of its tree did not finish, since
+// processes it started may still run, and otherwise the spawn's failure. It is exported for the library's own test of the row's
+// answer, which no start can make on demand.
+function startFailure(answer FullRangeInt, launchPath String) returns MxSubprocessError
+	if answer == StartTreeNotEndedAnswer then return MxSubprocessError.treeNotEnded(TreeEndCause.start, stdout: "", stderr: "", osError: process.lastOsErrorCode())
+	return spawnFailure(launchPath)
+end 'startFailure'
 
 function lastErrorMessage() returns String
 	let managed = __Builtins.subprocessLastErrorMessage()
@@ -1106,8 +1140,8 @@ public type StreamingSubprocess is noncopyable
 		// Streaming spawns never detach: the parent has to keep the pipes open.
 		let flags = streamingFlagsOf(traced, input: standardInput, output: standardOutput, errors: standardError)
 		let rawHandle = __Builtins.subprocessSpawnStreaming(operands.argv.addressableBytes(), operands.argc, operands.workingDirectoryOperand(), flags, operands.environment.block.addressableBytes(), operands.environment.source)
-		if rawHandle == SpawnFailedAnswer then throw spawnFailure(operands.executablePath)
-		// rawHandle is the wide builtin return; -1 is excluded above, so the
+		if rawHandle == SpawnFailedAnswer or rawHandle == StartTreeNotEndedAnswer then throw startFailure(rawHandle, launchPath: operands.executablePath)
+		// rawHandle is the wide builtin return; -1 and -3 are excluded above, so the
 		// narrow StreamingHandle range is satisfied.
 		var child = StreamingSubprocess{handle: try rawHandle as StreamingHandle otherwise panic("out of range"), released: false, stdoutTaken: false, stderrTaken: false, standardOutput: standardOutput, standardError: standardError, opened: process.OpenProcess.absent()}
 		try child.openOwnProcess() otherwise (e) 'unopened'
@@ -1215,22 +1249,21 @@ public type StreamingSubprocess is noncopyable
 			throw MxSubprocessError.timeout(expiredAfterMs(deadline), stdout: "", stderr: "")
 		end 'timedOut'
 		if rc == WaitTreeSurvivedAnswer 'treeSurvived'
-			throw MxSubprocessError.treeNotEnded(expiredAfterMs(deadline), stdout: "", stderr: "", osError: process.lastOsErrorCode())
+			throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(expiredAfterMs(deadline)), stdout: "", stderr: "", osError: process.lastOsErrorCode())
 		end 'treeSurvived'
 		if rc == ReapedElsewhereAnswer then throw MxSubprocessError.statusLost("", stderr: "")
 		panic("StreamingSubprocess.wait: the runtime answered {rc}, which is none of an exit code, {WaitFailedAnswer}, {WaitTimedOutAnswer}, {WaitTreeSurvivedAnswer} and {ReapedElsewhereAnswer}")
 	end 'wait'
 
 	/// End the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and return once the
-	/// child itself is gone. The child may already have exited: what it left running is the tree. The tree is every process the
-	/// child starts, and every process they start, at any depth, whatever became of their parents; a process of the tree that
-	/// starts one with `runDetached()` makes it part of the tree, and a `runDetached()` this program makes belongs to none of its
-	/// runs. What holds the tree is the host's: on Windows the job the child is put in; on Linux the run's reaper, a process of
-	/// the runtime that is the subreaper of the run, so that every descendant of the child is its descendant whoever its parent
-	/// was; on macOS the child's process group and what descends by parent from a member of a group the end reaches, so that a
-	/// process whose parent ended before the end began and that is in none of those groups is left; a group id that another
-	/// process took once the child was waited for is not signalled, the microseconds between that look and a signal being the
-	/// host's window. A handle `release()` has given back answers `unconfirmed`.
+	/// child itself is gone. The child may already have exited: what it left running is the tree. On Windows and Linux the tree is
+	/// every process the child starts, and every process they start, at any depth, whatever became of their parents, a
+	/// `runDetached()` of a process of the tree included: on Windows the job the child is put in holds it, and on Linux the run's
+	/// reaper, a process of the runtime that is the subreaper of the run. On macOS each start leads its own group, and a run's end
+	/// reaches its child's group: the tree is the live members of the groups the run holds, and a process that leaves its group (a
+	/// `runDetached()`, a child of a Maxon program of the tree) is left; a group id that another process took once the child was
+	/// waited for is not signalled, the microseconds between that look and a signal being the host's window. A `runDetached()` this
+	/// program makes belongs to none of its runs. A handle `release()` has given back answers `unconfirmed`.
 	public function endTree() returns process.TreeEnd
 		if released then return process.TreeEnd.unconfirmed("the child was released")
 		let rc = __Builtins.subprocessEndTree(try handle as FullRangeInt otherwise panic("out of range"))
@@ -1470,6 +1503,8 @@ let NoTerminatingSignal = 0
 let SpawnFailedAnswer = -1
 
 let DetachRefusedAnswer = -2
+
+let StartTreeNotEndedAnswer = -3
 
 let WaitFailedAnswer = -1
 

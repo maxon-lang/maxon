@@ -1141,6 +1141,8 @@ type SpecRun
 	// honours is what the run can honour of the tests' directives, whose capabilities of the host runSpecs fills in once it has
 	// selected the tests.
 	var honours as RunHonours
+	// made is the run's directories, which finishSpecs removes, or none for a run that has made none.
+	var made as Option with RunDirectories
 
 	static function make(consumes options SpecOptions, before PassedRows, consumes listPath String, includesManual bool, slowest Count, consumes host String, consumes honours RunHonours) returns SpecRun
 		var listed = TestSet.new()
@@ -1154,7 +1156,7 @@ type SpecRun
 			if not options.selectsTest(keyFile(row.key), test: keyTest(row.key)) then unselected.push(row.key.clone())
 		end 'rows'
 		let recordsHere = recordsList(host)
-		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0), honours: honours}
+		return SpecRun{options: options, unselected: unselected, passed: 0, failed: 0, skipped: 0, reasons: ast.StringList.create(0), counts: project.CountList.create(0), indexes: ReasonIndex.new(), listed: listed, held: held, host: host, recordsHere: recordsHere, scopes: scopes, keptKeys: ast.StringList.create(0), lost: 0, includesManual: includesManual, byHand: ast.StringList.create(0), listPath: listPath, saved: ast.StringList.create(0), slowest: Slowest.make(slowest), toolRuns: ast.StringList.create(0), honours: honours, made: Option.none}
 	end 'make'
 
 	// countSkip counts a skipped test under its reason.
@@ -1299,14 +1301,16 @@ end 'SpecRun'
 // test of it did not pass, any other that does not record fails when a test failed, and any fails when a case left an entry
 // in the run's directory, which is removed once named, or when what a directory of the run held could not be removed.
 function finishSpecs(tally SpecRun) returns ExitCode
-	let root = project.parentDir(tally.listPath)
 	print("\n")
 	printSummary(tally)
 	if tally.toolRuns.count() > 0 then print("{toolRunsPrefix}{tally.toolRuns.joined(separator: "; ")}\n")
 	tally.slowest.report()
 	var left = ast.StringList.create(0)
-	var stuck = discardScratchDirectory(FilePath.init(specRunDirectory(root, prefix: specRunPrefix)), label: specRunLabel, command: commandline.specTestCommandName, left: left)
-	stuck.append(removeNamingStuck(FilePath.init(specRunDirectory(root, prefix: specInterpretedPrefix)), command: commandline.specTestCommandName, where: specInterpretedWhere))
+	var stuck = FilePathArray.create(0)
+	match tally.made 'made'
+		some(directories) then stuck = directories.removed(left)
+		none then break
+	end 'made'
 	for entry in left 'left'
 		print("{entry}\n")
 	end 'left'
@@ -1332,12 +1336,31 @@ function specRunDirectory(root String, prefix String) returns String
 	return FilePath.joinedSpelling(specRunsParent(root), name: scratch.ownName(prefix))
 end 'specRunDirectory'
 
+// RunDirectories are the directories a run of the spec tests made (madeRunDirectory), by the physical paths scratches holds them
+// by.
+type RunDirectories
+	var scratches as scratch.Registry.handle
+	var executables as String
+	var interpreted as String
+
+	static function make(consumes scratches scratch.Registry.handle, consumes executables String, consumes interpreted String) returns RunDirectories
+		return RunDirectories{scratches: scratches, executables: executables, interpreted: interpreted}
+	end 'make'
+
+	// removed removes both, adding what the executables' directory held to left, and is the entries that stayed.
+	function removed(mutates left ast.StringList) returns FilePathArray
+		var stuck = discardScratchDirectory(scratches, directory: FilePath.init(executables), label: specRunLabel, command: commandline.specTestCommandName, left: left)
+		stuck.append(removeNamingStuck(scratches, directory: FilePath.init(interpreted), command: commandline.specTestCommandName, where: specInterpretedWhere))
+		return stuck
+	end 'removed'
+end 'RunDirectories'
+
 // madeRunDirectory removes the directories of the prefix that ended runs left beside the specs directory at root, makes the
 // run's own empty (specRunDirectory) and sets made to its physical path, or is the problem.
-function madeRunDirectory(root String, prefix String, sets made String) returns Option with String
+function madeRunDirectory(scratches scratch.Registry.handle, root String, prefix String, sets made String) returns Option with String
 	removeEndedScratchIn(try FilePath.from(specRunsParent(root)) otherwise panic("test: the directory of the specs {root} is not a path"), prefix: prefix, command: commandline.specTestCommandName)
 	let directory = specRunDirectory(root, prefix: prefix)
-	return scratch.fresh(try FilePath.from(directory) otherwise panic("test: the run's directory {directory} is not a path"), made: made)
+	return scratch.freshRegistered(scratches, directory: try FilePath.from(directory) otherwise panic("test: the run's directory {directory} is not a path"), made: made)
 end 'madeRunDirectory'
 
 // specRunsParent is the directory that holds the run directories of the spec tests at root, the ended runs' among them.
@@ -1377,12 +1400,13 @@ end 'specCacheDirectory'
 
 let specCacheName = ".build-cache"
 
-// emptyTemporaryDirectory is a directory of the temporary files, made empty, whose name is the use's, the process's and the
-// one a use tells its directories apart by: what an earlier process of that id left there is removed.
-function emptyTemporaryDirectory(use String, of String) returns FilePath
+// emptyTemporaryDirectory is a directory of the temporary files, made empty and held by scratches until removeMadeTree removes
+// it, whose name is the use's, the process's and the one a use tells its directories apart by: what an earlier process of that
+// id left there is removed.
+function emptyTemporaryDirectory(scratches scratch.Registry.handle, use String, of String) returns FilePath
 	let root = try FilePath.from(ast.temporaryPath("{use}-{Process.id()}-{of}")) otherwise panic("the temporary directory of {use} for {of} is not a path")
 	var made as String
-	let problem = scratch.fresh(root, made: made)
+	let problem = scratch.freshRegistered(scratches, directory: root, made: made)
 	if problem.isSome() then panic("{problem.unwrap()}")
 	return try FilePath.from(made) otherwise panic("the temporary directory {made} is not a path")
 end 'emptyTemporaryDirectory'
@@ -1565,30 +1589,31 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	if options.lists then return listSpecs(specsDirectory(root), jobs: jobs, files: files, tally: tally)
 	if leavesNoneToRun(jobs) then return takenWithoutRun(tally, jobs: jobs)
 	var runDirectory as String
-	let unmade = madeRunDirectory(root, prefix: specRunPrefix, made: runDirectory)
+	let unmade = madeRunDirectory(compiling.base.scratches, root: root, prefix: specRunPrefix, made: runDirectory)
 	if unmade.isSome() 'unmade'
 		printError("{commandline.specTestCommandName}: {unmade.unwrap()}\n")
 		return diagnosticsExitCode
 	end 'unmade'
 	var interpretingDirectory as String
-	let unmadeInterpreting = madeRunDirectory(root, prefix: specInterpretedPrefix, made: interpretingDirectory)
+	let unmadeInterpreting = madeRunDirectory(compiling.base.scratches, root: root, prefix: specInterpretedPrefix, made: interpretingDirectory)
 	if unmadeInterpreting.isSome() 'unmadeInterpreting'
 		printError("{commandline.specTestCommandName}: {unmadeInterpreting.unwrap()}\n")
-		_ = removeNamingStuck(FilePath.init(runDirectory), command: commandline.specTestCommandName, where: "in the run's directory")
+		_ = removeNamingStuck(compiling.base.scratches, directory: FilePath.init(runDirectory), command: commandline.specTestCommandName, where: "in the run's directory")
 		return diagnosticsExitCode
 	end 'unmadeInterpreting'
 	var corpus = compiling.clone()
 	corpus.workingDirectory = runDirectory.clone()
 	corpus.interpretingDirectory = interpretingDirectory.clone()
-	let runScratch = Scratch.make("spec", suffix: executableExtension(corpus.target))
+	tally.made = Option.some(RunDirectories.make(compiling.base.scratches.clone(), executables: runDirectory.clone(), interpreted: interpretingDirectory.clone()))
+	let runScratch = Scratch.make(corpus.base.scratches, kind: "spec", suffix: executableExtension(corpus.target))
 	let cacheDir = specCacheDirectory(runScratch)
-	var host = SharedRuntime.none()
+	var host = SharedRuntime.none(corpus.base.scratches)
 	if corpus.target.name() != hostTarget().name() 'foreign'
-		host = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), home: corpus.home)
+		host = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), given: corpus.base)
 	end 'foreign'
 	let target = corpus.target.clone()
 	let sharesLibrary = options.sharesLibraryFor(jobs.count())
-	let shared = prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, keepsLowered: corpus.interprets, verifies: corpus.verifiesIr, tier: diag.CodeTier.lint, staging: stagedModulesOf(jobs), home: corpus.home)
+	let shared = prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, keepsLowered: corpus.interprets, verifies: corpus.verifiesIr, tier: diag.CodeTier.lint, staging: stagedModulesOf(jobs), given: corpus.base)
 	corpus.honours = probedHonours(compiling, jobs: jobs, shared: shared)
 	tally.honours = corpus.honours.clone()
 	return runJobs(shared, host: host, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.spec(tally))
@@ -2058,18 +2083,18 @@ let hostFailsReason = "does not compile as its blocks say for the host either"
 function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, preemptsFast bool, keepsLowered bool, mutates errs diag.ErrorList) returns CompiledProgram
 	let staged = stagedSections(source)
 	if staged.count() == 0 then return compileOnRuntime(shared, exe: exe, test: test, source: source, sections: sections, verifies: verifies, preemptsFast: preemptsFast, keepsLowered: keepsLowered, errs: errs)
-	let tiers = StagedTiers.stage(shared.p.home, sections: staged, root: tiersRootOf(exe))
+	let tiers = StagedTiers.stage(shared.scratches, home: shared.p.home, sections: staged, root: tiersRootOf(exe))
 	let onTiers = tiers.runtimeFrom(shared, errs: errs)
 	var compiled = CompiledProgram.nothing()
 	if errs.count() == 0 then compiled = compileOnRuntime(onTiers, exe: exe, test: test, source: source, sections: sections, verifies: verifies, preemptsFast: preemptsFast, keepsLowered: keepsLowered, errs: errs)
 	tiers.relocateErrors(errs)
-	removeMadeTree(FilePath.init(tiers.root))
+	tiers.remove()
 	return compiled
 end 'compileSpecSource'
 
 // compileOnRuntime is compileSpecSource's compile of the program on the runtime and library of shared.
 function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, preemptsFast bool, keepsLowered bool, mutates errs diag.ErrorList) returns CompiledProgram
-	var options = testOptions(shared.p.home)
+	var options = testOptions(shared.blankOptions())
 	options.checkedTier = diag.CodeTier.lint
 	options.verifyIr = verifies
 	options.preemptsFast = preemptsFast

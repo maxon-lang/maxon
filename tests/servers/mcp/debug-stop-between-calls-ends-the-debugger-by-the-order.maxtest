@@ -1,0 +1,34 @@
+let OrderedStopCaseDirName = "mcp-debug-stop-between-calls"
+
+let OrderedStopId = 4
+
+// PendingMotionExitCode is the code `maxon debug` exits with when its commands end with a motion pending, as the case's
+// continue leaves one: under the order it keeps it, since its standard input is its own.
+let PendingMotionExitCode = 1
+
+// WellShortOfTheDebuggerEndBoundMs is far below the bound the server waits for a debugger's exit after closing its input (five
+// seconds and an allowance), so a debugger that ends its program at the close is answered without that wait.
+let WellShortOfTheDebuggerEndBoundMs = 3000
+
+test 'debug_stop between calls ends the debugger by the order: it exits with its own code and its program is gone'
+	let caseDir = harness.testScratchDir().join(OrderedStopCaseDirName)
+	let executable = harness.debuggeeIn(OrderedStopCaseDirName, source: lateLineSource(NothingBeforeLine))
+	var session = McpSession.start()
+	let late = try lateLineSession(session, executable: executable, caseDir: caseDir.clone(), cleanupDirs: [caseDir.clone()])
+	if not late.isSome() then return
+	let pid = try tryRecordedPid(caseDir.join(PidFileName)) otherwise (e) 'noPid'
+		throw abortManagedTest(session.managed, reason: e.message(), cleanupDirs: [caseDir.clone()])
+	end 'noPid'
+	let started = Clock.nowMs()
+	let ended = session.call(OrderedStopId, tool: DebugStopTool)
+	let tookMs = Clock.elapsedMs(started)
+	let gone = treeEnded(pid)
+	let code = session.close()
+	harness.discardStagedDir(caseDir)
+	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` refused to end the session: {toolCallText(ended)}")
+	try Expect.equal(debugState(ended), expected: EndedState, message: "`{DebugStopTool}` answers the ended session")
+	try Expect.equal(structuredInt(ended, key: ExitCodeKey), expected: PendingMotionExitCode, message: "the debugger ended by the order exits with its own code: {toolCallText(ended)}")
+	try Expect.isTrue(gone, message: "the program {pid} is still alive after `{DebugStopTool}`")
+	try Expect.lessThan(tookMs, than: WellShortOfTheDebuggerEndBoundMs, message: "`{DebugStopTool}` took {tookMs} ms: a debugger that ends at the close of its input is not waited the end bound")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'debug_stop between calls ends the debugger by the order: it exits with its own code and its program is gone'

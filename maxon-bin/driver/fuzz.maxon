@@ -134,17 +134,18 @@ type FuzzOptions
 	var concurrent as bool
 	// pins are the hash pins of the run, which the interpreter and the executables of its programs run under alike.
 	var pins as HashPins
-	// home is where the compiler's runtime, library and own source are (ast.Home).
-	var home as ast.Home
+	// base is the options of the run's compiles, with none of their own: where the compiler's runtime, library and own source
+	// are (ast.Home), and the process's registry (Options.blank).
+	var base as Options
 
-	static function new(consumes home ast.Home) returns FuzzOptions
-		return FuzzOptions{home: home, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, keep: "", dump: false, native: false, proofs: false, worker: false, services: false, concurrent: false, pins: HashPins.forRun()}
+	static function new(consumes base Options) returns FuzzOptions
+		return FuzzOptions{base: base, first: 1, count: defaultGeneratedPrograms, schedules: defaultScheduleSeeds, keep: "", dump: false, native: false, proofs: false, worker: false, services: false, concurrent: false, pins: HashPins.forRun()}
 	end 'new'
 end 'FuzzOptions'
 
 // readFuzzOptions reads the flags after the command, or says why it cannot.
-function readFuzzOptions(args StringArray, home ast.Home) returns Option with FuzzOptions
-	var options = FuzzOptions.new(home.clone())
+function readFuzzOptions(args StringArray, given Options) returns Option with FuzzOptions
+	var options = FuzzOptions.new(given.blank())
 	var counted = false
 	var scheduled = false
 	for i in 1 upto args.count() 'args'
@@ -195,14 +196,14 @@ end 'readFuzzOptions'
 // fuzzCommand is `fuzz [--seed=N] [--count=N] [--schedules=N] [--keep=DIR] [--native] [--proofs] [--concurrent] [--services] [--dump]`: it runs
 // the programs of the seeds from --seed up, --count of them, and with --dump only prints the program of --seed; with --services
 // it runs the services lane instead.
-function fuzzCommand(args StringArray, home ast.Home) returns ExitCode
-	let read = readFuzzOptions(args, home: home)
+function fuzzCommand(args StringArray, given Options) returns ExitCode
+	let read = readFuzzOptions(args, given: given)
 	if not read.isSome() 'invalid'
 		printError(usage(commandline.fuzzCommandName))
 		return usageExitCode
 	end 'invalid'
 	let options = read.unwrap()
-	let found = libraryText(options.home, name: libraryFileOf(options))
+	let found = libraryText(options.base.home, name: libraryFileOf(options))
 	if not found.isSome() 'noLibrary'
 		printError("fuzz: no {project.compilerDirName}/{fuzzDirName}/{libraryFileOf(options)} in the compiler's directory or above it\n")
 		return usageExitCode
@@ -258,12 +259,12 @@ end 'isSyntaxCode'
 
 // runGenerated checks a program and, with runs, runs it under the interpreter, under as many schedules as the program's
 // behaviours want, or under every one of them with everySchedule, whose outputs must then agree.
-function runGenerated(source String, schedules Count, everySchedule bool, runs bool, home ast.Home, pins HashPins) returns GeneratedRun
+function runGenerated(source String, schedules Count, everySchedule bool, runs bool, given Options, pins HashPins) returns GeneratedRun
 	var outcome = GeneratedRun.new()
 	outcome.everySchedule = everySchedule
 	var errs = diag.ErrorList.create(0)
-	var p = loadedGenerated(source, home: home, errs: errs)
-	runLoaded(p, schedules: schedules, runs: runs, pins: pins, outcome: outcome, errs: errs)
+	var p = loadedGenerated(source, home: given.home, errs: errs)
+	runLoaded(p, schedules: schedules, runs: runs, options: given, pins: pins, outcome: outcome, errs: errs)
 	return outcome
 end 'runGenerated'
 
@@ -276,8 +277,8 @@ function loadedGenerated(text String, home ast.Home, mutates errs diag.ErrorList
 	return p
 end 'loadedGenerated'
 
-function runLoaded(mutates p ast.Project, schedules Count, runs bool, pins HashPins, mutates outcome GeneratedRun, mutates errs diag.ErrorList)
-	let generated = lowerForInterpreter(p, errs: errs)
+function runLoaded(mutates p ast.Project, schedules Count, runs bool, options Options, pins HashPins, mutates outcome GeneratedRun, mutates errs diag.ErrorList)
+	let generated = lowerForInterpreter(p, options: options, errs: errs)
 	if errs.count() > 0 'rejected'
 		diag.sortErrors(errs)
 		outcome.rejected = true
@@ -340,15 +341,14 @@ end 'NativeCheck'
 // of the other.
 function compareNative(shared SharedRuntime, source String, outcome GeneratedRun, pins HashPins) returns NativeCheck
 	let exe = temporaryExecutable("fuzz.maxon", suffix: executableExtension(hostTarget()))
-	var options = testOptions(shared.p.home)
+	scratch.registered(shared.scratches, path: exe)
+	var options = testOptions(shared.blankOptions())
 	options.stagesInLibrary = true
 	var errs = diag.ErrorList.create(0)
 	_ = compileSourceWith(shared, path: generatedPath, text: source, output: exe, options: options, errs: errs)
 	diag.sortErrors(errs)
-	if errs.count() > 0 then return NativeCheck.differs("the program did not compile: {joinErrors(errs)}", ran: false)
-	let exePath = try FilePath.from(exe) otherwise return NativeCheck.differs("{exe} is not a path", ran: false)
-	let check = nativeRuns(exe, outcome: outcome, pins: pins)
-	if project.removeAfterRun(exePath).count() > 0 then panic("fuzz: cannot delete {exe}")
+	let check = NativeCheck.differs("the program did not compile: {joinErrors(errs)}", ran: false) if errs.count() > 0 else nativeRuns(exe, outcome: outcome, pins: pins)
+	removeTemporaryExecutable(shared.scratches, exe: exe)
 	return check
 end 'compareNative'
 
@@ -533,10 +533,10 @@ end 'fail'
 // fixedProgram is the program after the compiler's own fix pass: it removes the handler of each access, and the try of each
 // piece of arithmetic, that the analysis proves cannot fail (E3944), and adds a try that panics to what the generator wrote
 // bare, so the program that is left is what the analysis accepts. With only, the fixes of that kind are the only ones made.
-function fixedProgram(source String, libraries FixLibraries, only Option with String, home ast.Home) returns String
+function fixedProgram(source String, libraries FixLibraries, only Option with String, given Options) returns String
 	var files = project.SourceFileList.create(0)
 	files.push(project.SourceFile.make(generatedPath.clone(), text: source.clone()))
-	var prog = FixProgram.make(generatedPath.clone(), name: generatedPath.clone(), single: true, files: files, candidates: ast.knownTargets(), home: home.clone())
+	var prog = FixProgram.make(generatedPath.clone(), name: generatedPath.clone(), single: true, files: files, candidates: ast.knownTargets(), given: given)
 	// A generated program is checked in the library tier (runGenerated), so its fixes are made there too.
 	prog.inLibrary = true
 	let outcome = fixProgram(prog, libraries: libraries, expected: Option.none, watches: ast.StringList.create(0), only: only, choices: false)
@@ -552,14 +552,14 @@ function proofLibraries(options FuzzOptions) returns FixLibraries
 	for i in 0 upto known.count() 'targets'
 		needed.push(i == 0)
 	end 'targets'
-	return prepareFixLibraries(needed, home: options.home)
+	return prepareFixLibraries(needed, given: options.base)
 end 'proofLibraries'
 
 // nativeRuntime is the runtime that executables of generated programs link with, which only a run with --native makes, since
 // checking and compiling it is what no other run needs.
 function nativeRuntime(options FuzzOptions) returns SharedRuntime
-	if options.native then return prepareSharedRuntime(hostTarget(), home: options.home)
-	return SharedRuntime.none()
+	if options.native then return prepareSharedRuntime(hostTarget(), given: options.base)
+	return SharedRuntime.none(options.base.scratches)
 end 'nativeRuntime'
 
 // isOwnershipCode is whether an error refuses a program for what it does with a value's owner: a use after a move, a change
@@ -572,10 +572,10 @@ end 'isOwnershipCode'
 // ownership error on one of the shape's lines, or nothing when it did. The planted program is the generator's text, which no
 // fix has touched, so a try that fixedProgram removes from the program that runs can neither accept nor hide a planted shape:
 // E3944 is reported only for a module with no other error, and a refusal for it alone is no ownership error.
-function plantedRefusal(generated fuzz.GeneratedProgram, home ast.Home) returns String
+function plantedRefusal(generated fuzz.GeneratedProgram, given Options) returns String
 	var errs = diag.ErrorList.create(0)
-	var p = loadedGenerated(generated.planted, home: home, errs: errs)
-	_ = checkLoaded(p, goal: Goal.checked, makesProgram: true, errs: errs)
+	var p = loadedGenerated(generated.planted, home: given.home, errs: errs)
+	_ = checkLoaded(p, goal: Goal.checked, makesProgram: true, options: given, errs: errs)
 	ast.locateAllErrors(p, errs: errs)
 	for e in errs 'errors'
 		if isOwnershipCode(e.code) and e.line >= generated.plantFirst and e.line <= generated.plantLast then return ""
@@ -601,13 +601,13 @@ end 'JudgedProgram'
 function judgedProgram(options FuzzOptions, seed Count, library String, libraries FixLibraries, runs bool) returns JudgedProgram
 	let generated = generatedProgram(options, seed: seed, library: library)
 	var source = generated.source.clone()
-	if options.proofs then source = fixedProgram(source, libraries: libraries, only: Option.none, home: options.home)
-	var outcome = runGenerated(source, schedules: options.schedules, everySchedule: options.concurrent, runs: runs, home: options.home, pins: options.pins)
+	if options.proofs then source = fixedProgram(source, libraries: libraries, only: Option.none, given: options.base)
+	var outcome = runGenerated(source, schedules: options.schedules, everySchedule: options.concurrent, runs: runs, given: options.base, pins: options.pins)
 	if outcome.rejected and outcome.rejectedCode == diag.errNeedlessTry 'needless'
 		// The generator writes a try on every piece of arithmetic, which the analysis may prove cannot fail; what it is
 		// refused for is nothing the program is about, so the program runs without those tries.
-		source = fixedProgram(source, libraries: libraries, only: Option.some(check.fixKindUntry.clone()), home: options.home)
-		outcome = runGenerated(source, schedules: options.schedules, everySchedule: options.concurrent, runs: runs, home: options.home, pins: options.pins)
+		source = fixedProgram(source, libraries: libraries, only: Option.some(check.fixKindUntry.clone()), given: options.base)
+		outcome = runGenerated(source, schedules: options.schedules, everySchedule: options.concurrent, runs: runs, given: options.base, pins: options.pins)
 	end 'needless'
 	return JudgedProgram.make(generated, source: source, outcome: outcome)
 end 'judgedProgram'
@@ -692,7 +692,7 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode
 				tally.behaviours = try tally.behaviours + outcome.behaviours otherwise panic("fuzz: more behaviours than memory")
 			end 'concurrent'
 			if generated.isPlanted() 'planted'
-				let refusal = plantedRefusal(generated, home: options.home)
+				let refusal = plantedRefusal(generated, given: options.base)
 				if refusal != "" 'plantAccepted'
 					fail(tally, options: options, seed: seed, source: generated.planted, message: "the checker must refuse the planted {generated.plantName} at lines {generated.plantFirst} to {generated.plantLast} with an ownership error, and {refusal}")
 				end 'plantAccepted' else 'plantRefused'
@@ -785,7 +785,7 @@ function runChunk(options FuzzOptions, first Count, count Count, mutates tally F
 	// The seeds before the one that failed ran with no trouble, and run the same again.
 	let before = try current - first otherwise panic("fuzz: a worker's marker is before its chunk")
 	if not runChunk(options, first: first, count: before, tally: tally) then return false
-	let found = libraryText(options.home, name: libraryFileOf(options))
+	let found = libraryText(options.base.home, name: libraryFileOf(options))
 	if not found.isSome() then return false
 	let source = generatedProgram(options, seed: current, library: found.unwrap()).source.clone()
 	fail(tally, options: options, seed: current, source: source, message: "internal compiler error: {trimSpace(result.stderr)}")

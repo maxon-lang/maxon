@@ -1,0 +1,111 @@
+// The end of an open process's tree on macOS is not over while a group it holds lists a live member other than its holders: a child
+// that a stopped member is forking is in neither a round's listing nor the group's kill while the kernel creates it, and joins the
+// group only after both. The test makes that state by hand. The root is a sleeper that this program starts into a group of its own and
+// never waits for, so its zombie holds the group's id once the end has killed it. The test holds the end after each round's listing
+// (testHoldEndRound); at the first hold that finds the root a zombie, the look after the root's kill, it starts a second sleeper into
+// the root's group, which that round's listing could not see, then lets the end go. The end must reach the newcomer through the held
+// group (the one rule of membership, adoptRound) and look again until the group lists none (hostHeldGroupsLive). The end runs on a green
+// thread of its own while main answers the holds.
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+//> the newcomer entered the group the root's zombie holds: true
+//> the end of the open tree: 0
+//> the end ended the newcomer: true
+
+let sleeperPath = "/bin/sleep"
+
+let sleeperSeconds = 60 as Count
+
+let ownGroup = 0 as Count
+
+let killNumber = 9 as Count
+
+let holdLookNanos = 200000 as Count
+
+// The record that the end's green thread shares with main: the word of the open root, what the end answered, and whether it has
+// returned.
+let endOpenOffset = 0 as Count
+
+let endAnswerOffset = 8 as Count
+
+let endDoneOffset = 16 as Count
+
+let endRecordBytes = 24 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let root = sleeperSpawn(ownGroup)
+	if failed(root) then panic("the root did not start")
+	let open = osProcessOpen(root, start: 0, check: 0)
+	if failed(open) then panic("the root {root} did not open")
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: testHoldEndRound)
+	let record = alloc(endRecordBytes)
+	__Raw.storeWord(record, offset: endOpenOffset, value: open)
+	__Raw.storeWord(record, offset: endDoneOffset, value: unset)
+	let ender = greenSpawn(__Raw.codeAddress("endRunner"))
+	greenSetArgument(ender, index: 0, value: record)
+	greenReady(ender)
+	var newcomer = 0 as Count
+	var entered = false
+	while __Raw.loadAcquire(record, offset: endDoneOffset) == unset 'holds'
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
+			greenSleep(holdLookNanos)
+			continue 'holds'
+		end 'running'
+		if newcomer == 0 and stateOf(root) == stateZombie 'rootKilled'
+			newcomer = sleeperSpawn(root)
+			entered = not failed(newcomer) and groupOfPid(newcomer) == root
+		end 'rootKilled'
+		_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: __Raw.wrappingSub(0, right: testEndHeld))
+	end 'holds'
+	_ = greenAwait(ender)
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: 0)
+	osProcessClose(open)
+	let ended = entered and stateOf(newcomer) == stateZombie
+	if newcomer != 0 and not failed(newcomer) 'reap'
+		if not ended then _ = signalProcess(newcomer, signal: killNumber)
+		reaped(newcomer)
+	end 'reap'
+	reaped(root)
+	print("the newcomer entered the group the root's zombie holds: {entered}\n")
+	print("the end of the open tree: {__Raw.loadWord(record, offset: endAnswerOffset)}\n")
+	print("the end ended the newcomer: {ended}\n")
+	free(record)
+	return 0
+end 'main'
+
+// endRunner ends the tree of the open root on its own green thread and says in the record what the end answered.
+function endRunner(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	__Raw.storeWord(record, offset: endAnswerOffset, value: osProcessEndTree(__Raw.loadWord(record, offset: endOpenOffset)))
+	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
+	return 0
+end 'endRunner'
+
+// sleeperSpawn starts a sleeper into a group, or one of its own, which nothing but this program waits for, and gives its id or -errno.
+function sleeperSpawn(group Count) returns Count
+	var at = 0 as Count
+	let words = 3 as Count
+	let vector = imageBlock(words, textBytes: __Raw.wrappingAdd(__Raw.stringLength(sleeperPath), right: 24), image: sleeperPath, atAddress: __Raw.addressOf(at))
+	__Raw.storeWord(vector, offset: wordsBytes(1), value: at)
+	_ = storedDecimal(at, value: sleeperSeconds)
+	__Raw.storeWord(vector, offset: wordsBytes(2), value: 0)
+	let input = openNullDevice()
+	if failed(input) then panic("the null device did not open")
+	let pid = groupSpawn(vector, input: input, group: group)
+	closeFd(input)
+	freeUncounted(vector)
+	return pid
+end 'sleeperSpawn'
+
+// groupOfPid is the group of the process of an id.
+function groupOfPid(pid Count) returns Count
+	var group = 0 as Count
+	if not groupOf(pid, groupAddress: __Raw.addressOf(group)) then panic("the group of {pid} did not read")
+	return group
+end 'groupOfPid'
+
+// reaped waits for a child of this program that has ended or is ending.
+function reaped(pid Count)
+	var status = 0 as Count
+	_ = waitChild(pid, status: __Raw.addressOf(status), options: 0)
+end 'reaped'

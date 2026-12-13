@@ -421,7 +421,7 @@
 		var timeout = fifoPollFirstMs
 		while failed(result) and (interrupted(result) or unready(result)) 'again'
 			if unready(result) 'nothing'
-				pollReadable(fd, timeoutMs: timeout)
+				_ = pollReadable(fd, timeoutMs: timeout)
 				timeout = fifoPollMostMs if timeout >= fifoPollMostMs / 2 else timeout * 2
 			end 'nothing'
 			result = sysRead(fd, buffer: buffer, length: length)
@@ -434,12 +434,16 @@
 		return result
 	end 'readFileHandle'
 
-	// pollReadable waits up to timeoutMs in poll(2) for data on fd; what it gives is not read, since the read after it says.
-	function pollReadable(fd Count, timeoutMs Count)
+	// pollReadable waits up to timeoutMs in poll(2) for data on fd, or its end, and says whether either came: a read after it does not
+	// wait then.
+	function pollReadable(fd Count, timeoutMs Count) returns bool
 		// A struct pollfd: the fd in its first 32 bits, the events wanted in the next 16, those that came in the last 16.
 		var pollfd = __Raw.wrappingAdd(fd and 0xFFFFFFFF, right: macosPollIn shl 32)
 		_ = __Raw.callImport3("poll", arg1: __Raw.addressOf(pollfd), arg2: 1, arg3: timeoutMs)
+		return (pollfd shr pollReventsShift) != 0
 	end 'pollReadable'
+
+	let pollReventsShift = 48 as Count
 
 	// writeFileHandle writes length bytes to an open file's fd that does not wait on the event queue, all of them, in the
 	// blocking bracket, and gives the errno that stopped it, or 0.
@@ -818,11 +822,6 @@
 		_ = __Raw.callImport1("pthread_cond_signal", arg1: __Raw.wrappingAdd(parker, right: parkerCondOffset))
 		_ = __Raw.callImport1("pthread_mutex_unlock", arg1: parker)
 	end 'unpark'
-
-	// yieldProcessor gives the processor the thread runs on to another thread of the system.
-	function yieldProcessor()
-		_ = __Raw.callImport0("sched_yield")
-	end 'yieldProcessor'
 
 	// startThread starts a worker's thread at once, with the main thread's stack reserve, which pthread maps and the
 	// system commits a page at a time. The thread starts in rt.threadStart with its context, and nothing joins it. Its

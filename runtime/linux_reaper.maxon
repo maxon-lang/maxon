@@ -19,6 +19,50 @@
 // Both run before the scheduler, the hash state or anything main would start exists, on the main thread alone: raw system calls and
 // allocUncounted only.
 
+#if os(Linux) or os(macOS)
+	// The marker's first byte is a control byte that no typed argument holds; the name after it is the reaper's own, the
+	// launcher's or a macOS anchor's (runtime/README.md). Wsl.maxonProgram writes the launcher's.
+	let reaperMarkByte = 0x01 as Byte
+
+	// isMarker is whether the zero-terminated argument at an address is the marker of a name.
+	function isMarker(argument Count, name String) returns bool
+		if __Raw.loadByte(argument, offset: 0) != reaperMarkByte then return false
+		let length = __Raw.stringLength(name)
+		if not bytesEqual(__Raw.wrappingAdd(argument, right: 1), other: __Raw.stringBytes(name), count: length) then return false
+		return __Raw.loadByte(argument, offset: __Raw.wrappingAdd(length, right: 1)) == terminatorByte
+	end 'isMarker'
+
+	// storedMarker writes the marker of a name and a terminator at an address and gives the address after them.
+	function storedMarker(at Count, name String) returns Count
+		__Raw.storeByte(at, offset: 0, value: reaperMarkByte)
+		return storedText(fieldAt(at, offset: 1), bytes: __Raw.stringBytes(name), length: __Raw.stringLength(name))
+	end 'storedMarker'
+
+	// storedText copies bytes and a terminator to an address and gives the address after them.
+	function storedText(at Count, bytes Count, length Count) returns Count
+		copyBytes(bytes, target: at, count: length)
+		__Raw.storeByte(at, offset: length, value: terminatorByte)
+		return fieldAt(at, offset: __Raw.wrappingAdd(length, right: 1))
+	end 'storedText'
+
+	// storedDecimal writes the decimal digits of a number that is not negative and a terminator at an address and gives the address
+	// after them.
+	function storedDecimal(at Count, value Count) returns Count
+		let digits = itoa(value, unsigned: true)
+		return storedText(at, bytes: __Raw.stringBytes(digits), length: __Raw.stringLength(digits))
+	end 'storedDecimal'
+
+	// imageBlock is a new block of a count of words and the bytes of their texts, the image's path the first text, whose address is
+	// the first word; it stores at an address where the texts after the path go.
+	function imageBlock(words Count, textBytes Count, image String, atAddress Count) returns Count
+		let block = allocUncounted(__Raw.wrappingAdd(wordsBytes(words), right: textBytes))
+		let at = fieldAt(block, offset: wordsBytes(words))
+		__Raw.storeWord(block, offset: 0, value: at)
+		__Raw.storeWord(atAddress, offset: 0, value: storedText(at, bytes: __Raw.stringBytes(image), length: __Raw.stringLength(image)))
+		return block
+	end 'imageBlock'
+#endif
+
 #if os(Linux)
 	// The reaper's argument vector: its name, the marker, the decimal numbers of its end of the relay and of the program's pidfd, the
 	// child's program, then the child's own vector, which may be empty.
@@ -31,10 +75,6 @@
 	let reaperPathIndex = 4 as Count
 
 	let reaperVectorIndex = 5 as Count
-
-	// The marker's first byte is a control byte that no typed argument holds; the name after it is the reaper's own, or the
-	// launcher's (runtime/README.md). Wsl.maxonProgram writes the launcher's.
-	let reaperMarkByte = 0x01 as Byte
 
 	let reaperName = "maxon-reaper"
 
@@ -110,14 +150,6 @@
 		if isMarker(marker, name: reaperName) then serveRun()
 		if isMarker(marker, name: launcherName) then serveLaunch()
 	end 'reaperAtStart'
-
-	// isMarker is whether the zero-terminated argument at an address is the marker of a name.
-	function isMarker(argument Count, name String) returns bool
-		if __Raw.loadByte(argument, offset: 0) != reaperMarkByte then return false
-		let length = __Raw.stringLength(name)
-		if not bytesEqual(__Raw.wrappingAdd(argument, right: 1), other: __Raw.stringBytes(name), count: length) then return false
-		return __Raw.loadByte(argument, offset: __Raw.wrappingAdd(length, right: 1)) == terminatorByte
-	end 'isMarker'
 
 	// The bytes of a process's arguments that runReaperOf reads: room for a reaper's name and the marker, each with its terminator.
 	let reaperArgumentsBytes = 64 as Count
@@ -467,11 +499,16 @@
 		end 'wait'
 		panic("a wait for a child left the loop that only its answer leaves")
 	end 'reaped'
-#else
-	// reaperAtStart and serveRun have nothing to do: only Linux has a run's reaper and WSL's launcher.
-	function reaperAtStart()
-	end 'reaperAtStart'
+#endif
 
+#if os(macOS) or os(Windows)
+	// serveRun has nothing to do: only Linux has a run's reaper.
 	function serveRun()
 	end 'serveRun'
+#endif
+
+#if os(Windows)
+	// reaperAtStart has nothing to do: Windows starts no process of the program's image under the reserved marker.
+	function reaperAtStart()
+	end 'reaperAtStart'
 #endif
