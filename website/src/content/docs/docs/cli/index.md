@@ -92,6 +92,11 @@ a string operand (`str "..."`, an `import`'s name, the message of a `fails`) bet
 as `<out>.map`: a line per function and routine the link kept, in address order, with its RVA and size in hexadecimal
 and its symbol, which `tools/sampler/` reads. A profile of `maxon-bin/` is three commands:
 `.\maxon-bin\.maxon\maxon.exe build sample --output=bin\sample.exe`, `.\maxon-bin\.maxon\maxon.exe build maxon-bin --output=bin\prof.exe --emit-map`, then `.\bin\sample.exe bin\prof.exe check maxon-bin`.
+On Linux, where the sampler walks no frames, a profile is valgrind's callgrind of such an executable, whose map names the addresses
+that `callgrind_annotate` lists, and it runs with `MAXON_PREEMPT=off`: callgrind 3.22 fails an assertion
+(`vgCallgrind_post_signal`) at the return of a signal handler that ran on the first instruction after a switch to a higher
+stack, as the preemption's `SIGURG` can (a C program that switches to a higher stack and raises `SIGURG` there reproduces it),
+so preemption must be off under it.
 `--explain-inline` (on `build` and `run`, development only, after Go's `-gcflags=-m`) prints on standard error, once the
 modules are optimized, a line for each function of the runtime's, the program's modules and the library's that the build compiles, in module
 order, the runtime first, saying why leaf inlining makes it a leaf or leaves its calls standing, as it decided last (see "Leaf inlining" in
