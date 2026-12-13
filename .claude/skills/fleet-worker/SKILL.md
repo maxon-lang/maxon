@@ -134,8 +134,9 @@ skill and never this one.
 - **Before the `DONE`, clear what the task made, once its last landing is on `origin/main`:**
   - delete the local branches you made for it (`wip/<task>`, a landing branch), with `git branch -D`,
     since a squashed landing leaves them unmerged in git's eyes;
-  - delete a branch you pushed to origin (`git push origin --delete <branch>`), unless the orchestrator
-    lands it with `fleet.mjs done --branch`, which deletes it;
+  - delete a branch you pushed to origin (`git push origin --delete <branch>`). Where origin refuses the
+    delete (a cloud session's), the orchestrator's `done` deletes every branch whose commits are all on main;
+    name any other you leave in the `DONE`;
   - remove every worktree you or your agents made (`git worktree remove --force <path>`), then
     `git worktree prune`. A worktree holding a directory junction (a `node_modules` link) has the
     junction deleted first: `--force` deletes through it into the target;

@@ -160,7 +160,10 @@ on the other account. Your fleet id is `orchestrator`.
   (one commit fast-forwarding `origin/main`, no merge; the branch is deleted) or checks the sha is on main, closes
   every issue the commit's message fixes, sets an issue the task named and left open back to `Ready` unless another
   open task names it, records the landing gate's working time on the owner's machine, closes the task, releases
-  its waiters, and sends a cloud worker `RETIRE` and reaps it.
+  its waiters, sends a cloud worker `RETIRE` and reaps it, and prunes (below).
+- `… prune` — deletes every branch on origin whose commits past main all have their subject on main: a squashed or
+  rebased landing leaves its branch unmerged in git's eyes, and a cloud session's origin refuses its delete. A branch
+  with a commit not on main is kept and named; ask its owner. `done` and `land` run it; `land-lock` is never pruned.
 - `… hold --account <label> --until <ISO time> --reason <text>` (or `--release yes`) — the user's ruling that an
   account takes no work until a time: `budget` reads `held` and `send` refuses an `ASSIGN` there.
 - The `wake` checks on demand: `… inbox --as orchestrator` — unread messages, each with its id. `… status`

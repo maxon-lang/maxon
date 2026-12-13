@@ -1333,9 +1333,35 @@ function landTaskCommit(options) {
 }
 
 // A landing inside a task whose worker cannot push main: the task stays open and its worker carries on.
+// `land-lock` is taken by every `gate land`; deleting it under a holder breaks that landing's lock.
+const UNPRUNED_BRANCHES = new Set([MAIN_BRANCH, 'land-lock', 'HEAD']);
+
+// A squashed or rebased landing leaves its branch unmerged in git's eyes, and a cloud session's origin refuses its
+// delete: a branch is landed when every commit it holds past main has its subject on main.
+function pruneBranches() {
+  git(['fetch', '--quiet', '--prune', MAIN_REMOTE]);
+  const main = `${MAIN_REMOTE}/${MAIN_BRANCH}`;
+  const branches = git(['for-each-ref', `refs/remotes/${MAIN_REMOTE}`, '--format=%(refname:lstrip=3)'])
+    .split('\n').filter(branch => branch && !UNPRUNED_BRANCHES.has(branch));
+  const ahead = new Map(branches.map(branch => [branch, git(['log', '--format=%ct %s', `${main}..${MAIN_REMOTE}/${branch}`]).split('\n').filter(Boolean)]));
+  const oldest = Math.min(...[...ahead.values()].flat().map(line => Number(line.split(' ', 1)[0])));
+  const landed = Number.isFinite(oldest) ? new Set(git(['log', main, `--since=@${oldest - SECONDS_PER_DAY}`, '--format=%s']).split('\n')) : new Set();
+
+  const gone = [];
+  for (const [branch, commits] of ahead) {
+    const unlanded = commits.filter(line => !landed.has(line.slice(line.indexOf(' ') + 1)));
+    if (unlanded.length === 0) gone.push(branch);
+    else console.log(`${branch} kept: ${unlanded.length} of its ${commits.length} commits are not on ${MAIN_BRANCH}`);
+  }
+  if (gone.length === 0) return;
+  git(['push', '--quiet', MAIN_REMOTE, '--delete', ...gone]);
+  console.log(`deleted ${gone.length} landed branches: ${gone.join(', ')}`);
+}
+
 function commandLand(options) {
   const { number, owner, sha } = landTaskCommit(options);
   console.log(`task ${number} landed ${sha} and stays open${owner ? `: tell ${owner} it landed` : ''}`);
+  pruneBranches();
 }
 
 function commandDone(options) {
@@ -1358,6 +1384,8 @@ function commandDone(options) {
   } else if (owner) {
     console.log(`${owner} is free: fleet.mjs next, then fleet.mjs assign --to ${owner}`);
   }
+
+  pruneBranches();
 }
 
 const WAITS_ON_PATTERN = /^Waits on:\s*(.+)$/im;
@@ -1914,6 +1942,7 @@ function commandRetire(options) {
 const COMMANDS = {
   done: commandDone,
   land: commandLand,
+  prune: pruneBranches,
   waiting: commandWaiting,
   retire: commandRetire,
   init: commandInit,
