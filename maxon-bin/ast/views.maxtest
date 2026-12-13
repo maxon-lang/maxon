@@ -1,0 +1,79 @@
+let keptPath = "kept"
+
+let heldPath = "held"
+
+let otherPath = "other"
+
+// pathModule is a module at path with no source, which addModule numbers.
+function pathModule(path String) returns Module
+	return Module.new(0 as diag.ModuleID, path: path.clone(), text: "", files: FileSpanList.create(0))
+end 'pathModule'
+
+// compiledHome is the home of the compiled module at path as its bodies left it, whose declare made the type named name, made.
+function compiledHome(module diag.ModuleID, path String, name String, sets made TypeID) returns ModuleHome
+	let slot = moduleSlot(module)
+	var types = TypeSlot.make(slot)
+	types.phase = Phase.declare.ordinal
+	made = allocType(types, module: module, e: TypeEntry.make(TypeKind.record, name: name.clone()))
+	types.seal(segmentList(Phase.bodies.ordinal, kind: nominalTypes))
+	var funcs = FuncSlot.make(slot)
+	funcs.seal(Phase.bodies.ordinal)
+	var tables = ModuleTables.new()
+	tables.seal(Phase.bodies.ordinal)
+	return ModuleHome.make(module, types: types, funcs: funcs, tables: tables, record: Module.new(module, path: path.clone(), text: "", files: FileSpanList.create(0)), resolution: freeze(Resolution.new(module)), typing: freeze(Typing.new(module)))
+end 'compiledHome'
+
+// expectCount stops the test where got is not expected, naming what label counts.
+function expectCount(got Count, expected Count, label String)
+	if got != expected then panic("{label}: {got}, not {expected}")
+end 'expectCount'
+
+// viewedTypeName is the name of the entry of t as the view of p reads it, through a slot the reader does not hold.
+function viewedTypeName(p Project, t TypeID) returns String
+	return typeEntry(TypeSlot.none(), reads: p.types, t: t).name.clone()
+end 'viewedTypeName'
+
+// expectCompiled holds the view's record of the compiled module at path, whose tables it refuses where lent, and the segments
+// of it that the task waited on.
+function expectCompiled(view Project, module diag.ModuleID, path String, lent bool)
+	table.assertEqStr(view.moduleAt(modIndex(module)).path, expected: path, label: "the record of module {path}")
+	if view.moduleAt(modIndex(module)).tables.heldRefusal(module).isSome() != lent then panic("the view refuses the tables of module {path}: {not lent}")
+	expectCount(viewInputs(view).of(moduleSlot(module), present: everySegment), expected: Phase.bodies.ordinal, label: "the segments of module {path} the task waited on")
+end 'expectCompiled'
+
+test 'a view reads sharedSlot and a kept module in the base, the held module in its task, and another compiled one in its products'
+	var p = Project.new("", home: Home.none())
+	let kept = addModule(p, m: pathModule(keptPath))
+	let held = addModule(p, m: pathModule(heldPath))
+	let other = addModule(p, m: pathModule(otherPath))
+	let keptType = makeType(p, module: kept, e: TypeEntry.make(TypeKind.record, name: "Kept"))
+	var marks = Reached.create(0)
+	marks.push(false)
+	marks.push(true)
+	marks.push(true)
+	let compiled = CompiledSet.of(marks)
+	sealProject(p, compiled: compiled)
+	var heldType as TypeID
+	let heldHome = compiledHome(held, path: heldPath, name: "Held", made: heldType)
+	var otherType as TypeID
+	let otherHome = compiledHome(other, path: otherPath, name: "Other", made: otherType)
+	var models = ModelList.create(0)
+	models.push(freeze(publish(heldHome, segments: Phase.bodies.ordinal)))
+	models.push(freeze(publish(otherHome, segments: Phase.bodies.ordinal)))
+	let known = ProductTrie.of(freeze(ProductNode.leaf(models)), bits: productBits, slots: compiled.count())
+	let base = freeze(CompileBase.of(p, compiled: compiled, names: freeze(ProjectNames.unbuilt())))
+	let view = viewFrom(base, models: known, held: moduleSlot(held), reader: "the check of held", verifies: true, names: freeze(ProjectNames.unbuilt()))
+	let shared = p.types.slotAt(sharedSlot).listLength(nominalTypes)
+	if shared == 0 then panic("the project's sharedSlot holds no types")
+	expectCount(view.types.slotAt(sharedSlot).listLength(nominalTypes), expected: shared, label: "the types of sharedSlot the view reads")
+	table.assertEqStr(view.types.slotAt(sharedSlot).entryIn(nominalTypes, index: shared - 1).name, expected: p.types.slotAt(sharedSlot).entryIn(nominalTypes, index: shared - 1).name, label: "the last type of sharedSlot the view reads")
+	table.assertEqStr(viewedTypeName(view, t: keptType), expected: "Kept", label: "the kept module's type")
+	table.assertEqStr(view.moduleAt(modIndex(kept)).path, expected: keptPath, label: "the kept module's record")
+	expectCount(view.types.slotAt(moduleSlot(held)).slot, expected: noneSlot, label: "the held module's type slot")
+	expectCount(view.funcs.slotAt(moduleSlot(held)).slot, expected: noneSlot, label: "the held module's function slot")
+	table.assertEqStr(typeEntry(heldHome.types, reads: view.types, t: heldType).name, expected: "Held", label: "the held module's type, read in its task's slot")
+	expectCompiled(view, module: held, path: heldPath, lent: true)
+	table.assertEqStr(viewedTypeName(view, t: otherType), expected: "Other", label: "the other compiled module's type")
+	expectCompiled(view, module: other, path: otherPath, lent: false)
+	expectCount(viewInputs(view).of(moduleSlot(kept), present: 3), expected: 3, label: "the segments of a kept module, read whole")
+end 'a view reads sharedSlot and a kept module in the base, the held module in its task, and another compiled one in its products'

@@ -83,9 +83,13 @@ export type SpillResult
 	export var rounds as Count
 	// walkSteps counts the successors and uses the walks of splits have read, so that a test can hold them to linear.
 	export var walkSteps as Count
+	// callSteps counts the instructions and loops findCalls has read, so that a test can hold them to linear.
+	export var callSteps as Count
+	// analysisSteps counts the instructions the analyses of the rounds have read, so that a test can hold them to linear.
+	export var analysisSteps as Count
 
 	static function new() returns SpillResult
-		return SpillResult{refusals: PressureRefusalList.create(0), stores: 0, reloads: 0, remats: 0, brackets: 0, rounds: 0, walkSteps: 0}
+		return SpillResult{refusals: PressureRefusalList.create(0), stores: 0, reloads: 0, remats: 0, brackets: 0, rounds: 0, walkSteps: 0, callSteps: 0, analysisSteps: 0}
 	end 'new'
 end 'SpillResult'
 
@@ -112,11 +116,12 @@ export type Spiller
 	var madeOwner as project.CountList
 	var madeInsert as IndexList
 	var madeOut as BoolList
-	// The edits of a round.
+	// The edits of a round; insertedBefore is whether one of its insertions stands before each instruction.
 	var insertAt as project.CountList
 	var inserts as MInstrSlots
 	var cancelled as BoolList
 	var deleted as BoolList
+	var insertedBefore as BoolList
 	var dirty as BoolList
 	var changed as bool
 	// current is whether the graph and liveness are those of the function as it stands.
@@ -125,8 +130,9 @@ export type Spiller
 	var shaped as bool
 	// knownRegs is how many virtual registers fn had when the round began.
 	var knownRegs as Count
-	// What the survey of the round before left: for each block, whether an edit since has changed its instructions, and
-	// the values live into it; and whether they differ from the values live into it now.
+	// What the survey of the round before left: for each block, whether an edit since has changed its instructions, marked
+	// as the edit is made, since standsFor reads it before the edits are applied, and the values live into it; and whether
+	// they differ from the values live into it now.
 	var surveyed as bool
 	var stale as BoolList
 	var lastLive as ir.Csr
@@ -177,12 +183,23 @@ export type Spiller
 	var blockMost as project.CountList
 	var blockFits as BoolList
 	var loopEnd as project.CountList
+	// loopBlocks is the blocks each loop holds, which findLoopBlocks builds from memberLoop and memberBlock.
+	var loopBlocks as ir.Csr
+	var memberLoop as project.CountList
+	var memberBlock as project.CountList
+	var victims as MRegList
 	var bracketedNow as MRegList
 	var dyingCount as project.CountList
 	var writeCount as project.CountList
 	var deadList as MRegList
 	var pickedTier as Count
 	var insertRank as project.CountList
+	// What nextClobberingCall answers for each class, which findCalls finds at a round's first question (callsFound): from
+	// each instruction (callFrom) and past the end of each block (loopCallAfter). callSeen is findCalls' scratch, by loop.
+	var callFrom as project.CountList
+	var loopCallAfter as project.CountList
+	var callSeen as project.CountList
+	var callsFound as bool
 	// The scratch of apply: the insertions by place, the blocks it placed, and the list of instructions the round before,
 	// whose room the next one takes.
 	var applyKeys as project.CountList
@@ -205,7 +222,7 @@ export type Spiller
 
 	// under is a spiller for functions whose calls follow convs.
 	export static function under(consumes convs Conventions) returns Spiller
-		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), lastLive: ir.Csr.new(), liveChanged: BoolList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deleted: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, covered: table.IntMap.new(), walked: project.CountList.create(0), candidates: project.CountList.create(0), candidateScratch: project.CountList.create(0), stack: project.CountList.create(0), reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), outMark: project.CountList.create(0), blockMark: 0, fwdOut: BoolList.create(0), storedNow: BoolList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendPos: project.CountList.create(0), pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), bracketedNow: MRegList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), applyKeys: project.CountList.create(0), insertsByPlace: ir.Csr.new(), placed: BoolList.create(0), spareInstrs: MInstrList.create(0), movedFrom: IndexList.create(0), touched: BoolList.create(0), edited: false, clock: EmitClock.off()}
+		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), lastLive: ir.Csr.new(), liveChanged: BoolList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deleted: BoolList.create(0), insertedBefore: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, covered: table.IntMap.new(), walked: project.CountList.create(0), candidates: project.CountList.create(0), candidateScratch: project.CountList.create(0), stack: project.CountList.create(0), reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), outMark: project.CountList.create(0), blockMark: 0, fwdOut: BoolList.create(0), storedNow: BoolList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendPos: project.CountList.create(0), pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), loopBlocks: ir.Csr.new(), memberLoop: project.CountList.create(0), memberBlock: project.CountList.create(0), victims: MRegList.create(0), bracketedNow: MRegList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), callFrom: project.CountList.create(0), loopCallAfter: project.CountList.create(0), callSeen: project.CountList.create(0), callsFound: false, applyKeys: project.CountList.create(0), insertsByPlace: ir.Csr.new(), placed: BoolList.create(0), spareInstrs: MInstrList.create(0), movedFrom: IndexList.create(0), touched: BoolList.create(0), edited: false, clock: EmitClock.off()}
 	end 'under'
 
 	// adopt takes up fn, which a spiller has spilled already, so that colouring can follow without spilling it again.
@@ -243,8 +260,8 @@ export type Spiller
 		while not current 'rounds'
 			self.analyzeRound(fn)
 			if scan.deadCode.count() > 0 'dead'
-				for k in scan.deadCode 'code'
-					try deleted.set(k, value: true) otherwise panic("backend: a dead bracket past the function's instructions")
+				for i in 0 upto scan.deadCode.count() 'code'
+					self.deleteAt(try scan.deadCode.get(i) otherwise panic("deadCode: index out of range"))
 				end 'code'
 				for v in scan.deadValues 'values'
 					touchValue(touched, v: v)
@@ -256,6 +273,8 @@ export type Spiller
 
 	function analyzeRound(mutates self, fn MirFunction)
 		current = true
+		callsFound = false
+		result.analysisSteps = addCounts(result.analysisSteps, b: fn.instrs.count())
 		clock.lap(EmitPhase.spilling)
 		if shaped 'shaped'
 			graph.locate(fn)
@@ -298,6 +317,7 @@ export type Spiller
 		inserts.clear()
 		cancelled.clear()
 		ir.resetFlags(deleted, n: fn.instrs.count())
+		ir.resetFlags(insertedBefore, n: fn.instrs.count())
 		ir.resetFlags(dirty, n: fn.blocks.count())
 		changed = false
 		ir.resetFlags(fwdOut, n: regs)
@@ -445,9 +465,16 @@ export type Spiller
 		inserts.push(x)
 		cancelled.push(false)
 		changed = true
+		try insertedBefore.set(at, value: true) otherwise panic("backend: an insertion past the function's instructions")
+		try stale.set(graph.blockAtAt(at), value: true) otherwise panic("stale: index out of range")
 	end 'insertRanked'
 
-	// slotFor is the slot of a value, given out the first time one is needed.
+	// deleteAt deletes the instruction at k when the round's edits are applied.
+	function deleteAt(mutates self, k Count)
+		try deleted.set(k, value: true) otherwise panic("backend: a deletion past the function's instructions")
+		try stale.set(graph.blockAtAt(k), value: true) otherwise panic("stale: index out of range")
+	end 'deleteAt'
+
 	// slotFor is the slot of a value, given out at its first spill: a word for a general register, and for an xmm register,
 	// which may hold a 128-bit vector, two words 16-aligned in the frame, named by the slot of their lowest address.
 	function slotFor(mutates self, fn MirFunction, rootReg MReg) returns SpillSlot
@@ -465,17 +492,19 @@ export type Spiller
 		if (try stored.get(v) otherwise panic("stored: index out of range")) then return
 		try stored.set(v, value: true) otherwise panic("stored: index out of range")
 		let slot = self.slotFor(fn, rootReg: rootReg)
-		let b = countOfIndex(lv.defBlockAt(v))
-		var at = fn.blockAt(b).first
-		if lv.defAtAt(v) != noDef 'instr'
-			at = table.successor(countOfIndex(lv.defAtAt(v)))
-			if at >= fn.blockAt(b).endAt 'last'
-				panic("backend: virtual register {rootReg} is defined by the last instruction of its block")
-			end 'last'
-		end 'instr'
-		self.insert(at, x: newSpill(rootReg, slot: slot))
+		self.insert(self.storePlace(fn, rootReg: rootReg), x: newSpill(rootReg, slot: slot))
 		result.stores = table.successor(result.stores)
 	end 'storeAtDef'
+
+	// storePlace is the instruction that the store of a value after its definition stands before.
+	function storePlace(fn MirFunction, rootReg MReg) returns Count
+		let v = vregIndex(rootReg)
+		let b = countOfIndex(lv.defBlockAt(v))
+		if lv.defAtAt(v) == noDef then return fn.blockAt(b).first
+		let at = table.successor(countOfIndex(lv.defAtAt(v)))
+		if at >= fn.blockAt(b).endAt then panic("backend: virtual register {rootReg} is defined by the last instruction of its block")
+		return at
+	end 'storePlace'
 
 	function entryAt(e Count) returns Count
 		return lv.recordAtAt(lv.usesOf.entryAt(e))
@@ -506,10 +535,9 @@ export type Spiller
 		let b = graph.blockAtAt(k)
 		for c in table.successor(k) upto fn.blockAt(b).endAt 'close'
 			if fn.instrAt(c).kind == MKind.restore and fn.instrAt(c).a == r 'restore'
-				try deleted.set(k, value: true) otherwise panic("deleted: index out of range")
-				try deleted.set(c, value: true) otherwise panic("deleted: index out of range")
+				self.deleteAt(k)
+				self.deleteAt(c)
 				touchValue(touched, v: vregIndex(r))
-				try stale.set(b, value: true) otherwise panic("stale: index out of range")
 				return true
 			end 'restore'
 		end 'close'
@@ -527,10 +555,9 @@ export type Spiller
 		let v = vregIndex(rootReg)
 		if fn.instrAt(k).kind != MKind.spill or (try slotOf.get(v) otherwise panic("slotOf: index out of range")) == noDef then return true
 		if spillSlotOf(fn.instrAt(k)) != self.slotFor(fn, rootReg: rootReg) then return true
-		try deleted.set(k, value: true) otherwise panic("deleted: index out of range")
+		self.deleteAt(k)
 		try stored.set(v, value: false) otherwise panic("stored: index out of range")
 		touchValue(touched, v: v)
-		try stale.set(graph.blockAtAt(k), value: true) otherwise panic("stale: index out of range")
 		return false
 	end 'takesUse'
 
@@ -750,9 +777,9 @@ export type Spiller
 			try cancelled.set(countOfIndex(try madeInsert.get(v) otherwise panic("madeInsert: index out of range")), value: true) otherwise panic("cancelled: index out of range")
 			return
 		end 'piece'
-		if self.isConstant(r) and lv.defAtAt(v) != noDef and not (try stored.get(v) otherwise panic("stored: index out of range")) then try deleted.set(countOfIndex(lv.defAtAt(v)), value: true) otherwise panic("deleted: index out of range")
+		if self.isConstant(r) and lv.defAtAt(v) != noDef and not (try stored.get(v) otherwise panic("stored: index out of range")) then self.deleteAt(countOfIndex(lv.defAtAt(v)))
 		if lv.defAtAt(v) != noDef and fn.instrAt(countOfIndex(lv.defAtAt(v))).kind == MKind.reload 'reload'
-			try deleted.set(countOfIndex(lv.defAtAt(v)), value: true) otherwise panic("deleted: index out of range")
+			self.deleteAt(countOfIndex(lv.defAtAt(v)))
 		end 'reload'
 	end 'dropIfUnused'
 
@@ -799,9 +826,7 @@ export type Spiller
 				walk.next(fn, k: k, written: fn.instrs.count())
 				self.placeWalked(fn, walk: walk)
 			end 'blocks'
-			let b = walk.block(fn)
 			for e in insertsByPlace.rowStart(insertKey(k)) upto insertsByPlace.rowStart(insertKey(table.successor(k))) 'inserts'
-				try stale.set(b, value: true) otherwise panic("stale: index out of range")
 				let i = insertsByPlace.entryAt(e)
 				if not (try cancelled.get(i) otherwise panic("cancelled: index out of range")) 'live'
 					fn.instrs.push(try inserts.takeSlot(i) otherwise panic("backend: an insertion applied twice"))
@@ -812,7 +837,6 @@ export type Spiller
 				fn.instrs.push(x)
 				movedFrom.push(indexOfCount(k))
 			end 'kept' else 'dropped'
-				try stale.set(b, value: true) otherwise panic("stale: index out of range")
 				self.touchOperands(k)
 			end 'dropped'
 			k = table.successor(k)
@@ -854,9 +878,101 @@ export type Spiller
 		end 'writes'
 	end 'touchOperands'
 
+	// findLoopBlocks finds the blocks each loop holds.
+	function findLoopBlocks(mutates self)
+		memberLoop.clear()
+		memberBlock.clear()
+		for b in 0 upto graph.blockCount() 'blocks'
+			var l = graph.loops.loopOfAt(b)
+			while l != ir.noLoop 'up'
+				let loop = countOfIndex(l)
+				memberLoop.push(loop)
+				memberBlock.push(b)
+				l = graph.loops.parentAt(loop)
+			end 'up'
+		end 'blocks'
+		loopBlocks.build(memberLoop, targets: memberBlock, nodes: graph.loops.loopCount())
+	end 'findLoopBlocks'
+
+	// standsFor is whether the round's analysis is still the function's for loop and its victims, though the round has
+	// made edits that are not applied: no edit is in a block of the loop, none touched a value live into one or into a
+	// block after one, and none stands before an instruction that a victim's store would stand before. Such a store, made
+	// after the edits are applied, would stand ahead of the edit's insertions there; made now, it would follow them.
+	function standsFor(fn MirFunction, loop Count) returns bool
+		for e in loopBlocks.rowStart(loop) upto loopBlocks.rowEnd(loop) 'blocks'
+			let b = loopBlocks.entryAt(e)
+			if (try stale.get(b) otherwise panic("stale: index out of range")) or self.liveTouched(b) then return false
+			for f in graph.graph.succ.rowStart(b) upto graph.graph.succ.rowEnd(b) 'succs'
+				if self.liveTouched(graph.graph.succ.entryAt(f)) then return false
+			end 'succs'
+		end 'blocks'
+		for i in 0 upto victims.count() 'victims'
+			let rootReg = try root.get(vregIndex(victims.get(i))) otherwise panic("root: index out of range")
+			if self.isConstant(rootReg) then continue 'victims'
+			if (try insertedBefore.get(self.storePlace(fn, rootReg: rootReg)) otherwise panic("insertedBefore: index out of range")) then return false
+		end 'victims'
+		return true
+	end 'standsFor'
+
+	// liveTouched is whether an edit of the round touched a value live into block b.
+	function liveTouched(b Count) returns bool
+		for e in lv.liveIn.rowStart(b) upto lv.liveIn.rowEnd(b) 'live'
+			let v = lv.liveIn.entryAt(e)
+			if v < touched.count() and touched.get(v) then return true
+		end 'live'
+		return false
+	end 'liveTouched'
+
+	// findCalls finds what nextClobberingCall answers for the function as it stands, in one walk up its layout: what a
+	// block's loop holds past it is what the walk has passed when it reaches the block, before its own calls count.
+	function findCalls(mutates self, fn MirFunction)
+		callsFound = true
+		fillCounts(callFrom, n: pointSlots(fn.instrs.count()), value: noDistance)
+		fillCounts(loopCallAfter, n: pointSlots(fn.blocks.count()), value: noDistance)
+		fillCounts(callSeen, n: pointSlots(graph.loops.loopCount()), value: noDistance)
+		var o = fn.order.count()
+		while o > 0 'blocks'
+			o = o - 1
+			let b = fn.orderAt(o) as Count
+			let innermost = graph.loops.loopOfAt(b)
+			for c in 0 upto classCount 'classes'
+				var next = noDistance as Count
+				if innermost != ir.noLoop then next = self.callSeenAt(addCounts(pointSlots(countOfIndex(innermost)), b: c))
+				try loopCallAfter.set(addCounts(pointSlots(b), b: c), value: next) otherwise panic("Spiller.loopCallAfter: an index past the end")
+				var own = noDistance as Count
+				var k = fn.blockAt(b).endAt
+				while k > fn.blockAt(b).first 'instrs'
+					k = k - 1
+					result.callSteps = table.successor(result.callSteps)
+					if clobbersClass(fn, convs: convs, k: k, class: classAt(c)) 'call'
+						own = k
+						next = k
+					end 'call'
+					try callFrom.set(addCounts(pointSlots(k), b: c), value: next) otherwise panic("Spiller.callFrom: an index past the end")
+				end 'instrs'
+				if own == noDistance or graph.coldAt(b) then continue 'classes'
+				var l = innermost
+				while l != ir.noLoop 'up'
+					let loop = countOfIndex(l)
+					result.callSteps = table.successor(result.callSteps)
+					try callSeen.set(addCounts(pointSlots(loop), b: c), value: own) otherwise panic("Spiller.callSeen: an index past the end")
+					l = graph.loops.parentAt(loop)
+				end 'up'
+			end 'classes'
+		end 'blocks'
+	end 'findCalls'
+
 	function blockFitAt(at Count) returns borrowed bool
 		return try blockFits.get(at) otherwise panic("Spiller.blockFits: an index past the end")
 	end 'blockFitAt'
+
+	function callFromAt(at Count) returns borrowed Count
+		return try callFrom.get(at) otherwise panic("Spiller.callFrom: an index past the end")
+	end 'callFromAt'
+
+	function callSeenAt(at Count) returns borrowed Count
+		return try callSeen.get(at) otherwise panic("Spiller.callSeen: an index past the end")
+	end 'callSeenAt'
 
 	function deadListAt(at Count) returns borrowed MReg
 		return try deadList.get(at) otherwise panic("Spiller.deadList: an index past the end")
@@ -885,6 +1001,10 @@ export type Spiller
 	function loopEndAt(at Count) returns borrowed Count
 		return try loopEnd.get(at) otherwise panic("Spiller.loopEnd: an index past the end")
 	end 'loopEndAt'
+
+	function loopCallAfterAt(at Count) returns borrowed Count
+		return try loopCallAfter.get(at) otherwise panic("Spiller.loopCallAfter: an index past the end")
+	end 'loopCallAfterAt'
 
 	function loopMaxAt(at Count) returns borrowed Count
 		return try loopMax.get(at) otherwise panic("Spiller.loopMax: an index past the end")
@@ -1078,27 +1198,31 @@ end 'roundLimit'
 // gives whether any loop at that depth was over, without which no loop inside one is.
 //
 // Each loop is measured on the function as the splits of the loops before it left it: a split for a sibling loop may
-// relieve this one, or leave the value live into it still, as a reload in its preheader for a use in it.
+// relieve this one, or leave the value live into it still, as a reload in its preheader for a use in it. Those splits are
+// applied and the function analyzed again only for a loop whose measure or victims they could change (standsFor), so a
+// function of many loops one after another is not analyzed once a loop.
 function loopTier(mutates fn MirFunction, mutates s Spiller, level Count) returns bool
 	var over = false
 	s.analyze(fn)
 	measureLoops(fn, s: s)
+	s.findLoopBlocks()
 	for loop in 0 upto s.graph.loops.loopCount() 'loops'
 		let head = s.graph.loops.headerAt(loop)
 		if s.graph.loops.depthAt(head) != level then continue 'loops'
-		for c in 0 upto classCount 'classes'
-			let pool = fullPool(fn.arch, class: classAt(c))
-			let most = s.loopMaxAt(addCounts(pointSlots(loop), b: c))
-			if most <= pool then continue 'classes'
-			over = true
-			takeIdle(fn, s: s, loop: loop, c: c, need: most - pool)
-		end 'classes'
-		if s.changed 'measure'
+		var loopOver = idleVictims(fn, s: s, loop: loop)
+		if s.changed and not s.standsFor(fn, loop: loop) 'measure'
 			s.apply(fn)
 			s.analyze(fn)
 			measureLoops(fn, s: s)
+			loopOver = idleVictims(fn, s: s, loop: loop)
 		end 'measure'
+		if loopOver then over = true
+		for i in 0 upto s.victims.count() 'take'
+			let r = try s.victims.get(i) otherwise panic("victims: index out of range")
+			s.split(fn, r: r, cutBlock: head, cutPos: 0, region: indexOfCount(loop), scanning: noBlock)
+		end 'take'
 	end 'loops'
+	if s.changed then s.apply(fn)
 	return over
 end 'loopTier'
 
@@ -1128,9 +1252,25 @@ function measureLoops(fn MirFunction, mutates s Spiller)
 	end 'blocks'
 end 'measureLoops'
 
-// takeIdle splits need values of class c that loop holds idle around it, farthest next use after the loop first.
-function takeIdle(mutates fn MirFunction, mutates s Spiller, loop Count, c Count, need Count)
-	if need == 0 then return
+// idleVictims finds the values to take out of loop (victims): of each class over its pool at a point of the loop's hot
+// path, as many as it is over. It gives whether a class is over. Nothing it reads is what a split changes, so the victims
+// of every class are found before any is split.
+function idleVictims(fn MirFunction, mutates s Spiller, loop Count) returns bool
+	s.victims.clear()
+	var over = false
+	for c in 0 upto classCount 'classes'
+		let pool = fullPool(fn.arch, class: classAt(c))
+		let most = s.loopMaxAt(addCounts(pointSlots(loop), b: c))
+		if most <= pool then continue 'classes'
+		over = true
+		pickIdle(fn, s: s, loop: loop, c: c, need: most - pool)
+	end 'classes'
+	return over
+end 'idleVictims'
+
+// pickIdle adds to the victims need values of class c that loop holds idle around it, farthest next use after the loop
+// first.
+function pickIdle(fn MirFunction, mutates s Spiller, loop Count, c Count, need Count)
 	let head = s.graph.loops.headerAt(loop)
 	var candidates = MRegList.create(0)
 	var distance = project.CountList.create(0)
@@ -1153,10 +1293,10 @@ function takeIdle(mutates fn MirFunction, mutates s Spiller, loop Count, c Count
 	end 'live'
 	var taken = 0 as Count
 	while taken < need and taken < candidates.count() 'take'
-		s.split(fn, r: candidates.get(taken), cutBlock: head, cutPos: 0, region: indexOfCount(loop), scanning: noBlock)
+		s.victims.push(candidates.get(taken))
 		taken = taken + 1
 	end 'take'
-end 'takeIdle'
+end 'pickIdle'
 
 // hotIn is whether a value is defined or read on the hot path of a loop.
 function hotIn(s Spiller, v Count, loop Count) returns bool
@@ -1379,7 +1519,7 @@ function makeRoom(mutates fn MirFunction, mutates s Spiller, b Count, k Count, i
 	var crossing = 0 as Count
 	var keptByCall = 0 as Count
 	if relief == Relief.calls and not call 'beforeCall'
-		callAfter = nextClobberingCall(fn, s: s, b: b, from: k if before else table.successor(k), class: classAt(c))
+		callAfter = nextClobberingCall(fn, s: s, b: b, from: k if before else table.successor(k), c: c)
 		if callAfter == noDistance then return
 		crossing = crossingCall(fn, s: s, c: c, callAt: callAfter)
 		keptByCall = maskCount(keptBy(fn.instrAt(callAfter), convs: s.convs) and allocatable(fn.arch, class: classAt(c)))
@@ -1463,29 +1603,24 @@ function nextUseOf(s Spiller, j Count) returns Count
 end 'nextUseOf'
 
 // nextClobberingCall is the first call at or after the instruction from of block b, there or further down the hot blocks
-// of b's loop in the layout, that leaves a register of class holding nothing; or noDistance where there is none.
-function nextClobberingCall(fn MirFunction, s Spiller, b Count, from Count, class RegClass) returns Count
-	let found = clobberingCallIn(fn, s: s, b: b, from: from, class: class)
-	if found != noDistance or s.graph.loops.loopOfAt(b) == ir.noLoop then return found
-	let loop = countOfIndex(s.graph.loops.loopOfAt(b))
-	for o in table.successor(s.graph.graph.rpoAt(b)) upto fn.order.count() 'blocks'
-		let x = fn.order.get(o) as Count
-		if s.graph.loops.holds(loop, node: x) and not s.graph.coldAt(x) 'hot'
-			let call = clobberingCallIn(fn, s: s, b: x, from: fn.blockAt(x).first, class: class)
-			if call != noDistance then return call
-		end 'hot'
-	end 'blocks'
-	return noDistance
+// of b's loop in the layout, that leaves a register of class c holding nothing; or noDistance where there is none.
+function nextClobberingCall(fn MirFunction, mutates s Spiller, b Count, from Count, c Count) returns Count
+	if not s.callsFound then s.findCalls(fn)
+	if from < fn.blockAt(b).endAt then return s.callFromAt(addCounts(pointSlots(from), b: c))
+	return s.loopCallAfterAt(addCounts(pointSlots(b), b: c))
 end 'nextClobberingCall'
 
-function clobberingCallIn(fn MirFunction, s Spiller, b Count, from Count, class RegClass) returns Count
-	for k in from upto fn.blockAt(b).endAt 'instrs'
-		if isCallInstr(fn.instrAt(k)) and (allocatable(fn.arch, class: class) and not keptBy(fn.instrAt(k), convs: s.convs)) != 0 'call'
-			return k
-		end 'call'
-	end 'instrs'
-	return noDistance
-end 'clobberingCallIn'
+function clobbersClass(fn MirFunction, convs Conventions, k Count, class RegClass) returns bool
+	return isCallInstr(fn.instrAt(k)) and (allocatable(fn.arch, class: class) and not keptBy(fn.instrAt(k), convs: convs)) != 0
+end 'clobbersClass'
+
+// fillCounts makes a hold n counts of value.
+function fillCounts(mutates a project.CountList, n Count, value Count)
+	a.clear()
+	for _ in 0 upto n 'fill'
+		a.push(value)
+	end 'fill'
+end 'fillCounts'
 
 // isLengthened is whether the value that r is a piece of is one the optimizer made live where the program as written did
 // not hold it.

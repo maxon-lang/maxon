@@ -1,9 +1,9 @@
 // A structural type is one whose identity is its structure, which any module may make: an integer or float range, an
 // integer or float constant, an instance, the origin of a function type and the record of a tuple with its type
-// parameters. Each is interned under its word: structuralBit, its kind in the bits from shapeKindShift, and a 57-bit hash of
-// its structure, which is its handle. A part of the structure that is a type is hashed by its handle: a structural part
-// by its own word, a nominal one by its module's slot and its place there, so that the hash depends on nothing but the
-// structure.
+// parameters. Each is interned under its word: structuralBit, its kind in the bits from handleKindShift, and a 57-bit hash
+// of its structure, which is its handle. A part of the structure that is a type is hashed by its handle: a structural part
+// by its own word, a nominal one by its module's slot, its place there and its kind, so that the hash depends on nothing
+// but the structure.
 //
 // The hash runs two lanes of 32 and 25 bits, packed in one Count: each step mixes 32 bits of input into both with an
 // xor-shift and multiply finalizer whose operands keep every product inside a Count.
@@ -15,11 +15,6 @@ let shapeLaneShift = 32 as Count
 let shapeHighLaneMask = 33554431 as Count
 
 let shapeHashMask = 144115188075855871 as Count
-
-let shapeKindShift = 57 as Count
-
-// shapeKindMask keeps the bits of the kind of a handle shifted down by shapeKindShift.
-let shapeKindMask = 31 as Count
 
 let structuralBit = 4611686018427387904 as Count
 
@@ -92,8 +87,7 @@ end 'shapeStart'
 
 // shapeWordOf is the word of a structure of kind whose hash is h.
 function shapeWordOf(kind TypeKind, h Count) returns Count
-	let kindBits = try (kind.ordinal as Count) shl shapeKindShift otherwise panic("a type kind past the bits of a handle")
-	return structuralBit or kindBits or (h and shapeHashMask)
+	return structuralBit or handleKindBits(kind) or (h and shapeHashMask)
 end 'shapeWordOf'
 
 // shapeID is the handle of the structure of word.
@@ -141,7 +135,8 @@ function intRangeUnder(tt TypeSlot, reads TypeTable, word Count, aliasName Strin
 	var place as Count
 	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
 	let id = shapeID(word)
-	if shapeAt(tt, reads: reads, place: place).kind == TypeKind.intRange and shapeAt(tt, reads: reads, place: place).name == aliasName and shapeAt(tt, reads: reads, place: place).minVal.eq(minVal) and shapeAt(tt, reads: reads, place: place).maxVal.eq(maxVal) and shapeAt(tt, reads: reads, place: place).inferred == inferred 'same'
+	let e = entryAt(tt, reads: reads, place: place)
+	if e.kind == TypeKind.intRange and e.name == aliasName and e.minVal.eq(minVal) and e.maxVal.eq(maxVal) and e.inferred == inferred 'same'
 		return ShapeHit.same(id, place: place)
 	end 'same'
 	return shapeClash(tt, reads: reads, word: word, existing: id, other: "{aliasName} int({minVal.toString()} to {maxVal.toString()})")
@@ -156,7 +151,8 @@ function floatRangeUnder(tt TypeSlot, reads TypeTable, word Count, aliasName Str
 	var place as Count
 	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
 	let id = shapeID(word)
-	if shapeAt(tt, reads: reads, place: place).kind == TypeKind.floatRange and shapeAt(tt, reads: reads, place: place).name == aliasName and shapeAt(tt, reads: reads, place: place).minVal.eq(I128.fromCount(lo)) and shapeAt(tt, reads: reads, place: place).maxVal.eq(I128.fromCount(hi)) 'same'
+	let e = entryAt(tt, reads: reads, place: place)
+	if e.kind == TypeKind.floatRange and e.name == aliasName and e.minVal.eq(I128.fromCount(lo)) and e.maxVal.eq(I128.fromCount(hi)) 'same'
 		return ShapeHit.same(id, place: place)
 	end 'same'
 	return shapeClash(tt, reads: reads, word: word, existing: id, other: "{aliasName} float with the bits {lo} to {hi}")
@@ -170,9 +166,8 @@ function constIntUnder(tt TypeSlot, reads TypeTable, word Count, val I128) retur
 	var place as Count
 	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
 	let id = shapeID(word)
-	if shapeAt(tt, reads: reads, place: place).kind == TypeKind.constInt and shapeAt(tt, reads: reads, place: place).minVal.eq(val) 'same'
-		return ShapeHit.same(id, place: place)
-	end 'same'
+	let e = entryAt(tt, reads: reads, place: place)
+	if e.kind == TypeKind.constInt and e.minVal.eq(val) then return ShapeHit.same(id, place: place)
 	return shapeClash(tt, reads: reads, word: word, existing: id, other: "const({val.toString()})")
 end 'constIntUnder'
 
@@ -184,9 +179,8 @@ function constFloatUnder(tt TypeSlot, reads TypeTable, word Count, bits Count) r
 	var place as Count
 	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
 	let id = shapeID(word)
-	if shapeAt(tt, reads: reads, place: place).kind == TypeKind.constFloat and shapeAt(tt, reads: reads, place: place).minVal.eq(I128.fromCount(bits)) 'same'
-		return ShapeHit.same(id, place: place)
-	end 'same'
+	let e = entryAt(tt, reads: reads, place: place)
+	if e.kind == TypeKind.constFloat and e.minVal.eq(I128.fromCount(bits)) then return ShapeHit.same(id, place: place)
 	return shapeClash(tt, reads: reads, word: word, existing: id, other: "the float constant of the bits {bits}")
 end 'constFloatUnder'
 
@@ -202,7 +196,8 @@ function nestedUnder(tt TypeSlot, reads TypeTable, word Count, kind TypeKind, na
 	var place as Count
 	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
 	let id = shapeID(word)
-	if shapeAt(tt, reads: reads, place: place).kind == kind and shapeAt(tt, reads: reads, place: place).name == name then return ShapeHit.same(id, place: place)
+	let e = entryAt(tt, reads: reads, place: place)
+	if e.kind == kind and e.name == name then return ShapeHit.same(id, place: place)
 	return shapeClash(tt, reads: reads, word: word, existing: id, other: name)
 end 'nestedUnder'
 
@@ -236,9 +231,8 @@ export function instanceUnder(tt TypeSlot, reads TypeTable, word Count, origin T
 	var place as Count
 	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
 	let id = shapeID(word)
-	if shapeAt(tt, reads: reads, place: place).origin == origin and shapeAt(tt, reads: reads, place: place).typeArgs.equals(args) 'same'
-		return ShapeHit.same(id, place: place)
-	end 'same'
+	let e = entryAt(tt, reads: reads, place: place)
+	if e.origin == origin and e.typeArgs.equals(args) then return ShapeHit.same(id, place: place)
 	var names = StringList.create(0)
 	for j in 0 upto args.count() 'names'
 		names.push(typeName(tt, reads: reads, t: args.get(j)))
@@ -259,7 +253,8 @@ function funcOriginUnder(tt TypeSlot, reads TypeTable, word Count, shape FuncSha
 	var place as Count
 	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
 	let id = shapeID(word)
-	if shapeAt(tt, reads: reads, place: place).kind == TypeKind.funcTy and shapeAt(tt, reads: reads, place: place).origin == noType and shapeAt(tt, reads: reads, place: place).paramConvs.equals(shape.convs) and shapeAt(tt, reads: reads, place: place).mutatesCaptures == shape.mutatesCaptures and shapeAt(tt, reads: reads, place: place).brandKey == shape.brand.key 'same'
+	let e = entryAt(tt, reads: reads, place: place)
+	if e.kind == TypeKind.funcTy and e.origin == noType and e.paramConvs.equals(shape.convs) and e.mutatesCaptures == shape.mutatesCaptures and e.brandKey == shape.brand.key 'same'
 		return ShapeHit.same(id, place: place)
 	end 'same'
 	return shapeClash(tt, reads: reads, word: word, existing: id, other: "the origin of the function types with {shape.convs.count()} parameters of the brand '{shape.brand.key}'")
@@ -273,9 +268,8 @@ function tupleOriginUnder(tt TypeSlot, reads TypeTable, word Count, arity Count)
 	var place as Count
 	if not findShape(tt, reads: reads, word: word, place: place) then return ShapeHit.absent
 	let id = shapeID(word)
-	if shapeAt(tt, reads: reads, place: place).isTuple and shapeAt(tt, reads: reads, place: place).origin == noType and shapeAt(tt, reads: reads, place: place).typeParams.count() == arity 'same'
-		return ShapeHit.same(id, place: place)
-	end 'same'
+	let e = entryAt(tt, reads: reads, place: place)
+	if e.isTuple and e.origin == noType and e.typeParams.count() == arity then return ShapeHit.same(id, place: place)
 	return shapeClash(tt, reads: reads, word: word, existing: id, other: "Tuple{arity}")
 end 'tupleOriginUnder'
 

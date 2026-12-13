@@ -821,33 +821,71 @@ let scaleStraight = 20
 // branches, a cold block that calls, and the join.
 let scaleBlocks = 5
 
+let scaleCold = 3
+
+let scaleJoin = 4
+
+// A segment of a test function starts with a counted loop's header, its body and the block after it, in that order.
+let segmentHeader = 0
+
+let segmentBody = 1
+
+let segmentAfter = 2
+
+// segmentBlock is the block at offset in the seg-th segment of a function whose segments are blocks long, after its entry.
+function segmentBlock(seg Count, blocks Count, offset Count) returns MBlockID
+	return try (1 + seg * blocks + offset) as MBlockID otherwise panic("a block past a branch")
+end 'segmentBlock'
+
+// enterSegmentLoop ends the straight code before the seg-th segment's loop, whose header carries accs accumulators, each
+// carry plus its index, and whose test leaves for the block after the loop or starts its body.
+function enterSegmentLoop(mutates fn MirFunction, carry MReg, seg Count, blocks Count, accs Count) returns CountedEntry
+	var args = MRegList.create(0)
+	args.push(mirConst(fn, value: 0))
+	for j in 0 upto accs 'start'
+		args.push(mirAddImm(fn, left: carry, imm: try j as Imm32 otherwise panic("an accumulator past 32 bits")))
+	end 'start'
+	let head = CountedEntry.enter(fn, target: segmentBlock(seg, blocks: blocks, offset: segmentHeader), args: args)
+	let after = segmentBlock(seg, blocks: blocks, offset: segmentAfter)
+	mirSplitOnImm(fn, value: head.counter, imm: spillIterations, cond: MCond.greaterEqual, target: after, other: segmentBlock(seg, blocks: blocks, offset: segmentBody))
+	return head
+end 'enterSegmentLoop'
+
+// SegmentStep is what the body of a segment's loop adds to each accumulator: the half of the next one, or what a call that
+// doubles the counter gives.
+enum SegmentStep
+	halved
+	called
+end 'SegmentStep'
+
+// mirSegmentLoop is the seg-th segment's counted loop over accs accumulators, whose body adds step to each, and starts the
+// block after it. It gives the header's registers.
+function mirSegmentLoop(mutates fn MirFunction, carry MReg, seg Count, blocks Count, accs Count, step SegmentStep) returns CountedEntry
+	let head = enterSegmentLoop(fn, carry: carry, seg: seg, blocks: blocks, accs: accs)
+	var doubled = noMReg
+	if step == SegmentStep.called then doubled = mirCallDouble(fn, value: head.counter)
+	var back = MRegList from [mirAddImm(fn, left: head.counter, imm: 1)]
+	for j in 0 upto accs 'update'
+		let added = match step 'step'
+			halved gives mirSar(fn, src: try head.accs.get(nextAcc(j, accs: accs)) otherwise panic("acc: index out of range"))
+			called gives doubled
+		end 'step'
+		back.push(mirAdd(fn, left: try head.accs.get(j) otherwise panic("acc: index out of range"), right: added))
+	end 'update'
+	mirJump(fn, target: segmentBlock(seg, blocks: blocks, offset: segmentHeader), args: back)
+	_ = fn.startBlock()
+	return head
+end 'mirSegmentLoop'
+
 // mirScale is a synthetic function of many segments, each a loop that fits, straight-line code over its pool, and a
 // cold call, which the scale test spills to see that the work stays near linear.
 function mirScale(segments Count, straight Count) returns MirFunction
 	var fn = newTestMir("scale", arch: ast.TargetArch.x64)
 	var carry = mirValue(fn, n: 1)
 	for seg in 0 upto segments 'segments'
-		let base = try 1 + seg * scaleBlocks otherwise panic("a block past memory")
-		let header = try base as MBlockID otherwise panic("a block past a branch")
-		let body = try (base + 1) as MBlockID otherwise panic("a block past a branch")
-		let after = try (base + 2) as MBlockID otherwise panic("a block past a branch")
-		let cold = try (base + 3) as MBlockID otherwise panic("a block past a branch")
-		let join = try (base + 4) as MBlockID otherwise panic("a block past a branch")
-		var args = MRegList.create(0)
-		args.push(mirConst(fn, value: 0))
-		for j in 0 upto scaleAccs 'start'
-			args.push(mirAddImm(fn, left: carry, imm: j as Imm32))
-		end 'start'
-		let head = CountedEntry.enter(fn, target: header, args: args)
-		mirSplitOnImm(fn, value: head.counter, imm: spillIterations, cond: MCond.greaterEqual, target: after, other: body)
-		var back = MRegList.create(0)
-		back.push(mirAddImm(fn, left: head.counter, imm: 1))
-		for j in 0 upto scaleAccs 'update'
-			let half = mirSar(fn, src: try head.accs.get(nextAcc(j, accs: scaleAccs)) otherwise panic("acc: index out of range"))
-			back.push(mirAdd(fn, left: try head.accs.get(j) otherwise panic("acc: index out of range"), right: half))
-		end 'update'
-		mirJump(fn, target: header, args: back)
-		_ = fn.startBlock()
+		let cold = segmentBlock(seg, blocks: scaleBlocks, offset: scaleCold)
+		let join = segmentBlock(seg, blocks: scaleBlocks, offset: scaleJoin)
+		let head = mirSegmentLoop(fn, carry: carry, seg: seg, blocks: scaleBlocks, accs: scaleAccs, step: SegmentStep.halved)
 		var sum = try head.accs.get(0) otherwise panic("acc: index out of range")
 		for j in 1 upto scaleAccs 'sum'
 			sum = mirAdd(fn, left: sum, right: try head.accs.get(j) otherwise panic("acc: index out of range"))
@@ -935,6 +973,68 @@ test 'the splits of one value walk its live range once a round'
 	if small > siteSegments * siteSteps then panic("the splits of a value at {siteSegments} sites took {small} steps: more than {siteSteps} a site")
 	if large > siteSegments * 2 * siteSteps then panic("the splits of a value at {siteSegments * 2} sites took {large} steps against {small} at {siteSegments}: more than {siteSteps} a site")
 end 'the splits of one value walk its live range once a round'
+
+// callSegments is how many loops the test of the search for calls has, and callAccs how many accumulators each carries
+// across its call: with its counter, more than the convention keeps.
+let callSegments = 100
+
+let callAccs = 8
+
+// countedBlocks is how many blocks a segment of one counted loop adds: the loop's header and body and the block after it.
+let countedBlocks = 3
+
+// mirLoops is n counted loops one after another, each of accs accumulators that its body adds step to, and holding idle
+// idleValues values defined just before it and read just after it.
+function mirLoops(symbol String, n Count, accs Count, step SegmentStep, idleValues Count) returns MirFunction
+	var fn = newTestMir(symbol, arch: ast.TargetArch.x64)
+	var carry = mirValue(fn, n: 1)
+	for seg in 0 upto n 'segments'
+		let idle = mirIdleValues(fn, count: idleValues)
+		let head = mirSegmentLoop(fn, carry: carry, seg: seg, blocks: countedBlocks, accs: accs, step: step)
+		let sum = mirSum(fn, first: head.counter, values: head.accs)
+		carry = mirSum(fn, first: sum, values: idle)
+	end 'segments'
+	mirReturnMasked(fn, value: carry)
+	fn.endBlock()
+	return fn
+end 'mirLoops'
+
+// callSearchSteps spills n loops each a body that calls and then adds the call's result to every accumulator, so the relief
+// of calls asks for the next call at every point after it.
+function callSearchSteps(n Count) returns Count
+	var fn = mirLoops("calls", n: n, accs: callAccs, step: SegmentStep.called, idleValues: 0)
+	return spillOf("calls", fn: fn).callSteps
+end 'callSearchSteps'
+
+test 'the search for the calls past a point reads the function once a round'
+	let small = callSearchSteps(callSegments)
+	let large = callSearchSteps(callSegments * 2)
+	if small == 0 then panic("loops that hold more across a call than it keeps searched for no call")
+	if large > small * 2 then panic("the search for calls in {callSegments * 2} loops took {large} steps against {small} in {callSegments}: more than twice")
+end 'the search for the calls past a point reads the function once a round'
+
+// idleSegments is how many loops the test of the loops' measure has, and idleLoopAccs and idleLoopValues how many
+// accumulators each carries and how many values it holds idle: with its counter, more than x64's 14.
+let idleSegments = 100
+
+let idleLoopAccs = 8
+
+let idleLoopValues = 8
+
+// idleLoopSteps spills n loops each holding idle the values defined just before it and read just after it, so each loop takes
+// out values of its own, which no other loop's measure counts.
+function idleLoopSteps(n Count) returns Count
+	var fn = mirLoops("idle", n: n, accs: idleLoopAccs, step: SegmentStep.halved, idleValues: idleLoopValues)
+	let result = spillOf("idle", fn: fn)
+	if result.reloads < n then panic("{n} loops over their pool by the values they hold idle took {result.reloads} of them out")
+	return result.analysisSteps
+end 'idleLoopSteps'
+
+test 'the loops of a function are measured again only where the splits before could change them'
+	let small = idleLoopSteps(idleSegments)
+	let large = idleLoopSteps(idleSegments * 2)
+	if large > small * 2 then panic("the analyses of {idleSegments * 2} loops read {large} instructions against {small} for {idleSegments}: more than twice")
+end 'the loops of a function are measured again only where the splits before could change them'
 
 // A panic's message in a cold block, built of interpolated calls while the strings of the earlier ones are live, panicked
 // the x64 register allocator (59d43678: a dead bracket left a value in a register no pressure counted, "has no home";

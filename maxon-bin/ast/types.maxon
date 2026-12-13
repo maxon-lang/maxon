@@ -1219,6 +1219,14 @@ let handleListShift = 48 as Count
 
 let handleListMask = 255 as Count
 
+// Every type's handle, nominal or structural, holds the kind of its type in the bits from handleKindShift, above the list of
+// a nominal handle and the hash of a structural one, so that reading a type's kind reads no entry. A nominal type's kind is
+// the one its entry is made with, which nothing changes after.
+let handleKindShift = 57 as Count
+
+// handleKindMask keeps the bits of the kind of a handle shifted down by handleKindShift.
+let handleKindMask = 31 as Count
+
 // nominalTypes and shapeTypes are the lists of a segment of a TypeSlot that hold its nominal and its structural types.
 let nominalTypes = 0 as Count
 
@@ -1303,6 +1311,15 @@ function handleIndex(h Count) returns Count
 	return h and handleIndexMask
 end 'handleIndex'
 
+// handleKindBits is the bits of the handle of a type of kind that hold the kind.
+function handleKindBits(kind TypeKind) returns Count
+	return try (kind.ordinal as Count) shl handleKindShift otherwise panic("a type kind past the bits of a handle")
+end 'handleKindBits'
+
+function handleKind(reads TypeTable, h Count) returns TypeKind
+	return reads.kindAt((h shr handleKindShift) and handleKindMask)
+end 'handleKind'
+
 // heldShapePlace is where the entry of the structural type of handle word is among the shapes of the slot tt, which holds it.
 function heldShapePlace(tt TypeSlot, word Count) returns Count
 	let at = tt.shapeIndex.probe(word)
@@ -1322,11 +1339,9 @@ function heldTypeEntry(tt TypeSlot, t TypeID) returns borrowed TypeEntry
 	return tt.entryIn(handleList(h), index: handleIndex(h))
 end 'heldTypeEntry'
 
-// typeKind is the kind of the type t, which a structural type's handle holds, so that reading it reads no entry.
+// typeKind is the kind of the type t, which its handle holds.
 export function typeKind(tt TypeSlot, reads TypeTable, t TypeID) returns TypeKind
-	let h = t as Count
-	if (h and structuralBit) != 0 then return reads.kindAt((h shr shapeKindShift) and shapeKindMask)
-	return typeEntry(tt, reads: reads, t: t).kind
+	return handleKind(reads, h: t as Count)
 end 'typeKind'
 
 // isLiteralCollection is whether t is an array, the type that `Type from [a, b]` builds from the literal itself; any other
@@ -1340,7 +1355,7 @@ end 'isLiteralCollection'
 // table, reads. Every read of an entry goes through it and funcEntry, so only they know where the entry of a handle is.
 export function typeEntry(tt TypeSlot, reads TypeTable, t TypeID) returns borrowed TypeEntry
 	let h = t as Count
-	if (h and structuralBit) != 0 then return shapeAt(tt, reads: reads, place: shapePlace(tt, reads: reads, word: h))
+	if (h and structuralBit) != 0 then return entryAt(tt, reads: reads, place: shapePlace(tt, reads: reads, word: h))
 	return entryAt(tt, reads: reads, place: h)
 end 'typeEntry'
 
@@ -1349,15 +1364,15 @@ function entryAt(tt TypeSlot, reads TypeTable, place Count) returns borrowed Typ
 	let s = handleSlot(place)
 	if s == tt.slot then return tt.entryIn(handleList(place), index: handleIndex(place))
 	if verifiesReads(reads.views) 'verify'
-		requireVisible(reads.views, slot: s, list: handleList(place), index: handleIndex(place), count: reads.slotAt(s).listLength(handleList(place)))
+		return verifiedType(reads.slotAt(s), views: reads.views, slot: s, list: handleList(place), index: handleIndex(place))
 	end 'verify'
 	return reads.slotAt(s).entryIn(handleList(place), index: handleIndex(place))
 end 'entryAt'
 
-// shapeAt is the entry of the shape at place.
-function shapeAt(tt TypeSlot, reads TypeTable, place Count) returns borrowed TypeEntry
-	return entryAt(tt, reads: reads, place: place)
-end 'shapeAt'
+function verifiedType(read TypeSlot, views TaskViews, slot Count, list Count, index Count) returns borrowed TypeEntry
+	requireVisible(views, slot: slot, list: list, index: index, count: read.listLength(list))
+	return read.entryIn(list, index: index)
+end 'verifiedType'
 
 // leadingReads are the slots a module's stages look a shape up in before those it reads: its own and sharedSlot.
 let leadingReads = 2 as Count
@@ -1455,7 +1470,7 @@ end 'allocShell'
 function allocTypeIn(mutates tt TypeSlot, module diag.ModuleID, consumes e TypeEntry, segment Count) returns TypeID
 	requireHeld(tt.slot, slot: moduleSlot(module))
 	let open = openList(tt, segment: segment, kind: nominalTypes)
-	let id = try openHandle(tt, open: open) as TypeID otherwise panic("a type handle past its bits")
+	let id = try (openHandle(tt, open: open) or handleKindBits(e.kind)) as TypeID otherwise panic("a type handle past its bits")
 	pushEntry(tt, open: open, e: e, id: id)
 	return id
 end 'allocTypeIn'
@@ -1485,7 +1500,7 @@ function adoptShape(mutates tt TypeSlot, reads TypeTable, place Count, word Coun
 	let segment = tt.phase
 	let open = openList(tt, segment: segment, kind: shapeTypes)
 	let own = openHandle(tt, open: open)
-	let e = shapeAt(tt, reads: reads, place: place).clone()
+	let e = entryAt(tt, reads: reads, place: place).clone()
 	tt.listAt(open).push(e)
 	tt.shapeIndex.repoint(word, place: own)
 end 'adoptShape'
@@ -2230,7 +2245,7 @@ end 'isBrandable'
 export function mayCarryBrand(reads TypeTable, t TypeID) returns bool
 	let h = t as Count
 	if (h and structuralBit) == 0 then return false
-	let kind = reads.kindAt((h shr shapeKindShift) and shapeKindMask)
+	let kind = handleKind(reads, h: h)
 	return kind != TypeKind.intRange and kind != TypeKind.constInt and kind != TypeKind.floatRange and kind != TypeKind.constFloat and kind != TypeKind.funcTy
 end 'mayCarryBrand'
 
@@ -2891,10 +2906,15 @@ export function funcEntry(ft FuncSlot, funcReads FuncTable, f FuncID) returns bo
 	let s = handleSlot(h)
 	if s == ft.slot then return ft.entryIn(handleList(h), index: handleIndex(h))
 	if verifiesReads(funcReads.views) 'verify'
-		requireVisible(funcReads.views, slot: s, list: handleList(h), index: handleIndex(h), count: funcReads.slotAt(s).listLength(handleList(h)))
+		return verifiedFunc(funcReads.slotAt(s), views: funcReads.views, slot: s, list: handleList(h), index: handleIndex(h))
 	end 'verify'
 	return funcReads.slotAt(s).entryIn(handleList(h), index: handleIndex(h))
 end 'funcEntry'
+
+function verifiedFunc(read FuncSlot, views TaskViews, slot Count, list Count, index Count) returns borrowed FuncEntry
+	requireVisible(views, slot: slot, list: list, index: index, count: read.listLength(list))
+	return read.entryIn(list, index: index)
+end 'verifiedFunc'
 
 // funcOrigin is the generic function that the function f is an instance of, or f itself where it is none.
 export function funcOrigin(ft FuncSlot, funcReads FuncTable, f FuncID) returns FuncID
