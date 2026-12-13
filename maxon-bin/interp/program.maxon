@@ -128,6 +128,7 @@ export type Outcome
 	export var stdout as String
 	export var stderr as String
 	export var exitCode as ir.Word
+	// timedOut is whether the run used up its step limit.
 	export var timedOut as bool
 	// unmodelled is whether the run ended at a use of what the native runtime does and the interpreter does not model, which
 	// stderr names.
@@ -249,8 +250,8 @@ end 'violationText'
 
 // run is runChecked's outcome, which an oracle of backpressure or the race oracle (races) that failed makes an internal error: a fault of the model or
 // of the design, which the seed reproduces.
-export function run(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, deadlineMs Count, workingDirectory String, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
-	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, deadlineMs: deadlineMs, workingDirectory: workingDirectory, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, hash: hash)
+export function run(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, workingDirectory String, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
+	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, workingDirectory: workingDirectory, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, hash: hash)
 	if out.oracleFailures.count() > 0 'failed'
 		var input = ""
 		if stdin != "" then input = " with the standard input {Strconv.quote(stdin)}"
@@ -259,18 +260,17 @@ export function run(p ast.Project, modules backend.FunctionLists, entry ast.Func
 	return out
 end 'run'
 
-// runChecked executes the program from main under the schedule of a seed. A run that goes on for more than stepLimit instructions,
-// or for more than deadlineMs milliseconds of real time (noDeadlineMs for none), is stopped. main is the first thread; a behaviour it
-// schedules is another, which runs once it has its service,
+// runChecked executes the program from main under the schedule of a seed. A run that goes on for more than stepLimit instructions
+// is stopped. main is the first thread; a behaviour it schedules is another, which runs once it has its service,
 // interleaved with the others where the seed says. The program ends when main has returned, with main's exit code, unless a
 // trap or a violation ends it sooner; what main started and left to run is then a violation (liveAtMainEnd). The program's standard input is stdin, which then ends. races
 // runs the race oracle, which costs a run that forks about a tenth of its time, so only the test lanes and fuzz ask for it.
 // hash is where its hash comes from: drawn, or pinned as a program built with --hash-env is by MAXON_HASH_SEED and MAXON_HASH_TIER.
-function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, deadlineMs Count, workingDirectory String, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
+function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, workingDirectory String, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
 	var prog = Program.new()
 	var paths = CountLists.create(0)
 	prepareProgram(prog, paths: paths, p: p, modules: modules, entry: entry)
-	var vm = Vm.new(prog, limit: stepLimit, deadlineMs: deadlineMs, workingDirectory: workingDirectory, seed: seed, stdin: stdin.toByteArray())
+	var vm = Vm.new(prog, limit: stepLimit, workingDirectory: workingDirectory, seed: seed, stdin: stdin.toByteArray())
 	vm.race.enabled = races
 	vm.hash.pinning = hash.clone()
 	// A pinned run makes the hash state before main where the program hashes at all, as a

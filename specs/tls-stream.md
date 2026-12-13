@@ -3463,7 +3463,7 @@ tls12: client[download 3145728 bytes intact=true] server[upload 4194304 bytes in
 ```
 
 <!-- test: tls-stream.identities-accept-der-and-pem -->
-<!-- native: it parses RSA and EC keys and certificates from DER and PEM and signs with them, bignum arithmetic that the interpreter runs past the run deadline of 10 seconds on a CI runner where the executable takes well under one -->
+<!-- native: it parses RSA and EC keys and certificates from DER and PEM and signs with them, bignum arithmetic that the interpreter runs for longer than the gate may spend on one test, where the executable takes well under a second -->
 `TlsIdentity.fromDer` and `fromPem` take the certificate chain, leaf first, and a private key as PKCS #8, SEC1 (`EC PRIVATE KEY`) or PKCS #1 (`RSA PRIVATE KEY`). They refuse text that is not PEM, a PEM with no key, a key that is not the first certificate's, a damaged key, an empty chain and a chain with a certificate that is not X.509.
 ```maxon
 function digit(symbol Byte) returns Byte
@@ -3615,7 +3615,7 @@ DER: accepted
 ```
 
 <!-- test: tls-stream.identities-refuse-damaged-and-foreign-keys -->
-<!-- native: it parses and checks RSA and EC keys, bignum arithmetic that the interpreter runs past the run deadline of 10 seconds on a CI runner where the executable takes well under one -->
+<!-- native: it parses and checks RSA and EC keys, bignum arithmetic that the interpreter runs for longer than the gate may spend on one test, where the executable takes well under a second -->
 `TlsIdentity.fromDer` parses the whole private key before any handshake and compares its public key with the leaf certificate's. It refuses, all as `invalidPrivateKey`, an RSA key whose private-key structure is incomplete or whose modulus is outside 2048 to 4096 bits, an EC scalar that is zero or not below the curve order, an element left after the key in a PKCS #8, SEC1 or Ed25519 encoding, a SEC1 curve that differs from the PKCS #8 algorithm parameters, and a key whose public half is not the leaf's key.
 ```maxon
 function digit(symbol Byte) returns Byte

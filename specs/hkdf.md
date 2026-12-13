@@ -302,7 +302,7 @@ derive-018 []
 ```
 
 <!-- test: hkdf.derive-the-maximum-length -->
-<!-- native: its interpreted run takes 37.0 s, beyond the 10 s run deadline -->
+<!-- native: its interpreted run takes 37.0 s, over the 2 s the gate may spend on one test -->
 `255 * HashLen` bytes for each algorithm, pinned by length and SHA-256 digest.
 ```maxon
 function digit(symbol Byte) returns Byte

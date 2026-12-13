@@ -156,7 +156,7 @@ type Expectation
 	// stdin is what the program reads as its standard input.
 	var stdin as String
 	var memoryLimitMB as Count
-	// deadlineMs is how long the program's executable, and its run under the interpreter, may run (deadlineMsPrefix).
+	// deadlineMs is how long the program's executable may run (deadlineMsPrefix).
 	var deadlineMs as Count
 	var nativeOnly as bool
 	// runsAlone is whether the program's executable runs with no other test's running (runsAloneDirective).
@@ -1232,16 +1232,14 @@ end 'workerCountText'
 // the memory model. A program that schedules behaviours runs under several schedules, and each must give the same output.
 function runInterpreted(compiled CompiledProgram, expect Expectation, pins HashPins) returns TestResult
 	for schedule in 0 upto expect.schedules 'schedules'
-		let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, deadlineMs: testRunDeadlineMs, workingDirectory: inheritedDirectory, seed: interp.seedOf(schedule), wantFrees: expect.frees.count() > 0, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
+		let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, workingDirectory: inheritedDirectory, seed: interp.seedOf(schedule), wantFrees: expect.frees.count() > 0, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
 		var atSeed = ""
 		if out.behaviours > 0 then atSeed = " under the schedule of seed {schedule}"
 		let code = interp.exitStatus(out.exitCode)
 		if out.violations.count() > 0 'violated'
 			return TestResult.failed("the interpreter found a violation of the memory model{atSeed}:\n{out.violations.joined(separator: newlineText)}")
 		end 'violated'
-		if out.timedOut 'timedOut'
-			return TestResult.failed("timed out (interpreted): the interpreter ran past the run deadline of {testRunDeadlineMs} ms or its step limit{atSeed}")
-		end 'timedOut'
+		if out.timedOut then return interpretedTimeout(atSeed)
 		if out.unmodelled 'unmodelled'
 			return TestResult.failed("the interpreter does not model what the program uses{atSeed}: {trimSpace(out.stderr)}")
 		end 'unmodelled'
@@ -1263,18 +1261,21 @@ end 'runInterpreted'
 // proved in range that is not, or a read of an array's element with no test for an empty slot that finds one, fails the test. The output and the exit code are the executable's to give, which the run of it has checked
 // already; a run that ends in a trap of the program or at what the interpreter does not model found no wrong proof, and the
 // rules of the memory model are the corpus's to hold the programs to, which the spec tests, written for maxon, are not. A run
-// that outlasts the run deadline (testRunDeadlineMs, of the clock on the wall, as the executable's is) or the step limit fails
-// as timed out: the test is too slow for the interpreter, and its row of skips.tsv says `native`.
+// that runs past its step limit fails as timed out: the test is too slow for the interpreter, and its row of skips.tsv says `native`.
 function interpretedViolations(compiled CompiledProgram, directory String, pins HashPins) returns TestResult
-	let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, deadlineMs: testRunDeadlineMs, workingDirectory: directory, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", hash: pins.forInterpreter())
+	let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, workingDirectory: directory, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", hash: pins.forInterpreter())
 	if out.uncheckedAccess 'wrong'
 		return TestResult.failed("the interpreter found an access left unchecked whose check fails:\n{out.violations.joined(separator: newlineText)}")
 	end 'wrong'
-	if out.timedOut 'timedOut'
-		return TestResult.failed("timed out (interpreted): the interpreter ran past the run deadline of {testRunDeadlineMs} ms or its step limit")
-	end 'timedOut'
+	if out.timedOut then return interpretedTimeout("")
 	return TestResult.of(TestOutcome.testPassed)
 end 'interpretedViolations'
+
+// interpretedTimeout is the failure of a run under the interpreter that used its steps, a count that the program alone decides, where
+// the executable's "timed out" is its run deadline.
+function interpretedTimeout(atSeed String) returns TestResult
+	return TestResult.failed("timed out (interpreted): the interpreter ran past its step limit of {interp.defaultStepLimit} instructions{atSeed}")
+end 'interpretedTimeout'
 
 // sameLines is whether two lists hold the same lines in the same order.
 function sameLines(actual ast.StringList, expected ast.StringList) returns bool
@@ -1291,7 +1292,7 @@ function exitCodeText(code ExitCode) returns String
 	return "{code}"
 end 'exitCodeText'
 
-// How long the executable of a test may run before it is ended, in milliseconds, and the interpreter's run of any program. A spec
+// How long the executable of a test may run before it is ended, in milliseconds. A spec
 // test that starts a slow tool has the longer slowToolDeadlineMs on Windows (specRunDeadlineMs).
 let testRunDeadlineMs = 10000 as Count
 
