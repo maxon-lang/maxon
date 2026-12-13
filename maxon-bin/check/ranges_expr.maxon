@@ -4,13 +4,14 @@ union Unchecked
 	// index is a get or a set of a fixed array that states its count, at an index not proven inside it.
 	index(method String, count Count)
 	// access is a get or a set of the collection receiver at the index argument, or another call whose precondition on
-	// the collection's count the analysis did not prove: width is how many elements it covers from the index on, and count how
-	// the collection's count is written, count() or byteLength().
-	access(receiver ast.NodeID, index ast.NodeID, requirement ast.Precondition, width Count, count String)
+	// the collection's count the analysis did not prove: width is how many elements it covers from the index on, count how
+	// the collection's count is written, count() or byteLength(), and guardable whether the analysis follows that count, so
+	// that a guard on it can prove the call.
+	access(receiver ast.NodeID, index ast.NodeID, requirement ast.Precondition, width Count, count String, guardable bool)
 	// run is a call that needs the run of the collection receiver from the argument start up to the argument endIndex
 	// inside the collection's count, which the analysis did not prove: ordered is whether it proved start at most endIndex,
 	// and within whether it proved endIndex at most the count.
-	run(receiver ast.NodeID, start ast.NodeID, endIndex ast.NodeID, ordered bool, within bool, count String)
+	run(receiver ast.NodeID, start ast.NodeID, endIndex ast.NodeID, ordered bool, within bool, count String, guardable bool)
 	operation(op String, fails Byte, node ast.NodeID, ty ast.TypeID)
 	cast(ty ast.TypeID)
 	// recovered is a cast of a value of the interface iface to the type ty, which fails when it holds another.
@@ -756,13 +757,14 @@ function rangeAccess(mutates r Ranges, p ast.Project, ms ast.ModuleState, e ast.
 		return checkedIntrinsic
 	end 'stated'
 	let err = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: checked).errTy
+	let guardable = rangePlaceOf(r, p: p, ms: ms, e: receiver).isSome()
 	if requirement == ast.Precondition.requiresRange 'run'
 		let ordered = not proof.lowest.isNeg() and not proof.between.isNeg()
-		let why = Unchecked.run(receiver, start: orderedAt(info.ordered, i: 0), endIndex: endAt, ordered: ordered, within: not proof.least.isNeg(), count: countText(p, ms: ms, t: t))
+		let why = Unchecked.run(receiver, start: orderedAt(info.ordered, i: 0), endIndex: endAt, ordered: ordered, within: not proof.least.isNeg(), count: countText(p, ms: ms, t: t), guardable: guardable)
 		rangeFallible(r, p: p, ms: ms, site: e, err: err, why: why)
 		return checkedIntrinsic
 	end 'run'
-	rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.access(receiver, index: orderedAt(info.ordered, i: 0), requirement: requirement, width: width, count: countText(p, ms: ms, t: t)))
+	rangeFallible(r, p: p, ms: ms, site: e, err: err, why: Unchecked.access(receiver, index: orderedAt(info.ordered, i: 0), requirement: requirement, width: width, count: countText(p, ms: ms, t: t), guardable: guardable))
 	return checkedIntrinsic
 end 'rangeAccess'
 
@@ -1474,8 +1476,8 @@ function uncheckedStart(t ast.Tree, why Unchecked, site ast.NodeID) returns diag
 		returned(_, value) gives t.startOf(value)
 		call(_) gives callFailureStart(t, call: site)
 		index(_, _) gives t.startOf(site)
-		access(_, _, _, _, _) gives t.startOf(site)
-		run(_, _, _, _, _, _) gives t.startOf(site)
+		access(_, _, _, _, _, _) gives t.startOf(site)
+		run(_, _, _, _, _, _, _) gives t.startOf(site)
 		operation(_, _, _, _) gives t.startOf(site)
 		cast(_) gives t.startOf(site)
 		recovered(_, _) gives t.startOf(site)
@@ -1512,8 +1514,8 @@ function uncheckedFix(typing ast.Typing, p ast.Project, ms ast.ModuleState, t as
 		cast(_) gives tryFix(t, e: site, arithmetic: true, passes: passes, throwing: throwing)
 		call(_) gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
 		index(_, _) gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
-		access(_, _, _, _, _) gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
-		run(_, _, _, _, _, _) gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
+		access(_, _, _, _, _, _) gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
+		run(_, _, _, _, _, _, _) gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
 		recovered(_, _) gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
 		thrown gives tryFix(t, e: site, arithmetic: false, passes: passes, throwing: throwing)
 	end 'why'
@@ -1528,8 +1530,8 @@ function coveringFix(r Ranges, p ast.Project, ms ast.ModuleState, why Unchecked,
 		thrown gives false
 		call(_) gives true
 		index(_, _) gives true
-		access(_, _, _, _, _) gives true
-		run(_, _, _, _, _, _) gives true
+		access(_, _, _, _, _, _) gives true
+		run(_, _, _, _, _, _, _) gives true
 		operation(_, _, _, _) gives true
 		cast(_) gives true
 		recovered(_, _) gives true
@@ -1563,8 +1565,8 @@ function ownTryFix(typing ast.Typing, p ast.Project, ms ast.ModuleState, why Unc
 		call(_) gives diag.Fix.none()
 		thrown gives diag.Fix.none()
 		index(_, _) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
-		access(_, _, _, _, _) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
-		run(_, _, _, _, _, _) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
+		access(_, _, _, _, _, _) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
+		run(_, _, _, _, _, _, _) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
 		operation(_, _, _, _) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
 		cast(_) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
 		recovered(_, _) gives uncheckedFix(typing, p: p, ms: ms, t: ms.tree(), why: why, site: site, passes: false)
@@ -1577,8 +1579,8 @@ function uncheckedText(r Ranges, p ast.Project, ms ast.ModuleState, why Unchecke
 	return match why 'why'
 		call(name) gives diag.throwingCallRequiresTry(name)
 		index(method, count) gives "{diag.throwingCallRequiresTry(method)} — its index is not proven inside the fixed array's {count} elements; wrap it as `try … otherwise …`, or give the index a ranged type within `int(0 to {ast.I128.fromCount(count).sub(ast.I128.one()).toString()})`"
-		access(receiver, index, requirement, width, count) gives accessText(ms.tree(), call: site, receiver: receiver, index: index, requirement: requirement, width: width, measure: count)
-		run(receiver, start, endIndex, ordered, within, count) gives runText(ms.tree(), call: site, receiver: receiver, start: start, endIndex: endIndex, ordered: ordered, within: within, measure: count)
+		access(receiver, index, requirement, width, count, guardable) gives accessText(ms.tree(), call: site, receiver: receiver, index: index, requirement: requirement, width: width, measure: count, guardable: guardable)
+		run(receiver, start, endIndex, ordered, within, count, guardable) gives runText(ms.tree(), call: site, receiver: receiver, start: start, endIndex: endIndex, ordered: ordered, within: within, measure: count, guardable: guardable)
 		operation(op, fails, node, ty) gives "{failureText(p, ms: ms, op: op, fails: fails, ty: ty)}{operandFix(guardAdvice(ms.tree(), fails: fails, e: node))}"
 		cast(ty) gives castText(p, ms: ms, ty: ty)
 		recovered(iface, ty) gives "the value of '{nameOfType(p, ms: ms, t: iface)}' may hold a value of another type than '{nameOfType(p, ms: ms, t: ty)}', and then the cast fails with CastError.otherType; handle the failure with 'try'"
@@ -1589,9 +1591,10 @@ end 'uncheckedText'
 
 // accessText is the error for an access at call whose precondition on the count of the collection receiver is not proven
 // where no try covers it: what it needs, and the two ways to give it.
-function accessText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, index ast.NodeID, requirement ast.Precondition, width Count, measure String) returns String
+function accessText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, index ast.NodeID, requirement ast.Precondition, width Count, measure String, guardable bool) returns String
 	let written = exprText(t, e: call)
-	let count = "{receiverText(t, call: call, receiver: receiver)}.{measure}"
+	let held = receiverText(t, call: call, receiver: receiver)
+	let count = "{held}.{measure}"
 	let needs = match requirement 'requirement'
 		requiresNone gives panic("ranges: an access with no precondition")
 		requiresIndexBelow gives "{exprText(t, e: index)} < {count}"
@@ -1599,24 +1602,30 @@ function accessText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, index ast.
 		requiresRoom gives "{exprText(t, e: index)} + {width} <= {count}"
 		requiresRange gives panic("ranges: a run's error is runText's")
 	end 'requirement'
-	return needsText(written, needs: needs)
+	return needsText(written, needs: needs, held: held, guardable: guardable)
 end 'accessText'
 
-// needsText is the error for the access written whose precondition needs is not known where no try covers it.
-function needsText(written String, needs String) returns String
+// needsText is the error for the access written whose precondition needs, on the count of the collection held, is not known
+// where no try covers it. A guard is offered only where guardable says the analysis follows that count: a guard on a count
+// it does not follow proves nothing, and offering one would send the author round a rewrite that never compiles.
+function needsText(written String, needs String, held String, guardable bool) returns String
+	if not guardable 'unfollowed'
+		return "'{written}' needs {needs}, which no guard can prove: the range analysis follows the count of a local and of its fields, not of '{held}'; check it with 'try {written} otherwise …', or bind '{held}' to a local and guard that"
+	end 'unfollowed'
 	return "'{written}' needs {needs}, which is not known here: guard it with 'if {needs}', or check it with 'try {written} otherwise …'"
 end 'needsText'
 
 // runText is the error for a call at call that needs the run from start up to endIndex inside the collection receiver's
 // count where no try covers it: the facts of the two that are not proven.
-function runText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, start ast.NodeID, endIndex ast.NodeID, ordered bool, within bool, measure String) returns String
-	let count = "{receiverText(t, call: call, receiver: receiver)}.{measure}"
+function runText(t ast.Tree, call ast.NodeID, receiver ast.NodeID, start ast.NodeID, endIndex ast.NodeID, ordered bool, within bool, measure String, guardable bool) returns String
+	let held = receiverText(t, call: call, receiver: receiver)
+	let count = "{held}.{measure}"
 	let order = "{exprText(t, e: start)} <= {exprText(t, e: endIndex)}"
 	let inside = "{exprText(t, e: endIndex)} <= {count}"
 	var needs = "{order} and {inside}"
 	if ordered then needs = inside
 	if within and not ordered then needs = order
-	return needsText(exprText(t, e: call), needs: needs)
+	return needsText(exprText(t, e: call), needs: needs, held: held, guardable: guardable)
 end 'runText'
 
 // receiverText is the text of the receiver of a method call: what stands before the dot of the callee, which is where the

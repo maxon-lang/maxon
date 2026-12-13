@@ -401,7 +401,8 @@ end 'forms'
   values (`maxon-bin/check/rules.maxtest`). An access that is not proven where no
   `try` covers it is `E3057`, which says what it needs (`'xs.get(i)' needs i < xs.count()`) and names the guard and the
   `try` that would give it (`'xs.pop()' needs xs.count() > 0`); a slice names the facts of its run that are not known
-  (`a <= b`, `b <= xs.count()`). A `try` that covers nothing that can fail, as one that covers only proven accesses, is `E3944` (see
+  (`a <= b`, `b <= xs.count()`). Of a collection whose count the analysis does not follow (a module's constant, a call's
+  result), it names no guard, which could prove nothing, but the `try` and a local to bind the collection to and guard. A `try` that covers nothing that can fail, as one that covers only proven accesses, is `E3944` (see
   "Checked arithmetic").
   A `for x in xs` (and a `parallel` one) over an array, a fixed array or a view reads each element by its proven form, as
   `for i in 0 upto xs.count()` with `xs.get(i)` does: its index is below the count it tests at each trip, of a collection
