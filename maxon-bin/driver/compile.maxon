@@ -113,7 +113,7 @@ service BuildWork
 		var walk = discoveryWalk(cached.buildRecord)
 		let ready = runtimeFor(p, path: path, output: output, options: cached, walk: walk, errs: errs)
 		if errs.count() > 0 then return BuildStep.refused(errs)
-		let first = p.modules.count()
+		let first = p.moduleCount()
 		var memory as project.SourceFiles
 		match consumes discoverChecked(p, rootPath: path, files: project.SourceFiles.disk(), options: cached, walk: walk, errs: errs) 'found'
 			some(found) then memory = found
@@ -126,7 +126,7 @@ service BuildWork
 			if added == 0 then return BuildStep.untested
 		end 'tests'
 		traced.prepare()
-		let compiled = ast.CompiledSet.from(first, count: p.modules.count())
+		let compiled = ast.CompiledSet.from(first, count: p.moduleCount())
 		return BuildStep.prepared(prepareCompile(p, memory: memory, compiled: compiled, goal: goalOf(output, options: cached), makesProgram: makesProgram, output: output, options: cached, ready: ready, errs: errs, trace: traced, recheck: Option.none))
 	end 'prepare'
 
@@ -206,7 +206,7 @@ function compileProject(path String, output String, options Options, mutates err
 	var walk = project.Walk.new()
 	let ready = runtimeFor(p, path: path, output: output, options: options, walk: walk, errs: errs)
 	if errs.count() > 0 then return
-	let first = p.modules.count()
+	let first = p.moduleCount()
 	let testsRoot = testsRootOf(path, decided: options.testsRoot, walk: walk)
 	match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
 		some(memory) then _ = compileDiscovered(p, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
@@ -230,25 +230,25 @@ end 'runtimeFor'
 // lint's verdicts on the program's discarded results read (judgeLint).
 type Ready
 	var units as frozen with backend.UnitList
-	var reported as Known
+	var reported as KnownProducts
 	var effects as frozen with opt.SettledEffects
 	// reads are the runtime's files that its compile, or the digest of its source that found its code in the build cache, read,
 	// which a build's record holds (BuildPlan).
 	var reads as SourceReads
 
-	static function make(consumes units frozen with backend.UnitList, consumes reported Known) returns Ready
+	static function make(consumes units frozen with backend.UnitList, consumes reported KnownProducts) returns Ready
 		return Ready{units: units, reported: reported, effects: freeze(opt.SettledEffects.none()), reads: SourceReads.create(0)}
 	end 'make'
 
 	// linking is what a compile that reports none of the earlier compiles' functions links with.
 	static function linking(consumes units frozen with backend.UnitList) returns frozen with Ready
-		return freeze(Ready.make(units, reported: Known.create(0)))
+		return freeze(Ready.make(units, reported: KnownProducts.create(0)))
 	end 'linking'
 
 	// judgedBy is linking, for a compile whose lint judges its program by the settled effect summaries of the modules the units
 	// were made of.
 	static function judgedBy(consumes units frozen with backend.UnitList, consumes effects frozen with opt.SettledEffects) returns frozen with Ready
-		return freeze(Ready{units: units, reported: Known.create(0), effects: effects, reads: SourceReads.create(0)})
+		return freeze(Ready{units: units, reported: KnownProducts.create(0), effects: effects, reads: SourceReads.create(0)})
 	end 'judgedBy'
 
 	// none is what a compile that links with nothing made before is given.
@@ -433,14 +433,14 @@ type LibraryBuild
 		if dir == "" then return Option.none
 		var p = copyOfProject(runtime)
 		var errs = diag.ErrorList.create(0)
-		let first = p.modules.count()
+		let first = p.moduleCount()
 		var walk = project.Walk.new()
 		let memory = match consumes project.discoverProjectInto(p, rootPath: dir, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'discovered'
 			some(found) gives found
 			none gives project.SourceFiles.disk()
 		end 'discovered'
 		_ = project.addStagedTestFiles(p, module: module, files: memory, walk: walk, errs: errs)
-		var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.modules.count()), goal: Goal.units, makesProgram: false, output: "", options: libraryOptionsOf(options), ready: Ready.linking(share(runtimeReady)), errs: errs)
+		var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: Goal.units, makesProgram: false, output: "", options: libraryOptionsOf(options), ready: Ready.linking(share(runtimeReady)), errs: errs)
 		if errs.count() > 0 then return Option.none
 		var functions = backend.FunctionLists.create(0)
 		if options.keepsLowered then functions = run.generated().modules.clone()
@@ -589,7 +589,7 @@ end 'CompiledProgram'
 // the run shares, and keeps what it lowered.
 function compileProjectWith(shared SharedRuntime, path String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
 	var p = shared.projectForProgram(options)
-	let first = p.modules.count()
+	let first = p.moduleCount()
 	var generated = Generated.nothing()
 	var walk = project.Walk.new()
 	match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: Option.none, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
@@ -602,7 +602,7 @@ end 'compileProjectWith'
 // compileFilesWith is compileProjectWith for a project whose files are held in memory, as the directory at path holds them.
 function compileFilesWith(shared SharedRuntime, path String, files project.SourceFiles, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
 	var p = shared.projectForProgram(options)
-	let first = p.modules.count()
+	let first = p.moduleCount()
 	var walk = project.Walk.new()
 	if not project.discoverFilesInto(p, rootPath: path, files: files, walk: walk, errs: errs) then return CompiledProgram.make(p, generated: Generated.nothing())
 	let generated = compileDiscovered(p, memory: files, first: first, ready: shared.readyFor(options), output: output, options: options, errs: errs)
@@ -612,7 +612,7 @@ end 'compileFilesWith'
 // compileSourceWith is compileProjectWith for a program that is the one file text, named path in the diagnostics.
 function compileSourceWith(shared SharedRuntime, path String, text String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
 	var p = shared.projectForProgram(options)
-	let first = p.modules.count()
+	let first = p.moduleCount()
 	let memory = project.discoverSourceInto(p, path: path, text: text, errs: errs)
 	let generated = compileDiscovered(p, memory: memory, first: first, ready: shared.readyFor(options), output: output, options: options, errs: errs)
 	return CompiledProgram.make(p, generated: generated)
@@ -624,7 +624,7 @@ function compileRuntimeTest(file String, output String, options Options, mutates
 	var p = projectFor(options)
 	var walk = project.Walk.new()
 	project.discoverRuntime(p, walk: walk)
-	p.moduleAt(ast.modIndex(p.rootModule)).filePaths.push(file.clone())
+	p.moduleToChange(ast.modIndex(p.rootModule)).filePaths.push(file.clone())
 	let generated = compileDiscovered(p, memory: project.SourceFiles.disk(), first: 0, ready: Ready.none(), output: output, options: options, errs: errs)
 	return CompiledProgram.make(p, generated: generated)
 end 'compileRuntimeTest'
@@ -633,7 +633,7 @@ end 'compileRuntimeTest'
 // compiled by adding it to a copy of p and linking it with that code, which is the same for every program: the runtime's own
 // source is then loaded, checked and lowered once however many programs are compiled.
 function prepareRuntime(mutates p ast.Project, options Options, mutates walk project.Walk, mutates errs diag.ErrorList) returns Ready
-	let first = p.modules.count()
+	let first = p.moduleCount()
 	project.discoverRuntime(p, walk: walk)
 	let runtimeOptions = runtimeOptionsOf(options)
 	if usesBuildCache(runtimeOptions) and not runtimeOptions.verifiesCache 'probe'
@@ -652,7 +652,7 @@ end 'prepareRuntime'
 // passed the check of the compiler's functions (checkRuntimeFunctions) of the same compiler, so a hit has nothing left to check,
 // and nothing after the runtime's compile reads its declarations, types or bodies, which are what its stages would make.
 function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Option with Ready
-	let setup = cacheSetupOf(p, compiled: ast.CompiledSet.from(0, count: p.modules.count()), options: runtimeOptions)
+	let setup = cacheSetupOf(p, compiled: ast.CompiledSet.from(0, count: p.moduleCount()), options: runtimeOptions)
 	var fileDigests as project.Digests
 	var walk = project.Walk.new()
 	match consumes project.moduleFileDigests(p.moduleAt(0), memory: project.SourceFiles.disk(), walk: walk) 'digested'
@@ -664,10 +664,10 @@ function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Op
 	let key = h.digest()
 	let found = readEntry(setup, key: key)
 	if not found.isSome() then return Option.none
-	p.moduleAt(0).sourceDigest = digest
+	p.moduleToChange(0).sourceDigest = digest
 	var units = backend.UnitList.create(0)
 	units.push(unitOf(found, setup: setup, key: key))
-	var ready = Ready.make(freeze(units), reported: Known.create(0))
+	var ready = Ready.make(freeze(units), reported: KnownProducts.create(0))
 	ready.reads = sourceReadsOf(p.moduleAt(0).filePaths, digests: fileDigests)
 	return Option.some(ready)
 end 'loadedRuntime'
@@ -693,9 +693,9 @@ end 'runtimeOptionsOf'
 // runtimeUnits is prepareRuntime's compile of the runtime, which discoverRuntime put in p as the module at first, from its parse,
 // with its products where the options ask for the reports of every function.
 function runtimeUnits(mutates p ast.Project, first Count, options Options, mutates errs diag.ErrorList) returns Ready
-	var run = runStages(p, from: Stage.parse, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(first, count: p.modules.count()), goal: Goal.units, makesProgram: false, output: "", options: runtimeOptionsOf(options), ready: Ready.none(), errs: errs)
-	if errs.count() > 0 then ast.locateAllErrors(p.modules, errs: errs)
-	var ready = Ready.make(freeze(exchange(run.made, value: backend.UnitList.create(0))), reported: exchange(run.reported, value: Known.create(0)))
+	var run = runStages(p, from: Stage.parse, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: Goal.units, makesProgram: false, output: "", options: runtimeOptionsOf(options), ready: Ready.none(), errs: errs)
+	if errs.count() > 0 then ast.locateAllErrors(p, errs: errs)
+	var ready = Ready.make(freeze(exchange(run.made, value: backend.UnitList.create(0))), reported: exchange(run.reported, value: KnownProducts.create(0)))
 	for work in run.work 'modules'
 		ready.reads.append(work.digests.files.clone())
 	end 'modules'
@@ -715,8 +715,8 @@ end 'compileDiscovered'
 // program staged in the library is staged here, after its discovery and before its parse, so that what a listing of the
 // corpus resolves (caseReaches) is what its compile compiles.
 function stageInLibrary(mutates p ast.Project, first Count, module String, memory project.SourceFiles, mutates errs diag.ErrorList)
-	for m in first upto p.modules.count() 'modules'
-		p.modules.get(m).tier.stageInLibrary(module)
+	for m in first upto p.moduleCount() 'modules'
+		p.moduleToChange(m).tier.stageInLibrary(module)
 	end 'modules'
 	var walk = project.Walk.new()
 	_ = project.addStagedTestFiles(p, module: module, files: memory, walk: walk, errs: errs)
@@ -747,7 +747,7 @@ function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFil
 	if retries or redoes then pristine = copyOfProject(p)
 	var earlier = diag.ErrorList.create(0)
 	if redoes then earlier = errs.clone()
-	var run = runStages(p, from: from, memory: memory, compiled: ast.CompiledSet.from(first, count: p.modules.count()), goal: goalOf(output, options: options), makesProgram: output != "", output: output, options: options, ready: ready, errs: errs)
+	var run = runStages(p, from: from, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: goalOf(output, options: options), makesProgram: output != "", output: output, options: options, ready: ready, errs: errs)
 	var again = Option.none as Option with Options
 	if redoes and run.mispredicted() 'redo'
 		var redone = options.clone()
@@ -769,7 +769,7 @@ function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFil
 	end 'again'
 	let generated = run.generated()
 	if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
-	ast.locateAllErrors(p.modules, errs: errs)
+	ast.locateAllErrors(p, errs: errs)
 	return generated
 end 'compileFrom'
 
@@ -791,8 +791,9 @@ function hiddenModules(p ast.Project, errs diag.ErrorList, found ErrorLists) ret
 		undeclaredNames(p, errs: list, unmarked: unmarked, exports: exports)
 	end 'lists'
 	if unmarked.count() == 0 then return reaches
-	let heads = project.LibraryHeads.of(p, compiled: ast.CompiledSet.from(0, count: p.modules.count()))
-	for module in p.modules 'modules'
+	let heads = project.LibraryHeads.of(p, compiled: ast.CompiledSet.from(0, count: p.moduleCount()))
+	for modulePlace in 0 upto p.moduleCount() 'modules'
+		let module = p.moduleAt(modulePlace)
 		if not module.tier.isLibrary or module.decls.count() != 0 then continue 'modules'
 		let scan = project.scanModule(module.filePaths, heads: heads, memory: project.SourceFiles.disk())
 		var hides = false
@@ -813,7 +814,7 @@ function undeclaredNames(p ast.Project, errs diag.ErrorList, mutates unmarked Wo
 	for e in errs 'names'
 		if e.unqualified == "" then continue 'names'
 		let from = e.site.module
-		if from == diag.stdlibID or ast.modIndex(from) >= p.modules.count() or p.moduleAt(ast.modIndex(from)).tier.isLibrary then continue 'names'
+		if from == diag.stdlibID or ast.modIndex(from) >= p.moduleCount() or p.moduleAt(ast.modIndex(from)).tier.isLibrary then continue 'names'
 		if not unmarked.has(e.unqualified) then unmarked.insert(e.unqualified.clone(), value: 1)
 		if not p.moduleAt(ast.modIndex(from)).tier.stagedInLibrary and not exports.has(e.unqualified) then exports.insert(e.unqualified.clone(), value: 1)
 	end 'names'
@@ -831,11 +832,12 @@ function hiddenInLibrary(mutates p ast.Project, mutates errs diag.ErrorList)
 		if e.unqualified != "" then wanted = true
 	end 'wanted'
 	if not wanted then return
-	let heads = project.LibraryHeads.of(p, compiled: ast.CompiledSet.from(0, count: p.modules.count()))
+	let heads = project.LibraryHeads.of(p, compiled: ast.CompiledSet.from(0, count: p.moduleCount()))
 	var hidden = WordSet.new()
 	var exported = WordSet.new()
 	var m = 0 as Count
-	for module in p.modules 'modules'
+	for modulePlace in 0 upto p.moduleCount() 'modules'
+		let module = p.moduleAt(modulePlace)
 		if module.tier.isLibrary and module.decls.count() == 0 'unparsed'
 			let scan = project.scanModule(module.filePaths, heads: heads, memory: project.SourceFiles.disk())
 			for name in scan.hiddenNames() 'names'
@@ -851,16 +853,16 @@ function hiddenInLibrary(mutates p ast.Project, mutates errs diag.ErrorList)
 		let name = errs.get(i).unqualified.clone()
 		if name == "" then continue 'errors'
 		let from = errs.get(i).site.module
-		if from == diag.stdlibID or ast.modIndex(from) >= p.modules.count() or p.moduleAt(ast.modIndex(from)).tier.isLibrary then continue 'errors'
+		if from == diag.stdlibID or ast.modIndex(from) >= p.moduleCount() or p.moduleAt(ast.modIndex(from)).tier.isLibrary then continue 'errors'
 		var level = ast.Visibility.unexported
-		var owner = hidden.getOr(name, fallback: p.modules.count())
-		if owner == p.modules.count() and not p.moduleAt(ast.modIndex(from)).tier.stagedInLibrary 'export'
+		var owner = hidden.getOr(name, fallback: p.moduleCount())
+		if owner == p.moduleCount() and not p.moduleAt(ast.modIndex(from)).tier.stagedInLibrary 'export'
 			level = ast.Visibility.exported
-			owner = exported.getOr(name, fallback: p.modules.count())
+			owner = exported.getOr(name, fallback: p.moduleCount())
 		end 'export'
-		if owner < p.modules.count() 'hidden'
+		if owner < p.moduleCount() 'hidden'
 			errs.get(i).code = diag.errNotExported.clone()
-			errs.get(i).message = ast.notVisible(p, name: name, v: level, owner: p.modules.get(owner).id, from: from)
+			errs.get(i).message = ast.notVisible(p, name: name, v: level, owner: p.moduleAt(owner).id, from: from)
 			errs.get(i).site.offset = errs.get(i).unqualifiedAt
 			errs.get(i).unqualified = ""
 		end 'hidden'
@@ -885,7 +887,7 @@ end 'checkLoaded'
 
 // stagesOfLoaded runs the stages of every module of p, which are parsed, from their resolve, as far as goal.
 function stagesOfLoaded(mutates p ast.Project, goal Goal, makesProgram bool, mutates errs diag.ErrorList) returns Run
-	return runStages(p, from: Stage.resolve, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(0, count: p.modules.count()), goal: goal, makesProgram: makesProgram, output: "", options: Options.new(p.home.clone()), ready: Ready.none(), errs: errs)
+	return runStages(p, from: Stage.resolve, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(0, count: p.moduleCount()), goal: goal, makesProgram: makesProgram, output: "", options: Options.new(p.home.clone()), ready: Ready.none(), errs: errs)
 end 'stagesOfLoaded'
 
 // lowerLoaded checks the modules of p, which are parsed, and lowers their functions, which is nothing when an error stopped
@@ -940,7 +942,7 @@ end 'writeIr'
 // explainInlining writes on standard error a line for each function that the inline of a module of known classified, in
 // module order and the module's order, saying why it is a leaf or not, as --explain-inline asks:
 // `<file>:<line>: <symbol>: <verdict>`, without the place for a function with no declaration of its own.
-function explainInlining(p ast.Project, known Known)
+function explainInlining(p ast.Project, known KnownProducts)
 	var text = ByteArray.create(0)
 	for k in 0 upto known.count() 'modules'
 		let product = known.get(k)

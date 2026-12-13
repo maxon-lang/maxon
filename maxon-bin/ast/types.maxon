@@ -971,7 +971,8 @@ export type TypeSlot implements SealedSlot
 	// reads are the slots of other modules whose shapes the stages of the slot's module read besides sharedSlot: those of
 	// the modules it names, directly or through others, and of the modules an earlier compile compiled.
 	var reads as SlotList
-	// imported are how many segments of each slot it reads its index finds the shapes of.
+	// imported are how many segments of each slot it reads its index finds the shapes of, by the slot's place in the order
+	// readAt gives, so that a module's slot holds an entry per slot it reads, never one per slot of the compile.
 	var imported as SlotList
 	// shells are the lists of later segments as the tasks of earlier stages left them, part of those stages' products.
 	var shells as ShellList
@@ -996,6 +997,15 @@ export type TypeSlot implements SealedSlot
 		view.sealed = lists
 		return view
 	end 'seen'
+
+	// readFrom makes slots the slots the slot reads besides its own and sharedSlot: what its index found of the slots that
+	// were read past those places is found again, since the places name other slots now (importShapes).
+	function readFrom(mutates self, consumes slots SlotList)
+		reads = slots
+		while imported.count() > leadingReads 'past'
+			_ = imported.pop()
+		end 'past'
+	end 'readFrom'
 
 	// segments is how many segments the slot has.
 	function segments() returns Count
@@ -1087,27 +1097,23 @@ typealias ShellList = Array with Shell
 
 export type TypeTable
 	// slots are the slots by number. While a compile's tasks run, the project holds none of the slots of the modules they
-	// compile (ModuleHome), and the table a task reads is a view (viewTypes): of each slot it does not hold, the lists of the
-	// segments it waited on, shared, and of each later list the shell the last of those stages left, or nothing, as the
-	// products of those stages give them.
+	// compile (ModuleHome), and the table a task reads is its view (views, one TaskView or none), which answers each slot
+	// where placeOf finds it.
 	var slots as TypeSlots
 	// kinds are the kinds by their ordinal, which a structural handle holds.
 	var kinds as Array with TypeKind
-	// verifies is whether a read of an entry that the view does not hold stops the compile with the reader's name, visible
-	// (--verify-reads), rather than at the bound of a list.
-	var verifies as bool
-	var visible as Inputs
+	var views as TaskViews
 
 	export static function new() returns TypeTable
 		var shared = TypeSlot.make(sharedSlot)
 		shared.listAt(nominalTypes).push(TypeEntry.make(TypeKind.invalid, name: "<invalid>"))
 		var slots = TypeSlots.create(0)
 		slots.push(shared)
-		return TypeTable{slots: slots, kinds: TypeKind.allCases, verifies: false, visible: Inputs.new()}
+		return TypeTable{slots: slots, kinds: TypeKind.allCases, views: TaskViews.create(0)}
 	end 'new'
 
-	static function view(consumes slots TypeSlots, verifies bool, consumes visible Inputs) returns TypeTable
-		return TypeTable{slots: slots, kinds: TypeKind.allCases, verifies: verifies, visible: visible}
+	static function view(consumes slots TypeSlots, consumes views TaskViews) returns TypeTable
+		return TypeTable{slots: slots, kinds: TypeKind.allCases, views: views}
 	end 'view'
 
 	function kindAt(at Count) returns borrowed TypeKind
@@ -1115,57 +1121,48 @@ export type TypeTable
 	end 'kindAt'
 
 	function slotAt(at Count) returns borrowed TypeSlot
+		if views.count() > 0 then return views.get(0).typeSlotAt(at)
 		return try slots.get(at) otherwise panic("TypeTable.slots: an index past the end")
 	end 'slotAt'
+
+	// slotToChange is the one write path to a slot: a task's view reads its slots out of frozen products.
+	function slotToChange(mutates self, at Count) returns borrowed TypeSlot
+		if views.count() > 0 then panic("TypeTable.slotToChange: a task's view of the tables was asked to change slot {at}")
+		return try slots.get(at) otherwise panic("TypeTable.slots: an index past the end")
+	end 'slotToChange'
+
+	function slotCount() returns Count
+		if views.count() > 0 then return viewSlots(views.get(0).base.compiled)
+		return slots.count()
+	end 'slotCount'
 end 'TypeTable'
 
 // Inputs are what of each slot a task reads: by slot, how many of its segments, which are the products of the stages it
-// waited on. A slot past the list, or at everySegment, is read whole: what its module's stages made is complete before the
-// task's stage begins.
+// waited on, as the task's view (TaskView) answers. Without a view every slot is read whole: what its module's stages made is
+// complete before the task's stage begins.
 export type Inputs
-	var segments as SlotList
-	// reader names the task, for a read that its view refuses.
-	export var reader as String
+	var views as TaskViews
 
 	export static function new() returns Inputs
-		return Inputs{segments: SlotList.create(0), reader: ""}
+		return Inputs{views: TaskViews.create(0)}
 	end 'new'
 
+	static function viewed(consumes views TaskViews) returns Inputs
+		return Inputs{views: views}
+	end 'viewed'
+
 	export function copy() returns Inputs
-		return Inputs{segments: segments.clone(), reader: reader.clone()}
+		return Inputs{views: views.clone()}
 	end 'copy'
-
-	// waited records that the task waited on the first count segments of slot.
-	export function waited(mutates self, slot Count, count Count)
-		while segments.count() <= slot 'room'
-			segments.push(everySegment)
-		end 'room'
-		segments.set(slot, value: count)
-	end 'waited'
-
-	// raise records that the task waited on the first count segments of slot, a slot it reads in part, unless it waited on
-	// more already.
-	export function raise(mutates self, slot Count, count Count)
-		if slot < segments.count() and segments.get(slot) != everySegment and segments.get(slot) < count 'more'
-			segments.set(slot, value: count)
-		end 'more'
-	end 'raise'
-
-	// merge records that the task waited on what other says another task waited on.
-	export function merge(mutates self, other Inputs)
-		for s in 0 upto other.segments.count() 'slots'
-			if other.segments.get(s) != everySegment then raise(s, count: other.segments.get(s))
-		end 'slots'
-	end 'merge'
 
 	// of is how many of the segments of slot, which has present, the task reads.
 	export function of(slot Count, present Count) returns Count
-		if slot >= segments.count() or segments.get(slot) > present then return present
-		return segments.get(slot)
+		if views.count() > 0 then return views.get(0).segmentsOf(slot, present: present)
+		return present
 	end 'of'
 end 'Inputs'
 
-// everySegment marks a slot of Inputs that the task reads whole.
+// everySegment is the count of segments that reads a slot whole.
 export let everySegment = 4294967295 as Count
 
 // A nominal type's handle and every function's name the slot that holds its entry, in the bits from handleSlotShift, the
@@ -1227,9 +1224,10 @@ end 'requireOpen'
 
 // requireVisible stops the compile where a task reads the entry at index of list of slot, which the view of the products of
 // the stages it waited on holds count of: an entry that a stage it did not wait on made (--verify-reads).
-function requireVisible(visible Inputs, slot Count, list Count, index Count, count Count)
+function requireVisible(views TaskViews, slot Count, list Count, index Count, count Count)
 	if index >= count 'unwaited'
-		panic("{visible.reader} reads entry {index} of list {list} of slot {slot}, which no product of a stage it waited on holds")
+		let view = try views.get(0) otherwise panic("a read verified with no view of a task")
+		panic("{view.reader} reads entry {index} of list {list} of slot {slot}, which no product of a stage it waited on holds")
 	end 'unwaited'
 end 'requireVisible'
 
@@ -1306,8 +1304,8 @@ end 'typeEntry'
 function entryAt(tt TypeSlot, reads TypeTable, place Count) returns borrowed TypeEntry
 	let s = handleSlot(place)
 	if s == tt.slot then return tt.entryIn(handleList(place), index: handleIndex(place))
-	if reads.verifies 'verify'
-		requireVisible(reads.visible, slot: s, list: handleList(place), index: handleIndex(place), count: reads.slotAt(s).listLength(handleList(place)))
+	if verifiesReads(reads.views) 'verify'
+		requireVisible(reads.views, slot: s, list: handleList(place), index: handleIndex(place), count: reads.slotAt(s).listLength(handleList(place)))
 	end 'verify'
 	return reads.slotAt(s).entryIn(handleList(place), index: handleIndex(place))
 end 'entryAt'
@@ -1323,7 +1321,7 @@ let leadingReads = 2 as Count
 // readCount is how many slots the stages of the slot tt read shapes from: every slot of the project's table reads for
 // sharedSlot, whose stages are those of the project, and otherwise its own, sharedSlot and the slots it reads.
 function readCount(tt TypeSlot, reads TypeTable) returns Count
-	if tt.slot == sharedSlot then return reads.slots.count()
+	if tt.slot == sharedSlot then return reads.slotCount()
 	return tt.reads.count() + leadingReads
 end 'readCount'
 
@@ -1350,11 +1348,11 @@ function findShape(tt TypeSlot, reads TypeTable, word Count, sets place Count) r
 		place = 0 as Count
 		return false
 	end 'frozen'
-	for s in 0 upto reads.slots.count() 'slots'
+	for s in 0 upto reads.slotCount() 'slots'
 		if s != tt.slot 'other'
-			let other = reads.slots.get(s).shapeIndex.probe(word)
-			if reads.slots.get(s).shapeIndex.holds(other, word: word) 'hit'
-				place = reads.slots.get(s).shapeIndex.placeAt(other)
+			let other = reads.slotAt(s).shapeIndex.probe(word)
+			if reads.slotAt(s).shapeIndex.holds(other, word: word) 'hit'
+				place = reads.slotAt(s).shapeIndex.placeAt(other)
 				return true
 			end 'hit'
 		end 'other'
@@ -1469,10 +1467,10 @@ function importShapes(mutates tt TypeSlot, reads TypeTable, inputs Inputs)
 	for k in 1 upto n 'slots'
 		let r = readAt(tt, k: k)
 		if r == tt.slot then continue 'slots'
-		while tt.imported.count() <= r 'mark'
+		while tt.imported.count() <= k 'mark'
 			tt.imported.push(0 as Count)
 		end 'mark'
-		let from = tt.imported.get(r)
+		let from = tt.imported.get(k)
 		let waited = inputs.of(r, present: reads.slotAt(r).segments())
 		for g in from upto waited 'segments'
 			let list = segmentList(g, kind: shapeTypes)
@@ -1481,7 +1479,7 @@ function importShapes(mutates tt TypeSlot, reads TypeTable, inputs Inputs)
 				tt.shapeIndex.include(word, place: handleWord(r, list: list, index: i))
 			end 'shapes'
 		end 'segments'
-		if waited > from then tt.imported.set(r, value: waited)
+		if waited > from then tt.imported.set(k, value: waited)
 	end 'slots'
 end 'importShapes'
 
@@ -1495,7 +1493,7 @@ end 'addSlots'
 // lendTypeSlot takes the slot of module out of the table for its task, which writes segment: the segments before it are
 // complete, so they are sealed, and its index finds the shapes of what the task waited on, inputs.
 export function lendTypeSlot(mutates tt TypeTable, module diag.ModuleID, segment Count, inputs Inputs) returns TypeSlot
-	var held = exchange(tt.slotAt(moduleSlot(module)), value: TypeSlot.none())
+	var held = exchange(tt.slotToChange(moduleSlot(module)), value: TypeSlot.none())
 	beginTypeSegment(held, segment: segment, reads: tt, inputs: inputs)
 	return held
 end 'lendTypeSlot'
@@ -1573,8 +1571,13 @@ end 'keptSlot'
 // baseSlot is the place in the tables of baseOf of the kept slot: sharedSlot, then the kept modules' in module order.
 function baseSlot(compiled CompiledSet, slot Count) returns Count
 	if slot == sharedSlot then return sharedSlot
-	return try compiled.keptPlace(slot - 1) + 1 otherwise panic("a slot past memory")
+	return keptBaseSlot(compiled.keptPlace(slot - 1))
 end 'baseSlot'
+
+// keptBaseSlot is the place in the tables of baseOf of the kept module at place among the kept modules.
+function keptBaseSlot(place Count) returns Count
+	return try place + 1 otherwise panic("a slot past memory")
+end 'keptBaseSlot'
 
 // viewSlots is how many slots a view of the project has: sharedSlot's and each module's.
 function viewSlots(compiled CompiledSet) returns Count
@@ -1638,53 +1641,6 @@ function funcListsSeen(slot FuncSlot, waited Count) returns Array with frozen wi
 	return lists
 end 'funcListsSeen'
 
-// viewTypes is the type table a task reads, as an executor of behaviours gives it what it captured: of each kept slot,
-// base's (baseTypes), whole, and of each compiled module, the lists of that module's product (products, by slot of the
-// compile) that the task waited on; the slot held, which the task holds itself, is empty, as is every slot for noneSlot. A
-// read of an entry that the view does not hold stops the compile, naming the reader in visible where verifies.
-function viewTypes(base TypeTable, compiled CompiledSet, products Array with frozen with ModuleProducts, held Count, visible Inputs, verifies bool) returns TypeTable
-	var slots = TypeSlots.create(0)
-	for s in 0 upto viewSlots(compiled) 'slots'
-		var lists as Array with frozen with TypeEntryList
-		match viewedSlot(compiled, slot: s, held: held) 'viewed'
-			kept(at) then lists = base.slotAt(at).sealed.clone()
-			empty then lists = Array.create(0)
-			product(at) then lists = (try products.get(at) otherwise panic("a compiled module with no products")).types.clone()
-		end 'viewed'
-		slots.push(TypeSlot.seen(s, lists: lists))
-	end 'slots'
-	return TypeTable.view(slots, verifies: verifies, visible: visible.copy())
-end 'viewTypes'
-
-// ViewedSlot is where a view of the tables takes a slot's lists from: the kept slot's place in the base tables, none for the
-// slot the task holds itself, or the product of the compiled module at its place in the compile.
-union ViewedSlot
-	kept(at Count)
-	empty
-	product(at Count)
-end 'ViewedSlot'
-
-function viewedSlot(compiled CompiledSet, slot Count, held Count) returns ViewedSlot
-	if keptSlot(compiled, slot: slot) then return ViewedSlot.kept(baseSlot(compiled, slot: slot))
-	if slot == held then return ViewedSlot.empty
-	return ViewedSlot.product(compiled.slotOf(table.predecessor(slot)))
-end 'viewedSlot'
-
-// viewFuncs is the function table a task reads, as viewTypes is the type table.
-function viewFuncs(base FuncTable, compiled CompiledSet, products Array with frozen with ModuleProducts, held Count, visible Inputs, verifies bool) returns FuncTable
-	var slots = FuncSlots.create(0)
-	for s in 0 upto viewSlots(compiled) 'slots'
-		var lists as Array with frozen with FuncEntryList
-		match viewedSlot(compiled, slot: s, held: held) 'viewed'
-			kept(at) then lists = base.slotAt(at).sealed.clone()
-			empty then lists = Array.create(0)
-			product(at) then lists = (try products.get(at) otherwise panic("a compiled module with no products")).funcs.clone()
-		end 'viewed'
-		slots.push(FuncSlot.seen(s, lists: lists))
-	end 'slots'
-	return FuncTable.view(slots, verifies: verifies, visible: visible.copy())
-end 'viewFuncs'
-
 // baseTypes is the type table of the work that ran before a compile of the modules compiled, which every task of the
 // compile reads whole: the kept slots, sealed when the compile began (sealTables), shared, at their places (baseSlot).
 function baseTypes(tt TypeTable, compiled CompiledSet) returns TypeTable
@@ -1692,7 +1648,7 @@ function baseTypes(tt TypeTable, compiled CompiledSet) returns TypeTable
 	for s in 0 upto viewSlots(compiled) 'slots'
 		if keptSlot(compiled, slot: s) then slots.push(TypeSlot.seen(s, lists: typeListsSeen(tt.slotAt(s), waited: everySegment)))
 	end 'slots'
-	return TypeTable.view(slots, verifies: false, visible: Inputs.new())
+	return TypeTable.view(slots, views: TaskViews.create(0))
 end 'baseTypes'
 
 // baseFuncs is the function table of the work that ran before a compile, as baseTypes is the type table.
@@ -1701,7 +1657,7 @@ function baseFuncs(ft FuncTable, compiled CompiledSet) returns FuncTable
 	for s in 0 upto viewSlots(compiled) 'slots'
 		if keptSlot(compiled, slot: s) then slots.push(FuncSlot.seen(s, lists: funcListsSeen(ft.slotAt(s), waited: everySegment)))
 	end 'slots'
-	return FuncTable.view(slots, verifies: false, visible: Inputs.new())
+	return FuncTable.view(slots, views: TaskViews.create(0))
 end 'baseFuncs'
 
 // laterSegment is a segment of the slot of module after every one it has, and not before from: that of work that runs
@@ -2833,28 +2789,38 @@ end 'FuncSlot'
 export typealias FuncSlots = Array with FuncSlot
 
 export type FuncTable
-	// slots are the slots by number, each of them here but the one a running task holds; a task of a module reads a view
-	// (viewFuncs), as it reads the type table.
+	// slots are the slots by number, each of them here but the one a running task holds; a task of a module reads its view,
+	// as it reads the type table.
 	var slots as FuncSlots
-	// verifies and visible are those of the type table (TypeTable).
-	var verifies as bool
-	var visible as Inputs
+	var views as TaskViews
 
 	export static function new() returns FuncTable
 		var shared = FuncSlot.make(sharedSlot)
 		shared.listAt(0).push(FuncEntry.make("<invalid>", visibility: "", module: 0 as diag.ModuleID, nodeID: 0 as NodeID))
 		var slots = FuncSlots.create(0)
 		slots.push(shared)
-		return FuncTable{slots: slots, verifies: false, visible: Inputs.new()}
+		return FuncTable{slots: slots, views: TaskViews.create(0)}
 	end 'new'
 
-	static function view(consumes slots FuncSlots, verifies bool, consumes visible Inputs) returns FuncTable
-		return FuncTable{slots: slots, verifies: verifies, visible: visible}
+	static function view(consumes slots FuncSlots, consumes views TaskViews) returns FuncTable
+		return FuncTable{slots: slots, views: views}
 	end 'view'
 
 	function slotAt(at Count) returns borrowed FuncSlot
+		if views.count() > 0 then return views.get(0).funcSlotAt(at)
 		return try slots.get(at) otherwise panic("FuncTable.slots: an index past the end")
 	end 'slotAt'
+
+	// slotToChange is the one write path to a slot: a task's view reads its slots out of frozen products.
+	function slotToChange(mutates self, at Count) returns borrowed FuncSlot
+		if views.count() > 0 then panic("FuncTable.slotToChange: a task's view of the tables was asked to change slot {at}")
+		return try slots.get(at) otherwise panic("FuncTable.slots: an index past the end")
+	end 'slotToChange'
+
+	function slotCount() returns Count
+		if views.count() > 0 then return viewSlots(views.get(0).base.compiled)
+		return slots.count()
+	end 'slotCount'
 end 'FuncTable'
 
 // funcEntry is the entry of the function f, read in place: in ft, the slot the task holds, or in another slot of the
@@ -2863,8 +2829,8 @@ export function funcEntry(ft FuncSlot, funcReads FuncTable, f FuncID) returns bo
 	let h = f as Count
 	let s = handleSlot(h)
 	if s == ft.slot then return ft.entryIn(handleList(h), index: handleIndex(h))
-	if funcReads.verifies 'verify'
-		requireVisible(funcReads.visible, slot: s, list: handleList(h), index: handleIndex(h), count: funcReads.slotAt(s).listLength(handleList(h)))
+	if verifiesReads(funcReads.views) 'verify'
+		requireVisible(funcReads.views, slot: s, list: handleList(h), index: handleIndex(h), count: funcReads.slotAt(s).listLength(handleList(h)))
 	end 'verify'
 	return funcReads.slotAt(s).entryIn(handleList(h), index: handleIndex(h))
 end 'funcEntry'
@@ -2959,7 +2925,7 @@ end 'allocFuncIn'
 // lendFuncSlot takes the slot of module out of the table for its task, which writes segment: the segments before it are
 // complete, so they are sealed.
 export function lendFuncSlot(mutates ft FuncTable, module diag.ModuleID, segment Count) returns FuncSlot
-	var held = exchange(ft.slotAt(moduleSlot(module)), value: FuncSlot.none())
+	var held = exchange(ft.slotToChange(moduleSlot(module)), value: FuncSlot.none())
 	beginFuncSegment(held, segment: segment)
 	return held
 end 'lendFuncSlot'
@@ -2997,8 +2963,8 @@ export function typeParamOwnerName(tt TypeSlot, reads TypeTable, ft FuncSlot, fu
 		some(name) then return name
 		none then break
 	end 'held'
-	for s in 0 upto reads.slots.count() 'typeSlots'
-		match consumes typeParamOwnerIn(reads.slots.get(s), param: param) 'read'
+	for s in 0 upto reads.slotCount() 'typeSlots'
+		match consumes typeParamOwnerIn(reads.slotAt(s), param: param) 'read'
 			some(name) then return name
 			none then break
 		end 'read'
@@ -3007,8 +2973,8 @@ export function typeParamOwnerName(tt TypeSlot, reads TypeTable, ft FuncSlot, fu
 		some(name) then return name
 		none then break
 	end 'heldFunc'
-	for s in 0 upto funcReads.slots.count() 'funcSlots'
-		match consumes funcParamOwnerIn(funcReads.slots.get(s), param: param) 'readFunc'
+	for s in 0 upto funcReads.slotCount() 'funcSlots'
+		match consumes funcParamOwnerIn(funcReads.slotAt(s), param: param) 'readFunc'
 			some(name) then return name
 			none then break
 		end 'readFunc'
@@ -3552,7 +3518,7 @@ export function lendsByAddress(p Project, typing Typing, module diag.ModuleID, f
 	let home = funcEntry(ft, funcReads: funcReads, f: origin).module
 	if home == module then return typing.facts.lendsPlace.has(origin as Count)
 	// A built-in's module is none (below 0), and its table says what it lends (lendsPlace above).
-	return home >= 0 and modIndex(home) < p.typings.count() and p.typingAt(modIndex(home)).facts.lendsPlace.has(origin as Count)
+	return home >= 0 and modIndex(home) < p.moduleCount() and p.typingAt(modIndex(home)).facts.lendsPlace.has(origin as Count)
 end 'lendsByAddress'
 
 // lendsAsView is whether a value of the type have, given to a let parameter of the type want, is lent as a view of the whole

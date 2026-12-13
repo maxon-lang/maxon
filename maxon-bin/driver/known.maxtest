@@ -1,0 +1,89 @@
+// knownSlots is enough slots for a Known of two levels of inner nodes above its leaves, its last leaf and nodes shorter.
+let knownSlots = 1100 as Count
+
+// knownPath is the most entries a change of one slot makes in a Known of knownSlots: a full node on each of its three levels.
+let knownPath = 96 as Count
+
+function knownProduct(namesRead bool) returns frozen with Product
+	var work = ModuleWork.make(ast.ModuleHome.empty(0 as diag.ModuleID))
+	work.namesRead = namesRead
+	return work.product(0)
+end 'knownProduct'
+
+function knownBase() returns Known
+	let plain = knownProduct(false)
+	var products = KnownProducts.create(0)
+	for _ in 0 upto knownSlots 'each'
+		products.push(share(plain))
+	end 'each'
+	var stamps = KnownStamps.start()
+	return Known.of(products, stamps: stamps)
+end 'knownBase'
+
+function knownWritten(base Known, slots project.CountList, task Count) returns Known
+	let read = knownProduct(true)
+	var known = base.copy()
+	var stamps = KnownStamps.of(task)
+	for slot in slots 'each'
+		known.put(slot, product: share(read), stamps: stamps)
+	end 'each'
+	if stamps.touched > (try slots.count() * knownPath otherwise panic("known: a bound past memory")) then panic("known: {slots.count()} writes made {stamps.touched} entries")
+	return known
+end 'knownWritten'
+
+function knownMerged(a Known, b Known, mutates stamps KnownStamps) returns Known
+	var merge = KnownMerge.empty()
+	merge.add(a)
+	merge.add(b)
+	return Known.merging(merge, stamps: stamps)
+end 'knownMerged'
+
+test 'a copy of a Known shares its root and a write makes only the path to its slot'
+	let base = knownBase()
+	let copy = base.copy()
+	if copy.root.stamp != base.root.stamp then panic("known: a copy made a root of its own")
+	var written = base.copy()
+	var stamps = KnownStamps.of(0)
+	written.put(1099, product: knownProduct(true), stamps: stamps)
+	if stamps.touched > knownPath then panic("known: one write made {stamps.touched} entries")
+	if not written.at(1099).namesRead or written.at(1098).namesRead or base.at(1099).namesRead then panic("known: a write reached another slot or the trie it was copied from")
+	if written.count() != knownSlots then panic("known: a write changed the count of slots")
+end 'a copy of a Known shares its root and a write makes only the path to its slot'
+
+test 'a merge of two Knowns makes only the paths where they differ, and either order knows the same'
+	let base = knownBase()
+	let a = knownWritten(base, slots: project.CountList from [5, 700], task: 1)
+	let b = knownWritten(base, slots: project.CountList from [33, 700, 1099], task: 2)
+	let differing = 4 as Count
+	var stamps = KnownStamps.of(3)
+	let ab = knownMerged(a, b: b, stamps: stamps)
+	if stamps.touched > differing * knownPath then panic("known: a merge of tries differing in {differing} slots made {stamps.touched} entries")
+	var again = KnownStamps.of(4)
+	let ba = knownMerged(b, b: a, stamps: again)
+	for slot in 0 upto knownSlots 'slots'
+		let wanted = slot == 5 or slot == 33 or slot == 700 or slot == 1099
+		if ab.at(slot).namesRead != wanted or ba.at(slot).namesRead != wanted then panic("known: the merges know another product of slot {slot}")
+	end 'slots'
+	var none = KnownStamps.of(5)
+	let same = knownMerged(a, b: a.copy(), stamps: none)
+	if none.touched != 0 or same.root.stamp != a.root.stamp then panic("known: a merge of a trie with its copy made {none.touched} entries")
+	let held = knownMerged(ab, b: a, stamps: none)
+	if none.touched != 0 or held.root.stamp != ab.root.stamp then panic("known: a merge with a trie the other holds whole made {none.touched} entries")
+end 'a merge of two Knowns makes only the paths where they differ, and either order knows the same'
+
+test 'a merge of many inputs makes each node of the result once'
+	let base = knownBase()
+	let spread = 17 as Count
+	let inputs = 64 as Count
+	var merge = KnownMerge.empty()
+	for i in 0 upto inputs 'inputs'
+		merge.add(knownWritten(base, slots: project.CountList from [i * spread], task: i))
+	end 'inputs'
+	var stamps = KnownStamps.of(inputs)
+	let all = Known.merging(merge, stamps: stamps)
+	let innerNodes = 3 as Count
+	if stamps.touched > (inputs + innerNodes) * ast.productWidth then panic("known: a merge of {inputs} inputs made {stamps.touched} entries")
+	for slot in 0 upto knownSlots 'slots'
+		if all.at(slot).namesRead != (slot mod spread == 0 and slot / spread < inputs) then panic("known: the merge knows another product of slot {slot}")
+	end 'slots'
+end 'a merge of many inputs makes each node of the result once'

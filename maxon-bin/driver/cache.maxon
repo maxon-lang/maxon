@@ -620,38 +620,29 @@ end 'addSpan'
 // Summaries are the summaries of the modules a compile compiles, by their place among them.
 typealias Summaries = Array with table.Digest
 
-// summariesOf are the summaries that known holds.
-function summariesOf(known Known) returns Summaries
-	var summaries = Summaries.create(0)
-	for k in 0 upto known.count() 'modules'
-		summaries.push(known.get(k).digests.summary.clone())
-	end 'modules'
-	return summaries
-end 'summariesOf'
-
 // summaryOf is the summary of module m of p, whose digests are own, from its public text, its facts, its leaves' digest and the
 // summaries of the modules it names that the compile compiles. The facts are what another module's check reads that the public
 // text leaves out, so a body's edit that changes one changes the summary.
-function summaryOf(c Compile, p ast.Project, m Count, own ModuleDigests, leaves table.Digest, summaries Summaries, shown Summaries) returns table.Digest
+function summaryOf(c Compile, p ast.Project, m Count, own ModuleDigests, leaves table.Digest, digests D) uses D returns table.Digest where D implements NamedDigests
 	var h = table.Hasher.new()
 	h.addText("summary")
 	h.addDigest(own.shown)
 	h.addDigest(own.facts)
 	h.addDigest(leaves)
-	addNamedSummaries(h, c: c, p: p, m: m, summaries: summaries, shown: shown)
+	addNamedSummaries(h, c: c, p: p, m: m, digests: digests)
 	return h.digest()
 end 'summaryOf'
 
 // keyOf is the key of kind of module m of p, whose digests are own and whose order inputs are order, from the summaries of the
 // modules it names. The speculation key names the summary the module made the last time its shown text and those summaries were
 // what they are: its summary differs from that one only where the IR of a leaf did.
-function keyOf(c Compile, p ast.Project, m Count, kind UnitKeyKind, own ModuleDigests, summaries Summaries, shown Summaries, order OrderInputs) returns table.Digest
+function keyOf(c Compile, p ast.Project, m Count, kind UnitKeyKind, own ModuleDigests, digests D, order OrderInputs) uses D returns table.Digest where D implements NamedDigests
 	let text = match kind 'kind'
 		unit gives own.source.clone()
 		speculation gives own.shown.clone()
 	end 'kind'
 	var h = unitKeyHasher(c.cache.base, kind: kind, inputs: UnitKeyInputs.of(p.moduleAt(m), order: order), text: text)
-	addNamedSummaries(h, c: c, p: p, m: m, summaries: summaries, shown: shown)
+	addNamedSummaries(h, c: c, p: p, m: m, digests: digests)
 	return h.digest()
 end 'keyOf'
 
@@ -769,20 +760,20 @@ end 'unitKeyHasher'
 // addNamedSummaries adds to h the summaries of the modules whose stages those of module m wait on, and the public text of each
 // module that m names by typealiases of instances alone (ast.stageReads), which is all m's code reads of it, shown holding
 // those of the modules the compile compiles.
-function addNamedSummaries(mutates h table.Hasher, c Compile, p ast.Project, m Count, summaries Summaries, shown Summaries)
+function addNamedSummaries(mutates h table.Hasher, c Compile, p ast.Project, m Count, digests D) uses D where D implements NamedDigests
 	var reads = ast.ModuleIndexes.create(0)
 	var alone = ast.ModuleIndexes.create(0)
 	ast.stageReads(p, m: m, reads: reads, shown: alone)
 	for d in reads 'deps'
 		if c.compiled.compiles(d) and d != m 'compiled'
 			h.addText(p.moduleAt(d).path)
-			h.addDigest(try summaries.get(c.compiled.slotOf(d)) otherwise panic("summaries: index out of range"))
+			h.addDigest(digests.summaryAt(c.compiled.slotOf(d)))
 		end 'compiled'
 	end 'deps'
 	if alone.isEmpty() then return
 	h.addText(aliasedModulesMark)
 	for d in alone 'aliased'
-		if c.compiled.compiles(d) then h.addDigest(try shown.get(c.compiled.slotOf(d)) otherwise panic("driver: a module past the compiled ones"))
+		if c.compiled.compiles(d) then h.addDigest(digests.shownAt(c.compiled.slotOf(d)))
 	end 'aliased'
 end 'addNamedSummaries'
 
@@ -790,15 +781,6 @@ end 'addNamedSummaries'
 // typealiases alone, where there are any: the key of a module that names none, the runtime's among them, is the one that
 // unitKeyHasher begins (loadedRuntime).
 let aliasedModulesMark = "aliased"
-
-// shownOf are the digests of the public texts that known holds.
-function shownOf(known Known) returns Summaries
-	var shown = Summaries.create(0)
-	for product in known 'modules'
-		shown.push(product.digests.shown.clone())
-	end 'modules'
-	return shown
-end 'shownOf'
 
 // FoundEntry is the entry found under a module's key, or none.
 typealias FoundEntry = Option with CachedEntry
@@ -994,12 +976,10 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 		plans.push(CachePlan.make(reachOf(reached, m: c.compiled.moduleAt(slot))))
 	end 'modules'
 	if not c.cache.enabled() then return plans
-	var summaries = Summaries.create(0)
-	let shown = shownOf(known)
+	var digests = PlannedDigests.none(c.compiled.count(), known: known)
 	let checkedBase = checkedKeyBase(c, p: p, known: known)
 	var settled = Placed.create(0)
 	for _ in 0 upto c.compiled.count() 'none'
-		summaries.push(table.Digest.none())
 		settled.push(false)
 	end 'none'
 	for i in 0 upto order.count() 'probe'
@@ -1007,23 +987,23 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 		if not c.compiled.compiles(m) then continue 'probe'
 		let slot = c.compiled.slotOf(m)
 		if (try reached.get(m) otherwise panic("reached: index out of range")) and namedSettled(c, p: p, m: m, settled: settled, plans: plans) 'named'
-			let key = keyOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: (try known.get(slot) otherwise panic("known: index out of range")).digests, summaries: summaries, shown: shown, order: try orders.get(m) otherwise panic("orders: index out of range"))
+			let key = keyOf(c, p: p, m: m, kind: UnitKeyKind.unit, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range"))
 			(try plans.get(slot) otherwise panic("plans: index out of range")).key = key.clone()
 			(try plans.get(slot) otherwise panic("plans: index out of range")).checkedKey = checkedKey(checkedBase, p: p, m: m, key: key)
 			(try plans.get(slot) otherwise panic("plans: index out of range")).found = readEntry(c.cache, key: key)
 			if (try plans.get(slot) otherwise panic("plans: index out of range")).found.isSome() 'hit'
 				try settled.set(slot, value: true) otherwise panic("settled: index out of range")
-				try summaries.set(slot, value: foundSummary((try plans.get(slot) otherwise panic("plans: index out of range")).found)) otherwise panic("summaries: index out of range")
+				try digests.summaries.set(slot, value: foundSummary((try plans.get(slot) otherwise panic("plans: index out of range")).found)) otherwise panic("summaries: index out of range")
 			end 'hit' else if c.cache.speculates 'speculate'
-				match readSpeculation(c.cache, key: keyOf(c, p: p, m: m, kind: UnitKeyKind.speculation, own: (try known.get(slot) otherwise panic("known: index out of range")).digests, summaries: summaries, shown: shown, order: try orders.get(m) otherwise panic("orders: index out of range"))) 'last'
-					some(summary) then speculate(try plans.get(slot) otherwise panic("plans: index out of range"), summaries: summaries, slot: slot, summary: summary)
+				match readSpeculation(c.cache, key: keyOf(c, p: p, m: m, kind: UnitKeyKind.speculation, own: known.at(slot).digests, digests: digests, order: try orders.get(m) otherwise panic("orders: index out of range"))) 'last'
+					some(summary) then speculate(try plans.get(slot) otherwise panic("plans: index out of range"), summaries: digests.summaries, slot: slot, summary: summary)
 					none then break
 				end 'last'
 			end 'speculate'
 		end 'named'
 	end 'probe'
 	var checked = Placed.create(0)
-	var pending = TaskIDs.create(0)
+	var pending = ast.ModuleIndexes.create(0)
 	for slot in 0 upto c.compiled.count() 'unsettled'
 		let unsettled = (try reached.get(c.compiled.moduleAt(slot)) otherwise panic("reached: index out of range")) and not (try settled.get(slot) otherwise panic("settled: index out of range"))
 		checked.push(unsettled or c.cache.verifies)
@@ -1042,17 +1022,16 @@ function planModules(c Compile, p ast.Project, order check.ModuleOrder, known Kn
 end 'planModules'
 
 // markNamedClosure marks in marked, by place among the modules the compile compiles, every one of them that the modules in
-// pending name, directly or through others, and spends pending. It reads only what each module's resolve recorded, so it
-// marks modules that the compile already reached and never one it did not: it is how a module that is not settled finds the
-// modules whose check and lower it reads, and how the inline of a module finds the modules whose leaves it may copy, the
-// same set.
-function markNamedClosure(c Compile, p ast.Project, mutates marked Placed, mutates pending TaskIDs)
-	while pending.count() > 0 'closure'
-		let m = pending.pop()
-		for dep in p.resolutionAt(m).deps 'deps'
-			markOnce(c, d: ast.modIndex(dep.module), marked: marked, pending: pending)
-		end 'deps'
-	end 'closure'
+// pending name, directly or through others (ast.closeNamed), and spends pending. It reads only what each module's resolve
+// recorded, as the inline of a module does to find the modules whose leaves it may copy (inlineModule): the same set as the
+// modules whose check and lower a module that is not settled reads.
+function markNamedClosure(c Compile, p ast.Project, mutates marked Placed, mutates pending ast.ModuleIndexes)
+	var places = ast.ModulePlaces.new()
+	var reached = ast.ModuleIndexes.create(0)
+	ast.closeNamed(p, fence: c.compiled, pending: pending, places: places, reached: reached)
+	for d in reached 'mark'
+		try marked.set(c.compiled.slotOf(d), value: true) otherwise panic("marked: index out of range")
+	end 'mark'
 end 'markNamedClosure'
 
 // markOnce marks module d in marked, by place among the modules the compile compiles, and adds it to pending, where the compile
@@ -1459,12 +1438,12 @@ end 'CheckedKeyBase'
 function checkedKeyBase(c Compile, p ast.Project, known Known) returns CheckedKeyBase
 	var h = table.Hasher.new()
 	var sources = ModuleSources.create(0)
-	for a in 0 upto p.modules.count() 'modules'
+	for a in 0 upto p.moduleCount() 'modules'
 		if not c.compiled.compiles(a) 'kept'
 			h.addText(p.moduleAt(a).path)
 			sources.push(table.Digest.none())
 		end 'kept' else 'compiled'
-			sources.push((try known.get(c.compiled.slotOf(a)) otherwise panic("known: index out of range")).digests.source.clone())
+			sources.push(known.at(c.compiled.slotOf(a)).digests.source.clone())
 		end 'compiled'
 	end 'modules'
 	return CheckedKeyBase.make(h.digest(), sources: sources)
@@ -1487,13 +1466,12 @@ typealias ModuleSources = Array with table.Digest
 // addReach adds to h the reach part of the freshness of module m of p: the path and the index of m and of every module it
 // reaches, and the source of each (sources).
 function addReach(mutates h table.Hasher, p ast.Project, m Count, sources ModuleSources)
-	let reached = reachedFrom(p, m: m)
-	for d in 0 upto reached.count() 'reached'
-		if reached.get(d) 'named'
-			h.addText(p.moduleAt(d).path)
-			h.addCount(d)
-			addSourceDigest(h, source: try sources.get(d) otherwise panic("sources: index out of range"))
-		end 'named'
+	var reached = ast.reachOf(p, m: m, fence: ast.EveryModule.new())
+	reached.sort()
+	for d in reached 'reached'
+		h.addText(p.moduleAt(d).path)
+		h.addCount(d)
+		addSourceDigest(h, source: try sources.get(d) otherwise panic("sources: index out of range"))
 	end 'reached'
 end 'addReach'
 
@@ -1508,19 +1486,6 @@ function addSourceDigest(mutates h table.Hasher, source table.Digest)
 end 'addSourceDigest'
 
 let unparsedSourceMark = "unparsed"
-
-// reachedFrom is, by module of p, whether module m reaches it: m itself, and the modules it names, directly or through others.
-function reachedFrom(p ast.Project, m Count) returns Placed
-	var reached = Placed.create(0)
-	for _ in 0 upto p.modules.count() 'none'
-		reached.push(false)
-	end 'none'
-	try reached.set(m, value: true) otherwise panic("reached: index out of range")
-	var pending = ast.SlotList.create(0)
-	pending.push(m)
-	ast.closeReach(p, reached: reached, pending: pending)
-	return reached
-end 'reachedFrom'
 
 function checkedPath(dir String, key table.Digest) returns String
 	return FilePath.joinedSpelling(dir, name: "{key.hex()}{checkedExtension}")

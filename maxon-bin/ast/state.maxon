@@ -100,7 +100,7 @@ export type ModuleHome
 
 	// setShapeReads records the slots of the modules whose shapes the stages of the module read besides its own and sharedSlot.
 	export function setShapeReads(mutates self, consumes slots SlotList)
-		types.reads = slots
+		types.readFrom(slots)
 	end 'setShapeReads'
 
 	// setTyping makes typing, which the module's check ended with, its typing: the product of its verify.
@@ -282,10 +282,10 @@ end 'ModuleLater'
 export function takeHome(mutates p Project, module diag.ModuleID) returns ModuleHome
 	let m = modIndex(module)
 	let slot = moduleSlot(module)
-	var record = exchange(p.moduleAt(m), value: Module.new(module, path: "", text: "", files: FileSpanList.create(0)))
+	var record = exchange(p.moduleToChange(m), value: Module.new(module, path: "", text: "", files: FileSpanList.create(0)))
 	let tables = exchange(record.tables, value: ModuleTables.lentOut())
-	let types = exchange(p.types.slotAt(slot), value: TypeSlot.none())
-	let funcs = exchange(p.funcs.slotAt(slot), value: FuncSlot.none())
+	let types = exchange(p.types.slotToChange(slot), value: TypeSlot.none())
+	let funcs = exchange(p.funcs.slotToChange(slot), value: FuncSlot.none())
 	let resolution = exchange(try p.resolutions.get(m) otherwise panic("Project.resolutions: an index past the end"), value: freeze(Resolution.new(module)))
 	let typing = exchange(try p.typings.get(m) otherwise panic("Project.typings: an index past the end"), value: freeze(Typing.new(module)))
 	return ModuleHome.make(module, types: types, funcs: funcs, tables: tables, record: record, resolution: resolution, typing: typing)
@@ -400,18 +400,20 @@ function lendTree(mutates ms ModuleState, home ModuleHome, phase Phase)
 end 'lendTree'
 
 // ModuleProducts are what the stages of a module that ended made, up to the first segments, which a task that waited on
-// those stages shares: the lists of its slots of the tables that such a task reads (typeListsSeen, funcListsSeen), its record
-// with the parts of its tables of those stages, and its resolution and its typing once the stages that make them ended.
+// those stages shares: its slots of the tables as such a task reads them (typeListsSeen, funcListsSeen), its record with the
+// parts of its tables of those stages, and its resolution and its typing once the stages that make them ended.
 export type ModuleProducts
 	export var segments as Count
-	var types as Array with frozen with TypeEntryList
-	var funcs as Array with frozen with FuncEntryList
+	var types as frozen with TypeSlot
+	var funcs as frozen with FuncSlot
 	var record as Module
+	// lent is the record as the task that holds the module reads it in the project: its tables are read in the task's state.
+	var lent as Module
 	var resolution as frozen with Resolution
 	var typing as frozen with Typing
 
-	static function make(segments Count, consumes types Array with frozen with TypeEntryList, consumes funcs Array with frozen with FuncEntryList, consumes record Module, consumes resolution frozen with Resolution, consumes typing frozen with Typing) returns ModuleProducts
-		return ModuleProducts{segments: segments, types: types, funcs: funcs, record: record, resolution: resolution, typing: typing}
+	static function make(segments Count, consumes types frozen with TypeSlot, consumes funcs frozen with FuncSlot, consumes record Module, consumes lent Module, consumes resolution frozen with Resolution, consumes typing frozen with Typing) returns ModuleProducts
+		return ModuleProducts{segments: segments, types: types, funcs: funcs, record: record, lent: lent, resolution: resolution, typing: typing}
 	end 'make'
 end 'ModuleProducts'
 
@@ -423,7 +425,12 @@ export function publish(home ModuleHome, segments Count) returns ModuleProducts
 	if segments >= Phase.aliases.ordinal then resolution = share(home.resolution)
 	var typing = freeze(Typing.new(module))
 	if segments >= Phase.lower.ordinal then typing = share(home.typing)
-	return ModuleProducts.make(segments, types: typeListsSeen(home.types, waited: segments), funcs: funcListsSeen(home.funcs, waited: segments), record: record, resolution: resolution, typing: typing)
+	var lent = record.clone()
+	lent.tables = ModuleTables.lentOut()
+	let slot = moduleSlot(module)
+	let types = freeze(TypeSlot.seen(slot, lists: typeListsSeen(home.types, waited: segments)))
+	let funcs = freeze(FuncSlot.seen(slot, lists: funcListsSeen(home.funcs, waited: segments)))
+	return ModuleProducts.make(segments, types: types, funcs: funcs, record: record, lent: lent, resolution: resolution, typing: typing)
 end 'publish'
 
 // placeProducts makes the record of the module of products, as its stages made it, the project's: what places a diagnostic
@@ -433,36 +440,335 @@ export function placeProducts(mutates p Project, products ModuleProducts)
 	try p.modules.set(m, value: products.record.clone()) otherwise panic("Project.modules: an index past the end")
 end 'placeProducts'
 
-// viewFrom is the project as a task reads it that holds the slot held, or none (noneSlot): base (baseOf), which every task
-// of the compile reads, and of each module the compile compiles, the products of its stages that the task waited on
-// (products, by slot of the compile), shared, as an executor of behaviours gives a task what it captured. The tables of the
-// held module are read in the task's state, so the view refuses a read of them. visible are the segments of each slot the
-// task waited on, which a view that verifies its reads names the task by.
-export function viewFrom(base Project, compiled CompiledSet, products Array with frozen with ModuleProducts, held Count, visible Inputs, verifies bool) returns Project
-	var modules = ModuleList.create(0)
-	var resolutions as Array with frozen with Resolution
-	resolutions = Array.create(0)
-	var typings as Array with frozen with Typing
-	typings = Array.create(0)
-	for m in 0 upto compiled.moduleCount() 'modules'
-		if compiled.compiles(m) 'compiled'
-			let made = try products.get(compiled.slotOf(m)) otherwise panic("a compiled module with no products")
-			var record = made.record.clone()
-			if moduleSlot(record.id) == held then record.tables = ModuleTables.lentOut()
-			modules.push(record)
-			resolutions.push(share(made.resolution))
-			typings.push(share(made.typing))
-		end 'compiled' else 'kept'
-			let at = compiled.keptPlace(m)
-			modules.push(base.moduleAt(at).clone())
-			resolutions.push(share(base.resolutionAt(at)))
-			typings.push(share(base.typingAt(at)))
-		end 'kept'
-	end 'modules'
-	let types = viewTypes(base.types, compiled: compiled, products: products, held: held, visible: visible, verifies: verifies)
-	let funcs = viewFuncs(base.funcs, compiled: compiled, products: products, held: held, visible: visible, verifies: verifies)
-	return Project.view(base.root.clone(), home: base.home.clone(), minted: base.minted.clone(), stagedFrom: base.stagedFrom.clone(), target: base.target.clone(), entry: base.entry.clone(), checksStrings: base.checksStrings, countsBoundsTests: base.countsBoundsTests, coverage: base.coverage, preemptsFast: base.preemptsFast, debugStream: base.debugStream, keepsSpans: base.keepsSpans, rootModule: base.rootModule, library: base.library.clone(), modules: modules, stdlib: base.stdlib.clone(), byPath: share(base.byPath), types: types, funcs: funcs, builtins: share(base.builtins), resolutions: resolutions, typings: typings)
+// CompileBase is what every task of a compile reads of the work before it (baseOf) and which modules the compile compiles,
+// made once per compile and shared by every task's view.
+export type CompileBase
+	var project as Project
+	var compiled as CompiledSet
+	// noTypes and noFuncs answer a read of the slot the task holds, which it reads in its own state: they hold nothing.
+	var noTypes as TypeSlot
+	var noFuncs as FuncSlot
+	// names are the names of a compile of modules parsed already (ProjectNames); a compile that parses makes them at `parsed`.
+	export var names as frozen with ProjectNames
+
+	export static function of(p Project, compiled CompiledSet, consumes names frozen with ProjectNames) returns CompileBase
+		return CompileBase{project: baseOf(p, compiled: compiled), compiled: compiled.clone(), noTypes: TypeSlot.none(), noFuncs: FuncSlot.none(), names: names}
+	end 'of'
+end 'CompileBase'
+
+// productWidth is how many products a leaf of a ProductTrie holds, and how many children a node of one has: 1 shl productBits,
+// so that a read finds a slot's child by a shift and a mask, never a division.
+export let productWidth = 32 as Count
+
+export let productBits = 5 as Count
+
+let productMask = 31 as Count
+
+// twoLevelBits, threeLevelBits and fourLevelBits are the bits of the slots that a ProductTrie of so many levels spans.
+let twoLevelBits = 10 as Count
+
+let threeLevelBits = 15 as Count
+
+let fourLevelBits = 20 as Count
+
+export typealias ModelList = Array with frozen with ModuleProducts
+
+export typealias ProductNodes = Array with frozen with ProductNode
+
+// ProductNode is a node of a ProductTrie: a leaf holds the products of a run of up to productWidth slots, an inner node up to
+// productWidth children, each over an equal run of the slots. A node never changes once made.
+export type ProductNode
+	var models as ModelList
+	var children as ProductNodes
+
+	export static function leaf(consumes models ModelList) returns ProductNode
+		return ProductNode{models: models, children: ProductNodes.create(0)}
+	end 'leaf'
+
+	export static function inner(consumes children ProductNodes) returns ProductNode
+		return ProductNode{models: ModelList.create(0), children: children}
+	end 'inner'
+
+	function childAt(k Count) returns borrowed frozen with ProductNode
+		return try children.get(k) otherwise panic("ProductTrie: a slot past its node")
+	end 'childAt'
+end 'ProductNode'
+
+// ProductTrie is what a task knows of the modules the compile compiles: the products of the stages of each that it waited
+// on, by slot of the compile. Its root spans 1 shl bits slots; the driver's Known makes and merges its nodes.
+export type ProductTrie
+	var root as frozen with ProductNode
+	var bits as Count
+	var slots as Count
+
+	export static function of(consumes root frozen with ProductNode, bits Count, slots Count) returns ProductTrie
+		return ProductTrie{root: root, bits: bits, slots: slots}
+	end 'of'
+
+	function modelAt(slot Count) returns borrowed frozen with ModuleProducts
+		if slot >= slots then panic("ProductTrie: a slot past what a task knows")
+		return try leafOf(slot).models.get(slot and productMask) otherwise panic("ProductTrie: a slot past its leaf")
+	end 'modelAt'
+
+	// leafOf is the leaf that holds slot, by one shift and mask a level. A borrow is returned only as a chain from self, so the
+	// levels are written out: the slots of a handle (handleSlotMask) need at most four.
+	function leafOf(slot Count) returns borrowed frozen with ProductNode
+		if bits == productBits then return root
+		let low = (slot shr productBits) and productMask
+		if bits == twoLevelBits then return root.childAt(low)
+		let middle = (slot shr twoLevelBits) and productMask
+		if bits == threeLevelBits then return root.childAt(middle).childAt(low)
+		if bits == fourLevelBits then return root.childAt((slot shr threeLevelBits) and productMask).childAt(middle).childAt(low)
+		panic("ProductTrie: deeper than the slots of a handle")
+	end 'leafOf'
+end 'ProductTrie'
+
+// TaskView is the project as a task reads it that holds the slot held, or none (noneSlot): base, which every task of the
+// compile reads, and of each module the compile compiles, the products of its stages that the task waited on (models, by
+// slot of the compile), shared, as an executor of behaviours gives a task what it captured, and those of the held module and
+// of the modules it declares it reads found once (reads). Every read of the view answers from where placeOf finds the slot, so making a view copies nothing of a module. The tables of the held module are read
+// in the task's state, so the view refuses a read of them. reader names the task, for a read that a view that verifies its
+// reads (--verify-reads) refuses.
+export type TaskView
+	var base as frozen with CompileBase
+	var models as ProductTrie
+	var reads as ViewReads
+	var held as Count
+	var verifies as bool
+	var reader as String
+	var names as frozen with ProjectNames
+
+	static function make(consumes base frozen with CompileBase, consumes models ProductTrie, consumes reads ViewReads, held Count, verifies bool, consumes reader String, consumes names frozen with ProjectNames) returns TaskView
+		return TaskView{base: base, models: models, reads: reads, held: held, verifies: verifies, reader: reader, names: names}
+	end 'make'
+
+	function moduleAt(at Count) returns borrowed Module
+		let place = placeOf(self, slot: slotOfModule(at))
+		match place.from 'from'
+			kept then return base.project.moduleAt(table.predecessor(place.at))
+			held then return reads.modelIn(place.at).lent
+			read then return reads.modelIn(place.at).record
+			product then return models.modelAt(place.at).record
+		end 'from'
+	end 'moduleAt'
+
+	function resolutionAt(at Count) returns borrowed frozen with Resolution
+		let place = placeOf(self, slot: slotOfModule(at))
+		match place.from 'from'
+			kept then return base.project.resolutionAt(table.predecessor(place.at))
+			held or
+			read then return reads.modelIn(place.at).resolution
+			product then return models.modelAt(place.at).resolution
+		end 'from'
+	end 'resolutionAt'
+
+	function typingAt(at Count) returns borrowed frozen with Typing
+		let place = placeOf(self, slot: slotOfModule(at))
+		match place.from 'from'
+			kept then return base.project.typingAt(table.predecessor(place.at))
+			held or
+			read then return reads.modelIn(place.at).typing
+			product then return models.modelAt(place.at).typing
+		end 'from'
+	end 'typingAt'
+
+	function typeSlotAt(slot Count) returns borrowed TypeSlot
+		if slot == sharedSlot then return base.project.types.slotAt(sharedSlot)
+		let place = placeOf(self, slot: slot)
+		match place.from 'from'
+			kept then return base.project.types.slotAt(place.at)
+			held then return base.noTypes
+			read then return reads.modelIn(place.at).types
+			product then return models.modelAt(place.at).types
+		end 'from'
+	end 'typeSlotAt'
+
+	function funcSlotAt(slot Count) returns borrowed FuncSlot
+		if slot == sharedSlot then return base.project.funcs.slotAt(sharedSlot)
+		let place = placeOf(self, slot: slot)
+		match place.from 'from'
+			kept then return base.project.funcs.slotAt(place.at)
+			held then return base.noFuncs
+			read then return reads.modelIn(place.at).funcs
+			product then return models.modelAt(place.at).funcs
+		end 'from'
+	end 'funcSlotAt'
+
+	// segmentsOf is how many of the segments of slot, which has present, the task waited on: a kept slot is read whole.
+	function segmentsOf(slot Count, present Count) returns Count
+		let place = placeOf(self, slot: slot)
+		let waited = match place.from 'from'
+			kept gives present
+			held or
+			read gives reads.modelIn(place.at).segments
+			product gives models.modelAt(place.at).segments
+		end 'from'
+		if waited > present then return present
+		return waited
+	end 'segmentsOf'
+end 'TaskView'
+
+typealias TaskViews = Array with frozen with TaskView
+
+// ViewSource is where a task's view answers a slot from: the base tables, the products of the compiled module the task holds
+// or of one it declares it reads, in its reads (ViewReads), or the products of another compiled module, in what it knows.
+enum ViewSource
+	kept
+	held
+	read
+	product
+end 'ViewSource'
+
+// ViewPlace is a slot's source and its place there: the kept slot's place in the base tables (baseSlot), the place of the
+// products of a slot in the task's reads, or the compiled module's place in the compile. It is two scalars so that it is held in place, and placeOf, asked on every read through a
+// view, allocates nothing.
+type ViewPlace
+	var from as ViewSource
+	var at as Count
+
+	static function make(from ViewSource, at Count) returns ViewPlace
+		return ViewPlace{from: from, at: at}
+	end 'make'
+end 'ViewPlace'
+
+// placeOf is the one decision of where a view reads a slot, and the module of a slot, from: the held slot and those the task
+// declares it reads in its reads, which always hold the held slot, and any other where the compile holds it.
+function placeOf(view TaskView, slot Count) returns ViewPlace
+	if slot == sharedSlot then return ViewPlace.make(ViewSource.kept, at: sharedSlot)
+	var read as Count
+	if view.reads.find(slot, at: read) 'read'
+		if slot == view.held then return ViewPlace.make(ViewSource.held, at: read)
+		return ViewPlace.make(ViewSource.read, at: read)
+	end 'read'
+	return compiledPlace(view.base.compiled, slot: slot)
+end 'placeOf'
+
+// compiledPlace is where the compile holds the slot of a module: a kept module's in the base tables, a compiled one's
+// products at its place in what a task knows.
+function compiledPlace(compiled CompiledSet, slot Count) returns ViewPlace
+	let m = table.predecessor(slot)
+	let at = compiled.placeAt(m)
+	if not compiled.compiles(m) then return ViewPlace.make(ViewSource.kept, at: keptBaseSlot(at))
+	return ViewPlace.make(ViewSource.product, at: at)
+end 'compiledPlace'
+
+// readHashFactor and readHashShift spread a slot over the places of a ViewReads (Fibonacci hashing): a slot is below 1 shl 17,
+// so their product stays below 1 shl 49.
+let readHashFactor = 2654435769 as Count
+
+let readHashShift = 16 as Count
+
+// ViewReads are the products of the compiled module a task holds and of those it declares it reads (declaredReads), each found
+// once, where the compile holds it (compiledPlace), when its view is made: a read of one is a probe of an open-addressed table
+// of a power of two of at least twice as many places, keyed by slot, and a read of any other slot walks what the task knows
+// (ProductTrie). keys hold noneSlot at an empty place, and entries the place in models of the products of the slot at the
+// same place.
+type ViewReads
+	var keys as SlotList
+	var entries as SlotList
+	var models as ModelList
+	var mask as Count
+
+	static function of(compiled CompiledSet, known ProductTrie, held Count, declared SlotList) returns ViewReads
+		let wanted = (declared.count() + 1) * 2
+		var places = 1 as Count
+		while places < wanted 'grow'
+			places = try places * 2 otherwise panic("ViewReads: more reads than memory")
+		end 'grow'
+		var keys = SlotList.create(0)
+		keys.reserve(places)
+		var entries = SlotList.create(0)
+		entries.reserve(places)
+		for _ in 0 upto places 'places'
+			keys.push(noneSlot)
+			entries.push(0)
+		end 'places'
+		var reads = ViewReads{keys: keys, entries: entries, models: ModelList.create(0), mask: places - 1}
+		if held != noneSlot then reads.add(compiled, known: known, slot: held)
+		for slot in declared 'declared'
+			reads.add(compiled, known: known, slot: slot)
+		end 'declared'
+		return reads
+	end 'of'
+
+	// add makes slot's products one of the reads, unless it is sharedSlot or a kept module's, which are read in place.
+	function add(mutates self, compiled CompiledSet, known ProductTrie, slot Count)
+		if slot == sharedSlot then return
+		let place = compiledPlace(compiled, slot: slot)
+		if place.from != ViewSource.product then return
+		var at = firstPlace(slot)
+		while true 'probe'
+			let key = try keys.get(at) otherwise panic("ViewReads: a place past the table")
+			if key == slot then return
+			if key == noneSlot 'empty'
+				try keys.set(at, value: slot) otherwise panic("ViewReads: a place past the table")
+				try entries.set(at, value: models.count()) otherwise panic("ViewReads: a place past the table")
+				models.push(share(known.modelAt(place.at)))
+				return
+			end 'empty'
+			at = table.successor(at) and mask
+		end 'probe'
+	end 'add'
+
+	// find is whether slot is one of the reads, and sets at to the place of its products in models.
+	function find(slot Count, sets at Count) returns bool
+		var probe = firstPlace(slot)
+		while true 'probe'
+			let key = try keys.get(probe) otherwise panic("ViewReads: a place past the table")
+			if key == slot 'found'
+				at = try entries.get(probe) otherwise panic("ViewReads: a place past the table")
+				return true
+			end 'found'
+			if key == noneSlot 'empty'
+				at = 0
+				return false
+			end 'empty'
+			probe = table.successor(probe) and mask
+		end 'probe'
+		panic("ViewReads: a probe that ended without an answer")
+	end 'find'
+
+	function modelIn(at Count) returns borrowed frozen with ModuleProducts
+		return try models.get(at) otherwise panic("ViewReads: a read past the products found")
+	end 'modelIn'
+
+	function firstPlace(slot Count) returns Count
+		return ((try slot * readHashFactor otherwise panic("ViewReads: a slot past the handles")) shr readHashShift) and mask
+	end 'firstPlace'
+end 'ViewReads'
+
+// declaredReads are the slots that the stages of the module of home declare they read: those its slot reads shapes from, and
+// those of the modules its resolution names.
+export function declaredReads(home ModuleHome) returns SlotList
+	var slots = home.types.reads.clone()
+	for dep in home.resolution.deps 'deps'
+		slots.push(moduleSlot(dep.module))
+	end 'deps'
+	return slots
+end 'declaredReads'
+
+function slotOfModule(at Count) returns Count
+	return moduleSlot(try at as diag.ModuleID otherwise panic("a module past the handles"))
+end 'slotOfModule'
+
+// verifiesReads is whether views is a task's view that stops the compile at a read of an entry it does not hold.
+function verifiesReads(views TaskViews) returns bool
+	return views.count() > 0 and views.get(0).verifies
+end 'verifiesReads'
+
+// viewFrom is the project as a task reads it (TaskView): made in constant time, whatever the count of modules.
+export function viewFrom(consumes base frozen with CompileBase, consumes models ProductTrie, held Count, declared SlotList, consumes reader String, verifies bool, consumes names frozen with ProjectNames) returns Project
+	var reads = ViewReads.of(base.compiled, known: models, held: held, declared: declared)
+	let view = freeze(TaskView.make(base, models: models, reads: reads, held: held, verifies: verifies, reader: reader, names: names))
+	var views = TaskViews.create(0)
+	views.push(share(view))
+	return Project.view(view.base.project.root.clone(), home: view.base.project.home.clone(), minted: view.base.project.minted.clone(), stagedFrom: view.base.project.stagedFrom.clone(), target: view.base.project.target.clone(), entry: view.base.project.entry.clone(), checksStrings: view.base.project.checksStrings, countsBoundsTests: view.base.project.countsBoundsTests, coverage: view.base.project.coverage, preemptsFast: view.base.project.preemptsFast, debugStream: view.base.project.debugStream, keepsSpans: view.base.project.keepsSpans, rootModule: view.base.project.rootModule, library: view.base.project.library.clone(), stdlib: view.base.project.stdlib.clone(), types: TypeTable.view(TypeSlots.create(0), views: views.clone()), funcs: FuncTable.view(FuncSlots.create(0), views: views.clone()), builtins: share(view.base.project.builtins), views: views)
 end 'viewFrom'
+
+// viewInputs are what of each slot the task whose view is p waited on.
+export function viewInputs(p Project) returns Inputs
+	return Inputs.viewed(p.views.clone())
+end 'viewInputs'
 
 // resolutionOf is the resolution of the module of ms, which its resolve made: a product every later stage of the module
 // reads in the project.
@@ -513,7 +819,7 @@ end 'makeFunc'
 export function sealProject(mutates p Project, compiled CompiledSet)
 	sealTables(p.types, ft: p.funcs, compiled: compiled)
 	p.stdlib.tables.sealAll()
-	for m in 0 upto p.modules.count() 'kept'
-		if not compiled.compiles(m) then p.moduleAt(m).tables.sealAll()
+	for m in 0 upto p.moduleCount() 'kept'
+		if not compiled.compiles(m) then p.moduleToChange(m).tables.sealAll()
 	end 'kept'
 end 'sealProject'

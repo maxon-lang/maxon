@@ -261,11 +261,11 @@ type LoadLap
 		if not discovered 'discover'
 			addReachers(basis.held, stale: stale, added: added)
 			self.discover()
-			return p.modules.isEmpty()
+			return p.moduleCount() == 0
 		end 'discover'
 		let source = readSource(p.moduleAt(sources.count()), files: files, walk: walk)
 		sources.push(source)
-		if sources.count() < p.modules.count() then return false
+		if sources.count() < p.moduleCount() then return false
 		marks = compiledMarks(p, sources: sources, basis: basis, added: added)
 		var kept = Placed.create(0)
 		for compiles in marks 'kept'
@@ -283,7 +283,7 @@ type LoadLap
 		p = projectFor(options)
 		_ = discoverChecked(p, rootPath: root, files: files, options: options, walk: walk, errs: errs)
 		absent = lsp.absentPlacesOf(errs)
-		paths = modulePaths(p)
+		paths = ast.modulePaths(p)
 		if not basis.holdsModules(paths) then basis.trusted = false
 	end 'discover'
 end 'LoadLap'
@@ -409,7 +409,7 @@ type CheckStore implements lsp.Checker
 			var p = exchange(load.p, value: ast.Project.new("", home: ast.Home.none()))
 			let errs = exchange(load.errs, value: diag.ErrorList.create(0))
 			let absent = exchange(load.absent, value: lsp.AbsentPlaces.new())
-			if p.modules.isEmpty() 'unloadable'
+			if p.moduleCount() == 0 'unloadable'
 				// A root that names no source, as `maxon check` of it does, stops at discovery's errors: there is no module to compile.
 				return lsp.CheckAnswer.checked(freeze(lsp.Snapshot.make(version, project: freeze(p), errors: errs, rechecked: ast.SlotList.create(0), absent: absent)))
 			end 'unloadable'
@@ -481,9 +481,12 @@ end 'CheckStore'
 // that are not fresh, and those added.
 function compiledMarks(p ast.Project, sources ModuleSources, basis Basis, added project.CountList) returns Placed
 	var marks = Placed.create(0)
-	for m in 0 upto p.modules.count() 'modules'
-		marks.push(not basis.fresh(m, now: sources) or added.contains(m))
+	for m in 0 upto p.moduleCount() 'modules'
+		marks.push(not basis.fresh(m, now: sources))
 	end 'modules'
+	for a in added 'added'
+		try marks.set(a, value: true) otherwise panic("marks: index out of range")
+	end 'added'
 	return marks
 end 'compiledMarks'
 
@@ -491,7 +494,7 @@ end 'compiledMarks'
 // module's files of tests where options check them (`check --tests`), and gives the files the parse reads, or none where the
 // path names no file or directory, or its root cannot be listed. Both `check` and the language server's store load a project through it.
 function discoverChecked(mutates p ast.Project, rootPath String, files project.SourceFiles, options Options, mutates walk project.Walk, mutates errs diag.ErrorList) returns Option with project.SourceFiles
-	let first = p.modules.count()
+	let first = p.moduleCount()
 	let testsRoot = testsRootOf(rootPath, decided: options.testsRoot, walk: walk)
 	let found = project.discoverProjectInto(p, rootPath: rootPath, testsRoot: testsRoot, files: files, walk: walk, errs: errs)
 	if found.isSome() and options.checksTests then project.addEveryTestFile(p, first: first, files: files, walk: walk, errs: errs)
@@ -507,42 +510,46 @@ function readSource(module ast.Module, files project.SourceFiles, mutates walk p
 	end 'read'
 end 'readSource'
 
-// modulePaths are the paths of the modules of p, in order.
-function modulePaths(p ast.Project) returns ast.StringList
-	var paths = ast.StringList.create(0)
-	for module in p.modules 'modules'
-		paths.push(module.path.clone())
-	end 'modules'
-	return paths
-end 'modulePaths'
-
 // reachesOf are the reach parts of the modules of p, by module, whose sources are sources.
 function reachesOf(p ast.Project, sources ModuleSources) returns Array with table.Digest
 	var reaches as Array with table.Digest
 	reaches = Array.create(0)
-	for m in 0 upto p.modules.count() 'modules'
+	for m in 0 upto p.moduleCount() 'modules'
 		reaches.push(reachPart(p, m: m, sources: sources))
 	end 'modules'
 	return reaches
 end 'reachesOf'
 
-// addReachers adds to added the modules stale, whose order part changed, and every module that reaches one of them, in the
-// stored project, whose modules' resolutions are those of each kept module.
+// addReachers adds to added, in the order of the modules, the modules stale, whose order part changed, and every module that
+// reaches one of them, in the stored project, whose modules' resolutions are those of each kept module: one search back
+// through what names each, so the work is that of the project once, never once per module.
 function addReachers(stored Option with StoredCheck, stale project.CountList, mutates added project.CountList)
 	if stale.isEmpty() then return
 	let p = match stored 's'
 		some(held) gives share(held.project)
 		none panic("driver: a kept module's order part changed in a check that kept none")
 	end 's'
-	for m in 0 upto p.modules.count() 'modules'
-		if added.contains(m) then continue 'modules'
-		let reached = reachedFrom(p, m: m)
-		for s in stale 'stale'
-			if (try reached.get(s) otherwise panic("reached: index out of range")) 'reaches'
-				added.push(m)
-				continue 'modules'
-			end 'reaches'
-		end 'stale'
+	let graph = project.newGraph(p)
+	var reaching = Placed.filled(p.moduleCount(), value: false)
+	var pending = stale.clone()
+	for s in stale 'stale'
+		try reaching.set(s, value: true) otherwise panic("reaching: index out of range")
+	end 'stale'
+	while pending.count() > 0 'reachers'
+		let at = pending.pop()
+		for dependent in (try graph.dependents.get(at) otherwise panic("dependents: index out of range")) 'dependents'
+			let d = ast.modIndex(dependent)
+			if not (try reaching.get(d) otherwise panic("reaching: index out of range")) 'new'
+				try reaching.set(d, value: true) otherwise panic("reaching: index out of range")
+				pending.push(d)
+			end 'new'
+		end 'dependents'
+	end 'reachers'
+	for a in added 'added'
+		try reaching.set(a, value: false) otherwise panic("reaching: index out of range")
+	end 'added'
+	for m in 0 upto p.moduleCount() 'modules'
+		if (try reaching.get(m) otherwise panic("reaching: index out of range")) then added.push(m)
 	end 'modules'
 end 'addReachers'
 

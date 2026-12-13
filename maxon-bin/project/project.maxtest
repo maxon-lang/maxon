@@ -7,9 +7,10 @@ test 'project'
 		none then panic("loadProject(\"maxon-bin\") returned none")
 	end 'pr'
 	if errs.count() > 0 then panic("loadProject(\"maxon-bin\") reported {errs.get(0).format()}")
-	if p.modules.count() < 6 then panic("expected >= 6 modules in self, got {p.modules.count()}")
-	if not p.byPath.has("") or not p.byPath.has("ast") or not p.byPath.has("project") or not p.byPath.has("syntax") 'paths'
-		panic("expected root, ast, project, syntax modules in p.byPath")
+	if p.moduleCount() < 6 then panic("expected >= 6 modules in self, got {p.moduleCount()}")
+	let paths = ast.modulePaths(p)
+	if not paths.contains("") or not paths.contains("ast") or not paths.contains("project") or not paths.contains("syntax") 'paths'
+		panic("expected root, ast, project, syntax modules among the project's modules")
 	end 'paths'
 	let g = newGraph(p)
 	match checkAcyclic(g, p: p) 'cyc'
@@ -90,7 +91,7 @@ test 'a last name that two library modules have names neither, and the whole pat
 	var errs = diag.ErrorList.create(0)
 	let p = groupedLibrary("core left.shared right.shared", strays: "", errs: errs)
 	table.assertEqStr(libraryPathNamed(p, name: "shared"), expected: "", label: "shared")
-	table.assertEqStr(ast.libraryPathsEnding(p.modules, leaf: "shared").joined(separator: " "), expected: "left.shared right.shared", label: "the paths that end so")
+	table.assertEqStr(ast.libraryPathsEnding(p, leaf: "shared").joined(separator: " "), expected: "left.shared right.shared", label: "the paths that end so")
 end 'a last name that two library modules have names neither, and the whole paths name them'
 
 // requireUnreadable fails unless errs is the one refusal E1904 of the file named by the last component of path.
@@ -185,10 +186,7 @@ function requireModulesFound(root String, app String, util String)
 	var p = ast.Project.new(root.clone(), home: ast.Home.none())
 	var walk = Walk.new()
 	if not discoverFilesInto(p, rootPath: root, files: SourceFiles.whole(files), walk: walk, errs: errs) then panic("the project at {root} has no root module")
-	var found = ast.StringList.create(0)
-	for m in 0 upto p.modules.count() 'modules'
-		found.push(p.modules.get(m).path.clone())
-	end 'modules'
+	let found = ast.modulePaths(p)
 	if not found.contains("app") or not found.contains("util") then panic("the project at {root} held {app} and {util} and found {found.count()} modules")
 end 'requireModulesFound'
 
@@ -251,9 +249,9 @@ test 'a home directory reached through a link is the home: the compiler loaded t
 		none panic("the project through {link} was not loaded")
 	end 'loaded'
 	if errs.count() > 0 then panic("the project through {link} reported {errs.get(0).format()}")
-	if p.modules.count() == 0 then panic("the project through {link} has no module")
-	for m in 0 upto p.modules.count() 'modules'
-		if not p.modules.get(m).tier.isLibrary and not p.modules.get(m).tier.isCompiler then panic("module {p.modules.get(m).path} loaded through {link} is not the compiler's")
+	if p.moduleCount() == 0 then panic("the project through {link} has no module")
+	for m in 0 upto p.moduleCount() 'modules'
+		if not p.moduleAt(m).tier.isLibrary and not p.moduleAt(m).tier.isCompiler then panic("module {p.moduleAt(m).path} loaded through {link} is not the compiler's")
 	end 'modules'
 end 'a home directory reached through a link is the home: the compiler loaded through one is the compiler tier'
 
@@ -365,8 +363,8 @@ end 'discoveredOnDisk'
 // moduleDirNames are the last names of the directories of p's modules below its root, in order.
 function moduleDirNames(p ast.Project) returns ast.StringList
 	var names = ast.StringList.create(0)
-	for m in 0 upto p.modules.count() 'modules'
-		let dir = p.modules.get(m).dir.clone()
+	for m in 0 upto p.moduleCount() 'modules'
+		let dir = p.moduleAt(m).dir.clone()
 		if not samePlace(dir, b: p.root) then names.push(ast.lastComponent(dir).clone())
 	end 'modules'
 	return names
@@ -579,8 +577,8 @@ test 'a root directory and a source whose names hold a backslash load where a ba
 		let below = pathBelow(source, dir: root.toString())
 		if not below.isSome() or below.unwrap() != "x\\y.maxon" then panic("{source} does not lie below {root} as x\\y.maxon")
 		if samePlace(root.join("x\\y.maxon").toString(), b: root.join("x").join("y.maxon").toString()) then panic("x\\y.maxon is taken for x/y.maxon")
-		for m in 0 upto p.modules.count() 'modules'
-			if p.modules.get(m).filePaths.contains(source) then return
+		for m in 0 upto p.moduleCount() 'modules'
+			if p.moduleAt(m).filePaths.contains(source) then return
 		end 'modules'
 		panic("no module of {root} holds {source}")
 	#endif

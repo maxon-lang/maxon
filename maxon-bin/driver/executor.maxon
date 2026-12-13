@@ -30,47 +30,66 @@ type Emitted
 	end 'make'
 end 'Emitted'
 
-// Arrival is what a task that ended gives one task that waits on it.
+// Arrival is what a task that ended gives one task that waits on it, which it is the input at seat of.
 type Arrival
 	var outcome as Outcome
 	var payload as Payload
+	var seat as Count
 
-	static function make(consumes outcome Outcome, consumes payload Payload) returns Arrival
-		return Arrival{outcome: outcome, payload: payload}
+	static function make(consumes outcome Outcome, consumes payload Payload, seat Count) returns Arrival
+		return Arrival{outcome: outcome, payload: payload, seat: seat}
 	end 'make'
 end 'Arrival'
 
-// Gate is what a task that has not started has received from the tasks it waits on: how many of them ended, and what they
-// gave it, merged.
+typealias HeldArrival = Option with Arrival
+
+typealias HeldArrivals = Array with HeldArrival
+
+// Gate is what a task that has not started has received from the tasks it waits on: how many of them ended, and what each
+// gave it, at its seat among the task's inputs, merged only when the last arrived (opened), in seat order, so that the merge
+// and the stamps of the nodes it makes are the graph's alone, whichever input arrives first.
 type Gate
 	var arrived as Count
-	var outcome as Outcome
+	var arrivals as HeldArrivals
 
 	static function empty() returns Gate
-		return Gate{arrived: 0, outcome: Outcome.none()}
+		return Gate{arrived: 0, arrivals: HeldArrivals.create(0)}
 	end 'empty'
 end 'Gate'
 
 typealias Gates = Array with Gate
 
-// pass takes in at the gate of task the outcome of one of its inputs, and gives whether every input of the task has ended. A
-// task that waits on nothing waits on the start of the compile.
-function pass(mutates gates Gates, graph TaskGraph, task Count, outcome Outcome) returns bool
-	while gates.count() <= task 'room'
+// pass takes in at the gate of task, at its seat in gates, the outcome of one of its inputs, and gives whether every input of
+// the task has ended. A task that waits on nothing waits on the start of the compile.
+function pass(mutates gates Gates, graph TaskGraph, task Count, consumes arrival Arrival) returns bool
+	var held = arrival
+	let seat = graph.taskAt(task).seat
+	while gates.count() <= seat 'room'
 		gates.push(Gate.empty())
 	end 'room'
-	gates.get(task).arrived = table.successor(gates.get(task).arrived)
-	gates.get(task).outcome.merge(outcome)
 	var needed = graph.taskAt(task).inputCount
 	if needed == 0 then needed = 1
-	if gates.get(task).arrived > needed then panic("driver: task {task} is given more inputs than it waits on")
-	return gates.get(task).arrived == needed
+	while gates.get(seat).arrivals.count() < needed 'inputs'
+		gates.get(seat).arrivals.push(HeldArrival.none)
+	end 'inputs'
+	let input = held.seat
+	if input >= needed or gates.get(seat).arrivals.get(input).isSome() then panic("driver: task {task} is given its input {input} twice")
+	gates.get(seat).arrivals.set(input, value: HeldArrival.some(held))
+	gates.get(seat).arrived = table.successor(gates.get(seat).arrived)
+	return gates.get(seat).arrived == needed
 end 'pass'
 
-// opened is what the inputs of task gave it, once they all arrived, which its gate no longer holds.
-function opened(mutates gates Gates, task Count) returns Outcome
-	var gate = exchange(try gates.get(task) otherwise panic("gates: index out of range"), value: Gate.empty())
-	return exchange(gate.outcome, value: Outcome.none())
+// opened is what the inputs of task gave it, once they all arrived, merged in seat order, which its gate no longer holds.
+function opened(mutates gates Gates, graph TaskGraph, task Count, mutates stamps KnownStamps) returns Outcome
+	var gate = exchange(try gates.get(graph.taskAt(task).seat) otherwise panic("gates: index out of range"), value: Gate.empty())
+	var inputs = OutcomeMerge.empty()
+	for k in 0 upto gate.arrivals.count() 'inputs'
+		match gate.arrivals.get(k) 'input'
+			some(given) then inputs.add(given.outcome)
+			none then panic("driver: a task opened before its input {k} arrived")
+		end 'input'
+	end 'inputs'
+	return Outcome.merging(inputs, stamps: stamps)
 end 'opened'
 
 // Station is the service of one module: its state is the module's work, the gates of its tasks, by task, and whether the
@@ -104,13 +123,14 @@ service Station
 			home(value) then work.home = value
 			emitted(_) then panic("driver: a module is sent its unit")
 		end 'payload'
-		return pass(gates, graph: ctx.graph, task: task, outcome: held.outcome)
+		return pass(gates, graph: ctx.graph, task: task, arrival: held)
 	end 'receive'
 
 	// runModule runs task, of a stage of the module of station, whose inputs all arrived, or skips it, reports it to the
 	// project, and sends what it gave to the tasks that wait on it.
 	function runModule(mutates self, ctx frozen with Context, task Count)
-		var outcome = opened(gates, task: task)
+		var stamps = KnownStamps.of(task)
+		var outcome = opened(gates, graph: ctx.graph, task: task, stamps: stamps)
 		let stage = ctx.graph.taskAt(task).stage
 		let m = ctx.graph.taskAt(task).module
 		var found = diag.ErrorList.create(0)
@@ -119,14 +139,15 @@ service Station
 		if outcome.opens(stage, stopped: stopped, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options)) 'run'
 			timing.startClock()
 			let slot = ctx.compile.compiled.slotOf(m)
-			try outcome.known.set(slot, value: moduleTask(ctx.compile, work: work, stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage), memory: ctx.memory, timing: timing, errs: found)) otherwise panic("Outcome.known: an index past the end")
+			let product = moduleTask(ctx.compile, work: work, stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage), memory: ctx.memory, timing: timing, errs: found)
+			outcome.known.put(slot, product: product, stamps: stamps)
 			timing.stopClock()
 			state = outcome.ended(found, stage: stage)
 		end 'run'
 		reportTask(ctx, task: task, state: state, found: found, timing: timing)
-		for d in (try ctx.dependents.get(task) otherwise panic("dependents: index out of range")) 'dependents'
-			let payload = moduleGives(ctx, work: work, dependent: d)
-			sendArrival(ctx, task: d, arrival: Arrival.make(outcome.copy(), payload: payload))
+		for i in 0 upto ctx.dependentCount(task) 'dependents'
+			let payload = moduleGives(ctx, work: work, dependent: ctx.dependentAt(task, i: i))
+			passOn(ctx, task: task, i: i, outcome: outcome, payload: payload)
 		end 'dependents'
 	end 'runModule'
 end 'Station'
@@ -211,7 +232,7 @@ service ProjectStation
 			home(value) then takeIn(value)
 			emitted(value) then takeEmitted(ctx, emitted: value)
 		end 'payload'
-		return pass(gates, graph: ctx.graph, task: task, outcome: held.outcome)
+		return pass(gates, graph: ctx.graph, task: task, arrival: held)
 	end 'receive'
 
 	// takeIn makes home the project's again.
@@ -257,7 +278,8 @@ service ProjectStation
 		var next = share(ctx)
 		var starts as Array with CheckStart
 		starts = Array.create(0)
-		var outcome = opened(gates, task: task)
+		var stamps = KnownStamps.of(task)
+		var outcome = opened(gates, graph: ctx.graph, task: task, stamps: stamps)
 		let stage = ctx.graph.taskAt(task).stage
 		var found = diag.ErrorList.create(0)
 		var timing = TaskTiming.of(ctx.compile.options)
@@ -275,19 +297,20 @@ service ProjectStation
 			state = outcome.ended(found, stage: stage)
 		end 'run'
 		record(task, state: state, found: found, stage: stage, module: ctx.graph.taskAt(task).module, timing: timing)
-		if (try next.dependents.get(task) otherwise panic("dependents: index out of range")).count() == 0 'last'
+		if next.dependentCount(task) == 0 'last'
 			finishCompile(next, known: outcome.known)
 			return
 		end 'last'
-		for d in (try next.dependents.get(task) otherwise panic("dependents: index out of range")) 'dependents'
+		for i in 0 upto next.dependentCount(task) 'dependents'
+			let d = next.dependentAt(task, i: i)
 			var payload = Payload.none
-			if stage == Stage.order and runsOnStation(next, task: d) 'start'
+			if stage == Stage.order and next.graph.taskAt(d).onStation 'start'
 				let slot = next.compile.compiled.slotOf(next.graph.taskAt(d).module)
 				payload = Payload.start(exchange(try starts.get(slot) otherwise panic("starts: index out of range"), value: CheckStart.none()))
-			end 'start' else if stage == Stage.program and runsOnStation(next, task: d) 'home'
+			end 'start' else if stage == Stage.program and next.graph.taskAt(d).onStation 'home'
 				payload = Payload.home(giveOut(next.compile.compiled.idAt(next.compile.compiled.slotOf(next.graph.taskAt(d).module))))
 			end 'home'
-			sendArrival(next, task: d, arrival: Arrival.make(outcome.copy(), payload: payload))
+			passOn(next, task: task, i: i, outcome: outcome, payload: payload)
 		end 'dependents'
 	end 'runProject'
 
@@ -318,7 +341,7 @@ service ProjectStation
 	end 'extendedBy'
 
 	// projectTask runs the task of stage, a stage of the project other than the order, which knows known.
-	function projectTask(mutates self, ctx frozen with Context, stage Stage, known Known, failedBefore bool, mutates found diag.ErrorList)
+	function projectTask(mutates self, ctx frozen with Context, stage Stage, mutates known Known, failedBefore bool, mutates found diag.ErrorList)
 		match projectStageOf(stage) 's'
 			parsed then parsedTask(ctx.compile, known: known, errs: found)
 			order then panic("driver: the order is run by orderProject")
@@ -359,7 +382,7 @@ service ProjectStation
 		end 'again'
 		if homes == 0 'products'
 			for slot in 0 upto known.count() 'modules'
-				ast.placeProducts(p, products: known.get(slot).model)
+				ast.placeProducts(p, products: known.at(slot).model)
 			end 'modules'
 		end 'products' else if homes != ctx.compile.compiled.count() 'some'
 			panic("driver: the compile ends with {homes} of the modules' homes")
@@ -373,12 +396,12 @@ service ProjectStation
 			end 'again'
 		end 'retry'
 		var kept = KeptChecks.none()
-		if ctx.compile.recheck.isSome() then kept = KeptChecks.of(ctx.graph, states: states, errors: errors, modules: p.modules.count(), orderParts: exchange(orderParts, value: OrderParts.create(0)), effects: everyModuleEffects(ctx.compile, known: known), references: everyModuleReferences(ctx.compile, known: known))
+		if ctx.compile.recheck.isSome() then kept = KeptChecks.of(ctx.graph, states: states, errors: errors, modules: p.moduleCount(), orderParts: exchange(orderParts, value: OrderParts.create(0)), effects: everyModuleEffects(ctx.compile, known: known), references: everyModuleReferences(ctx.compile, known: known))
 		keepEarliestErrors(ctx.graph, states: states, errors: errors, earlier: earlier, options: ctx.compile.options, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options), errs: errs)
 		if timings.enabled then reportTimings(timings, p: p, goal: ctx.compile.goal, compiled: ctx.compile.compiled)
 		if trace.enabled() then trace.write(timingNames(p), graph: ctx.graph)
 		if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
-		ast.locateAllErrors(p.modules, errs: errs)
+		ast.locateAllErrors(p, errs: errs)
 		if ctx.compile.recheck.isSome() 'checked'
 			diag.sortErrors(errs)
 			let code = exitCodeOf(errs)
@@ -405,20 +428,36 @@ type Context
 	var compile as Compile
 	var graph as TaskGraph
 	var dependents as Array with TaskIDs
+	// seats are, beside each of dependents, the place of the task among that dependent's inputs.
+	var seats as Array with TaskIDs
 	var memory as frozen with project.SourceFiles
 	var stations as Array with Station.handle
 	var project as ProjectStation.handle
 	var signal as Signal.handle
 
 	static function make(consumes compile Compile, consumes graph TaskGraph, consumes memory frozen with project.SourceFiles, consumes stations Array with Station.handle, consumes project ProjectStation.handle, consumes signal Signal.handle) returns Context
-		let dependents = graph.dependents()
-		return Context{compile: compile, graph: graph, dependents: dependents, memory: memory, stations: stations, project: project, signal: signal}
+		var dependents as Array with TaskIDs
+		var seats as Array with TaskIDs
+		graph.dependents(dependents, seats: seats)
+		return Context{compile: compile, graph: graph, dependents: dependents, seats: seats, memory: memory, stations: stations, project: project, signal: signal}
 	end 'make'
 
 	// extended is the context of the same compile with the graph longer, which extends this one's.
 	function extended(consumes longer TaskGraph) returns Context
 		return Context.make(compile.clone(), graph: longer, memory: share(memory), stations: stations.clone(), project: project.clone(), signal: signal.clone())
 	end 'extended'
+
+	function dependentCount(task Count) returns Count
+		return (try dependents.get(task) otherwise panic("dependents: index out of range")).count()
+	end 'dependentCount'
+
+	function dependentAt(task Count, i Count) returns Count
+		return try (try dependents.get(task) otherwise panic("dependents: index out of range")).get(i) otherwise panic("dependents: index out of range")
+	end 'dependentAt'
+
+	function seatAt(task Count, i Count) returns Count
+		return try (try seats.get(task) otherwise panic("seats: index out of range")).get(i) otherwise panic("seats: index out of range")
+	end 'seatAt'
 end 'Context'
 
 // Signal is a service that runs nothing: whoever holds its handle ends it to tell the one that waits on its owner that what
@@ -539,7 +578,7 @@ type PreparedCompile
 		end 'modules'
 		let started = Outcome.start(known, earlier: errs)
 		var timings = Timings.off()
-		if c.options.timings then timings = Timings.start(Stage.allCaseNames, modules: p.modules.count())
+		if c.options.timings then timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount())
 		let modules = c.compiled.count()
 		let station = spawn ProjectStation.create(p, ready: ready, errs: errs, makesProgram: makesProgram, modules: modules, timings: timings, trace: trace)
 		let signal = spawn Signal.create()
@@ -551,7 +590,7 @@ type PreparedCompile
 		let root = CompileRoot.of(owners, project: station, signal: signal)
 		for t in 0 upto ctx.graph.tasks.count() 'tasks'
 			if ctx.graph.tasks.get(t).inputCount == 0 'first'
-				sendArrival(ctx, task: t, arrival: Arrival.make(started.copy(), payload: Payload.none))
+				sendArrival(ctx, task: t, arrival: Arrival.make(started.copy(), payload: Payload.none, seat: 0))
 			end 'first'
 		end 'tasks'
 		return root.ended()
@@ -570,16 +609,14 @@ function prepareCompile(consumes p ast.Project, consumes memory project.SourceFi
 	var held = p
 	let stop = stopOf(recheck)
 	let c = compileOf(held, from: Stage.parse, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, recheck: recheck)
-	var graph = TaskGraph.new(held.modules.count())
+	var graph = TaskGraph.new(c.compiled)
 	startGraph(graph, c: c, from: Stage.parse)
 	var works as Array with ModuleWork
 	works = Array.create(0)
-	var known = Known.create(0)
 	for slot in 0 upto c.compiled.count() 'modules'
-		let work = ModuleWork.make(ast.takeHome(held, module: c.compiled.idAt(slot)))
-		known.push(work.product(c.begun))
-		works.push(work)
+		works.push(ModuleWork.make(ast.takeHome(held, module: c.compiled.idAt(slot))))
 	end 'modules'
+	let known = startedKnown(c, works: works)
 	return PreparedCompile.make(held, c: c, graph: graph, works: works, known: known, memory: memory, ready: ready, errs: errs, trace: trace, makesProgram: makesProgram, stop: stop)
 end 'prepareCompile'
 
@@ -591,16 +628,10 @@ function stopOf(recheck Option with Recheck) returns Option with projectfile.Sto
 	end 'r'
 end 'stopOf'
 
-// runsOnStation is whether task runs on the service of its module: a task of a module the compile compiles. A task of the project,
-// and the task of a kept module, which gives what it found when it last ran (Compile.keptErrors), run on the project's.
-function runsOnStation(ctx frozen with Context, task Count) returns bool
-	return isModuleStage(ctx.graph.taskAt(task).stage) and ctx.compile.compiled.compiles(ctx.graph.taskAt(task).module)
-end 'runsOnStation'
-
 // sendArrival sends what task does when one of the tasks it waits on ended and gave it arrival to the service of the task's
 // module, or of the project, which holds the task's gate, and where the task runs once its last input arrived.
 function sendArrival(ctx frozen with Context, task Count, consumes arrival Arrival)
-	if runsOnStation(ctx, task: task) 'ofModule'
+	if ctx.graph.taskAt(task).onStation 'ofModule'
 		let station = (try ctx.stations.get(ctx.compile.compiled.slotOf(ctx.graph.taskAt(task).module)) otherwise panic("stations: index out of range")).clone()
 		try station.arrive(share(ctx), task: task, arrival: arrival) otherwise panic("driver: a module's service ended before the compile")
 	end 'ofModule' else 'ofProject'
@@ -608,6 +639,10 @@ function sendArrival(ctx frozen with Context, task Count, consumes arrival Arriv
 		try project.arrive(share(ctx), task: task, arrival: arrival) otherwise panic("driver: the project's service ended before the compile")
 	end 'ofProject'
 end 'sendArrival'
+
+function passOn(ctx frozen with Context, task Count, i Count, outcome Outcome, consumes payload Payload)
+	sendArrival(ctx, task: ctx.dependentAt(task, i: i), arrival: Arrival.make(outcome.copy(), payload: payload, seat: ctx.seatAt(task, i: i)))
+end 'passOn'
 
 // moduleGives is what a task of the module whose work is work gives the task dependent besides its outcome: its home to the
 // program, its home and its unit to the link, which read the project whole.
@@ -648,7 +683,7 @@ end 'reportTask'
 // summary before it is made.
 function mispredicted(known Known) returns bool
 	for k in 0 upto known.count() 'modules'
-		if known.get(k).mispredicted then return true
+		if known.at(k).mispredicted then return true
 	end 'modules'
 	return false
 end 'mispredicted'

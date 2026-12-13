@@ -1,16 +1,23 @@
 // resolvedProgram is the project of the program whose text is given, with the library beside it, every module resolved: the
 // program staged in the library module at the path stagedIn, or in none where it is "".
 function resolvedProgram(text String, stagedIn String) returns ast.Project
+	var p = loadedProgram(text, path: "alias-receiver.maxon")
+	if stagedIn != "" then p.moduleToChange(0).tier.stageInLibrary(stagedIn)
 	var errs = diag.ErrorList.create(0)
-	var p = ast.Project.new("alias-receiver.maxon", home: project.homeFrom(Directory.currentPath().toString()))
-	project.loadSourceInto(p, path: "alias-receiver.maxon", text: text, errs: errs)
-	if errs.count() > 0 then panic("load error: {errs.get(0).format()}")
-	if not p.library.isSome() then panic("the program was loaded without the library")
-	if stagedIn != "" then p.moduleAt(0).tier.stageInLibrary(stagedIn)
 	resolveProject(p, errs: errs)
 	if errs.count() > 0 then panic("resolve error: {errs.get(0).format()}")
 	return p
 end 'resolvedProgram'
+
+// loadedProgram is the project of the program whose text is given, at path, with the library beside it, nothing resolved.
+function loadedProgram(text String, path String) returns ast.Project
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new(path.clone(), home: project.homeFrom(Directory.currentPath().toString()))
+	project.loadSourceInto(p, path: path, text: text, errs: errs)
+	if errs.count() > 0 then panic("load error: {errs.get(0).format()}")
+	if not p.library.isSome() then panic("the program was loaded without the library")
+	return p
+end 'loadedProgram'
 
 // programDependsOn is whether the program, the project's first module, depends on the library module of the last name given.
 function programDependsOn(p ast.Project, module String) returns bool
@@ -61,3 +68,48 @@ test 'a program staged in a module of the library depends on that module'
 	let p = resolvedProgram(stagedProgram, stagedIn: "stdlib.collections.array")
 	if not programDependsOn(p, module: "array") then panic("a program staged in the array module does not depend on it")
 end 'a program staged in a module of the library depends on that module'
+
+let indexedName = "httpBuildResponseHead"
+
+let indexedProgram = "function main() returns ExitCode\n\t_ = httpBuildResponseHead(0)\n\treturn 0\nend 'main'\n"
+
+// A bare name of the library is looked up among the modules that the index of the project's names (ast.ProjectNames) gives
+// for it, never by reading every module: after the index is made, every other module of the library but the core, on which
+// every program depends, is given a declaration of the name, which a lookup that read those modules would find before the
+// one that declares it.
+test 'a bare name of the library is looked up in the modules that declare it alone'
+	var p = loadedProgram(indexedProgram, path: "indexed-names.maxon")
+	p.indexNames()
+	if p.names().libraryDeclarations(indexedName).count() != 1 then panic("the library declares {indexedName} other than once")
+	let declarer = p.names().libraryDeclarations(indexedName).get(0).module
+	let core = ast.libraryModuleNamed(p, name: ast.libraryCoreModule).unwrap()
+	var poisoned = ast.ModuleIDList.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		let module = p.moduleAt(m)
+		if not module.tier.isLibrary or module.id == declarer or module.id == core or module.decls.count() == 0 then continue 'modules'
+		poisoned.push(module.id)
+		p.moduleToChange(m).names = freeze(namesWith(p.moduleAt(m).names, name: indexedName))
+	end 'modules'
+	if poisoned.count() == 0 then panic("the library has no module to give the name")
+	var errs = diag.ErrorList.create(0)
+	var ms = ast.lendModule(p, module: p.moduleAt(0).id, lent: ast.Lent.resolution, phase: ast.Phase.resolve, inputs: ast.Inputs.new())
+	resolveModule(ms, p: p, errs: errs)
+	ast.giveBack(p, ms: ms)
+	if errs.count() > 0 then panic("resolve error: {errs.get(0).format()}")
+	var reached = false
+	for dep in p.resolutionAt(0).deps 'deps'
+		if poisoned.contains(dep.module) then panic("the lookup of {indexedName} read {p.moduleAt(ast.modIndex(dep.module)).path}, which does not declare it")
+		reached = reached or dep.module == declarer
+	end 'deps'
+	if not reached then panic("the program does not depend on the module that declares {indexedName}")
+end 'a bare name of the library is looked up in the modules that declare it alone'
+
+// namesWith is names with name added, as the declaration of ordinal 0.
+function namesWith(names ast.DeclIndex, name String) returns ast.DeclIndex
+	var out = ast.DeclIndex.new()
+	for slot in 0 upto names.capacity() 'slots'
+		if table.mapSlotOccupied(names.stateAt(slot)) then out.insert(names.keyAt(slot).clone(), value: names.valueAt(slot))
+	end 'slots'
+	out.insert(name.clone(), value: 0 as ast.DeclOrdinal)
+	return out
+end 'namesWith'

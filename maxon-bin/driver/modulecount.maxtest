@@ -1,0 +1,71 @@
+// fewestModules is the count of one-function modules of the smallest of the three projects a test compiles, each twice the one
+// before. With the library's modules every project has fewer than ~1000 slots, the count at which what a task knows (Known)
+// gains a level, so a task of a module pays the same for each slot it reads in all three.
+let fewestModules = 64 as Count
+
+// linearGrowthBound is the most g = (f(4n) - f(2n)) / (f(2n) - f(n)) of the allocations f of the compile that passes. The
+// difference cancels what the compile costs at every size (the library, the runtime), so a compile linear in its modules gives
+// g = 2; a cost of n log n gives 2 + 2 / (log2 n + 2), about 2.2 at these counts, and a quadratic stage, whose own g is 4, gives
+// 2 + 2s where it is the share s of the growth: the bound refuses the first, and the second from about 2.5% of the growth. The
+// count of allocations is the program's, not the machine's, so the bound is held without a margin for noise. The bytes are not
+// held: their total moves by ~2% between runs of the same compile, which these differences magnify past any bound.
+let linearGrowthBound = 2.05 as FullRangeFloat
+
+// AllocationLadder is how many allocations the compiles of the projects of fewestModules, twice and four times as many modules
+// made.
+type AllocationLadder
+	var fewest as FullRangeFloat
+	var twice as FullRangeFloat
+	var most as FullRangeFloat
+
+	// of is the ladder of compiles with no build cache, to an executable where output says so. A compile of the smallest project
+	// runs first and is not counted: what the process does once, whatever it compiles, is not the compile's.
+	static function of(output bool) returns AllocationLadder
+		let work = emptyTemporaryDirectory("minimaxon-modulecount", of: "output" if output else "check")
+		let dir = work.toString()
+		_ = compileAllocations(dir, count: fewestModules, output: output)
+		let ladder = AllocationLadder{fewest: compileAllocations(dir, count: fewestModules, output: output), twice: compileAllocations(dir, count: 2 * fewestModules, output: output), most: compileAllocations(dir, count: 4 * fewestModules, output: output)}
+		removeMadeTree(work)
+		return ladder
+	end 'of'
+
+	// requireLinear holds the allocations of the compiles of command to a growth within linearGrowthBound.
+	function requireLinear(command String)
+		if twice <= fewest then panic("the {command}'s allocations did not grow from {fewestModules} to {2 * fewestModules} modules ({fewest}, {twice})")
+		let g = (most - twice) / (twice - fewest)
+		if g > linearGrowthBound then panic("the {command}'s allocations grow {g:.3} times as fast from {2 * fewestModules} to {4 * fewestModules} modules as from {fewestModules} to {2 * fewestModules}, past {linearGrowthBound}: a task does work in the count of modules ({fewest}, {twice}, {most})")
+	end 'requireLinear'
+end 'AllocationLadder'
+
+test 'the check of a project allocates linearly in its count of modules'
+	AllocationLadder.of(false).requireLinear("check")
+end 'the check of a project allocates linearly in its count of modules'
+
+// compileAllocations is how many allocations the compile of a project of count one-function modules, written in work, made.
+function compileAllocations(work String, count Count, output bool) returns FullRangeFloat
+	let dir = FilePath.joinedSpelling(work, name: "modules{count}")
+	writeModules(dir, count: count)
+	let exe = FilePath.joinedSpelling(work, name: "out{count}") if output else ""
+	var errs = diag.ErrorList.create(0)
+	let before = HeapStats.allocationsMade()
+	compileProject(dir, output: exe, options: Options.new(checkoutHome()), errs: errs)
+	let made = try HeapStats.allocationsMade() - before otherwise panic("the heap's count of allocations fell")
+	if errs.count() > 0 then panic("the project of {count} modules does not compile: {formattedErrors(errs)}")
+	return made as FullRangeFloat
+end 'compileAllocations'
+
+// writeModules writes a project of a root and count modules, each in a directory of its own and declaring one function.
+function writeModules(dir String, count Count)
+	for m in 0 upto count 'modules'
+		let module = FilePath.joinedSpelling(dir, name: "m{m}")
+		let path = try FilePath.from(module) otherwise panic("{module} is not a path")
+		try Directory.createAll(path) otherwise panic("the directory {module} cannot be made")
+		writeSource(FilePath.joinedSpelling(module, name: "mod.maxon"), text: "public function f{m}(a Count) returns Count\n\treturn a\nend 'f{m}'\n")
+	end 'modules'
+	writeSource(FilePath.joinedSpelling(dir, name: "main.maxon"), text: "function main() returns ExitCode\n\tif m0.f0(3) == 0 then print(\"zero\")\n\treturn 0\nend 'main'\n")
+end 'writeModules'
+
+function writeSource(file String, text String)
+	let path = try FilePath.from(file) otherwise panic("{file} is not a path")
+	try File.writeText(path, content: text) otherwise panic("{file} cannot be written")
+end 'writeSource'

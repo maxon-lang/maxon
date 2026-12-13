@@ -223,8 +223,8 @@ end 'isCompilerDirectory'
 // markCompiler marks every module of p but the standard library's as the compiler's own source, a library tier
 // (ast.ModuleTier.isCompiler).
 function markCompiler(mutates p ast.Project)
-	for m in 0 upto p.modules.count() 'modules'
-		if not p.modules.get(m).tier.isLibrary then p.modules.get(m).tier.isCompiler = true
+	for m in 0 upto p.moduleCount() 'modules'
+		if not p.moduleAt(m).tier.isLibrary then p.moduleToChange(m).tier.isCompiler = true
 	end 'modules'
 end 'markCompiler'
 
@@ -244,7 +244,7 @@ end 'addLibrary'
 // addLibraryFrom adds and parses the modules of the library's source at dir, for a loaded project that has no library: one
 // whose home has none (ast.Home.none), given a library that is not the home's.
 export function addLibraryFrom(mutates p ast.Project, dir String, mutates errs diag.ErrorList)
-	let first = p.modules.count()
+	let first = p.moduleCount()
 	addLibraryFiles(p, dir: dir, files: SourceFiles.disk(), errs: errs)
 	parseModules(p, first: first, memory: SourceFiles.disk(), errs: errs)
 end 'addLibraryFrom'
@@ -269,12 +269,12 @@ function addLibraryAt(mutates p ast.Project, dir String, memory SourceFiles, mut
 	var nodes = DiscDirList.create(0)
 	if not scanRoot(nodes, dir: dir, modPath: ast.stdlibQualifier, memory: memory, walk: walk, errs: errs) then return Option.none
 	refuseLibraryGroupFiles(nodes, errs: errs)
-	let first = p.modules.count()
+	let first = p.moduleCount()
 	let root = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
-	for m in first upto p.modules.count() 'modules'
-		p.modules.get(m).tier.isLibrary = true
+	for m in first upto p.moduleCount() 'modules'
+		p.moduleToChange(m).tier.isLibrary = true
 	end 'modules'
-	p.moduleAt(ast.modIndex(root)).leaves = libraryLeavesOf(p, first: first)
+	p.moduleToChange(ast.modIndex(root)).leaves = libraryLeavesOf(p, first: first)
 	p.library = Option.some(root)
 	return Option.some(root)
 end 'addLibraryAt'
@@ -305,7 +305,8 @@ function libraryLeavesOf(p ast.Project, first Count) returns ast.LibraryLeaves
 	var leaves = ast.LibraryLeaves.new()
 	var seen = NameSet.new()
 	var place = 0 as Count
-	for candidate in p.modules 'modules'
+	for modulePlace in 0 upto p.moduleCount() 'modules'
+		let candidate = p.moduleAt(modulePlace)
 		if place >= first and candidate.filePaths.count() > 0 'source'
 			let leaf = ast.leafOf(candidate.path)
 			if seen.has(leaf) and not leaves.clashes(leaf) then leaves.addClash(leaf.clone())
@@ -314,7 +315,8 @@ function libraryLeavesOf(p ast.Project, first Count) returns ast.LibraryLeaves
 		place = table.successor(place)
 	end 'modules'
 	place = 0 as Count
-	for candidate in p.modules 'leaves'
+	for modulePlace in 0 upto p.moduleCount() 'leaves'
+		let candidate = p.moduleAt(modulePlace)
 		if place >= first and candidate.filePaths.count() > 0 'source'
 			let leaf = ast.leafOf(candidate.path)
 			if not leaves.clashes(leaf) then leaves.add(ast.LibraryLeaf.make(leaf, id: candidate.id))
@@ -1320,8 +1322,8 @@ function collectModuleTree(nodes DiscDirList, nodeIdx Count, mutates p ast.Proje
 		let subName = (try nodes.get(nodeIdx) otherwise panic("nodes: index out of range")).subNameAt(i).clone()
 		let childMid = collectModuleTree(nodes, nodeIdx: subIdx, p: p)
 		let mIdx = ast.modIndex(mid)
-		p.moduleAt(mIdx).childNames.push(subName)
-		p.moduleAt(mIdx).childIDs.push(childMid)
+		p.moduleToChange(mIdx).childNames.push(subName)
+		p.moduleToChange(mIdx).childIDs.push(childMid)
 	end 'ch'
 	return mid
 end 'collectModuleTree'
@@ -1749,7 +1751,7 @@ end 'loadProject'
 // that p can start as what many programs share, such as the runtime already checked. The root of the project becomes the
 // root module of p. It is false when the path names no file or directory, or one that cannot be read (in errs).
 export function loadProjectInto(mutates p ast.Project, rootPath String, testsRoot Option with String, mutates errs diag.ErrorList) returns bool
-	let first = p.modules.count()
+	let first = p.moduleCount()
 	var walk = Walk.new()
 	match consumes discoverProjectInto(p, rootPath: rootPath, testsRoot: testsRoot, files: SourceFiles.disk(), walk: walk, errs: errs) 'found'
 		some(memory) then parseModules(p, first: first, memory: memory, errs: errs)
@@ -1792,7 +1794,7 @@ end 'discoverProjectInto'
 // loadFilesInto is loadProjectInto for a project whose files are held in memory, as a directory rootPath that holds them
 // at the paths they name.
 export function loadFilesInto(mutates p ast.Project, rootPath String, files SourceFiles, mutates errs diag.ErrorList)
-	let first = p.modules.count()
+	let first = p.moduleCount()
 	var walk = Walk.new()
 	if discoverFilesInto(p, rootPath: rootPath, files: files, walk: walk, errs: errs) then parseModules(p, first: first, memory: files, errs: errs)
 end 'loadFilesInto'
@@ -1825,7 +1827,7 @@ function discoverDirectory(mutates p ast.Project, rootPath String, memory Source
 	end 'mode'
 	let rootMid = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
 	p.rootModule = rootMid
-	p.moduleAt(ast.modIndex(rootMid)).tier.isRuntime = isRuntimeDirectory(p.home, path: rootPath)
+	p.moduleToChange(ast.modIndex(rootMid)).tier.isRuntime = isRuntimeDirectory(p.home, path: rootPath)
 	if isCompilerDirectory(p.home, path: rootPath) or (p.stagedFrom != "" and isCompilerDirectory(p.home, path: p.stagedFrom)) then markCompiler(p)
 	addLibrary(p, rootPath: rootPath, walk: walk, errs: errs)
 	return true
@@ -1834,7 +1836,7 @@ end 'discoverDirectory'
 // loadSourceInto adds a program that is the one file text, named path in diagnostics, to p, as loadProjectInto adds a
 // project. It is how a test of the corpus compiles a program it holds in memory.
 export function loadSourceInto(mutates p ast.Project, path String, text String, mutates errs diag.ErrorList)
-	let first = p.modules.count()
+	let first = p.moduleCount()
 	let memory = discoverSourceInto(p, path: path, text: text, errs: errs)
 	parseModules(p, first: first, memory: memory, errs: errs)
 end 'loadSourceInto'
@@ -1873,7 +1875,7 @@ end 'addFilesModule'
 
 // parseModules parses the modules of p from the one at index first on.
 export function parseModules(mutates p ast.Project, first Count, memory SourceFiles, mutates errs diag.ErrorList)
-	for i in first upto p.modules.count() 'each'
+	for i in first upto p.moduleCount() 'each'
 		let module = p.moduleAt(i).id
 		var ms = ast.lendModule(p, module: module, lent: ast.Lent.source, phase: ast.Phase.parse, inputs: ast.Inputs.new())
 		_ = parseModule(ms, p: p, memory: memory, digests: false, errs: errs)
@@ -1896,7 +1898,7 @@ end 'parseModule'
 // addRuntime loads the runtime's source as a module of p, so that it is checked, lowered and linked with the programs
 // compiled after it.
 export function addRuntime(mutates p ast.Project, mutates errs diag.ErrorList)
-	let first = p.modules.count()
+	let first = p.moduleCount()
 	var walk = Walk.new()
 	discoverRuntime(p, walk: walk)
 	parseModules(p, first: first, memory: SourceFiles.disk(), errs: errs)
@@ -2046,7 +2048,7 @@ export function addTestFiles(mutates p ast.Project, first Count, under String, f
 	if endsWithMaxtest(under) then return addOneTestFile(p, first: first, file: under)
 	var added = 0 as Count
 	var walk = Walk.new()
-	for m in first upto p.modules.count() 'modules'
+	for m in first upto p.moduleCount() 'modules'
 		let dir = p.moduleAt(m).dir.clone()
 		if walk.places.placeBelow(dir, dir: under).isSome() 'tested'
 			added = try added + addModuleTestFiles(p, m: m, files: files, includesManual: includesManual, walk: walk, errs: errs) otherwise panic("project: more files of tests than memory")
@@ -2060,9 +2062,9 @@ end 'addTestFiles'
 function addOneTestFile(mutates p ast.Project, first Count, file String) returns Count
 	let dir = parentDir(file)
 	var places = Places.new()
-	for m in first upto p.modules.count() 'modules'
-		if places.samePlace(p.modules.get(m).dir, b: dir) 'holder'
-			p.modules.get(m).filePaths.push(file.clone())
+	for m in first upto p.moduleCount() 'modules'
+		if places.samePlace(p.moduleAt(m).dir, b: dir) 'holder'
+			p.moduleToChange(m).filePaths.push(file.clone())
 			return 1
 		end 'holder'
 	end 'modules'
@@ -2076,7 +2078,7 @@ end 'addOneTestFile'
 export function addEveryTestFile(mutates p ast.Project, first Count, files SourceFiles, mutates walk Walk, mutates errs diag.ErrorList)
 	if endsWithMaxtest(p.root) then return
 	let ofLibrary = p.moduleAt(ast.modIndex(p.rootModule)).tier.isLibrary
-	for m in first upto p.modules.count() 'modules'
+	for m in first upto p.moduleCount() 'modules'
 		if p.moduleAt(m).tier.isLibrary and not ofLibrary then continue 'modules'
 		_ = addModuleTestFiles(p, m: m, files: files, includesManual: true, walk: walk, errs: errs)
 	end 'modules'
@@ -2118,15 +2120,15 @@ end 'libraryFilesOf'
 
 // stagingModuleOf is the place in p of the library module at the path module, which a program is staged in.
 function stagingModuleOf(p ast.Project, module String) returns Count
-	for m in 0 upto p.modules.count() 'modules'
-		if p.modules.get(m).tier.isLibrary and p.modules.get(m).path == module then return m
+	for m in 0 upto p.moduleCount() 'modules'
+		if p.moduleAt(m).tier.isLibrary and p.moduleAt(m).path == module then return m
 	end 'modules'
 	panic("project: no module of the library is {module}, which a program is staged in")
 end 'stagingModuleOf'
 
 function addModuleTestFiles(mutates p ast.Project, m Count, files SourceFiles, includesManual bool, mutates walk Walk, mutates errs diag.ErrorList) returns Count
 	let tests = testFilesOf(p.moduleAt(m).dir, files: files, includesManual: includesManual, walk: walk, errs: errs)
-	p.moduleAt(m).filePaths.append(tests.clone())
+	p.moduleToChange(m).filePaths.append(tests.clone())
 	return tests.count()
 end 'addModuleTestFiles'
 

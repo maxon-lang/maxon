@@ -77,9 +77,14 @@ type Task
 	var module as Count
 	var firstInput as Count
 	var inputCount as Count
+	// onStation is whether the task runs on its module's station rather than the project's, and seat its place among the tasks
+	// of the station that runs it, which index that station's gates: a station holds a gate for each of its own tasks only.
+	// placeTask decides both at once, so a station is never given a task seated at another.
+	var onStation as bool
+	var seat as Count
 
-	static function make(stage Stage, module Count, firstInput Count, inputCount Count) returns Task
-		return Task{stage: stage, module: module, firstInput: firstInput, inputCount: inputCount}
+	static function make(stage Stage, module Count, firstInput Count, inputCount Count, onStation bool, seat Count) returns Task
+		return Task{stage: stage, module: module, firstInput: firstInput, inputCount: inputCount, onStation: onStation, seat: seat}
 	end 'make'
 end 'Task'
 
@@ -100,13 +105,22 @@ type TaskGraph
 	// groupOfModules is whether that stage is of modules, whose task for a module is moduleTask at the module.
 	var groupOfModules as bool
 	var moduleTask as TaskIDs
+	// stationed is, by module, whether the module has a station: whether the compile compiles it. A task of a kept module runs
+	// on the project's station.
+	var stationed as Placed
+	// seated is how many tasks each module's station runs, by module, and projectSeated the project station's.
+	var seated as TaskIDs
+	var projectSeated as Count
 
-	static function new(modules Count) returns TaskGraph
+	static function new(compiled ast.CompiledSet) returns TaskGraph
 		var moduleTask = TaskIDs.create(0)
-		for _ in 0 upto modules 'each'
+		var stationed = Placed.create(0)
+		for m in 0 upto compiled.moduleCount() 'each'
 			moduleTask.push(0)
+			stationed.push(compiled.compiles(m))
 		end 'each'
-		return TaskGraph{tasks: Tasks.create(0), inputs: TaskIDs.create(0), group: TaskIDs.create(0), groupOfModules: false, moduleTask: moduleTask}
+		let seated = moduleTask.clone()
+		return TaskGraph{tasks: Tasks.create(0), inputs: TaskIDs.create(0), group: TaskIDs.create(0), groupOfModules: false, moduleTask: moduleTask, stationed: stationed, seated: seated, projectSeated: 0}
 	end 'new'
 
 	// addProjectTask adds a stage of the project that waits for every task of the stage added before it, and for the tasks
@@ -125,14 +139,29 @@ type TaskGraph
 	// pushTask adds the task of stage of module, which waits for the tasks before and also, and gives it; a task of a module is
 	// the module's latest (moduleTask).
 	function pushTask(mutates self, stage Stage, module Count, consumes before TaskIDs, also TaskIDs) returns Count
-		let id = tasks.count()
 		let firstInput = inputs.count()
 		inputs.append(before)
 		inputs.append(also.clone())
-		tasks.push(Task.make(stage, module: module, firstInput: firstInput, inputCount: inputs.count() - firstInput))
-		if isModuleStage(stage) then try moduleTask.set(module, value: id) otherwise panic("moduleTask: index out of range")
-		return id
+		return placeTask(stage, module: module, firstInput: firstInput, inputCount: inputs.count() - firstInput)
 	end 'pushTask'
+
+	// placeTask adds the task of stage of module whose inputs are inputCount of the graph's from firstInput, decides the station
+	// that runs it and seats it there, and gives it; a task of a module is the module's latest (moduleTask).
+	function placeTask(mutates self, stage Stage, module Count, firstInput Count, inputCount Count) returns Count
+		let id = tasks.count()
+		if isModuleStage(stage) then try moduleTask.set(module, value: id) otherwise panic("moduleTask: index out of range")
+		let onStation = isModuleStage(stage) and (try stationed.get(module) otherwise panic("stationed: index out of range"))
+		var seat as Count
+		if onStation 'module'
+			seat = try seated.get(module) otherwise panic("seated: index out of range")
+			try seated.set(module, value: table.successor(seat)) otherwise panic("seated: index out of range")
+		end 'module' else 'project'
+			seat = projectSeated
+			projectSeated = table.successor(seat)
+		end 'project'
+		tasks.push(Task.make(stage, module: module, firstInput: firstInput, inputCount: inputCount, onStation: onStation, seat: seat))
+		return id
+	end 'placeTask'
 
 	// addStageTasks adds to added the task of stage of each module of order, in that order, each waiting for the tasks before
 	// and also.
@@ -149,7 +178,6 @@ type TaskGraph
 		var added = TaskIDs.create(0)
 		for i in 0 upto order.count() 'modules'
 			let m = ast.modIndex(order.get(i))
-			let id = tasks.count()
 			let firstInput = inputs.count()
 			if groupOfModules 'previous'
 				inputs.push(try moduleTask.get(m) otherwise panic("moduleTask: index out of range"))
@@ -161,10 +189,7 @@ type TaskGraph
 					if (try tasked.get(d) otherwise panic("tasked: index out of range")) then inputs.push(namedTask(stage, module: d, by: m))
 				end 'deps'
 			end 'named'
-			let inputCount = inputs.count() - firstInput
-			tasks.push(Task.make(stage, module: m, firstInput: firstInput, inputCount: inputCount))
-			try moduleTask.set(m, value: id) otherwise panic("moduleTask: index out of range")
-			added.push(id)
+			added.push(placeTask(stage, module: m, firstInput: firstInput, inputCount: inputs.count() - firstInput))
 		end 'modules'
 		group = added
 		groupOfModules = true
@@ -223,20 +248,22 @@ type TaskGraph
 		return try inputs.get(try (try tasks.get(task) otherwise panic("tasks: index out of range")).firstInput + k otherwise panic("driver: a task's inputs end past memory")) otherwise panic("inputs: index out of range")
 	end 'inputAt'
 
-	// dependents are, by task, the tasks that wait on it, in the order they were added.
-	function dependents() returns Array with TaskIDs
-		var waiting as Array with TaskIDs
+	// dependents sets waiting to, by task, the tasks that wait on it, in the order they were added, and seats to the place of
+	// the task among the inputs of each of them.
+	function dependents(sets waiting Array with TaskIDs, sets seats Array with TaskIDs)
 		waiting = Array.create(0)
+		seats = Array.create(0)
 		for _ in 0 upto tasks.count() 'tasks'
 			waiting.push(TaskIDs.create(0))
+			seats.push(TaskIDs.create(0))
 		end 'tasks'
 		for t in 0 upto tasks.count() 'waiters'
 			for k in 0 upto tasks.get(t).inputCount 'inputs'
 				let input = inputAt(t, k: k)
 				(try waiting.get(input) otherwise panic("waiting: index out of range")).push(t)
+				(try seats.get(input) otherwise panic("seats: index out of range")).push(k)
 			end 'inputs'
 		end 'waiters'
-		return waiting
 	end 'dependents'
 
 	function taskAt(at Count) returns borrowed Task
@@ -455,14 +482,15 @@ type Run
 	var irText as String
 	// reported are the products of a compile whose goal is the units and whose options ask for the reports of every function
 	// (freshReports), which the program compiled after it reports first (Ready).
-	var reported as Known
+	var reported as KnownProducts
 	// effects are the effect facts of the modules of a compile whose goal is the units and whose options check the lint tier,
 	// which the programs compiled after it judge their discarded results by (Ready.effects).
 	var effects as opt.ModuleEffectsList
 
-	static function make(consumes compile Compile, modules Count) returns Run
+	static function make(consumes compile Compile) returns Run
 		let plan = check.EntryPlan.none(compile.makesProgram)
-		return Run{compile: compile, graph: TaskGraph.new(modules), work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), made: backend.UnitList.create(0), scheduled: false, irText: "", reported: Known.create(0), effects: opt.ModuleEffectsList.create(0)}
+		let graph = TaskGraph.new(compile.compiled)
+		return Run{compile: compile, graph: graph, work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), made: backend.UnitList.create(0), scheduled: false, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0)}
 	end 'make'
 
 	// mispredicted is whether a module of the run took a summary that its lower then did not make (mispredicted), so that the
@@ -515,8 +543,10 @@ end 'lowersOrFinds'
 function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, consumes recheck Option with Recheck) returns Compile
 	ast.sealProject(p, compiled: compiled)
 	var begun = 0 as Count
+	var names = freeze(ast.ProjectNames.unbuilt())
 	if from == Stage.resolve 'parsed'
 		begun = ast.Phase.resolve.ordinal
+		names = freeze(ast.ProjectNames.of(p))
 	end 'parsed' else if from != Stage.parse 'from'
 		panic("driver: a compile starts at parse or resolve, not at {from}")
 	end 'from'
@@ -533,7 +563,7 @@ function compileOf(mutates p ast.Project, from Stage, compiled ast.CompiledSet, 
 		indexSetup = indexSetupOf(p, libraryLater: libraryLater, compiled: compiled, options: options, cache: cache)
 		index = readIndex(indexSetup)
 	end 'parsing'
-	return Compile.make(goal, compiled: compiled.clone(), begun: begun, makesProgram: makesProgram, options: options.clone(), output: output.clone(), base: freeze(ast.baseOf(p, compiled: compiled)), cache: cache, recheck: recheck, tasked: tasked, libraryLater: libraryLater, heads: heads, indexSetup: indexSetup, index: index)
+	return Compile.make(goal, compiled: compiled.clone(), begun: begun, makesProgram: makesProgram, options: options.clone(), output: output.clone(), base: freeze(ast.CompileBase.of(p, compiled: compiled, names: names)), cache: cache, recheck: recheck, tasked: tasked, libraryLater: libraryLater, heads: heads, indexSetup: indexSetup, index: index)
 end 'compileOf'
 
 // taskedOf is Compile.tasked: by module, whether it is compiled or a kept module whose tasks recheck holds.
@@ -569,11 +599,11 @@ end 'startGraph'
 // rather than disk. The errors are those of the earliest phase that has any, which the error list also holds when it is
 // not empty at the start.
 function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, ready frozen with Ready, mutates errs diag.ErrorList) returns Run
-	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, recheck: Option.none), modules: p.modules.count())
+	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, recheck: Option.none))
 	takeHomes(run, p: p)
 	run.started = Outcome.start(startedKnown(run.compile, works: run.work), earlier: errs)
 	run.earlierErrors = errs.count()
-	if options.timings then run.timings = Timings.start(Stage.allCaseNames, modules: p.modules.count())
+	if options.timings then run.timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount())
 	startGraph(run.graph, c: run.compile, from: from)
 	execute(run, p: p, memory: memory, ready: ready, errs: errs)
 	putHomes(run, p: p)
@@ -600,6 +630,7 @@ function takeHomes(mutates run Run, mutates p ast.Project)
 end 'takeHomes'
 
 // putHomes gives the project back what takeHomes took, for a task of the project that reads it whole, or when the compile ends.
+// The project then owns its modules, as parsed by the run, so it indexes their names (Project.names) for what reads it after.
 function putHomes(mutates run Run, mutates p ast.Project)
 	if not run.homesOut then return
 	for slot in 0 upto run.work.count() 'modules'
@@ -607,6 +638,7 @@ function putHomes(mutates run Run, mutates p ast.Project)
 		let home = exchange(run.work.get(slot).home, value: ast.ModuleHome.empty(module))
 		ast.putHome(p, home: home)
 	end 'modules'
+	p.indexNames()
 	run.homesOut = false
 end 'putHomes'
 
@@ -630,14 +662,15 @@ end 'chargeTask'
 function execute(mutates run Run, mutates p ast.Project, memory project.SourceFiles, ready frozen with Ready, mutates errs diag.ErrorList)
 	var t = 0 as Count
 	while t < run.graph.tasks.count() 'tasks'
-		var outcome = outcomeBefore(run, task: t)
+		var stamps = KnownStamps.of(t)
+		var outcome = outcomeBefore(run, task: t, stamps: stamps)
 		let stage = run.graph.tasks.get(t).stage
 		var taskErrors = diag.ErrorList.create(0)
 		var state = TaskState.skipped
 		if outcome.opens(stage, stopped: false, judges: judgesDiscards(run.compile.goal, options: run.compile.options)) 'run'
 			var timing = TaskTiming.of(run.compile.options)
 			timing.startClock()
-			runTask(run, p: p, task: t, outcome: outcome, memory: memory, timing: timing, ready: ready, errs: taskErrors)
+			runTask(run, p: p, task: t, outcome: outcome, stamps: stamps, memory: memory, timing: timing, ready: ready, errs: taskErrors)
 			timing.stopClock()
 			if run.timings.enabled then chargeTask(run.timings, stage: stage, module: run.graph.taskAt(t).module, timing: timing)
 			state = outcome.ended(taskErrors, stage: stage)
@@ -651,25 +684,26 @@ end 'execute'
 
 // outcomeBefore is what a task's inputs, which ran before it, gave it, merged; for a task that waits on nothing, what the
 // start of the compile gives.
-function outcomeBefore(run Run, task Count) returns Outcome
+function outcomeBefore(run Run, task Count, mutates stamps KnownStamps) returns Outcome
 	if run.graph.taskAt(task).inputCount == 0 then return run.started.copy()
-	var outcome = Outcome.none()
+	var inputs = OutcomeMerge.empty()
 	for k in 0 upto run.graph.taskAt(task).inputCount 'inputs'
 		let input = run.graph.inputAt(task, k: k)
 		if input >= run.outcomes.count() then panic("driver: task {task} runs before its input {input}")
-		outcome.merge(run.outcomes.get(input))
+		inputs.add(run.outcomes.get(input))
 	end 'inputs'
-	return outcome
+	return Outcome.merging(inputs, stamps: stamps)
 end 'outcomeBefore'
 
 // runTask runs one task, whose inputs gave it outcome, which a task of a module adds its product to.
-function runTask(mutates run Run, mutates p ast.Project, task Count, mutates outcome Outcome, memory project.SourceFiles, mutates timing TaskTiming, ready frozen with Ready, mutates errs diag.ErrorList)
+function runTask(mutates run Run, mutates p ast.Project, task Count, mutates outcome Outcome, mutates stamps KnownStamps, memory project.SourceFiles, mutates timing TaskTiming, ready frozen with Ready, mutates errs diag.ErrorList)
 	let stage = run.graph.taskAt(task).stage
 	let m = run.graph.taskAt(task).module
-	if isModuleStage(stage) and not run.compile.compiled.compiles(m) then panic("driver: a run asks no recheck, so it has no task of a module it keeps")
+	if isModuleStage(stage) and not run.graph.taskAt(task).onStation then panic("driver: a run asks no recheck, so it has no task of a module it keeps")
 	if isModuleStage(stage) 'ofModule'
 		let slot = run.compile.compiled.slotOf(m)
-		try outcome.known.set(slot, value: moduleTask(run.compile, work: try run.work.get(slot) otherwise panic("Run.work: an index past the end"), stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage), memory: memory, timing: timing, errs: errs)) otherwise panic("Outcome.known: an index past the end")
+		let product = moduleTask(run.compile, work: try run.work.get(slot) otherwise panic("Run.work: an index past the end"), stage: stage, m: m, known: outcome.known, failedBefore: outcome.refusedEarlier(stage), memory: memory, timing: timing, errs: errs)
+		outcome.known.put(slot, product: product, stamps: stamps)
 		return
 	end 'ofModule'
 	match projectStageOf(stage) 's'
@@ -741,7 +775,7 @@ end 'startChecks'
 function programTask(mutates run Run, mutates p ast.Project, known Known, ready Ready, failedBefore bool, mutates errs diag.ErrorList)
 	putHomes(run, p: p)
 	run.irText = holdProgram(run.compile, p: p, known: known, ready: ready, failedBefore: failedBefore, errs: errs)
-	if run.compile.goal == Goal.units and freshReports(run.compile.options) then run.reported = known.clone()
+	if run.compile.goal == Goal.units and freshReports(run.compile.options) then run.reported = known.products()
 	if run.compile.goal == Goal.units and run.compile.options.checksTier(diag.CodeTier.lint) then run.effects = effectsOf(known)
 	if not endsAtProgram(run.compile.goal) then takeHomes(run, p: p)
 end 'programTask'
@@ -781,7 +815,7 @@ function endUnchecked(mutates run Run, mutates p ast.Project)
 	for slot in 0 upto run.work.count() 'modules'
 		if not run.work.get(slot).checkEnded 'unended'
 			let typing = run.work.get(slot).endCheck(p, keepsTests: run.compile.options.runsTests)
-			try p.typings.set(run.compile.compiled.moduleAt(slot), value: freeze(typing)) otherwise panic("Project.typings: an index past the end")
+			p.placeTyping(run.compile.compiled.moduleAt(slot), typing: freeze(typing))
 		end 'unended'
 	end 'modules'
 end 'endUnchecked'

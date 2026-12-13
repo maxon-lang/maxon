@@ -310,31 +310,29 @@ end 'Preemptible'
 // LoweredLists are the functions of the modules a compile lowers, by module, each frozen once its lower ended.
 export typealias LoweredLists = Array with frozen with ir.IrFunctionList
 
-// NamedModules are the functions and leaves of the modules a compile lowers, by their slots of the compile, of which a
-// module may read those reads marks: the ones it names, whose lower its own waited for. The module's own entry is not read.
+// NamedModules are the functions and leaves of the modules a module may read, the ones it names, directly or through others,
+// whose lower its own waited for, at their places (places): never the module's own, and none of a module it does not reach.
 export type NamedModules
 	var lowered as LoweredLists
 	var leaves as LeavesList
-	var reads as Marks
-	var compiled as ast.CompiledSet
+	var places as ast.ModulePlaces
 
-	export static function make(consumes lowered LoweredLists, consumes leaves LeavesList, consumes reads Array with bool, consumes compiled ast.CompiledSet) returns NamedModules
-		return NamedModules{lowered: lowered, leaves: leaves, reads: reads, compiled: compiled}
+	export static function make(consumes lowered LoweredLists, consumes leaves LeavesList, consumes places ast.ModulePlaces) returns NamedModules
+		return NamedModules{lowered: lowered, leaves: leaves, places: places}
 	end 'make'
 
-	// readsAt is whether callee is a function of a module the compile lowers that the module may read, and sets at to that
-	// module's slot of the compile.
+	// readsAt is whether callee is a function of a module the module may read, and sets at to that module's place.
 	function readsAt(callee ast.FuncID, sets at Count) returns bool
 		at = 0
 		let slot = ast.funcSlotOf(callee)
 		if not ast.isModuleSlot(slot) then return false
-		let module = ast.slotModuleIndex(slot)
-		if not compiled.compiles(module) then return false
-		at = compiled.slotOf(module)
-		return at < reads.count() and table.itemAt(reads, at: at)
+		var found as Count
+		if not places.find(ast.slotModuleIndex(slot), slot: found) then return false
+		at = places.valueAt(found)
+		return true
 	end 'readsAt'
 
-	// leavesAt are the leaves of the module at a slot of the compile.
+	// leavesAt are the leaves of the module at a place.
 	function leavesAt(at Count) returns borrowed Leaves
 		return try leaves.get(at) otherwise panic("opt: a module past the lowered ones")
 	end 'leavesAt'

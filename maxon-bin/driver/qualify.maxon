@@ -101,14 +101,14 @@ function projectQualifications(dir String, testsRoot Option with String, home as
 	var walk = project.Walk.new()
 	let found = project.discoverProjectInto(p, rootPath: dir, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs)
 	if not found.isSome() 'unloaded'
-		ast.locateAllErrors(p.modules, errs: errs)
+		ast.locateAllErrors(p, errs: errs)
 		return ProjectQualifications.new()
 	end 'unloaded'
 	let memory = found.unwrap()
 	project.addEveryTestFile(p, first: 0, files: memory, walk: walk, errs: errs)
 	project.parseModules(p, first: 0, memory: memory, errs: errs)
 	if not allRecovered(errs) 'broken'
-		ast.locateAllErrors(p.modules, errs: errs)
+		ast.locateAllErrors(p, errs: errs)
 		return ProjectQualifications.new()
 	end 'broken'
 	errs = diag.ErrorList.create(0)
@@ -122,22 +122,22 @@ function loadedQualifications(mutates p ast.Project, first Count) returns Projec
 	var ignored = diag.ErrorList.create(0)
 	resolve.resolveFrom(p, first: first, errs: ignored)
 	let ofLibrary = p.moduleAt(ast.modIndex(p.rootModule)).tier.isLibrary
-	for m in first upto p.modules.count() 'modules'
-		if p.modules.get(m).tier.isLibrary and not ofLibrary then continue 'modules'
+	for m in first upto p.moduleCount() 'modules'
+		if p.moduleAt(m).tier.isLibrary and not ofLibrary then continue 'modules'
 		for nameItem in p.resolutionAt(m).unbound 'names'
 			let name = nameItem.name.clone()
 			let offset = nameItem.offset
-			let owner = ast.owningModule(p.modules, m: p.modules.get(m).id, name: name)
+			let owner = ast.owningModule(p, m: p.moduleAt(m).id, name: name)
 			if not owner.declared then continue 'names'
-			let file = ast.findFileIndex(p.modules.get(m).files, offset: offset)
-			if not project.mayChangeFile(p.root, path: p.modules.get(m).fileAt(file).path) then continue 'names'
+			let file = ast.findFileIndex(p.moduleAt(m).files, offset: offset)
+			if not project.mayChangeFile(p.root, path: p.moduleAt(m).fileAt(file).path) then continue 'names'
 			if owner.qualifier == "" 'ambiguous'
-				let place = ast.locateModuleOffset(p.modules.get(m), offset: offset)
+				let place = ast.locateModuleOffset(p.moduleAt(m), offset: offset)
 				result.unplaced.push("{place.file}:{place.line}:{place.col}: '{name}' is declared by more than one module")
 				continue 'names'
 			end 'ambiguous'
-			let start = p.modules.get(m).fileAt(file).start as Count
-			result.add(p.modules.get(m).fileAt(file).path, offset: try (offset as Count) - start otherwise panic("qualify: a name before its file"), qualifier: owner.qualifier)
+			let start = p.moduleAt(m).fileAt(file).start as Count
+			result.add(p.moduleAt(m).fileAt(file).path, offset: try (offset as Count) - start otherwise panic("qualify: a name before its file"), qualifier: owner.qualifier)
 		end 'names'
 	end 'modules'
 	return result

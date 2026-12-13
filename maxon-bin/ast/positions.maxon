@@ -20,25 +20,18 @@ end 'findFileIndex'
 // that needs an anchor, so that the fixes of those calls are one edit, which a round of fixes makes once. It is none when no
 // file of the module has text.
 export function beforeLastNewlineOfFirstFile(p Project, modID diag.ModuleID) returns Option with diag.U32
-	for candidate in p.modules 'modules'
-		if candidate.id != modID then continue 'modules'
-		for file in candidate.files 'files'
-			if file.endOff > file.start 'text'
-				let before = (file.endOff as Count) - 1
-				return Option.some(before as diag.U32)
-			end 'text'
-		end 'files'
-		return Option.none
-	end 'modules'
-	panic("positions: no module has the id {modID}")
+	for file in moduleWithId(p, modID: modID).files 'files'
+		if file.endOff > file.start 'text'
+			let before = (file.endOff as Count) - 1
+			return Option.some(before as diag.U32)
+		end 'text'
+	end 'files'
+	return Option.none
 end 'beforeLastNewlineOfFirstFile'
 
 // declaresName is whether the module of the id declares something under the name, in any of its files.
 export function declaresName(p Project, modID diag.ModuleID, name String) returns bool
-	for candidate in p.modules 'modules'
-		if candidate.id == modID then return candidate.names.has(name)
-	end 'modules'
-	panic("positions: no module has the id {modID}")
+	return moduleWithId(p, modID: modID).names.has(name)
 end 'declaresName'
 
 export function locateTextOffset(text String, files FileSpanList, offset diag.U32) returns ErrorLocation
@@ -125,23 +118,23 @@ export function lastComponent(path String) returns borrowed String
 	return path.sliceBytes(at, endPos: path.byteLength())
 end 'lastComponent'
 
-export function locateSite(mods ModuleList, site diag.Site) returns ErrorLocation
+export function locateSite(p Project, site diag.Site) returns ErrorLocation
 	if site.module < 0 then return ErrorLocation.make("<stdlib>", line: 0 as Count, col: 0 as Count)
 	let idx = site.module as Count
-	if idx >= mods.count() then return ErrorLocation.make("<unknown>", line: 0 as Count, col: 0 as Count)
-	return locateModuleOffset(mods.get(idx), offset: site.offset)
+	if idx >= p.moduleCount() then return ErrorLocation.make("<unknown>", line: 0 as Count, col: 0 as Count)
+	return locateModuleOffset(p.moduleAt(idx), offset: site.offset)
 end 'locateSite'
 
 // qualifierOf is how a name is qualified by the module that declares it, from the root its qualified names start from: the
 // project's, or the library's for a module of the standard library. A library module is named by the last name of its path
 // (`chacha` for stdlib.crypto.chacha) where no other module of the library ends its path so, and by the whole path below the
 // library's root (`crypto.chacha`) where one does (docs/COMPILER.md, "Modules").
-export function qualifierOf(mods ModuleList, m Module) returns String
+export function qualifierOf(p Project, m Module) returns String
 	if m.isQualifierRoot() then return rootQualifier
 	if m.tier.isLibrary 'library'
 		let path = libraryPathOf(m)
 		let leaf = leafOf(path)
-		if libraryClashes(mods, leaf: leaf) then return path
+		if libraryClashes(p, leaf: leaf) then return path
 		return leaf
 	end 'library'
 	return m.path.clone()
@@ -190,18 +183,19 @@ export function headOf(path String) returns String
 end 'headOf'
 
 // libraryClashes is whether more than one module of the library ends its path with the name leaf.
-function libraryClashes(mods ModuleList, leaf String) returns bool
-	for candidate in mods 'modules'
-		if candidate.tier.isLibrary and candidate.isQualifierRoot() then return candidate.leaves.clashes(leaf)
-	end 'modules'
-	return false
+function libraryClashes(p Project, leaf String) returns bool
+	return match p.names().libraryQualifierRoot() 'root'
+		some(root) gives p.moduleAt(modIndex(root)).leaves.clashes(leaf)
+		none gives false
+	end 'root'
 end 'libraryClashes'
 
 // libraryPathsEnding are the paths below the library's root of the modules that hold source and end their path with the
 // name leaf, in the project's order.
-export function libraryPathsEnding(mods ModuleList, leaf String) returns StringList
+export function libraryPathsEnding(p Project, leaf String) returns StringList
 	var paths = StringList.create(0)
-	for candidate in mods 'modules'
+	for modulePlace in 0 upto p.moduleCount() 'modules'
+		let candidate = p.moduleAt(modulePlace)
 		if candidate.tier.isLibrary and candidate.filePaths.count() > 0 and leafOf(candidate.path) == leaf 'ends'
 			paths.push(libraryPathOf(candidate))
 		end 'ends'
@@ -209,11 +203,12 @@ export function libraryPathsEnding(mods ModuleList, leaf String) returns StringL
 	return paths
 end 'libraryPathsEnding'
 
-// sameTier is whether the module candidate of mods is named from the module m by a qualified name: a module of the standard
+// sameTier is whether the module candidate of p is named from the module m by a qualified name: a module of the standard
 // library names only the library's, and a program's module only the program's.
-function sameTier(mods ModuleList, candidate Module, m diag.ModuleID) returns bool
-	if m == diag.stdlibID or modIndex(m) >= mods.count() then return not candidate.tier.isLibrary
-	for named in mods 'modules'
+function sameTier(p Project, candidate Module, m diag.ModuleID) returns bool
+	if m == diag.stdlibID or modIndex(m) >= p.moduleCount() then return not candidate.tier.isLibrary
+	for modulePlace in 0 upto p.moduleCount() 'modules'
+		let named = p.moduleAt(modulePlace)
 		if named.id == m then return candidate.tier.isLibrary == named.tier.isLibrary
 	end 'modules'
 	panic("positions: no module has the id {m}")
@@ -245,19 +240,20 @@ end 'isExportedBy'
 
 // owningModule is the qualifier of the declaration a bare name in module m means, as Maxon's bare lookup finds it: the root
 // module's, else the one exported declaration of that name in the project.
-export function owningModule(mods ModuleList, m diag.ModuleID, name String) returns NameOwner
+export function owningModule(p Project, m diag.ModuleID, name String) returns NameOwner
 	var found = 0 as Count
 	var qualifier = ""
 	var rootDeclares = false
-	for candidate in mods 'modules'
-		if candidate.id == m or not sameTier(mods, candidate: candidate, m: m) then continue 'modules'
+	for modulePlace in 0 upto p.moduleCount() 'modules'
+		let candidate = p.moduleAt(modulePlace)
+		if candidate.id == m or not sameTier(p, candidate: candidate, m: m) then continue 'modules'
 		if candidate.isQualifierRoot() 'root'
 			rootDeclares = candidate.names.has(name)
 			continue 'modules'
 		end 'root'
 		if isExportedBy(candidate, name: name) 'other'
 			found = table.successor(found)
-			qualifier = qualifierOf(mods, m: candidate)
+			qualifier = qualifierOf(p, m: candidate)
 		end 'other'
 	end 'modules'
 	if rootDeclares then return NameOwner.of(rootQualifier)
@@ -271,8 +267,8 @@ export let fixKindQualify = "qualify"
 
 // qualifyFix writes the module path before the bare name that the error did not find, when the name means one declaration of
 // another module, and is no fix when it could mean more than one or none.
-function qualifyFix(mods ModuleList, e diag.CompileError) returns diag.Fix
-	let owner = owningModule(mods, m: e.site.module, name: e.unqualified)
+function qualifyFix(p Project, e diag.CompileError) returns diag.Fix
+	let owner = owningModule(p, m: e.site.module, name: e.unqualified)
 	if not owner.declared or owner.qualifier == "" then return diag.Fix.none()
 	var edits = diag.FixEdits.create(0)
 	edits.push(diag.FixEdit.insert(e.site.module, at: e.unqualifiedAt, text: "{owner.qualifier}."))
@@ -281,12 +277,13 @@ end 'qualifyFix'
 
 // qualifyHint is how to name the declarations of the bare name that an error did not find that other modules declare, or
 // "" if none does: another module's declarations are always qualified.
-function qualifyHint(mods ModuleList, e diag.CompileError) returns String
+function qualifyHint(p Project, e diag.CompileError) returns String
 	if e.unqualified == "" then return ""
 	var spellings = StringList.create(0)
-	for candidate in mods 'each'
-		if candidate.names.has(e.unqualified) and candidate.id != e.site.module and sameTier(mods, candidate: candidate, m: e.site.module) 'declared'
-			spellings.push("'{qualifierOf(mods, m: candidate)}.{e.unqualified}'")
+	for modulePlace in 0 upto p.moduleCount() 'each'
+		let candidate = p.moduleAt(modulePlace)
+		if candidate.names.has(e.unqualified) and candidate.id != e.site.module and sameTier(p, candidate: candidate, m: e.site.module) 'declared'
+			spellings.push("'{qualifierOf(p, m: candidate)}.{e.unqualified}'")
 		end 'declared'
 	end 'each'
 	if spellings.count() == 0 then return ""
@@ -297,24 +294,24 @@ end 'qualifyHint'
 // under it, when each such declaration is one that its visibility keeps from the module of the error, or "" when another
 // module declares none or one that the module could name qualified. That module names it from where the name is written,
 // as maxon refuses a declaration that its visibility does not reach (E3008).
-export function hiddenElsewhere(mods ModuleList, e diag.CompileError) returns String
+export function hiddenElsewhere(p Project, e diag.CompileError) returns String
 	let m = e.site.module
-	if e.unqualified == "" or m == diag.stdlibID or modIndex(m) >= mods.count() or (try mods.get(modIndex(m)) otherwise panic("mods: index out of range")).tier.isLibrary 'notProgram'
+	if e.unqualified == "" or m == diag.stdlibID or modIndex(m) >= p.moduleCount() or p.moduleAt(modIndex(m)).tier.isLibrary 'notProgram'
 		return ""
 	end 'notProgram'
 	let from = modIndex(m)
 	var why = ""
 	var hiders = 0 as Count
-	for i in 0 upto mods.count() 'each'
-		if i == from or mods.get(i).tier.isLibrary then continue 'each'
-		if not mods.get(i).names.has(e.unqualified) then continue 'each'
-		let level = levelOf(mods.get(i), name: e.unqualified)
-		if declaresConstant(mods.get(i), name: e.unqualified) or isVisible(level, owner: mods.get(i).id, ownerPath: mods.get(i).path, from: m, fromPath: (try mods.get(from) otherwise panic("mods: index out of range")).path) 'reached'
+	for i in 0 upto p.moduleCount() 'each'
+		if i == from or p.moduleAt(i).tier.isLibrary then continue 'each'
+		if not p.moduleAt(i).names.has(e.unqualified) then continue 'each'
+		let level = levelOf(p.moduleAt(i), name: e.unqualified)
+		if declaresConstant(p.moduleAt(i), name: e.unqualified) or isVisible(level, owner: p.moduleAt(i).id, ownerPath: p.moduleAt(i).path, from: m, fromPath: p.moduleAt(from).path) 'reached'
 			return ""
 		end 'reached'
 		hiders = hiders + 1
 		if why == "" 'first'
-			why = notVisibleText(e.unqualified, v: level, ownerWord: describeModuleOf(mods.get(i)), tree: parentPath(mods.get(i).path), fromWord: describeModuleOf(try mods.get(from) otherwise panic("mods: index out of range")))
+			why = notVisibleText(e.unqualified, v: level, ownerWord: describeModuleOf(p.moduleAt(i)), tree: parentPath(p.moduleAt(i).path), fromWord: describeModuleOf(p.moduleAt(from)))
 		end 'first'
 	end 'each'
 	// A name that two modules each keep to themselves is no one declaration's, so it stays unknown, as maxon finds no callee.
@@ -336,37 +333,37 @@ function levelOf(module Module, name String) returns Visibility
 	return module.declAt(ordinal as Count).level()
 end 'levelOf'
 
-export function locateError(mods ModuleList, mutates e diag.CompileError)
+export function locateError(p Project, mutates e diag.CompileError)
 	if e.located then return
-	let hidden = hiddenElsewhere(mods, e: e)
+	let hidden = hiddenElsewhere(p, e: e)
 	if hidden != "" 'hidden'
 		e.code = diag.errNotExported
 		e.message = hidden
 		e.site.offset = e.unqualifiedAt
 		e.unqualified = ""
 	end 'hidden'
-	e.message = "{e.message}{qualifyHint(mods, e: e)}"
-	if e.unqualified != "" and not e.fix.isSome() then e.fix = qualifyFix(mods, e: e)
+	e.message = "{e.message}{qualifyHint(p, e: e)}"
+	if e.unqualified != "" and not e.fix.isSome() then e.fix = qualifyFix(p, e: e)
 	e.unqualified = ""
-	let loc = locateSite(mods, site: e.site)
+	let loc = locateSite(p, site: e.site)
 	e.file = loc.file
 	e.line = loc.line
 	e.col = loc.col
 	e.located = true
-	if not locateFix(mods, fix: e.fix) then e.fix = diag.Fix.none()
+	if not locateFix(p, fix: e.fix) then e.fix = diag.Fix.none()
 end 'locateError'
 
 // locateFix places each edit of a fix in its file, and is false when one lies in no file of the program, which a tool cannot
 // edit.
-function locateFix(mods ModuleList, mutates fix diag.Fix) returns bool
+function locateFix(p Project, mutates fix diag.Fix) returns bool
 	for i in 0 upto fix.edits.count() 'edits'
 		let module = fix.edits.get(i).module
-		if module < 0 or module as Count >= mods.count() then return false
+		if module < 0 or module as Count >= p.moduleCount() then return false
 		let m = module as Count
-		if (try mods.get(m) otherwise panic("mods: index out of range")).files.count() == 0 then return false
-		let file = findFileIndex((try mods.get(m) otherwise panic("mods: index out of range")).files, offset: fix.edits.get(i).begin)
-		let start = (try mods.get(m) otherwise panic("mods: index out of range")).fileAt(file).start as Count
-		fix.edits.get(i).file = (try mods.get(m) otherwise panic("mods: index out of range")).fileAt(file).path.clone()
+		if p.moduleAt(m).files.count() == 0 then return false
+		let file = findFileIndex(p.moduleAt(m).files, offset: fix.edits.get(i).begin)
+		let start = p.moduleAt(m).fileAt(file).start as Count
+		fix.edits.get(i).file = p.moduleAt(m).fileAt(file).path.clone()
 		fix.edits.get(i).fileBegin = try (fix.edits.get(i).begin as Count) - start otherwise panic("positions: a fix before its file")
 		fix.edits.get(i).fileUntil = try (fix.edits.get(i).until as Count) - start otherwise panic("positions: a fix before its file")
 	end 'edits'
@@ -377,19 +374,19 @@ end 'locateFix'
 // follow from an error that is shown. Where every error is a consequence, no refusal they follow from was reported, which is
 // a bug of the compiler: they are kept, as real errors, and the first says that a refusal was hidden (hiddenRefusalNote), so
 // that the compile fails with something to read rather than with nothing said.
-export function locateAllErrors(mods ModuleList, mutates errs diag.ErrorList)
+export function locateAllErrors(p Project, mutates errs diag.ErrorList)
 	var shown = diag.ErrorList.create(0)
 	for i in 0 upto errs.count() 'each'
 		if not errs.get(i).consequence 'shown'
 			var e = errs.get(i).clone()
-			locateError(mods, e: e)
+			locateError(p, e: e)
 			shown.push(e)
 		end 'shown'
 	end 'each'
 	if shown.count() == 0 and errs.count() > 0 'hidden'
 		for i in 0 upto errs.count() 'consequences'
 			var e = errs.get(i).clone()
-			locateError(mods, e: e)
+			locateError(p, e: e)
 			shown.push(e)
 		end 'consequences'
 		diag.sortErrors(shown)

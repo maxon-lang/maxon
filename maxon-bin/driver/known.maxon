@@ -1,0 +1,430 @@
+// stampsPerMaker is how many nodes one maker may make: a stamp is its maker's place (KnownStamps) times this, plus how many
+// nodes the maker made before it, so that no two nodes of one compile share a stamp.
+let stampsPerMaker = 4294967296 as Count
+
+typealias KnownProducts = Array with frozen with Product
+
+typealias KnownNodes = Array with frozen with KnownNode
+
+// KnownNode is a node of a Known: a leaf holds the products of a run of up to ast.productWidth slots, an inner node up to
+// ast.productWidth children, each over an equal run of the slots. A node never changes once made, so nodes of equal stamps are
+// one node. trie is the same node as a task's view reads it (ast.ProductTrie): the models of its products.
+type KnownNode
+	var stamp as Count
+	var products as KnownProducts
+	var children as KnownNodes
+	var trie as frozen with ast.ProductNode
+
+	static function leaf(stamp Count, consumes products KnownProducts) returns KnownNode
+		var models = ast.ModelList.create(0)
+		models.reserve(products.count())
+		for product in products 'products'
+			models.push(share(product.model))
+		end 'products'
+		return KnownNode{stamp: stamp, products: products, children: KnownNodes.create(0), trie: freeze(ast.ProductNode.leaf(models))}
+	end 'leaf'
+
+	static function inner(stamp Count, consumes children KnownNodes) returns KnownNode
+		var tries = ast.ProductNodes.create(0)
+		tries.reserve(children.count())
+		for child in children 'children'
+			tries.push(share(child.trie))
+		end 'children'
+		return KnownNode{stamp: stamp, products: KnownProducts.create(0), children: children, trie: freeze(ast.ProductNode.inner(tries))}
+	end 'inner'
+
+	function childAt(k Count) returns borrowed frozen with KnownNode
+		return try children.get(k) otherwise panic("driver: a slot past its node")
+	end 'childAt'
+
+	function productAt(i Count) returns borrowed frozen with Product
+		return try products.get(i) otherwise panic("driver: a slot past its leaf")
+	end 'productAt'
+end 'KnownNode'
+
+// KnownStamps stamps the nodes that one maker makes: the start of a compile, or one task of its graph, which makes them in an
+// order the graph alone decides (the seats of its inputs), so a node's stamp is the same at any count of workers. touched
+// counts the entries of the nodes it made, which the tests hold to the slots that change.
+type KnownStamps
+	var first as Count
+	var made as Count
+	var touched as Count
+
+	// start stamps what the start of a compile makes.
+	static function start() returns KnownStamps
+		return KnownStamps{first: stampsPerMaker, made: 0, touched: 0}
+	end 'start'
+
+	// of stamps what task makes.
+	static function of(task Count) returns KnownStamps
+		let maker = try task + 2 otherwise panic("driver: a task past the stamps")
+		return KnownStamps{first: try maker * stampsPerMaker otherwise panic("driver: a task past the stamps"), made: 0, touched: 0}
+	end 'of'
+
+	function next(mutates self, entries Count) returns Count
+		if made == stampsPerMaker then panic("driver: a task made more nodes of what it knows than it has stamps")
+		let stamp = try first + made otherwise panic("driver: a task past the stamps")
+		made = table.successor(made)
+		touched = try touched + entries otherwise panic("driver: a count of entries past memory")
+		return stamp
+	end 'next'
+end 'KnownStamps'
+
+// Known is what a task reads of each module the compile compiles, by slot of the compile: the product of the latest stage of
+// it that the task waited on, directly or through the tasks it waited on, or what the module held when the compile began. It
+// is a persistent trie of frozen nodes (KnownNode): a copy shares the root, a change to a slot makes only the path to it, and
+// a merge makes only the nodes whose stamps differ and that neither input holds whole, so a task of one module pays for the
+// slots it reads and changes, whatever the count of modules.
+type Known implements NamedDigests
+	var root as frozen with KnownNode
+	var slots as Count
+	var reach as Count
+	var bits as Count
+	// names are the names of the modules (ast.ProjectNames), which the task parsed makes, or the compile's base where it parses
+	// nothing: every task after it knows them.
+	var names as frozen with ast.ProjectNames
+
+	// none knows no module: the outcome of no task.
+	static function none() returns Known
+		return Known{root: freeze(KnownNode.leaf(0, products: KnownProducts.create(0))), slots: 0, reach: ast.productWidth, bits: ast.productBits, names: freeze(ast.ProjectNames.unbuilt())}
+	end 'none'
+
+	// of knows products, one per slot, made by stamps.
+	static function of(products KnownProducts, mutates stamps KnownStamps) returns Known
+		let reach = reachOfSlots(products.count())
+		return Known{root: builtBelow(products, first: 0, reach: reach, stamps: stamps), slots: products.count(), reach: reach, bits: bitsOfReach(reach), names: freeze(ast.ProjectNames.unbuilt())}
+	end 'of'
+
+	// merging knows of each slot the product of an input gathered in merge that no other input's supersedes (supersedes), the
+	// earliest input's where several tie.
+	static function merging(mutates merge KnownMerge, mutates stamps KnownStamps) returns Known
+		if merge.inputs == 0 then panic("driver: a merge of what no input knows")
+		return Known{root: mergedBelow(distinctNodes(merge.roots), reach: merge.reach, stamps: stamps), slots: merge.slots, reach: merge.reach, bits: bitsOfReach(merge.reach), names: share(merge.names)}
+	end 'merging'
+
+	function count() returns Count
+		return slots
+	end 'count'
+
+	function copy() returns Known
+		return Known{root: share(root), slots: slots, reach: reach, bits: bits, names: share(names)}
+	end 'copy'
+
+	function at(slot Count) returns borrowed frozen with Product
+		if slot >= slots then panic("driver: a slot past what a task knows")
+		return productBelow(root, bits: bits, at: slot)
+	end 'at'
+
+	// products are the products of every slot, in slot order: a read of the whole compile, for a task of the project.
+	function products() returns KnownProducts
+		var out = KnownProducts.create(0)
+		out.reserve(slots)
+		for slot in 0 upto slots 'each'
+			out.push(share(at(slot)))
+		end 'each'
+		return out
+	end 'products'
+
+	// trie is what a task's view reads of what this knows.
+	function trie() returns ast.ProductTrie
+		return ast.ProductTrie.of(share(root.trie), bits: bits, slots: slots)
+	end 'trie'
+
+	function summaryAt(slot Count) returns borrowed table.Digest
+		return at(slot).digests.summary
+	end 'summaryAt'
+
+	function shownAt(slot Count) returns borrowed table.Digest
+		return at(slot).digests.shown
+	end 'shownAt'
+
+	// put makes product what the task knows of slot.
+	function put(mutates self, slot Count, consumes product frozen with Product, mutates stamps KnownStamps)
+		if slot >= slots then panic("driver: a slot past what a task knows")
+		root = putBelow(root, reach: reach, at: slot, product: product, stamps: stamps)
+	end 'put'
+end 'Known'
+
+// NamedDigests are the digests that the keys of a module read of the modules it names, by slot of the compile: their
+// summaries and the digests of their public texts (addNamedSummaries). A task reads them through what it knows (Known), and
+// the order through what it found in the cache so far (PlannedDigests), each paying for the slots it reads.
+interface NamedDigests
+	function summaryAt(slot Count) returns borrowed table.Digest
+	function shownAt(slot Count) returns borrowed table.Digest
+end 'NamedDigests'
+
+// PlannedDigests are the digests the order reads as it plans the modules from the cache (planModules): the summaries it found
+// or speculated so far, by slot, and the public texts that known holds.
+type PlannedDigests implements NamedDigests
+	var summaries as Summaries
+	var known as Known
+
+	// none knows no summary of any of slots, and the public texts that known holds.
+	static function none(slots Count, known Known) returns PlannedDigests
+		var summaries = Summaries.create(0)
+		summaries.reserve(slots)
+		for _ in 0 upto slots 'slots'
+			summaries.push(table.Digest.none())
+		end 'slots'
+		return PlannedDigests{summaries: summaries, known: known.copy()}
+	end 'none'
+
+	function summaryAt(slot Count) returns borrowed table.Digest
+		return try summaries.get(slot) otherwise panic("summaries: index out of range")
+	end 'summaryAt'
+
+	function shownAt(slot Count) returns borrowed table.Digest
+		return known.shownAt(slot)
+	end 'shownAt'
+end 'PlannedDigests'
+
+// reachOfSlots is how many slots the root of a Known of slots spans: ast.productWidth for a leaf, and ast.productWidth times as many for
+// each level of inner nodes above it.
+function reachOfSlots(slots Count) returns Count
+	var reach = ast.productWidth
+	while reach < slots 'grow'
+		reach = try reach * ast.productWidth otherwise panic("driver: a Known past memory")
+	end 'grow'
+	return reach
+end 'reachOfSlots'
+
+function builtBelow(products KnownProducts, first Count, reach Count, mutates stamps KnownStamps) returns frozen with KnownNode
+	let stop = minCount(try first + reach otherwise panic("driver: a Known past memory"), b: products.count())
+	if reach == ast.productWidth 'leaf'
+		var own = KnownProducts.create(0)
+		own.reserve(try stop - first otherwise panic("driver: a leaf past its slots"))
+		for slot in first upto stop 'each'
+			own.push(share(try products.get(slot) otherwise panic("driver: a slot past the products")))
+		end 'each'
+		return freeze(KnownNode.leaf(stamps.next(own.count()), products: own))
+	end 'leaf'
+	let cover = reach / ast.productWidth
+	if cover == 0 then panic("driver: a node of a Known narrower than a leaf")
+	var children = KnownNodes.create(0)
+	var start = first
+	while start < stop 'children'
+		children.push(builtBelow(products, first: start, reach: cover, stamps: stamps))
+		start = try start + cover otherwise panic("driver: a Known past memory")
+	end 'children'
+	return freeze(KnownNode.inner(stamps.next(children.count()), children: children))
+end 'builtBelow'
+
+function bitsOfReach(reach Count) returns Count
+	var bits = ast.productBits
+	var width = ast.productWidth
+	while width < reach 'grow'
+		width = try width * ast.productWidth otherwise panic("driver: a Known past memory")
+		bits = try bits + ast.productBits otherwise panic("driver: a Known past memory")
+	end 'grow'
+	return bits
+end 'bitsOfReach'
+
+function productBelow(node frozen with KnownNode, bits Count, at Count) returns borrowed frozen with Product
+	if bits == ast.productBits then return try node.products.get(at) otherwise panic("driver: a slot past its leaf")
+	let coverBits = try bits - ast.productBits otherwise panic("driver: a node of a Known narrower than a leaf")
+	let cover = try 1 as Count shl coverBits otherwise panic("driver: a Known past memory")
+	return productBelow(try node.children.get(at shr coverBits) otherwise panic("driver: a slot past its node"), bits: coverBits, at: at and (try cover - 1 otherwise panic("driver: a Known past memory")))
+end 'productBelow'
+
+function putBelow(node frozen with KnownNode, reach Count, at Count, consumes product frozen with Product, mutates stamps KnownStamps) returns frozen with KnownNode
+	if reach == ast.productWidth 'leaf'
+		var products = node.products.clone()
+		try products.set(at, value: product) otherwise panic("driver: a slot past its leaf")
+		return freeze(KnownNode.leaf(stamps.next(products.count()), products: products))
+	end 'leaf'
+	let cover = reach / ast.productWidth
+	if cover == 0 then panic("driver: a node of a Known narrower than a leaf")
+	let k = at / cover
+	let child = putBelow(try node.children.get(k) otherwise panic("driver: a slot past its node"), reach: cover, at: at mod cover, product: product, stamps: stamps)
+	var children = node.children.clone()
+	try children.set(k, value: child) otherwise panic("driver: a slot past its node")
+	return freeze(KnownNode.inner(stamps.next(children.count()), children: children))
+end 'putBelow'
+
+// knownScanDistinct is how many nodes of one list a merge tells apart by comparing their stamps one by one; past it, their
+// stamps sorted do (distinctNodes), so that a task of many inputs pays neither their square nor a map of them.
+let knownScanDistinct = 16 as Count
+
+typealias KnownStampList = Array with Count
+
+function nodeOf(nodes KnownNodes, j Count) returns borrowed frozen with KnownNode
+	return try nodes.get(j) otherwise panic("driver: a node past those merged")
+end 'nodeOf'
+
+// distinctNodes are the nodes of candidates whose stamp no node before them has, in their order.
+function distinctNodes(candidates KnownNodes) returns KnownNodes
+	var distinct = KnownNodes.create(0)
+	if candidates.count() <= knownScanDistinct 'short'
+		for j in 0 upto candidates.count() 'candidates'
+			if not holdsStamp(distinct, stamp: nodeOf(candidates, j: j).stamp) then distinct.push(share(nodeOf(candidates, j: j)))
+		end 'candidates'
+		return distinct
+	end 'short'
+	var sorted = KnownStampList.create(0)
+	sorted.reserve(candidates.count())
+	for j in 0 upto candidates.count() 'stamps'
+		sorted.push(nodeOf(candidates, j: j).stamp)
+	end 'stamps'
+	sorted.sort()
+	var taken = ByteArray.create(candidates.count())
+	for j in 0 upto candidates.count() 'candidates'
+		let at = table.firstPlace(sorted, key: nodeOf(candidates, j: j).stamp)
+		if (try taken.get(at) otherwise panic("driver: a stamp past those sorted")) == 0 'first'
+			try taken.set(at, value: 1 as Byte) otherwise panic("driver: a stamp past those sorted")
+			distinct.push(share(nodeOf(candidates, j: j)))
+		end 'first'
+	end 'candidates'
+	return distinct
+end 'distinctNodes'
+
+function holdsStamp(nodes KnownNodes, stamp Count) returns bool
+	for j in 0 upto nodes.count() 'nodes'
+		if nodeOf(nodes, j: j).stamp == stamp then return true
+	end 'nodes'
+	return false
+end 'holdsStamp'
+
+// KnownMerge gathers what the inputs of a task know, in seat order (add), for one merge of them all (merged): each node of
+// the result is made once, however many inputs differ in it, and a node of the result that an input holds is that input's.
+type KnownMerge
+	var roots as KnownNodes
+	var inputs as Count
+	var slots as Count
+	var reach as Count
+	var names as frozen with ast.ProjectNames
+
+	static function empty() returns KnownMerge
+		return KnownMerge{roots: KnownNodes.create(0), inputs: 0, slots: 0, reach: ast.productWidth, names: freeze(ast.ProjectNames.unbuilt())}
+	end 'empty'
+
+	function add(mutates self, known Known)
+		if inputs > 0 and known.slots != slots then panic("driver: a merge of what tasks of two compiles know")
+		slots = known.slots
+		reach = known.reach
+		inputs = table.successor(inputs)
+		roots.push(share(known.root))
+		if known.names.isBuilt() and not names.isBuilt() then names = share(known.names)
+	end 'add'
+end 'KnownMerge'
+
+// mergedBelow is the merge of nodes, distinct subtrees of the same slots. lead is the first of them whose children are the
+// merge's so far: the merge is that node where one is the merge's throughout, and otherwise a node is made, once the lead runs
+// out, from the lead's children before that child and the merges of the rest (madeInner).
+function mergedBelow(nodes KnownNodes, reach Count, mutates stamps KnownStamps) returns frozen with KnownNode
+	if nodes.count() == 1 then return share(nodeOf(nodes, j: 0))
+	if reach == ast.productWidth then return mergedLeaf(nodes, stamps: stamps)
+	let cover = reach / ast.productWidth
+	if cover == 0 then panic("driver: a node of a Known narrower than a leaf")
+	var lead = 0 as Count
+	for k in 0 upto nodeOf(nodes, j: 0).children.count() 'children'
+		let child = mergedChild(nodes, k: k, cover: cover, stamps: stamps)
+		let next = innerLead(nodes, lead: lead, k: k, child: child)
+		if next == nodes.count() then return madeInner(nodes, lead: lead, k: k, child: child, cover: cover, stamps: stamps)
+		lead = next
+	end 'children'
+	return share(nodeOf(nodes, j: lead))
+end 'mergedBelow'
+
+// mergedChild is the merge of child k of nodes: the child itself where they share it.
+function mergedChild(nodes KnownNodes, k Count, cover Count, mutates stamps KnownStamps) returns frozen with KnownNode
+	let first = nodeOf(nodes, j: 0).childAt(k)
+	var shared = true
+	for j in 1 upto nodes.count() 'shared'
+		if nodeOf(nodes, j: j).childAt(k).stamp != first.stamp 'differs'
+			shared = false
+			break 'shared'
+		end 'differs'
+	end 'shared'
+	if shared then return share(first)
+	// Most nodes share child k with the first or with the node before them, so the candidates are mostly the children that differ.
+	var candidates = KnownNodes.create(0)
+	candidates.push(share(first))
+	for j in 1 upto nodes.count() 'gather'
+		let child = nodeOf(nodes, j: j).childAt(k)
+		if child.stamp != first.stamp and child.stamp != nodeOf(nodes, j: j - 1).childAt(k).stamp then candidates.push(share(child))
+	end 'gather'
+	return mergedBelow(distinctNodes(candidates), reach: cover, stamps: stamps)
+end 'mergedChild'
+
+// innerLead is the first of nodes from lead on whose children before k are lead's and whose child k is child, or the count
+// of nodes where none is.
+function innerLead(nodes KnownNodes, lead Count, k Count, child frozen with KnownNode) returns Count
+	for j in lead upto nodes.count() 'candidates'
+		if nodeOf(nodes, j: j).childAt(k).stamp == child.stamp and sameChildren(nodeOf(nodes, j: j), as: nodeOf(nodes, j: lead), before: k) then return j
+	end 'candidates'
+	return nodes.count()
+end 'innerLead'
+
+function sameChildren(a frozen with KnownNode, as frozen with KnownNode, before Count) returns bool
+	for k in 0 upto before 'children'
+		if a.childAt(k).stamp != as.childAt(k).stamp then return false
+	end 'children'
+	return true
+end 'sameChildren'
+
+// madeInner is the node of the merge of nodes whose children before k are lead's, child k is child and the rest are merged.
+function madeInner(nodes KnownNodes, lead Count, k Count, child frozen with KnownNode, cover Count, mutates stamps KnownStamps) returns frozen with KnownNode
+	let width = nodeOf(nodes, j: 0).children.count()
+	var children = KnownNodes.create(0)
+	children.reserve(width)
+	for before in 0 upto k 'prefix'
+		children.push(share(nodeOf(nodes, j: lead).childAt(before)))
+	end 'prefix'
+	children.push(share(child))
+	for after in table.successor(k) upto width 'rest'
+		children.push(mergedChild(nodes, k: after, cover: cover, stamps: stamps))
+	end 'rest'
+	return freeze(KnownNode.inner(stamps.next(children.count()), children: children))
+end 'madeInner'
+
+// mergedLeaf is the merge of the distinct leaves nodes: of each slot the product that no other's supersedes, the first
+// leaf's of those that tie (pickAt). It is the first leaf whose every product ties the pick, and a leaf is made otherwise.
+function mergedLeaf(nodes KnownNodes, mutates stamps KnownStamps) returns frozen with KnownNode
+	var lead = 0 as Count
+	for i in 0 upto nodeOf(nodes, j: 0).products.count() 'slots'
+		let pick = pickAt(nodes, i: i)
+		let next = leafLead(nodes, lead: lead, i: i, pick: pick)
+		if next == nodes.count() then return madeLeaf(nodes, lead: lead, i: i, stamps: stamps)
+		lead = next
+	end 'slots'
+	return share(nodeOf(nodes, j: lead))
+end 'mergedLeaf'
+
+// pickAt is which of nodes holds the product of slot i of the merge.
+function pickAt(nodes KnownNodes, i Count) returns Count
+	var pick = 0 as Count
+	for j in 1 upto nodes.count() 'nodes'
+		if supersedes(nodeOf(nodes, j: j).productAt(i), than: nodeOf(nodes, j: pick).productAt(i)) then pick = j
+	end 'nodes'
+	return pick
+end 'pickAt'
+
+// leafLead is the first of nodes from lead on whose products before i tie lead's and whose product of slot i ties that of
+// pick, or the count of nodes where none does. Ties are of a total order, so a product that ties lead's ties the merge's.
+function leafLead(nodes KnownNodes, lead Count, i Count, pick Count) returns Count
+	for j in lead upto nodes.count() 'candidates'
+		if not supersedes(nodeOf(nodes, j: pick).productAt(i), than: nodeOf(nodes, j: j).productAt(i)) and tiedProducts(nodeOf(nodes, j: j), as: nodeOf(nodes, j: lead), before: i) then return j
+	end 'candidates'
+	return nodes.count()
+end 'leafLead'
+
+function tiedProducts(a frozen with KnownNode, as frozen with KnownNode, before Count) returns bool
+	for i in 0 upto before 'products'
+		if supersedes(as.productAt(i), than: a.productAt(i)) then return false
+	end 'products'
+	return true
+end 'tiedProducts'
+
+// madeLeaf is the leaf of the merge of nodes whose products before i are lead's and the rest are picked.
+function madeLeaf(nodes KnownNodes, lead Count, i Count, mutates stamps KnownStamps) returns frozen with KnownNode
+	let width = nodeOf(nodes, j: 0).products.count()
+	var products = KnownProducts.create(0)
+	products.reserve(width)
+	for before in 0 upto i 'prefix'
+		products.push(share(nodeOf(nodes, j: lead).productAt(before)))
+	end 'prefix'
+	for slot in i upto width 'rest'
+		products.push(share(nodeOf(nodes, j: pickAt(nodes, i: slot)).productAt(slot)))
+	end 'rest'
+	return freeze(KnownNode.leaf(stamps.next(products.count()), products: products))
+end 'madeLeaf'

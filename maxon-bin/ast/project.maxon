@@ -725,21 +725,36 @@ typealias Reached = Array with bool
 // A CompiledSet is the modules of the project that a compile compiles, each at its slot among them, by which the compile
 // holds its tasks and their products. Every other module is kept: work before the compile ran its stages, and the compile
 // reads what they made, sealed (sealProject).
-export type CompiledSet
+export type CompiledSet implements ReachFence
 	var marks as Reached
-	// ranks is, by module, how many compiled modules come before it: a compiled module's slot.
-	var ranks as SlotList
+	// places are, by module, its place among the modules of its kind: a compiled module's slot, a kept module's place among
+	// the kept.
+	var places as SlotList
 	var modules as SlotList
+	// kept are the modules the compile does not compile, in order.
+	export var kept as ModuleIndexes
 
 	export static function of(consumes marks Array with bool) returns CompiledSet
-		var ranks = SlotList.create(0)
+		var places = SlotList.create(0)
 		var modules = SlotList.create(0)
+		var kept = ModuleIndexes.create(0)
 		for m in 0 upto marks.count() 'modules'
-			ranks.push(modules.count())
-			if marks.get(m) then modules.push(m)
+			if marks.get(m) 'compiled'
+				places.push(modules.count())
+				modules.push(m)
+			end 'compiled' else 'kept'
+				places.push(kept.count())
+				kept.push(m)
+			end 'kept'
 		end 'modules'
-		return CompiledSet{marks: marks, ranks: ranks, modules: modules}
+		return CompiledSet{marks: marks, places: places, modules: modules, kept: kept}
 	end 'of'
+
+	// passes is whether a search for the modules whose stages a compiled module's wait on goes through module m: a kept module's
+	// stages are done.
+	export function passes(m Count) returns bool
+		return compiles(m)
+	end 'passes'
 
 	// from is the set of the count modules of a project from first on.
 	export static function from(first Count, count Count) returns CompiledSet
@@ -756,14 +771,18 @@ export type CompiledSet
 
 	export function slotOf(m Count) returns Count
 		if not compiles(m) then panic("CompiledSet: module {m} is kept, not compiled")
-		return try ranks.get(m) otherwise panic("CompiledSet: module {m} is past the project's")
+		return placeAt(m)
 	end 'slotOf'
 
 	// keptPlace is the place of the kept module m among the kept modules, where baseOf holds it.
 	export function keptPlace(m Count) returns Count
 		if compiles(m) then panic("CompiledSet: module {m} is compiled, not kept")
-		return try m - (try ranks.get(m) otherwise panic("CompiledSet: module {m} is past the project's")) otherwise panic("CompiledSet: more compiled modules before {m} than modules")
+		return placeAt(m)
 	end 'keptPlace'
+
+	export function placeAt(m Count) returns Count
+		return try places.get(m) otherwise panic("CompiledSet: module {m} is past the project's")
+	end 'placeAt'
 
 	export function moduleAt(slot Count) returns Count
 		return try modules.get(slot) otherwise panic("CompiledSet: a slot past the compiled modules")
@@ -795,7 +814,7 @@ end 'CompiledSet'
 // target names another declaration of the module, or the module extends a type or an interface it does not declare, which
 // code in m would see (docs/COMPILER.md, "The modules phase").
 export function stageReads(p Project, m Count, mutates reads ModuleIndexes, mutates shown ModuleIndexes)
-	let res = try p.resolutions.get(m) otherwise panic("a module past the resolutions")
+	let res = p.resolutionAt(m)
 	for dep in res.deps 'deps'
 		let d = modIndex(dep.module)
 		var slot as Count
@@ -817,7 +836,7 @@ end 'stageReads'
 // the module's own typealiases of instances that they name, and is whether those targets name no other declaration of the
 // module and the module extends only types and interfaces it declares.
 function aliasReach(p Project, module Count, aliases OrdinalList, mutates reached ModuleIndexes) returns bool
-	let res = try p.resolutions.get(module) otherwise panic("a module past the resolutions")
+	let res = p.resolutionAt(module)
 	if not res.extendsOwnTypes then return false
 	var pending = aliases.clone()
 	var visited = OrdinalList.create(0)
@@ -843,21 +862,70 @@ function pushModule(mutates modules ModuleIndexes, m Count)
 end 'pushModule'
 
 // moduleReads are the slots whose shapes the stages of module m read, of a compile of the modules compiled: those of the
-// modules it names, directly or through others, whose stages its own wait on, and of the kept modules, which are done.
+// compiled modules it names, directly or through others, whose stages its own wait on, and of the kept modules, which are
+// done, in the order of the modules, which is the order the index of its slot finds a shape in (importShapes).
 export function moduleReads(p Project, m Count, compiled CompiledSet) returns SlotList
-	var reached = Reached.filled(p.modules.count(), value: false)
-	for e in 0 upto p.modules.count() 'kept'
-		if not compiled.compiles(e) then try reached.set(e, value: true) otherwise panic("reached: index out of range")
-	end 'kept'
-	var pending = SlotList.create(0)
-	pending.push(m)
-	closeReach(p, reached: reached, pending: pending)
+	var read = reachOf(p, m: m, fence: compiled)
+	read.append(compiled.kept.clone())
+	read.sort()
 	var slots = SlotList.create(0)
-	for d in 0 upto p.modules.count() 'slots'
-		if (try reached.get(d) otherwise panic("reached: index out of range")) and d != m then slots.push(moduleSlot(p.modules.get(d).id))
+	for d in read 'slots'
+		if d != m then slots.push(moduleSlot(p.moduleAt(d).id))
 	end 'slots'
 	return slots
 end 'moduleReads'
+
+// ReachFence is which modules a search through what the modules of a project name passes: one it does not pass it neither
+// finds nor goes through.
+export interface ReachFence
+	function passes(m Count) returns bool
+end 'ReachFence'
+
+// EveryModule is the fence that passes every module.
+export type EveryModule implements ReachFence
+	var unused as bool
+
+	export static function new() returns EveryModule
+		return EveryModule{unused: false}
+	end 'new'
+
+	export function passes(m Count) returns bool
+		return true
+	end 'passes'
+end 'EveryModule'
+
+// ModulePlaces is, by module index, the place of each module a search found among the modules it found (closeNamed).
+export typealias ModulePlaces = table.IntMap with Count
+
+// reachOf is module m of p and the modules it names, directly or through others, that fence passes: m first, then the others
+// in the order a search from m finds them.
+export function reachOf(p Project, m Count, fence F) uses F returns ModuleIndexes where F implements ReachFence
+	var places = ModulePlaces.new()
+	places.insert(m, value: 0)
+	var reached = ModuleIndexes.create(0)
+	reached.push(m)
+	var pending = ModuleIndexes.create(0)
+	pending.push(m)
+	closeNamed(p, fence: fence, pending: pending, places: places, reached: reached)
+	return reached
+end 'reachOf'
+
+// closeNamed adds to reached, in the order it finds them, the modules that fence passes that the modules in pending name,
+// directly or through others, and that places does not hold yet, each at its place in reached (places), and spends pending.
+// It costs what it finds, never a mark per module of p, so a search per module costs each what it reaches.
+export function closeNamed(p Project, fence F, mutates pending ModuleIndexes, mutates places ModulePlaces, mutates reached ModuleIndexes) uses F where F implements ReachFence
+	while pending.count() > 0 'closure'
+		let from = pending.pop()
+		for dep in p.resolutionAt(from).deps 'deps'
+			let d = modIndex(dep.module)
+			if fence.passes(d) and not places.has(d) 'reached'
+				places.insert(d, value: reached.count())
+				reached.push(d)
+				pending.push(d)
+			end 'reached'
+		end 'deps'
+	end 'closure'
+end 'closeNamed'
 
 // closeReach marks in reached, by module of p, every module that a module of pending names, directly or through others.
 export function closeReach(p Project, mutates reached Array with bool, consumes pending SlotList)
@@ -961,8 +1029,6 @@ export function pushParamLocal(mutates ms ModuleState, f FuncID, l LocalID)
 	ms.tables.pushParamLocal(f, l: l)
 end 'pushParamLocal'
 
-export typealias PathModMap = table.StringMap with diag.ModuleID
-
 // ProgramEntry is the function a program starts in: `main`, or the target or task of a project file that a build runs, in which
 // every exported function is a target or task and is held to the shape of one (drivesBuild).
 export type ProgramEntry
@@ -1040,15 +1106,19 @@ export type Project
 	// library is the root module of the standard library's source when the project holds it (see "Modules" in docs/COMPILER.md). It
 	// holds no file: the library's declarations are in the modules below it.
 	export var library as Option with diag.ModuleID
-	export var modules as ModuleList
+	var modules as ModuleList
 	export var stdlib as Module
-	export var byPath as frozen with PathModMap
 	export var types as TypeTable
 	export var funcs as FuncTable
 	export var builtins as frozen with Builtins
 	// resolutions and typings are the products of each module's resolve and verify, by module.
-	export var resolutions as Array with frozen with Resolution
-	export var typings as Array with frozen with Typing
+	var resolutions as Array with frozen with Resolution
+	var typings as Array with frozen with Typing
+	// views is a task's view (TaskView), which every read of modules, resolutions and typings answers from, or none for a
+	// project that owns them.
+	var views as TaskViews
+	// ownedNames are the names of a project that owns its modules, once indexNames made them; a task's view reads its own.
+	var ownedNames as frozen with ProjectNames
 
 	export static function new(consumes root String, consumes home Home) returns Project
 		var tt = TypeTable.new()
@@ -1061,8 +1131,7 @@ export type Project
 		std.takeParsed(built)
 		returnTypeSlot(tt, held: shared)
 		returnFuncSlot(ft, held: sharedFuncs)
-		let bp = PathModMap.new()
-		var p = Project{root: root, home: home, minted: StringList.create(0), stagedFrom: "", target: Target.host(), entry: ProgramEntry.main(), checksStrings: false, countsBoundsTests: false, coverage: false, preemptsFast: false, debugStream: false, keepsSpans: false, rootModule: 0 as diag.ModuleID, library: Option.none, modules: ModuleList.create(0), stdlib: std, byPath: freeze(bp), types: tt, funcs: ft, builtins: freeze(bs), resolutions: Array.create(0), typings: Array.create(0)}
+		var p = Project{root: root, home: home, minted: StringList.create(0), stagedFrom: "", target: Target.host(), entry: ProgramEntry.main(), checksStrings: false, countsBoundsTests: false, coverage: false, preemptsFast: false, debugStream: false, keepsSpans: false, rootModule: 0 as diag.ModuleID, library: Option.none, modules: ModuleList.create(0), stdlib: std, types: tt, funcs: ft, builtins: freeze(bs), resolutions: Array.create(0), typings: Array.create(0), views: TaskViews.create(0), ownedNames: freeze(ProjectNames.unbuilt())}
 		for i in 0 upto p.stdlib.decls.count() 'stdReg'
 			let ord = try i as DeclOrdinal otherwise 0 as DeclOrdinal
 			let name = p.stdlib.decls.get(i).name()
@@ -1080,21 +1149,59 @@ export type Project
 		return p
 	end 'new'
 
-	static function view(consumes root String, consumes home Home, consumes minted StringList, consumes stagedFrom String, consumes target Target, consumes entry ProgramEntry, checksStrings bool, countsBoundsTests bool, coverage bool, preemptsFast bool, debugStream bool, keepsSpans bool, rootModule diag.ModuleID, consumes library Option with diag.ModuleID, consumes modules ModuleList, consumes stdlib Module, consumes byPath frozen with PathModMap, consumes types TypeTable, consumes funcs FuncTable, consumes builtins frozen with Builtins, consumes resolutions Array with frozen with Resolution, consumes typings Array with frozen with Typing) returns Project
-		return Project{root: root, home: home, minted: minted, stagedFrom: stagedFrom, target: target, entry: entry, checksStrings: checksStrings, countsBoundsTests: countsBoundsTests, coverage: coverage, preemptsFast: preemptsFast, debugStream: debugStream, keepsSpans: keepsSpans, rootModule: rootModule, library: library, modules: modules, stdlib: stdlib, byPath: byPath, types: types, funcs: funcs, builtins: builtins, resolutions: resolutions, typings: typings}
+	static function view(consumes root String, consumes home Home, consumes minted StringList, consumes stagedFrom String, consumes target Target, consumes entry ProgramEntry, checksStrings bool, countsBoundsTests bool, coverage bool, preemptsFast bool, debugStream bool, keepsSpans bool, rootModule diag.ModuleID, consumes library Option with diag.ModuleID, consumes stdlib Module, consumes types TypeTable, consumes funcs FuncTable, consumes builtins frozen with Builtins, consumes views TaskViews) returns Project
+		return Project{root: root, home: home, minted: minted, stagedFrom: stagedFrom, target: target, entry: entry, checksStrings: checksStrings, countsBoundsTests: countsBoundsTests, coverage: coverage, preemptsFast: preemptsFast, debugStream: debugStream, keepsSpans: keepsSpans, rootModule: rootModule, library: library, modules: ModuleList.create(0), stdlib: stdlib, types: types, funcs: funcs, builtins: builtins, resolutions: Array.create(0), typings: Array.create(0), views: views, ownedNames: freeze(ProjectNames.unbuilt())}
 	end 'view'
 
 	export function moduleAt(at Count) returns borrowed Module
+		if views.count() > 0 then return views.get(0).moduleAt(at)
 		return try modules.get(at) otherwise panic("Project.modules: an index past the end")
 	end 'moduleAt'
 
 	export function typingAt(at Count) returns borrowed frozen with Typing
+		if views.count() > 0 then return views.get(0).typingAt(at)
 		return try typings.get(at) otherwise panic("Project.typings: an index past the end")
 	end 'typingAt'
 
 	export function resolutionAt(at Count) returns borrowed frozen with Resolution
+		if views.count() > 0 then return views.get(0).resolutionAt(at)
 		return try resolutions.get(at) otherwise panic("Project.resolutions: an index past the end")
 	end 'resolutionAt'
+
+	export function moduleCount() returns Count
+		if views.count() > 0 then return views.get(0).base.compiled.moduleCount()
+		return modules.count()
+	end 'moduleCount'
+
+	// names is the index of what the modules declare (ProjectNames): a task's view reads the one its compile made at `parsed`,
+	// or before it began for a compile of modules parsed already, and a project that owns its modules the one indexNames made.
+	export function names() returns borrowed frozen with ProjectNames
+		if views.count() > 0 'view'
+			if not views.get(0).names.isBuilt() then panic("Project.names: a task read the names of the modules before the task parsed made them")
+			return views.get(0).names
+		end 'view'
+		if not ownedNames.isBuilt() then panic("Project.names: the names of a project that owns its modules were read before indexNames made them")
+		return ownedNames
+	end 'names'
+
+	// indexNames makes the index of what the modules declare, once they are parsed and before a lookup reads it.
+	export function indexNames(mutates self)
+		if views.count() > 0 then panic("Project.indexNames: a task's view reads the names its compile made")
+		let made = freeze(ProjectNames.of(self))
+		ownedNames = made
+	end 'indexNames'
+
+	// moduleToChange is the one write path to a module's record. A task's view reads its modules out of frozen products,
+	// so only a project that owns its records may be changed.
+	export function moduleToChange(mutates self, at Count) returns borrowed Module
+		if views.count() > 0 then panic("Project.moduleToChange: a task's view of the project was asked to change module {at}; only the project that owns its modules changes one")
+		return try modules.get(at) otherwise panic("Project.modules: an index past the end")
+	end 'moduleToChange'
+
+	// placeTyping makes typing the module's at at, which the module's check made.
+	export function placeTyping(mutates self, at Count, consumes typing frozen with Typing)
+		try typings.set(at, value: typing) otherwise panic("Project.typings: an index past the end")
+	end 'placeTyping'
 end 'Project'
 
 // baseOf is what every task of a compile of the modules compiled reads of the work that ran before it, which nothing writes
@@ -1109,27 +1216,28 @@ export function baseOf(p Project, compiled CompiledSet) returns Project
 	resolutions = Array.create(0)
 	var typings as Array with frozen with Typing
 	typings = Array.create(0)
-	for a in 0 upto p.modules.count() 'kept'
+	for a in 0 upto p.moduleCount() 'kept'
 		if not compiled.compiles(a) 'read'
 			modules.push(p.moduleAt(a).viewOf(share(p.moduleAt(a).tree), parsed: true, viewTables: p.moduleAt(a).tables.viewOf(everySegment)))
 			resolutions.push(share(p.resolutionAt(a)))
 			typings.push(share(p.typingAt(a)))
 		end 'read'
 	end 'kept'
-	return Project.view(p.root.clone(), home: p.home.clone(), minted: p.minted.clone(), stagedFrom: p.stagedFrom.clone(), target: p.target.clone(), entry: p.entry.clone(), checksStrings: p.checksStrings, countsBoundsTests: p.countsBoundsTests, coverage: p.coverage, preemptsFast: p.preemptsFast, debugStream: p.debugStream, keepsSpans: p.keepsSpans, rootModule: p.rootModule, library: p.library.clone(), modules: modules, stdlib: stdlib, byPath: share(p.byPath), types: baseTypes(p.types, compiled: compiled), funcs: baseFuncs(p.funcs, compiled: compiled), builtins: share(p.builtins), resolutions: resolutions, typings: typings)
+	var base = Project.view(p.root.clone(), home: p.home.clone(), minted: p.minted.clone(), stagedFrom: p.stagedFrom.clone(), target: p.target.clone(), entry: p.entry.clone(), checksStrings: p.checksStrings, countsBoundsTests: p.countsBoundsTests, coverage: p.coverage, preemptsFast: p.preemptsFast, debugStream: p.debugStream, keepsSpans: p.keepsSpans, rootModule: p.rootModule, library: p.library.clone(), stdlib: stdlib, types: baseTypes(p.types, compiled: compiled), funcs: baseFuncs(p.funcs, compiled: compiled), builtins: share(p.builtins), views: TaskViews.create(0))
+	base.modules = modules
+	base.resolutions = resolutions
+	base.typings = typings
+	return base
 end 'baseOf'
 
 export function addModule(mutates p Project, consumes m Module) returns diag.ModuleID
-	let id = try p.modules.count() as diag.ModuleID otherwise panic("too many modules")
+	let id = try p.moduleCount() as diag.ModuleID otherwise panic("too many modules")
 	var copyM = m
 	copyM.id = id
 	copyM.tier.counted = p.coverage and copyM.tier.isAuthored()
 	var tree = thaw(copyM.tree)
 	tree.module = id
 	copyM.tree = freeze(tree)
-	var byPath = thaw(p.byPath)
-	byPath.insert(copyM.path.clone(), value: id)
-	p.byPath = freeze(byPath)
 	p.modules.push(copyM)
 	addSlots(p.types, ft: p.funcs)
 	p.resolutions.push(freeze(Resolution.new(id)))
@@ -1137,14 +1245,23 @@ export function addModule(mutates p Project, consumes m Module) returns diag.Mod
 	return id
 end 'addModule'
 
+// modulePaths are the paths of the modules of p, in order.
+export function modulePaths(p Project) returns StringList
+	var paths = StringList.create(0)
+	for m in 0 upto p.moduleCount() 'modules'
+		paths.push(p.moduleAt(m).path.clone())
+	end 'modules'
+	return paths
+end 'modulePaths'
+
 // dropBody empties what a module holds of its source and of its check: the parts that only a compile of the module itself
 // reads, and that a compile of another module never does.
 export function dropBody(mutates p Project, module diag.ModuleID)
 	let m = modIndex(module)
-	p.moduleAt(m).files = freeze(FileSpanList.create(0))
-	p.moduleAt(m).tree = freeze(Tree.new(module, text: ""))
-	p.moduleAt(m).decls = freeze(DeclList.create(0))
-	p.moduleAt(m).names = freeze(DeclIndex.new())
+	p.moduleToChange(m).files = freeze(FileSpanList.create(0))
+	p.moduleToChange(m).tree = freeze(Tree.new(module, text: ""))
+	p.moduleToChange(m).decls = freeze(DeclList.create(0))
+	p.moduleToChange(m).names = freeze(DeclIndex.new())
 	try p.resolutions.set(m, value: freeze(Resolution.new(module))) otherwise panic("Project.resolutions: an index past the end")
 	try p.typings.set(m, value: freeze(Typing.new(module))) otherwise panic("Project.typings: an index past the end")
 end 'dropBody'
@@ -1186,19 +1303,21 @@ export let libraryServiceModule = "services"
 
 // isLibraryModule is whether the module of the id is one of the standard library's.
 export function isLibraryModule(p Project, modID diag.ModuleID) returns bool
-	for candidate in p.modules 'modules'
-		if candidate.id == modID then return candidate.tier.isLibrary
-	end 'modules'
-	panic("project: no module has the id {modID}")
+	return moduleWithId(p, modID: modID).tier.isLibrary
 end 'isLibraryModule'
 
 // isRuntimeModule is whether the module of the id is the runtime's source.
 export function isRuntimeModule(p Project, modID diag.ModuleID) returns bool
-	for candidate in p.modules 'modules'
-		if candidate.id == modID then return candidate.tier.isRuntime
-	end 'modules'
-	panic("project: no module has the id {modID}")
+	return moduleWithId(p, modID: modID).tier.isRuntime
 end 'isRuntimeModule'
+
+// moduleWithId is the module of p whose id is modID: a module's id is its place among p's modules.
+export function moduleWithId(p Project, modID diag.ModuleID) returns borrowed Module
+	if modID < 0 or modIndex(modID) >= p.moduleCount() then panic("project: no module has the id {modID}")
+	let placed = p.moduleAt(modIndex(modID)).id
+	if placed != modID then panic("project: the module at place {modID} has the id {placed}")
+	return p.moduleAt(modIndex(modID))
+end 'moduleWithId'
 
 // libraryModuleNamed is the module of the standard library whose path ends with the name, wherever its group directory is,
 // or none when the project holds no library, the library has no such module or has more than one.
@@ -1568,7 +1687,7 @@ end 'funcVisibleFrom'
 // cannot see it. Such a declaration is never a candidate of a bare name: it only words the error of a name that nothing the
 // module sees has, as hidden (E3008), which the resolve reports, or in a type's body leaves to the check (Resolution.hiders).
 export function libraryHider(p Project, name String, from diag.ModuleID) returns Option with DeclRef
-	for ref in libraryDeclarations(p, name: name) 'each'
+	for ref in p.names().libraryDeclarations(name) 'each'
 		if not declVisibleFrom(p, ref: ref, from: from) then return Option.some(ref.clone())
 	end 'each'
 	return Option.none
@@ -1576,25 +1695,11 @@ end 'libraryHider'
 
 export typealias DeclRefList = Array with DeclRef
 
-// libraryDeclarations are the declarations of name in the modules of the library the compile parsed, in the modules' order.
-export function libraryDeclarations(p Project, name String) returns DeclRefList
-	var refs = DeclRefList.create(0)
-	for m in 0 upto p.modules.count() 'modules'
-		if not p.modules.get(m).tier.isLibrary then continue 'modules'
-		var slot as Count
-		if not p.modules.get(m).names.find(name, slot: slot) then continue 'modules'
-		refs.push(DeclRef.make(p.modules.get(m).id, ordinal: p.modules.get(m).names.valueAt(slot)))
-	end 'modules'
-	return refs
-end 'libraryDeclarations'
-
 // stagedModuleOf is the path of the library module that the module of the program is staged in (ModuleTier.stagedModule), "" for
 // none.
 function stagedModuleOf(p Project, module diag.ModuleID) returns String
-	for candidate in p.modules 'modules'
-		if candidate.id == module then return candidate.tier.stagedModule.clone()
-	end 'modules'
-	return ""
+	if module == diag.stdlibID then return ""
+	return moduleWithId(p, modID: module).tier.stagedModule.clone()
 end 'stagedModuleOf'
 
 // qualifierRoot is the module that a qualified name written in module starts from: the library's root for a module of the

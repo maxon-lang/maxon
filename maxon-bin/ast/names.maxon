@@ -1,0 +1,225 @@
+export typealias ModuleIDList = Array with diag.ModuleID
+
+export typealias LibraryMemberMap = table.StringMap with ModuleIndexes
+
+typealias DeclRefsByName = table.StringMap with DeclRefList
+
+typealias HostsByName = table.StringMap with ModuleIDList
+
+typealias NameSet = table.StringMap with bool
+
+// ProjectNames is what the parsed modules of a compile declare, by name and by path, made once per compile (ProjectNames.of)
+// from the modules' parsed records, which no later stage changes. Every lookup of a name among the modules reads it, so a
+// lookup costs the modules that declare the name, never a walk over every module; whether the module asking sees each one is
+// judged per candidate by the caller.
+export type ProjectNames
+	// built is whether of made this: a read of an index never made is a fault of the compile's order (Project.names).
+	var built as bool
+	var library as DeclRefsByName
+	var program as DeclRefsByName
+	var libraryAliases as NameSet
+	var extensionHosts as HostsByName
+	var libraryModules as table.StringMap with diag.ModuleID
+	var qualifierRoot as Option with diag.ModuleID
+	export var members as LibraryMembers
+	var noRefs as DeclRefList
+	var noHosts as ModuleIDList
+
+	export static function unbuilt() returns ProjectNames
+		return ProjectNames{built: false, library: DeclRefsByName.new(), program: DeclRefsByName.new(), libraryAliases: NameSet.new(), extensionHosts: HostsByName.new(), libraryModules: table.StringMap.new(), qualifierRoot: Option.none, members: LibraryMembers.new(), noRefs: DeclRefList.create(0), noHosts: ModuleIDList.create(0)}
+	end 'unbuilt'
+
+	// of is the index of what the modules of p declare. The typealiases of the library are indexed before its members, which
+	// file a static member of a type that one of them names as a method too.
+	export static function of(p Project) returns ProjectNames
+		var names = ProjectNames.unbuilt()
+		names.built = true
+		for m in 0 upto p.moduleCount() 'declared'
+			names.addModule(p.moduleAt(m))
+		end 'declared'
+		for m in 0 upto p.moduleCount() 'members'
+			let module = p.moduleAt(m)
+			if module.tier.isLibrary then addLibraryMembers(names.members, p: p, aliases: names.libraryAliases, module: module, m: m)
+		end 'members'
+		return names
+	end 'of'
+
+	function addModule(mutates self, module Module)
+		let ofLibrary = module.tier.isLibrary
+		for slot in 0 upto module.names.capacity() 'names'
+			if not table.mapSlotOccupied(module.names.stateAt(slot)) then continue 'names'
+			let name = module.names.keyAt(slot)
+			let ordinal = module.names.valueAt(slot)
+			if ofLibrary 'library'
+				fileUnder(library, name: name, item: DeclRef.make(module.id, ordinal: ordinal))
+				if module.declAt(ordinal as Count).kind() == DeclKind.aliasDecl then libraryAliases.insert(name.clone(), value: true)
+			end 'library' else 'program'
+				fileUnder(program, name: name, item: DeclRef.make(module.id, ordinal: ordinal))
+			end 'program'
+		end 'names'
+		if not ofLibrary then return
+		libraryModules.insert(module.path.clone(), value: module.id)
+		if module.isQualifierRoot() and not qualifierRoot.isSome() then qualifierRoot = Option.some(module.id)
+		for decl in module.decls 'decls'
+			if not decl.isExtension() then continue 'decls'
+			for member in decl.memberNames() 'members'
+				fileUnder(extensionHosts, name: member, item: module.id)
+			end 'members'
+		end 'decls'
+	end 'addModule'
+
+	export function isBuilt() returns bool
+		return built
+	end 'isBuilt'
+
+	// libraryDeclarations are the declarations of name in the modules of the library, in the modules' order.
+	export function libraryDeclarations(name String) returns borrowed DeclRefList
+		return library.getOr(name, fallback: noRefs)
+	end 'libraryDeclarations'
+
+	// programDeclarations are the declarations of name in the modules of the program, in the modules' order.
+	export function programDeclarations(name String) returns borrowed DeclRefList
+		return program.getOr(name, fallback: noRefs)
+	end 'programDeclarations'
+
+	// declaresLibraryAlias is whether a module of the library declares a typealias of the name.
+	export function declaresLibraryAlias(name String) returns bool
+		return libraryAliases.has(name)
+	end 'declaresLibraryAlias'
+
+	// extensionHostsOf are the modules of the library whose extensions add a member of the name, in the modules' order.
+	export function extensionHostsOf(name String) returns borrowed ModuleIDList
+		return extensionHosts.getOr(name, fallback: noHosts)
+	end 'extensionHostsOf'
+
+	// libraryModuleAt is the module of the library at the path.
+	export function libraryModuleAt(path String) returns Option with diag.ModuleID
+		return libraryModules.copied(path)
+	end 'libraryModuleAt'
+
+	// libraryQualifierRoot is the first module of the library that is a root of qualified names, none where it has none.
+	export function libraryQualifierRoot() returns Option with diag.ModuleID
+		return qualifierRoot.clone()
+	end 'libraryQualifierRoot'
+end 'ProjectNames'
+
+// fileUnder adds item to the list that lists files under name, once. Every index files its items one module at a time, in the
+// modules' order, so an item filed again is the list's last.
+function fileUnder(mutates lists table.StringMap with (Array with E), name String, consumes item E) uses E where E implements Equatable and Droppable
+	var list as Array with E
+	list = match consumes lists.remove(name) 'seen'
+		some(earlier) gives earlier
+		none gives Array.create(0)
+	end 'seen'
+	if list.isEmpty() or list.last() != item then list.push(item)
+	lists.insert(name.clone(), value: list)
+end 'fileUnder'
+
+// LibraryMembers are the modules of the library that declare the members a program may write, by what reaches each
+// (memberReach): afterValue by the name of a method, or of a static member of a primitive, afterType by the name of
+// the type whose static member another module declares with the member's (`Array.ofCount`), and staticsByName those static
+// members again by their own names, for a receiver the resolve cannot tell.
+export type LibraryMembers
+	export var afterValue as LibraryMemberMap
+	export var afterType as LibraryMemberMap
+	export var staticsByName as LibraryMemberMap
+
+	static function new() returns LibraryMembers
+		return LibraryMembers{afterValue: LibraryMemberMap.new(), afterType: LibraryMemberMap.new(), staticsByName: LibraryMemberMap.new()}
+	end 'new'
+end 'LibraryMembers'
+
+// addLibraryMembers adds the members that the library module m declares: every member of its extensions, and the methods of
+// its types only where its extensions give a conformance. A module that gives none gives a module that names it nothing it
+// would not see through what gave it a value of one of its types, which names the module itself, so a program pays nothing for
+// writing a name that one of its types also declares; and a static member of a type that the module declares is written after
+// the type's name, which names the module.
+function addLibraryMembers(mutates members LibraryMembers, p Project, aliases NameSet, module Module, m Count)
+	let conforms = extendsWithConformance(module)
+	for decl in module.decls 'decls'
+		match decl 'd'
+			extensionDecl(xd) then addExtensionMembers(members, p: p, aliases: aliases, module: module, m: m, xd: xd)
+			typeDecl(td) then addTypeMethods(members.afterValue, m: m, td: td, conforms: conforms)
+			funcDecl(_) then continue 'decls'
+			constDecl(_) then continue 'decls'
+			enumDecl(_) then continue 'decls'
+			unionDecl(_) then continue 'decls'
+			aliasDecl(_) then continue 'decls'
+			interfaceDecl(_) then continue 'decls'
+		end 'd'
+	end 'decls'
+end 'addLibraryMembers'
+
+// addTypeMethods adds the methods that the type td of the library module m declares and another module may call on a value,
+// where the module gives a conformance.
+function addTypeMethods(mutates members LibraryMemberMap, m Count, td TypeDecl, conforms bool)
+	if not conforms then return
+	for method in td.methods 'methods'
+		if not method.isStatic and visibilityOf(method.visibility) != Visibility.unexported then fileUnder(members, name: method.name, item: m)
+	end 'methods'
+end 'addTypeMethods'
+
+// addExtensionMembers adds the members that the extension xd of the library module m declares and another module may write.
+function addExtensionMembers(mutates members LibraryMembers, p Project, aliases NameSet, module Module, m Count, xd ExtensionDecl)
+	let owner = "int" if xd.isInt else typeRefName(module.tree, id: xd.target).clone()
+	let ownType = module.names.has(owner)
+	for method in xd.methods 'methods'
+		addReachedMember(members, p: p, aliases: aliases, m: m, ownType: ownType, owner: owner, member: method.name, visibility: method.visibility, isStatic: method.isStatic)
+	end 'methods'
+	for member in xd.statics 'statics'
+		addReachedMember(members, p: p, aliases: aliases, m: m, ownType: ownType, owner: owner, member: member.name, visibility: member.visibility, isStatic: true)
+	end 'statics'
+end 'addExtensionMembers'
+
+// addReachedMember files a member of an extension by what reaches it, unless it is the module's own. A method of the module's
+// own type is filed by its name still, as every method of an extension is: the conformances of the extension are seen only by a
+// module that names it.
+function addReachedMember(mutates members LibraryMembers, p Project, aliases NameSet, m Count, ownType bool, owner String, member String, visibility String, isStatic bool)
+	if visibilityOf(visibility) == Visibility.unexported then return
+	match memberReach(ownType, owner: owner, member: member, isStatic: isStatic) 'reach'
+		throughType then addOwnMethod(members.afterValue, m: m, member: member, isStatic: isStatic)
+		afterType(typeName) then addForeignStatic(members, p: p, aliases: aliases, m: m, typeName: typeName, member: member)
+		afterValue(name) then fileUnder(members.afterValue, name: name, item: m)
+	end 'reach'
+end 'addReachedMember'
+
+// addOwnMethod files a method of the module's own type by its name, which a static member of it needs not.
+function addOwnMethod(mutates members LibraryMemberMap, m Count, member String, isStatic bool)
+	if not isStatic then fileUnder(members, name: member, item: m)
+end 'addOwnMethod'
+
+// addForeignStatic files a static member of another module's type by that type's name with its own, and by its own name for a receiver the
+// resolve cannot tell. One of a type that a typealias of the library names is filed as a method too, since a program may write
+// it after another name of the typealias's type, its target or another typealias of it, which no chain of targets leads from.
+function addForeignStatic(mutates members LibraryMembers, p Project, aliases NameSet, m Count, typeName String, member String)
+	fileUnder(members.afterType, name: nestedAliasName(typeName, name: member), item: m)
+	fileUnder(members.staticsByName, name: member, item: m)
+	if declaresAlias(p.stdlib, name: typeName) or aliases.has(typeName) then fileUnder(members.afterValue, name: member, item: m)
+end 'addForeignStatic'
+
+// declaresAlias is whether the module m declares a typealias of the name.
+export function declaresAlias(m Module, name String) returns bool
+	return match m.names.copied(name) 'declared'
+		some(ordinal) gives m.declAt(ordinal as Count).kind() == DeclKind.aliasDecl
+		none gives false
+	end 'declared'
+end 'declaresAlias'
+
+// extendsWithConformance is whether an extension of the module says that a type implements an interface, which a bound met by it
+// sees only from a module that names this one.
+function extendsWithConformance(m Module) returns bool
+	for i in 0 upto m.decls.count() 'decls'
+		let conforms = match m.decls.get(i) 'd'
+			extensionDecl(e) gives e.conforms != 0
+			funcDecl(_) gives false
+			constDecl(_) gives false
+			typeDecl(_) gives false
+			enumDecl(_) gives false
+			unionDecl(_) gives false
+			aliasDecl(_) gives false
+			interfaceDecl(_) gives false
+		end 'd'
+		if conforms then return true
+	end 'decls'
+	return false
+end 'extendsWithConformance'

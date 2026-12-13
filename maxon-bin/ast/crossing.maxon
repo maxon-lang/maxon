@@ -291,31 +291,37 @@ end 'argsThreadBound'
 // A value at an interface type crosses, since what goes into its box is judged where it is put there (boxCrossingText), by
 // this same rule. A value at a type parameter is judged at each instance of the code that sends it: t mentions none there.
 export function unsendable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns String
-	var visiting = TypeIDList.create(0)
-	return unsendableWithin(tt, reads: reads, t: t, functions: true, borrows: false, visiting: visiting)
+	return unsendableFrom(tt, reads: reads, t: t, functions: true, borrows: false)
 end 'unsendable'
 
 // unsharable is why a value of type t cannot be read from several threads at once, as the iterations of a parallel loop
 // read what is around it, or "" when it can: what crosses (unsendable), and borrows too, since the loop ends before what
 // they borrow from does, and the owner of a service, which the loop only sends through, as through a handle.
 export function unsharable(mutates tt TypeSlot, reads TypeTable, t TypeID) returns String
-	var visiting = TypeIDList.create(0)
-	return unsendableWithin(tt, reads: reads, t: t, functions: true, borrows: true, visiting: visiting)
+	return unsendableFrom(tt, reads: reads, t: t, functions: true, borrows: true)
 end 'unsharable'
 
 // unsendableToService is why a value of type t cannot cross into or out of a service, or "" when it can: what crosses
 // (unsendable), but for a function value, which maxon refuses there (E3217), and which a message could not call anyway,
 // since a call whose target the check cannot see may wait on another party (E3221).
 export function unsendableToService(mutates tt TypeSlot, reads TypeTable, t TypeID) returns String
-	var visiting = TypeIDList.create(0)
-	return unsendableWithin(tt, reads: reads, t: t, functions: false, borrows: false, visiting: visiting)
+	return unsendableFrom(tt, reads: reads, t: t, functions: false, borrows: false)
 end 'unsendableToService'
 
-function unsendableWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypeIDList) returns String
-	if visiting.contains(t) then return ""
+// unsendableFrom asks holdsBorrow of t alone: holdsBorrow looks through every part unsendableWithin walks, so no part of a type
+// that holds no borrow holds one.
+function unsendableFrom(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool) returns String
 	if not borrows and holdsBorrow(tt, reads: reads, t: t) 'borrow'
 		return "'{typeName(tt, reads: reads, t: t)}' holds a borrow, which ends before the other thread runs"
 	end 'borrow'
+	var visiting = TypeIDList.create(0)
+	return unsendableWithin(tt, reads: reads, t: t, functions: functions, borrows: borrows, visiting: visiting)
+end 'unsendableFrom'
+
+// unsendableWithin keeps every record and union it walked in visiting, never only those on the path: a part walked once
+// gave "" or ended the walk, so a second walk of it gives "" too.
+function unsendableWithin(mutates tt TypeSlot, reads TypeTable, t TypeID, functions bool, borrows bool, mutates visiting TypeIDList) returns String
+	if visiting.contains(t) then return ""
 	let name = typeName(tt, reads: reads, t: t)
 	return match typeKind(tt, reads: reads, t: t) 'k'
 		invalid gives panic("ast: a value that crosses to another thread has no type")
@@ -391,7 +397,6 @@ function partsUnsendable(mutates tt TypeSlot, reads TypeTable, t TypeID, functio
 			end 'payload'
 		end 'cases'
 	end 'union'
-	_ = try visiting.pop() otherwise panic("ast: a type left that was never visited")
 	return why
 end 'partsUnsendable'
 

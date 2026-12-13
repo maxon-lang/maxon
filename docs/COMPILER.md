@@ -1820,15 +1820,28 @@ of a module that a task writes; `ast.lendModule` and `ast.giveBack` lend the sam
 tasks. The task is lent its module's slot of each table (`ast.TypeSlot`, `ast.FuncSlot`: the nominal types, the shapes and their
 index, the functions and the cache of instances), the only slot it can make or fill an entry in, so that no stage can write
 another module's types or functions; the work of the project holds slot 0 (`ast.lendProject`), the built-ins' and the
-standard library's, which only it and what runs before the tasks write. While a task runs, `p` is its view of the project
-(`taskView` in the driver, `ast.viewFrom`), made only of shares, which is what a behaviour that runs the task captures: of what
-ran before the compile, which nothing writes while it runs, frozen when it begins (`ast.baseOf`: the built-ins, the standard
-library, the index of paths and the modules an earlier compile compiled), and of the products of the stages it waited on
-(`ast.ModuleProducts`, `ast.publish`): of each module, its record with the tree the latest of those stages made, its
-declarations if it waited on the parse and the parts of its tables it waited on (`ModuleTables.viewOf`, `ast.Module.viewOf`),
-its resolution if it waited on the resolve and its typing if it waited on the verify; of the tables of types and functions, of
-every slot but its own a share of each frozen list of the segments it waited on and of each later list the shell the last of
-those stages left (`ast.typeListsSeen`, `ast.viewTypes`, `ast.viewFuncs`). What a stage it did not wait on made is not there. Every read of an entry goes through one accessor
+standard library's, which only it and what runs before the tasks write. While a task runs, `p` is its view of the project, one
+frozen `ast.TaskView` (`taskView` in the driver, `ast.viewFrom`) that its `Project`, its tables of types and functions and its
+`ast.Inputs` all read, made in constant time whatever the count of modules, which is what a behaviour that runs the task
+captures. It holds a share of the compile's base (`ast.CompileBase`, made once per compile: what ran before the compile, which
+nothing writes while it runs, frozen when it begins, `ast.baseOf`: the built-ins, the standard library and
+the modules an earlier compile compiled, with the compiled set), the products of each module's stages it waited on, in one
+array of shares, the slot it holds and the name of its reader, and the compile's index of names (`ast.ProjectNames`): what each
+module declares, by name and by path, made once from the parsed records at `parsed` (into what every later task knows), or when
+the compile begins for modules parsed already (`ast.CompileBase`), so that a lookup of a name among the modules is one lookup
+that reads the modules that declare it, never a walk over every module; a project that owns its modules makes its own
+(`Project.indexNames`). One decision says where a module, and its slot of each table,
+is read from (`ast.placeOf`): a kept module from the base, the module the task holds from its products' lent record, any other
+from its products. Every accessor (`moduleAt`, `moduleCount`, `resolutionAt`, `typingAt`, `TypeTable.slotAt`,
+`FuncTable.slotAt`, `Inputs.of`) answers through it, and none materialises anything per module; the fields of `ast.Project`
+that hold modules, resolutions and typings are private, and only a project that is no view is written. A module's products
+(`ast.ModuleProducts`) are made once, when a task publishes them (`ast.publish`), frozen: its record with the tree the latest of
+its stages made, its declarations and the parts of its tables that those stages wrote (`ModuleTables.viewOf`,
+`ast.Module.viewOf`), its resolution and its typing, the seen slots of its types and functions (of each a share of each frozen
+list of the segments made and of each later list the shell the last stage left, `ast.typeListsSeen`), and a second record whose
+tables are lent out, which a task reads for the module it holds, so that `ModuleTables.requireHeld` refuses a read of its own
+tables through `p`; the held module's slots of types and functions read as one shared empty slot. What a stage it did not
+wait on made is not there. Every read of an entry goes through one accessor
 family that takes the slot the task holds and the project's table, and finds the entry in one or the other:
 `ast.typeEntry(ms.types, reads: p.types, t: t)` and `ast.funcEntry(ms.funcs, funcReads: p.funcs, f: f)`, functions that return
 a borrowed place (see "Ownership" in SUBSET.md), and `ast.typeKind`; a write goes through the task's own slot,
@@ -1883,7 +1896,7 @@ and nested typealiases (`Module.takeParsed`), the resolve's its resolution and t
 desugared, each frozen in the module's record (`ast.Module`: `files`, `tree`, `decls`, `names` and `nested` are `frozen with`);
 the typing is the verify's, which its task makes its home's when the module's check ends (`check.endModule`, which also gives
 the functions and the callers the lower reads, and the entry function the link reads); `p.resolutions` and `p.typings` hold
-frozen values, and so do `p.builtins` and `p.byPath`, which only the making of the project and the discovery write. At the end
+frozen values, and so does `p.builtins`, which only the making of the project writes. At the end
 of each task of a module the products of its stages up to the task's are published (`ModuleWork.product`, `Product` in the
 driver: the module's `ast.ModuleProducts`, its code and leaves once its inline ended, and the entry function if its check found
 it), frozen. The errors are the task's own list, which the compile's list takes in task order when the compile ends
@@ -1892,11 +1905,20 @@ allocator that two modules' instances of one generic meet is kept once (`diag.ho
 driver) is, of each module the compile compiles, the product of the latest of its stages that the task waited on, directly or
 through the tasks it waited on, or what the module held when the compile began (the parse's, for a compile of modules parsed
 already: `Compile.begun`): each task that ends gives the tasks that wait on it what it knew, with its own product, and whether
-it or a task before it failed or was skipped (`Outcome`), and a task merges what its inputs gave it (`Outcome.merge`). The
-segments of each slot that it waited on follow from it (`ast.Inputs`, `inputsOf`); its slot's index of shapes takes in the
+it or a task before it failed or was skipped (`Outcome`). What a task knows is a persistent trie of 32-way frozen nodes
+(`driver/known.maxon`), each stamped by the task that made it (`KnownStamps`, from the task's place in the graph): a copy
+shares its root, a product put in copies the path to its slot, and a task merges what its inputs gave it at once, n-way, in the
+order of their seats at its gate (`Outcome.merging`, `KnownMerge`), going down only where the inputs' nodes differ and
+taking each slot's latest product, so what a task knows, and what it allocates to know it, depend on the graph alone and not
+on the order the inputs arrived in or the count of workers. A task of a module pays for the slots it reads, at the trie's
+depth each, and for the products it changes, never for the count of modules: the slots whose shapes a module's stages read,
+which the order finds (`ast.moduleReads`), the inline's modules (`ast.closeNamed`) and the keys of the cache (`ast.reachOf`) search what a module names, directly or
+through others, at the cost of what they find, and a key reads the digests of the modules it names by slot
+(`NamedDigests`). The segments of each slot that it waited on follow from the
+products in its view (`Inputs.of`, `TaskView.segmentsOf`); its slot's index of shapes takes in the
 shapes of those segments when the task is lent its slot (`importShapes`), so a read is one probe. `--verify-reads` names the
 reader of an entry of the tables of types or functions that its view does not hold, where a read past the view stops the
-compile anyway. The project's `byPath` is written only by the discovery, before the tasks; a module's home only by its tasks;
+compile anyway. A module's home is written only by its tasks;
 the project tasks `order`, `endCheck`, `program` and `link` run after every task they read (barriers), and the link's drop and
 copy routines make their shapes in a segment of slot 0 of their own.
 
@@ -1913,7 +1935,8 @@ wait for the compile's end), which only the coordinator does. A build's coordina
 it sends one `prepare` (the gate, the build cache's setup, the runtime, discovery, the files of tests and the compile's
 preparation), starts the compile it gets back, and prepares again for the retry and the redo. Each
 module the compile compiles has a service whose state is its work and the gate of each of its tasks (`Station`), and the
-project has one whose state is the project, the gates of the tasks of the project and what became of every task
+project has one whose state is the project, the gates of the tasks of the project and what became of every task; a service
+holds a gate for each of its own tasks only, at the task's seat (`Task.seat`, its place among its service's tasks, decided with the service when the graph adds the task: `Task.onStation`, false for a task of the project and of a kept module)
 (`ProjectStation`). A task that ends sends its state and errors to the project (`taskEnded`, whose handler only keeps them),
 then sends each task that waits on it its outcome (`Arrival`, with the module's home or unit where the task is the program or
 the link) in a message to that task's service (`arrive`), which takes it in at the task's gate and runs the task there when
