@@ -885,6 +885,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | e6c32d82 | The interpreter's clock moves with the work a run does, a microsecond every thousand steps | 256065 | 8075 | 8100 | 6288 | 11611772 | 1016.4 | — | vm x64-linux | busy machine | 3491 |
 | 2026-12-13 | 5cf320ac | A graph of up to 64 reached nodes finds its dominators by Cooper, Harvey and Kennedy's iteration, one pass where no edge goes back, and only a larger one by Lengauer and Tarjan | 256125 | 6069 | 6520 | 6156 | 11613628 | 1008.7 | — | vm x64-linux |  | 3316 |
 | 2026-12-13 | 160c0b88 | A refused dial in a test goes to port 1, never to a port a listener let go | 256159 | 4807 | 4553 | 4592 | 11612772 | 1065.4 | 1109.1 | eric-pc x64-windows |  | 2912 |
+| 2026-12-13 | 33d4f683 | A service's queue takes a finished message off its front in constant time, so a backlog of n messages costs O(n) in all | 256159 | 8565 | 7975 | 7566 | 11615100 | 1022.8 | — | vm x64-linux | busy machine | 3303 |
 
 ## Growth with the size of a program
 
@@ -927,6 +928,7 @@ time and memory are recorded for the reader.
 | 2026-12-13 | e6c32d82 | vm x64-linux | 6 | 59856663 | 8791.6 | 12536 | 1047.3 | 2.014 | 1.93 | 1.92 | — |
 | 2026-12-13 | 5cf320ac | vm x64-linux | 6 | 59849647 | 8791.2 | 11509 | 1047.3 | 2.014 | 2.36 | 1.95 | — |
 | 2026-12-13 | 160c0b88 | eric-pc x64-windows | 6 | 59935275 | 8805.6 | 9421 | 1050.6 | 2.014 | 2.24 | 1.91 | — |
+| 2026-12-13 | 33d4f683 | vm x64-linux | 6 | 59849647 | 8791.2 | 11167 | 1047.8 | 2.014 | 2.05 | 1.87 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
