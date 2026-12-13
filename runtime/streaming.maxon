@@ -108,7 +108,7 @@ function readStream(stream Count, most Count) returns Count
 			end 'kept'
 			break 'fill'
 		end 'buffered'
-		let entry = wordAt(stream, offset: endEntryOffset)
+		let entry = entryOfWord(stream, offset: endKeyOffset)
 		if wordAt(stream, offset: streamStateOffset) != streamOpen or entry == noEntry then break 'fill'
 		let got = readChunk(stream, entry: entry, deadline: eventNoDeadline)
 		if got == 0 or got == transferClosed 'atEnd'
@@ -167,8 +167,8 @@ end 'subprocessStderrState'
 // writeToInput writes the length bytes at an address to the child's input, parked while its pipe is full, and says whether it did
 // (stdinAccepted) or the input is closed or the child no longer reads it (stdinBroken).
 function writeToInput(input Count, address Count, length Count) returns Count
-	if wordAt(input, offset: endEntryOffset) == noEntry then return stdinBroken
-	if writeAllThrough(input, offset: endEntryOffset, address: address, length: length, most: inputChunkBytes, deadline: eventNoDeadline) != 0 then return stdinBroken
+	if wordAt(input, offset: endKeyOffset) == noEntry then return stdinBroken
+	if writeAllThrough(input, offset: endKeyOffset, address: address, length: length, most: inputChunkBytes, deadline: eventNoDeadline) != 0 then return stdinBroken
 	return stdinAccepted
 end 'writeToInput'
 
@@ -271,7 +271,7 @@ let stepFailed = 2 as Count
 	// drainInFlight ends a write of a queued payload that is in flight, which the payload's copy and the entry's OVERLAPPED stay
 	// valid for until it has: it is cancelled, and its completion waited for, by a wait on the entry that is evicted.
 	function drainInFlight(input Count)
-		let entry = wordAt(input, offset: endEntryOffset)
+		let entry = entryOfWord(input, offset: endKeyOffset)
 		if wordAt(input, offset: inputInflightOffset) != 0 and entry != noEntry 'inFlight'
 			if dword(__Raw.loadWord(__Raw.wrappingAdd(entry, right: entryWriteOverlappedOffset), offset: 0)) == overlappedPending 'pending'
 				eventEvict(entry)
@@ -317,7 +317,7 @@ end 'closeInput'
 // reads, or whose input was closed, is dropped.
 function pushInput(input Count) returns Count
 	if wordAt(input, offset: inputQueuedOffset) == 0 then return 0
-	let entry = wordAt(input, offset: endEntryOffset)
+	let entry = entryOfWord(input, offset: endKeyOffset)
 	if entry == noEntry 'closed'
 		__Raw.storeRelease(input, offset: inputQueuedOffset, value: unset)
 		return 0
@@ -346,7 +346,7 @@ function subprocessQueueStdin(handle Count, data String, length Count) returns C
 	var answer = noHandle
 	if wordAt(input, offset: inputQueuedOffset) != 0 'queued'
 		answer = stdinQueuePending
-	end 'queued' else if wordAt(input, offset: endEntryOffset) != noEntry and length <= __Raw.stringLength(data) 'open'
+	end 'queued' else if wordAt(input, offset: endKeyOffset) != noEntry and length <= __Raw.stringLength(data) 'open'
 		var payload = 0 as Count
 		if length != 0 then payload = bytesHeldOf(data, length: length)
 		__Raw.storeWord(input, offset: inputTextOffset, value: payload)
@@ -381,7 +381,7 @@ function subprocessAwaitStdinWritable(handle Count, passes Count) returns Count
 	let child = streamingHold(handle)
 	if child == 0 then return noHandle
 	let input = inputOf(child)
-	let entry = wordAt(input, offset: endEntryOffset)
+	let entry = entryOfWord(input, offset: endKeyOffset)
 	if pendingOf(input) != 0 and entry != noEntry and wordAt(input, offset: inputBlockedOffset) != 0 'blocked'
 		_ = eventWait(entry, mode: eventWrite, deadline: eventNoDeadline)
 		__Raw.storeWord(input, offset: inputBlockedOffset, value: 0)
@@ -495,10 +495,9 @@ function releaseStreaming(handle Count, child Count)
 	let run = wordAt(child, offset: childRunOffset)
 	let wait = waitOf(run)
 	closeRunEnds(wait)
-	eventEvict(wordAt(wait, offset: waitProcessOffset))
+	eventKeyed(__Raw.loadAcquire(wait, offset: waitProcessKeyOffset), evicts: true)
 	// A wait for the exit of a child whose status is lost parks on the child's own entry, which markLost evicts where it comes later.
-	let lost = __Raw.loadAcquire(wait, offset: waitLostOffset)
-	if lost != noEntry then eventEvict(lost)
+	eventKeyed(__Raw.loadAcquire(wait, offset: waitLostKeyOffset), evicts: true)
 	awaitNoUsers(child)
 	drainInFlight(fieldAt(wait, offset: waitInputOffset))
 	renounceRun(run)

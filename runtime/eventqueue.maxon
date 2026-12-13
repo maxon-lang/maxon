@@ -623,6 +623,39 @@ function deliveryEntered(key Count) returns Count
 	return noEntry
 end 'deliveryEntered'
 
+// A record holds an entry by its key, noEntry for none (storeEntryKey), so that a party that reaches the entry through the record
+// rather than as its owner acts on it only by the key (eventKeyed), which an entry given back or taken by another owner since has
+// moved past. The owner reads the entry itself out of the word (entryOfWord).
+function storeEntryKey(record Count, offset Count, entry Count)
+	var key = noEntry
+	if entry != noEntry then key = entryKey(entry)
+	__Raw.storeRelease(record, offset: offset, value: key)
+end 'storeEntryKey'
+
+function entryOfWord(record Count, offset Count) returns Count
+	return entryOfKey(__Raw.loadAcquire(record, offset: offset))
+end 'entryOfWord'
+
+// The bit of schedTestHoldsOffset that holds an act through a key (eventKeyed) once it has its key and before it counts itself in,
+// until the test clears testEndHeld, which the hold sets (endHold).
+let testHoldKeyed = 2097152 as Count
+
+// eventKeyed evicts the entry that a key names (eventEvict), or kicks it (eventKick), and does nothing to an entry that has moved past
+// the key. It counts itself in as a take that delivers an event does (deliveryEntered), so either the entry's release waits for it or
+// it sees the release's sequence. Every act on an entry through a record of its owner goes through it.
+function eventKeyed(key Count, evicts bool)
+	if key == noEntry then return
+	endHold(__Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset) != noGreen, hold: testHoldKeyed)
+	let entry = deliveryEntered(key)
+	if entry == noEntry then return
+	if evicts 'evicts'
+		eventEvict(entry)
+	end 'evicts' else 'kicks'
+		eventKick(entry)
+	end 'kicks'
+	deliveryDone(schedulerOf(__Raw.threadContext()), entry: entry, giving: false)
+end 'eventKeyed'
+
 // deliveryDone counts a take out of the delivery of an event of an entry, and gives the entry back where the take is to (an
 // orphan's that it reaped), which it could not while counted in.
 function deliveryDone(scheduler Count, entry Count, giving bool)

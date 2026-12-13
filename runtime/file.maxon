@@ -16,7 +16,7 @@
 
 let fileHandleOffset = 0 as Count
 
-let fileEntryOffset = 8 as Count
+let fileKeyOffset = 8 as Count
 
 // fileWritesOffset is where the box holds 1 for a file open for writing, which its close on Linux takes off the writers' list.
 let fileWritesOffset = 16 as Count
@@ -84,7 +84,7 @@ function fileOpen(path Count, how Count, errorAddress Count) returns Count
 	end 'unwaited'
 	let box = alloc(fileBoxBytes)
 	__Raw.storeWord(box, offset: fileHandleOffset, value: handle)
-	__Raw.storeWord(box, offset: fileEntryOffset, value: entry)
+	storeEntryKey(box, offset: fileKeyOffset, entry: entry)
 	__Raw.storeWord(box, offset: fileWritesOffset, value: 0 if how == openToRead else 1)
 	succeed(errorAddress)
 	return box
@@ -99,7 +99,7 @@ function fileReadAppending(handle Count, buffer Count, most Count, errorAddress 
 		return 0
 	end 'past'
 	let room = spareRoom(buffer)
-	let entry = __Raw.loadWord(handle, offset: fileEntryOffset)
+	let entry = entryOfWord(handle, offset: fileKeyOffset)
 	var got = 0 as Count
 	if entry == noEntry 'plain'
 		var osError = 0 as Count
@@ -124,7 +124,7 @@ end 'fileReadAppending'
 function fileWrite(handle Count, buffer Count, errorAddress Count) returns Count
 	let length = collectionLength(buffer)
 	let data = collectionData(buffer)
-	let entry = __Raw.loadWord(handle, offset: fileEntryOffset)
+	let entry = entryOfWord(handle, offset: fileKeyOffset)
 	if entry == noEntry 'plain'
 		let osError = writeFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), buffer: data, length: length)
 		if osError != 0 'refused'
@@ -134,7 +134,7 @@ function fileWrite(handle Count, buffer Count, errorAddress Count) returns Count
 		succeed(errorAddress)
 		return length
 	end 'plain'
-	if writeAllThrough(handle, offset: fileEntryOffset, address: data, length: length, most: length, deadline: eventNoDeadline) != 0 'refused'
+	if writeAllThrough(handle, offset: fileKeyOffset, address: data, length: length, most: length, deadline: eventNoDeadline) != 0 'refused'
 		failWith(errorAddress, errorCase: managedFileWriteFailed)
 		return 0
 	end 'refused'
@@ -202,7 +202,7 @@ end 'fileUnlock'
 // close reports. A handle that waits on the event queue gives its entry back first (eventRelease): no wait is in progress, since
 // its one owner is the caller.
 function fileClose(handle Count, errorAddress Count)
-	let entry = __Raw.loadWord(handle, offset: fileEntryOffset)
+	let entry = entryOfWord(handle, offset: fileKeyOffset)
 	if entry != noEntry then eventRelease(entry)
 	let osError = closeFileHandle(__Raw.loadWord(handle, offset: fileHandleOffset), writes: __Raw.loadWord(handle, offset: fileWritesOffset) != 0)
 	free(handle)

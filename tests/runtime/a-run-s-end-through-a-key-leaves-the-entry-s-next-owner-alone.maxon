@@ -1,0 +1,63 @@
+// A run's end that reads its record's key of a pipe's end, and evicts the end only after the reader has released it and a fresh pipe
+// has taken the same event entry, leaves the fresh pipe's entry alone: the record holds the entry by its key, whose sequence the
+// release moved past. The end is held between the two by a test hold (testHoldKeyed) until main has released the end as its reader
+// does (releaseOurEnd) and registered the fresh pipe; it is a green thread, and every wait here yields, so it runs at one processor
+// as at four.
+//> the fresh pipe took the released entry: true
+//> the end's eviction left the fresh pipe's entry open: true
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let wait = allocUncounted(waitBytes)
+	__Raw.storeWord(fieldAt(wait, offset: waitOutputOffset), offset: endKeyOffset, value: noEntry)
+	__Raw.storeWord(fieldAt(wait, offset: waitErrorOffset), offset: endKeyOffset, value: noEntry)
+	__Raw.storeWord(fieldAt(wait, offset: waitInputOffset), offset: endKeyOffset, value: noEntry)
+	let ends = allocUncounted(2 * wordBytes)
+	let first = registeredPipe(ends)
+	storeEntryKey(fieldAt(wait, offset: waitOutputOffset), offset: endKeyOffset, entry: first)
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: testHoldKeyed)
+	let done = allocUncounted(wordBytes)
+	__Raw.storeRelease(done, offset: 0, value: unset)
+	let ender = greenSpawn(__Raw.codeAddress("endMain"))
+	greenSetArgument(ender, index: 0, value: wait)
+	greenSetArgument(ender, index: 1, value: done)
+	greenReady(ender)
+	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'held'
+		greenYield()
+	end 'held'
+	releaseOurEnd(fieldAt(wait, offset: waitOutputOffset))
+	closeSystemHandle(endOf(ends, writeEnd: true))
+	let fresh = registeredPipe(ends)
+	say("the fresh pipe took the released entry: {fresh == first}\n")
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: 0)
+	while __Raw.loadAcquire(done, offset: 0) == unset 'ending'
+		greenYield()
+	end 'ending'
+	say("the end's eviction left the fresh pipe's entry open: {not evicted(fresh)}\n")
+	eventRelease(fresh)
+	closeSystemHandle(endOf(ends, writeEnd: false))
+	closeSystemHandle(endOf(ends, writeEnd: true))
+	freeUncounted(done)
+	freeUncounted(ends)
+	freeUncounted(wait)
+	return 0
+end 'main'
+
+// registeredPipe makes a pipe into ends and registers its read end, the end a run's reader holds, with the event queue.
+function registeredPipe(ends Count) returns Count
+	if not eventPipe(ends) then panic("cannot make a pipe")
+	let entry = eventRegister(endOf(ends, writeEnd: false))
+	if entry == noEntry then panic("cannot register a pipe")
+	return entry
+end 'registeredPipe'
+
+// endMain is the run's end of the wait that is its first argument (closeRunEnds), which marks its second once it has evicted.
+function endMain(g Count) returns Count
+	closeRunEnds(greenArgument(g, index: 0))
+	__Raw.storeRelease(greenArgument(g, index: 1), offset: 0, value: set)
+	return 0
+end 'endMain'
+
+function say(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'say'

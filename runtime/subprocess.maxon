@@ -126,7 +126,7 @@ let statusLost = 8
 
 // runStatusLost is whether the child of a wait has ended with its status lost: a Linux run whose reaper ended before it relayed it.
 function runStatusLost(wait Count) returns bool
-	return wordAt(wait, offset: waitLostOffset) != noEntry and wordAt(wait, offset: waitReapedOffset) == 0
+	return wordAt(wait, offset: waitLostKeyOffset) != noEntry and wordAt(wait, offset: waitReapedOffset) == 0
 end 'runStatusLost'
 
 // inputChunkBytes is the most of a run's input that one write offers the pipe of the child's standard input.
@@ -154,7 +154,7 @@ function wordAt(base Count, offset Count) returns Count
 	return __Raw.loadWord(base, offset: offset)
 end 'wordAt'
 
-// A run's wait is a record of words that the green threads serving the run share: the event entry of the child's exit, the
+// A run's wait is a record of words that the green threads serving the run share: the key of the event entry of the child's exit (storeEntryKey), the
 // child (its pid, or its process handle on Windows) for killChild, the run's deadline (eventNoDeadline for none) as the event
 // queue's clock reads it, whether the deadline ended a wait, what the child ended with (its wait status, or on Windows its
 // exit code), the child's process id and when it started (the event queue's clock, in nanoseconds), where the end of the child's
@@ -162,11 +162,11 @@ end 'wordAt'
 // kept), how many of
 // the processes of the tree that a Windows end of it (endTree) found were still running after its bound (on macOS, whether the end saw
 // a process outside the child's group still running then), the dump grace in milliseconds
-// (askedForDump, 0 for none), on Linux the pid of the run's reaper and the entry of the child's own exit once the reaper ended before it
+// (askedForDump, 0 for none), on Linux the pid of the run's reaper and the key of the entry of the child's own exit once the reaper ended before it
 // relayed the child's status (noEntry until then: the status is lost, runStatusLost), whether a green thread is asking whether the
 // child has exited (lookHold), what an end of the child's run left (runEndedTree), what the reap that took the child's status measured of it (a usage), and a record for each of the
 // two output streams and for the input.
-let waitProcessOffset = 0
+let waitProcessKeyOffset = 0
 
 let waitChildOffset = 8
 
@@ -192,7 +192,7 @@ let waitDumpGraceOffset = 88
 
 let waitReaperOffset = 96
 
-let waitLostOffset = 104
+let waitLostKeyOffset = 104
 
 let waitLookOffset = 112
 
@@ -298,11 +298,11 @@ function copyUsage(target Count, source Count)
 	copyBytes(source, target: target, count: usageBytes)
 end 'copyUsage'
 
-// A stream and the input each hold, first, the event entry of the end of its pipe that the run uses, noEntry for a stream that is
+// A stream and the input each hold, first, the key of the event entry of the end of its pipe that the run uses (storeEntryKey), noEntry for a stream that is
 // not collected, for the input of a run without and once the end is closed. A stream then holds the room of the string read so
 // far (__Raw.stringRoom) with its length and its capacity, the run's wait and the most it keeps (0 for no cap), and the input the
 // bytes and the length of the text it writes, and whether it is held open and not written. Both hold the run's wait.
-let endEntryOffset = 0
+let endKeyOffset = 0
 
 let streamTextOffset = 8
 
@@ -425,7 +425,7 @@ function openRunPipe(run Count, stream StandardStream) returns Count
 		closeSystemHandle(endOf(ends, writeEnd: true))
 		return setupFailure()
 	end 'unregistered'
-	__Raw.storeWord(streamRecordOf(waitOf(run), stream: stream), offset: endEntryOffset, value: entry)
+	storeEntryKey(streamRecordOf(waitOf(run), stream: stream), offset: endKeyOffset, entry: entry)
 	return 0
 end 'openRunPipe'
 
@@ -589,7 +589,7 @@ end 'closeOurEnds'
 
 // releaseOurEnd closes the end of a record's entry, unless it has none or it is closed, which one of the calls that race for it does.
 function releaseOurEnd(record Count)
-	let entry = __Raw.atomicExchange(record, offset: endEntryOffset, value: noEntry)
+	let entry = entryOfKey(__Raw.atomicExchange(record, offset: endKeyOffset, value: noEntry))
 	if entry != noEntry then releaseEnd(entry)
 end 'releaseOurEnd'
 
@@ -605,16 +605,15 @@ end 'releaseEnd'
 // (on macOS a process the child started leads a group no end holds). A read ended so ends its stream with what it has read; its
 // reader releases the end (releaseOurEnd).
 function closeRunEnds(wait Count)
-	evictEntryOf(fieldAt(wait, offset: waitOutputOffset))
-	evictEntryOf(fieldAt(wait, offset: waitErrorOffset))
-	evictEntryOf(fieldAt(wait, offset: waitInputOffset))
+	eventKeyed(endKeyOf(wait, stream: waitOutputOffset), evicts: true)
+	eventKeyed(endKeyOf(wait, stream: waitErrorOffset), evicts: true)
+	eventKeyed(endKeyOf(wait, stream: waitInputOffset), evicts: true)
 end 'closeRunEnds'
 
-// evictEntryOf ends the waits on the event entry that a record holds, where it holds one.
-function evictEntryOf(record Count)
-	let entry = wordAt(record, offset: endEntryOffset)
-	if entry != noEntry then eventEvict(entry)
-end 'evictEntryOf'
+// endKeyOf is the key of the run's own end of a pipe that a stream's record of a wait holds, noEntry once its reader has released it.
+function endKeyOf(wait Count, stream Count) returns Count
+	return __Raw.loadAcquire(fieldAt(wait, offset: stream), offset: endKeyOffset)
+end 'endKeyOf'
 
 // runDeadline is the deadline of a run as the event queue's clock reads it, eventNoDeadline for a run that is never ended for
 // taking long.
@@ -771,7 +770,7 @@ function waitForExit(wait Count) returns bool
 	var deadline = wordAt(wait, offset: waitDeadlineOffset)
 	while true 'exit'
 		if childExited(wait, child: child) then return true
-		let status = eventWait(exitEntryOf(wait), mode: eventRead, deadline: deadline)
+		let status = eventWait(entryOfKey(exitKeyOf(wait)), mode: eventRead, deadline: deadline)
 		if status == eventReady then continue 'exit'
 		if status != eventExpired then return false
 		markExpired(wait)
@@ -781,13 +780,13 @@ function waitForExit(wait Count) returns bool
 	panic("a wait for a child's exit left the loop that only its answers leave")
 end 'waitForExit'
 
-// exitEntryOf is the entry that the wait for a run's child parks on (waitForExit): the run's, or the child's own once the run's
-// status is lost (markLost).
-function exitEntryOf(wait Count) returns Count
-	let lost = __Raw.loadAcquire(wait, offset: waitLostOffset)
+// exitKeyOf is the key of the entry that the wait for a run's child parks on (waitForExit): the run's, or the child's own once the
+// run's status is lost (markLost).
+function exitKeyOf(wait Count) returns Count
+	let lost = __Raw.loadAcquire(wait, offset: waitLostKeyOffset)
 	if lost != noEntry then return lost
-	return wordAt(wait, offset: waitProcessOffset)
-end 'exitEntryOf'
+	return __Raw.loadAcquire(wait, offset: waitProcessKeyOffset)
+end 'exitKeyOf'
 
 // exitWaiterMain waits for the child of a run to exit, in the run's wait that is its green thread's argument (waitForExit), until
 // the run's deadline.
@@ -805,7 +804,7 @@ end 'exitWaiterMain'
 function streamReaderMain(g Count) returns Count
 	let stream = greenArgument(g, index: 0)
 	let wait = wordAt(stream, offset: streamWaitOffset)
-	let entry = wordAt(stream, offset: endEntryOffset)
+	let entry = entryOfWord(stream, offset: endKeyOffset)
 	let deadline = streamDeadline(wait)
 	while true 'read'
 		let got = readChunk(stream, entry: entry, deadline: deadline)
@@ -847,7 +846,7 @@ end 'keptOf'
 function inputWriterMain(g Count) returns Count
 	let input = greenArgument(g, index: 0)
 	let wait = wordAt(input, offset: inputWaitOffset)
-	let written = writeAllThrough(input, offset: endEntryOffset, address: wordAt(input, offset: inputTextOffset), length: wordAt(input, offset: inputLengthOffset), most: inputChunkBytes, deadline: streamDeadline(wait))
+	let written = writeAllThrough(input, offset: endKeyOffset, address: wordAt(input, offset: inputTextOffset), length: wordAt(input, offset: inputLengthOffset), most: inputChunkBytes, deadline: streamDeadline(wait))
 	if written == transferExpired then markExpired(wait)
 	releaseOurEnd(input)
 	return 0
@@ -869,16 +868,16 @@ function awaitChild(wait Count, deadlineMs Count) returns bool
 	startStream(errorRecord, wait: wait)
 	let exitWaiter = startHelper(__Raw.codeAddress("exitWaiterMain"), argument: wait)
 	var outputReader = noGreen
-	if wordAt(outputRecord, offset: endEntryOffset) != noEntry 'output'
+	if wordAt(outputRecord, offset: endKeyOffset) != noEntry 'output'
 		outputReader = startHelper(__Raw.codeAddress("streamReaderMain"), argument: outputRecord)
 	end 'output'
 	var errorReader = noGreen
-	if wordAt(errorRecord, offset: endEntryOffset) != noEntry 'errors'
+	if wordAt(errorRecord, offset: endKeyOffset) != noEntry 'errors'
 		errorReader = startHelper(__Raw.codeAddress("streamReaderMain"), argument: errorRecord)
 	end 'errors'
 	var inputWriter = noGreen
 	let held = wordAt(inputRecord, offset: inputHoldOffset) != 0
-	if wordAt(inputRecord, offset: endEntryOffset) != noEntry and not held 'input'
+	if wordAt(inputRecord, offset: endKeyOffset) != noEntry and not held 'input'
 		__Raw.storeWord(inputRecord, offset: inputWaitOffset, value: wait)
 		inputWriter = startHelper(__Raw.codeAddress("inputWriterMain"), argument: inputRecord)
 	end 'input'
@@ -1317,7 +1316,7 @@ end 'osRunCommandLine'
 	// job, a detach or msys's fork, never leaves: the end of the job and of its members by its list (jobMembersEnded) waits for each, at
 	// most treeEndBoundMs, ends any that the job's end was racing, and says in the wait how many still ran (treeEnded).
 	function endTree(wait Count) returns Count
-		let job = wordAt(wordAt(wait, offset: waitProcessOffset), offset: entryHandleOffset)
+		let job = wordAt(entryOfWord(wait, offset: waitProcessKeyOffset), offset: entryHandleOffset)
 		var refused = 0 as Count
 		var unended = 0 as Count
 		let survived = jobMembersEnded(job, tracking: trackOff, foundAddress: noFoundList, refusedAddress: __Raw.addressOf(refused), deadline: treeEndDeadline(), greenThread: true, unendedAddress: __Raw.addressOf(unended))
@@ -1341,7 +1340,7 @@ end 'osRunCommandLine'
 	// end could not open, and says whether it came to and the end of the job's members (endTree) found none running after its own
 	// bound.
 	function treeEnded(wait Count) returns bool
-		let job = wordAt(wordAt(wait, offset: waitProcessOffset), offset: entryHandleOffset)
+		let job = wordAt(entryOfWord(wait, offset: waitProcessKeyOffset), offset: entryHandleOffset)
 		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
 		while jobActiveProcesses(job) != 0 'running'
 			if osClockMillis() >= bound then return false
@@ -1427,14 +1426,14 @@ end 'osRunCommandLine'
 	// of its pipes are closed, and the child is left running, with the tree it started.
 	function renounceRun(run Count)
 		let wait = waitOf(run)
-		eventProcessFree(wordAt(wait, offset: waitProcessOffset))
+		eventProcessFree(entryOfWord(wait, offset: waitProcessKeyOffset))
 		closeHandle(wordAt(wait, offset: waitChildOffset))
 		closeOurEnds(wait)
 	end 'renounceRun'
 
 	// finishRun gives back the entry of the child's exit and closes its process handle, once its wait has ended.
 	function finishRun(run Count)
-		eventProcessFree(wordAt(waitOf(run), offset: waitProcessOffset))
+		eventProcessFree(entryOfWord(waitOf(run), offset: waitProcessKeyOffset))
 		closeHandle(wordAt(waitOf(run), offset: waitChildOffset))
 	end 'finishRun'
 
@@ -1681,7 +1680,7 @@ end 'osRunCommandLine'
 			closeHandle(child)
 		end 'unwaited' else 'waited'
 			__Raw.storeWord(wait, offset: waitChildOffset, value: child)
-			__Raw.storeWord(wait, offset: waitProcessOffset, value: watch)
+			storeEntryKey(wait, offset: waitProcessKeyOffset, entry: watch)
 		end 'waited'
 		__Raw.storeWord(wait, offset: waitPidOffset, value: pid)
 		return 0
@@ -2188,15 +2187,15 @@ end 'osRunCommandLine'
 	end 'isReaped'
 
 	// recordLook is the one place a look at the child (lookHold) records what it took from the system, a word of the wait (the child
-	// reaped, waitReapedOffset, which a second wait for it would fail at; its status lost, waitLostOffset), and wakes
+	// reaped, waitReapedOffset, which a second wait for it would fail at; its status lost, waitLostKeyOffset), and wakes
 	// the wait for the exit that may be parked on it (waitForExit): the look took what the event queue's take would have reported, so
 	// no event may come for it (an edge-triggered relay re-polled after its STATUS is read says only that it is writable). The kick
 	// leaves an event for a wait that has not yet parked. The entry is the one a wait parks on before the store, which may change it
 	// (markLost); a run that is not watched yet has none, and no wait.
 	function recordLook(wait Count, fact Count, value Count)
-		let entry = exitEntryOf(wait)
+		let key = exitKeyOf(wait)
 		__Raw.storeRelease(wait, offset: fact, value: value)
-		if entry != noEntry then eventKick(entry)
+		eventKeyed(key, evicts: false)
 	end 'recordLook'
 
 	// noteDetached has the event queue reap a detached child once it has ended: a child that nothing waits for stays a zombie of

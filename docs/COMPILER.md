@@ -4993,7 +4993,10 @@ so the code at `run` must have released and freed what the behaviour holds by th
   completion port on Windows (`GetQueuedCompletionStatusEx`, broken by `PostQueuedCompletionStatus`), epoll with an
   eventfd on Linux and a kqueue on macOS; a completion whose key is an event entry's readies the green thread that
   waits on it. The key holds the entry's address and the low bits of its sequence (`entryKey`, Go's fdseq): a take drops an
-  event whose key an earlier owner of the entry made, and a release waits for the takes delivering to the entry (`entryGive`). An event entry (Go's pollDesc) is a user event's (`eventUserNew`, signalled from any thread) or a handle's
+  event whose key an earlier owner of the entry made, and a release waits for the takes delivering to the entry (`entryGive`). A
+  record holds an entry by the same key (`storeEntryKey`), and a party that is not the entry's owner evicts or kicks it through
+  the record only by that key (`eventKeyed`), counted in as a take is, so an end or a look that reads the record before the owner
+  gives the entry back never reaches the entry's next owner. An event entry (Go's pollDesc) is a user event's (`eventUserNew`, signalled from any thread) or a handle's
   (`eventRegister`): an fd or a HANDLE registered once, edge-triggered for reading and writing on Linux and macOS, and on
   Windows with an OVERLAPPED of its own for each, an operation that completes at once posting nothing (so the entry is 192 bytes on
   Windows, where it holds the two OVERLAPPEDs, and 128 on Linux and macOS, two cache lines: the `entry` rows of `maxon-bin/backend/abi.tsv`; entries are made a

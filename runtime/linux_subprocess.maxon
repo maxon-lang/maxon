@@ -431,7 +431,7 @@
 			closeOurEnds(wait)
 			return setupFailure()
 		end 'unwatched'
-		__Raw.storeWord(wait, offset: waitProcessOffset, value: entry)
+		storeEntryKey(wait, offset: waitProcessKeyOffset, entry: entry)
 		__Raw.storeWord(wait, offset: waitChildOffset, value: child)
 		runReaperHeld(wordAt(wait, offset: waitReaperOffset))
 		return 0
@@ -455,8 +455,8 @@
 	// relayExited is childExited under the look at the child (lookHold), which another green thread may have made first.
 	function relayExited(wait Count, child Count) returns bool
 		if isReaped(wait) then return true
-		if wordAt(wait, offset: waitLostOffset) != noEntry then return hostEnded(child)
-		let entry = wordAt(wait, offset: waitProcessOffset)
+		if wordAt(wait, offset: waitLostKeyOffset) != noEntry then return hostEnded(child)
+		let entry = entryOfWord(wait, offset: waitProcessKeyOffset)
 		let record = fieldAt(runOfWait(wait), offset: runRelayRecordOffset)
 		while true 'read'
 			let got = __Raw.syscall3(linuxSysRead, arg1: __Raw.loadWord(entry, offset: entryHandleOffset), arg2: record, arg3: relayStatusBytes)
@@ -480,8 +480,8 @@
 	function markLost(wait Count, child Count)
 		let watch = eventExitNew(wordAt(child, offset: openHostOffset))
 		if watch == noEntry then panic("cannot watch the child of a run whose reaper was ended")
-		recordLook(wait, fact: waitLostOffset, value: watch)
-		if evicted(wordAt(wait, offset: waitProcessOffset)) then eventEvict(watch)
+		recordLook(wait, fact: waitLostKeyOffset, value: entryKey(watch))
+		if evicted(entryOfWord(wait, offset: waitProcessKeyOffset)) then eventEvict(watch)
 	end 'markLost'
 
 	// endedNow is whether the child of a wait has ended, a look that never blocks (childExited).
@@ -514,7 +514,7 @@
 		let bound = __Raw.wrappingAdd(osClockMillis(), right: treeEndBoundMs)
 		while true 'poll'
 			if endedNow(wait) 'exited'
-				if wordAt(wait, offset: waitLostOffset) != noEntry then return true
+				if wordAt(wait, offset: waitLostKeyOffset) != noEntry then return true
 				if not treeLive(wordAt(wait, offset: waitReaperOffset)) then return true
 			end 'exited'
 			if osClockMillis() >= bound then return false
@@ -555,10 +555,10 @@
 	// child when it ends. A reaper that this does not wait for exits once it has no child left, and the event queue reaps it then
 	// (noteDetached).
 	function letRunGo(wait Count)
-		let entry = wordAt(wait, offset: waitProcessOffset)
+		let entry = entryOfWord(wait, offset: waitProcessKeyOffset)
 		if entry != noEntry then eventForget(entry)
-		__Raw.storeWord(wait, offset: waitProcessOffset, value: noEntry)
-		let lost = wordAt(wait, offset: waitLostOffset)
+		__Raw.storeWord(wait, offset: waitProcessKeyOffset, value: noEntry)
+		let lost = entryOfWord(wait, offset: waitLostKeyOffset)
 		if lost != noEntry then eventExitFree(lost)
 		let child = wordAt(wait, offset: waitChildOffset)
 		if child != noMember then memberRelease(child)
