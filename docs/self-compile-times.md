@@ -844,6 +844,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-12 | d2d558da | regalloc: a bracket lends its value's home only when the value is in it | 245117 | 5379 | 5454 | 5655 | 10995964 | 965.9 | — | vm x64-linux | C2 +10.1%, Cached +11.8% | 2988 |
 | 2026-12-12 | 1a71eb5a | runtime: no path of the page heap reads the clock | 245117 | 5956 | 5515 | 5634 | 10996220 | 967.4 | — | vm x64-linux |  | 2700 |
 | 2026-12-12 | 49024bdd | One probe says whether WSL runs Linux programs, and the leaks case's command holds none of the run's pipes | 247243 | 4368 | 4622 | 4341 | 11115300 | 1025.9 | 1065.0 | eric-pc x64-windows | C2 +5.6%, ms per 1000 lines +4.0% | 2707 |
+| 2026-12-12 | b6e9d408 | maxon lint checks unused exports and declarations (E3092, E3219), and the library's test-only code lives in its tests | 250607 | 4490 | 4917 | 4437 | 11428516 | 1048.4 | 1085.9 | eric-pc x64-windows | C2 +7.4%, ms per 1000 lines +3.9% | 2766 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
