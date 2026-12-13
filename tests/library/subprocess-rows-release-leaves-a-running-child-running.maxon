@@ -19,10 +19,6 @@ let waitLimitMs = 30000
 
 let lateMs = 1000
 
-// settleMs lets the children that have written their file end, which a system that holds the program's executable open while one runs
-// needs before the runner deletes it.
-let settleMs = 500
-
 function appendToken(mutates out Blob, token String)
 	for b in token.bytes() 'each'
 		out.push(b)
@@ -100,6 +96,38 @@ function removed(path String)
 	if File.exists(pathOf(path)) then try File.delete(pathOf(path)) otherwise return
 end 'removed'
 
+// The answers of the rows that open a process and wait for its end.
+let openNotFound = -1 as FullRangeInt
+
+let noOpenWord = 0 as FullRangeInt
+
+let opensAnyStart = 0 as Count
+
+let checksNothing = 0 as Count
+
+let noDeadline = 0 as Count
+
+let waitEnded = 0 as FullRangeInt
+
+// processOf opens the process that has the id, for a wait on its end. Opened while the child is unreaped, the word names that child and
+// no later holder of its id; a child that has been reaped already is not found, and has ended, which noOpenWord says.
+function processOf(pid FullRangeInt) returns FullRangeInt
+	let id = try pid as Count otherwise panic("{pid} is no process id")
+	let word = __Builtins.processOpen(id, opensAnyStart, checksNothing)
+	if word == openNotFound then return noOpenWord
+	if word <= noOpenWord then panic("the process {pid} could not be opened: {word}")
+	return word
+end 'processOf'
+
+// endWaited waits for the end of the process that a word of processOf names and closes the word: the runner fails a program that
+// ends while a process it started still runs.
+function endWaited(word FullRangeInt)
+	if word == noOpenWord then return
+	let answer = __Builtins.processWait(word, noDeadline)
+	__Builtins.processClose(word)
+	if answer != waitEnded then panic("the wait for the end of a child answered {answer}")
+end 'endWaited'
+
 function main() returns ExitCode
 	let args = CommandLine.args()
 	if args.count() > 2 'child'
@@ -115,18 +143,21 @@ function main() returns ExitCode
 	let attached = "{stem}-attached.tmp"
 	let streamingHandle = spawnStreaming(executable.path, file: streamed)
 	let streamingPid = __Builtins.subprocessGetPid(streamingHandle)
+	let streamingProcess = processOf(streamingPid)
 	__Builtins.subprocessReleaseHandle(streamingHandle)
 	let attachedHandle = spawnAttached(executable.path, file: attached)
 	let attachedPid = __Builtins.subprocessGetPid(attachedHandle)
+	let attachedProcess = processOf(attachedPid)
 	__Builtins.subprocessReleaseHandle(attachedHandle)
 	let absentAtRelease = not File.exists(pathOf(streamed)) and not File.exists(pathOf(attached))
 	print("the file was not there at the release, a streaming child wrote it after it: {absentAtRelease and waitForFile(streamed) == "late"}\n")
 	print("the file was not there at the release, an attached child wrote it after it: {absentAtRelease and waitForFile(attached) == "late"}\n")
+	endWaited(streamingProcess)
+	endWaited(attachedProcess)
 	var reaped = true
 	if File.exists(pathOf("/bin/sh")) then reaped = zombieGone(streamingPid) and zombieGone(attachedPid)
 	print("neither child is a zombie once it has ended, with no wait and no later spawn: {reaped}\n")
 	removed(streamed)
 	removed(attached)
-	sleep(settleMs)
 	return 0
 end 'main'
