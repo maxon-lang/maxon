@@ -38,6 +38,7 @@ const TOKENS_PER_THOUSAND = 1000;
 const UNKNOWN_FIGURE = '-';
 const PUBLIC_REPO = 'maxon-lang/maxon';
 // The cloud environment a cloud worker runs in: it carries the toolchain and the network access a landing needs.
+// A cloud worker starts from a one-time scheduled task run now: a start_session card waits for the user to approve it.
 const CLOUD_ENVIRONMENT = 'maxon agent';
 const CI_WORKFLOW = 'ci';
 const CI_VERDICT_CONTEXT = 'ci/main-verdict';
@@ -1029,14 +1030,14 @@ function commandCloud(options) {
 
   if (acct === orchestrator) {
     record(ORCHESTRATOR_ID);
-    console.log(`start ${id} yourself: start_session, target cloud, environment "${CLOUD_ENVIRONMENT}", repository ${PUBLIC_REPO}, branch ${MAIN_BRANCH}, prompt:\n${prompt}`);
+    console.log(`start ${id} yourself: a one-time cloud scheduled task (the schedule skill) run now, environment "${CLOUD_ENVIRONMENT}", repository ${PUBLIC_REPO}, branch ${MAIN_BRANCH}, prompt:\n${prompt}`);
     return;
   }
 
   const starter = heartbeatRows(fleet).find(row => row.account === acct && row.id !== ORCHESTRATOR_ID && liveness(row) !== LIVENESS.silent && !CLOUD_ID_PATTERN.test(row.id));
   if (!starter) fail(`no live session on account ${accountTitle(fleet.names, acct)} can start a cloud worker; ask the user to start a session there`);
   const keep = starter.task ? ` Keep working on task ${starter.task} yourself.` : '';
-  const request = `REQUEST${starter.task ? ` ${starter.task}` : ''} start one cloud agent on your account (${fleet.names.get(acct) ?? acct}) as a new fleet worker.${keep}\n\n- Launch it in the "${CLOUD_ENVIRONMENT}" environment, on ${PUBLIC_REPO}, from ${MAIN_BRANCH}.\n- Its prompt: "${prompt}"\n- Reply with one line: the cloud session's name or link, or why you couldn't start it.`;
+  const request = `REQUEST${starter.task ? ` ${starter.task}` : ''} start one cloud agent on your account (${fleet.names.get(acct) ?? acct}) as a new fleet worker.${keep}\n\n- Start it with a one-time cloud scheduled task (the schedule skill) that runs now, never a start_session card: the user does not approve each worker.\n- Launch it in the "${CLOUD_ENVIRONMENT}" environment, on ${PUBLIC_REPO}, from ${MAIN_BRANCH}.\n- Its prompt: "${prompt}"\n- Reply with one line: the cloud session's name or link, or why you couldn't start it.`;
   postMessage(ORCHESTRATOR_ID, starter.id, request);
   record(starter.id);
   console.log(`asked ${starter.id} to start ${id} on account ${accountTitle(fleet.names, acct)}; assign it on its READY`);

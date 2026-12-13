@@ -153,8 +153,10 @@ skill and never this one.
   `PROGRESS <task> <state>` · `BLOCKED <task> <why>` · `DONE <task> <sha>` · `ARCHIVING`. It sends
   `ASSIGN`, `RULING`, `STOP`, `RETIRE`, `PAUSE`, `RESUME`, `PING` and `REQUEST`; answer a `PING` with `PROGRESS`.
 - **A `REQUEST` to start a cloud worker:** your account has room and you are busy, so the orchestrator asks you
-  to start a cloud session from your own app, which bills your account. Start it as the message says (repository,
-  branch, prompt), keep your own task, and answer with a `PROGRESS` giving the session's link, or why you could not.
+  to start a cloud session, which bills your account. Start it with a one-time cloud scheduled task (the
+  `schedule` skill) that runs now, never a `start_session` card, which waits for the user: the user ruled that
+  a worker starts without their approval. Use the environment, repository, branch and prompt the message
+  gives, keep your own task, and answer with a `PROGRESS` giving the session's link, or why you could not.
 - **`RETIRE`:** your work is finished and your session ends. If you have the desktop app's
   `archive_session` tool, send `ARCHIVING`, then archive yourself (`session_id: "self"`). Without it,
   stop every wait and heartbeat (a cloud worker's id is retired, and `fleet.mjs` refuses its heartbeats),

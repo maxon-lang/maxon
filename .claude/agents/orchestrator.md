@@ -154,7 +154,8 @@ on the other account. Your fleet id is `orchestrator`.
   area, rulings, what not to touch, `Waits on:`, scope and report.
 - `… cloud --account <label>` — a cloud worker for an account whose every session is busy. It takes the next
   unused `cloud-<n>` id and records the request, which `budget` counts until the worker heartbeats (an hour at most).
-  On your own account it prints the `start_session` prompt for you; on another it sends a `REQUEST` to a live
+  It starts from a one-time cloud scheduled task run now, never a `start_session` card, so the user approves
+  nothing. On your own account it prints the task for you to make; on another it sends a `REQUEST` to a live
   session there, which starts it from its own app (a cloud session bills the account of the app that starts it) Either way
   the worker runs in the `maxon agent` cloud environment.
 - `… done --task <n> (--sha <sha> | --branch <branch>) [--gate-seconds <s>]` — a `DONE`: it lands a worker's branch
