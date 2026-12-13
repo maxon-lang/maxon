@@ -648,8 +648,7 @@
 	// transmitOverlapped sends count bytes of a file from an offset by one TransmitFile and parks the green thread until it
 	// has completed or a deadline has passed: the count it moved, transferExpired or -error. The event of its OVERLAPPED is
 	// manual-reset, tied to the port before the call by a wait completion packet whose key is a user event's entry, so the
-	// packet is queued once the call completes, and a wake that the entry's last owner left is found out by the OVERLAPPED's
-	// status, which says the call is still going. A wait that ends without the call, the deadline, the coroutine's cancel or
+	// packet is queued once the call completes. A wait that ends without the call, the deadline, the coroutine's cancel or
 	// the socket's close, cancels it, which resets the connection, and waits in the blocking bracket for the cancel to
 	// complete, since the kernel writes into the OVERLAPPED until it has.
 	function transmitOverlapped(fd Count, file Count, from Count, count Count, deadline Count) returns Count
@@ -667,7 +666,7 @@
 		__Raw.storeWord(overlapped, offset: overlappedEventOffset, value: event)
 		var moved = 0 as Count
 		var failure = 0 as Count
-		if waitPacketAssociated(scheduler, packet: packet, object: event, key: entry) == packetUntied 'untied'
+		if waitPacketAssociated(scheduler, packet: packet, object: event, key: entryKey(entry)) == packetUntied 'untied'
 			failure = __Raw.wrappingSub(0, right: einval)
 		end 'untied' else 'tied'
 			failure = transmitStarted(fd, file: file, count: count, overlapped: overlapped, entry: entry, deadline: deadline)
@@ -690,10 +689,10 @@
 	function transmitStarted(fd Count, file Count, count Count, overlapped Count, entry Count, deadline Count) returns Count
 		let started = boolResult(__Raw.callHost7(winsockFunction(transmitFileSlot), arg1: fd, arg2: file, arg3: count, arg4: 0, arg5: overlapped, arg6: 0, arg7: transmitWriteBehind))
 		if started == 0 or errnoOf(started) != wsaIoPending then return started
-		var status = eventReady
-		while status == eventReady and dword(__Raw.loadAcquire(overlapped, offset: 0)) == statusPending 'going'
-			status = eventWait(entry, mode: eventRead, deadline: deadline)
-		end 'going'
+		let status = eventWait(entry, mode: eventRead, deadline: deadline)
+		if status == eventReady and dword(__Raw.loadAcquire(overlapped, offset: 0)) == statusPending 'early'
+			panic("runtime: a TransmitFile's wait was woken while the call was still going")
+		end 'early'
 		if status == eventReady then return 0
 		_ = __Raw.callImport2("CancelIoEx", arg1: fd, arg2: overlapped)
 		enterBlocking()

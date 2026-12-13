@@ -33,7 +33,7 @@
 //   NOTE_EXIT (a kqueue holds one such filter for a pid, so a filter in the event queue's own kqueue would give the exit to one of
 //   the waits only, or take it from a child's), which the event queue's kqueue reports readable; on Windows a wait completion
 //   packet that ties the process's handle to the port, keyed by the entry. Its event only says that the process may have ended: the
-//   waiter asks the host once it is woken, since an entry that was freed and taken again may hold an event of its last owner.
+//   waiter asks the host once it is woken.
 //
 // An event that comes while no green thread waits is kept in the state word (eventQueued), and the next wait takes it
 // at once. A wait (eventWait) ends with a status: eventReady, or, its wake claimed in the state word before an event's,
@@ -47,8 +47,8 @@
 // pending once its wait has returned; one that completed before the
 // cancel took hold makes the wait's status eventReady. A close waits until no wait is in progress, then takes the handle
 // off the event queue and gives the entry back: an entry is never given back to the system, so an event the event queue
-// took for one before it was given back finds an entry still, free or reused, and is at worst a wake whose call
-// finds nothing. The caller starts no operation, and no wait, of an entry it is closing.
+// took for one before it was given back finds an entry still, whose sequence has moved past the event's key (entryKey), and is
+// dropped. The caller starts no operation, and no wait, of an entry it is closing.
 
 // takeEventsForever and takeEventsNoWait are the delays of a take that waits until something comes and of one that does not wait.
 let takeEventsForever = 0xFFFFFFFFFFFFFFFF as Count
@@ -261,17 +261,87 @@ function eventProcessOrphan(entry Count, pid Count)
 end 'eventProcessOrphan'
 
 #if os(Linux) or os(macOS)
-	// takeOrphan is what the take of an event of an entry does where the entry's process was given up (eventProcessOrphan), and says
-	// whether the entry was one: it waits for the process, which the event says has ended or is ending, and gives the entry back.
-	function takeOrphan(scheduler Count, entry Count) returns bool
-		if __Raw.loadAcquire(entry, offset: entryOrphanOffset) == 0 then return false
-		let pid = __Raw.atomicExchange(entry, offset: entryOrphanOffset, value: 0)
-		if pid != 0 'claimed'
-			orphanReap(pid)
-			orphanClose(scheduler, entry: entry)
-			entryGive(scheduler, entry: entry)
-		end 'claimed'
+	// The bits of schedTestHoldsOffset that hold a take, which only a test of the runtime sets: a take that has a read event of an
+	// entry in hand holds it before it checks the event's sequence until the test clears testHoldTakenRead, or once it is counted
+	// in to deliver it until the entry's release waits for it (testReleaseDraining, which entryGive marks) or the test clears
+	// testHoldDeliveringRead, and marks testTakenReadHeld from the hold until the event is delivered.
+	let testHoldTakenRead = 131072 as Count
+
+	let testTakenReadHeld = 262144 as Count
+
+	let testHoldDeliveringRead = 524288 as Count
+
+	let testReleaseDraining = 1048576 as Count
+
+	// testNoMark is the mark of a hold that only its test's clear lets go.
+	let testNoMark = 0 as Count
+
+	// takeHeld holds a take with a read event in hand while a test's hold bit is set and its letGo mark is not, and says whether it
+	// did.
+	function takeHeld(scheduler Count, hold Count, letGo Count) returns bool
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and hold) == 0 then return false
+		_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: testTakenReadHeld)
+		var round = 0 as Count
+		while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and hold) != 0 and (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and letGo) == 0 'held'
+			round = spinBackoff(round)
+		end 'held'
 		return true
+	end 'takeHeld'
+
+	// takenReadDelivered ends the mark of a held take once it has delivered its event.
+	function takenReadDelivered(scheduler Count, held bool)
+		if held then _ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: __Raw.wrappingSub(0, right: testTakenReadHeld))
+	end 'takenReadDelivered'
+
+	// releaseDrainMarked marks testReleaseDraining once, where a test holds a delivering take, for a release that waits for a take.
+	function releaseDrainMarked(scheduler Count)
+		let holds = __Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset)
+		if (holds and testHoldDeliveringRead) != 0 and (holds and testReleaseDraining) == 0 'marked'
+			_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: testReleaseDraining)
+		end 'marked'
+	end 'releaseDrainMarked'
+
+	// What the take of an event of an entry finds of an orphan (takeOrphan): no orphan's entry; one whose process another party
+	// claimed, which that party gives back; one whose process the take reaped, which it gives back once it is counted out.
+	let notOrphaned = 0 as Count
+
+	let orphanClaimed = 1 as Count
+
+	let orphanReaped = 2 as Count
+
+	// entryEventTaken is what a take does with an event that the system reported with an entry's key, readable, writable or both,
+	// and gives the list of what it readied with it, which it is given: an event whose key an earlier owner of the entry made is
+	// dropped, and an orphan's reaps its process.
+	function entryEventTaken(context Count, key Count, readable bool, writable bool, list Count) returns Count
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		let held = readable and takeHeld(scheduler, hold: testHoldTakenRead, letGo: testNoMark)
+		let entry = deliveryEntered(key)
+		var readied = list
+		if entry != noEntry 'current'
+			let delivering = readable and takeHeld(scheduler, hold: testHoldDeliveringRead, letGo: testReleaseDraining)
+			let orphan = takeOrphan(scheduler, entry: entry)
+			if __Raw.loadAcquire(entry, offset: entryKindOffset) == entryKindUser 'user'
+				if userEventDrained(context, entry: entry) then readied = eventQueuedInto(entry, mode: eventRead, list: readied)
+			end 'user' else if orphan == notOrphaned 'handle'
+				if readable then readied = eventQueuedInto(entry, mode: eventRead, list: readied)
+				if writable then readied = eventQueuedInto(entry, mode: eventWrite, list: readied)
+			end 'handle'
+			deliveryDone(scheduler, entry: entry, giving: orphan == orphanReaped)
+			takenReadDelivered(scheduler, held: delivering)
+		end 'current'
+		takenReadDelivered(scheduler, held: held)
+		return readied
+	end 'entryEventTaken'
+
+	// takeOrphan is what the take of an event of an entry does where the entry's process was given up (eventProcessOrphan), and says
+	// what it found: it waits for the process, which the event says has ended or is ending, and closes what watched it.
+	function takeOrphan(scheduler Count, entry Count) returns Count
+		if __Raw.loadAcquire(entry, offset: entryOrphanOffset) == 0 then return notOrphaned
+		let pid = __Raw.atomicExchange(entry, offset: entryOrphanOffset, value: 0)
+		if pid == 0 then return orphanClaimed
+		orphanReap(pid)
+		orphanClose(scheduler, entry: entry)
+		return orphanReaped
 	end 'takeOrphan'
 #endif
 
@@ -429,9 +499,8 @@ function cancelEventWait(context Count, g Count)
 end 'cancelEventWait'
 
 // eventQueuedInto is what an event of a mode of an entry does: the state word is signalled, and the green thread
-// that waits in it, when one does and it was parked, joins the list of what the take readied, which it gives back. An
-// entry given back has no waiter, and the event is kept for nobody: the entry's next take empties the word, so only an event
-// that a take holds across that take reaches the next owner, whose call finds nothing.
+// that waits in it, when one does and it was parked, joins the list of what the take readied, which it gives back. No
+// take delivers to an entry given back: its release waits for every take delivering to it (entryGive).
 function eventQueuedInto(entry Count, mode Count, list Count) returns Count
 	let seen = __Raw.loadAcquire(entry, offset: mode)
 	if isArmedWord(seen) and __Raw.compareExchange(entry, offset: mode, expected: seen, desired: eventNobody) == seen 'armed'
@@ -508,6 +577,59 @@ function eventDisarm(entry Count, mode Count, record Count) returns bool
 	return true
 end 'eventDisarm'
 
+// An entry's key, what the system reports its events with (epoll_data, a kevent's udata, a completion key), is Go's
+// taggedPointer: the entry's address shifted up past keyAddressBits, which bound every user address, and below it the low bits
+// of the entry's sequence (entrySequenceOffset) as the key was made, as many as the address's top and the line an entry starts
+// on leave. The sequence word counts the takes delivering an event of the entry below sequenceStep, which no count of threads
+// reaches, and the sequence in steps of it.
+let keyAddressBits = 48 as Count
+
+let keyShift = (64 - keyAddressBits) as Count
+
+let entryLineBits = 6 as Count
+
+let keySequenceBits = (keyShift + entryLineBits) as Count
+
+let sequenceStep = 0x100000 as Count
+
+let deliveringMask = (sequenceStep - 1) as Count
+
+// entryKey is the key of an entry's events, which its owner registers it with.
+function entryKey(entry Count) returns Count
+	let address = try entry shl keyShift otherwise panic("runtime: an event entry's address is past the bits of its key")
+	return address or keySequence(__Raw.loadAcquire(entry, offset: entrySequenceOffset) / sequenceStep)
+end 'entryKey'
+
+// keySequence is the bits of a sequence that a key holds.
+function keySequence(sequence Count) returns Count
+	return sequence and __Raw.wrappingSub((1 as Count) shl keySequenceBits, right: 1)
+end 'keySequence'
+
+// entryOfKey is the entry that a key names.
+function entryOfKey(key Count) returns Count
+	let shifted = key shr keyShift
+	return __Raw.wrappingSub(shifted, right: shifted and __Raw.wrappingSub((1 as Count) shl entryLineBits, right: 1))
+end 'entryOfKey'
+
+// deliveryEntered counts a take in to deliver an event of a key, and gives its entry, or noEntry where the key was made for an
+// earlier owner of the entry, whose event is dropped. The count and the sequence are read in one step, so either the entry's
+// release (entryGive) waits for the delivery or the delivery sees the release's sequence. A take given the entry counts itself
+// out with deliveryDone.
+function deliveryEntered(key Count) returns Count
+	let entry = entryOfKey(key)
+	let word = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: 1)
+	if keySequence(word / sequenceStep) == keySequence(key) then return entry
+	_ = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: stepDown)
+	return noEntry
+end 'deliveryEntered'
+
+// deliveryDone counts a take out of the delivery of an event of an entry, and gives the entry back where the take is to (an
+// orphan's that it reaped), which it could not while counted in.
+function deliveryDone(scheduler Count, entry Count, giving bool)
+	_ = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: stepDown)
+	if giving then entryGive(scheduler, entry: entry)
+end 'deliveryDone'
+
 // freeListOf is the offset in the scheduler's record of the free list that an entry of a kind is taken from and given back to: a
 // process's entries have a list of their own, since a notification that the system keeps for one of them may arrive after the
 // entry is free, and it would be taken for an event of another kind of entry if one of those were made of it.
@@ -520,8 +642,7 @@ function freeListOf(kind Count) returns Count
 end 'freeListOf'
 
 // entryTake is an entry of a kind from its free list, or the first of a new block of them, made for good. Its state words start
-// empty: an edge its last owner kept, or that a take delivered while it was free, is never its new owner's, whose arm it would
-// post at once with nothing come.
+// empty: an edge its last owner kept is never its new owner's, whose arm it would post at once with nothing come.
 function entryTake(scheduler Count, kind Count, handle Count) returns Count
 	let list = freeListOf(kind)
 	spinLock(scheduler, offset: schedLockOffset)
@@ -542,10 +663,10 @@ end 'entryTake'
 // entryBlockMake makes a page of entries, zeroed, which the runtime keeps for the life of the process: the room of its first entry is
 // the page's header, whose word links it to the page made before it on the scheduler's list of pages (schedEntryPagesOffset), which
 // the dump walks (dump.maxon); it gives the entry after the header, and puts the rest on a free list (the offset of the scheduler's
-// record that holds its first), the first of them first. Entries of a page of their own, a page being aligned to a multiple of
-// eventEntryBytes, lie on lines that no record of another kind (a green thread's, a group's) shares, which carving them among those
-// would not keep: the poller and the processors write an entry's words as its connection is used, and the neighbours of an entry are
-// other connections'.
+// record that holds its first), the first of them first. Entries of a page of their own, a page being aligned to a line and
+// eventEntryBytes whole lines, lie on lines that no record of another kind (a green thread's, a group's) shares, which carving
+// them among those would not keep: the poller and the processors write an entry's words as its connection is used, and the
+// neighbours of an entry are other connections'. A new entry's sequence starts at 0, the page being zeroed; entryTake keeps it.
 function entryBlockMake(scheduler Count, list Count) returns Count
 	let page = keep(pageBytes)
 	let first = entryOfPage(page, slot: entryPageFirstSlot)
@@ -579,8 +700,18 @@ function entryOfPage(page Count, slot Count) returns Count
 	return __Raw.wrappingAdd(page, right: try slot * eventEntryBytes otherwise panic("an entry's room past memory"))
 end 'entryOfPage'
 
-// entryGive puts an entry on the free list, its state words as they are: its next take empties them.
+// entryGive puts an entry on the free list, its state words as they are: its next take empties them. It advances the entry's
+// sequence first and then waits until no take is delivering an event of it, so that no event of its owner reaches it once it
+// is free: a take that counted itself in before the advance delivers to the owner, and one after it finds its key old.
 function entryGive(scheduler Count, entry Count)
+	_ = __Raw.atomicAdd(entry, offset: entrySequenceOffset, value: sequenceStep)
+	var round = 0 as Count
+	while (__Raw.loadAcquire(entry, offset: entrySequenceOffset) and deliveringMask) != 0 'delivering'
+		#if os(Linux) or os(macOS)
+			releaseDrainMarked(scheduler)
+		#endif
+		round = spinBackoff(round)
+	end 'delivering'
 	let list = freeListOf(__Raw.loadWord(entry, offset: entryKindOffset))
 	__Raw.storeRelease(entry, offset: entryKindOffset, value: entryKindFree)
 	spinLock(scheduler, offset: schedLockOffset)
@@ -865,7 +996,7 @@ end 'tookBreak'
 					list = pollCompleted(__Raw.loadWord(entry, offset: windowsEntryOverlappedOffset), list: list)
 				end 'poll' else 'operation'
 					// The wait timer's expiry ends the wait and names no event: the thread looks at its timers.
-					if key != eventTimerKey then list = eventQueuedForCompletion(entry, key: key, list: list)
+					if key != eventTimerKey then list = eventQueuedForCompletion(scheduler, entry: entry, key: key, list: list)
 				end 'operation'
 			end 'completion'
 			entry = __Raw.wrappingAdd(entry, right: windowsEntryBytes)
@@ -873,11 +1004,21 @@ end 'tookBreak'
 		return list
 	end 'takeEvents'
 
-	// eventQueuedForCompletion is what a completion that the port gave, an OVERLAPPED_ENTRY at an address, keyed by an event entry,
+	// eventQueuedForCompletion is what a completion that the port gave, an OVERLAPPED_ENTRY at an address, with an event entry's key
 	// does: it signals the mode that it completes, and joins the green thread that waits there to the list, which it gives back. A
-	// completion that the entry's kind does not say is its own is left out: the system may hold one for an entry that is free or
-	// that another kind of entry was made of since.
-	function eventQueuedForCompletion(entry Count, key Count, list Count) returns Count
+	// completion whose key an earlier owner of the entry made is dropped (deliveryEntered): a posted packet or a wait packet's that
+	// the port held, or a thread had taken, as the entry was given back.
+	function eventQueuedForCompletion(scheduler Count, entry Count, key Count, list Count) returns Count
+		let target = deliveryEntered(key)
+		if target == noEntry then return list
+		let readied = completionQueued(entry, key: target, list: list)
+		deliveryDone(scheduler, entry: target, giving: false)
+		return readied
+	end 'eventQueuedForCompletion'
+
+	// completionQueued is what eventQueuedForCompletion does with a completion of its entry's owner. A completion that the entry's
+	// kind does not say is its own is left out.
+	function completionQueued(entry Count, key Count, list Count) returns Count
 		let kind = __Raw.loadAcquire(key, offset: entryKindOffset)
 		if kind == entryKindProcess or kind == entryKindExit 'watched'
 			// The wait packet is the only completion that such an entry is the key of: no job object reports to the port, and these
@@ -896,7 +1037,7 @@ end 'tookBreak'
 			return eventQueuedInto(key, mode: eventRead, list: list)
 		end 'read'
 		return list
-	end 'eventQueuedForCompletion'
+	end 'completionQueued'
 
 	// sendBreak breaks the wait of the thread in the event queue.
 	function sendBreak(scheduler Count)
@@ -909,7 +1050,7 @@ end 'tookBreak'
 		end 'failed'
 	end 'postCompletion'
 
-	// entryRegister associates a handle with the port, its completions keyed by its entry, an operation that completes
+	// entryRegister associates a handle with the port, its completions keyed by its entry (entryKey), an operation that completes
 	// at once posting none; a handle that cannot be so is refused before it is associated, since a handle is associated
 	// for as long as it is open.
 	function entryRegister(scheduler Count, entry Count) returns bool
@@ -917,7 +1058,7 @@ end 'tookBreak'
 		if dword(__Raw.callImport2("SetFileCompletionNotificationModes", arg1: handle, arg2: skipOnSuccess)) == 0 'modes'
 			return false
 		end 'modes'
-		return __Raw.callImport4("CreateIoCompletionPort", arg1: handle, arg2: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg3: entry, arg4: anyConcurrency) != 0
+		return __Raw.callImport4("CreateIoCompletionPort", arg1: handle, arg2: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg3: entryKey(entry), arg4: anyConcurrency) != 0
 	end 'entryRegister'
 
 	// entryUnregister unties the wait packet of a process's or an open process's exit's entry (waitPacketUntie), before the entry is
@@ -1016,9 +1157,9 @@ end 'tookBreak'
 	function entryUserFree(scheduler Count, entry Count)
 	end 'entryUserFree'
 
-	// eventSignal signals a user event's entry with a completion packet whose key is the entry, from any thread.
+	// eventSignal signals a user event's entry with a completion packet whose key is the entry's, from any thread.
 	function eventSignal(entry Count)
-		postCompletion(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), key: entry)
+		postCompletion(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), key: entryKey(entry))
 	end 'eventSignal'
 
 	// eventChildNew gives the event entry of a child that the caller started suspended and put in the jobs that hold its tree (jobsMade,
@@ -1046,7 +1187,7 @@ end 'tookBreak'
 	function waitPacketTie(scheduler Count, entry Count, object Count) returns bool
 		let packet = waitPacketMade(scheduler)
 		if packet == 0 then return false
-		let outcome = waitPacketAssociated(scheduler, packet: packet, object: object, key: entry)
+		let outcome = waitPacketAssociated(scheduler, packet: packet, object: object, key: entryKey(entry))
 		if outcome == packetUntied 'untied'
 			closeHandle(packet)
 			return false
@@ -1057,7 +1198,7 @@ end 'tookBreak'
 	end 'waitPacketTie'
 
 	// waitPacketUntie cancels the wait packet of an entry (waitPacketCancelled) and closes it. A completion that a thread took out of
-	// the port already finds the entry free or another owner's, whose waiter asks the host.
+	// the port already is dropped, its key's sequence being old (deliveryEntered).
 	function waitPacketUntie(scheduler Count, entry Count)
 		let packet = __Raw.loadWord(entry, offset: entryPacketOffset)
 		_ = waitPacketCancelled(scheduler, packet: packet)

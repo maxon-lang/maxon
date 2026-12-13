@@ -172,10 +172,10 @@ function hubMake() returns Count
 		if entry == noEntry then panic("cannot register the pipe that interrupts wake the runtime by")
 		__Raw.storeWord(hub, offset: hubReaderOffset, value: reader)
 		__Raw.storeWord(hub, offset: interruptWakeOffset, value: __Raw.loadWord(ends, offset: wordBytes))
-		__Raw.storeWord(hub, offset: interruptEntryOffset, value: entry)
+		__Raw.storeWord(hub, offset: interruptEntryOffset, value: entryKey(entry))
 	#else
 		let entry = eventUserNew()
-		__Raw.storeWord(hub, offset: interruptEntryOffset, value: entry)
+		__Raw.storeWord(hub, offset: interruptEntryOffset, value: entryKey(entry))
 		#if os(Windows)
 			__Raw.storeWord(hub, offset: interruptWakeOffset, value: __Raw.loadWord(schedulerOf(__Raw.threadContext()), offset: schedEventQueueOffset))
 		#else
@@ -383,6 +383,11 @@ end 'actionsGivenBack'
 	end 'actionGivenBack'
 #endif
 
+// hubEntry is the hub's event entry, which the hub holds as its key (entryKey), the key of the packet the Windows handler posts.
+function hubEntry(hub Count) returns Count
+	return entryOfKey(__Raw.loadWord(hub, offset: interruptEntryOffset))
+end 'hubEntry'
+
 // hubOf is the hub of a watch, which is made.
 function hubOf() returns Count
 	return __Raw.loadAcquire(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), offset: schedInterruptsOffset)
@@ -398,7 +403,7 @@ end 'sigWatchLetGo'
 // wake of the hub's entry, takes the signals that came and gives them to the watches.
 function interruptHubMain(g Count) returns Count
 	let hub = greenArgument(g, index: 0)
-	let entry = __Raw.loadWord(hub, offset: interruptEntryOffset)
+	let entry = hubEntry(hub)
 	while __Raw.loadAcquire(hub, offset: hubGreenOffset) == g 'wakes'
 		_ = eventWait(entry, mode: eventRead, deadline: eventNoDeadline)
 		#if os(macOS)
@@ -551,7 +556,7 @@ function osInterruptCancel(watch Count)
 		ended = __Raw.loadWord(hub, offset: hubGreenOffset)
 		__Raw.storeRelease(hub, offset: hubGreenOffset, value: 0)
 		__Raw.storeWord(hub, offset: hubEndingOffset, value: set)
-		eventKick(__Raw.loadWord(hub, offset: interruptEntryOffset))
+		eventKick(hubEntry(hub))
 	end 'last'
 	let last = sigWatchLetGo(watch)
 	spinUnlock(hub, offset: hubLockOffset)

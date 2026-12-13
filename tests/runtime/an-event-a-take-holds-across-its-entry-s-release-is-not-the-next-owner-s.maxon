@@ -1,0 +1,53 @@
+// An event that a take has pulled from the system for an entry is never the entry's next owner's. Each round holds the take with
+// the read event of a pipe in hand, releases the entry and closes the pipe, registers a fresh pipe, which takes the same entry, and
+// then lets the take go; the fresh pipe was never written, so its read state must be empty. The first round holds the take before
+// it checks the event's sequence (testHoldTakenRead), which the release has moved past the event's key. The second holds it once it
+// is counted in to deliver (testHoldDeliveringRead), until the release waits for it (testReleaseDraining), so that the event goes to
+// the old owner before the entry is free. The take is the monitor's or that of the thread in the event queue, neither of which holds
+// a processor, since no green thread waits on an entry: main runs on at one processor as at four, and a release that did not wait
+// for the second round's take is let go by main once it has registered the fresh pipe, so that no round can hang.
+// unsupported-targets: x64-windows
+//> held before its sequence is checked: the release waited no, the new handle's read state empty
+//> held while it delivers: the release waited yes, the new handle's read state empty
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	heldRound(scheduler, hold: testHoldTakenRead, name: "held before its sequence is checked")
+	heldRound(scheduler, hold: testHoldDeliveringRead, name: "held while it delivers")
+	return 0
+end 'main'
+
+// heldRound holds the take of a pipe's read event at one point of a hold, and writes what the fresh owner of its entry was left.
+function heldRound(scheduler Count, hold Count, name String)
+	let ends = allocUncounted(2 * wordBytes)
+	if not eventPipe(ends) then panic("cannot make the first pipe")
+	let first = eventRegister(__Raw.loadWord(ends, offset: 0))
+	if first == noEntry then panic("cannot register the first pipe")
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: hold)
+	write(__Raw.loadWord(ends, offset: wordBytes), text: "x")
+	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testTakenReadHeld) == 0 'pulled'
+		greenYield()
+	end 'pulled'
+	eventRelease(first)
+	closeEnds(ends)
+	if not eventPipe(ends) then panic("cannot make the fresh pipe")
+	let fresh = eventRegister(__Raw.loadWord(ends, offset: 0))
+	if fresh != first then panic("the fresh pipe took another entry")
+	_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: __Raw.wrappingSub(0, right: hold))
+	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testTakenReadHeld) != 0 'delivering'
+		greenYield()
+	end 'delivering'
+	let waited = "yes" if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testReleaseDraining) != 0 else "no"
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: 0)
+	let state = "empty" if __Raw.loadAcquire(fresh, offset: eventRead) == eventNobody else "holds the old pipe's event"
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: "{name}: the release waited {waited}, the new handle's read state {state}\n")
+	eventRelease(fresh)
+	closeEnds(ends)
+	freeUncounted(ends)
+end 'heldRound'
+
+// closeEnds closes both ends of a pipe.
+function closeEnds(ends Count)
+	closeFd(__Raw.loadWord(ends, offset: 0))
+	closeFd(__Raw.loadWord(ends, offset: wordBytes))
+end 'closeEnds'

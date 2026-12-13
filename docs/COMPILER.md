@@ -4991,12 +4991,13 @@ so the code at `run` must have released and freed what the behaviour holds by th
 - **Timers and the event queue.** A sleeping green thread (`greenSleep`) is on one heap under the scheduler's lock; the thread
   that waits in the event queue waits until the earliest timer, and a new earlier one breaks its wait. The event queue is a
   completion port on Windows (`GetQueuedCompletionStatusEx`, broken by `PostQueuedCompletionStatus`), epoll with an
-  eventfd on Linux and a kqueue on macOS; a completion whose key is an event entry readies the green thread that
-  waits on it. An event entry (Go's pollDesc) is a user event's (`eventUserNew`, signalled from any thread) or a handle's
+  eventfd on Linux and a kqueue on macOS; a completion whose key is an event entry's readies the green thread that
+  waits on it. The key holds the entry's address and the low bits of its sequence (`entryKey`, Go's fdseq): a take drops an
+  event whose key an earlier owner of the entry made, and a release waits for the takes delivering to the entry (`entryGive`). An event entry (Go's pollDesc) is a user event's (`eventUserNew`, signalled from any thread) or a handle's
   (`eventRegister`): an fd or a HANDLE registered once, edge-triggered for reading and writing on Linux and macOS, and on
-  Windows with an OVERLAPPED of its own for each, an operation that completes at once posting nothing (so the entry is 128 bytes on
-  Windows, where it holds the two OVERLAPPEDs, and 64 on Linux and macOS, one cache line: the `entry` rows of `maxon-bin/backend/abi.tsv`; entries are made a
-  page of the page heap at a time, so each is aligned to its size and shares no line with a record of another kind), or a process's
+  Windows with an OVERLAPPED of its own for each, an operation that completes at once posting nothing (so the entry is 192 bytes on
+  Windows, where it holds the two OVERLAPPEDs, and 128 on Linux and macOS, two cache lines: the `entry` rows of `maxon-bin/backend/abi.tsv`; entries are made a
+  page of the page heap at a time, so each starts on a line and shares none with a record of another kind), or a process's
   (`eventProcessNew`), ready once a child the caller started has exited: its pidfd (`pidfd_open`, Linux 5.3) registered as a
   handle on Linux, a kqueue `EVFILT_PROC` with `NOTE_EXIT` on macOS, and on Windows a wait completion packet that ties the
   child's process handle to the completion port, keyed by the entry, as an open process's exit's does (the child's job object

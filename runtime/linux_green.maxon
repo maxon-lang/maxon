@@ -148,18 +148,10 @@
 			if key == eventBreakKey 'break'
 				if drainEventfd(context, fd: __Raw.loadWord(scheduler, offset: schedEventBreakOffset)) then tookBreak(scheduler, delay: delay)
 			end 'break' else 'entry'
-				let kind = __Raw.loadAcquire(key, offset: entryKindOffset)
-				if kind == entryKindUser 'user'
-					if drainEventfd(context, fd: __Raw.loadWord(key, offset: entryHandleOffset)) then list = eventQueuedInto(key, mode: eventRead, list: list)
-				end 'user' else if kind == entryKindHandle and not takeOrphan(scheduler, entry: key) 'handle'
-					let mask = __Raw.loadWord32(event, offset: 0)
-					if (mask and (linuxEpollIn or linuxEpollRdhup or linuxEpollHup or linuxEpollErr)) != 0 'readable'
-						list = eventQueuedInto(key, mode: eventRead, list: list)
-					end 'readable'
-					if (mask and (linuxEpollOut or linuxEpollHup or linuxEpollErr)) != 0 'writable'
-						list = eventQueuedInto(key, mode: eventWrite, list: list)
-					end 'writable'
-				end 'handle'
+				let mask = __Raw.loadWord32(event, offset: 0)
+				let readable = (mask and (linuxEpollIn or linuxEpollRdhup or linuxEpollHup or linuxEpollErr)) != 0
+				let writable = (mask and (linuxEpollOut or linuxEpollHup or linuxEpollErr)) != 0
+				list = entryEventTaken(context, key: key, readable: readable, writable: writable, list: list)
 			end 'entry'
 			event = __Raw.wrappingAdd(event, right: linuxEpollEventBytes)
 		end 'events'
@@ -172,6 +164,11 @@
 	function drainEventfd(context Count, fd Count) returns bool
 		return not failed(__Raw.syscall3(linuxSysRead, arg1: fd, arg2: __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockClockOffset), arg3: eventfdWordBytes))
 	end 'drainEventfd'
+
+	// userEventDrained is whether a take's event of a user event's entry is its own (drainEventfd).
+	function userEventDrained(context Count, entry Count) returns bool
+		return drainEventfd(context, fd: __Raw.loadWord(entry, offset: entryHandleOffset))
+	end 'userEventDrained'
 
 	// signalEventfd adds 1 to an eventfd's count, which makes it readable.
 	function signalEventfd(fd Count)
@@ -187,7 +184,7 @@
 	// entryRegister has the event queue report a handle's fd edge-triggered, as it becomes readable or writable or hangs up; the
 	// kernel refuses an fd that cannot be waited on, such as a regular file's.
 	function entryRegister(scheduler Count, entry Count) returns bool
-		return register(scheduler, fd: __Raw.loadWord(entry, offset: entryHandleOffset), key: entry, events: linuxEpollIn or linuxEpollOut or linuxEpollRdhup or linuxEpollEt)
+		return register(scheduler, fd: __Raw.loadWord(entry, offset: entryHandleOffset), key: entryKey(entry), events: linuxEpollIn or linuxEpollOut or linuxEpollRdhup or linuxEpollEt)
 	end 'entryRegister'
 
 	// entryUnregister takes a handle's fd off the event queue, which its close does too unless it was duplicated.
@@ -200,7 +197,7 @@
 	function entryUserNew(scheduler Count, entry Count)
 		let fd = newEventfd()
 		__Raw.storeWord(entry, offset: entryHandleOffset, value: fd)
-		registerEventfd(scheduler, fd: fd, key: entry)
+		registerEventfd(scheduler, fd: fd, key: entryKey(entry))
 	end 'entryUserNew'
 
 	function entryUserFree(scheduler Count, entry Count)

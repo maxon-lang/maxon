@@ -1215,8 +1215,8 @@
   meets that case, and a Proton issue reports the missing export), where a wait for a running process answers `4` and an ended one `0`.
   Any number of green threads may wait on one open process, or on several words that open one process, each with its
   own deadline: a wait has an event entry of its own. `processClose` ends the waits that are parked on its word, each of which
-  answers `2`, and returns once they have. A wake of the event queue says only that the process may have ended, since an entry that
-  was freed and taken again may hold an event of its last owner, so the wait asks the host before each park, as it does first of all:
+  answers `2`, and returns once they have. A wake of the event queue says only that the process may have ended, so the wait asks the host
+  before each park, as it does first of all:
   Windows by the process handle's signal (`WaitForSingleObject` of 0), Linux by a `ppoll` of 0 on the pidfd (`POLLIN` once the
   process has ended, a zombie included), macOS by the unique id of the open and the zombie state of `PROC_PIDTBSDINFO`; macOS also
   needs the pid's filter to bind to the process that was opened, which the question after the filter is added decides. On macOS
@@ -1253,10 +1253,10 @@
   host, the one mechanism of `processWait` (`hostWatch`, `hostEnded`, the one truth of `processMarkEnded`): nothing is added to the
   event queue or the scheduler. **A notify has a green thread of the runtime**, parked on that entry through the same
   `waitOnEntry` that a wait uses (`notifyMain`, the helper that `startHelper` makes for a run's reads), where a timer or a socket has
-  none, and that is why: a posted record armed in an entry's state word has no way to be asked again, and an event of an entry that was
-  freed and taken again (a cancel frees it, the next notify takes it) may be its last owner's, still on its way
-  from the host's queue to a take, which the event queue lets a wait find by asking the host and a record could not. The helper asks the
-  host before every park and after every wake, so a stale event never posts the end of a process that runs, on any host. The helper
+  none, and that is why: a posted record armed in an entry's state word has no way to be asked again, and a wake says only that the process
+  may have ended (macOS reports the exit before the process is a zombie that the host answers for), which the event queue lets a wait
+  settle by asking the host and a record could not. The helper asks the host before every park and after every wake, so a wake never
+  posts the end of a process that runs, on any host. The helper
   counts among the live green threads and its parked wait among the event waiters, which an armed timer's count does as well: a
   program that only waits for a notify is not quiet and meets no deadlock (abort 92 is for a main that nothing can ever let return, and
   a process that runs can end), and, as with a timer, the process still exits when `main` returns, an armed notify cutting nothing

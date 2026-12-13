@@ -164,12 +164,9 @@
 				tookBreak(scheduler, delay: delay)
 			end 'break' else if key == eventReapKey 'reap'
 				heldZombiesLook()
-			end 'reap' else if __Raw.loadAcquire(key, offset: entryKindOffset) != entryKindFree and not takeOrphan(scheduler, entry: key) and __Raw.loadAcquire(key, offset: entryKindOffset) != entryKindFree 'entry'
-				if __Raw.loadWord16(event, offset: macosKeventFilterOffset) == macosEvfiltWrite 'write'
-					list = eventQueuedInto(key, mode: eventWrite, list: list)
-				end 'write' else 'read'
-					list = eventQueuedInto(key, mode: eventRead, list: list)
-				end 'read'
+			end 'reap' else 'entry'
+				let writable = __Raw.loadWord16(event, offset: macosKeventFilterOffset) == macosEvfiltWrite
+				list = entryEventTaken(context, key: key, readable: not writable, writable: writable, list: list)
 			end 'entry'
 			event = __Raw.wrappingAdd(event, right: macosKeventBytes)
 		end 'events'
@@ -245,7 +242,7 @@
 
 	// processArm adds the exit filter of the process of an entry again, and gives whether the kqueue watches the process now:
 	// false when it refuses it with ESRCH, since the process has started to exit, which no filter added from then on reports.
-	// A filter still in place, after a wake that an event of the entry's last owner made, is only changed.
+	// A filter still in place is only changed.
 	function processArm(entry Count) returns bool
 		let result = changeProcess(schedulerOf(__Raw.threadContext()), entry: entry, flags: macosEvAddClear)
 		if not failed(result) then return true
@@ -256,7 +253,7 @@
 	// changeProcess makes a change of flags to the exit filter of the pid of an entry, in the running thread's block, and gives
 	// kevent's result, -errno where it failed.
 	function changeProcess(scheduler Count, entry Count, flags Count) returns Count
-		return changeExit(__Raw.loadWord(scheduler, offset: schedEventQueueOffset), pid: __Raw.loadWord(entry, offset: entryHandleOffset), flags: flags, key: entry)
+		return changeExit(__Raw.loadWord(scheduler, offset: schedEventQueueOffset), pid: __Raw.loadWord(entry, offset: entryHandleOffset), flags: flags, key: entryKey(entry))
 	end 'changeProcess'
 
 	// changeExit makes a change of flags to the exit filter of a pid in a kqueue, which reports it with a key, and gives kevent's
@@ -324,22 +321,27 @@
 	function changeHandle(scheduler Count, entry Count, flags Count, changes Count) returns bool
 		let queue = __Raw.loadWord(scheduler, offset: schedEventQueueOffset)
 		let fd = __Raw.loadWord(entry, offset: entryHandleOffset)
-		return not failed(submitChanges(queue, ident: fd, flags: flags, fflags: noFilterFlags, key: entry, filter: macosEvfiltRead, changes: changes, data: noFilterData))
+		return not failed(submitChanges(queue, ident: fd, flags: flags, fflags: noFilterFlags, key: entryKey(entry), filter: macosEvfiltRead, changes: changes, data: noFilterData))
 	end 'changeHandle'
 
 	// entryUserNew gives a user event's entry a user event of its own, its address the event's ident and its key,
 	// which entryUserFree deletes.
 	function entryUserNew(scheduler Count, entry Count)
 		__Raw.storeWord(entry, offset: entryHandleOffset, value: __Raw.loadWord(scheduler, offset: schedEventQueueOffset))
-		changeUserEvent(__Raw.loadWord(entry, offset: entryHandleOffset), ident: entry, flags: macosEvAddClear, fflags: noFilterFlags, key: entry)
+		changeUserEvent(__Raw.loadWord(entry, offset: entryHandleOffset), ident: entry, flags: macosEvAddClear, fflags: noFilterFlags, key: entryKey(entry))
 	end 'entryUserNew'
 
 	function entryUserFree(scheduler Count, entry Count)
-		changeUserEvent(__Raw.loadWord(entry, offset: entryHandleOffset), ident: entry, flags: macosEvDelete, fflags: noFilterFlags, key: entry)
+		changeUserEvent(__Raw.loadWord(entry, offset: entryHandleOffset), ident: entry, flags: macosEvDelete, fflags: noFilterFlags, key: entryKey(entry))
 	end 'entryUserFree'
+
+	// userEventDrained is true: a user event's filter was reset as the kqueue reported it (EV_CLEAR), so its event is the take's.
+	function userEventDrained(context Count, entry Count) returns bool
+		return true
+	end 'userEventDrained'
 
 	// eventSignal signals a user event's entry through its user event, from any thread.
 	function eventSignal(entry Count)
-		changeUserEvent(__Raw.loadWord(entry, offset: entryHandleOffset), ident: entry, flags: 0, fflags: macosNoteTrigger, key: entry)
+		changeUserEvent(__Raw.loadWord(entry, offset: entryHandleOffset), ident: entry, flags: 0, fflags: macosNoteTrigger, key: entryKey(entry))
 	end 'eventSignal'
 #endif

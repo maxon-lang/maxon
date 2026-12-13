@@ -1310,16 +1310,17 @@ const	macosKernInvalidName	15	plain	runtime	-	KERN_INVALID_NAME: the port space 
 
 # The layout of an event entry, in the order of its words. An entry is what a green thread waits on in the event queue (a system
 # handle registered with it, eventRegister, or a user event, eventUserNew), with a state word for each way it is waited on,
-# reading and writing, readied by an event or a completion whose key is the entry. Windows' operations are overlapped, so its
+# reading and writing, readied by an event or a completion whose key is the entry's (entryKey). Windows' operations are overlapped, so its
 # entry holds the OVERLAPPED of each mode (and, for a socket, the memory of its poll of AFD); on Linux and macOS the system
 # holds nothing of an operation and the entry is its words alone.
 #
 # The runtime makes entries a block of the page heap at a time (entryBlockMake), so an entry starts at a multiple of its size
 # and shares no cache line with a record of another kind. Its size is a whole number of lines of 64 bytes, the cache line of x64
-# and of the arm64 Linux machines, so the entries of two connections share a line only where a line is wider than that (Apple's
-# cores', 128 bytes). The words that are written while a connection is in use (the two state words, which the poller and the
+# and of the arm64 Linux machines, so the entries of two connections never share one; on macOS an entry is one line of Apple's
+# cores', 128 bytes. The words that are written while a connection is in use (the two state words, which the poller and the
 # green threads write, the kind the poller reads, the waiters' count and the closing flag) are the first seven, so they share
 # the first line, and on Windows the OVERLAPPEDs, which the system writes as an operation completes, are on the lines after it.
+# The sequence word, which every delivery of an event steps twice, is the last, on a line of its own.
 entry	entryReadStateOffset	0	0	where an event entry holds the state of a wait to read, or of a user event: the green thread that waits, eventQueued once an event came that no wait has taken, or what claimed the wake of the waiter (a deadline, a close, a cancel), exchanged atomically.
 entry	entryHandleOffset	1	1	where an event entry holds its handle: the fd or the HANDLE registered, or for a user event the eventfd that signals it, on Linux, and the kqueue whose user event of the entry signals it, on macOS.
 entry	entryWriteStateOffset	2	2	where an event entry holds the state of a wait to write, as entryReadStateOffset's.
@@ -1330,7 +1331,8 @@ entry	entryLinkOffset	6	6	where a free event entry holds the next of the schedul
 entry	entryReadOverlappedOffset	7	-	where an event entry holds the OVERLAPPED of a read of its handle, four words, whose completion readies the wait to read; only Windows' entry has it.
 entry	entryWriteOverlappedOffset	11	-	where an event entry holds the OVERLAPPED of a write of its handle, four words, whose completion readies the wait to write; only Windows' entry has it.
 entry	entryOrphanOffset	15	7	where a process's event entry holds the pid of the child whose exit it is watched for by no green thread (0 for none): the take of its event reaps the child and gives the entry back, and whoever exchanges the word to 0 first owns that. Other kinds of entry use the word for what they hold: on Windows a handle's entry says in it which of its modes has an operation in flight, and a socket's entry holds its base handle.
-entry	eventEntryBytes	16	8	the size of an event entry: two lines on Windows, one on Linux and macOS.
+entry	entrySequenceOffset	16	8	where an event entry holds its sequence, which entryGive advances, above the count of the takes that are delivering an event of it, stepped atomically: the key the system reports the entry's events with holds the low bits of the sequence it was made at, and a take counts itself in and drops an event whose key's sequence is not the entry's, as Go's netpoll does with fdseq.
+entry	eventEntryBytes	24	16	the size of an event entry: three lines on Windows, two on Linux and macOS.
 
 # The libSystem functions a macOS executable may call. A name missing here is found by the test of tools/gen/abi rather than by a
 # panic at link time.
