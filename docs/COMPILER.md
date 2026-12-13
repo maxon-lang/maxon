@@ -2061,7 +2061,11 @@ cannot fail; the repair of E3065 writes `_ = ` before the statement.
 ### Reading a module
 
 A module's files are read into one buffer, a string allocated once at the sum of their sizes (`syntax.parseModuleFiles`):
-an offset in it is where a byte is in the module's text, and `ast.FileSpan` says where each file starts and ends. A token is its kind,
+an offset in it is where a byte is in the module's text, and `ast.FileSpan` says where each file starts and ends. The files
+are in the order of their paths, or under `MAXON_SOURCE_ORDER=reversed` in the reverse (`ast.SourceOrder`, `Project.sourceOrder`),
+where the parse also reverses each file's run of top-level declarations, each with the members filed after it in their order:
+the module's text, its spans and its declarations are in that order for every stage after the parse, and the debug info of a
+module taken from the build cache joins its files in it again. A token is its kind,
 its start offset and its length (`syntax.Token`) and carries no text, value or position; the parser reads them from the
 buffer when it needs them, so lexing copies no text and needs no intern table. Offsets are 32-bit, so a module's source is
 at most 4 GB (a larger one is an internal error asking to split the module); a token is at most 16 MB.
@@ -2229,11 +2233,17 @@ named (`maxon-bin/driver/buildrecord.maxon`). The record holds the digest of the
 module's key and the options that change the link or what is written beside the output), the compiler's identity, each file the
 build read (the runtime's, the program's and the library modules' it parsed) with the digest of the bytes it read, each directory
 its discovery listed with the digest of the entries it admitted, and the digest of each file it wrote (the executable, and its
-sidecar, map and IR where it writes them). Every field of the driver's `Options` has an `option` row in
-`maxon-bin/driver/cache.tsv` that says whether it is a key input, a link input or changes nothing of the output, and
-`tools/gen/cache` fails on a field with none. A build whose record still holds, every file and listing by content and never by
-time, prints `Up to date -> <path>` and compiles nothing; any other prints `Compiled -> <path>` once it has written the output and
-the new record, and `--rebuild` compiles whatever the record says. The output's lock (the library's `FileLock`) is held from that
+sidecar and map where it writes them). Every field of the driver's `Options` has an `option` row in
+`maxon-bin/driver/cache.tsv` that says whether it is a key input, a link input, changes nothing of the output, or changes nothing
+of the output while it asks for what only the compile produces, a report, a file or a check (`observe`: `--emit-ir`, `--emit-ir-function=`,
+`--explain-inline`, `--timings`, `--metrics=`, `--trace=`, `--verify-cache`, `--verify-reads`, `--reverse-modules`), and `tools/gen/cache` fails on
+a field with none. From the `observe` rows it generates `observesCompile`, which tests a `bool` field set, a `String` field or an
+`Array with` alias not empty, and fails on a field of any other type. A build whose record still holds, every file and listing by
+content and never by time, prints `Up to date -> <path>` and compiles nothing; any other prints `Compiled -> <path>` once it has
+written the output and the new record. `--rebuild`, and then an option `observesCompile` finds set, compiles whatever the record
+says, and keeps a record where the cache allows one, since what a compile reports beside its output leaves its record as true. The
+record compares the compiler's identity before the key, which holds it, so a record of another compiler reads as
+`compilerChanged`; why a build compiles is the line `--log=build:info` writes (CLI_REFERENCE.md). The output's lock (the library's `FileLock`) is held from that
 decision until the record is written: a build that finds it held says `waiting for another build of <path>` once on standard error
 and waits. Only `build`'s own output has a record and a lock, never a project file's runner, `run`, `test` or `check`; with the cache
 off, or with an option that observes what a cached module does not make again (`usesBuildCache`), `build` always compiles and keeps
@@ -2299,7 +2309,9 @@ the same words.
   Editing any other body changes the module's key, and its summary only where the edit changes its facts.
 - **The key** of a module (`keyOf`) is the digest of the compile's base (`CompileKeyInputs`: the compiler's identity, the
   target, the options that change what a module compiles to, whether the compile keeps spans, which a build that writes debug
-  info does and whose IR and units then carry them, and for a program the runtime's source), the module's own inputs
+  info does and whose IR and units then carry them, the order the parse reads each module's files and declarations in
+  (`MAXON_SOURCE_ORDER`), which the source's digest, taken in the order of the paths, leaves out, and for a program the
+  runtime's source), the module's own inputs
   (`UnitKeyInputs`: its path, its tier, which its parse and check read, and what the order decided for it, `OrderInputs`), its
   source and the summaries and shown texts the summary holds of other modules. Both are records whose digests `tools/gen/cache`
   generates (`digest` rows), so a field added to one is in every key, and `unitKeyHasher` is the one place a key of a module's

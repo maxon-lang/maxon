@@ -20,6 +20,64 @@ public let BuildRecordSuffix = ".mxbr"
 
 public let BuildLockSuffix = ".lock"
 
+public let TimingsFlag = "--timings"
+
+public let TimingsHeading = "compile timings"
+
+public let MetricsFlagPrefix = "--metrics="
+
+public let EmitIrFlag = "--emit-ir"
+
+public let EmitIrFunctionFlagPrefix = "--emit-ir-function="
+
+public let IrExtension = ".ir"
+
+public let IrHeaderStart = "function "
+
+public let LogFlagPrefix = "--log="
+
+public let BuildInfoLogFlag = "--log=build:info"
+
+public let SourceOrderVariable = "MAXON_SOURCE_ORDER"
+
+public let ReversedSourceOrder = "reversed"
+
+let ReasonLinePrefix = "level=INFO msg=compiling build.output="
+
+let ReasonAttribute = " build.reason="
+
+// recordedDigestsStart and recordedDigestsEnd place the key and the compiler's digest that a build record holds after its magic and
+// format (driver/buildrecord.maxon, keepBuildRecord): a count and the 18 bytes of "maxon build record", the format's count, then two
+// digests of 16 bytes each.
+let recordedDigestsStart = 34 as Count
+
+let recordedDigestsEnd = 66 as Count
+
+let FlippedBits = 0xFF as Byte
+
+// reasonLine is the line that a build under BuildInfoLogFlag writes on standard error as it starts to compile output: the reason,
+// and after it the attribute detail that names what the reason is about, where it names something.
+public function reasonLine(output FilePath, reason String, detail String = "") returns String
+	return "{ReasonLinePrefix}{output}{ReasonAttribute}{reason}{detail}{harness.LineFeed}"
+end 'reasonLine'
+
+// pathDetail is the attribute of a reason line that names the file or directory the reason is about.
+public function pathDetail(path FilePath) returns String
+	return " build.path={path}"
+end 'pathDetail'
+
+// ageRecord makes the one build record under cacheRoot one that another compiler wrote: its key, which holds the compiler, and its
+// compiler's digest both differ from those this compiler makes.
+public function ageRecord(cacheRoot FilePath) throws TestFailure
+	let record = try soleBuildFileUnder(cacheRoot, suffix: BuildRecordSuffix)
+	var bytes = harness.fileBytes(record)
+	for at in recordedDigestsStart upto recordedDigestsEnd 'digests'
+		let flipped = (try bytes.get(at) otherwise panic("the gate could not run — the record {record} is shorter than its digests.")) xor FlippedBits
+		try bytes.set(at, value: flipped) otherwise panic("the gate could not run — the record {record} is shorter than its digests.")
+	end 'digests'
+	try File.writeBinary(record, content: bytes) otherwise panic("the gate could not run — could not write {record}.")
+end 'ageRecord'
+
 let CacheOffValue = "off"
 
 let BuildRecordsDirName = "builds"
@@ -113,6 +171,11 @@ public type BuildCase
 		return Environment.inheritUpdating([harness.CacheRootVariable: "{self.cacheRoot}"])
 	end 'environment'
 
+	// environmentInOrder is environment with SourceOrderVariable set to order.
+	public function environmentInOrder(order String) returns Environment
+		return Environment.inheritUpdating([harness.CacheRootVariable: "{self.cacheRoot}", SourceOrderVariable: order.clone()])
+	end 'environmentInOrder'
+
 	public function buildIn(environment Environment, extraArguments StringArray = StringArray.create(0)) returns MxCollectedOutput
 		return harness.spawnBuild(self.programDir, staged: self.caseDir, output: self.output, label: "build of {self.programDir}", extraArguments: extraArguments, environment: environment)
 	end 'buildIn'
@@ -132,6 +195,22 @@ public type BuildCase
 		try Expect.equal(built.exitCode(), expected: 0, message: "{what} exited {built.exitCode()}. {said}")
 		try Expect.equal(harness.withoutCarriageReturns(built.stdout), expected: harness.withoutCarriageReturns(self.reportLine(prefix)), message: "{what} did not write exactly the one line `{prefix}{self.output}` on standard output. {said}")
 	end 'expectReport'
+
+	// expectReason holds built to a build that compiled, said so, and wrote on standard error the one reason line of reason and
+	// detail, among anything else it wrote there.
+	public function expectReason(built MxCollectedOutput, reason String, what String, detail String = "") throws TestFailure
+		try self.expectReport(built, prefix: CompiledReportPrefix, what: what)
+		let said = harness.withoutCarriageReturns(built.stderr)
+		let line = reasonLine(self.output, reason: reason, detail: detail)
+		try Expect.isTrue(said.contains(line), message: "{what} did not log `{line}` on standard error. It wrote there: {built.stderr}")
+		try Expect.equal(said.split(ReasonLinePrefix).count(), expected: 2, message: "{what} logged other than one reason for its compile on standard error: {built.stderr}")
+	end 'expectReason'
+
+	// expectUnlogged holds built to a success that printed the line of prefix and logged no reason for a compile.
+	public function expectUnlogged(built MxCollectedOutput, prefix String, what String) throws TestFailure
+		try self.expectReport(built, prefix: prefix, what: what)
+		try Expect.isFalse(built.stderr.contains(ReasonLinePrefix), message: "{what} logged a reason for a compile on standard error: {built.stderr}")
+	end 'expectUnlogged'
 
 	public function discard()
 		harness.discardStagedDir(self.caseDir)

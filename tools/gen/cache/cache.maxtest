@@ -106,13 +106,17 @@ function digestRun(src String, rows String) returns String throws CacheError
 	let w = try digestWorld(src) otherwise (problem) 'unread'
 		throw CacheError.problem(problem)
 	end 'unread'
+	return try generatedLayer(w, rows: rows, module: "ast")
+end 'digestRun'
+
+function generatedLayer(consumes w World, rows String, module String) returns String throws CacheError
 	let table = try readTable(rows) otherwise (problem) 'table'
 		throw CacheError.problem(problem)
 	end 'table'
 	var g = Gen.make(w, table: table)
 	let files = try g.run()
-	return tsv.held(try files.get(layerOf("ast")) otherwise panic("no layer of ast"), what: "file of ast")
-end 'digestRun'
+	return tsv.held(try files.get(layerOf(module)) otherwise panic("no layer of {module}"), what: "file of {module}")
+end 'generatedLayer'
 
 function expectDigestRefusal(src String, rows String, says String)
 	let got = try digestRun(src, rows: rows) otherwise (error) 'refused'
@@ -179,18 +183,20 @@ test 'a row of no kind of the table is refused at its line'
 	panic("a row of no kind is read")
 end 'a row of no kind of the table is refused at its line'
 
+// optionsRun is the file of driver that the option rows of table generate over options whose fields are those of fields, beside
+// a record a link row feeds and an alias of an array, or the generator's refusal.
+function optionsRun(fields String, table String) returns String throws CacheError
+	var w = World.new()
+	try readFile(w, module: "driver", file: "maxon-bin/driver/test.maxon", lines: "typealias Names = Array with String\n\ntype Options\n{fields}end 'Options'\n\ntype BuildKeyInputs\n\tvar emitsIr as bool\nend 'BuildKeyInputs'\n".lines()) otherwise panic("the options are refused")
+	return try generatedLayer(w, rows: table, module: "driver")
+end 'optionsRun'
+
 // optionsRefusal is what the generator says of the option rows of table over options whose fields are those of fields.
 function optionsRefusal(fields String, table String) returns String
-	var w = World.new()
-	try readFile(w, module: "driver", file: "maxon-bin/driver/test.maxon", lines: "type Options\n{fields}end 'Options'\n\ntype BuildKeyInputs\n\tvar emitsIr as bool\nend 'BuildKeyInputs'\n".lines()) otherwise panic("the options are refused")
-	let read = try readTable(table) otherwise (problem) 'table'
-		return problem.text()
-	end 'table'
-	var g = Gen.make(w, table: read)
-	_ = try g.run() otherwise (error) 'refused'
+	let got = try optionsRun(fields, table: table) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
-	panic("the option rows were accepted, where a test expects a refusal")
+	panic("the option rows were accepted, where a test expects a refusal: {got}")
 end 'optionsRefusal'
 
 test 'every field of the options is classified once, and a row feeds a field of its class record'
@@ -203,4 +209,25 @@ test 'every field of the options is classified once, and a row feeds a field of 
 	if not missing.contains("feeds driver.BuildKeyInputs.emitsMap, which is no field") then panic("a row feeding no field is refused with {output.quoted(missing)}")
 	let targetless = optionsRefusal(fields, table: "option\temitIr\tlink\t-\noption\ttrace\tnone\t-\n")
 	if not targetless.contains("a key or link row names the field it feeds") then panic("a link row with no target is refused with {output.quoted(targetless)}")
+	if not unclassified.contains("observe, with -") then panic("the refusal of an unclassified option does not name the observe class: {output.quoted(unclassified)}")
+	let observeTarget = optionsRefusal(fields, table: "option\temitIr\tobserve\temitsIr\noption\ttrace\tnone\t-\n")
+	if not observeTarget.contains("a none or observe row names none (-)") then panic("an observe row with a target is refused with {output.quoted(observeTarget)}")
 end 'every field of the options is classified once, and a row feeds a field of its class record'
+
+test 'an observe row admits a bool, a String or an Array with alias, which observesCompile tests, and refuses a field of any other type by name'
+	let fields = "\tvar emitIr as bool\n\tvar trace as String\n\tvar names as Names\n\tvar depth as Count\n\tvar root as Option with String\n"
+	let rows = "option\temitIr\tobserve\t-\noption\ttrace\tobserve\t-\noption\tnames\tobserve\t-\noption\tdepth\tnone\t-\noption\troot\tnone\t-\n"
+	let got = try optionsRun(fields, table: rows) otherwise (error) 'refused'
+		panic("observe rows of a bool, a String and an alias of an array are refused: {error.text()}")
+	end 'refused'
+	Expect.contains(got, needle: "function observesCompile(options Options) returns bool\n\treturn options.emitIr or options.trace != \"\" or not options.names.isEmpty()\nend 'observesCompile'")
+	let none = try optionsRun(fields, table: "option\temitIr\tnone\t-\noption\ttrace\tnone\t-\noption\tnames\tnone\t-\noption\tdepth\tnone\t-\noption\troot\tnone\t-\n") otherwise (error) 'unobserved'
+		panic("options with no observe row are refused: {error.text()}")
+	end 'unobserved'
+	Expect.contains(none, needle: "function observesCompile(options Options) returns bool\n\treturn false\nend 'observesCompile'")
+	let kinds = "an observe row names a field of bool (set), String (not empty) or an `Array with` alias (not empty)"
+	let counted = optionsRefusal(fields, table: "option\temitIr\tnone\t-\noption\ttrace\tnone\t-\noption\tnames\tnone\t-\noption\tdepth\tobserve\t-\noption\troot\tnone\t-\n")
+	Expect.contains(counted, needle: "maxon-bin/driver/cache.tsv:4: the option depth is of class observe, and its type Count is none that observesCompile tests: {kinds}")
+	let optional = optionsRefusal(fields, table: "option\temitIr\tnone\t-\noption\ttrace\tnone\t-\noption\tnames\tnone\t-\noption\tdepth\tnone\t-\noption\troot\tobserve\t-\n")
+	Expect.contains(optional, needle: "maxon-bin/driver/cache.tsv:5: the option root is of class observe, and its type Option with String is none that observesCompile tests: {kinds}")
+end 'an observe row admits a bool, a String or an Array with alias, which observesCompile tests, and refuses a field of any other type by name'

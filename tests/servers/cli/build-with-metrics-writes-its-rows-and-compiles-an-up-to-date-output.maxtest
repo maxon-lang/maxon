@@ -1,0 +1,131 @@
+let MetricsCaseDirName = "cli-build-with-metrics-writes-its-rows"
+
+let MetricsFileName = "metrics.tsv"
+
+let StaleMetricsText = "stale\tleft by an earlier run\n"
+
+let MetricsColumnSeparator = "\t"
+
+let CompileRowKind = "compile"
+
+let StageRowKind = "stage"
+
+let PhaseRowKind = "phase"
+
+let ModuleRowKind = "module"
+
+let CountRowKind = "count"
+
+let ExecutableGoal = "executable"
+
+let CompileRowColumns = 8 as Count
+
+let ReportRowColumns = 3 as Count
+
+// CountRowNames are the three counts a block ends with, in the order its rows come.
+let CountRowNames = ["modulesLowered", "inlinedCalls", "spilledLoops"]
+
+function isDigits(text String) returns bool
+	if text.isEmpty() then return false
+	for c in text.codepoints() 'digits'
+		if not Ascii.isDigit(Character.fromCodepoint(c)) then return false
+	end 'digits'
+	return true
+end 'isDigits'
+
+function columnsOf(kind String, what String) returns Count
+	if kind == CompileRowKind then return CompileRowColumns
+	if kind == StageRowKind or kind == PhaseRowKind or kind == ModuleRowKind or kind == CountRowKind then return ReportRowColumns
+	panic("{what} wrote a metrics row of kind `{kind}`, which the format has none of")
+end 'columnsOf'
+
+function columnAt(columns StringArray, at Count) returns String
+	return (try columns.get(at) otherwise panic("a split row has its columns")).clone()
+end 'columnAt'
+
+// MetricsBlock is what the rows of one compile of a metrics file held, which expectBlock holds to the format.
+type MetricsBlock
+	var goal as String
+	var stages as Count
+	var modules as Count
+	var counts as StringArray
+
+	static function starting(goal String) returns MetricsBlock
+		return MetricsBlock{goal: goal.clone(), stages: 0, modules: 0, counts: StringArray.create(0)}
+	end 'starting'
+end 'MetricsBlock'
+
+// expectBlock holds a block to stage rows and the three count rows in order, and, of the program's own compile, to module rows.
+function expectBlock(block MetricsBlock, what String) throws TestFailure
+	try Expect.isTrue(block.stages > 0, message: "{what} wrote a `{block.goal}` block with no stage rows")
+	try Expect.equal(block.counts.count(), expected: CountRowNames.count(), message: "{what} wrote a `{block.goal}` block with {block.counts.count()} count rows")
+	for (at, name) in CountRowNames.enumerated() 'names'
+		try Expect.equal(columnAt(block.counts, at: at as Count), expected: name, message: "{what} wrote the count rows of a `{block.goal}` block out of order")
+	end 'names'
+	if block.goal == ExecutableGoal then try Expect.isTrue(block.modules > 0, message: "{what} wrote an `{ExecutableGoal}` block with no module rows")
+end 'expectBlock'
+
+// expectRows holds the metrics file at path to the format: tab-separated, no header, each block starting with its compile row, every
+// number a whole one, and exactly one block of the program's own compile.
+function expectRows(path FilePath, what String) throws TestFailure
+	let text = harness.withoutCarriageReturns(harness.fileText(path))
+	try Expect.isTrue(text.endsWith("\n"), message: "{what} wrote metrics that do not end with a line feed: {text}")
+	var block = MetricsBlock.starting("")
+	var started = false
+	var executables = 0 as Count
+	for line in text.split("\n") 'lines'
+		if line.isEmpty() then continue 'lines'
+		let columns = line.split(MetricsColumnSeparator)
+		let kind = columnAt(columns, at: 0)
+		try Expect.equal(columns.count(), expected: columnsOf(kind, what: what), message: "{what} wrote a `{kind}` row of {columns.count()} columns: {line}")
+		if kind == CompileRowKind 'compile'
+			if started then try expectBlock(block, what: what)
+			for at in 2 upto columns.count() 'numbers'
+				try Expect.isTrue(isDigits(columnAt(columns, at: at)), message: "{what} wrote a compile row whose column {at} is not a whole number: {line}")
+			end 'numbers'
+			block = MetricsBlock.starting(columnAt(columns, at: 1))
+			started = true
+			if block.goal == ExecutableGoal then executables = try executables + 1 otherwise panic("a file holds more blocks than memory")
+			continue 'lines'
+		end 'compile'
+		try Expect.isTrue(started, message: "{what} wrote a `{kind}` row before the compile row it belongs to: {line}")
+		try Expect.isTrue(isDigits(columnAt(columns, at: 2)), message: "{what} wrote a `{kind}` row whose number is not a whole one: {line}")
+		if kind == StageRowKind then block.stages = try block.stages + 1 otherwise panic("a block holds more rows than memory")
+		if kind == ModuleRowKind then block.modules = try block.modules + 1 otherwise panic("a block holds more rows than memory")
+		if kind == CountRowKind then block.counts.push(columnAt(columns, at: 1))
+	end 'lines'
+	try Expect.isTrue(started, message: "{what} wrote no rows: {text}")
+	try expectBlock(block, what: what)
+	try Expect.equal(executables, expected: 1, message: "{what} wrote {executables} blocks of the goal `{ExecutableGoal}`, where a build compiles its program once")
+end 'expectRows'
+
+test 'a build with --metrics= writes the rows of each compile to the file, compiles an output that is up to date and writes them again, and the build after it without the flag says Up to date'
+	let program = BuildCase.stagedIn(MetricsCaseDirName)
+	let metrics = program.caseDir.join(MetricsFileName)
+	let flag = "{MetricsFlagPrefix}{metrics}"
+	let first = program.build(extraArguments: [flag.clone()])
+	try program.expectReport(first, prefix: CompiledReportPrefix, what: "the first build of {program.programDir} with {flag}")
+	try expectRows(metrics, what: "the first build of {program.programDir} with {flag}")
+	harness.writeStagedFile(metrics, content: StaleMetricsText)
+	let second = program.build(extraArguments: [flag.clone()])
+	try program.expectReport(second, prefix: CompiledReportPrefix, what: "the second build of {program.programDir} with {flag}, over a tree nothing changed in")
+	try expectRows(metrics, what: "the second build of {program.programDir} with {flag}, over a tree nothing changed in")
+	let third = program.build()
+	try program.expectReport(third, prefix: UpToDateReportPrefix, what: "the build of {program.programDir} without {flag} after the ones with it")
+	program.discard()
+end 'a build with --metrics= writes the rows of each compile to the file, compiles an output that is up to date and writes them again, and the build after it without the flag says Up to date'
+
+test 'a build with a --metrics= path the system cannot write is refused before any compile, and writes no output and no record'
+	let program = BuildCase.stagedIn("{MetricsCaseDirName}-unwritable")
+	let unwritable = program.caseDir.join("absent").join(MetricsFileName)
+	let flag = "{MetricsFlagPrefix}{unwritable}"
+	let refused = program.build(extraArguments: [flag.clone()])
+	try Expect.equal(refused.exitCode(), expected: 1, message: "the build of {program.programDir} with {flag} exited {refused.exitCode()}. It wrote to stdout: {refused.stdout} and to stderr: {refused.stderr}")
+	try Expect.isTrue(harness.withoutCarriageReturns(refused.stderr).startsWith("error: cannot write {unwritable}: "), message: "the build of {program.programDir} with {flag} did not refuse the path. It wrote to stderr: {refused.stderr}")
+	try Expect.equal(refused.stdout, expected: "", message: "the build of {program.programDir} with {flag} wrote to stdout: {refused.stdout}")
+	try Expect.isFalse(File.exists(program.output), message: "a refused build of {program.programDir} wrote {program.output}.")
+	try Expect.isFalse(File.exists(unwritable), message: "a refused build of {program.programDir} wrote {unwritable}.")
+	let records = harness.filesUnderEndingWith(buildRecordsDirUnder(program.cacheRoot), suffix: BuildRecordSuffix)
+	try Expect.equal(records.count(), expected: 0, message: "a refused build of {program.programDir} kept a build record: {harness.spacedPaths(records)}")
+	program.discard()
+end 'a build with a --metrics= path the system cannot write is refused before any compile, and writes no output and no record'

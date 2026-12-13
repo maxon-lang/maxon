@@ -66,9 +66,11 @@ export type Timings
 	export var ranges as table.PhaseClock
 	// copies are the instance copies that the program's link dropped, which the report's first line gives.
 	var copies as backend.InstanceCopies
+	// started is the clock and the process's heap activity when the timing started, which a metrics row takes its deltas from.
+	var started as MetricsMark
 
 	export static function off() returns Timings
-		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, copies: backend.InstanceCopies.make(false)}
+		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.none()}
 	end 'off'
 
 	// start is a table for the stages named, in order, and for modules modules.
@@ -81,7 +83,7 @@ export type Timings
 		for _ in 0 upto modules 'modules'
 			moduleNanos.push(0)
 		end 'modules'
-		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, copies: backend.InstanceCopies.make(false)}
+		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.now()}
 	end 'start'
 
 	// addProject charges a task of a stage of the project as a whole.
@@ -159,28 +161,106 @@ export type Timings
 		end 'ranks'
 		return text
 	end 'report'
+
+	// metrics is the block of rows that --metrics= appends for a compile whose stages ended at ended, as its compile row and the
+	// rows that belong to it. Every number is a whole one, the times in nanoseconds; the task time is the sum of the tasks' wall
+	// times across workers, which exceeds the wall time of a compile that runs them at once.
+	function metrics(goal String, names TimingNames, compiled ast.CompiledSet, ended MetricsMark) returns String
+		let wall = try ended.nanos - started.nanos otherwise panic("driver: the clock went backwards")
+		let made = try ended.allocations - started.allocations otherwise panic("driver: the heap's allocations went backwards")
+		let freed = try ended.frees - started.frees otherwise panic("driver: the heap's frees went backwards")
+		let bytes = try ended.bytes - started.bytes otherwise panic("driver: the heap's bytes went backwards")
+		var rows = ast.StringList.create(0)
+		rows.push(metricsRow(metricsCompileRow, columns: [goal.clone(), "{wall}", "{total()}", "{made}", "{freed}", "{bytes}", "{ended.live}"]))
+		for i in 0 upto stageNanos.count() 'stages'
+			rows.push(metricsRow(metricsStageRow, columns: [(try stageNames.get(i) otherwise panic("stageNames: index out of range")).clone(), "{stageNanos.get(i)}"]))
+		end 'stages'
+		let lowerNames = opt.OptPhase.allCaseNames
+		for i in 0 upto lower.nanos.count() 'lowerPhases'
+			rows.push(metricsRow(metricsPhaseRow, columns: ["{metricsLowerPhase}{try lowerNames.get(i) otherwise panic("lowerNames: index out of range")}", "{lower.nanos.get(i)}"]))
+		end 'lowerPhases'
+		let emitNames = backend.EmitPhase.allCaseNames
+		for i in 0 upto emit.phases.nanos.count() 'emitPhases'
+			rows.push(metricsRow(metricsPhaseRow, columns: ["{metricsEmitPhase}{try emitNames.get(i) otherwise panic("emitNames: index out of range")}", "{try emit.phases.nanos.get(i) otherwise panic("nanos: index out of range")}"]))
+		end 'emitPhases'
+		rows.push(metricsRow(metricsPhaseRow, columns: [metricsRangesPhase, "{ranges.total()}"]))
+		for m in 0 upto moduleNanos.count() 'modules'
+			if compiled.compiles(m) then rows.push(metricsRow(metricsModuleRow, columns: [(try names.get(m) otherwise panic("names: index out of range")).clone(), "{moduleNanos.get(m)}"]))
+		end 'modules'
+		rows.push(metricsRow(metricsCountRow, columns: ["modulesLowered", "{modulesLowered}"]))
+		rows.push(metricsRow(metricsCountRow, columns: ["inlinedCalls", "{inlinedCalls}"]))
+		rows.push(metricsRow(metricsCountRow, columns: ["spilledLoops", "{emit.spilledLoops}"]))
+		rows.push("")
+		return rows.joined(separator: "\n")
+	end 'metrics'
 end 'Timings'
 
-// TimingReport is a compile's timings with what the process had allocated when its stages ended (heap), which is read before the
-// text of any report is made: that text's length depends on the measured times, and a heap line that counted it would not be a
-// function of the program.
+// MetricsMark is the clock and the process's heap activity at one moment, the start or the end of a compile's stages.
+type MetricsMark
+	var nanos as Count
+	var allocations as Count
+	var frees as Count
+	var bytes as Count
+	// live is the allocations the process held at the moment, which a metrics row gives as it is, not as a delta.
+	var live as Count
+
+	static function none() returns MetricsMark
+		return MetricsMark{nanos: 0, allocations: 0, frees: 0, bytes: 0, live: 0}
+	end 'none'
+
+	static function now() returns MetricsMark
+		return MetricsMark{nanos: Clock.nowNanos() as Count, allocations: HeapStats.processAllocations() as Count, frees: HeapStats.processFrees() as Count, bytes: HeapStats.processBytes() as Count, live: HeapStats.allocationsLive() as Count}
+	end 'now'
+end 'MetricsMark'
+
+// TimingReport is a compile's timings with what the process had allocated when its stages ended (heap, ended), which is read
+// before the text of any report is made: that text's length depends on the measured times, and a heap figure that counted it
+// would not be a function of the program. shows is whether --timings prints it, and metrics the file of --metrics= that takes its
+// rows, or "".
 type TimingReport
 	var timings as Timings
-	var title as String
+	var goal as Goal
 	var names as TimingNames
 	var compiled as ast.CompiledSet
 	var heap as HeapUse
+	var ended as MetricsMark
+	var shows as bool
+	var metrics as String
 
-	static function make(consumes timings Timings, consumes title String, consumes names TimingNames, consumes compiled ast.CompiledSet, consumes heap HeapUse) returns TimingReport
-		return TimingReport{timings: timings, title: title, names: names, compiled: compiled, heap: heap}
+	static function make(consumes timings Timings, goal Goal, consumes names TimingNames, consumes compiled ast.CompiledSet, consumes heap HeapUse, consumes ended MetricsMark, shows bool, consumes metrics String) returns TimingReport
+		return TimingReport{timings: timings, goal: goal, names: names, compiled: compiled, heap: heap, ended: ended, shows: shows, metrics: metrics}
 	end 'make'
 
-	function text() returns String
-		return timings.report(title, names: names, compiled: compiled, heap: heap)
-	end 'text'
+	// deliver prints the report on standard error for --timings and adds its rows to the file of --metrics=.
+	function deliver()
+		if shows then printError(timings.report("compile timings, goal {goal}", names: names, compiled: compiled, heap: heap))
+		if metrics != "" then ast.appendOutputText(metrics, content: timings.metrics("{goal}", names: names, compiled: compiled, ended: ended))
+	end 'deliver'
 end 'TimingReport'
 
 typealias TimingReports = Array with TimingReport
+
+let metricsCompileRow = "compile"
+
+let metricsStageRow = "stage"
+
+let metricsPhaseRow = "phase"
+
+let metricsModuleRow = "module"
+
+let metricsCountRow = "count"
+
+let metricsLowerPhase = "lower/"
+
+let metricsEmitPhase = "emit/"
+
+let metricsRangesPhase = "verify/ranges"
+
+let metricsColumnSeparator = "\t"
+
+function metricsRow(kind String, columns TimingNames) returns String
+	return "{kind}{metricsColumnSeparator}{columns.joined(separator: metricsColumnSeparator)}"
+end 'metricsRow'
 
 // phasesReport is the table of the phases of a stage, which names names by place, by their share of it, or nothing for a
 // compile that ran none.

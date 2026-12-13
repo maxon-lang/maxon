@@ -1,0 +1,103 @@
+// The compiler's log: the lines a run writes on standard error through the library's loggers (stdlib/system/log), each category
+// at the level that --log= gives it, warn by default.
+
+// LogCategory is a part of the compiler that writes log lines, the group its lines' attributes are named under. A category is
+// one only while something writes to it, so that --log= never accepts one that prints nothing.
+enum LogCategory
+	build
+end 'LogCategory'
+
+// CompilerLogLevel is a level --log= names, the library's five.
+enum CompilerLogLevel
+	trace
+	debug
+	info
+	warn
+	error
+
+	function level() returns LogLevel
+		return match self 'levels'
+			trace gives LogLevel.trace
+			debug gives LogLevel.debug
+			info gives LogLevel.info
+			warn gives LogLevel.warn
+			error gives LogLevel.error
+		end 'levels'
+	end 'level'
+end 'CompilerLogLevel'
+
+// LogSetting is what one --log= says: a level for every category, or for one.
+union LogSetting
+	every(level CompilerLogLevel)
+	one(category LogCategory, level CompilerLogLevel)
+
+	function covers(category LogCategory) returns bool
+		return match self 'setting'
+			every gives true
+			one(named, _) gives named == category
+		end 'setting'
+	end 'covers'
+
+	function level() returns CompilerLogLevel
+		return match self 'setting'
+			every(level) gives level
+			one(_, level) gives level
+		end 'setting'
+	end 'level'
+end 'LogSetting'
+
+let categorySeparator = ":"
+
+// CompilerLog is the level of each category.
+type CompilerLog
+	var build as CompilerLogLevel
+
+	static function new() returns CompilerLog
+		return CompilerLog{build: CompilerLogLevel.warn}
+	end 'new'
+
+	// apply takes setting, after the settings before it, which it overrides where they meet.
+	function apply(mutates self, setting LogSetting)
+		for category in LogCategory.allCases 'categories'
+			if setting.covers(category) then self.set(category, level: setting.level())
+		end 'categories'
+	end 'apply'
+
+	function set(mutates self, category LogCategory, level CompilerLogLevel)
+		match category 'category'
+			build then self.build = level
+		end 'category'
+	end 'set'
+
+	function levelOf(category LogCategory) returns CompilerLogLevel
+		return match category 'category'
+			build gives self.build
+		end 'category'
+	end 'levelOf'
+
+	// logger is the logger of category: text lines without time or source on standard error, so that a run's lines are the same
+	// on every run, each attribute under the category's name.
+	function logger(category LogCategory) returns Logger
+		let console = Logger.console(level: levelOf(category).level(), stream: LogStream.standardError, format: LogLineFormat.text, options: LogOptions.create(addTime: false, addSource: false))
+		return console.withGroup(category.name)
+	end 'logger'
+end 'CompilerLog'
+
+// logSettingOf is what the value of a --log= says, none where it names no level, or a category or a level that is none.
+function logSettingOf(value String) returns Option with LogSetting
+	let parts = value.split(categorySeparator)
+	if parts.count() == 1 'every'
+		let level = try CompilerLogLevel.fromName(value) otherwise return Option.none
+		return Option.some(LogSetting.every(level))
+	end 'every'
+	if parts.count() != 2 then return Option.none
+	let category = try LogCategory.fromName(parts.get(0)) otherwise return Option.none
+	let level = try CompilerLogLevel.fromName(parts.get(1)) otherwise return Option.none
+	return Option.some(LogSetting.one(category, level: level))
+end 'logSettingOf'
+
+// logFix is what a refusal of a malformed --log= says to write, with the levels and categories there are.
+function logFix() returns String
+	let flag = commandline.logFlag
+	return "write {flag}<level> or {flag}<category>{categorySeparator}<level>, where <level> is one of {CompilerLogLevel.allCaseNames.joined(separator: ", ")} and <category> one of {LogCategory.allCaseNames.joined(separator: ", ")}"
+end 'logFix'

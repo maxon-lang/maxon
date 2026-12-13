@@ -4,7 +4,7 @@ function parsedOneFile(text String, recovers bool) returns ParseResult
 	paths.push("m.maxon")
 	var texts = ast.StringList.create(0)
 	texts.push(text.clone())
-	return parseModuleFiles(0 as diag.ModuleID, path: "m", filePaths: paths, fileTexts: texts, target: ast.Target.windowsX64(), debugStream: false, libraryTier: false, recovers: recovers, minted: ast.StringList.create(0))
+	return parseModuleFiles(0 as diag.ModuleID, path: "m", filePaths: paths, fileTexts: texts, target: ast.Target.windowsX64(), debugStream: false, order: ast.SourceOrder.forward, libraryTier: false, recovers: recovers, minted: ast.StringList.create(0))
 end 'parsedOneFile'
 
 // recoveredModule parses text as a module whose parse recovers from syntax errors, and is what it kept, which its errors refused
@@ -71,3 +71,36 @@ function checkKept(tree ast.Tree, id ast.NodeID, kept Count, expected Count) ret
 	if kept != expected then panic("expected {expected} members kept, got {kept}")
 	return 1
 end 'checkKept'
+
+// ordered is the parse of two files as one module read in order: the first declares a function and then a type with members,
+// the second a constant and then a function.
+function ordered(order ast.SourceOrder) returns ast.ParsedModule
+	var paths = ast.StringList.create(0)
+	paths.push("a.maxon")
+	paths.push("b.maxon")
+	var texts = ast.StringList.create(0)
+	texts.push("function first() returns Count\n\treturn 1\nend 'first'\n\ntype Pair\n\ttypealias Left = Count\n\ttypealias Right = Count\n\tvar left as Left\nend 'Pair'\n")
+	texts.push("let third = 3\n\nfunction fourth() returns Count\n\treturn 4\nend 'fourth'\n")
+	return match consumes parseModuleFiles(0 as diag.ModuleID, path: "m", filePaths: paths, fileTexts: texts, target: ast.Target.windowsX64(), debugStream: false, order: order, libraryTier: false, recovers: false, minted: ast.StringList.create(0)) 'parsed'
+		ok(m) gives m
+		err(_, e) panic("the files were refused: {(try e.get(0) otherwise panic("e: index out of range")).format()}")
+		recovered(_, e) panic("a parse that does not recover recovered: {(try e.get(0) otherwise panic("e: index out of range")).format()}")
+	end 'parsed'
+end 'ordered'
+
+// declNames are the names of m's declarations in its order, and after them the names of its files in the order of its text.
+function declNames(m ast.ParsedModule) returns String
+	var names = ""
+	for d in m.decls 'decls'
+		names = "{names}{d.name()} "
+	end 'decls'
+	for file in m.files 'files'
+		names = "{names}{file.path} "
+	end 'files'
+	return names
+end 'declNames'
+
+test 'a module read in reverse order takes its files and the declarations of each file in reverse, each with its members after it in order'
+	table.assertEqStr(declNames(ordered(ast.SourceOrder.forward)), expected: "first Pair Pair.Left Pair.Right third fourth a.maxon b.maxon ", label: "forward")
+	table.assertEqStr(declNames(ordered(ast.SourceOrder.reversed)), expected: "fourth third Pair Pair.Left Pair.Right first b.maxon a.maxon ", label: "reversed")
+end 'a module read in reverse order takes its files and the declarations of each file in reverse, each with its members after it in order'

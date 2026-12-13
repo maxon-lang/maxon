@@ -1571,12 +1571,15 @@ end 'parseTest'
 
 // parseProgram parses every declaration of a module's files. A syntax error abandons the rest of its file, so each
 // file reports its own first error.
-function parseProgram(mutates p Parser) returns ast.DeclList
+function parseProgram(mutates p Parser, order ast.SourceOrder) returns ast.DeclList
 	var decls = ast.DeclList.create(0)
 	var count = 0 as Count
 	var failed = false
+	var fileDecls = Offsets.create(0)
 	while not p.at(TokenKind.eof) 'decls'
 		if p.at(TokenKind.fileEnd) 'fileEnd'
+			placeFileDecls(decls, starts: fileDecls, order: order)
+			fileDecls.truncate(0)
 			if not failed and not (count == 0 and not p.formatting) 'check'
 				p.blanks = blanksBefore(count)
 				try 'layout'
@@ -1593,6 +1596,7 @@ function parseProgram(mutates p Parser) returns ast.DeclList
 		end 'fileEnd'
 		let mark = ParseMark.of(p)
 		p.blanks = blanksBefore(count)
+		fileDecls.push(decls.count())
 		if not parsesDeclaration(p, decls: decls) 'refused'
 			failed = true
 			if p.errorAt(table.predecessor(p.errors.count())).code.startsWith(lexicalCodePrefix) 'lexical'
@@ -1610,8 +1614,32 @@ function parseProgram(mutates p Parser) returns ast.DeclList
 		end 'refused'
 		count = table.successor(count)
 	end 'decls'
+	placeFileDecls(decls, starts: fileDecls, order: order)
 	return decls
 end 'parseProgram'
+
+// placeFileDecls puts the declarations of one file, the end of decls from the first of starts on, in order: reversed, the
+// declaration at each of starts and the members filed after it (pushDecl) go in the reverse order of starts, and the members
+// keep theirs.
+function placeFileDecls(mutates decls ast.DeclList, starts Offsets, order ast.SourceOrder)
+	match order 'order'
+		forward then return
+		reversed then break
+	end 'order'
+	if starts.count() < 2 then return
+	var placed = ast.DeclList.create(0)
+	var finish = decls.count()
+	for k in 0 upto starts.count() 'declarations'
+		let back = try starts.count() - 1 - k otherwise panic("a declaration past the file's last")
+		let start = try starts.get(back) otherwise panic("starts: index out of range")
+		for i in start upto finish 'members'
+			placed.push((try decls.get(i) otherwise panic("decls: index out of range")).clone())
+		end 'members'
+		finish = start
+	end 'declarations'
+	decls.truncate(starts.get(0))
+	decls.append(placed)
+end 'placeFileDecls'
 
 // layoutAsConsequences marks as consequences the refusals of a layout rule in each file whose source the grammar refused as
 // well: such a file cannot be laid out, so a layout that breaks a rule there follows from the error, and only the error is
@@ -2055,7 +2083,7 @@ let reservedPrefix = "__"
 // parseSourceInto parses the module of the handle from its source; a module of the library tier may declare its reserved
 // names. Where it recovers, a syntax error abandons only what it is in (Parser.recovers). With everyBranch it reads every
 // branch of a directive, as the formatter does, and the target chooses none.
-function parseSourceInto(module diag.ModuleID, consumes path String, consumes src Source, target ast.Target, debugStream bool, libraryTier bool, recovers bool, minted ast.StringList, everyBranch bool) returns ParseResult
+function parseSourceInto(module diag.ModuleID, consumes path String, consumes src Source, target ast.Target, debugStream bool, order ast.SourceOrder, libraryTier bool, recovers bool, minted ast.StringList, everyBranch bool) returns ParseResult
 	var errs = diag.ErrorList.create(0)
 	var toks = Tokens.create(0)
 	var failed = false
@@ -2078,7 +2106,7 @@ function parseSourceInto(module diag.ModuleID, consumes path String, consumes sr
 	p.minted = minted.clone()
 	p.recovers = recovers
 	p.unionNames = unionNamesOf(p)
-	let decls = parseProgram(p)
+	let decls = parseProgram(p, order: order)
 	layoutAsConsequences(p)
 	addNameUses(p.nameUses, toks: p.toks, keywords: p.nameWords, from: 0)
 	if p.errors.count() > 0 and not p.recovers 'syntaxErrors'
@@ -2095,15 +2123,15 @@ function parseSourceInto(module diag.ModuleID, consumes path String, consumes sr
 	return ParseResult.ok(m)
 end 'parseSourceInto'
 
-export function parseModuleFiles(module diag.ModuleID, consumes path String, consumes filePaths ast.StringList, consumes fileTexts ast.StringList, target ast.Target, debugStream bool, libraryTier bool, recovers bool, minted ast.StringList) returns ParseResult
-	var joined = ast.JoinedFiles.of(filePaths, texts: fileTexts)
+export function parseModuleFiles(module diag.ModuleID, consumes path String, consumes filePaths ast.StringList, consumes fileTexts ast.StringList, target ast.Target, debugStream bool, order ast.SourceOrder, libraryTier bool, recovers bool, minted ast.StringList) returns ParseResult
+	var joined = ast.JoinedFiles.of(filePaths, texts: fileTexts, order: order)
 	let text = exchange(joined.text, value: "")
-	return parseSourceInto(module, path: path, src: Source.make(text, files: exchange(joined.files, value: ast.FileSpanList.create(0))), target: target, debugStream: debugStream, libraryTier: libraryTier, recovers: recovers, minted: minted, everyBranch: false)
+	return parseSourceInto(module, path: path, src: Source.make(text, files: exchange(joined.files, value: ast.FileSpanList.create(0))), target: target, debugStream: debugStream, order: order, libraryTier: libraryTier, recovers: recovers, minted: minted, everyBranch: false)
 end 'parseModuleFiles'
 
 // parseFile parses one file as a module of its own for the x64 Windows target. With everyBranch it reads every branch of its
 // directives, recovering from a syntax error, as a module of the library tier, whose reserved names it may declare: dupescan
 // and the listing of tests name the declaration a place is in whatever target builds it.
 export function parseFile(module diag.ModuleID, path String, consumes text String, everyBranch bool) returns ParseResult
-	return parseSourceInto(module, path: path.clone(), src: sourceOf(text, path: path), target: ast.Target.windowsX64(), debugStream: false, libraryTier: everyBranch, recovers: everyBranch, minted: ast.StringList.create(0), everyBranch: everyBranch)
+	return parseSourceInto(module, path: path.clone(), src: sourceOf(text, path: path), target: ast.Target.windowsX64(), debugStream: false, order: ast.SourceOrder.forward, libraryTier: everyBranch, recovers: everyBranch, minted: ast.StringList.create(0), everyBranch: everyBranch)
 end 'parseFile'

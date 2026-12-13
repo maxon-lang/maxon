@@ -607,17 +607,17 @@ end 'startGraph'
 // runStages compiles the modules of p that compiled holds, from the stage from (parse, or resolve for modules
 // parsed already) as far as goal, one task after another (execute). memory holds the files that parse reads from memory
 // rather than disk. The errors are those of the earliest phase that has any, which the error list also holds when it is
-// not empty at the start. The run's timings are reported in its caller's time (printTimings), as run.timed.
+// not empty at the start. The run's timings are reported in its caller's time (reportTimings), as run.timed.
 function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, ready frozen with Ready, mutates errs diag.ErrorList) returns Run
 	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, recheck: Option.none))
 	takeHomes(run, p: p)
 	run.started = Outcome.start(startedKnown(run.compile, works: run.work), earlier: errs)
 	run.earlierErrors = errs.count()
-	if options.timings then run.timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount())
+	if options.measuresCompile() then run.timings = Timings.start(Stage.allCaseNames, modules: p.moduleCount())
 	startGraph(run.graph, c: run.compile, from: from)
 	execute(run, p: p, memory: memory, ready: ready, errs: errs)
 	putHomes(run, p: p)
-	if run.timings.enabled then run.timed.push(timingReportOf(exchange(run.timings, value: Timings.off()), p: p, goal: goal, compiled: compiled))
+	if run.timings.enabled then run.timed.push(timingReportOf(exchange(run.timings, value: Timings.off()), options: options, p: p, goal: goal, compiled: compiled))
 	keepEarliestErrors(run.graph, states: run.states, errors: run.errors, earlier: run.earlierErrors, options: options, judges: judgesDiscards(run.compile.goal, options: run.compile.options), errs: errs)
 	endUnchecked(run, p: p)
 	endCheck(run)
@@ -652,23 +652,25 @@ function putHomes(mutates run Run, mutates p ast.Project)
 	run.homesOut = false
 end 'putHomes'
 
-// timingReportOf is the report of a compile's timings, whose stages have ended.
-function timingReportOf(consumes timings Timings, p ast.Project, goal Goal, compiled ast.CompiledSet) returns TimingReport
+// timingReportOf is the report of a compile's timings, whose stages have ended, for what options ask of it: the table of --timings,
+// the rows of --metrics=, or both.
+function timingReportOf(consumes timings Timings, options Options, p ast.Project, goal Goal, compiled ast.CompiledSet) returns TimingReport
 	let heap = HeapUse.now()
-	return TimingReport.make(timings, title: "compile timings, goal {goal}", names: timingNames(p), compiled: compiled.clone(), heap: heap)
+	let ended = MetricsMark.now()
+	return TimingReport.make(timings, goal: goal, names: timingNames(p), compiled: compiled.clone(), heap: heap, ended: ended, shows: options.timings, metrics: options.metrics.clone())
 end 'timingReportOf'
 
-// printTimings prints, on standard error, the reports of the compiles whose units a compile links with (earlier), then the
-// compile's own. It runs once the compile's report has read its heap figure: the earlier compiles' reports are made into text
-// only here, so that the program's heap line does not count their text (TimingReport).
-function printTimings(earlier TimingReports, own TimingReports)
+// reportTimings reports, on standard error and in the file of --metrics=, the reports of the compiles whose units a compile links
+// with (earlier), then the compile's own. It runs once the compile's report has read its heap figures: the earlier compiles'
+// reports are made into text only here, so that the program's heap figures do not count their text (TimingReport).
+function reportTimings(earlier TimingReports, own TimingReports)
 	for report in earlier 'earlier'
-		printError(report.text())
+		report.deliver()
 	end 'earlier'
 	for report in own 'own'
-		printError(report.text())
+		report.deliver()
 	end 'own'
-end 'printTimings'
+end 'reportTimings'
 
 // chargeTask adds what a task of stage of module took (timing) to timings.
 function chargeTask(mutates timings Timings, stage Stage, module Count, timing TaskTiming)

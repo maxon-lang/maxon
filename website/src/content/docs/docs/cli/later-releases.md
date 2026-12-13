@@ -16,7 +16,7 @@ later release, and a command or option that is not here is refused, never ignore
 | Scripts' shared packages | scriptlib and `maxon check-scriptlib` | a script is one file; a top-level directory named `scriptlib` is refused (`E3182`) |
 | Profiling command | `maxon profile run <exe>` | the compiler repository's `tools/sampler/` over the library's `Sampler` |
 | Sanitizer | a sanitizing build | none |
-| Diagnostic and measurement options of `build` | `--async-trace`, `--poison-freed`, `--census-by-tag`, `--allocations-by-tag`, `--metrics`, `--log=`, `--emit-ir-function=` | `--timings`, `--trace=<file>`, `--emit-ir` |
+| Diagnostic and measurement options of `build` | `--async-trace`, `--poison-freed`, `--census-by-tag`, `--allocations-by-tag` | `--timings`, `--metrics=<file>`, `--trace=<file>`, `--emit-ir`, `--emit-ir-function=<symbol>`, `--log=` |
 | The up-to-date build's staging and tree lock | the output renamed out of `.staging-<hex>/`, `maxon.previous`, the tree lock (`E6002`) and the MCP rebuild tool | `Up to date -> <path>`, `--rebuild` and the output's lock, the output written in place |
 
 [Breaking Changes in v0.6.0](/docs/release-notes/) lists every difference from the previous compiler, and

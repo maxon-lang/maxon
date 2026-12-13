@@ -355,25 +355,41 @@ export type FileSpan
 	end 'lineStartAt'
 end 'FileSpan'
 
-// JoinedFiles are the texts of a module's files joined in their order, which is the module's text as its parse reads it, and
-// where each file is in it.
+// SourceOrder is the order in which a compile reads each module's files and the top-level declarations of each file:
+// reversed (MAXON_SOURCE_ORDER=reversed) shows a program whose meaning depends on that order, which no rule of the language
+// lets it.
+export enum SourceOrder
+	forward
+	reversed
+end 'SourceOrder'
+
+// JoinedFiles are the texts of a module's files joined in order, which is the module's text as its parse reads it, and where
+// each file is in it, in the order of the text.
 export type JoinedFiles
 	export var text as String
 	export var files as FileSpanList
 
-	export static function of(filePaths StringList, texts StringList) returns JoinedFiles
+	export static function of(filePaths StringList, texts StringList, order SourceOrder) returns JoinedFiles
+		var placed = Array.create(0) as Array with Count
+		for i in 0 upto filePaths.count() 'files'
+			match order 'order'
+				forward then placed.push(i)
+				reversed then placed.push(try filePaths.count() - 1 - i otherwise panic("a file past the module's last"))
+			end 'order'
+		end 'files'
 		var buf = ByteArray.create(0)
 		var ends = Array.create(0) as Array with Count
-		for i in 0 upto filePaths.count() 'concat'
+		for i in placed 'concat'
 			buf.append((try texts.get(i) otherwise panic("texts: index out of range")).toByteArray())
 			ends.push(buf.count())
 		end 'concat'
 		let text = String.from(buf)
 		var files = FileSpanList.create(0)
 		var start = 0 as diag.U32
-		for i in 0 upto filePaths.count() 'spans'
-			let finish = try (try ends.get(i) otherwise panic("ends: index out of range")) as diag.U32 otherwise panic("the module's text is larger than 4 GB; split the module")
-			files.push(FileSpan.make(filePaths.get(i).clone(), text: text, start: start, endOff: finish))
+		for at in 0 upto placed.count() 'spans'
+			let finish = try (try ends.get(at) otherwise panic("ends: index out of range")) as diag.U32 otherwise panic("the module's text is larger than 4 GB; split the module")
+			let file = placed.get(at)
+			files.push(FileSpan.make((try filePaths.get(file) otherwise panic("filePaths: index out of range")).clone(), text: text, start: start, endOff: finish))
 			start = finish
 		end 'spans'
 		return JoinedFiles{text: text, files: files}

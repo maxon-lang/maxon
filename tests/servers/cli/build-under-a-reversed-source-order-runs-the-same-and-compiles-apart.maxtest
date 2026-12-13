@@ -1,0 +1,108 @@
+let ReversedCaseDirName = "cli-build-under-a-reversed-source-order"
+
+let ReversedIrCaseDirName = "cli-build-under-a-reversed-source-order-lowers-in-reverse"
+
+let RefusedOrderCaseDirName = "cli-build-under-an-unknown-source-order"
+
+let FirstFileName = "alpha.maxon"
+
+let LastFileName = "zeta.maxon"
+
+let FirstFileSource = "let Total = Base + Extra\n\nfunction describe(p Point) returns String\n\tvar text = \"\"\n\tfor i in 0 upto p.count 'marks'\n\t\ttext = \"\{text\}\{p.mark\}\"\n\tend 'marks'\n\treturn \"\{text\} \{p.label()\}\"\nend 'describe'\n"
+
+let MainFileSource = "function main() returns ExitCode\n\tvar names = \"\"\n\tfor name in Color.allCaseNames 'names'\n\t\tnames = \"\{names\}\{name\},\"\n\tend 'names'\n\tprint(\"\{describe(Point.make(3, mark: \"*\"))\} \{Total\} \{names\}\\n\")\n\treturn 0\nend 'main'\n"
+
+let LastFileSource = "let Base = 40\n\nlet Extra = 2\n\ntype Point\n\tvar count as Count\n\tvar mark as String\n\n\tstatic function make(count Count, consumes mark String) returns Point\n\t\treturn Point\{count: count, mark: mark\}\n\tend 'make'\n\n\tfunction label() returns String\n\t\treturn \"\{self.count\}\{self.mark\}\"\n\tend 'label'\nend 'Point'\n\nenum Color\n\tred\n\tgreen\n\tblue\nend 'Color'\n"
+
+let ProgramOutput = "*** 3* 42 red,green,blue,\n"
+
+let UnknownOrder = "backwards"
+
+let RefusedOrderLine = "error: MAXON_SOURCE_ORDER is 'backwards', and its only value is 'reversed': unset it, or set it to reversed\n"
+
+// The refusal of a command line of `test`, which answers, is its exit code 2 (commandline.answeringRefusedExitCode).
+let AnsweringRefusedExitCode = 2
+
+let DescribeHeaderStart = "function describe "
+
+let MainHeaderStart = "function main "
+
+// stagedOrderProgram is a program of three files whose declarations name each other's, across the files and before and after
+// themselves in each: a constant of constants, a function of a type, an enum's cases.
+function stagedOrderProgram(caseDirName String) returns BuildCase
+	let program = BuildCase.stagedIn(caseDirName)
+	harness.writeStagedFile(program.sourceFile(), content: MainFileSource)
+	harness.writeStagedFile(program.programDir.join(FirstFileName), content: FirstFileSource)
+	harness.writeStagedFile(program.programDir.join(LastFileName), content: LastFileSource)
+	return program
+end 'stagedOrderProgram'
+
+// expectProgramOutput runs the program that program's last build wrote and holds it to ProgramOutput.
+function expectProgramOutput(program BuildCase, what String) throws TestFailure
+	let ran = harness.spawnIn(MxExecutable.path(program.output.clone()), arguments: StringArray.create(0), staged: program.caseDir, what: "the program {program.output}")
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the program of {what} exited {ran.exitCode()}. It wrote to stderr: {ran.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: ProgramOutput, message: "the program of {what} wrote to stdout: {ran.stdout}")
+end 'expectProgramOutput'
+
+// headerAt is where the first IR header of the IR file of program's output that starts with start is among its headers.
+function headerAt(program BuildCase, start String) returns Count throws TestFailure
+	let path = try FilePath.from("{program.output}{IrExtension}") otherwise panic("the gate could not run — the IR file of {program.output} has no path")
+	var at = 0 as Count
+	for line in harness.withoutCarriageReturns(harness.fileText(path)).split("\n") 'lines'
+		if line.startsWith(start) then return at
+		if line.startsWith(IrHeaderStart) then at = try at + 1 otherwise panic("more IR headers than a Count holds")
+	end 'lines'
+	try Expect.fail("the IR file {path} holds no function whose header starts `{start}`")
+	return at
+end 'headerAt'
+
+test 'a program of several files built under MAXON_SOURCE_ORDER=reversed runs as it does built in order, and a change of the order compiles again naming the options'
+	let program = stagedOrderProgram(ReversedCaseDirName)
+	let reversed = program.environmentInOrder(ReversedSourceOrder)
+	let forward = program.build()
+	try program.expectReport(forward, prefix: CompiledReportPrefix, what: "the build of {program.programDir} in order")
+	try expectProgramOutput(program, what: "the build in order")
+	let first = program.buildIn(reversed, extraArguments: [BuildInfoLogFlag])
+	try program.expectReason(first, reason: "optionsChanged", what: "the build of {program.programDir} under {SourceOrderVariable}={ReversedSourceOrder}, after one in order")
+	try expectProgramOutput(program, what: "the build under {SourceOrderVariable}={ReversedSourceOrder}")
+	let again = program.buildIn(reversed, extraArguments: [BuildInfoLogFlag])
+	try program.expectUnlogged(again, prefix: UpToDateReportPrefix, what: "the second build of {program.programDir} under {SourceOrderVariable}={ReversedSourceOrder}")
+	let back = program.build(extraArguments: [BuildInfoLogFlag])
+	try program.expectReason(back, reason: "optionsChanged", what: "the build of {program.programDir} in order, after one under {SourceOrderVariable}={ReversedSourceOrder}")
+	try expectProgramOutput(program, what: "the build in order again")
+	program.discard()
+end 'a program of several files built under MAXON_SOURCE_ORDER=reversed runs as it does built in order, and a change of the order compiles again naming the options'
+
+test 'a build under MAXON_SOURCE_ORDER=reversed lowers the files of a module and their declarations in reverse order'
+	let program = stagedOrderProgram(ReversedIrCaseDirName)
+	let forward = program.build(extraArguments: [EmitIrFlag])
+	try program.expectReport(forward, prefix: CompiledReportPrefix, what: "the build of {program.programDir} in order with {EmitIrFlag}")
+	let describedFirst = try headerAt(program, start: DescribeHeaderStart)
+	let mainFirst = try headerAt(program, start: MainHeaderStart)
+	try Expect.isTrue(describedFirst < mainFirst, message: "the build in order lowered main, of {harness.StagedProgramFileName}, before describe, of {FirstFileName}")
+	let reversed = program.buildIn(program.environmentInOrder(ReversedSourceOrder), extraArguments: [EmitIrFlag])
+	try program.expectReport(reversed, prefix: CompiledReportPrefix, what: "the build of {program.programDir} under {SourceOrderVariable}={ReversedSourceOrder} with {EmitIrFlag}")
+	let describedLast = try headerAt(program, start: DescribeHeaderStart)
+	let mainLast = try headerAt(program, start: MainHeaderStart)
+	try Expect.isTrue(mainLast < describedLast, message: "the build under {SourceOrderVariable}={ReversedSourceOrder} lowered describe, of {FirstFileName}, before main, of {harness.StagedProgramFileName}")
+	try expectProgramOutput(program, what: "the build under {SourceOrderVariable}={ReversedSourceOrder} with {EmitIrFlag}")
+	program.discard()
+end 'a build under MAXON_SOURCE_ORDER=reversed lowers the files of a module and their declarations in reverse order'
+
+test 'every command under a MAXON_SOURCE_ORDER that names no order is refused naming its one value, and an empty one is the order of the files'
+	let program = stagedOrderProgram(RefusedOrderCaseDirName)
+	let unknown = program.environmentInOrder(UnknownOrder)
+	let refused = program.buildIn(unknown)
+	try Expect.equal(refused.exitCode(), expected: 1, message: "the build of {program.programDir} under {SourceOrderVariable}={UnknownOrder} exited {refused.exitCode()}. It wrote to stdout: {refused.stdout} and to stderr: {refused.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(refused.stderr), expected: RefusedOrderLine, message: "the build of {program.programDir} under {SourceOrderVariable}={UnknownOrder} was not refused naming the variable's one value.")
+	try Expect.equal(refused.stdout, expected: "", message: "the refused build of {program.programDir} wrote to stdout: {refused.stdout}")
+	try Expect.isFalse(File.exists(program.output), message: "a refused build of {program.programDir} wrote {program.output}.")
+	let tested = harness.spawnCompiler([TestCommandName, "{program.programDir}"], staged: program.caseDir, environment: unknown)
+	try Expect.equal(tested.exitCode(), expected: AnsweringRefusedExitCode, message: "`{TestCommandName}` of {program.programDir} under {SourceOrderVariable}={UnknownOrder} exited {tested.exitCode()}. It wrote to stdout: {tested.stdout} and to stderr: {tested.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(tested.stderr), expected: RefusedOrderLine, message: "`{TestCommandName}` of {program.programDir} under {SourceOrderVariable}={UnknownOrder} was not refused naming the variable's one value.")
+	let forward = program.build()
+	try program.expectReport(forward, prefix: CompiledReportPrefix, what: "the build of {program.programDir} in order")
+	let empty = program.buildIn(program.environmentInOrder(""))
+	try program.expectReport(empty, prefix: UpToDateReportPrefix, what: "the build of {program.programDir} under an empty {SourceOrderVariable}, after one with it unset")
+	program.discard()
+end 'every command under a MAXON_SOURCE_ORDER that names no order is refused naming its one value, and an empty one is the order of the files'

@@ -19,6 +19,9 @@ end 'usage'
 type Options
 	// emitIr writes the IR of every function beside the executable, as <output>.ir.
 	var emitIr as bool
+	// irFunctions narrows that IR to the functions it names, each by the symbol of its IR header (--emit-ir-function=, which
+	// implies emitIr).
+	var irFunctions as ast.StringList
 	// keepsIrText keeps the text of that IR (ir.moduleIrText) in what the compile generated, for a test of the IR to read without a file; it is for a compile without the build cache, as a test is.
 	var keepsIrText as bool
 	// verifyIr checks the IR of every function with the verifier before any code is made.
@@ -50,6 +53,8 @@ type Options
 	var debugInfo as bool
 	// timings prints the time of each stage and of the slowest modules on standard error when the compile ends.
 	var timings as bool
+	// metrics is the file that each compile appends its measurements to, as tab-separated rows (--metrics=), or nothing.
+	var metrics as String
 	// trace is the file that the timeline of a build or check's tasks is written to, or nothing.
 	var trace as String
 	// keepsLowered keeps the IR as lowered, before the optimizer changes it for codegen, for the interpreter to run after
@@ -58,6 +63,9 @@ type Options
 	// reversesModules runs the modules of each stage in another order that keeps each after the modules it names, which
 	// shows that what a compile makes does not depend on that order.
 	var reversesModules as bool
+	// sourceOrder is the order the parse reads each module's files and their declarations in (MAXON_SOURCE_ORDER), which run
+	// reads once and every compile of the process keeps (atHome).
+	var sourceOrder as ast.SourceOrder
 	// verifiesReads names the task that reads a type or function entry that is the product of a stage it did not wait on,
 	// which is a fault of the task graph.
 	var verifiesReads as bool
@@ -155,15 +163,17 @@ type Options
 	// ordered is whether the command's standard input carries the order alone (commandline.exitOnStdinEofFlag), which no program
 	// it runs may read: programInput.
 	var ordered as bool
+	// log is the level of each category of the compiler's log (--log=), whose lines say what a run did and change nothing it makes.
+	var log as CompilerLog
 
 	// new is the options of a compile by the compiler whose home is home, the one the driver found when it started (run), in
 	// the process whose registry is scratches.
 	static function new(consumes home ast.Home, scratches scratch.Registry.handle) returns Options
-		return Options{scratches: scratches.clone(), home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, countAllocations: false, countsBoundsTests: false, coverage: false, honoursHashEnvironment: false, attachable: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, trace: "", reversesModules: false, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false}
+		return Options{scratches: scratches.clone(), home: home, defines: projectfile.Defines.create(0), entry: ast.ProgramEntry.main(), keepsRunning: false, answersErrors: false, emitIr: false, irFunctions: ast.StringList.create(0), keepsIrText: false, verifyIr: false, emitMap: false, explainsInline: false, countAllocations: false, countsBoundsTests: false, coverage: false, honoursHashEnvironment: false, attachable: false, preemptsFast: false, debugStream: false, debugInfo: false, keepsLowered: false, timings: false, metrics: "", trace: "", reversesModules: false, sourceOrder: ast.SourceOrder.forward, verifiesReads: false, runsTests: false, testsUnder: "", includesManual: false, minted: ast.StringList.create(0), stagedFrom: "", testsRoot: Option.none, compilesTestsOnly: false, checksTests: false, generatesCode: false, cacheDir: "", usesCache: false, compiler: table.Digest.none(), verifiesCache: false, speculates: false, target: hostTarget(), stagesInLibrary: false, stagedModule: "", sharesLibrary: false, reportsAll: false, reportsOwners: false, reachesAlso: ast.StringList.create(0), productVersion: project.CountList.create(0), recordedProject: ProjectRecord.unkept, checkedTier: diag.CodeTier.build, deliversBuild: false, rebuilds: false, buildRecord: BuildRecording.unkept, ordered: false, log: CompilerLog.new()}
 	end 'new'
 
-	// blank is the options of a compile by the same compiler in the same process: self's home, registry and order, and none of
-	// its other options.
+	// blank is the options of a compile by the same compiler in the same process: self's home, registry, order and source order,
+	// and none of its other options.
 	function blank() returns Options
 		return self.atHome(home)
 	end 'blank'
@@ -172,6 +182,7 @@ type Options
 	function atHome(other ast.Home) returns Options
 		var options = Options.new(other.clone(), scratches: scratches)
 		options.ordered = ordered
+		options.sourceOrder = sourceOrder
 		return options
 	end 'atHome'
 
@@ -196,9 +207,14 @@ type Options
 		return InputSource.none if ordered else InputSource.inherit
 	end 'programInput'
 
-	// timesTasks is whether a compile reads the clock around each task, for --timings or --trace.
+	// measuresCompile is whether a compile reports what it took, for --timings or --metrics=.
+	function measuresCompile() returns bool
+		return timings or metrics != ""
+	end 'measuresCompile'
+
+	// timesTasks is whether a compile reads the clock around each task, for what it reports (measuresCompile) or --trace.
 	function timesTasks() returns bool
-		return timings or trace != ""
+		return measuresCompile() or trace != ""
 	end 'timesTasks'
 
 	// buildsFor makes these the options of the programs that command builds: a runner and execute build theirs to run them
@@ -244,7 +260,7 @@ export function run(args Array with String, scratches scratch.Registry.handle) r
 	var seen = StringArray.create(0)
 	var output = ""
 	var unknownTarget = ""
-	var malformedDefine = ""
+	var malformed = Option.none as Option with MalformedValue
 	var programArguments = false
 	var writesDebugInfo = true
 	for i in 1 upto args.count() 'arguments'
@@ -305,7 +321,12 @@ export function run(args Array with String, scratches scratch.Registry.handle) r
 				options.timings = true
 			end 'timings' else if hasPrefix(arg, prefix: commandline.traceFlag) 'trace'
 				options.trace = afterPrefix(arg, prefix: commandline.traceFlag).clone()
-			end 'trace' else if hasPrefix(arg, prefix: commandline.outputFlag) 'output'
+			end 'trace' else if hasPrefix(arg, prefix: commandline.metricsFlag) 'metrics'
+				options.metrics = afterPrefix(arg, prefix: commandline.metricsFlag).clone()
+			end 'metrics' else if hasPrefix(arg, prefix: commandline.emitIrFunctionFlag) 'irFunction'
+				options.emitIr = true
+				options.irFunctions.push(afterPrefix(arg, prefix: commandline.emitIrFunctionFlag).clone())
+			end 'irFunction' else if hasPrefix(arg, prefix: commandline.outputFlag) 'output'
 				output = afterPrefix(arg, prefix: commandline.outputFlag).clone()
 			end 'output' else if hasPrefix(arg, prefix: commandline.targetFlag) 'target'
 				let name = afterPrefix(arg, prefix: commandline.targetFlag)
@@ -316,9 +337,14 @@ export function run(args Array with String, scratches scratch.Registry.handle) r
 			end 'target' else if hasPrefix(arg, prefix: commandline.defineFlag) 'define'
 				match consumes projectfile.defineFromPair(afterPrefix(arg, prefix: commandline.defineFlag)) 'pair'
 					pair(define) then options.defines.push(define)
-					noSeparator then malformedDefine = arg.clone()
+					noSeparator then malformed = Option.some(MalformedValue.make(arg.clone(), fix: "{commandline.defineFlag} takes <name>=<value>"))
 				end 'pair'
-			end 'define' else 'commandOption'
+			end 'define' else if hasPrefix(arg, prefix: commandline.logFlag) 'log'
+				match consumes logSettingOf(afterPrefix(arg, prefix: commandline.logFlag)) 'setting'
+					some(setting) then options.log.apply(setting)
+					none then malformed = Option.some(MalformedValue.make(arg.clone(), fix: logFix()))
+				end 'setting'
+			end 'log' else 'commandOption'
 				words.push(arg.clone())
 			end 'commandOption'
 		end 'option'
@@ -328,7 +354,15 @@ export function run(args Array with String, scratches scratch.Registry.handle) r
 		if not commandline.isOption(word) then positionals.push(word.clone())
 	end 'positionals'
 	if commandline.refusesCommandLine(command, options: seen, words: positionals) then return commandline.refusedExitCodeOf(command)
-	if malformedDefine != "" then return refusedOptionValue(malformedDefine)
+	match malformed 'malformed'
+		some(value) then return refusedOptionValue(value, command: command)
+		none then break
+	end 'malformed'
+	let orderValue = try Process.environmentVariable(sourceOrderVariable) otherwise ""
+	match sourceOrderNamed(orderValue) 'sourceOrder'
+		some(order) then options.sourceOrder = order
+		none then return refusedSourceOrder(orderValue, command: command)
+	end 'sourceOrder'
 	if unknownTarget != "" 'unknownTarget'
 		printError("error: unknown --target '{unknownTarget}' (expected one of: {targetRoster()})\n")
 		return diagnosticsExitCode
@@ -348,6 +382,7 @@ export function run(args Array with String, scratches scratch.Registry.handle) r
 	rest.append(words.clone())
 	options.buildsFor(command, writesDebugInfo: writesDebugInfo)
 	if options.coverage and not options.debugInfo then return refusedCoverage(false)
+	if options.metrics != "" then ast.writeOutputText(options.metrics, content: "")
 	if runsAtBackgroundPriority(command) then _ = Process.enterBackgroundPriority()
 	if endsChildrenWithItself(command) then _ = __Builtins.endChildrenWithProcess()
 	if options.usesCache then warnOfUnmadeCache()
@@ -411,11 +446,38 @@ function readsInputAsData(command String) returns bool
 	return command == commandline.debugCommandName or command == commandline.lspCommandName or command == commandline.mcpCommandName or command == commandline.dapCommandName
 end 'readsInputAsData'
 
-// refusedOptionValue refuses a flag whose value is malformed, as maxon refuses one before any command runs.
-function refusedOptionValue(arg String) returns ExitCode
-	printError("error: invalid option value: {arg}\n")
-	return projectfile.refusedExitCode
+// MalformedValue is a flag of the command line whose value is malformed, with what to write instead.
+type MalformedValue
+	var arg as String
+	var fix as String
+
+	static function make(consumes arg String, consumes fix String) returns MalformedValue
+		return MalformedValue{arg: arg, fix: fix}
+	end 'make'
+end 'MalformedValue'
+
+// refusedOptionValue refuses a flag whose value is malformed, naming its fix, before command runs, as maxon refuses one.
+function refusedOptionValue(value MalformedValue, command String) returns ExitCode
+	printError("error: invalid option value: {value.arg}: {value.fix}\n")
+	return commandline.refusedExitCodeOf(command)
 end 'refusedOptionValue'
+
+let sourceOrderVariable = "MAXON_SOURCE_ORDER"
+
+let reversedSourceOrder = "reversed"
+
+// sourceOrderNamed is the order that value, of sourceOrderVariable, names, where unset reads as empty: forward.
+function sourceOrderNamed(value String) returns Option with ast.SourceOrder
+	if value == "" then return Option.some(ast.SourceOrder.forward)
+	if value == reversedSourceOrder then return Option.some(ast.SourceOrder.reversed)
+	return Option.none
+end 'sourceOrderNamed'
+
+// refusedSourceOrder refuses every command, before it runs, under a value of sourceOrderVariable that names no order.
+function refusedSourceOrder(value String, command String) returns ExitCode
+	printError("error: {sourceOrderVariable} is '{value}', and its only value is '{reversedSourceOrder}': unset it, or set it to {reversedSourceOrder}\n")
+	return commandline.refusedExitCodeOf(command)
+end 'refusedSourceOrder'
 
 // buildCommand is `build`: the path it names, or with none the one target of the project file of the working directory, or
 // the target that a lone word names (maxon-bin/projectfile), to output, the executable that --output= names or "".

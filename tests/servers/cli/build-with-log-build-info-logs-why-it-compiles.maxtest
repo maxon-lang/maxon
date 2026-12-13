@@ -1,0 +1,75 @@
+let SourcesCaseDirName = "cli-build-with-log-names-what-of-the-sources-changed"
+
+let OutputsCaseDirName = "cli-build-with-log-names-what-of-the-output-changed"
+
+let RequestsCaseDirName = "cli-build-with-log-names-what-the-command-line-asked"
+
+let CacheOffLogCaseDirName = "cli-build-with-log-and-the-cache-off"
+
+let HelperFileName = "helper.maxon"
+
+let HelperSource = "function helper() returns String\n\treturn \"helped\"\nend 'helper'\n"
+
+let EveryCategoryInfoFlag = "--log=info"
+
+let EveryCategoryWarnFlag = "--log=warn"
+
+test 'a build under --log=build:info logs that the output has no record, that the options or a source changed, a source went missing or the listing changed, and logs nothing when up to date'
+	let program = BuildCase.stagedIn(SourcesCaseDirName)
+	let first = program.build(extraArguments: [BuildInfoLogFlag])
+	try program.expectReason(first, reason: "noRecord", what: "the first build of {program.programDir} under {BuildInfoLogFlag}")
+	let second = program.build(extraArguments: [BuildInfoLogFlag])
+	try program.expectUnlogged(second, prefix: UpToDateReportPrefix, what: "the second build of {program.programDir} under {BuildInfoLogFlag}, over a tree nothing changed in")
+	try Expect.equal(second.stderr, expected: "", message: "the build of {program.programDir} that was up to date wrote on standard error: {second.stderr}")
+	let otherOptions = program.build(extraArguments: [BuildInfoLogFlag, NoDebugInfoFlag])
+	try program.expectReason(otherOptions, reason: "optionsChanged", what: "the build of {program.programDir} under {BuildInfoLogFlag} with {NoDebugInfoFlag}, after one without it")
+	program.writeGreeting(SecondGreeting)
+	let edited = program.build(extraArguments: [BuildInfoLogFlag, NoDebugInfoFlag])
+	try program.expectReason(edited, reason: "sourceChanged", what: "the build of {program.programDir} under {BuildInfoLogFlag} after its source was edited", detail: pathDetail(program.sourceFile()))
+	let helper = program.programDir.join(HelperFileName)
+	harness.writeStagedFile(helper, content: HelperSource)
+	let added = program.build(extraArguments: [BuildInfoLogFlag, NoDebugInfoFlag])
+	try program.expectReason(added, reason: "listingChanged", what: "the build of {program.programDir} under {BuildInfoLogFlag} after {HelperFileName} was added to it", detail: pathDetail(program.programDir))
+	try File.delete(helper) otherwise panic("the gate could not run — could not remove {helper}.")
+	let removed = program.build(extraArguments: [BuildInfoLogFlag, NoDebugInfoFlag])
+	try program.expectReason(removed, reason: "sourceMissing", what: "the build of {program.programDir} under {BuildInfoLogFlag} after {HelperFileName} was taken from it", detail: pathDetail(helper))
+	program.discard()
+end 'a build under --log=build:info logs that the output has no record, that the options or a source changed, a source went missing or the listing changed, and logs nothing when up to date'
+
+test 'a build under --log=build:info logs that the output changed or went missing since the build that wrote it'
+	let program = BuildCase.stagedIn(OutputsCaseDirName)
+	let first = program.build()
+	try program.expectUnlogged(first, prefix: CompiledReportPrefix, what: "the first build of {program.programDir}, with no --log=")
+	harness.writeStagedFile(program.output, content: "not the program")
+	let changed = program.build(extraArguments: [BuildInfoLogFlag])
+	try program.expectReason(changed, reason: "outputChanged", what: "the build of {program.programDir} under {BuildInfoLogFlag} after {program.output} was overwritten", detail: pathDetail(program.output))
+	try File.delete(program.output) otherwise panic("the gate could not run — could not remove {program.output}.")
+	let missing = program.build(extraArguments: [BuildInfoLogFlag])
+	try program.expectReason(missing, reason: "outputMissing", what: "the build of {program.programDir} under {BuildInfoLogFlag} after {program.output} was deleted", detail: pathDetail(program.output))
+	program.discard()
+end 'a build under --log=build:info logs that the output changed or went missing since the build that wrote it'
+
+test 'a build of an up-to-date output logs --rebuild or an observing option as why it compiles, under --log=info too, and a later --log= wins'
+	let program = BuildCase.stagedIn(RequestsCaseDirName)
+	let first = program.build()
+	try program.expectUnlogged(first, prefix: CompiledReportPrefix, what: "the first build of {program.programDir}, with no --log=")
+	let rebuilt = program.build(extraArguments: [BuildInfoLogFlag, RebuildFlag])
+	try program.expectReason(rebuilt, reason: "rebuildRequested", what: "the build of {program.programDir} under {BuildInfoLogFlag} with {RebuildFlag}")
+	let observed = program.build(extraArguments: [EveryCategoryInfoFlag, TimingsFlag])
+	try program.expectReason(observed, reason: "observesCompile", what: "the build of {program.programDir} under {EveryCategoryInfoFlag} with {TimingsFlag}")
+	let quieted = program.build(extraArguments: [BuildInfoLogFlag, EveryCategoryWarnFlag, RebuildFlag])
+	try program.expectUnlogged(quieted, prefix: CompiledReportPrefix, what: "the build of {program.programDir} with {RebuildFlag} under {BuildInfoLogFlag} and then {EveryCategoryWarnFlag}")
+	let unflagged = program.build(extraArguments: [RebuildFlag])
+	try program.expectUnlogged(unflagged, prefix: CompiledReportPrefix, what: "the build of {program.programDir} with {RebuildFlag} and no --log=")
+	program.discard()
+end 'a build of an up-to-date output logs --rebuild or an observing option as why it compiles, under --log=info too, and a later --log= wins'
+
+test 'a build under --log=build:info with the cache off logs that it keeps no record, every time'
+	let program = BuildCase.stagedIn(CacheOffLogCaseDirName)
+	let environment = cacheOffEnvironment(program.otherRootsDir())
+	let first = program.buildIn(environment, extraArguments: [BuildInfoLogFlag])
+	try program.expectReason(first, reason: "cacheUnused", what: "the first build of {program.programDir} under {BuildInfoLogFlag} with {harness.CacheRootVariable} off")
+	let second = program.buildIn(environment, extraArguments: [BuildInfoLogFlag])
+	try program.expectReason(second, reason: "cacheUnused", what: "the second build of {program.programDir} under {BuildInfoLogFlag} with {harness.CacheRootVariable} off")
+	program.discard()
+end 'a build under --log=build:info with the cache off logs that it keeps no record, every time'

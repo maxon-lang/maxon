@@ -84,7 +84,7 @@ union BuildStep
 	untested
 	prepared(compile PreparedCompile)
 
-	// prepares is whether the step prepared a compile, which prints the runtime's timings with its own.
+	// prepares is whether the step prepared a compile, which reports the runtime's timings with its own.
 	function prepares() returns bool
 		return match self 'step'
 			held gives false
@@ -149,7 +149,7 @@ service BuildWork
 		var walk = discoveryWalk(cached.buildRecord)
 		let ready = runtimeFor(p, path: path, output: output, options: cached, walk: walk, errs: errs)
 		let step = programStep(p, path: path, output: output, options: cached, walk: walk, traced: traced, ready: share(ready), errs: errs)
-		if not step.prepares() then printTimings(ready.timed, own: TimingReports.create(0))
+		if not step.prepares() then reportTimings(ready.timed, own: TimingReports.create(0))
 		return step
 	end 'prepare'
 
@@ -235,10 +235,10 @@ function compileProject(path String, output String, options Options, mutates err
 		let testsRoot = testsRootOf(path, decided: options.testsRoot, walk: walk)
 		match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
 			some(memory) then _ = compileDiscovered(p, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
-			none then printTimings(ready.timed, own: TimingReports.create(0))
+			none then reportTimings(ready.timed, own: TimingReports.create(0))
 		end 'found'
 	end 'program' else 'refused'
-		printTimings(ready.timed, own: TimingReports.create(0))
+		reportTimings(ready.timed, own: TimingReports.create(0))
 	end 'refused'
 end 'compileProject'
 
@@ -263,7 +263,7 @@ type Ready
 	// reads are the runtime's files that its compile, or the digest of its source that found its code in the build cache, read,
 	// which a build's record holds (BuildPlan).
 	var reads as SourceReads
-	// timed is the report of the runtime's compile's timings, which the program's compile prints before its own (printTimings).
+	// timed is the report of the runtime's compile's timings, which the program's compile reports before its own (reportTimings).
 	var timed as TimingReports
 
 	static function make(consumes units frozen with backend.UnitList, consumes reported KnownProducts) returns Ready
@@ -367,7 +367,7 @@ type SharedRuntime
 				end 'build'
 			end 'staging'
 		end 'shares'
-		printTimings(timed, own: TimingReports.create(0))
+		reportTimings(timed, own: TimingReports.create(0))
 		let shares = library.compiled
 		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: library, staged: staged, sharesLibrary: shares, keepsLibraryFunctions: shares and options.keepsLowered, verifiesIr: options.verifyIr, scratches: options.scratches.clone()}
 	end 'prepare'
@@ -574,6 +574,7 @@ function projectFor(options Options) returns ast.Project
 	p.stagedFrom = options.stagedFrom.clone()
 	p.preemptsFast = options.preemptsFast
 	p.debugStream = options.debugStream
+	p.sourceOrder = options.sourceOrder
 	p.keepsSpans = options.debugInfo
 	return p
 end 'projectFor'
@@ -723,6 +724,7 @@ end 'loadedRuntime'
 function runtimeOptionsOf(options Options) returns Options
 	var runtimeOptions = options.blank()
 	runtimeOptions.timings = options.timings
+	runtimeOptions.metrics = options.metrics.clone()
 	runtimeOptions.cacheDir = options.cacheDir.clone()
 	runtimeOptions.compiler = options.compiler.clone()
 	runtimeOptions.verifiesCache = options.verifiesCache
@@ -794,7 +796,7 @@ function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFil
 	var earlier = diag.ErrorList.create(0)
 	if redoes then earlier = errs.clone()
 	var run = runStages(p, from: from, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: goalOf(output, options: options), makesProgram: output != "", output: output, options: options, ready: ready, errs: errs)
-	printTimings(ready.timed, own: run.timed)
+	reportTimings(ready.timed, own: run.timed)
 	var again = Option.none as Option with Options
 	if redoes and run.mispredicted() 'redo'
 		var redone = options.clone()
@@ -982,10 +984,52 @@ function programIrText(p ast.Project, lowered opt.LoweredLists) returns String
 	return String.from(text)
 end 'programIrText'
 
-// writeIr writes the IR of every module's functions, in module order, as --emit-ir asks.
-function writeIr(p ast.Project, lowered opt.LoweredLists, path String)
-	ast.writeOutputText(path, content: programIrText(p, lowered: lowered))
+function namesNoIrFunction(name String) returns String
+	return "{commandline.emitIrFunctionFlag}{name} names no function of this compile's IR: a function has IR only where the compile lowered it, and one that nothing reaches or that inlining replaced at every call has none; build with {commandline.emitIrFlag} to list every function it holds"
+end 'namesNoIrFunction'
+
+// writeIr writes the IR of every module's functions, in module order, as --emit-ir asks, or of the functions that names holds
+// the symbols of (--emit-ir-function=). A name that no function has is an error of errs, one for each such name, and the file is not
+// written.
+function writeIr(p ast.Project, lowered opt.LoweredLists, path String, names ast.StringList, mutates errs diag.ErrorList)
+	if names.isEmpty() 'every'
+		ast.writeOutputText(path, content: programIrText(p, lowered: lowered))
+		return
+	end 'every'
+	var found = Array.create(names.count()) as Array with bool
+	for _ in 0 upto names.count() 'unfound'
+		found.push(false)
+	end 'unfound'
+	var text = ByteArray.create(0)
+	for m in 0 upto lowered.count() 'modules'
+		let functions = lowered.get(m)
+		for i in 0 upto functions.count() 'functions'
+			namedIr(p, f: functions.get(i), printed: false, names: names, found: found, out: text)
+		end 'functions'
+	end 'modules'
+	let mark = errs.count()
+	for i in 0 upto names.count() 'names'
+		if not (try found.get(i) otherwise panic("driver: a name past the names")) then diag.pushFlagRefusal(errs, message: namesNoIrFunction(names.get(i)))
+	end 'names'
+	if errs.count() == mark then ast.writeOutputText(path, content: String.from(text))
 end 'writeIr'
+
+// namedIr adds the text of f to out where the symbol of its IR header is one of names, and marks the names it finds in found, by
+// their place. A function inside f, a behaviour's or a closure's body, is named on its own too; it is printed with f where f is
+// printed (printed), and by itself otherwise.
+function namedIr(p ast.Project, f ir.IrFunction, printed bool, names ast.StringList, mutates found Array with bool, mutates out ByteArray)
+	let symbol = ir.irSymbol(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f)
+	var named = false
+	for i in 0 upto names.count() 'names'
+		if names.get(i) != symbol then continue 'names'
+		named = true
+		try found.set(i, value: true) otherwise panic("driver: a name past the names")
+	end 'names'
+	if named and not printed then out.append(ir.irText(p, tt: ast.TypeSlot.none(), reads: p.types, ft: ast.FuncSlot.none(), funcReads: p.funcs, f: f).toByteArray())
+	for b in 0 upto f.bodies.count() 'bodies'
+		namedIr(p, f: f.bodies.get(b), printed: printed or named, names: names, found: found, out: out)
+	end 'bodies'
+end 'namedIr'
 
 // explainInlining writes on standard error a line for each function that the inline of a module of known classified, in
 // module order and the module's order, saying why it is a leaf or not, as --explain-inline asks:

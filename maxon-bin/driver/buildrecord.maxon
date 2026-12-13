@@ -12,7 +12,7 @@ let buildLockExtension = ".lock"
 
 let buildRecordMagic = "maxon build record"
 
-let buildRecordFormat = 1 as Count
+let buildRecordFormat = 2 as Count
 
 // compiledReport and upToDateReport start the one line a delivered build writes on standard output, and waitingReport the line
 // it writes on standard error when another build holds its output: tests/servers/cli's build cases match them.
@@ -71,15 +71,13 @@ end 'KeyedRoot'
 
 // BuildKeyInputs are what a build's record holds of the options of the build that wrote the output: the inputs of every key of
 // its compile, and the options that change its link or what it writes beside the output. The `option` rows of cache.tsv
-// classify every field of Options as a key input (a field of CompileKeyInputs), a link input (a field of these) or no effect
-// on the output, and digestBuildKeyInputs, generated from this declaration, writes every field.
+// classify every field of Options as a key input (a field of CompileKeyInputs), a link input (a field of these), no effect
+// on the output, or an observer of the compile (observesCompile), which no key holds either, and digestBuildKeyInputs, generated from this declaration, writes every field.
 export type BuildKeyInputs
 	var compile as CompileKeyInputs
-	var emitsIr as bool
 	var emitsMap as bool
 	var honoursHashEnvironment as bool
 	var attachable as bool
-	var countsInstanceCopies as bool
 	var productVersion as VersionParts
 	var defines as KeyedDefines
 	var entry as ast.ProgramEntry
@@ -111,7 +109,7 @@ export type BuildKeyInputs
 			some(found) gives KeyedRoot.decided(found.clone())
 			none gives KeyedRoot.undecided
 		end 'root'
-		return BuildKeyInputs{compile: compile, emitsIr: options.emitIr, emitsMap: options.emitMap, honoursHashEnvironment: options.honoursHashEnvironment, attachable: options.attachable, countsInstanceCopies: options.timings, productVersion: version, defines: defines, entry: options.entry.clone(), runsTests: options.runsTests, testsUnder: options.testsUnder.clone(), compilesTestsOnly: options.compilesTestsOnly, includesManual: options.includesManual, minted: options.minted.clone(), stagedFrom: options.stagedFrom.clone(), testsRoot: root, stagesInLibrary: options.stagesInLibrary, stagedModule: options.stagedModule.clone(), sharesLibrary: options.sharesLibrary}
+		return BuildKeyInputs{compile: compile, emitsMap: options.emitMap, honoursHashEnvironment: options.honoursHashEnvironment, attachable: options.attachable, productVersion: version, defines: defines, entry: options.entry.clone(), runsTests: options.runsTests, testsUnder: options.testsUnder.clone(), compilesTestsOnly: options.compilesTestsOnly, includesManual: options.includesManual, minted: options.minted.clone(), stagedFrom: options.stagedFrom.clone(), testsRoot: root, stagesInLibrary: options.stagesInLibrary, stagedModule: options.stagedModule.clone(), sharesLibrary: options.sharesLibrary}
 	end 'of'
 end 'BuildKeyInputs'
 
@@ -173,30 +171,31 @@ end 'discoveryWalk'
 // deliveredBuild is the build of path to output, which `build` delivers where the options say so (Options.deliversBuild). Where
 // the build cache allows a record (usesBuildCache), the output's lock is held from the decision until its record is written, so
 // that two builds of one output never write it at once, and an output its record finds up to date is not compiled unless
-// --rebuild asks. The record is written, and the build says Compiled, as its compile ends (deliverBuild).
+// --rebuild or an option that observes the compile (observesCompile) asks. The record is written, and the build says Compiled, as
+// its compile ends (deliverBuild). Every path of it that compiles logs why, once (CompileReason).
 function deliveredBuild(path String, output String, options Options) returns ExitCode
 	if not options.deliversBuild then return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
 	let cached = withCache(options, makesProgram: true)
-	if not usesBuildCache(cached) then return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
+	if not usesBuildCache(cached) then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.cacheUnused)
 	var place as String
 	match consumes placeByIdentity(cacheFolder(buildRecordsFolder, mode: CacheRootMode.make), path: output, extension: "") 'place'
 		at(found) then place = found
-		none then return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
-		unidentified(reason) then return unrecordedBuild(path, output: output, options: options, reason: reason)
+		none then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.noCacheRoot)
+		unidentified(why) then return unidentifiedBuild(path, output: output, options: options, why: why)
 	end 'place'
 	var lock as FileLock
 	match consumes heldBuildLock("{place}{buildLockExtension}", output: output) 'lock'
-		some(held) then lock = held
-		none then return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
+		held(taken) then lock = taken
+		unopened(why) then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.lockUnopened(why))
 	end 'lock'
 	let record = "{place}{buildRecordExtension}"
 	let key = buildKeyOf(options, compiler: cached.compiler)
-	if not options.rebuilds and isFresh(record, key: key, compiler: cached.compiler) 'fresh'
-		print("{upToDateReport}{output}\n")
-		try lock.release() otherwise panic("driver: the lock of the build of {output} could not be given up")
-		recordAfter(options.recordedProject, code: 0)
-		return 0
-	end 'fresh'
+	var reason as CompileReason
+	match consumes decision(record, key: key, compiler: cached.compiler, options: options) 'decided'
+		stale(why) then reason = why
+		fresh then return upToDate(lock, output: output, options: options)
+	end 'decided'
+	logCompiling(options, output: output, reason: reason)
 	// A compile that fails, or writes an output it cannot read back, leaves no record that could find the output up to date.
 	_ = deleteAll([record.clone()])
 	var planned = options.clone()
@@ -206,22 +205,137 @@ function deliveredBuild(path String, output String, options Options) returns Exi
 	return code
 end 'deliveredBuild'
 
-// unrecordedBuild is the build of path to output where the output has no physical identity to key its record by.
-function unrecordedBuild(path String, output String, options Options, reason String) returns ExitCode
-	printError("warning: no build record is kept for {output}: {reason}\n")
+// decision is whether a delivered build with options compiles the output whose record is at record, for key by compiler:
+// --rebuild, then an option that observes the compile, then what the record finds.
+function decision(record String, key table.Digest, compiler table.Digest, options Options) returns Freshness
+	if options.rebuilds then return Freshness.stale(CompileReason.rebuildRequested)
+	if observesCompile(options) then return Freshness.stale(CompileReason.observesCompile)
+	return freshness(record, key: key, compiler: compiler)
+end 'decision'
+
+// upToDate ends a delivered build whose output its record finds up to date, holding lock: it says so and compiles nothing.
+function upToDate(consumes lock FileLock, output String, options Options) returns ExitCode
+	print("{upToDateReport}{output}\n")
+	try lock.release() otherwise panic("driver: the lock of the build of {output} could not be given up")
+	recordAfter(options.recordedProject, code: 0)
+	return 0
+end 'upToDate'
+
+// unidentifiedBuild is the build of path to output where the output has no physical identity to key its record by, why.
+function unidentifiedBuild(path String, output String, options Options, why String) returns ExitCode
+	printError("warning: no build record is kept for {output}: {why}\n")
+	return unrecordedBuild(path, output: output, options: options, reason: CompileReason.outputUnidentified(why.clone()))
+end 'unidentifiedBuild'
+
+// unrecordedBuild is the delivered build of path to output that keeps no record, for reason.
+function unrecordedBuild(path String, output String, options Options, reason CompileReason) returns ExitCode
+	logCompiling(options, output: output, reason: reason)
 	return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
 end 'unrecordedBuild'
 
+// BuildLock is the lock of the build of an output, held, or why its file could not be opened.
+union BuildLock
+	held(lock FileLock)
+	unopened(why String)
+end 'BuildLock'
+
 // heldBuildLock is the lock at path of the build of output, taken at once where no other build holds it, and otherwise after saying
-// once on standard error that this build waits for it; none, after a warning, where the lock's file cannot be opened.
-function heldBuildLock(path String, output String) returns Option with FileLock
+// once on standard error that this build waits for it; unopened, after a warning, where the lock's file cannot be opened.
+function heldBuildLock(path String, output String) returns BuildLock
 	let at = try FilePath.from(path) otherwise panic("driver: the build lock {path} is not a path")
 	let lock = try FileLock.acquireAnnouncing(at, kind: FileLockKind.exclusive, line: "{waitingReport}{output}", stream: LogStream.standardError) otherwise (e) 'unlocked'
-		printError("warning: no build record is kept for {output}: cannot take the lock {path}: {e.name}\n")
-		return Option.none
+		let why = "cannot take the lock {path}: {e.name}"
+		printError("warning: no build record is kept for {output}: {why}\n")
+		return BuildLock.unopened(why)
 	end 'unlocked'
-	return Option.some(lock)
+	return BuildLock.held(lock)
 end 'heldBuildLock'
+
+// compilingMessage and the attribute keys make the line of the build category that says why a delivered build compiles:
+// tests/servers/cli's build cases match it.
+let compilingMessage = "compiling"
+
+let outputAttribute = "output"
+
+let reasonAttribute = "reason"
+
+let pathAttribute = "path"
+
+let whyAttribute = "why"
+
+// logCompiling writes, at info in the build category, why the delivered build of output with options compiles.
+function logCompiling(options Options, output String, reason CompileReason)
+	options.log.logger(LogCategory.build).info(compilingMessage, attrs: reason.attrs(output))
+end 'logCompiling'
+
+// CompileReason is why a delivered build compiles: its record (freshness), what the command line asked, or a cache that keeps
+// no record.
+union CompileReason
+	noRecord
+	recordFormat
+	recordBroken
+	compilerChanged
+	optionsChanged
+	sourceChanged(path String)
+	sourceMissing(path String)
+	listingChanged(dir String)
+	outputChanged(path String)
+	outputMissing(path String)
+	rebuildRequested
+	observesCompile
+	cacheUnused
+	noCacheRoot
+	outputUnidentified(why String)
+	lockUnopened(why String)
+
+	function name() returns String
+		return match self 'reason'
+			noRecord gives "noRecord"
+			recordFormat gives "recordFormat"
+			recordBroken gives "recordBroken"
+			compilerChanged gives "compilerChanged"
+			optionsChanged gives "optionsChanged"
+			sourceChanged gives "sourceChanged"
+			sourceMissing gives "sourceMissing"
+			listingChanged gives "listingChanged"
+			outputChanged gives "outputChanged"
+			outputMissing gives "outputMissing"
+			rebuildRequested gives "rebuildRequested"
+			observesCompile gives "observesCompile"
+			cacheUnused gives "cacheUnused"
+			noCacheRoot gives "noCacheRoot"
+			outputUnidentified gives "outputUnidentified"
+			lockUnopened gives "lockUnopened"
+		end 'reason'
+	end 'name'
+
+	// attrs are the attributes of the line that says a build of output compiles for this reason: the output, the reason, and the
+	// path or the text the reason carries.
+	function attrs(output String) returns LogAttrs
+		var attrs = LogAttrs.create(0)
+		attrs.push(LogAttr.string(outputAttribute, value: output.clone()))
+		attrs.push(LogAttr.string(reasonAttribute, value: name()))
+		match self 'detail'
+			sourceChanged(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
+			sourceMissing(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
+			listingChanged(dir) then attrs.push(LogAttr.string(pathAttribute, value: dir.clone()))
+			outputChanged(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
+			outputMissing(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
+			outputUnidentified(why) then attrs.push(LogAttr.string(whyAttribute, value: why.clone()))
+			lockUnopened(why) then attrs.push(LogAttr.string(whyAttribute, value: why.clone()))
+			noRecord or
+			recordFormat or
+			recordBroken or
+			compilerChanged or
+			optionsChanged or
+			rebuildRequested or
+			observesCompile or
+			cacheUnused or
+			noCacheRoot then break
+		end 'detail'
+		return attrs
+	end 'attrs'
+end 'CompileReason'
 
 // deliverBuild ends a delivered build that succeeded: it keeps the build's record where the build plans one, then says
 // Compiled. Every output is written by then, and their digests are read back as written.
@@ -243,14 +357,13 @@ function readsOf(plan BuildPlan, known Known) returns SourceReads
 	return reads
 end 'readsOf'
 
-// writtenFiles are the files a build with options writes at output: the executable, and beside it its debug info, the map of its
-// symbols and its IR where it writes them.
+// writtenFiles are the files a build with options writes at output that its record holds: the executable, and beside it its debug
+// info and the map of its symbols where it writes them. A build that writes its IR keeps no record (usesBuildCache).
 function writtenFiles(output String, options Options) returns ast.StringList
 	var files = ast.StringList.create(0)
 	files.push(output.clone())
 	if options.debugInfo then files.push(backend.sidecarPathOf(output))
 	if options.emitMap then files.push("{output}{mapExtension}")
-	if options.emitIr then files.push("{output}{irExtension}")
 	return files
 end 'writtenFiles'
 
@@ -314,50 +427,83 @@ function fileDigestNow(path String) returns Option with table.Digest
 	return Option.some(project.contentDigest(text))
 end 'fileDigestNow'
 
-// isFresh is whether the record at path finds its output up to date for a build of key by compiler: every file the build read
+// Freshness is what a delivered build decides of its output before it compiles: up to date, or why it compiles.
+union Freshness
+	fresh
+	stale(reason CompileReason)
+end 'Freshness'
+
+// freshness is what the record at path says of its output for a build of key by compiler: fresh where every file the build read
 // holds the bytes it read, every directory its discovery listed admits the entries it admitted, and every file it wrote holds
-// the bytes it wrote.
-function isFresh(path String, key table.Digest, compiler table.Digest) returns bool
+// the bytes it wrote, and otherwise the first of those that does not.
+function freshness(path String, key table.Digest, compiler table.Digest) returns Freshness
 	var r as table.ByteReader
 	match consumes readCacheFile(path) 'read'
 		some(content) then r = table.ByteReader.of(content)
-		none then return false
+		none then return Freshness.stale(CompileReason.noRecord)
 	end 'read'
-	if r.text() != buildRecordMagic or r.count() != buildRecordFormat then return false
-	if not r.digest().equals(key) or not r.digest().equals(compiler) then return false
-	if not readsHold(r) then return false
+	if r.text() != buildRecordMagic or r.count() != buildRecordFormat then return Freshness.stale(CompileReason.recordFormat)
+	let recordedKey = r.digest()
+	let recordedCompiler = r.digest()
+	if r.broken then return Freshness.stale(CompileReason.recordBroken)
+	// The key holds the compiler, so a record of another compiler differs in both, and the compiler is what changed.
+	if not recordedCompiler.equals(compiler) then return Freshness.stale(CompileReason.compilerChanged)
+	if not recordedKey.equals(key) then return Freshness.stale(CompileReason.optionsChanged)
+	match consumes readsChange(r, of: RecordedFiles.read) 'read'
+		some(reason) then return Freshness.stale(reason)
+		none then break
+	end 'read'
 	let listings = r.count()
 	for _ in 0 upto listings 'listings'
 		let dir = r.text()
 		let names = readEntryNames(r)
 		let digest = r.digest()
-		if r.broken then return false
-		let now = match consumes names 'names'
-			some(admits) gives project.recordedListingNow(dir, names: admits)
-			none gives Option.none as Option with project.RecordedListing
-		end 'names'
-		let holds = match consumes now 'now'
+		if r.broken or not names.isSome() then return Freshness.stale(CompileReason.recordBroken)
+		let holds = match consumes project.recordedListingNow(dir, names: names.unwrap()) 'now'
 			some(listing) gives listing.digest.equals(digest)
 			none gives false
 		end 'now'
-		if not holds then return false
+		if not holds then return Freshness.stale(CompileReason.listingChanged(dir.clone()))
 	end 'listings'
-	if not readsHold(r) then return false
-	return not r.broken and r.atEnd()
-end 'isFresh'
+	match consumes readsChange(r, of: RecordedFiles.written) 'written'
+		some(reason) then return Freshness.stale(reason)
+		none then break
+	end 'written'
+	if r.broken or not r.atEnd() then return Freshness.stale(CompileReason.recordBroken)
+	return Freshness.fresh
+end 'freshness'
 
-// readsHold reads a list of files with their digests from r, and is whether each file holds those bytes now.
-function readsHold(mutates r table.ByteReader) returns bool
+// RecordedFiles is a list of files a record holds: those the build read, or those it wrote.
+enum RecordedFiles
+	read
+	written
+
+	function changed(path String) returns CompileReason
+		return match self 'files'
+			read gives CompileReason.sourceChanged(path.clone())
+			written gives CompileReason.outputChanged(path.clone())
+		end 'files'
+	end 'changed'
+
+	function missing(path String) returns CompileReason
+		return match self 'files'
+			read gives CompileReason.sourceMissing(path.clone())
+			written gives CompileReason.outputMissing(path.clone())
+		end 'files'
+	end 'missing'
+end 'RecordedFiles'
+
+// readsChange reads a list of files with their digests from r, and is why the build compiles where one of them no longer holds
+// those bytes, the first that does not, or none where each does.
+function readsChange(mutates r table.ByteReader, of RecordedFiles) returns Option with CompileReason
 	let files = r.count()
 	for _ in 0 upto files 'files'
 		let path = r.text()
 		let digest = r.digest()
-		if r.broken then return false
-		let holds = match consumes fileDigestNow(path) 'now'
-			some(found) gives found.equals(digest)
-			none gives false
-		end 'now'
-		if not holds then return false
+		if r.broken then return Option.some(CompileReason.recordBroken)
+		let now = fileDigestNow(path)
+		if not now.isSome() then return Option.some(of.missing(path))
+		if not now.unwrap().equals(digest) then return Option.some(of.changed(path))
 	end 'files'
-	return true
-end 'readsHold'
+	return Option.none
+end 'readsChange'
