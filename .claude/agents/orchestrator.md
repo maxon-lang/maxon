@@ -173,8 +173,9 @@ on the other account. Your fleet id is `orchestrator`.
   `fleet-usage:<account>` comment on the fleet issue (`--dry-run` prints it instead). The accounts are the
   fleet's accounts file, a JSON file kept outside the repository on the polling machine (named by
   `git config --global maxon.fleetUsageAccounts <path>` or by `--accounts <path>`; `{"accounts": [...]}`, each
-  entry a `name` with a Claude Code `config_dir`, or `"provider": "gemini"` read through `agy usage --json`), and
-  this machine's default login. It reads each login's OAuth access token
+  entry a `name` with a Claude Code `config_dir`, or `"provider": "gemini"` read through `agy usage --json`). The
+  file names every account: whichever login this machine's default `~/.claude` holds is not polled, so switching
+  it moves no account in or out of the poll. It reads each login's OAuth access token
   from its `.credentials.json` and asks `GET /api/oauth/usage`. An expired token it refreshes itself, under a
   lock file beside the credentials: it re-reads them inside the lock (Claude Code may have rotated them), never
   resends a refresh token the server refused (it keeps that token's digest beside the credentials), and merges

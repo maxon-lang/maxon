@@ -686,9 +686,9 @@ function pollTargets(options) {
   if (!existsSync(file)) fail(`the fleet's accounts file ${file} does not exist; \`poll\` reads its accounts from it`);
 
   const listed = JSON.parse(readFileSync(file, 'utf8')).accounts;
-  if (!Array.isArray(listed)) fail(`${file} has no "accounts" list`);
+  if (!Array.isArray(listed) || listed.length === 0) fail(`${file} has no "accounts" list: name every account to poll, each with its own config_dir`);
 
-  const targets = [{ title: 'the default login', dir: DEFAULT_LOGIN_DIR }];
+  const targets = [];
   for (const entry of listed) {
     const kind = entry.provider ?? ACCOUNT_PROVIDER.claude;
     if (kind === ACCOUNT_PROVIDER.gemini) targets.push({ title: entry.name, geminiDir: entry.gemini_dir && expandPath(entry.gemini_dir) });
