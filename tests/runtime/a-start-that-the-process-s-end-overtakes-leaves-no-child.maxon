@@ -3,7 +3,8 @@
 // process ends however it ends, until the start lets the child run; and the end waits for a start between the creation of its child
 // and its joining the guard. Linux and macOS create no child suspended, and print the same lines.
 // This program is the runner and the runner's child too, run again: the runner holds the start of a child that would sleep for 20
-// seconds once the child is created (testHoldStartHeld) and ends at once; no child of the runner is left within a bound that is far
+// seconds once the child is created (testHoldStartHeld) and ends at once; a child of the runner (created after it, so that a process
+// listing the id of a parent that is gone and whose id the runner was given is not taken for one) exits within a bound that is far
 // below that. A child that is left is ended by the test.
 //> the runner ended while its start held the child: true
 //> no child of the runner is left: true
@@ -16,9 +17,7 @@ let sleeperMode = "sleeper"
 // for sleeperMs.
 let runnerDeadlineMs = 5000 as Count
 
-let goneBoundMs = 1500 as Count
-
-let watchMs = 10 as Count
+let goneBoundMs = 10000 as Count
 
 let sleeperMs = 20000 as Count
 
@@ -88,8 +87,18 @@ end 'dropArguments'
 
 	let entryParentOffset = 32 as Count
 
-	// childOf is the id of a process whose parent's id is parent, or 0 where the system lists none.
-	function childOf(parent Count) returns Count
+	// createdAt is when a process was created, in FILETIME ticks, or 0 where the system does not say.
+	function createdAt(process Count) returns Count
+		let times = alloc(processTimesBytes)
+		let created = __Raw.loadWord(times, offset: 0) if readProcessTimes(process, times: times) else 0
+		free(times)
+		return created
+	end 'createdAt'
+
+	// childOf opens the child that a parent made, whose id it holds while its handle is open, and gives its handle, or 0 where the
+	// system lists none. A process lists the id of the parent that made it for as long as it runs, and the system gives a parent's
+	// id to another process once the parent is gone, so a process listing it is the parent's child only if it was created after it.
+	function childOf(parent Count, parentCreated Count) returns Count
 		let snapshot = __Raw.callImport2("CreateToolhelp32Snapshot", arg1: snapProcesses, arg2: 0)
 		if snapshot == invalidHandle then panic("the system lists no processes")
 		let entry = alloc(entryBytes)
@@ -97,7 +106,16 @@ end 'dropArguments'
 		var found = 0 as Count
 		var listed = dword(__Raw.callImport2("Process32FirstW", arg1: snapshot, arg2: entry)) != 0
 		while listed and found == 0 'entries'
-			if __Raw.loadWord32(entry, offset: entryParentOffset) == parent then found = __Raw.loadWord32(entry, offset: entryPidOffset)
+			if __Raw.loadWord32(entry, offset: entryParentOffset) == parent 'listsParent'
+				let process = __Raw.callImport3("OpenProcess", arg1: processTerminate or processQueryLimited or processSynchronize, arg2: 0, arg3: __Raw.loadWord32(entry, offset: entryPidOffset))
+				if process != 0 'opened'
+					if createdAt(process) >= parentCreated 'after'
+						found = process
+					end 'after' else 'before'
+						closeHandle(process)
+					end 'before'
+				end 'opened'
+			end 'listsParent'
 			listed = dword(__Raw.callImport2("Process32NextW", arg1: snapshot, arg2: entry)) != 0
 		end 'entries'
 		free(entry)
@@ -105,25 +123,16 @@ end 'dropArguments'
 		return found
 	end 'childOf'
 
-	// childLeft waits for no child of parent to be listed, as long as goneBoundMs, and gives the one still listed then, or 0.
-	function childLeft(parent Count) returns Count
-		var waited = 0 as Count
-		var child = childOf(parent)
-		while child != 0 and waited < goneBoundMs 'wait'
-			sleepMs(watchMs)
-			waited = waited + watchMs
-			child = childOf(parent)
-		end 'wait'
-		return child
+	// childLeft says whether a child of the runner outlived it: one that the runner's guard ends at the runner's end may still be ending
+	// as it is listed, so its exit is waited for, as long as goneBoundMs; one still running then is ended by the test.
+	function childLeft(runner Count, runnerCreated Count) returns bool
+		let child = childOf(runner, parentCreated: runnerCreated)
+		if child == 0 then return false
+		let left = dword(__Raw.callImport2("WaitForSingleObject", arg1: child, arg2: goneBoundMs)) != waitObjectSignalled
+		if left then _ = __Raw.callImport2("TerminateProcess", arg1: child, arg2: 1)
+		closeHandle(child)
+		return left
 	end 'childLeft'
-
-	// ended ends a process that the test found left.
-	function ended(pid Count)
-		let process = __Raw.callImport3("OpenProcess", arg1: processTerminate, arg2: 0, arg3: pid)
-		if process == 0 then return
-		_ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: 1)
-		closeHandle(process)
-	end 'ended'
 
 	// runner holds its start of the sleeping child once the child is created, and ends at once, with nothing freed.
 	function runner() returns ExitCode
@@ -148,14 +157,20 @@ end 'dropArguments'
 		let handle = spawnSelf(runnerMode)
 		if handle == noHandle then panic("the runner did not start")
 		let runnerPid = subprocessGetPid(handle)
+		// The run holds the runner's process until its wait ends; this handle holds the runner's id from then until the look for its
+		// child is over, so that no other process is given the id meanwhile.
+		let runner = __Raw.callImport3("OpenProcess", arg1: processQueryLimited, arg2: 0, arg3: runnerPid)
+		if runner == 0 then panic("the runner cannot be opened")
+		let runnerCreated = createdAt(runner)
+		if runnerCreated == 0 then panic("the system gives no creation time of the runner")
 		let result = subprocessWaitCollect(handle, ms: runnerDeadlineMs)
 		let code = subprocessResultStatusCode(result)
 		subprocessResultRelease(result)
 		subprocessReleaseHandle(handle)
 		say("the runner ended while its start held the child: {code == 0}\n")
-		let left = childLeft(runnerPid)
-		if left != 0 then ended(left)
-		say("no child of the runner is left: {left == 0}\n")
+		let left = childLeft(runnerPid, runnerCreated: runnerCreated)
+		closeHandle(runner)
+		say("no child of the runner is left: {not left}\n")
 		return 0
 	end 'harness'
 #else
