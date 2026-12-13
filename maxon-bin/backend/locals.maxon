@@ -283,9 +283,17 @@ type LocalHarvest
 	// By name, how many locals have it and how many of those have a place.
 	var nameLocals as project.CountList
 	var namePlaced as project.CountList
+	// By body of the function (ownBody, or s + 1 for its inline site s), the stretches of its code whose rows are in the body
+	// or in a site inside it, in the order of the code (bodyRanges): only there does a stop have a frame of the body, which
+	// reads the locals it declares. lastRange is each body's last stretch so far.
+	var rangeKey as project.CountList
+	var rangeStart as project.CountList
+	var rangeStop as project.CountList
+	var lastRange as project.CountList
+	var bodyRanges as ir.Csr
 
 	static function new() returns LocalHarvest
-		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), readValue: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), liveStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingRecord: project.CountList.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0)}
+		return LocalHarvest{named: MNamedList.create(0), rootOf: project.CountList.create(0), slotValue: project.CountList.create(0), reloads: project.CountList.create(0), bracketValue: project.CountList.create(0), bracketBlock: project.CountList.create(0), bracketFrom: project.CountList.create(0), bracketTo: project.CountList.create(0), copyFrom: project.CountList.create(0), copyTo: project.CountList.create(0), edgesInto: project.CountList.create(0), family: project.CountList.create(0), pieceBinding: project.CountList.create(0), pieceBlock: project.CountList.create(0), pieceLo: project.CountList.create(0), pieceHi: project.CountList.create(0), pieceMember: project.CountList.create(0), pieceKey: project.CountList.create(0), pieceDisp: Array.create(0), pieceFixed: project.CountList.create(0), storeSlot: project.CountList.create(0), storeAt: project.CountList.create(0), readSlot: project.CountList.create(0), readAt: project.CountList.create(0), readValue: project.CountList.create(0), blocks: project.CountList.create(0), points: project.CountList.create(0), stamp: project.CountList.create(0), liveStamp: project.CountList.create(0), useStamp: project.CountList.create(0), lastUse: project.CountList.create(0), blockHead: project.CountList.create(0), pieceNext: project.CountList.create(0), scratch: project.CountList.create(0), mark: 0, work: project.CountList.create(0), outBinding: project.CountList.create(0), outWord: project.CountList.create(0), outKind: Array.create(0), outValue: Array.create(0), outBlock: project.CountList.create(0), outLo: project.CountList.create(0), outHi: project.CountList.create(0), nameOf: project.CountList.create(0), nameCount: 0, order: project.CountList.create(0), wordKey: project.CountList.create(0), keyFirst: project.CountList.create(0), keyMembers: project.CountList.create(0), pendingRecord: project.CountList.create(0), pendingStart: project.CountList.create(0), pendingStop: project.CountList.create(0), pendingType: project.CountList.create(0), placedKey: project.CountList.create(0), placedStart: project.CountList.create(0), nameLocals: project.CountList.create(0), namePlaced: project.CountList.create(0), rangeKey: project.CountList.create(0), rangeStart: project.CountList.create(0), rangeStop: project.CountList.create(0), lastRange: project.CountList.create(0), bodyRanges: ir.Csr.new()}
 	end 'new'
 
 	// harvest finds where each named word of fn is, which s spilled and c coloured and rewrote.
@@ -836,6 +844,7 @@ type LocalHarvest
 		var placed = BoolList.create(f.debug.count())
 		let folds = foldsOf(u, f: f)
 		let firstRecord = u.debugLocals.count()
+		self.findBodies(u, functionEnd: functionEnd)
 		placedKey.clear()
 		placedStart.clear()
 		for i in 0 upto outBlock.count() 'records'
@@ -854,11 +863,14 @@ type LocalHarvest
 			end 'stretch'
 			if start == notPlaced or stop == notPlaced or start >= stop then continue 'records'
 			let binding = try outBinding.get(i) otherwise panic("outBinding: index out of range")
+			let pending = pendingRecord.count()
+			self.pendWithinBody(i, body: f.debugAt(binding).body, start: start, stop: stop)
+			if pendingRecord.count() == pending then continue 'records'
 			try placed.set(binding, value: true) otherwise panic("placed: index out of range")
-			pendingRecord.push(i)
-			pendingStart.push(start)
-			pendingStop.push(stop)
-			pendingType.push(u.debugTypeOf(f.debugAt(binding).ty))
+			let ty = u.debugTypeOf(f.debugAt(binding).ty)
+			while pendingType.count() < pendingRecord.count() 'types'
+				pendingType.push(ty)
+			end 'types'
 		end 'records'
 		self.settle(u, f: f, folds: folds)
 		self.addParamGaps(u, f: f, placed: placed, firstRecord: firstRecord, start: lay.codeStart, stop: functionEnd)
@@ -874,6 +886,74 @@ type LocalHarvest
 			pushLocal(u, f: f, binding: i, ty: ty, held: held, start: lay.codeStart, stop: functionEnd, second: false)
 		end 'unplaced'
 	end 'finish'
+
+	// findBodies finds the stretches of code of each body of the function whose rows u has from firstRow on, up to functionEnd.
+	function findBodies(mutates self, u CodeUnit, functionEnd Count)
+		let bodies = table.successor(try u.siteCallees.count() - u.siteBase otherwise panic("backend: a function's sites before the unit's"))
+		rangeKey.clear()
+		rangeStart.clear()
+		rangeStop.clear()
+		lastRange.clear()
+		for _ in 0 upto bodies 'bodies'
+			lastRange.push(noValue)
+		end 'bodies'
+		for r in u.firstRow upto u.lineOffsets.count() 'rows'
+			let start = table.itemAt(u.lineOffsets, at: r)
+			let next = table.successor(r)
+			let stop = functionEnd if next == u.lineOffsets.count() else table.itemAt(u.lineOffsets, at: next)
+			var at = ir.spanSite(u.lineOrigins, s: u.lineSpanAt(r))
+			while at != ir.ownBody 'up'
+				self.addBodyRange(try at - u.siteBase otherwise panic("backend: a row of a site before the function's"), start: start, stop: stop)
+				at = ir.spanSite(u.lineOrigins, s: u.siteCallAt(table.predecessor(at)))
+			end 'up'
+		end 'rows'
+		bodyRanges.buildIndexes(rangeKey, nodes: bodies)
+	end 'findBodies'
+
+	function addBodyRange(mutates self, body Count, start Count, stop Count)
+		if stop <= start then return
+		let last = table.itemAt(lastRange, at: body)
+		if last != noValue and table.itemAt(rangeStop, at: last) == start 'joins'
+			table.setItemAt(rangeStop, at: last, value: stop)
+			return
+		end 'joins'
+		table.setItemAt(lastRange, at: body, value: rangeKey.count())
+		rangeKey.push(body)
+		rangeStart.push(start)
+		rangeStop.push(stop)
+	end 'addBodyRange'
+
+	// pendWithinBody makes pending the record i over the code from start up to stop where the body of its binding has it: all
+	// of it for the function's own body, and each stretch of an inline site's that it overlaps.
+	function pendWithinBody(mutates self, i Count, body Count, start Count, stop Count)
+		if body == ir.ownBody 'own'
+			self.pend(i, start: start, stop: stop)
+			return
+		end 'own'
+		var lo = bodyRanges.rowStart(body)
+		var hi = bodyRanges.rowEnd(body)
+		while lo < hi 'search'
+			let mid = lo + (hi - lo) / 2
+			if table.itemAt(rangeStop, at: bodyRanges.entryAt(mid)) > start 'after'
+				hi = mid
+			end 'after' else 'before'
+				lo = table.successor(mid)
+			end 'before'
+		end 'search'
+		for e in lo upto bodyRanges.rowEnd(body) 'ranges'
+			let range = bodyRanges.entryAt(e)
+			let from = table.itemAt(rangeStart, at: range)
+			if from >= stop then return
+			let to = table.itemAt(rangeStop, at: range)
+			self.pend(i, start: from if from > start else start, stop: to if to < stop else stop)
+		end 'ranges'
+	end 'pendWithinBody'
+
+	function pend(mutates self, i Count, start Count, stop Count)
+		pendingRecord.push(i)
+		pendingStart.push(start)
+		pendingStop.push(stop)
+	end 'pend'
 
 	// settle adds the pending records, of one name and word, to u in the order of the code, each joined to the one before it
 	// where both say the same place and the code of one goes on into the other's, and notes the key and start of each it adds.
