@@ -42,6 +42,15 @@ end 'DirectoryCreateError'
 // How many names createTemporary tries before it gives up, as Go's os.MkdirTemp does.
 let TemporaryNameTries = 10000
 
+// The widths of the fields of createTemporary's part, each the digits of the field's largest value (a process id, the clock's
+// nanoseconds, an attempt below TemporaryNameTries): every name one pattern makes has one length, so a program run from such a
+// directory builds paths of one length, whatever the clock read.
+let TemporaryPidDigits = 10
+
+let TemporaryNanosDigits = 19
+
+let TemporaryAttemptDigits = 4
+
 enum RemovalScope
 	tree
 	contents
@@ -86,8 +95,9 @@ extension Directory
 	end 'createAll'
 
 	/// Make a new directory in `parent`, as Go's `os.MkdirTemp` does, and answer its path. The name is `pattern` with a
-	/// part that no other directory of `parent` has put at its last `*`, or after it where there is none; the directory is
-	/// made by one exclusive call, so two callers never get one. An empty `parent`, the default, is `Directory.temporary()`.
+	/// part that no other directory of `parent` has put at its last `*`, or after it where there is none, of one width for every
+	/// name; the directory is made by one exclusive call, so two callers never get one. An empty `parent`, the default, is
+	/// `Directory.temporary()`.
 	/// A pattern with a path separator throws `badPattern`; a name that is taken is replaced by another, up to
 	/// 10000 times, and a directory that cannot be made for any other reason, a `parent` that is not a directory
 	/// among them, throws `createFailed`.
@@ -96,7 +106,8 @@ extension Directory
 		var base = parent.clone()
 		if base.toString() == "" then base = try Directory.temporary()
 		for attempt in 0 upto TemporaryNameTries 'names'
-			let made = base.join(Directory.temporaryName(pattern, unique: "{Process.id()}-{Clock.nowNanos()}-{attempt}"))
+			let unique = "{Directory.zeroPadded("{Process.id()}", width: TemporaryPidDigits)}-{Directory.zeroPadded("{Clock.nowNanos()}", width: TemporaryNanosDigits)}-{Directory.zeroPadded("{attempt}", width: TemporaryAttemptDigits)}"
+			let made = base.join(Directory.temporaryName(pattern, unique: unique))
 			if Directory.create(made) then return made
 			if not Directory.entryAt(made) then throw TemporaryDirectoryError.createFailed
 		end 'names'
@@ -121,6 +132,14 @@ extension Directory
 		end 'bytes'
 		return false
 	end 'holdsSeparator'
+
+	static function zeroPadded(digits String, width Count) returns String
+		var text = digits.clone()
+		while text.byteLength() < width 'pad'
+			text = "0{text}"
+		end 'pad'
+		return text
+	end 'zeroPadded'
 
 	static function temporaryName(pattern String, unique String) returns String
 		let star = try pattern.findLast("*") otherwise 'unstarred'
