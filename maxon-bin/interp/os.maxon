@@ -156,31 +156,24 @@ function entryOsExecutablePathBytes(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 end 'entryOsExecutablePathBytes'
 
 // What the runtime's machineCpu gives and where it writes, as rt.os.machineCpu's row says: the busy and the idle nanoseconds, each a
-// little-endian word, and 0 where it wrote them or 1 where the host does not say.
+// little-endian word, and 0 where it wrote them.
 let machineCpuRead = 0 as Count
-
-let machineCpuUnsupported = 1 as Count
 
 let machineCpuIdleOffset = 8 as Count
 
 let machineCpuWordBytes = 8 as Count
 
-// entryOsMachineCpu writes the host's reading of the whole machine's processor time into the program's buffer.
+// entryOsMachineCpu writes the interpreter's model of the whole machine's processor time, which reads the clock the program's other
+// times read, so that one interval of the program means the same on each: its one processor (interpretedWorkers) is idle while the
+// clock skips to a timer because no thread can run, and busy for the rest of the clock. A reading moves the clock, as every reading
+// does.
 function entryOsMachineCpu(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	let b = try collection(vm, o: argRef(vm, f: f, x: x, i: 0), kind: kindBytes, what: "the machine's processor time")
-	match Process.machineCpu() 'read'
-		value(times) then giveMachineCpu(vm, x: x, b: b, times: times)
-		unsupported or
-		denied or
-		ended then giveNum(vm, x: x, n: ir.wordOfBits(machineCpuUnsupported))
-	end 'read'
-end 'entryOsMachineCpu'
-
-function giveMachineCpu(mutates vm Vm, x ir.Instr, b Count, times MachineCpu)
-	putWord(vm, b: b, at: 0, word: times.busy as Count)
-	putWord(vm, b: b, at: machineCpuIdleOffset, word: times.idle as Count)
+	let now = stepClock(vm)
+	putWord(vm, b: b, at: 0, word: try (now - vm.idleNanos) as Count otherwise panic("interp: the machine idle for longer than its clock"))
+	putWord(vm, b: b, at: machineCpuIdleOffset, word: try vm.idleNanos as Count otherwise panic("interp: the idle time is past a count"))
 	giveNum(vm, x: x, n: ir.wordOfBits(machineCpuRead))
-end 'giveMachineCpu'
+end 'entryOsMachineCpu'
 
 // putWord writes the word into the bytes of the byte array b at the offset, least significant byte first.
 function putWord(mutates vm Vm, b Count, at Count, word Count)

@@ -45,6 +45,61 @@ test 'the clock orders timers by their deadlines'
 	end 'wrong'
 end 'the clock orders timers by their deadlines'
 
+let machineCpuBufferBytes = 16 as ir.Word
+
+let decimal = 10 as ir.Word
+
+// writeMachineCpu reads the machine's processor time into the buffer and writes its bytes in decimal, each followed by a comma.
+function writeMachineCpu(mutates b Fn, buffer ir.Reg)
+	_ = b.runtime(ir.Rt.rtOsMachineCpu, kind: ir.IrKind.kindScalar, args: ir.regs1(buffer))
+	for i in 0 upto machineCpuBufferBytes 'bytes'
+		let at = b.konst(i)
+		let byte = b.runtime(ir.Rt.rtBytesGet, kind: ir.IrKind.kindScalar, args: ir.regs2(buffer, b: at))
+		var args = ir.regs2(byte, b: b.konst(decimal))
+		args.push(b.konst(0))
+		args.push(b.konst(0))
+		let text = b.runtime(ir.Rt.rtFmtInt, kind: ir.IrKind.kindManaged, args: args)
+		let handle = b.reg(ir.IrKind.kindScalar)
+		b.emit(ir.newLoadGlobal(handle, symbol: ir.Rt.rtStdout))
+		_ = b.runtime(ir.Rt.rtWrite, kind: ir.IrKind.kindScalar, args: ir.regs2(handle, b: text))
+		b.drop(text)
+		b.write(",")
+	end 'bytes'
+end 'writeMachineCpu'
+
+// machineCpuText is what writeMachineCpu writes for a reading of busy and idle nanoseconds.
+function machineCpuText(busy Count, idle Count) returns String
+	return "{wordBytesText(busy)}{wordBytesText(idle)}"
+end 'machineCpuText'
+
+function wordBytesText(word Count) returns String
+	var out = ""
+	for i in 0 upto 8 'bytes'
+		out = "{out}{(word shr (i * 8)) and 255},"
+	end 'bytes'
+	return out
+end 'wordBytesText'
+
+// The interpreter models the machine's processor time on its own clock, not the host's: its one processor is busy for every
+// nanosecond the clock moves while a thread runs, a reading's step included, and idle for every nanosecond the clock skips to
+// a timer because no thread can run.
+test 'the machine is busy while the clock runs and idle while it skips to a sleep'
+	var p = ir.irProject()
+	var b = Fn.main(p)
+	let buffer = zeroedBytes(b, count: machineCpuBufferBytes)
+	writeMachineCpu(b, buffer: buffer)
+	_ = b.runtime(ir.Rt.rtOsClockNanos, kind: ir.IrKind.kindScalar, args: ir.RegList.create(0))
+	writeMachineCpu(b, buffer: buffer)
+	b.sleep(5)
+	writeMachineCpu(b, buffer: buffer)
+	b.drop(buffer)
+	let out = runMain(p, main: b.idle())
+	let wanted = "{machineCpuText(1000, idle: 0)}{machineCpuText(3000, idle: 0)}{machineCpuText(4000, idle: 5000000)}"
+	if out.violations.count() != 0 or out.stdout != wanted 'wrong'
+		panic("{out.violations.count()} violations, {out.stdout}")
+	end 'wrong'
+end 'the machine is busy while the clock runs and idle while it skips to a sleep'
+
 // A coroutine runs only once the members of its strand before it wait, whatever the seed: the members of a strand never
 // interleave.
 test 'a coroutine runs once its caller waits'

@@ -2118,7 +2118,7 @@ end 'main'
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `Process.machineCpu()` | `Reading with MachineCpu` | — | The processor time of the whole machine since it started, summed over all its processors: on Windows from `GetSystemTimes` (busy is the kernel's and the user's time without the idle time), on Linux from the first line of `/proc/stat` in its clock ticks (idle is idle and iowait, busy the rest of user, nice, system, irq, softirq and steal). `unsupported` where the host does not say, as macOS does not yet. Both figures only grow, so the machine's use between two readings is the difference of their `busy`. Not run by the interpreter. |
+| `Process.machineCpu()` | `Reading with MachineCpu` | — | The processor time of the whole machine since it started, summed over all its processors: on Windows from `GetSystemTimes` (busy is the kernel's and the user's time without the idle time), on Linux from the first line of `/proc/stat` in its clock ticks (idle is idle and iowait, busy the rest of user, nice, system, irq, softirq and steal), on macOS from each processor's ticks of `host_processor_info`, summed. `unsupported` where the host does not say. Both figures only grow, so the machine's use between two readings is the difference of their `busy`. The interpreter models it on the clock that `Clock.nowNanos` reads: one processor, idle while the clock skips to a timer because no thread can run and busy for the rest of the clock. |
 | `MachineCpu.busy`, `MachineCpu.idle` | `DurationNanos` | — | The time the processors ran anything, and the time they were idle. |
 
 ### ProcessHandle

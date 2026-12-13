@@ -4226,7 +4226,10 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   with the runtime's gate (capacity, the messages sent and not started, closed), and its messages are behaviours. Time is a
   **simulated clock**: a sleep sets a timer on it, and when no thread can run the scheduler moves the clock to the earliest
   timer, so a run of sleeps takes no time and wakes threads in the order of their deadlines (those due at once in the order
-  they slept). A timer that posts a message (`Timer`, `Ticker`) is set on the same clock, and a posted message is a behaviour of
+  they slept). Every time a program reads comes from this clock, so an interval means the same on each: a reading of the
+  monotonic clock, of a thread's processor time or of the calendar (which starts at a fixed second) moves it by 1000 ns,
+  and `Process.machineCpu` is the time of one processor (`Scheduler.machineCpuCount()` is 1), idle for the clock's skips to
+  a timer and busy for the rest of it. The times of a file are its file system's. A timer that posts a message (`Timer`, `Ticker`) is set on the same clock, and a posted message is a behaviour of
   its service that no send queued, queued by its timer's fire, a cancel or a watched service's end (`posted.maxon`): its start
   takes no place in the gate, a mark counts it while it is queued, and a cancel, a reset or a rearm drops a fire that is queued
   and has not started. Timers due at once fire in the order they are due, then in the order they were armed. Members of one
