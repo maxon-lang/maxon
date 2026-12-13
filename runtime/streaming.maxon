@@ -85,7 +85,8 @@ function streamOf(child Count, which Count) returns Count
 end 'streamOf'
 
 // readStream gives a new byte array of at most most of the bytes of a stream that were read and not given yet, reading the pipe
-// where there are none, parked until some arrive or the pipe ends, which it latches in the stream's state. The array is empty at the
+// where there are none, parked until some arrive or the pipe ends, or the run's own end of it is closed (closeRunEnds), which it
+// latches in the stream's state as the end. The array is empty at the
 // end and for a pipe whose read failed. Reads of one stream follow each other.
 function readStream(stream Count, most Count) returns Count
 	let bytes = bytesNew()
@@ -110,7 +111,7 @@ function readStream(stream Count, most Count) returns Count
 		let entry = wordAt(stream, offset: endEntryOffset)
 		if wordAt(stream, offset: streamStateOffset) != streamOpen or entry == noEntry then break 'fill'
 		let got = readChunk(stream, entry: entry, deadline: eventNoDeadline)
-		if got == 0 'atEnd'
+		if got == 0 or got == transferClosed 'atEnd'
 			__Raw.storeWord(stream, offset: streamStateOffset, value: streamAtEof)
 			releaseOurEnd(stream)
 			break 'fill'
@@ -485,12 +486,6 @@ function subprocessChildUsage(handle Count, figure Count) returns Count
 	return answer
 end 'subprocessChildUsage'
 
-// evictEntryOf ends the waits on the event entry that a record holds, where it holds one.
-function evictEntryOf(record Count)
-	let entry = wordAt(record, offset: endEntryOffset)
-	if entry != noEntry then eventEvict(entry)
-end 'evictEntryOf'
-
 // releaseStreaming gives back a streaming child that a word named: it takes the child out of the table, so that no call finds it,
 // evicts what a call may be parked on (a read, a write, a wait for the input or for the exit), waits for the calls that use the
 // child to have returned, ends a write of a queued payload that is in flight, closes its pipes and leaves the child where it still runs, as
@@ -499,9 +494,7 @@ function releaseStreaming(handle Count, child Count)
 	if handleFind(handle, kind: childKind, remove: true) == 0 then return
 	let run = wordAt(child, offset: childRunOffset)
 	let wait = waitOf(run)
-	evictEntryOf(fieldAt(wait, offset: waitOutputOffset))
-	evictEntryOf(fieldAt(wait, offset: waitErrorOffset))
-	evictEntryOf(fieldAt(wait, offset: waitInputOffset))
+	closeRunEnds(wait)
 	eventEvict(wordAt(wait, offset: waitProcessOffset))
 	// A wait for the exit of a child whose status is lost parks on the child's own entry, which markLost evicts where it comes later.
 	let lost = __Raw.loadAcquire(wait, offset: waitLostOffset)

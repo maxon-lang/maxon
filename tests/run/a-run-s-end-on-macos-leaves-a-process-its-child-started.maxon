@@ -1,11 +1,11 @@
 // A run's end on macOS ends the child's tree, which is the groups the run holds and nothing else, and leaves a process the child
-// started, which leads a group of its own: the library's runChildFedAfterLine, ended by its RunEnd once the survivor has written
-// its id, reports the end as it would a deadline (ChildEnd.deadline), and the survivor still runs after the end has replied. The
-// survivor ends when this program has seen it outlive the end, and the run, whose pipes it held, ends after it. The child and
-// the survivor are this program run again.
+// started, which leads a group of its own and holds the run's pipes; the run still ends at its end, its own ends of the pipes
+// closed. The library's runChildFedAfterLine, ended by its RunEnd once the survivor has written its id, reports the end as it would
+// a deadline (ChildEnd.deadline) and returns while the survivor runs: the survivor ends only once this program releases it, after
+// the run has returned. The child and the survivor are this program run again.
 // native-only
 // unsupported-targets: x64-windows, x64-linux, arm64-linux
-//> ending deadline, survivor outlived the end true
+//> ending deadline, the run ended at its end true, survivor outlived the run true, released true
 
 let ChildRole = "child"
 
@@ -22,6 +22,16 @@ let HeldDeadlineMs = 30000
 let GraceMs = 3000
 
 let PollMs = 5
+
+function endsWithinGrace(pid Pid) returns bool
+	var waited = 0 as DurationMs
+	while waited < GraceMs 'poll'
+		if not Process.isAlive(pid) then return true
+		sleep(PollMs)
+		waited = waited + PollMs
+	end 'poll'
+	return not Process.isAlive(pid)
+end 'endsWithinGrace'
 
 function pathOf(spelling String) returns FilePath
 	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
@@ -59,16 +69,13 @@ function survivorId(marker FilePath) returns Pid
 	panic("the survivor's id was never read")
 end 'survivorId'
 
-// endAtMarker ends the run once the survivor has written its id, says whether the survivor still runs once the end has replied,
-// and then releases it.
-function endAtMarker(runEnd RunEnd.handle, marker String, release String) returns bool
+// endAtMarker ends the run once the survivor has written its id, and gives the id.
+function endAtMarker(runEnd RunEnd.handle, marker String) returns Pid
 	let path = pathOf(marker)
 	awaitFile(path)
 	let pid = survivorId(path)
 	_ = try await runEnd.end() otherwise false
-	let outlived = Process.isAlive(pid)
-	try File.writeText(pathOf(release), content: "") otherwise panic("the release cannot be written")
-	return outlived
+	return pid
 end 'endAtMarker'
 
 function endingText(ending ChildEnd) returns String
@@ -93,7 +100,7 @@ function held(me FilePath) returns String
 	removeFile(release)
 	let runEnd = spawn RunEnd.create()
 	let asking = runEnd.handle
-	let ending = async endAtMarker(asking, marker: marker, release: release)
+	let ending = async endAtMarker(asking, marker: marker)
 	let outcome = try runChildFedAfterLine(MxExecutable.path(me.clone()), argv: [ChildRole.clone(), marker.clone(), release.clone()], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: HeldDeadlineMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: FeedLine, runEnd: Option.some(runEnd.handle)) otherwise (e) 'failed'
 		panic("the run threw: {e.displayReason()}")
 	end 'failed'
@@ -101,12 +108,15 @@ function held(me FilePath) returns String
 		ran(r) gives r
 		outputBroken(_, _, r) gives r
 	end 'outcome'
-	let outlived = await ending
+	let pid = await ending
+	let outlived = Process.isAlive(pid)
+	try File.writeText(pathOf(release), content: "") otherwise panic("the release cannot be written")
+	let released = endsWithinGrace(pid)
 	runEnd.handle.shutdown()
 	runEnd.wait()
 	removeFile(marker)
 	removeFile(release)
-	return "ending {endingText(report.ending)}, survivor outlived the end {outlived}"
+	return "ending {endingText(report.ending)}, the run ended at its end {report.elapsedMs < HeldDeadlineMs}, survivor outlived the run {outlived}, released {released}"
 end 'held'
 
 function main() returns ExitCode

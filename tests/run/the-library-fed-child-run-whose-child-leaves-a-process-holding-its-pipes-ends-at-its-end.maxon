@@ -3,13 +3,13 @@
 // process the child started does: a survivor that sleeps and one that writes without pause. The end is asked for once the
 // survivor has printed its id and written a marker file, so the run is held there, and it reports the end as it would a deadline
 // (ChildEnd.deadline); the run's deadline only bounds a survivor that never writes the marker. The child and the survivors are
-// this program run again. On macOS the survivor leads a group of its own, which no end of the run holds, so it is outside the
-// child's tree there (a-run-s-end-on-macos-leaves-a-process-its-child-started pins that).
+// this program run again. On macOS a process the child started leads a group of its own, which no end of the run holds, so it is
+// outside the child's tree there and lives on (a-run-s-end-on-macos-leaves-a-process-its-child-started pins that): there the run
+// still ends at its end, and this program ends the survivor itself.
 // native-only
-// unsupported-targets: arm64-macos
 //> clean: exit 0, stdout anchor|done|tail|, prompt true
-//> holder: ended at the end true, before the survivor's life ends true, survivor gone true
-//> chatty: ended at the end true, before the survivor's life ends true, survivor gone true
+//> holder: ended at the end true, before the survivor's life ends true, survivor gone where the tree holds it true
+//> chatty: ended at the end true, before the survivor's life ends true, survivor gone where the tree holds it true
 
 let QuietChildRole = "quiet-child"
 
@@ -43,6 +43,13 @@ let PromptBoundMs = 5000
 
 let PollMs = 20
 
+// Whether the end of a run's tree reaches a process the child started, which on macOS leads a group of its own.
+#if os(macOS)
+	let TreeHoldsSurvivor = false
+#else
+	let TreeHoldsSurvivor = true
+#endif
+
 let MarkerPollMs = 5
 
 function survivorIdIn(stdout String) returns Pid
@@ -61,6 +68,14 @@ function endsWithinGrace(pid Pid) returns bool
 	end 'poll'
 	return not Process.isAlive(pid)
 end 'endsWithinGrace'
+
+// endSurvivor ends a survivor that no end of the run reached.
+function endSurvivor(pid Pid)
+	let handle = try Process.open(pid) otherwise return
+	try handle.kill() otherwise panic("the survivor refused its kill")
+	_ = try handle.waitExit(WaitDeadline.within(GraceMs)) otherwise panic("the survivor was not waited for")
+	handle.close()
+end 'endSurvivor'
 
 function pathOf(spelling String) returns FilePath
 	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
@@ -165,8 +180,10 @@ function held(me FilePath, role String) returns String
 	runEnd.wait()
 	let atTheEnd = endedAsAtADeadline(report.ending) and File.exists(pathOf(marker)) and report.elapsedMs < HeldDeadlineMs
 	removeMarker(marker)
-	let gone = endsWithinGrace(survivorIdIn(report.stdout))
-	return "ended at the end {atTheEnd}, before the survivor's life ends {report.elapsedMs < PromptBoundMs}, survivor gone {gone}"
+	let survivorId = survivorIdIn(report.stdout)
+	let gone = endsWithinGrace(survivorId)
+	if not gone then endSurvivor(survivorId)
+	return "ended at the end {atTheEnd}, before the survivor's life ends {report.elapsedMs < PromptBoundMs}, survivor gone where the tree holds it {gone or not TreeHoldsSurvivor}"
 end 'held'
 
 function main() returns ExitCode
