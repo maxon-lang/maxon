@@ -611,35 +611,35 @@ function testsOf(known Known) returns ast.FuncIDList
 end 'testsOf'
 
 // moduleTask runs the task of stage of module m on the module's work, which knows known of the other modules, and gives the
-// product of the module's stages up to it, which the tasks that wait on it read. memory holds the files that the parse reads
-// from memory rather than disk.
-function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, known Known, failedBefore bool, memory project.SourceFiles, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
+// product of the module's stages up to it, which the tasks that wait on it read, or none where the task left the product known
+// holds of the module. memory holds the files that the parse reads from memory rather than disk.
+function moduleTask(c Compile, mutates work ModuleWork, stage Stage, m Count, known Known, failedBefore bool, memory project.SourceFiles, mutates timing TaskTiming, mutates errs diag.ErrorList) returns Option with frozen with Product
 	// The basis is taken before the bodies replace the resolve's tree, which it holds.
 	if stage == Stage.bodies and (work.reach == Reach.restored or keepsChecked(c, work: work)) then work.basis = work.home.basisDigest()
 	if work.reach == Reach.restored and stage == Stage.bodies and not restoreChecked(work) then work.reach = Reach.whole
 	if not runs(work.reach, stage: stage) 'beyond'
-		if work.reach == Reach.loaded and stage == Stage.bodies then return endLoadedCheck(c, work: work, known: known)
-		if work.reach == Reach.restored then return restoredTask(c, work: work, stage: stage)
-		return share(known.at(c.compiled.slotOf(m)))
+		if work.reach == Reach.loaded and stage == Stage.bodies then return Option.some(endLoadedCheck(c, work: work, known: known))
+		if work.reach == Reach.restored then return Option.some(restoredTask(c, work: work, stage: stage))
+		return Option.none
 	end 'beyond'
 	let reader = "the {stage} of module {m} ({work.home.path()})"
 	let mark = errs.count()
 	let product = match stage 's'
-		scan gives scanTask(c, work: work, m: m, memory: memory)
-		parse gives parseTask(c, work: work, known: known, reader: reader, memory: memory, errs: errs)
+		scan gives Option.some(scanTask(c, work: work, m: m, memory: memory))
+		parse gives Option.some(parseTask(c, work: work, known: known, reader: reader, memory: memory, errs: errs))
 		parsed panic("driver: parsed is a stage of the project")
-		resolve gives resolveTask(c, work: work, known: known, reader: reader, errs: errs)
+		resolve gives Option.some(resolveTask(c, work: work, known: known, reader: reader, errs: errs))
 		order panic("driver: order is a stage of the project")
 		aliases or
 		declare or
 		constantOrder or
 		constants or
 		bodies or
-		verify gives checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, reader: reader, timing: timing, errs: errs)
+		verify gives Option.some(checkTask(c, work: work, stage: stage, known: known, failedBefore: failedBefore, reader: reader, timing: timing, errs: errs))
 		entry panic("driver: entry is a stage of the project")
 		endCheck panic("driver: endCheck is a stage of the project")
-		lower gives lowerModule(c, work: work, known: known, reader: reader, failedBefore: failedBefore, timing: timing, errs: errs)
-		inline gives inlineTask(c, work: work, m: m, known: known, reader: reader, failedBefore: failedBefore, timing: timing)
+		lower gives Option.some(lowerModule(c, work: work, known: known, reader: reader, failedBefore: failedBefore, timing: timing, errs: errs))
+		inline gives Option.some(inlineTask(c, work: work, m: m, known: known, reader: reader, failedBefore: failedBefore, timing: timing))
 		program panic("driver: program is a stage of the project")
 		emit gives emitModule(c, work: work, known: known, reader: reader, timing: timing, errs: errs)
 		link panic("driver: link is a stage of the project")
@@ -1205,12 +1205,12 @@ end 'preemptibleFunctions'
 // holds under the module's key: the one the order found, or, for a module whose key the order could not know, the one found
 // now that every module it names has its summary. A unit made without an error is kept under its key; one made where the
 // compile verifies the cache is held to the entry found.
-function emitModule(c Compile, mutates work ModuleWork, known Known, reader String, mutates timing TaskTiming, mutates errs diag.ErrorList) returns frozen with Product
+function emitModule(c Compile, mutates work ModuleWork, known Known, reader String, mutates timing TaskTiming, mutates errs diag.ErrorList) returns Option with frozen with Product
 	let m = ast.modIndex(work.home.module)
 	if c.cache.enabled() and work.found.isSome() and not c.cache.verifies 'kept'
 		work.unit = unitOf(work.found, setup: c.cache, key: work.key)
 		keepChecked(c, work: work)
-		return share(known.at(c.compiled.slotOf(m)))
+		return Option.none
 	end 'kept'
 	var view as ast.Project
 	var ms = lendTask(c, work: work, stage: Stage.emit, lent: ast.Lent.tables, known: known, reader: reader, view: view)
@@ -1219,7 +1219,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 		work.found = readEntry(c.cache, key: work.key)
 		if work.found.isSome() and not c.cache.verifies 'hit'
 			work.unit = unitOf(work.found, setup: c.cache, key: work.key)
-			return giveTask(work, ms: ms, stage: Stage.emit)
+			return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
 		end 'hit'
 	end 'probe'
 	var forms = Relowering.new(work.copies.clone(), inRuntime: ast.isRuntimeModule(view, modID: ms.module))
@@ -1235,7 +1235,7 @@ function emitModule(c Compile, mutates work ModuleWork, known Known, reader Stri
 		end 'write'
 		keepChecked(c, work: work)
 	end 'keep'
-	return giveTask(work, ms: ms, stage: Stage.emit)
+	return Option.some(giveTask(work, ms: ms, stage: Stage.emit))
 end 'emitModule'
 
 // Relowering is the source of the source forms of a module's functions that the lower of this compile optimized: each
