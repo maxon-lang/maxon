@@ -594,7 +594,8 @@ end 'storeMachineCpu'
 // every read of the details compares what the host says now with it, so a process whose id another process has taken is the
 // ended one, never the new one. The record holds also what the waits for the process's end share (osProcessWait): how many calls hold
 // it (the users, which a close waits to be none), whether it was closed, the first of the event entries that the waits have and its
-// lock, and whether the process has been seen to have ended, which it never stops having.
+// lock, and whether the process has been seen to have ended, which it never stops having; and whether an end stopped the process
+// through the record (endStop), which the record's close undoes.
 let openPidOffset = 8 as Count
 
 let openStartOffset = 16 as Count
@@ -613,7 +614,9 @@ let openLockOffset = 64 as Count
 
 let openEndedOffset = 72 as Count
 
-let openBytes = 80 as Count
+let openStoppedOffset = 80 as Count
+
+let openBytes = 88 as Count
 
 // What an open answers where it opens nothing: the words of -1 (no process has the id, or none of that id started at the time asked
 // for), -2 (the user may not open it) and -3 (the open failed); and what the details of a word that names no open process answer.
@@ -638,6 +641,7 @@ function osProcessOpen(pid Count, start Count, check Count) returns Count
 	let record = alloc(openBytes)
 	__Raw.storeWord(record, offset: childKindOffset, value: processKind)
 	__Raw.storeWord(record, offset: openPidOffset, value: pid)
+	__Raw.storeWord(record, offset: openStoppedOffset, value: unset)
 	let failure = hostOpen(record, start: start, check: check != 0)
 	if failure != 0 'refused'
 		free(record)
@@ -1756,6 +1760,7 @@ end 'foundReport'
 	function memberOpen(pid Count, answerAddress Count) returns Count
 		let record = allocUncounted(openBytes)
 		__Raw.storeWord(record, offset: openPidOffset, value: pid)
+		__Raw.storeWord(record, offset: openStoppedOffset, value: unset)
 		let answer = hostMemberOpen(record)
 		__Raw.storeWord(answerAddress, offset: 0, value: answer)
 		if answer != 0 'refused'
@@ -1799,7 +1804,7 @@ end 'foundReport'
 	// running by nothing, and its children are its subreaper's by its end, where the next listing finds them. A reaper that saw its
 	// program end is met so.
 	function memberAdopted(list Count, member Count, linked bool, passed bool, name Count, nameLength Count, greenThread bool) returns Count
-		if not linked or (not passed and signalOpen(member, number: stopSignal) == processSignalNotFound) 'unlinked'
+		if not linked or (not passed and endStop(member) == processSignalNotFound) 'unlinked'
 			memberRelease(member)
 			return list
 		end 'unlinked'
@@ -1861,7 +1866,7 @@ end 'foundReport'
 		var state = lookRunning
 		for _ in 0 upto stopConfirmRounds 'looks'
 			state = stopLook(record, look: look)
-			if state == lookRunning and signalOpen(record, number: stopSignal) == processSignalNotFound then state = lookEnded
+			if state == lookRunning and endStop(record) == processSignalNotFound then state = lookEnded
 			if state != lookRunning then break 'looks'
 			descendantPause(greenThread)
 		end 'looks'
@@ -1877,6 +1882,22 @@ end 'foundReport'
 		#endif
 		return pidLook(wordAt(record, offset: openPidOffset), look: look)
 	end 'stopLook'
+
+	// endStop is the one stop an end sends: it stops the process of a record by its identity, as signalOpen answers, and marks the
+	// record where the stop was delivered, so that the record's close continues the process (endUnstop). A process an end stopped is
+	// so killed or running again by every way the end leaves it: one it gives back unread or exiting, one it holds unkilled.
+	function endStop(record Count) returns Count
+		let answer = signalOpen(record, number: stopSignal)
+		if answer == 0 then __Raw.storeRelease(record, offset: openStoppedOffset, value: set)
+		return answer
+	end 'endStop'
+
+	// endUnstop continues the process of a record that an end stopped (endStop), where it has not ended. Each host's hostCloseOpen
+	// calls it first, so that no exit of an end can close a record and leave its process stopped. A process the end killed takes the
+	// kill, which no continue undoes.
+	function endUnstop(record Count)
+		if __Raw.loadAcquire(record, offset: openStoppedOffset) != unset then _ = signalOpen(record, number: continueSignal)
+	end 'endUnstop'
 
 	// adoptChild opens the process of a listed id as a member and adds it to the list, as memberAdopted does, where it is the child of
 	// the member of a record (memberOf). A process whose identity the host will not let this user read, and that is not one that is
@@ -1900,9 +1921,9 @@ end 'foundReport'
 	end 'adoptChild'
 
 	// hostDebugAdopt is whether the end of the descendants takes the process of an id that a listing named as a child of this process:
-	// it is opened and linked to this process's own record as adoptRound does it, and stopped where it is, which the end that follows
-	// ends, or taken unstopped where it is a live run's reaper, which the end passes through (walkRound). A process that is not this
-	// process's child, which is what an id taken since the listing is, is not stopped.
+	// it is opened and linked to this process's own record as adoptRound does it, and stopped where it is, and continued as the door
+	// gives its record back (endUnstop), or taken unstopped where it is a live run's reaper, which the end passes through (walkRound).
+	// A process that is not this process's child, which is what an id taken since the listing is, is not stopped.
 	function hostDebugAdopt(tracking Count, pid Count) returns Count
 		var opened = 0 as Count
 		let own = memberOpen(osProcessId(), answerAddress: __Raw.addressOf(opened))
@@ -1956,7 +1977,7 @@ end 'foundReport'
 		let deadline = treeEndDeadline()
 		let root = wordAt(record, offset: openPidOffset)
 		if root != osProcessId() 'stopping'
-			let stopped = signalOpen(record, number: stopSignal)
+			let stopped = endStop(record)
 			if stopped != 0 then return stopped
 			_ = confirmStopped(record, greenThread: true)
 		end 'stopping'
@@ -2155,6 +2176,8 @@ end 'foundReport'
 
 	// stopSignal is SIGSTOP, which an end stops each descendant it finds with: a stopped process starts no other.
 	let stopSignal = 19 as Count
+
+	let continueSignal = linuxSigcont
 
 	let procDirectory = "/proc"
 
@@ -2987,6 +3010,7 @@ end 'foundReport'
 	end 'hostOpen'
 
 	function hostCloseOpen(record Count)
+		endUnstop(record)
 		let host = wordAt(record, offset: openHostOffset)
 		if host != noPidfd then closeFd(host)
 	end 'hostCloseOpen'
@@ -3365,6 +3389,8 @@ end 'foundReport'
 
 	// stopSignal is SIGSTOP, which an end stops each descendant it finds with: a stopped process starts no other.
 	let stopSignal = 17 as Count
+
+	let continueSignal = macosSigcont
 
 	function signalProcess(pid Count, signal Count) returns Count
 		return checkedInt(__Raw.callImport2("kill", arg1: pid, arg2: signal))
@@ -3774,6 +3800,7 @@ end 'foundReport'
 	end 'hostOpen'
 
 	function hostCloseOpen(record Count)
+		endUnstop(record)
 	end 'hostCloseOpen'
 
 	// hostEnded is whether the process has ended: the unique id that the open kept names no process of this id now, or the process

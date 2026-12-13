@@ -14,7 +14,8 @@ import {
 	SpecListDocument,
 	SpecResult
 } from './specTestModel';
-import { appendRunOutput, childList, compilerSaid, runCompiler } from './testItems';
+import { compilerSaid, ListingDeadlineMs, runCompiler } from './compilerProcess';
+import { appendRunOutput, childList, runDeadlineMs } from './testItems';
 import { untrustedRefusal } from './workspaceTrust';
 
 const SpecTestCommand = 'spec-test';
@@ -66,9 +67,10 @@ export function registerSpecTestController(checkout: string, sessionCompiler: Se
 
 	async function listSuite(compiler: SpecRunCompiler, only: string[]): Promise<SpecListDocument> {
 		const args = [SpecTestCommand, ...only.map(file => `${OnlyFlag}${file}`), ListFlag, JsonFlag];
-		const outcome = await runCompiler({ compiler: compiler.binary, args, cwd: compiler.cwd });
+		const outcome = await runCompiler({ compiler: compiler.binary, args, cwd: compiler.cwd, deadlineMs: ListingDeadlineMs });
 		if (outcome.kind === 'failedToStart') throw new Error(`Could not run ${compiler.binary}: ${outcome.error}`);
 		if (outcome.kind === 'cancelled') throw new Error('listSuite: a listing has no cancellation');
+		if (outcome.kind === 'unfinished') throw new Error(`spec-test could not list the suite: ${outcome.reason}${compilerSaid(outcome)}`);
 		if (outcome.code !== 0) throw new Error(`spec-test could not list the suite (exit code ${outcome.code})${compilerSaid(outcome)}`);
 
 		return parseSpecListDocument(outcome.stdout);
@@ -179,8 +181,16 @@ export function registerSpecTestController(checkout: string, sessionCompiler: Se
 				return;
 			}
 
+			let deadlineMs: number | undefined;
+			try {
+				deadlineMs = runDeadlineMs();
+			} catch (err) {
+				erroredAll(run, requested.items, err instanceof Error ? err.message : String(err));
+				return;
+			}
+
 			for (const item of requested.items) run.enqueued(item);
-			await runSelection(compiler, requested, run, token);
+			await runSelection(compiler, requested, run, token, deadlineMs);
 		} catch (err) {
 			log(`Spec run failed: ${err}`);
 			run.appendOutput(`Spec run failed: ${err}\r\n`);
@@ -237,7 +247,7 @@ export function registerSpecTestController(checkout: string, sessionCompiler: Se
 		return test;
 	}
 
-	async function runSelection(compiler: SpecRunCompiler, requested: RequestedTests, run: vscode.TestRun, token: vscode.CancellationToken): Promise<void> {
+	async function runSelection(compiler: SpecRunCompiler, requested: RequestedTests, run: vscode.TestRun, token: vscode.CancellationToken, deadlineMs: number | undefined): Promise<void> {
 		const scratch = fs.mkdtempSync(path.join(os.tmpdir(), ScratchPrefix));
 		try {
 			const resultsFile = path.join(scratch, ResultsFileName);
@@ -252,12 +262,15 @@ export function registerSpecTestController(checkout: string, sessionCompiler: Se
 			for (const item of requested.items) run.started(item);
 
 			const output = (line: string) => appendRunOutput(run, line);
-			const outcome = await runCompiler({ compiler: compiler.binary, args, cwd: compiler.cwd, token, onStdoutLine: output, onStderrLine: output });
+			const outcome = await runCompiler({ compiler: compiler.binary, args, cwd: compiler.cwd, token, deadlineMs, onStdoutLine: output, onStderrLine: output });
 			switch (outcome.kind) {
 				case 'cancelled':
 					return;
 				case 'failedToStart':
 					erroredAll(run, requested.items, `Could not run ${compiler.binary}: ${outcome.error}`);
+					return;
+				case 'unfinished':
+					erroredAll(run, requested.items, `spec-test did not finish: ${outcome.reason}${compilerSaid(outcome)}`);
 					return;
 				case 'exited':
 					break;

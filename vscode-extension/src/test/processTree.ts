@@ -1,15 +1,7 @@
 import { execFile } from 'child_process';
 import * as fs from 'fs';
-import { promisify } from 'util';
+import { listProcesses, messageOf, ProcessLister, ProcessRecord, withDescendants } from '../processes';
 
-const execFileAsync = promisify(execFile);
-
-const ProcessListBufferBytes = 64 * 1024 * 1024;
-const WindowsListScript = [
-    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
-    'ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process | ForEach-Object { @{ pid = [int]$_.ProcessId; parentPid = [int]$_.ParentProcessId; commandLine = [string]$_.CommandLine } })'
-].join('; ');
-const PosixListLine = /^\s*(\d+)\s+(\d+)(?:\s+(.*))?$/;
 const PathNameCharacter = /[A-Za-z0-9._-]/;
 const TrailingSeparators = /[\\/]+$/;
 const ForwardSlashes = /\//g;
@@ -17,66 +9,55 @@ const ForwardSlashes = /\//g;
 export const DefaultReleaseTimeoutMs = 60_000;
 export const DefaultReleasePollMs = 250;
 
-export interface ProcessRecord {
-    pid: number;
-    parentPid: number;
-    commandLine: string;
-}
+const SnapshotCommandBoundMs = 30_000;
+const SnapshotBufferBytes = 16 * 1024 * 1024;
+const SampleSeconds = '1';
 
-export type ProcessLister = (timeoutMs: number) => Promise<ProcessRecord[]>;
+/** What the processes still holding the directory were doing when the wait gave up, for the error it throws. */
+export type HoldersSnapshot = (holders: ProcessRecord[], names: string[]) => Promise<string>;
 
 export interface ReleaseOptions {
     list?: ProcessLister;
     timeoutMs?: number;
     pollMs?: number;
+    snapshot?: HoldersSnapshot;
+    /** Other names the snapshot lists the processes of: the editor's install, the compiler. */
+    alsoNamed?: string[];
 }
 
-interface WindowsProcessRow {
-    pid: number;
-    parentPid: number;
-    commandLine: string | null;
+async function commandOutput(command: string, args: string[]): Promise<string> {
+    return new Promise(resolve => {
+        execFile(command, args, { maxBuffer: SnapshotBufferBytes, timeout: SnapshotCommandBoundMs }, (error, stdout, stderr) => {
+            const said = `${stdout}${stderr}`.trimEnd();
+            resolve(error ? `${said}\n(${command} failed: ${error.message})` : said);
+        });
+    });
 }
 
-interface ExecFailure extends Error {
-    killed?: boolean;
-}
+/**
+ * On Linux and macOS: every process whose command line names one of the names (the user-data directory, the editor's install,
+ * the compiler), with its group, state and age, and for each holder the files, sockets and ports it has open and, on macOS, a
+ * sample of its threads. A handler that outlives the run is kept by a client still alive or a connection still open, which
+ * these name.
+ */
+export async function processSnapshot(holders: ProcessRecord[], names: string[]): Promise<string> {
+    if (process.platform === 'win32') return '';
 
-async function runLister(command: string, args: string[], timeoutMs: number): Promise<string> {
-    try {
-        const { stdout } = await execFileAsync(command, args, { maxBuffer: ProcessListBufferBytes, timeout: timeoutMs });
+    const table = await commandOutput('ps', ['-axww', '-o', 'pid,ppid,pgid,stat,etime,command']);
+    const [header, ...rows] = table.split('\n');
+    const named = rows.filter(row => names.some(name => row.includes(name)));
+    const parts = [`processes that name ${names.join(', ')}:\n${[header, ...named].join('\n')}`];
 
-        return stdout;
-    } catch (error) {
-        if ((error as ExecFailure).killed) {
-            throw new Error(`Listing the running processes with ${command} did not finish within ${timeoutMs} ms`);
-        }
-
-        throw error;
-    }
-}
-
-export async function listProcesses(timeoutMs: number): Promise<ProcessRecord[]> {
-    if (process.platform === 'win32') {
-        const stdout = await runLister('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WindowsListScript], timeoutMs);
-        const rows = JSON.parse(stdout) as WindowsProcessRow[];
-
-        return rows.map(row => ({ pid: row.pid, parentPid: row.parentPid, commandLine: row.commandLine ?? '' }));
-    }
-
-    return parsePsListing(await runLister('ps', ['-axww', '-o', 'pid=,ppid=,args='], timeoutMs));
-}
-
-export function parsePsListing(listing: string): ProcessRecord[] {
-    const records: ProcessRecord[] = [];
-    for (const line of listing.split('\n')) {
-        const parts = PosixListLine.exec(line);
-        if (parts) {
-            records.push({ pid: Number(parts[1]), parentPid: Number(parts[2]), commandLine: parts[3] ?? '' });
+    for (const holder of holders) {
+        parts.push(`lsof -p ${holder.pid}:\n${await commandOutput('lsof', ['-p', String(holder.pid)])}`);
+        if (process.platform === 'darwin') {
+            parts.push(`sample ${holder.pid} ${SampleSeconds}:\n${await commandOutput('sample', [String(holder.pid), SampleSeconds])}`);
         }
     }
 
-    return records;
+    return parts.join('\n\n');
 }
+
 
 export function directoryNames(directory: string): string[] {
     return [...new Set([directory, fs.realpathSync.native(directory)])];
@@ -113,33 +94,13 @@ function commandLineNames(commandLine: string, names: string[]): boolean {
 
 export function holdersOf(directories: string[], processes: ProcessRecord[], ownPid: number, platform: NodeJS.Platform = process.platform): ProcessRecord[] {
     const names = directories.map(directory => spelledFor(directory.replace(TrailingSeparators, ''), platform));
-    const holders = new Map<number, ProcessRecord>();
-    for (const candidate of processes) {
-        if (candidate.pid !== ownPid && commandLineNames(spelledFor(candidate.commandLine, platform), names)) {
-            holders.set(candidate.pid, candidate);
-        }
-    }
+    const named = processes.filter(candidate => candidate.pid !== ownPid && commandLineNames(spelledFor(candidate.commandLine, platform), names));
 
-    let grew = true;
-    while (grew) {
-        grew = false;
-        for (const candidate of processes) {
-            if (candidate.pid !== ownPid && !holders.has(candidate.pid) && holders.has(candidate.parentPid)) {
-                holders.set(candidate.pid, candidate);
-                grew = true;
-            }
-        }
-    }
-
-    return [...holders.values()];
+    return withDescendants(named, processes, ownPid);
 }
 
 function listing(holders: ProcessRecord[]): string {
     return holders.map(holder => `${holder.pid}: ${holder.commandLine}`).join('\n');
-}
-
-function messageOf(failure: unknown): string {
-    return failure instanceof Error ? failure.message : String(failure);
 }
 
 function sleep(milliseconds: number): Promise<void> {
@@ -152,6 +113,7 @@ export async function waitForHoldersToExit(directory: string, options: ReleaseOp
     const list = options.list ?? listProcesses;
     const timeoutMs = options.timeoutMs ?? DefaultReleaseTimeoutMs;
     const pollMs = options.pollMs ?? DefaultReleasePollMs;
+    const snapshot = options.snapshot ?? processSnapshot;
     const names = directoryNames(directory);
     const deadline = Date.now() + timeoutMs;
     let lastHolders: ProcessRecord[] = [];
@@ -159,7 +121,8 @@ export async function waitForHoldersToExit(directory: string, options: ReleaseOp
     for (;;) {
         const remaining = deadline - Date.now();
         if (remaining <= 0) {
-            throw new Error(`${lastHolders.length} process(es) still run against ${directory} ${timeoutMs} ms after the test run ended:\n${listing(lastHolders)}`);
+            const taken = await snapshot(lastHolders, [...names, ...(options.alsoNamed ?? [])]);
+            throw new Error(`${lastHolders.length} process(es) still run against ${directory} ${timeoutMs} ms after the test run ended:\n${listing(lastHolders)}${taken ? `\n\n${taken}` : ''}`);
         }
 
         lastHolders = holdersOf(names, await list(remaining), process.pid);

@@ -16,19 +16,6 @@ let benchDir = "bench"
 // The programs of this directory of the corpus are only compiled: one that expects no error must compile clean, and none is run.
 let checkOnlyDir = "check"
 
-// The programs of this directory are tests of the runtime: each is compiled as a file of the runtime's module, so that it
-// may call what no program can, and is run natively only, since the interpreter does not run the runtime's source. One may
-// carry expect-ir directives too, which hold of the host's IR of its functions and the runtime's, before it runs.
-let runtimeTierDir = "runtime"
-
-// The programs of this directory are staged in the library tier, as maxon's spec runner stages a case marked `tier: stdlib`, so
-// that they may go through the doors of maxon's raw surface (docs/COMPILER.md, "Modules"), the buffer cursor among them.
-let libraryTierDir = "library"
-
-// tierLinePrefix starts the line comment of a program of tests/library that stages it in a module of the library, in a spec
-// case's spelling of the tier (tierDirective): `// tier: stdlib/net/tls`, as Go's in-package test is compiled in its package.
-let tierLinePrefix = "// "
-
 // The programs of this directory are held to claims about the optimized IR of their functions (maxon-bin/driver/irexpect.maxon): each
 // must compile clean and carry expect-ir directives, and none is run. The IR is the host's, so a run for another target leaves them out.
 let irTierDir = "ir"
@@ -179,13 +166,10 @@ type Expectation
 	// frees is the order in which the interpreter must free the values of the program, when the program says it.
 	var frees as ast.StringList
 	var checkOnly as bool
+	// runtimeTier is whether the program is a test of the runtime (project.isRuntimeTest), which may call what no program can,
+	// and is run natively only, since the interpreter does not run the runtime's source. One may carry expect-ir directives too,
+	// which hold of the host's IR of its functions and the runtime's, before it runs.
 	var runtimeTier as bool
-	var libraryTier as bool
-	// tier is the value of the program's tier directive (tierLinePrefix), "" without one, and stagedModule the library
-	// module it stages a program of tests/library in (libraryStagingOf). A fix case's tier line is its runner's own
-	// (libraryCaseLine).
-	var tier as String
-	var stagedModule as String
 	// irClaims are the texts of the program's expect-ir directives, and irTier is whether the program is one that those hold.
 	var irClaims as ast.StringList
 	var irTier as bool
@@ -212,7 +196,7 @@ type Expectation
 	var files as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, libraryTier: false, tier: "", stagedModule: "", irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), saysScheduler: false, scheduled: false}
+		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), saysScheduler: false, scheduled: false}
 	end 'new'
 end 'Expectation'
 
@@ -419,32 +403,8 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 		end 'space'
 		stdout.append(line.sliceBytes(skip, endPos: line.byteLength()).toByteArray())
 		stdout.push(newlineByte)
-	end 'stdout' else if line.startsWith(tierLinePrefix) and Markdown.commentKey(afterPrefix(line, prefix: tierLinePrefix)) == tierDirective 'tier'
-		expect.tier = Markdown.commentValue(afterPrefix(line, prefix: tierLinePrefix))
-	end 'tier'
+	end 'stdout'
 end 'applyDirective'
-
-// libraryStagingOf is the library module that a program of tests/library is staged in by its tier directive, "" for the
-// library's root, through the parse of a spec case's tier (tierPlaceOf).
-function libraryStagingOf(expect Expectation, file String) returns String
-	if expect.tier == "" then return ""
-	let malformed = "test: {file}: malformed tier: write {libraryTier}, or {libraryTierPrefix}<a module that stdlib/files.txt lists>"
-	return match consumes tierPlaceOf(expect.tier) 'place'
-		module(path) gives path
-		root gives ""
-		unstaged gives panic("test: {file}: a tier line is read as no tier")
-		absent(_) gives panic("{malformed}")
-		unrecognized gives panic("{malformed}")
-	end 'place'
-end 'libraryStagingOf'
-
-// corpusStagedModule is libraryStagingOf the program of tests/library at file.
-function corpusStagedModule(file String) returns String
-	var errs = diag.ErrorList.create(0)
-	let expect = readExpectation(file, errs: errs)
-	if errs.count() > 0 then panic("test: the directives of {file} are unread: {joinErrors(errs)}")
-	return libraryStagingOf(expect, file: file)
-end 'corpusStagedModule'
 
 // mentionsConcurrency is whether a line has a word that every program that runs the scheduler has.
 function mentionsConcurrency(line String) returns bool
@@ -857,7 +817,7 @@ end 'refusedExtraArgument'
 
 // corpusRootOf is the directory of tests that holds the program at file, the nearest one up from it.
 function corpusRootOf(file String) returns Option with String
-	return corpusRootAtOrAbove(project.parentDir(file))
+	return project.corpusRootAtOrAbove(project.parentDir(file))
 end 'corpusRootOf'
 
 // corpusRootOfDirectory is the root of the corpus that a run of the directory dir is a part of: the directory of tests at or above
@@ -865,7 +825,7 @@ end 'corpusRootOf'
 // names and tiers. A directory under no directory of tests is a root itself, and so is one under the benchmarks or a left-out
 // directory, which the corpus leaves out, so that they can be named.
 function corpusRootOfDirectory(dir String) returns String
-	let holder = corpusRootAtOrAbove(dir)
+	let holder = project.corpusRootAtOrAbove(dir)
 	if not holder.isSome() then return dir.clone()
 	let root = holder.unwrap()
 	match directoryRole(dir, root: root) 'role'
@@ -895,18 +855,6 @@ function filesWithin(files ast.StringList, dir String) returns ast.StringList
 	end 'each'
 	return kept
 end 'filesWithin'
-
-// corpusRootAtOrAbove is the directory of tests that is dir or the nearest one up from it.
-function corpusRootAtOrAbove(start String) returns Option with String
-	var dir = start.clone()
-	while true 'up'
-		if ast.lastComponent(dir) == project.testsDirName then return Option.some(dir)
-		let parent = project.parentDir(dir)
-		if parent == dir or parent == "." then return Option.none
-		dir = parent
-	end 'up'
-	return Option.none
-end 'corpusRootAtOrAbove'
 
 // CorpusEntry is a program or project of a run of the corpus: its path, its name in the run (its path below root, the directory
 // of tests that holds it, whose tiers it is in), and whether the run was given its path, which runs it even when it is run by
@@ -1044,12 +992,10 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 		var expect = readExpectation(file, errs: walkErrs)
 		if walkErrs.count() > 0 then return refusedWalk(walkErrs)
 		expect.checkOnly = options.compilesOnly or file.startsWith(tierPrefix(entry.root, tier: checkOnlyDir))
-		if file.startsWith(tierPrefix(entry.root, tier: runtimeTierDir)) 'runtimeTier'
+		if project.isRuntimeTest(file) 'runtimeTier'
 			expect.runtimeTier = true
 			expect.nativeOnly = true
 		end 'runtimeTier'
-		expect.libraryTier = file.startsWith(tierPrefix(entry.root, tier: libraryTierDir))
-		if expect.libraryTier then expect.stagedModule = libraryStagingOf(expect, file: file)
 		expect.irTier = file.startsWith(tierPrefix(entry.root, tier: irTierDir))
 		let leftOut = options.behavioursOnly and not mayScheduleBehaviours(expect, file: file)
 		// A program that is run by hand is still compiled by a run that runs none (compileOnly), since that holds no time.
@@ -1127,13 +1073,11 @@ end 'interpretedTestOptions'
 // compileForTest makes the executable of file at output, as the driver does for every test, so that a test that expects
 // an error the generate stage raises gets it. What it lowered is kept for the interpreter, which runs it as the executable
 // is made from it.
-function compileForTest(shared SharedRuntime, file String, output String, inLibrary bool, stagedModule String, verifies bool, preemptsFast bool, keepsIr bool, mutates errs diag.ErrorList) returns CompiledProgram
+function compileForTest(shared SharedRuntime, file String, output String, verifies bool, preemptsFast bool, keepsIr bool, mutates errs diag.ErrorList) returns CompiledProgram
 	var options = interpretedTestOptions(shared.blankOptions())
 	options.verifyIr = verifies
 	options.preemptsFast = preemptsFast
 	options.keepsIrText = keepsIr
-	options.stagesInLibrary = inLibrary
-	options.stagedModule = stagedModule.clone()
 	let compiled = compileProjectWith(shared, path: file, output: output, options: options, errs: errs)
 	diag.sortErrors(errs)
 	return compiled
@@ -1194,7 +1138,7 @@ function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe Stri
 		compiled = compileRuntimeTest(job.file, output: exe, options: runtimeOptions, errs: errs)
 		diag.sortErrors(errs)
 	end 'runtimeTier' else 'program'
-		compiled = compileForTest(shared, file: job.file, output: exe, inLibrary: job.expect.libraryTier, stagedModule: job.expect.stagedModule, verifies: options.verifiesIr, preemptsFast: options.preemptsFast, keepsIr: job.expect.irTier or holdsIrClaims(job.expect, target: options.target), errs: errs)
+		compiled = compileForTest(shared, file: job.file, output: exe, verifies: options.verifiesIr, preemptsFast: options.preemptsFast, keepsIr: job.expect.irTier or holdsIrClaims(job.expect, target: options.target), errs: errs)
 	end 'program'
 	return checkTest(job.expect, file: job.file, compiled: compiled, errs: errs, index: index, exe: exe, options: options)
 end 'stageProgram'
@@ -1221,7 +1165,7 @@ function checkTest(expect Expectation, file String, consumes compiled CompiledPr
 		return doneBuilt(checkIrClaims(expect, irText: compiled.generated.irText), exe: exe, built: built)
 	end 'ir'
 	if expect.irClaims.count() > 0 and not claimsBesideRun(expect) 'misplaced'
-		return doneBuilt(TestResult.failed("{expectIrPrefix} is for the programs of tests/{irTierDir} and tests/{runtimeTierDir} and the projects of tests/{modulesDir}"), exe: exe, built: built)
+		return doneBuilt(TestResult.failed("{expectIrPrefix} is for the programs of tests/{irTierDir} and tests/{project.runtimeDirName} and the projects of tests/{modulesDir}"), exe: exe, built: built)
 	end 'misplaced'
 	if built and holdsIrClaims(expect, target: options.target) 'claims'
 		let verdict = checkIrClaims(expect, irText: compiled.generated.irText)
@@ -1390,7 +1334,7 @@ end 'compileSource'
 function compileFile(shared SharedRuntime, file String, dir String, name String, target ast.Target, what String) returns String
 	let exe = FilePath.joinedSpelling(dir, name: "{name}{executableExtension(target)}")
 	var errs = diag.ErrorList.create(0)
-	_ = compileForTest(shared, file: file, output: exe, inLibrary: false, stagedModule: "", verifies: false, preemptsFast: false, keepsIr: false, errs: errs)
+	_ = compileForTest(shared, file: file, output: exe, verifies: false, preemptsFast: false, keepsIr: false, errs: errs)
 	if errs.count() > 0 then panic("test: {what} does not compile: {joinErrors(errs)}")
 	return exe
 end 'compileFile'

@@ -260,7 +260,7 @@ end 'addLibraryFiles'
 // getsLibrary is whether the program at rootPath is compiled with the standard library: any but the runtime's source and the
 // library's own.
 export function getsLibrary(home ast.Home, rootPath String) returns bool
-	return not (isRuntimeDirectory(home, path: rootPath) or isLibraryDirectory(home, path: rootPath))
+	return not (compilesAsRuntime(home, path: rootPath) or isLibraryDirectory(home, path: rootPath))
 end 'getsLibrary'
 
 // addLibraryAt adds the modules of the library's source at dir to p and gives its root, or none when dir holds no module. Its
@@ -1849,17 +1849,24 @@ export function discoverSourceInto(mutates p ast.Project, path String, text Stri
 end 'discoverSourceInto'
 
 // discoverSingleFile adds a module that is the one file at path, whose text is given, makes it the root, adds the library,
-// and gives the file.
+// and gives the file. A test of the runtime is the runtime's module instead, and a test of the library is staged in it, so that
+// the tier of a file is decided here alone, by its path and its text, for every command.
 function discoverSingleFile(mutates p ast.Project, path String, text String, mutates walk Walk, mutates errs diag.ErrorList) returns SourceFiles
+	var held = SourceFileList.create(0)
+	held.push(SourceFile.make(path.clone(), text: text.clone()))
+	let files = SourceFiles.whole(held)
+	if isRuntimeTest(path) 'runtimeTest'
+		discoverRuntimeTest(p, path: path, walk: walk)
+		return files
+	end 'runtimeTest'
 	var m = ast.Module.new(0 as diag.ModuleID, path: "", text: "", files: ast.FileSpanList.create(0))
 	m.dir = parentDir(path)
 	m.filePaths.push(path.clone())
 	let rootMid = ast.addModule(p, m: m)
 	p.rootModule = rootMid
 	addLibrary(p, rootPath: path, walk: walk, errs: errs)
-	var files = SourceFileList.create(0)
-	files.push(SourceFile.make(path.clone(), text: text.clone()))
-	return SourceFiles.whole(files)
+	if isLibraryTest(path) then stageLibraryTest(p, first: ast.modIndex(rootMid), path: path, text: text, memory: files, walk: walk, errs: errs)
+	return files
 end 'discoverSingleFile'
 
 // addFilesModule adds to p, past its root, a module at the module path modulePath of the files at paths, whose texts the parse
@@ -1922,6 +1929,12 @@ export function discoverRuntime(mutates p ast.Project, mutates walk Walk)
 	let mid = ast.addModule(p, m: m)
 	p.rootModule = mid
 end 'discoverRuntime'
+
+// discoverRuntimeTest makes p the runtime with the test of it at path (isRuntimeTest) as one more file of its module.
+export function discoverRuntimeTest(mutates p ast.Project, path String, mutates walk Walk)
+	discoverRuntime(p, walk: walk)
+	p.moduleToChange(ast.modIndex(p.rootModule)).filePaths.push(path.clone())
+end 'discoverRuntimeTest'
 
 // sourceFilesUnder are the paths of the source files of the modules at and under dir, in the order discovery walks them: a
 // directory's own files, then each directory below it that may be a module, by name, none where the walk does not go, given

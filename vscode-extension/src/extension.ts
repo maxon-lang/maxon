@@ -27,7 +27,7 @@ import { log, initLogger } from './logger';
 import { RestartCoordinator } from './restartCoordinator';
 import { CompilerExplorerViewProvider } from './compilerExplorerPanel';
 import { registerDebugging } from './debugAdapter';
-import { requestSessionCompiler, SessionCompiler } from './sessionCompiler';
+import { ListProjectsMethod, requestHeldState, requestSessionCompiler, SessionCompiler } from './sessionCompiler';
 import { registerSpecTestController, SpecTestController } from './specTestController';
 import { registerUnitTestController, UnitTestController } from './testController';
 import { trustGrantedParams, trustInitializationOptions, WorkspaceTrustNotificationMethod } from './workspaceTrust';
@@ -263,13 +263,13 @@ async function refreshProjects() {
 		return;
 	}
 	try {
-		const response = await client.sendRequest<ListProjectsResponse>('maxon/listProjects', {});
+		const response = await requestHeldState<ListProjectsResponse>(client, ListProjectsMethod);
 		if (!Array.isArray(response?.projects)) {
 			throw new Error(`the answer has no projects list: ${JSON.stringify(response)}`);
 		}
 		projectsView = { kind: 'loaded', projects: response.projects };
 	} catch (error) {
-		log(`maxon/listProjects failed: ${error}`);
+		log(`${ListProjectsMethod} failed: ${error}`);
 		projectsView = { kind: 'unavailable', reason: error instanceof Error ? error.message : String(error) };
 	}
 	updateStatusBar();

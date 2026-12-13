@@ -3,7 +3,8 @@ import { NoCompilerMessage } from './compilerLocator';
 import { debugTestToVerdict } from './debugAdapter';
 import { log } from './logger';
 import { SessionCompiler, SessionCompilerSource } from './sessionCompiler';
-import { appendRunOutput, childList, CompilerExit, compilerSaid, runCompiler } from './testItems';
+import { CompilerExit, compilerSaid, ListingDeadlineMs, runCompiler } from './compilerProcess';
+import { appendRunOutput, childList, runDeadlineMs } from './testItems';
 import {
 	ListedRoot,
 	listsWholeRoot,
@@ -76,9 +77,10 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 	const declared = new Map<string, DeclaredTest>();
 
 	async function listFolder(compiler: string, folder: string): Promise<FolderListing> {
-		const outcome = await runCompiler({ compiler, args: [TestCommand, folder, ListFlag, JsonFlag], cwd: folder });
+		const outcome = await runCompiler({ compiler, args: [TestCommand, folder, ListFlag, JsonFlag], cwd: folder, deadlineMs: ListingDeadlineMs });
 		if (outcome.kind === 'failedToStart') return { kind: 'refused', problem: `Could not run ${compiler}: ${outcome.error}` };
 		if (outcome.kind === 'cancelled') throw new Error('listFolder: a listing has no cancellation');
+		if (outcome.kind === 'unfinished') return { kind: 'refused', problem: `maxon test could not list ${folder}: ${outcome.reason}${compilerSaid(outcome)}` };
 
 		if (!printedDocument(outcome.code)) {
 			return { kind: 'refused', problem: `maxon test could not list ${folder} (exit code ${outcome.code})${compilerSaid(outcome)}` };
@@ -322,11 +324,19 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 				return;
 			}
 
+			let deadlineMs: number | undefined;
+			try {
+				deadlineMs = runDeadlineMs();
+			} catch (err) {
+				erroredAll(run, requested, err instanceof Error ? err.message : String(err));
+				return;
+			}
+
 			for (const item of requested) run.enqueued(item);
 
 			for (const rootRun of groupByRoot(requested)) {
 				if (token.isCancellationRequested) break;
-				await runRoot(session.path, rootRun, run, token);
+				await runRoot(session.path, rootRun, run, token, deadlineMs);
 			}
 		} catch (err) {
 			log(`Test run failed: ${err}`);
@@ -463,14 +473,14 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 		return test;
 	}
 
-	async function runTestCommand(compiler: string, rootRun: RootRun, run: vscode.TestRun, token: vscode.CancellationToken): Promise<CompilerExit | undefined> {
+	async function runTestCommand(compiler: string, rootRun: RootRun, run: vscode.TestRun, token: vscode.CancellationToken, deadlineMs: number | undefined): Promise<CompilerExit | undefined> {
 		const args = [TestCommand, rootRun.root, JsonFlag];
 		if (rootRun.filter !== undefined) args.push(`${FilterFlag}${rootRun.filter}`);
 
 		log(`Running ${compiler} ${args.join(' ')} in ${rootRun.root}`);
 		run.appendOutput(`${CommandEchoPrefix}${compiler} ${args.join(' ')}\r\n`);
 
-		const outcome = await runCompiler({ compiler, args, cwd: rootRun.root, token, onStderrLine: line => appendRunOutput(run, line) });
+		const outcome = await runCompiler({ compiler, args, cwd: rootRun.root, token, deadlineMs, onStderrLine: line => appendRunOutput(run, line) });
 		switch (outcome.kind) {
 			case 'exited':
 				return outcome;
@@ -479,15 +489,18 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 			case 'failedToStart':
 				erroredAll(run, rootRun.tests, `Could not run ${compiler}: ${outcome.error}`);
 				return undefined;
+			case 'unfinished':
+				erroredAll(run, rootRun.tests, `maxon test did not finish: ${outcome.reason}${compilerSaid(outcome)}`);
+				return undefined;
 			default:
 				throw new Error(`runTestCommand: unhandled compiler outcome ${JSON.stringify(outcome)}`);
 		}
 	}
 
-	async function runRoot(compiler: string, rootRun: RootRun, run: vscode.TestRun, token: vscode.CancellationToken): Promise<void> {
+	async function runRoot(compiler: string, rootRun: RootRun, run: vscode.TestRun, token: vscode.CancellationToken, deadlineMs: number | undefined): Promise<void> {
 		for (const item of rootRun.tests) run.started(item);
 
-		const outcome = await runTestCommand(compiler, rootRun, run, token);
+		const outcome = await runTestCommand(compiler, rootRun, run, token, deadlineMs);
 		if (!outcome) return;
 
 		if (!printedDocument(outcome.code)) {

@@ -1,0 +1,53 @@
+let LibraryTestCaseDirName = "cli-check-and-build-of-a-test-of-the-library"
+
+let LibraryTestBody = "typealias Bytes = __ManagedMemory with Byte\n\nfunction main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let LibraryTestStagedLine = "// tier: stdlib/crypto/sha2\n"
+
+let LibraryTestUnknownModuleLine = "// tier: stdlib/no/such/module\n"
+
+let LibraryTestMalformedLine = "// tier: library\n"
+
+let LibraryTierLineCode = "E1910"
+
+let LibraryTierLineAtItsLine = ":1:1:"
+
+let RawSurfaceOutsideCode = "E3185"
+
+test 'check and build of a test of the library stage it by its tier line'
+	let root = harness.freshOutsideCheckoutDir(LibraryTestCaseDirName)
+	let libraryTests = harness.stagingDir("{root.join("tests").join("library")}")
+	let unstaged = libraryTests.join("a-test-in-the-root.maxon")
+	let staged = libraryTests.join("a-test-in-a-module.maxon")
+	let unknown = libraryTests.join("a-test-of-no-module.maxon")
+	let malformed = libraryTests.join("a-test-of-no-tier.maxon")
+	harness.writeStagedFile(unstaged, content: LibraryTestBody)
+	harness.writeStagedFile(staged, content: "{LibraryTestStagedLine}{LibraryTestBody}")
+	harness.writeStagedFile(unknown, content: "{LibraryTestUnknownModuleLine}{LibraryTestBody}")
+	harness.writeStagedFile(malformed, content: "{LibraryTestMalformedLine}{LibraryTestBody}")
+	let checkedRoot = harness.spawnCompiler(["check", "{unstaged}"], staged: root)
+	let checkedModule = harness.spawnCompiler(["check", "{staged}"], staged: root)
+	let builtModule = harness.spawnCompiler(["build", "{staged}", "--output={root.join("built")}"], staged: root)
+	let checkedUnknown = harness.spawnCompiler(["check", "{unknown}"], staged: root)
+	let checkedMalformed = harness.spawnCompiler(["check", "{malformed}"], staged: root)
+	harness.discardStagedDir(root)
+	requireLibraryTestClean(checkedRoot, what: "`maxon check` of a test of the library with no tier line, which is staged in the library's root,")
+	requireLibraryTestClean(checkedModule, what: "`maxon check` of a test of the library staged in stdlib/crypto/sha2")
+	requireLibraryTestClean(builtModule, what: "`maxon build` of a test of the library staged in stdlib/crypto/sha2")
+	requireOnlyTheLibraryTierLineRefused(checkedUnknown, what: "a tier line naming no module of the library")
+	requireOnlyTheLibraryTierLineRefused(checkedMalformed, what: "a tier line naming no tier")
+end 'check and build of a test of the library stage it by its tier line'
+
+// requireLibraryTestClean fails unless the run succeeded, as the corpus compiles the same file.
+function requireLibraryTestClean(ran MxCollectedOutput, what String)
+	if not ran.succeeded() then panic("{what} failed, as the corpus, which stages it in the library, does not: {ran.stdout}{ran.stderr}")
+end 'requireLibraryTestClean'
+
+// requireOnlyTheLibraryTierLineRefused fails unless `maxon check` failed with the tier line's diagnostic on its line, and with no E3185:
+// the file is still checked, staged in the library's root.
+function requireOnlyTheLibraryTierLineRefused(ran MxCollectedOutput, what String)
+	let output = "{ran.stdout}{ran.stderr}"
+	if ran.succeeded() then panic("`maxon check` of a test of the library with {what} succeeded: {output}")
+	if not output.contains(LibraryTierLineCode) or not output.contains(LibraryTierLineAtItsLine) then panic("`maxon check` of a test of the library with {what} did not report {LibraryTierLineCode} at its line: {output}")
+	if output.contains(RawSurfaceOutsideCode) then panic("`maxon check` of a test of the library with {what} did not check it staged in the library's root: {output}")
+end 'requireOnlyTheLibraryTierLineRefused'

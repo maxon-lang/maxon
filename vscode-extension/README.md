@@ -30,7 +30,7 @@ Visual Studio Code extension that provides syntax highlighting and Language Serv
 - Language configuration: comment support, bracket pairing, and auto-closing pairs
 - **Code formatting**: the language server's formatter, applied on save by default
 - **Compiler Explorer**: View the Target IR the compiler lowers a program to
-- **Test Explorer**: The tests of your `*.maxtest` files, listed and run by `maxon test`, with a **Debug** profile (**Debug Test**) that debugs a selected test through `maxon dap`'s `test` target and reports its compiler verdict
+- **Test Explorer**: The tests of your `*.maxtest` files, listed and run by `maxon test`, with a **Debug** profile (**Debug Test**) that debugs a selected test through `maxon dap`'s `test` target and reports its compiler verdict. A listing still running after 180 s is ended, and its folder shows why. A run has no bound unless you set `maxon.testExplorer.runDeadlineSeconds` (whole seconds, at least 1): past it, the compiler is asked for the dump of its runtime's state and ended with every process it started, and each test of the run shows the dump
 - **Debugging**: Launch a `.maxon` file, project directory or debug-info executable through `maxon dap` using the compiler `maxon/compiler` names, with source and conditional breakpoints, function breakpoints, green-thread call stacks, Variables, Watch, hover, Debug Console, stepping and pause. Debugging runs only where `maxon debug` runs (x64 Windows until #408); on other hosts, launch is refused with `maxon debug`'s message.
 
 The language and debugging features come from the Maxon compiler itself, which serves the Language Server

@@ -1,0 +1,25 @@
+let RuntimeTestCaseDirName = "cli-check-and-build-of-a-test-of-the-runtime"
+
+let RuntimeTestRawCallerSource = "function main() returns ExitCode\n\tif __Raw.threadContext() == 0 then return 1\n\treturn 0\nend 'main'\n"
+
+let RuntimeTestRawCallerName = "a-test-reads-its-thread-context.maxon"
+
+let RuntimeTestOutsideTierCode = "E3152"
+
+test 'check and build of a test of the runtime compile it in the runtimes tier'
+	let root = harness.freshOutsideCheckoutDir(RuntimeTestCaseDirName)
+	let runtimeTests = harness.stagingDir("{root.join("tests").join("runtime")}")
+	let programs = harness.stagingDir("{root.join("tests").join("run")}")
+	let runtimeTest = runtimeTests.join(RuntimeTestRawCallerName)
+	let program = programs.join(RuntimeTestRawCallerName)
+	harness.writeStagedFile(runtimeTest, content: RuntimeTestRawCallerSource)
+	harness.writeStagedFile(program, content: RuntimeTestRawCallerSource)
+	let checked = harness.spawnCompiler(["check", "{runtimeTest}"], staged: root)
+	let built = harness.spawnCompiler(["build", "{runtimeTest}", "--output={root.join("built")}"], staged: root)
+	let refused = harness.spawnCompiler(["check", "{program}"], staged: root)
+	harness.discardStagedDir(root)
+	if not checked.succeeded() then panic("`maxon check` of a file below tests/runtime/ that calls __Raw failed, as the corpus, which compiles it as a file of the runtime's module, does not: {checked.stdout}{checked.stderr}")
+	if not built.succeeded() then panic("`maxon build` of a file below tests/runtime/ that calls __Raw failed, as the corpus does not: {built.stdout}{built.stderr}")
+	if refused.succeeded() then panic("`maxon check` of a program below tests/run/ that calls __Raw succeeded: only the runtime's tier may call it")
+	if not "{refused.stdout}{refused.stderr}".contains(RuntimeTestOutsideTierCode) then panic("`maxon check` of a program below tests/run/ that calls __Raw did not report {RuntimeTestOutsideTierCode}: {refused.stdout}{refused.stderr}")
+end 'check and build of a test of the runtime compile it in the runtimes tier'

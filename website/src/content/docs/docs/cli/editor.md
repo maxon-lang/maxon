@@ -24,7 +24,10 @@ The VS Code extension, **Maxon** on the
 no `maxon lsp` is named in one message offering Install. It hands the server every document whose language is Maxon, an
 unsaved buffer included, which the server checks as a program of its own. It also debugs programs and tests through `maxon dap`
 with the compiler the language server names (`maxon/compiler`), on hosts where `maxon debug` runs (x64 Windows; on other hosts,
-launch is refused with `maxon debug`'s message). Its syntax highlighting does not need the server.
+launch is refused with `maxon debug`'s message). Its Test Explorer lists and runs tests through `maxon test` with that compiler: a
+listing has 180 s, and a run is bounded only by its `maxon.testExplorer.runDeadlineSeconds` setting (whole seconds, at least 1),
+past which the compiler is asked for the dump of its runtime's state and ended with every process it started, and the tests show
+the dump. Its syntax highlighting does not need the server.
 
 Any other editor needs `maxon` on its `PATH`. When the server is started for a checkout of the compiler (a workspace folder
 that holds `stdlib/`, `runtime/` and `maxon-bin/`) by any compiler but that checkout's own build, it passes the session to

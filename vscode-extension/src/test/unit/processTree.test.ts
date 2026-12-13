@@ -3,7 +3,8 @@ import { ChildProcess, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { directoryNames, holdersOf, listProcesses, parsePsListing, ProcessRecord, removeWhenReleased, waitForHoldersToExit } from '../processTree';
+import { listProcesses, parsePsListing, ProcessRecord } from '../../processes';
+import { directoryNames, holdersOf, removeWhenReleased, waitForHoldersToExit } from '../processTree';
 
 const Directory = path.join(os.tmpdir(), 'maxon-e2e-user-data-Abc123');
 const OwnPid = 100;
@@ -12,6 +13,7 @@ const ShortTimeoutMs = 50;
 const LongTimeoutMs = 30_000;
 const ListingTestTimeoutMs = 3 * LongTimeoutMs;
 const SurvivorSource = 'setInterval(() => {}, 1000)';
+const noSnapshot = async () => '';
 
 function record(pid: number, parentPid: number, commandLine: string): ProcessRecord {
 	return { pid, parentPid, commandLine };
@@ -160,9 +162,29 @@ suite('processTree', () => {
 			const holder = record(10, 1, `Code.exe --user-data-dir=${scratch}`);
 
 			await assert.rejects(
-				waitForHoldersToExit(scratch, { list: async () => [holder], pollMs: ImmediatePollMs, timeoutMs: ShortTimeoutMs }),
+				waitForHoldersToExit(scratch, { list: async () => [holder], pollMs: ImmediatePollMs, timeoutMs: ShortTimeoutMs, snapshot: noSnapshot }),
 				(error: Error) => error.message.includes('10: Code.exe') && error.message.includes(scratch)
 			);
+		});
+
+		test('a holder that never leaves is named with the snapshot taken as the wait gave up, of it and the other names', async () => {
+			const holder = record(10, 1, `Code.exe --user-data-dir=${scratch}`);
+			const asked: { holders: number[]; names: string[]; }[] = [];
+
+			await assert.rejects(
+				waitForHoldersToExit(scratch, {
+					list: async () => [holder],
+					pollMs: ImmediatePollMs,
+					timeoutMs: ShortTimeoutMs,
+					alsoNamed: ['/opt/code'],
+					snapshot: async (holders, names) => {
+						asked.push({ holders: pidsOf(holders), names });
+						return 'lsof -p 10: the snapshot';
+					}
+				}),
+				(error: Error) => error.message.endsWith('10: Code.exe --user-data-dir=' + scratch + '\n\nlsof -p 10: the snapshot')
+			);
+			assert.deepStrictEqual(asked, [{ holders: [10], names: [...directoryNames(scratch), '/opt/code'] }]);
 		});
 
 		test('each listing is given the time that is left, never more than the bound', async () => {
@@ -177,6 +199,7 @@ suite('processTree', () => {
 				},
 				pollMs: ImmediatePollMs,
 				timeoutMs: ShortTimeoutMs,
+				snapshot: noSnapshot,
 			}));
 
 			assert.ok(given.length > 1);
@@ -198,7 +221,7 @@ suite('processTree', () => {
 			const holder = record(10, 1, `Code.exe --user-data-dir=${scratch}`);
 
 			await assert.rejects(
-				removeWhenReleased(scratch, { list: async () => [holder], pollMs: ImmediatePollMs, timeoutMs: ShortTimeoutMs }),
+				removeWhenReleased(scratch, { list: async () => [holder], pollMs: ImmediatePollMs, timeoutMs: ShortTimeoutMs, snapshot: noSnapshot }),
 				(error: Error) => error.message.includes('10: Code.exe')
 			);
 

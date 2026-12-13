@@ -116,6 +116,14 @@ The compiler reports it as:
 - `'{path}' is not {kinds}, the files this command reads: name one of them, or a directory`
 - `'{path}' is a file a generator writes, which the scan leaves out: add {flag} to scan it`
 
+### E1910 — `libraryTierLine`
+
+A test of the library, a `.maxon` file below the `library` directory of a corpus of tests (`tests/library/`), has a `// tier:` line that names no tier of the library: its value is neither `stdlib`, the library's root, nor `stdlib/` and the directory of a module that `stdlib/files.txt` lists. The file is still checked, staged in the library's root; write `// tier: stdlib` or `// tier: stdlib/<module>` (`stdlib/net/tls`), or drop the line to stage it in the root.
+
+The compiler reports it as:
+
+- `tier line '{value}' names no tier of the library: write 'stdlib' or 'stdlib/<a module stdlib/files.txt lists>'`
+
 ## Parser (E2xxx)
 
 ### E2001 — `parserUnexpectedToken`

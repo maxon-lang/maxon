@@ -220,7 +220,7 @@ end 'compileProject'
 // executable at output, or code that is linked with nothing (Options.generatesCode); a compile that makes neither, or that is
 // of the runtime's own directory, has nothing to link with.
 function runtimeFor(mutates p ast.Project, path String, output String, options Options, mutates walk project.Walk, mutates errs diag.ErrorList) returns frozen with Ready
-	if (output != "" or options.generatesCode) and not project.isRuntimeDirectory(p.home, path: path) 'runtime'
+	if (output != "" or options.generatesCode) and not project.compilesAsRuntime(p.home, path: path) 'runtime'
 		return freeze(prepareRuntime(p, options: options, walk: walk, errs: errs))
 	end 'runtime'
 	return Ready.none()
@@ -633,8 +633,7 @@ end 'compileSourceWith'
 function compileRuntimeTest(file String, output String, options Options, mutates errs diag.ErrorList) returns CompiledProgram
 	var p = projectFor(options)
 	var walk = project.Walk.new()
-	project.discoverRuntime(p, walk: walk)
-	p.moduleToChange(ast.modIndex(p.rootModule)).filePaths.push(file.clone())
+	project.discoverRuntimeTest(p, path: file, walk: walk)
 	let generated = compileDiscovered(p, memory: project.SourceFiles.disk(), first: 0, ready: Ready.none(), output: output, options: options, errs: errs)
 	return CompiledProgram.make(p, generated: generated)
 end 'compileRuntimeTest'
@@ -716,21 +715,20 @@ end 'runtimeUnits'
 // that p started with, from their parse, and gives back what the generate stage lowered. memory holds the files that the
 // parse reads from memory rather than disk; ready are the units the program is linked with.
 function compileDiscovered(mutates p ast.Project, memory project.SourceFiles, first Count, ready frozen with Ready, output String, options Options, mutates errs diag.ErrorList) returns Generated
-	if options.stagesInLibrary then stageInLibrary(p, first: first, module: options.stagedModule, memory: memory, errs: errs)
+	if options.stagesInLibrary then stageByOptions(p, first: first, options: options, memory: memory, errs: errs)
 	return compileFrom(p, from: Stage.parse, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
 end 'compileDiscovered'
 
-// stageInLibrary puts the program's modules from first on in the library tier, in the library module at the path module, or
-// in the library's root where it is "", and adds to that module its files of tests (project.addStagedTestFiles). Every
-// program staged in the library is staged here, after its discovery and before its parse, so that what a listing of the
-// corpus resolves (caseReaches) is what its compile compiles.
-function stageInLibrary(mutates p ast.Project, first Count, module String, memory project.SourceFiles, mutates errs diag.ErrorList)
-	for m in first upto p.moduleCount() 'modules'
-		p.moduleToChange(m).tier.stageInLibrary(module)
-	end 'modules'
+// stageByOptions stages the program's modules from first on in the library where options ask it (Options.stagesInLibrary): the
+// input of a source at no path of a test of the library, a spec case or a generated program. A test of the library is staged by
+// its discovery (project.isLibraryTest), and options that stage it again are a caller's error.
+function stageByOptions(mutates p ast.Project, first Count, options Options, memory project.SourceFiles, mutates errs diag.ErrorList)
+	for m in first upto p.moduleCount() 'staged'
+		if p.moduleAt(m).tier.stagedInLibrary then panic("driver: a test of the library, which its discovery stages, is staged again by its options")
+	end 'staged'
 	var walk = project.Walk.new()
-	_ = project.addStagedTestFiles(p, module: module, files: memory, walk: walk, errs: errs)
-end 'stageInLibrary'
+	project.stageInLibrary(p, first: first, module: options.stagedModule, memory: memory, walk: walk, errs: errs)
+end 'stageByOptions'
 
 // holdsStagedTests is whether the library module of library at the path module has files of tests that a program staged in it
 // compiles with (stageInLibrary), so that the program cannot be compiled on library, which was compiled without them.

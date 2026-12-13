@@ -3,12 +3,16 @@ import * as os from 'os';
 import * as path from 'path';
 import { runTests } from '@vscode/test-electron';
 import { fixturesDirectory } from './fixturesDirectory';
+import { listProcesses } from '../processes';
 import { removeWhenReleased } from './processTree';
 
 const PinnedCompilerVariable = 'MAXON_E2E_COMPILER';
 const ServerPathSetting = 'maxon.serverPath';
+const RunDeadlineSetting = 'maxon.testExplorer.runDeadlineSeconds';
+const RunDeadlineSeconds = 90;
 const VsCodeCacheDirectory = '.vscode-test';
 const WorkspaceFileName = 'maxon-e2e.code-workspace';
+const SurvivorListingBoundMs = 30_000;
 
 async function main() {
     try {
@@ -52,15 +56,20 @@ async function main() {
         // The checkout is the first folder, which the language server routes the session by. The fixtures
         // are a second, because the Test Explorer lists each folder through the compiler, and the checkout's
         // listing skips them.
+        // A run's bound is below the cases' RunDeadlineMs, so a run that cannot finish fails with its compiler's dump.
         const workspaceFile = path.join(userDataDir, WorkspaceFileName);
-        fs.writeFileSync(workspaceFile, JSON.stringify({ folders: [{ path: workspacePath }, { path: fixturesDirectory(workspacePath) }] }));
+        fs.writeFileSync(workspaceFile, JSON.stringify({
+            folders: [{ path: workspacePath }, { path: fixturesDirectory(workspacePath) }],
+            settings: { [RunDeadlineSetting]: RunDeadlineSeconds }
+        }));
 
+        const cachePath = path.join(extensionDevelopmentPath, VsCodeCacheDirectory);
         let runFailure: unknown;
         try {
             await runTests({
                 // The library's default cache is under the working directory, so a run started elsewhere
                 // would download Code again.
-                cachePath: path.join(extensionDevelopmentPath, VsCodeCacheDirectory),
+                cachePath,
                 extensionDevelopmentPath,
                 extensionTestsPath,
                 extensionTestsEnv: inheritedEditorEnv,
@@ -76,7 +85,13 @@ async function main() {
             console.error(err);
         }
 
-        await removeWhenReleased(userDataDir);
+        await removeWhenReleased(userDataDir, { alsoNamed: [cachePath, compiler] });
+
+        // A test editor or compiler still running here was left by the run's shutdown, or by the extension.
+        const left = (await listProcesses(SurvivorListingBoundMs)).filter(entry => entry.pid !== process.pid && [cachePath, compiler].some(name => entry.commandLine.includes(name)));
+        for (const entry of left) {
+            console.error(`Still running after the run: ${entry.pid} (parent ${entry.parentPid}): ${entry.commandLine}`);
+        }
 
         if (runFailure !== undefined) {
             process.exit(1);

@@ -517,23 +517,6 @@ function filesMention(files ast.StringList, needle String) returns bool
 	return false
 end 'filesMention'
 
-// corpusTierOf is the directory of the corpus of tests that holds the program at path, under the corpus's root, which names the
-// tier its tests are compiled in (runtimeTierDir, libraryTierDir), or "" for a program outside a corpus.
-function corpusTierOf(path String) returns String
-	return match consumes corpusRootOf(FilePath.joinedSpelling(project.absolutePath(path), name: "x")) 'root'
-		some(root) gives firstComponentUnder(project.absolutePath(path), root: root)
-		none gives ""
-	end 'root'
-end 'corpusTierOf'
-
-// firstComponentUnder is the first component of path below root, or "" where path is not under it.
-function firstComponentUnder(path String, root String) returns String
-	let below = project.pathBelow(path, dir: root)
-	if not below.isSome() then return ""
-	let names = below.unwrap().split(FilePath.separator())
-	return (try names.first() otherwise panic("rewrite: a path below a directory with no name")).clone()
-end 'firstComponentUnder'
-
 // rewriteOwners is `rewrite --owners`: it writes the ends of the owners of services in every program under the roots that
 // spawns, by the fixes of the owner analysis (check.fixKindOwnerEnds, check.fixKindOwnerBinding), and lists what it finds
 // and cannot end: a value that holds an owner, a field of an owned value or a service's state. A program that expects a
@@ -551,9 +534,8 @@ function rewriteOwners(roots ast.StringList, given Options) returns ExitCode
 		let files = programFiles(program, errs: errs)
 		if errs.count() > 0 then return report(errs)
 		if not filesMention(files, needle: spawnKeyword) or filesMention(files, needle: expectsErrorText) then continue 'programs'
-		let tier = corpusTierOf(program)
 		checked = table.successor(checked)
-		let prog = ownersProgramAt(program, tier: tier, given: given)
+		let prog = ownersProgramAt(program, given: given)
 		let outcome = fixProgram(prog, libraries: noFixLibraries(), expected: Option.none, watches: ast.StringList.create(0), only: Option.none, choices: false)
 		print(outcome.said)
 		for i in 0 upto outcome.files.count() 'files'
@@ -563,7 +545,7 @@ function rewriteOwners(roots ast.StringList, given Options) returns ExitCode
 				print("written  {outcome.files.get(i).path}\n")
 			end 'changed'
 		end 'files'
-		let left = ownersProgramAt(program, tier: tier, given: given)
+		let left = ownersProgramAt(program, given: given)
 		let errs = checkFixing(left, libraries: noFixLibraries())
 		for e in errs 'left'
 			print("unended  {e.format()}\n")
@@ -574,17 +556,15 @@ function rewriteOwners(roots ast.StringList, given Options) returns ExitCode
 	return 0
 end 'rewriteOwners'
 
-// ownersProgramAt is the program at path, checked in the tier of the corpus that holds it, with the owner analysis reported.
-function ownersProgramAt(path String, tier String, given Options) returns FixProgram
+// ownersProgramAt is the program at path, with the owner analysis reported; its discovery puts it in the tier of the corpus
+// that holds it.
+function ownersProgramAt(path String, given Options) returns FixProgram
 	var walk = project.Walk.new()
 	var prog = match consumes programAt(path, testsRoot: testsRootOf(path, decided: Option.none, walk: walk), given: given, readsTests: true) 'program'
 		read(read) gives read
 		refused(_) panic("rewrite: the program at {path} could not be read")
 	end 'program'
 	prog.endsOwners = true
-	prog.inLibrary = tier == libraryTierDir
-	if prog.inLibrary then prog.stagedModule = corpusStagedModule(path)
-	prog.inRuntime = tier == runtimeTierDir
 	return prog
 end 'ownersProgramAt'
 
@@ -599,7 +579,7 @@ function serviceProgramsOf(root String, mutates programs ast.StringList) returns
 	let full = project.absolutePath(root)
 	var found = ast.StringList.create(0)
 	var errs = diag.ErrorList.create(0)
-	let holder = corpusRootAtOrAbove(full)
+	let holder = project.corpusRootAtOrAbove(full)
 	if not holder.isSome() 'project'
 		found.push(full.clone())
 	end 'project' else 'corpus'

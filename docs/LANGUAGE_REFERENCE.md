@@ -7042,7 +7042,8 @@ Release archives, the install scripts, the Docker image and the Homebrew formula
 | Declare `maxon_force_segfault` — the one runtime entry without the prefix, because a backtrace prints it; E2051 reserves the name everywhere else | a second free function of that name would rename the runtime's symbol |
 | Call a `__Raw.*` intrinsic — the closed table of raw machine and OS operations | a runtime is written on that floor |
 
-A `__Raw` call from outside `runtime/` is **E3152**; the privilege belongs to the tier, so no wrapper or
+A `__Raw` call from outside `runtime/` is **E3152**; a test of the runtime, a file below `tests/runtime/`, is compiled
+as one more file of the tier by every command and may call it. The privilege belongs to the tier, so no wrapper or
 re-export carries it out. A runtime entry is unreachable from outside the tier: calling one is **E3004**, and
 naming one as a function value (`let f = __parallel_boundary`) is **E3155**.
 

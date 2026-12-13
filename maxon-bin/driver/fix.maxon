@@ -224,9 +224,6 @@ type FixProgram
 	var inLibrary as bool
 	// stagedModule is the library module the program is staged in, when it is in the library tier (ast.ModuleTier.stagedModule).
 	var stagedModule as String
-	// inRuntime is whether the program is a test of the runtime, which the runner compiles as one module with the runtime's own
-	// files (compileRuntimeTest).
-	var inRuntime as bool
 	// targets are the targets the program is checked for (fixTargets).
 	var targets as ast.TargetList
 	// kept is the errors that a test expects, which fix leaves alone (Kept).
@@ -251,7 +248,7 @@ type FixProgram
 
 	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFileList, candidates ast.TargetList, given Options) returns FixProgram
 		let targets = fixTargets(candidates, files: files)
-		return FixProgram{base: given.blank(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", inRuntime: false, targets: targets, kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checkedTier: diag.CodeTier.build, readsStagedCases: false}
+		return FixProgram{base: given.blank(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: targets, kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checkedTier: diag.CodeTier.build, readsStagedCases: false}
 	end 'make'
 
 	function fileIndex(path String) returns Option with Count
@@ -415,21 +412,30 @@ end 'holdsError'
 // for the target when there is one and the program gets the library.
 function checkFixingFor(prog FixProgram, libraries FixLibraries, target ast.Target) returns diag.ErrorList
 	var errs = diag.ErrorList.create(0)
-	let options = fixOptions(prog, target: target)
-	var p = fixProject(prog, libraries: libraries, options: options)
-	let first = p.moduleCount()
-	if prog.inRuntime 'runtime'
-		var walk = project.Walk.new()
-		project.discoverRuntime(p, walk: walk)
-		p.moduleToChange(ast.modIndex(p.rootModule)).filePaths.push(prog.fileAt(0).path.clone())
-		_ = compileDiscovered(p, memory: project.SourceFiles.whole(prog.files.clone()), first: first, ready: Ready.none(), output: "", options: options, errs: errs)
-	end 'runtime' else 'program'
-		loadFixing(p, prog: prog, options: options, errs: errs)
-		compileLoaded(p, first: first, ready: Ready.none(), output: "", options: options, errs: errs)
-	end 'program'
+	var loaded = loadedForFixing(prog, libraries: libraries, target: target, errs: errs)
+	compileLoaded(loaded.project, first: loaded.first, ready: Ready.none(), output: "", options: loaded.options, errs: errs)
 	diag.sortErrors(errs)
 	return errs
 end 'checkFixingFor'
+
+// LoadedFix is a program loaded for a target to be fixed: the project, the index of its first own module, and its options.
+type LoadedFix
+	var project as ast.Project
+	var first as Count
+	var options as Options
+
+	static function of(consumes project ast.Project, first Count, consumes options Options) returns LoadedFix
+		return LoadedFix{project: project, first: first, options: options}
+	end 'of'
+end 'LoadedFix'
+
+function loadedForFixing(prog FixProgram, libraries FixLibraries, target ast.Target, mutates errs diag.ErrorList) returns LoadedFix
+	let options = fixOptions(prog, target: target)
+	var p = fixProject(prog, libraries: libraries, options: options)
+	let first = p.moduleCount()
+	loadFixing(p, prog: prog, options: options, errs: errs)
+	return LoadedFix.of(p, first: first, options: options)
+end 'loadedForFixing'
 
 // fixOptions are the options that the program is checked under for a target.
 function fixOptions(prog FixProgram, target ast.Target) returns Options
@@ -453,10 +459,18 @@ function fixProject(prog FixProgram, libraries FixLibraries, options Options) re
 			some(library) then p = library.projectForProgram()
 			none then break
 		end 'library'
-		if options.stagesInLibrary and p.library.isSome() and holdsStagedTests(p, module: options.stagedModule) then p = projectFor(options)
+		if p.library.isSome() and holdsStagedTests(p, module: stagedModuleOf(prog, options: options)) then p = projectFor(options)
 	end 'shared'
 	return p
 end 'fixProject'
+
+// stagedModuleOf is the library module the program is staged in, "" for the library's root or none: its options' for a spec test,
+// and its tier line's for a test of the library, which its discovery stages (project.libraryStagingOf).
+function stagedModuleOf(prog FixProgram, options Options) returns String
+	if options.stagesInLibrary then return options.stagedModule.clone()
+	if prog.single and project.isLibraryTest(prog.fileAt(0).path) then return project.libraryStagingOf(prog.fileAt(0).text).module.clone()
+	return ""
+end 'stagedModuleOf'
 
 // loadFixing loads the program's files into p, as one file or as a project's directory, staged in the library where options
 // stage it, and the spec cases staged in the library's modules where the program reads them (readsStagedCases).
@@ -470,7 +484,7 @@ function loadFixing(mutates p ast.Project, prog FixProgram, options Options, mut
 		var walk = project.Walk.new()
 		if not project.discoverFilesInto(p, rootPath: prog.root, files: memory, walk: walk, errs: errs) then return
 	end 'project'
-	if options.stagesInLibrary then stageInLibrary(p, first: first, module: options.stagedModule, memory: memory, errs: errs)
+	if options.stagesInLibrary then stageByOptions(p, first: first, options: options, memory: memory, errs: errs)
 	project.parseModules(p, first: first, memory: memory, errs: errs)
 	if prog.readsStagedCases then loadStagedCases(p, home: prog.base.home, target: options.target, errs: errs)
 end 'loadFixing'
@@ -484,12 +498,9 @@ function qualifyFirst(prog FixProgram, libraries FixLibraries) returns Choice
 	var choice = Choice.new()
 	var errs = diag.ErrorList.create(0)
 	let target = try prog.targets.get(0) otherwise panic("fix: a program with no target")
-	let options = fixOptions(prog, target: target)
-	var p = fixProject(prog, libraries: libraries, options: options)
-	let first = p.moduleCount()
-	loadFixing(p, prog: prog, options: options, errs: errs)
+	var loaded = loadedForFixing(prog, libraries: libraries, target: target, errs: errs)
 	if not allRecovered(errs) then return choice
-	let found = loadedQualifications(p, first: first)
+	let found = loadedQualifications(loaded.project, first: loaded.first)
 	for file in found.slots.files 'files'
 		for q in orderedByOffset(found.ofFile(file)) 'names'
 			var edit = diag.FixEdit.make(0 as diag.ModuleID, begin: 0 as diag.U32, until: 0 as diag.U32, text: "{q.qualifier}.")
