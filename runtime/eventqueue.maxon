@@ -429,9 +429,9 @@ function cancelEventWait(context Count, g Count)
 end 'cancelEventWait'
 
 // eventQueuedInto is what an event of a mode of an entry does: the state word is signalled, and the green thread
-// that waits in it, when one does and it was parked, joins the list of what the take readied, which it gives back. A
-// entry given back has no waiter, and the event is kept for nobody, or for its next owner, whose call finds
-// nothing.
+// that waits in it, when one does and it was parked, joins the list of what the take readied, which it gives back. An
+// entry given back has no waiter, and the event is kept for nobody: the entry's next take empties the word, so only an event
+// that a take holds across that take reaches the next owner, whose call finds nothing.
 function eventQueuedInto(entry Count, mode Count, list Count) returns Count
 	let seen = __Raw.loadAcquire(entry, offset: mode)
 	if isArmedWord(seen) and __Raw.compareExchange(entry, offset: mode, expected: seen, desired: eventNobody) == seen 'armed'
@@ -519,13 +519,17 @@ function freeListOf(kind Count) returns Count
 	return schedEntryFreeOffset
 end 'freeListOf'
 
-// entryTake is an entry of a kind from its free list, or the first of a new block of them, made for good.
+// entryTake is an entry of a kind from its free list, or the first of a new block of them, made for good. Its state words start
+// empty: an edge its last owner kept, or that a take delivered while it was free, is never its new owner's, whose arm it would
+// post at once with nothing come.
 function entryTake(scheduler Count, kind Count, handle Count) returns Count
 	let list = freeListOf(kind)
 	spinLock(scheduler, offset: schedLockOffset)
 	var entry = listPop(scheduler, head: list, link: entryLinkOffset)
 	spinUnlock(scheduler, offset: schedLockOffset)
 	if entry == noEntry then entry = entryBlockMake(scheduler, list: list)
+	__Raw.storeWord(entry, offset: eventRead, value: eventNobody)
+	__Raw.storeWord(entry, offset: eventWrite, value: eventNobody)
 	__Raw.storeWord(entry, offset: entryHandleOffset, value: handle)
 	__Raw.storeWord(entry, offset: entryClosingOffset, value: unset)
 	__Raw.storeWord(entry, offset: entryWaitingOffset, value: 0)
@@ -575,8 +579,7 @@ function entryOfPage(page Count, slot Count) returns Count
 	return __Raw.wrappingAdd(page, right: try slot * eventEntryBytes otherwise panic("an entry's room past memory"))
 end 'entryOfPage'
 
-// entryGive puts an entry on the free list. Its state words keep what came: a wait of its next owner may take an
-// event of its last as a wake whose call finds nothing.
+// entryGive puts an entry on the free list, its state words as they are: its next take empties them.
 function entryGive(scheduler Count, entry Count)
 	let list = freeListOf(__Raw.loadWord(entry, offset: entryKindOffset))
 	__Raw.storeRelease(entry, offset: entryKindOffset, value: entryKindFree)

@@ -1254,7 +1254,7 @@
   event queue or the scheduler. **A notify has a green thread of the runtime**, parked on that entry through the same
   `waitOnEntry` that a wait uses (`notifyMain`, the helper that `startHelper` makes for a run's reads), where a timer or a socket has
   none, and that is why: a posted record armed in an entry's state word has no way to be asked again, and an event of an entry that was
-  freed and taken again (a cancel frees it, the next notify takes it) may be its last owner's, kept in the state word or still on its way
+  freed and taken again (a cancel frees it, the next notify takes it) may be its last owner's, still on its way
   from the host's queue to a take, which the event queue lets a wait find by asking the host and a record could not. The helper asks the
   host before every park and after every wake, so a stale event never posts the end of a process that runs, on any host. The helper
   counts among the live green threads and its parked wait among the event waiters, which an armed timer's count does as well: a

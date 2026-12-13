@@ -1,0 +1,71 @@
+// A socket's readiness is its own: an edge that came to a socket and that no wait or arm took is not given to the socket that
+// takes its event entry after its close (runtime/eventqueue.maxon, entryGive). The old client is sent a byte that nothing
+// waits for, and a witness connection's arm is told only after it, so the old client's edge has reached its entry's state
+// word; the old client is closed last, so the new client takes its entry. Nothing is ever sent to the new client: its arm
+// stays armed, and the witness's message, armed after it, is the first and only one the recorder hears.
+// native-only
+//> heard: the witness
+
+// Recorder prints what it is told of, in order, and ends with the witness.
+service Recorder
+	var heard as String
+
+	static function create() returns Self
+		return Self{heard: ""}
+	end 'create'
+
+	export function came(mutates self, name String)
+		self.heard = name.clone() if self.heard.isEmpty() else "{self.heard}, {name}"
+		if name == "the witness" 'last'
+			print("heard: {self.heard}\n")
+			self.stop()
+		end 'last'
+	end 'came'
+end 'Recorder'
+
+// Landed is told once its socket has bytes to read, which ends it.
+service Landed
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	export function landed(mutates self)
+		self.stop()
+	end 'landed'
+end 'Landed'
+
+// told arms `client` with a Landed's message, sends a byte to it from `server` and waits for the message: every edge of a
+// socket that came before that byte has been taken from the event queue once it returns.
+function told(mutates client TcpClient, mutates server TcpClient)
+	let landed = spawn Landed.create()
+	let done = landed.stopped()
+	client.notifyReadable(landed.post(Landed.Message.landed))
+	_ = try server.send("w") otherwise panic("a send to the witness")
+	await done
+	landed.wait()
+end 'told'
+
+function main() returns ExitCode
+	var listener = try TcpListener.bind("127.0.0.1", port: 0) otherwise panic("a listener on the loopback")
+	var witness = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("the witness's connection")
+	var witnessServer = try listener.accept() otherwise panic("the witness's server end")
+	var oldClient = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("the old connection")
+	var oldServer = try listener.accept() otherwise panic("the old server end")
+	_ = try oldServer.send("x") otherwise panic("a send to the old client")
+	told(witness, server: witnessServer)
+	try oldServer.close() otherwise panic("the old server end's close")
+	try oldClient.close() otherwise panic("the old client's close")
+	var newClient = try TcpClient.connect("127.0.0.1", port: listener.port()) otherwise panic("the new connection")
+	var newServer = try listener.accept() otherwise panic("the new server end")
+	let recorder = spawn Recorder.create()
+	newClient.notifyReadable(recorder.post(Recorder.Message.came("the new connection")))
+	witness.notifyReadable(recorder.post(Recorder.Message.came("the witness")))
+	_ = try witnessServer.send("z") otherwise panic("a send to the witness")
+	recorder.wait()
+	try newClient.close() otherwise ignore
+	try newServer.close() otherwise ignore
+	try witness.close() otherwise ignore
+	try witnessServer.close() otherwise ignore
+	try listener.close() otherwise ignore
+	return 0
+end 'main'
