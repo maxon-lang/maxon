@@ -1,0 +1,50 @@
+// LoopRun is how many loops one after another a case of rotation has.
+typealias LoopRun = int(1 to 10000)
+
+let loopsInRun = 200 as LoopRun
+
+// rotationWork rotates a function of n loops one after another, each counting from 0 below a limit, whose exit, entered
+// from its header alone, goes on to the next loop's header, and answers the reads of header parameters the pass looked at.
+// Each exit dominates every loop after it.
+function rotationWork(n LoopRun) returns Count
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let entry = b.block()
+	let zero = b.konst(entry, value: 0)
+	let one = b.konst(entry, value: 1)
+	let limit = b.konst(entry, value: 10)
+	var from = entry
+	var carried = zero
+	for _ in 0 upto n as Count 'loops'
+		let header = b.block()
+		let body = b.block()
+		let exit = b.block()
+		b.jumpTo(from, target: header, args: ir.regs1(carried))
+		let i = b.param(header)
+		b.branchOn(header, op: ir.CmpOp.cmpLt, left: i, right: limit, ifTrue: body, ifFalse: exit)
+		let next = b.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.noBlock)
+		b.jumpTo(body, target: header, args: ir.regs1(next))
+		from = exit
+		carried = b.bin(exit, op: ir.BinOp.binAnd, left: i, right: zero, fail: ir.noBlock)
+	end 'loops'
+	b.b.terminate(from, t: ir.newRet(carried))
+	var f = b.b.finish()
+	var analysis = Analysis.new()
+	analysis.analyze(f)
+	var facts = LoopFacts.new()
+	facts.find(f, flow: analysis.flow)
+	var rotator = Rotator.new()
+	if not rotator.rotate(f, analysis: analysis, facts: facts) then panic("{n} loops: none rotated")
+	if rotator.rotated != n as Count then panic("{n} loops: {rotator.rotated} rotated")
+	ir.expectVerified("{n} rotated loops", p: p, f: f, optimized: false)
+	return rotator.looked
+end 'rotationWork'
+
+// Rotating a loop looks at the reads of its header's parameters, not at the code its exit dominates, which here is every
+// loop after it.
+test 'rotation looks at the reads of each header once however many loops follow it'
+	let small = rotationWork(loopsInRun)
+	let large = rotationWork(loopsInRun * 2)
+	if small > (loopsInRun as Count) * 12 then panic("rotation looked at {small} reads for {loopsInRun} loops: more than their headers' parameters have")
+	if large > small * 2 then panic("rotation looked at {small} reads for {loopsInRun} loops and {large} for twice as many")
+end 'rotation looks at the reads of each header once however many loops follow it'

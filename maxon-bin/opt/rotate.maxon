@@ -18,7 +18,9 @@
 // in). Each read is renamed by the region of the dominator tree it is in; a read anywhere else leaves the loop as it is.
 // A value the header computes must be read only in the header, so the copies need no parameters of their own.
 //
-// The cost is linear in the instructions plus, for each loop rotated, the part of the dominator tree it renames.
+// The cost is linear in the instructions. Each read is listed once, by the register it reads, and a region is a range of
+// the dominator tree's preorder, so a loop is decided and renamed from the reads of its header's parameters alone: the
+// code its exit dominates, which is every loop after it in a run of loops, is never walked.
 
 // maxRotatedTest is the most instructions a header that is copied may have: a comparison, its constants and the reads it
 // compares, as `while i < a.count()` is.
@@ -27,11 +29,8 @@ let maxRotatedTest = 8 as Count
 // maxRotationCopies is the most instructions the copies of one header may add in all, which bounds a loop's growth.
 let maxRotationCopies = 16 as Count
 
-// noParam is a register's mark when it is no parameter of the header being looked at.
-let noParam = 0 as Count
-
 // The regions whose reads of a header's parameters are counted apart: the header itself, the part of the loop that the
-// branch into it dominates, and the part after the loop that the exit dominates.
+// branch into it dominates, and the part after the loop that the exit dominates. outside is a read in none of them.
 let regionHeader = 0 as Count
 
 let regionLoop = 1 as Count
@@ -40,20 +39,43 @@ let regionExit = 2 as Count
 
 let regions = 3 as Count
 
+let outside = regions
+
+// noLater ends a register's chain of the reads that copies of tests added.
+let noLater = 0 as Count
+
 export type Rotator
 	// rotated is how many loops the pass rotated, over every function it was given.
 	export var rotated as Count
+	// looked is how many reads of header parameters the pass looked at, over every function it was given.
+	export var looked as Count
 	var editor as Editor
-	// By register: how many times the function reads it, whether a block other than the one that defines it reads it, and
-	// the place plus 1 of the header parameter it is, for the header being looked at.
-	var readCount as Array with Count
-	var counted as Count
+	// By register: whether a block other than the one that defines it reads it. counted is how many registers the function
+	// had when its reads were listed.
 	var readElsewhere as Array with bool
-	var paramMark as Array with Count
+	var counted as Count
+	// Every read of the function, by its place in reads: the segment it is in, and the instruction or, in a block's tail
+	// (its terminator and what was appended before it), the block. byReg lists the reads of each register that the
+	// function had, and laterHead/laterNext chain, place plus 1, those that copies of tests added; a tail that a copy
+	// replaced (tailCopied, by block) holds only the reads in its chain.
+	var readSeg as Array with Count
+	var readAt as Array with Count
+	var readInTail as Array with bool
+	var readReg as Array with Count
+	var byReg as ir.Csr
+	var laterHead as Array with Count
+	var laterNext as Array with Count
+	var tailCopied as Array with bool
+	var found as Array with Count
+	// The dominator tree's preorder: segment s dominates the segments numbered from domFirst[s] up to domEnd[s]; an
+	// unreached segment is numbered past every range.
+	var domFirst as Array with Count
+	var domEnd as Array with Count
+	var walk as Array with Count
 	// By parameter of the header being looked at and region, at parameter * regions + region: its reads there.
 	var readsIn as Array with Count
 	var latches as Array with Count
-	var segs as Array with Count
+	var latchSegs as Array with Count
 	var regs as ir.RegList
 	var names as ir.RegList
 	var more as ir.RegList
@@ -62,19 +84,19 @@ export type Rotator
 	var exitParams as ir.RegList
 
 	export static function new() returns Rotator
-		return Rotator{rotated: 0, editor: Editor.new(), readCount: Array.create(0), counted: 0, readElsewhere: Array.create(0), paramMark: Array.create(0), readsIn: Array.create(0), latches: Array.create(0), segs: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), more: ir.RegList.create(0), copied: ir.RegList.create(0), loopParams: ir.RegList.create(0), exitParams: ir.RegList.create(0)}
+		return Rotator{rotated: 0, looked: 0, editor: Editor.new(), readElsewhere: Array.create(0), counted: 0, readSeg: Array.create(0), readAt: Array.create(0), readInTail: Array.create(0), readReg: Array.create(0), byReg: ir.Csr.new(), laterHead: Array.create(0), laterNext: Array.create(0), tailCopied: Array.create(0), found: Array.create(0), domFirst: Array.create(0), domEnd: Array.create(0), walk: Array.create(0), readsIn: Array.create(0), latches: Array.create(0), latchSegs: Array.create(0), regs: ir.RegList.create(0), names: ir.RegList.create(0), more: ir.RegList.create(0), copied: ir.RegList.create(0), loopParams: ir.RegList.create(0), exitParams: ir.RegList.create(0)}
 	end 'new'
 
 	// rotate rotates the loops of f whose header tests whether to leave, and says whether it rotated any. f is in SSA form
 	// and keeps the verifier's rules; analysis and facts describe it, and it has a loop.
 	export function rotate(mutates self, mutates f ir.IrFunction, analysis Analysis, facts LoopFacts) returns bool
-		self.countReads(f, analysis: analysis, facts: facts)
+		self.listReads(f, analysis: analysis)
+		self.numberDominators(analysis)
 		editor.begin(f)
 		names.clear()
 		for r in 0 upto f.regs.count() 'names'
 			names.push(ir.regOf(r))
 		end 'names'
-		ir.resetCounts(paramMark, n: f.regs.count())
 		for l in 0 upto facts.loops.loopCount() 'loops'
 			if self.rotatable(f, l: l, analysis: analysis, facts: facts) 'rotatable'
 				self.rotateLoop(f, l: l, analysis: analysis, facts: facts)
@@ -84,36 +106,120 @@ export type Rotator
 		return editor.changed
 	end 'rotate'
 
-	// countReads counts the reads of each register, and finds those read outside the block that defines them.
-	function countReads(mutates self, f ir.IrFunction, analysis Analysis, facts LoopFacts)
+	// listReads lists every read of f by the register it reads, and finds the registers read outside the block that defines
+	// them.
+	function listReads(mutates self, f ir.IrFunction, analysis Analysis)
 		let n = f.regs.count()
-		ir.resetCounts(readCount, n: n)
 		counted = n
 		ir.resetFlags(readElsewhere, n: n)
+		ir.resetCounts(laterHead, n: n)
+		ir.resetFlags(tailCopied, n: f.blocks.count())
+		laterNext.clear()
+		readSeg.clear()
+		readAt.clear()
+		readInTail.clear()
+		readReg.clear()
 		for s in 0 upto analysis.flow.segCount() 'segs'
 			let b = analysis.flow.segBlockAt(s)
 			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
 				regs.clear()
 				ir.instrReads(f, x: f.instrAt(k), out: regs)
-				self.countIn(b, analysis: analysis, facts: facts)
+				self.listIn(s, at: k, inTail: false, analysis: analysis)
 			end 'instrs'
 			if not analysis.flow.endsInFailure(s) 'last'
 				regs.clear()
 				ir.termReads(f, t: f.blockAt(b).term, out: regs)
-				self.countIn(b, analysis: analysis, facts: facts)
+				self.listIn(s, at: b, inTail: true, analysis: analysis)
 			end 'last'
 		end 'segs'
-	end 'countReads'
+		byReg.buildIndexes(readReg, nodes: n)
+	end 'listReads'
 
-	function countIn(mutates self, b Count, analysis Analysis, facts LoopFacts)
+	function listIn(mutates self, s Count, at Count, inTail bool, analysis Analysis)
+		let b = analysis.flow.segBlockAt(s)
 		for i in 0 upto regs.count() 'each'
-			let r = ir.regIndex(regs.get(i))
-			table.countUp(readCount, at: r)
+			let r = ir.regIndex(try regs.get(i) otherwise panic("regs: index out of range"))
+			self.addRead(s, at: at, inTail: inTail)
+			readReg.push(r)
 			if analysis.flow.defs.definedAt(r) and analysis.flow.segBlockAt(analysis.flow.defs.segAt(r)) != b 'elsewhere'
 				try readElsewhere.set(r, value: true) otherwise panic("readElsewhere: index out of range")
 			end 'elsewhere'
 		end 'each'
-	end 'countIn'
+	end 'listIn'
+
+	function addRead(mutates self, s Count, at Count, inTail bool)
+		readSeg.push(s)
+		readAt.push(at)
+		readInTail.push(inTail)
+	end 'addRead'
+
+	// numberDominators numbers the segments in a preorder of the dominator tree, so that the segments each one dominates
+	// are a range of the numbers.
+	function numberDominators(mutates self, analysis Analysis)
+		let segs = analysis.flow.segCount()
+		domFirst.clear()
+		domEnd.clear()
+		for _ in 0 upto segs 'unreached'
+			domFirst.push(segs)
+			domEnd.push(segs)
+		end 'unreached'
+		walk.clear()
+		walk.push(0)
+		var next = 0 as Count
+		while walk.count() > 0 'preorder'
+			let s = walk.pop()
+			try domFirst.set(s, value: next) otherwise panic("domFirst: index out of range")
+			next = table.successor(next)
+			try domEnd.set(s, value: next) otherwise panic("domEnd: index out of range")
+			analysis.domChildren.pushRow(s, out: walk)
+		end 'preorder'
+		// A segment comes after its dominator in the reached order, so walked backwards each range is whole before it widens
+		// its dominator's.
+		for i in 1 to analysis.flow.graph.order.count() 'ranges'
+			let s = analysis.flow.graph.orderAt(try analysis.flow.graph.order.count() - i otherwise panic("opt: past the reached order"))
+			if s == 0 then continue 'ranges'
+			let parent = analysis.flow.graph.idomAt(s)
+			let last = try domEnd.get(s) otherwise panic("domEnd: index out of range")
+			if last > (try domEnd.get(parent) otherwise panic("domEnd: index out of range")) then try domEnd.set(parent, value: last) otherwise panic("domEnd: index out of range")
+		end 'ranges'
+	end 'numberDominators'
+
+	// dominates is whether segment root dominates segment s.
+	function dominates(root Count, s Count) returns bool
+		let at = try domFirst.get(s) otherwise panic("domFirst: index out of range")
+		return at >= (try domFirst.get(root) otherwise panic("domFirst: index out of range")) and at < (try domEnd.get(root) otherwise panic("domEnd: index out of range"))
+	end 'dominates'
+
+	// readsOfReg lists in found the reads of register r that the function holds now, and counts them as looked at.
+	function readsOfReg(mutates self, r Count)
+		if r >= counted then panic("opt: register {r}, made by rotation, is no loop header's parameter")
+		found.clear()
+		for e in byReg.rowStart(r) upto byReg.rowEnd(r) 'listed'
+			let u = byReg.entryAt(e)
+			if (try readInTail.get(u) otherwise panic("readInTail: index out of range")) and (try tailCopied.get(try readAt.get(u) otherwise panic("readAt: index out of range")) otherwise panic("tailCopied: index out of range")) then continue 'listed'
+			found.push(u)
+		end 'listed'
+		var link = try laterHead.get(r) otherwise panic("laterHead: index out of range")
+		while link != noLater 'later'
+			let u = link - 1
+			found.push(u)
+			let later = try u - readReg.count() otherwise panic("opt: a later read listed first")
+			link = try laterNext.get(later) otherwise panic("laterNext: index out of range")
+		end 'later'
+		looked = sum(looked, b: found.count())
+	end 'readsOfReg'
+
+	// renameRead makes read u read each register as names says, with the rest of its instruction or tail.
+	function renameRead(mutates self, mutates f ir.IrFunction, u Count)
+		let at = try readAt.get(u) otherwise panic("readAt: index out of range")
+		let inTail = try readInTail.get(u) otherwise panic("readInTail: index out of range")
+		if inTail 'tail'
+			f.renameTermReadsAt(at, names: names)
+			editor.renameAppended(f, b: at, names: names)
+		end 'tail' else 'instr'
+			f.renameReadsAt(at, names: names)
+		end 'instr'
+	end 'renameRead'
 
 	// rotatable is whether loop l has the shape rotation takes, with every read of its header's parameters in a region it
 	// renames.
@@ -168,16 +274,19 @@ export type Rotator
 		return yes if yesIn else no
 	end 'loopTarget'
 
-	// findLatches lists the blocks that go back to loop l's header and says whether each does by a jump.
+	// findLatches lists the blocks that go back to loop l's header, with the segments their jumps end, and says whether
+	// each does by a jump.
 	function findLatches(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts) returns bool
 		let head = facts.loops.headerAt(l)
 		latches.clear()
+		latchSegs.clear()
 		for e in analysis.flow.graph.pred.rowStart(head) upto analysis.flow.graph.pred.rowEnd(head) 'preds'
 			let p = analysis.flow.graph.pred.entryAt(e)
 			if analysis.flow.graph.reachedAt(p) and facts.loops.holds(l, node: p) 'latch'
 				let b = analysis.flow.segBlockAt(p)
 				if analysis.flow.endsInFailure(p) or f.blockAt(b).term.kind != ir.TermKind.termJump then return false
 				latches.push(b)
+				latchSegs.push(p)
 			end 'latch'
 		end 'preds'
 		return latches.count() > 0
@@ -191,82 +300,34 @@ export type Rotator
 		let hb = analysis.flow.segBlockAt(head)
 		let count = f.blockAt(hb).paramCount
 		ir.resetCounts(readsIn, n: try count * regions otherwise panic("opt: a block past memory"))
-		self.markParams(f, hb: hb, mark: true)
-		ir.blockReads(f, b: hb, out: regs)
-		self.tally(regionHeader)
 		let into = self.loopTarget(f, l: l, analysis: analysis, facts: facts)
 		let body = analysis.flow.segBaseAt(ir.blockIndex(into))
-		self.tallyRegion(f, root: body, region: regionLoop, analysis: analysis, facts: facts)
 		let exit = analysis.flow.segBaseAt(ir.blockIndex(self.exitOf(f, hb: hb, into: into)))
-		if self.oneWayIn(exit, analysis: analysis, facts: facts) 'exitRegion'
-			self.tallyRegion(f, root: exit, region: regionExit, analysis: analysis, facts: facts)
-		end 'exitRegion'
-		var ok = true
+		let exitRenamed = self.oneWayIn(exit, analysis: analysis, facts: facts)
 		for i in 0 upto count 'params'
-			let p = ir.regIndex(f.blockParam(hb, i: i))
-			let tallied = sum(sum(self.readsOf(i, region: regionHeader), b: self.readsOf(i, region: regionLoop)), b: self.readsOf(i, region: regionExit))
-			if (try readCount.get(p) otherwise panic("readCount: index out of range")) != tallied then ok = false
+			self.readsOfReg(ir.regIndex(f.blockParam(hb, i: i)))
+			for j in 0 upto found.count() 'reads'
+				let s = try readSeg.get(found.get(j)) otherwise panic("readSeg: index out of range")
+				let region = self.regionOf(s, head: head, body: body, exit: exit, exitRenamed: exitRenamed)
+				if region == outside then return false
+				table.countUp(readsIn, at: sum(try i * regions otherwise panic("opt: a block past memory"), b: region))
+			end 'reads'
 		end 'params'
-		self.markParams(f, hb: hb, mark: false)
-		return ok
+		return true
 	end 'paramsRenamable'
 
-	function markParams(mutates self, f ir.IrFunction, hb Count, mark bool)
-		for i in 0 upto f.blockAt(hb).paramCount 'params'
-			let p = ir.regIndex(f.blockParam(hb, i: i))
-			try paramMark.set(p, value: table.successor(i) if mark else noParam) otherwise panic("paramMark: index out of range")
-		end 'params'
-	end 'markParams'
+	// regionOf is the region segment s is in, for a header head whose branch goes into the loop at body and out at exit.
+	function regionOf(s Count, head Count, body Count, exit Count, exitRenamed bool) returns Count
+		if s == head then return regionHeader
+		if self.dominates(body, s: s) then return regionLoop
+		if exitRenamed and self.dominates(exit, s: s) then return regionExit
+		return outside
+	end 'regionOf'
 
 	// readsOf is how many reads of parameter i were counted in region.
 	function readsOf(i Count, region Count) returns Count
 		return try readsIn.get(sum(try i * regions otherwise panic("opt: a block past memory"), b: region)) otherwise panic("readsIn: index out of range")
 	end 'readsOf'
-
-	// tally counts the reads in regs of each marked parameter as reads in region.
-	function tally(mutates self, region Count)
-		for i in 0 upto regs.count() 'each'
-			let mark = try paramMark.get(ir.regIndex(regs.get(i))) otherwise panic("paramMark: index out of range")
-			if mark != noParam 'param'
-				let at = sum(try (mark - 1) * regions otherwise panic("opt: a block past memory"), b: region)
-				table.countUp(readsIn, at: at)
-			end 'param'
-		end 'each'
-	end 'tally'
-
-	// tallyRegion counts the reads of each marked parameter in the segments that root dominates as reads in region.
-	function tallyRegion(mutates self, f ir.IrFunction, root Count, region Count, analysis Analysis, facts LoopFacts)
-		analysis.dominatedSegs(root, out: segs)
-		for i in 0 upto segs.count() 'segs'
-			let s = try segs.get(i) otherwise panic("segs: index out of range")
-			regs.clear()
-			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
-				ir.instrReads(f, x: f.instrAt(k), out: regs)
-			end 'instrs'
-			if not analysis.flow.endsInFailure(s) 'last'
-				let b = analysis.flow.segBlockAt(s)
-				ir.termReads(f, t: f.blockAt(b).term, out: regs)
-				editor.appendedReads(f, b: b, out: regs)
-			end 'last'
-			self.tally(region)
-		end 'segs'
-	end 'tallyRegion'
-
-	// renameRegion makes every read in the segments that root dominates read each register as names says.
-	function renameRegion(mutates self, mutates f ir.IrFunction, root Count, analysis Analysis, facts LoopFacts)
-		analysis.dominatedSegs(root, out: segs)
-		for i in 0 upto segs.count() 'segs'
-			let s = segs.get(i)
-			for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
-				f.renameReadsAt(k, names: names)
-			end 'instrs'
-			if not analysis.flow.endsInFailure(s) 'last'
-				let b = analysis.flow.segBlockAt(s)
-				f.renameTermReadsAt(b, names: names)
-				editor.renameAppended(f, b: b, names: names)
-			end 'last'
-		end 'segs'
-	end 'renameRegion'
 
 	// exitOf is the target of the header's branch that is not into.
 	function exitOf(f ir.IrFunction, hb Count, into ir.BlockID) returns ir.BlockID
@@ -284,7 +345,7 @@ export type Rotator
 		self.passToSide(f, hb: hb, side: out, region: regionExit, analysis: analysis, facts: facts)
 		for i in 0 upto latches.count() 'latches'
 			let latch = try latches.get(i) otherwise panic("latches: index out of range")
-			self.copyTest(f, hb: hb, latch: latch, into: into)
+			self.copyTest(f, hb: hb, latch: latch, seg: try latchSegs.get(i) otherwise panic("latchSegs: index out of range"), into: into)
 		end 'latches'
 		// The guard passes the parameters themselves.
 		ir.visitBlock(editor.edges, f: f, b: hb)
@@ -353,7 +414,14 @@ export type Rotator
 			let p = (try exitParams.get(i) otherwise panic("exitParams: index out of range")) if exit else (try loopParams.get(i) otherwise panic("loopParams: index out of range"))
 			try names.set(ir.regIndex(p), value: more.get(i)) otherwise panic("names: index out of range")
 		end 'set'
-		self.renameRegion(f, root: root, analysis: analysis, facts: facts)
+		for i in 0 upto more.count() 'params'
+			let p = (try exitParams.get(i) otherwise panic("exitParams: index out of range")) if exit else (try loopParams.get(i) otherwise panic("loopParams: index out of range"))
+			self.readsOfReg(ir.regIndex(p))
+			for j in 0 upto found.count() 'reads'
+				let u = try found.get(j) otherwise panic("found: index out of range")
+				if self.dominates(root, s: try readSeg.get(u) otherwise panic("readSeg: index out of range")) then self.renameRead(f, u: u)
+			end 'reads'
+		end 'params'
 		for i in 0 upto more.count() 'reset'
 			let p = (try exitParams.get(i) otherwise panic("exitParams: index out of range")) if exit else (try loopParams.get(i) otherwise panic("loopParams: index out of range"))
 			try names.set(ir.regIndex(p), value: p) otherwise panic("names: index out of range")
@@ -364,34 +432,28 @@ export type Rotator
 	function newReg(mutates self, mutates f ir.IrFunction, kind ir.IrKind) returns ir.Reg
 		let r = f.newReg(kind)
 		names.push(r)
-		paramMark.push(noParam)
-		readCount.push(0)
-		readElsewhere.push(false)
 		return r
 	end 'newReg'
 
-	// countAs adds by to the count of reads of each register in regs: what changes when a latch's jump becomes a copy of
-	// the test, so that a later loop's parameters are counted as they are read now. A register made since the reads were
-	// counted is no loop's header parameter, and a read renamed to one is no longer a read of one, so neither is counted.
-	function countAs(mutates self, by bool)
+	// listLater lists the reads in regs as reads in the tail of latch, which ends segment seg: those of a copy of a test that
+	// replaced its jump, so that a later loop's parameters are read where they are read now. A register made since the reads
+	// were listed is no loop's header parameter, and a read renamed to one is no longer a read of one, so neither is listed.
+	function listLater(mutates self, latch Count, seg Count)
 		for i in 0 upto regs.count() 'each'
-			let r = ir.regIndex(regs.get(i))
+			let r = ir.regIndex(try regs.get(i) otherwise panic("regs: index out of range"))
 			if r >= counted then continue 'each'
-			if by 'more'
-				table.countUp(readCount, at: r)
-			end 'more' else 'fewer'
-				try readCount.set(r, value: table.predecessor(try readCount.get(r) otherwise panic("readCount: index out of range"))) otherwise panic("readCount: index out of range")
-			end 'fewer'
+			let u = readSeg.count()
+			self.addRead(seg, at: latch, inTail: true)
+			laterNext.push(try laterHead.get(r) otherwise panic("laterHead: index out of range"))
+			try laterHead.set(r, value: table.successor(u)) otherwise panic("laterHead: index out of range")
 		end 'each'
-	end 'countAs'
+	end 'listLater'
 
 	// copyTest replaces the jump of latch to the header hb with a copy of the header's instructions and its branch, reading
 	// what the jump passed where the header read its parameters.
-	function copyTest(mutates self, mutates f ir.IrFunction, hb Count, latch Count, into ir.BlockID)
+	function copyTest(mutates self, mutates f ir.IrFunction, hb Count, latch Count, seg Count, into ir.BlockID)
 		let start = ir.jumpArgsStart(f.blockAt(latch).term)
-		regs.clear()
-		ir.termReads(f, t: f.blockAt(latch).term, out: regs)
-		self.countAs(false)
+		try tailCopied.set(latch, value: true) otherwise panic("tailCopied: index out of range")
 		for i in 0 upto f.blockAt(hb).paramCount 'params'
 			let p = ir.regIndex(f.blockParam(hb, i: i))
 			try names.set(p, value: f.argAt(sum(start, b: i))) otherwise panic("names: index out of range")
@@ -424,7 +486,7 @@ export type Rotator
 		let falseCount = try f.args.count() - middle otherwise panic("opt: arguments out of order")
 		f.blockAt(latch).term = ir.withSpan(ir.newBranchWith(cond, ifTrue: ir.branchIfTrue(t), trueArgsStart: ir.indexOf(trueStart), trueArgsCount: ir.indexOf(try middle - trueStart otherwise panic("opt: arguments out of order")), ifFalse: ir.branchIfFalse(t), falseArgsCount: ir.indexOf(falseCount)), span: t.span)
 		ir.termReads(f, t: f.blockAt(latch).term, out: regs)
-		self.countAs(true)
+		self.listLater(latch, seg: seg)
 		for i in 0 upto f.blockAt(hb).paramCount 'reset'
 			let p = f.blockParam(hb, i: i)
 			try names.set(ir.regIndex(p), value: p) otherwise panic("names: index out of range")
