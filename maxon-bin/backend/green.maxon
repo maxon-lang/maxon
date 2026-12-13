@@ -226,50 +226,93 @@ end 'emitVectorRegistersStore'
 // vectorRegisters is how many xmm registers there are, all of which rt.asyncPreempt saves.
 let vectorRegisters = 16
 
-// emitAsyncPreempt writes rt.asyncPreempt, which a green thread the monitor stops returns into, with the stack pointer a
-// word below the one it stopped at: the word is the return address, which the code it calls writes (runtime's
-// asyncPreempted), on this thread, once the pushes here have grown the stack below it. The stopped code is in the middle of
-// whatever it was doing and may be using any register, so this saves the flags and every register but the stack pointer,
-// rbp first as a frame record over the return address, so that a walk of the frames goes on through it to the stopped code,
-// calls the code that contextPreemptCodeOffset of the thread's context names with the context, which parks the green
-// thread and comes back when it runs again, perhaps on another thread, and returns to where it was stopped with every
-// register as it was. Nothing writes below the stack pointer, so the return address's word holds nothing of the code's.
+// The frame of rt.asyncPreempt, from the stack pointer it lowers once: xmm0 to xmm15 whole, the general registers it keeps
+// in the order of their numbers, the flags, and at its top a frame record: the stopped code's rbp and, in the word below
+// the stack pointer the green thread was stopped at, the address it was stopped at, which asyncPreempted writes (runtime's
+// resumeAt) and rt.asyncPreempt returns through.
+let x64PreemptGeneralsDisp = 256
+
+let x64PreemptFlagsDisp = 368
+
+let x64PreemptRecordDisp = 376
+
+let x64PreemptFrameBytes = 392
+
+// emitAsyncPreempt writes rt.asyncPreempt, which a green thread the monitor stops returns into, with the stack pointer it
+// was stopped at. The stopped code is in the middle of whatever it was doing and may be using any register, so this saves
+// the flags and every register but the stack pointer, calls the code that contextPreemptCodeOffset of the thread's context
+// names with the context, which parks the green thread and comes back when it runs again, perhaps on another thread, and
+// returns to where it was stopped with every register as it was. Nothing writes below the stack pointer, so the frame
+// overwrites nothing of the code's. The stack pointer moves once by the whole frame, never by the stop: a tool that tracks
+// the stack (memcheck) sees no change of the stack pointer that a signal's return makes, so a frame begun a word below
+// the stopped one would reach a word it never saw become stack.
 function emitAsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	let vectorFile = try x64RegisterFileSize - x64FirstVector otherwise panic("backend: a register file of no xmm register")
 	if vectorFile != vectorRegisters then panic("backend: rt.asyncPreempt does not save every xmm register")
-	let vectorBytes = imm32Of(try vectorRegisters * xmmSlotBytes otherwise panic("backend: a frame past 2 GiB"))
+	let vectorBytes = try vectorRegisters * xmmSlotBytes otherwise panic("backend: a frame past memory")
+	let recordEnd = x64PreemptRecordDisp + wordBytes + wordBytes
+	if vectorBytes != x64PreemptGeneralsDisp or x64PreemptFlagsDisp + wordBytes != x64PreemptRecordDisp or recordEnd != x64PreemptFrameBytes 'layout'
+		panic("backend: rt.asyncPreempt's frame does not hold every register")
+	end 'layout'
+	let frame = imm32Of(x64PreemptFrameBytes)
+	let record = imm32Of(x64PreemptRecordDisp)
+	let flags = imm32Of(x64PreemptFlagsDisp)
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtAsyncPreempt))
-	u.asm.push(X64Register.rbp)
-	u.asm.mov(X64Register.rbp, src: X64Register.rsp)
+	u.asm.lea(X64Register.rsp, base: X64Register.rsp, disp: try 0 - frame otherwise panic("backend: a frame past 2 GiB"))
+	u.asm.store(X64Register.rsp, disp: record, src: X64Register.rbp)
+	emitPreemptRegisters(u, saves: true)
 	u.asm.pushFlags()
-	for r in 0 upto x64FirstVector 'push'
-		if isFrameKept(x64RegisterOf(regNumOfCount(r))) then u.asm.push(x64RegisterOf(regNumOfCount(r)))
-	end 'push'
-	u.asm.subImm(X64Register.rsp, imm: vectorBytes)
-	for n in 0 upto vectorRegisters 'saveVectors'
-		u.asm.storeVector(X64Register.rsp, disp: imm32Of(n * xmmSlotBytes), n: n)
-	end 'saveVectors'
+	u.asm.pop(X64Register.rax)
+	u.asm.store(X64Register.rsp, disp: flags, src: X64Register.rax)
+	u.asm.lea(X64Register.rbp, base: X64Register.rsp, disp: record)
 	emitLoadContext(u, system: system, dst: X64Register.rax)
 	u.asm.mov(argWord(), src: X64Register.rax)
 	u.asm.load(X64Register.rax, base: X64Register.rax, disp: imm32Of(contextPreemptCodeOffset))
 	u.asm.callRegister(X64Register.rax)
-	for n in 0 upto vectorRegisters 'loadVectors'
-		u.asm.loadVector(n, base: X64Register.rsp, disp: imm32Of(n * xmmSlotBytes))
-	end 'loadVectors'
-	u.asm.addImm(X64Register.rsp, imm: vectorBytes)
-	var r = x64FirstVector as Count
-	while r > 0 'pop'
-		r = r - 1
-		if isFrameKept(x64RegisterOf(regNumOfCount(r))) then u.asm.pop(x64RegisterOf(regNumOfCount(r)))
-	end 'pop'
+	u.asm.load(X64Register.rax, base: X64Register.rsp, disp: flags)
+	u.asm.push(X64Register.rax)
 	u.asm.popFlags()
-	u.asm.pop(X64Register.rbp)
+	emitPreemptRegisters(u, saves: false)
+	u.asm.load(X64Register.rbp, base: X64Register.rsp, disp: record)
+	u.asm.lea(X64Register.rsp, base: X64Register.rsp, disp: imm32Of(x64PreemptFrameBytes - wordBytes))
 	u.asm.ret()
 end 'emitAsyncPreempt'
 
-// isFrameKept is whether rt.asyncPreempt pushes a register after its frame record: every one but the stack pointer and rbp,
-// which the record holds.
+// emitPreemptRegisters stores the general registers rt.asyncPreempt keeps and the xmm registers into their slots of its
+// frame, or loads them back, from the highest slot down, and the lea that lowered the stack pointer and these leave the
+// flags as the stopped code had them. The stores are the first touches of the stack below the stopped one, and on Windows
+// a stack grows only through its guard page, which a first touch further down would pass over.
+function emitPreemptRegisters(mutates u CodeUnit, saves bool)
+	var slot = x64PreemptFlagsDisp as Count
+	var r = x64FirstVector as Count
+	while r > 0 'generals'
+		r = r - 1
+		let reg = x64RegisterOf(regNumOfCount(r))
+		if isFrameKept(reg) 'kept'
+			slot = try slot - wordBytes otherwise panic("backend: rt.asyncPreempt keeps more general registers than its frame holds")
+			if saves 'store'
+				u.asm.store(X64Register.rsp, disp: imm32Of(slot), src: reg)
+			end 'store' else 'load'
+				u.asm.load(reg, base: X64Register.rsp, disp: imm32Of(slot))
+			end 'load'
+		end 'kept'
+	end 'generals'
+	if slot != x64PreemptGeneralsDisp then panic("backend: rt.asyncPreempt's frame does not hold every general register")
+	var n = vectorRegisters as Count
+	while n > 0 'vectors'
+		n = n - 1
+		let disp = imm32Of(try n * xmmSlotBytes otherwise panic("backend: a frame past 2 GiB"))
+		if saves 'store'
+			u.asm.storeVector(X64Register.rsp, disp: disp, n: n)
+		end 'store' else 'load'
+			u.asm.loadVector(n, base: X64Register.rsp, disp: disp)
+		end 'load'
+	end 'vectors'
+end 'emitPreemptRegisters'
+
+// isFrameKept is whether rt.asyncPreempt keeps a general register in a slot of its frame: every one but the stack pointer
+// and rbp, which the frame record holds.
 function isFrameKept(r X64Register) returns bool
 	return r != X64Register.rsp and r != X64Register.rbp
 end 'isFrameKept'

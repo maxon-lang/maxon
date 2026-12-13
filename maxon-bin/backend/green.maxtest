@@ -1,0 +1,28 @@
+// The frame of x64's rt.asyncPreempt (emitAsyncPreempt): the stub starts at the stack pointer the green thread was stopped
+// at and lowers it once by its whole frame, with no push before, and returns through the frame's top word. A stub that
+// pushes from a stack pointer the stop moved writes a word memcheck never saw become stack, once per preemption.
+
+// expectBytesAt holds code to the bytes that were expected at an offset.
+function expectBytesAt(code ByteArray, at Count, expected ByteArray, label String)
+	if at + expected.count() > code.count() then panic("{label}: the code ends before the bytes that were expected")
+	for i in 0 upto expected.count() 'bytes'
+		let got = try code.get(at + i) otherwise panic("code: index out of range")
+		let want = try expected.get(i) otherwise panic("expected: index out of range")
+		if got != want then panic("{label}: byte {i} is {got}, and {want} was expected")
+	end 'bytes'
+end 'expectBytesAt'
+
+test 'rt.asyncPreempt lowers the stack pointer once by its frame and returns through the frame top'
+	var u = CodeUnit.new()
+	emitAsyncPreempt(u, system: ast.TargetSystem.linux)
+	if u.sections.count() != 1 then panic("rt.asyncPreempt is {u.sections.count()} sections, and one was expected")
+	var lower = ByteArray.create(0)
+	encodeLeaRegBaseDisp(lower, dest: X64Register.rsp, base: X64Register.rsp, disp: try 0 - imm32Of(x64PreemptFrameBytes) otherwise panic("a frame past 2 GiB"))
+	expectBytesAt(u.asm.code, at: 0, expected: lower, label: "the first instruction")
+	var tail = ByteArray.create(0)
+	encodeLeaRegBaseDisp(tail, dest: X64Register.rsp, base: X64Register.rsp, disp: imm32Of(x64PreemptFrameBytes - wordBytes))
+	encodeRet(tail)
+	let tailAt = try u.asm.code.count() - tail.count() otherwise panic("rt.asyncPreempt is shorter than its return")
+	expectBytesAt(u.asm.code, at: tailAt, expected: tail, label: "the return")
+	if x64PreemptRecordDisp + wordBytes + wordBytes != x64PreemptFrameBytes then panic("the frame record is not the frame's top")
+end 'rt.asyncPreempt lowers the stack pointer once by its frame and returns through the frame top'

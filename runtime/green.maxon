@@ -872,7 +872,7 @@ end 'exitBlocking'
 // monitor stopped, once every register is saved: it writes the address the green thread was stopped at as the return of
 // rt.asyncPreempt (resumeAt), then Go's asyncPreempt2 and gopreempt_m, the green thread goes to the global run queue, and
 // returns into rt.asyncPreempt when it runs again, perhaps on another thread. The write is the stopped thread's own, after
-// rt.asyncPreempt's pushes below the slot, so the slot's page is committed by then.
+// rt.asyncPreempt's stores below the slot, so the slot's page is committed by then.
 function asyncPreempted(context Count)
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	__Raw.storeWord(__Raw.loadWord(g, offset: greenResumeSlotOffset), offset: 0, value: __Raw.loadWord(g, offset: greenResumeOffset))
@@ -944,16 +944,14 @@ function preemptibleAt(address Count) returns bool
 end 'preemptibleAt'
 
 // resumeAt has a green thread that was stopped at an instruction and a stack pointer return there from rt.asyncPreempt,
-// and gives the stack pointer rt.asyncPreempt starts at: the word below the stopped one, which no code's data is in, is
-// the return address's slot. The stopper only keeps the two in the green thread's record and leaves its stack untouched,
-// and asyncPreempted writes the slot on the stopped thread: the slot may be in the stack's guard page, and the system
-// grows a stack through its guard page only for the thread whose stack it is (the TEB's bounds), so the monitor's write
-// there on Windows would raise a guard page violation on the monitor's thread and end the process.
-function resumeAt(g Count, instruction Count, stackPointer Count) returns Count
-	let slot = __Raw.wrappingSub(stackPointer, right: wordBytes)
+// which starts at that stack pointer and returns through the word below it, the top of its frame, which no code's data is
+// in. The stopper only keeps the two in the green thread's record and leaves its stack untouched, and asyncPreempted
+// writes the slot on the stopped thread: the slot may be in the stack's guard page, and the system grows a stack through
+// its guard page only for the thread whose stack it is (the TEB's bounds), so the monitor's write there on Windows would
+// raise a guard page violation on the monitor's thread and end the process.
+function resumeAt(g Count, instruction Count, stackPointer Count)
 	__Raw.storeWord(g, offset: greenResumeOffset, value: instruction)
-	__Raw.storeWord(g, offset: greenResumeSlotOffset, value: slot)
-	return slot
+	__Raw.storeWord(g, offset: greenResumeSlotOffset, value: __Raw.wrappingSub(stackPointer, right: wordBytes))
 end 'resumeAt'
 
 #if os(Windows)

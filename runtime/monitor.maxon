@@ -296,7 +296,7 @@ end 'takeExitClaim'
 				let rsp = __Raw.loadWord(registers, offset: windowsContextRspOffset)
 				finding = stopFinding(context, g: g, instruction: rip, stackPointer: rsp)
 				if finding == preemptCountStoppedOffset 'stop'
-					__Raw.storeWord(registers, offset: windowsContextRspOffset, value: resumeAt(g, instruction: rip, stackPointer: rsp))
+					resumeAt(g, instruction: rip, stackPointer: rsp)
 					__Raw.storeWord(registers, offset: windowsContextRipOffset, value: __Raw.asyncPreemptAddress())
 					if dword(__Raw.callImport2("SetThreadContext", arg1: handle, arg2: registers)) == 0 'set'
 						panic("cannot set the registers of a thread the monitor stops")
@@ -420,19 +420,12 @@ end 'takeExitClaim'
 		var start = 0 as Count
 		if counted then start = signalNanos(context)
 		let pc = signalPcAddress(signalContext)
-		let sp = signalSpAddress(signalContext)
 		let rip = __Raw.loadWord(pc, offset: 0)
-		let rsp = __Raw.loadWord(sp, offset: 0)
+		let rsp = __Raw.loadWord(signalSpAddress(signalContext), offset: 0)
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
 		let finding = stopFinding(context, g: g, instruction: rip, stackPointer: rsp)
 		if finding == preemptCountStoppedOffset 'stop'
-			// x64's rt.asyncPreempt returns through the word below the stack pointer, which the stop moves to it; arm64's,
-			// which keeps that word below the stack pointer it was stopped at, branches through it.
-			#if arch(arm64)
-				_ = resumeAt(g, instruction: rip, stackPointer: rsp)
-			#else
-				__Raw.storeWord(sp, offset: 0, value: resumeAt(g, instruction: rip, stackPointer: rsp))
-			#endif
+			resumeAt(g, instruction: rip, stackPointer: rsp)
 			__Raw.storeWord(pc, offset: 0, value: __Raw.asyncPreemptAddress())
 		end 'stop'
 		if counted then countStop(scheduler, finding: finding, start: start, now: signalNanos(context))
