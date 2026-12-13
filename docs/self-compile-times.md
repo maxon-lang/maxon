@@ -848,6 +848,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-12 | d7b61f0a | build keeps a build record, says Up to date, takes --rebuild, and locks one output | 251164 | 3882 | 3968 | 3918 | 11467492 | 1045.8 | 1088.0 | desky x64-windows | C2 +25.3%, Cached +14.5% | 2247 |
 | 2026-12-12 | 727e776b | The runtime ends a run's tree beside its parked wait, through one end shared with the deadline, and gains rt.subprocess.endRunTree | 251195 | 4318 | 4568 | 4445 | 11469156 | 1042.1 | 1080.4 | eric-pc x64-windows | C2 +6.1%, Cached +5.1% | 2845 |
 | 2026-12-13 | 24948d9c | backend: a split keeps the definition a bracket of the same round stores | 250615 | 5481 | 5676 | 5565 | 11437180 | 999.7 | — | vm x64-linux | Cached +11.8% | 3018 |
+| 2026-12-13 | 39c1e3e4 | opt: the fold removes a read it settles whose value nothing reads | 251200 | 5610 | 5519 | 5461 | 11477820 | 1017.3 | — | vm x64-linux |  | 2765 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
