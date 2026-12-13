@@ -1,0 +1,36 @@
+// A large buffer that grows counts one allocation of its new size and one free of the box it leaves, whether the heap grows
+// its run in place (runtime/heap.maxon, growInPlace) or moves its elements to a new box, so what HeapStats reads is a
+// function of the program's requests and not of where the heap placed them. The first growth has free pages after its run;
+// the second has a large box allocated right after it, so it moves. The interpreter's objects stand for boxes whatever
+// their buffers, so the counts are the native heap's.
+// native-only
+typealias Payload = Array with Byte
+
+// growth is the allocations, frees and bytes that reserving grown bytes of room counts in an array of first bytes, where
+// blocked allocates a large box right after the array's room first.
+function growth(first Count, grown Count, blocked bool) returns String
+	var payload = Payload.filled(first, value: 1)
+	var blocker = Payload.create(0)
+	if blocked then blocker = Payload.filled(first, value: 2)
+	let allocations = HeapStats.threadAllocations()
+	let frees = HeapStats.threadFrees()
+	let bytes = HeapStats.threadBytes()
+	payload.reserve(grown)
+	let madeAllocations = try HeapStats.threadAllocations() - allocations otherwise panic("out of range")
+	let madeFrees = try HeapStats.threadFrees() - frees otherwise panic("out of range")
+	let madeBytes = try HeapStats.threadBytes() - bytes otherwise panic("out of range")
+	if payload.count() != first or (try payload.get(0) otherwise 0) != 1 then panic("payload")
+	if blocked and blocker.count() != first then panic("blocker")
+	return "{madeAllocations} {madeFrees} {madeBytes}"
+end 'growth'
+
+function main() returns ExitCode
+	let inPlace = growth(65536, grown: 1048576, blocked: false)
+	let moved = growth(65536, grown: 1048576, blocked: true)
+	print("in place {inPlace}\n")
+	print("moved {moved}\n")
+	return 0
+end 'main'
+
+//> in place 1 1 1048576
+//> moved 1 1 1048576

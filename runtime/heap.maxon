@@ -232,16 +232,21 @@ end 'freeUncounted'
 // before it is read (an append, a fill, a read into it, or an element opened, each writes what it adds to the length; a
 // shrink or a pop leaves old bytes there already), as Go's growslice leaves the capacity of a slice of plain data. A box of more than largestSmallBytes is a
 // large one, so held alone says which. Where nothing is kept, as when an empty array first grows, it is a new box, with
-// nothing to grow in place or copy.
+// nothing to grow in place or copy. A growth counts an allocation of bytes and a free of the box it leaves wherever the new
+// buffer lands: in place it counts both here, and a move counts the free when the caller frees the old box. So the
+// counters are a function of the program's requests, not of which pages happened to be free after a run.
 function grownBox(box Count, held Count, kept Count, bytes Count) returns Count
 	if kept == 0 then return allocUnzeroed(bytes)
 	var moved = noBox
 	if bytes <= largestSmallBytes 'small'
 		moved = allocUnzeroed(bytes)
 	end 'small' else 'large'
-		if held > largestSmallBytes and growInPlace(box, bytes: bytes) then return box
 		let heap = heapMade(__Raw.loadWord(__Raw.threadContext(), offset: contextHeapOffset))
 		countAlloc(heap, bytes: bytes)
+		if held > largestSmallBytes and growInPlace(box, bytes: bytes) 'inPlace'
+			countFree(heap)
+			return box
+		end 'inPlace'
 		moved = allocLarge(heap, bytes: largeBytesOf(bytes), zeroed: false)
 	end 'large'
 	copyBytes(box, target: moved, count: kept)
@@ -280,7 +285,7 @@ function free(box Count)
 		freeOther(heap, box: box, header: header, counted: true)
 		return
 	end 'other'
-	_ = addWord(heap, offset: heapFreesOffset, change: 1)
+	countFree(heap)
 	freeOwned(heap, key: header and heapKeyMask, box: box)
 end 'free'
 
@@ -317,7 +322,7 @@ end 'pushFreed'
 // free where counted says (free, and not freeUncounted).
 function freeOther(heap Count, box Count, header Count, counted bool)
 	let mine = heapMade(heap)
-	if counted then _ = addWord(mine, offset: heapFreesOffset, change: 1)
+	if counted then countFree(mine)
 	if (header and heapKeyMask) == heapLargeKey 'large'
 		freeLarge(mine, box: box)
 		return
@@ -440,6 +445,11 @@ function countAlloc(heap Count, bytes Count)
 	_ = addWord(heap, offset: heapAllocsOffset, change: 1)
 	_ = addWord(heap, offset: heapAllocBytesOffset, change: bytes)
 end 'countAlloc'
+
+// countFree counts a free in a heap.
+function countFree(heap Count)
+	_ = addWord(heap, offset: heapFreesOffset, change: 1)
+end 'countFree'
 
 // addWord adds a number, which wraps to subtract, to a word of a record by a plain load and store, and gives the sum: the
 // caller is the word's one writer while it runs (a record of its own thread's, or one under the record's lock).

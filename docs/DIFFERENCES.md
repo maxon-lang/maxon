@@ -2019,7 +2019,9 @@
   threads may free elsewhere (Linux's clock timespec) and the records of a thread's start (macOS's pthread attributes). Each is
   allocated and freed through the heap's uncounted doors (`allocUncounted`, `freeUncounted`), since such a record is freed by
   whichever thread lets it go last, and a count of it would land in the process total inside another thread's window by
-  chance; only the leak check of `--count-allocations`, which counts live slots, holds it. The counts by tag are 0, as maxon's are outside a `--debugstream` build. `slab()`, `census(mode)`
+  chance; only the leak check of `--count-allocations`, which counts live slots, holds it. A buffer that grows counts one
+  allocation of its new size and one free of the box it leaves, whether the heap grows its run in place or moves it, so the
+  counts are a function of the program's requests and never of where the heap placed them. The counts by tag are 0, as maxon's are outside a `--debugstream` build. `slab()`, `census(mode)`
   and the raw allocations are left out, with `HeapCensusMode`, `SlabUsage` and `SlabCensus` (`stdlib/system/heap/HeapStats.maxon`
   has graduated without them: it declares what minimaxon's heap counts), and the spec tests that read them are skipped with that reason.
 - **A frame area allocates nothing.** An array that a function makes only to read and write, and lends no further than calls
