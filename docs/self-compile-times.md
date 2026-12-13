@@ -854,6 +854,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-13 | ead80773 | A task reads one frozen view of what its stages made; a compile costs linear in its modules | 252131 | 6243 | 5361 | 5435 | 11464572 | 996.5 | — | vm x64-linux |  | 2780 |
 | 2026-12-13 | 763c9479 | runtime: a macOS run's tree is the process groups it holds, and every maxon command a parent starts is ended by closing its input | 252737 | 2957 | 2375 | 2298 | 11238956 | 1057.7 | — | joyces-macbook-pro.local arm64-macos | C2 +6.4%, Cached +5.2% | 1310 |
 | 2026-12-13 | 28297391 | Every wait the VS Code extension makes on the compiler ends in a named outcome, a tree end continues every member it stopped, and every tool compiles a test in the tier the corpus does | 252809 | 5846 | 4765 | 4682 | 11474212 | 1033.0 | 1075.0 | eric-pc x64-windows | C2 +5.5%, ms per 1000 lines +4.7%, Cached +6.8% | 2954 |
+| 2026-12-13 | 6144d44f | A caller ends a run through the library's RunEnd, and a child created suspended never outlives the start that made it | 252859 | 5740 | 4498 | 4529 | 11480996 | 1036.4 | 1079.0 | eric-pc x64-windows |  | 2913 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
