@@ -1,0 +1,52 @@
+// A release examines the groups of pages it may give back, not every group of its arena. On a page heap of its own, ten
+// freed runs of 40 pages, apart by live runs, are the only committed free pages; fifty runs of 60 pages, longer than any of
+// them, each commit pages above them that the heap never held, so each gives back as many freed pages at once, from the
+// highest down. A walk from the arena's top would examine thousands of groups for each run; the freed runs are 200 groups.
+// Two scavenges then give back the rest: the first none, every freed page being recent, the second all but the pages that
+// share a group with a live run. What each step leaves committed pins which pages the releases chose.
+// native-only
+//> retained after growth 76
+//> growth visits within the freed groups true
+//> first scavenge 0
+//> second scavenge 56
+//> scavenge visits within twice the freed groups true
+
+let testRunPages = 40 as Count
+
+let testRuns = 10 as Count
+
+let testGrownPages = 60 as Count
+
+let testGrownRuns = 50 as Count
+
+function testRun(pages Count, count Count) returns Count
+	return pageAlloc(pages, count: count, zeroFrom: 0, zeroTo: 0)
+end 'testRun'
+
+function testVisits(pages Count) returns Count
+	return __Raw.loadWord(pages, offset: pagesReleaseVisitsOffset)
+end 'testVisits'
+
+function main() returns ExitCode
+	let pages = newArena(1)
+	let freed = alloc(testRuns * wordBytes)
+	for i in 0 upto testRuns 'make'
+		__Raw.storeWord(freed, offset: i * wordBytes, value: testRun(pages, count: testRunPages))
+		_ = testRun(pages, count: testRunPages)
+	end 'make'
+	for i in 0 upto testRuns 'free'
+		pageFree(pages, run: __Raw.loadWord(freed, offset: i * wordBytes), count: testRunPages)
+	end 'free'
+	free(freed)
+	let freedGroups = testRuns * testRunPages / releasePages
+	for i in 0 upto testGrownRuns 'grow'
+		_ = testRun(pages, count: testGrownPages)
+	end 'grow'
+	let grown = testVisits(pages)
+	print("retained after growth {__Raw.loadWord(pages, offset: pagesRetainedOffset)}\n")
+	print("growth visits within the freed groups {grown <= freedGroups}\n")
+	print("first scavenge {scavengeNow(pages) shr pageShift}\n")
+	print("second scavenge {scavengeNow(pages) shr pageShift}\n")
+	print("scavenge visits within twice the freed groups {__Raw.wrappingSub(testVisits(pages), right: grown) <= 2 * freedGroups}\n")
+	return 0
+end 'main'

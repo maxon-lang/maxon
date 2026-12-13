@@ -8,7 +8,7 @@
 // of its own size), each with a header in its first pages: the arena's place in the list, its size, where a search starts,
 // and four bitmaps of a bit per page: the pages given out, those written since the system last zeroed them (dirty), those
 // the system holds no memory for (released: never committed, or given back), and those freed since the last release pass
-// (recent). A run is the lowest one of the first arena that has room, as Go's page allocator finds the lowest address.
+// (recent); and a fifth of a bit per group of releasePages pages, those a release may give back (releasable). A run is the lowest one of the first arena that has room, as Go's page allocator finds the lowest address.
 // Pages that are released are zero when the run takes them, and so are the pages of an arena never used; only the dirty
 // pages of a run are zeroed, and only the bytes of them that the caller asks for, as Go's needzero spares memory fresh
 // from the system, and growslice clears only the tail that its copy does not write.
@@ -73,7 +73,12 @@ let bitmapReleased = 2 as Count
 
 let bitmapRecent = 3 as Count
 
-let arenaBitmaps = 4 as Count
+// bitmapReleasable has a bit per group of releasePages pages, the bit of a group's index, set while no page of the group is
+// given out and one is committed: the groups a release may give back. It takes the room of a bitmap of a bit per page, so
+// that every bitmap of an arena is found the same way.
+let bitmapReleasable = 4 as Count
+
+let arenaBitmaps = 5 as Count
 
 let pagesPerBitmapWord = 64 as Count
 
@@ -92,6 +97,9 @@ let bitsPerByteShift = 3 as Count
 let noPage = 0 as Count
 
 let noArena = 0 as Count
+
+// noReleasable is no group of an arena: the first group holds the header's first page, so no release gives it back.
+let noReleasable = 0 as Count
 
 // pagesFor is how many pages hold a number of bytes.
 function pagesFor(bytes Count) returns Count
@@ -133,6 +141,7 @@ function pageFree(pages Count, run Count, count Count)
 	let first = pageIndex(arena, address: run)
 	setBits(arena, bitmap: bitmapUsed, first: first, count: count, value: false)
 	setBits(arena, bitmap: bitmapRecent, first: first, count: count, value: true)
+	markFreed(arena, first: first, count: count)
 	_ = addWord(pages, offset: pagesInUseOffset, change: __Raw.wrappingSub(0, right: count))
 	_ = addWord(pages, offset: pagesRetainedOffset, change: count)
 	if first < __Raw.loadWord(arena, offset: arenaHintOffset) 'lower'
@@ -262,6 +271,7 @@ function takeRun(pages Count, arena Count, first Count, count Count)
 	setBits(arena, bitmap: bitmapUsed, first: first, count: count, value: true)
 	setBits(arena, bitmap: bitmapDirty, first: first, count: count, value: true)
 	setBits(arena, bitmap: bitmapRecent, first: first, count: count, value: false)
+	clearReleasable(arena, first: first, count: count)
 	_ = addWord(pages, offset: pagesInUseOffset, change: count)
 	_ = addWord(pages, offset: pagesRetainedOffset, change: __Raw.wrappingSub(0, right: __Raw.wrappingSub(count, right: released)))
 	if first == __Raw.loadWord(arena, offset: arenaHintOffset) 'past'
@@ -325,34 +335,32 @@ end 'releaseDown'
 
 // releaseArena gives back to the system the free pages of an arena (where aged says so, only those free at the last pass
 // too), in aligned groups of releasePages from the highest down, while the page heap's committed free pages are above goal.
-// Neighbouring groups go back in one call.
+// Neighbouring groups go back in one call. It examines only the groups whose releasable bit is set, so a release costs the
+// groups it may give back, not the arena's size: it runs on every run that commits pages.
 function releaseArena(pages Count, arena Count, goal Count, aged bool)
 	let total = __Raw.loadWord(arena, offset: arenaPagesOffset)
-	let lowest = headerPages(total)
-	var group = __Raw.wrappingSub(total, right: total mod releasePages)
-	var high = group
+	var group = highestReleasable(arena, below: total / releasePages)
+	var low = noPage
+	var high = noPage
 	var pending = 0 as Count
-	while group >= __Raw.wrappingAdd(lowest, right: releasePages) and __Raw.wrappingSub(__Raw.loadWord(pages, offset: pagesRetainedOffset), right: pending) > goal 'groups'
-		let low = __Raw.wrappingSub(group, right: releasePages)
-		let committed = releasableCommitted(arena, first: low, aged: aged)
-		if committed == 0 'kept'
-			releaseRun(pages, arena: arena, first: group, past: high)
-			high = low
-			pending = 0
-		end 'kept'
-		pending = __Raw.wrappingAdd(pending, right: committed)
-		group = low
+	while group != noReleasable and __Raw.wrappingSub(__Raw.loadWord(pages, offset: pagesRetainedOffset), right: pending) > goal 'groups'
+		_ = addWord(pages, offset: pagesReleaseVisitsOffset, change: 1)
+		let first = groupPage(group)
+		if not aged or countBits(arena, bitmap: bitmapRecent, first: first, count: releasePages) == 0 'aged'
+			let top = __Raw.wrappingAdd(first, right: releasePages)
+			if top != low 'apart'
+				releaseRun(pages, arena: arena, first: low, past: high)
+				high = top
+				pending = 0
+			end 'apart'
+			let committed = __Raw.wrappingSub(releasePages, right: countBits(arena, bitmap: bitmapReleased, first: first, count: releasePages))
+			pending = __Raw.wrappingAdd(pending, right: committed)
+			low = first
+		end 'aged'
+		group = highestReleasable(arena, below: group)
 	end 'groups'
-	releaseRun(pages, arena: arena, first: group, past: high)
+	releaseRun(pages, arena: arena, first: low, past: high)
 end 'releaseArena'
-
-// releasableCommitted is how many committed pages a group of releasePages pages from first gives back: those it holds when
-// every page of it is free and, where aged says so, was free at the last pass, and else none.
-function releasableCommitted(arena Count, first Count, aged bool) returns Count
-	if countBits(arena, bitmap: bitmapUsed, first: first, count: releasePages) != 0 then return 0
-	if aged and countBits(arena, bitmap: bitmapRecent, first: first, count: releasePages) != 0 then return 0
-	return __Raw.wrappingSub(releasePages, right: countBits(arena, bitmap: bitmapReleased, first: first, count: releasePages))
-end 'releasableCommitted'
 
 // releaseRun gives back the pages of an arena from first to past, which are free, as released and clean.
 function releaseRun(pages Count, arena Count, first Count, past Count)
@@ -362,8 +370,74 @@ function releaseRun(pages Count, arena Count, first Count, past Count)
 	releasePagesToSystem(pageAddress(arena, page: first), bytes: runBytes(count))
 	setBits(arena, bitmap: bitmapReleased, first: first, count: count, value: true)
 	setBits(arena, bitmap: bitmapDirty, first: first, count: count, value: false)
+	clearReleasable(arena, first: first, count: count)
 	_ = addWord(pages, offset: pagesRetainedOffset, change: __Raw.wrappingSub(0, right: committed))
 end 'releaseRun'
+
+// groupPage is the first page of a group of releasePages pages.
+function groupPage(group Count) returns Count
+	return try group * releasePages otherwise panic("a group of pages past the address space")
+end 'groupPage'
+
+// clearReleasable marks every group that holds one of count pages from first as none a release gives back: a page of it is
+// given out, or every page of it is released.
+function clearReleasable(arena Count, first Count, count Count)
+	let low = first / releasePages
+	let past = __Raw.wrappingAdd(__Raw.wrappingAdd(first, right: count), right: releasePages - 1) / releasePages
+	setBits(arena, bitmap: bitmapReleasable, first: low, count: __Raw.wrappingSub(past, right: low), value: false)
+end 'clearReleasable'
+
+// markFreed sets the releasable bits of the groups that hold one of count pages from first, which were just freed: each
+// group inside the run has every page free and committed, since a page given out is never released, and the groups at its
+// two ends are decided by their other pages.
+function markFreed(arena Count, first Count, count Count)
+	let low = first / releasePages
+	let high = __Raw.wrappingSub(__Raw.wrappingAdd(first, right: count), right: 1) / releasePages
+	if high > __Raw.wrappingAdd(low, right: 1) 'inside'
+		setBits(arena, bitmap: bitmapReleasable, first: __Raw.wrappingAdd(low, right: 1), count: __Raw.wrappingSub(__Raw.wrappingSub(high, right: low), right: 1), value: true)
+	end 'inside'
+	markReleasable(arena, group: low)
+	if high != low then markReleasable(arena, group: high)
+end 'markFreed'
+
+// markReleasable sets a group's releasable bit when no page of it is given out and one is committed.
+function markReleasable(arena Count, group Count)
+	let first = groupPage(group)
+	if countBits(arena, bitmap: bitmapUsed, first: first, count: releasePages) != 0 then return
+	if countBits(arena, bitmap: bitmapReleased, first: first, count: releasePages) == releasePages then return
+	setBits(arena, bitmap: bitmapReleasable, first: group, count: 1, value: true)
+end 'markReleasable'
+
+// highestReleasable is the highest group below a group whose releasable bit is set, or noReleasable, read a word of the bitmap
+// at a time from the top.
+function highestReleasable(arena Count, below Count) returns Count
+	let words = bitmapOf(arena, bitmap: bitmapReleasable)
+	var past = below
+	while past != 0 'words'
+		let last = __Raw.wrappingSub(past, right: 1)
+		let bit = last and bitmapBitMask
+		let base = __Raw.wrappingSub(last, right: bit)
+		let word = __Raw.loadWord(words, offset: bitmapWord(last)) and spanMask(0, count: __Raw.wrappingAdd(bit, right: 1))
+		if word != 0 then return __Raw.wrappingAdd(base, right: highestBit(word))
+		past = base
+	end 'words'
+	return noReleasable
+end 'highestReleasable'
+
+// highestBit is the place of the highest set bit of a word that has one.
+function highestBit(word Count) returns Count
+	var rest = word
+	var place = 0 as Count
+	var shift = pagesPerBitmapWord shr 1
+	while shift != 0 'halves'
+		if (rest shr shift) != 0 'upper'
+			rest = rest shr shift
+			place = __Raw.wrappingAdd(place, right: shift)
+		end 'upper'
+		shift = shift shr 1
+	end 'halves'
+	return place
+end 'highestBit'
 
 // dirtyStart is the offset in the run at an arena's page first of the first byte from from on, before to, of a page that
 // is dirty, or to when there is none.

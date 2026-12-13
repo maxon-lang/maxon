@@ -6627,15 +6627,15 @@ stack has the same size. Running past a stack's end stops the program with `pani
 ### Returning Memory to the Operating System
 
 Freeing a value returns its slot to the allocator, not to the operating system, so the next allocation of that size
-reuses it. `HeapStats.scavenge()` hands free chunks back to the page heap and decommits the 64 KiB granules that were
-already wholly free at the previous call, and returns the bytes decommitted. The first call after a burst of frees
+reuses it. `HeapStats.scavenge()` gives the thread's kept runs of large values back to the page heap and decommits the
+16 KB groups of free pages that were already free at the previous release pass, and returns the bytes decommitted. The first call after a burst of frees
 therefore returns little; a caller that wants memory back after a burst calls it twice.
 
 ```maxon
 function main() returns ExitCode
 	// after a burst has been allocated and released
-	_ = HeapStats.scavenge() // free chunks go back to the page heap
-	let released = HeapStats.scavenge() // granules still free are decommitted
+	_ = HeapStats.scavenge() // kept runs go back to the page heap
+	let released = HeapStats.scavenge() // pages still free are decommitted
 	print("{released}\n")
 	return 0
 end 'main'

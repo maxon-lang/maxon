@@ -5090,10 +5090,10 @@ not counted.
 `HeapActivity` has three fields: `allocations` and `frees` (`HeapCount`) and `bytes` (`HeapBytes`). A
 program with no green threads answers `thread()` from the process-wide totals.
 
-`scavenge()` destroys every span with no live slot, so its chunks serve any size class again, and hands the
-operating system the physical pages of every 64 KiB granule that stayed wholly free across two calls. The
-first call after a population is dropped answers 0 and the second answers the bytes; a granule reused in
-between stays committed.
+`scavenge()` gives the running thread's kept runs of large values back to the page heap, then hands the
+operating system the physical pages of every 16 KB group of free pages that was free at the release pass
+before as well, whether that pass was an earlier call or one the runtime ran itself. The first call after a
+population is dropped can answer 0 and the second answers the bytes; a page reused in between stays committed.
 
 `HeapCount` and `HeapBytes` are `int(0 to u64.max)`; `HeapBucketIndex` is `int(0 to 2047)`.
 

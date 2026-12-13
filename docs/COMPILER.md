@@ -4114,10 +4114,11 @@ nothing.
   on macOS): the one place memory comes from and goes back to, shared by the threads under a lock that only their slow paths
   take (a chunk, a large box that no kept run serves, a stack of a class, a block the runtime keeps). Its memory is arenas of
   64 MB of reserved address space, with a bitmap per arena of the 8 KB pages given out, those written since the system zeroed
-  them, those the system holds no memory for, and those freed since the last release pass; a run is the lowest free one, so
-  freed runs merge with their neighbours for nothing and are reused while still committed, and only its written pages are
-  zeroed, as Go's needzero spares memory fresh from the system. Free pages go back to the system only by a release pass (Go's
-  scavenger in its simplest form): it gives back the free pages that were free at the pass before too, from the highest down,
+  them, those the system holds no memory for, and those freed since the last release pass, and one of the 16 KB groups a
+  release may give back (no page given out, one committed), so a release examines those alone, not the arena; a run is the
+  lowest free one, so freed runs merge with their neighbours for nothing and are reused while still committed, and only
+  its written pages are zeroed, as Go's needzero spares memory fresh from the system. Free pages go back to the system
+  only by a release pass (Go's scavenger in its simplest form): it gives back the free pages that were free at the pass before too, from the highest down,
   until the committed free pages are a tenth of those in use (Go's `retainExtraPercent`). The monitor's round decides when
   one is due, at most once a second by the clock it reads for its round anyway; a program without the scheduler has no
   monitor, and there a pass is due once 8 MB of pages have been freed since the last. No path of the page heap reads the
