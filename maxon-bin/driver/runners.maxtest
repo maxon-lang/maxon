@@ -90,6 +90,79 @@ test 'a fed program parked at its deadline is reported with the dump of its runt
 	if not findText(report, needle: "{ir.maxProcsVariable}=2").isSome() then panic("runners: the report of a fed program names no worker count of its environment: {report}")
 end 'a fed program parked at its deadline is reported with the dump of its runtime state'
 
+// mapOrderSource prints the keys of a map in its order, which the hash seed decides.
+let mapOrderSource = "typealias Counts = Map with String, Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create()\n\tfor i in 0 upto 16 'fill'\n\t\tcounts.upsert(\"key\{i\}\", value: i)\n\tend 'fill'\n\tfor (key, value) in counts 'walk'\n\t\tprint(\"\{key\}\\n\")\n\tend 'walk'\n\treturn 0\nend 'main'\n"
+
+let firstPinnedSeed = "0123456789abcdef"
+
+let secondPinnedSeed = "fedcba9876543210"
+
+let actualMarker = "--- actual\n"
+
+let rerunMarker = "rerun: "
+
+// interpretedFailure is the result of the interpreter's run of the program, lowered as the runners lower it, whose expectation of
+// no output fails, under pins that stand for a run on a host whose best tier is AES, which the interpreter cannot run.
+function interpretedFailure(compiled CompiledProgram, seed String) returns TestResult
+	let pins = HashPins.pinned(seed, namedTier: "", hostTier: hashTierAes)
+	let result = interpretedAfter(TestResult.of(TestOutcome.testPassed), compiled: compiled, expect: Expectation.new(), pins: pins)
+	if result.outcome != TestOutcome.testFailed or not result.interpreted then panic("runners: the interpreted run of the map's keys under {seed} did not fail as the interpreter's: {result.detail}")
+	return result
+end 'interpretedFailure'
+
+// printedOf is what the failed interpreted run printed, from its detail.
+function printedOf(result TestResult) returns String
+	let at = match consumes findText(result.detail, needle: actualMarker) 'actual'
+		some(at) gives at
+		none gives panic("runners: the failure names no actual output: {result.detail}")
+	end 'actual'
+	return result.detail.sliceBytes(try at + actualMarker.byteLength() otherwise panic("runners: a detail past a word"), endPos: result.detail.byteLength()).clone()
+end 'printedOf'
+
+// rerunAssignments are the variables the rerun command of a failure's note sets, NAME=VALUE each.
+function rerunAssignments(note String) returns StringArray
+	let start = try (findText(note, needle: rerunMarker).unwrap() + rerunMarker.byteLength()) otherwise panic("runners: a note past a word")
+	let rest = note.sliceBytes(start, endPos: note.byteLength())
+	var assignments = StringArray.create(0)
+	for word in rest.split(" ") 'words'
+		if findText(word, needle: assignedValueSeparator).isSome() then assignments.push(word.clone())
+	end 'words'
+	return assignments
+end 'rerunAssignments'
+
+test 'an interpreted run that fails names the pins it ran under, and its rerun command prints the same'
+	let root = emptyTemporaryDirectory("interpreted-pins", of: "map-order")
+	let file = root.join("order.maxon").toString()
+	try File.writeText(FilePath.init(file), content: mapOrderSource) otherwise panic("runners: {file} cannot be written")
+	var errs = diag.ErrorList.create(0)
+	var p = ast.Project.new("", home: project.findHome())
+	project.loadSourceInto(p, path: file, text: mapOrderSource, errs: errs)
+	let generated = lowerForInterpreter(p, errs: errs)
+	if errs.count() > 0 then panic("runners: the program of a map's keys does not compile: {joinErrors(errs)}")
+	let compiled = CompiledProgram.make(p, generated: generated)
+	let failed = interpretedFailure(compiled, seed: firstPinnedSeed)
+	let printed = printedOf(failed)
+	let pins = HashPins.pinned(firstPinnedSeed, namedTier: "", hostTier: hashTierAes)
+	let note = hashPinNote(file, pins: pins, interpreted: failed.interpreted)
+	let pinned = "{interp.hashSeedVariable}={firstPinnedSeed} {interp.hashTierVariable}=software"
+	if note != " ({pinned}; rerun: {pinned} maxon --hash-env interp {file})" then panic("runners: the note of a failed interpreted run is{note}")
+	if printedOf(interpretedFailure(compiled, seed: secondPinnedSeed)) == printed then panic("runners: two seeds give the map's keys in one order, so the case pins nothing:\n{printed}")
+	let compiler = try TestCompiler.path() otherwise panic("runners: the test runs under no maxon test")
+	var arguments = StringArray.create(0)
+	arguments.push(commandline.hashEnvironmentFlag.clone())
+	arguments.push(commandline.interpCommandName.clone())
+	arguments.push(file.clone())
+	let rerun = runExecutable(compiler.toString(), runner: TargetRunner.native, directory: inheritedDirectory, environment: rerunAssignments(note), arguments: arguments, input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0)
+	removeMadeTree(root)
+	let again = match consumes rerun 'rerun'
+		ran(out) gives out.stdout
+		leftRunning(running) gives panic("runners: the rerun left {running.joined(separator: ", ")} running")
+		cannotStart(reason) gives panic("runners: the rerun did not start: {reason}")
+		timedOut(report) gives panic("runners: the rerun timed out: {report}")
+	end 'rerun'
+	if again != printed then panic("runners: the rerun under the note's pins printed\n{again}where the failed run printed\n{printed}")
+end 'an interpreted run that fails names the pins it ran under, and its rerun command prints the same'
+
 // leaverSource starts a sleeper detached and ends without waiting for it.
 let leaverSource = "function main() returns ExitCode\n\t#if os(Windows)\n\t\tvar config = Configuration.create(MxExecutable.name(\"ping\"))\n\t\tconfig.arguments.push(\"-n\")\n\t\tconfig.arguments.push(\"60\")\n\t\tconfig.arguments.push(\"127.0.0.1\")\n\t#else\n\t\tvar config = Configuration.create(MxExecutable.path(try FilePath.from(\"/bin/sleep\") otherwise panic(\"/bin/sleep is not a path\")))\n\t\tconfig.arguments.push(\"60\")\n\t#endif\n\t_ = try config.runDetached() otherwise return 1\n\treturn 0\nend 'main'\n"
 

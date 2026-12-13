@@ -1,0 +1,80 @@
+let nodeProgram = "node"
+
+let nodeModulesDirectory = "node_modules"
+
+let installCommand = "npm ci"
+
+let lockFile = "package-lock.json"
+
+// installedLockFile is the record npm keeps in node_modules/ of what it installed there, in the lock file's form.
+let installedLockFile = ".package-lock.json"
+
+let lockPackagesKey = "packages"
+
+let lockVersionKey = "version"
+
+let lockOptionalKey = "optional"
+
+// checkNodeTool runs node with the arguments in the directory, once its node_modules/ holds what its lock file locks, and fails
+// naming what is missing and the command that installs it: a host without Node.js or the modules fails the step, never passes it.
+// A run that fails is reported by what the tool wrote, less its lines of progress, and the advice.
+function checkNodeTool(step String, directory String, node String, args StringArray, progress Option with String, advice String) throws sys.Failure
+	try requireInstalledAsLocked(step, directory: directory)
+	let out = try sys.ran(directory, env: sys.noEnvironment(), name: node, args: args) otherwise (error) 'unstarted'
+		throw sys.fail("{step}: {node} did not start ({error.text()}): install Node.js and put `{node}` on PATH, run `{installCommand}` in {directory}/, then run the gate again")
+	end 'unstarted'
+	if out.succeeded then return
+	throw sys.fail("{toolReport(out.output, progress: progress)}\n{step}: `{sys.commandText(node, args: args)}` in {directory}/: {out.ending}; {advice}")
+end 'checkNodeTool'
+
+// toolReport is what a tool wrote but the lines that begin with the prefix of its progress.
+function toolReport(output String, progress Option with String) returns String
+	var kept = StringArray.create(0)
+	for line in output.lines() 'lines'
+		let isProgress = match progress 'progress'
+			some(prefix) gives line.startsWith(prefix)
+			none gives false
+		end 'progress'
+		if not isProgress then kept.push(line.trimEnd().clone())
+	end 'lines'
+	return kept.joined(separator: "\n").trimEnd().clone()
+end 'toolReport'
+
+// requireInstalledAsLocked holds every package of the directory's lock file to the version installed in its node_modules/: an
+// install of an older lock compiles against the dependencies the lock has moved on from, and fails or passes for them. A package
+// the lock marks optional may be left out, as npm leaves out one for another platform.
+function requireInstalledAsLocked(step String, directory String) throws sys.Failure
+	let modules = FilePath.joinedSpelling(directory, name: nodeModulesDirectory)
+	let installedPath = FilePath.joinedSpelling(modules, name: installedLockFile)
+	let reinstall = "run `{installCommand}` in {directory}/ (it needs Node.js and npm), then run the gate again"
+	if not File.exists(try sys.pathOf(installedPath)) then throw sys.fail("{step}: {modules}/ holds no install of {directory}/{lockFile} ({installedPath} is absent): {reinstall}")
+	let locked = try LockPackages.read(FilePath.joinedSpelling(directory, name: lockFile))
+	let installed = try LockPackages.read(installedPath)
+	let lockedNode = locked.doc.get(locked.packages)
+	for (i, name) in lockedNode.keys.enumerated() 'packages'
+		let entry = try lockedNode.children.get(i) otherwise panic("{directory}/{lockFile}: {name} has a key and no value")
+		// The root package, "", is the directory itself, and an entry without a version is a link to a directory of its own.
+		if name == "" or not locked.doc.hasChild(entry, key: lockVersionKey) then continue 'packages'
+		let want = try locked.doc.getString(entry, key: lockVersionKey) otherwise throw sys.fail("{step}: {directory}/{lockFile}: the version of {name} is no string")
+		if not installed.doc.hasChild(installed.packages, key: name) 'absent'
+			if locked.doc.hasChild(entry, key: lockOptionalKey) and (try locked.doc.getBool(entry, key: lockOptionalKey) otherwise throw sys.fail("{step}: {directory}/{lockFile}: `{lockOptionalKey}` of {name} is no boolean")) then continue 'packages'
+			throw sys.fail("{step}: {directory}/{lockFile} locks {name} {want}, which {modules}/ does not hold: {reinstall}")
+		end 'absent'
+		let installedEntry = try installed.doc.getChild(installed.packages, key: name) otherwise panic("{installedPath}: {name}, which hasChild found, has no entry")
+		let got = try installed.doc.getString(installedEntry, key: lockVersionKey) otherwise throw sys.fail("{step}: {installedPath}: {name} has no version: {reinstall}")
+		if got != want then throw sys.fail("{step}: {modules}/ holds {name} {got}, and {directory}/{lockFile} locks {want}: {reinstall}")
+	end 'packages'
+end 'requireInstalledAsLocked'
+
+// LockPackages is a lock file read and the node of its packages.
+type LockPackages
+	var doc as JsonDoc
+	var packages as JsonNodeId
+
+	static function read(path String) returns LockPackages throws sys.Failure
+		let text = try sys.readText(path)
+		let doc = try Json.parse(text) otherwise throw sys.fail("{path} is no JSON")
+		let packages = try doc.getChild(doc.root, key: lockPackagesKey) otherwise throw sys.fail("{path} has no `{lockPackagesKey}`")
+		return LockPackages{doc: doc, packages: packages}
+	end 'read'
+end 'LockPackages'

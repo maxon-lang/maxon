@@ -280,7 +280,8 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 	const runProfile = controller.createRunProfile('Run', vscode.TestRunProfileKind.Run, (request, token) => startTestRun(request, token), true);
 	const debugProfile = controller.createRunProfile('Debug', vscode.TestRunProfileKind.Debug, (request, token) => startTestDebug(request, token), false);
 
-	// Every `maxon test` of one root writes the same `.maxon/test/` tree, so two run one after the other.
+	// A debug build of one root writes the one binary that `--list --build` reports in its `.maxon/test/`, so two run one
+	// after the other; a run stages and builds in a directory of its own, and needs no turn.
 	function exclusivelyInRoot<T>(root: string, work: () => Promise<T>): Promise<T> {
 		const key = pathKey(root);
 		const previous = rootCommands.get(key) ?? Promise.resolve();
@@ -486,7 +487,7 @@ export function registerUnitTestController(sessionCompiler: SessionCompilerSourc
 	async function runRoot(compiler: string, rootRun: RootRun, run: vscode.TestRun, token: vscode.CancellationToken): Promise<void> {
 		for (const item of rootRun.tests) run.started(item);
 
-		const outcome = await exclusivelyInRoot(rootRun.root, () => runTestCommand(compiler, rootRun, run, token));
+		const outcome = await runTestCommand(compiler, rootRun, run, token);
 		if (!outcome) return;
 
 		if (!printedDocument(outcome.code)) {

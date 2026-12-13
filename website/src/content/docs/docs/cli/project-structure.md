@@ -323,7 +323,10 @@ read by none of them, and they read a file or a directory they are given whateve
 `.maxon/` holds a project's build products and is safe to delete or ignore in version control:
 
 - `maxon test` stages its build in `<project>/.maxon/test/`, and a test file's run alone in
-  `<its directory>/.maxon/test/<file name>/`, under a `.maxonignore` in `.maxon/test/`.
+  `<its directory>/.maxon/test/<file name>/`, under a `.maxonignore` in `.maxon/test/`: each run in a directory
+  of its own there, `scratch-<pid>`, which it removes as it ends, so two runs of one directory can run at once; a
+  later run removes the one a killed run left. `--list --build` writes the binary it reports as
+  `maxon-test` in that directory, where it outlives the run.
 - A project target's build that states no output is written there, as `.maxon/<name>` for the project
   file `<name>.maxproj`, and the compiler creates the output directory if it is missing.
 

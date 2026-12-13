@@ -83,9 +83,12 @@ program there runs to its own end or the run's deadline, which only a live runne
 The runners, `corpus`, `spec-test`, `test`, `selftest` and `fuzz`, and `tools/benchrun/`, build and interpret every program as
 `--hash-env` does, so that `MAXON_HASH_SEED` and `MAXON_HASH_TIER` in their environment pin the programs' hash (see "Where it
 differs from Maxon"), and a run that finds neither set draws a seed and takes the host's best tier, and hands the pair to every program
-it starts (`HashPins.forRun`). A program of the corpus that fails is listed with the two variables, and the
-command that runs it again under them: `(MAXON_HASH_SEED=… MAXON_HASH_TIER=…; rerun: MAXON_HASH_SEED=… MAXON_HASH_TIER=…
-maxon --hash-env execute <file>)`; a spec test that fails after its program ran ends its line with the pair, `MAXON_HASH_SEED=… MAXON_HASH_TIER=…`.
+it starts (`HashPins.forRun`). An interpreted program runs under the same pins (`HashPins.interpreted`): the run's seed, and
+the tier named, or `software`, the interpreter's one tier, where the run took the host's best. A program of the corpus that fails
+is listed with the two variables it ran under, and the command that runs it again under them: `(MAXON_HASH_SEED=… MAXON_HASH_TIER=…;
+rerun: MAXON_HASH_SEED=… MAXON_HASH_TIER=… maxon --hash-env execute <file>)`, or `interp` in place of `execute` where the
+interpreter's run failed; a spec test that fails after its program ran ends its line with the pair, `MAXON_HASH_SEED=… MAXON_HASH_TIER=…`,
+the interpreted pair where the interpreter's run failed.
 
 ### Building on Linux
 
@@ -463,8 +466,15 @@ error codes; a change under
 generated reference pages, and the pages) adds `site pages`: `node scripts/sync-docs.mjs --check` run in `website/`, which fails on a
 page that differs from what its source generates and prints the page and its source, and on a link of any page of the docs that leads
 to no page or to no heading of its page, printing the file, the line and the link. The step needs `node` on `PATH` and the modules
-that `npm ci` installs in `website/`, and fails naming the missing one and the command that installs it. A changed `docs/*.md` adds
-`samples`, of the changed documents alone.
+that `npm ci` installs in `website/`, and fails naming the missing one and the command that installs it. A change under
+`vscode-extension/` adds `extension types`: `node node_modules/typescript/bin/tsc --noEmit` run in `vscode-extension/` (what `npx tsc
+--noEmit` and the extension's `npm run check-types` run), which fails on any type error of the extension's TypeScript, its tests'
+included, and prints it; the step needs `node` on `PATH` and the modules that `npm ci` installs in `vscode-extension/`, and fails the
+same way without them. Each of the two steps also holds its directory's `node_modules/` to its `package-lock.json`: a package that
+the lock locks at another version than npm's record of the install (`node_modules/.package-lock.json`), or that the install lacks and
+the lock does not mark optional, fails the step, naming the package, both versions and `npm ci`, as an install of an older lock
+checks against the dependencies the lock has moved on from. No other step of the gate compiles the extension: CI type-checks it within the extension's end-to-end suite
+("Continuous integration"), on the lanes that run that suite. A changed `docs/*.md` adds `samples`, of the changed documents alone.
 
 Left to CI and named in one line: `selftest` for a change outside `maxon-bin/`, the corpus but the tier of a changed unit, the spec step under the interpreter (`spec cases` runs every spec test natively for a change of `maxon-bin/`, `runtime/` or `stdlib/`) and the unshared spec step, the behaviours, `benchmarks compile`,
 the debug info for any other change, `check maxon-bin --tests --verify-reads`, `check runtime`, `check stdlib`, `stdlib's tests` and `server tests` for a

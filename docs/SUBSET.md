@@ -3731,9 +3731,11 @@ of the files of tests under the directory from the parse of each file for the ru
 branches, and the tests that a branch the target does not build holds from a parse of every branch: those it never compiles,
 selects or runs, and it counts and names them (`discoverTests`). A file of tests that does not parse stops the run with its
 diagnostics and exit 2. It copies every source file of the project around the
-directory (its root is the source root of the project it is in, `driver.projectOfPath`) into a staged tree,
-`<dir>/.maxon/test/staged` (`<dir>/.maxon/test/<file>/staged` for one file of tests), emptied first with
-`Directory.removeContents` and its bounded wait for a busy file, under a `.maxonignore` marker that keeps it out of any build;
+directory (its root is the source root of the project it is in, `driver.projectOfPath`) into a staged tree of the run's own,
+`<dir>/.maxon/test/scratch-<pid>/staged` (`<dir>/.maxon/test/<file>/scratch-<pid>/staged` for one file of tests), in the run's
+scratch directory in the build directory, named by the runner's process id, so that two runs of one directory at once never
+empty each other's (`RunScratch`); it is removed with that directory as the run ends, and a run that was killed leaves it for
+the next run's sweep of the scratch of runs that have ended. It sits under a `.maxonignore` marker that keeps it out of any build;
 appends to the copy of each file of tests a dispatcher, `__maxon_test_file_<n>(selection)`, which runs each selected test
 between a begin and an end marker on standard error; and writes the entry, `__maxon_test_main`, which reads `--select=` and
 calls each file's dispatcher. It compiles the staged tree with that entry (`Options.entry`; the names the compiler wrote are the
@@ -3741,8 +3743,9 @@ only `__` names a file of the program may declare, `Options.minted`), and the co
 compiler is (`Options.stagedFrom`). maxon puts the entry at the project's root; here it sits beside the copy of the directory's
 own files (the root only for `selftest`), because a compile of tests compiles only the modules it reaches, and the root's `main`
 of a project such as `maxon-bin/` names every module. The dispatcher writes the protocol's lines itself, where maxon's calls its
-`__MaxonTestRun`, which every module of tests would then name and which names them. The executable is
-`<dir>/.maxon/test/maxon-test`; the runner starts it once for each file of tests with that file's selection and a deadline,
+`__MaxonTestRun`, which every module of tests would then name and which names them. The executable is `maxon-test` beside the
+staged tree (`<dir>/.maxon/test/maxon-test` for `--list --build`, which delivers it and so builds it where it outlives the run);
+the runner starts it once for each file of tests with that file's selection and a deadline,
 reads the markers, and attributes a process that died to the test that began and never ended (CRASHED), runs the tests after it
 again in a new process, and reports a test the remaining runs never reached as DID NOT RUN and a process past its deadline as
 TIMED OUT. The executable of tests counts its allocations (`--count-allocations`), so a process that ends with a box live

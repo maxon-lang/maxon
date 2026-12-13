@@ -354,7 +354,7 @@ type CorpusTally
 		var status = "PASS"
 		if result.outcome == TestOutcome.testFailed 'failed'
 			status = "FAIL"
-			failures.push("{job.name}{hashPinNote(job.file, pins: pins)}: {result.detail}")
+			failures.push("{job.name}{hashPinNote(job.file, pins: pins, interpreted: result.interpreted)}: {result.detail}")
 		end 'failed' else if result.outcome == TestOutcome.testUnsupported 'unsupported'
 			status = "SKIP"
 			let lacked = honours.hostSkipOf(job.expect.hosts)
@@ -387,11 +387,12 @@ type CorpusTally
 	end 'finish'
 end 'CorpusTally'
 
-// hashPinNote is what the line of a failed program says of the run's hash pins, with the command that runs the program again
-// under them.
-function hashPinNote(file String, pins HashPins) returns String
-	let pinned = pins.reportLine()
-	return " ({pinned}; rerun: {pinned} maxon --hash-env execute {file})"
+// hashPinNote is what the line of a failed program says of the hash pins it ran under, with the command that runs it again
+// under them: the run's pins and `execute` for its executable, or the interpreted pins and `interp` for the interpreter's run.
+function hashPinNote(file String, pins HashPins, interpreted bool) returns String
+	let pinned = pins.interpreted().reportLine() if interpreted else pins.reportLine()
+	let command = commandline.interpCommandName if interpreted else commandline.executeCommandName
+	return " ({pinned}; rerun: {pinned} maxon {commandline.hashEnvironmentFlag} {command} {file})"
 end 'hashPinNote'
 
 let overTwoSeconds = 2000000000 as Count
@@ -937,7 +938,7 @@ function runCompiledProgram(bench frozen with Bench, consumes pending CorpusPend
 	var result = runNativeRuns(pending.exe, expect: pending.expect, runs: pending.runs, options: bench.corpus, serial: pending.index)
 	releaseExecutable(bench)
 	if result.outcome != TestOutcome.testFailed and pending.interprets 'interpreted'
-		result = interpretedAfter(result, compiled: pending.compiled, expect: pending.expect)
+		result = interpretedAfter(result, compiled: pending.compiled, expect: pending.expect, pins: bench.corpus.pins)
 	end 'interpreted'
 	if not pending.shared then _ = project.deleteFile(pending.exe)
 	settleJob(bench, index: pending.index, result: result)
@@ -953,7 +954,9 @@ function runSpecPending(bench frozen with Bench, consumes pending SpecPending)
 	releaseExecutable(bench)
 	if result.outcome != TestOutcome.testFailed and pending.interprets 'interpreted'
 		let started = Clock.nowNanos() as Count
-		result = keepingTimes(interpretedViolations(pending.compiled, directory: bench.corpus.interpretingDirectory), earlier: result)
+		let pins = bench.corpus.pins.under(environmentOf(pending.test))
+		result = keepingTimes(interpretedViolations(pending.compiled, directory: bench.corpus.interpretingDirectory, pins: pins), earlier: result)
+		if result.outcome == TestOutcome.testFailed then result.detail = "{result.detail}; {pins.interpreted().reportLine()}"
 		result.interpretedNanos = elapsedSince(started)
 	end 'interpreted'
 	_ = project.deleteFile(pending.exe)
@@ -962,9 +965,10 @@ end 'runSpecPending'
 
 // interpretedAfter is the result of the interpreter's run of a program whose native runs ended in native, with the time of
 // the native runs and the interpreter's.
-function interpretedAfter(native TestResult, compiled CompiledProgram, expect Expectation) returns TestResult
+function interpretedAfter(native TestResult, compiled CompiledProgram, expect Expectation, pins HashPins) returns TestResult
 	let started = Clock.nowNanos() as Count
-	var result = keepingTimes(runInterpreted(compiled, expect: expect), earlier: native)
+	var result = keepingTimes(runInterpreted(compiled, expect: expect, pins: pins), earlier: native)
+	result.interpreted = result.outcome == TestOutcome.testFailed
 	result.interpretedNanos = elapsedSince(started)
 	return result
 end 'interpretedAfter'

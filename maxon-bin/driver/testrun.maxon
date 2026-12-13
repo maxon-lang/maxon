@@ -555,17 +555,21 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 	end 'notices'
 	if reportRecordedProject(flags.recordedProject) == RecordVerdict.refused then return commandline.refusedExitCode
 	let compileStarted = Clock.nowMs()
-	let exe = match consumes buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags) 'built'
-		some(path) gives path
-		none gives ""
-	end 'built'
-	if exe == "" then return usageExitCode
+	let prepared = preparedRun(subject)
+	if not prepared.isSome() then return usageExitCode
+	let scratch = prepared.unwrap()
+	let exe = scratch.runBinary(options.target)
+	if not buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags, scratch: scratch, exe: exe) 'unbuilt'
+		scratch.end()
+		return usageExitCode
+	end 'unbuilt'
 	if flags.compilesOnly 'compileOnly'
+		scratch.end()
 		print("ok: {total} tests of {subject.dir}{subject.file} compiled for {options.target.name()}\n")
 		recordAfter(flags.recordedProject, code: 0)
 		return 0
 	end 'compileOnly'
-	let code = runBuiltTests(exe, root: subject.root, groups: discovery.groups, selected: selected, leftOut: leftOut, flags: flags, color: color, compileMs: Clock.elapsedMs(compileStarted) as Count, manual: manual, pins: HashPins.forRun())
+	let code = runBuiltTests(exe, root: subject.root, groups: discovery.groups, selected: selected, leftOut: leftOut, flags: flags, color: color, compileMs: Clock.elapsedMs(compileStarted) as Count, manual: manual, pins: HashPins.forRun(), scratch: scratch)
 	recordAfter(flags.recordedProject, code: code)
 	return code
 end 'runSubject'
@@ -756,11 +760,14 @@ end 'mergedByLine'
 function listTests(subject TestSubject, discovery Discovery, chosen Chosen, others ProjectTestsList, lowered ast.StringList, options Options, flags TestFlags, color bool) returns ExitCode
 	var binary = ""
 	if flags.build and chosenCount(chosen.selected) > 0 'build'
-		binary = match consumes buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags) 'built'
-			some(path) gives path
-			none gives ""
-		end 'built'
-		if binary == "" then return usageExitCode
+		let prepared = preparedRun(subject)
+		if not prepared.isSome() then return usageExitCode
+		let scratch = prepared.unwrap()
+		// The binary is what --build delivers, so it outlives the run's scratch, in the build directory.
+		binary = FilePath.joinedSpelling(scratch.root, name: "{testExecutableStem}{executableExtension(options.target)}")
+		let built = buildTestBinary(subject, groups: discovery.groups, options: options, flags: flags, scratch: scratch, exe: binary)
+		scratch.end()
+		if not built then return usageExitCode
 	end 'build'
 	let files = listedFiles(discovery, selected: chosen.selected, leftSelected: chosen.leftSelected)
 	var listed = ListedProjects.create(0)
@@ -967,10 +974,16 @@ function reportNothingToRun(reason String, root String, flags TestFlags, color b
 	return exit
 end 'reportNothingToRun'
 
-// buildTestBinary stages the subject and compiles the staged tree into the executable of its tests, maxon's buildTestBinary,
-// and is its path, or none when it could not be built, which it has said why.
-function buildTestBinary(subject TestSubject, groups TestGroups, options Options, flags TestFlags) returns Option with String
-	let base = subject.dir.clone() if not subject.isFile() else project.parentDir(subject.file)
+// subjectBase is the directory of the subject: its own, or the one that holds its file of tests.
+function subjectBase(subject TestSubject) returns String
+	return subject.dir.clone() if not subject.isFile() else project.parentDir(subject.file)
+end 'subjectBase'
+
+// preparedRun makes the subject's test build directory, under the marker that keeps it out of the user's builds, and the run's
+// scratch directories in it and in the system's temporary area (RunScratch), in which the run stages and builds; none when one
+// could not be made, which it has said why.
+function preparedRun(subject TestSubject) returns Option with RunScratch
+	let base = subjectBase(subject)
 	let marked = FilePath.joinedSpelling(FilePath.joinedSpelling(base, name: productsDirName), name: testBuildDirName)
 	var buildRoot = marked.clone()
 	if subject.isFile() then buildRoot = FilePath.joinedSpelling(marked, name: ast.lastComponent(subject.file))
@@ -984,20 +997,30 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 		_ = refuseTestRun("could not write {reportPathDisplay(marker)}, which is what keeps this run's generated source out of your own build")
 		return Option.none
 	end 'noMarker'
-	let staged = FilePath.joinedSpelling(buildRoot, name: stagedTreeDirName)
+	let scratch = RunScratch.prepare(buildRoot)
+	if scratch.problem != "" 'noScratch'
+		_ = refuseTestRun(scratch.problem)
+		return Option.none
+	end 'noScratch'
+	return Option.some(scratch)
+end 'preparedRun'
+
+// buildTestBinary stages the subject in the run's scratch and compiles the staged tree into the executable of its tests at exe,
+// maxon's buildTestBinary, and is whether it was built, having said why not.
+function buildTestBinary(subject TestSubject, groups TestGroups, options Options, flags TestFlags, scratch RunScratch, exe String) returns bool
+	let staged = scratch.stagedTree()
 	var walkErrs = diag.ErrorList.create(0)
 	let problem = stageTests(subject, groups: groups, staged: staged, flags: flags, inLibrary: project.isLibraryDirectory(options.home, path: subject.root), errs: walkErrs)
 	if walkErrs.count() > 0 'unlisted'
 		_ = report(walkErrs)
-		return Option.none
+		return false
 	end 'unlisted'
 	if problem.isSome() 'refused'
 		_ = refuseTestRun(problem.unwrap())
-		return Option.none
+		return false
 	end 'refused'
-	let exe = FilePath.joinedSpelling(buildRoot, name: "{testExecutableStem}{executableExtension(options.target)}")
 	let root = subject.root.clone()
-	var under = stagedAt(staged, relative: relativeUnder(project.absolutePath(base), root: root))
+	var under = stagedAt(staged, relative: relativeUnder(project.absolutePath(subjectBase(subject)), root: root))
 	if subject.isFile() then under = FilePath.joinedSpelling(under, name: ast.lastComponent(subject.file))
 	var tests = options.clone()
 	tests.runsTests = true
@@ -1011,9 +1034,9 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 	tests.countAllocations = true
 	if buildPath(staged, output: exe, options: tests, hold: Option.none).unstopped().code != 0 'failed'
 		printError("{commandline.testCommandName}: the tests did not compile — the diagnostics above say why\n")
-		return Option.none
+		return false
 	end 'failed'
-	return Option.some(exe)
+	return true
 end 'buildTestBinary'
 
 // mintedNames are the reserved names the staged tree's generated source declares, each as the name of the file that
@@ -1069,7 +1092,7 @@ function stageTests(subject TestSubject, groups TestGroups, staged String, flags
 		end 'each'
 		return Option.some("could not empty the staging directory {staged}: still held: {names.joined(separator: ", ")}")
 	end 'stuck'
-	let base = subject.dir.clone() if not subject.isFile() else project.parentDir(subject.file)
+	let base = subjectBase(subject)
 	let root = subject.root.clone()
 	let given = subject.file.clone() if subject.isFile() else subject.dir.clone()
 	var walk = project.Walk.new()
@@ -1312,30 +1335,44 @@ type LaunchPlan
 	end 'make'
 end 'LaunchPlan'
 
-// RunScratch is where a run's launches get their scratch directories, maxon's TestProcessScratch: a directory in the system's
-// temporary area and one in the build directory, each named by the runner's process id, or the problem that left the run none.
-// Since the processes of a run run at once, each launch has a numbered directory of its own in each, which the board hands out.
+// RunScratch is where a run stages and builds its tests and where its launches get their scratch directories, maxon's
+// TestProcessScratch: a directory in the system's temporary area and one in the build directory, each named by the runner's
+// process id, or the problem that left the run none. Since the processes of a run run at once, each launch has a numbered
+// directory of its own in each, which the board hands out.
 type RunScratch
 	var outside as String
 	var inside as String
 	var problem as String
+	// root is the build directory, which holds inside, the run's own, beside those of the runs of the same directory at once.
+	var root as String
 
 	// prepare makes the run's scratch directories, empty, after removing those that runs which have ended left.
 	static function prepare(buildDirectory String) returns RunScratch
 		let inProject = (try FilePath.from(buildDirectory) otherwise panic("test: the build directory {buildDirectory} is not a path")).anchoredAt(Directory.currentPath())
 		removeEndedScratchIn(inProject, prefix: projectScratchDirPrefix, command: commandline.testCommandName)
 		let area = try Directory.temporary() otherwise 'refused'
-			return RunScratch{outside: "", inside: "", problem: ast.noTemporaryDirectoryProblem()}
+			return RunScratch{outside: "", inside: "", problem: ast.noTemporaryDirectoryProblem(), root: inProject.toString()}
 		end 'refused'
 		removeEndedScratchIn(area, prefix: outsideScratchDirPrefix, command: commandline.testCommandName)
 		var outside as String
 		var inside as String
 		let problem = freshPair(area.join(scratch.ownName(outsideScratchDirPrefix)), insideDir: inProject.join(scratch.ownName(projectScratchDirPrefix)), outside: outside, inside: inside)
-		if problem.isSome() then return RunScratch{outside: "", inside: "", problem: problem.unwrap()}
-		return RunScratch{outside: outside, inside: inside, problem: ""}
+		if problem.isSome() then return RunScratch{outside: "", inside: "", problem: problem.unwrap(), root: inProject.toString()}
+		return RunScratch{outside: outside, inside: inside, problem: "", root: inProject.toString()}
 	end 'prepare'
 
-	// end removes the run's scratch directories.
+	// stagedTree is where the run stages the sources of its tests: its own, so that a run of the same directory at once never
+	// empties it.
+	function stagedTree() returns String
+		return FilePath.joinedSpelling(inside, name: stagedTreeDirName)
+	end 'stagedTree'
+
+	// runBinary is where the run builds the executable of its tests for target, beside its staged tree.
+	function runBinary(target ast.Target) returns String
+		return FilePath.joinedSpelling(inside, name: "{testExecutableStem}{executableExtension(target)}")
+	end 'runBinary'
+
+	// end removes the run's scratch directories, its staged tree and its executable with them.
 	function end()
 		if problem != "" then return
 		var ignored = ast.StringList.create(0)
@@ -1379,7 +1416,6 @@ function launchTests(plan LaunchPlan, indices Indices) returns Launch
 	end 'each'
 	let serial = await (try plan.board.clone().launchSerial() otherwise panic("test: the board ended before the run"))
 	let token = trackingToken(serial)
-	if plan.scratch.problem != "" then return Launch.make(2, stderr: "", problem: "{couldNotLaunchPrefix}{plan.scratch.problem}")
 	var outside as String
 	var inside as String
 	let problem = freshPair(FilePath.init(plan.scratch.outside).join("{serial}"), insideDir: FilePath.init(plan.scratch.inside).join("{serial}"), outside: outside, inside: inside)
@@ -1892,7 +1928,7 @@ end 'runShard'
 // processors the runtime has (Scheduler.processorCount), where maxon runs them one after another; a file that says it runs
 // alone (runsAloneLine) runs after the others, one process at a time. Each file's block is printed once every file before it
 // in report order has run, and then the summary, maxon's runBuiltTests.
-function runBuiltTests(exe String, root String, groups TestGroups, selected Selection, leftOut Count, flags TestFlags, color bool, compileMs Count, manual String, pins HashPins) returns ExitCode
+function runBuiltTests(exe String, root String, groups TestGroups, selected Selection, leftOut Count, flags TestFlags, color bool, compileMs Count, manual String, pins HashPins, scratch RunScratch) returns ExitCode
 	let runStarted = Clock.nowMs()
 	var shards = ShardList.create(0)
 	var shardGroup = Indices.create(0)
@@ -1927,7 +1963,6 @@ function runBuiltTests(exe String, root String, groups TestGroups, selected Sele
 		g = table.successor(g)
 	end 'files'
 	let board = spawn TestBoard.create(reportOrder(groups), shardGroup: shardGroup, flags: flags.clone(), color: color)
-	let scratch = RunScratch.prepare(project.parentDir(exe))
 	let run = freeze(ShardRun.make(LaunchPlan.make(exe.clone(), timeoutMs: flags.timeoutMs, pins: pins.clone(), board: board.handle.clone(), scratch: scratch.clone()), groups: groups.clone(), shards: shards, board: board.handle.clone()))
 	parallel k in 0 upto together.count() 'together'
 		runShard(run, shard: together.get(k))

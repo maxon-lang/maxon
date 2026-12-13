@@ -244,7 +244,8 @@ root listed it, so that its listing named all of the root's tests. Otherwise the
 tests are all selected by its path as a run of the root reports it (below the root, with forward slashes),
 and each other selected test by its name. The compiler matches a pattern as a case-insensitive substring, so
 the run may include more tests than you selected; only the selected ones are reported. Two runs of one root
-wait for each other, since both write its `.maxon/test/` directory.
+never wait for each other, since each stages and builds in a directory of its own; two debug sessions of one root
+wait for each other, since both build the one binary of its `.maxon/test/` directory.
 
 ### Results
 

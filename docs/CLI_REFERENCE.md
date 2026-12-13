@@ -596,7 +596,7 @@ report carries the dump in the program's standard error; the library's `Configur
 | `MAXON_MAX_PROCS` | `test`, `spec-test` | Sets the worker count of the runner's own processes, and reaches each program it starts |
 | `MAXON_TEST_SCRATCH`, `MAXON_TEST_PROJECT_SCRATCH` | `test` (written, not read) | Set for each test process to its two scratch directories, read through [`TestScratch`](STDLIB_REFERENCE.md#testscratch) |
 | `MAXON_TEST_COMPILER` | `test` (written, not read) | Set for each test process to the executable of the `maxon` that runs the tests, read through [`TestCompiler`](STDLIB_REFERENCE.md#testcompiler): a test that starts the compiler starts the one under test |
-| `MAXON_HASH_SEED`, `MAXON_HASH_TIER` | `interp` and the runners | The interpreter reads them as a compiled program does (below) |
+| `MAXON_HASH_SEED`, `MAXON_HASH_TIER` | `interp --hash-env` and the runners, once for the run | Read as a compiled program reads them (below), and given to every program the run starts, interpreted ones too: an interpreted program runs under the run's seed and the tier named, or `software`, the interpreter's one tier, where none is named |
 | `MAXON_LSP_GATES` | `lsp`, once as the session starts | For the language server's tests: a directory of gate files, each holding its work until the file is removed. A file named as the last element of a project's root holds every check of that project before each step of its load, discovery and the read of each module; a file named as a project file's last element followed by `.build` (`app.maxproj.build`) holds the build of each runner of that project file before it starts; a file named as a directory's last element followed by `.read` (`stdlib.read`) holds every listing and file read of the session's record of the disk at or below a directory of that name, and never a stat. Unset or empty, nothing is held |
 
 **Read by a compiled program at run time:**
@@ -941,7 +941,10 @@ read by none of them, and they read a file or a directory they are given whateve
 `.maxon/` holds a project's build products and is safe to delete or ignore in version control:
 
 - `maxon test` stages its build in `<project>/.maxon/test/`, and a test file's run alone in
-  `<its directory>/.maxon/test/<file name>/`, under a `.maxonignore` in `.maxon/test/`.
+  `<its directory>/.maxon/test/<file name>/`, under a `.maxonignore` in `.maxon/test/`: each run in a directory
+  of its own there, `scratch-<pid>`, which it removes as it ends, so two runs of one directory can run at once; a
+  later run removes the one a killed run left. `--list --build` writes the binary it reports as
+  `maxon-test` in that directory, where it outlives the run.
 - A project target's build that states no output is written there, as `.maxon/<name>` for the project
   file `<name>.maxproj`, and the compiler creates the output directory if it is missing.
 

@@ -54,25 +54,50 @@ let streamTailBytes = 2000 as Count
 type HashPins
 	var seed as String
 	var tier as String
+	// tierNamed is whether MAXON_HASH_TIER or a program's assignment named the tier, which an interpreted run takes as it is
+	// named; the host's best, which the run takes otherwise, is a native program's alone (interpreted).
+	var tierNamed as bool
 
 	static function forRun() returns HashPins
 		var seed = try Process.environmentVariable(interp.hashSeedVariable) otherwise ""
 		if seed == "" then seed = Hex.encode(HashSeed.random().toBytes())
-		var tier = try Process.environmentVariable(interp.hashTierVariable) otherwise ""
-		if tier == "" then tier = hashTierAes if aesHardwareAvailable() else hashTierSoftware
-		return HashPins{seed: seed, tier: tier}
+		let named = try Process.environmentVariable(interp.hashTierVariable) otherwise ""
+		return HashPins.pinned(seed, namedTier: named, hostTier: hashTierAes if aesHardwareAvailable() else hashTierSoftware)
 	end 'forRun'
+
+	// pinned is the pins of seed and the tier named, or the host's best where none is.
+	static function pinned(seed String, namedTier String, hostTier String) returns HashPins
+		let tierNamed = namedTier != ""
+		return HashPins{seed: seed.clone(), tier: namedTier.clone() if tierNamed else hostTier.clone(), tierNamed: tierNamed}
+	end 'pinned'
 
 	// under is the pins of a program given the assignments (NAME=VALUE), which replace the run's.
 	function under(assignments StringArray) returns HashPins
-		var pinned = HashPins{seed: seed.clone(), tier: tier.clone()}
+		var pinned = self.clone()
 		for assignment in assignments 'assignments'
 			let named = assignedName(assignment)
 			if named == interp.hashSeedVariable then pinned.seed = assignedValue(assignment).clone()
-			if named == interp.hashTierVariable then pinned.tier = assignedValue(assignment).clone()
+			if named == interp.hashTierVariable 'tier'
+				pinned.tier = assignedValue(assignment).clone()
+				pinned.tierNamed = true
+			end 'tier'
 		end 'assignments'
 		return pinned
 	end 'under'
+
+	// interpreted is the pins that an interpreted program of the run runs under and its failure names: the interpreter's one
+	// tier is the software fold, so the tier is the named one, or software where the host's best stands in for none.
+	function interpreted() returns HashPins
+		var pinned = self.clone()
+		if not tierNamed then pinned.tier = hashTierSoftware
+		return pinned
+	end 'interpreted'
+
+	// forInterpreter is what the interpreter takes of the pins of an interpreted program (interpreted).
+	function forInterpreter() returns interp.HashPinning
+		let pinned = interpreted()
+		return interp.HashPinning.pinned(pinned.seed.clone(), tier: pinned.tier.clone())
+	end 'forInterpreter'
 
 	function reportLine() returns String
 		return "{interp.hashSeedVariable}={seed} {interp.hashTierVariable}={tier}"

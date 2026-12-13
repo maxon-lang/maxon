@@ -236,18 +236,21 @@ type TestResult
 	var runNanos as Count
 	var runs as Count
 	var interpretedNanos as Count
+	// interpreted is whether the failure is the interpreter's run's, which ran under the run's interpreted pins and is run
+	// again by `interp` (hashPinNote).
+	var interpreted as bool
 
 	// of is a result with nothing to say: one that passed, was left out or is run by hand.
 	static function of(outcome TestOutcome) returns TestResult
-		return TestResult{outcome: outcome, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0}
+		return TestResult{outcome: outcome, detail: "", runNanos: 0, runs: 0, interpretedNanos: 0, interpreted: false}
 	end 'of'
 
 	static function failed(consumes detail String) returns TestResult
-		return TestResult{outcome: TestOutcome.testFailed, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0}
+		return TestResult{outcome: TestOutcome.testFailed, detail: detail, runNanos: 0, runs: 0, interpretedNanos: 0, interpreted: false}
 	end 'failed'
 
 	static function unsupported(consumes reason String) returns TestResult
-		return TestResult{outcome: TestOutcome.testUnsupported, detail: reason, runNanos: 0, runs: 0, interpretedNanos: 0}
+		return TestResult{outcome: TestOutcome.testUnsupported, detail: reason, runNanos: 0, runs: 0, interpretedNanos: 0, interpreted: false}
 	end 'unsupported'
 end 'TestResult'
 
@@ -1282,9 +1285,9 @@ end 'workerCountText'
 
 // runInterpreted runs a program under the tracking interpreter, which must give what the program expects and break no rule of
 // the memory model. A program that schedules behaviours runs under several schedules, and each must give the same output.
-function runInterpreted(compiled CompiledProgram, expect Expectation) returns TestResult
+function runInterpreted(compiled CompiledProgram, expect Expectation, pins HashPins) returns TestResult
 	for schedule in 0 upto expect.schedules 'schedules'
-		let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, deadlineMs: testRunDeadlineMs, workingDirectory: inheritedDirectory, seed: interp.seedOf(schedule), wantFrees: expect.frees.count() > 0, races: true, stdin: expect.stdin, honoursHashEnvironment: true)
+		let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, deadlineMs: testRunDeadlineMs, workingDirectory: inheritedDirectory, seed: interp.seedOf(schedule), wantFrees: expect.frees.count() > 0, races: true, stdin: expect.stdin, hash: pins.forInterpreter())
 		var atSeed = ""
 		if out.behaviours > 0 then atSeed = " under the schedule of seed {schedule}"
 		let code = interp.exitStatus(out.exitCode)
@@ -1317,8 +1320,8 @@ end 'runInterpreted'
 // rules of the memory model are the corpus's to hold the programs to, which the spec tests, written for maxon, are not. A run
 // that outlasts the run deadline (testRunDeadlineMs, of the clock on the wall, as the executable's is) or the step limit fails
 // as timed out: the test is too slow for the interpreter, and its row of skips.tsv says `native`.
-function interpretedViolations(compiled CompiledProgram, directory String) returns TestResult
-	let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, deadlineMs: testRunDeadlineMs, workingDirectory: directory, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", honoursHashEnvironment: true)
+function interpretedViolations(compiled CompiledProgram, directory String, pins HashPins) returns TestResult
+	let out = interp.run(compiled.p, modules: compiled.generated.modules, entry: compiled.generated.entry, stepLimit: interp.defaultStepLimit, deadlineMs: testRunDeadlineMs, workingDirectory: directory, seed: interp.seedOf(0), wantFrees: false, races: true, stdin: "", hash: pins.forInterpreter())
 	if out.uncheckedAccess 'wrong'
 		return TestResult.failed("the interpreter found an access left unchecked whose check fails:\n{out.violations.joined(separator: newlineText)}")
 	end 'wrong'

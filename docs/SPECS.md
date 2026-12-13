@@ -520,8 +520,9 @@ whose ancestors in between all ended before the check ran, escapes it.
 
 ### The hash seed and tier
 
-Every program a run starts is handed the run's drawn `MAXON_HASH_SEED` and its `MAXON_HASH_TIER`, and the
-report of a case that fails after its program has run ends with the pair the program ran under (a compile failure has
+Every program a run starts is handed the run's drawn `MAXON_HASH_SEED` and its `MAXON_HASH_TIER`, and so is the
+interpreter's run of it under `--interpret`, with the tier `software`, the interpreter's one tier, unless the run or the case
+names one. The report of a case that fails after its program has run ends with the pair the program ran under (a compile failure has
 run nothing and names none; [`maxon spec-test`](CLI_REFERENCE.md#commands)). The report of a wrong exit code, a crash or a timeout shows the end of each
 stream, its last 20 lines and at most 2000 bytes, never its head. A case whose output follows a hash, such as a map's
 iteration order, differs from run to run; a case whose subject is one seed or one tier pins it with

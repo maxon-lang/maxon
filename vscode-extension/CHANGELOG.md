@@ -16,6 +16,9 @@ Versions are `YEAR.MONTH.PATCH`, the month a release shipped, and are independen
 
 ### Changed
 
+- Two Test Explorer runs of one root run at once: each `maxon test` stages and builds in a directory of its own.
+  Two debug sessions of one root still take turns, since both build its one reported test binary.
+
 - Debugging now runs through `maxon dap` (started from the session's compiler, `maxon/compiler`, with
   **Debug Test** delegating test launch and verdict to `maxon dap`'s `test` target and `maxonTestVerdict`
   event, and `stopTimeoutSeconds` bounded at 0.001–3600 s). Debugging runs on x64 Windows only until #408;

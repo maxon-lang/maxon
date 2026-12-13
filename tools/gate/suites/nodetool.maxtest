@@ -1,0 +1,67 @@
+let toolStep = "node tool"
+
+let toolPackage = "node_modules/tool"
+
+let otherPlatformPackage = "node_modules/@tool/other-platform"
+
+function lockText(version String) returns String
+	return "\{\"packages\": \{\"\": \{\"name\": \"t\"\}, \"{toolPackage}\": \{\"version\": \"{version}\"\}, \"{otherPlatformPackage}\": \{\"version\": \"1.0.0\", \"optional\": true\}\}\}"
+end 'lockText'
+
+function installedText(version String) returns String
+	return "\{\"packages\": \{\"{toolPackage}\": \{\"version\": \"{version}\"\}\}\}"
+end 'installedText'
+
+// staged is a scratch directory whose lock file locks the tool at 1.0.0, and whose node_modules/ holds the installed version, or
+// nothing when it is "".
+function staged(installed String) returns String
+	let directory = try sys.scratchDirectory("nodetool-") otherwise panic("no scratch directory")
+	try sys.writeText(FilePath.joinedSpelling(directory, name: lockFile), text: lockText("1.0.0")) otherwise panic("no lock file")
+	if installed == "" then return directory
+	let modules = FilePath.joinedSpelling(directory, name: nodeModulesDirectory)
+	try sys.makeDirectories(modules) otherwise panic("no modules directory")
+	try sys.writeText(FilePath.joinedSpelling(modules, name: installedLockFile), text: installedText(installed)) otherwise panic("no installed lock file")
+	return directory
+end 'staged'
+
+function nodeToolFailure(installed String, node String) returns String
+	let directory = staged(installed)
+	try checkNodeTool(toolStep, directory: directory, node: node, args: ["tool.js"], progress: Option.none, advice: "") otherwise (error) 'failed'
+		sys.removeTree(directory)
+		return error.text()
+	end 'failed'
+	sys.removeTree(directory)
+	return ""
+end 'nodeToolFailure'
+
+test 'a node tool step fails without the installed modules'
+	let failure = nodeToolFailure("", node: nodeProgram)
+	if not failure.startsWith("{toolStep}: ") or not failure.contains(installedLockFile) or not failure.contains("`{installCommand}`") then panic("the failure says {failure}")
+end 'a node tool step fails without the installed modules'
+
+// An install of an older lock is what node_modules/ holds after a pull that moved a dependency, until npm ci runs again.
+test 'a node tool step fails on modules installed from another lock'
+	let failure = nodeToolFailure("0.9.0", node: nodeProgram)
+	if not failure.contains("{toolPackage} 0.9.0") or not failure.contains("locks 1.0.0") or not failure.contains("`{installCommand}`") then panic("the failure says {failure}")
+end 'a node tool step fails on modules installed from another lock'
+
+test 'a node tool step fails without node'
+	let missing = "no-such-node-for-a-node-tool"
+	let failure = nodeToolFailure("1.0.0", node: missing)
+	if not failure.contains("{missing} did not start") or not failure.contains("install Node.js") then panic("the failure says {failure}")
+end 'a node tool step fails without node'
+
+test 'the site pages and extension types steps name themselves when their modules are not installed'
+	let directory = staged("")
+	var site = ""
+	try checkSitePages(directory, node: nodeProgram) otherwise (error) 'site'
+		site = error.text()
+	end 'site'
+	var types = ""
+	try checkExtensionTypes(directory, node: nodeProgram) otherwise (error) 'types'
+		types = error.text()
+	end 'types'
+	sys.removeTree(directory)
+	if not site.startsWith("{sitePagesStep}: ") then panic("the site pages failure says {site}")
+	if not types.startsWith("{extensionTypesStep}: ") then panic("the extension types failure says {types}")
+end 'the site pages and extension types steps name themselves when their modules are not installed'

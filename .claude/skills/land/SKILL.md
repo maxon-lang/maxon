@@ -222,7 +222,12 @@ editor's documents and find positions in their text, which a refactor that every
 tools, the agent instructions, the releases and the error codes; `docs/`,
 `website/`, `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv` or `RELEASE_NOTES.md` adds `site pages` (`node
 scripts/sync-docs.mjs --check` in `website/`: regenerate with `node website/scripts/sync-docs.mjs` and commit the pages; it needs
-`node` on `PATH` and `npm ci` run in `website/`); a changed `docs/*.md` adds `samples`, of the changed documents alone.
+`node` on `PATH` and `npm ci` run in `website/`); `vscode-extension/` adds `extension types` (`node node_modules/typescript/bin/tsc
+--noEmit` in `vscode-extension/`, what `npx tsc --noEmit` and its `npm run check-types` run: it fails on any type error of the extension's
+TypeScript, its tests' included, and needs `node` on `PATH` and `npm ci` run in `vscode-extension/`); a changed `docs/*.md` adds
+`samples`, of the changed documents alone. A step that needs `node` fails, naming what is missing and the command that installs it, on
+a host without it: it never passes there; and it fails, naming the package and `npm ci`, when its directory's `node_modules/` holds
+another version of a package than `package-lock.json` locks (an install from before a pull that moved a dependency).
 
 **Left to CI**, named in one line: `selftest` for a change outside `maxon-bin/`, the corpus but the tier of a changed unit, both spec steps (the whole run under the interpreter, and `specs unshared`), the behaviours, `benchmarks compile`, the debug
 info outside its own files, `check maxon-bin`, `check runtime`, `check stdlib`, `stdlib's tests` and `server tests` for a change outside those paths, the converter, the fuzz, bench and nightly

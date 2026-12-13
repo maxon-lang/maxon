@@ -249,8 +249,8 @@ end 'violationText'
 
 // run is runChecked's outcome, which an oracle of backpressure or the race oracle (races) that failed makes an internal error: a fault of the model or
 // of the design, which the seed reproduces.
-export function run(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, deadlineMs Count, workingDirectory String, seed ir.Word, wantFrees bool, races bool, stdin String, honoursHashEnvironment bool) returns Outcome
-	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, deadlineMs: deadlineMs, workingDirectory: workingDirectory, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, honoursHashEnvironment: honoursHashEnvironment)
+export function run(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, deadlineMs Count, workingDirectory String, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
+	let out = runChecked(p, modules: modules, entry: entry, stepLimit: stepLimit, deadlineMs: deadlineMs, workingDirectory: workingDirectory, seed: seed, wantFrees: wantFrees, races: races, stdin: stdin, hash: hash)
 	if out.oracleFailures.count() > 0 'failed'
 		var input = ""
 		if stdin != "" then input = " with the standard input {Strconv.quote(stdin)}"
@@ -265,19 +265,17 @@ end 'run'
 // interleaved with the others where the seed says. The program ends when main has returned, with main's exit code, unless a
 // trap or a violation ends it sooner; what main started and left to run is then a violation (liveAtMainEnd). The program's standard input is stdin, which then ends. races
 // runs the race oracle, which costs a run that forks about a tenth of its time, so only the test lanes and fuzz ask for it.
-// honoursHashEnvironment has the run read MAXON_HASH_SEED and MAXON_HASH_TIER, as a program built with --hash-env does.
-function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, deadlineMs Count, workingDirectory String, seed ir.Word, wantFrees bool, races bool, stdin String, honoursHashEnvironment bool) returns Outcome
+// hash is where its hash comes from: drawn, or pinned as a program built with --hash-env is by MAXON_HASH_SEED and MAXON_HASH_TIER.
+function runChecked(p ast.Project, modules backend.FunctionLists, entry ast.FuncID, stepLimit Count, deadlineMs Count, workingDirectory String, seed ir.Word, wantFrees bool, races bool, stdin String, hash HashPinning) returns Outcome
 	var prog = Program.new()
 	var paths = CountLists.create(0)
 	prepareProgram(prog, paths: paths, p: p, modules: modules, entry: entry)
 	var vm = Vm.new(prog, limit: stepLimit, deadlineMs: deadlineMs, workingDirectory: workingDirectory, seed: seed, stdin: stdin.toByteArray())
 	vm.race.enabled = races
-	vm.hash.honoursEnvironment = honoursHashEnvironment
-	// A run that honours the hash environment makes the hash state before main where the program hashes at all, as a
+	vm.hash.pinning = hash.clone()
+	// A pinned run makes the hash state before main where the program hashes at all, as a
 	// compiled one does (rt.hashAtStart), so that a bad value ends it before main runs.
-	if honoursHashEnvironment and programHashes(vm.prog, paths: paths, modules: modules) 'hashAtStart'
-		try makeHash(vm) otherwise ignore
-	end 'hashAtStart'
+	if hash.honoured() and programHashes(vm.prog, paths: paths, modules: modules) then try makeHash(vm) otherwise ignore
 	var job = Interp.new(vm)
 	if job.m.vm.fatal == fatalNone then runScheduler(job, p: p, modules: modules, paths: paths)
 	var out = Outcome.new()
