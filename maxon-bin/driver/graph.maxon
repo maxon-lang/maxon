@@ -472,8 +472,9 @@ type Run
 	// generates is whether the check ended as a task with no failure before it, which it does when every module's verify ran
 	// clean and the goal goes on.
 	var generates as bool
-	// timings holds the time of each stage and module when --timings asks for it.
+	// timings holds the time of each stage and module when --timings asks for it, and timed their report once the stages ended.
 	var timings as Timings
+	var timed as TimingReports
 	// made are the modules' units of a compile whose goal is the units, which programs are then linked with.
 	var made as backend.UnitList
 	// scheduled is whether the executable the link made runs the scheduler (backend.LinkFacts).
@@ -490,7 +491,7 @@ type Run
 	static function make(consumes compile Compile) returns Run
 		let plan = check.EntryPlan.none(compile.makesProgram)
 		let graph = TaskGraph.new(compile.compiled)
-		return Run{compile: compile, graph: graph, work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), made: backend.UnitList.create(0), scheduled: false, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0)}
+		return Run{compile: compile, graph: graph, work: Array.create(0), homesOut: false, outcomes: Array.create(0), started: Outcome.none(), states: TaskStates.create(0), errors: ErrorLists.create(0), earlierErrors: 0, entryPlan: plan, checksStarted: false, checked: check.Checked.none(), generates: false, timings: Timings.off(), timed: TimingReports.create(0), made: backend.UnitList.create(0), scheduled: false, irText: "", reported: KnownProducts.create(0), effects: opt.ModuleEffectsList.create(0)}
 	end 'make'
 
 	// mispredicted is whether a module of the run took a summary that its lower then did not make (mispredicted), so that the
@@ -606,7 +607,7 @@ end 'startGraph'
 // runStages compiles the modules of p that compiled holds, from the stage from (parse, or resolve for modules
 // parsed already) as far as goal, one task after another (execute). memory holds the files that parse reads from memory
 // rather than disk. The errors are those of the earliest phase that has any, which the error list also holds when it is
-// not empty at the start.
+// not empty at the start. The run's timings are reported in its caller's time (printTimings), as run.timed.
 function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles, compiled ast.CompiledSet, goal Goal, makesProgram bool, output String, options Options, ready frozen with Ready, mutates errs diag.ErrorList) returns Run
 	var run = Run.make(compileOf(p, from: from, compiled: compiled, goal: goal, makesProgram: makesProgram, output: output, options: options, recheck: Option.none))
 	takeHomes(run, p: p)
@@ -616,7 +617,7 @@ function runStages(mutates p ast.Project, from Stage, memory project.SourceFiles
 	startGraph(run.graph, c: run.compile, from: from)
 	execute(run, p: p, memory: memory, ready: ready, errs: errs)
 	putHomes(run, p: p)
-	if run.timings.enabled then reportTimings(run.timings, p: p, goal: goal, compiled: compiled)
+	if run.timings.enabled then run.timed.push(timingReportOf(exchange(run.timings, value: Timings.off()), p: p, goal: goal, compiled: compiled))
 	keepEarliestErrors(run.graph, states: run.states, errors: run.errors, earlier: run.earlierErrors, options: options, judges: judgesDiscards(run.compile.goal, options: run.compile.options), errs: errs)
 	endUnchecked(run, p: p)
 	endCheck(run)
@@ -651,10 +652,23 @@ function putHomes(mutates run Run, mutates p ast.Project)
 	run.homesOut = false
 end 'putHomes'
 
-// reportTimings prints the compile's timings on standard error.
-function reportTimings(timings Timings, p ast.Project, goal Goal, compiled ast.CompiledSet)
-	printError(timings.report("compile timings, goal {goal}", names: timingNames(p), compiled: compiled, heap: HeapUse.now()))
-end 'reportTimings'
+// timingReportOf is the report of a compile's timings, whose stages have ended.
+function timingReportOf(consumes timings Timings, p ast.Project, goal Goal, compiled ast.CompiledSet) returns TimingReport
+	let heap = HeapUse.now()
+	return TimingReport.make(timings, title: "compile timings, goal {goal}", names: timingNames(p), compiled: compiled.clone(), heap: heap)
+end 'timingReportOf'
+
+// printTimings prints, on standard error, the reports of the compiles whose units a compile links with (earlier), then the
+// compile's own. It runs once the compile's report has read its heap figure: the earlier compiles' reports are made into text
+// only here, so that the program's heap line does not count their text (TimingReport).
+function printTimings(earlier TimingReports, own TimingReports)
+	for report in earlier 'earlier'
+		printError(report.text())
+	end 'earlier'
+	for report in own 'own'
+		printError(report.text())
+	end 'own'
+end 'printTimings'
 
 // chargeTask adds what a task of stage of module took (timing) to timings.
 function chargeTask(mutates timings Timings, stage Stage, module Count, timing TaskTiming)
@@ -801,7 +815,9 @@ function linkTask(mutates run Run, mutates p ast.Project, known Known, ready fro
 		run.made = units
 		return
 	end 'units'
-	run.scheduled = linkUnits(run.compile, p: p, units: units, ready: ready.units, known: known).scheduled
+	var linked = linkUnits(run.compile, p: p, units: units, ready: ready.units, known: known)
+	run.scheduled = linked.scheduled
+	run.timings.addLink(linked)
 end 'linkTask'
 
 // endCheck takes in, in module order, what each compiled module's check made, which the generate stage reads; a kept

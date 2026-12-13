@@ -83,7 +83,43 @@ union BuildStep
 	refused(errs diag.ErrorList)
 	untested
 	prepared(compile PreparedCompile)
+
+	// prepares is whether the step prepared a compile, which prints the runtime's timings with its own.
+	function prepares() returns bool
+		return match self 'step'
+			held gives false
+			untested gives false
+			refused(_) gives false
+			prepared(_) gives true
+		end 'step'
+	end 'prepares'
 end 'BuildStep'
+
+// programStep is BuildWork.prepare's step after the runtime, whose code is ready: discovery, the files of tests of a compile of
+// tests, and the compile, prepared.
+function programStep(consumes p ast.Project, path String, output String, mutates options Options, consumes walk project.Walk, consumes traced Trace, consumes ready frozen with Ready, consumes errs diag.ErrorList) returns BuildStep
+	var program = p
+	var found = walk
+	var trace = traced
+	var errors = errs
+	if errors.count() > 0 then return BuildStep.refused(errors)
+	let first = program.moduleCount()
+	var memory as project.SourceFiles
+	match consumes discoverChecked(program, rootPath: path, files: project.SourceFiles.disk(), options: options, walk: found, errs: errors) 'found'
+		some(files) then memory = files
+		none then return BuildStep.refused(errors)
+	end 'found'
+	readBefore(options.buildRecord, listings: found.view.used.recordedListings(), runtime: ready.reads)
+	if options.runsTests 'tests'
+		let added = project.addTestFiles(program, first: first, under: options.testsUnder, files: memory, includesManual: options.includesManual or options.compilesTestsOnly, errs: errors)
+		if errors.count() > 0 then return BuildStep.refused(errors)
+		if added == 0 then return BuildStep.untested
+	end 'tests'
+	trace.prepare()
+	let compiled = ast.CompiledSet.from(first, count: program.moduleCount())
+	let makesProgram = output != ""
+	return BuildStep.prepared(prepareCompile(program, memory: memory, compiled: compiled, goal: goalOf(output, options: options), makesProgram: makesProgram, output: output, options: options, ready: ready, errs: errors, trace: trace, recheck: Option.none))
+end 'programStep'
 
 // untestedBuild is how a compile of tests ends that found no file of tests under where options say.
 function untestedBuild(options Options) returns PathBuild
@@ -112,22 +148,9 @@ service BuildWork
 		var p = projectFor(cached)
 		var walk = discoveryWalk(cached.buildRecord)
 		let ready = runtimeFor(p, path: path, output: output, options: cached, walk: walk, errs: errs)
-		if errs.count() > 0 then return BuildStep.refused(errs)
-		let first = p.moduleCount()
-		var memory as project.SourceFiles
-		match consumes discoverChecked(p, rootPath: path, files: project.SourceFiles.disk(), options: cached, walk: walk, errs: errs) 'found'
-			some(found) then memory = found
-			none then return BuildStep.refused(errs)
-		end 'found'
-		readBefore(cached.buildRecord, listings: walk.view.used.recordedListings(), runtime: ready.reads)
-		if cached.runsTests 'tests'
-			let added = project.addTestFiles(p, first: first, under: cached.testsUnder, files: memory, includesManual: cached.includesManual or cached.compilesTestsOnly, errs: errs)
-			if errs.count() > 0 then return BuildStep.refused(errs)
-			if added == 0 then return BuildStep.untested
-		end 'tests'
-		traced.prepare()
-		let compiled = ast.CompiledSet.from(first, count: p.moduleCount())
-		return BuildStep.prepared(prepareCompile(p, memory: memory, compiled: compiled, goal: goalOf(output, options: cached), makesProgram: makesProgram, output: output, options: cached, ready: ready, errs: errs, trace: traced, recheck: Option.none))
+		let step = programStep(p, path: path, output: output, options: cached, walk: walk, traced: traced, ready: share(ready), errs: errs)
+		if not step.prepares() then printTimings(ready.timed, own: TimingReports.create(0))
+		return step
 	end 'prepare'
 
 	// generateIr is, where the gate of hold does not hold the generate of path, the IR of the program text as
@@ -207,13 +230,16 @@ function compileProject(path String, output String, options Options, mutates err
 	var p = projectFor(options)
 	var walk = project.Walk.new()
 	let ready = runtimeFor(p, path: path, output: output, options: options, walk: walk, errs: errs)
-	if errs.count() > 0 then return
-	let first = p.moduleCount()
-	let testsRoot = testsRootOf(path, decided: options.testsRoot, walk: walk)
-	match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
-		some(memory) then _ = compileDiscovered(p, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
-		none then return
-	end 'found'
+	if errs.count() == 0 'program'
+		let first = p.moduleCount()
+		let testsRoot = testsRootOf(path, decided: options.testsRoot, walk: walk)
+		match consumes project.discoverProjectInto(p, rootPath: path, testsRoot: testsRoot, files: project.SourceFiles.disk(), walk: walk, errs: errs) 'found'
+			some(memory) then _ = compileDiscovered(p, memory: memory, first: first, ready: ready, output: output, options: options, errs: errs)
+			none then printTimings(ready.timed, own: TimingReports.create(0))
+		end 'found'
+	end 'program' else 'refused'
+		printTimings(ready.timed, own: TimingReports.create(0))
+	end 'refused'
 end 'compileProject'
 
 // runtimeFor puts the runtime in p and gives its code, checked and compiled, for a compile of the project at path that makes an
@@ -237,9 +263,11 @@ type Ready
 	// reads are the runtime's files that its compile, or the digest of its source that found its code in the build cache, read,
 	// which a build's record holds (BuildPlan).
 	var reads as SourceReads
+	// timed is the report of the runtime's compile's timings, which the program's compile prints before its own (printTimings).
+	var timed as TimingReports
 
 	static function make(consumes units frozen with backend.UnitList, consumes reported KnownProducts) returns Ready
-		return Ready{units: units, reported: reported, effects: freeze(opt.SettledEffects.none()), reads: SourceReads.create(0)}
+		return Ready{units: units, reported: reported, effects: freeze(opt.SettledEffects.none()), reads: SourceReads.create(0), timed: TimingReports.create(0)}
 	end 'make'
 
 	// linking is what a compile that reports none of the earlier compiles' functions links with.
@@ -250,13 +278,18 @@ type Ready
 	// judgedBy is linking, for a compile whose lint judges its program by the settled effect summaries of the modules the units
 	// were made of.
 	static function judgedBy(consumes units frozen with backend.UnitList, consumes effects frozen with opt.SettledEffects) returns frozen with Ready
-		return freeze(Ready{units: units, reported: KnownProducts.create(0), effects: effects, reads: SourceReads.create(0)})
+		return freeze(Ready{units: units, reported: KnownProducts.create(0), effects: effects, reads: SourceReads.create(0), timed: TimingReports.create(0)})
 	end 'judgedBy'
 
 	// none is what a compile that links with nothing made before is given.
 	static function none() returns frozen with Ready
 		return Ready.linking(noReadyUnits())
 	end 'none'
+
+	// printed is this, for a compile after the one that printed timed.
+	function printed() returns frozen with Ready
+		return freeze(Ready{units: share(units), reported: reported.clone(), effects: share(effects), reads: reads.clone(), timed: TimingReports.create(0)})
+	end 'printed'
 end 'Ready'
 
 // noReadyUnits are the units of a compile that links with nothing made before.
@@ -315,24 +348,26 @@ type SharedRuntime
 	static function prepare(options Options, staging ast.StringList, mutates errs diag.ErrorList) returns SharedRuntime
 		var p = projectFor(options)
 		var walk = project.Walk.new()
-		let prepared = prepareRuntime(p, options: options, walk: walk, errs: errs)
+		var prepared = prepareRuntime(p, options: options, walk: walk, errs: errs)
 		let ready = share(prepared.units)
+		var timed = exchange(prepared.timed, value: TimingReports.create(0))
 		ast.dropBody(p, module: runtimeModule)
 		var library = LibraryBuild.none(options.home)
 		var staged = LibraryBuilds.create(0)
 		if options.sharesLibrary and errs.count() == 0 'shares'
-			match consumes LibraryBuild.prepare(p, runtimeReady: ready, module: "", options: options) 'library'
+			match consumes LibraryBuild.prepare(p, runtimeReady: ready, module: "", options: options, timed: timed) 'library'
 				some(built) then library = built
 				none then break
 			end 'library'
 			for module in staging 'staging'
 				if not library.compiled or module == "" or holdsBuildOf(staged, module: module) or not holdsStagedTests(library.p, module: module) then continue 'staging'
-				match consumes LibraryBuild.prepare(p, runtimeReady: ready, module: module, options: options) 'build'
+				match consumes LibraryBuild.prepare(p, runtimeReady: ready, module: module, options: options, timed: timed) 'build'
 					some(built) then staged.push(built)
 					none then break
 				end 'build'
 			end 'staging'
 		end 'shares'
+		printTimings(timed, own: TimingReports.create(0))
 		let shares = library.compiled
 		return SharedRuntime{p: freeze(p), ready: ready, cacheDir: options.cacheDir.clone(), compiler: options.compiler.clone(), library: library, staged: staged, sharesLibrary: shares, keepsLibraryFunctions: shares and options.keepsLowered, verifiesIr: options.verifyIr, scratches: options.scratches.clone()}
 	end 'prepare'
@@ -435,7 +470,8 @@ type LibraryBuild
 	// prepare is the library compiled on the project of the runtime alone, runtime, whose code is runtimeReady, with the files of
 	// tests of module where it is not "", or none where it was not found or does not compile. A library that does not compile is no
 	// error of this: the programs that name its broken module meet the error in their own compile, as they would without it.
-	static function prepare(runtime ast.Project, runtimeReady frozen with backend.UnitList, module String, options Options) returns Option with LibraryBuild
+	// Its timings are added to timed.
+	static function prepare(runtime ast.Project, runtimeReady frozen with backend.UnitList, module String, options Options, mutates timed TimingReports) returns Option with LibraryBuild
 		let dir = match consumes runtime.home.library.clone() 'found'
 			some(found) gives found
 			none gives ""
@@ -451,6 +487,7 @@ type LibraryBuild
 		end 'discovered'
 		_ = project.addStagedTestFiles(p, module: module, files: memory, walk: walk, errs: errs)
 		var run = runStages(p, from: Stage.parse, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: Goal.units, makesProgram: false, output: "", options: libraryOptionsOf(options), ready: Ready.linking(share(runtimeReady)), errs: errs)
+		timed.append(exchange(run.timed, value: TimingReports.create(0)))
 		if errs.count() > 0 then return Option.none
 		var functions = backend.FunctionLists.create(0)
 		if options.keepsLowered then functions = run.generated().modules.clone()
@@ -705,6 +742,7 @@ function runtimeUnits(mutates p ast.Project, first Count, options Options, mutat
 	var run = runStages(p, from: Stage.parse, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: Goal.units, makesProgram: false, output: "", options: runtimeOptionsOf(options), ready: Ready.none(), errs: errs)
 	if errs.count() > 0 then ast.locateAllErrors(p, errs: errs)
 	var ready = Ready.make(freeze(exchange(run.made, value: backend.UnitList.create(0))), reported: exchange(run.reported, value: KnownProducts.create(0)))
+	ready.timed = exchange(run.timed, value: TimingReports.create(0))
 	for work in run.work 'modules'
 		ready.reads.append(work.digests.files.clone())
 	end 'modules'
@@ -756,6 +794,7 @@ function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFil
 	var earlier = diag.ErrorList.create(0)
 	if redoes then earlier = errs.clone()
 	var run = runStages(p, from: from, memory: memory, compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: goalOf(output, options: options), makesProgram: output != "", output: output, options: options, ready: ready, errs: errs)
+	printTimings(ready.timed, own: run.timed)
 	var again = Option.none as Option with Options
 	if redoes and run.mispredicted() 'redo'
 		var redone = options.clone()
@@ -773,7 +812,7 @@ function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFil
 	end 'retry'
 	if again.isSome() 'again'
 		p = exchange(pristine, value: ast.Project.new("", home: ast.Home.none()))
-		return compileFrom(p, from: from, memory: memory, first: first, ready: ready, output: output, options: again.unwrap(), errs: errs)
+		return compileFrom(p, from: from, memory: memory, first: first, ready: ready.printed(), output: output, options: again.unwrap(), errs: errs)
 	end 'again'
 	let generated = run.generated()
 	if errs.count() > 0 then hiddenInLibrary(p, errs: errs)

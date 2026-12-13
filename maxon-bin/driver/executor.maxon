@@ -357,8 +357,16 @@ service ProjectStation
 	function linkOrDrop(mutates self, c Compile, known Known)
 		let made = exchange(units, value: backend.UnitList.create(0))
 		if c.goal == Goal.units then return
-		_ = linkUnits(c, p: p, units: made, ready: ready.units, known: known)
+		var linked = linkUnits(c, p: p, units: made, ready: ready.units, known: known)
+		timings.addLink(linked)
 	end 'linkOrDrop'
+
+	// endTimings prints the timings of the runtime's compile (Ready.timed) and, where shown, of this one, at each end of the compile.
+	function endTimings(mutates self, ctx frozen with Context, shown bool)
+		var own = TimingReports.create(0)
+		if shown and timings.enabled then own.push(timingReportOf(exchange(timings, value: Timings.off()), p: p, goal: ctx.compile.goal, compiled: ctx.compile.compiled))
+		printTimings(ready.timed, own: own)
+	end 'endTimings'
 
 	// finishCompile ends the compile in its last task, a task of the project, before which every task reported: it keeps the
 	// errors of the earliest phase that has any, in task order, places them, settles them (PathBuild.settled) and answers the
@@ -373,10 +381,12 @@ service ProjectStation
 		end 'reported'
 		// A stopped compile skipped tasks that a whole one runs: nothing after this may read what it found.
 		if stopped 'stopped'
+			endTimings(ctx, shown: false)
 			answer(ctx, given: CompileEnd.stopped())
 			return
 		end 'stopped'
 		if mispredicted(known) 'again'
+			endTimings(ctx, shown: false)
 			answer(ctx, given: CompileEnd.redo())
 			return
 		end 'again'
@@ -391,6 +401,7 @@ service ProjectStation
 		if ctx.compile.options.reachesAlso.isEmpty() and ctx.compile.begun == 0 and earlier == 0 'retry'
 			let reaches = hiddenModules(p, errs: errs, found: errors)
 			if not reaches.isEmpty() 'again'
+				endTimings(ctx, shown: false)
 				answer(ctx, given: CompileEnd.retry(reaches))
 				return
 			end 'again'
@@ -398,7 +409,7 @@ service ProjectStation
 		var kept = KeptChecks.none()
 		if ctx.compile.recheck.isSome() then kept = KeptChecks.of(ctx.graph, states: states, errors: errors, modules: p.moduleCount(), orderParts: exchange(orderParts, value: OrderParts.create(0)), effects: everyModuleEffects(ctx.compile, known: known), references: everyModuleReferences(ctx.compile, known: known))
 		keepEarliestErrors(ctx.graph, states: states, errors: errors, earlier: earlier, options: ctx.compile.options, judges: judgesDiscards(ctx.compile.goal, options: ctx.compile.options), errs: errs)
-		if timings.enabled then reportTimings(timings, p: p, goal: ctx.compile.goal, compiled: ctx.compile.compiled)
+		endTimings(ctx, shown: true)
 		if trace.enabled() then trace.write(timingNames(p), graph: ctx.graph)
 		if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
 		ast.locateAllErrors(p, errs: errs)

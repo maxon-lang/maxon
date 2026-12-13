@@ -64,9 +64,11 @@ export type Timings
 	export var modulesLowered as Count
 	// ranges is the time of the verify stage that the range analysis took, which the stage's own time holds.
 	export var ranges as table.PhaseClock
+	// copies are the instance copies that the program's link dropped, which the report's first line gives.
+	var copies as backend.InstanceCopies
 
 	export static function off() returns Timings
-		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0}
+		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, copies: backend.InstanceCopies.make(false)}
 	end 'off'
 
 	// start is a table for the stages named, in order, and for modules modules.
@@ -79,7 +81,7 @@ export type Timings
 		for _ in 0 upto modules 'modules'
 			moduleNanos.push(0)
 		end 'modules'
-		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0}
+		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, copies: backend.InstanceCopies.make(false)}
 	end 'start'
 
 	// addProject charges a task of a stage of the project as a whole.
@@ -106,6 +108,11 @@ export type Timings
 		if lowersModule then modulesLowered = try modulesLowered + 1 otherwise panic("driver: more modules lowered than memory")
 	end 'addTask'
 
+	// addLink takes what the program's link found of the instance copies it dropped.
+	function addLink(mutates self, mutates linked backend.LinkFacts)
+		copies = exchange(linked.copies, value: backend.InstanceCopies.make(false))
+	end 'addLink'
+
 	// total is the time of every task.
 	export function total() returns Count
 		var sum = 0 as Count
@@ -119,7 +126,7 @@ export type Timings
 	// names holds by module.
 	export function report(title String, names TimingNames, compiled ast.CompiledSet, heap HeapUse) returns String
 		let whole = total()
-		var text = "{title}: total {millisText(whole)} ms\n"
+		var text = "{copies.report()}{title}: total {millisText(whole)} ms\n"
 		text = "{text}{row("stage", time: "ms", share: "%")}{rule()}"
 		for i in 0 upto stageNanos.count() 'stages'
 			text = "{text}{row(try stageNames.get(i) otherwise panic("stageNames: index out of range"), time: millisText(stageNanos.get(i)), share: shareText(stageNanos.get(i), whole: whole))}"
@@ -153,6 +160,27 @@ export type Timings
 		return text
 	end 'report'
 end 'Timings'
+
+// TimingReport is a compile's timings with what the process had allocated when its stages ended (heap), which is read before the
+// text of any report is made: that text's length depends on the measured times, and a heap line that counted it would not be a
+// function of the program.
+type TimingReport
+	var timings as Timings
+	var title as String
+	var names as TimingNames
+	var compiled as ast.CompiledSet
+	var heap as HeapUse
+
+	static function make(consumes timings Timings, consumes title String, consumes names TimingNames, consumes compiled ast.CompiledSet, consumes heap HeapUse) returns TimingReport
+		return TimingReport{timings: timings, title: title, names: names, compiled: compiled, heap: heap}
+	end 'make'
+
+	function text() returns String
+		return timings.report(title, names: names, compiled: compiled, heap: heap)
+	end 'text'
+end 'TimingReport'
+
+typealias TimingReports = Array with TimingReport
 
 // phasesReport is the table of the phases of a stage, which names names by place, by their share of it, or nothing for a
 // compile that ran none.
