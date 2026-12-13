@@ -1,0 +1,73 @@
+// P-256 with one key: the ECDH shared secret with one peer's public key, signatures of a message whose first byte changes
+// each time (ECDSA, RFC 6979, SHA-256), then the verification of the last one, as many times, against the key's public
+// point. The checksum is the count that verify and the sum of the first byte of each shared secret.
+
+let count = 1000 as Count
+
+let privateKeyBytes = 32 as Count
+
+let messageBytes = 64 as Count
+
+let keyFill = 7 as Byte
+
+let peerFill = 9 as Byte
+
+let messageFill = 3 as Byte
+
+let byteValues = 256 as Count
+
+function filled(length Count, value Byte) returns ByteArray
+	var bytes = ByteArray.create(0)
+	for _ in 0 upto length 'fill'
+		bytes.push(value)
+	end 'fill'
+	return bytes
+end 'filled'
+
+// lap prints the time of the phase that began at since, which tools/bench.ps1 and tools/benchrun/ read from the line, and gives the
+// time the next one begins.
+function lap(phase String, since InstantNanos) returns InstantNanos
+	let now = Clock.nowNanos()
+	let elapsed = try (now - since) otherwise panic("the clock went backwards")
+	print("{phase} ns {elapsed}\n")
+	return now
+end 'lap'
+
+function work() returns ExitCode
+	var started = Clock.nowNanos()
+	let key = filled(privateKeyBytes, value: keyFill)
+	let peer = try EcdhP256.publicKey(filled(privateKeyBytes, value: peerFill)) otherwise panic("the peer key was refused")
+	let publicKey = try EcdhP256.publicKey(key) otherwise panic("the key was refused")
+	var sum = 0 as Count
+	for _ in 0 upto count 'ecdh'
+		let shared = try EcdhP256.sharedSecret(key, peerPublicKey: peer) otherwise panic("the peer was refused")
+		sum = try sum + (try shared.get(0) otherwise panic("an empty secret")) as Count otherwise panic("sum overflowed")
+	end 'ecdh'
+	started = lap("ecdh", since: started)
+	var message = filled(messageBytes, value: messageFill)
+	var signature = ByteArray.create(0)
+	for i in 0 upto count 'sign'
+		try message.set(0, value: (i mod byteValues) as Byte) otherwise panic("an empty message")
+		signature = try EcdsaP256.sign(key, message: message) otherwise panic("the key was refused")
+	end 'sign'
+	started = lap("sign", since: started)
+	var verified = 0 as Count
+	for _ in 0 upto count 'verify'
+		let good = try Ecdsa.verify(EcdsaCurve.p256, publicKey: publicKey, message: message, signature: signature) otherwise false
+		if good then verified = try verified + 1 otherwise panic("verified overflowed")
+	end 'verify'
+	started = lap("verify", since: started)
+	print("verified {verified} sum {sum}\n")
+	return 0
+end 'work'
+
+// main times the work, which tools/bench.ps1 reads from the line it prints after the result.
+function main() returns ExitCode
+	let started = Clock.nowNanos()
+	let code = work()
+	let elapsed = try Clock.nowNanos() - started otherwise panic("the clock went backwards")
+	print("work ns {elapsed}\n")
+	return code
+end 'main'
+
+//> verified 1000 sum 105000

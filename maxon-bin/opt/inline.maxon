@@ -116,6 +116,12 @@ let maxStraightOps = 8000 as Count
 // tree with one. bringsLoopOnce counts only the trees deeper than it.
 let oneLoopDeep = 1 as Count
 
+// maxLoopCallerDepth is how many levels of callers above a function a loop of its module may be for the function to run
+// once per trip of it (isCalledFromLoop): at 1 the loop calls the function itself. At 2 the code of P-256 is the code that
+// a walk of any depth gives, the field operations that its formulas call being found under the loops of the point
+// multiplications, and fewer calls are copied than at 1; a deeper walk copies more calls and gains nothing measured.
+let maxLoopCallerDepth = 2 as Count
+
 // noPlace is a function's place in Leaves.places when it is no leaf.
 let noPlace = 0 as Count
 
@@ -740,21 +746,19 @@ export type InlinePlan
 	// The facts of isCalledFromLoop, for the functions of one module in turn, each keyed by its index in the module's list
 	// (indexOf), never by its place in a list of the function table, which functions of different lists share: the calls
 	// between them as edges (findCallers), each in the chain of its callee's callers (callerHead by the callee, callerNext
-	// and callerOf by the edge plus 1) and in the chain of its caller's callees (calleeHead, calleeNext, calleeOf); whether
-	// an ask decided the function, which decides every function above it as well (loopDecided); and whether a loop of the
-	// module runs it, at any depth (runs). loopWalkSteps counts the edges the asks have followed, which a test holds to the
-	// module's calls.
+	// and callerOf by the edge plus 1); whether the loops of the function have been analyzed (loopAnalyzed), and whether a
+	// loop of an analyzed function calls it (loopCalled); and, for a function and a count of levels up to maxLoopCallerDepth
+	// (a row of the module's functions for each count, loopWithin's key), whether an ask has decided it (reachDecided) and
+	// whether a loop is within those levels of callers above it (reaches). loopWalkSteps counts the edges the asks have
+	// followed, which a test holds to the module's calls.
 	var indexOf as Leaves
 	var callerHead as Array with Count
 	var callerNext as Array with Count
 	var callerOf as Array with Count
-	var calleeHead as Array with Count
-	var calleeNext as Array with Count
-	var calleeOf as Array with Count
-	var loopDecided as Marks
-	var runs as Marks
-	var loopWalk as Array with Count
-	var runsWalk as Array with Count
+	var loopAnalyzed as Marks
+	var loopCalled as Marks
+	var reachDecided as Marks
+	var reaches as Marks
 	var loopWalkSteps as Count
 	// loopBodies are the bodies whose copied trees are loop nests that the copies planned bring into a region, each beside
 	// its region in loopRegions, a loop of f that the copies of this round flatten or noLoop for f's straight code, and in
@@ -783,7 +787,7 @@ export type InlinePlan
 	var noPassed as PassedSums
 
 	export static function new() returns InlinePlan
-		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, indexOf: Leaves.empty(), callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), calleeHead: Array.create(0), calleeNext: Array.create(0), calleeOf: Array.create(0), loopDecided: Marks.create(0), runs: Marks.create(0), loopWalk: Array.create(0), runsWalk: Array.create(0), loopWalkSteps: 0, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), noPassed: PassedSums.new()}
+		return InlinePlan{copies: Marks.create(0), loopOf: Array.create(0), flattens: Marks.create(0), loopOps: Array.create(0), constAt: Array.create(0), areaAt: Marks.create(0), walked: KnownWords.new(), prunedCalls: false, decided: 0, forwardable: false, args: KnownWords.new(), seen: Marks.create(0), reached: Marks.create(0), work: Array.create(0), successors: ir.SuccessorVisitor.new(), scratch: ir.RegList.create(0), copiesCalls: false, unboxesNext: false, readState: Array.create(0), readsFound: false, addrObj: Array.create(0), classState: Array.create(0), straight: false, indexOf: Leaves.empty(), callerHead: Array.create(0), callerNext: Array.create(0), callerOf: Array.create(0), loopAnalyzed: Marks.create(0), loopCalled: Marks.create(0), reachDecided: Marks.create(0), reaches: Marks.create(0), loopWalkSteps: 0, loopBodies: ast.FuncIDList.create(0), loopRegions: Array.create(0), loopCopied: Marks.create(0), blockGraph: ir.Graph.new(), blockLoops: ir.GraphLoops.new(), blockDepths: Array.create(0), loopLevels: Array.create(0), inLoop: Marks.create(0), defOf: Array.create(0), counter: TripCounter.new(), treeKnown: KnownWords.new(), noPassed: PassedSums.new()}
 	end 'new'
 
 	function addrObjAt(at Count) returns borrowed Count
@@ -1795,64 +1799,47 @@ export function inlineModule(mutates o Optimizer, mutates fns ir.IrFunctionList,
 end 'inlineModule'
 
 // isCalledFromLoop is whether f runs once per trip of a loop of a function of f's own module, whose functions are ownFns: a
-// loop of the module calls f, or calls a function that calls f, at any depth. A loop of another module never counts: the
-// modules that call this one are lowered after it, and a module's IR must not depend on its dependents, which the cache
-// would otherwise have to key it by. How hot a function's straight code is follows from the loops above it, never from
-// whether one of them names it: a field operation that a formula calls, which a loop calls, runs as often as the formula,
-// whether or not another loop of the module also calls it. It analyzes the loops of the functions above f and no others,
-// since that analysis is the cost, each function once per module. Each function above f is analyzed before a function that
-// calls it has been copied into (calleesFirst puts a function's callers after it), so its loops still hold the calls they
-// hold in the source. The analyses it runs leave o.analysis and o.facts for another function.
+// loop of the module calls f, or calls a function that calls f, within maxLoopCallerDepth levels of callers above f. A loop
+// of another module never counts: the modules that call this one are lowered after it, and a module's IR must not depend on
+// its dependents, which the cache would otherwise have to key it by. How hot a function's straight code is follows from the
+// loops above it, never from whether one of them names it: a field operation that a formula calls, which a loop calls, runs
+// as often as the formula, whether or not another loop of the module also calls it. It analyzes the loops of the functions
+// within those levels above f and no others, since that analysis is the cost, each function once per module. Each function
+// above f is analyzed before a function that calls it has been copied into (calleesFirst puts a function's callers after
+// it), so its loops still hold the calls they hold in the source. The analyses it runs leave o.analysis and o.facts for
+// another function.
 function isCalledFromLoop(mutates o Optimizer, f ir.IrFunction, ownFns ir.IrFunctionList) returns bool
 	if not o.plan.indexOf.holds(f.decl) then return false
-	let at = o.plan.indexOf.placeOf(f.decl)
-	if not table.itemAt(o.plan.loopDecided, at: at) then decideLoopRuns(o, from: at, ownFns: ownFns)
-	return table.itemAt(o.plan.runs, at: at)
+	return loopWithin(o, at: o.plan.indexOf.placeOf(f.decl), levels: maxLoopCallerDepth, ownFns: ownFns)
 end 'isCalledFromLoop'
 
-// decideLoopRuns decides isCalledFromLoop for the function of index from and for every function above it that no ask has
-// decided, analyzing the loops of each. A decided function's callers are decided, and their loops analyzed, so the walk ends
-// at one: each function of the module is walked and analyzed once, whatever its asks.
-function decideLoopRuns(mutates o Optimizer, from Count, ownFns ir.IrFunctionList)
-	o.plan.loopWalk.clear()
-	o.plan.loopWalk.push(from)
-	table.setItemAt(o.plan.loopDecided, at: from, value: true)
-	var next = 0 as Count
-	while next < o.plan.loopWalk.count() 'walk'
-		var edge = table.itemAt(o.plan.callerHead, at: table.itemAt(o.plan.loopWalk, at: next))
-		next = table.successor(next)
-		while edge != noPlace 'callers'
-			o.plan.loopWalkSteps = table.successor(o.plan.loopWalkSteps)
-			let caller = table.itemAt(o.plan.callerOf, at: edge - 1)
-			edge = table.itemAt(o.plan.callerNext, at: edge - 1)
-			if table.itemAt(o.plan.loopDecided, at: caller) then continue 'callers'
-			table.setItemAt(o.plan.loopDecided, at: caller, value: true)
-			o.plan.loopWalk.push(caller)
-		end 'callers'
-	end 'walk'
-	for i in 0 upto o.plan.loopWalk.count() 'analyze'
-		findCalleesInLoops(o, g: try ownFns.get(table.itemAt(o.plan.loopWalk, at: i)) otherwise panic("opt: a function past the module's"))
-	end 'analyze'
-end 'decideLoopRuns'
-
-// markRuns marks the function of index at, and every function below it, as running once per trip of a loop of the module.
-function markRuns(mutates plan InlinePlan, at Count)
-	if table.itemAt(plan.runs, at: at) then return
-	table.setItemAt(plan.runs, at: at, value: true)
-	plan.runsWalk.clear()
-	plan.runsWalk.push(at)
-	while plan.runsWalk.count() > 0 'below'
-		var edge = table.itemAt(plan.calleeHead, at: plan.runsWalk.pop())
-		while edge != noPlace 'callees'
-			plan.loopWalkSteps = table.successor(plan.loopWalkSteps)
-			let callee = table.itemAt(plan.calleeOf, at: edge - 1)
-			edge = table.itemAt(plan.calleeNext, at: edge - 1)
-			if table.itemAt(plan.runs, at: callee) then continue 'callees'
-			table.setItemAt(plan.runs, at: callee, value: true)
-			plan.runsWalk.push(callee)
-		end 'callees'
-	end 'below'
-end 'markRuns'
+// loopWithin is whether a loop of the module is within levels levels of callers above the function of index at: a loop
+// calls it, or, past one level, a loop is within one level fewer above one of its callers. A decided answer is kept for
+// its function and count of levels, so each function's callers are walked at most once for each count, and each caller's
+// loops are analyzed once.
+function loopWithin(mutates o Optimizer, at Count, levels Count, ownFns ir.IrFunctionList) returns bool
+	if table.itemAt(o.plan.loopCalled, at: at) then return true
+	let key = try (levels - 1) * o.plan.callerHead.count() + at otherwise panic("opt: a level past maxLoopCallerDepth")
+	if table.itemAt(o.plan.reachDecided, at: key) then return table.itemAt(o.plan.reaches, at: key)
+	table.setItemAt(o.plan.reachDecided, at: key, value: true)
+	var edge = table.itemAt(o.plan.callerHead, at: at)
+	while edge != noPlace 'callers'
+		o.plan.loopWalkSteps = table.successor(o.plan.loopWalkSteps)
+		let caller = table.itemAt(o.plan.callerOf, at: edge - 1)
+		edge = table.itemAt(o.plan.callerNext, at: edge - 1)
+		if not table.itemAt(o.plan.loopAnalyzed, at: caller) 'analyze'
+			table.setItemAt(o.plan.loopAnalyzed, at: caller, value: true)
+			findCalleesInLoops(o, g: try ownFns.get(caller) otherwise panic("opt: a function past the module's"))
+		end 'analyze'
+		if levels > 1 and loopWithin(o, at: caller, levels: levels - 1, ownFns: ownFns) 'above'
+			table.setItemAt(o.plan.reaches, at: key, value: true)
+			return true
+		end 'above'
+	end 'callers'
+	let called = table.itemAt(o.plan.loopCalled, at: at)
+	table.setItemAt(o.plan.reaches, at: key, value: called)
+	return called
+end 'loopWithin'
 
 // findCallers finds the calls between the functions of the module (slot), as o.plan keeps them for isCalledFromLoop, from
 // the callees of each before inlining copies into any, and readies its marks. A function names a callee once in its pool of
@@ -1866,14 +1853,13 @@ function findCallers(mutates o Optimizer, ownFns ir.IrFunctionList, slot Count)
 	end 'places'
 	o.plan.callerHead.clear()
 	o.plan.callerHead.resize(n)
-	o.plan.calleeHead.clear()
-	o.plan.calleeHead.resize(n)
 	o.plan.callerNext.clear()
 	o.plan.callerOf.clear()
-	o.plan.calleeNext.clear()
-	o.plan.calleeOf.clear()
-	ir.resetFlags(o.plan.loopDecided, n: n)
-	ir.resetFlags(o.plan.runs, n: n)
+	ir.resetFlags(o.plan.loopAnalyzed, n: n)
+	ir.resetFlags(o.plan.loopCalled, n: n)
+	let keys = n * maxLoopCallerDepth
+	ir.resetFlags(o.plan.reachDecided, n: keys)
+	ir.resetFlags(o.plan.reaches, n: keys)
 	o.plan.loopWalkSteps = 0
 	for i in 0 upto n 'functions'
 		let g = ownFns.get(i)
@@ -1884,19 +1870,15 @@ function findCallers(mutates o Optimizer, ownFns ir.IrFunctionList, slot Count)
 	end 'functions'
 end 'findCallers'
 
-// addCall puts the call of the function of index callee by the function of index caller first in the callers of callee and in
-// the callees of caller.
+// addCall puts the call of the function of index callee by the function of index caller first in the callers of callee.
 function addCall(mutates plan InlinePlan, caller Count, callee Count)
 	plan.callerNext.push(table.itemAt(plan.callerHead, at: callee))
 	plan.callerOf.push(caller)
-	plan.calleeNext.push(table.itemAt(plan.calleeHead, at: caller))
-	plan.calleeOf.push(callee)
 	table.setItemAt(plan.callerHead, at: callee, value: plan.callerOf.count())
-	table.setItemAt(plan.calleeHead, at: caller, value: plan.calleeOf.count())
 end 'addCall'
 
-// findCalleesInLoops marks the functions of the module that a loop of g calls, and those below them (markRuns). g is
-// the function being planned, with nothing in it, where it has no declaration.
+// findCalleesInLoops marks the functions of the module that a loop of g calls (loopCalled). g is the function being
+// planned, with nothing in it, where it has no declaration.
 function findCalleesInLoops(mutates o Optimizer, g ir.IrFunction)
 	if g.decl == ast.noFunc or not mayLoop(g) then return
 	o.analysis.dominators(g)
@@ -1907,7 +1889,7 @@ function findCalleesInLoops(mutates o Optimizer, g ir.IrFunction)
 		for k in block.first upto block.endAt 'instrs'
 			if opAt(g, k: k) != ir.Opcode.opCall then continue 'instrs'
 			let callee = ir.callCallee(g, x: g.instrAt(k))
-			if o.plan.indexOf.holds(callee) then markRuns(o.plan, at: o.plan.indexOf.placeOf(callee))
+			if o.plan.indexOf.holds(callee) then table.setItemAt(o.plan.loopCalled, at: o.plan.indexOf.placeOf(callee), value: true)
 		end 'instrs'
 	end 'blocks'
 end 'findCalleesInLoops'

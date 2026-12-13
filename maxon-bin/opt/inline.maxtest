@@ -3,15 +3,22 @@ typealias ChainLength = int(0 to 100000)
 
 let chainFunctions = 2000 as ChainLength
 
-// chainLoopWork asks isCalledFromLoop of each of n functions, each calling the one before it and none in a loop, callees
-// first as inlining asks, and answers the steps its walks took.
-function chainLoopWork(n ChainLength) returns Count
+// chainOf is n functions of one module, each calling the one before it and none in a loop. They hold no code, as only their
+// callees are read.
+function chainOf(n ChainLength) returns ir.IrFunctionList
 	var fns = ir.IrFunctionList.create(0)
 	for i in 0 upto n as Count 'chain'
 		var f = ir.IrFunction.new((i + 1) as ast.FuncID, name: "f{i}", paramCount: 0)
 		if i > 0 then f.callees.push(i as ast.FuncID)
 		fns.push(f)
 	end 'chain'
+	return fns
+end 'chainOf'
+
+// chainLoopWork asks isCalledFromLoop of each function of a chain of n (chainOf), callees first as inlining asks, and answers
+// the steps its walks took.
+function chainLoopWork(n ChainLength) returns Count
+	let fns = chainOf(n)
 	var o = Optimizer.new()
 	findCallers(o, ownFns: fns, slot: 0)
 	for i in 0 upto fns.count() 'ask'
@@ -20,10 +27,48 @@ function chainLoopWork(n ChainLength) returns Count
 	return o.plan.loopWalkSteps
 end 'chainLoopWork'
 
-test 'isCalledFromLoop walks each caller of a module once however long its chains'
+test 'isCalledFromLoop walks each caller of a module once a level however long its chains'
 	let small = chainLoopWork(chainFunctions)
 	let large = chainLoopWork(chainFunctions * 2)
-	let bound = (chainFunctions as Count) * 2
+	let bound = (chainFunctions as Count) * maxLoopCallerDepth
 	if small > bound then panic("isCalledFromLoop took {small} steps for a chain of {chainFunctions} functions")
 	if large > bound * 2 then panic("isCalledFromLoop took {large} steps for a chain of {chainFunctions * 2} functions")
-end 'isCalledFromLoop walks each caller of a module once however long its chains'
+end 'isCalledFromLoop walks each caller of a module once a level however long its chains'
+
+// loopingCaller is the function of handle decl, whose loop calls callee.
+function loopingCaller(decl ast.FuncID, callee ast.FuncID) returns ir.IrFunction
+	var b = ir.Builder.new()
+	b.start(decl, name: "f{decl}", paramCount: 0)
+	let entry = b.newBlock()
+	let header = b.newBlock()
+	let body = b.newBlock()
+	let exit = b.newBlock()
+	let c = b.f.newReg(ir.IrKind.kindScalar)
+	b.emit(entry, i: ir.newConst(c, value: 1))
+	b.terminate(entry, t: ir.newJump(header))
+	b.terminate(header, t: ir.newBranch(c, ifTrue: body, ifFalse: exit))
+	let call = b.call(ir.noReg, target: callee, args: ir.RegList.create(0), area: ir.noReg, err: ir.noReg, sig: ir.FloatSignature.words())
+	b.emit(body, i: call)
+	b.terminate(body, t: ir.newJump(header))
+	b.terminate(exit, t: ir.newRet(c))
+	return b.finish()
+end 'loopingCaller'
+
+// straightBelowLoop is how many functions of a chain (chainOf) a loop calls through: the loop calls the last, so it is one
+// level of callers above the last, two above the one before it and three above the first.
+let straightBelowLoop = 3 as ChainLength
+
+// A loop makes hot the functions within maxLoopCallerDepth levels of callers below it and no other: in a chain of
+// straightBelowLoop with a loop calling its last, only the first, three levels down, is not hot, and the looping function,
+// which nothing calls, is not either. The functions are asked callees first, as inlining asks.
+test 'isCalledFromLoop finds a loop up to maxLoopCallerDepth levels of callers above a function'
+	var fns = chainOf(straightBelowLoop)
+	let last = straightBelowLoop as ast.FuncID
+	fns.push(loopingCaller(last + 1, callee: last))
+	var o = Optimizer.new()
+	findCallers(o, ownFns: fns, slot: 0)
+	if isCalledFromLoop(o, f: fns.get(0), ownFns: fns) then panic("f0: hot from a loop three levels of callers above it")
+	if not isCalledFromLoop(o, f: fns.get(1), ownFns: fns) then panic("f1: not hot from a loop two levels of callers above it")
+	if not isCalledFromLoop(o, f: fns.get(2), ownFns: fns) then panic("f2: not hot from a loop of its caller")
+	if isCalledFromLoop(o, f: fns.get(3), ownFns: fns) then panic("the looping function: hot with no function calling it")
+end 'isCalledFromLoop finds a loop up to maxLoopCallerDepth levels of callers above a function'

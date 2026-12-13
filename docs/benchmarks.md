@@ -1,6 +1,6 @@
 # Benchmarks against Go
 
-`tests/bench/` holds fourteen Maxon programs; `tests/bench/go/<name>/main.go` holds the Go counterpart of each, which does the
+`tests/bench/` holds fifteen Maxon programs; `tests/bench/go/<name>/main.go` holds the Go counterpart of each, which does the
 same work (the same sizes, keys and scrambling) and prints the same checksum. Both print the time of each phase of the work
 as a `<phase> ns <nanoseconds>` line, and the time of the whole program last as `work ns <nanoseconds>`; the Go programs
 share `tests/bench/go/phase` for that. `tools/benchrun/`, a Maxon program, builds both for a target, runs them, and writes the comparison as the
@@ -71,8 +71,9 @@ A Linux VM on a Mac gives no CPU model, and its file has none: `benchrun report 
   them and every target prints the Maxon checksum; natural Go on arm64 would use fused multiply-adds, a few percent faster.
 - `service-messages-to-*`: a service is a goroutine that owns its state and reads a buffered channel of 1,024 messages (the
   mailbox); a reply is a channel of its own. Maxon's services run as behaviours on a cown, scheduled onto every core.
-- `p384-signatures`: Go's ECDSA takes a hedged random nonce where Maxon's is RFC 6979's, so the signatures differ and the
-  checksum is the count that verify; Go hashes the message with `sha512.Sum384` before each call, where Maxon's `sign` and
+- `p256-ecdh-and-signatures` and `p384-signatures`: Go's ECDSA takes a hedged random nonce where Maxon's is RFC 6979's, so
+  the signatures differ and the checksum counts those that verify (with, for P-256, the first bytes of the ECDH shared
+  secrets); Go hashes the message with `sha256.Sum256` or `sha512.Sum384` before each call, where Maxon's `sign` and
   `verify` hash it themselves.
 - `string-building`: Go strings are immutable, so the append is a concatenation; `map-operations` uses Go's built-in `map`,
   Maxon's is the library's `Map`.
