@@ -3,14 +3,14 @@
 // executables compared. The sidecar of self must be walkable, and on every target that of a program whose locals are in
 // registers, in frame slots and in two words (a String) must say so, with its record's fields. Every parameter word of
 // self, and on every target of the params program, must have a record where a breakpoint on its function stops, which only
-// a call runs: on arm64 no branch of the params program goes there, and on x64 Windows a session's breakpoint stops once. A stack
+// a call runs: on arm64 no branch of the params program goes there, and on a host the debugger serves a session's breakpoint stops once. A stack
 // overflow's fault line, whose address is in a function of one statement, is then symbolized to that statement on every target the host
-// runs. On x64 Windows a batch session of the debugger drives the locals program (debug --batch) and its events are held
+// runs. On a host the debugger serves (debugServedTargets) a batch session of the debugger drives the locals program (debug --batch) and its events are held
 // to sessionSteps, and a conversational session (debug, its commands as standard input) is held to conversationLines. The
-// holdings program is built for every target too, its dump held to holdingsExpected, and on x64 Windows a batch session reads
+// holdings program is built for every target too, its dump held to holdingsExpected, and on a served host a batch session reads
 // back the values that every holder keeps in every way the layout table has. The constants program's dump, on every target, must
 // hold its constant locals, their constant words and the globals (constantsExpected). The programs are the corpus's
-// tests/check/debug-info-*.maxon, which the step builds under the names its expectations give them. On x64 Windows the
+// tests/check/debug-info-*.maxon, which the step builds under the names its expectations give them. On a served host the
 // batch sessions of a program that writes to both streams and reads its input are held to their output events, a detached
 // one fed its commands while it runs to writing nothing between a ready line and its next command, and those of
 // one that writes between its stops to the command whose run wrote each line.
@@ -20,14 +20,6 @@ let overflowLine = "overflow.maxon:3:2  (in export::down)"
 // conversationInput is what the conversational session of the locals program reads as its commands: a breakpoint on a
 // function, the run to it, its locals, a step over a line, a field, the backtrace and a word that is no command.
 let conversationInput = "break named\nrun\nlocals\nnext\nprint pair.left\nbt\nbogus\n"
-
-// peHeaderOffset is where an image's offset of its PE header is, peDllCharacteristics where its DLL characteristics are past
-// that header, and peDynamicBase the flag of them that lets the loader move it.
-let peHeaderOffset = 60
-
-let peDllCharacteristics = 94
-
-let peDynamicBase = 64 as Byte
 
 let debugPrograms = ["overflow", "locals", "holdings", "params", "constants"]
 
@@ -52,6 +44,8 @@ union Expect
 	inSlot(names String)
 	// placedGlobal is a global of the name at an image offset that is not 0, with its bytes.
 	placedGlobal(name String)
+	// pausedIn is a pause's stop whose first frame in the file is the owner's, or one that stood in no program code.
+	pausedIn(owner String, file String)
 
 	// holds is whether the output holds what is expected.
 	function holds(text String) returns bool
@@ -64,7 +58,8 @@ union Expect
 			lineThen or
 			inRegister or
 			inSlot or
-			placedGlobal gives anyLine(all, expect: self)
+			placedGlobal or
+			pausedIn gives anyLine(all, expect: self)
 			block(header, following) gives blockHeld(all, header: header, following: following)
 		end 'expect'
 	end 'holds'
@@ -81,6 +76,7 @@ union Expect
 			inRegister(name) gives inRegisterLine(text, name: name)
 			inSlot(names) gives inSlotLine(text, names: names)
 			placedGlobal(name) gives placedGlobalLine(text, name: name)
+			pausedIn(owner, file) gives pausedInLine(text, owner: owner, file: file)
 		end 'expect'
 	end 'matchesLine'
 
@@ -96,6 +92,7 @@ union Expect
 			inRegister(name) gives "the local {name} in a register"
 			inSlot(names) gives "one of the locals {names} in a frame slot"
 			placedGlobal(name) gives "the global {name} at an image offset that is not 0, with its bytes"
+			pausedIn(owner, file) gives "a pause whose first frame in {file} is export::{owner}'s, or {pausedOutside}"
 		end 'expect'
 	end 'text'
 end 'Expect'
@@ -120,6 +117,26 @@ function indexFrom(text String, needle String, from Count) returns Option with C
 	end 'search'
 	return Option.none
 end 'indexFrom'
+
+// pausedInLine is whether the line is a pause's stop whose first frame in the file is the owner's, or one that stood in no
+// program code. A preemption stops the owner's thread wherever its signal or its stub stands, so the frames above the owner's
+// may be the runtime's delivery (rt.sigreturn, rt.preemptHandler, rt.asyncPreempt and what it calls), which the walk passes
+// through to the owner; and it may park the owner's green thread, so the thread stands in the scheduler and no thread holds
+// the program's code, which docs/COMPILER.md's `pause` answers with paused-in-no-program-code.
+function pausedInLine(text String, owner String, file String) returns bool
+	if text.startsWith(pausedOutside) then return true
+	if not text.startsWith("\{\"event\":\"stop\",\"reason\":\"pause\",\"function\":") then return false
+	let frames = indexFrom(text, needle: "\"backtrace\":[", from: 0)
+	if not frames.isSome() then return false
+	let first = indexFrom(text, needle: "\"file\":\"{file}\"", from: frames.unwrap())
+	if not first.isSome() then return false
+	let named = "\"function\":\"export::{owner}\","
+	let at = first.unwrap()
+	return at >= named.byteLength() and text.sliceBytes(at - named.byteLength(), endPos: at) == named
+end 'pausedInLine'
+
+// pausedOutside is the head of a pause's stop where no thread stood in the program's code.
+let pausedOutside = "\{\"event\":\"stop\",\"reason\":\"pause\",\"location\":\"paused-in-no-program-code\","
 
 // partsMatch is whether the line starts with the first part and holds the others after it in order, the last ending it when
 // ends.
@@ -568,10 +585,10 @@ type DebugInfoCheck implements sys.DirectoryWork
 			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "holdings-{t}.exe"), expected: holdingsExpected(), what: "the holdings of the program built for {t}")
 			try requireDumpHolds(suite, exe: FilePath.joinedSpelling(root, name: "constants-{t}.exe"), expected: constantsExpected(), what: "the constants of the program built for {t}")
 		end 'targets'
-		if suite.host.windows() 'session'
-			try debuggerSession(suite, session: FilePath.joinedSpelling(root, name: "locals-x64-windows.exe"))
-			try batchEvents(suite, session: FilePath.joinedSpelling(root, name: "holdings-x64-windows.exe"), steps: holdingsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "holdings.maxon"))))
-			try batchEvents(suite, session: FilePath.joinedSpelling(root, name: "params-x64-windows.exe"), steps: paramsSteps())
+		if debugServedTargets.contains(suite.host.target) 'session'
+			try debuggerSession(suite, session: hostBuilt(suite, root: root, stem: "locals"))
+			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "holdings"), steps: holdingsSteps(try sys.readText(FilePath.joinedSpelling(root, name: "holdings.maxon"))))
+			try batchEvents(suite, session: hostBuilt(suite, root: root, stem: "params"), steps: paramsSteps())
 			try outputSessions(suite, root: root)
 			try launchSessions(suite, root: root)
 			try steppedSession(suite, root: root)
@@ -587,7 +604,7 @@ type DebugInfoCheck implements sys.DirectoryWork
 		end 'session'
 		try refusals(suite, root: root)
 		try monitoredMagic(suite, root: root)
-		for t in ["x64-windows", "x64-linux", "arm64-linux"] 'faults'
+		for t in targets() 'faults'
 			let exe = FilePath.joinedSpelling(root, name: "overflow-{t}.exe")
 			let runner = try faultRunner(suite.host, t: t, exe: exe)
 			if runner.why != "" 'skipped'
@@ -595,10 +612,11 @@ type DebugInfoCheck implements sys.DirectoryWork
 				continue 'faults'
 			end 'skipped'
 			let fault = try sys.ran("", env: suite.env, name: runner.name, args: runner.args)
-			let rip = faultAddress(fault.output)
-			if rip == "" then throw sys.fail("debug info: {exe} printed no fault line: {fault.output}")
-			let named = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--symbolize", exe.clone(), "rip={rip}"]))
-			if not named.succeeded or not named.output.contains(overflowLine) then throw sys.fail("debug info: rip={rip} of {exe} symbolizes to {named.output}, not {overflowLine}")
+			let found = faultAddresses(fault.output)
+			if not found.isSome() then throw sys.fail("debug info: {exe} printed no fault line: {fault.output}")
+			let addresses = found.unwrap()
+			let named = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--symbolize", exe.clone(), "rip={addresses.rip}", "diag_base={addresses.base}"]))
+			if not named.succeeded or not named.output.contains(overflowLine) then throw sys.fail("debug info: rip={addresses.rip} diag_base={addresses.base} of {exe} symbolizes to {named.output}, not {overflowLine}")
 		end 'faults'
 	end 'runIn'
 
@@ -990,19 +1008,38 @@ function hexValue(text String, from Count, to Count) returns Option with Count
 	return Option.some(value)
 end 'hexValue'
 
-// faultAddress is the address of the fault line, `rip=0x<hex>`, or "".
-function faultAddress(text String) returns String
-	let at = indexFrom(text, needle: "rip=0x", from: 0)
-	if not at.isSome() then return ""
-	let start = try at.unwrap() + 4 otherwise text.byteLength()
-	var stop = try start + 2 otherwise text.byteLength()
+// FaultAddresses are a fault line's two addresses as it spells them, `0x<hex>`: the faulting instruction's and the code
+// start's it is mapped against.
+type FaultAddresses
+	var rip as String
+	var base as String
+
+	static function make(consumes rip String, consumes base String) returns FaultAddresses
+		return FaultAddresses{rip: rip, base: base}
+	end 'make'
+end 'FaultAddresses'
+
+// faultAddresses are the addresses of the fault line, `rip=0x<hex> diag_base=0x<hex>`, none where the text holds none.
+function faultAddresses(text String) returns Option with FaultAddresses
+	let rip = hexAfter(text, key: "rip=")
+	let base = hexAfter(text, key: "diag_base=")
+	if not rip.isSome() or not base.isSome() then return Option.none
+	return Option.some(FaultAddresses.make(rip.unwrap(), base: base.unwrap()))
+end 'faultAddresses'
+
+// hexAfter is the `0x<hex>` that follows the first key of the text, none where no digit follows it.
+function hexAfter(text String, key String) returns Option with String
+	let at = indexFrom(text, needle: "{key}0x", from: 0)
+	if not at.isSome() then return Option.none
+	let start = try at.unwrap() + key.byteLength() otherwise panic("gate: a fault line past memory")
+	var stop = try start + 2 otherwise panic("gate: a fault line past memory")
 	let digits = stop
 	while stop < text.byteLength() and isLowerOrDigit(text.byteAt(stop)) and (isDigit(text.byteAt(stop)) or text.byteAt(stop) <= 102 as Byte) 'hex'
 		stop = stop + 1
 	end 'hex'
-	if stop == digits then return ""
-	return text.sliceBytes(start, endPos: stop).clone()
-end 'faultAddress'
+	if stop == digits then return Option.none
+	return Option.some(text.sliceBytes(start, endPos: stop).clone())
+end 'hexAfter'
 
 // buildOne builds the source to out with the flags, uncached, and gives the executable.
 function buildOne(suite Suite, source String, out String, flags StringArray) returns ByteArray throws sys.Failure
@@ -1525,10 +1562,6 @@ end 'steppedSession'
 // downProgram calls itself, so it is not inlined, and takes its parameters in registers that it copies out of them.
 let downProgram = "typealias Depth = int(0 to 10)\n\nfunction down(name String, n Depth)\n\tprint(\"\{name\}\\n\")\n\tif n > 0 then down(name, n: n - 1)\nend 'down'\n\nfunction main() returns ExitCode\n\tdown(\"ann\", n: 1)\n\treturn 0\nend 'main'\n"
 
-// setupBytesBeforeFrame is where `mov rbp, rsp` starts in a function with a frame, after `push rbp`: an offset one past it
-// is inside it.
-let setupBytesBeforeFrame = 1 as Count
-
 // downSessions hold a breakpoint on a function to every parameter readable where it stops, at each depth, `frame` to its
 // outer frames (a motion clearing the selection, a register local unavailable there, a number past the last refused), and a breakpoint
 // at an address inside an instruction to its refusal, naming the instruction's start, after which the program runs as it
@@ -1544,11 +1577,10 @@ function downSessions(suite Suite, root String) throws sys.Failure
 	stops.push(stopIn("continue", owner: "down"))
 	pushDepthAndCaller(stops, depth: "0", caller: "down", line: 5)
 	stops.push(SessionStep.make("locals", event: Expect.lineStarts("\{\"event\":\"locals\",\"function\":\"export::down\",\"locals\":[\{\"name\":\"name\",\"type\":\"String\",\"kind\":\"\",\"display\":\"\",\"unavailable\":\"in-register\"\}")))
-	stops.push(refusedWith("frame 4", message: "'frame 4' is refused: the backtrace has 4 frames, numbered from 0"))
-	stops.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
-	try batchEvents(suite, session: exe, steps: stops)
+	try endedPastTheLastFrame(suite, exe: exe, steps: stops, programFrames: 3)
 	let start = try startIn(suite, exe: exe, name: "export::down")
-	let setFrame = try start + setupBytesBeforeFrame otherwise panic("gate: an offset past memory")
+	try firstInstructionSession(suite, exe: exe, start: start)
+	let setFrame = try start + openingInstructionBytes(suite.host.target) otherwise panic("gate: an offset past memory")
 	let inside = try setFrame + 1 otherwise panic("gate: an offset past memory")
 	var refused = SessionSteps.create(0)
 	refused.push(SessionStep.make("break *{hexText(inside)}", event: wholeLine(["\{\"event\":\"breakpoint\",\"action\":\"refused\",\"function\":\"export::down\",\"file\":\"down.maxon\",", "\"offset\":\"{hexText(inside)}\",\"reason\":\"not-an-instruction-start\",\"instructionStart\":\"{hexText(setFrame)}\"\}"])))
@@ -1622,15 +1654,59 @@ end 'inlinedRun'
 // pushes registers, the first with one byte; what the command line says decides its arguments, so it is not copied into main.
 let leafProgram = "typealias Small = int(0 to 1000)\n\nfunction mix(a Small, b Small, c Small, d Small) returns Small\n\tvar x = a\n\tvar y = b\n\tvar z = c\n\tvar w = d\n\tvar u = a\n\tvar v = b\n\tvar p = c\n\tvar q = d\n\tvar r = a\n\tvar s = b\n\tfor i in 0 upto d 'turns'\n\t\tlet t = x\n\t\tx = y\n\t\ty = z\n\t\tz = w\n\t\tw = u\n\t\tu = v\n\t\tv = p\n\t\tp = q\n\t\tq = r\n\t\tr = s\n\t\ts = t\n\t\tif x > y then x = y\n\t\tif z > w then z = w\n\t\tif u > v then u = v\n\t\tif p > q then p = q\n\t\tif r > s then r = s\n\t\tif y > z then y = z\n\t\tif w > u then w = u\n\t\tif v > p then v = p\n\t\tif q > r then q = r\n\t\tif s > x then s = x\n\tend 'turns'\n\tif x > y then return y\n\tif z > w then return w\n\tif u > v then return v\n\tif p > q then return q\n\tif r > s then return s\n\treturn x\nend 'mix'\n\nfunction main() returns ExitCode\n\tlet k = try CommandLine.args().count() as Small otherwise 0\n\tlet j = try (k + 5) as Small otherwise 0\n\tprint(\"\{mix(k, b: j, c: k, d: j)\}\\n\")\n\tprint(\"\{mix(j, b: k, c: j, d: k)\}\\n\")\n\treturn 0\nend 'main'\n"
 
-// firstPushBytes is the length of the push that opens mix.
-let firstPushBytes = 1 as Count
+// openingInstructionBytes is the length of the instruction that opens a function built for target: x64's one-byte push, or
+// arm64's word. An offset one past it is inside the second instruction on x64 and inside the second word on arm64.
+function openingInstructionBytes(target String) returns Count
+	if target.startsWith("x64-") then return 1
+	if target.startsWith("arm64-") then return arm64WordBytes
+	panic("gate: no opening instruction is known for {target}")
+end 'openingInstructionBytes'
+
+// firstInstructionSession holds a stop on down's first instruction, before its frame is made, at each depth to the whole
+// backtrace: the walk goes on from a frame that has not yet stored where it returns.
+function firstInstructionSession(suite Suite, exe String, start Count) throws sys.Failure
+	var steps = SessionSteps.create(0)
+	steps.push(SessionStep.make("break *{hexText(start)}", event: startsLine([breakpointEvent("set", owner: "down", file: "down.maxon"), "\"offset\":\"{hexText(start)}\"\}"])))
+	let atStart = startsLine([stopped("breakpoint", owner: "down"), "\"offset\":\"{hexText(start)}\","])
+	steps.push(SessionStep.make("run", event: atStart.clone()))
+	steps.push(frameSelected(1, owner: "main", file: "down.maxon", line: 9))
+	steps.push(pastTheLastFrame(suite.host.target, programFrames: 2))
+	steps.push(SessionStep.make("continue", event: atStart.clone()))
+	steps.push(frameSelected(1, owner: "down", file: "down.maxon", line: 5))
+	steps.push(frameSelected(2, owner: "main", file: "down.maxon", line: 9))
+	try endedPastTheLastFrame(suite, exe: exe, steps: steps, programFrames: 3)
+end 'firstInstructionSession'
+
+// endedPastTheLastFrame runs a session of steps, then `frame` one past its backtrace of programFrames of the program's own
+// and its refusal, then the program to its end.
+function endedPastTheLastFrame(suite Suite, exe String, mutates steps SessionSteps, programFrames Count) throws sys.Failure
+	steps.push(pastTheLastFrame(suite.host.target, programFrames: programFrames))
+	steps.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
+	try batchEvents(suite, session: exe, steps: steps)
+end 'endedPastTheLastFrame'
+
+// pastTheLastFrame is `frame` of the number one past a backtrace of programFrames of the program's own on target, and its
+// refusal.
+function pastTheLastFrame(target String, programFrames Count) returns SessionStep
+	let count = try programFrames + runtimeFramesBelowMain(target) otherwise panic("gate: a backtrace past memory")
+	return refusedWith("frame {count}", message: "'frame {count}' is refused: the backtrace has {count} frames, numbered from 0")
+end 'pastTheLastFrame'
+
+// runtimeFramesBelowMain is how many of the runtime's frames a backtrace shows below main in a program with no scheduler.
+// arm64's hand-written functions each build a frame record the sidecar describes, so the walk goes on through rt.mainGreen
+// and rt.mainAlone to rt.entry; x64's build none, so the walk ends at rt.mainGreen, which main returns into.
+function runtimeFramesBelowMain(target String) returns Count
+	if target.startsWith("x64-") then return 1
+	if target.startsWith("arm64-") then return 3
+	panic("gate: no runtime frames are known for {target}")
+end 'runtimeFramesBelowMain'
 
 // leafSessions hold the backtrace of a stop inside a leaf's pushes, while a breakpoint stands on its first byte, to its
 // caller: the unwind counts the pushes the compiler wrote, not the int3 over the first.
 function leafSessions(suite Suite, root String) throws sys.Failure
 	let exe = try debugBuilt(suite, root: root, name: "leaf", source: leafProgram)
 	let first = try startIn(suite, exe: exe, name: "export::mix")
-	let pushed = try first + firstPushBytes otherwise panic("gate: an offset past memory")
+	let pushed = try first + openingInstructionBytes(suite.host.target) otherwise panic("gate: an offset past memory")
 	let backtrace = startsLine(["\{\"event\":\"backtrace\",\"frames\":[\{\"frame\":0,\"function\":\"export::mix\"", "\{\"frame\":1,\"function\":\"export::main\",\"file\":\"leaf.maxon\",\"line\":{lineOf(leafProgram, marker: "print(\"\{mix(k,")},"])
 	var steps = SessionSteps.create(0)
 	for at in [first, pushed] 'set'
@@ -1710,20 +1786,42 @@ function motionSessions(suite Suite, root String) throws sys.Failure
 	end 'held'
 	var spinning = spunBy(turn, command: "continue", waitingFor: "a stop")
 	for paused in [false, true] 'spinning'
-		if paused then spinning.push(pausedInSpin())
+		if paused then spinning.push(pausedInSpin(motionFile))
 		_ = try motionSession(suite, exe: exe, steps: spinning, run: MotionRun.timed(lines(["spin"]), succeeds: paused))
 	end 'spinning'
 	var sleeping = SessionSteps.create(0)
 	sleeping.push(SessionStep.make("run", event: timedOutFor("a stop")))
-	sleeping.push(SessionStep.make("pause", event: Expect.lineStarts("\{\"event\":\"stop\",\"reason\":\"pause\",\"location\":\"paused-in-no-program-code\",")))
+	sleeping.push(SessionStep.make("pause", event: Expect.lineStarts(pausedOutside)))
 	sleeping.push(refusedWith("next", message: "'next' is refused: paused-in-no-program-code"))
 	_ = try motionSession(suite, exe: exe, steps: sleeping, run: MotionRun.timed(lines(["sleep", "long"]), succeeds: true))
 	var overSpin = spunBy(turn, command: "until", waitingFor: "a step")
 	overSpin.push(refusedWith("continue", message: runningMessage))
-	overSpin.push(pausedInSpin())
+	overSpin.push(pausedInSpin(motionFile))
 	_ = try motionSession(suite, exe: exe, steps: overSpin, run: MotionRun.timed(lines(["spin"]), succeeds: true))
 	try detachedSession(suite, exe: exe, steps: brokenAt(body, owner: "main", cleared: false), refused: lines(["backtrace", "pause"]))
+	try preemptedPauses(suite, root: root, turn: turn)
 end 'motionSessions'
+
+// pausesOfPreemptedSpin is how many pauses the preempted session takes: each waits out the second of its continue. A pause
+// meets a delivery about once in a few hundred, so this session holds the walk end to end, and symbols.maxtest's walks of a
+// stop inside rt.sigreturn hold the step through it.
+let pausesOfPreemptedSpin = 3
+
+// preemptedMotion names the preempted session's program and its source file, which its stops name.
+let preemptedMotion = "motion-preempted"
+
+// preemptedPauses pauses spin in a program whose preemption signal comes as often as the runtime allows, so a pause can stop
+// it while the signal is being delivered or in rt.asyncPreempt: every pause must still stand in spin, or in the scheduler while
+// spin's green thread is parked.
+function preemptedPauses(suite Suite, root String, turn Count) throws sys.Failure
+	let exe = try debugBuilt(suite, root: root, name: preemptedMotion, source: motionProgram, flags: lines(["--fast-preemption"]))
+	var steps = brokenAt(turn, owner: "spin", cleared: true, file: "{preemptedMotion}.maxon")
+	for _ in 0 upto pausesOfPreemptedSpin 'pauses'
+		steps.push(SessionStep.make("continue", event: timedOutFor("a stop")))
+		steps.push(pausedInSpin("{preemptedMotion}.maxon"))
+	end 'pauses'
+	_ = try motionSession(suite, exe: exe, steps: steps, run: MotionRun.timed(lines(["spin"]), succeeds: true))
+end 'preemptedPauses'
 
 // oneSecondStops is the stop budget of a session that waits for a program that does not stop.
 let oneSecondStops = "--stop-timeout=1"
@@ -1789,8 +1887,9 @@ function timedOutFor(waitingFor String) returns Expect
 	return wholeLine(["\{\"event\":\"timeout\",\"waitingFor\":\"{waitingFor}\"\}"])
 end 'timedOutFor'
 
-function pausedInSpin() returns SessionStep
-	return SessionStep.make("pause", event: Expect.lineStarts(stopped("pause", owner: "spin")))
+// pausedInSpin is a pause of spin's thread, in the program built from file (pausedInLine).
+function pausedInSpin(file String) returns SessionStep
+	return SessionStep.make("pause", event: Expect.pausedIn("spin", file: file.clone()))
 end 'pausedInSpin'
 
 function frameSelected(number Count, owner String, file String, line Count) returns SessionStep
@@ -1829,15 +1928,25 @@ function conditionSessions(suite Suite, root String) throws sys.Failure
 	end 'sessions'
 end 'conditionSessions'
 
+let noFileMatched = "\{\"event\":\"breakpoint\",\"action\":\"no-match\",\"file\":\"\",\"line\":0\}"
+
 // pathSessions name a file by its full path, in other cases than its own, and break in a file whose directory's name holds
 // ` if `: under a condition the line splits at its last `if`, and with none the line is refused with how to name the file.
+// The other cases name the file where the host compares paths without case, and no file where it compares them exactly:
+// there the file's own case holds ` if `, so the breakpoint is set by the file's name and cleared by its full path.
 function pathSessions(suite Suite, root String) throws sys.Failure
 	let dir = FilePath.joinedSpelling(root, name: "a dir if here")
 	try sys.makeDirectories(dir)
 	let exe = try debugBuilt(suite, root: dir, name: "conditions", source: conditionsProgram)
 	let source = FilePath.joinedSpelling(dir, name: conditionsFile)
 	let hot = lineOf(conditionsProgram, marker: "let weight")
-	var full = ranToBreak("{source.toUpper()}:{hot}", owner: "weighed", file: conditionsFile, line: hot)
+	let upper = source.toUpper()
+	let foldsCase = (try FilePath.from(upper) otherwise panic("gate: {upper} is no path")).equals(try FilePath.from(source) otherwise panic("gate: {source} is no path"))
+	var full = SessionSteps.create(0)
+	if not foldsCase then full.push(SessionStep.make("break {upper}:{hot}", event: wholeLine([noFileMatched])))
+	let named = upper.clone() if foldsCase else conditionsFile.clone()
+	full.push(breakSetAt("{named}:{hot}", owner: "weighed", file: conditionsFile, line: hot))
+	full.push(stopAt("run", reason: "breakpoint", owner: "weighed", line: hot, file: conditionsFile))
 	full.push(SessionStep.make("clear {source}:{hot}", event: Expect.lineStarts("{breakpointEvent("cleared", owner: "weighed", file: conditionsFile)}\"line\":{hot},")))
 	full.push(SessionStep.make("continue", event: wholeLine([exitEvent])))
 	var conditioned = SessionSteps.create(0)
@@ -2206,8 +2315,8 @@ function inputSession(suite Suite, session String) throws sys.Failure
 	try framedEvents(help.standardOutput, session: session, steps: helped)
 end 'inputSession'
 
-// refusals holds `debug` to its refusals: a file of tests named as the program, by `build` too, and a session on a host other
-// than x64 Windows, each refused by name before any sidecar is read.
+// refusals holds `debug` to its refusals: a file of tests named as the program, by `build` too, and a session on a host the
+// debugger does not serve, each refused by name before any sidecar is read; on a served host the session starts.
 function refusals(suite Suite, root String) throws sys.Failure
 	let tests = FilePath.joinedSpelling(root, name: "program.maxtest")
 	try sys.writeText(tests, text: "test 'nothing'\nend 'nothing'\n")
@@ -2220,11 +2329,37 @@ function refusals(suite Suite, root String) throws sys.Failure
 	let built = try sys.ran("", env: suite.env, name: suite.compiler, args: buildArgs)
 	if built.succeeded or not built.output.contains("is a file of tests, not a program") then throw sys.fail("debug info: build of a file of tests is not refused by name: {built.output}")
 	try launchRefusals(suite, root: root)
-	if suite.host.windows() then return
-	let session = try debugRan(suite, rest: ["--batch", "--commands=help", FilePath.joinedSpelling(root, name: "locals-{suite.host.target}.exe")], input: "")
-	let refusal = "debug: a debug session runs on x64-windows only, and this compiler runs on {suite.host.target}"
-	if session.succeeded or not session.output.contains(refusal) then throw sys.fail("debug info: a batch session on {suite.host.target} is not refused by name: {session.output}")
+	let session = try debugRan(suite, rest: ["--batch", "--commands=help", hostBuilt(suite, root: root, stem: "locals")], input: "")
+	let refusal = hostRefusal(suite.host.target)
+	if debugServedTargets.contains(suite.host.target) 'served'
+		if not session.succeeded or session.output.contains(hostRefusalOpening) then throw sys.fail("debug info: a batch session on {suite.host.target}, a host the debugger serves, does not start: {session.output}")
+		return
+	end 'served'
+	if session.succeeded or not session.output.contains(refusal) then throw sys.fail("debug info: a batch session on {suite.host.target} is not refused by name ({refusal}): {session.output}")
 end 'refusals'
+
+// debugServedTargets is every target whose host the debugger serves, in the order of the known targets: the suite's
+// expectation, never read from the compiler it checks. On a served host every session check runs, and refusals holds every
+// other host to hostRefusal, so the list and the compiler's hostChoice cannot disagree on any host the gate runs on.
+let debugServedTargets = ["x64-windows", "arm64-macos"]
+
+let hostRefusalOpening = "debug: a debug session runs on "
+
+// hostRefusal is the debugger's refusal of a session on target, which lists debugServedTargets.
+function hostRefusal(target String) returns String
+	var listed = ""
+	let last = try debugServedTargets.count() - 1 otherwise panic("gate: no served target")
+	for (i, name) in debugServedTargets.enumerated() 'served'
+		let separator = "" if i == 0 else (" and " if i == last else ", ")
+		listed = "{listed}{separator}{name}"
+	end 'served'
+	return "{hostRefusalOpening}{listed}, and this compiler runs on {target}"
+end 'hostRefusal'
+
+// hostBuilt is the executable of the program of the stem that the step built for the host's own target.
+function hostBuilt(suite Suite, root String, stem String) returns String
+	return FilePath.joinedSpelling(root, name: "{stem}-{suite.host.target}.exe")
+end 'hostBuilt'
 
 // launchRefusals holds the options that describe the program's launch to their refusals, by name and before any sidecar is read: a
 // variable with no `=` or no name, the debug stream's own, and a working directory that is none.
@@ -2237,7 +2372,7 @@ function launchRefusals(suite Suite, root String) throws sys.Failure
 end 'launchRefusals'
 
 function launchRefused(suite Suite, root String, option String, said String) throws sys.Failure
-	let out = try debugRan(suite, rest: ["--batch", "--commands=help", option.clone(), FilePath.joinedSpelling(root, name: "locals-x64-windows.exe")], input: "")
+	let out = try debugRan(suite, rest: ["--batch", "--commands=help", option.clone(), hostBuilt(suite, root: root, stem: "locals")], input: "")
 	if out.succeeded or not out.output.contains(said) then throw sys.fail("debug info: {option} is not refused by name ({said}): {out.output}")
 end 'launchRefused'
 
@@ -2253,15 +2388,9 @@ type FaultRunner
 end 'FaultRunner'
 
 // faultRunner is the command that runs the overflowing program built for a target on the host, or why the host cannot run
-// it. On Windows the loader keeps an image whose header asks for no move at its image base, where the sidecar places its
-// code, so a copy of the executable without the flag is run, and x64 Linux's runs under WSL. arm64-linux's runs on an arm64
-// Linux host alone (runsTarget), so it is held to its fault line there, in the debug-info lane of armLinuxLanes.
+// it. On Windows x64 Linux's runs under WSL. arm64-linux's runs on an arm64 Linux host alone (runsTarget), so it is held to
+// its fault line there, in the debug-info lane of armLinuxLanes.
 function faultRunner(h Host, t String, exe String) returns FaultRunner throws sys.Failure
-	if h.windows() and t == "x64-windows" 'pinned'
-		let fixed = FilePath.joinedSpelling(try sys.directoryOf(exe), name: "fixed.exe")
-		try pinnedImage(exe, to: fixed)
-		return FaultRunner.make(fixed, args: StringArray.create(0), why: "")
-	end 'pinned'
 	if h.windows() and t == "x64-linux" and not h.hostOnly 'wsl'
 		try specs.assertWsl()
 		return FaultRunner.make(Wsl.executable().displayName(), args: try wslProgram(exe, arguments: StringArray.create(0)), why: "")
@@ -2270,19 +2399,6 @@ function faultRunner(h Host, t String, exe String) returns FaultRunner throws sy
 	let why = try runsTarget(h, t: t)
 	return FaultRunner.make(exe, args: StringArray.create(0), why: why)
 end 'faultRunner'
-
-// pinnedImage writes a copy of the PE at from, and of its sidecar, without the flag that lets the loader move it.
-function pinnedImage(from String, to String) throws sys.Failure
-	var data = try sys.readBytes(from)
-	if data.count() < peHeaderOffset + 4 then throw sys.fail("debug info: the x64 Windows executable has no PE header")
-	let header = data.readWord32(peHeaderOffset)
-	let at = header as Count + peDllCharacteristics
-	let flags = try data.get(at) otherwise throw sys.fail("debug info: the PE header of the x64 Windows executable is past its end")
-	if (flags / peDynamicBase) mod 2 == 1 then try data.set(at, value: try flags - peDynamicBase otherwise flags) otherwise throw sys.fail("debug info: the PE header of the x64 Windows executable is past its end")
-	let filePath = try sys.pathOf(to)
-	try File.writeBinary(filePath, content: data, mode: FilePermission.executable) otherwise throw sys.fail("cannot write {to}")
-	try sys.copyFile("{from}.mxdbg", to: "{to}.mxdbg")
-end 'pinnedImage'
 
 // imageOffsetsSymbolize holds --symbolize's image= form to its code offsets: an offset from the image's start, as macOS's
 // sample prints one, names what the code offset that the place of the code takes off it names, on every target.

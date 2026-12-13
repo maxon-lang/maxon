@@ -789,7 +789,8 @@
   takes a `try` where maxon's traps at run time. A cast between `T` and `frozen with T`, at any depth, is `E3005` with the
   `freeze` or `thaw` fix. Not supported: a tuple of a type parameter read by field in a
   generic body, and a one-element target list `(x) = e`.
-- **The debugger** is maxon's batch mode and its prompt (see "Debug info" in COMPILER.md) on x64 Windows only. Its events name a function by its symbol (`export::named`), as the sidecar does, and a `stop` carries
+- **The debugger** is maxon's batch mode and its prompt (see "Debug info" in COMPILER.md) on x64 Windows and arm64 macOS; macOS's host
+  drives the program through its Mach task, where maxon went through debugserver. Its events name a function by its symbol (`export::named`), as the sidecar does, and a `stop` carries
   no `thread`: `threads` lists the green threads, by the ids the runtime gives them. Stepping finds a call by what the instruction did to
   the stack (it pushed the address after itself), where maxon decodes it with its x64 classifier, whose conversion needs
   maxon's own code shapes.

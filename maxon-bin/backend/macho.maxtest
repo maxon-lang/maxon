@@ -109,9 +109,10 @@ function machoRebasedPointers() returns DataPointerList
 	return pointers
 end 'machoRebasedPointers'
 
-// testLayout is the layout of an image of codeBytes of code and dataBytes of data, whose pointers are the data's rebases.
+// testLayout is the layout of an image of codeBytes of code and dataBytes of data, whose pointers are the data's rebases, and which
+// has no signal trampoline.
 function testLayout(codeBytes Count, dataBytes Count, consumes pointers DataPointerList) returns ImageLayout
-	return ImageLayout.make(codeBytes, constSize: 0, dataSize: dataBytes, entryOffset: 0, pointers: pointers)
+	return ImageLayout.make(codeBytes, constSize: 0, dataSize: dataBytes, entryOffset: 0, pointers: pointers, signalTrampoline: Option.none)
 end 'testLayout'
 
 function libSystemImports(count Count) returns NameList
@@ -141,13 +142,25 @@ end 'writtenImage'
 
 // machoExitImage is the file of the program that exits with 0, attachable or not.
 function machoExitImage(name String, attachable bool) returns ByteArray
-	let imports = libSystemImports(1)
-	let none = DataPointerList.create(0)
-	let code = machoExitProgram(testImage(1, dataBytes: 0, pointers: none, imports: imports))
-	var image = testImage(code.count(), dataBytes: 0, pointers: none, imports: imports)
-	placeCode(image, at: 0, bytes: code)
-	return writtenImage(image, code: code, imports: imports, pointers: none, name: name, attachable: attachable)
+	let code = machoExitCode()
+	return writtenImage(machoExitImageOf(code), code: code, imports: libSystemImports(1), pointers: DataPointerList.create(0), name: name, attachable: attachable)
 end 'machoExitImage'
+
+function machoExitCode() returns ByteArray
+	return machoExitProgram(testImage(1, dataBytes: 0, pointers: DataPointerList.create(0), imports: libSystemImports(1)))
+end 'machoExitCode'
+
+function machoExitImageOf(code ByteArray) returns Image
+	var image = testImage(code.count(), dataBytes: 0, pointers: DataPointerList.create(0), imports: libSystemImports(1))
+	placeCode(image, at: 0, bytes: code)
+	return image
+end 'machoExitImageOf'
+
+// linkeditMemory is the size of __LINKEDIT in memory, which is whole pages although its end in the file is the signature's.
+function linkeditMemory(file ByteArray) returns Count
+	let linkedit = machoSegmentNamed(file, commands: machoCommandsOf(file), name: machoLinkeditSegment)
+	return readLittle(file, at: sum(linkedit.start, b: segVmsizeField), width: machoU64Bytes)
+end 'linkeditMemory'
 
 // machoRebasedImage is the file of the program that writes the message and exits with 42.
 function machoRebasedImage() returns ByteArray
@@ -170,13 +183,89 @@ test 'mach o exit'
 		table.assertEqStr(machoIdentifierOf(try FilePath.from("/out/minimaxon_macho_exit") otherwise panic("not a path")), expected: "minimaxon_macho_exit", label: "identifier")
 	#endif
 	table.assertEqStr(machoIdentifierOf(try FilePath.from("bin/hello.v2.out") otherwise panic("not a path")), expected: "hello.v2", label: "identifier")
-	expectValue(file.count() mod machoPageBytes, expected: 0, label: "file size in pages")
+	expectValue(linkeditMemory(file) mod machoPageBytes, expected: 0, label: "__LINKEDIT's memory in pages")
+	expectValue(symbolTableWord(file, field: symtabCountField), expected: 0, label: "the symbols of an image with no signal trampoline")
 end 'mach o exit'
+
+// The symbol table names rt.sigreturn, where the link keeps it, as a local symbol of __text at its address as linked, by
+// which a sampler of another process finds the trampoline (stdlib/system/sampler); LC_DYSYMTAB counts it local, and the
+// executable that has it runs.
+test 'mach o names its signal trampoline'
+	let code = machoExitCode()
+	let trampolineAt = try code.count() - arm64WordBytes otherwise panic("the exit program has no brk")
+	var image = buildMachOImage(ImageLayout.make(code.count(), constSize: 0, dataSize: 0, entryOffset: 0, pointers: DataPointerList.create(0), signalTrampoline: Option.some(trampolineAt)), imports: libSystemImports(1), stamp: ImageStamp.unnamed())
+	placeCode(image, at: 0, bytes: code)
+	let file = writtenImage(image, code: code, imports: libSystemImports(1), pointers: DataPointerList.create(0), name: "minimaxon_macho_trampoline", attachable: false)
+	expectValue(symbolTableWord(file, field: symtabCountField), expected: 1, label: "symbols")
+	let symbol = symbolTableWord(file, field: symtabOffsetField)
+	let strings = symbolTableWord(file, field: symtabStringsField)
+	let name = readLittle(file, at: symbol, width: machoU32Bytes)
+	table.assertEqStr(readCString(file, at: sum(strings, b: name)), expected: ir.rtSymbol(ir.Rt.rtSigreturn), label: "the symbol's name")
+	expectValue(codeByte(file, at: sum(symbol, b: nlistTypeField)), expected: nSect, label: "the symbol's type")
+	expectValue(codeByte(file, at: sum(symbol, b: nlistSectionField)), expected: machoTextSectionNumber, label: "the symbol's section")
+	expectValue(readLittle(file, at: sum(symbol, b: nlistValueField), width: machoU64Bytes), expected: sum(machoTextVmAddr, b: sum(image.codeOffset, b: trampolineAt)), label: "the symbol's address")
+	let dysymtab = machoCommandOfKind(machoCommandsOf(file), kind: lcDysymtab)
+	expectValue(trampolineRanges.count(), expected: dysymtabRangeWords, label: "LC_DYSYMTAB's range fields")
+	for field in 0 upto dysymtabRangeWords 'ranges'
+		expectValue(readLittle(file, at: sum(dysymtab.start, b: sum(loadCommandHeaderSize, b: product(field, b: machoU32Bytes))), width: machoU32Bytes), expected: trampolineRanges.get(field), label: "LC_DYSYMTAB's range field {field}")
+	end 'ranges'
+	#if os(macOS)
+		let path = imageTempPath("minimaxon_macho_trampoline_run")
+		try writeImage(image, path: path.clone(), attachable: false) otherwise panic("cannot write the executable")
+		expectRun(Executable.path(path.clone()), arguments: Array.create(0), label: "the executable that names its trampoline")
+		if project.removeAfterRun(path).count() > 0 then panic("cannot delete the executable")
+	#endif
+end 'mach o names its signal trampoline'
+
+// trampolineRanges are LC_DYSYMTAB's ranges of an image whose one symbol is local: the first local and their count, the first
+// external and their count, the first undefined and their count.
+let trampolineRanges = [0, 1, 1, 0, 1, 0]
+
+// The fields of LC_SYMTAB, and of an nlist_64, by their offset in it.
+let symtabOffsetField = 8 as Count
+
+let symtabCountField = 12 as Count
+
+let symtabStringsField = 16 as Count
+
+let nlistTypeField = 4 as Count
+
+let nlistSectionField = 5 as Count
+
+let nlistValueField = 8 as Count
+
+// symbolTableWord is a 32-bit field of a file's LC_SYMTAB.
+function symbolTableWord(file ByteArray, field Count) returns Count
+	let command = machoCommandOfKind(machoCommandsOf(file), kind: lcSymtab)
+	return readLittle(file, at: sum(command.start, b: field), width: machoU32Bytes)
+end 'symbolTableWord'
 
 test 'mach o rebased'
 	let file = machoRebasedImage()
-	expectValue(file.count() mod machoPageBytes, expected: 0, label: "file size in pages")
+	expectValue(linkeditMemory(file) mod machoPageBytes, expected: 0, label: "__LINKEDIT's memory in pages")
 end 'mach o rebased'
+
+// codesign removes and replaces only a signature that ends __LINKEDIT and the file, and the executable it signed again runs.
+test 'mach o signed again by codesign'
+	#if os(macOS)
+		let path = imageTempPath("minimaxon_macho_codesign")
+		try writeImage(machoExitImageOf(machoExitCode()), path: path.clone(), attachable: false) otherwise panic("cannot write the executable")
+		expectRun(Executable.path(try FilePath.from(codesignTool) otherwise panic("not a path")), arguments: ["--remove-signature", path.toString()], label: "codesign --remove-signature")
+		expectRun(Executable.path(try FilePath.from(codesignTool) otherwise panic("not a path")), arguments: ["--sign", "-", path.toString()], label: "codesign --sign -")
+		expectRun(Executable.path(path.clone()), arguments: Array.create(0), label: "the executable signed again")
+		if project.removeAfterRun(path).count() > 0 then panic("cannot delete the executable")
+	#endif
+end 'mach o signed again by codesign'
+
+#if os(macOS)
+	let codesignTool = "/usr/bin/codesign"
+
+	// expectRun runs a program to its end and fails unless it exits with 0.
+	function expectRun(program Executable, arguments StringArray, label String)
+		let out = try Subprocess.run(program, arguments: arguments) otherwise panic("{label}: cannot run it")
+		if out.exitCode() != 0 then panic("{label}: exit code {out.exitCode()}: {out.stderr}")
+	end 'expectRun'
+#endif
 
 // An image that is not attachable is linker-signed, with the CodeDirectory alone and no special slot. An attachable one
 // differs from it only in its signature, whose size LC_CODE_SIGNATURE and __LINKEDIT name: the signature is plain ad-hoc,
@@ -308,6 +397,8 @@ function checkMachO(file ByteArray, image Image, code ByteArray, imports NameLis
 	end 'segments'
 	let linkeditEnd = sum(readLittle(file, at: sum(linkedit.start, b: segFileoffField), width: machoU64Bytes), b: readLittle(file, at: sum(linkedit.start, b: segFilesizeField), width: machoU64Bytes))
 	expectValue(linkeditEnd, expected: file.count(), label: "__LINKEDIT ends the file")
+	let signature = machoCommandOfKind(commands, kind: lcCodeSignature)
+	expectValue(sum(signatureOffsetOf(file), b: readLittle(file, at: sum(signature.start, b: lcDataSizeField), width: machoU32Bytes)), expected: linkeditEnd, label: "the signature ends __LINKEDIT")
 	let textSection = sum(text.start, b: segmentCommandBaseSize)
 	table.assertEqStr(machoNameAt(file, at: textSection), expected: "__text", label: "__text")
 	let codeOffset = readLittle(file, at: sum(textSection, b: sectOffsetField), width: machoU32Bytes)

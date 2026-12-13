@@ -869,14 +869,10 @@ function exitBlocking()
 end 'exitBlocking'
 
 // asyncPreempted is the code rt.asyncPreempt calls (contextPreemptCodeOffset), on the stack of the green thread the
-// monitor stopped, once every register is saved: it writes the address the green thread was stopped at as the return of
-// rt.asyncPreempt (resumeAt), then Go's asyncPreempt2 and gopreempt_m, the green thread goes to the global run queue, and
-// returns into rt.asyncPreempt when it runs again, perhaps on another thread. The write is the stopped thread's own, after
-// rt.asyncPreempt's pushes below the slot, so the slot's page is committed by then.
+// monitor stopped, once every register is saved: Go's asyncPreempt2 and gopreempt_m, the green thread goes to the global
+// run queue, and returns into rt.asyncPreempt when it runs again, perhaps on another thread.
 function asyncPreempted(context Count)
-	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	__Raw.storeWord(__Raw.loadWord(g, offset: greenResumeSlotOffset), offset: 0, value: __Raw.loadWord(g, offset: greenResumeOffset))
-	stopAsked(context, g: g)
+	stopAsked(context, g: __Raw.loadWord(context, offset: contextGreenOffset))
 end 'asyncPreempted'
 
 // stopAsked is Go's gopreempt_m: the running green thread g, which the monitor asked to stop, goes to the global run queue.
@@ -943,17 +939,25 @@ function preemptibleAt(address Count) returns bool
 	return false
 end 'preemptibleAt'
 
-// resumeAt has a green thread that was stopped at an instruction and a stack pointer return there from rt.asyncPreempt,
-// and gives the stack pointer rt.asyncPreempt starts at: the word below the stopped one, which no code's data is in, is
-// the return address's slot. The stopper only keeps the two in the green thread's record and leaves its stack untouched,
-// and asyncPreempted writes the slot on the stopped thread: the slot may be in the stack's guard page, and the system
-// grows a stack through its guard page only for the thread whose stack it is (the TEB's bounds), so the monitor's write
-// there on Windows would raise a guard page violation on the monitor's thread and end the process.
-function resumeAt(g Count, instruction Count, stackPointer Count) returns Count
-	let slot = __Raw.wrappingSub(stackPointer, right: wordBytes)
-	__Raw.storeWord(g, offset: greenResumeOffset, value: instruction)
-	__Raw.storeWord(g, offset: greenResumeSlotOffset, value: slot)
-	return slot
+// resumeSlot is the word rt.asyncPreempt returns through for a green thread stopped with a stack pointer: the word below
+// it, which no code's data is in.
+function resumeSlot(stackPointer Count) returns Count
+	return __Raw.wrappingSub(stackPointer, right: wordBytes)
+end 'resumeSlot'
+
+// resumeAt has a thread stopped where the words pc and sp of its saved registers say return there from rt.asyncPreempt:
+// it writes the address it was stopped at in its resume slot and sends it to the stub, whose x64 form starts with the
+// stack pointer at the slot and returns through it, and whose arm64 form keeps the slot below the stack pointer and
+// branches through it. The slot is written before the thread runs the stub's first instruction, so a walk of the stack,
+// a sample or a dump finds the stopped code through it from there on. The slot must be writable by the stopping thread:
+// Windows grows a stack through its guard page only for the thread whose stack it is.
+function resumeAt(pc Count, sp Count)
+	let slot = resumeSlot(__Raw.loadWord(sp, offset: 0))
+	__Raw.storeWord(slot, offset: 0, value: __Raw.loadWord(pc, offset: 0))
+	#if arch(x64)
+		__Raw.storeWord(sp, offset: 0, value: slot)
+	#endif
+	__Raw.storeWord(pc, offset: 0, value: __Raw.asyncPreemptAddress())
 end 'resumeAt'
 
 #if os(Windows)

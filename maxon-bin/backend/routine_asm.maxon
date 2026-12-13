@@ -127,8 +127,7 @@ function x64RoutinePrologue(mutates u CodeUnit, bytes Count)
 end 'x64RoutinePrologue'
 
 function arm64RoutinePrologue(mutates u CodeUnit, bytes Count)
-	u.asm.arm64Enter()
-	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(alignUp(bytes, alignment: arm64StackAlignment))))
+	arm64EnterFrame(u, below: alignUp(bytes, alignment: arm64StackAlignment))
 	u.asm.arm64Store(arm64FramePointer, disp: routineArg as FullRangeInt, src: arm64ArgWord())
 end 'arm64RoutinePrologue'
 
@@ -164,9 +163,28 @@ end 'arm64LeaveFrame'
 function rEnterStub(mutates u CodeUnit, a ast.TargetArch)
 	match a 'arch'
 		x64 then return
-		arm64 then u.asm.arm64Enter()
+		arm64 then arm64EnterFrame(u, below: 0)
 	end 'arch'
 end 'rEnterStub'
+
+// arm64EnterFrame begins the frame of a function written here, its frame record at the frame's top and below bytes under
+// it, and describes the frame: an arm64 walk finds a caller's stack pointer by the frame's size alone, so a frame left
+// undescribed ends every walk through it.
+function arm64EnterFrame(mutates u CodeUnit, below Count)
+	let start = u.asm.pos()
+	u.asm.arm64Enter()
+	if below > 0 then u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(below)))
+	let size = try arm64FrameRecordBytes + below otherwise panic("backend: a frame past memory")
+	_ = describeWrittenFrame(u, start: start, size: size)
+end 'arm64EnterFrame'
+
+// describeWrittenFrame describes the frame of size bytes of a function written here, which starts at start and whose prologue
+// ends at the code written so far, and gives the prologue's bytes.
+function describeWrittenFrame(mutates u CodeUnit, start Count, size Count) returns Count
+	let prologue = try u.asm.pos() - start otherwise panic("backend: a prologue that ends before its function")
+	u.debugFrames.push(DebugFrame.make(start, size: size, params: 0, prologue: prologue))
+	return prologue
+end 'describeWrittenFrame'
 
 function rLeaveStub(mutates u CodeUnit, a ast.TargetArch)
 	match a 'arch'

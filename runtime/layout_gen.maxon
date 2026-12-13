@@ -369,6 +369,24 @@ let windowsContextAlignment = 16 as Count
 // windowsContextControl is CONTEXT_AMD64 | CONTEXT_CONTROL: the part of a CONTEXT that holds the segments, the flags, Rsp and Rip.
 let windowsContextControl = 1048577 as Count
 
+// windowsRegionBaseOffset is where a MEMORY_BASIC_INFORMATION holds the region's lowest address (BaseAddress).
+let windowsRegionBaseOffset = 0 as Count
+
+// windowsRegionAllocationBaseOffset is where a MEMORY_BASIC_INFORMATION holds the lowest address of the allocation the region is part of (AllocationBase).
+let windowsRegionAllocationBaseOffset = 8 as Count
+
+// windowsRegionSizeOffset is where a MEMORY_BASIC_INFORMATION holds the region's size (RegionSize).
+let windowsRegionSizeOffset = 24 as Count
+
+// windowsRegionStateOffset is where a MEMORY_BASIC_INFORMATION holds whether the region's pages are committed (State, 32 bits).
+let windowsRegionStateOffset = 32 as Count
+
+// windowsRegionProtectOffset is where a MEMORY_BASIC_INFORMATION holds the region's protection (Protect, 32 bits).
+let windowsRegionProtectOffset = 36 as Count
+
+// windowsRegionBytes is the size of a MEMORY_BASIC_INFORMATION.
+let windowsRegionBytes = 48 as Count
+
 // windowsComputerNamePhysicalDnsHostname is ComputerNamePhysicalDnsHostname: the DNS host name of the machine itself, which a cluster's name does not replace, as Go's os.Hostname asks for it.
 let windowsComputerNamePhysicalDnsHostname = 5 as Count
 
@@ -732,7 +750,7 @@ let schedMainThreadOffset = 216 as Count
 // schedMonitorOffset is where the scheduler's record holds the monitor's context (Go's sysmon).
 let schedMonitorOffset = 224 as Count
 
-// schedRegistersOffset is where the scheduler's record holds the CONTEXT the monitor reads and sets a thread's registers in, on Windows.
+// schedRegistersOffset is where the scheduler's record holds the CONTEXT the monitor reads and sets a thread's registers in, on Windows, and after it the MEMORY_BASIC_INFORMATION the monitor asks of the page of the word a stop writes.
 let schedRegistersOffset = 232 as Count
 
 // schedCarveNextOffset is where the scheduler's record holds the next free byte of the block the green threads' records are carved from, under the lock.
@@ -1101,12 +1119,6 @@ let greenStrandLockOffset = 416 as Count
 // greenErrorOffset is where a coroutine holds what its function failed with, as a call that throws gives it: 0 when it returned.
 let greenErrorOffset = 424 as Count
 
-// greenResumeOffset is where a green thread holds the address the monitor stopped it at, which rt.asyncPreempt returns to, from the stop until asyncPreempted writes it into the slot of greenResumeSlotOffset.
-let greenResumeOffset = 432 as Count
-
-// greenResumeSlotOffset is where a green thread holds the address of the word on its stack that rt.asyncPreempt returns through, below the stack pointer it was stopped at, which the stop leaves unwritten.
-let greenResumeSlotOffset = 440 as Count
-
 // greenCancelOffset is where a coroutine holds 1 once its promise is cancelled: its thunk does not start a function that has not started, and its sleeps end at once.
 let greenCancelOffset = 448 as Count
 
@@ -1251,8 +1263,11 @@ let preemptCountTakenOffset = 56 as Count
 // preemptCountStopNanosOffset is where the counts hold the nanoseconds the stops of threads took: the signal's handler on Linux and macOS, from the suspension to the resumption on Windows.
 let preemptCountStopNanosOffset = 64 as Count
 
+// preemptCountGuardedOffset is where the counts hold how many stops on Windows left the green thread running because the word below its stack pointer, which rt.asyncPreempt returns through, is in a page not committed or in the stack's guard page, where only the stack's own thread may write: the next ask stops it.
+let preemptCountGuardedOffset = 72 as Count
+
 // preemptCountsBytes is the size of the counts of preemption.
-let preemptCountsBytes = 72 as Count
+let preemptCountsBytes = 80 as Count
 
 // threadBlockClockOffset is where a thread's block holds a timespec, two words.
 let threadBlockClockOffset = 240 as Count
@@ -2400,29 +2415,74 @@ let macosSigDefault = 0 as Count
 // macosSigIgnore is SIG_IGN: the action that drops a signal.
 let macosSigIgnore = 1 as Count
 
-// macosSigactionHandlerOffset is where a struct sigaction holds the handler.
+// macosSigactionHandlerOffset is where a struct sigaction and a struct __sigaction hold the handler.
 let macosSigactionHandlerOffset = 0 as Count
-
-// macosSigactionMaskOffset is where a struct sigaction holds the signals blocked while the handler runs, 32 bits.
-let macosSigactionMaskOffset = 8 as Count
 
 // macosSigactionFlagsOffset is where a struct sigaction holds the flags, 32 bits.
 let macosSigactionFlagsOffset = 12 as Count
 
-// macosSigactionBytes is the size of a struct sigaction.
-let macosSigactionBytes = 16 as Count
+// macosTrampolineActionTrampolineOffset is where a struct __sigaction holds the trampoline the kernel delivers the signal to.
+let macosTrampolineActionTrampolineOffset = 8 as Count
 
-// macosPreemptActionFlags is SA_SIGINFO | SA_ONSTACK | SA_RESTART: the flags of the preemption signal's action and of a watched interrupt's, which also has a call that the signal broke off made again where it can be.
-let macosPreemptActionFlags = 67 as Count
+// macosTrampolineActionMaskOffset is where a struct __sigaction holds the signals blocked while the handler runs, 32 bits, which the flags' 32 bits follow.
+let macosTrampolineActionMaskOffset = 16 as Count
+
+// macosTrampolineActionFlagsOffset is where a struct __sigaction holds the flags, 32 bits.
+let macosTrampolineActionFlagsOffset = 20 as Count
+
+// macosTrampolineActionBytes is the size of a struct __sigaction.
+let macosTrampolineActionBytes = 24 as Count
+
+// macosPreemptActionFlags is SA_SIGINFO | SA_ONSTACK | SA_RESTART | SA_VALIDATE_SIGRETURN_FROM_SIGTRAMP: the flags of the preemption signal's action and of a watched interrupt's, which also has a call that the signal broke off made again where it can be.
+let macosPreemptActionFlags = 1091 as Count
+
+// macosTrampolineContextBelow is how far below the frame record of rt.sigreturn, the macOS trampoline, it keeps the ucontext it was delivered, from the end of its prologue until __sigreturn: the token is the word above it.
+let macosTrampolineContextBelow = 16 as Count
 
 // macosUcontextMcontextOffset is where a ucontext_t holds uc_mcontext, the address of the stopped code's registers, after uc_onstack, uc_sigmask, uc_stack, uc_link and uc_mcsize.
 let macosUcontextMcontextOffset = 48 as Count
 
-// macosMcontextSpOffset is where an mcontext64 holds the stopped code's stack pointer: __ss, after the 16 bytes of __es, holds x0 to x28, fp, lr, sp and pc.
+// macosMcontextFpOffset is where an mcontext64 holds the stopped code's frame pointer: __ss, after the 16 bytes of __es, holds x0 to x28, fp, lr, sp and pc.
+let macosMcontextFpOffset = 248 as Count
+
+// macosMcontextSpOffset is where an mcontext64 holds the stopped code's stack pointer.
 let macosMcontextSpOffset = 264 as Count
 
 // macosMcontextPcOffset is where an mcontext64 holds the address of the stopped code, its program counter.
 let macosMcontextPcOffset = 272 as Count
+
+// macosThreadStateWords is ARM_THREAD_STATE64_COUNT: the size of ARM_THREAD_STATE64 in 32-bit words.
+let macosThreadStateWords = 68 as Count
+
+// macosThreadStateContextOffset is where ARM_THREAD_STATE64 holds x4, the register a trampoline is delivered its ucontext in.
+let macosThreadStateContextOffset = 32 as Count
+
+// macosThreadStateFpOffset is where ARM_THREAD_STATE64 holds the frame pointer, which the link register, the stack pointer and the program counter follow, as in an mcontext64.
+let macosThreadStateFpOffset = 232 as Count
+
+// macosThreadStateSpOffset is where ARM_THREAD_STATE64 holds the stack pointer.
+let macosThreadStateSpOffset = 248 as Count
+
+// macosThreadStatePcOffset is where ARM_THREAD_STATE64 holds the program counter.
+let macosThreadStatePcOffset = 256 as Count
+
+// macosSampleTrampolineOffset is where the sample's record holds, after ARM_THREAD_STATE64, the entry of the trampoline the sampled program's signals are delivered through.
+let macosSampleTrampolineOffset = 272 as Count
+
+// macosSampleContextInRegisterEndOffset is where the sample's record holds the end of the trampoline's code in which the delivered ucontext is in x4.
+let macosSampleContextInRegisterEndOffset = 280 as Count
+
+// macosSampleContextInSlotEndOffset is where the sample's record holds the end of the trampoline's code in which the delivered ucontext is in the slot macosTrampolineContextBelow under the frame record.
+let macosSampleContextInSlotEndOffset = 288 as Count
+
+// macosThreadBasicInfoFlavor is THREAD_BASIC_INFO: what thread_info reads of a thread, its times and its run state.
+let macosThreadBasicInfoFlavor = 3 as Count
+
+// macosThreadBasicInfoWords is THREAD_BASIC_INFO_COUNT: the size of THREAD_BASIC_INFO in 32-bit words.
+let macosThreadBasicInfoWords = 10 as Count
+
+// macosKernTerminated is KERN_TERMINATED: what thread_get_state answers for a thread that has ended.
+let macosKernTerminated = 37 as Count
 
 // macosKeventBytes is the size of a struct kevent: ident, filter (16 bits), flags (16 bits), fflags (32 bits), data and udata.
 let macosKeventBytes = 32 as Count
@@ -2568,7 +2628,7 @@ let macosExcTypesCount = 14 as Count
 // macosExceptionDefaultCodes is EXCEPTION_DEFAULT with MACH_EXCEPTION_CODES: mach_exception_raise, whose codes are 64-bit (without it the address of a breakpoint is cut to 32 bits).
 let macosExceptionDefaultCodes = 2147483649 as Count
 
-// macosArmThreadState64 is ARM_THREAD_STATE64, the flavor task_set_exception_ports is given, which EXCEPTION_DEFAULT does not send.
+// macosArmThreadState64 is ARM_THREAD_STATE64: the style of a thread's registers that thread_get_state reads, and the flavor task_set_exception_ports is given, which EXCEPTION_DEFAULT does not send.
 let macosArmThreadState64 = 6 as Count
 
 // macosExceptionRaiseId is the msgh_id of mach_exception_raise.

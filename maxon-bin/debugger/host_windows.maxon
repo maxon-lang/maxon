@@ -62,20 +62,7 @@ let trapFlag = 0x100 as Count
 
 let dwordMask = 0xFFFFFFFF as Count
 
-// The Windows exception codes of the faults maxon names, and the names its panic line uses.
-let accessViolation = 0xC0000005 as Count
-
-let stackOverflow = 0xC00000FD as Count
-
-let integerDivideByZero = 0xC0000094 as Count
-
-let integerOverflow = 0xC0000095 as Count
-
 typealias Handles = Array with Count
-
-typealias PumpCell = Cell with ChildPump
-
-typealias TraceCell = Cell with TraceRing
 
 typealias WindowsLaunch = HostLaunch with WindowsHost
 
@@ -104,15 +91,10 @@ export type WindowsHost implements DebugHost
 	var pending as bool
 	var sawLoader as bool
 	var suspended as Handles
-	var programEnded as bool
-	// The child owns the process handle, the pipe and the job; the debug port owns the stops, the end and the exit code, so
-	// nothing here waits on the child or signals it. The pump's cell is empty once the child is released.
-	var child as StreamingSubprocess
-	var pump as PumpCell
-	var output as OutputSink
+	// The debug port owns the stops, the end and the exit code, so nothing here waits on the child or signals it while the
+	// port reports the program.
+	var child as ProgramChild
 	var endedBySession as bool
-	// The debug stream of a session started with --trace, drained where the output is pumped; empty for one started without.
-	var trace as TraceCell
 	// imageBytes is how many bytes the program's image takes from loadedAt.
 	var imageBytes as Count
 	// breakInFrom are the program's threads when a break-in was asked for, until the trap of the thread the system started for
@@ -123,33 +105,14 @@ export type WindowsHost implements DebugHost
 	// launch starts the launch's executable as the debugger's traced child, in its environment and working directory, with the
 	// debug stream on where a ring is given, and takes the events up to its creation.
 	export static function launch(program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing) returns WindowsLaunch
-		let path = try FilePath.from(program.executable) otherwise return WindowsLaunch.refused("'{program.executable}' is not a path")
-		var directory = WorkingDirectory.inherit
-		if program.workingDirectory.isSome() 'directory'
-			let named = program.workingDirectory.clone().unwrap()
-			directory = WorkingDirectory.at(try FilePath.from(named) otherwise return WindowsLaunch.refused("'{named}' is not a path"))
-		end 'directory'
-		var trace = TraceCell.create("the session's debug stream")
-		match consumes ring 'ring'
-			some(r) then trace.fill(r)
-			none then break
-		end 'ring'
-		var segment as Option with String
-		segment = Option.none
-		if trace.isFull() then segment = Option.some(trace.held().name.clone())
-		let environment = environmentOf(program, traceSegment: segment)
-		var child = try StreamingSubprocess.spawnTraceable(MxExecutable.path(path), arguments: program.arguments, workingDirectory: directory, environment: environment, traced: true, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
-			return WindowsLaunch.refused("the program cannot be started: {e.name}")
-		end 'spawn'
-		let id = try child.processId() otherwise panic("debugger: a child just spawned has no process id")
-		let made = try ChildPump.of(child, lineCap: outputLineCap) otherwise (e) 'pumped'
-			_ = child.endTree()
-			child.release()
-			return WindowsLaunch.refused("the program's output cannot be read: {e.name}")
-		end 'pumped'
-		var pump = PumpCell.create("the program's output pump")
-		pump.fill(made)
-		var host = WindowsHost{processId: id as Count, process: 0, loadedAt: 0, threads: ThreadEntries.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, sawLoader: false, suspended: Handles.create(0), programEnded: false, child: child, pump: pump, output: OutputSink.new(), endedBySession: false, trace: trace, imageBytes: 0, breakInFrom: Option.none, breaker: Option.none}
+		let path = try FilePath.from(program.executable) otherwise return WindowsLaunch.refused(notAPath(program.executable))
+		var child as ProgramChild
+		match consumes ProgramChild.start(path, program: program, output: output, ring: ring) 'start'
+			started(c) then child = c
+			refused(reason) then return WindowsLaunch.refused(reason)
+		end 'start'
+		let id = child.processId()
+		var host = WindowsHost{processId: id, process: 0, loadedAt: 0, threads: ThreadEntries.create(0), pendingProcess: 0, pendingThread: 0, pendingUnhandled: false, pending: false, sawLoader: false, suspended: Handles.create(0), child: child, endedBySession: false, imageBytes: 0, breakInFrom: Option.none, breaker: Option.none}
 		while host.process == 0 'created'
 			let event = host.waitEvent(sessionEventWaitMs)
 			if event.count() == 0 'none'
@@ -211,19 +174,21 @@ export type WindowsHost implements DebugHost
 		return loadedAt
 	end 'imageBase'
 
+	// keepsFrameRecords: x64 Windows's system libraries are built without frame pointers.
+	export function keepsFrameRecords() returns bool
+		return false
+	end 'keepsFrameRecords'
+
 	export function ended() returns bool
-		return programEnded
+		return child.ended
 	end 'ended'
 
-	// takeOutput is what the program wrote since the last take, after a turn of the pump.
 	export function takeOutput(mutates self) returns StringArray
-		self.pumpOutput(true)
-		output.queuedBytes = 0
-		return exchange(output.lines, value: StringArray.create(0))
+		return child.takeOutput()
 	end 'takeOutput'
 
 	export function outputFailure() returns Option with String
-		return output.brokenBy.clone()
+		return child.outputFailure()
 	end 'outputFailure'
 
 	export function threadList() returns project.CountList
@@ -309,10 +274,8 @@ export type WindowsHost implements DebugHost
 	function reported(mutates self, event ByteArray) returns HostEvent
 		let code = word(event, at: eventCodeAt, width: dwordBytes)
 		if code == debugEventExitProcess 'exit'
-			programEnded = true
 			self.release()
-			if endedBySession then _ = child.endTree()
-			self.drainTail()
+			child.finish(endedBySession)
 			return HostEvent.exited(word(event, at: eventUnionAt, width: dwordBytes))
 		end 'exit'
 		if code != debugEventException then panic("debugger: debug event {code} is reported to the engine, and it is neither an exception nor the end")
@@ -332,7 +295,7 @@ export type WindowsHost implements DebugHost
 			return HostEvent.breakpoint(thread, address: address)
 		end 'trap'
 		if exception == exceptionSingleStep then return HostEvent.singleStep(thread, address: address)
-		return HostEvent.fault(thread, code: exception, address: address)
+		return HostEvent.fault(thread, kind: faultClassOf(exception), address: address)
 	end 'reported'
 
 	// isBreakInTrap is whether a trap is the one of the thread the system started for a break-in: a thread the program did not
@@ -416,15 +379,6 @@ export type WindowsHost implements DebugHost
 		suspended.clear()
 	end 'letHeldGo'
 
-	// faultText is a fault as maxon's stop names it.
-	export function faultText(code Count) returns String
-		if code == accessViolation then return "nil pointer or invalid memory access"
-		if code == stackOverflow then return "stack overflow"
-		if code == integerDivideByZero then return "integer divide by zero"
-		if code == integerOverflow then return "integer overflow"
-		return "hardware fault {hexWord(code)}"
-	end 'faultText'
-
 	// breakIn has the system start a thread in the program that stops it at a trap of its own, which the host reports as the
 	// pause, and gives whether it did.
 	export function breakIn(mutates self) returns bool
@@ -449,36 +403,13 @@ export type WindowsHost implements DebugHost
 		return true
 	end 'detach'
 
-	// awaitOwnEnd waits within the bound for a detached program to end by itself, queuing its output meanwhile, and gives its
-	// exit code; past the bound it ends the program's tree and gives none. No front end takes the queue during this wait, so the
-	// cap does not hold it, as the bound does.
 	export function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
-		let started = Clock.nowMs()
-		while true 'waiting'
-			self.pumpOutput(false)
-			match child.pollExit() 'poll'
-				exited(code) then return Option.some(self.endedBy(code))
-				running then break
-				reapedElsewhere then panic("debugger: the detached program's exit was taken by another wait")
-			end 'poll'
-			if Clock.remainingMs(started, deadlineMs: boundMs as DurationMs) == 0 'past'
-				_ = child.endTree()
-				return Option.none
-			end 'past'
-			sleep(eventSliceMs as Milliseconds)
-		end 'waiting'
-		panic("debugger: the wait for a detached program's end ended")
+		return child.awaitOwnEnd(boundMs)
 	end 'awaitOwnEnd'
-
-	function endedBy(mutates self, code ExitInt) returns Count
-		programEnded = true
-		self.drainTail()
-		return code as Count
-	end 'endedBy'
 
 	// terminate ends the program, whose end the next wait reports.
 	export function terminate(mutates self)
-		if programEnded then return
+		if child.ended then return
 		endedBySession = true
 		_ = Debuggee.terminate(process, exitCode: terminatedExitCode)
 	end 'terminate'
@@ -490,88 +421,20 @@ export type WindowsHost implements DebugHost
 		while true 'slices'
 			let event = Debuggee.waitEvent(eventSliceMs)
 			if event.count() > 0 then return event
-			self.pumpOutput(true)
+			child.pumpOutput(true)
 			if Clock.remainingMs(started, deadlineMs: budgetMs as DurationMs) == 0 then return event
 		end 'slices'
 		panic("debugger: the sliced wait ended")
 	end 'waitEvent'
 
-	// pumpOutput queues what the program has written since the last turn, at most a turn's bytes, so a program that floods its
-	// output cannot hold the debugger out of its event wait, and none past the queue's cap where capped; and keeps what a traced
-	// one wrote to its debug stream: drained only at `trace`, a running program would fill the ring, and its producer drops the
-	// newest events of a full one.
-	function pumpOutput(mutates self, capped bool)
-		self.drainStream()
-		if pump.isEmpty() or (capped and output.isFull()) then return
-		let turning = pump.take()
-		let turned = self.turned(turning)
-		pump.fill(turned)
-	end 'pumpOutput'
-
-	function drainStream(mutates self)
-		if trace.isEmpty() then return
-		var ring = trace.take()
-		ring.drain(programEnded)
-		trace.fill(ring)
-	end 'drainStream'
-
-	// traceAnswer is `trace`'s answer of the latest count lines of the debug stream, or none for a session started without
-	// --trace.
 	export function traceAnswer(mutates self, count Count) returns Option with DebugReply
-		if trace.isEmpty() then return Option.none
-		self.drainStream()
-		return Option.some(trace.held().answer(count))
+		return child.traceAnswer(count)
 	end 'traceAnswer'
 
-	function turned(mutates self, consumes turning ChildPump) returns ChildPump
-		var pumping = turning
-		var taken = 0 as Count
-		while taken < pumpTurnBytes 'turn'
-			let event = pumping.next(pumpReadWaitMs)
-			match event 'event'
-				said(stream, text) then taken = taken + text.byteLength()
-				broke or
-				closed then break
-				silent or
-				exhausted then return pumping
-			end 'event'
-			event.deliverTo(output)
-		end 'turn'
-		return pumping
-	end 'turned'
-
-	// drainTail delivers what the program left in its pipe and its debug stream after its exit, then releases the child.
-	function drainTail(mutates self)
-		self.drainStream()
-		if pump.isFull() then self.drainAndRelease(pump.take())
-	end 'drainTail'
-
-	function drainAndRelease(mutates self, consumes draining ChildPump)
-		_ = PumpTail.begin(tailSilenceMs, capMs: tailCapMs).drainAndRelease(draining, child: child, into: output)
-	end 'drainAndRelease'
-
-	// abandon ends what is left of a program whose exit never arrived, and releases the child exactly once.
 	export function abandon(mutates self)
-		if pump.isFull() then self.endAndRelease(pump.take())
+		child.abandon()
 	end 'abandon'
-
-	function endAndRelease(mutates self, consumes stopping ChildPump)
-		_ = child.endTree()
-		stopping.release(child)
-	end 'endAndRelease'
 end 'WindowsHost'
-
-let eventSliceMs = 5 as Count
-
-let pumpReadWaitMs = 1 as DurationMs
-
-let pumpTurnBytes = 65536 as Count
-
-let outputLineCap = 65536 as LineCap
-
-let tailSilenceMs = 1000 as DurationMs
-
-let tailCapMs = 10000 as DurationMs
 
 // terminatedExitCode is the code of a program the session ends.
 let terminatedExitCode = 1 as Count
@@ -594,6 +457,15 @@ function contextWords(context ByteArray, at Count, stride Count, count Count) re
 	end 'words'
 	return words
 end 'contextWords'
+
+// faultClassOf is a fault by its exception code: the system tells a stack overflow by its own code, so the handler's table
+// of codes decides it.
+function faultClassOf(code Count) returns FaultClass
+	return match consumes backend.windowsFaultOf(code) 'named'
+		some(fault) gives FaultClass.named(fault)
+		none gives FaultClass.unnamed(code, host: HostKind.debugPort)
+	end 'named'
+end 'faultClassOf'
 
 let contextXmmAt = 0x1A0 as Count
 

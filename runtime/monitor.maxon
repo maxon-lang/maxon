@@ -10,7 +10,7 @@
 // sysmon wakes the scavenger, so an idle program gives its free pages back.
 //
 // Preemption is asynchronous only, Go's since 1.14, with no check in the compiled code: on Windows the monitor suspends
-// the thread, reads its registers, and when it may stop it there (stopFinding) keeps the address it stopped at for the
+// the thread, reads its registers, and when it may stop it there (stopFinding) writes the address it stopped at for the
 // thread to return to (resumeAt) and sets rip to rt.asyncPreempt, then resumes it; on Linux it sends the thread SIGURG,
 // whose handler does the same to the signal's context (preemptSignal), on macOS too.
 
@@ -53,7 +53,7 @@ function startMonitor(scheduler Count)
 	__Raw.storeWord(context, offset: contextSchedSwitchOffset, value: keep(threadBlockBytes))
 	__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("monitorMain"))
 	#if os(Windows)
-		__Raw.storeWord(scheduler, offset: schedRegistersOffset, value: keep(__Raw.wrappingAdd(windowsContextBytes, right: windowsContextAlignment)))
+		__Raw.storeWord(scheduler, offset: schedRegistersOffset, value: keep(__Raw.wrappingAdd(windowsContextBytes, right: windowsContextAlignment + windowsRegionBytes)))
 		__Raw.storeWord(scheduler, offset: schedMonitorTimerOffset, value: highResolutionTimer())
 	#else
 		__Raw.storeWord(context, offset: contextSignalCodeOffset, value: __Raw.codeAddress("preemptSignal"))
@@ -295,9 +295,9 @@ end 'takeExitClaim'
 				let rip = __Raw.loadWord(registers, offset: windowsContextRipOffset)
 				let rsp = __Raw.loadWord(registers, offset: windowsContextRspOffset)
 				finding = stopFinding(context, g: g, instruction: rip, stackPointer: rsp)
+				if finding == preemptCountStoppedOffset and not writableByOthers(__Raw.wrappingAdd(registers, right: windowsContextBytes), address: resumeSlot(rsp)) then finding = preemptCountGuardedOffset
 				if finding == preemptCountStoppedOffset 'stop'
-					__Raw.storeWord(registers, offset: windowsContextRspOffset, value: resumeAt(g, instruction: rip, stackPointer: rsp))
-					__Raw.storeWord(registers, offset: windowsContextRipOffset, value: __Raw.asyncPreemptAddress())
+					resumeAt(__Raw.wrappingAdd(registers, right: windowsContextRipOffset), sp: __Raw.wrappingAdd(registers, right: windowsContextRspOffset))
 					if dword(__Raw.callImport2("SetThreadContext", arg1: handle, arg2: registers)) == 0 'set'
 						panic("cannot set the registers of a thread the monitor stops")
 					end 'set'
@@ -309,6 +309,16 @@ end 'takeExitClaim'
 		end 'suspended'
 		_ = __Raw.atomicExchange(scheduler, offset: schedExitClaimOffset, value: noThread)
 	end 'preemptThread'
+
+	// writableByOthers is whether a thread other than the stack's own may write the word at an address: its page is
+	// committed and is not the stack's guard page, which the system grows the stack through only for the stack's thread
+	// (the TEB's bounds), so a write there from the monitor's thread would raise a guard page violation and end the
+	// process. region is a MEMORY_BASIC_INFORMATION's room.
+	function writableByOthers(region Count, address Count) returns bool
+		if __Raw.callImport3("VirtualQuery", arg1: address, arg2: region, arg3: windowsRegionBytes) == 0 then return false
+		if dword(__Raw.loadWord32(region, offset: windowsRegionStateOffset)) != memCommit then return false
+		return (dword(__Raw.loadWord32(region, offset: windowsRegionProtectOffset)) and pageGuard) == 0
+	end 'writableByOthers'
 
 	// ranSinceSuspended is whether a thread has run since the monitor last suspended it: its cycle count has moved from
 	// the one kept then, or the system counts none.
@@ -425,16 +435,9 @@ end 'takeExitClaim'
 		let rsp = __Raw.loadWord(sp, offset: 0)
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)
 		let finding = stopFinding(context, g: g, instruction: rip, stackPointer: rsp)
-		if finding == preemptCountStoppedOffset 'stop'
-			// x64's rt.asyncPreempt returns through the word below the stack pointer, which the stop moves to it; arm64's,
-			// which keeps that word below the stack pointer it was stopped at, branches through it.
-			#if arch(arm64)
-				_ = resumeAt(g, instruction: rip, stackPointer: rsp)
-			#else
-				__Raw.storeWord(sp, offset: 0, value: resumeAt(g, instruction: rip, stackPointer: rsp))
-			#endif
-			__Raw.storeWord(pc, offset: 0, value: __Raw.asyncPreemptAddress())
-		end 'stop'
+		// This handler runs on the stopped thread, which may write its own stack anywhere above the guard page that
+		// stopFinding keeps it from.
+		if finding == preemptCountStoppedOffset then resumeAt(pc, sp: sp)
 		if counted then countStop(scheduler, finding: finding, start: start, now: signalNanos(context))
 		_ = __Raw.atomicExchange(context, offset: contextSignalPendingOffset, value: unset)
 	end 'preemptSignal'

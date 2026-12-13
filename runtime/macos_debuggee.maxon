@@ -54,12 +54,14 @@
 
 	let replyBufferBytes = 40 as Count
 
-	// writeTaskCode writes count bytes from data over the code of task at address. A mapping of a signed image refuses write
-	// access unless its pages become private (VM_PROT_COPY), so the pages are made readable and writable copies, written, and
-	// made readable and executable again, which code always is; then the instruction caches over them are flushed, since
+	// writeTaskCode writes count bytes from data over the memory of task at address, its code or its data. A page that takes the
+	// write as it is, as data does, is written so and keeps its protection. A mapping of a signed image refuses write access
+	// unless its pages become private (VM_PROT_COPY), so a page of code is made a readable and writable copy, written, and
+	// made readable and executable again, which code always is; then the instruction caches over it are flushed, since
 	// mach_vm_write does no cache maintenance and a core would run the word it replaced: a breakpoint missed, or a removed one
-	// hit. It gives KERN_SUCCESS or the first failure, and puts the protection back whatever the write did.
+	// hit. It gives KERN_SUCCESS or the first failure, and puts the protection of code back whatever the write did.
 	function writeTaskCode(task Count, address Count, data Count, count Count) returns Count
+		if machResult(__Raw.callImport4("mach_vm_write", arg1: task, arg2: address, arg3: data, arg4: count)) == machSuccessCode then return machSuccessCode
 		let lifted = machResult(__Raw.callImport5("mach_vm_protect", arg1: task, arg2: address, arg3: count, arg4: protectCurrent, arg5: macosVmProtRead or macosVmProtWrite or macosVmProtCopy))
 		if lifted != machSuccessCode then return lifted
 		let wrote = machResult(__Raw.callImport4("mach_vm_write", arg1: task, arg2: address, arg3: data, arg4: count))

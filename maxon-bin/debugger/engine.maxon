@@ -154,7 +154,7 @@ end 'ProgramState'
 // the return point of a step, the stop of a pause's break-in, a lifted trap that a thread took before its byte
 // was written back (put back on that byte, and passed), its end, or the wait's budget.
 union Outcome
-	stopped(thread Count, reason StopReason, fault Count, address Count)
+	stopped(thread Count, reason StopReason, fault Option with FaultClass, address Count)
 	arrived(thread Count)
 	brokeIn
 	passed(thread Count)
@@ -299,6 +299,8 @@ export type DebugEngine uses H where H implements DebugHost
 	export var reader as mxdbg.MxdbgReader
 	// arch is the program's processor, whose instruction set the engine's traps, steps and walks follow.
 	export var arch as ast.TargetArch
+	// system is the program's system, whose runtime's signal trampoline a walk steps through.
+	export var system as ast.TargetSystem
 	export var sources as SourceFiles
 	export var textBase as Count
 	var traps as Array with Trap
@@ -306,7 +308,7 @@ export type DebugEngine uses H where H implements DebugHost
 	export var thread as Count
 	// reason is why the program last stopped, none before its first stop.
 	export var reason as Option with StopReason
-	export var faultCode as Count
+	export var faultClass as Option with FaultClass
 	var passFault as bool
 	export var budgetMs as Count
 	// failedSession is a failure the session's end cannot undo: a crash, a failed detach or a detached program that outlived its
@@ -332,8 +334,8 @@ export type DebugEngine uses H where H implements DebugHost
 	export static function make(consumes host H, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count) returns Self
 		let base = plus(host.imageBase(), by: textRva)
 		let sources = SourceFiles.of(reader)
-		let arch = programArch(reader)
-		return Self{host: host, reader: reader, arch: arch, sources: sources, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultCode: 0, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Option.none, inFlight: Option.none, breakInPending: false, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false, hidden: 0}
+		let target = programTarget(reader)
+		return Self{host: host, reader: reader, arch: target.arch, system: target.system, sources: sources, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultClass: Option.none, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Option.none, inFlight: Option.none, breakInPending: false, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false, hidden: 0}
 	end 'make'
 
 	// waitLoader takes the loader's breakpoint, before any of the program's code runs, where the session parks it.
@@ -346,7 +348,7 @@ export type DebugEngine uses H where H implements DebugHost
 				breakpoint or
 				singleStep or
 				paused then break
-				fault(t, code, address) then host.handOn()
+				fault(t, kind, address) then host.handOn()
 			end 'event'
 		end 'events'
 		return false
@@ -640,9 +642,9 @@ export type DebugEngine uses H where H implements DebugHost
 		return match event 'event'
 			timedOut gives Outcome.timedOut
 			exited(code) gives Outcome.exited(code)
-			loader(t, address) gives Outcome.stopped(t, reason: StopReason.trap, fault: 0, address: address)
-			singleStep(t, address) gives Outcome.stopped(t, reason: StopReason.step, fault: 0, address: address)
-			fault(t, code, address) gives Outcome.stopped(t, reason: StopReason.fault, fault: code, address: address)
+			loader(t, address) gives Outcome.stopped(t, reason: StopReason.trap, fault: Option.none, address: address)
+			singleStep(t, address) gives Outcome.stopped(t, reason: StopReason.step, fault: Option.none, address: address)
+			fault(t, kind, address) gives Outcome.stopped(t, reason: StopReason.fault, fault: Option.some(kind.clone()), address: address)
 			breakpoint(t, address) gives self.trapStop(t, address: address)
 			paused gives self.brokenIn()
 		end 'event'
@@ -658,13 +660,13 @@ export type DebugEngine uses H where H implements DebugHost
 		let offset = minus(address, by: textBase)
 		if self.trapAt(offset).isSome() 'ours'
 			_ = host.setProgramCounter(t, address: address)
-			return Outcome.stopped(t, reason: StopReason.breakpoint, fault: 0, address: address)
+			return Outcome.stopped(t, reason: StopReason.breakpoint, fault: Option.none, address: address)
 		end 'ours'
 		if lifted.contains(offset) 'late'
 			_ = host.setProgramCounter(t, address: address)
 			return Outcome.passed(t)
 		end 'late'
-		return Outcome.stopped(t, reason: StopReason.trap, fault: 0, address: address)
+		return Outcome.stopped(t, reason: StopReason.trap, fault: Option.none, address: address)
 	end 'trapStop'
 
 	// isMoving is whether a motion is pending.
@@ -688,7 +690,7 @@ export type DebugEngine uses H where H implements DebugHost
 		let exposed = self.exposing()
 		if exposed.isSome() 'expose'
 			pending = Option.none
-			return Progress.settled(self.stopAt(thread, why: StopReason.step, fault: 0, landed: exposed.unwrap()))
+			return Progress.settled(self.stopAt(thread, why: StopReason.step, fault: Option.none, landed: exposed.unwrap()))
 		end 'expose'
 		let started = Clock.nowMs()
 		while true 'slices'
@@ -881,7 +883,7 @@ export type DebugEngine uses H where H implements DebugHost
 	function settle(mutates self, outcome Outcome, landed Count) returns DebugReply
 		return match outcome 'which'
 			stopped(st, why, fault, address) gives self.stopAt(st, why: why, fault: fault, landed: 0)
-			arrived(st) gives self.stopAt(st, why: StopReason.step, fault: 0, landed: landed)
+			arrived(st) gives self.stopAt(st, why: StopReason.step, fault: Option.none, landed: landed)
 			brokeIn gives self.pausedStop()
 			passed(st) gives panic("debugger: a run settled on a stop it passes")
 			exited(code) gives self.ended(code)
@@ -901,7 +903,7 @@ export type DebugEngine uses H where H implements DebugHost
 				break 'threads'
 			end 'program'
 		end 'threads'
-		return self.stopAt(chosen, why: StopReason.pause, fault: 0, landed: 0)
+		return self.stopAt(chosen, why: StopReason.pause, fault: Option.none, landed: 0)
 	end 'pausedStop'
 
 	// standsInProgram is whether a thread's frames hold a function of the program's own code.
@@ -918,11 +920,11 @@ export type DebugEngine uses H where H implements DebugHost
 
 	// stopAt records a stop of a thread for a reason: a breakpoint's hides the fewest inlined frames any breakpoint that fired
 	// there hides, a step's those it landed with, and a pause's and a fault's none.
-	function stopAt(mutates self, st Count, why StopReason, fault Count, landed Count) returns DebugReply
+	function stopAt(mutates self, st Count, why StopReason, fault Option with FaultClass, landed Count) returns DebugReply
 		thread = st
 		state = ProgramState.stopped
 		reason = Option.some(why)
-		faultCode = fault
+		faultClass = fault.clone()
 		passFault = why == StopReason.fault
 		fired = self.firedAt(self.trapAt(minus(self.programCounter(st), by: textBase)), t: st) if why == StopReason.breakpoint else FiredHolds.create(0)
 		hidden = 0
@@ -987,7 +989,7 @@ export type DebugEngine uses H where H implements DebugHost
 
 	// walkPause is the stop a pause makes of a walk: at its own thread's place.
 	function walkPause() returns Outcome
-		return Outcome.stopped(thread, reason: StopReason.pause, fault: 0, address: 0)
+		return Outcome.stopped(thread, reason: StopReason.pause, fault: Option.none, address: 0)
 	end 'walkPause'
 
 	// detach lets the program go, maxon's detach: every trap is lifted and every event the system has for the session is
@@ -1205,7 +1207,7 @@ export type DebugEngine uses H where H implements DebugHost
 	function runOver(mutates self, consumes walk Walk, call Return) returns Turn
 		var w = walk
 		let ret = call.address
-		if not self.plant(minus(ret, by: textBase), purpose: TrapPurpose.returnPoint) then return Turn.settled(Motion.walk(w), outcome: Outcome.stopped(thread, reason: StopReason.trap, fault: 0, address: ret))
+		if not self.plant(minus(ret, by: textBase), purpose: TrapPurpose.returnPoint) then return Turn.settled(Motion.walk(w), outcome: Outcome.stopped(thread, reason: StopReason.trap, fault: Option.none, address: ret))
 		w.phase = WalkPhase.over(ReturnPoint.make(minus(ret, by: textBase), sp: call.sp))
 		self.stepOffFrom(thread)
 		return Turn.goOn(Motion.walk(w))
@@ -1292,7 +1294,7 @@ export type DebugEngine uses H where H implements DebugHost
 			some(r) gives r
 			none gives panic("debugger: a stop report before the program's first stop")
 		end 'reason'
-		var report = StopReport.make(why, fault: host.faultText(faultCode) if why == StopReason.fault else "", functionName: shown.name(reader), file: p.file, line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(sources, file: p.file, line: p.line), frames: logicalFrames(reader, textBase: textBase, physical: physical, hidden: hidden))
+		var report = StopReport.make(why, fault: faultWords(faultClass), functionName: shown.name(reader), file: p.file, line: p.line, column: p.column, offset: offset, machine: thread, source: sourceWindow(sources, file: p.file, line: p.line), frames: logicalFrames(reader, textBase: textBase, physical: physical, hidden: hidden))
 		report.outsideProgram = why == StopReason.pause and not self.holdsProgramFrame(physical)
 		report.fired = fired.clone()
 		report.green = greenOfThread(self, thread: thread)

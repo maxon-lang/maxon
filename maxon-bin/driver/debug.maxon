@@ -3,12 +3,12 @@
 // code offsets or prints the tables. With --verify-ir, a build that keeps spans also holds every span of its IR to the source
 // of the function it is in (verifySpans).
 
-// ripPrefix starts the address of a fault line (`panic: ... at rip=0x...`), which --symbolize takes as it is.
-let ripPrefix = "rip="
-
 // imagePrefix starts an offset from the start of the image, as macOS's `sample` prints one (`load address ... + 0x720`), which
 // --symbolize takes to the code by the place of the code in the image.
 let imagePrefix = "image="
+
+// symbolizedFrom is the first argument after the executable of `debug --symbolize <exe>` and `debug --dump-info <exe>`.
+let symbolizedFrom = 3 as Count
 
 let debugFailureExit = 1 as ExitCode
 
@@ -18,11 +18,11 @@ let debugSuccessExit = 0 as ExitCode
 // line> <exe>` or a session: a batch,
 // `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] [--trace] [--env=NAME=VALUE]... [--cwd=<dir>] <exe> [-- <program args>...]`, or a conversation,
 // the same without --batch and --commands, whose commands are read from standard input.
-function debugCommand(args StringArray, ordered bool) returns ExitCode
-	if args.count() >= 2 and args.get(1) == commandline.batchFlag then return debugSession(args, from: 2, batch: true, ordered: ordered)
+function debugCommand(args StringArray, ordered bool, scratches scratch.Registry.handle) returns ExitCode
+	if args.count() >= 2 and args.get(1) == commandline.batchFlag then return debugSession(args, from: 2, batch: true, ordered: ordered, scratches: scratches)
 	if args.count() >= 2 and hasPrefix(args.get(1), prefix: commandline.completePrefix) then return completeLine(args)
 	if args.count() >= 2 and args.get(1) != commandline.symbolizeFlag and args.get(1) != commandline.dumpInfoFlag 'conversation'
-		return debugSession(args, from: 1, batch: false, ordered: ordered)
+		return debugSession(args, from: 1, batch: false, ordered: ordered, scratches: scratches)
 	end 'conversation'
 	if args.count() < 3 'usage'
 		printError(usage(commandline.debugCommandName))
@@ -59,7 +59,7 @@ end 'printedCompletions'
 
 // debugSession reads a session's options from the argument at from on, loads the sidecar beside the executable and runs
 // the session: a batch of the commands --commands names, or a conversation, which takes no --commands.
-function debugSession(args StringArray, from Count, batch bool, ordered bool) returns ExitCode
+function debugSession(args StringArray, from Count, batch bool, ordered bool, scratches scratch.Registry.handle) returns ExitCode
 	var commands = ""
 	var hasCommands = false
 	var budgetMs = debugger.defaultStopTimeoutMs
@@ -132,7 +132,7 @@ function debugSession(args StringArray, from Count, batch bool, ordered bool) re
 		refused(reason) then return refuseHost(reason)
 	end 'host'
 	return match consumes loadSidecar(exe) 'loaded'
-		read(reader) gives debugger.runSession(program, host: host, reader: reader, budgetMs: budgetMs, traced: traced, front: debugger.SessionFront.local(front))
+		read(reader) gives debugger.runSession(program, host: host, reader: reader, budgetMs: budgetMs, traced: traced, scratches: scratches, front: debugger.SessionFront.local(front))
 		refused(reason) gives refuseDebug(exe, reason: reason)
 	end 'loaded'
 end 'debugSession'
@@ -254,42 +254,90 @@ function sumCounts(a Count, b Count) returns Count
 	return try a + b otherwise panic("debug: an offset past memory")
 end 'sumCounts'
 
-// symbolizeOffsets prints, for each code offset (decimal or 0x hexadecimal) or fault address (rip=0x...), where it is in the
-// source, the function it is in, and each inlined call it is in, innermost first.
+// symbolizeOffsets prints, for each code offset (decimal or 0x hexadecimal) or fault address, where it is in the source, the
+// function it is in, and each inlined call it is in, innermost first. A fault line's addresses are pasted as it prints them,
+// `rip=0x... diag_base=0x...`: the one diag_base of the call is the runtime address of the code's start, which every rip of
+// the call is mapped against, since the system may load the image anywhere.
 function symbolizeOffsets(reader mxdbg.MxdbgReader, args StringArray) returns ExitCode
+	var base = 0 as Count
+	match consumes faultBaseOf(args, from: symbolizedFrom) 'base'
+		unneeded then break
+		given(b) then base = b
+		refused(reason) then return refusedOffset(reason)
+	end 'base'
 	var code = debugSuccessExit
-	for i in 3 upto args.count() 'offsets'
-		match parseCodeOffset(reader, spelled: args.get(i)) 'parsed'
-			some(offset) then print(symbolized(reader, offset: offset))
-			none then code = unparsedOffset(args.get(i))
+	for i in symbolizedFrom upto args.count() 'offsets'
+		let spelled = args.get(i)
+		if hasPrefix(spelled, prefix: backend.faultBaseKey) then continue 'offsets'
+		let parsed = ripOffset(spelled, base: base) if hasPrefix(spelled, prefix: backend.faultRipKey) else parseCodeOffset(reader, spelled: spelled)
+		match consumes parsed 'parsed'
+			offset(at) then print(symbolized(reader, offset: at))
+			refused(reason) then code = refusedOffset(reason)
 		end 'parsed'
 	end 'offsets'
 	return code
 end 'symbolizeOffsets'
 
-function unparsedOffset(spelled String) returns ExitCode
-	printError("Not a code offset: '{spelled}' (use decimal, 0x-prefixed hex, image=0x<offset> from the image's start, or rip=0x<address> of a fault line).\n")
+// refusedOffset refuses an argument of --symbolize, naming the forms it takes.
+function refusedOffset(reason String) returns ExitCode
+	printError("Not a code offset: {reason} (use decimal, 0x-prefixed hex, image=0x<offset> from the image's start, or a fault line's {backend.faultRipKey}0x<address> {backend.faultBaseKey}0x<address>).\n")
 	return debugFailureExit
-end 'unparsedOffset'
+end 'refusedOffset'
 
-// parseCodeOffset is the code offset spelled: a number, or a fault line's address, which the image's base and the place of
-// its code take it to.
-function parseCodeOffset(reader mxdbg.MxdbgReader, spelled String) returns Option with Count
-	if hasPrefix(spelled, prefix: imagePrefix) then return parseImageOffset(reader, spelled: spelled.sliceBytes(imagePrefix.byteLength(), endPos: spelled.byteLength()))
-	if not hasPrefix(spelled, prefix: ripPrefix) then return debugger.parseNumber(spelled)
-	var address = 0 as Count
-	var textRva = 0 as Count
-	match consumes debugger.parseNumber(spelled.sliceBytes(ripPrefix.byteLength(), endPos: spelled.byteLength())) 'address'
-		some(a) then address = a
-		none then return Option.none
+// FaultBase is the one diag_base of a --symbolize call: unneeded where the call maps no fault address, or why the call is
+// refused.
+union FaultBase
+	unneeded
+	given(base Count)
+	refused(reason String)
+end 'FaultBase'
+
+// faultBaseOf is the diag_base among the arguments of a --symbolize call from from on, which a call that maps a rip gives
+// once, and one that maps none never gives.
+function faultBaseOf(args StringArray, from Count) returns FaultBase
+	var base as Option with Count
+	base = Option.none
+	var hasRip = false
+	for i in from upto args.count() 'bases'
+		let spelled = args.get(i)
+		if hasPrefix(spelled, prefix: backend.faultRipKey) then hasRip = true
+		if hasPrefix(spelled, prefix: backend.faultBaseKey) 'base'
+			if base.isSome() then return FaultBase.refused("two {backend.faultBaseKey}0x<address> arguments, where one serves every {backend.faultRipKey}0x<address> of the call")
+			match consumes debugger.parseNumber(afterPrefix(spelled, prefix: backend.faultBaseKey)) 'number'
+				some(b) then base = Option.some(b)
+				none then return FaultBase.refused("'{spelled}' is not an address")
+			end 'number'
+		end 'base'
+	end 'bases'
+	if hasRip and not base.isSome() then return FaultBase.refused("a {backend.faultRipKey}0x<address> with no {backend.faultBaseKey}0x<address>, the base the fault line gives after it")
+	return match consumes base 'given'
+		some(b) gives FaultBase.given(b) if hasRip else FaultBase.refused("a {backend.faultBaseKey}0x<address> with no {backend.faultRipKey}0x<address> to map against it")
+		none gives FaultBase.unneeded
+	end 'given'
+end 'faultBaseOf'
+
+// SpelledOffset is the code offset an argument of --symbolize spells, or why it spells none.
+union SpelledOffset
+	offset(at Count)
+	refused(reason String)
+end 'SpelledOffset'
+
+// ripOffset is the code offset of a fault line's address, spelled rip=0x..., against base, the runtime address of the code's
+// start where the fault was.
+function ripOffset(spelled String, base Count) returns SpelledOffset
+	return match consumes debugger.parseNumber(afterPrefix(spelled, prefix: backend.faultRipKey)) 'address'
+		some(address) gives SpelledOffset.offset(address - base) if address >= base else SpelledOffset.refused("'{spelled}' is below its {backend.faultBaseKey}0x{base:x}, so it is not in this program's code")
+		none gives SpelledOffset.refused("'{spelled}' is not an address")
 	end 'address'
-	match consumes reader.figureCountNamed(mxdbg.ImageTextRvaFigureName) 'rva'
-		some(rva) then textRva = rva
-		none then return Option.none
-	end 'rva'
-	let codeStart = try reader.imageBase() + textRva otherwise return Option.none
-	let offset = try address - codeStart otherwise return Option.none
-	return Option.some(offset)
+end 'ripOffset'
+
+// parseCodeOffset is the code offset spelled: a number, or an offset from the image's start.
+function parseCodeOffset(reader mxdbg.MxdbgReader, spelled String) returns SpelledOffset
+	let parsed = parseImageOffset(reader, spelled: afterPrefix(spelled, prefix: imagePrefix)) if hasPrefix(spelled, prefix: imagePrefix) else debugger.parseNumber(spelled)
+	return match consumes parsed 'offset'
+		some(o) gives SpelledOffset.offset(o)
+		none gives SpelledOffset.refused("'{spelled}'")
+	end 'offset'
 end 'parseCodeOffset'
 
 // parseImageOffset is the code offset of an offset from the start of the image: the offset less the place of the code in the
@@ -359,7 +407,7 @@ end 'DumpSection'
 // dumpInfo prints the sections named after the executable, or every one.
 function dumpInfo(reader mxdbg.MxdbgReader, args StringArray) returns ExitCode
 	var sections = Array.create(0) as Array with DumpSection
-	for i in 3 upto args.count() 'named'
+	for i in symbolizedFrom upto args.count() 'named'
 		let section = try DumpSection.fromName(args.get(i)) otherwise 'unknown'
 			printError("debug --dump-info: '{args.get(i)}' is not a section ({DumpSection.allCaseNames.joined(separator: "|")}).\n")
 			return debugFailureExit
@@ -405,7 +453,7 @@ end 'filesDump'
 function functionsDump(reader mxdbg.MxdbgReader) returns String
 	var out = ByteArray.create(0)
 	out.append("  functions ({reader.functionCount()}):\n".toByteArray())
-	let arch = debugger.programArch(reader)
+	let arch = debugger.programTarget(reader).arch
 	for i in 0 upto reader.functionCount() 'each'
 		let locals = reader.windowOf(reader.funcs, i: i, firstField: mxdbg.MxdbgFuncLocalFirst, countField: mxdbg.MxdbgFuncLocalCount)
 		out.append("    {reader.nameOf(reader.funcs, i: i)}  [{hexOffset(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncCodeStart) as Count)}, {hexOffset(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncCodeEnd) as Count)})  prologue=+{hexOffset(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncPrologueOffset) as Count)}  frame={hexOffset(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncFrameSize) as Count)}  params={reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncParamCount)}  lines={reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncLineCount)}  locals={reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncLocalCount)}  origin={mxdbg.mxdbgOriginName(reader.word(reader.funcs, i: i, field: mxdbg.MxdbgFuncOrigin))}\n".toByteArray())

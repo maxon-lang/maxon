@@ -58,6 +58,15 @@ let tebBase = X64Register.rdx
 // xmmSlotBytes is the room of an xmm register in a switch record and in rt.asyncPreempt's frame.
 let xmmSlotBytes = 16
 
+// switchReturnBytes is how far above a switch record's stack pointer the stack of the code that called the switch stands: x64's
+// call pushes the return address alone, and arm64's switch pushes it in a pair, which keeps the stack aligned.
+export function switchReturnBytes(arch ast.TargetArch) returns Count
+	return match arch 'arch'
+		x64 gives wordBytes
+		arm64 gives arm64PairBytes
+	end 'arch'
+end 'switchReturnBytes'
+
 // emitStackSwitch writes rt.stackSwitch: given the address of a pair of switch records, it saves the registers of the
 // running stack into the first, goes on the stack of the second with its registers, and returns there, on that stack,
 // with the first record. A stack that has not run returns to rt.greenStart.
@@ -227,8 +236,8 @@ end 'emitVectorRegistersStore'
 let vectorRegisters = 16
 
 // emitAsyncPreempt writes rt.asyncPreempt, which a green thread the monitor stops returns into, with the stack pointer a
-// word below the one it stopped at: the word is the return address, which the code it calls writes (runtime's
-// asyncPreempted), on this thread, once the pushes here have grown the stack below it. The stopped code is in the middle of
+// word below the one it stopped at: the word is the return address, which the stop wrote (runtime's resumeAt) before
+// this runs, so a walk through [rsp] at the first instruction finds the stopped code. The stopped code is in the middle of
 // whatever it was doing and may be using any register, so this saves the flags and every register but the stack pointer,
 // rbp first as a frame record over the return address, so that a walk of the frames goes on through it to the stopped code,
 // calls the code that contextPreemptCodeOffset of the thread's context names with the context, which parks the green

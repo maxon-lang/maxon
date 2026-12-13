@@ -1,5 +1,6 @@
 // The check that the table does not contradict itself: the event entry is whole cache lines and its fields do not overlap,
-// no libSystem function is listed twice, and a row a debugger or the tool child's layout reads is one value on every target.
+// no libSystem function is listed twice, and a row a debugger, the tool child's layout or the sampler's reads is one value on
+// every target.
 
 // entryLineBytes is the cache line of x64 and of the arm64 Linux machines, which the size of an event entry is a multiple of.
 let entryLineBytes = 64 as Count
@@ -93,11 +94,13 @@ end 'entrySize'
 let mostFigure = 2147483647 as Count
 
 // oneValueReader is a file of one value for every target, which a row of the arm64 kernel's own value cannot go to: a sidecar
-// holds one figure of a row, and the compiler that holds the tool child's layout runs on every target.
+// holds one figure of a row, the compiler that holds the tool child's layout runs on every target, and the sampler's layout has
+// no `#if arch` of its own.
 function oneValueReader(dest Dest) returns String
 	return match dest 'dest'
 		debugger gives "the debugger, whose figure has one value on every target"
 		toolchild gives "the tool child's layout, which has one value on every target"
+		sampler gives "the sampler's layout, which has one value on every target"
 		runtime or
 		ir or
 		backend or
@@ -105,18 +108,23 @@ function oneValueReader(dest Dest) returns String
 	end 'dest'
 end 'oneValueReader'
 
-// checkFigures refuses a row a debugger or the tool child's layout reads that has another value, or none, on the arm64 kernel,
-// and a row a debugger reads whose value in bytes is past a figure.
+// checkFigures refuses a row a debugger, the tool child's layout or the sampler's reads that has another value, or none, on the
+// arm64 kernel, and a row a debugger reads whose value in bytes is past a figure.
 function checkFigures(table Table) throws CheckError
 	for c in table.consts 'consts'
-		if c.to.toolchild and not c.arm64.isSame() then throw CheckError.splitArm64(c.name.clone(), reader: oneValueReader(Dest.toolchild))
+		if not c.arm64.isSame() then try checkOneValue(c)
 		if not c.to.debugger then continue 'consts'
-		if not c.arm64.isSame() then throw CheckError.splitArm64(c.name.clone(), reader: oneValueReader(Dest.debugger))
 		let bytes = c.bytes(table.wordBytes())
 		if bytes > mostFigure then throw CheckError.pastFigure(c.name.clone(), value: bytes)
 	end 'consts'
 	for c in table.arm64Only 'arm64'
-		if c.to.debugger then throw CheckError.splitArm64(c.name.clone(), reader: oneValueReader(Dest.debugger))
-		if c.to.toolchild then throw CheckError.splitArm64(c.name.clone(), reader: oneValueReader(Dest.toolchild))
+		try checkOneValue(c)
 	end 'arm64'
 end 'checkFigures'
+
+// checkOneValue refuses a row of the arm64 kernel's own value that goes to a file of one value on every target.
+function checkOneValue(c Const) throws CheckError
+	if c.to.debugger then throw CheckError.splitArm64(c.name.clone(), reader: oneValueReader(Dest.debugger))
+	if c.to.toolchild then throw CheckError.splitArm64(c.name.clone(), reader: oneValueReader(Dest.toolchild))
+	if c.to.sampler then throw CheckError.splitArm64(c.name.clone(), reader: oneValueReader(Dest.sampler))
+end 'checkOneValue'

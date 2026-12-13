@@ -126,3 +126,173 @@ function expectWalk(frames FrameList, wanted String)
 	let walked = spelled.joined(separator: ", ")
 	if walked != wanted then panic("the frames are '{walked}', not '{wanted}'")
 end 'expectWalk'
+
+// A program of arm64 macOS stopped while a signal was delivered to spin, a frameless leaf of main that made no call, so its link
+// register holds main's last return (staleLink). The code of rt.sigreturn is past main's, its frame record at trampolineFp with
+// the ucontext in the slot macosTrampolineContextBelow under it, and the mcontext the ucontext names holds spin's registers.
+let spinStart = 0x100 as Count
+
+let spinPc = 0x110 as Count
+
+let trampolineStart = 0x200 as Count
+
+// trampolineAfterSigreturn is where __sigreturn's call returns to in rt.sigreturn, the link register of a thread in __sigreturn.
+let trampolineAfterSigreturn = 0x234 as Count
+
+let staleLink = 0x1F4 as Count
+
+let stackBase = 0x8000 as Count
+
+let trampolineFp = 0x8020 as Count
+
+let ucontextAt = 0x8100 as Count
+
+let mcontextAt = 0x8200 as Count
+
+let spinSp = 0x9000 as Count
+
+let spinFp = 0x9040 as Count
+
+// stubSidecar is the sidecar of a program of a target, spin and a stub of the runtime's over code at [codeStart, codeEnd), with
+// every figure of the contract.
+function stubSidecar(targetTriple String, stub String, codeStart mxdbg.MxdbgIndex, codeEnd mxdbg.MxdbgIndex, prologue mxdbg.MxdbgIndex, frameSize mxdbg.MxdbgIndex) returns mxdbg.MxdbgReader
+	var w = mxdbg.MxdbgWriter.create()
+	addFramelessFunction(w, name: "export::spin", displayName: "spin", origin: mxdbg.MxdbgOrigin.authored, codeStart: spinStart as mxdbg.MxdbgIndex, codeEnd: 0x140)
+	w.addFunction(stub, displayName: stub, origin: mxdbg.MxdbgOrigin.synthesized, codeStart: codeStart, codeEnd: codeEnd, prologueOffset: prologue, frameSize: frameSize, paramCount: 0)
+	addContractFigures(w)
+	return readSidecar(w, targetTriple: targetTriple)
+end 'stubSidecar'
+
+// signalEngine debugs the program over the stack of the delivery.
+function signalEngine() returns DebugEngine with CodeHost
+	let reader = stubSidecar("arm64-macos", stub: ir.rtSymbol(ir.Rt.rtSigreturn), codeStart: trampolineStart as mxdbg.MxdbgIndex, codeEnd: 0x23C, prologue: 12, frameSize: 32)
+	return DebugEngine.make(CodeHost.over(signalStack(), framed: true), reader: reader, textRva: 0, budgetMs: 1000)
+end 'signalEngine'
+
+// signalStack is the stack of the delivery: the trampoline's frame record and its slot, the ucontext and its mcontext.
+function signalStack() returns WordMemory
+	var words = project.CountList.create(0)
+	for i in 0 upto 0x70 'zeros'
+		words.push(0)
+	end 'zeros'
+	placed(words, at: wordAt(trampolineFp), value: spinFp)
+	placed(words, at: wordAt(plus(trampolineFp, by: wordBytes)), value: staleLink)
+	placed(words, at: wordAt(minus(trampolineFp, by: figureNamed(mxdbg.MacosTrampolineContextBelowFigureName))), value: ucontextAt)
+	placed(words, at: wordAt(plus(ucontextAt, by: backend.macosUcontextMcontextOffset)), value: mcontextAt)
+	placed(words, at: wordAt(plus(mcontextAt, by: backend.macosMcontextFpOffset)), value: spinFp)
+	placed(words, at: wordAt(plus(mcontextAt, by: backend.macosMcontextLrOffset)), value: staleLink)
+	placed(words, at: wordAt(plus(mcontextAt, by: backend.macosMcontextSpOffset)), value: spinSp)
+	placed(words, at: wordAt(plus(mcontextAt, by: backend.macosMcontextPcOffset)), value: spinPc)
+	return WordMemory.of(stackBase, words: words)
+end 'signalStack'
+
+function placed(mutates words project.CountList, at Count, value Count)
+	try words.set(at, value: value) otherwise panic("a word {at} past the {words.count()} words of the list")
+end 'placed'
+
+function wordAt(address Count, base Count = stackBase) returns Count
+	return minus(address, by: base) / wordBytes
+end 'wordAt'
+
+function figureNamed(name String) returns Count
+	for f in mxdbg.contractFigures() 'contract'
+		if f.name == name then return try f.figure as Count otherwise panic("a negative figure {name}")
+	end 'contract'
+	panic("the contract has no figure {name}")
+end 'figureNamed'
+
+// signalRegisters are a stopped thread's registers at pc, with its link register, frame pointer and the delivered ucontext.
+function signalRegisters(pc Count, link Count, fp Count) returns RegisterFile
+	return stoppedRegisters(ast.TargetArch.arm64, pc: pc, sp: stackBase, fp: fp, link: link)
+end 'signalRegisters'
+
+// stoppedRegisters are a stopped thread's registers at pc, with its stack and frame pointers, its link register where the
+// processor has one, and on arm64 the ucontext a delivery hands macOS's trampoline.
+function stoppedRegisters(arch ast.TargetArch, pc Count, sp Count, fp Count, link Count) returns RegisterFile
+	var general = project.CountList.create(0)
+	for i in 0 upto backend.firstVectorOf(arch) 'general'
+		general.push(0)
+	end 'general'
+	placed(general, at: backend.framePointerNumber(arch), value: fp)
+	placed(general, at: backend.stackPointerNumber(arch), value: sp)
+	if arch == ast.TargetArch.arm64 'arm64'
+		placed(general, at: backend.linkRegisterNumber(arch).unwrap(), value: link)
+		placed(general, at: backend.macosDeliveredContextNumber(), value: ucontextAt)
+	end 'arm64'
+	var vectors = project.CountList.create(0)
+	for i in backend.firstVectorOf(arch) upto backend.registerFileSize(arch) 'vectors'
+		vectors.push(0)
+	end 'vectors'
+	return RegisterFile.make(arch, pc: pc, general: general, vectorLows: vectors)
+end 'stoppedRegisters'
+
+// expectSpinBelow walks from the registers and holds the walk to a frame of the stub, then spin's at its own pc, stack pointer
+// sp and frame pointer, as a top frame, with on arm64 its link register.
+function expectSpinBelow(engine DebugEngine with CodeHost, registers RegisterFile, stub String, sp Count, what String)
+	let frames = physicalFrames(engine, seed: contextSeed(registers))
+	if frames.count() < 2 then panic("{what}: the walk has {frames.count()} frames, and spin was expected below {stub}")
+	let first = engine.reader.functionAt(lookupOffset(frames.get(0), textBase: engine.textBase))
+	if not first.isSome() or engine.reader.nameOf(engine.reader.funcs, i: first.unwrap()) != stub then panic("{what}: the walk starts at {frames.get(0).pc}, outside {stub}")
+	let spin = frames.get(1).clone()
+	if spin.pc != spinPc or spin.sp != sp or spin.fp != spinFp or not spin.top then panic("{what}: the frame below {stub} is at {spin.pc}, sp {spin.sp}, fp {spin.fp}, top {spin.top}, and spin's stopped registers were expected")
+	if engine.arch == ast.TargetArch.arm64 and spin.link.clone().unwrap() != staleLink then panic("{what}: spin's frame does not carry its link register")
+end 'expectSpinBelow'
+
+test 'a walk from the first instruction of the macOS trampoline goes on at the registers of the ucontext delivered in its register'
+	expectSpinBelow(signalEngine(), registers: signalRegisters(trampolineStart, link: staleLink, fp: spinFp), stub: ir.rtSymbol(ir.Rt.rtSigreturn), sp: spinSp, what: "at the delivery")
+end 'a walk from the first instruction of the macOS trampoline goes on at the registers of the ucontext delivered in its register'
+
+test 'a walk from __sigreturn goes on through the trampoline at the registers of the ucontext in its slot'
+	expectSpinBelow(signalEngine(), registers: signalRegisters(0x70000000, link: trampolineAfterSigreturn, fp: trampolineFp), stub: ir.rtSymbol(ir.Rt.rtSigreturn), sp: spinSp, what: "in __sigreturn")
+end 'a walk from __sigreturn goes on through the trampoline at the registers of the ucontext in its slot'
+
+// A program stopped in spin, which the stop sent into rt.asyncPreempt: the stop wrote spin's address in the word below the
+// stack pointer it stopped spin with (preemptedSp). spin's code is outside the memory, so the walk ends at it.
+let preemptStart = 0x1000 as Count
+
+let preemptEnd = 0x1400 as Count
+
+let preemptedSp = 0x1C00 as Count
+
+// x64's rt.asyncPreempt opens with push rbp; mov rbp, rsp; pushfq; then pushes of the registers.
+let x64PreemptCode = 0x5251509CE5894855 as Count
+
+// preemptEngine debugs the program on a processor, whose memory from rt.asyncPreempt's code on holds the stub's first word,
+// the slot the stop wrote spin's address in, and below it the frame pointer x64's stub pushes first.
+function preemptEngine(arch ast.TargetArch) returns DebugEngine with CodeHost
+	var words = project.CountList.create(0)
+	for i in 0 upto wordAt(preemptedSp, base: preemptStart) 'zeros'
+		words.push(0)
+	end 'zeros'
+	placed(words, at: wordAt(minus(preemptedSp, by: wordBytes), base: preemptStart), value: spinPc)
+	placed(words, at: wordAt(minus(preemptedSp, by: 2 * wordBytes), base: preemptStart), value: spinFp)
+	let stub = ir.rtSymbol(ir.Rt.rtAsyncPreempt)
+	let reader = match arch 'arch'
+		arm64 gives stubSidecar("arm64-macos", stub: stub, codeStart: preemptStart as mxdbg.MxdbgIndex, codeEnd: preemptEnd as mxdbg.MxdbgIndex, prologue: backend.asyncPreemptArm64PrologueBytes, frameSize: backend.asyncPreemptArm64FrameBytes)
+		x64 gives stubSidecar("x64-linux", stub: stub, codeStart: preemptStart as mxdbg.MxdbgIndex, codeEnd: preemptEnd as mxdbg.MxdbgIndex, prologue: 0x40, frameSize: 0x200)
+	end 'arch'
+	if arch == ast.TargetArch.x64 then placed(words, at: 0, value: x64PreemptCode)
+	return DebugEngine.make(CodeHost.over(WordMemory.of(preemptStart, words: words), framed: arch == ast.TargetArch.arm64), reader: reader, textRva: 0, budgetMs: 1000)
+end 'preemptEngine'
+
+// expectSpinBelowPreempt holds a walk from registers in rt.asyncPreempt at an offset to spin where it was stopped.
+function expectSpinBelowPreempt(arch ast.TargetArch, at Count, sp Count, fp Count, what String)
+	let registers = stoppedRegisters(arch, pc: plus(preemptStart, by: at), sp: sp, fp: fp, link: staleLink)
+	expectSpinBelow(preemptEngine(arch), registers: registers, stub: ir.rtSymbol(ir.Rt.rtAsyncPreempt), sp: preemptedSp, what: what)
+end 'expectSpinBelowPreempt'
+
+test 'a walk from arm64 rt.asyncPreempt at its first instruction or in its prologue goes on at the address the stop wrote'
+	let arch = ast.TargetArch.arm64
+	expectSpinBelowPreempt(arch, at: 0, sp: preemptedSp, fp: spinFp, what: "at the first instruction")
+	expectSpinBelowPreempt(arch, at: 0x80, sp: minus(preemptedSp, by: figureNamed(mxdbg.AsyncPreemptArm64FrameBytesFigureName)), fp: spinFp, what: "inside the prologue")
+end 'a walk from arm64 rt.asyncPreempt at its first instruction or in its prologue goes on at the address the stop wrote'
+
+test 'a walk from x64 rt.asyncPreempt goes on at the address the stop wrote by its rule for every function'
+	let arch = ast.TargetArch.x64
+	let slot = minus(preemptedSp, by: wordBytes)
+	let record = minus(slot, by: wordBytes)
+	expectSpinBelowPreempt(arch, at: 0, sp: slot, fp: spinFp, what: "at the first instruction")
+	expectSpinBelowPreempt(arch, at: 1, sp: record, fp: spinFp, what: "past the push of rbp")
+	expectSpinBelowPreempt(arch, at: 4, sp: record, fp: record, what: "past the frame record")
+	expectSpinBelowPreempt(arch, at: 0x80, sp: minus(record, by: 0x180), fp: record, what: "in the body")
+end 'a walk from x64 rt.asyncPreempt goes on at the address the stop wrote by its rule for every function'

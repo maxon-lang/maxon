@@ -1,0 +1,46 @@
+let MainOverflowCaseDirName = "mcp-debug-overflow"
+
+let GreenOverflowCaseDirName = "mcp-debug-green-overflow"
+
+// MainOverflowSource recurses for ever on the main thread's own stack, reading its own value after each call, so no call is
+// the last thing it does.
+let MainOverflowSource = "function descend(n Count, deeper bool) returns bool\n\tif deeper then return descend(n, deeper: deeper) and n > 0\n\treturn false\nend 'descend'\n\nfunction main() returns ExitCode\n\tprint(\"\{descend(1, deeper: true)\}\")\n\treturn 0\nend 'main'\n"
+
+// GreenOverflowSource recurses for ever on a green thread's pooled stack, which the thread's context names apart from its own.
+let GreenOverflowSource = "function descend(on bool) returns bool\n\treturn descend(not on) and on\nend 'descend'\n\nfunction main() returns ExitCode\n\tlet deep = async descend(true)\n\tprint(\"\{await deep\}\")\n\treturn 0\nend 'main'\n"
+
+let FaultReason = "fault"
+
+// StackOverflowWords is what the runtime's panic line names a stack overflow, and the debugger's stop the same.
+let StackOverflowWords = "stack overflow"
+
+let StopReasonKey = "reason"
+
+let StopFaultKey = "fault"
+
+// expectOverflowStop runs the program of a case to its fault, which the stop must name a stack overflow as the program's own
+// fault handler does, and ends the session.
+function expectOverflowStop(caseDirName String, source String) throws TestFailure
+	let executable = harness.debuggeeIn(caseDirName, source: source)
+	var session = McpSession.start()
+	session.handshake()
+	let started = session.call(2, tool: DebugStartTool, argumentsJson: argumentsOf([executableMember(executable), stopTimeoutMember(LongestStopWaitSeconds)]))
+	if (try endsAtStart(session, started: started, cleanupDirs: [harness.testScratchDir().join(caseDirName)])) then return
+	let faulted = session.call(3, tool: DebugContinueTool)
+	let ended = session.call(4, tool: DebugStopTool)
+	let code = session.close()
+	harness.discardStagedDir(harness.testScratchDir().join(caseDirName))
+	try Expect.equal(debugState(faulted), expected: StoppedState, message: "the recursion stops at its fault: {toolCallText(faulted)}")
+	try Expect.isTrue(stopTexts(faulted, key: StopReasonKey).contains(FaultReason), message: "the stop is a fault's: {toolCallText(faulted)}")
+	try Expect.isTrue(stopTexts(faulted, key: StopFaultKey).contains(StackOverflowWords), message: "the fault is named a stack overflow: {toolCallText(faulted)}")
+	try Expect.isFalse(toolCallIsError(ended), message: "`{DebugStopTool}` ends the faulted session: {toolCallText(ended)}")
+	try Expect.equal(code, expected: 0, message: "the server must exit 0 at the end of its input")
+end 'expectOverflowStop'
+
+test 'debug_continue stops at a stack overflow of the main thread and names it so'
+	try expectOverflowStop(MainOverflowCaseDirName, source: MainOverflowSource)
+end 'debug_continue stops at a stack overflow of the main thread and names it so'
+
+test 'debug_continue stops at a stack overflow of a green thread and names it so'
+	try expectOverflowStop(GreenOverflowCaseDirName, source: GreenOverflowSource)
+end 'debug_continue stops at a stack overflow of a green thread and names it so'

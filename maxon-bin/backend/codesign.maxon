@@ -232,6 +232,19 @@ function rangeDigest(file ByteArray, start Count, stop Count) returns ByteArray
 	return sha256(try file.slice(start, endIndex: stop) otherwise panic("codesign: a range of {start} to {stop} past the {file.count()}-byte file"))
 end 'rangeDigest'
 
+// attachableMachO is a signed Mach-O executable's file signed again as an attachable image, for the file at path: the signature
+// the link appended is cut off, and the rest signed as the link signs an attachable
+// image. The result is a new file's bytes: macOS keeps a signature with the file it checked, so a file signed again in place
+// can be killed at its start against the old one.
+export function attachableMachO(file ByteArray, path FilePath) returns ByteArray
+	let signature = machoCommandOfKind(machoCommandsOf(file), kind: lcCodeSignature)
+	let signatureOffset = readLittle(file, at: sum(signature.start, b: lcDataOffsetField), width: machoU32Bytes)
+	if signatureOffset > file.count() then panic("codesign: a signature at {signatureOffset} past the {file.count()}-byte file")
+	var unsigned = file.clone()
+	unsigned.truncate(signatureOffset)
+	return signedMachO(unsigned, identifier: machoIdentifierOf(path), attachable: true)
+end 'attachableMachO'
+
 // signatureBlobs are the blobs an image's signature carries: for an attachable one, the get-task-allow entitlement's plist and
 // its DER form, in their special slots; none otherwise.
 function signatureBlobs(attachable bool) returns SignedBlobs

@@ -1,0 +1,187 @@
+// What every host holds of the program it started, whatever the system it drives it through: the child process, the pump
+// that queues the program's output, and the session's debug stream, which a host turns between the slices of its waits.
+
+let eventSliceMs = 5 as Count
+
+let pumpReadWaitMs = 1 as DurationMs
+
+let pumpTurnBytes = 65536 as Count
+
+let outputLineCap = 65536 as LineCap
+
+let tailSilenceMs = 1000 as DurationMs
+
+let tailCapMs = 10000 as DurationMs
+
+typealias PumpCell = Cell with ChildPump
+
+typealias TraceCell = Cell with TraceRing
+
+// ChildStart is the program started as the debugger's traced child, or why it was not.
+union ChildStart
+	started(child ProgramChild)
+	refused(reason String)
+end 'ChildStart'
+
+// notAPath is why a launch refuses a spelling that names no file.
+function notAPath(spelling String) returns String
+	return "'{spelling}' is not a path"
+end 'notAPath'
+
+type ProgramChild
+	// The child owns the process, its pipe and its tree; the pump's cell is empty once the child is released.
+	var child as StreamingSubprocess
+	var pump as PumpCell
+	var output as OutputSink
+	// The debug stream of a session started with --trace, drained where the output is pumped; empty for one started without.
+	var trace as TraceCell
+	var ended as bool
+
+	// start starts the executable as the debugger's traced child, with the launch's arguments, in its environment and working
+	// directory, and the debug stream on where a ring is given.
+	static function start(executable FilePath, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing) returns ChildStart
+		var directory = WorkingDirectory.inherit
+		if program.workingDirectory.isSome() 'directory'
+			let named = program.workingDirectory.clone().unwrap()
+			directory = WorkingDirectory.at(try FilePath.from(named) otherwise return ChildStart.refused(notAPath(named)))
+		end 'directory'
+		var trace = TraceCell.create("the session's debug stream")
+		match consumes ring 'ring'
+			some(r) then trace.fill(r)
+			none then break
+		end 'ring'
+		var segment as Option with String
+		segment = Option.none
+		if trace.isFull() then segment = Option.some(trace.held().name.clone())
+		let environment = environmentOf(program, traceSegment: segment)
+		var child = try StreamingSubprocess.spawnTraceable(MxExecutable.path(executable.clone()), arguments: program.arguments, workingDirectory: directory, environment: environment, traced: true, standardInput: output.input(), standardOutput: output.standardOutput(), standardError: output.standardError()) otherwise (e) 'spawn'
+			return ChildStart.refused("the program cannot be started: {e.name}")
+		end 'spawn'
+		let made = try ChildPump.of(child, lineCap: outputLineCap) otherwise (e) 'pumped'
+			_ = child.endTree()
+			child.release()
+			return ChildStart.refused("the program's output cannot be read: {e.name}")
+		end 'pumped'
+		var pump = PumpCell.create("the program's output pump")
+		pump.fill(made)
+		return ChildStart.started(ProgramChild{child: child, pump: pump, output: OutputSink.new(), trace: trace, ended: false})
+	end 'start'
+
+	function processId() returns Count
+		return (try child.processId() otherwise panic("debugger: a child just spawned has no process id")) as Count
+	end 'processId'
+
+	// takeOutput is what the program wrote since the last take, after a turn of the pump.
+	function takeOutput(mutates self) returns StringArray
+		self.pumpOutput(true)
+		output.queuedBytes = 0
+		return exchange(output.lines, value: StringArray.create(0))
+	end 'takeOutput'
+
+	function outputFailure() returns Option with String
+		return output.brokenBy.clone()
+	end 'outputFailure'
+
+	// pumpOutput queues what the program has written since the last turn, at most a turn's bytes, so a program that floods its
+	// output cannot hold the debugger out of its event wait, and none past the queue's cap where capped; and keeps what a traced
+	// one wrote to its debug stream: drained only at `trace`, a running program would fill the ring, and its producer drops the
+	// newest events of a full one.
+	function pumpOutput(mutates self, capped bool)
+		self.drainStream()
+		if pump.isEmpty() or (capped and output.isFull()) then return
+		let turning = pump.take()
+		let turned = self.turned(turning)
+		pump.fill(turned)
+	end 'pumpOutput'
+
+	function drainStream(mutates self)
+		if trace.isEmpty() then return
+		var ring = trace.take()
+		ring.drain(ended)
+		trace.fill(ring)
+	end 'drainStream'
+
+	// traceAnswer is `trace`'s answer of the latest count lines of the debug stream, or none for a session started without
+	// --trace.
+	function traceAnswer(mutates self, count Count) returns Option with DebugReply
+		if trace.isEmpty() then return Option.none
+		self.drainStream()
+		return Option.some(trace.held().answer(count))
+	end 'traceAnswer'
+
+	function turned(mutates self, consumes turning ChildPump) returns ChildPump
+		var pumping = turning
+		var taken = 0 as Count
+		while taken < pumpTurnBytes 'turn'
+			let event = pumping.next(pumpReadWaitMs)
+			match event 'event'
+				said(stream, text) then taken = taken + text.byteLength()
+				broke or
+				closed then break
+				silent or
+				exhausted then return pumping
+			end 'event'
+			event.deliverTo(output)
+		end 'turn'
+		return pumping
+	end 'turned'
+
+	// finish is the end of the program, its tree ended first where the session ended the program: what it left in its pipe and
+	// its debug stream is delivered and the child released.
+	function finish(mutates self, endsTree bool)
+		ended = true
+		if endsTree then _ = child.endTree()
+		self.drainStream()
+		if pump.isFull() then self.drainAndRelease(pump.take())
+	end 'finish'
+
+	function drainAndRelease(mutates self, consumes draining ChildPump)
+		_ = PumpTail.begin(tailSilenceMs, capMs: tailCapMs).drainAndRelease(draining, child: child, into: output)
+	end 'drainAndRelease'
+
+	// exitPolled is the program's exit code once it has exited, finished, and none while it runs.
+	function exitPolled(mutates self) returns Option with Count
+		return match child.pollExit() 'poll'
+			exited(code) gives Option.some(self.finishedWith(code))
+			running gives Option.none
+			reapedElsewhere gives panic("debugger: the program's exit was taken by another wait")
+		end 'poll'
+	end 'exitPolled'
+
+	function finishedWith(mutates self, code ExitInt) returns Count
+		self.finish(false)
+		return code as Count
+	end 'finishedWith'
+
+	// awaitOwnEnd waits within the bound for a program the host no longer drives to end by itself, queuing its output meanwhile,
+	// and gives its exit code; past the bound it ends the program's tree and gives none. No front end takes the queue during this
+	// wait, so the cap does not hold it, as the bound does.
+	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
+		let started = Clock.nowMs()
+		while true 'waiting'
+			self.pumpOutput(false)
+			let code = self.exitPolled()
+			if code.isSome() then return code
+			if Clock.remainingMs(started, deadlineMs: boundMs as DurationMs) == 0 'past'
+				self.endTree()
+				return Option.none
+			end 'past'
+			sleep(eventSliceMs as Milliseconds)
+		end 'waiting'
+		panic("debugger: the wait for a detached program's end ended")
+	end 'awaitOwnEnd'
+
+	function endTree(mutates self)
+		_ = child.endTree()
+	end 'endTree'
+
+	// abandon ends what is left of a program whose exit never arrived, and releases the child exactly once.
+	function abandon(mutates self)
+		if pump.isFull() then self.endAndRelease(pump.take())
+	end 'abandon'
+
+	function endAndRelease(mutates self, consumes stopping ChildPump)
+		_ = child.endTree()
+		stopping.release(child)
+	end 'endAndRelease'
+end 'ProgramChild'

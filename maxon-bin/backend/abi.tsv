@@ -1,15 +1,17 @@
 # The ABI table: what the runtime (runtime/), the compiler's code (maxon-bin/ast, maxon-bin/ir, maxon-bin/backend), the compiler's
-# own children (maxon-bin/toolchild) and a debugger must agree on, each row naming which of them get it, so that none keeps a
-# copy that can drift. tools/gen/abi writes runtime/layout_gen.maxon, maxon-bin/ast/layout_gen.maxon,
-# maxon-bin/ir/layout_gen.maxon, maxon-bin/backend/layout_gen.maxon, maxon-bin/toolchild/layout_gen.maxon and
-# maxon-bin/mxdbg/contract_gen.maxon from its const, arm64 and entry rows, and maxon-bin/backend/imports_gen.maxon from its
+# own children (maxon-bin/toolchild), the library's sampler (stdlib/system/sampler) and a debugger must agree on, each row naming
+# which of them get it, so that none keeps a copy that can drift. tools/gen/abi writes runtime/layout_gen.maxon,
+# maxon-bin/ast/layout_gen.maxon, maxon-bin/ir/layout_gen.maxon, maxon-bin/backend/layout_gen.maxon,
+# maxon-bin/toolchild/layout_gen.maxon, stdlib/system/sampler/layout_gen.maxon and maxon-bin/mxdbg/contract_gen.maxon from its
+# const, arm64 and entry rows, and maxon-bin/backend/imports_gen.maxon from its
 # import rows. Columns are apart by tabs, a list's words by spaces, and - is an empty cell. A row's first column says what it is:
 #
 # const	name	value	scale	to	arm64	doc
 #   a named number, written as `let name = value` with the comment `name is doc`: its value, decimal or 0x and hex digits,
 #   counted in words (words: the file has it times wordBytes) or as it is (plain: the word size itself, a bit, a count, a
 #   system's number); the files that get it (runtime, ast, ir, backend, toolchild: the bound a parent of a `maxon <command>`
-#   child waits for its exit by, one value on every target, and debugger: a figure of every sidecar under the row's
+#   child waits for its exit by, one value on every target, sampler: a record the library's Sampler shares with the runtime's
+#   sample routine, in bytes, one value on every target, and debugger: a figure of every sidecar under the row's
 #   name, in bytes, which a debugger reads in place of a copy of its own, so that it reads the layout of the runtime the program was
 #   built with; such a row has one value on every target); and, for a Linux row, the value the arm64 kernel has
 #   where it differs from x64's (- where it does not, none where arm64 has no such call or flag). The runtime's source is
@@ -177,6 +179,8 @@ const	contextSpinningOffset	12	words	runtime	-	where a thread's context holds 1 
 const	contextDrainsOffset	13	words	runtime	-	where a thread's context holds 1 on the main thread, which runs the scheduler while main runs as a green thread, and whose search for work ends, in an executable that counts its allocations, once main has returned and every processor is idle.
 const	contextSignalPendingOffset	14	words	runtime	-	where a thread's context holds 1 while a preemption the monitor sent it is not yet answered (Go's m.signalPending), on Linux and macOS; on Windows the thread's cycle count when the monitor last suspended it, which the thread must pass before the monitor suspends it again.
 const	contextThreadOffset	15	words	runtime	-	where a thread's context holds what the monitor stops the thread by: on Windows a handle that may suspend it and read and set its registers, on Linux its thread id.
+const	asyncPreemptArm64FrameBytes	98	words	backend debugger	-	the size of arm64's rt.asyncPreempt frame, which a walk adds to the stack pointer of a stop inside its prologue past its first instruction to find the stopped code's, whose word below holds the address the stop wrote.
+const	asyncPreemptArm64PrologueBytes	264	plain	backend debugger	-	how many bytes of arm64's rt.asyncPreempt come before its frame record holds the stopped code's frame pointer and address: inside them a walk finds the stopped code by the stack pointer.
 const	contextPreemptCodeOffset	16	words	runtime backend	-	where a thread's context holds the address of the runtime's code that rt.asyncPreempt calls with the context once it has saved every register, which parks the green thread it stopped.
 const	contextSignalCodeOffset	17	words	runtime backend	-	where a thread's context holds the address of the runtime's code that the Linux preemption signal's handler calls with the signal's context.
 const	contextNextProcOffset	18	words	runtime	-	where a thread's context holds the processor that the thread that woke it hands it (Go's m.nextp), 0 for none.
@@ -184,7 +188,7 @@ const	contextStoppedOffset	19	words	runtime	-	where a thread's context holds 1 w
 const	contextIdleNextOffset	20	words	runtime	-	where a thread's context holds the next of the threads that wait with no processor, a list the scheduler's lock guards.
 const	contextStartCodeOffset	21	words	runtime	-	where a thread's context holds the address of the code that the thread the runtime starts with it runs, called with the context: the monitor's loop, or 0 for a worker's.
 const	contextHashOffset	22	words	runtime	-	where the main thread's context holds the address of the process's hash state (hashStateBytes), 0 until the first hash that needs the seed makes it; every other thread's context holds it too once that thread has read it from the main thread's, so a hash reads it from its own thread's context.
-const	contextStackGuardOffset	23	words	runtime backend	-	where a thread's context holds the lowest address of the guard of the thread's own stack, the reserve it started on, which the fault handler holds a fault's stack pointer to; the entry writes the main thread's and a worker's start the worker's, and 0 is a stack the handler knows nothing of.
+const	contextStackGuardOffset	23	words	runtime backend debugger	-	where a thread's context holds the lowest address of the guard of the thread's own stack, the reserve it started on, which the fault handler holds a fault's stack pointer to; the entry writes the main thread's and a worker's start the worker's, and 0 is a stack the handler knows nothing of.
 const	contextInterruptHandlerOffset	21	words	runtime backend	-	where the main thread's context holds the address of rt.interruptHandler, the handler of a watched interrupt (runtime/interrupts.maxon), which the entry writes so that the runtime can make it a signal's action or the console's control handler: the word of contextStartCodeOffset, which only a thread the runtime starts reads, and never the main thread's, so the main context of a program built by a compiler that emits no handler (the seed, for C1) holds 0 there and needs no word past its layout.
 const	contextDumpHandlerOffset	20	words	runtime backend	-	where the main thread's context holds the address of rt.dumpHandler, the action of SIGQUIT on Linux and macOS (runtime/dump.maxon), which the entry writes and makeScheduler takes and clears before the scheduler runs: the word of contextIdleNextOffset, which links the main thread on the list of idle threads only once the scheduler runs, so the main context of a program built by a compiler that emits no such handler (the seed, for C1) holds 0 there and needs no word past its layout.
 const	contextBytes	24	words	runtime backend	-	the size of a thread's context.
@@ -248,6 +252,14 @@ const	windowsContextRipOffset	0xF8	plain	runtime	-	where a CONTEXT holds Rip.
 const	windowsContextBytes	0x4D0	plain	runtime	-	the size of a CONTEXT.
 const	windowsContextAlignment	16	plain	runtime	-	the alignment that GetThreadContext asks of a CONTEXT.
 const	windowsContextControl	0x100001	plain	runtime	-	CONTEXT_AMD64 | CONTEXT_CONTROL: the part of a CONTEXT that holds the segments, the flags, Rsp and Rip.
+
+# The MEMORY_BASIC_INFORMATION that VirtualQuery and VirtualQueryEx describe a region of pages in.
+const	windowsRegionBaseOffset	0	plain	runtime	-	where a MEMORY_BASIC_INFORMATION holds the region's lowest address (BaseAddress).
+const	windowsRegionAllocationBaseOffset	8	plain	runtime	-	where a MEMORY_BASIC_INFORMATION holds the lowest address of the allocation the region is part of (AllocationBase).
+const	windowsRegionSizeOffset	24	plain	runtime	-	where a MEMORY_BASIC_INFORMATION holds the region's size (RegionSize).
+const	windowsRegionStateOffset	32	plain	runtime	-	where a MEMORY_BASIC_INFORMATION holds whether the region's pages are committed (State, 32 bits).
+const	windowsRegionProtectOffset	36	plain	runtime	-	where a MEMORY_BASIC_INFORMATION holds the region's protection (Protect, 32 bits).
+const	windowsRegionBytes	48	plain	runtime	-	the size of a MEMORY_BASIC_INFORMATION.
 
 # The machine's name (<sysinfoapi.h>): the COMPUTER_NAME_FORMAT that GetComputerNameExW is asked for.
 const	windowsComputerNamePhysicalDnsHostname	5	plain	runtime	-	ComputerNamePhysicalDnsHostname: the DNS host name of the machine itself, which a cluster's name does not replace, as Go's os.Hostname asks for it.
@@ -409,7 +421,7 @@ const	schedEventWaitersOffset	25	words	runtime	-	where the scheduler's record ho
 const	schedExitClaimOffset	26	words	runtime backend	-	where the scheduler's record holds the context of the thread that holds the claim of exiting and stopping threads (Go's suspendLock), 0 for none: the monitor holds it while a thread it stops is suspended, and a thread that ends the process takes it for good, so ExitProcess never meets a thread the monitor suspended.
 const	schedMainThreadOffset	27	words	runtime	-	where the scheduler's record holds the main thread's context.
 const	schedMonitorOffset	28	words	runtime	-	where the scheduler's record holds the monitor's context (Go's sysmon).
-const	schedRegistersOffset	29	words	runtime	-	where the scheduler's record holds the CONTEXT the monitor reads and sets a thread's registers in, on Windows.
+const	schedRegistersOffset	29	words	runtime	-	where the scheduler's record holds the CONTEXT the monitor reads and sets a thread's registers in, on Windows, and after it the MEMORY_BASIC_INFORMATION the monitor asks of the page of the word a stop writes.
 const	schedCarveNextOffset	30	words	runtime	-	where the scheduler's record holds the next free byte of the block the green threads' records are carved from, under the lock.
 const	schedCarveEndOffset	31	words	runtime	-	where the scheduler's record holds the end of that block.
 const	schedCarveBytesOffset	32	words	runtime	-	where the scheduler's record holds the size of the next block that records are carved from, 0 before the first, under the lock.
@@ -575,10 +587,8 @@ const	greenStrandHeadOffset	50	words	runtime	-	where the root of a strand holds 
 const	greenStrandTailOffset	51	words	runtime	-	where the root of a strand holds the last of the members that wait to run, under the strand's lock.
 const	greenStrandLockOffset	52	words	runtime	-	where the root of a strand holds the lock of its holder and its queue, 1 while it is held.
 const	greenErrorOffset	53	words	runtime backend	-	where a coroutine holds what its function failed with, as a call that throws gives it: 0 when it returned.
-# A stop has the stopped green thread write its own return into rt.asyncPreempt: Windows grows a stack through its
-# guard page only for the stack's own thread, so a write from the monitor's thread at the frontier would fault.
-const	greenResumeOffset	54	words	runtime	-	where a green thread holds the address the monitor stopped it at, which rt.asyncPreempt returns to, from the stop until asyncPreempted writes it into the slot of greenResumeSlotOffset.
-const	greenResumeSlotOffset	55	words	runtime	-	where a green thread holds the address of the word on its stack that rt.asyncPreempt returns through, below the stack pointer it was stopped at, which the stop leaves unwritten.
+# Words 54 and 55 hold nothing: greenCancelOffset is a backend row, and the pinned seed's backend reads it at 56 in the
+# code it emits for the runtime C1 links, so it moves only with a seed that has the move.
 const	greenCancelOffset	56	words	runtime backend	-	where a coroutine holds 1 once its promise is cancelled: its thunk does not start a function that has not started, and its sleeps end at once.
 const	greenHandedOffset	57	words	runtime	-	where a green thread that runs behaviours holds the behaviour that the release of the one it ran made runnable and handed on to it, to run next in the same turn, 0 for none; only its own thread reads and writes it.
 # A pin (Go's LockOSThread): the thread a green thread runs on alone, and how many pins it holds.
@@ -627,7 +637,7 @@ const	selectorBytes	3	words	runtime	-	the size of a selector.
 
 # A pooled stack: a reserve of stackReserveBytes that the system commits a page at a time, its lowest page the guard,
 # with its record at the top of the reserve, so a stack given back to the system takes its record with it.
-const	pooledStackLowOffset	0	words	runtime backend	-	where a pooled stack holds the lowest address of its reserve.
+const	pooledStackLowOffset	0	words	runtime backend debugger	-	where a pooled stack holds the lowest address of its reserve.
 const	pooledStackHighOffset	1	words	runtime	-	where a pooled stack holds the address past its top, which is its record's.
 const	pooledStackLimitOffset	2	words	runtime	-	where a pooled stack holds the lowest address committed, the TEB's StackLimit on Windows, as its last green thread left it.
 const	pooledStackNextOffset	3	words	runtime	-	where a pooled stack holds the next free stack of the list it is on.
@@ -645,7 +655,8 @@ const	preemptCountCallOffset	5	words	runtime	-	where the counts hold how many st
 const	preemptCountUnsafeOffset	6	words	runtime	-	where the counts hold how many stops found the green thread in code that may not be stopped: the runtime's, a routine, the stub or a DLL's, or its stack pointer out of its stack.
 const	preemptCountTakenOffset	7	words	runtime	-	where the counts hold how many asks the green threads took: by rt.asyncPreempt, at a message's start (honourAsk), or at the end of a behaviour of a turn.
 const	preemptCountStopNanosOffset	8	words	runtime	-	where the counts hold the nanoseconds the stops of threads took: the signal's handler on Linux and macOS, from the suspension to the resumption on Windows.
-const	preemptCountsBytes	9	words	runtime	-	the size of the counts of preemption.
+const	preemptCountGuardedOffset	9	words	runtime	-	where the counts hold how many stops on Windows left the green thread running because the word below its stack pointer, which rt.asyncPreempt returns through, is in a page not committed or in the stack's guard page, where only the stack's own thread may write: the next ask stops it.
+const	preemptCountsBytes	10	words	runtime	-	the size of the counts of preemption.
 
 # A thread's block, which its context names: the switch record of its scheduler, the timespec its clock and sleeps go
 # through on Linux, and the room the event queue writes its events into, so that neither allocates.
@@ -1193,8 +1204,9 @@ const	macosAddrinfoFamilyOffset	4	plain	runtime	-	where a struct addrinfo holds 
 const	macosAddrinfoSocktypeOffset	8	plain	runtime	-	where a struct addrinfo holds ai_socktype, 32 bits.
 const	macosAddrinfoAddrOffset	32	plain	runtime	-	where a struct addrinfo holds ai_addr, the address of its sockaddr: after ai_canonname, which BSD puts first.
 
-# The signals, and the struct sigaction of libSystem's sigaction, which supplies the trampoline a handler returns
-# through itself: the handler, the mask and the flags, 16 bytes.
+# The signals; the struct sigaction that __sigaction gives an action back in: the handler, the mask and the flags, 16
+# bytes; and the struct __sigaction it takes one in, which names the trampoline as well: the handler, the trampoline, the
+# mask and the flags, 24 bytes.
 const	macosSigfpe	8	plain	runtime backend	-	SIGFPE.
 const	macosSigkill	9	plain	runtime	-	SIGKILL.
 const	macosSighup	1	plain	runtime	-	SIGHUP, which a child keeps ignored when this process was started with it ignored, as Go's children do, but a traced one, which takes its default action, so that the SIGHUP of its orphaned group ends it.
@@ -1215,13 +1227,18 @@ const	macosSigpipe	13	plain	runtime	-	SIGPIPE, which a write to a pipe with no r
 const	macosSigDefault	0	plain	runtime	-	SIG_DFL: the action a signal has when nothing changed it, which for SIGPIPE ends the process.
 const	macosSigIgnore	1	plain	runtime	-	SIG_IGN: the action that drops a signal.
 const	macosFpeIntegerOverflow	8	plain	backend	-	FPE_INTOVF: the si_code of a SIGFPE of an integer overflow.
-const	macosSigactionHandlerOffset	0	plain	runtime backend	-	where a struct sigaction holds the handler.
-const	macosSigactionMaskOffset	8	plain	runtime backend	-	where a struct sigaction holds the signals blocked while the handler runs, 32 bits.
-const	macosSigactionFlagsOffset	12	plain	runtime backend	-	where a struct sigaction holds the flags, 32 bits.
-const	macosSigactionBytes	16	plain	runtime backend	-	the size of a struct sigaction.
+const	macosSigactionHandlerOffset	0	plain	runtime backend	-	where a struct sigaction and a struct __sigaction hold the handler.
+const	macosSigactionFlagsOffset	12	plain	runtime	-	where a struct sigaction holds the flags, 32 bits.
+const	macosTrampolineActionTrampolineOffset	8	plain	runtime backend	-	where a struct __sigaction holds the trampoline the kernel delivers the signal to.
+const	macosTrampolineActionMaskOffset	16	plain	runtime backend	-	where a struct __sigaction holds the signals blocked while the handler runs, 32 bits, which the flags' 32 bits follow.
+const	macosTrampolineActionFlagsOffset	20	plain	runtime	-	where a struct __sigaction holds the flags, 32 bits.
+const	macosTrampolineActionBytes	24	plain	runtime backend	-	the size of a struct __sigaction.
 const	macosSigreturnFlavor	30	plain	backend	-	UC_FLAVOR: the style of the context __sigreturn restores, the ucontext and its mcontext64, as libSystem's _sigtramp passes it.
-const	macosFaultActionFlags	0x41	plain	backend	-	SA_SIGINFO | SA_ONSTACK: the flags of the fault handler's action, which runs on the thread's signal stack and is handed the siginfo and the context.
-const	macosPreemptActionFlags	0x43	plain	runtime	-	SA_SIGINFO | SA_ONSTACK | SA_RESTART: the flags of the preemption signal's action and of a watched interrupt's, which also has a call that the signal broke off made again where it can be.
+const	macosFaultActionFlags	0x441	plain	backend	-	SA_SIGINFO | SA_ONSTACK | SA_VALIDATE_SIGRETURN_FROM_SIGTRAMP: the flags of the fault handler's action, which runs on the thread's signal stack and is handed the siginfo and the context, and whose __sigreturn the kernel holds to the token it delivered, as libSystem's sigaction asks of every action.
+const	macosPreemptActionFlags	0x443	plain	runtime	-	SA_SIGINFO | SA_ONSTACK | SA_RESTART | SA_VALIDATE_SIGRETURN_FROM_SIGTRAMP: the flags of the preemption signal's action and of a watched interrupt's, which also has a call that the signal broke off made again where it can be.
+const	macosTrampolineContextBelow	2	words	runtime backend debugger	-	how far below the frame record of rt.sigreturn, the macOS trampoline, it keeps the ucontext it was delivered, from the end of its prologue until __sigreturn: the token is the word above it.
+const	macosTrampolinePrologueBytes	12	plain	backend sampler	-	the bytes of rt.sigreturn's prologue, its frame record and the pair below it, before whose end the ucontext it was delivered is still in x4 alone.
+const	macosTrampolineBytes	60	plain	backend sampler	-	the bytes of rt.sigreturn's code, by which a sampler spans it from the entry its executable's symbol table names.
 const	macosSiginfoCodeOffset	8	plain	backend	-	where a siginfo_t holds si_code, 32 bits.
 const	macosSiginfoAddressOffset	24	plain	backend	-	where a siginfo_t holds si_addr, the address a fault was at, after six 32-bit fields.
 const	macosStackSpOffset	0	plain	backend	-	where a stack_t holds ss_sp, the lowest address of the stack.
@@ -1230,8 +1247,27 @@ const	macosStackFlagsOffset	16	plain	backend	-	where a stack_t holds ss_flags, 3
 const	macosStackRecordBytes	24	plain	backend	-	the size of a stack_t.
 # The ucontext_t a handler is given holds a pointer to the registers of the code the signal stopped.
 const	macosUcontextMcontextOffset	48	plain	runtime backend	-	where a ucontext_t holds uc_mcontext, the address of the stopped code's registers, after uc_onstack, uc_sigmask, uc_stack, uc_link and uc_mcsize.
-const	macosMcontextSpOffset	0x108	plain	runtime backend	-	where an mcontext64 holds the stopped code's stack pointer: __ss, after the 16 bytes of __es, holds x0 to x28, fp, lr, sp and pc.
+const	macosMcontextFpOffset	0xF8	plain	runtime backend	-	where an mcontext64 holds the stopped code's frame pointer: __ss, after the 16 bytes of __es, holds x0 to x28, fp, lr, sp and pc.
+const	macosMcontextLrOffset	0x100	plain	backend	-	where an mcontext64 holds the stopped code's link register.
+const	macosMcontextSpOffset	0x108	plain	runtime backend	-	where an mcontext64 holds the stopped code's stack pointer.
 const	macosMcontextPcOffset	0x110	plain	runtime backend	-	where an mcontext64 holds the address of the stopped code, its program counter.
+# The sample of a thread (__prof_mach_sample, which the library's Sampler calls): its registers, as thread_get_state reads them
+# into the sample's record, ARM_THREAD_STATE64, x0 to x28, fp, lr, sp, pc and cpsr, as an mcontext64's __ss holds them; then
+# three words the Sampler writes after them, which say where in the trampoline the sampled program's signals are delivered
+# through the delivered ucontext is: in x4 from the trampoline's entry to the first end, and in the slot
+# macosTrampolineContextBelow under its frame record from there to the second; the span is empty where all three are one.
+const	macosThreadStateWords	68	plain	runtime	-	ARM_THREAD_STATE64_COUNT: the size of ARM_THREAD_STATE64 in 32-bit words.
+const	macosThreadStateContextOffset	32	plain	runtime	-	where ARM_THREAD_STATE64 holds x4, the register a trampoline is delivered its ucontext in.
+const	macosThreadStateFpOffset	232	plain	runtime sampler	-	where ARM_THREAD_STATE64 holds the frame pointer, which the link register, the stack pointer and the program counter follow, as in an mcontext64.
+const	macosThreadStateLrOffset	240	plain	sampler	-	where ARM_THREAD_STATE64 holds the link register.
+const	macosThreadStateSpOffset	248	plain	runtime sampler	-	where ARM_THREAD_STATE64 holds the stack pointer.
+const	macosThreadStatePcOffset	256	plain	runtime sampler	-	where ARM_THREAD_STATE64 holds the program counter.
+const	macosSampleTrampolineOffset	272	plain	runtime sampler	-	where the sample's record holds, after ARM_THREAD_STATE64, the entry of the trampoline the sampled program's signals are delivered through.
+const	macosSampleContextInRegisterEndOffset	280	plain	runtime sampler	-	where the sample's record holds the end of the trampoline's code in which the delivered ucontext is in x4.
+const	macosSampleContextInSlotEndOffset	288	plain	runtime sampler	-	where the sample's record holds the end of the trampoline's code in which the delivered ucontext is in the slot macosTrampolineContextBelow under the frame record.
+const	macosThreadBasicInfoFlavor	3	plain	runtime sampler	-	THREAD_BASIC_INFO: what thread_info reads of a thread, its times and its run state.
+const	macosThreadBasicInfoWords	10	plain	runtime sampler	-	THREAD_BASIC_INFO_COUNT: the size of THREAD_BASIC_INFO in 32-bit words.
+const	macosKernTerminated	37	plain	runtime	-	KERN_TERMINATED: what thread_get_state answers for a thread that has ended.
 
 # kqueue: a struct kevent, and the user event that the event queue's wait is broken off and an event entry signalled by.
 const	macosKeventBytes	32	plain	runtime	-	the size of a struct kevent: ident, filter (16 bits), flags (16 bits), fflags (32 bits), data and udata.
@@ -1291,7 +1327,7 @@ const	macosMachMsgRemoteBitsMask	0x1F	plain	runtime	-	the bits of msgh_bits that
 const	macosExcMaskDebugger	0x6E	plain	runtime	-	the exceptions the debugger takes: EXC_MASK_BAD_ACCESS, EXC_MASK_BAD_INSTRUCTION, EXC_MASK_ARITHMETIC, EXC_MASK_SOFTWARE and EXC_MASK_BREAKPOINT.
 const	macosExcTypesCount	14	plain	runtime	-	EXC_TYPES_COUNT: the most entries task_get_exception_ports gives, one for each exception.
 const	macosExceptionDefaultCodes	0x80000001	plain	runtime	-	EXCEPTION_DEFAULT with MACH_EXCEPTION_CODES: mach_exception_raise, whose codes are 64-bit (without it the address of a breakpoint is cut to 32 bits).
-const	macosArmThreadState64	6	plain	runtime	-	ARM_THREAD_STATE64, the flavor task_set_exception_ports is given, which EXCEPTION_DEFAULT does not send.
+const	macosArmThreadState64	6	plain	runtime	-	ARM_THREAD_STATE64: the style of a thread's registers that thread_get_state reads, and the flavor task_set_exception_ports is given, which EXCEPTION_DEFAULT does not send.
 const	macosExceptionRaiseId	2405	plain	runtime	-	the msgh_id of mach_exception_raise.
 const	macosExceptionReplyId	2505	plain	runtime	-	the msgh_id of its reply, the request's plus 100.
 const	macosExceptionRequestBytes	84	plain	runtime	-	the size of a mach_exception_raise request with its two codes.
@@ -1391,10 +1427,10 @@ import	pthread_mutex_unlock	-
 import	pthread_cond_init	-
 import	pthread_cond_wait	-
 import	pthread_cond_signal	-
-import	sigaction	-
 import	sigaltstack	-
 # libsystem_kernel's own sigaction, which names the trampoline the kernel delivers a signal to (the stub's rt.sigreturn on
-# macOS), and the return from a delivery that the trampoline makes.
+# macOS) and gives the action it replaces, and the return from a delivery that the trampoline makes. libSystem's sigaction
+# names its own _sigtramp, whose instructions no walk of the program's code can recognise, so the runtime never calls it.
 import	__sigaction	-
 import	__sigreturn	-
 import	kqueue	-

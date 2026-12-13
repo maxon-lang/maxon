@@ -1,11 +1,20 @@
-// CodeHost is a program whose code is main's 16 bytes at address 0, which read as nops and take every write, and whose threads'
-// registers cannot be read: every other operation of a host is one these tests never ask for.
+// CodeHost is a program whose code is main's 16 bytes at address 0, which read as nops and take every write, whose other memory
+// is the words of its stack, and whose threads' registers cannot be read: every other operation of a host is one these tests
+// never ask for. framed is whether its system keeps frame records.
 type CodeHost implements DebugHost
+	var stack as WordMemory
+	var framed as bool
+
 	static function new() returns CodeHost
-		return CodeHost{}
+		return CodeHost.over(WordMemory.of(0, words: project.CountList.create(0)), framed: false)
 	end 'new'
 
+	static function over(consumes stack WordMemory, framed bool) returns CodeHost
+		return CodeHost{stack: stack, framed: framed}
+	end 'over'
+
 	function readMemory(address Count, count Count) returns Option with ByteArray
+		if address >= mainCodeBytes then return stack.readMemory(address, count: count)
 		if plus(address, by: count) > mainCodeBytes then return Option.none
 		var code = ByteArray.create(0)
 		while code.count() < count 'bytes'
@@ -78,6 +87,10 @@ type CodeHost implements DebugHost
 		return 0
 	end 'imageBase'
 
+	function keepsFrameRecords() returns bool
+		return framed
+	end 'keepsFrameRecords'
+
 	function ended() returns bool
 		return false
 	end 'ended'
@@ -93,10 +106,6 @@ type CodeHost implements DebugHost
 	function traceAnswer(mutates self, count Count) returns Option with DebugReply
 		panic("the debug stream was read")
 	end 'traceAnswer'
-
-	function faultText(code Count) returns String
-		panic("a fault was named")
-	end 'faultText'
 end 'CodeHost'
 
 let mainCodeBytes = 16 as Count
@@ -233,7 +242,7 @@ end 'within one owner a differing condition at an offset is refused, and across 
 function unreadableStop(mutates session DebugSession with CodeHost, owner BreakOwner, fired String) returns String
 	expectBreak(session, owner: owner, condition: "spilled == 1", wanted: "set")
 	expectFired(session, wanted: fired)
-	let stop = session.engine.settle(Outcome.stopped(1, reason: StopReason.breakpoint, fault: 0, address: 0), landed: 0)
+	let stop = session.engine.settle(Outcome.stopped(1, reason: StopReason.breakpoint, fault: Option.none, address: 0), landed: 0)
 	return eventLine(stop, sources: session.engine.sources)
 end 'unreadableStop'
 

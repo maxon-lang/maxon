@@ -14,10 +14,11 @@ enum LinkTargetKind
 	linkCode
 	linkData
 	linkPreemptibleCode
+	linkCodeStart
 end 'LinkTargetKind'
 
-// LinkTarget is where a symbol is defined: a section of code or a piece of data of a unit, and its offset in the unit, or
-// the table of preemptible code.
+// LinkTarget is where a symbol is defined: a section of code or a piece of data of a unit, and its offset in the unit, the
+// table of preemptible code, or the first byte of the code (rt.codeStart), whichever section the layout puts there.
 type LinkTarget
 	var kind as LinkTargetKind
 	var unit as Count
@@ -382,20 +383,23 @@ export function link(units LinkUnits, entry String, choice SchedulerChoice, targ
 	for i in 0 upto units.count() 'units'
 		links.push(newLinkUnit(units.at(i)))
 	end 'units'
-	// Ids count from 1, so that 0 is no definition, and end with the table of preemptible code.
+	// Ids count from 1, so that 0 is no definition, and end with the table of preemptible code and the code's start.
 	var next = 1 as Count
 	for i in 0 upto links.count() 'ids'
 		links.get(i).firstID = next
 		next = try next + units.at(i).codeSymbols.count() + units.at(i).dataSymbols.count() otherwise panic("link: more symbols than memory")
 	end 'ids'
 	let preemptibleCode = next
+	let codeStart = table.successor(preemptibleCode)
 	var symbols = SymbolIds.new()
-	var defined = LinkTargetList.filled(table.successor(preemptibleCode), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
+	var defined = LinkTargetList.filled(table.successor(codeStart), value: LinkTarget.make(LinkTargetKind.linkUndefined, unit: 0, part: 0, offset: 0))
 	for i in 0 upto links.count() 'define'
 		defineSymbols(links.get(i), u: units.at(i), index: i, symbols: symbols, defined: defined, copies: copies)
 	end 'define'
 	try defined.set(preemptibleCode, value: LinkTarget.make(LinkTargetKind.linkPreemptibleCode, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
 	_ = defineSymbol(symbols, id: preemptibleCode, symbol: ir.rtSymbol(ir.Rt.rtPreemptibleCode), repeatable: false)
+	try defined.set(codeStart, value: LinkTarget.make(LinkTargetKind.linkCodeStart, unit: 0, part: 0, offset: 0)) otherwise panic("defined: index out of range")
+	_ = defineSymbol(symbols, id: codeStart, symbol: ir.rtSymbol(ir.Rt.rtCodeStart), repeatable: false)
 	let startId = lookupSymbol(symbols, symbol: entry)
 	let start = (try defined.get(startId) otherwise panic("defined: index out of range")).clone()
 	if start.kind != LinkTargetKind.linkCode then panic("no entry symbol {entry}")
@@ -437,7 +441,8 @@ export function link(units LinkUnits, entry String, choice SchedulerChoice, targ
 	let dataSize = try tableAt + preemptible.bytes() otherwise panic("link: data past memory")
 	let pointers = livePointers(links, units: units)
 	let imports = LinkImports.of(target.system, links: links, units: units)
-	var image = buildImage(target, layout: ImageLayout.make(sizes.code, constSize: sizes.constant, dataSize: dataSize, entryOffset: codeOffset(links, t: start), pointers: pointers.clone()), imports: imports.names, stamp: stamp)
+	let trampoline = liveCodeOffset(links, symbols: symbols, defined: defined, symbol: ir.rtSymbol(ir.Rt.rtSigreturn))
+	var image = buildImage(target, layout: ImageLayout.make(sizes.code, constSize: sizes.constant, dataSize: dataSize, entryOffset: codeOffset(links, t: start), pointers: pointers.clone(), signalTrampoline: trampoline), imports: imports.names, stamp: stamp)
 	var code = ByteArray.create(0)
 	var parts = ImageParts.make(ByteArray.create(sizes.constant), data: ByteArray.create(dataSize))
 	var depths = StackDepths.of(links)
@@ -622,7 +627,7 @@ function markSection(mutates links LinkUnitList, u CodeUnit, symbols SymbolIds, 
 			try (try links.get(target.unit) otherwise panic("links: index out of range")).liveData.set(target.part, value: true) otherwise panic("LinkUnit.liveData: an index past the end")
 		end 'dataTarget' else if target.kind == LinkTargetKind.linkCode 'codeTarget'
 			reachCode(links, work: work, unit: target.unit, part: target.part)
-		end 'codeTarget' else if target.kind != LinkTargetKind.linkPreemptibleCode 'unknown'
+		end 'codeTarget' else if target.kind != LinkTargetKind.linkPreemptibleCode and target.kind != LinkTargetKind.linkCodeStart 'unknown'
 			panic("link: unknown target kind {target.kind.name}")
 		end 'unknown'
 	end 'symbols'
@@ -720,6 +725,15 @@ function codeOffset(links LinkUnitList, t LinkTarget) returns Count
 	let inSection = try t.offset - (try links.get(t.unit) otherwise panic("links: index out of range")).sectionAt(t.part).code otherwise panic("link: a definition before its section")
 	return try (try links.get(t.unit) otherwise panic("links: index out of range")).codeBase + (try links.get(t.unit) otherwise panic("links: index out of range")).codeAtAt(t.part) + inSection otherwise panic("link: code past memory")
 end 'codeOffset'
+
+// liveCodeOffset is the offset in the code of a symbol's definition, none where nothing defines it or the link drops it.
+function liveCodeOffset(links LinkUnitList, symbols SymbolIds, defined LinkTargetList, symbol String) returns Option with Count
+	let id = lookupSymbol(symbols, symbol: symbol)
+	if id == 0 then return Option.none
+	let t = try defined.get(id) otherwise panic("defined: index out of range")
+	if t.kind != LinkTargetKind.linkCode or not (try links.get(t.unit) otherwise panic("links: index out of range")).liveCodeAt(t.part) then return Option.none
+	return Option.some(codeOffset(links, t: t))
+end 'liveCodeOffset'
 
 // pieceRva is the address in the image of the byte at an offset of a unit's data, in a live piece: in the image's read-only
 // data or its data, by the piece.
@@ -896,7 +910,9 @@ function copyAndPatch(mutates code ByteArray, mutates parts ImageParts, links Li
 				address = pieceRva(try links.get(target.unit) otherwise panic("links: index out of range"), piece: target.part, offset: target.offset, image: image)
 			end 'dataTarget' else if target.kind == LinkTargetKind.linkCode 'codeTarget'
 				address = try image.textRva + codeOffset(links, t: target) otherwise panic("link: an address past the image")
-			end 'codeTarget' else 'unknown'
+			end 'codeTarget' else if target.kind == LinkTargetKind.linkCodeStart 'codeStart'
+				address = image.textRva
+			end 'codeStart' else 'unknown'
 				panic("link: a live fixup has a target of kind {target.kind.name}")
 			end 'unknown'
 			let fixup = u.asm.symbolFixupAt(j).clone()

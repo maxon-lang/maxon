@@ -2,14 +2,14 @@
 // where instructions start, whether the instruction a thread stepped was a call and where it returns, whether a walk has
 // returned from the frame it started in, and where the frame at the top of a stopped thread returns to.
 
-// programArch is the processor of the program a sidecar describes, by the target its header names.
-export function programArch(reader mxdbg.MxdbgReader) returns ast.TargetArch
+// programTarget is the target of the program a sidecar describes, by the name its header gives.
+export function programTarget(reader mxdbg.MxdbgReader) returns ast.Target
 	let triple = reader.target()
 	for target in ast.knownTargets() 'targets'
-		if target.name() == triple then return target.arch
+		if target.name() == triple then return target.clone()
 	end 'targets'
 	panic("debug: the sidecar names the target {triple}, which this compiler does not know")
-end 'programArch'
+end 'programTarget'
 
 // arm64InstructionBytes is the width of every arm64 instruction, which starts at a multiple of it.
 let arm64InstructionBytes = 4 as Count
@@ -93,6 +93,18 @@ export function hasReturned(arch ast.TargetArch, back Option with Return, pc Cou
 		arm64 gives sp >= r.sp and pc == r.address
 	end 'arch'
 end 'hasReturned'
+
+// walksOn is whether a walk goes on from a frame to the frame its return lands in, which must lie beyond it, so that no walk
+// loops: below the top, and on x64 everywhere, a return passes the frame's stack pointer; arm64's top frame returns through the
+// link register with the stack pointer unmoved wherever its prologue has not yet moved it (a leaf, a function's first
+// instruction, its ret), and goes on only to another instruction.
+export function walksOn(arch ast.TargetArch, frame PhysicalFrame, back Return) returns bool
+	if back.sp > frame.sp then return true
+	return match arch 'arch'
+		x64 gives false
+		arm64 gives frame.top and back.sp == frame.sp and back.address != frame.pc
+	end 'arch'
+end 'walksOn'
 
 // topReturn is where the frame at the top of a stopped thread returns to: its function's code (with no trap over it), the
 // offset at in it the frame stands at, and the sidecar's offset of its body past the prologue and its frame's size.

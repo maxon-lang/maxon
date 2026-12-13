@@ -84,3 +84,31 @@ test 'a frame of a loop is matched at every line of the loop and at no other'
 	let other = startsLineThen(["\{\"event\":\"backtrace\",\"green\":3,\"frames\":[", "\"function\":\"rt.preempt\""], choices: framePlaces("export::Spinner.spin", file: preemptedFile, first: first, last: last))
 	if other.matchesLine(preemptedBacktrace(first)) then panic("a frame is matched without the function that the parts name before it")
 end 'a frame of a loop is matched at every line of the loop and at no other'
+
+// pauseStop is a pause's stop at the frames, each a function and its file, the first of them the stop's own.
+function pauseStop(frames Array with String) returns String
+	var listed = StringArray.create(0)
+	for (i, frame) in frames.enumerated() 'frames'
+		listed.push("\{\"frame\":{i},{frame},\"line\":10,\"col\":3,\"offset\":\"0x880\"\}")
+	end 'frames'
+	return "\{\"event\":\"stop\",\"reason\":\"pause\",{try frames.get(0) otherwise panic("a stop with no frame")},\"line\":10,\"col\":3,\"offset\":\"0x880\",\"machine\":7,\"backtrace\":[{listed.joined(separator: ",")}]\}"
+end 'pauseStop'
+
+let spinFrame = "\"function\":\"export::spin\",\"file\":\"motion.maxon\""
+
+let mainFrame = "\"function\":\"export::main\",\"file\":\"motion.maxon\""
+
+let trampolineFrame = "\"function\":\"rt.sigreturn\",\"file\":\"\""
+
+// A pause stands in spin where spin is its first frame of the program, however many of the runtime's delivery frames stand
+// above it, or where no thread held the program's code.
+test 'a pause stands in spin through the frames of a signal delivery, or in no program code'
+	let expect = Expect.pausedIn("spin", file: "motion.maxon")
+	if not expect.matchesLine(pauseStop([spinFrame, mainFrame])) then panic("a stop in spin is not a pause in spin")
+	if not expect.matchesLine(pauseStop([trampolineFrame, spinFrame, mainFrame])) then panic("a stop in rt.sigreturn over spin is not a pause in spin")
+	if not expect.matchesLine(pauseStop(["\"function\":\"rt.preemptHandler\",\"file\":\"\"", trampolineFrame, spinFrame])) then panic("a stop in the handler over rt.sigreturn and spin is not a pause in spin")
+	if not expect.matchesLine("\{\"event\":\"stop\",\"reason\":\"pause\",\"location\":\"paused-in-no-program-code\",\"function\":\"runtime::execute\"\}") then panic("a pause in no program code is refused")
+	if expect.matchesLine(pauseStop([trampolineFrame, mainFrame, spinFrame])) then panic("a stop whose first program frame is main is a pause in spin")
+	if expect.matchesLine(pauseStop([mainFrame])) then panic("a stop in main alone is a pause in spin")
+	if expect.matchesLine(pauseStop([spinFrame]).replace("\"reason\":\"pause\"", with: "\"reason\":\"step\"")) then panic("a step's stop is a pause")
+end 'a pause stands in spin through the frames of a signal delivery, or in no program code'

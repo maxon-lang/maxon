@@ -1,8 +1,9 @@
 // The entry stub's code for green threads, used by hand: two stacks that rt.stackSwitch switches between, the second
 // started at rt.greenStart, the link's table of the code a green thread may be stopped in, and a thread stopped where it
 // spins and made to return into rt.asyncPreempt, by SuspendThread and SetThreadContext on Windows and by the preemption
-// signal, whose handler rewrites the signal's context, on Linux and macOS. The code the trampoline calls writes the return address
-// the stop kept and acknowledges the stop by clearing the context's pending preemption, which ends the spin.
+// signal, whose handler rewrites the signal's context, on Linux and macOS. The stop is the runtime's resumeAt, which writes
+// the return address below the stopped stack pointer, and the code the trampoline calls holds the slot to that address and
+// acknowledges the stop by clearing the context's pending preemption, which ends the spin.
 //> switched 1000 times, sum 500500
 //> preemptible: the test's code yes, the runtime's alloc no
 //> stopped where it spun, and went on
@@ -26,19 +27,19 @@ let testToMainOffset = 32 as Count
 let testRecordBytes = 48 as Count
 
 // The record of a stop, past the stopped thread's context, where both threads find it: 1 once the thread spins, what it
-// is stopped by (its handle or its thread id), the address it was stopped at and the word that rt.asyncPreempt returns
-// through, and 1 once it has gone on. The thread stores the flags with release and the stopper reads them with acquire,
+// is stopped by (its handle or its thread id), 1 once it has gone on, and the address the stop found it at and the slot
+// below its stack pointer, which the stop writes that address in. The thread stores the flags with release and the stopper reads them with acquire,
 // so a stopper that sees the thread spin sees what it is stopped by: with plain stores and loads arm64 may show the flag
 // before the id, and a signal to thread 0 stops nothing, which left both threads spinning until the run timed out.
 let testSpinningOffset = 0 as Count
 
 let testTargetOffset = 8 as Count
 
-let testResumeOffset = 16 as Count
+let testDoneOffset = 16 as Count
 
-let testSlotOffset = 24 as Count
+let testStoppedAtOffset = 24 as Count
 
-let testDoneOffset = 32 as Count
+let testSlotOffset = 32 as Count
 
 let testStopBytes = 40 as Count
 
@@ -161,15 +162,17 @@ function testStopping()
 		if dword(__Raw.callImport1("SuspendThread", arg1: target)) == testSuspendFailed 'suspend'
 			panic("cannot suspend the spinning thread")
 		end 'suspend'
-		let buffer = alloc(__Raw.wrappingAdd(windowsContextBytes, right: windowsContextAlignment))
+		let buffer = alloc(__Raw.wrappingAdd(windowsContextBytes, right: windowsContextAlignment + windowsRegionBytes))
 		let registers = __Raw.wrappingAdd(buffer, right: __Raw.wrappingSub(windowsContextAlignment, right: buffer mod windowsContextAlignment))
 		__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl)
 		if __Raw.callImport2("GetThreadContext", arg1: target, arg2: registers) == 0 'read'
 			panic("cannot read the spinning thread's registers")
 		end 'read'
-		let slot = testResumeAt(stop, instruction: __Raw.loadWord(registers, offset: windowsContextRipOffset), stackPointer: __Raw.loadWord(registers, offset: windowsContextRspOffset))
-		__Raw.storeWord(registers, offset: windowsContextRspOffset, value: slot)
-		__Raw.storeWord(registers, offset: windowsContextRipOffset, value: __Raw.asyncPreemptAddress())
+		let rsp = __Raw.loadWord(registers, offset: windowsContextRspOffset)
+		if not writableByOthers(__Raw.wrappingAdd(registers, right: windowsContextBytes), address: resumeSlot(rsp)) 'guarded'
+			panic("the spinning thread's resume slot is not committed outside its guard page")
+		end 'guarded'
+		testStop(stop, pc: __Raw.wrappingAdd(registers, right: windowsContextRipOffset), sp: __Raw.wrappingAdd(registers, right: windowsContextRspOffset))
 		if __Raw.callImport2("SetThreadContext", arg1: target, arg2: registers) == 0 'write'
 			panic("cannot set the spinning thread's registers")
 		end 'write'
@@ -206,20 +209,21 @@ function testSpinner(context Count)
 	__Raw.storeRelease(stop, offset: testDoneOffset, value: 1)
 end 'testSpinner'
 
-// testResumeAt is the runtime's resumeAt for the stop record: the stop keeps the address and the slot below the stack
-// pointer, and leaves the stopped thread's stack to that thread, which alone may grow it through its guard page.
-function testResumeAt(stop Count, instruction Count, stackPointer Count) returns Count
-	let slot = __Raw.wrappingSub(stackPointer, right: wordBytes)
-	__Raw.storeWord(stop, offset: testResumeOffset, value: instruction)
-	__Raw.storeWord(stop, offset: testSlotOffset, value: slot)
-	return slot
-end 'testResumeAt'
+// testStop has the thread stopped where the words pc and sp of its saved registers say return there from rt.asyncPreempt,
+// as the monitor's stop does, and keeps in the stop record where it stopped it and the slot below its stack pointer.
+function testStop(stop Count, pc Count, sp Count)
+	__Raw.storeWord(stop, offset: testStoppedAtOffset, value: __Raw.loadWord(pc, offset: 0))
+	__Raw.storeWord(stop, offset: testSlotOffset, value: resumeSlot(__Raw.loadWord(sp, offset: 0)))
+	resumeAt(pc, sp: sp)
+end 'testStop'
 
-// testPreempted is what rt.asyncPreempt calls on the stopped thread, with its context, as asyncPreempted is: it writes the
-// address the thread was stopped at as rt.asyncPreempt's return, and acknowledges the stop.
+// testPreempted is what rt.asyncPreempt calls on the stopped thread, with its context, as asyncPreempted is: it holds the
+// slot to the address the stop found the thread at, which nothing on the thread wrote, and acknowledges the stop.
 function testPreempted(context Count)
 	let stop = __Raw.wrappingAdd(context, right: contextBytes)
-	__Raw.storeWord(__Raw.loadWord(stop, offset: testSlotOffset), offset: 0, value: __Raw.loadWord(stop, offset: testResumeOffset))
+	let slot = __Raw.loadWord(stop, offset: testSlotOffset)
+	let stoppedAt = __Raw.loadWord(stop, offset: testStoppedAtOffset)
+	if __Raw.loadWord(slot, offset: 0) != stoppedAt then panic("rt.asyncPreempt ran with its resume slot not holding the address the stop found the thread at")
 	__Raw.storeWord(context, offset: contextSignalPendingOffset, value: 0)
 end 'testPreempted'
 
@@ -227,15 +231,6 @@ end 'testPreempted'
 	// testSignal is what rt.preemptHandler calls with the signal's context on the stopped thread: it makes the stopped
 	// code return into rt.asyncPreempt.
 	function testSignal(signalContext Count)
-		let stop = __Raw.wrappingAdd(__Raw.threadContext(), right: contextBytes)
-		let pc = signalPcAddress(signalContext)
-		let sp = signalSpAddress(signalContext)
-		let slot = testResumeAt(stop, instruction: __Raw.loadWord(pc, offset: 0), stackPointer: __Raw.loadWord(sp, offset: 0))
-		// x64's rt.asyncPreempt returns through the slot, which the stop moves the stack pointer to; arm64's branches through
-		// it below the stack pointer it was stopped at.
-		#if arch(x64)
-			__Raw.storeWord(sp, offset: 0, value: slot)
-		#endif
-		__Raw.storeWord(pc, offset: 0, value: __Raw.asyncPreemptAddress())
+		testStop(__Raw.wrappingAdd(__Raw.threadContext(), right: contextBytes), pc: signalPcAddress(signalContext), sp: signalSpAddress(signalContext))
 	end 'testSignal'
 #endif

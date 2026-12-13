@@ -87,6 +87,43 @@ function lackedFigure(mutates lacks bool) returns Count
 	return 0
 end 'lackedFigure'
 
+// StackGuards are what a host holds a memory fault to, to tell a stack overflow from another fault as the program's own
+// fault handler does (backend.isStackOverflow): the paths to the guards of the stacks a thread knows, by the figures of the
+// program's sidecar, and where the image holds the key of a thread's context slot (g.tlsOffset).
+export type StackGuards
+	var paths as backend.GuardPaths
+	var keyOffset as Count
+
+	// read is the guards a sidecar describes, none for a sidecar that lacks a figure of them or the key's global.
+	export static function read(reader mxdbg.MxdbgReader) returns Option with StackGuards
+		var lacks = false
+		let paths = backend.stackGuardPaths(figureOf(reader, name: mxdbg.ContextStackGuardOffsetFigureName, lacks: lacks), contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), greenStack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), pooledStackLow: figureOf(reader, name: mxdbg.PooledStackLowOffsetFigureName, lacks: lacks))
+		if lacks then return Option.none
+		return match consumes reader.globalNamed(tlsOffsetGlobal) 'key'
+			some(g) gives Option.some(StackGuards{paths: paths, keyOffset: g.imageOffset})
+			none gives Option.none
+		end 'key'
+	end 'read'
+
+	// isOverflow is whether a memory fault of a thread of the stopped program, at an address with its stack pointer at
+	// stackPointer, is a stack overflow.
+	export function isOverflow(host H, thread Count, address Count, stackPointer Count) uses H returns bool where H implements DebugHost
+		let context = threadContext(host, thread: thread, key: host.knownWord(plus(host.imageBase(), by: keyOffset)))
+		var guards = project.CountList.create(0)
+		if context != 0 'context'
+			for path in paths 'paths'
+				var at = context
+				for offset in path.pointers 'pointers'
+					at = host.knownWord(plus(at, by: offset))
+					if at == 0 then continue 'paths'
+				end 'pointers'
+				guards.push(host.knownWord(plus(at, by: path.guard)))
+			end 'paths'
+		end 'context'
+		return backend.isStackOverflow(address, stackPointer: stackPointer, guards: guards)
+	end 'isOverflow'
+end 'StackGuards'
+
 // GreenRecord is what a green thread's record holds of what the debugger reads: where it is, its id, status, hold and
 // stack, and the stack and frame pointers of its switch record.
 type GreenRecord
@@ -173,38 +210,36 @@ function globalAddress(engine DebugEngine with H, name String) uses H returns Op
 	end 'global'
 end 'globalAddress'
 
-// wordAt is the word of the program's memory at an address, 0 where it cannot be read: a list or a pointer that cannot be
-// read ends there.
-function wordAt(engine DebugEngine with H, address Count) uses H returns Count where H implements DebugHost
-	return match consumes engine.host.readWord(address) 'read'
-		some(value) gives value
+// threadContext is a thread's context in the runtime, which the thread-local slot that the key g.tlsOffset holds places, 0
+// for a thread that has no slots yet, which runs nothing of the runtime's.
+function threadContext(host H, thread Count, key Count) uses H returns Count where H implements DebugHost
+	return match consumes host.contextSlotOf(thread, key: key) 'slot'
+		some(at) gives host.knownWord(at)
 		none gives 0
-	end 'read'
-end 'wordAt'
+	end 'slot'
+end 'threadContext'
 
 // schedulerRecord is the scheduler's record, which the main thread's context names once the program has made its first
 // green thread or behaviour, 0 before.
 function schedulerRecord(engine DebugEngine with H, layout GreenLayout) uses H returns Count where H implements DebugHost
 	return match consumes globalAddress(engine, name: mainContextGlobal) 'context'
-		some(context) gives wordAt(engine, address: plus(context, by: layout.contextScheduler))
+		some(context) gives engine.host.knownWord(plus(context, by: layout.contextScheduler))
 		none gives 0
 	end 'context'
 end 'schedulerRecord'
 
 // osGreens are the program's OS threads, in the host's order, each with the green thread its context names: the context
-// is in the thread-local slot the host places by the key g.tlsOffset holds.
+// is in the thread-local slot the host places by the key g.tlsOffset holds, and a thread that has no slots yet runs none.
 function osGreens(engine DebugEngine with H, layout GreenLayout) uses H returns OsGreens where H implements DebugHost
-	let slot = match consumes globalAddress(engine, name: tlsOffsetGlobal) 'slot'
-		some(at) gives wordAt(engine, address: at)
-		none gives 0
-	end 'slot'
+	let key = match consumes globalAddress(engine, name: tlsOffsetGlobal) 'key'
+		some(at) gives Option.some(engine.host.knownWord(at))
+		none gives Option.none as Option with Count
+	end 'key'
 	var os = OsGreens.create(0)
 	for t in engine.host.threadList() 'threads'
-		let slotAt = engine.host.contextSlotOf(t, key: slot)
-		if not slotAt.isSome() then panic("debugger: the host lists thread {t} and knows no context slot of it")
 		var green = 0 as Count
-		let context = wordAt(engine, address: slotAt.unwrap())
-		if context != 0 then green = wordAt(engine, address: plus(context, by: layout.contextGreen))
+		let context = threadContext(engine.host, thread: t, key: key.clone().unwrap()) if key.isSome() else 0
+		if context != 0 then green = engine.host.knownWord(plus(context, by: layout.contextGreen))
 		os.push(OsGreen.make(t, green: green))
 	end 'threads'
 	return os
@@ -215,7 +250,7 @@ end 'osGreens'
 function liveGreens(engine DebugEngine with H, layout GreenLayout, scheduler Count) uses H returns GreenRecords where H implements DebugHost
 	var greens = GreenRecords.create(0)
 	if scheduler == 0 then return greens
-	var at = wordAt(engine, address: plus(scheduler, by: layout.allGreens))
+	var at = engine.host.knownWord(plus(scheduler, by: layout.allGreens))
 	while at != 0 and greens.count() <= mostListedGreens 'records'
 		let bytes = match consumes engine.host.readMemory(at, count: layout.recordBytes) 'read'
 			some(b) gives b
@@ -230,14 +265,15 @@ function liveGreens(engine DebugEngine with H, layout GreenLayout, scheduler Cou
 end 'liveGreens'
 
 // greenFrames are the frames of a green thread: an OS thread's that runs it, from its registers, or else from its switch
-// record, whose stack pointer stands at the return address of the switch that left the stack; one with no stack has none.
+// record, whose stack pointer stands at the return address of the switch that left the stack, the caller's stack above what
+// the switch pushed; one with no stack has none.
 function greenFrames(engine DebugEngine with H, threads ProgramThreads, record GreenRecord) uses H returns PhysicalFrames where H implements DebugHost
 	let runner = threads.runner(record.address)
 	if runner.isSome() then return threadFrames(engine, thread: runner.unwrap())
 	if record.stack == 0 or record.sp == 0 then return PhysicalFrames.create(0)
 	let back = engine.host.readWord(record.sp)
 	if not back.isSome() then return PhysicalFrames.create(0)
-	return physicalFrames(engine, seed: PhysicalFrame.make(back.unwrap(), sp: plus(record.sp, by: wordBytes), fp: record.fp, link: Option.none, top: false))
+	return physicalFrames(engine, seed: PhysicalFrame.make(back.unwrap(), sp: plus(record.sp, by: backend.switchReturnBytes(engine.arch)), fp: record.fp, link: Option.none, top: false))
 end 'greenFrames'
 
 // threadFrames are the frames of an OS thread, from its registers, none where they cannot be read.
@@ -436,7 +472,7 @@ function holdAnswer(engine DebugEngine with H, threads ProgramThreads, record Gr
 	if not holding and not isHeld then refusal = notHeldReason
 	if refusal != "" then return GreenAnswer.make(action, id: Option.some(record.id), result: refusedAction, reason: refusal)
 	if holding == isHeld then return GreenAnswer.make(action, id: Option.some(record.id), result: done.clone(), reason: "")
-	let holds = wordAt(engine, address: plus(threads.scheduler, by: layout.holds))
+	let holds = engine.host.knownWord(plus(threads.scheduler, by: layout.holds))
 	let counted = plus(holds, by: 1) if holding else minus(holds, by: 1)
 	let marked = layout.held if holding else layout.notHeld
 	if not writeWord(engine, address: plus(record.address, by: layout.hold), value: marked) or not writeWord(engine, address: plus(threads.scheduler, by: layout.holds), value: counted) 'unwritable'
@@ -453,10 +489,10 @@ export function liftEveryHold(engine DebugEngine with H) uses H where H implemen
 	let threads = read.unwrap()
 	if threads.scheduler == 0 then return
 	let layout = threads.layout
-	var at = wordAt(engine, address: plus(threads.scheduler, by: layout.allGreens))
+	var at = engine.host.knownWord(plus(threads.scheduler, by: layout.allGreens))
 	while at != 0 'records'
-		if wordAt(engine, address: plus(at, by: layout.hold)) == layout.held then _ = writeWord(engine, address: plus(at, by: layout.hold), value: layout.notHeld)
-		at = wordAt(engine, address: plus(at, by: layout.allNext))
+		if engine.host.knownWord(plus(at, by: layout.hold)) == layout.held then _ = writeWord(engine, address: plus(at, by: layout.hold), value: layout.notHeld)
+		at = engine.host.knownWord(plus(at, by: layout.allNext))
 	end 'records'
 	_ = writeWord(engine, address: plus(threads.scheduler, by: layout.holds), value: 0)
 end 'liftEveryHold'

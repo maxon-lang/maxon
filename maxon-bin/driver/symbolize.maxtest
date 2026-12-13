@@ -1,0 +1,54 @@
+function symbolizeArgs(arguments StringArray) returns StringArray
+	var args = StringArray.create(0)
+	args.push(commandline.debugCommandName)
+	args.push(commandline.symbolizeFlag)
+	args.push("program")
+	for argument in arguments 'arguments'
+		args.push(argument.clone())
+	end 'arguments'
+	return args
+end 'symbolizeArgs'
+
+// expectBaseRefused holds a --symbolize call with these arguments to a refusal that names wanted.
+function expectBaseRefused(arguments StringArray, wanted String)
+	match consumes faultBaseOf(symbolizeArgs(arguments), from: symbolizedFrom) 'base'
+		refused(reason) then table.assertEqStr("{table.contains(reason, fragment: wanted)}", expected: "true", label: "the refusal names `{wanted}`: {reason}")
+		unneeded then panic("a call with {arguments.joined(separator: " ")} is not refused")
+		given then panic("a call with {arguments.joined(separator: " ")} is not refused")
+	end 'base'
+end 'expectBaseRefused'
+
+test 'a fault line pasted whole maps its rip against its diag_base'
+	let base = match consumes faultBaseOf(symbolizeArgs(["rip=0x100249f00", "diag_base=0x100244400"]), from: symbolizedFrom) 'base'
+		given(b) gives b
+		unneeded gives panic("the call's diag_base was not found")
+		refused(reason) gives panic("the call was refused: {reason}")
+	end 'base'
+	let offset = match consumes ripOffset("rip=0x100249f00", base: base) 'offset'
+		offset(at) gives at
+		refused(reason) gives panic("the rip was refused: {reason}")
+	end 'offset'
+	table.assertEqStr("{offset:x}", expected: "5b00", label: "rip less diag_base")
+end 'a fault line pasted whole maps its rip against its diag_base'
+
+test 'a call that maps no rip needs no diag_base'
+	match consumes faultBaseOf(symbolizeArgs(["0x10", "image=0x420"]), from: symbolizedFrom) 'base'
+		unneeded then return
+		given then panic("plain offsets gave a diag_base")
+		refused(reason) then panic("plain offsets were refused: {reason}")
+	end 'base'
+end 'a call that maps no rip needs no diag_base'
+
+test 'a rip with no diag_base, a diag_base with no rip and two diag_bases are each refused by name'
+	expectBaseRefused(["rip=0x1000"], wanted: "with no diag_base=0x<address>")
+	expectBaseRefused(["diag_base=0x1000"], wanted: "with no rip=0x<address>")
+	expectBaseRefused(["rip=0x1000", "diag_base=0x1000", "diag_base=0x1000"], wanted: "two diag_base=0x<address>")
+	expectBaseRefused(["rip=0x1000", "diag_base=0xzz"], wanted: "is not an address")
+end 'a rip with no diag_base, a diag_base with no rip and two diag_bases are each refused by name'
+
+test 'a rip below its diag_base is refused'
+	match consumes ripOffset("rip=0x10", base: 4096) 'offset'
+		refused(reason) then table.assertEqStr("{table.contains(reason, fragment: "is below its diag_base=0x1000")}", expected: "true", label: "a rip below its base: {reason}")
+		offset then panic("a rip below its diag_base is mapped")
+	end 'offset'
+end 'a rip below its diag_base is refused'

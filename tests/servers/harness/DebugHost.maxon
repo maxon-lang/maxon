@@ -6,21 +6,62 @@ let QuitCommands = "--commands=quit"
 
 let NoProgramName = "no-program"
 
-let HostRefusalPrefix = "debug: a debug session runs on x64-windows only, and this compiler runs on "
+// DebugServedTargets is every target whose host the debugger serves, in the order of the compiler's known targets. It is this
+// harness's expectation, never read from the compiler it checks: hostSessionsOf holds the compiler's answer on every host to it.
+public let DebugServedTargets = ["x64-windows", "arm64-macos"]
+
+let HostRefusalOpening = "debug: a debug session runs on "
 
 let TargetOpen = "("
 
 let TargetClose = ")"
 
-// sessionsRun is whether the compiler under test runs a debug session on its host. Its debugger decides that from the host
-// alone, and `debug` writes its refusal before it reads the program it names, so naming none asks it.
-public function sessionsRun() returns bool
+// hostRefusal is the debugger's whole refusal of a session on target, which lists DebugServedTargets.
+public function hostRefusal(target String) returns String
+	var listed = ""
+	let last = try DebugServedTargets.count() - 1 otherwise panic("harness: no served target")
+	for (i, name) in DebugServedTargets.enumerated() 'served'
+		let separator = "" if i == 0 else (" and " if i == last else ", ")
+		listed = "{listed}{separator}{name}"
+	end 'served'
+	return "{HostRefusalOpening}{listed}, and this compiler runs on {target}"
+end 'hostRefusal'
+
+// HostSessions is what a host's debug sessions are to this harness: run, refused as an unserved host, or an answer of the
+// compiler that disagrees with DebugServedTargets.
+public union HostSessions
+	run
+	refused
+	wrong(reason String)
+end 'HostSessions'
+
+// hostSessionsOf decides a host's debug sessions from DebugServedTargets and the standard error of a `debug` that names no
+// program on it: a served host must not refuse, and any other must refuse with hostRefusal, whole.
+public function hostSessionsOf(target String, answered String) returns HostSessions
+	if DebugServedTargets.contains(target) 'served'
+		if answered.startsWith(HostRefusalOpening) then return HostSessions.wrong("the debugger refuses a session on {target}, a host it serves: {answered}")
+		return HostSessions.run
+	end 'served'
+	let refusal = hostRefusal(target)
+	if answered == "{refusal}\n" then return HostSessions.refused
+	return HostSessions.wrong("the debugger must refuse a session on {target}, a host it does not serve, with `{refusal}`: it answered `{answered}`")
+end 'hostSessionsOf'
+
+// sessionsRun is whether the debugger runs a session on the host of the compiler under test, as DebugServedTargets says, and
+// fails where the compiler disagrees. `debug` writes its refusal of the host before it reads the program it names, so naming
+// none asks it.
+public function sessionsRun() returns bool throws TestFailure
 	let asked = spawnCompiler([DebugCommandName, BatchFlag, QuitCommands, "{testScratchDir().join(NoProgramName)}"])
-	return not asked.stderr.startsWith(HostRefusalPrefix)
+	match consumes hostSessionsOf(hostTarget(), answered: asked.stderr) 'decided'
+		run then return true
+		refused then return false
+		wrong(reason) then try Expect.fail(reason)
+	end 'decided'
+	panic("harness: Expect.fail returned")
 end 'sessionsRun'
 
 // hostTarget is the target `maxon version` names last, in parentheses: the host the compiler under test runs on.
-function hostTarget() returns String
+public function hostTarget() returns String
 	let printed = spawnCompiler([VersionCommandName]).stdout.trim().clone()
 	if not printed.endsWith(TargetClose) or not printed.contains(TargetOpen) then panic("`{VersionCommandName}` does not end in its target: {printed}")
 	var named = ""
@@ -30,8 +71,3 @@ function hostTarget() returns String
 	let nameEnd = try named.byteLength() - TargetClose.byteLength() otherwise panic("`{VersionCommandName}` does not end in its target: {printed}")
 	return named.sliceBytes(0, endPos: nameEnd).clone()
 end 'hostTarget'
-
-// hostRefusal is what the debugger says when the compiler under test does not run a debug session on its host.
-public function hostRefusal() returns String
-	return "{HostRefusalPrefix}{hostTarget()}"
-end 'hostRefusal'

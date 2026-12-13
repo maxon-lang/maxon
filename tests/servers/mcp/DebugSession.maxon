@@ -233,7 +233,7 @@ public function httpDebugStart(mutates server HttpMcpServer, argumentsJson Strin
 	let started = try httpToolCall(server.address, sessionId: sessionId, id: 2, tool: DebugStartTool, argumentsJson: argumentsJson) otherwise (e) 'unanswered'
 		throw abortManagedTest(server.managed, reason: e.message(), cleanupDirs: cleanupDirs)
 	end 'unanswered'
-	let runs = harness.sessionsRun()
+	let runs = try harness.sessionsRun()
 	if runs and not toolCallIsError(started) then return Option.some(HttpDebugClient.make(sessionId, started: started))
 	let code = try stopHttpServer(server, cleanupDirs: cleanupDirs)
 	try expectHostStart(started, runs: runs, serverExit: code)
@@ -284,6 +284,15 @@ public function eventsNamed(doc JsonDoc, kind String) returns JsonNodeIdArray
 	end 'events'
 	return found
 end 'eventsNamed'
+
+// stopTexts are a text of each stop an answer reports, by its key.
+public function stopTexts(doc JsonDoc, key String) returns StringArray
+	var texts = StringArray.create(0)
+	for stop in eventsNamed(doc, kind: StopEvent) 'stops'
+		texts.push(try doc.getString(stop, key: key) otherwise panic("a stop has no text `{key}`: {Json.stringify(doc)}"))
+	end 'stops'
+	return texts
+end 'stopTexts'
 
 // stopLines are the lines of the stops an answer reports, as text.
 public function stopLines(doc JsonDoc) returns StringArray
@@ -423,7 +432,7 @@ let RefusedExitCode = 1
 // expectHostRefusal holds a debug_start to the debugger's refusal of the host, whole: debug_start's own error, from a child that
 // exited 1 and wrote it alone to its standard error, with no session left.
 public function expectHostRefusal(started JsonDoc) throws TestFailure
-	let refusal = harness.hostRefusal()
+	let refusal = harness.hostRefusal(harness.hostTarget())
 	try Expect.equal(toolRefusal(started), expected: refusal, message: "the debugger's refusal of the host must be `{DebugStartTool}`'s error: {toolCallText(started)}")
 	try Expect.equal(structuredText(started, key: StderrKey), expected: "{refusal}\n", message: "the debugger writes its refusal of the host alone: {toolCallText(started)}")
 	try Expect.equal(structuredInt(started, key: ExitCodeKey), expected: RefusedExitCode, message: "the debugger exits {RefusedExitCode} when it refuses the host: {toolCallText(started)}")
@@ -442,7 +451,7 @@ end 'expectHostStart'
 // session a launch goes on. Anything else ends the case, with the session closed and cleanupDirs discarded before the answer is
 // held to the host (expectHostStart), so a failure leaves nothing running.
 public function endsAtStart(mutates session McpSession, started JsonDoc, cleanupDirs FilePaths) returns bool throws TestFailure
-	let runs = harness.sessionsRun()
+	let runs = try harness.sessionsRun()
 	if runs and not toolCallIsError(started) then return false
 	let code = session.close()
 	discardStagedDirs(cleanupDirs)

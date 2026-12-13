@@ -224,6 +224,21 @@ test 'an arm64 frameless leaf returns to its link register'
 	expectStands(Arm64Function.of([addX0One, arm64Ret], prologue: 0, frameSize: 0, recordAbove: 0), stands: [Stand.make(4, fallen: 0, framed: false, linked: true, what: "a leaf")])
 end 'an arm64 frameless leaf returns to its link register'
 
+test 'a walk goes on from an arm64 frame at its first instruction to the caller its link register names'
+	let entry = Arm64Function.of([stpFrame32, movFpSp, arm64Nop, ldpFrame32, arm64Ret], prologue: 8, frameSize: 32, recordAbove: 0)
+	let top = PhysicalFrame.make(0x3000, sp: callerSp, fp: callerFp, link: Option.some(linkAddress), top: true)
+	let back = match consumes topReturn(arm64Arch, memory: entry.memory(), frame: top, code: entry.code, at: 0, prologue: entry.prologue, frameSize: entry.frameSize) 'back'
+		some(r) gives r
+		none gives panic("a frame at its first instruction has no return")
+	end 'back'
+	if not walksOn(arm64Arch, frame: top, back: back) then panic("the walk stopped at a frame whose return is its link register")
+	let caller = PhysicalFrame.make(linkAddress, sp: callerSp, fp: callerFp, link: Option.none, top: false)
+	if walksOn(arm64Arch, frame: caller, back: Return.make(linkAddress, sp: callerSp, fp: callerFp)) then panic("the walk went on below the top to a return that does not pass the frame")
+	if walksOn(arm64Arch, frame: top, back: Return.make(0x3000, sp: callerSp, fp: callerFp)) then panic("the walk went on to the frame's own instruction")
+	if walksOn(ast.TargetArch.x64, frame: top, back: back) then panic("x64 went on to a return that does not pass the frame")
+	if not walksOn(ast.TargetArch.x64, frame: top, back: Return.make(linkAddress, sp: callerSp + 16, fp: callerFp)) then panic("x64 did not go on to a return past the frame")
+end 'a walk goes on from an arm64 frame at its first instruction to the caller its link register names'
+
 test 'an arm64 frame returns to its link register until its frame record is set and from its epilogue, and through the record between'
 	let pair = Arm64Function.of([stpFrame32, movFpSp, arm64Nop, ldpFrame32, arm64Ret], prologue: 8, frameSize: 32, recordAbove: 0)
 	expectStands(pair, stands: [Stand.make(0, fallen: 0, framed: false, linked: true, what: "before the stp"), Stand.make(4, fallen: 32, framed: false, linked: true, what: "after the stp"), Stand.make(8, fallen: 32, framed: true, linked: false, what: "in the body"), Stand.make(16, fallen: 0, framed: false, linked: true, what: "at the ret")])

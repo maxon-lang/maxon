@@ -412,32 +412,122 @@ let exceptionCodeOffset = 0
 
 let exceptionAddressOffset = 16
 
-// What a fault's panic line says it was, as maxon's runtime words it, after "panic: " and before the faulting address.
-let stackOverflowWords = "stack overflow"
+// Fault is every fault the runtime's handlers name in a panic line, which a debugger's stop names the same way.
+export enum Fault
+	stackOverflow
+	accessViolation
+	divideByZero
+	integerOverflow
 
-let accessViolationWords = "nil pointer or invalid memory access"
-
-let divideByZeroWords = "integer divide by zero"
-
-let integerOverflowWords = "integer overflow"
+	// words are what the panic line says the fault was, as maxon's runtime words it, after "panic: " and before the
+	// faulting address.
+	export function words() returns String
+		return match self 'fault'
+			stackOverflow gives "stack overflow"
+			accessViolation gives "nil pointer or invalid memory access"
+			divideByZero gives "integer divide by zero"
+			integerOverflow gives "integer overflow"
+		end 'fault'
+	end 'words'
+end 'Fault'
 
 // faultLineOpening is a fault's panic line up to the faulting address.
-function faultLineOpening(words String) returns String
-	return "panic: {words} at rip=0x"
+function faultLineOpening(fault Fault) returns String
+	return "panic: {fault.words()} at {faultRipKey}0x"
 end 'faultLineOpening'
 
-// The Windows exception codes the handler converts, those maxon's does.
-let excStackOverflow = 3221225725
+// WindowsFault is a Windows exception code that the handler converts, as maxon's does, and the fault it is.
+export type WindowsFault
+	export var code as Count
+	export var fault as Fault
 
-let excAccessViolation = 3221225477
+	static function make(code Count, fault Fault) returns WindowsFault
+		return WindowsFault{code: code, fault: fault}
+	end 'make'
+end 'WindowsFault'
 
-let excIntDivideByZero = 3221225620
+export typealias WindowsFaults = Array with WindowsFault
 
-let excIntOverflow = 3221225621
+// windowsFaults are the exception codes the handler converts, each with its fault, in the order it tests them.
+export function windowsFaults() returns WindowsFaults
+	var faults = WindowsFaults.create(0)
+	faults.push(WindowsFault.make(0xC00000FD, fault: Fault.stackOverflow))
+	faults.push(WindowsFault.make(0xC0000005, fault: Fault.accessViolation))
+	faults.push(WindowsFault.make(0xC0000094, fault: Fault.divideByZero))
+	faults.push(WindowsFault.make(0xC0000095, fault: Fault.integerOverflow))
+	return faults
+end 'windowsFaults'
 
-// The handler's frame below the shadow space: WriteFile's fifth argument, the count it writes back, the address as hex
-// digits and the newline after them, and the faulting address. faultFrameSize keeps rsp 16-byte aligned at each call,
-// since the handler is entered 8 bytes off.
+// windowsFaultOf is the fault a Windows exception code is, none for a code the handler leaves to the system.
+export function windowsFaultOf(code Count) returns Option with Fault
+	for f in windowsFaults() 'faults'
+		if f.code == code then return Option.some(f.fault)
+	end 'faults'
+	return Option.none
+end 'windowsFaultOf'
+
+// stackFaultReach is maxon's StackFaultReachBytes, how far from the faulting stack pointer, on either side, a fault is a
+// stack overflow: a frame's first touch is within a page of it, and the probe of a large frame at it, while a nil or a
+// wild address is nowhere near a live stack. Being beside the stack pointer is not enough, though, since another mapping
+// may lie beside a stack whose end is far away (pages a program reserved and gave back, just above the top of the main
+// thread's stack, faulted as an overflow so): the stack pointer must also be within stackFaultReach of the guard of a
+// stack the thread knows (stackGuardPaths), which it is only when that stack is spent. maxon classifies by the stack
+// pointer alone.
+export let stackFaultReach = 0x10000
+
+// GuardPath is how a thread's context leads to the lowest address of the guard of a stack the thread knows: from the context
+// a load at each offset of pointers in turn, each of a pointer that is 0 where the thread has no such stack, and then the
+// load at guard, of the guard's address, which is 0 for a stack the handler knows nothing of.
+export type GuardPath
+	export var pointers as project.CountList
+	export var guard as Count
+
+	static function make(consumes pointers project.CountList, guard Count) returns GuardPath
+		return GuardPath{pointers: pointers, guard: guard}
+	end 'make'
+end 'GuardPath'
+
+export typealias GuardPaths = Array with GuardPath
+
+// stackGuardPaths are the paths to the guards of the stacks a thread knows, by the offsets of a program's runtime: its own
+// stack's (contextStackGuardOffset), and the pooled stack of the green thread it runs (contextGreenOffset, greenStackOffset,
+// pooledStackLowOffset). The fault handlers walk them in machine code (runtimeStackGuardPaths), and a debugger through
+// the program's memory by the figures of its sidecar.
+export function stackGuardPaths(contextStackGuard Count, contextGreen Count, greenStack Count, pooledStackLow Count) returns GuardPaths
+	var green = project.CountList.create(0)
+	green.push(contextGreen)
+	green.push(greenStack)
+	var paths = GuardPaths.create(0)
+	paths.push(GuardPath.make(project.CountList.create(0), guard: contextStackGuard))
+	paths.push(GuardPath.make(green, guard: pooledStackLow))
+	return paths
+end 'stackGuardPaths'
+
+// runtimeStackGuardPaths are the paths of the runtime this compiler builds, which its fault handlers walk.
+function runtimeStackGuardPaths() returns GuardPaths
+	return stackGuardPaths(contextStackGuardOffset, contextGreen: contextGreenOffset, greenStack: greenStackOffset, pooledStackLow: pooledStackLowOffset)
+end 'runtimeStackGuardPaths'
+
+// withinStackFaultReach is whether a lies within stackFaultReach of b, as the handlers' reach tests judge it: a - b +
+// stackFaultReach below 2 * stackFaultReach, unsigned, so that a may lie a whole stackFaultReach below b and less above it.
+export function withinStackFaultReach(a Count, b Count) returns bool
+	if a >= b then return a - b < stackFaultReach
+	return b - a <= stackFaultReach
+end 'withinStackFaultReach'
+
+// isStackOverflow is whether a memory fault at an address is a stack overflow, as the handlers judge one: beside the
+// stack pointer, with the stack pointer beside one of the guards stackGuardPaths reach.
+export function isStackOverflow(faultAddress Count, stackPointer Count, guards project.CountList) returns bool
+	if not withinStackFaultReach(faultAddress, b: stackPointer) then return false
+	for guard in guards 'guards'
+		if withinStackFaultReach(stackPointer, b: guard) then return true
+	end 'guards'
+	return false
+end 'isStackOverflow'
+
+// The handler's frame below the shadow space: WriteFile's fifth argument, the count it writes back, the fault line's tail
+// from faultDigitsSlot (FaultTail), the faulting address and the code's start. faultFrameSize keeps rsp 16-byte aligned at
+// each call, since the handler is entered 8 bytes off.
 let faultFifthArgSlot = 32
 
 let faultWrittenSlot = 40
@@ -446,13 +536,49 @@ let faultDigitsSlot = 48
 
 let addressDigits = 16
 
-let faultLastDigitSlot = faultDigitsSlot + addressDigits - 1
+let faultAddressSlot = 96
 
-let faultNewlineSlot = 64
+let faultBaseSlot = 104
 
-let faultAddressSlot = 72
+let faultFrameSize = 120
 
-let faultFrameSize = 88
+// faultRipKey and faultBaseKey name the fault line's two addresses, which `debug --symbolize` takes as they are printed: it maps
+// the first against the second alone, since macOS and a DYNAMIC_BASE PE load the image anywhere.
+export let faultRipKey = "rip="
+
+export let faultBaseKey = "diag_base="
+
+// diagBaseTag is the fault line's text between its two addresses.
+function diagBaseTag() returns String
+	return " {faultBaseKey}0x"
+end 'diagBaseTag'
+
+// FaultTail is where the fault line's tail lies in a handler's frame, which every native target writes in one write: the
+// faulting address as addressDigits hexadecimal digits, diagBaseTag, the runtime address of the code's start (rt.codeStart)
+// as as many digits, and a newline.
+type FaultTail
+	var ripAt as Count
+	var tagAt as Count
+	var tagBytes as Count
+	var baseAt as Count
+	var newlineAt as Count
+	var bytes as FullRangeInt
+
+	static function layout() returns FaultTail
+		let tagAt = slotPast(faultDigitsSlot, by: addressDigits)
+		let tagBytes = diagBaseTag().byteLength()
+		let baseAt = slotPast(tagAt, by: tagBytes)
+		let newlineAt = slotPast(baseAt, by: addressDigits)
+		let bytes = slotPast(tagBytes, by: addressDigits + addressDigits + 1)
+		if slotPast(faultDigitsSlot, by: bytes) > faultAddressSlot then panic("backend: the fault line's tail runs into the faulting address's slot")
+		return FaultTail{ripAt: faultDigitsSlot, tagAt: tagAt, tagBytes: tagBytes, baseAt: baseAt, newlineAt: newlineAt, bytes: try bytes as FullRangeInt otherwise panic("backend: the fault line's tail is longer than a write")}
+	end 'layout'
+end 'FaultTail'
+
+// slotPast is the place by bytes past slot, in a fault handler's frame or the text it copies from.
+function slotPast(slot Count, by Count) returns Count
+	return try slot + by otherwise panic("backend: a fault handler's place past memory")
+end 'slotPast'
 
 let nibbleBits = 4
 
@@ -483,7 +609,7 @@ function emitStackGuarantee(mutates u CodeUnit)
 end 'emitStackGuarantee'
 
 // emitFaultHandler writes the vectored exception handler (Win64 ABI: the EXCEPTION_POINTERS in rcx, the answer in rax).
-// For a fault it converts it writes `panic: <what> at rip=0x<address>` to standard error and exits, as maxon's does; up to
+// For a fault it converts it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>` to standard error and exits, as maxon's does; up to
 // the exit door it calls nothing but kernel32 and allocates nothing, so the line is written when the heap or the stack is what
 // failed. Every other exception goes on to the system.
 function emitFaultHandler(mutates u CodeUnit)
@@ -493,10 +619,9 @@ function emitFaultHandler(mutates u CodeUnit)
 	u.asm.loadWord32(rdx, base: rax, disp: exceptionCodeOffset)
 	u.asm.load(r11, base: rax, disp: exceptionAddressOffset)
 	u.asm.store(rsp, disp: faultAddressSlot, src: r11)
-	emitFaultArm(u, code: excStackOverflow, words: stackOverflowWords, report: report)
-	emitFaultArm(u, code: excAccessViolation, words: accessViolationWords, report: report)
-	emitFaultArm(u, code: excIntDivideByZero, words: divideByZeroWords, report: report)
-	emitFaultArm(u, code: excIntOverflow, words: integerOverflowWords, report: report)
+	for f in windowsFaults() 'faults'
+		emitFaultArm(u, code: try f.code as FullRangeInt otherwise panic("backend: a Windows exception code past a word"), fault: f.fault, report: report)
+	end 'faults'
 	u.asm.addImm(rsp, imm: faultFrameSize)
 	u.asm.movImm(rax, imm: continueSearch)
 	u.asm.ret()
@@ -519,7 +644,7 @@ function emitFaultExit(mutates u CodeUnit, system ast.TargetSystem)
 	emitExit(u, system: system)
 end 'emitFaultExit'
 
-// emitFaultReport writes the panic line whose opening rax holds, counted, and the faulting address after it to standard
+// emitFaultReport writes the panic line whose opening rax holds, counted, and the fault line's tail after it to standard
 // error.
 function emitFaultReport(mutates u CodeUnit, system ast.TargetSystem)
 	let bytes = x64SystemArg(system, index: 1)
@@ -527,16 +652,27 @@ function emitFaultReport(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.load(length, base: rax, disp: 0)
 	u.asm.lea(bytes, base: rax, disp: wordBytes)
 	emitStderrWrite(u, system: system)
-	emitAddressDigits(u)
+	let tail = FaultTail.layout()
+	u.asm.leaSymbol(r11, symbol: ir.rtSymbol(ir.Rt.rtCodeStart))
+	u.asm.store(rsp, disp: faultBaseSlot, src: r11)
+	emitAddressDigits(u, from: faultAddressSlot, at: tail.ripAt)
+	u.asm.leaData(r10, dataOffset: u.data.countedTextOffset(diagBaseTag()))
+	for i in 0 upto tail.tagBytes 'tag'
+		u.asm.loadByte(r11, base: r10, disp: imm32Of(slotPast(wordBytes, by: i)))
+		u.asm.storeByte(rsp, disp: imm32Of(slotPast(tail.tagAt, by: i)), src: r11)
+	end 'tag'
+	emitAddressDigits(u, from: faultBaseSlot, at: tail.baseAt)
+	u.asm.movImm(r11, imm: newlineByte)
+	u.asm.storeByte(rsp, disp: imm32Of(tail.newlineAt), src: r11)
 	u.asm.lea(bytes, base: rsp, disp: faultDigitsSlot)
-	u.asm.movImm(length, imm: addressDigits + 1)
+	u.asm.movImm(length, imm: tail.bytes)
 	emitStderrWrite(u, system: system)
 end 'emitFaultReport'
 
-// emitAddressDigits writes the faulting address, in the handler's frame, as addressDigits hexadecimal digits and a newline
-// at faultDigitsSlot, with rax, rcx, rdx, r10 and r11.
-function emitAddressDigits(mutates u CodeUnit)
-	u.asm.load(rax, base: rsp, disp: faultAddressSlot)
+// emitAddressDigits writes the word in the handler's frame at from as addressDigits hexadecimal digits from at, with rax,
+// rcx, rdx, r10 and r11.
+function emitAddressDigits(mutates u CodeUnit, from Count, at Count)
+	u.asm.load(rax, base: rsp, disp: imm32Of(from))
 	u.asm.leaData(r10, dataOffset: u.data.countedTextOffset(hexDigits))
 	u.asm.movImm(rcx, imm: nibbleBits)
 	for i in 0 upto addressDigits 'digits'
@@ -544,20 +680,18 @@ function emitAddressDigits(mutates u CodeUnit)
 		u.asm.andImm(rdx, imm: nibbleMask)
 		u.asm.add(rdx, src: r10)
 		u.asm.loadByte(r11, base: rdx, disp: wordBytes)
-		u.asm.storeByte(rsp, disp: imm32Of(faultLastDigitSlot - i), src: r11)
+		u.asm.storeByte(rsp, disp: imm32Of(slotPast(at, by: addressDigits - 1 - i)), src: r11)
 		u.asm.shrCl(rax)
 	end 'digits'
-	u.asm.movImm(r11, imm: newlineByte)
-	u.asm.storeByte(rsp, disp: faultNewlineSlot, src: r11)
 end 'emitAddressDigits'
 
 // emitFaultArm goes to report with the panic line's opening in rax when the exception code in rdx is code.
-function emitFaultArm(mutates u CodeUnit, code FullRangeInt, words String, report LabelID)
+function emitFaultArm(mutates u CodeUnit, code FullRangeInt, fault Fault, report LabelID)
 	let next = u.asm.newLabel()
 	u.asm.movImm(r10, imm: code)
 	u.asm.cmp(rdx, right: r10)
 	u.asm.jcc(MCond.notEqual, label: next)
-	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(words)))
+	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(fault)))
 	u.asm.jmp(report)
 	u.asm.bind(next)
 end 'emitFaultArm'

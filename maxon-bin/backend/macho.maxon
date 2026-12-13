@@ -1,6 +1,6 @@
 // The macOS arm64 Mach-O writer, after maxon's (Targets/Macos/MachOWriter.maxon): a PIE MH_EXECUTE that dyld loads, with
 // the segments __PAGEZERO, __TEXT (the headers, __text and __const, the read-only data, as ld64 places it), __DATA (__data, then __got on a page of its own) and
-// __LINKEDIT (the chained fixups, an empty exports trie, an empty symbol table and the code signature). macOS has no
+// __LINKEDIT (the chained fixups, an empty exports trie, a symbol table of rt.sigreturn alone and the code signature). macOS has no
 // system calls a program may make itself, so every call of the OS goes through libSystem: each function the link calls
 // has a slot of __got that dyld binds by name through a chained fixup. macOS slides every arm64 executable, so a word of
 // the data that holds an address is a chained rebase, which holds the target's offset from the image's base and which
@@ -126,6 +126,16 @@ let machoDataSegmentIndex = 2 as Count
 // machoTextSectionCount is the sections of __TEXT: __text and __const.
 let machoTextSectionCount = 2 as Count
 
+// An nlist_64 is a symbol of the symbol table: the offset of its name in the string table (32 bits), its type, the 1-based
+// section it is in (8 bits each), its description (16 bits) and its address.
+let nlistBytes = 16 as Count
+
+// nSect is N_SECT without N_EXT: a symbol of a section that no other image binds to.
+let nSect = 0x0E as Count
+
+// machoTextSectionNumber is __text's number among the image's sections, which __TEXT's first section takes.
+let machoTextSectionNumber = 1 as Count
+
 // machoLibSystemOrdinal is the 1-based place of libSystem among the image's LC_LOAD_DYLIB commands, the one dylib it links.
 let machoLibSystemOrdinal = 1 as Count
 
@@ -148,6 +158,10 @@ let sectionHeaderSize = 80 as Count
 let symtabCommandSize = 24 as Count
 
 let dysymtabCommandSize = 80 as Count
+
+// dysymtabRangeWords are LC_DYSYMTAB's first fields, the first index and the count of the local, the external and the
+// undefined symbols, 32 bits each.
+let dysymtabRangeWords = 6 as Count
 
 let mainCommandSize = 24 as Count
 
@@ -275,13 +289,13 @@ export function buildMachOImage(layout ImageLayout, imports NameList, stamp Imag
 	let pageStarts = machoPageStarts(fixups, pages: dataSegmentSize / machoPageBytes)
 	let chainedFixups = buildChainedFixups(dataSegmentOffset, pageStarts: pageStarts, imports: imports)
 	let exportsTrieOffset = alignUp(sum(linkeditOffset, b: chainedFixups.count()), alignment: machoLinkeditAlignment)
+	let base = machoTextVmAddr
+	let symbols = MachOSymbols.of(layout, codeAddress: sum(base, b: codeOffset))
 	let symtabOffset = alignUp(sum(exportsTrieOffset, b: machoEmptyExportsTrieBytes), alignment: machoLinkeditAlignment)
-	// An empty string table is the one NUL that every string table opens with.
-	let stringTableOffset = alignUp(symtabOffset, alignment: machoStringTableAlignment)
-	let stringTableSize = 1 as Count
+	let stringTableOffset = alignUp(sum(symtabOffset, b: symbols.table.count()), alignment: machoStringTableAlignment)
+	let stringTableSize = symbols.strings.count()
 	let signatureOffset = alignUp(sum(stringTableOffset, b: stringTableSize), alignment: machoSignatureAlignment)
 	let linkeditSize = try signatureOffset - linkeditOffset otherwise panic("macho: __LINKEDIT before its contents")
-	let base = machoTextVmAddr
 	var w = ByteArray.create(0)
 	pushU32(w, v: mhMagic64)
 	pushU32(w, v: cpuTypeArm64)
@@ -307,14 +321,20 @@ export function buildMachOImage(layout ImageLayout, imports NameList, stamp Imag
 	pushU32(w, v: lcSymtab)
 	pushU32(w, v: symtabCommandSize)
 	pushU32(w, v: symtabOffset)
-	pushU32(w, v: 0)
+	pushU32(w, v: symbols.count())
 	pushU32(w, v: stringTableOffset)
 	pushU32(w, v: stringTableSize)
-	// The executable has no symbol, so every range of symbols LC_DYSYMTAB names is empty, and an executable bound by
-	// chained fixups has none of its tables of contents, modules, external references, indirect symbols or relocations.
+	// Every symbol is local, so the external and the undefined ones are the empty ranges after them, and an executable bound
+	// by chained fixups has none of its tables of contents, modules, external references, indirect symbols or relocations.
 	pushU32(w, v: lcDysymtab)
 	pushU32(w, v: dysymtabCommandSize)
-	pushZeros(w, n: dysymtabCommandSize - loadCommandHeaderSize)
+	pushU32(w, v: 0)
+	pushU32(w, v: symbols.count())
+	pushU32(w, v: symbols.count())
+	pushU32(w, v: 0)
+	pushU32(w, v: symbols.count())
+	pushU32(w, v: 0)
+	pushZeros(w, n: dysymtabCommandSize - loadCommandHeaderSize - dysymtabRangeWords * machoU32Bytes)
 	pushU32(w, v: lcLoadDylinker)
 	pushU32(w, v: dylinkerCommandSize)
 	pushU32(w, v: dylinkerNameOffset)
@@ -361,8 +381,40 @@ export function buildMachOImage(layout ImageLayout, imports NameList, stamp Imag
 	end 'got'
 	copyInto(file, at: sum(dataSegmentOffset, b: gotOffsetInData), src: got)
 	copyInto(file, at: linkeditOffset, src: chainedFixups)
+	copyInto(file, at: symtabOffset, src: symbols.table)
+	copyInto(file, at: stringTableOffset, src: symbols.strings)
 	return Image.make(file, format: ast.ImageFormat.machO, base: base, textRva: codeOffset, constRva: constOffset, dataRva: dataSegmentOffset, iatRva: sum(dataSegmentOffset, b: gotOffsetInData), importSlots: imports.count(), codeOffset: codeOffset, constOffset: constOffset, dataOffset: dataSegmentOffset)
 end 'buildMachOImage'
+
+// MachOSymbols are the symbol table of an executable and its string table, which opens with the NUL every string table opens
+// with: rt.sigreturn, as a local symbol of __text, where the link keeps it, which a sampler of another process finds the
+// trampoline of a macOS program's signals by (stdlib/system/sampler).
+type MachOSymbols
+	var table as ByteArray
+	var strings as ByteArray
+
+	static function of(layout ImageLayout, codeAddress Count) returns MachOSymbols
+		var symbols = MachOSymbols{table: ByteArray.create(0), strings: ByteArray.create(1)}
+		if layout.signalTrampoline.isSome() 'trampoline'
+			symbols.addCode(ir.rtSymbol(ir.Rt.rtSigreturn), address: sum(codeAddress, b: layout.signalTrampoline.clone().unwrap()))
+		end 'trampoline'
+		return symbols
+	end 'of'
+
+	function count() returns Count
+		return table.count() / nlistBytes
+	end 'count'
+
+	function addCode(mutates self, name String, address Count)
+		pushU32(table, v: strings.count())
+		pushU8(table, v: nSect)
+		pushU8(table, v: machoTextSectionNumber)
+		pushU16(table, v: 0)
+		pushU64(table, v: address)
+		strings.append(name.toByteArray())
+		strings.push(0)
+	end 'addCode'
+end 'MachOSymbols'
 
 // sourceVersion is the version of stamp packed for LC_SOURCE_VERSION: each component below the ones before it, so the first is in
 // the top 24 bits.
@@ -593,12 +645,13 @@ function machoNameAt(file ByteArray, at Count) returns String
 	return String.from(name)
 end 'machoNameAt'
 
-// signedMachO is the file of the image with its UUID and its signature, named identifier: the UUID is the first bytes of
-// the digest of the code, so that builds of one program agree and different programs differ, and the signature is
-// appended at the offset LC_CODE_SIGNATURE names, with __LINKEDIT grown to hold it up to a whole page. An attachable
-// image's signature carries the get-task-allow entitlement (signatureBlobs).
-function signedMachO(image Image, identifier String, attachable bool) returns ByteArray
-	var file = image.file.clone()
+// signedMachO is an image's file, whose signature is still to come, with its UUID and its signature, named identifier: the UUID
+// is the first bytes of the digest of the code, so that builds of one program agree and different programs differ, and the
+// signature is appended at the offset LC_CODE_SIGNATURE names. Its end is __LINKEDIT's end in the file and the file's end,
+// which codesign requires before it removes or replaces a signature; only __LINKEDIT's memory is whole pages. An
+// attachable image's signature carries the get-task-allow entitlement (signatureBlobs).
+function signedMachO(consumes unsigned ByteArray, identifier String, attachable bool) returns ByteArray
+	var file = unsigned
 	let commands = machoCommandsOf(file)
 	let text = machoSegmentNamed(file, commands: commands, name: machoTextSegment)
 	let linkedit = machoSegmentNamed(file, commands: commands, name: machoLinkeditSegment)
@@ -618,14 +671,13 @@ function signedMachO(image Image, identifier String, attachable bool) returns By
 	let blobs = signatureBlobs(attachable)
 	let size = codeSignatureSize(identifier, codeLimit: signatureOffset, blobs: blobs)
 	let linkeditOffset = readLittle(file, at: sum(linkedit.start, b: segFileoffField), width: machoU64Bytes)
-	let linkeditSize = alignUp(try sum(signatureOffset, b: size) - linkeditOffset otherwise panic("macho: the signature before __LINKEDIT"), alignment: machoPageBytes)
+	let linkeditSize = try sum(signatureOffset, b: size) - linkeditOffset otherwise panic("macho: the signature before __LINKEDIT")
 	writeLittle(file, at: sum(signature.start, b: lcDataSizeField), width: machoU32Bytes, value: size)
-	writeLittle(file, at: sum(linkedit.start, b: segVmsizeField), width: wordBytes, value: linkeditSize)
+	writeLittle(file, at: sum(linkedit.start, b: segVmsizeField), width: wordBytes, value: alignUp(linkeditSize, alignment: machoPageBytes))
 	writeLittle(file, at: sum(linkedit.start, b: segFilesizeField), width: wordBytes, value: linkeditSize)
 	let execSegLimit = readLittle(file, at: sum(text.start, b: segFilesizeField), width: machoU64Bytes)
 	let sig = buildCodeSignature(file, identifier: identifier, codeLimit: signatureOffset, execSegLimit: execSegLimit, blobs: blobs)
 	file.append(sig)
-	pushZeros(file, n: try sum(linkeditOffset, b: linkeditSize) - file.count() otherwise panic("macho: a signature past __LINKEDIT"))
 	return file
 end 'signedMachO'
 

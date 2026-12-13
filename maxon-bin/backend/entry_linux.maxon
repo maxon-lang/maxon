@@ -164,15 +164,6 @@ let siginfoCodeOffset = 8
 
 let siginfoAddressOffset = 16
 
-// stackFaultReach is maxon's StackFaultReachBytes, how far from the faulting stack pointer, on either side, a fault is a
-// stack overflow: a frame's first touch is within a page of it, and the probe of a large frame at it, while a nil or a
-// wild address is nowhere near a live stack. Being beside the stack pointer is not enough, though, since another mapping
-// may lie beside a stack whose end is far away (pages a program reserved and gave back, just above the top of the main
-// thread's stack, faulted as an overflow so): the stack pointer must also be within stackFaultReach of the guard of a
-// stack the thread knows, its own (contextStackGuardOffset) or the green thread's it runs (pooledStackLowOffset), which
-// it is only when that stack is spent. maxon classifies by the stack pointer alone.
-let stackFaultReach = 0x10000
-
 // emitSignalStack gives the running thread a stack of faultStackGuarantee bytes that its signals run on, so the handler
 // runs after the thread's stack is spent. A thread whose stack the kernel does not map gets none, as maxon's runtime
 // skips the call, and a stack overflow there ends it with the signal.
@@ -218,10 +209,10 @@ function emitFaultAction(mutates u CodeUnit, signal FullRangeInt)
 end 'emitFaultAction'
 
 // emitLinuxFaultHandler writes the handler of the signals of a hardware fault (System V: the signal in rdi, the siginfo in
-// rsi, the context in rdx), on the thread's signal stack: it writes `panic: <what> at rip=0x<address>` to standard error
+// rsi, the context in rdx), on the thread's signal stack: it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>` to standard error
 // making nothing but system calls, and exits with the panic code (emitFaultExit), as the Windows one does. A memory fault is a stack
 // overflow when it is beside the stack pointer and the stack pointer is beside the guard of a stack the thread knows
-// (stackFaultReach).
+// (isStackOverflow).
 function emitLinuxFaultHandler(mutates u CodeUnit)
 	let report = u.asm.newLabel()
 	let memory = u.asm.newLabel()
@@ -236,10 +227,10 @@ function emitLinuxFaultHandler(mutates u CodeUnit)
 	u.asm.loadWord32(rax, base: rsi, disp: siginfoCodeOffset)
 	u.asm.cmpImm(rax, imm: fpeIntegerOverflow)
 	u.asm.jcc(MCond.equal, label: overflowed)
-	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(divideByZeroWords)))
+	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(Fault.divideByZero)))
 	u.asm.jmp(report)
 	u.asm.bind(overflowed)
-	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(integerOverflowWords)))
+	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(Fault.integerOverflow)))
 	u.asm.jmp(report)
 	u.asm.bind(memory)
 	u.asm.load(rax, base: rsi, disp: siginfoAddressOffset)
@@ -247,20 +238,23 @@ function emitLinuxFaultHandler(mutates u CodeUnit)
 	emitReachTest(u, value: rax, less: rcx, within: false, to: wild)
 	emitLoadContext(u, system: ast.TargetSystem.linux, dst: r8)
 	u.asm.jumpIfZero(r8, label: wild)
-	u.asm.load(rax, base: r8, disp: imm32Of(contextStackGuardOffset))
-	emitBesideGuard(u, guard: rax, overflow: spent)
-	u.asm.load(r8, base: r8, disp: imm32Of(contextGreenOffset))
-	u.asm.jumpIfZero(r8, label: wild)
-	u.asm.load(r8, base: r8, disp: imm32Of(greenStackOffset))
-	u.asm.jumpIfZero(r8, label: wild)
-	u.asm.load(rax, base: r8, disp: imm32Of(pooledStackLowOffset))
-	emitBesideGuard(u, guard: rax, overflow: spent)
+	for path in runtimeStackGuardPaths() 'paths'
+		let next = u.asm.newLabel()
+		u.asm.mov(r10, src: r8)
+		for offset in path.pointers 'pointers'
+			u.asm.load(r10, base: r10, disp: imm32Of(offset))
+			u.asm.jumpIfZero(r10, label: next)
+		end 'pointers'
+		u.asm.load(rax, base: r10, disp: imm32Of(path.guard))
+		emitBesideGuard(u, guard: rax, overflow: spent)
+		u.asm.bind(next)
+	end 'paths'
 	u.asm.jmp(wild)
 	u.asm.bind(spent)
-	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(stackOverflowWords)))
+	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(Fault.stackOverflow)))
 	u.asm.jmp(report)
 	u.asm.bind(wild)
-	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(accessViolationWords)))
+	u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(Fault.accessViolation)))
 	u.asm.bind(report)
 	emitFaultExit(u, system: ast.TargetSystem.linux)
 end 'emitLinuxFaultHandler'

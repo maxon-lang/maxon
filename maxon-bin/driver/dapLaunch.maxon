@@ -265,22 +265,24 @@ function unstartedReason(failure SubprocessError) returns String
 end 'unstartedReason'
 
 // DapScratch is the adapter's scratch directory, made at its start after the ones of adapters that have ended are removed, and
-// removed at its end; or the problem that left it none.
+// removed at its end; or the problem that left it none. The process's registry holds it while it is there.
 type DapScratch
 	var made as Option with String
 	var problem as String
+	var registry as scratch.Registry.handle
 
-	static function make() returns DapScratch
+	static function make(registry scratch.Registry.handle) returns DapScratch
 		let area = try Directory.temporary() otherwise 'refused'
-			return DapScratch{made: Option.none, problem: ast.noTemporaryDirectoryProblem()}
+			return DapScratch{made: Option.none, problem: ast.noTemporaryDirectoryProblem(), registry: registry.clone()}
 		end 'refused'
-		for problem in scratch.removeEndedIn(area, prefix: dapScratchPrefix) 'problems'
+		var swept as StringArray
+		var made as String
+		let madeProblem = scratch.ownAfterSweep(registry, area: area, prefix: dapScratchPrefix, swept: swept, made: made)
+		for problem in swept 'problems'
 			printError("{commandline.dapCommandName}: {problem}\n")
 		end 'problems'
-		var made as String
-		let madeProblem = scratch.fresh(area.join(scratch.ownName(dapScratchPrefix)), made: made)
-		if madeProblem.isSome() then return DapScratch{made: Option.none, problem: madeProblem.unwrap()}
-		return DapScratch{made: Option.some(made), problem: ""}
+		if madeProblem.isSome() then return DapScratch{made: Option.none, problem: madeProblem.unwrap(), registry: registry.clone()}
+		return DapScratch{made: Option.some(made), problem: "", registry: registry.clone()}
 	end 'make'
 
 	// remove removes the scratch directory at the adapter's end, saying what it could not remove.
@@ -290,5 +292,6 @@ type DapScratch
 		for stuck in project.removeAfterRun(path) 'stuck'
 			printError("{commandline.dapCommandName}: could not remove {stuck}, in the adapter's scratch directory\n")
 		end 'stuck'
+		scratch.withdrawn(registry, path: made.clone().unwrap())
 	end 'remove'
 end 'DapScratch'

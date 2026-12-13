@@ -56,6 +56,18 @@ test 'no lane of an x64 host runs arm64-linux'
 	end 'hosts'
 end 'no lane of an x64 host runs arm64-linux'
 
+// Every host says of every other target's executables whether it runs them, as the fault line of each target's program asks:
+// only macOS runs macOS's, and none fails the step for want of an answer.
+test 'every host answers whether it runs each target'
+	for h in [Host.of("x64-windows", hostOnly: true, part: ""), Host.of("x64-linux", hostOnly: false, part: ""), Host.of("arm64-linux", hostOnly: false, part: ""), Host.of("arm64-macos", hostOnly: false, part: "")] 'hosts'
+		for t in ["x64-windows", "x64-linux", "arm64-linux", "arm64-macos"] 'targets'
+			if t == h.target then continue 'targets'
+			let why = try runsTarget(h, t: t) otherwise panic("{h.target} cannot say whether it runs {t}")
+			if t == "arm64-macos" and why == "" then panic("{h.target} runs arm64-macos's executables")
+		end 'targets'
+	end 'hosts'
+end 'every host answers whether it runs each target'
+
 // The native arm64 job (`gate suites` on arm64 Linux, which holds armLinuxLanes) reaches the steps that only it can run: the
 // compiler's own suites, the debug info with the fault line of an arm64-linux program, the spec tests, the corpus, the
 // behaviours reruns and the servers' tests.
@@ -119,7 +131,8 @@ test 'the matchers read the lines of a dump'
 	if not Expect.block("Point  Struct  size=16 align=8  fields=2", following: lines(["        +0x0000  x : Count"])).holds(dump) then panic("a block is not found")
 	if Expect.block("Point  Struct  size=16 align=8  fields=2", following: lines(["        +0x0008  y : Count"])).holds(dump) then panic("a block of other lines is found")
 	if not wholeLine(["\{\"a\":", "\"b\"\}"]).matchesLine("\{\"a\":1,\"b\"\}") or wholeLine(["\{\"a\":", "\"b\"\}"]).matchesLine("\{\"a\":1,\"b\"\},") then panic("a whole line is misread")
-	if faultAddress("fault rip=0x7ff6a0 in x\n") != "0x7ff6a0" or faultAddress("none") != "" then panic("the fault address is misread")
+	let addresses = faultAddresses("panic: stack overflow at rip=0x00007ff6a0 diag_base=0x00007ff000\n").unwrap()
+	if addresses.rip != "0x00007ff6a0" or addresses.base != "0x00007ff000" or faultAddresses("none").isSome() or faultAddresses("at rip=0x7ff6a0\n").isSome() then panic("the fault addresses are misread")
 	if textRva("ImageTextRva = 4096\n").unwrap() != 4096 or hexText(4112) != "0x1010" then panic("the offsets are misread")
 end 'the matchers read the lines of a dump'
 

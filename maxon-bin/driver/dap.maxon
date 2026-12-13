@@ -915,12 +915,12 @@ end 'endedBody'
 
 // dapCommand serves one client: requests are answered before the launch by the adapter alone; the launch is built and started
 // here, and from then the session drives the adapter (debugger.runSession) until the client disconnects.
-function dapCommand(args StringArray) returns ExitCode
+function dapCommand(args StringArray, scratches scratch.Registry.handle) returns ExitCode
 	if args.count() != 0 'usage'
 		printError(usage(commandline.dapCommandName))
 		return usageExitCode
 	end 'usage'
-	let scratch = DapScratch.make()
+	let scratch = DapScratch.make(scratches)
 	let input = spawn jsonrpc.ClientInput.create(jsonrpc.Framing.contentLength)
 	let code = servedClient(DapServer.make(input.handle), scratch: scratch)
 	jsonrpc.endInput(input)
@@ -937,16 +937,16 @@ function servedClient(consumes server DapServer, scratch DapScratch) returns Exi
 		if s.launchAsked() 'launch'
 			match consumes startedLaunch(s.launch.clone().unwrap(), scratch: scratch) 'started'
 				refused(reason) then s.refused(reason)
-				ready(program, host, reader) then return launched(s, program: program, host: host, reader: reader)
+				ready(program, host, reader) then return launched(s, program: program, host: host, reader: reader, scratches: scratch.registry)
 			end 'started'
 		end 'launch'
 	end 'unlaunched'
 	return s.exitCode()
 end 'servedClient'
 
-function launched(consumes server DapServer, program debugger.ProgramLaunch, host debugger.HostKind, consumes reader mxdbg.MxdbgReader) returns ExitCode
+function launched(consumes server DapServer, program debugger.ProgramLaunch, host debugger.HostKind, consumes reader mxdbg.MxdbgReader, scratches scratch.Registry.handle) returns ExitCode
 	var s = server
 	let launch = s.launch.clone().unwrap()
 	s.launchReady(reader.clone())
-	return debugger.runSession(program, host: host, reader: reader, budgetMs: launch.budgetMs, traced: launch.traced, front: debugger.SessionFront.client(s))
+	return debugger.runSession(program, host: host, reader: reader, budgetMs: launch.budgetMs, traced: launch.traced, scratches: scratches, front: debugger.SessionFront.client(s))
 end 'launched'

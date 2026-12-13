@@ -197,8 +197,8 @@ function emitArm64GreenStart(mutates u CodeUnit)
 end 'emitArm64GreenStart'
 
 // The frame of rt.asyncPreempt: a word for each general register by its number, the flags, two words for each vector
-// register, which the stopped code may hold a 128-bit vector in, and at its top the word below the stack pointer the green thread was stopped at, which asyncPreempted writes the
-// address it was stopped at into (runtime's resumeAt) and rt.asyncPreempt branches through. The word below that is the
+// register, which the stopped code may hold a 128-bit vector in, and at its top the word below the stack pointer the green thread was stopped at, which the stop
+// writes the address it was stopped at into before this runs (runtime's resumeAt) and rt.asyncPreempt branches through. The word below that is the
 // stopped code's x29, so that the two make a frame record, which x29 points at while the code it calls runs, and a walk of
 // the frames goes on through it to the stopped code.
 let preemptGeneralSlots = 31
@@ -211,8 +211,6 @@ let preemptVectorCount = 32
 
 let preemptVectorBytes = 16
 
-let preemptFrameBytes = 784
-
 let preemptRecordDisp = 768
 
 // emitArm64AsyncPreempt writes rt.asyncPreempt, which a green thread the monitor stops resumes in, with the stack pointer
@@ -223,7 +221,7 @@ let preemptRecordDisp = 768
 // every register as it was. Nothing keeps a value below the stack pointer, so the frame overwrites nothing.
 function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	let resume = arm64ResumeRegister
-	let resumeDisp = arm64Disp(try preemptFrameBytes - wordBytes otherwise panic("backend: a frame below zero"))
+	let resumeDisp = arm64Disp(try asyncPreemptArm64FrameBytes - wordBytes otherwise panic("backend: a frame below zero"))
 	let vectorsEnd = arm64Disp(try preemptVectorsDisp + preemptVectorCount * preemptVectorBytes otherwise panic("backend: a frame past memory"))
 	let generalsEnd = arm64Disp(try preemptGeneralSlots * wordBytes otherwise panic("backend: a frame past memory"))
 	if vectorsEnd > preemptRecordDisp or preemptRecordDisp + wordBytes != resumeDisp or generalsEnd > preemptFlagsDisp 'layout'
@@ -231,7 +229,8 @@ function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	end 'layout'
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtAsyncPreempt))
-	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(preemptFrameBytes)))
+	let start = u.asm.pos()
+	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Negated(arm64Disp(asyncPreemptArm64FrameBytes)))
 	for r in 0 upto preemptGeneralSlots 'saveGprs'
 		if arm64Preserved(r) 'saved'
 			u.asm.arm64Store(Arm64Register.sp, disp: arm64Disp(r * wordBytes), src: arm64RegisterOf(regNumOfCount(r)))
@@ -244,6 +243,10 @@ function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	end 'saveVectors'
 	u.asm.arm64Store(Arm64Register.sp, disp: arm64Disp(preemptRecordDisp), src: Arm64Register.x29)
 	u.asm.arm64AddImm(Arm64Register.x29, src: Arm64Register.sp, value: arm64Disp(preemptRecordDisp))
+	// A walk of a program finds the stopped code inside this prologue by the two rows its sidecar carries, so the code must
+	// keep to them.
+	let prologue = describeWrittenFrame(u, start: start, size: asyncPreemptArm64FrameBytes)
+	if prologue != asyncPreemptArm64PrologueBytes then panic("backend: rt.asyncPreempt's prologue is {prologue} bytes, and asyncPreemptArm64PrologueBytes says {asyncPreemptArm64PrologueBytes}")
 	emitArm64LoadContext(u, system: system, dst: resume)
 	u.asm.arm64Mov(arm64ArgWord(), src: resume)
 	u.asm.arm64Load(resume, base: resume, disp: arm64Disp(contextPreemptCodeOffset))
@@ -259,7 +262,7 @@ function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 		end 'saved'
 	end 'loadGprs'
 	u.asm.arm64Load(resume, base: Arm64Register.sp, disp: resumeDisp)
-	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Disp(preemptFrameBytes))
+	u.asm.arm64AddImm(Arm64Register.sp, src: Arm64Register.sp, value: arm64Disp(asyncPreemptArm64FrameBytes))
 	u.asm.arm64JumpRegister(resume)
 end 'emitArm64AsyncPreempt'
 
@@ -297,7 +300,7 @@ function emitArm64PreemptHandler(mutates u CodeUnit, system ast.TargetSystem)
 	let code = Arm64Register.x9
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtPreemptHandler))
-	u.asm.arm64Enter()
+	arm64EnterFrame(u, below: 0)
 	u.asm.arm64Mov(arm64ArgWord(), src: arm64HostArg(system, index: 2))
 	emitArm64LoadContext(u, system: system, dst: code)
 	u.asm.arm64Load(code, base: code, disp: arm64Disp(contextSignalCodeOffset))

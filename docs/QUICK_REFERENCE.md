@@ -1697,7 +1697,7 @@ maxon spec-test              # Run spec fragment tests (the COMPILER's own suite
 ```
 
 `maxon lsp` serves the Language Server Protocol on standard input and output, `maxon dap` the Debug Adapter Protocol (on x64
-Windows), and `maxon mcp` the Model Context Protocol. `maxon build --coverage` and `maxon coverage run|report` measure which
+Windows and arm64 macOS), and `maxon mcp` the Model Context Protocol. `maxon build --coverage` and `maxon coverage run|report` measure which
 lines and branch arms a program runs. `profile` and the wasm target return in a later release.
 See [CLI_REFERENCE.md](CLI_REFERENCE.md#commands) for every command and flag.
 

@@ -9,9 +9,39 @@ export union HostEvent
 	loader(thread Count, address Count)
 	breakpoint(thread Count, address Count)
 	singleStep(thread Count, address Count)
-	fault(thread Count, code Count, address Count)
+	fault(thread Count, kind FaultClass, address Count)
 	paused
 end 'HostEvent'
+
+// FaultClass is what a host makes of a fault: one the runtime's fault handlers name, as they would judge it, or another the
+// system raised, by its number on the host's system (a Windows exception code, a Mach exception's number).
+export union FaultClass
+	named(fault backend.Fault)
+	unnamed(code Count, host HostKind)
+
+	// words are the fault as maxon's stop names it.
+	export function words() returns String
+		return match self 'fault'
+			named(fault) gives fault.words()
+			unnamed(code, host) gives unnamedFaultWords(code, host: host)
+		end 'fault'
+	end 'words'
+end 'FaultClass'
+
+// faultWords are a stop's fault as its report has it (StopReport), empty for a stop that is no fault.
+function faultWords(fault Option with FaultClass) returns String
+	return match fault 'fault'
+		some(f) gives f.words()
+		none gives ""
+	end 'fault'
+end 'faultWords'
+
+function unnamedFaultWords(code Count, host HostKind) returns String
+	return match host 'host'
+		debugPort gives "hardware fault {hexWord(code)}"
+		machTask gives "hardware fault: Mach exception {code}"
+	end 'host'
+end 'unnamedFaultWords'
 
 // HostLaunch is a host that started the program, or why it did not.
 export union HostLaunch uses H
@@ -39,14 +69,16 @@ export interface DebugHost extends ProgramMemory, Droppable
 	function abandon(mutates self)
 	function threadList() returns project.CountList
 	// contextSlotOf is the address of the thread-local slot that holds a thread's context in the runtime, by the key g.tlsOffset
-	// holds.
+	// holds; none for a thread that has no thread-local slots yet, which has not run its start.
 	function contextSlotOf(thread Count, key Count) returns Option with Count
 	function imageBase() returns Count
+	// keepsFrameRecords is whether the system's code a stopped thread may stand in keeps the chain of frame records that the
+	// frame pointer heads, so that a walk follows it back into the program's code.
+	function keepsFrameRecords() returns bool
 	function ended() returns bool
 	function takeOutput(mutates self) returns StringArray
 	function outputFailure() returns Option with String
 	function traceAnswer(mutates self, count Count) returns Option with DebugReply
-	function faultText(code Count) returns String
 end 'DebugHost'
 
 // ProgramOutput is where the program's stdout and stderr go: through a pipe into the host's output queue, or left to the
@@ -111,6 +143,7 @@ end 'OutputSink'
 // HostKind is every host the debugger drives a program through.
 export enum HostKind
 	debugPort
+	machTask
 end 'HostKind'
 
 // HostChoice is the host that serves a debug session on a target, or why none does.
@@ -121,29 +154,52 @@ end 'HostChoice'
 
 // hostChoice is the host of a debug session on the target the debugger runs on, decided at run time.
 export function hostChoice(target ast.Target) returns HostChoice
-	return match target.system 'system'
-		windows gives windowsHostChoice(target)
-		linux or
-		macos gives unservedHost(target)
-	end 'system'
+	return match consumes hostKindOf(target) 'kind'
+		some(kind) gives HostChoice.served(kind)
+		none gives HostChoice.refused("debug: a debug session runs on {servedTargets()}, and this compiler runs on {target.name()}")
+	end 'kind'
 end 'hostChoice'
 
-function windowsHostChoice(target ast.Target) returns HostChoice
-	return match target.arch 'arch'
-		x64 gives HostChoice.served(HostKind.debugPort)
-		arm64 gives unservedHost(target)
-	end 'arch'
-end 'windowsHostChoice'
+// hostKindOf is the host that serves a debug session on a target, none for a target no host serves.
+function hostKindOf(target ast.Target) returns Option with HostKind
+	return match target.system 'system'
+		windows gives servedOn(target, arch: ast.TargetArch.x64, kind: HostKind.debugPort)
+		macos gives servedOn(target, arch: ast.TargetArch.arm64, kind: HostKind.machTask)
+		linux gives Option.none
+	end 'system'
+end 'hostKindOf'
 
-// unservedHost's text is pinned by the debuginfo suite's refusals and the MCP cases' HostRefusalPrefix.
-function unservedHost(target ast.Target) returns HostChoice
-	return HostChoice.refused("debug: a debug session runs on x64-windows only, and this compiler runs on {target.name()}")
-end 'unservedHost'
+// servedOn is the host of a system that serves one processor of it.
+function servedOn(target ast.Target, arch ast.TargetArch, kind HostKind) returns Option with HostKind
+	if target.arch == arch then return Option.some(kind)
+	return Option.none
+end 'servedOn'
+
+// servedTargets names every known target a host serves, in the known targets' order, as a refusal lists them; the debuginfo
+// suite's refusals and the MCP cases' HostRefusalPrefix pin the text.
+function servedTargets() returns String
+	var names = StringArray.create(0)
+	for target in ast.knownTargets() 'targets'
+		if hostKindOf(target).isSome() then names.push(target.name())
+	end 'targets'
+	var text = ""
+	for i in 0 upto names.count() 'names'
+		let separator = "" if i == 0 else (" and " if i == names.count() - 1 else ", ")
+		text = "{text}{separator}{names.get(i)}"
+	end 'names'
+	return text
+end 'servedTargets'
 
 // launchOn starts the launch's program under the host of that kind, with the debug stream on where a ring is given, and drives
-// the session.
-function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, consumes front SessionFront) returns ExitCode
+// the session; a program built for another target than the one the debugger runs on is refused before it starts.
+function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, scratches scratch.Registry.handle, consumes front SessionFront) returns ExitCode
+	let own = ast.Target.host().name()
+	if reader.target() != own then return refusedSession(front, reason: "{program.executable}: the program is built for {reader.target()}, and this debugger runs on {own}: build it for {own}")
 	return match kind 'kind'
 		debugPort gives drive(WindowsHost.launch(program, output: output, ring: ring), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
+		machTask gives match consumes StackGuards.read(reader) 'guards'
+			some(guards) gives drive(MacosHost.launch(program, output: output, ring: ring, guards: guards, scratches: scratches), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
+			none gives refusedSession(front, reason: "{program.executable}: the program's sidecar lacks the figures of its stacks' guards, which tell a stack overflow from another fault: build it again with this compiler")
+		end 'guards'
 	end 'kind'
 end 'launchOn'

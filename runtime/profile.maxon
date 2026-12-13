@@ -335,42 +335,32 @@ let sampleCallingThread = 0xFFFFFFFFFFFFFFFD as Count
 let sampleChunkBytes = 4096 as Count
 
 #if os(macOS)
-	// What maxon's macOS sample routine reads (its HostContextLayout and Sampler.maxon): ARM_THREAD_STATE64 and its count of
-	// 32-bit words, THREAD_BASIC_INFO and its count, KERN_TERMINATED, the state record's fp, sp, pc and x4 (the ucontext of a
-	// signal being delivered) and the word after it where the library puts the signal trampoline's entry, and the ucontext's
-	// mcontext pointer and that mcontext's fp, lr, sp and pc.
-	let machArmThreadState64 = 6 as Count
-
-	let machArmThreadState64Words = 68 as Count
-
-	let machThreadBasicInfo = 3 as Count
-
-	let machThreadBasicInfoWords = 10 as Count
-
-	let machObjectTerminated = 37 as Count
-
-	let machStateFramePointerOffset = 232 as Count
-
-	let machStateStackPointerOffset = 248 as Count
-
-	let machStateProgramCounterOffset = 256 as Count
-
-	let machStateSignalContextOffset = 32 as Count
-
-	let machStateTrampolineOffset = 272 as Count
-
-	let darwinUcontextMcontextOffset = 0x30 as Count
-
-	let darwinMcontextFramePointerOffset = 0xF8 as Count
-
-	let darwinMcontextRegisterBytes = 0x20 as Count
-
 	let machWordMask = 0xFFFFFFFF as Count
+
+	// machFrameRegisterBytes are an mcontext64's fp, lr, sp and pc, which the state holds in the same order.
+	let machFrameRegisterBytes = macosMcontextPcOffset + wordBytes - macosMcontextFpOffset
 
 	// machResult is a kern_return_t or a mach_port_t, a 32-bit word.
 	function machResult(value Count) returns Count
 		return value and machWordMask
 	end 'machResult'
+
+	// machReadSignalContext reads into the word at into the address of the mcontext a signal was delivered with, for a thread
+	// stopped in the trampoline the Sampler's words after the state span: in x4 before the end of the first span, and in the slot
+	// under the trampoline's frame record before the end of the second. It answers false for a thread stopped outside the
+	// trampoline and for a context it cannot read.
+	function machReadSignalContext(task Count, state Count, into Count, size Count) returns bool
+		let pc = __Raw.loadWord(state, offset: macosThreadStatePcOffset)
+		if pc < __Raw.loadWord(state, offset: macosSampleTrampolineOffset) or pc >= __Raw.loadWord(state, offset: macosSampleContextInSlotEndOffset) then return false
+		if pc < __Raw.loadWord(state, offset: macosSampleContextInRegisterEndOffset) 'inRegister'
+			__Raw.storeWord(into, offset: 0, value: __Raw.loadWord(state, offset: macosThreadStateContextOffset))
+		end 'inRegister' else 'inSlot'
+			let slot = __Raw.wrappingSub(__Raw.loadWord(state, offset: macosThreadStateFpOffset), right: macosTrampolineContextBelow)
+			if machResult(__Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: slot, arg3: wordBytes, arg4: into, arg5: size)) != machSuccessCode then return false
+		end 'inSlot'
+		let pointer = __Raw.wrappingAdd(__Raw.loadWord(into, offset: 0), right: macosUcontextMcontextOffset)
+		return machResult(__Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: pointer, arg3: wordBytes, arg4: into, arg5: size)) == machSuccessCode
+	end 'machReadSignalContext'
 #endif
 
 function profileMachSelfTask() returns Count
@@ -439,9 +429,9 @@ end 'profileMachReleaseMemory'
 
 // profileMachSample is maxon's __prof_mach_sample(task, thread, state, info, window, capacity): the whole suspended window of
 // a sample in one routine, so that every path after a suspend reaches the resume. It refuses the calling thread first, which
-// would never resume itself. Suspended, the thread's ARM_THREAD_STATE64 is read into state; a thread stopped at the signal
-// trampoline's entry (the word after the state holds it) has the interrupted fp, lr, sp and pc read from the signal's ucontext
-// into the state instead, so the sample is charged to the code the signal interrupted. Then its stack is copied from sp into the
+// would never resume itself. Suspended, the thread's ARM_THREAD_STATE64 is read into state; a thread stopped in the signal
+// trampoline (the words after the state span it) has the interrupted fp, lr, sp and pc read from the signal's ucontext into the
+// state instead, so the sample is charged to the code the signal interrupted. Then its stack is copied from sp into the
 // window, a chunk at a time up to the capacity, its THREAD_BASIC_INFO read into info, and it is resumed. The answer is the bytes
 // copied, or sampleThreadGone, sampleNoRegisters or sampleCallingThread. The scratch is taken before the suspend, and the Mach
 // functions are imports the loader bound at the start: a thread of this process could be suspended holding the loader's or
@@ -466,19 +456,15 @@ function profileMachSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 
 			return sampleThreadGone
 		end 'refused'
 		var result = sampleNoRegisters
-		__Raw.storeWord(countAddress, offset: 0, value: machArmThreadState64Words)
-		let gotState = machResult(__Raw.callImport4("thread_get_state", arg1: thread, arg2: machArmThreadState64, arg3: state, arg4: countAddress))
+		__Raw.storeWord(countAddress, offset: 0, value: macosThreadStateWords)
+		let gotState = machResult(__Raw.callImport4("thread_get_state", arg1: thread, arg2: macosArmThreadState64, arg3: state, arg4: countAddress))
 		if gotState == machSuccessCode 'registers'
-			if __Raw.loadWord(state, offset: machStateProgramCounterOffset) == __Raw.loadWord(state, offset: machStateTrampolineOffset) 'trampoline'
-				let signalContext = __Raw.loadWord(state, offset: machStateSignalContextOffset)
-				let pointer = __Raw.wrappingAdd(signalContext, right: darwinUcontextMcontextOffset)
-				if machResult(__Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: pointer, arg3: 8, arg4: contextAddress, arg5: sizeAddress)) == machSuccessCode 'context'
-					let registers = __Raw.wrappingAdd(__Raw.loadWord(contextAddress, offset: 0), right: darwinMcontextFramePointerOffset)
-					let into = __Raw.wrappingAdd(state, right: machStateFramePointerOffset)
-					_ = __Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: registers, arg3: darwinMcontextRegisterBytes, arg4: into, arg5: sizeAddress)
-				end 'context'
-			end 'trampoline'
-			let stackPointer = __Raw.loadWord(state, offset: machStateStackPointerOffset)
+			if machReadSignalContext(task, state: state, into: contextAddress, size: sizeAddress) 'delivered'
+				let registers = __Raw.wrappingAdd(__Raw.loadWord(contextAddress, offset: 0), right: macosMcontextFpOffset)
+				let into = __Raw.wrappingAdd(state, right: macosThreadStateFpOffset)
+				_ = __Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: registers, arg3: machFrameRegisterBytes, arg4: into, arg5: sizeAddress)
+			end 'delivered'
+			let stackPointer = __Raw.loadWord(state, offset: macosThreadStateSpOffset)
 			var copied = 0 as Count
 			while copied < capacity 'chunks'
 				let address = __Raw.wrappingAdd(stackPointer, right: copied)
@@ -490,11 +476,11 @@ function profileMachSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 
 				copied = __Raw.wrappingAdd(copied, right: want)
 			end 'chunks'
 			result = copied
-		end 'registers' else if gotState == machObjectTerminated 'gone'
+		end 'registers' else if gotState == macosKernTerminated 'gone'
 			result = sampleThreadGone
 		end 'gone'
-		__Raw.storeWord(countAddress, offset: 0, value: machThreadBasicInfoWords)
-		_ = __Raw.callImport4("thread_info", arg1: thread, arg2: machThreadBasicInfo, arg3: info, arg4: countAddress)
+		__Raw.storeWord(countAddress, offset: 0, value: macosThreadBasicInfoWords)
+		_ = __Raw.callImport4("thread_info", arg1: thread, arg2: macosThreadBasicInfoFlavor, arg3: info, arg4: countAddress)
 		_ = __Raw.callImport1("thread_resume", arg1: thread)
 		freeUncounted(scratch)
 		return result
@@ -549,7 +535,7 @@ function machThreadSetState(a0 Count, a1 Count, a2 Count, a3 Count) returns Coun
 	#endif
 end 'machThreadSetState'
 
-// machWriteCode writes a3 bytes at a2 over the code of the task a0 at a1 (writeTaskCode).
+// machWriteCode writes a3 bytes at a2 over the code or the data of the task a0 at a1 (writeTaskCode).
 function machWriteCode(a0 Count, a1 Count, a2 Count, a3 Count) returns Count
 	#if os(macOS)
 		return writeTaskCode(a0, address: a1, data: a2, count: a3)
@@ -637,8 +623,8 @@ end 'profileSleepMicros'
 #if os(Windows)
 	// What maxon's Windows profiler asks and reads (ProfileRuntime.maxon, HostContextLayout and Sampler.maxon): the access of the
 	// target process (PROCESS_QUERY_INFORMATION and PROCESS_VM_READ) and of each thread the walk hands back (suspend and resume,
-	// get context, query information, limited and full), a CONTEXT's families (its flags word is debuggee.maxon's contextFlagsAt), rsp and rip, the
-	// MEMORY_BASIC_INFORMATION record's base, size and allocation base, the words of the sampler's region record (the cycles at
+	// get context, query information, limited and full), a CONTEXT's families (its flags word is debuggee.maxon's contextFlagsAt), the words of
+	// the sampler's region record past its MEMORY_BASIC_INFORMATION (the cycles at
 	// the suspend, the saved frame of a switched call), and TH32CS_SNAPMODULE with SNAPMODULE32.
 	let profileProcessAccess = 0x0410 as Count
 
@@ -648,19 +634,7 @@ end 'profileSleepMicros'
 
 	let contextControlInteger = 0x00100003 as Count
 
-	let contextRspAt = 0x98 as Count
-
-	let contextRipAt = 0xF8 as Count
-
-	let regionRecordBytes = 48 as Count
-
-	let regionBaseAt = 0 as Count
-
-	let regionSizeAt = 24 as Count
-
-	let regionAllocationBaseAt = 8 as Count
-
-	let regionSuspendedCyclesAt = 48 as Count
+	let regionSuspendedCyclesAt = windowsRegionBytes
 
 	let savedCodeBaseAt = 64 as Count
 
@@ -710,8 +684,8 @@ end 'profileSleepMicros'
 	// bytes, describing the region into the record at region, and gives the bytes copied: what a read that failed part way
 	// copied, since a stack running into its guard page still gives its readable frames, and 0 where the region is not found.
 	function windowCopy(process Count, region Count, source Count, destination Count, capacity Count, readAddress Count) returns Count
-		if __Raw.callImport4("VirtualQueryEx", arg1: process, arg2: source, arg3: region, arg4: regionRecordBytes) == 0 then return 0
-		let regionEnd = __Raw.wrappingAdd(__Raw.loadWord(region, offset: regionBaseAt), right: __Raw.loadWord(region, offset: regionSizeAt))
+		if __Raw.callImport4("VirtualQueryEx", arg1: process, arg2: source, arg3: region, arg4: windowsRegionBytes) == 0 then return 0
+		let regionEnd = __Raw.wrappingAdd(__Raw.loadWord(region, offset: windowsRegionBaseOffset), right: __Raw.loadWord(region, offset: windowsRegionSizeOffset))
 		if regionEnd <= source then return 0
 		let available = regionEnd - source
 		let want = capacity if available > capacity else available
@@ -815,7 +789,7 @@ function profileSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Coun
 		let window = a4
 		let capacity = a5
 		let scratch = allocUncounted(8)
-		__Raw.storeWord(record, offset: regionAllocationBaseAt, value: 0)
+		__Raw.storeWord(record, offset: windowsRegionAllocationBaseOffset, value: 0)
 		__Raw.storeWord(record, offset: savedCopyAt, value: 0)
 		__Raw.storeWord(record, offset: savedWindowBytesAt, value: 0)
 		if dword(__Raw.callImport1("SuspendThread", arg1: thread)) == profileSuspendFailed 'refused'
@@ -825,9 +799,9 @@ function profileSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Coun
 		var result = sampleNoRegisters
 		__Raw.storeWord(context, offset: contextFlagsAt, value: contextControlInteger)
 		if dword(__Raw.callImport2("GetThreadContext", arg1: thread, arg2: context)) != 0 'registers'
-			result = windowCopy(process, region: record, source: __Raw.loadWord(context, offset: contextRspAt), destination: window, capacity: capacity, readAddress: scratch)
+			result = windowCopy(process, region: record, source: __Raw.loadWord(context, offset: windowsContextRspOffset), destination: window, capacity: capacity, readAddress: scratch)
 			let codeBytes = __Raw.loadWord(record, offset: savedCodeBytesAt)
-			let distance = __Raw.wrappingSub(__Raw.loadWord(context, offset: contextRipAt), right: __Raw.loadWord(record, offset: savedCodeBaseAt))
+			let distance = __Raw.wrappingSub(__Raw.loadWord(context, offset: windowsContextRipOffset), right: __Raw.loadWord(record, offset: savedCodeBaseAt))
 			if codeBytes != 0 and distance >= codeBytes then savedFrameCopy(process, thread: thread, record: record, capacity: capacity, readAddress: scratch)
 		end 'registers'
 		_ = __Raw.callImport2("QueryThreadCycleTime", arg1: thread, arg2: __Raw.wrappingAdd(record, right: regionSuspendedCyclesAt))
