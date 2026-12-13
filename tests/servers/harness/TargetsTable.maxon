@@ -1,0 +1,55 @@
+public let TargetsTablePath = "tools/scripts/targets/targets.tsv"
+
+public let TargetColumnName = "target"
+
+let RunnerColumnName = "runner"
+
+let NoRunnerMark = "-"
+
+let HeaderRowIndex = 0
+
+public function tableTargets() returns StringArray
+	return targetsTableColumn(TargetColumnName)
+end 'tableTargets'
+
+// nativeTargets are the targets of the table that a runner runs natively: the rows whose `runner` is not `-`.
+public function nativeTargets() returns StringArray
+	let targets = tableTargets()
+	let runners = targetsTableColumn(RunnerColumnName)
+	var natives = StringArray.create(0)
+	for (at, target) in targets.enumerated() 'eachTarget'
+		let runner = try runners.get(at) otherwise panic("the gate could not run — {TargetsTablePath} read {targets.count()} targets but only {runners.count()} runners.")
+		if runner != NoRunnerMark then natives.push(target.clone())
+	end 'eachTarget'
+	return natives
+end 'nativeTargets'
+
+function targetsTableRows() returns StringArray
+	var rows = StringArray.create(0)
+	for line in checkoutDocumentText(TargetsTablePath).split(LineFeed) 'eachLine'
+		if not line.isEmpty() then rows.push(line.clone())
+	end 'eachLine'
+	return rows
+end 'targetsTableRows'
+
+function targetsTableColumn(name String) returns StringArray
+	let rows = targetsTableRows()
+	let header = try rows.first() otherwise panic("the gate could not run — {TargetsTablePath} is empty: it has no header row.")
+	let column = headerColumnIndex(header.split(Tab), name: name)
+	var values = StringArray.create(0)
+	for (at, row) in rows.enumerated() 'eachRow'
+		if at == HeaderRowIndex then continue 'eachRow'
+		let fields = row.split(Tab)
+		let value = try fields.get(column) otherwise panic("the gate could not run — row {at} of {TargetsTablePath} has no `{name}` field: '{row}'.")
+		values.push(value.clone())
+	end 'eachRow'
+	if values.isEmpty() then panic("the gate could not run — {TargetsTablePath} has a header and no target rows.")
+	return values
+end 'targetsTableColumn'
+
+function headerColumnIndex(header StringArray, name String) returns ElementIndex
+	for (at, field) in header.enumerated() 'eachField'
+		if field == name then return at
+	end 'eachField'
+	panic("the gate could not run — the header of {TargetsTablePath} has no `{name}` column. It reads: {joined(header, separator: Space)}")
+end 'headerColumnIndex'

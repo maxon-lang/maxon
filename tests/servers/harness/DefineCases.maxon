@@ -1,0 +1,74 @@
+public let DefineFlagPrefix = "--define="
+
+public let GreetingConstantName = "Greeting"
+
+let DefineCaseOutputStem = "program"
+
+public let DefinedProgramName = "main.maxon"
+
+public let DefaultGreeting = "default"
+
+// greetingSource is a program whose one top-level string constant, GreetingConstantName, is what it prints.
+public function greetingSource(greeting String) returns String
+	return "let {GreetingConstantName} = \"{greeting}\"\n\nfunction main() returns ExitCode\n\tprint(\"\{{GreetingConstantName}\}\\n\")\n\treturn 0\nend 'main'\n"
+end 'greetingSource'
+
+// rootAndSubGreetings is a program of two constants named Greeting, one in a file of the root and one in a file of the directory
+// sub, so that the bare name reaches both and only the spelling sub.Greeting reaches one. It prints both.
+public function rootAndSubGreetings() returns TreeFileArray
+	let root = "let Greeting = \"root\"\n\nfunction main() returns ExitCode\n\tprint(\"\{Greeting\} \{sub.subGreeting()\}\\n\")\n\treturn 0\nend 'main'\n"
+	let sub = "let Greeting = \"sub\"\n\nexport function subGreeting() returns String\n\treturn Greeting\nend 'subGreeting'\n"
+	return [TreeFile.make(DefinedProgramName, content: root), TreeFile.make("sub/Other.maxon", content: sub)]
+end 'rootAndSubGreetings'
+
+// DefineCase is the tree one `maxon build` is run on with `--define`, with the output and the build cache kept beside the tree, so
+// that the tree after a build is the tree before it.
+public type DefineCase
+	public let root as FilePath
+	public let tree as FilePath
+	public let cacheRoot as FilePath
+	public let output as FilePath
+	public let files as TreeFileArray
+
+	public static function stagedIn(caseDirName String, files TreeFileArray) returns DefineCase
+		let root = freshOutsideCheckoutDir(caseDirName)
+		let dirs = CaseDirs.stagedIn(root, files: files)
+		return Self{root: root.clone(), tree: dirs.tree.clone(), cacheRoot: dirs.cacheRoot.clone(), output: executableIn(root, stem: DefineCaseOutputStem), files: files.clone()}
+	end 'stagedIn'
+
+	public static function stagedGreeting(caseDirName String) returns DefineCase
+		return stagedIn(caseDirName, files: [TreeFile.make(DefinedProgramName, content: greetingSource(DefaultGreeting))])
+	end 'stagedGreeting'
+
+	// build compiles the tree with one `--define=` of each of defines, in order.
+	public function build(defines StringArray) returns MxCollectedOutput
+		var arguments = StringArray.create(0)
+		for define in defines 'eachDefine'
+			arguments.push("{DefineFlagPrefix}{define}")
+		end 'eachDefine'
+		return spawnBuild(self.tree, staged: self.tree, output: self.output, label: "build with {joined(arguments, separator: Space)}", extraArguments: arguments, environment: cacheRootEnvironment(self.cacheRoot))
+	end 'build'
+
+	// expectCompiled holds ran to the one line a build prints on standard output and to the output it wrote.
+	public function expectCompiled(ran MxCollectedOutput, what String) throws TestFailure
+		let report = normalizedOutput("{CompiledReportPrefix}{self.output}\n", staged: self.tree)
+		expectRun(ran, staged: self.tree, exitCode: 0, stdout: report, stderr: "", tree: self.files, what: what)
+		try Expect.isTrue(File.exists(self.output), message: "{what} wrote no output to {self.output}")
+	end 'expectCompiled'
+
+	// expectRefused holds ran to a build that exits 1 with refusal on standard error and writes no output.
+	public function expectRefused(ran MxCollectedOutput, refusal String, what String) throws TestFailure
+		expectRun(ran, staged: self.tree, exitCode: 1, stdout: "", stderr: refusal, tree: self.files, what: what)
+		try Expect.isFalse(File.exists(self.output), message: "{what} refused the define and wrote an output to {self.output} anyway")
+	end 'expectRefused'
+
+	// expectPrints runs the output the last build wrote and holds it to printing text.
+	public function expectPrints(text String, what String)
+		let ran = spawnIn(MxExecutable.path(self.output.clone()), arguments: StringArray.create(0), staged: self.tree, what: "the program built by {what}")
+		expectRun(ran, staged: self.tree, exitCode: 0, stdout: text, stderr: "", tree: self.files, what: "the program built by {what}")
+	end 'expectPrints'
+
+	public function discard()
+		discardStagedDir(self.root)
+	end 'discard'
+end 'DefineCase'

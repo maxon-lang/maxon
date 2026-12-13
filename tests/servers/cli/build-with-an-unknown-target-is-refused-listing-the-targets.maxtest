@@ -1,0 +1,67 @@
+// `--target` names one target of the compiler; a name of none is refused with one line that lists every target of the table of
+// targets, and nothing is built.
+
+let UnknownTargetCaseDirName = "cli-build-with-an-unknown-target"
+
+let UnknownTargetName = "no-such-target"
+
+let TargetOptionPrefix = "--target="
+
+let RefusalPrefix = "error: unknown --target '"
+
+let RefusalAfterName = "' (expected one of: "
+
+let RefusalClosing = ")\n"
+
+let ListSeparator = ", "
+
+let UnknownTargetExitCode = 1
+
+// unknownTargetTree is the tree of the case: one program, which the refusal leaves as it is.
+function unknownTargetTree() returns harness.TreeFileArray
+	return [harness.TreeFile.make(harness.StagedProgramFileName, content: harness.mainSource(["return 0"]))]
+end 'unknownTargetTree'
+
+function refusalOpening() returns String
+	return "{RefusalPrefix}{UnknownTargetName}{RefusalAfterName}"
+end 'refusalOpening'
+
+// listedTargets are the targets that the refusal in `said` lists, in its order.
+function listedTargets(said String) returns StringArray
+	let text = harness.withoutCarriageReturns(said)
+	if not text.startsWith(refusalOpening()) or not text.endsWith(RefusalClosing) then panic("the refusal of `{TargetOptionPrefix}{UnknownTargetName}` is not `{refusalOpening()}<targets>{RefusalClosing}`. It said: {said}")
+	let listEnd = try text.byteLength() - RefusalClosing.byteLength() otherwise panic("the refusal is shorter than its closing")
+	let list = text.sliceBytes(refusalOpening().byteLength(), endPos: listEnd)
+	return list.split(ListSeparator)
+end 'listedTargets'
+
+// missingFrom are the words of the first list that the second does not hold, once each.
+function missingFrom(first StringArray, second StringArray) returns StringArray
+	var missing = StringArray.create(0)
+	for word in first 'eachWord'
+		if not second.contains(word) and not missing.contains(word) then missing.push(word.clone())
+	end 'eachWord'
+	return missing
+end 'missingFrom'
+
+test 'a build of an unknown target is refused with the one line that lists every target of the table'
+	let root = harness.freshOutsideCheckoutDir("{UnknownTargetCaseDirName}-refused")
+	let dirs = harness.CaseDirs.stagedIn(root, files: unknownTargetTree())
+	let tree = dirs.tree.clone()
+	let ran = harness.spawnCompiler([harness.BuildCommandName, ".", "{TargetOptionPrefix}{UnknownTargetName}"], staged: tree, environment: harness.cacheRootEnvironment(dirs.cacheRoot))
+	let listed = listedTargets(ran.stderr)
+	let table = harness.tableTargets()
+	var duplicates = StringArray.create(0)
+	for (at, target) in listed.enumerated() 'eachListed'
+		for (other, later) in listed.enumerated() 'eachLater'
+			if other > at and later == target and not duplicates.contains(target) then duplicates.push(target.clone())
+		end 'eachLater'
+	end 'eachListed'
+	try Expect.isTrue(listed.count() > 0, message: "no target was read off the refusal, so the comparison would be vacuous. It said: {ran.stderr}")
+	try Expect.isEmpty(harness.joined(duplicates, separator: ListSeparator), message: "the refusal lists these targets more than once: {harness.joined(duplicates, separator: ListSeparator)}")
+	try Expect.isEmpty(harness.joined(missingFrom(table, second: listed), separator: ListSeparator), message: "the refusal does not list these targets of the `{harness.TargetColumnName}` column of {harness.TargetsTablePath}: {harness.joined(missingFrom(table, second: listed), separator: ListSeparator)}")
+	try Expect.isEmpty(harness.joined(missingFrom(listed, second: table), separator: ListSeparator), message: "the refusal lists these targets that the `{harness.TargetColumnName}` column of {harness.TargetsTablePath} does not: {harness.joined(missingFrom(listed, second: table), separator: ListSeparator)}")
+	let refusal = "{refusalOpening()}{harness.joined(listed, separator: ListSeparator)}{RefusalClosing}"
+	harness.expectRun(ran, staged: tree, exitCode: UnknownTargetExitCode, stdout: "", stderr: refusal, tree: unknownTargetTree(), what: "`maxon build . {TargetOptionPrefix}{UnknownTargetName}`")
+	harness.discardStagedDir(root)
+end 'a build of an unknown target is refused with the one line that lists every target of the table'

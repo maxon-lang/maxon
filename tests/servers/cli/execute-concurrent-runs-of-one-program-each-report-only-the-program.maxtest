@@ -1,0 +1,75 @@
+let ConcurrentCaseDirName = "cli-execute-concurrent-runs"
+
+// SimultaneousRuns is the number of runs started before any is waited on: the window in which two runs of one program can share a
+// file is short, and a few runs rarely overlap in it.
+let SimultaneousRuns = 8
+
+// RunBoundMs bounds the wait for one run; only a run that hangs reaches it.
+let RunBoundMs = 120000 as WaitDeadlineMs
+
+// StartedRun is one `maxon execute` of the program, whose output nothing has read yet.
+type StartedRun
+	var process as StreamingSubprocess
+	var stdout as ChildOutputReader
+	var stderr as ChildOutputReader
+
+	static function of(consumes process StreamingSubprocess, consumes stdout ChildOutputReader, consumes stderr ChildOutputReader) returns StartedRun
+		return Self{process: process, stdout: stdout, stderr: stderr}
+	end 'of'
+end 'StartedRun'
+
+// RunReport is what one run answered.
+type RunReport
+	let exitCode as ExitInt
+	let stdout as String
+	let stderr as String
+
+	static function of(exitCode ExitInt, stdout String, stderr String) returns RunReport
+		return Self{exitCode: exitCode, stdout: stdout.clone(), stderr: stderr.clone()}
+	end 'of'
+end 'RunReport'
+
+typealias StartedRunArray = Array with StartedRun
+
+typealias RunReportArray = Array with RunReport
+
+function started(program FilePath, environment Environment, what String) returns StartedRun
+	var process = harness.spawnServer(harness.testedCompilerPath(), arguments: [harness.ExecuteCommandName, "{program}"], environment: environment, what: what)
+	process.closeStdin()
+	let stdout = harness.serverOutput(process, what: what)
+	let stderr = try process.takeStderr() otherwise panic("the gate could not run — the standard error of {what} could not be taken.")
+	return StartedRun.of(process, stdout: stdout, stderr: stderr)
+end 'started'
+
+// reported reads both streams of run to their end, as the run's pipes hold only what a few lines fill, then waits for its end.
+function reported(mutates run StartedRun, what String) returns RunReport
+	let stdout = try run.stdout.readToEnd() otherwise panic("the gate could not run — could not read the standard output of {what}.")
+	let stderr = try run.stderr.readToEnd() otherwise panic("the gate could not run — could not read the standard error of {what}.")
+	let code = try run.process.wait(MxWaitDeadline.within(RunBoundMs)) otherwise (e) 'unended'
+		run.process.release()
+		panic("{what} did not end within {RunBoundMs} ms: {e.displayReason()}")
+	end 'unended'
+	run.process.release()
+	return RunReport.of(code, stdout: String.from(stdout), stderr: String.from(stderr))
+end 'reported'
+
+test 'several runs of one program at once each exit 0, print what the program prints and leave its standard error empty'
+	let staged = harness.ExecuteCase.stagedProgram(ConcurrentCaseDirName, program: harness.helloProgram())
+	let program = staged.tree.join(harness.ExecutedProgramName)
+	var runs = StartedRunArray.create(0)
+	for number in 1 upto SimultaneousRuns + 1 'eachStart'
+		runs.push(started(program, environment: staged.environment(), what: "run {number} of `maxon execute {program}`"))
+	end 'eachStart'
+	var ordinal = 0 as Count
+	for mutates run in runs 'eachRun'
+		ordinal = ordinal + 1
+		let what = "run {ordinal} of `maxon execute {program}`"
+		let report = reported(run, what: what)
+		try Expect.equal(report.exitCode, expected: 0, message: "{what} exited {report.exitCode}. It wrote to stdout: {report.stdout} and to stderr: {report.stderr}")
+		try Expect.equal(harness.withoutCarriageReturns(report.stdout), expected: "{harness.HelloGreeting}\n", message: "{what} did not print what the program prints")
+		try Expect.equal(harness.withoutCarriageReturns(report.stderr), expected: "", message: "{what} wrote on standard error, which is the program's alone")
+	end 'eachRun'
+	harness.expectTree(staged.tree, tree: staged.files, what: "the runs of `maxon execute {program}`")
+	try staged.expectTemporaryAreaEmpty("the runs of `maxon execute {program}`")
+	staged.discard()
+end 'several runs of one program at once each exit 0, print what the program prints and leave its standard error empty'

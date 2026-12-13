@@ -1,0 +1,44 @@
+// Every target a workflow or an installer uses is read from the table of targets: no line of either, comment or not, names
+// one of the table's targets.
+
+let WorkflowsDir = ".github/workflows"
+
+let WorkflowSuffix = ".yml"
+
+let InstallerDir = "tools/installer"
+
+let InstallerScripts = ["website/public/install.sh", "website/public/install.ps1"]
+
+let FirstLineNumber = 1
+
+// scannedPaths are the files whose lines may not spell a target, sorted: every workflow, the two install scripts and every file
+// below the installers' directory.
+function scannedPaths() returns StringArray
+	var paths = StringArray.create(0)
+	for workflow in harness.filesUnderEndingWith(harness.fixtureDir(WorkflowsDir), suffix: WorkflowSuffix) 'eachWorkflow'
+		paths.push("{workflow}")
+	end 'eachWorkflow'
+	if paths.isEmpty() then panic("the gate could not run — {WorkflowsDir} holds no *{WorkflowSuffix} file, so the search would miss every workflow.")
+	let installers = harness.filesUnder(harness.fixtureDir(InstallerDir))
+	if installers.isEmpty() then panic("the gate could not run — {InstallerDir} holds no file, so the search would miss every installer.")
+	for installer in installers 'eachInstaller'
+		paths.push("{installer}")
+	end 'eachInstaller'
+	paths.append(InstallerScripts)
+	paths.sort()
+	return paths
+end 'scannedPaths'
+
+test 'no workflow or installer spells a target'
+	let targets = harness.tableTargets()
+	var findings = StringArray.create(0)
+	for spelled in scannedPaths() 'eachFile'
+		let path = try FilePath.from(spelled) otherwise panic("the gate could not run — '{spelled}' is not a spellable path.")
+		for (at, line) in harness.outputLines(harness.fileText(path)).enumerated() 'eachLine'
+			for target in targets 'eachTarget'
+				if line.contains(target) then findings.push("{spelled}:{at + FirstLineNumber}: `{target}`")
+			end 'eachTarget'
+		end 'eachLine'
+	end 'eachFile'
+	try Expect.isTrue(findings.isEmpty(), message: "these lines spell a target that {harness.TargetsTablePath} lists, instead of reading it from the table:{harness.listedLines(findings)}")
+end 'no workflow or installer spells a target'

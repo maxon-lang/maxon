@@ -152,10 +152,10 @@ lane but the two others, `linux-x64-fuzz` runs `./tools/gate.sh check --part=fuz
 every unit of the table of every target ("Tests") for `x64-windows`, `arm64-linux` and `arm64-macos` (`compiles for ...`, the `cross` lane), which are about
 a third of the whole gate's time on this runner. A part other than `main` leaves out the steps before the suites (the generators and the library's regeneration), names each step it leaves
 out, and builds the compiler from the seed. One job of the whole gate took 26 to 30 minutes and timed out at 30; the parts are expected to take about 11, 6 and 13, and `linux-x64` keeps the timeout of 40 that was set with the split until the runs show them. `arm64-compiler`
-(`ubuntu-latest`, the workflow `.github/workflows/arm64-compiler.yml`, which `nightly-fuzz.yml` calls too) builds the compiler from the seed (`./tools/gate.sh compiler`), has it build itself for `arm64-linux`, and keeps that executable as an artifact; it
-does not wait for the gate, since the workflow fails if the gate does. `linux-arm64` (`ubuntu-24.04-arm`,
-GitHub's native arm64 Linux runner) starts when it has ended, and runs that compiler natively with
-`./tools/gate.sh suites bin/maxon-arm64-linux`, which builds `tools/gate/` with that compiler: arm64 Linux has no seed, so `gate check`, `build`, `compiler` and every other command but `suites` refuse there,
+(`ubuntu-latest`, the workflow `.github/workflows/arm64-compiler.yml`, which `nightly-fuzz.yml` calls too) builds the compiler from the seed (`./tools/gate.sh compiler`), has it build itself for the target of the one row of `tools/scripts/targets/targets.tsv` that has the role `cross-built-compiler` (`arm64-linux`), and keeps that executable as the artifact `cross-built-compiler`, with that row's `target` and `runner` as the workflow's outputs; it
+does not wait for the gate, since the workflow fails if the gate does. `linux-arm64` (the `runner` output, `ubuntu-24.04-arm`,
+GitHub's native arm64 Linux runner) starts when it has ended, and runs that compiler natively, downloaded as `bin/maxon`, with
+`./tools/gate.sh suites bin/maxon`, which builds `tools/gate/` with that compiler: arm64 Linux has no seed, so `gate check`, `build`, `compiler` and every other command but `suites` refuse there,
 and `suites` runs the lanes in `armLinuxLanes` (`checks`, `fuzz`, `debug-info`, `specs`, `native` and `native-behaviours`: the compiler's own suites and fuzz, the debug info, every spec test
 (`spec-test specs --require-passed`, held to the unscoped rows of `specs/passed.txt`, as a host that does not record is; see "Tests"), and the corpus and the
 behaviours reruns for `arm64-linux` with `--verify-ir`), each step the same as on every other host, and the `debug-info` lane, the one that runs the fault line of an `arm64-linux` program.

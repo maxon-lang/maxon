@@ -11,7 +11,6 @@
 #   ------        -----     -----------                       -----------------
 #   x64-windows   specs/    natively                          YES (this IS the host)
 #   x64-linux     specs/    WSL2 (static ELF, raw syscalls)   YES, if WSL is installed
-#   wasm32-wasi   specs/    vendored wasmtime                 YES, if vendor/wasmtime is present
 #   arm64-macos   —         not run by this gate              NEVER — see below
 #   arm64-linux   —         not run by this gate              NEVER — see below
 #
@@ -86,9 +85,6 @@ done
 IS_WINDOWS="$MAXON_HOST_IS_WINDOWS"
 
 MAXON="$(maxon_compiler_path .)"
-# ⚠ `tools/scripts/fetch-vendor.sh` places THIS host's build under its natural name, so the host suffix is
-#   the whole of it — there is no other platform's binary in that directory to pick by accident.
-WASMTIME="./vendor/wasmtime/wasmtime${MAXON_EXE_EXT}"
 
 SPEC_FILTER=()
 [ -n "$FILTER" ] && SPEC_FILTER+=("--filter=$FILTER")
@@ -241,19 +237,6 @@ if [ "$IS_WINDOWS" = 1 ] && MSYS_NO_PATHCONV=1 wsl -e /bin/true >/dev/null 2>&1;
 else
 	echo "WSL is not available — skipping x64-linux."
 	skip_row "x64-linux" "no WSL on this host"
-fi
-
-# --- wasm32-wasi, via the vendored wasmtime ---
-banner "wasm32-wasi (wasmtime) — suite"
-if [ -x "$WASMTIME" ]; then
-	if "$MAXON" spec-test --target=wasm32-wasi ${SPEC_FILTER[@]+"${SPEC_FILTER[@]}"}; then
-		row "wasm32-wasi" "PASS" "suite via wasmtime"
-	else
-		fail_row "wasm32-wasi" "suite via wasmtime (exit $?)"
-	fi
-else
-	echo "No vendored wasmtime at $WASMTIME — skipping wasm32-wasi."
-	skip_row "wasm32-wasi" "vendor/wasmtime missing"
 fi
 
 # --- arm64-macos + arm64-linux: not run here ---

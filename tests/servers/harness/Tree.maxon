@@ -36,6 +36,24 @@ public function stageTree(staged FilePath, files TreeFileArray)
 	end 'eachFile'
 end 'stageTree'
 
+public let CaseTreeDirName = "tree"
+
+public let CaseCacheDirName = "cache"
+
+// CaseDirs is the two directories of a case that runs a compiler command over a tree: the tree, staged from files, and the build
+// cache root that every run of the case is given, kept beside the tree so that the tree after a run is the tree before it.
+public type CaseDirs
+	public let tree as FilePath
+	public let cacheRoot as FilePath
+
+	public static function stagedIn(root FilePath, files TreeFileArray) returns CaseDirs
+		let tree = stagingDir("{root.join(CaseTreeDirName)}")
+		stageTree(tree, files: files)
+		let cacheRoot = stagingDir("{root.join(CaseCacheDirName)}")
+		return Self{tree: tree.clone(), cacheRoot: cacheRoot.clone()}
+	end 'stagedIn'
+end 'CaseDirs'
+
 function relativeSlashPath(file FilePath, staged FilePath) returns String
 	let relative = try file.relativeTo(staged) otherwise panic("the gate could not run — {file} is not below the staged directory {staged}")
 	return FilePath.toSlash("{relative}")
@@ -82,6 +100,12 @@ end 'visible'
 function exactLine(label String, expected String, found String, mutates problems StringArray)
 	if expected != found then problems.push("{label} differs\n{ProblemIndent}expected {visible(expected)}\n{ProblemIndent}found    {visible(found)}")
 end 'exactLine'
+
+public function expectTree(staged FilePath, tree TreeFileArray, what String)
+	let problems = treeProblems(staged, expected: tree)
+	if problems.isEmpty() then return
+	panic("{what} did not leave the tree as expected:\n{joined(problems, separator: LineFeed)}")
+end 'expectTree'
 
 public function expectRun(ran MxCollectedOutput, staged FilePath, exitCode Count, stdout String, stderr String, tree TreeFileArray, what String)
 	var problems = StringArray.create(0)
