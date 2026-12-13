@@ -1,0 +1,121 @@
+// A run's end on macOS ends the child's tree, which is the groups the run holds and nothing else, and leaves a process the child
+// started, which leads a group of its own: the library's runChildFedAfterLine, ended by its RunEnd once the survivor has written
+// its id, reports the end as it would a deadline (ChildEnd.deadline), and the survivor still runs after the end has replied. The
+// survivor ends when this program has seen it outlive the end, and the run, whose pipes it held, ends after it. The child and
+// the survivor are this program run again.
+// native-only
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+//> ending deadline, survivor outlived the end true
+
+let ChildRole = "child"
+
+let SurvivorRole = "survivor"
+
+let AnchorLine = "anchor"
+
+let FeedLine = "hello"
+
+let IdEnd = "\n"
+
+let HeldDeadlineMs = 30000
+
+let GraceMs = 3000
+
+let PollMs = 5
+
+function pathOf(spelling String) returns FilePath
+	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
+end 'pathOf'
+
+function awaitFile(path FilePath)
+	while not File.exists(path) 'file'
+		sleep(PollMs)
+	end 'file'
+end 'awaitFile'
+
+// survivor writes its id, ended by a line end so that a reader never takes part of it, and runs until it is released.
+function survivor(marker String, release String) returns ExitCode
+	try File.writeText(pathOf(marker), content: "{Process.id()}{IdEnd}") otherwise panic("the survivor cannot write its id")
+	awaitFile(pathOf(release))
+	return 0
+end 'survivor'
+
+// child starts the survivor, which shares its pipes, lets go of it, prints its anchor, reads one line and ends.
+function child(me FilePath, marker String, release String) returns ExitCode
+	var started = try StreamingSubprocess.spawnTraceable(MxExecutable.path(me.clone()), arguments: [SurvivorRole.clone(), marker.clone(), release.clone()], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
+	started.release()
+	print("{AnchorLine}\n")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise LineOrEnd.ended
+	return 0
+end 'child'
+
+function survivorId(marker FilePath) returns Pid
+	while true 'written'
+		let text = try File.readText(marker.clone()) otherwise ""
+		if text.endsWith(IdEnd) then return try Pid.fromString(text.trim()) otherwise panic("the survivor wrote no process id: {text}")
+		sleep(PollMs)
+	end 'written'
+	panic("the survivor's id was never read")
+end 'survivorId'
+
+// endAtMarker ends the run once the survivor has written its id, says whether the survivor still runs once the end has replied,
+// and then releases it.
+function endAtMarker(runEnd RunEnd.handle, marker String, release String) returns bool
+	let path = pathOf(marker)
+	awaitFile(path)
+	let pid = survivorId(path)
+	_ = try await runEnd.end() otherwise false
+	let outlived = Process.isAlive(pid)
+	try File.writeText(pathOf(release), content: "") otherwise panic("the release cannot be written")
+	return outlived
+end 'endAtMarker'
+
+function endingText(ending ChildEnd) returns String
+	return match ending 'ending'
+		exited(code) gives "exit {code}"
+		reapedElsewhere gives "reaped elsewhere"
+		deadline gives "deadline"
+		waitFailed(refusal) gives "wait failed ({refusal.displayReason()})"
+	end 'ending'
+end 'endingText'
+
+function removeFile(spelling String)
+	let path = pathOf(spelling)
+	if File.exists(path) then try File.delete(path) otherwise panic("{spelling} cannot be deleted")
+end 'removeFile'
+
+function held(me FilePath) returns String
+	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	let marker = area.join("minimaxon-run-end-macos-id-{Process.id()}").toString()
+	let release = area.join("minimaxon-run-end-macos-release-{Process.id()}").toString()
+	removeFile(marker)
+	removeFile(release)
+	let runEnd = spawn RunEnd.create()
+	let asking = runEnd.handle
+	let ending = async endAtMarker(asking, marker: marker, release: release)
+	let outcome = try runChildFedAfterLine(MxExecutable.path(me.clone()), argv: [ChildRole.clone(), marker.clone(), release.clone()], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: HeldDeadlineMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: FeedLine, runEnd: Option.some(runEnd.handle)) otherwise (e) 'failed'
+		panic("the run threw: {e.displayReason()}")
+	end 'failed'
+	let report = match consumes outcome 'outcome'
+		ran(r) gives r
+		outputBroken(_, _, r) gives r
+	end 'outcome'
+	let outlived = await ending
+	runEnd.handle.shutdown()
+	runEnd.wait()
+	removeFile(marker)
+	removeFile(release)
+	return "ending {endingText(report.ending)}, survivor outlived the end {outlived}"
+end 'held'
+
+function main() returns ExitCode
+	let me = try Process.executablePath() otherwise return 2
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	let marker = (try CommandLine.args().get(2) otherwise "").clone()
+	let release = (try CommandLine.args().get(3) otherwise "").clone()
+	if mode == SurvivorRole then return survivor(marker, release: release)
+	if mode == ChildRole then return child(me, marker: marker, release: release)
+	print("{held(me)}\n")
+	return 0
+end 'main'
