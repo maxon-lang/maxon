@@ -865,6 +865,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | 64848b04 | build: --log=, --metrics=, --emit-ir-function= and MAXON_SOURCE_ORDER as rows of the option table | 253569 | 4103 | 4096 | 4116 | 11554660 | 1061.4 | 1104.7 | desky x64-windows |  | 2448 |
 | 2026-12-13 | 7df08398 | A split walks only the blocks that no earlier split of its value walked this round | 253680 | 5669 | 5653 | 5689 | 11565436 | 999.4 | — | vm x64-linux |  | 2865 |
 | 2026-12-13 | 7f7ae027 | A release of the page heap examines only the groups of pages it may give back | 253680 | 5270 | 5464 | 5580 | 11567420 | 1004.0 | — | vm x64-linux |  | 3062 |
+| 2026-12-13 | d12ebd00 | An interpreted run's bound is its step limit alone | 253658 | 5576 | 5765 | 5432 | 11567164 | 1004.6 | — | vm x64-linux |  | 2925 |
 
 ## Growth with the size of a program
 
@@ -887,6 +888,7 @@ time and memory are recorded for the reader.
 | 2026-12-13 | 64848b04 | desky x64-windows | 6 | 59519426 | 9804.0 | 9859 | 1271.0 | 2.014 | 2.60 | 2.18 | — |
 | 2026-12-13 | 7df08398 | vm x64-linux | 6 | 59575676 | 9831.2 | 13188 | 1288.3 | 2.014 | 2.79 | 2.20 | — |
 | 2026-12-13 | 7f7ae027 | vm x64-linux | 6 | 59591298 | 9832.4 | 13264 | 1260.5 | 2.014 | 2.43 | 2.17 | — |
+| 2026-12-13 | d12ebd00 | vm x64-linux | 6 | 59591298 | 9832.4 | 12806 | 1259.6 | 2.014 | 2.31 | 2.11 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
