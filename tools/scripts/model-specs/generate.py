@@ -335,13 +335,13 @@ def case_for(run, entry, used_names):
     return SpecCase(f"model-{name}", prose, entry.mx, error, unsupported_targets(entry))
 
 
-def count_markers(out_dir):
-    total = 0
-    for name in os.listdir(out_dir):
-        if name.startswith("model-") and name.endswith(".md"):
-            with open(os.path.join(out_dir, name), encoding="utf-8") as handle:
-                total += sum(1 for line in handle if line.startswith("<!-- test: "))
-    return total
+def count_markers(args, out_dir):
+    command = [compiler_path(args), "spec-test", out_dir, "--list", "--json"]
+    finished = subprocess.run(command, cwd=REPO, capture_output=True, text=True)
+    if finished.returncode != 0:
+        raise SystemExit(f"{' '.join(command)} listed no tests (exit {finished.returncode}):\n{finished.stdout}{finished.stderr}")
+    listed = json.loads(finished.stdout)["tests"]
+    return sum(1 for test in listed if os.path.basename(test["file"]).startswith("model-"))
 
 
 def write_specs(run):
@@ -470,7 +470,7 @@ def main(argv):
     written = write_specs(run)
     verified = spec_test(args, args.out, os.path.join(work, "verify.json"), extra=("--filter=model-",), batch=True)
     passed = sum(1 for c in verified.values() if c["verdict"] == "PASS")
-    markers = count_markers(args.out)
+    markers = count_markers(args, args.out)
     report(run, written, f"{passed} of {len(verified)} pass; {markers} markers in the written files")
     print(f"report: {os.path.join(work, 'report.md')}")
     return 0 if passed == len(verified) == markers == sum(written.values()) else 1

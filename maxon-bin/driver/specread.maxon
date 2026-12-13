@@ -1,6 +1,7 @@
-// The strict read of a spec file (docs/SPECS.md, "Blocks"). syntax.scanDocument finds its structure; this decides what each
-// comment line and block may be, from one table of directives and one of blocks. A kind is read, or known and left for a
-// feature this compiler does not have (a counted skip that names it, directiveSkip and fenceSkip), or refused, naming the line.
+// The strict read of a spec file (docs/SPECS.md, "Blocks"). The library's MarkdownDocument.scan finds its structure; this
+// decides what each comment line and block may be, from one table of directives and one of blocks. A kind is read, or known
+// and left for a feature this compiler does not have (a counted skip that names it, directiveSkip and fenceSkip), or
+// refused, naming the line.
 
 let mmTraceDirective = "MmTrace"
 
@@ -347,7 +348,7 @@ function parseSpec(text String) returns SpecParse
 end 'parseSpec'
 
 function readSpec(text String) returns SpecTests throws SpecFault
-	let doc = syntax.scanDocument(text)
+	let doc = MarkdownDocument.scan(text)
 	for block in doc.blocks 'blocks'
 		try checkBlock(block, tests: doc.tests)
 	end 'blocks'
@@ -363,11 +364,11 @@ end 'readSpec'
 
 // checkBlock refuses a block that the file ends inside, one that holds a fence it would be closed by, and, in the Tests
 // section, a tagged block outside any case: there a block that is no case's is prose.
-function checkBlock(block syntax.FencedBlock, tests Option with Count) throws SpecFault
+function checkBlock(block FencedBlock, tests Option with Count) throws SpecFault
 	if not block.closed then throw SpecFault.refused(block.line, reason: "the file ends inside the block ```{block.tag} that opens here: close it with a line of its backticks")
 	try checkInner(block)
 	if block.inCase or not inTests(block.line, tests: tests) then return
-	match syntax.caseBlockRole(block.tag) 'role'
+	match Markdown.caseBlockRole(block.tag) 'role'
 		prose then return
 		source or
 		result throws SpecFault.refused(block.line, reason: "the block ```{block.tag} is outside any case: a block of the Tests section that no case holds is prose, ``` or ```text")
@@ -375,7 +376,7 @@ function checkBlock(block syntax.FencedBlock, tests Option with Count) throws Sp
 end 'checkBlock'
 
 // checkInner refuses a block that holds a fence it would be closed by.
-function checkInner(block syntax.FencedBlock) throws SpecFault
+function checkInner(block FencedBlock) throws SpecFault
 	match block.inner 'inner'
 		some(line) throws SpecFault.refused(line, reason: "a fence with a tag inside the block opened at line {block.line}, which would close it: close that block first")
 		none then return
@@ -390,17 +391,17 @@ function inTests(line Count, tests Option with Count) returns bool
 end 'inTests'
 
 // looseReason is why a comment line that no case holds is refused: above the Tests section, the line is a case's marker.
-function looseReason(loose syntax.PlacedComment, tests Option with Count) returns String
-	if not inTests(loose.line, tests: tests) then return "a test marker above {syntax.testsHeading}, where nothing is a case: move the case below the heading"
+function looseReason(loose PlacedComment, tests Option with Count) returns String
+	if not inTests(loose.line, tests: tests) then return "a test marker above {Markdown.testsHeading()}, where nothing is a case: move the case below the heading"
 	return "the comment line {Markdown.commentText(loose.comment.body)} is outside any case, where no directive is read; a case's comment lines, between its marker and its first block, are {claimedKeys()}"
 end 'looseReason'
 
-function blockAt(doc syntax.MarkdownDocument, at Count) returns borrowed syntax.FencedBlock
+function blockAt(doc MarkdownDocument, at Count) returns borrowed FencedBlock
 	return try doc.blocks.get(at) otherwise panic("spec: a case holds a block past the document's")
 end 'blockAt'
 
 // readCase is the test of a case, each of its comment lines and blocks read.
-function readCase(c syntax.SpecCase, doc syntax.MarkdownDocument, text String) returns SpecTest throws SpecFault
+function readCase(c SpecCase, doc MarkdownDocument, text String) returns SpecTest throws SpecFault
 	if not c.name.isSome() then throw SpecFault.refused(c.line, reason: "the test marker names no case: write {Markdown.commentText("test: <name>")}")
 	let name = c.name.clone().unwrap()
 	let problem = specresults.testNameProblem(name)
@@ -416,7 +417,7 @@ function readCase(c syntax.SpecCase, doc syntax.MarkdownDocument, text String) r
 	for b in c.firstBlock upto c.untilBlock 'blocks'
 		try addFence(test, text: text, block: blockAt(doc, at: b))
 	end 'blocks'
-	if not test.hasSource then throw SpecFault.refused(c.line, reason: "the case has no ```{syntax.maxonFenceTag} block")
+	if not test.hasSource then throw SpecFault.refused(c.line, reason: "the case has no ```{Markdown.maxonFenceTag()} block")
 	if not pinsResult(test) then throw SpecFault.refused(c.line, reason: "the case has no block that says what its run prints, exits with or is refused with")
 	try checkTraceFamilies(test, line: c.line)
 	return test
@@ -450,29 +451,29 @@ function checkTraceFamilies(test SpecTest, line Count) throws SpecFault
 end 'checkTraceFamilies'
 
 // addFence adds a block of a test's case, whose text is the block's without the newline that ends it.
-function addFence(mutates test SpecTest, text String, block syntax.FencedBlock) throws SpecFault
+function addFence(mutates test SpecTest, text String, block FencedBlock) throws SpecFault
 	var finish = block.begin
 	if block.until > block.begin then finish = block.until - 1
-	match syntax.caseBlockRole(block.tag) 'role'
+	match Markdown.caseBlockRole(block.tag) 'role'
 		source then try addSource(test, text: text, block: block, finish: finish)
 		prose then return
 		result then try addResult(test, block: block, finish: finish)
 	end 'role'
 end 'addFence'
 
-function addSource(mutates test SpecTest, text String, block syntax.FencedBlock, finish Count) throws SpecFault
-	if test.hasSource then throw SpecFault.refused(block.line, reason: "a second ```{syntax.maxonFenceTag} block: a case holds one program")
+function addSource(mutates test SpecTest, text String, block FencedBlock, finish Count) throws SpecFault
+	if test.hasSource then throw SpecFault.refused(block.line, reason: "a second ```{Markdown.maxonFenceTag()} block: a case holds one program")
 	test.setSource(text, start: block.begin, finish: finish)
 end 'addSource'
 
-function addResult(mutates test SpecTest, block syntax.FencedBlock, finish Count) throws SpecFault
+function addResult(mutates test SpecTest, block FencedBlock, finish Count) throws SpecFault
 	try checkResultFence(test, block: block)
 	test.fences.push(SpecFence.make(block.tag.clone(), start: block.begin, finish: finish))
 end 'addResult'
 
 // checkResultFence refuses a result block of no kind the table holds, one qualified for no target of the compiler, an
 // unqualified block of a kind that is always qualified, and a second block of a kind the case holds one of.
-function checkResultFence(test SpecTest, block syntax.FencedBlock) throws SpecFault
+function checkResultFence(test SpecTest, block FencedBlock) throws SpecFault
 	let kind = match fenceKindOf(fenceBase(block.tag)) 'kind'
 		some(found) gives found
 		none throws SpecFault.refused(block.line, reason: "the block ```{block.tag} is no kind of block a case holds: {fenceNames()}")
@@ -487,7 +488,7 @@ function checkResultFence(test SpecTest, block syntax.FencedBlock) throws SpecFa
 end 'checkResultFence'
 
 // addComment adds a comment line between a test marker and its first block: a mark of the conversion or a directive.
-function addComment(mutates test SpecTest, comment syntax.PlacedComment) throws SpecFault
+function addComment(mutates test SpecTest, comment PlacedComment) throws SpecFault
 	let body = comment.comment.body.clone()
 	if not comment.comment.closed then throw SpecFault.refused(comment.line, reason: "the comment line has no {Markdown.commentCloser()} of its own")
 	if body.contains(Markdown.commentOpener()) or body.contains(Markdown.commentCloser()) then throw SpecFault.refused(comment.line, reason: "two comments on one line: write one to a line")

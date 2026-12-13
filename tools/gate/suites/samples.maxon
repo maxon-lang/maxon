@@ -9,12 +9,6 @@ let samplesDirectory = "docs"
 
 let markdownExtension = ".md"
 
-let fenceByte = 96 as Byte
-
-let spaceByte = 32 as Byte
-
-let tabByte = 9 as Byte
-
 let maxonLanguage = "maxon"
 
 // fragmentMarker and errorMarker are the words that follow the language on the fence of a block that is not checked.
@@ -67,65 +61,35 @@ type Found
 	end 'create'
 end 'Found'
 
-// backticks is how many backticks the line begins with after its indent.
-function backticks(line String) returns Count
-	let bare = line.trimStart()
-	var n = 0 as Count
-	while n < bare.byteLength() and bare.byteAt(n) == fenceByte 'ticks'
-		n = n + 1
-	end 'ticks'
-	return n
-end 'backticks'
-
-// indentOf is the spaces and tabs the line begins with.
-function indentOf(line String) returns String
-	var n = 0 as Count
-	while n < line.byteLength() and (line.byteAt(n) == spaceByte or line.byteAt(n) == tabByte) 'indent'
-		n = n + 1
-	end 'indent'
-	return line.sliceBytes(0, endPos: n).clone()
-end 'indentOf'
-
-// addBlocksOf adds the samples of the document's text: a fence of three or more backticks opens a block, which a line of at least
-// as many backticks and nothing else closes.
-function addBlocksOf(document String, text String, mutates found Found) throws sys.Failure
-	var open = 0 as Count
-	var indent = ""
-	var current = Sample.make(document, line: 0)
-	var checked = false
-	var number = 0 as Count
-	for each in text.lines() 'lines'
-		number = try number + 1 otherwise panic("gate: a document has more lines than a count holds")
+// sampleOf is the sample that the block holds, its lines without the block's indent.
+function sampleOf(document String, text String, block FencedBlock) returns Sample
+	var sample = Sample.make(document, line: block.line)
+	for each in text.sliceBytes(block.begin, endPos: block.until).lines() 'lines'
 		let line = each.trimEnd()
-		let ticks = backticks(line)
-		if open > 0 'inBlock'
-			if ticks >= open and line.trimStart().byteLength() == ticks 'close'
-				if checked then found.samples.push(current.clone())
-				open = 0
-				continue 'lines'
-			end 'close'
-			if not checked then continue 'lines'
-			current.lines.push((try line.cutPrefix(indent) otherwise line).clone())
-			continue 'lines'
-		end 'inBlock'
-		if ticks < 3 then continue 'lines'
-		open = ticks
-		indent = indentOf(line)
-		checked = false
-		let info = line.trimStart().sliceBytes(ticks, endPos: line.trimStart().byteLength()).trim()
-		let words = info.split(" ")
-		if words.count() == 0 or words.get(0) != maxonLanguage then continue 'lines'
+		sample.lines.push((try line.cutPrefix(block.indent) otherwise line).clone())
+	end 'lines'
+	return sample
+end 'sampleOf'
+
+// addBlocksOf adds the samples of the document's text. A block that no line closes, and one that holds a fence it would be
+// closed by, are refused: either way the block's extent is not what its author meant.
+function addBlocksOf(document String, text String, mutates found Found) throws sys.Failure
+	let structure = MarkdownDocument.scan(text)
+	for block in structure.blocks 'blocks'
+		if not block.closed then throw sys.fail("{document}:{block.line}: the block is never closed: close it with a line of its backticks")
+		if block.inner.isSome() then throw sys.fail("{document}:{block.inner.clone().unwrap()}: a fence with a tag inside the block opened at line {block.line}, which would close it: close that block first")
+		let words = block.tag.split(" ")
+		if words.count() == 0 or words.get(0) != maxonLanguage then continue 'blocks'
 		if words.count() == 1 'program'
-			checked = true
-			current = Sample.make(document, line: number)
-			continue 'lines'
+			found.samples.push(sampleOf(document, text: text, block: block))
+			continue 'blocks'
 		end 'program'
 		if words.count() == 2 and (words.get(1) == fragmentMarker or words.get(1) == errorMarker) 'marked'
 			found.marked = try found.marked + 1 otherwise panic("gate: more marked blocks than a count holds")
-			continue 'lines'
+			continue 'blocks'
 		end 'marked'
-		throw sys.fail("{document}:{number}: a Maxon block's fence says \"{info}\": write ```{maxonLanguage} for a program, or ```{maxonLanguage} {fragmentMarker} or ```{maxonLanguage} {errorMarker} for a block that is not checked")
-	end 'lines'
+		throw sys.fail("{document}:{block.line}: a Maxon block's fence says \"{block.tag}\": write ```{maxonLanguage} for a program, or ```{maxonLanguage} {fragmentMarker} or ```{maxonLanguage} {errorMarker} for a block that is not checked")
+	end 'blocks'
 end 'addBlocksOf'
 
 // Documents are the documents whose samples a run checks: every document of docs/*.md, or the ones a focused gate's change touched.

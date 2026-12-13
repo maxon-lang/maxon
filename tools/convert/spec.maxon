@@ -13,15 +13,7 @@ let nativeTargets = "x64-windows x64-linux arm64-linux arm64-macos"
 
 let wasmOnlyReason = "runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release"
 
-let specTestsHeading = "## Tests"
-
 let specHeadingPrefix = "## "
-
-let specFenceWidth = 3 as Count
-
-let backtickByte = 96 as Byte
-
-let specSourceInfo = "maxon"
 
 // A test that converted with warnings carries one `<!-- skip: kind -->` line after its test marker for each distinct warning
 // message in the test, sorted. The runner skips and counts such a test. A line each, because a message holds any punctuation
@@ -98,22 +90,25 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 	text = text.replace("\r\n", with: "\n")
 	let rewritten = rewriteInteropSpec(file, text: text)
 	let lines = rewritten.text.split("\n")
+	let doc = MarkdownDocument.scan(rewritten.text)
 	var c = SpecConverter.of(file.clone(), warnings: rewritten.warnings.clone())
 	var inTests = false
+	var nextBlock = 0 as Count
 	var i = 0 as Count
 	while i < lines.count() 'lines'
 		let line = lines.get(i).clone()
-		if let fence = try openingFence(line) 'fence'
-			let close = closingFence(lines, open: i, fence: fence)
-			let info = try line.cutPrefix(fence).clone() otherwise panic("convert: a line that starts with its fence")
-			let body = sliceBetween(lines, start: i + 1, stop: close)
-			if inTests and c.open and isSourceBlock(info) 'source'
+		if nextBlock < doc.blocks.count() and doc.blocks.get(nextBlock).line == i + 1 'fence'
+			let block = doc.blocks.get(nextBlock).clone()
+			nextBlock = nextBlock + 1
+			let close = closeIndexOf(lines, block: block)
+			let body = bodyOf(lines, block: block)
+			if inTests and c.open and isSourceBlock(block) 'source'
 				c.convertBlock(run, body: body, firstLine: i + 2)
 				c.out.push(line.clone())
 				c.out.append(c.block.clone())
 				if close < lines.count() then c.out.push(lines.get(close).clone())
 			end 'source' else 'other'
-				if c.open and isErrorExpectation(info) 'expectation'
+				if c.open and isErrorExpectation(block) 'expectation'
 					if not c.expectsError then c.firstExpectsRegion = firstErrorIsRegion(body)
 					c.expectsError = true
 					c.expectsSyntaxError = c.expectsSyntaxError or hasSyntaxError(body)
@@ -136,12 +131,12 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 		end 'positions' else if opensCase(line) 'test'
 			c.closeTest()
 			c.startTest(line)
-			let fences = caseFences(lines, from: i + 1)
-			var names = programNamesOf(testSource(lines, fences: fences))
-			names.expectsError = caseExpectsError(lines, fences: fences)
-			names.errorLines = caseErrorLines(lines, fences: fences, parserOnly: false)
-			names.parseErrorLines = caseErrorLines(lines, fences: fences, parserOnly: true)
-			names.keepsLines = caseOutputNamesLines(lines, fences: fences)
+			let blocks = blocksOfCaseAt(doc, line: i + 1)
+			var names = programNamesOf(testSource(lines, blocks: blocks))
+			names.expectsError = caseExpectsError(blocks)
+			names.errorLines = caseErrorLines(lines, blocks: blocks, parserOnly: false)
+			names.parseErrorLines = caseErrorLines(lines, blocks: blocks, parserOnly: true)
+			names.keepsLines = caseOutputNamesLines(lines, blocks: blocks)
 			c.names = names
 		end 'test' else if c.open and holdsDirective(line, key: specTargetsKey) 'targets'
 			match directiveValue(line) 'list'
@@ -150,7 +145,7 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 			end 'list'
 		end 'targets' else if line.startsWith(specHeadingPrefix) 'heading'
 			c.closeTest()
-			if trimRightBlanks(line) == specTestsHeading then inTests = true
+			if trimRightBlanks(line) == Markdown.testsHeading() then inTests = true
 			c.out.push(line.clone())
 		end 'heading' else 'plain'
 			c.out.push(line.clone())
@@ -420,87 +415,68 @@ function moveLibraryListing(text String) returns String
 	return text.replace(maxonLibraryListing, with: minimaxonLibraryListing)
 end 'moveLibraryListing'
 
-// endsCase is whether a line ends the lines of a test's case: the next test, or a heading.
-function endsCase(line String) returns bool
-	return opensCase(line) or line.startsWith(specHeadingPrefix)
-end 'endsCase'
+typealias CaseBlocks = Array with FencedBlock
 
-// Fence is a fenced block of a test's case: the line that opens it, the line that closes it (the count of the lines when the
-// file ends inside it), and the info that follows the opening backticks.
-type Fence
-	var open as Count
-	var close as Count
-	var info as String
+// blocksOfCaseAt are the fenced blocks of the case whose marker is on line (counted from 1): none for a marker above the Tests
+// section, where no case is read.
+function blocksOfCaseAt(doc MarkdownDocument, line Count) returns CaseBlocks
+	for c in doc.cases 'cases'
+		if c.line == line then return sliceBetween(doc.blocks, start: c.firstBlock, stop: c.untilBlock)
+	end 'cases'
+	return CaseBlocks.create(0)
+end 'blocksOfCaseAt'
 
-	static function make(open Count, close Count, consumes info String) returns Fence
-		return Fence{open: open, close: close, info: info}
-	end 'make'
+// closeIndexOf is the index in lines of the line that closes the block, or the count of the lines when the file ends inside it.
+function closeIndexOf(lines StringArray, block FencedBlock) returns Count
+	if not block.closed then return lines.count()
+	return try block.closeLine - 1 otherwise panic("convert: a block closes on line 0")
+end 'closeIndexOf'
 
-	function body(lines StringArray) returns StringArray
-		return sliceBetween(lines, start: try open + 1 otherwise panic("out of range"), stop: close)
-	end 'body'
-end 'Fence'
-
-typealias Fences = Array with Fence
-
-// caseFences are the fenced blocks of the test whose lines start at from, up to the next test or heading.
-function caseFences(lines StringArray, from Count) returns Fences
-	var out = Fences.create(0)
-	var i = from
-	while i < lines.count() 'lines'
-		let line = lines.get(i)
-		if endsCase(line) then return out
-		let fence = try openingFence(line) otherwise 'plain'
-			i = i + 1
-			continue 'lines'
-		end 'plain'
-		let close = closingFence(lines, open: i, fence: fence)
-		out.push(Fence.make(i, close: close, info: try line.cutPrefix(fence).clone() otherwise panic("convert: a line that starts with its fence")))
-		i = try close + 1 otherwise panic("out of range")
-	end 'lines'
-	return out
-end 'caseFences'
+// bodyOf is the lines of the block between its fences.
+function bodyOf(lines StringArray, block FencedBlock) returns StringArray
+	return sliceBetween(lines, start: block.line, stop: closeIndexOf(lines, block: block))
+end 'bodyOf'
 
 // testSource is the source of every ```maxon block of the case.
-function testSource(lines StringArray, fences Fences) returns String
+function testSource(lines StringArray, blocks CaseBlocks) returns String
 	var src = StringArray.create(0)
-	for f in fences 'fences'
-		if isSourceBlock(f.info) then src.append(f.body(lines))
-	end 'fences'
+	for block in blocks 'blocks'
+		if isSourceBlock(block) then src.append(bodyOf(lines, block: block))
+	end 'blocks'
 	return src.joined(separator: "\n")
 end 'testSource'
 
 // caseExpectsError is whether the case has a compiler-error expectation.
-function caseExpectsError(lines StringArray, fences Fences) returns bool
-	for f in fences 'fences'
-		if isErrorExpectation(f.info) then return true
-	end 'fences'
+function caseExpectsError(blocks CaseBlocks) returns bool
+	for block in blocks 'blocks'
+		if isErrorExpectation(block) then return true
+	end 'blocks'
 	return false
 end 'caseExpectsError'
 
 // caseErrorLines is the lines of the case's block that its compile-error expectations name: each `<fragment>:L:` of them, of
 // maxon's parser's errors (E2010) alone where parserOnly.
-function caseErrorLines(lines StringArray, fences Fences, parserOnly bool) returns Counts
+function caseErrorLines(lines StringArray, blocks CaseBlocks, parserOnly bool) returns Counts
 	var out = Counts.create(0)
-	for f in fences 'fences'
-		if not isErrorExpectation(f.info) then continue 'fences'
-		for l in f.body(lines) 'expected'
+	for block in blocks 'blocks'
+		if not isErrorExpectation(block) then continue 'blocks'
+		for l in bodyOf(lines, block: block) 'expected'
 			if not parserOnly or l.contains(parserErrorMarker) then fragmentLines(l, into: out)
 		end 'expected'
-	end 'fences'
+	end 'blocks'
 	return out
 end 'caseErrorLines'
 
 // caseOutputNamesLines is whether a stdout or stderr block of the case names a line of a program, `name.maxon:` and a digit,
 // as an assertion's failure prints where it stands.
-function caseOutputNamesLines(lines StringArray, fences Fences) returns bool
-	for f in fences 'fences'
-		let kind = f.info.toLower()
-		if not kind.startsWith("stdout") and not kind.startsWith("stderr") then continue 'fences'
-		for l in f.body(lines) 'text'
+function caseOutputNamesLines(lines StringArray, blocks CaseBlocks) returns bool
+	for block in blocks 'blocks'
+		let kind = block.tag.toLower()
+		if not kind.startsWith("stdout") and not kind.startsWith("stderr") then continue 'blocks'
+		for l in bodyOf(lines, block: block) 'text'
 			if namesSourceLine(l) then return true
 		end 'text'
-	end 'fences'
+	end 'blocks'
 	return false
 end 'caseOutputNamesLines'
 
@@ -554,39 +530,14 @@ function namesSource(marker String) returns bool
 	return name.endsWith(".maxon") or name.endsWith(".maxtest")
 end 'namesSource'
 
-// openingFence is the run of backticks that opens a fenced block on the line.
-function openingFence(line String) returns String throws NotTheForm
-	var n = 0 as Count
-	while n < line.byteLength() and line.byteAt(n) == backtickByte 'ticks'
-		n = n + 1
-	end 'ticks'
-	if n < specFenceWidth then throw NotTheForm.none
-	return bytesBefore(line, stop: n)
-end 'openingFence'
-
-// closingFence is the index of the line that closes the block opened at open, or the count of the lines when the file ends
-// inside it. A block closes on a line of nothing but backticks, at least as many as opened it.
-function closingFence(lines StringArray, open Count, fence String) returns Count
-	for i in try open + 1 otherwise panic("out of range") upto lines.count() 'lines'
-		let line = trimRightBlanks(lines.get(i))
-		var ticks = true
-		for k in 0 upto line.byteLength() 'bytes'
-			if line.byteAt(k) != backtickByte then ticks = false
-		end 'bytes'
-		if ticks and line.byteLength() >= fence.byteLength() then return i
-	end 'lines'
-	return lines.count()
-end 'closingFence'
-
-// isSourceBlock is whether the info after a fence's backticks opens a ```maxon block.
-function isSourceBlock(info String) returns bool
-	return info.trim() == specSourceInfo
+// isSourceBlock is whether the block is a ```maxon block.
+function isSourceBlock(block FencedBlock) returns bool
+	return Markdown.caseBlockRole(block.tag) == CaseBlockRole.source
 end 'isSourceBlock'
 
-// isErrorExpectation is whether the info after a fence's backticks opens a compiler-error block, with or without a target
-// qualifier.
-function isErrorExpectation(info String) returns bool
-	return info.toLower().startsWith(errorExpectation)
+// isErrorExpectation is whether the block is a compiler-error block, with or without a target qualifier.
+function isErrorExpectation(block FencedBlock) returns bool
+	return block.tag.toLower().startsWith(errorExpectation)
 end 'isErrorExpectation'
 
 let errorLinePrefix = "error E"

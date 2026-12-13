@@ -11,8 +11,6 @@ let titlePrefix = "# "
 
 let sectionPrefix = "## "
 
-let fenceMark = "```"
-
 let closingBreak = "---"
 
 let carriageReturnLineFeed = "\r\n"
@@ -48,14 +46,17 @@ end 'run'
 // being no heading, without the white space at its ends and the break that closes it.
 function preambleOf(src String) returns String throws InstructionsError
 	var titled = false
-	var fenced = false
 	var body = StringArray.create(0)
-	for line in src.replace(carriageReturnLineFeed, with: lineFeed).split(lineFeed) 'lines'
+	let lines = src.replace(carriageReturnLineFeed, with: lineFeed)
+	let structure = MarkdownDocument.scan(lines)
+	var lineStart = 0 as Count
+	for line in lines.split(lineFeed) 'lines'
+		let fenced = insideBlock(structure.blocks, at: lineStart)
+		lineStart = try lineStart + line.byteLength() + lineFeed.byteLength() otherwise panic("a line ends past the text")
 		if not titled 'untitled'
 			if line.startsWith(titlePrefix) then titled = true
 			continue 'lines'
 		end 'untitled'
-		if line.startsWith(fenceMark) then fenced = not fenced
 		if not fenced and line.startsWith(sectionPrefix) then break 'lines'
 		body.push(line.clone())
 	end 'lines'
@@ -64,6 +65,14 @@ function preambleOf(src String) returns String throws InstructionsError
 	if text == "" then throw InstructionsError.noPreamble
 	return text
 end 'preambleOf'
+
+// insideBlock is whether the line that starts at byte at is a line of a fenced block, its fences included.
+function insideBlock(blocks Array with FencedBlock, at Count) returns bool
+	for block in blocks 'blocks'
+		if block.open <= at and at < block.after then return true
+	end 'blocks'
+	return false
+end 'insideBlock'
 
 // withoutClosingBreak is text without the line of three hyphens that ends it, and the white space before it.
 function withoutClosingBreak(text String) returns String

@@ -640,10 +640,11 @@ Output: `"tab\there \"é\""`, `"a\xff\u00a0"` and `'\'' '😀' '\U000e0001'`.
 
 ## Markdown
 
-`Markdown` reads the comment lines of a Markdown document and the white space around a line's content, so that
-every reader of a document's comment lines (the compiler's formatter, its spec runner and the converter) reads
-them the same way. A comment line is a line that opens with `<!--`; the spec files' `<!-- test: name -->` and
-`<!-- env: NAME=VALUE -->` lines are such.
+`Markdown` reads the structure of a Markdown document (its fenced blocks, the cases of a spec file and its comment
+lines) and the white space around a line's content, so that every reader of a document (the compiler's formatter,
+its spec runner, the gate's samples step and the converter) finds the same blocks and comment lines. What a
+fence's tag means stays with each reader. A comment line is a line that opens with `<!--`; the spec files'
+`<!-- test: name -->` and `<!-- env: NAME=VALUE -->` lines are such.
 
 | Member | Returns | Description |
 |--------|---------|-------------|
@@ -653,6 +654,10 @@ them the same way. A comment line is a line that opens with `<!--`; the spec fil
 | `Markdown.commentText(body String)` | `String` | The comment line that holds `body`: `<!-- body -->`. |
 | `Markdown.commentOpener()` | `String` | What opens a comment, `<!--`. |
 | `Markdown.commentCloser()` | `String` | What closes a comment, `-->`. |
+| `Markdown.maxonFenceTag()` | `String` | The tag that marks a fenced block as Maxon, `maxon`, and in a spec case its source. |
+| `Markdown.testsHeading()` | `String` | The heading of a spec file's section of cases, `## Tests`. |
+| `Markdown.caseBlockRole(tag String)` | `CaseBlockRole` | What a fenced block tagged `tag` is to the test of the spec case that holds it: `source` for `maxon`, `prose` for no tag or `text`, and `result` for any other tag, which says what the run must print, exit with or be refused with. |
+| `Markdown.indentEnd(text String, begin Count, until Count)` | `Count` | Where the text from `begin` until `until` starts once the spaces and tabs that indent it are left out. |
 | `Markdown.trimStart(text String, begin Count, until Count)` | `Count` | Where the text from `begin` until `until` starts once its leading white space (a space, a tab, a line feed, a vertical tab, a form feed and a carriage return) is left out. |
 | `Markdown.trimEnd(text String, begin Count, until Count)` | `Count` | Where the text from `begin` until `until` ends once its trailing white space is left out. |
 | `Markdown.startsWithAt(text String, at Count, until Count, prefix String)` | `bool` | Whether the text from `at` until `until` starts with `prefix`. |
@@ -680,6 +685,69 @@ end 'main'
 ```
 
 Output: `test: counts in order|true|true|counts in order` and `<!-- env -->`.
+
+`MarkdownDocument.scan(text String)` reads a document's structure. A fence of three or more backticks after the
+line's indent, then the block's tag, which holds no backtick, opens a fenced block (a line such as
+` ```x ``` and more ` is prose with inline code), and a line of at least as many backticks and nothing
+else closes it: a line with text after its backticks does not. A block that no line closes runs to the end of the
+document. A heading or a comment line counts only outside a fenced block and at the start of its line; a heading
+ends the case before it, and only what follows the `## Tests` heading holds cases. Offsets are bytes of the text,
+and lines are counted from 1.
+
+| Member | Type | Description |
+|--------|------|-------------|
+| `blocks` | `Array with FencedBlock` | The document's fenced blocks, in text order. |
+| `cases` | `Array with SpecCase` | The spec cases of the `## Tests` section, in text order. |
+| `tests` | `Option with Count` | The line of the document's first `## Tests` heading, or none where it has none. |
+| `loose` | `Array with PlacedComment` | The comment lines that no case holds: in the Tests section every one, and above it the markers of a case. |
+
+A `FencedBlock`:
+
+| Member | Type | Description |
+|--------|------|-------------|
+| `tag` | `String` | The text after the opening fence's backticks, with the white space at both ends left out: empty for a fence with none. |
+| `indent` | `String` | The spaces and tabs before the opening fence. |
+| `open` | `Count` | Where the opening fence's line starts. |
+| `line` | `Count` | The opening fence's line. |
+| `begin` | `Count` | Where the block's text starts: the line after the opening fence. |
+| `until` | `Count` | Where the block's text ends: where the closing fence's line starts, or the text's length. |
+| `after` | `Count` | Where the text after the closing fence's line starts, or the text's length. |
+| `closeLine` | `Count` | The closing fence's line, or one past the document's last line when no line closes the block. |
+| `closed` | `bool` | Whether a line closes the block. |
+| `inCase` | `bool` | Whether the block belongs to a spec case. |
+| `inner` | `Option with Count` | The line of the first fence inside the block that has a tag and as many backticks as would close it, one its author meant to open a block of its own; none when the block holds none. |
+
+A `SpecCase` is a `<!-- test: name -->` line of the `## Tests` section, with the comment lines and the fenced blocks
+that follow it up to the next marker or heading:
+
+| Member | Type | Description |
+|--------|------|-------------|
+| `name` | `Option with String` | The marker's value: the text after its `test:`, or none where the marker has no `:`. |
+| `closed` | `bool` | Whether the marker's line ends its comment with `-->`. |
+| `line` | `Count` | The marker's line. |
+| `next` | `Count` | Where the line after the marker starts. |
+| `comments` | `Array with PlacedComment` | The case's comment lines. |
+| `firstBlock`, `untilBlock` | `Count` | The case's blocks are those of the document's `blocks` from `firstBlock` until `untilBlock`. |
+
+A `PlacedComment` is a comment line, `comment` (a `MarkdownComment`), and its `line`. A `LineShape`, from
+`LineShape.at(text String, at Count)`, is the line of `text` that starts at `at` as a fence reads it: `first`, where
+its content starts after its indent; `contentEnd`, where its content ends before its trailing white space; `ticks`,
+how many backticks its content starts with; `opensFence`, whether the line opens a fenced block (three or more
+backticks and no other backtick on the line); `next`, where the next line starts; and `afterTicks()`, where its run of
+backticks ends. `CaseBlockRole` is `source`, `prose` or `result`.
+
+```maxon
+function main() returns ExitCode
+	let doc = MarkdownDocument.scan("## Tests\n<!-- test: one -->\n  ```maxon\n  main\n  ```\n```stdout\nx\n")
+	for block in doc.blocks 'blocks'
+		print("{block.tag}|[{block.indent}]|{block.line}|{block.closeLine}|{block.closed}\n")
+	end 'blocks'
+	print("{doc.cases.count()}\n")
+	return 0
+end 'main'
+```
+
+Output: `maxon|[  ]|3|5|true`, `stdout|[]|6|8|false` (the file ends inside it) and `1`.
 
 ## Array
 

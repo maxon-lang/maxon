@@ -74,8 +74,8 @@ end 'main'
 42
 ```
 
-Leaving out the ```` ```exitcode ```` block asserts nothing about the exit code, whereas leaving out
-```` ```stdout ```` asserts the program printed nothing. A case whose subject is ownership (drops,
+Leaving out the ```` ```exitcode ```` block asserts nothing about the exit code, whereas
+leaving out ```` ```stdout ```` asserts the program printed nothing. A case whose subject is ownership (drops,
 clones, moves, frozen values, copy-on-write) pins ```` ```exitcode ```` `0`: a crash during teardown, or the leak
 gate's exit 99, happens after the last `print` and passes a stdout-only case.
 
@@ -364,7 +364,7 @@ A case holds one block of each kind: one ` ```maxon ` program, one ` ```exitcode
 ` ```stdout `, ` ```stderr ` and ` ```maxoncstderr `, one target-qualified block per target, and one
 ` ```log-trace ` block (or maxon's ` ```mm-trace `, which a case skipped here carries). ` ```RequiredData `, ` ```RequiredRdata ` and
 ` ```RequiredFunctions ` blocks accumulate. A fence is three or more backticks after the line's indent, then the
-block's tag; a block closes on a line holding only as many backticks or more.
+block's tag, which holds no backtick (a line such as ` ```x ``` and more ` is prose with inline code); a block closes on a line holding only as many backticks or more.
 
 Prose blocks, a bare ` ``` ` fence or ` ```text `, are skipped whole wherever they sit in the region, so
 a marker or fence quoted inside one reads as prose.
@@ -413,7 +413,7 @@ depth indentation are stripped.
 
 ## Example: Complete Spec File
 
-```markdown
+````markdown
 ---
 feature: abs
 status: stable
@@ -467,7 +467,7 @@ end 'main'
 ```exitcode
 0
 ```
-```
+````
 
 ## Workflow
 
@@ -477,9 +477,8 @@ A case compiles from memory: its program, or the files of a multi-file case, are
 nothing is written for the compile. A case with a `// --- stdlib-overlay: <file>` or `// --- runtime-file: <file>` section
 compiles against a private copy of the tier it names, made in the run's temporary directory and removed when
 its compile ends, so no two cases share one.
-A
-```maxoncstderr block names the case's file as `<spec directory>/<spec>/<test>.maxon:<line>:<column>` — for
-a case in `specs/arrays.md` named `push`, `specs/arrays/push.maxon:3:5` — or by the placeholder
+A ```` ```maxoncstderr ```` block names the case's file as `<spec directory>/<spec>/<test>.maxon:<line>:<column>` — for
+a case in `specs/arrays.md` named `push`, `<spec directory>/arrays/push.maxon:3:5` — or by the placeholder
 `<fragment>:3:5`. Whichever spelling an expectation uses, the harness rewrites it and the compiler's
 output to one form before comparing, so the path decides nothing. A multi-file case keeps the directory
 prefix of each file ahead of the name (`app/specs/arrays/push.maxon:10:13`).

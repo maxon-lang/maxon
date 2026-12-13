@@ -1,0 +1,92 @@
+// MarkdownDocument.scan reads a document's fenced blocks: a fence of three or more backticks after the line's indent opens one,
+// and a line of at least as many backticks and nothing else closes it, so a line with text after its backticks does not; a
+// block that no line closes runs to the end, its closeLine one past the last line, and a backtick in the text after the opening
+// backticks makes the line prose with inline code, not a fence. inner is the first fence inside a block
+// that would close it but for its tag. Below the `## Tests` heading a `<!-- test: name -->` line opens a case, which holds
+// the comment lines and blocks up to the next marker or heading; every other comment line there, and a marker above the
+// heading, no case holds.
+function innerText(inner Option with Count) returns String
+	return match inner 'inner'
+		some(line) gives "{line}"
+		none gives "none"
+	end 'inner'
+end 'innerText'
+
+function nameText(name Option with String) returns String
+	return match name 'name'
+		some(text) gives "[{text}]"
+		none gives "none"
+	end 'name'
+end 'nameText'
+
+function testsText(tests Option with Count) returns String
+	return match tests 'tests'
+		some(line) gives "{line}"
+		none gives "none"
+	end 'tests'
+end 'testsText'
+
+function roleText(role CaseBlockRole) returns String
+	return match role 'role'
+		source gives "source"
+		prose gives "prose"
+		result gives "result"
+	end 'role'
+end 'roleText'
+
+function describe(label String, text String)
+	let doc = MarkdownDocument.scan(text)
+	print("{label}: length {text.byteLength()} tests {testsText(doc.tests)}\n")
+	for block in doc.blocks 'blocks'
+		print("  block [{block.tag}] indent [{block.indent}] line {block.line} closeLine {block.closeLine} open {block.open} begin {block.begin} until {block.until} after {block.after} closed {block.closed} inCase {block.inCase} inner {innerText(block.inner)} role {roleText(Markdown.caseBlockRole(block.tag))}\n")
+	end 'blocks'
+	for c in doc.cases 'cases'
+		print("  case {nameText(c.name)} closed {c.closed} line {c.line} next {c.next} blocks {c.firstBlock} until {c.untilBlock}\n")
+		for comment in c.comments 'comments'
+			print("    comment [{comment.comment.body}] line {comment.line}\n")
+		end 'comments'
+	end 'cases'
+	for comment in doc.loose 'loose'
+		print("  loose [{comment.comment.body}] line {comment.line}\n")
+	end 'loose'
+end 'describe'
+
+function main() returns ExitCode
+	describe("indented", text: "text\n  ```maxon\n  let a = 1\n  ```\nafter\n")
+	describe("trailing text", text: "```\nx\n``` y\n```\n")
+	describe("unclosed", text: "```maxon\na\nb")
+	describe("inner", text: "```\n```maxon\nx\n```\n")
+	describe("fewer ticks", text: "````\n```maxon\nx\n````\n")
+	describe("inline code", text: "```x``` asserts\n```maxon\na\n```\n")
+	describe("inline code inside", text: "```\n```x``` y\n```\n")
+	describe("cases", text: "# Title\n<!-- test: above -->\n## Tests\n<!-- note -->\n<!-- test: one -->\n<!-- skip: why -->\n```maxon\nmain\n```\n```stdout\nx\n```\n<!-- held -->\n## Other\n<!-- loose -->\n<!-- test: two\n```text\np\n```\n")
+	print("{Markdown.maxonFenceTag()} {Markdown.testsHeading()} {Markdown.indentEnd(" \tx", begin: 0, until: 3)}\n")
+	return 0
+end 'main'
+
+//> indented: length 40 tests none
+//>   block [maxon] indent [  ] line 2 closeLine 4 open 5 begin 16 until 28 after 34 closed true inCase false inner none role source
+//> trailing text: length 16 tests none
+//>   block [] indent [] line 1 closeLine 4 open 0 begin 4 until 12 after 16 closed true inCase false inner 3 role prose
+//> unclosed: length 12 tests none
+//>   block [maxon] indent [] line 1 closeLine 4 open 0 begin 9 until 12 after 12 closed false inCase false inner none role source
+//> inner: length 19 tests none
+//>   block [] indent [] line 1 closeLine 4 open 0 begin 4 until 15 after 19 closed true inCase false inner 2 role prose
+//> fewer ticks: length 21 tests none
+//>   block [] indent [] line 1 closeLine 4 open 0 begin 5 until 16 after 21 closed true inCase false inner none role prose
+//> inline code: length 31 tests none
+//>   block [maxon] indent [] line 2 closeLine 4 open 16 begin 25 until 27 after 31 closed true inCase false inner none role source
+//> inline code inside: length 18 tests none
+//>   block [] indent [] line 1 closeLine 3 open 0 begin 4 until 14 after 18 closed true inCase false inner none role prose
+//> cases: length 191 tests 3
+//>   block [maxon] indent [] line 7 closeLine 9 open 90 begin 99 until 104 after 108 closed true inCase true inner none role source
+//>   block [stdout] indent [] line 10 closeLine 12 open 108 begin 118 until 120 after 124 closed true inCase true inner none role result
+//>   block [text] indent [] line 17 closeLine 19 open 177 begin 185 until 187 after 191 closed true inCase true inner none role prose
+//>   case [one] closed true line 5 next 71 blocks 0 until 2
+//>     comment [skip: why] line 6
+//>     comment [held] line 13
+//>   case [two] closed false line 16 next 177 blocks 2 until 3
+//>   loose [test: above] line 2
+//>   loose [note] line 4
+//>   loose [loose] line 15
+//> maxon ## Tests 2

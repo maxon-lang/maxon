@@ -1,20 +1,60 @@
-/// The comment lines of a Markdown document and the white space around a line's content, as the compiler's formatter, its spec
-/// runner and the converter read them, so that every reader of a document's comment lines reads them the same way.
+/// The structure of a Markdown document (its fenced blocks, the cases of a spec file and its comment lines) and the white space
+/// around a line's content, as the compiler's formatter, its spec runner, the gate's samples step and the converter read them,
+/// so that what a fence is has one answer for every reader. What a fence's tag means stays with each reader.
 /// @category Text
 
 let spaceByte = 32 as Byte
 
 let tabByte = 9 as Byte
 
+let newlineByte = 10 as Byte
+
 let carriageReturnByte = 13 as Byte
 
 let colonByte = 58 as Byte
+
+let backtickByte = 96 as Byte
 
 let commentOpenerText = "<!--"
 
 let commentCloserText = "-->"
 
 let caseMarkerKey = "test"
+
+let maxonFenceTagText = "maxon"
+
+let proseFenceTag = "text"
+
+let codeFenceLength = 3 as Count
+
+let testsHeadingText = "## Tests"
+
+let headingPrefix = "## "
+
+typealias FencedBlocks = Array with FencedBlock
+
+typealias PlacedComments = Array with PlacedComment
+
+typealias SpecCases = Array with SpecCase
+
+function successor(n Count) returns Count
+	return try n + 1 otherwise panic("markdown: a count past its range")
+end 'successor'
+
+// lineAfter is where the line after the one that ends at lineEnd starts, or the text's length.
+function lineAfter(text String, lineEnd Count) returns Count
+	if lineEnd < text.byteLength() then return successor(lineEnd)
+	return lineEnd
+end 'lineAfter'
+
+// backticksAt is how many backticks the text from at until until starts with.
+function backticksAt(text String, at Count, until Count) returns Count
+	var stop = at
+	while stop < until and text.byteAt(stop) == backtickByte 'ticks'
+		stop = stop + 1
+	end 'ticks'
+	return try stop - at otherwise panic("markdown: a run of backticks ends before it starts")
+end 'backticksAt'
 
 /// A line that opens with `<!--`. `body` is the text after it, up to the `-->` that ends the line where `closed`, with the
 /// white space at both ends left out, so that `<!--  test: x -->` and `<!-- test: x<TAB>-->` read as `<!-- test: x -->`.
@@ -87,6 +127,23 @@ public type Markdown
 		return commentCloserText
 	end 'commentCloser'
 
+	/// The tag that marks a fenced block as Maxon, `maxon`, and in a spec case its source.
+	public static function maxonFenceTag() returns String
+		return maxonFenceTagText
+	end 'maxonFenceTag'
+
+	/// The heading of a spec file's section of cases, `## Tests`.
+	public static function testsHeading() returns String
+		return testsHeadingText
+	end 'testsHeading'
+
+	/// What a fenced block tagged `tag` is to the test of the spec case that holds it.
+	public static function caseBlockRole(tag String) returns CaseBlockRole
+		if tag == maxonFenceTagText then return CaseBlockRole.source
+		if tag == "" or tag == proseFenceTag then return CaseBlockRole.prose
+		return CaseBlockRole.result
+	end 'caseBlockRole'
+
 	/// Where the text of `text` from `begin` until `until` starts once its leading white space (a space, a tab, a line feed, a
 	/// vertical tab, a form feed and a carriage return) is left out.
 	public static function trimStart(text String, begin Count, until Count) returns Count
@@ -105,6 +162,15 @@ public type Markdown
 		end 'trim'
 		return stop
 	end 'trimEnd'
+
+	/// Where the text of `text` from `begin` until `until` starts once the spaces and tabs that indent it are left out.
+	public static function indentEnd(text String, begin Count, until Count) returns Count
+		var at = begin
+		while at < until and (text.byteAt(at) == spaceByte or text.byteAt(at) == tabByte) 'indent'
+			at = at + 1
+		end 'indent'
+		return at
+	end 'indentEnd'
 
 	/// Whether the text from `at` until `until` starts with `prefix`.
 	public static function startsWithAt(text String, at Count, until Count, prefix String) returns bool
@@ -126,3 +192,232 @@ public type Markdown
 		return c == spaceByte or (c >= tabByte and c <= carriageReturnByte)
 	end 'isSpace'
 end 'Markdown'
+
+/// What a fenced block of a spec case is to its test.
+public enum CaseBlockRole
+	/// The program the test runs: a block tagged `maxon`.
+	source
+	/// A block with no tag or tagged `text`: it holds nothing of the test.
+	prose
+	/// A block with any other tag, which says by its tag what the run must print, exit with or be refused with.
+	result
+end 'CaseBlockRole'
+
+/// A line of a Markdown document as a fence reads it. Offsets are bytes of the document's text.
+public type LineShape
+	/// Where the line's content starts, after the spaces and tabs that indent it.
+	public let first as Count
+	/// Where the line's content ends, before its trailing white space.
+	public let contentEnd as Count
+	/// How many backticks the line's content starts with.
+	public let ticks as Count
+	/// Whether the line opens a fenced block: at least three backticks and no other backtick on the line, since the tag of a
+	/// backtick fence holds none and such a line is prose with inline code.
+	public let opensFence as bool
+	/// Where the next line starts, or the text's length.
+	public let next as Count
+
+	/// The shape of the line of `text` that starts at `at`.
+	public static function at(text String, at Count) returns LineShape
+		let lineEnd = Markdown.indexOfByte(text, c: newlineByte, at: at, until: text.byteLength())
+		let contentEnd = Markdown.trimEnd(text, begin: at, until: lineEnd)
+		let first = Markdown.indentEnd(text, begin: at, until: contentEnd)
+		let ticks = backticksAt(text, at: first, until: contentEnd)
+		let afterTicks = try first + ticks otherwise panic("markdown: a fence ends past its line")
+		let tagHasBacktick = Markdown.indexOfByte(text, c: backtickByte, at: afterTicks, until: contentEnd) < contentEnd
+		return LineShape{first: first, contentEnd: contentEnd, ticks: ticks, opensFence: ticks >= codeFenceLength and not tagHasBacktick, next: lineAfter(text, lineEnd: lineEnd)}
+	end 'at'
+
+	/// Where the line's run of backticks ends.
+	public function afterTicks() returns Count
+		return try first + ticks otherwise panic("markdown: a fence ends past its line")
+	end 'afterTicks'
+end 'LineShape'
+
+/// A fenced block of a Markdown document. A fence of three or more backticks after the line's indent, then the block's tag,
+/// which holds no backtick, opens it, and a line of at least as many backticks and nothing else closes it; a block that no
+/// line closes runs to the end of the document. Offsets are bytes of the document's text, and lines are counted from 1.
+public type FencedBlock
+	/// The text after the opening fence's backticks, with the white space at both ends left out: empty for a fence with none.
+	public let tag as String
+	/// The spaces and tabs before the opening fence.
+	public let indent as String
+	/// Where the opening fence's line starts.
+	public let open as Count
+	/// The opening fence's line.
+	public let line as Count
+	/// Where the block's text starts: the line after the opening fence.
+	public let begin as Count
+	/// Where the block's text ends: where the closing fence's line starts, or the text's length.
+	public let until as Count
+	/// Where the text after the closing fence's line starts, or the text's length.
+	public let after as Count
+	/// The closing fence's line, or one past the document's last line when no line closes the block.
+	public let closeLine as Count
+	/// Whether a line closes the block.
+	public let closed as bool
+	/// Whether the block belongs to a spec case.
+	public let inCase as bool
+	/// The line of the first fence inside the block that has a tag and as many backticks as would close it: one its author
+	/// meant to open a block of its own, with this one left open. Nothing when the block holds none.
+	public let inner as core.Option with Count
+
+	// read is the block that the fence of shape opens, on the line that starts at open, with its lines read up to the one
+	// that closes it.
+	static function read(text String, shape LineShape, open Count, line Count, inCase bool) returns FencedBlock
+		let length = text.byteLength()
+		let tagBegin = Markdown.trimStart(text, begin: shape.afterTicks(), until: shape.contentEnd)
+		var until = length
+		var after = length
+		var closed = false
+		var inner = core.Option.none as core.Option with Count
+		var lineNumber = successor(line)
+		var at = shape.next
+		while at < length 'body'
+			let body = LineShape.at(text, at: at)
+			if body.ticks >= shape.ticks and body.contentEnd == body.afterTicks() 'close'
+				until = at
+				after = body.next
+				closed = true
+				break 'body'
+			end 'close'
+			if body.ticks >= shape.ticks and body.opensFence and not inner.isSome() then inner = core.Option.some(lineNumber)
+			at = body.next
+			lineNumber = successor(lineNumber)
+		end 'body'
+		let tag = text.sliceBytes(tagBegin, endPos: shape.contentEnd).clone()
+		let indent = text.sliceBytes(open, endPos: shape.first).clone()
+		return FencedBlock{tag: tag, indent: indent, open: open, line: line, begin: shape.next, until: until, after: after, closeLine: lineNumber, closed: closed, inCase: inCase, inner: inner}
+	end 'read'
+
+	// nextLine is the line after the block: the one after its closing fence, or one past the document's last line.
+	function nextLine() returns Count
+		if closed then return successor(closeLine)
+		return closeLine
+	end 'nextLine'
+end 'FencedBlock'
+
+/// A comment line of a Markdown document and its line, counted from 1.
+public type PlacedComment
+	public let comment as MarkdownComment
+	public let line as Count
+
+	static function make(consumes comment MarkdownComment, line Count) returns PlacedComment
+		return PlacedComment{comment: comment, line: line}
+	end 'make'
+end 'PlacedComment'
+
+/// A case of a spec file: a `<!-- test: name -->` line of the `## Tests` section, with the comment lines and the fenced
+/// blocks that follow it up to the next marker or heading. Lines are counted from 1.
+public type SpecCase
+	/// The marker's value: the text after its `test:`, or nothing where the marker has no `:`.
+	public let name as core.Option with String
+	/// Whether the marker's line ends its comment with `-->`.
+	public let closed as bool
+	/// The marker's line.
+	public let line as Count
+	/// Where the line after the marker starts.
+	public let next as Count
+	/// The comment lines between the marker and the next marker or heading.
+	public let comments as Array with PlacedComment
+	/// The case's blocks are those of its document's `blocks` from `firstBlock` until `untilBlock`.
+	public let firstBlock as Count
+	public let untilBlock as Count
+
+	static function make(consumes name core.Option with String, closed bool, line Count, next Count, consumes comments PlacedComments, firstBlock Count, untilBlock Count) returns SpecCase
+		return SpecCase{name: name, closed: closed, line: line, next: next, comments: comments, firstBlock: firstBlock, untilBlock: untilBlock}
+	end 'make'
+end 'SpecCase'
+
+/// The structure of a Markdown document. A heading or a comment line counts only outside a fenced block and at the start of
+/// its line; a heading ends the case before it, and only what follows the `## Tests` heading holds cases.
+public type MarkdownDocument
+	/// The document's fenced blocks, in text order.
+	public let blocks as Array with FencedBlock
+	/// The spec cases of the `## Tests` section, in text order.
+	public let cases as Array with SpecCase
+	/// The line of the document's first `## Tests` heading, counted from 1, or nothing where it has none.
+	public let tests as core.Option with Count
+	/// The comment lines that no case holds: in the Tests section every one, and above it the markers of a case.
+	public let loose as Array with PlacedComment
+
+	/// The structure of the Markdown document `text`.
+	public static function scan(text String) returns MarkdownDocument
+		var scan = DocumentScan.new()
+		let length = text.byteLength()
+		var lineNumber = 1 as Count
+		var at = 0 as Count
+		while at < length 'lines'
+			let shape = LineShape.at(text, at: at)
+			if shape.opensFence 'fence'
+				let block = FencedBlock.read(text, shape: shape, open: at, line: lineNumber, inCase: scan.inCase)
+				at = block.after
+				lineNumber = block.nextLine()
+				scan.blocks.push(block)
+				continue 'lines'
+			end 'fence'
+			let contentEnd = shape.contentEnd
+			let read = Markdown.commentAt(text, at: at, until: contentEnd)
+			if Markdown.startsWithAt(text, at: at, until: contentEnd, prefix: headingPrefix) 'heading'
+				if text.sliceBytes(at, endPos: contentEnd) == testsHeadingText and not scan.tests.isSome() then scan.tests = core.Option.some(lineNumber)
+				scan.endCase()
+			end 'heading' else if read.isSome() 'comment'
+				let comment = read.unwrap()
+				let marker = comment.opensCase()
+				if marker and scan.tests.isSome() 'opens'
+					scan.openCase(comment.caseName(), closed: comment.closed, line: lineNumber, next: shape.next)
+				end 'opens' else if scan.inCase 'held'
+					scan.caseComments.push(PlacedComment.make(comment.clone(), line: lineNumber))
+				end 'held' else if marker or scan.tests.isSome() 'loose'
+					scan.loose.push(PlacedComment.make(comment.clone(), line: lineNumber))
+				end 'loose'
+			end 'comment'
+			at = shape.next
+			lineNumber = successor(lineNumber)
+		end 'lines'
+		scan.endCase()
+		let blocks = exchange(scan.blocks, value: FencedBlocks.create(0))
+		let cases = exchange(scan.cases, value: SpecCases.create(0))
+		let loose = exchange(scan.loose, value: PlacedComments.create(0))
+		return MarkdownDocument{blocks: blocks, cases: cases, tests: scan.tests.clone(), loose: loose}
+	end 'scan'
+end 'MarkdownDocument'
+
+// DocumentScan is what MarkdownDocument.scan has found up to the line it is at, and the case it is in while inCase.
+type DocumentScan
+	var blocks as FencedBlocks
+	var cases as SpecCases
+	var tests as core.Option with Count
+	var loose as PlacedComments
+	var inCase as bool
+	var caseName as core.Option with String
+	var caseClosed as bool
+	var caseLine as Count
+	var caseNext as Count
+	var caseComments as PlacedComments
+	var caseFirstBlock as Count
+
+	static function new() returns DocumentScan
+		return DocumentScan{blocks: FencedBlocks.create(0), cases: SpecCases.create(0), tests: core.Option.none, loose: PlacedComments.create(0), inCase: false, caseName: core.Option.none, caseClosed: false, caseLine: 0, caseNext: 0, caseComments: PlacedComments.create(0), caseFirstBlock: 0}
+	end 'new'
+
+	// openCase ends the case the scan is in and opens the one whose marker is on line, its blocks those added from now on.
+	function openCase(mutates self, consumes name core.Option with String, closed bool, line Count, next Count)
+		self.endCase()
+		caseName = name
+		caseClosed = closed
+		caseLine = line
+		caseNext = next
+		caseFirstBlock = blocks.count()
+		inCase = true
+	end 'openCase'
+
+	// endCase adds the case the scan is in, whose blocks are those added since it opened.
+	function endCase(mutates self)
+		if not inCase then return
+		let name = exchange(caseName, value: core.Option.none as core.Option with String)
+		let comments = exchange(caseComments, value: PlacedComments.create(0))
+		cases.push(SpecCase.make(name, closed: caseClosed, line: caseLine, next: caseNext, comments: comments, firstBlock: caseFirstBlock, untilBlock: blocks.count()))
+		inCase = false
+	end 'endCase'
+end 'DocumentScan'
