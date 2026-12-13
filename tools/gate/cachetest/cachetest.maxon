@@ -205,32 +205,39 @@ type Run
 	end 'tested'
 
 	// runtimeNotCompiled holds a warm build to find the runtime's code in the cache under the key its source's digest makes, with
-	// no stage of the runtime run: its timings report no compile of the runtime, where an uncached build's report one, so that
-	// the check would fail if the report were renamed.
+	// no stage of the runtime run, and every module's unit: its timings report no compile of the runtime and no module lowered,
+	// where an uncached build's report both, so that the check would fail if the report were renamed.
 	function runtimeNotCompiled() throws sys.Failure
 		var timings = StringArray.create(0)
 		timings.push("--timings")
 		let cold = try self.built(uncachedEnv, name: "uncached-timings", flags: timings)
 		if not cold.contains(runtimeCompileReport) then throw sys.fail("an uncached build's timings have no \"{runtimeCompileReport}\", so that a warm build has none shows nothing")
+		let coldLowered = loweredCounts(cold)
+		if coldLowered.isEmpty() or coldLowered.contains(noModules) then throw sys.fail("an uncached build's timings give no count of modules lowered over \"{noModules}\", so that a warm build's shows nothing: {cold}")
 		let warm = try self.built(env, name: "warm-timings", flags: timings)
 		if warm.contains(runtimeCompileReport) then throw sys.fail("a warm build compiled the runtime: its code was not found in the cache under its source's key")
-		if not loweredNothing(warm) then throw sys.fail("a warm build lowered a module, whose unit was not found in the cache: {warm}")
+		let warmLowered = loweredCounts(warm)
+		if warmLowered.isEmpty() then throw sys.fail("a warm build's timings give no count of modules lowered: {warm}")
+		for count in warmLowered 'counts'
+			if count != noModules then throw sys.fail("a warm build lowered {count} modules, whose units were not found in the cache: {warm}")
+		end 'counts'
 	end 'runtimeNotCompiled'
 end 'Run'
 
-// loweredStage begins the row of the stage lower in a --timings report, whose milliseconds follow it.
-let loweredStage = "  lower "
+// modulesLowered begins the line of a --timings report that counts the modules its compile lowered, a count of work and not a
+// time: the stage lower's time holds the tasks of modules whose units came from the cache, which run nothing.
+let modulesLowered = "modules lowered: "
 
-let noMilliseconds = " 0.0 "
+let noModules = "0"
 
-// loweredNothing is whether a --timings report gives the stage lower no time, as a compile whose every module's unit came from
-// the cache does.
-function loweredNothing(report String) returns bool
+// loweredCounts are the counts of modules lowered that a --timings report gives, one per compile it reports.
+function loweredCounts(report String) returns StringArray
+	var counts = StringArray.create(0)
 	for line in report.split("\n") 'lines'
-		if line.startsWith(loweredStage) then return line.contains(noMilliseconds)
+		if line.startsWith(modulesLowered) then counts.push(line.replace(modulesLowered, with: "").trim().clone())
 	end 'lines'
-	return false
-end 'loweredNothing'
+	return counts
+end 'loweredCounts'
 
 // rebuildFlag makes every build of the test compile, whatever its build record finds: each is a compile the test holds to another.
 let rebuildFlag = "--rebuild"

@@ -37,11 +37,14 @@ export type Timings
 	export var emit as backend.EmitClock
 	// inlinedCalls is how many calls leaf inlining replaced.
 	export var inlinedCalls as Count
+	// modulesLowered is how many modules a lower task lowered the functions of. It, not the stage's time, says whether a compile
+	// lowered any: the lower tasks of modules whose units the cache holds run nothing, and their wall time is charged all the same.
+	export var modulesLowered as Count
 	// ranges is the time of the verify stage that the range analysis took, which the stage's own time holds.
 	export var ranges as table.PhaseClock
 
 	export static function off() returns Timings
-		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off()}
+		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0}
 	end 'off'
 
 	// start is a table for the stages named, in order, and for modules modules.
@@ -54,7 +57,7 @@ export type Timings
 		for _ in 0 upto modules 'modules'
 			moduleNanos.push(0)
 		end 'modules'
-		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases)}
+		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0}
 	end 'start'
 
 	// addProject charges a task of a stage of the project as a whole.
@@ -71,13 +74,14 @@ export type Timings
 	end 'addModule'
 
 	// addTask charges what one task timed besides its wall time: the phases of a lower and of an emit, the calls an inline
-	// replaced, and the range analysis of a verify.
-	export function addTask(mutates self, lowered table.PhaseClock, emitted backend.EmitClock, inlined Count, ranged table.PhaseClock)
+	// replaced, the range analysis of a verify, and whether it lowered its module.
+	export function addTask(mutates self, lowered table.PhaseClock, emitted backend.EmitClock, inlined Count, ranged table.PhaseClock, lowersModule bool)
 		lower.add(lowered)
 		ranges.add(ranged)
 		emit.phases.add(emitted.phases)
 		emit.spilledLoops = try emit.spilledLoops + emitted.spilledLoops otherwise panic("driver: more functions spilled than memory")
 		inlinedCalls = try inlinedCalls + inlined otherwise panic("driver: more calls inlined than memory")
+		if lowersModule then modulesLowered = try modulesLowered + 1 otherwise panic("driver: more modules lowered than memory")
 	end 'addTask'
 
 	// total is the time of every task.
@@ -101,8 +105,9 @@ export type Timings
 		text = "{text}{rangesReport(ranges.total(), whole: whole)}"
 		text = "{text}{phasesReport("lower phases", clock: lower, names: opt.OptPhase.allCaseNames)}"
 		text = "{text}{phasesReport("emit phases", clock: emit.phases, names: backend.EmitPhase.allCaseNames)}"
+		text = "{text}\nmodules lowered: {modulesLowered}\n"
 		if inlinedCalls > 0 or emit.spilledLoops > 0 'inlined'
-			text = "{text}\ncalls inlined: {inlinedCalls}\nfunctions with hot loops spilled: {emit.spilledLoops}\n"
+			text = "{text}calls inlined: {inlinedCalls}\nfunctions with hot loops spilled: {emit.spilledLoops}\n"
 		end 'inlined'
 		text = "{text}\nslowest modules\n{row("module", time: "ms", share: "%")}{rule()}"
 		var listed = TimeTotals.create(0)
