@@ -165,14 +165,13 @@ function execAsync(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws Halt
 	try passArguments(vm, f: f, callee: callee, start: start, from: 0, count: count)
 	let caller = vm.cur
 	let s = strandOf(vm, t: caller)
-	let t = vm.threads.count()
-	let row = vm.promises.add(t)
 	var thread = Thread.new(callee, behaviour: 0)
-	thread.promise = row
 	thread.strand = s
 	thread.startN = vm.argN.clone()
 	thread.startR = vm.argR.clone()
-	vm.threads.push(thread)
+	let t = vm.addThread(thread)
+	let row = vm.promises.add(t)
+	vm.threadAt(t).promise = row
 	vm.strands.queueAt(s).push(t)
 	raceFork(vm, k: t, row: row)
 	let site = vm.site()
@@ -228,6 +227,7 @@ end 'finishPromise'
 // and a member gives up its strand.
 function finishThread(mutates vm Vm, t Count)
 	vm.threadAt(t).done = true
+	vm.live.remove(t)
 	let row = vm.threadAt(t).promise
 	if row != 0 then finishPromise(vm, row: row)
 	releaseStrand(vm, t: t)
@@ -474,11 +474,8 @@ end 'answerQuiescer'
 
 // liveOthers is how many threads that have not finished, other than t, and behaviours that are queued or muted are left.
 function liveOthers(vm Vm, t Count) returns Count
-	var live = vm.pending.count() + mutedBehaviours(vm).count()
-	for other in 1 upto vm.threads.count() 'threads'
-		let thread = vm.threads.get(other)
-		if other != t and not thread.done then live = live + 1
-	end 'threads'
+	var live = try vm.pending.count() + mutedBehaviours(vm).count() + vm.live.linked otherwise panic("interp: a count past a word")
+	if vm.live.has(t) then live = try live - 1 otherwise panic("interp: thread {t} is linked and not counted")
 	return live
 end 'liveOthers'
 

@@ -107,26 +107,25 @@ end 'domainOfPlace'
 // requireReachable is the rule against a data race: a thread touches only what it owns, the state of a service while its own
 // behaviour holds the service, and what is frozen.
 function requireReachable(mutates vm Vm, o Count, what String) throws Halt
-	let d = domainOfObject(vm, o: o)
-	try requireDomain(vm, d: d, what: objectText(vm, o: o), use: what)
+	try requireDomain(vm, d: domainOfObject(vm, o: o), c: 0, o: o, use: what)
 end 'requireReachable'
 
 function requireReachableCell(mutates vm Vm, c Count, what String) throws Halt
-	let d = domainOfPlace(vm, c: c)
-	try requireDomain(vm, d: d, what: cellText(vm, c: c), use: what)
+	try requireDomain(vm, d: domainOfPlace(vm, c: c), c: c, o: 0, use: what)
 end 'requireReachableCell'
 
-function requireDomain(mutates vm Vm, d Domain, what String, use String) throws Halt
+// requireDomain names what was used, a place c or else an object o, only on a violation: the rule is asked at every access.
+function requireDomain(mutates vm Vm, d Domain, c Count, o Count, use String) throws Halt
 	if d.kind == domainThread 'thread'
 		if not sameStrand(vm, a: d.thread, b: vm.cur) 'foreign'
-			let message = "{use} uses {what}, which belongs to the thread {describeThread(vm, t: d.thread)}, and this is the thread {describeThread(vm, t: vm.cur)}: a data race"
+			let message = "{use} uses {regionText(vm, c: c, o: o)}, which belongs to the thread {describeThread(vm, t: d.thread)}, and this is the thread {describeThread(vm, t: vm.cur)}: a data race"
 			throw violation(vm, kind: race, message: message)
 		end 'foreign'
 	end 'thread'
 	if d.kind == domainService 'service'
 		let running = vm.h.sharedAt(vm.h.oDataAt(d.svc)).running
 		if running == 0 or running != behaviourOf(vm, t: vm.cur) 'unheld'
-			let message = "{use} uses {what}, the state of {objectText(vm, o: d.svc)}, but the thread {describeThread(vm, t: vm.cur)} runs no message of that service: a data race"
+			let message = "{use} uses {regionText(vm, c: c, o: o)}, the state of {objectText(vm, o: d.svc)}, but the thread {describeThread(vm, t: vm.cur)} runs no message of that service: a data race"
 			throw violation(vm, kind: race, message: message)
 		end 'unheld'
 	end 'service'
@@ -222,8 +221,7 @@ function beginBehaviour(mutates vm Vm, b Count) returns Count
 			break 'pending'
 		end 'found'
 	end 'pending'
-	let t = vm.threads.count()
-	vm.threads.push(Thread.new(vm.behaviours.bodyAt(b), behaviour: b))
+	let t = vm.addThread(Thread.new(vm.behaviours.bodyAt(b), behaviour: b))
 	vm.h.sharedAt(vm.h.oDataAt(vm.behaviours.serviceAt(b))).running = b
 	return t
 end 'beginBehaviour'
@@ -421,7 +419,7 @@ end 'resumeThread'
 // they finish or wait, so that a service's end that main waited for finishes. A signal that ends the program (a trap, a
 // violation, a timeout) ends it at once and is left in the Vm.
 function runScheduler(mutates job Interp, p ast.Project, modules backend.FunctionLists, paths CountLists)
-	job.m.vm.threads.push(Thread.new(job.m.vm.prog.mainFn, behaviour: 0))
+	_ = job.m.vm.addThread(Thread.new(job.m.vm.prog.mainFn, behaviour: 0))
 	while job.m.vm.fatal == fatalNone 'turns'
 		let ended = mainEnded(job.m.vm)
 		if timersSet(job.m.vm) and not ended then wakeDue(job.m.vm)
@@ -429,9 +427,13 @@ function runScheduler(mutates job Interp, p ast.Project, modules backend.Functio
 		// and every behaviour that has not started and holds the front of the queue of its service; after main, only the
 		// threads that have begun and the posted messages to services that have ended.
 		var threadIds = project.CountList.create(0)
-		for t in 1 upto job.m.vm.threads.count() 'threads'
-			if job.m.vm.threadAt(t).done or job.m.vm.threadAt(t).parked or not holdsTurn(job.m.vm, t: t) then continue 'threads'
-			if not ended or job.m.vm.threadAt(t).begun then threadIds.push(t)
+		job.m.vm.turns = table.successor(job.m.vm.turns)
+		var at = job.m.vm.live.nextAt(0)
+		while at != 0 'threads'
+			job.m.vm.visits = table.successor(job.m.vm.visits)
+			let ready = not job.m.vm.threadAt(at).parked and holdsTurn(job.m.vm, t: at)
+			if ready and (not ended or job.m.vm.threadAt(at).begun) then threadIds.push(at)
+			at = job.m.vm.live.nextAt(at)
 		end 'threads'
 		var startable = project.CountList.create(0)
 		for b in job.m.vm.pending 'pending'
@@ -485,8 +487,5 @@ end 'endedServiceMessage'
 // or one that backpressure keeps muted.
 function waitsOn(vm Vm) returns bool
 	if vm.pending.count() > 0 or mutedBehaviours(vm).count() > 0 then return true
-	for t in 1 upto vm.threads.count() 'threads'
-		if not vm.threads.get(t).done then return true
-	end 'threads'
-	return false
+	return vm.live.nextAt(0) != 0
 end 'waitsOn'

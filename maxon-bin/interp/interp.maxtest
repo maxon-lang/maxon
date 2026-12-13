@@ -823,6 +823,33 @@ test 'messages to one service run in the order they were sent'
 	end 'seeds'
 end 'messages to one service run in the order they were sent'
 
+// fewMessages is how many messages the first run of the scheduler's work test sends.
+let fewMessages = 150 as Count
+
+// mostLiveThreads is the most threads live at once in that test: main, the message that runs and the service's end.
+let mostLiveThreads = 3 as Count
+
+// The scheduler's walk for the next step looks only at the threads that have not finished, not at every thread the run has
+// made: n messages to one service, each a thread that finishes before the next starts, cost the walk at most the live
+// threads a turn, at n messages and at 2n.
+test 'the scheduler looks only at the threads that have not finished'
+	var p = ir.irProject()
+	let body = writer(p, name: "body", word: ".")
+	var n = fewMessages
+	for round in 0 upto 2 'sizes'
+		var b = Fn.main(p)
+		let c = b.service(1)
+		for i in 0 upto n 'sends'
+			b.send(body.clone(), handle: c, captures: ir.RegList.create(0))
+		end 'sends'
+		shutDown(p, b: b, handle: c)
+		let out = runCleanAt(p, main: b.idle(), seed: round)
+		if out.stdout.count() != n then panic("{n} messages wrote {out.stdout.count()} bytes")
+		if out.visits > out.turns * mostLiveThreads then panic("{n} messages: the walk looked at {out.visits} threads in {out.turns} turns")
+		n = n * 2
+	end 'sizes'
+end 'the scheduler looks only at the threads that have not finished'
+
 // twoServiceMain sends left to one service and right to another, and waits for both to end.
 function twoServiceMain(mutates p ast.Project, left ir.IrFunction, right ir.IrFunction) returns ir.IrFunction
 	var b = Fn.main(p)
