@@ -118,8 +118,8 @@ export type RenumberVisitor implements TermVisitor
 	export var newID as BlockIDList
 	export var out as Term
 
-	export static function new(consumes newID BlockIDList, consumes t Term) returns RenumberVisitor
-		return RenumberVisitor{newID: newID, out: t}
+	export static function new(consumes newID BlockIDList) returns RenumberVisitor
+		return RenumberVisitor{newID: newID, out: Term.make(TermKind.termNone)}
 	end 'new'
 
 	export function visitJump(mutates self, f IrFunction, t Term)
@@ -141,6 +141,14 @@ export type RenumberVisitor implements TermVisitor
 	export function visitThrow(mutates self, f IrFunction, t Term)
 	end 'visitThrow'
 end 'RenumberVisitor'
+
+// renumberedTerm is t with the blocks it names in its record renumbered. One visitor serves every block of a function: its
+// newID has an entry per block, and a visitor made per block would copy it once per block.
+function renumberedTerm(mutates renumber RenumberVisitor, f IrFunction, t Term) returns Term
+	renumber.out = t.clone()
+	visitTerm(renumber, f: f, t: t)
+	return renumber.out.clone()
+end 'renumberedTerm'
 
 // failTarget is the block an instruction goes to when its check fails, or noBlock for one that has no check.
 export function failTarget(x Instr) returns BlockID
@@ -627,14 +635,14 @@ export type Builder
 		var paramsByBlock = Csr.new()
 		paramsByBlock.buildIndexes(blockIndexes(paramBlock), nodes: n)
 		let newID = keptNumbers(reached)
+		var renumber = RenumberVisitor.new(newID.clone())
 		var order as Array with Count
 		order = Array.create(0)
 		var blockParams = RegList.create(0)
 		var blocks = BlockList.create(0)
 		for blk in 0 upto n 'blocks'
 			if (try reached.get(blk) otherwise panic("reached: index out of range")) 'live'
-				var renumber = RenumberVisitor.new(newID.clone(), t: terms.get(blk).clone())
-				visitTerm(renumber, f: f, t: terms.get(blk))
+				let term = renumberedTerm(renumber, f: f, t: terms.get(blk))
 				let first = order.count()
 				byBlock.pushRow(blk, out: order)
 				let params = blockParams.count()
@@ -642,7 +650,7 @@ export type Builder
 					blockParams.push(try paramRegs.get(paramsByBlock.entryAt(at)) otherwise panic("paramRegs: index out of range"))
 				end 'params'
 				let paramCount = blockParams.count() - params
-				blocks.push(Block.make(first, endAt: order.count(), params: params, paramCount: paramCount, term: renumber.out.clone()))
+				blocks.push(Block.make(first, endAt: order.count(), params: params, paramCount: paramCount, term: term))
 			end 'live'
 		end 'blocks'
 		let total = order.count()
@@ -715,6 +723,7 @@ export function dropUnreached(mutates f IrFunction)
 	end 'walk'
 	if not reached.contains(false) then return
 	let newID = keptNumbers(reached)
+	var renumber = RenumberVisitor.new(newID.clone())
 	var instrs = InstrList.create(0)
 	var spans = SpanList.create(0)
 	var blocks = BlockList.create(0)
@@ -728,9 +737,8 @@ export function dropUnreached(mutates f IrFunction)
 			instrs.push(x)
 			if f.keepsSpans then spans.push(f.spanAt(k))
 		end 'instrs'
-		var renumber = RenumberVisitor.new(newID.clone(), t: f.blocks.get(b).term.clone())
-		visitTerm(renumber, f: f, t: f.blocks.get(b).term)
-		blocks.push(Block.make(first, endAt: instrs.count(), params: f.blocks.get(b).params, paramCount: f.blocks.get(b).paramCount, term: renumber.out.clone()))
+		let term = renumberedTerm(renumber, f: f, t: f.blocks.get(b).term)
+		blocks.push(Block.make(first, endAt: instrs.count(), params: f.blocks.get(b).params, paramCount: f.blocks.get(b).paramCount, term: term))
 	end 'blocks'
 	f.instrs = instrs
 	if f.keepsSpans then f.spans = spans
