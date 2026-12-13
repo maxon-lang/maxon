@@ -1,0 +1,59 @@
+// Borrowing a union payload in `match` over a temporary or built constant, and binding an owned result in `if try let`,
+// must keep the temporary alive across the arm body.
+//> 77 88
+
+typealias Num = int(i64.min to i64.max)
+
+typealias Nums = Array with Num
+
+enum Oops
+	failed
+end 'Oops'
+
+type Point
+	export var n as Num
+
+	static function make(n Num) returns Point
+		return Self{n: n}
+	end 'make'
+end 'Point'
+
+union Boxed
+	one(items Array with Point)
+end 'Boxed'
+
+function makeBoxed() returns Boxed
+	return Boxed.one([Point.make(77)])
+end 'makeBoxed'
+
+function makePoint() returns Point throws Oops
+	return Point.make(88)
+end 'makePoint'
+
+function churn()
+	var scratch = Nums from [999, 888, 777, 666]
+	scratch.push(555)
+end 'churn'
+
+function readFirst(items Array with Point) returns Num
+	churn()
+	let p = try items.get(0) otherwise panic("one")
+	return p.n
+end 'readFirst'
+
+function main() returns ExitCode
+	var first = 0 as Num
+	match makeBoxed() 'pick'
+		one(items) then first = readFirst(items)
+	end 'pick'
+	var second = 0 as Num
+	if let p = try makePoint() 'ok'
+		churn()
+		second = p.n
+	end 'ok' else (err) 'err'
+		if err == Oops.failed then return 1
+		return 2
+	end 'err'
+	print("{first} {second}\n")
+	return 0
+end 'main'

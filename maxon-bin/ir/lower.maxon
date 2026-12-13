@@ -33,6 +33,7 @@ export function begin(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	l.writeBacks = WriteBackList.create(0)
 	l.slotWords = Array.create(0)
 	l.slotAreas = Array.create(0)
+	l.slotScopes = Array.create(0)
 	l.mergeConds = Array.create(0)
 	l.selfOwner = noSlot
 	declareSlots(l, p: p, ms: ms)
@@ -461,10 +462,10 @@ function visitLetStmt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleSta
 	// A let that a destructuring of a lent tuple makes, or that is bound to a borrowed result or a constant of the data,
 	// borrows what it is bound to, and owns nothing.
 	if sym.projected 'lent'
+		recordSlotScope(l, slot: slotOf(sym))
 		let v = lowerExpr(l, p: p, ms: ms, e: init)
 		if not readsBuiltConstant(l, p: p, ms: ms, e: init) 'borrowed'
-			keepTempsForBlock(l)
-			emit(l, i: newStoreSlot(slotOf(sym), src: v, borrow: owning(regKind(l, v: v))))
+			bindBorrowedSlot(l, slot: slotOf(sym), v: v)
 			return
 		end 'borrowed'
 		// The checker lends a constant it judged laid out in the data (check.lendsConstant), and only reads the let: one
@@ -679,7 +680,7 @@ function assignTo(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, 
 			if assignParallelElement(l, p: p, ms: ms, local: name.local, v: v, loc: loc) then return
 			// A var bound to a borrowed result owns nothing: it is given another, which it borrows as its binding did.
 			if loc.isView() 'view'
-				emit(l, i: newStoreSlot(slotOf(loc), src: v, borrow: owning(regKind(l, v: v))))
+				bindBorrowedSlot(l, slot: slotOf(loc), v: v)
 				return
 			end 'view'
 			if isByRef(loc) and isVectorKind(regKind(l, v: v)) 'vector'

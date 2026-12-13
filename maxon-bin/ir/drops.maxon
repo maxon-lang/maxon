@@ -94,33 +94,66 @@ function disownTemp(mutates l Lowerer, v Reg)
 	l.scopes.push(scope)
 end 'disownTemp'
 
-// keepTempsForBlock moves the temporaries of the innermost statement scope into the enclosing block scope so a projected
-// let borrowing from a built constant keeps that owner alive until the block ends.
-function keepTempsForBlock(mutates l Lowerer)
-	let top = table.predecessor(l.scopes.count())
-	if l.scopeAt(top).block or l.scopeAt(top).drops.count() == 0 then return
-	var blockScope = l.scopes.count()
-	var i = top
+// enclosingBlockScope is the index of the innermost block scope below the given depth.
+function enclosingBlockScope(l Lowerer, below Count) returns Count
+	var i = below
 	while i > 0 'scopes'
 		i = i - 1
-		if l.scopeAt(i).block 'block'
-			blockScope = i
-			break 'scopes'
-		end 'block'
+		if l.scopeAt(i).block then return i
 	end 'scopes'
-	if blockScope == l.scopes.count() then panic("lower: a temporary outside any block")
+	panic("lower: a temporary outside any block")
+end 'enclosingBlockScope'
+
+// recordSlotScope records the declaring block scope of slot so a later rebinding of a projected var promotes temporaries
+// to its declaring scope rather than a nested block.
+export function recordSlotScope(mutates l Lowerer, slot Count)
+	let scope = enclosingBlockScope(l, below: l.scopes.count())
+	while l.slotScopes.count() <= slot 'grow'
+		l.slotScopes.push(0)
+	end 'grow'
+	l.slotScopes.set(slot, value: scope)
+end 'recordSlotScope'
+
+// promoteTemps moves the temporaries of the innermost non-block scope into targetScope so a borrow taken from them
+// outlives the expression or statement that built them. Each register temporary is spilled into a fresh slot (dropping
+// any value a prior loop iteration left there first) so targetScope can drop it along any exit.
+export function promoteTemps(mutates l Lowerer, targetScope Count)
+	let top = table.predecessor(l.scopes.count())
+	if l.scopeAt(top).block or l.scopeAt(top).drops.count() == 0 then return
 	var drops = l.scopeAt(top).drops.clone()
 	l.scopeAt(top).drops.clear()
 	for d in drops 'each'
 		if d.lazy or d.inSlot 'alreadySlot'
-			l.scopeAt(blockScope).drops.push(d.clone())
+			l.scopeAt(targetScope).drops.push(d.clone())
 		end 'alreadySlot' else 'reg'
 			let slot = l.b.f.newSlot(regKind(l, v: d.reg))
+			emitDropSlot(l, slot: slot, ty: d.ty)
 			emit(l, i: newStoreSlot(slot, src: d.reg, borrow: false))
-			l.scopeAt(blockScope).drops.push(PendingDrop.ofSlot(slot, ty: d.ty.clone()))
+			l.scopeAt(targetScope).drops.push(PendingDrop.ofSlot(slot, ty: d.ty.clone()))
 		end 'reg'
 	end 'each'
-end 'keepTempsForBlock'
+end 'promoteTemps'
+
+// promoteTempsToParent moves the temporaries of the innermost non-block scope into its parent scope, used by a branch
+// that returns a borrow (lentTry) before its arm scope pops.
+export function promoteTempsToParent(mutates l Lowerer)
+	let top = table.predecessor(l.scopes.count())
+	if top == 0 then panic("lower: no parent scope for temporary promotion")
+	promoteTemps(l, targetScope: table.predecessor(top))
+end 'promoteTempsToParent'
+
+// bindBorrowedSlot stores a borrowed value v into slot and promotes any statement temporaries it may borrow from into
+// slot's declaring block scope.
+export function bindBorrowedSlot(mutates l Lowerer, slot Count, v Reg)
+	let top = table.predecessor(l.scopes.count())
+	var target = enclosingBlockScope(l, below: top)
+	if slot < l.slotScopes.count() 'recorded'
+		let declared = l.slotScopes.get(slot)
+		if declared < top then target = declared
+	end 'recorded'
+	promoteTemps(l, targetScope: target)
+	emit(l, i: newStoreSlot(slot, src: v, borrow: owning(regKind(l, v: v))))
+end 'bindBorrowedSlot'
 
 // dropValue drops an owned value now.
 function dropValue(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, v Reg, t ast.TypeID)
