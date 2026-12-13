@@ -39,6 +39,7 @@ export type Threader
 	var isConst as Array with bool
 	var value as ir.WordList
 	var defAt as Array with Count
+	var defBlock as Array with Count
 	var paramOf as Array with Count
 	var paramAt as Array with Count
 	// By block: whether it computes the condition of its branch from its parameters and what it holds alone, and whether
@@ -81,7 +82,7 @@ export type Threader
 	var counted as bool
 
 	export static function new() returns Threader
-		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), defAt: Array.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), inCount: Array.create(0), inFrom: Array.create(0), inEdge: Array.create(0), walkable: Array.create(0), shaped: Array.create(0), mergeWith: ir.RegList.create(0), mergeOther: Array.create(0), names: ir.RegList.create(0), mergedInto: Array.create(0), cond: Condition.new(), fact: Condition.new(), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new(), isHeader: Array.create(0), headersKnown: false, madeEdge: Array.create(0), counted: false}
+		return Threader{threaded: 0, editor: Editor.new(), reads: Array.create(0), isConst: Array.create(0), value: ir.WordList.create(0), defAt: Array.create(0), defBlock: Array.create(0), paramOf: Array.create(0), paramAt: Array.create(0), forwards: Array.create(0), passes: Array.create(0), tests: Array.create(0), inCount: Array.create(0), inFrom: Array.create(0), inEdge: Array.create(0), walkable: Array.create(0), shaped: Array.create(0), mergeWith: ir.RegList.create(0), mergeOther: Array.create(0), names: ir.RegList.create(0), mergedInto: Array.create(0), cond: Condition.new(), fact: Condition.new(), regs: ir.RegList.create(0), moved: ir.RegList.create(0), graph: ir.Graph.new(), successors: ir.SuccessorVisitor.new(), isHeader: Array.create(0), headersKnown: false, madeEdge: Array.create(0), counted: false}
 	end 'new'
 
 	// thread moves the edges of f and of the bodies of its closures and behaviours that pass a constant to a branch on it,
@@ -203,6 +204,7 @@ export type Threader
 		let nBlocks = f.blocks.count()
 		ir.resetFlags(isConst, n: nRegs)
 		ir.resetCounts(defAt, n: nRegs)
+		ir.resetCounts(defBlock, n: nRegs)
 		f.placeParams(paramOf, placeOf: paramAt)
 		while value.count() < nRegs 'grow'
 			value.push(0)
@@ -213,7 +215,10 @@ export type Threader
 		for b in 0 upto nBlocks 'defs'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
 				let dst = f.instrAt(k).dst
-				if dst != ir.noReg then table.setItemAt(defAt, at: ir.regIndex(dst), value: table.successor(k))
+				if dst != ir.noReg 'defines'
+					table.setItemAt(defAt, at: ir.regIndex(dst), value: table.successor(k))
+					table.setItemAt(defBlock, at: ir.regIndex(dst), value: table.successor(b))
+				end 'defines'
 				if f.instrAt(k).op == ir.Opcode.opConst 'const'
 					table.setItemAt(isConst, at: ir.regIndex(dst), value: true)
 					table.setItemAt(value, at: ir.regIndex(dst), value: ir.constValue(f.instrAt(k)))
@@ -281,7 +286,7 @@ export type Threader
 				end 'none'
 				// A merge makes into read wherever the parameter was; one that only a block the pass may thread through reads,
 				// which defines it or takes it as its parameter, would be read outside that block, which then could not be.
-				let home = self.homeOf(f, r: into)
+				let home = self.homeOf(into)
 				if home == table.successor(b) or (home != noDefinition and self.readOnlyInForwarder(f, b: table.predecessor(home), r: into)) 'inside'
 					table.setItemAt(mergeOther, at: at, value: true)
 					continue 'params'
@@ -419,13 +424,10 @@ export type Threader
 	end 'definedIn'
 
 	// homeOf is the block plus 1 whose instruction gives r or whose parameter it is.
-	function homeOf(f ir.IrFunction, r ir.Reg) returns Count
+	function homeOf(r ir.Reg) returns Count
 		let param = table.itemAt(paramOf, at: ir.regIndex(r))
 		if param != noDefinition then return param
-		for b in 0 upto f.blocks.count() 'blocks'
-			if self.definedIn(f, t: b, r: r) then return table.successor(b)
-		end 'blocks'
-		return noDefinition
+		return table.itemAt(defBlock, at: ir.regIndex(r))
 	end 'homeOf'
 
 	// shared is whether an edge of the terminator being threaded other than e enters target with other arguments than
