@@ -1222,12 +1222,19 @@ function requireOpen(slot Count, phase Count, segment Count)
 	end 'complete'
 end 'requireOpen'
 
-// requireVisible stops the compile where a task reads the entry at index of list of slot, which the view of the products of
-// the stages it waited on holds count of: an entry that a stage it did not wait on made (--verify-reads).
+// visibleRefusal is why reader may not read the entry at index of list of slot, which the view of the products of the stages
+// it waited on holds count of, none where it may: an entry past them is one that a stage it did not wait on made.
+function visibleRefusal(reader String, slot Count, list Count, index Count, count Count) returns Option with String
+	if index < count then return Option.none
+	return Option.some("{reader} reads entry {index} of list {list} of slot {slot}, which no product of a stage it waited on holds")
+end 'visibleRefusal'
+
+// requireVisible stops the compile where a task reads an entry that its view does not hold (visibleRefusal, --verify-reads).
 function requireVisible(views TaskViews, slot Count, list Count, index Count, count Count)
-	if index >= count 'unwaited'
-		let view = try views.get(0) otherwise panic("a read verified with no view of a task")
-		panic("{view.reader} reads entry {index} of list {list} of slot {slot}, which no product of a stage it waited on holds")
+	let view = try views.get(0) otherwise panic("a read verified with no view of a task")
+	match consumes visibleRefusal(view.reader, slot: slot, list: list, index: index, count: count) 'unwaited'
+		some(why) then panic("{why}")
+		none then break
 	end 'unwaited'
 end 'requireVisible'
 

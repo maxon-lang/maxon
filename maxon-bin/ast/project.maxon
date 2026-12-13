@@ -127,10 +127,18 @@ export type ModuleTables
 		return t
 	end 'lentOut'
 
-	// requireHeld panics where the tables are lent to a task: a read of them is one of a module the task holds, which it
-	// reads in its state.
-	export function requireHeld()
-		if lent then panic("a module's tables are read in the project while a task of the module holds them")
+	// heldRefusal is why a read of these tables, module's, is refused, none where it is not: tables lent to a task are of a
+	// module the task holds, which it reads in its state.
+	function heldRefusal(module diag.ModuleID) returns Option with String
+		if not lent then return Option.none
+		return Option.some("the tables of module {module} are read in the project while a task of the module holds them")
+	end 'heldRefusal'
+
+	export function requireHeld(module diag.ModuleID)
+		match consumes heldRefusal(module) 'refused'
+			some(why) then panic("{why}")
+			none then break
+		end 'refused'
 	end 'requireHeld'
 
 	// written is the index in open of the part the holder writes, made with the parts before it where the tables have none yet.
@@ -635,7 +643,7 @@ end 'requireOwn'
 export function declType(p Project, ms ModuleState, ref DeclRef) returns Option with TypeID
 	if ref.module == diag.stdlibID then return p.stdlib.tables.declType(ref.ordinal)
 	if ref.module == ms.module then return ms.tables.declType(ref.ordinal)
-	p.moduleAt(modIndex(ref.module)).tables.requireHeld()
+	p.moduleAt(modIndex(ref.module)).tables.requireHeld(ref.module)
 	return p.moduleAt(modIndex(ref.module)).tables.declType(ref.ordinal)
 end 'declType'
 
@@ -645,7 +653,7 @@ export function elemBrandOf(p Project, ms ModuleState, b Brand) returns Brand
 	let ref = brandDecl(b)
 	if ref.module == diag.stdlibID then return p.stdlib.tables.elemBrand(ref.ordinal)
 	if ref.module == ms.module then return ms.tables.elemBrand(ref.ordinal)
-	p.moduleAt(modIndex(ref.module)).tables.requireHeld()
+	p.moduleAt(modIndex(ref.module)).tables.requireHeld(ref.module)
 	return p.moduleAt(modIndex(ref.module)).tables.elemBrand(ref.ordinal)
 end 'elemBrandOf'
 
@@ -661,7 +669,7 @@ end 'tupleItemBrandOf'
 export function recordedTupleItemBrand(p Project, ms ModuleState, module diag.ModuleID, node NodeID, index Count) returns Brand
 	if module == diag.stdlibID then return p.stdlib.tables.tupleItemBrand(node, index: index)
 	if module == ms.module then return ms.tables.tupleItemBrand(node, index: index)
-	p.moduleAt(modIndex(module)).tables.requireHeld()
+	p.moduleAt(modIndex(module)).tables.requireHeld(module)
 	return p.moduleAt(modIndex(module)).tables.tupleItemBrand(node, index: index)
 end 'recordedTupleItemBrand'
 
@@ -673,7 +681,7 @@ end 'setDeclType'
 // paramType is the type of the type parameter that module declares at node.
 export function paramType(p Project, ms ModuleState, module diag.ModuleID, node NodeID) returns Option with TypeID
 	if module == ms.module then return ms.tables.paramType(node)
-	p.moduleAt(modIndex(module)).tables.requireHeld()
+	p.moduleAt(modIndex(module)).tables.requireHeld(module)
 	return p.moduleAt(modIndex(module)).tables.paramType(node)
 end 'paramType'
 
@@ -686,7 +694,7 @@ end 'setParamType'
 export function declFunc(p Project, ms ModuleState, ref DeclRef) returns Option with FuncID
 	if ref.module == diag.stdlibID then return p.stdlib.tables.declFunc(ref.ordinal)
 	if ref.module == ms.module then return ms.tables.declFunc(ref.ordinal)
-	p.moduleAt(modIndex(ref.module)).tables.requireHeld()
+	p.moduleAt(modIndex(ref.module)).tables.requireHeld(ref.module)
 	return p.moduleAt(modIndex(ref.module)).tables.declFunc(ref.ordinal)
 end 'declFunc'
 
@@ -698,7 +706,7 @@ end 'setDeclFunc'
 // nodeFunc is the function that the function declaration module declares at node is.
 export function nodeFunc(p Project, ms ModuleState, module diag.ModuleID, node NodeID) returns Option with FuncID
 	if module == ms.module then return ms.tables.nodeFunc(node)
-	p.moduleAt(modIndex(module)).tables.requireHeld()
+	p.moduleAt(modIndex(module)).tables.requireHeld(module)
 	return p.moduleAt(modIndex(module)).tables.nodeFunc(node)
 end 'nodeFunc'
 
@@ -711,7 +719,7 @@ end 'setNodeFunc'
 export function declConst(p Project, ms ModuleState, ref DeclRef) returns Option with ConstValue
 	if ref.module == diag.stdlibID then return p.stdlib.tables.declConst(ref.ordinal)
 	if ref.module == ms.module then return ms.tables.declConst(ref.ordinal)
-	p.moduleAt(modIndex(ref.module)).tables.requireHeld()
+	p.moduleAt(modIndex(ref.module)).tables.requireHeld(ref.module)
 	return p.moduleAt(modIndex(ref.module)).tables.declConst(ref.ordinal)
 end 'declConst'
 
@@ -949,7 +957,7 @@ export function rawTypeOf(p Project, ms ModuleState, t TypeID) returns TypeID
 	let module = typeEntry(ms.types, reads: p.types, t: t).decl.module
 	if module == diag.stdlibID then return p.stdlib.tables.rawType(t)
 	if module == ms.module then return ms.tables.rawType(t)
-	p.moduleAt(modIndex(module)).tables.requireHeld()
+	p.moduleAt(modIndex(module)).tables.requireHeld(module)
 	return p.moduleAt(modIndex(module)).tables.rawType(t)
 end 'rawTypeOf'
 
@@ -958,7 +966,7 @@ end 'rawTypeOf'
 export function declRefused(p Project, ms ModuleState, ref DeclRef) returns bool
 	if ref.module == diag.stdlibID then return p.stdlib.tables.declRefused(ref.ordinal)
 	if ref.module == ms.module then return ms.tables.declRefused(ref.ordinal)
-	p.moduleAt(modIndex(ref.module)).tables.requireHeld()
+	p.moduleAt(modIndex(ref.module)).tables.requireHeld(ref.module)
 	return p.moduleAt(modIndex(ref.module)).tables.declRefused(ref.ordinal)
 end 'declRefused'
 
@@ -981,7 +989,7 @@ export function rawRefused(p Project, ms ModuleState, t TypeID) returns bool
 	let module = typeEntry(ms.types, reads: p.types, t: t).decl.module
 	if module == diag.stdlibID then return p.stdlib.tables.rawRefused(t)
 	if module == ms.module then return ms.tables.rawRefused(t)
-	p.moduleAt(modIndex(module)).tables.requireHeld()
+	p.moduleAt(modIndex(module)).tables.requireHeld(module)
 	return p.moduleAt(modIndex(module)).tables.rawRefused(t)
 end 'rawRefused'
 
@@ -1006,7 +1014,7 @@ export function receiverLocal(p Project, ms ModuleState, f FuncID) returns Local
 	let module = funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
 	if module == diag.stdlibID then return p.stdlib.tables.receiverLocal(f)
 	if module == ms.module then return ms.tables.receiverLocal(f)
-	p.moduleAt(modIndex(module)).tables.requireHeld()
+	p.moduleAt(modIndex(module)).tables.requireHeld(module)
 	return p.moduleAt(modIndex(module)).tables.receiverLocal(f)
 end 'receiverLocal'
 
@@ -1015,7 +1023,7 @@ export function paramLocal(p Project, ms ModuleState, f FuncID, index Count) ret
 	let module = funcEntry(ms.funcs, funcReads: p.funcs, f: f).module
 	if module == diag.stdlibID then return p.stdlib.tables.paramLocal(f, index: index)
 	if module == ms.module then return ms.tables.paramLocal(f, index: index)
-	p.moduleAt(modIndex(module)).tables.requireHeld()
+	p.moduleAt(modIndex(module)).tables.requireHeld(module)
 	return p.moduleAt(modIndex(module)).tables.paramLocal(f, index: index)
 end 'paramLocal'
 
