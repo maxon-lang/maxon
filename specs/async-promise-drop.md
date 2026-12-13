@@ -356,7 +356,7 @@ function main() returns ExitCode
 	while File.exists(flagPath()) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
-	_ = Process.endDescendants()
+	_ = try Process.endDescendants() otherwise panic("the descendants did not end")
 	return code as ExitCode
 end 'main'
 
@@ -415,7 +415,7 @@ function main() returns ExitCode
 	while File.exists(flagPath()) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
-	_ = Process.endDescendants()
+	_ = try Process.endDescendants() otherwise panic("the descendants did not end")
 	return code as ExitCode
 end 'main'
 
@@ -484,7 +484,7 @@ function main() returns ExitCode
 	while File.exists(flagPath()) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
-	_ = Process.endDescendants()
+	_ = try Process.endDescendants() otherwise panic("the descendants did not end")
 	return code as ExitCode
 end 'main'
 
@@ -548,7 +548,7 @@ function main() returns ExitCode
 	while File.exists(flagPath()) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
-	_ = Process.endDescendants()
+	_ = try Process.endDescendants() otherwise panic("the descendants did not end")
 	return code as ExitCode
 end 'main'
 

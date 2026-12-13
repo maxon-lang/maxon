@@ -1075,8 +1075,8 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   throws and its `sync` are in the file as the conversion left them. `Process.maxon` has every name of maxon's file that
   minimaxon can have, or has it built in (`ExitCode`, `ProcessIntrospectionError` and its three cases, and `Process`'s
   `executablePath`, `id`, `enterBackgroundPriority` and `environmentVariable`, which the file leaves to the built-in record);
-  it is an extension of the built-in `Process` and holds `isAlive`, `namespace`, `endDescendants` with `descendantsIn` and
-  `descendantOf`, `DescendantProcess` and `DescendantProcessArray`, the environment walk (`currentEnvironmentEntries`,
+  it is an extension of the built-in `Process` and holds `isAlive`, `namespace`, `endDescendants` with `descendantsAnswered`,
+  `descendantsIn` and `descendantOf`, `DescendantProcess`, `DescendantProcessArray` and `DescendantsEndError`, the environment walk (`currentEnvironmentEntries`,
   `envEntryName`, `envEntryValue`, `envNameKey`) and its constants. Its `endDescendants` passes its report to
   `__Builtins.processEndDescendants` as `report.managed`, where maxon's file writes `report.managed.toCString()`.
   `Subprocess.maxon` has every name of maxon's file that minimaxon can have, or has it built in (`RunProcessError`, the

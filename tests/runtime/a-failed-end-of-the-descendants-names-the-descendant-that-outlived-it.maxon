@@ -1,0 +1,70 @@
+// A failed end of the descendants names the first descendant that still ran after its bound: it answers descendantsEndSurvived with
+// that descendant's id in its buffer's first word (descendantsSurvivorOffset), which the library throws as
+// DescendantsEndError.survived. A descendant that outlives the end is met by having the end send its members no kill
+// (testMembersOutlive), which also shortens its bound. A second end, the bit cleared, ends the child. The child is this program in
+// its idle mode, detached.
+//> the end failed with a survivor: true
+//> the survivor is the child: true
+//> a second end answered the child alone: true
+
+let idleArgument = "idle"
+
+let idleNanos = 60000 * nanosPerMilli
+
+let reportRoom = 4096 as Count
+
+function main() returns ExitCode
+	let argument = osCommandLineArg(1)
+	let idle = collectionLength(argument) > 0
+	dropBytes(argument)
+	if idle 'idle'
+		greenSleep(idleNanos)
+		return 0
+	end 'idle'
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let report = bytesNew()
+	bytesFill(report, count: reportRoom, value: 0)
+	let child = spawnIdle()
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: testMembersOutlive)
+	let failed = osEndDescendants(report, capacity: reportRoom)
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: 0)
+	print("the end failed with a survivor: {failed == descendantsEndSurvived}\n")
+	print("the survivor is the child: {__Raw.loadWord(collectionData(report), offset: descendantsSurvivorOffset) == child}\n")
+	let needed = osEndDescendants(report, capacity: reportRoom)
+	print("a second end answered the child alone: {answersAlone(report, needed: needed, pid: child)}\n")
+	dropBytes(report)
+	return 0
+end 'main'
+
+// answersAlone is whether an end's answer is complete and its report one line, that of the process of an id.
+function answersAlone(report Count, needed Count, pid Count) returns bool
+	if not descendantsEndComplete(needed) or needed > reportRoom then return false
+	let prefix = "{pid} "
+	var lines = 0 as Count
+	for at in 0 upto needed 'bytes'
+		if __Raw.loadByte(collectionData(report), offset: at) == reportNewline then lines = lines + 1
+	end 'bytes'
+	return lines == 1 and needed > __Raw.stringLength(prefix) and bytesToStringSpan(report, at: 0, count: __Raw.stringLength(prefix)) == prefix
+end 'answersAlone'
+
+// spawnIdle starts this program in its idle mode as a detached child, its streams discarded, and gives its id.
+function spawnIdle() returns Count
+	let argv = osExecutablePathBytes()
+	if collectionLength(argv) == 0 then panic("this program's path is unknown")
+	let nul = collectionExtend(argv, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(nul, offset: 0, value: 0)
+	let tail = "{idleArgument}\0"
+	appendBytesOf(argv, address: __Raw.stringBytes(tail), length: __Raw.stringLength(tail))
+	let env = bytesNew()
+	let pid = subprocessSpawn(argv, argc: 2, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
+	dropBytes(env)
+	dropBytes(argv)
+	if pid == noHandle then panic("the idle child did not start")
+	return pid
+end 'spawnIdle'
+
+function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'

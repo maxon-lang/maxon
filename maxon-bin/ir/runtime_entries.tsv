@@ -350,7 +350,8 @@ entry	OsSetPriority	rt.os.setPriority	Os	call	change	other	-	(level) -> Count: s
 entry	OsPriority	rt.os.priority	Os	call	change	other	-	() -> Count: the process's scheduling priority as the host reports it, a Windows priority class or a nice value
 entry	OsProcessIsAlive	rt.os.processIsAlive	Os	call	change	other	-	(pid) -> bool: whether a process of the id is running, false once its exit has begun or it has ended, reaped or not, and for an id no host hands out
 entry	OsProcessNamespace	rt.os.processNamespace	Os	call	change	other	fresh	() -> ByteArray: the name of the pid space the process belongs to (Linux's /proc/self/ns/pid link, macOS's kern.bootsessionuuid, Windows' MachineGuid), empty where the host cannot say
-entry	OsEndDescendants	rt.os.endDescendants	Os	call	change	other	-	(buffer ByteArray, capacity) -> Count: ends every live descendant of the process and writes `<pid> <name>` lines of them into the buffer, giving the bytes the whole report needs, or the word of -1 where the host could not list every descendant or one did not end
+entry	OsEndDescendants	rt.os.endDescendants	Os	call	change	other	-	(buffer ByteArray, capacity) -> Count: ends every live descendant of the process and writes `<pid> <name>` lines of them into the buffer, giving the bytes the whole report needs, or descendantsEndUnlisted where the host could not list every descendant, or descendantsEndSurvived with the id of the first that did not end in the buffer's first word (maxon-bin/backend/abi.tsv)
+entry	OsEndDescendantsForExit	rt.os.endDescendantsForExit	Os	call	change	other	-	(buffer ByteArray, capacity) -> Count: closes the process to new starts, each of which then waits until the process exits and never begins, and ends every live descendant as rt.os.endDescendants does, once no start is on its way
 entry	OsExecutablePathBytes	rt.os.executablePathBytes	Os	call	change	other	fresh	() -> ByteArray: the full path of the running executable, empty where the host cannot give it
 entry	OsProcessList	rt.os.processList	Os	call	change	other	-	(buffer ByteArray, capacity) -> Count: fills the buffer with a record of every process the host lists, the figures of each that the same source gives, as many bytes as fit of the capacity and of the buffer's length, and gives the bytes the whole listing needs, or the word of -1 where the host could not list the processes
 entry	OsMachineCpu	rt.os.machineCpu	Os	call	write	other	-	(buffer ByteArray) -> Count: writes the processor time of the whole machine since it started, over all its processors, into the first two words of the buffer, the nanoseconds they were busy and the nanoseconds they were idle, and gives 0, or 1 where the host does not say
@@ -442,10 +443,11 @@ entry	ShmClose	rt.shm.close	Os	call	change	other	-	(handle, base, bytes, name cs
 entry	ShmRelease	rt.shm.release	Os	call	change	other	-	(handle, base, bytes): an adopter's teardown: the view unmapped (nothing for the base 0) and the handle closed, the name left to its publisher
 entry	ShmHoldName	rt.shm.holdName	Os	call	change	other	-	(name cstring) -> path: a new zero-terminated copy of what withdraws the name (shm_unlink's path, or the file of /dev/shm), 0 on Windows, which the drop of the segment that published it withdraws and frees
 entry	ShmDrop	rt.shm.drop	Os	internal	change	other	-	(box): the drop of a __ManagedSegment: the view unmapped (nothing for the base 0), the handle closed, and the name withdrawn where its fourth word holds a path (rt.shm.holdName); the drop routine frees the box after
-entry	DescendantsTrackedAlways	rt.descendantsTrackedAlways	Source	internal	change	other	-	() -> bool: true, whether the program tracks its descendants whatever its environment says, which the link puts rt.descendantsTrackedOnToken in place of where nothing reaches rt.os.endDescendants (maxon-bin/backend/start.maxon)
+entry	DescendantsTrackedAlways	rt.descendantsTrackedAlways	Source	internal	change	other	-	() -> bool: true, whether the program tracks its descendants whatever its environment says, which the link puts rt.descendantsTrackedOnToken in place of where nothing reaches rt.descendantsEnded (maxon-bin/backend/start.maxon)
 entry	DescendantsTrackedOnToken	rt.descendantsTrackedOnToken	Source	internal	change	other	-	() -> bool: false, the form of rt.descendantsTrackedAlways of a program that does not end its descendants, which tracks them only where a token of its environment asks
 entry	DescendantsAtStart	rt.descendantsAtStart	Source	internal	change	other	-	(): decides the tracking of the process's descendants before main runs, which the link puts rt.unbracketed in place of where nothing reaches rt.descendantTracking (maxon-bin/backend/start.maxon)
 entry	DescendantTracking	rt.descendantTracking	Source	internal	change	other	-	(scheduler Count) -> Count: the tracking's record, or 0 where the process does not track its descendants: what a child's start and an end of the descendants read, whose reach links the decision at start
+entry	DescendantsEnded	rt.descendantsEnded	Source	internal	change	other	-	(tracking Count, buffer ByteArray, capacity) -> Count: the end of every live descendant that rt.os.endDescendants and rt.os.endDescendantsForExit make, whose reach links rt.descendantsTrackedAlways
 entry	ReaperAtStart	rt.reaperAtStart	Source	internal	change	other	-	(): on Linux, the start of a process that a run's launch started as its reaper, or that the WSL runner started as its launcher (runtime/linux_reaper.maxon), which serves the run or the program and exits and never returns; the first call of rt.runMain and rt.mainAlone, which every link keeps
 entry	ServeRun	rt.serveRun	Source	internal	change	other	-	(): on Linux, the life of a process that a run's launch started as its reaper, which rt.reaperAtStart calls and which never returns; the link puts rt.unbracketed in place of it where nothing reaches rt.startRequest, since only an image that starts a run is ever exec'd as a reaper
 entry	StartRequest	rt.startRequest	Source	internal	change	other	-	(request Count, run Count) -> Count: the start of a child that a request describes, every run's and spawn's, whose reach links the reaper's life (rt.serveRun)
@@ -844,6 +846,7 @@ function	OsPriority	osPriority() Count
 function	OsProcessIsAlive	osProcessIsAlive(pid Count) Bool
 function	OsProcessNamespace	osProcessNamespace() Count
 function	OsEndDescendants	osEndDescendants(buffer Count, capacity Count) Count
+function	OsEndDescendantsForExit	osEndDescendantsForExit(buffer Count, capacity Count) Count
 function	OsExecutablePathBytes	osExecutablePathBytes() Count
 function	OsProcessList	osProcessList(buffer Count, capacity Count) Count
 function	OsMachineCpu	osMachineCpu(buffer Count) Count
@@ -939,6 +942,7 @@ function	DescendantsTrackedAlways	descendantsTrackedAlways() Bool
 function	DescendantsTrackedOnToken	descendantsTrackedOnToken() Bool
 function	DescendantsAtStart	descendantsAtStart()
 function	DescendantTracking	descendantTracking(scheduler Count) Count
+function	DescendantsEnded	descendantsEnded(tracking Count, buffer Count, capacity Count) Count
 function	ReaperAtStart	reaperAtStart()
 function	ServeRun	serveRun()
 function	StartRequest	startRequest(request Count, run Count) Count
@@ -1160,6 +1164,7 @@ family	Unmodelled	haltRow	any
 interp	OsProcessIsAlive	run=Unmodelled
 interp	OsProcessNamespace	run=Unmodelled
 interp	OsEndDescendants	run=Unmodelled
+interp	OsEndDescendantsForExit	run=Unmodelled
 interp	OsProcessList	run=Unmodelled
 interp	OsProcessOpen	run=Unmodelled
 interp	OsProcessDetails	run=Unmodelled

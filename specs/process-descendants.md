@@ -52,10 +52,10 @@ function main() returns ExitCode
 		var config = Configuration.create(MxExecutable.path(try FilePath.from("/bin/sleep") otherwise return 2))
 		config.arguments.push("30")
 	#endif
-	let armed = Process.endDescendants()
+	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
 	let pid = try config.runDetached() otherwise return 3
 	let alive = Process.isAlive(pid)
-	let found = Process.endDescendants()
+	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	var listed = false
 	var named = false
 	for entry in found 'eachEntry'
@@ -116,7 +116,7 @@ function main() returns ExitCode
 		return 0
 	end 'asTheChild'
 	let me = try Process.executablePath() otherwise return 2
-	let armed = Process.endDescendants()
+	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
 	let copied = runShell(CopyScript, exePath: me)
 	if copied != 0 'copyFailed'
 		return 4
@@ -124,7 +124,7 @@ function main() returns ExitCode
 	var config = Configuration.create(MxExecutable.path(try FilePath.from("./{CopyName}") otherwise return 5))
 	config.arguments.push(ChildMode)
 	let pid = try config.runDetached() otherwise return 6
-	let found = Process.endDescendants()
+	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	let removed = runShell(RemoveScript, exePath: me)
 	var named = false
 	for entry in found 'eachEntry'
@@ -164,9 +164,9 @@ function main() returns ExitCode
 		argv.push("-c")
 		argv.push("exit 0")
 	#endif
-	let armed = Process.endDescendants()
+	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
 	let result = try MxSubprocess.run(exe, arguments: argv) otherwise return 3
-	let found = Process.endDescendants()
+	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	print("armed={armed.count()} ran={result.pid != 0} found={found.count()}\n")
 	return 0
 end 'main'
@@ -204,13 +204,13 @@ function main() returns ExitCode
 		config.arguments.push("-c")
 		config.arguments.push("rm -f {FlagName}; sleep 30")
 	#endif
-	let armed = Process.endDescendants()
+	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
 	let pid = try config.runDetached() otherwise return 5
 	while File.exists(flag) 'childRemovesFlag'
 		sleep(20)
 	end 'childRemovesFlag'
 	let aliveAtSignal = Process.isAlive(pid)
-	let found = Process.endDescendants()
+	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	var listed = false
 	for entry in found 'eachEntry'
 		if entry.pid == pid 'ours'
@@ -248,14 +248,14 @@ function main() returns ExitCode
 		config.arguments.push("-c")
 		config.arguments.push("exit 0")
 	#endif
-	let armed = Process.endDescendants()
+	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
 	let pid = try config.runDetached() otherwise return 3
 	var waitedMs = 0 as DurationMs
 	while Process.isAlive(pid) and waitedMs < EndsWithinMs 'untilEnded'
 		sleep(PollMs)
 		waitedMs = waitedMs + PollMs
 	end 'untilEnded'
-	let found = Process.endDescendants()
+	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	print("armed={armed.count()} ended={not Process.isAlive(pid)} found={found.count()}\n")
 	return 0
 end 'main'
@@ -299,7 +299,7 @@ function main() returns ExitCode
 	if CommandLine.args().count() > 1 'asTheChild'
 		return detachSleeper()
 	end 'asTheChild'
-	let armed = Process.endDescendants()
+	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
 	var argv = StringArray.create(0)
 	argv.push("child")
 	let me = try Process.executablePath() otherwise return 2
@@ -307,7 +307,7 @@ function main() returns ExitCode
 	let text = child.stdout.trim().replace(SleeperLabel, with: "")
 	let pid = try int.fromString(text) otherwise return 4
 	let alive = Process.isAlive(try pid as Pid otherwise panic("out of range"))
-	let found = Process.endDescendants()
+	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	var listed = false
 	var named = false
 	for entry in found 'eachEntry'
@@ -378,7 +378,7 @@ function runAsProbe() returns ExitCode
 	argv.push(OrphanerMode)
 	let orphaner = try MxSubprocess.run(MxExecutable.path(me), arguments: argv) otherwise return 3
 	let orphan = try int.fromString(orphaner.stdout.trim().replace(SleeperLabel, with: "")) otherwise return 4
-	let found = Process.endDescendants()
+	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	var listedDirect = false
 	var listedOrphan = false
 	for entry in found 'eachEntry'
@@ -708,7 +708,7 @@ audit right after each first one finds nothing, over a hundred shells started an
 let Laps = 100
 
 function main() returns ExitCode
-	let armed = Process.endDescendants()
+	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
 	var foundShells = 0 as Count
 	var missed = 0 as Count
 	var lap = 0 as Count
@@ -717,8 +717,8 @@ function main() returns ExitCode
 		config.arguments.push("-c")
 		config.arguments.push("sleep 60; true")
 		_ = try config.runDetached() otherwise return 3
-		foundShells = try foundShells + Process.endDescendants().count() otherwise panic("out of range")
-		missed = try missed + Process.endDescendants().count() otherwise panic("out of range")
+		foundShells = try foundShells + (try Process.endDescendants() otherwise panic("the descendants did not end")).count() otherwise panic("out of range")
+		missed = try missed + (try Process.endDescendants() otherwise panic("the descendants did not end")).count() otherwise panic("out of range")
 		lap = lap + 1
 	end 'laps'
 	print("armed={armed.count()} laps={lap} foundEveryShell={foundShells >= Laps} missed={missed}\n")
@@ -737,10 +737,10 @@ armed=0 laps=100 foundEveryShell=true missed=0
 <!-- skip: runs on wasm32-wasi alone, which is no target of this compiler: the target returns in a later release -->
 ```maxon
 function main() returns ExitCode
-	let found = Process.endDescendants()
+	let found = try Process.endDescendants() otherwise panic("the descendants did not end")
 	return 0 if found.count() == 0 else 1
 end 'main'
 ```
 ```maxoncstderr
-error E3104: <fragment>:3:22: 'Process.endDescendants' lowers to the runtime entry '__proc_end_descendants_text', which has no wasm32-wasi implementation
+error E3104: <fragment>:3:26: 'Process.endDescendants' lowers to the runtime entry '__proc_end_descendants_text', which has no wasm32-wasi implementation
 ```

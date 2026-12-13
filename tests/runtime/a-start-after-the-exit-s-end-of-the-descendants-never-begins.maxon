@@ -1,0 +1,91 @@
+// The exit's end of the descendants (osEndDescendantsForExit) closes the process to new starts: a start begun after it waits at the
+// latch until the process exits and never begins, so no child of it is there for the end to miss. The test makes the exit's end,
+// starts the idle child on a green thread of its own, waits until that start waits at the latch, and asks a second end what descends
+// from this process: nothing. The start never returns, and the program exits with it held, which an executable that counts its
+// allocations, as every test's does, names as a green thread still live and exits with 99, as a leak does. The child would be this
+// program in its idle mode, detached.
+// expect-exit: 99
+// expect-stderr: behaviours and green threads still live: 1
+//> the exit's end was complete: true
+//> the start waits at the latch: true
+//> the start has not returned: true
+//> a later end found no descendant: true
+
+let idleArgument = "idle"
+
+let idleNanos = 60000 * nanosPerMilli
+
+let latchLookNanos = 200000 as Count
+
+let latchLooks = 25000 as Count
+
+let reportRoom = 4096 as Count
+
+// The record that the start's green thread shares with main: whether the start has returned.
+let startDoneOffset = 0 as Count
+
+let recordBytes = 8 as Count
+
+function main() returns ExitCode
+	let argument = osCommandLineArg(1)
+	let idle = collectionLength(argument) > 0
+	dropBytes(argument)
+	if idle 'idle'
+		greenSleep(idleNanos)
+		return 0
+	end 'idle'
+	let report = bytesNew()
+	bytesFill(report, count: reportRoom, value: 0)
+	let closing = osEndDescendantsForExit(report, capacity: reportRoom)
+	print("the exit's end was complete: {descendantsEndComplete(closing)}\n")
+	let record = alloc(recordBytes)
+	__Raw.storeWord(record, offset: startDoneOffset, value: unset)
+	let starter = greenSpawn(__Raw.codeAddress("startRunner"))
+	greenSetArgument(starter, index: 0, value: record)
+	greenReady(starter)
+	print("the start waits at the latch: {awaitLatched()}\n")
+	print("the start has not returned: {__Raw.loadAcquire(record, offset: startDoneOffset) == unset}\n")
+	print("a later end found no descendant: {osEndDescendants(report, capacity: reportRoom) == 0}\n")
+	dropBytes(report)
+	return 0
+end 'main'
+
+// awaitLatched waits until a start waits at the latch, and says whether one does.
+function awaitLatched() returns bool
+	let tracking = descendantTracking(schedulerOfThread())
+	for _ in 0 upto latchLooks 'looks'
+		if __Raw.loadAcquire(tracking, offset: trackLatchHeldOffset) == 1 then return true
+		greenSleep(latchLookNanos)
+	end 'looks'
+	return false
+end 'awaitLatched'
+
+// startRunner starts the idle child on its own green thread and says in the record that the start returned.
+function startRunner(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	_ = spawnIdle()
+	__Raw.storeRelease(record, offset: startDoneOffset, value: set)
+	return 0
+end 'startRunner'
+
+// spawnIdle starts this program in its idle mode as a detached child, its streams discarded, and gives its id.
+function spawnIdle() returns Count
+	let argv = osExecutablePathBytes()
+	if collectionLength(argv) == 0 then panic("this program's path is unknown")
+	let nul = collectionExtend(argv, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(nul, offset: 0, value: 0)
+	let tail = "{idleArgument}\0"
+	appendBytesOf(argv, address: __Raw.stringBytes(tail), length: __Raw.stringLength(tail))
+	let env = bytesNew()
+	let pid = subprocessSpawn(argv, argc: 2, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputDiscard, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputDiscard, stderrData: "", stderrLimit: 0, flags: spawnFlagDetach, stdinLength: 0)
+	dropBytes(env)
+	dropBytes(argv)
+	if pid == noHandle then panic("the idle child did not start")
+	return pid
+end 'spawnIdle'
+
+function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'

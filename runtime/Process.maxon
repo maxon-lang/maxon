@@ -1,13 +1,13 @@
 // What maxon's Process tells of processes beyond this one's id, as maxon's runtime answers it (runtime/Process.maxon,
 // Compiler/Runtime/ProcessRuntime.maxon): whether a process of an id is running (osProcessIsAlive), the name of the pid space
 // this one belongs to (osProcessNamespace), the executable's path as bytes (osExecutablePathBytes), the listing of the processes
-// with their figures (osProcessList), and the end of every live descendant of this process (osEndDescendants), with the tracking
-// that keeps its descendants findable.
+// with their figures (osProcessList), and the end of every live descendant of this process (osEndDescendants, and the exit's
+// osEndDescendantsForExit, which first closes the process to new starts), with the tracking that keeps its descendants findable.
 //
 // The tracking is decided once, as the process starts and before main runs (descendantsAtStart), as maxon arms it at bring-up
 // (ProcessRuntime.maxon, descendantArmingOf), and kept in the scheduler's record (schedDescendantsOffset). There are maxon's three
 // cases: a program that ends its descendants tracks them from its start (descendantsTrackedAlways, which the link makes false where
-// nothing reaches osEndDescendants); one that starts children but never ends its descendants tracks them only where its
+// nothing reaches descendantsEnded); one that starts children but never ends its descendants tracks them only where its
 // environment holds maxon's MAXON_TRACK_DESCENDANTS with a value that starts with `A`, the rest of the value the token of a harness,
 // and then, when main and everything it started have finished, ends what it left running and writes a framed line of each to its
 // standard error, ending with the token (descendantsGate); and one that does neither does nothing for it at start, since the link
@@ -21,7 +21,8 @@
 // environment, `MAXON_TRACK_DESCENDANTS=D<pid>` of this process, which the tracking writes for every process below it to
 // inherit, as maxon's sweep finds it (an Apple platform binary aside, whose environment the kernel hides). An end walks the descendants,
 // stops each as it is found so that it starts no other, walks again until a round finds no new one, then kills them newest first,
-// waits until each has ended and walks again, until a round finds none; an end that has not by descendantEndBoundMs fails.
+// waits until each has ended and walks again, until a round finds none; an end that has not by treeEndBoundMs fails. No round is
+// an end's last while a start is on its way (startsAwaited), since the child of that start may not be findable yet.
 
 // highestProbedProcessId is the largest id a probe asks about: every host takes an id as 32 bits, and kill reads a negative
 // one as a group, so a wider word would probe another id.
@@ -63,7 +64,9 @@ let trackOff = 0 as Count
 // tracking's variable that every process below this one inherits (hostSeal), which an end looks for in an orphan's environment,
 // this process's unique id, below which no process is a descendant (hostTrack), and the table of launchd's children that an end
 // has read to be below it (predatingTake), which the host list's lock guards; and on Linux the ids of the reapers of the runs that
-// have not been let go (runReaperHeld), which that lock guards too.
+// have not been let go (runReaperHeld), which that lock guards too. On every host, under that lock: how many starts have begun,
+// which an end compares across a round (startsQuiet); the latch that the exit's end closes (osEndDescendantsForExit); and how
+// many starts wait at it.
 let trackGateOffset = 0 as Count
 
 let trackTokenOffset = 8 as Count
@@ -92,10 +95,30 @@ let trackReapersCountOffset = 96 as Count
 
 let trackReapersCapacityOffset = 104 as Count
 
-let trackRecordBytes = 112 as Count
+let trackStartsBegunOffset = 112 as Count
 
-// descendantEndBoundMs is how long an end may take to find, stop and end every process of its tree, maxon's five seconds.
-let descendantEndBoundMs = 5000 as Count
+let trackLatchOffset = 120 as Count
+
+let trackLatchHeldOffset = 128 as Count
+
+let trackRecordBytes = 136 as Count
+
+// The bits of schedTestHoldsOffset that a test of the runtime sets to hold an end of the descendants or of a tree after each of its
+// rounds until the test has started what the next round is to find (testHoldEndRound), and after each of its kills and its wait for
+// them (testHoldEndKilled), to hold a start once it is on its way (testHoldStartOnWay), and to have an end of the descendants send
+// its members no kill and give them testOutliveBoundMs, so that each outlives it as a descendant that does not end does
+// (testMembersOutlive); and the bit that a held end or start sets while it waits, which the test clears to let it go (testEndHeld).
+let testHoldEndRound = 4 as Count
+
+let testEndHeld = 8 as Count
+
+let testHoldStartOnWay = 8192 as Count
+
+let testMembersOutlive = 16384 as Count
+
+let testHoldEndKilled = 32768 as Count
+
+let testOutliveBoundMs = 100 as Count
 
 // descendantPauseMicros is how long an end pauses between two looks at a process it waits for.
 let descendantPauseMicros = 1000 as Count
@@ -164,7 +187,7 @@ let noMember = 0 as Count
 let foundFirstCapacity = 32 as Count
 
 // descendantsTrackedAlways is whether the program tracks its descendants whatever its environment says: true, and the link puts
-// descendantsTrackedOnToken in its place where nothing reaches osEndDescendants.
+// descendantsTrackedOnToken in its place where nothing reaches descendantsEnded.
 function descendantsTrackedAlways() returns bool
 	return true
 end 'descendantsTrackedAlways'
@@ -196,32 +219,113 @@ function descendantTracking(scheduler Count) returns Count
 	return __Raw.loadAcquire(scheduler, offset: schedDescendantsOffset)
 end 'descendantTracking'
 
-// descendantsBeforeStart gives the tracking's record where the host keeps the children the process starts (hostHoldsStarts),
-// counted as a start on its way until descendantsAfterStart, or 0. The lock is held only for the count, never across the
-// start, whose green thread may park: a reap of the orphans skips its round while a start is on its way, so it never takes
-// a child whose start has not recorded it yet.
+// descendantsBeforeStart gives the tracking's record, counted as a start on its way until descendantsAfterStart, or 0 where the
+// process does not track its descendants. The lock is held only for the count, never across the start, whose green thread may
+// park: a reap of the orphans skips its round while a start is on its way, so it never takes a child whose start has not recorded
+// it yet, and no round of an end of the descendants is its last while one is (startsAwaited). A start that meets the latch of the
+// exit's end (osEndDescendantsForExit) is never counted: it waits there until the process exits, and never begins.
 function descendantsBeforeStart() returns Count
 	let tracking = descendantTracking(schedulerOfThread())
-	if tracking == trackOff or not hostHoldsStarts() then return 0
+	if tracking == trackOff then return 0
 	spinLock(tracking, offset: trackHostLockOffset)
+	if __Raw.loadWord(tracking, offset: trackLatchOffset) != unset 'latched'
+		_ = addWord(tracking, offset: trackLatchHeldOffset, change: 1)
+		spinUnlock(tracking, offset: trackHostLockOffset)
+		awaitExit()
+	end 'latched'
 	_ = addWord(tracking, offset: trackHostStartingOffset, change: 1)
+	_ = addWord(tracking, offset: trackStartsBegunOffset, change: 1)
 	spinUnlock(tracking, offset: trackHostLockOffset)
+	endHold(true, hold: testHoldStartOnWay)
 	return tracking
 end 'descendantsBeforeStart'
 
-// descendantsAfterStart records the child that a start counted by descendantsBeforeStart made, when it made one, and takes the
-// start off the count.
+// descendantsAfterStart records the child that a start counted by descendantsBeforeStart made, where it made one and the host keeps
+// the children the process starts (hostHoldsStarts: Windows' word of the host is its job, which holds no list), and takes the start
+// off the count.
 function descendantsAfterStart(tracking Count, pid Count, started bool)
 	if tracking == 0 then return
+	let recorded = started and hostHoldsStarts()
 	// The host's entry of the child is read before the lock, which a start holds only for loads and stores.
-	let entry = hostStartedEntry(pid) if started else 0
+	let entry = hostStartedEntry(pid) if recorded else 0
 	spinLock(tracking, offset: trackHostLockOffset)
-	if started 'record'
-		trackedPush(tracking, listOffset: trackHostOffset, countOffset: trackHostCountOffset, capacityOffset: trackHostCapacityOffset, value: entry)
-	end 'record'
+	if recorded then trackedPush(tracking, listOffset: trackHostOffset, countOffset: trackHostCountOffset, capacityOffset: trackHostCapacityOffset, value: entry)
 	_ = addWord(tracking, offset: trackHostStartingOffset, change: stepDown)
 	spinUnlock(tracking, offset: trackHostLockOffset)
 end 'descendantsAfterStart'
+
+// awaitExit holds a start that met the latch until the process exits: its green thread parks with nothing to ready it, and a thread
+// that runs no green thread sleeps.
+function awaitExit()
+	let context = __Raw.threadContext()
+	let green = __Raw.loadWord(context, offset: contextGreenOffset) != noGreen
+	while true 'exit'
+		if green 'park'
+			greenPark()
+		end 'park' else 'sleep'
+			sleepMicros(context, micros: latchSleepMicros)
+		end 'sleep'
+	end 'exit'
+end 'awaitExit'
+
+// latchSleepMicros is how long a thread held by the latch sleeps between two wakes, which change nothing.
+let latchSleepMicros = 1000000 as Count
+
+// startsOnTheirWay is how many starts are on their way (descendantsBeforeStart), and stores at an address how many have begun, both
+// read under the tracking's lock.
+function startsOnTheirWay(tracking Count, begunAddress Count) returns Count
+	spinLock(tracking, offset: trackHostLockOffset)
+	let starting = __Raw.loadWord(tracking, offset: trackHostStartingOffset)
+	__Raw.storeWord(begunAddress, offset: 0, value: __Raw.loadWord(tracking, offset: trackStartsBegunOffset))
+	spinUnlock(tracking, offset: trackHostLockOffset)
+	return starting
+end 'startsOnTheirWay'
+
+// startsAwaited waits until no start of the process is on its way, at most until the deadline (the event queue's clock, in
+// nanoseconds), stores at an address how many starts had begun then, which startsQuiet compares after a round, and says whether
+// none was on its way by the deadline. The end of a tree (no tracking) waits for none.
+function startsAwaited(tracking Count, deadline Count, greenThread bool, begunAddress Count) returns bool
+	if tracking == trackOff then return true
+	while startsOnTheirWay(tracking, begunAddress: begunAddress) != 0 'starting'
+		if monotonicNanos() > deadline then return false
+		descendantPause(greenThread)
+	end 'starting'
+	return true
+end 'startsAwaited'
+
+// startsQuiet is whether no start is on its way and none has begun since startsAwaited stored how many had: a round that ran
+// meanwhile found every child already started, recorded where the host records them, and may be the end's last.
+function startsQuiet(tracking Count, begun Count) returns bool
+	if tracking == trackOff then return true
+	var now = 0 as Count
+	return startsOnTheirWay(tracking, begunAddress: __Raw.addressOf(now)) == 0 and now == begun
+end 'startsQuiet'
+
+// membersOutlive is whether a test of the runtime has an end of the descendants send its members no kill (testMembersOutlive).
+function membersOutlive(tracking Count) returns bool
+	return tracking != trackOff and (__Raw.loadAcquire(schedulerOfThread(), offset: schedTestHoldsOffset) and testMembersOutlive) != 0
+end 'membersOutlive'
+
+// treeEndDeadline is when an end of a tree that begins now has passed its bound, treeEndBoundMs (the event queue's clock, in
+// nanoseconds), and descendantsEndDeadline that of an end of the descendants, which is testOutliveBoundMs where its members outlive it.
+function treeEndDeadline() returns Count
+	return __Raw.wrappingAdd(monotonicNanos(), right: treeEndBoundMs * nanosPerMilli)
+end 'treeEndDeadline'
+
+function descendantsEndDeadline(tracking Count) returns Count
+	if membersOutlive(tracking) then return __Raw.wrappingAdd(monotonicNanos(), right: testOutliveBoundMs * nanosPerMilli)
+	return treeEndDeadline()
+end 'descendantsEndDeadline'
+
+// endHold waits, where a test of the runtime holds an end or a start at a point (the bit of hold), until the test lets it go.
+function endHold(greenThread bool, hold Count)
+	let scheduler = schedulerOfThread()
+	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and hold) == 0 then return
+	_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: testEndHeld)
+	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0 'held'
+		descendantPause(greenThread)
+	end 'held'
+end 'endHold'
 
 // decideTracking arms the tracking where the program tracks always or a token asks for it, and gives its record, or trackOff.
 function decideTracking() returns Count
@@ -280,7 +384,7 @@ function descendantsGate(tracking Count) returns Count
 	var unended = 0 as Count
 	let needed = hostEndDescendants(tracking, report: report, capacity: gateReportBytes, greenThread: false, unendedAddress: __Raw.addressOf(unended))
 	if needed == endFailed 'failed'
-		if unended != 0 then runtimeFatal("descendant {unended} did not end within {descendantEndBoundMs} ms")
+		if unended != 0 then runtimeFatal("descendant {unended} did not end within {treeEndBoundMs} ms")
 		runtimeFatal("the descendants could not be listed")
 	end 'failed'
 	if needed > gateReportBytes then runtimeFatal("the report does not fit 64 KiB")
@@ -297,16 +401,53 @@ function descendantsGate(tracking Count) returns Count
 	return 0
 end 'descendantsGate'
 
-// osEndDescendants ends every live descendant of the process and writes a line of each into the buffer, a whole line where it
-// fits in the capacity and the buffer's length, and gives the bytes the whole report needs, or endFailed.
+// osEndDescendants ends every live descendant of the process (descendantsEnded). Starts go on meanwhile: the generated test
+// executable ends what each test left running and starts the next.
 function osEndDescendants(buffer Count, capacity Count) returns Count
+	return descendantsEnded(trackingToEnd(), buffer: buffer, capacity: capacity)
+end 'osEndDescendants'
+
+// osEndDescendantsForExit is the end of a process that is about to exit: it closes the latch, so that every later start waits at it
+// until the process exits and never begins (descendantsBeforeStart), and then ends every live descendant (descendantsEnded), whose
+// last round waits for the starts on their way, so that every child already started is ended. The latch is never opened again.
+function osEndDescendantsForExit(buffer Count, capacity Count) returns Count
+	let tracking = trackingToEnd()
+	spinLock(tracking, offset: trackHostLockOffset)
+	__Raw.storeWord(tracking, offset: trackLatchOffset, value: set)
+	spinUnlock(tracking, offset: trackHostLockOffset)
+	return descendantsEnded(tracking, buffer: buffer, capacity: capacity)
+end 'osEndDescendantsForExit'
+
+// trackingToEnd is the tracking's record of a process that ends its descendants, which tracks them from its start
+// (descendantsTrackedAlways).
+function trackingToEnd() returns Count
 	let tracking = descendantTracking(schedulerOfThread())
-	if tracking == trackOff then panic("Process.endDescendants: the program's descendants are not tracked")
+	if tracking == trackOff then panic("an end of the descendants: the program's descendants are not tracked")
+	return tracking
+end 'trackingToEnd'
+
+// descendantsEnded ends every live descendant of the process within one bound (hostEndDescendants) and writes a line of each into
+// the buffer, a whole line where it fits in the capacity and the buffer's length, and gives the bytes the whole report needs; where
+// the end failed it gives descendantsEndUnlisted, or descendantsEndSurvived with the id of the first descendant that still ran at
+// descendantsSurvivorOffset of the buffer. Both ends reach it, so it is what keeps the link's tracking from the start
+// (descendantsTrackedAlways, maxon-bin/ir/linkswaps.maxon).
+function descendantsEnded(tracking Count, buffer Count, capacity Count) returns Count
 	let length = collectionLength(buffer)
 	let room = capacity if capacity < length else length
+	if room < wordBytes then panic("an end of the descendants is given no room for the id of a descendant that outlived it")
+	let report = collectionData(buffer)
 	var unended = 0 as Count
-	return hostEndDescendants(tracking, report: collectionData(buffer), capacity: room, greenThread: true, unendedAddress: __Raw.addressOf(unended))
-end 'osEndDescendants'
+	let needed = hostEndDescendants(tracking, report: report, capacity: room, greenThread: true, unendedAddress: __Raw.addressOf(unended))
+	if needed != endFailed then return needed
+	if unended == 0 then return descendantsEndUnlisted
+	__Raw.storeWord(report, offset: descendantsSurvivorOffset, value: unended)
+	return descendantsEndSurvived
+end 'descendantsEnded'
+
+// descendantsEndComplete is whether what descendantsEnded gave is the length of its report, and neither of its failures.
+function descendantsEndComplete(answer Count) returns bool
+	return answer != descendantsEndUnlisted and answer != descendantsEndSurvived
+end 'descendantsEndComplete'
 
 // noteUnended records the id of the first descendant that did not end within the bound, in the word at an address, which the gate
 // names in its fatal error.
@@ -737,7 +878,7 @@ end 'signalOpen'
 
 // osProcessEndTree ends the open process that a word names and every process below it, as the host knows the tree (hostEndOpenTree),
 // and gives 0 once none is left running, -2 where the root's end was refused (nothing was ended), and -3 where part of the tree
-// still ran after descendantEndBoundMs. It gives -1 for a word that names no open process, and where the host cannot tie the tree to
+// still ran after treeEndBoundMs. It gives -1 for a word that names no open process, and where the host cannot tie the tree to
 // the root's identity any more: a root that has ended (Linux and macOS), or whose id another process has taken.
 function osProcessEndTree(handle Count) returns Count
 	let record = handleFindHolding(handle, kind: processKind, remove: false, hold: openUsersOffset)
@@ -1404,16 +1545,11 @@ end 'foundReport'
 
 	let idsFirstCapacity = 16 as Count
 
-	// The bits of schedTestHoldsOffset that a test of the runtime sets to hold an end after each round of its walk until the test has
-	// started what the next round is to find (testHoldEndRound), before each open of a listed child until the test has ended it
-	// (testHoldListedOpen), after the stop of each member it adopts until the test has ended it (testHoldMemberStopped), or on Linux
+	// The bits of schedTestHoldsOffset that a test of the runtime sets to hold an end before each open of a listed child until the test
+	// has ended it (testHoldListedOpen), after the stop of each member it adopts until the test has ended it (testHoldMemberStopped), or on Linux
 	// between the open of a process's directory of threads and its read, as a walk lists its children, until the test has waited for
-	// it (testHoldChildrenOpened), and that the held end sets while it waits, which the test clears to let it go (testEndHeld). The
-	// rounds of an end race every process that forks or exits, which a test cannot time otherwise.
-	let testHoldEndRound = 4 as Count
-
-	let testEndHeld = 8 as Count
-
+	// it (testHoldChildrenOpened), each held as endHold holds it. The rounds of an end race every process that forks or exits, which a
+	// test cannot time otherwise.
 	let testHoldListedOpen = 256 as Count
 
 	let testHoldMemberStopped = 512 as Count
@@ -1568,8 +1704,7 @@ end 'foundReport'
 	// tree (leavers) leaves a process that leads a session of its own, as a detached child does, and what is below it, and skips one it cannot open;
 	// the end of the descendants takes both, and a live process that it cannot open makes its listing incomplete (adoptChild). A process
 	// is a member only once it is open and is the child of a member that is alive (memberOf), so it is stopped by its identity. A listing
-	// that the host could not give is said at the address, and a listed child that had moved by its open at the other (adoptChild). A
-	// round that a test holds (testHoldEndRound) waits after its walk.
+	// that the host could not give is said at the address, and a listed child that had moved by its open at the other (adoptChild).
 	function walkRound(tracking Count, walk Count, found Count, leavers bool, greenThread bool, unlistedAddress Count, movedAddress Count) returns Count
 		if not walkRoundBegin(walk) 'unlisted'
 			__Raw.storeWord(unlistedAddress, offset: 0, value: set)
@@ -1596,19 +1731,8 @@ end 'foundReport'
 			at = __Raw.wrappingAdd(at, right: 1)
 		end 'members'
 		walkRoundEnd(walk)
-		endHold(greenThread, hold: testHoldEndRound)
 		return list
 	end 'walkRound'
-
-	// endHold waits, where a test of the runtime holds an end at a point (the bit of hold), until the test lets the end go.
-	function endHold(greenThread bool, hold Count)
-		let scheduler = schedulerOfThread()
-		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and hold) == 0 then return
-		_ = __Raw.atomicAdd(scheduler, offset: schedTestHoldsOffset, value: testEndHeld)
-		while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0 'held'
-			descendantPause(greenThread)
-		end 'held'
-	end 'endHold'
 
 	// endRound is a round of an end: the walk of a tree (walkRound), and on macOS the end of the descendants' own round, which also finds
 	// the orphans that launchd adopted (adoptRound).
@@ -1622,9 +1746,12 @@ end 'foundReport'
 	// endWalked ends the tree that a list holds the root of: round after round it stops every process it finds, until a round finds no
 	// new one and no listed child had moved, then kills them newest first and waits for them, and looks again, until a look finds none;
 	// a round that would follow once the deadline has passed, a listing the host could not give and a process that outlives the deadline
-	// fail the end. A root to kill (noMember for none: this process, whose descendants are ended) is killed after the first kills, with
-	// the group it leads where it leads one, and waited for; a look follows it too, for what it was forking. It gives the list, and
-	// stores at an address whether the end was complete.
+	// fail the end. A round of the end of the descendants is the last only where it began with no start on its way and none began
+	// while it ran (startsAwaited, startsQuiet): a child that a start has made but not recorded is not yet findable as one (on macOS an
+	// orphan of it is no orphan of a started child), and on Linux a run's reaper not yet held would be ended as a member. A root to
+	// kill (noMember for none: this process, whose descendants are ended) is killed after the first kills, with the group it leads
+	// where it leads one, and waited for; a look follows it too, for what it was forking. It gives the list, and stores at an address
+	// whether the end was complete.
 	function endWalked(tracking Count, walk Count, found Count, leavers bool, greenThread bool, deadline Count, root Count, leads bool, completeAddress Count, unendedAddress Count) returns Count
 		var list = found
 		var complete = true
@@ -1637,18 +1764,22 @@ end 'foundReport'
 				let before = foundCount(list)
 				var unlisted = 0 as Count
 				var moved = 0 as Count
+				var begun = 0 as Count
+				if not startsAwaited(tracking, deadline: deadline, greenThread: greenThread, begunAddress: __Raw.addressOf(begun)) then complete = false
 				list = endRound(tracking, walk: walk, found: list, leavers: leavers, greenThread: greenThread, unlistedAddress: __Raw.addressOf(unlisted), movedAddress: __Raw.addressOf(moved))
+				endHold(greenThread, hold: testHoldEndRound)
 				if unlisted != 0 then complete = false
-				listing = complete and (foundCount(list) != before or moved != 0)
+				listing = complete and (foundCount(list) != before or moved != 0 or not startsQuiet(tracking, begun: begun))
 				if listing and monotonicNanos() > deadline then complete = false
 				listing = listing and complete
 			end 'rounds'
 			let fresh = foundCount(list) != ended
-			killFound(list, from: ended)
+			if not membersOutlive(tracking) then killFound(list, from: ended)
 			let killing = not rootKilled
 			if killing then killRoot(root, leads: leads)
 			if not foundAwaited(list, from: ended, deadline: deadline, greenThread: greenThread, unendedAddress: unendedAddress) then complete = false
 			if killing and not rootEnded(root, deadline: deadline) then complete = false
+			endHold(greenThread, hold: testHoldEndKilled)
 			rootKilled = true
 			ended = foundCount(list)
 			ending = complete and (fresh or killing)
@@ -1664,7 +1795,7 @@ end 'foundReport'
 	// child is then an orphan of a child this process started, found, stopped and ended in turn. The windows that remain are the host's:
 	// a signal by id where Linux has no pidfd and on macOS (microseconds after the identity was read).
 	function hostEndDescendants(tracking Count, report Count, capacity Count, greenThread bool, unendedAddress Count) returns Count
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: descendantEndBoundMs * nanosPerMilli)
+		let deadline = descendantsEndDeadline(tracking)
 		var opened = 0 as Count
 		let own = memberOpen(osProcessId(), answerAddress: __Raw.addressOf(opened))
 		if own == noMember then return endFailed
@@ -1798,7 +1929,7 @@ end 'foundReport'
 	// one rule by which a process is stopped, killed and waited for as a member, in the end of a tree and in that of the descendants. A
 	// member the end passes through (passed) is added unstopped, and another run's reaper is added unreported (roleUnreported); a
 	// reaper is known by its arguments once its stop is confirmed, when it can no longer exec, and a process whose exit is under way
-	// when its stop is confirmed (processExiting) is waited for, at most descendantEndBoundMs, and given back unnamed: it is left
+	// when its stop is confirmed (processExiting) is waited for, at most treeEndBoundMs, and given back unnamed: it is left
 	// running by nothing, and its children are its subreaper's by its end, where the next listing finds them. A reaper that saw its
 	// program end is met so.
 	function memberAdopted(list Count, member Count, linked bool, passed bool, name Count, nameLength Count, greenThread bool) returns Count
@@ -1814,7 +1945,7 @@ end 'foundReport'
 		if not passed 'stopped'
 			endHold(greenThread, hold: testHoldMemberStopped)
 			if confirmStopped(member, greenThread: greenThread) == lookExiting 'exiting'
-				_ = memberEnded(member, deadline: __Raw.wrappingAdd(monotonicNanos(), right: descendantEndBoundMs * nanosPerMilli), greenThread: greenThread)
+				_ = memberEnded(member, deadline: treeEndDeadline(), greenThread: greenThread)
 				freeUncounted(look)
 				memberRelease(member)
 				return list
@@ -1942,12 +2073,12 @@ end 'foundReport'
 	// stopped first, by its identity, so that it starts no other process, and its stop is confirmed as each member's is, so
 	// that a fork it was making is done before the first round; each process below it that leads no session is found and stopped,
 	// each by the identity it was opened with and as a child of a member that is alive, then they are killed newest first, the root
-	// last with the group it leads, and waited for, all within descendantEndBoundMs (endWalked). A process whose parent had ended before
+	// last with the group it leads, and waited for, all within treeEndBoundMs (endWalked). A process whose parent had ended before
 	// the end began is not linked to the root (its parent is init's now), and a session leader is not ended: the departure that the
 	// README states. The windows that remain are the host's: a signal by id where there is no pidfd (Linux without one, and macOS:
 	// microseconds after the identity was read), and the group's kill of the root's own id.
 	function hostEndOpenTree(record Count) returns Count
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: descendantEndBoundMs * nanosPerMilli)
+		let deadline = treeEndDeadline()
 		let root = wordAt(record, offset: openPidOffset)
 		if root != osProcessId() 'stopping'
 			let stopped = signalOpen(record, number: stopSignal)
@@ -4338,8 +4469,8 @@ end 'foundReport'
 		return host
 	end 'isConsoleHost'
 
-	// jobMembersEnded ends the members of a job by its list of ids, round after round, at most descendantEndBoundMs from its start:
-	// each listed id is opened, and a process that is in the job and whose handle is not signalled (jobMemberUnended, asked of the handle that is
+	// jobMembersEnded ends the members of a job by its list of ids, round after round, at most until the deadline (the event queue's
+	// clock, in nanoseconds): each listed id is opened, and a process that is in the job and whose handle is not signalled (jobMemberUnended, asked of the handle that is
 	// acted on, so that an id another process took between the listing and the open is left) is held, then each held one is
 	// terminated and waited for. The handles are opened before any end: a process that the job's end or its own reaches leaves the
 	// job's list before its handle is signalled, so only a handle opened before tells when it has ended. Where the job is to be ended
@@ -4350,10 +4481,11 @@ end 'foundReport'
 	// is listed again until a round finds none running or withheld, or one that ran on. This process is never ended. Where a list of
 	// found processes is given, the address of its word, the first round names in it each member it holds but one whose exit is under way (processExiting), which nothing left running, and a console host (isConsoleHost). It gives how many members
 	// still ran after the bound, a listing that failed counting one, since the members are then not known to have ended, and notes
-	// the first that ran on at an address (noteUnended).
-	function jobMembersEnded(job Count, foundAddress Count, refusedAddress Count, greenThread bool, unendedAddress Count) returns Count
+	// the first that ran on at an address (noteUnended). The tracking is that of an end of the descendants, whose members a test may
+	// have outlive it (membersOutlive), or trackOff for the end of a run's tree.
+	function jobMembersEnded(job Count, tracking Count, foundAddress Count, refusedAddress Count, deadline Count, greenThread bool, unendedAddress Count) returns Count
 		let own = osProcessId()
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: descendantEndBoundMs * nanosPerMilli)
+		let terminates = not membersOutlive(tracking)
 		var first = true
 		var room = 0 as Count
 		if foundAddress != noFoundList then room = allocUncounted(imagePathUnits * (wideUnitBytes + maxUtf8BytesPerUnit))
@@ -4405,7 +4537,7 @@ end 'foundReport'
 			for i in 0 upto live 'ends'
 				let slot = __Raw.wrappingAdd(held, right: entriesBytes(i, each: heldBytes))
 				let process = __Raw.loadWord(slot, offset: heldHandleOffset)
-				_ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: terminatedExitCode)
+				if terminates then _ = __Raw.callImport2("TerminateProcess", arg1: process, arg2: terminatedExitCode)
 				if not endedByDeadline(process, deadline: deadline, greenThread: greenThread) 'late'
 					survived = __Raw.wrappingAdd(survived, right: 1)
 					noteUnended(unendedAddress, pid: __Raw.loadWord(slot, offset: heldPidOffset))
@@ -4425,13 +4557,29 @@ end 'foundReport'
 		return survived
 	end 'jobMembersEnded'
 
-	// hostEndDescendants ends the members of the outer job (jobMembersEnded), naming those of its first list in the report.
+	// hostEndDescendants ends the members of the outer job (jobMembersEnded), naming those of each first list in the report, within
+	// one bound. Its last end is one that began with no start on its way and saw none begin (startsAwaited, startsQuiet): a start on
+	// its way makes a member of the job that the end's last list may not have held. A start still on its way at the deadline leaves
+	// the end unlisted.
 	function hostEndDescendants(tracking Count, report Count, capacity Count, greenThread bool, unendedAddress Count) returns Count
+		let deadline = descendantsEndDeadline(tracking)
+		let job = __Raw.loadWord(tracking, offset: trackHostOffset)
 		var found = foundNew(osProcessId(), record: noMember)
-		let survived = jobMembersEnded(__Raw.loadWord(tracking, offset: trackHostOffset), foundAddress: __Raw.addressOf(found), refusedAddress: noJobEnd, greenThread: greenThread, unendedAddress: unendedAddress)
+		var complete = true
+		var ending = true
+		while ending 'ends'
+			var begun = 0 as Count
+			complete = startsAwaited(tracking, deadline: deadline, greenThread: greenThread, begunAddress: __Raw.addressOf(begun))
+			if not complete then break 'ends'
+			complete = jobMembersEnded(job, tracking: tracking, foundAddress: __Raw.addressOf(found), refusedAddress: noJobEnd, deadline: deadline, greenThread: greenThread, unendedAddress: unendedAddress) == 0
+			endHold(greenThread, hold: testHoldEndRound)
+			ending = complete and not startsQuiet(tracking, begun: begun)
+			if ending and monotonicNanos() > deadline then complete = false
+			ending = ending and complete
+		end 'ends'
 		let needed = foundReport(found, report: report, capacity: capacity)
 		freeUncounted(found)
-		return needed if survived == 0 else endFailed
+		return needed if complete else endFailed
 	end 'hostEndDescendants'
 
 	// The listing of the processes is one call of NtQuerySystemInformation(SystemProcessInformation), which gives every process's id,
@@ -4725,7 +4873,7 @@ end 'foundReport'
 	// process may have taken, and that process is created after the one whose child this is. A member links a child by its id only
 	// while the id is the member's: its handle pins it, or the listing in hand holds it at the member's creation time
 	// (sweepHasParent). Every process of the tree is opened first, which keeps its id from being another's, and is the one listed only
-	// if its creation time is: then each process is ended, newest first, and each is waited for, at most descendantEndBoundMs from the
+	// if its creation time is: then each process is ended, newest first, and each is waited for, at most treeEndBoundMs from the
 	// start. The list is read again after the ends, until a round finds no process that the ends were racing, each new one found from
 	// the parent that it was created by, which is kept open; a round that would follow once the bound has passed fails the end. A process
 	// that leads a tree of its own (a detached start, leadsOwnTree) is never of another's, and nor is what is below it.
@@ -4971,7 +5119,7 @@ end 'foundReport'
 	end 'sweepWait'
 
 	// sweepEnd ends the tree of a root process, whose id is pinned by a handle the caller holds, and gives the Win32 error of the
-	// refused open of the root, or 0, and at an address how many processes were still running after descendantEndBoundMs (a tree that
+	// refused open of the root, or 0, and at an address how many processes were still running after treeEndBoundMs (a tree that
 	// the system could not list, or that still made processes when the bound passed, counts one: it is not known to have ended). The root is opened first: where it refuses the open,
 	// nothing is ended.
 	function sweepEnd(rootPid Count, rootCreated Count, survivedAddress Count) returns Count
@@ -4982,7 +5130,7 @@ end 'foundReport'
 			__Raw.storeWord(survivedAddress, offset: 0, value: 0)
 			return denied
 		end 'denied'
-		let deadline = __Raw.wrappingAdd(monotonicNanos(), right: descendantEndBoundMs * nanosPerMilli)
+		let deadline = treeEndDeadline()
 		var listable = true
 		var processed = 0 as Count
 		var late = false

@@ -15,6 +15,10 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- `Process.endDescendants()` throws `DescendantsEndError` where it panicked: `unlisted` when the host could not list every
+  descendant, and `survived(pid)` with the id of the first descendant still running five seconds after its kill.
+  Fix: call it with `try`, as `let left = try Process.endDescendants() otherwise panic("the descendants did not end")`, or
+  handle the error.
 - An enum or a union that declares a method or a static let named `fromName`, or an enum that declares one named
   `fromRawValue`, in its body or in an extension, is `E3006`, and so is a static let or a field named `clone` on any type, as a
   `clone` method is. A call on the type's name always reached the built-in lookup, so the declared method was never called by

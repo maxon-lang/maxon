@@ -1,9 +1,9 @@
 // An end of the descendants whose tree makes a new process after each of its kills, for more rounds than any cap, ends every one and
-// is complete: it walks again after each kill until a round finds no new process. The test holds the end after each round of its walk
-// (testHoldEndRound) and, at every hold that follows a round that found nothing new, which the kills come after, starts one more child
-// of this program, which the next round finds; the forks race the rounds otherwise, which no test could time. The end runs on a green
-// thread of its own while main answers the holds.
-// unsupported-targets: x64-windows, arm64-macos
+// is complete: it walks again after each kill until a round finds no new process. The test holds the end after each of its kills and
+// its wait for them (testHoldEndKilled) and starts one more child of this program there, which the next round finds; the forks race
+// the rounds otherwise, which no test could time. A start of this program during a round is no fork after a kill: the end would walk
+// again for it before any kill (startsQuiet). The end runs on a green thread of its own while main answers the holds.
+// unsupported-targets: x64-windows
 //> the end is complete: true
 //> children started after kills: 20
 //> children still running: 0
@@ -28,21 +28,18 @@ function main() returns ExitCode
 	let handles = alloc(entriesBytes(__Raw.wrappingAdd(lateChildren, right: 1), each: wordBytes))
 	__Raw.storeWord(handles, offset: 0, value: spawnShell(sleeperScript))
 	var started = 1 as Count
-	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: testHoldEndRound)
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: testHoldEndKilled)
 	let record = alloc(endRecordBytes)
 	__Raw.storeWord(record, offset: endDoneOffset, value: unset)
 	let ender = greenSpawn(__Raw.codeAddress("endRunner"))
 	greenSetArgument(ender, index: 0, value: record)
 	greenReady(ender)
-	var holds = 0 as Count
 	while __Raw.loadAcquire(record, offset: endDoneOffset) == unset 'holds'
 		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
 			greenSleep(holdLookNanos)
 			continue 'holds'
 		end 'running'
-		holds = __Raw.wrappingAdd(holds, right: 1)
-		// The first round finds the first child; every even hold follows a round that found nothing new, after which the end kills.
-		if holds mod 2 == 0 and started <= lateChildren 'fork'
+		if started <= lateChildren 'fork'
 			__Raw.storeWord(handles, offset: entriesBytes(started, each: wordBytes), value: spawnShell(sleeperScript))
 			started = __Raw.wrappingAdd(started, right: 1)
 		end 'fork'
@@ -50,7 +47,7 @@ function main() returns ExitCode
 	end 'holds'
 	_ = greenAwait(ender)
 	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: 0)
-	print("the end is complete: {__Raw.loadWord(record, offset: endAnswerOffset) != endFailed}\n")
+	print("the end is complete: {descendantsEndComplete(__Raw.loadWord(record, offset: endAnswerOffset))}\n")
 	print("children started after kills: {__Raw.wrappingSub(started, right: 1)}\n")
 	var running = 0 as Count
 	for i in 0 upto started 'children'
@@ -69,7 +66,8 @@ end 'main'
 function endRunner(g Count) returns Count
 	let record = greenArgument(g, index: 0)
 	let report = bytesNew()
-	__Raw.storeWord(record, offset: endAnswerOffset, value: osEndDescendants(report, capacity: 0))
+	bytesFill(report, count: wordBytes, value: 0)
+	__Raw.storeWord(record, offset: endAnswerOffset, value: osEndDescendants(report, capacity: wordBytes))
 	dropBytes(report)
 	__Raw.storeRelease(record, offset: endDoneOffset, value: set)
 	return 0

@@ -1,0 +1,52 @@
+// A program whose only end of its descendants is the exit's (osEndDescendantsForExit) tracks them from its start, as one that calls
+// osEndDescendants does: the link keeps descendantsTrackedAlways wherever the live code reaches descendantsEnded, which both ends
+// reach, and the exit's end of a program that did not track would find nothing to end. This program runs itself again as its subject,
+// with the environment it inherits, whose MAXON_TRACK_DESCENDANTS is inert or absent, on this program's standard output, and ends as
+// the subject does.
+//> the subject tracks its descendants: true
+//> the subject's exit's end was complete: true
+
+let subjectArgument = "subject"
+
+let reportRoom = 4096 as Count
+
+function main() returns ExitCode
+	let argument = osCommandLineArg(1)
+	let isSubject = collectionLength(argument) > 0
+	dropBytes(argument)
+	if isSubject then return subject()
+	let argv = osExecutablePathBytes()
+	if collectionLength(argv) == 0 then panic("this program's path is unknown")
+	let nul = collectionExtend(argv, count: 1, elementBytes: byteBytes)
+	__Raw.storeByte(nul, offset: 0, value: 0)
+	let tail = "{subjectArgument}\0"
+	appendBytesOf(argv, address: __Raw.stringBytes(tail), length: __Raw.stringLength(tail))
+	let env = bytesNew()
+	let handle = subprocessSpawn(argv, argc: 2, cwd: "", env: env, envInherit: spawnEnvironmentParent, stdinKind: spawnStdinNone, stdinData: "", stdoutKind: spawnOutputInherit, stdoutData: "", stdoutLimit: 0, stderrKind: spawnOutputInherit, stderrData: "", stderrLimit: 0, flags: 0, stdinLength: 0)
+	dropBytes(env)
+	dropBytes(argv)
+	if handle == noHandle then panic("the subject did not start")
+	let result = subprocessWaitCollect(handle, ms: 0)
+	if result == noHandle or subprocessResultStatusKind(result) != 0 then panic("the subject did not exit")
+	let code = subprocessResultStatusCode(result)
+	dropBytes(subprocessResultStdout(result))
+	dropBytes(subprocessResultStderr(result))
+	subprocessResultRelease(result)
+	subprocessReleaseHandle(handle)
+	return try code as ExitCode otherwise panic("the subject exited {code}, past an exit code")
+end 'main'
+
+function subject() returns ExitCode
+	print("the subject tracks its descendants: {descendantTracking(schedulerOfThread()) != trackOff}\n")
+	let report = bytesNew()
+	bytesFill(report, count: reportRoom, value: 0)
+	print("the subject's exit's end was complete: {descendantsEndComplete(osEndDescendantsForExit(report, capacity: reportRoom))}\n")
+	dropBytes(report)
+	return 0
+end 'subject'
+
+function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'

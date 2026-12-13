@@ -830,7 +830,7 @@ let Laps = 100
 let DeadlineSpanMs = 25
 
 function main() returns ExitCode
-	let armed = Process.endDescendants()
+	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
 	let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	var timedOut = 0 as Count
 	var leaked = 0 as Count
@@ -844,7 +844,7 @@ function main() returns ExitCode
 				timedOut = try timedOut + 1 otherwise panic("out of range")
 			end 'counted'
 		end 'expired'
-		leaked = try leaked + Process.endDescendants().count() otherwise panic("out of range")
+		leaked = try leaked + (try Process.endDescendants() otherwise panic("the descendants did not end")).count() otherwise panic("out of range")
 		lap = lap + 1
 	end 'laps'
 	print("armed={armed.count()} laps={lap} timedOut={timedOut} leaked={leaked}\n")
@@ -885,7 +885,7 @@ function spawnShell(script String) returns StreamingSubprocess throws MxSubproce
 end 'spawnShell'
 
 function main() returns ExitCode
-	let armed = Process.endDescendants()
+	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
 	var busy = ChildArray.create(0)
 	var ended = 0 as Count
 	var ranOn = 0 as Count
@@ -918,7 +918,7 @@ function main() returns ExitCode
 		_ = shell.endTree()
 		shell.release()
 	end 'unload'
-	let leaked = Process.endDescendants().count()
+	let leaked = (try Process.endDescendants() otherwise panic("the descendants did not end")).count()
 	print("armed={armed.count()} laps={lap} ended={ended} ranOn={ranOn} leaked={leaked}\n")
 	return 0
 end 'main'
@@ -951,7 +951,7 @@ function treeEndedCleanly(found TreeEnd) returns bool
 end 'treeEndedCleanly'
 
 function main() returns ExitCode
-	let armed = Process.endDescendants()
+	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
 	let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	var endedCleanly = 0 as Count
 	var leaked = 0 as Count
@@ -966,7 +966,7 @@ function main() returns ExitCode
 			endedCleanly = try endedCleanly + 1 otherwise panic("out of range")
 		end 'cleanly'
 		child.release()
-		leaked = try leaked + Process.endDescendants().count() otherwise panic("out of range")
+		leaked = try leaked + (try Process.endDescendants() otherwise panic("the descendants did not end")).count() otherwise panic("out of range")
 		lap = lap + 1
 	end 'laps'
 	print("armed={armed.count()} laps={lap} endedCleanly={endedCleanly} leaked={leaked}\n")
@@ -999,7 +999,7 @@ function treeEndedCleanly(found TreeEnd) returns bool
 end 'treeEndedCleanly'
 
 function main() returns ExitCode
-	let armed = Process.endDescendants()
+	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
 	let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
 	var endedCleanly = 0 as Count
 	var leaked = 0 as Count
@@ -1014,7 +1014,7 @@ function main() returns ExitCode
 			endedCleanly = try endedCleanly + 1 otherwise panic("out of range")
 		end 'cleanly'
 		child.release()
-		leaked = try leaked + Process.endDescendants().count() otherwise panic("out of range")
+		leaked = try leaked + (try Process.endDescendants() otherwise panic("the descendants did not end")).count() otherwise panic("out of range")
 		lap = lap + 1
 	end 'laps'
 	print("armed={armed.count()} laps={lap} endedCleanly={endedCleanly} leaked={leaked}\n")
@@ -1067,7 +1067,7 @@ function main() returns ExitCode
 		sleeper.release()
 		return 0
 	end 'member'
-	let armed = Process.endDescendants()
+	let armed = try Process.endDescendants() otherwise panic("the descendants did not end")
 	let sh = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 4)
 	var argv = StringArray.create(0)
 	argv.push("-c")
@@ -1083,7 +1083,7 @@ function main() returns ExitCode
 	_ = try shell.wait() otherwise return 7
 	let endedCleanly = treeEndedCleanly(shell.endTree())
 	shell.release()
-	let leaked = Process.endDescendants().count()
+	let leaked = (try Process.endDescendants() otherwise panic("the descendants did not end")).count()
 	print("armed={armed.count()} ready={ready.trim()} endedCleanly={endedCleanly} leaked={leaked}\n")
 	return 0
 end 'main'
