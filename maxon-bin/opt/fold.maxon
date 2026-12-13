@@ -704,13 +704,18 @@ export type Fold
 		return self.fold(f, k: k, v: literal.byteAtOrPanic(place as Count) as ir.Word)
 	end 'foldLiteralByte'
 
-	// fold makes the instruction k a constant v, which passes its check if it has one.
+	// fold makes the instruction k a constant v, which passes its check if it has one. An instruction whose value nothing
+	// reads, as the call of a trap block that the expansion keeps, defines no register to hold v, and goes.
 	function fold(mutates self, mutates f ir.IrFunction, k Count, v ir.Word) returns bool
 		if ir.instrCanFail(f.instrAt(k)) 'checked'
 			self.removeCheck(f, k: k)
 			checksDecided = table.successor(checksDecided)
 		end 'checked'
 		let dst = f.instrAt(k).dst
+		if dst == ir.noReg 'unread'
+			try dead.set(k, value: true) otherwise panic("dead: index out of range")
+			return true
+		end 'unread'
 		_ = exchange(f.instrAt(k), value: ir.newConst(dst, value: v))
 		self.learn(dst, v: v)
 		return true

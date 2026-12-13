@@ -840,26 +840,36 @@ function expectWithConstant(mutates f ir.IrFunction, defs ir.Defs, at Count, op 
 	end 'made'
 end 'expectWithConstant'
 
-// foldedLiteralReads is a function that reads two bytes of the literal "abc", folded and checked: the byte at 1 as the
-// expansion reads it, and the byte at at plus 1 as the split of the accesses does, at the address of the literal's bytes
-// with a displacement; it returns their xor.
-function foldedLiteralReads(mutates p ast.Project, at ir.Word, label String) returns ir.IrFunction
+// foldedLiteralReads is a function over the literal "abc", folded and checked. Unless unread, it reads two bytes of it and
+// returns their xor: the byte at 1 as the expansion reads it, and the byte at at plus 1 as the split of the accesses does, at
+// the address of the literal's bytes with a displacement. When unread, it makes the call of the entry that a trap block of
+// the expansion keeps, which defines no register, at index 1, and returns 0.
+function foldedLiteralReads(mutates p ast.Project, at ir.Word, unread bool, label String) returns ir.IrFunction
 	var b = ir.BpFn.new(p)
 	let entry = b.block()
 	let text = b.b.f.newReg(ir.IrKind.kindString)
 	let literal = b.b.str(text, text: "abc")
 	b.b.emit(entry, i: literal)
 	let one = b.konst(entry, value: 1)
-	let index = b.konst(entry, value: at)
-	let first = b.b.f.newReg(ir.IrKind.kindScalar)
-	b.b.emit(entry, i: ir.newLoadByte(first, src: text, index: one, of: ir.Collection.collectionString))
-	let data = b.b.f.newReg(ir.IrKind.kindScalar)
-	let box = b.b.f.newFrameBox()
-	b.b.emit(entry, i: ir.newStrBytes(data, src: text, box: box))
-	let last = b.b.f.newReg(ir.IrKind.kindScalar)
-	b.b.emit(entry, i: ir.newByteAt(last, data: data, index: index, disp: 1))
-	let both = b.bin(entry, op: ir.BinOp.binXor, left: first, right: last, fail: ir.noBlock)
-	b.b.terminate(entry, t: ir.newRet(both))
+	var result as ir.Reg
+	if unread 'unread'
+		let start = ir.regOf(b.b.f.args.count())
+		b.b.f.args.push(text)
+		b.b.f.args.push(one)
+		b.b.emit(entry, i: ir.newCallRuntime(ir.noReg, symbol: ir.Rt.rtStrByteAt, argsStart: start, argsCount: ir.regOf(2), routine: ir.noRoutine, proven: false))
+		result = b.konst(entry, value: 0)
+	end 'unread' else 'reads'
+		let index = b.konst(entry, value: at)
+		let first = b.b.f.newReg(ir.IrKind.kindScalar)
+		b.b.emit(entry, i: ir.newLoadByte(first, src: text, index: one, of: ir.Collection.collectionString))
+		let data = b.b.f.newReg(ir.IrKind.kindScalar)
+		let box = b.b.f.newFrameBox()
+		b.b.emit(entry, i: ir.newStrBytes(data, src: text, box: box))
+		let last = b.b.f.newReg(ir.IrKind.kindScalar)
+		b.b.emit(entry, i: ir.newByteAt(last, data: data, index: index, disp: 1))
+		result = b.bin(entry, op: ir.BinOp.binXor, left: first, right: last, fail: ir.noBlock)
+	end 'reads'
+	b.b.terminate(entry, t: ir.newRet(result))
 	var f = b.b.finish()
 	foldedChecked(p, f: f, label: label)
 	expectOps(f, op: ir.Opcode.opLoadByte, count: 0, label: label)
@@ -871,12 +881,20 @@ end 'foldedLiteralReads'
 // frame box. A read past the end stays, and so does the address it reads.
 test 'a byte of a literal at a known index below its length folds'
 	var p = ir.irProject()
-	let within = foldedLiteralReads(p, at: 1, label: "within")
+	let within = foldedLiteralReads(p, at: 1, unread: false, label: "within")
 	expectOps(within, op: ir.Opcode.opByteAt, count: 0, label: "within")
 	expectOps(within, op: ir.Opcode.opStrBytes, count: 0, label: "within")
 	expectOps(within, op: ir.Opcode.opConst, count: 1, label: "within")
 	if ir.constValue(within.instrAt(0)) != (0x62 xor 0x63) as ir.Word then panic("within: the bytes of \"abc\" at 1 and 2 are not read")
-	let past = foldedLiteralReads(p, at: 2, label: "past")
+	let past = foldedLiteralReads(p, at: 2, unread: false, label: "past")
 	expectOps(past, op: ir.Opcode.opByteAt, count: 1, label: "past")
 	expectOps(past, op: ir.Opcode.opStrBytes, count: 1, label: "past")
 end 'a byte of a literal at a known index below its length folds'
+
+// The call of the entry that a trap block of the expansion keeps defines no register: where inlining makes its literal and
+// its index known, below the literal's length, the read it stands for has no register to give its byte, and goes.
+test 'a read of a byte of a literal whose value nothing reads folds away'
+	var p = ir.irProject()
+	let f = foldedLiteralReads(p, at: 1, unread: true, label: "unread")
+	expectOps(f, op: ir.Opcode.opCallRuntime, count: 0, label: "unread")
+end 'a read of a byte of a literal whose value nothing reads folds away'
