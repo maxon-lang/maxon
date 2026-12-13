@@ -1,0 +1,47 @@
+// A two-way borrowed field getter returns one of two fields of its receiver and inlines into its caller as loads and a
+// branch, with no call to Holder.view and no copy, drop, or allocation of Big.
+// expect-ir: Holder.ask does not call Holder.view
+// expect-ir: Holder.ask has no copy
+// expect-ir: Holder.ask has no drop
+// expect-ir: Holder.ask has no alloc
+
+typealias SmallCount = int(0 to 1000000)
+
+typealias CountArray = Array with SmallCount
+
+typealias CountMap = Map with (SmallCount, SmallCount)
+
+type Big
+	var items = CountArray.create(0)
+	var lookup = CountMap.create()
+	var flag = false
+
+	static function create() returns Big
+		return Self{}
+	end 'create'
+end 'Big'
+
+type Holder
+	var own as Big
+	let shared as Big
+	let reads as bool
+
+	static function create() returns Holder
+		return Self{own: Big.create(), shared: Big.create(), reads: false}
+	end 'create'
+
+	function view() returns borrowed Big
+		if self.reads then return self.shared
+		return self.own
+	end 'view'
+
+	function ask(key SmallCount) returns bool
+		return self.view().lookup.contains(key) or self.view().flag or self.view().items.count() > 3
+	end 'ask'
+end 'Holder'
+
+function main() returns ExitCode
+	let holder = Holder.create()
+	if holder.ask(3) then return 1
+	return 0
+end 'main'
