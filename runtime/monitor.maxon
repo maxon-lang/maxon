@@ -103,7 +103,7 @@ function monitorMain(context Count)
 end 'monitorMain'
 
 // takeEventsIfStale is Go's sysmon poll: when no thread has taken events for eventsStaleNanos, the monitor takes them without waiting and
-// puts what that readied on the global run queue, with a thread for each idle processor it can use. Not once main has returned in
+// hands what that readied to injectGreenList with no processor, as Go's sysmon calls injectglist. Not once main has returned in
 // an executable that counts its allocations: the events that have come are the drain's to take, once, at its end (endDrain).
 //
 // While the monitor holds what it took, schedLastTakeOffset says takeInHand, as it says 0 while a thread holds the event queue's
@@ -121,20 +121,11 @@ function takeEventsIfStale(context Count, scheduler Count, now Count)
 	// asks the scheduler again as it lets go.
 	decidleLocked(scheduler)
 	let list = takeEventsAtOnce(context, scheduler: scheduler)
-	var count = 0 as Count
-	var g = list
-	while g != noGreen 'count'
-		count = __Raw.wrappingAdd(count, right: 1)
-		g = entryLink(g)
-	end 'count'
 	spinLock(scheduler, offset: schedLockOffset)
-	if list != noGreen then globalPutList(scheduler, list: list)
 	_ = __Raw.compareExchange(scheduler, offset: schedLastTakeOffset, expected: takeInHand, desired: now)
-	unlockForDrain(scheduler)
-	for i in 0 upto count 'threads'
-		if __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset) == 0 then break 'threads'
-		startThreadFor(scheduler, proc: noProc, spinning: false)
-	end 'threads'
+	let due = drainDue(scheduler)
+	injectGreenList(scheduler, proc: noProc, list: list)
+	if due then endDrain(scheduler)
 	incidleLocked(scheduler)
 end 'takeEventsIfStale'
 

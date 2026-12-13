@@ -396,7 +396,7 @@ function findRunnable(context Count) returns Count
 			if global != noGreen then return global
 		end 'global'
 		if __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0 and __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) != 0 'take'
-			let taken = eventsReadied(context, proc: proc, list: takeEventsAtOnce(context, scheduler: scheduler))
+			let taken = eventsReadied(scheduler, proc: proc, list: takeEventsAtOnce(context, scheduler: scheduler))
 			if taken != noGreen then return taken
 		end 'take'
 		if mayStartSpinning(context, scheduler: scheduler) 'steal'
@@ -494,6 +494,10 @@ function lostWakeHold(scheduler Count, mark Count, waitFor Count)
 	end 'held'
 end 'lostWakeHold'
 
+// testHoldEventWait is the bit of schedTestHoldsOffset that a test of the runtime sets to hold the thread that has claimed the event
+// queue before its take (endHold), so that what the test signals meanwhile is readied by that one take.
+let testHoldEventWait = 4194304 as Count
+
 // mayStartSpinning is whether the thread may look for work on the other processors, which it marks itself as doing: Go
 // limits the spinning threads to half the busy processors, so that a burst of wakes does not have every idle thread
 // steal at once.
@@ -590,8 +594,9 @@ function nextRandom(context Count) returns Count
 end 'nextRandom'
 
 // waitInEventQueue is the wait of the one thread in the event queue, which has stored 0 in schedLastTakeOffset to claim it: until
-// the earliest timer, or a completion, or a break. Then it takes an idle processor for what the event queue readied, and says
-// whether it got one; when there is none, what was readied goes on the global run queue, and the thread stops.
+// the earliest timer, or a completion, or a break. Then it takes an idle processor, as Go's findRunnable does after its netpoll,
+// and says whether it got one: the first green thread readied goes on that processor's ring, where the thread finds it, and the
+// rest through injectGreenList; with no processor every one of them goes through injectGreenList, and the thread stops.
 function waitInEventQueue(context Count, scheduler Count) returns bool
 	// A claim made after the drain's end was decided is given back: nothing runs any more and nobody would break the wait.
 	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided 'decided'
@@ -603,6 +608,7 @@ function waitInEventQueue(context Count, scheduler Count) returns bool
 		__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: nanotime(context))
 		return false
 	end 'nothing'
+	endHold(false, hold: testHoldEventWait)
 	let next = timersNext(scheduler)
 	var delay = takeEventsForever
 	if next != noTimer 'timer'
@@ -620,20 +626,15 @@ function waitInEventQueue(context Count, scheduler Count) returns bool
 	spinLock(scheduler, offset: schedLockOffset)
 	let proc = idleProcGet(scheduler)
 	if proc == noProc 'none'
-		globalPutList(scheduler, list: list)
 		__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: took)
-		spinUnlock(scheduler, offset: schedLockOffset)
+		injectGreenList(scheduler, proc: noProc, list: list)
 		return false
 	end 'none'
 	__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: took)
 	spinUnlock(scheduler, offset: schedLockOffset)
 	acquireProc(context, proc: proc)
-	var g = list
-	while g != noGreen 'readied'
-		let after = entryLink(g)
-		runqPut(proc, g: g, next: false)
-		g = after
-	end 'readied'
+	let first = eventsReadied(scheduler, proc: proc, list: list)
+	if first != noGreen then runqPut(proc, g: first, next: false)
 	return true
 end 'waitInEventQueue'
 
@@ -646,17 +647,65 @@ function eventsPending(scheduler Count) returns bool
 	return timersNext(scheduler) != noTimer or __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset) > 0
 end 'eventsPending'
 
-// eventsReadied puts what a take that did not wait readied on the thread's processor and gives the first of it to run.
-function eventsReadied(context Count, proc Count, list Count) returns Count
+// eventsReadied is Go's findRunnable after a netpoll, for a thread that holds proc: the first green thread a take readied is
+// given to run there, and the rest go through injectGreenList.
+function eventsReadied(scheduler Count, proc Count, list Count) returns Count
 	if list == noGreen then return noGreen
-	var g = entryLink(list)
-	while g != noGreen 'rest'
-		let next = entryLink(g)
-		runqPut(proc, g: g, next: false)
-		g = next
-	end 'rest'
+	injectGreenList(scheduler, proc: proc, list: entryLink(list))
 	return list
 end 'eventsReadied'
+
+// injectGreenList is Go's injectglist (proc.go), the one door of the green threads a take of events readied: findRunnable's take
+// and waitInEventQueue (through eventsReadied when they hold a processor), the monitor's takeEventsIfStale and endDrain. With no
+// processor, proc noProc, the whole list goes on the global run queue in one batch, and a thread is started on an idle processor
+// for each of its green threads while one is idle. With one, as many as there are idle processors go there, a thread is started
+// for each, and the rest go on proc's ring, so that a list readied at once runs at once rather than on one processor until a
+// thief or a preemption takes it. Where it differs from Go: with no processor the caller holds the scheduler's lock, which this
+// lets go, where Go's takes sched.lock itself, since the hold that queues a taken list must be the one that lets go of the take's
+// hand or decides the drain's end (endDrain), or that decision could miss the list.
+function injectGreenList(scheduler Count, proc Count, list Count)
+	if proc == noProc 'unowned'
+		let queued = globalPutList(scheduler, list: list)
+		spinUnlock(scheduler, offset: schedLockOffset)
+		startIdle(scheduler, most: queued)
+		return
+	end 'unowned'
+	let idle = __Raw.loadAcquire(scheduler, offset: schedIdleProcCountOffset)
+	var rest = list
+	var last = noGreen
+	var shared = 0 as Count
+	while shared < idle and rest != noGreen 'share'
+		last = rest
+		rest = entryLink(rest)
+		shared = __Raw.wrappingAdd(shared, right: 1)
+	end 'share'
+	if shared > 0 'global'
+		setEntryLink(last, next: noGreen)
+		spinLock(scheduler, offset: schedLockOffset)
+		globalPutBatch(scheduler, first: list, last: last, count: shared)
+		spinUnlock(scheduler, offset: schedLockOffset)
+		startIdle(scheduler, most: shared)
+	end 'global'
+	// Each link is read before its green thread is queued: once on the ring a thief may run it, and its link is reused.
+	while rest != noGreen 'local'
+		let next = entryLink(rest)
+		runqPut(proc, g: rest, next: false)
+		rest = next
+	end 'local'
+end 'injectGreenList'
+
+// startIdle is injectglist's startIdle: a thread started on an idle processor, not spinning, for each of most green threads
+// while a processor is idle, each processor and its thread taken under the scheduler's lock (takeThreadFor), as Go's
+// pidlegetSpinning and startm are.
+function startIdle(scheduler Count, most Count)
+	if most == 0 then return
+	let context = __Raw.threadContext()
+	setGreenClockAside(context)
+	for _ in 0 upto most 'starts'
+		if not takeThreadFor(scheduler, proc: noProc, spinning: false) then break 'starts'
+	end 'starts'
+	takeGreenClockBack(context)
+end 'startIdle'
 
 // stopThread is Go's stopm: the thread, holding no processor, waits on the list of idle threads until a thread that
 // starts work hands it a processor (startThreadFor), which it takes. It says false on the main thread's drain once it has
@@ -701,8 +750,8 @@ end 'drainEnded'
 
 // drainDue is whether the drain may be over, under the lock: main has returned in an executable that counts its allocations and
 // every processor is idle. It is what the thread that idles the last processor asks (unlockForDrain); endDrain decides.
-function drainDue(context Count, scheduler Count) returns bool
-	if __Raw.loadWord(context, offset: contextDrainsOffset) != set then return false
+function drainDue(scheduler Count) returns bool
+	if __Raw.loadWord(__Raw.loadWord(scheduler, offset: schedMainThreadOffset), offset: contextDrainsOffset) != set then return false
 	return __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == set and allProcsIdle(scheduler)
 end 'drainDue'
 
@@ -734,8 +783,8 @@ end 'liveCount'
 // claim, schedLastTakeOffset 0, kept until waitInEventQueue has put what its take readied where a thread runs it, in one hold of
 // the lock), the monitor (takeInHand, kept the same way by takeEventsIfStale), and this function. Main has returned and every
 // processor is idle, but a program whose last events have already come must not be cut off, so it takes events once more without
-// waiting, and what that readied goes on the global queue, where it is runnable and the drain goes on (a thread is started for
-// it). It does not decide while the claim or the monitor's take is held: the thread that holds it goes on and asks again when it
+// waiting, and what that readied goes on the global queue, where it is runnable and the drain goes on (injectGreenList starts
+// threads for it). It does not decide while the claim or the monitor's take is held: the thread that holds it goes on and asks again when it
 // idles (a claimant takes a processor and idles it, the monitor calls this as it lets go), and the claimant's wait is broken. So
 // when it decides, under the lock, in this order: this function's take came after every take that finished before it looked at the
 // claim, nothing that a held take readied is outside the global queue or a processor, nothing is queued, and every processor is
@@ -746,11 +795,10 @@ function endDrain(scheduler Count)
 	let main = __Raw.loadWord(scheduler, offset: schedMainThreadOffset)
 	let list = takeEventsAtOnce(__Raw.threadContext(), scheduler: scheduler)
 	spinLock(scheduler, offset: schedLockOffset)
-	if list != noGreen then globalPutList(scheduler, list: list)
 	let claim = __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset)
 	let held = claim == 0 or claim == takeInHand
-	let runnable = globalQueued(scheduler)
-	if drainDue(main, scheduler: scheduler) and not held and not runnable 'decided'
+	let runnable = list != noGreen or globalQueued(scheduler)
+	if drainDue(scheduler) and not held and not runnable 'decided'
 		_ = __Raw.atomicExchange(scheduler, offset: schedMainEndedOffset, value: drainDecided)
 		var woken = false
 		if __Raw.loadWord(main, offset: contextStoppedOffset) == set and takeIdleThread(scheduler, context: main) 'stopped'
@@ -764,8 +812,9 @@ function endDrain(scheduler Count)
 		if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 then breakEventWait(scheduler)
 		return
 	end 'decided'
-	spinUnlock(scheduler, offset: schedLockOffset)
-	if runnable then startThreadFor(scheduler, proc: noProc, spinning: false)
+	injectGreenList(scheduler, proc: noProc, list: list)
+	// Work already queued, with nothing taken now, gets one thread.
+	if list == noGreen and runnable then startThreadFor(scheduler, proc: noProc, spinning: false)
 	if claim == 0 then breakEventWait(scheduler)
 end 'endDrain'
 
@@ -901,7 +950,7 @@ end 'idleProcPut'
 // unlockForDrain lets the scheduler's lock go after a change that may end the main thread's drain: whether it may is read
 // under the lock (drainDue), and endDrain, which takes the lock itself, decides only after it is let go.
 function unlockForDrain(scheduler Count)
-	let due = drainDue(__Raw.loadWord(scheduler, offset: schedMainThreadOffset), scheduler: scheduler)
+	let due = drainDue(scheduler)
 	spinUnlock(scheduler, offset: schedLockOffset)
 	if due then endDrain(scheduler)
 end 'unlockForDrain'
@@ -1143,14 +1192,18 @@ function globalPutBatch(scheduler Count, first Count, last Count, count Count)
 	__Raw.storeRelease(scheduler, offset: schedGlobalPushesOffset, value: __Raw.wrappingAdd(__Raw.loadWord(scheduler, offset: schedGlobalPushesOffset), right: count))
 end 'globalPutBatch'
 
-// globalPutList puts a list of green threads that a take of events readied at the tail, under the lock.
-function globalPutList(scheduler Count, list Count)
-	var g = list
-	while g != noGreen 'each'
-		let next = entryLink(g)
-		globalPut(scheduler, g: g)
-		g = next
-	end 'each'
+// globalPutList is Go's globrunqputbatch for a whole list, whose last links to nothing, under the lock: it goes at the tail in
+// one batch, and it gives how many green threads it put.
+function globalPutList(scheduler Count, list Count) returns Count
+	if list == noGreen then return 0
+	var last = list
+	var count = 1 as Count
+	while entryLink(last) != noGreen 'walk'
+		last = entryLink(last)
+		count = __Raw.wrappingAdd(count, right: 1)
+	end 'walk'
+	globalPutBatch(scheduler, first: list, last: last, count: count)
+	return count
 end 'globalPutList'
 
 // globalGet is Go's globrunqget, under the lock: a green thread to run, and a share of the rest onto the processor's

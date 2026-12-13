@@ -179,6 +179,11 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   places that do not look alike is still found only by reading.
 - **Comments explain why, never how, and never history.** Most code needs none. Git holds the history.
 - **No magic values.** Name constants that carry meaning.
+- **A runtime change names the Go mechanism it copies.** A change to how runtime/ locks, waits, wakes, schedules, polls,
+  keeps time, starts or waits for a process, handles a signal, preempts or allocates names the Go file and function it
+  copies, in its commit message (lock_spinbit.go lock2) and in the function's comment ("Go's lock2"). Where it differs
+  from Go, the comment states the reason that still binds (the ownership model, a target, no collector). The reviewer
+  reads that Go function beside the change and refuses a change that names neither.
 
 ## Working in this repository
 

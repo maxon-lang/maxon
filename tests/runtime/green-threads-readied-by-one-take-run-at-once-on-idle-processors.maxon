@@ -1,0 +1,103 @@
+// Green threads that one take of events readies together start the idle processors, as Go's injectglist does: each parks on a
+// user event of its own, main waits until every other processor is idle and the thread that claimed the event queue is held before
+// its take (testHoldEventWait), signals them all and lets the take go, so that one take readies them all; each must then reach a
+// barrier that holds it until every one has, which only processors running them at once pass. A take that keeps what it readied
+// on one processor runs one of them there while the others wait on its ring for a thief or a preemption; so besides the barrier,
+// the count of the global run queue's pushes, less the monitor's preemptions, which push a stopped green thread there, must show
+// that all but at most two went to the global queue, where the processors started for them take them: the first runs where it was
+// taken, and one more stays there when main still held its processor as the taker took one. One processor has no idle one, and so
+// no thread that waits in the event queue: its one waiter is the whole case.
+// runs: alone
+//> green threads readied together ran at once
+
+// testMostWaiters is how many green threads are readied together where that many processors are, and one per processor below.
+let testMostWaiters = 8 as Count
+
+// testDeadlineNanos is how long the test waits for the processors to go idle and the barrier to fill before it fails, within
+// the runner's 10 seconds.
+let testDeadlineNanos = 4000000000 as Count
+
+// The words of the barrier: how many waiters have reached it, and how many there are.
+let barrierArrivedOffset = 0 as Count
+
+let barrierWaitersOffset = 8 as Count
+
+let barrierBytes = 16 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let procs = procCount(scheduler)
+	let waiters = procs if procs < testMostWaiters else testMostWaiters
+	let barrier = alloc(barrierBytes)
+	__Raw.storeWord(barrier, offset: barrierArrivedOffset, value: 0)
+	__Raw.storeRelease(barrier, offset: barrierWaitersOffset, value: waiters)
+	let greens = alloc(waiters * wordBytes)
+	let entries = alloc(waiters * wordBytes)
+	let held = procs > 1
+	if held then __Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: testHoldEventWait)
+	for i in 0 upto waiters 'spawn'
+		let entry = eventUserNew()
+		__Raw.storeWord(entries, offset: i * wordBytes, value: entry)
+		let g = greenSpawn(__Raw.codeAddress("testWaiter"))
+		greenSetArgument(g, index: 0, value: entry)
+		greenSetArgument(g, index: 1, value: barrier)
+		__Raw.storeWord(greens, offset: i * wordBytes, value: g)
+		greenReady(g)
+	end 'spawn'
+	// Every waiter has published its wait and parked once every processor but main's is idle: a published waiter that has not
+	// parked keeps its processor busy, and one that ran on main's processor parked before main ran again.
+	let giveUp = __Raw.wrappingAdd(osClockNanos(), right: testDeadlineNanos)
+	while not allParked(entries, waiters: waiters) or schedCounter(schedCounterIdleProcessors) != __Raw.wrappingSub(procs, right: 1) or (held and not eventTakeHeld(scheduler)) 'parking'
+		if osClockNanos() > giveUp then panic("the {waiters} waiters did not all park with every other processor idle and the event queue's take held")
+		greenYield()
+	end 'parking'
+	let pushes = schedCounter(schedCounterGlobalPushes)
+	let preempts = schedCounter(schedCounterPreempts)
+	for i in 0 upto waiters 'signal'
+		eventSignal(__Raw.loadWord(entries, offset: i * wordBytes))
+	end 'signal'
+	__Raw.storeRelease(scheduler, offset: schedTestHoldsOffset, value: 0)
+	for i in 0 upto waiters 'join'
+		if greenAwait(__Raw.loadWord(greens, offset: i * wordBytes)) != 0 then panic("waiter {i}'s wait did not end with its event")
+		eventUserFree(__Raw.loadWord(entries, offset: i * wordBytes))
+	end 'join'
+	let queued = __Raw.wrappingSub(__Raw.wrappingSub(schedCounter(schedCounterGlobalPushes), right: pushes), right: __Raw.wrappingSub(schedCounter(schedCounterPreempts), right: preempts))
+	if waiters > 2 and queued < waiters - 2 'kept'
+		panic("of {waiters} green threads readied together only {queued} went to the global run queue for the idle processors")
+	end 'kept'
+	free(entries)
+	free(greens)
+	free(barrier)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: "green threads readied together ran at once\n")
+	return 0
+end 'main'
+
+function eventTakeHeld(scheduler Count) returns bool
+	return (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) != 0
+end 'eventTakeHeld'
+
+function allParked(entries Count, waiters Count) returns bool
+	for i in 0 upto waiters 'each'
+		let at = try i * wordBytes otherwise panic("a waiter past the table of entries")
+		if __Raw.loadAcquire(__Raw.loadWord(entries, offset: at), offset: eventRead) == eventNobody then return false
+	end 'each'
+	return true
+end 'allParked'
+
+// testWaiter waits on its entry, then reaches the barrier and spins there, never yielding, until every waiter has: it gives 0,
+// or 1 when its wait ended otherwise.
+function testWaiter(g Count) returns Count
+	let entry = greenArgument(g, index: 0)
+	let barrier = greenArgument(g, index: 1)
+	if eventWait(entry, mode: eventRead, deadline: eventNoDeadline) != eventReady then return 1
+	let waiters = __Raw.loadAcquire(barrier, offset: barrierWaitersOffset)
+	_ = __Raw.atomicAdd(barrier, offset: barrierArrivedOffset, value: 1)
+	let giveUp = __Raw.wrappingAdd(osClockNanos(), right: testDeadlineNanos)
+	while __Raw.loadAcquire(barrier, offset: barrierArrivedOffset) < waiters 'barrier'
+		if osClockNanos() > giveUp 'late'
+			panic("{__Raw.loadAcquire(barrier, offset: barrierArrivedOffset)} of {waiters} green threads readied together reached the barrier: they did not run at once")
+		end 'late'
+		__Raw.spinPause()
+	end 'barrier'
+	return 0
+end 'testWaiter'

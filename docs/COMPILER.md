@@ -4961,7 +4961,11 @@ so the code at `run` must have released and freed what the behaviour holds by th
   its slices that start a tick, counted as maxon counts them: the first slice of a processor, a program's main, is not
   one) and when its own is empty. A thread with nothing to run spins, stealing half of another processor's ring (at most half the busy processors'
   worth of threads spin), and then gives its processor back and stops on its event, or waits in the event queue when a timer
-  or an event entry is pending. A green thread readied while a processor is idle and no thread spins starts one.
+  or an event entry is pending. A green thread readied while a processor is idle and no thread spins starts one. The green
+  threads a take of the event queue readies go through Go's injectglist (`injectGreenList`): a thread that holds no processor
+  puts them all on the global run queue in one batch and starts a thread on an idle processor for each while one is idle, and
+  one that holds a processor puts as many as there are idle processors there, with a thread started for each, and the rest on
+  its own ring, so that green threads readied together run at once.
 - **Stacks.** A green thread takes a stack from a pool when it first runs and gives it back when it finishes: a reserve of
   256 MB that the system commits a page at a time, with a guard page, never moved. A thread runs one by `rt.stackSwitch`
   from its own stack (its scheduler's, Go's g0), and the green thread comes back by the same switch with what it asks: to
