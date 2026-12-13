@@ -662,12 +662,11 @@ function testSpillStraightLine(mutates p ast.Project)
 	// spilled by farthest next use, each stored once and reloaded once.
 	let entry = addFunction(p, name: "main", errTy: ast.noType)
 	var fn = newTestMir(ast.funcLinkName(p, fid: entry), arch: ast.TargetArch.x64)
-	var xs = MRegList.create(0)
-	xs.push(mirValue(fn, n: 1))
+	let first = mirValue(fn, n: 1)
+	let xs = mirStairs(fn, first: first, count: straightValues)
 	var expected = 1 as FullRangeInt
 	var x = 1 as FullRangeInt
 	for k in 1 upto straightValues 'values'
-		xs.push(mirAddImm(fn, left: try xs.get(k - 1) otherwise panic("xs: index out of range"), imm: k as Imm32))
 		x = wrapAdd(x, b: k as FullRangeInt)
 		expected = wrapAdd(expected, b: x)
 	end 'values'
@@ -715,11 +714,8 @@ function testSpillEdgeConstants(mutates p ast.Project)
 	for j in 0 upto edgeConstants 'constants'
 		args.push(mirConst(fn, value: 100 + j as FullRangeInt))
 	end 'constants'
-	var xs = MRegList.create(0)
-	xs.push(mirAddImm(fn, left: i, imm: 1))
-	for k in 1 upto edgeValues 'values'
-		xs.push(mirAddImm(fn, left: try xs.get(k - 1) otherwise panic("xs: index out of range"), imm: k as Imm32))
-	end 'values'
+	let first = mirAddImm(fn, left: i, imm: 1)
+	let xs = mirStairs(fn, first: first, count: edgeValues)
 	mirJump(fn, target: join, args: args)
 	_ = fn.startBlock()
 	var total = sum
@@ -856,11 +852,7 @@ function mirScale(segments Count, straight Count) returns MirFunction
 		for j in 1 upto scaleAccs 'sum'
 			sum = mirAdd(fn, left: sum, right: try head.accs.get(j) otherwise panic("acc: index out of range"))
 		end 'sum'
-		var xs = MRegList.create(0)
-		xs.push(sum)
-		for k in 1 upto straight 'values'
-			xs.push(mirAddImm(fn, left: try xs.get(k - 1) otherwise panic("xs: index out of range"), imm: try k as Imm32 otherwise panic("a step past 32 bits")))
-		end 'values'
+		let xs = mirStairs(fn, first: sum, count: straight)
 		let last = table.predecessor(straight)
 		var total = try xs.get(last) otherwise panic("xs: index out of range")
 		var k = last as Count
@@ -896,6 +888,53 @@ function testSpillScale()
 	let problems = verifyPressureUnder(fn, convs: s.convs)
 	if problems.count() > 0 then panic("scale: {problems.get(0)}")
 end 'testSpillScale'
+
+// siteSegments is how many sites the test of splits of one value has.
+let siteSegments = 200
+
+// siteSteps bounds the steps of the splits' walks a site: the first split passes the two blocks of every site and reads
+// its use, and each later one reads the one successor of its cut, which that walk passed.
+let siteSteps = 5
+
+// mirSites is a value a, defined first and read at each of n sites, each a block over its pool by one ahead of the block
+// that reads a: one round's sweep splits a at every one of them, and only the first split takes any of a's uses.
+function mirSites(n Count) returns MirFunction
+	var fn = newTestMir("sites", arch: ast.TargetArch.x64)
+	let a = mirValue(fn, n: 1)
+	var carry = mirValue(fn, n: 2)
+	for i in 0 upto n 'sites'
+		let pressure = try (1 + i * 2) as MBlockID otherwise panic("a block past a branch")
+		let reads = try (2 + i * 2) as MBlockID otherwise panic("a block past a branch")
+		mirJump(fn, target: pressure, args: MRegList from [carry])
+		_ = fn.startBlock()
+		let param = fn.addParam(RegClass.gpr)
+		let first = mirAddImm(fn, left: param, imm: 1)
+		var xs = mirStairs(fn, first: first, count: x64Pool)
+		let last = try xs.pop() otherwise panic("a site holds its first value")
+		let sum = mirSum(fn, first: last, values: xs)
+		mirJump(fn, target: reads, args: MRegList from [sum])
+		_ = fn.startBlock()
+		let sumIn = fn.addParam(RegClass.gpr)
+		carry = mirAdd(fn, left: sumIn, right: a)
+	end 'sites'
+	mirReturnMasked(fn, value: carry)
+	fn.endBlock()
+	return fn
+end 'mirSites'
+
+function siteWalkSteps(n Count) returns Count
+	var fn = mirSites(n)
+	let result = spillOf("sites", fn: fn)
+	expectCount("sites", what: "reloads", got: result.reloads, want: n)
+	return result.walkSteps
+end 'siteWalkSteps'
+
+test 'the splits of one value walk its live range once a round'
+	let small = siteWalkSteps(siteSegments)
+	let large = siteWalkSteps(siteSegments * 2)
+	if small > siteSegments * siteSteps then panic("the splits of a value at {siteSegments} sites took {small} steps: more than {siteSteps} a site")
+	if large > siteSegments * 2 * siteSteps then panic("the splits of a value at {siteSegments * 2} sites took {large} steps against {small} at {siteSegments}: more than {siteSteps} a site")
+end 'the splits of one value walk its live range once a round'
 
 // A panic's message in a cold block, built of interpolated calls while the strings of the earlier ones are live, panicked
 // the x64 register allocator (59d43678: a dead bracket left a value in a register no pressure counted, "has no home";

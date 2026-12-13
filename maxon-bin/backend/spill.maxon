@@ -81,9 +81,11 @@ export type SpillResult
 	export var remats as Count
 	export var brackets as Count
 	export var rounds as Count
+	// walkSteps counts the successors and uses the walks of splits have read, so that a test can hold them to linear.
+	export var walkSteps as Count
 
 	static function new() returns SpillResult
-		return SpillResult{refusals: PressureRefusalList.create(0), stores: 0, reloads: 0, remats: 0, brackets: 0, rounds: 0}
+		return SpillResult{refusals: PressureRefusalList.create(0), stores: 0, reloads: 0, remats: 0, brackets: 0, rounds: 0, walkSteps: 0}
 	end 'new'
 end 'SpillResult'
 
@@ -131,8 +133,12 @@ export type Spiller
 	var liveChanged as BoolList
 	// The scratch of a split.
 	var mark as Count
-	var liveMark as project.CountList
-	var visit as project.CountList
+	// By value and block (coverKey), the blocks that a split's walk of the value passed since the round's liveness: every
+	// use that a path from one of them reaches was taken then, so no later split of the value walks one again.
+	var covered as table.IntMap with bool
+	var walked as project.CountList
+	var candidates as project.CountList
+	var candidateScratch as project.CountList
 	var stack as project.CountList
 	var reach as project.CountList
 	var reachAnchor as project.CountList
@@ -199,7 +205,7 @@ export type Spiller
 
 	// under is a spiller for functions whose calls follow convs.
 	export static function under(consumes convs Conventions) returns Spiller
-		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), lastLive: ir.Csr.new(), liveChanged: BoolList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deleted: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, liveMark: project.CountList.create(0), visit: project.CountList.create(0), stack: project.CountList.create(0), reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), outMark: project.CountList.create(0), blockMark: 0, fwdOut: BoolList.create(0), storedNow: BoolList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendPos: project.CountList.create(0), pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), bracketedNow: MRegList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), applyKeys: project.CountList.create(0), insertsByPlace: ir.Csr.new(), placed: BoolList.create(0), spareInstrs: MInstrList.create(0), movedFrom: IndexList.create(0), touched: BoolList.create(0), edited: false, clock: EmitClock.off()}
+		return Spiller{graph: MirGraph.new(), lv: Liveness.new(), scan: BlockScan.new(), convs: convs, ops: Operands.new(), result: SpillResult.new(), root: MRegList.create(0), slotOf: IndexList.create(0), stored: BoolList.create(0), constAt: IndexList.create(0), consts: MInstrList.create(0), slots: 0, shaped: false, knownRegs: 0, surveyed: false, stale: BoolList.create(0), lastLive: ir.Csr.new(), liveChanged: BoolList.create(0), madeBlock: IndexList.create(0), madeOwner: project.CountList.create(0), madeInsert: IndexList.create(0), madeOut: BoolList.create(0), insertAt: project.CountList.create(0), inserts: MInstrSlots.create(0), cancelled: BoolList.create(0), deleted: BoolList.create(0), dirty: BoolList.create(0), changed: false, current: false, mark: 0, covered: table.IntMap.new(), walked: project.CountList.create(0), candidates: project.CountList.create(0), candidateScratch: project.CountList.create(0), stack: project.CountList.create(0), reach: project.CountList.create(0), reachAnchor: project.CountList.create(0), anchorStamp: project.CountList.create(0), anchorIndex: project.CountList.create(0), anchorBlock: project.CountList.create(0), anchorPos: project.CountList.create(0), anchorEntry: IndexList.create(0), anchorHoisted: BoolList.create(0), anchorReg: MRegList.create(0), inS: IndexList.create(0), sReg: MRegList.create(0), sOwner: project.CountList.create(0), sCursor: project.CountList.create(0), sOut: BoolList.create(0), sCount: project.CountList.create(0), outMark: project.CountList.create(0), blockMark: 0, fwdOut: BoolList.create(0), storedNow: BoolList.create(0), outCount: project.CountList.create(0), readStamp: project.CountList.create(0), readMark: 0, pendPos: project.CountList.create(0), pendReg: MRegList.create(0), pendOwner: project.CountList.create(0), pendCursor: project.CountList.create(0), pendOut: BoolList.create(0), loopMax: project.CountList.create(0), blockMost: project.CountList.create(0), blockFits: BoolList.create(0), loopEnd: project.CountList.create(0), bracketedNow: MRegList.create(0), dyingCount: project.CountList.create(0), writeCount: project.CountList.create(0), deadList: MRegList.create(0), pickedTier: 0, insertRank: project.CountList.create(0), applyKeys: project.CountList.create(0), insertsByPlace: ir.Csr.new(), placed: BoolList.create(0), spareInstrs: MInstrList.create(0), movedFrom: IndexList.create(0), touched: BoolList.create(0), edited: false, clock: EmitClock.off()}
 	end 'under'
 
 	// adopt takes up fn, which a spiller has spilled already, so that colouring can follow without spilling it again.
@@ -265,6 +271,7 @@ export type Spiller
 			lv.compute(fn, g: graph, convs: convs)
 		end 'whole'
 		edited = false
+		covered = table.IntMap.new()
 		ir.resetFlags(touched, n: fn.vregCount())
 		clock.lap(EmitPhase.liveness)
 		self.survey(fn)
@@ -320,8 +327,6 @@ export type Spiller
 			end 'constant'
 		end 'constants'
 		let blocks = fn.blocks.count()
-		ir.resetCounts(liveMark, n: blocks)
-		ir.resetCounts(visit, n: blocks)
 		ir.resetCounts(anchorStamp, n: runSlots(blocks))
 		ir.resetCounts(anchorIndex, n: runSlots(blocks))
 		mark = 0
@@ -669,38 +674,65 @@ export type Spiller
 	// reachUses finds the uses of the register r, with index v and its own liveness, that a path from the cut reaches
 	// before r's definition: the walk passes only blocks where r is live in.
 	function reachUses(mutates self, fn MirFunction, v Count, r MReg, cutBlock Count, cutPos Count, region ir.Index)
-		lv.valueLive.stampRow(v, stamps: liveMark, mark: mark)
 		stack.clear()
+		walked.clear()
 		if region != ir.noLoop 'region'
 			let head = graph.loops.headerAt(countOfIndex(region))
-			if (try liveMark.get(head) otherwise panic("liveMark: index out of range")) != mark then panic("backend: a split around a loop of a value not live into it")
-			try visit.set(head, value: mark) otherwise panic("visit: index out of range")
-			stack.push(head)
+			if not self.liveInto(head, v: v) then panic("backend: a split around a loop of a value not live into it")
+			self.visitBlock(head, v: v)
 		end 'region' else 'point'
-			self.visitSuccessors(cutBlock)
+			self.visitSuccessors(cutBlock, v: v)
 		end 'point'
 		while stack.count() > 0 'walk'
 			let b = stack.pop()
-			self.visitSuccessors(b)
+			walked.push(b)
+			self.visitSuccessors(b, v: v)
 		end 'walk'
-		for e in lv.usesOf.rowStart(v) upto lv.usesOf.rowEnd(v) 'uses'
-			let at = self.entryAt(e)
-			let b = graph.blockAtAt(at)
-			var reached = (try visit.get(b) otherwise panic("visit: index out of range")) == mark
-			if region == ir.noLoop and b == cutBlock then reached = at >= cutPos or (try visit.get(b) otherwise panic("visit: index out of range")) == mark
-			if reached and self.takesUse(fn, e: e, r: r) then reach.push(e)
+		candidates.clear()
+		for i in 0 upto walked.count() 'blocks'
+			let b = try walked.get(i) otherwise panic("walked: index out of range")
+			self.pushUsesIn(fn, v: v, b: b, from: fn.blockAt(b).first)
+		end 'blocks'
+		if region == ir.noLoop and not covered.has(self.coverKey(v, b: cutBlock)) then self.pushUsesIn(fn, v: v, b: cutBlock, from: cutPos)
+		sortCounts(candidates, scratch: candidateScratch, from: 0, to: candidates.count())
+		for i in 0 upto candidates.count() 'uses'
+			let e = try candidates.get(i) otherwise panic("candidates: index out of range")
+			if self.takesUse(fn, e: e, r: r) then reach.push(e)
 		end 'uses'
 	end 'reachUses'
 
-	function visitSuccessors(mutates self, b Count)
+	function pushUsesIn(mutates self, fn MirFunction, v Count, b Count, from Count)
+		var e = self.firstEntryFrom(v, at: from)
+		while e < lv.usesOf.rowEnd(v) and self.entryAt(e) < fn.blockAt(b).endAt 'uses'
+			result.walkSteps = table.successor(result.walkSteps)
+			candidates.push(e)
+			e = table.successor(e)
+		end 'uses'
+	end 'pushUsesIn'
+
+	function visitSuccessors(mutates self, b Count, v Count)
 		for e in graph.graph.succ.rowStart(b) upto graph.graph.succ.rowEnd(b) 'succs'
+			result.walkSteps = table.successor(result.walkSteps)
 			let s = graph.graph.succ.entryAt(e)
-			if (try liveMark.get(s) otherwise panic("liveMark: index out of range")) == mark and (try visit.get(s) otherwise panic("visit: index out of range")) != mark 'live'
-				try visit.set(s, value: mark) otherwise panic("visit: index out of range")
-				stack.push(s)
-			end 'live'
+			if self.liveInto(s, v: v) then self.visitBlock(s, v: v)
 		end 'succs'
 	end 'visitSuccessors'
+
+	function visitBlock(mutates self, b Count, v Count)
+		let key = self.coverKey(v, b: b)
+		if covered.has(key) then return
+		covered.insert(key, value: true)
+		stack.push(b)
+	end 'visitBlock'
+
+	function liveInto(b Count, v Count) returns bool
+		let e = lv.liveIn.firstAtLeast(b, value: v)
+		return e < lv.liveIn.rowEnd(b) and lv.liveIn.entryAt(e) == v
+	end 'liveInto'
+
+	function coverKey(v Count, b Count) returns Count
+		return try v * graph.blockCount() + b otherwise panic("backend: a value and block past a key")
+	end 'coverKey'
 
 	// dropIfUnused removes the definition of a register that a split left with no use: a constant's, a piece's, or a
 	// reload's, whose value is in its slot already. A spill the round inserts is a use too: in a cold block a bracket about
