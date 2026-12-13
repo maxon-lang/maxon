@@ -4224,7 +4224,9 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   a row of the Vm: what the coroutine's function or the message's handler gave, which the await takes, and its cancel,
   which keeps a coroutine that has not started from calling its function and ends the sleep it is in. A service is a record
   with the runtime's gate (capacity, the messages sent and not started, closed), and its messages are behaviours. Time is a
-  **simulated clock**: a sleep sets a timer on it, and when no thread can run the scheduler moves the clock to the earliest
+  **simulated clock**: it moves by 1000 ns at each reading and by 1000 ns every 1000 steps of the run, so time passes with
+  work as on a machine whose instruction takes about a nanosecond, and a sleeper wakes while another thread spins; a sleep
+  sets a timer on it, and when no thread can run the scheduler moves the clock to the earliest
   timer, so a run of sleeps takes no time and wakes threads in the order of their deadlines (those due at once in the order
   they slept). Every time a program reads comes from this clock, so an interval means the same on each: a reading of the
   monotonic clock, of a thread's processor time or of the calendar (which starts at a fixed second) moves it by 1000 ns,

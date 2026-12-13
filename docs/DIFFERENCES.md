@@ -518,7 +518,7 @@
   tell; a test it cannot rewrite so skips by this difference.
 
 - `Clock.nowNanos()` is a built-in and the rest of `Clock` the library's (`stdlib/system/clock`), so `Clock.nowMs()` and the others need no more than naming. Natively a reading is the
-  performance counter (`QueryPerformanceCounter`) in nanoseconds; the interpreter's clock moves by 1000 ns at each reading, so a run is deterministic.
+  performance counter (`QueryPerformanceCounter`) in nanoseconds; the interpreter's clock moves by 1000 ns at each reading and by 1000 ns every 1000 steps of the run, so a run is deterministic and time passes with its work.
 
 - `Scheduler` has `processorCount()` and `machineCpuCount()`, which maxon's give as `SchedulerProcessorCount`, here a `Count`,
   `yield()`, the pins `pinToMachine()`, `unpinFromMachine()` and `pinDepth()`, and `currentMachine()`, the thread running

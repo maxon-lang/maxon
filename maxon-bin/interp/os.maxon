@@ -198,11 +198,29 @@ function entryOsClockNanos(mutates vm Vm, f ir.IrFunction, x ir.Instr)
 	giveNum(vm, x: x, n: now)
 end 'entryOsClockNanos'
 
+// workTickSteps and workTickNanos move the clock with the work a run does, so that time passes while threads keep the one
+// processor busy, as it does on a machine: a sleeper wakes, and a timer fires, while another thread spins, and a loop that never
+// reads the clock still takes time. A native instruction is about a nanosecond, so a thousand steps move the clock a microsecond,
+// a reading's own step: a program's sleeps of milliseconds take a million steps of busy work to pass, which leaves the timings
+// of a program that sleeps while little else runs as they are, and of one that measures its own work close to its native ones.
+let workTickSteps = 1000 as Count
+
+let workTickNanos = 1000 as ir.Word
+
 // stepClock is a reading of the interpreter's clock.
 function stepClock(mutates vm Vm) returns ir.Word
-	vm.clockNanos = try vm.clockNanos + clockStepNanos otherwise panic("interp: the clock is past a word")
+	moveClock(vm, by: clockStepNanos)
 	return vm.clockNanos
 end 'stepClock'
+
+// workClock moves the clock for the step just counted (workTickSteps).
+function workClock(mutates vm Vm)
+	if vm.steps mod workTickSteps == 0 then moveClock(vm, by: workTickNanos)
+end 'workClock'
+
+function moveClock(mutates vm Vm, by ir.Word)
+	vm.clockNanos = try vm.clockNanos + by otherwise panic("interp: the clock is past a word")
+end 'moveClock'
 
 let nanosPerMillisecond = 1000000 as ir.Word
 
