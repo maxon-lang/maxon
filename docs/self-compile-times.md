@@ -875,6 +875,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | 0aedaed0 | LocalHarvest describes each value once, however many bindings name it | 254723 | 10725 | 11251 | 10561 | 11529788 | 1008.8 | — | vm x64-linux | busy machine | 3766 |
 | 2026-12-13 | 0366e79f | inliner: a function is hot from a loop through callers up to two levels | 255822 | 4163 | 4110 | 4116 | 11556836 | 1072.9 | 1115.9 | desky x64-windows |  | 2591 |
 | 2026-12-13 | e4565dfc | The end of an open tree on macOS waits after the root's kill until the root is a zombie, which alone holds the group the root leads | 255822 | 4995 | 4643 | 4715 | 11556836 | 1063.7 | 1105.6 | eric-pc x64-windows |  | 2981 |
+| 2026-12-13 | 6a6df180 | A run's reaper gets its child's streams as numbered close-on-exec fds that only the child's clone dup3s onto 0-2, as Go's forkAndExecInChild1, so a write to a child that closed its stdin is refused | 255822 | 4797 | 4798 | 4691 | 11556836 | 1060.1 | 1102.8 | eric-pc x64-windows |  | 2911 |
 
 ## Growth with the size of a program
 
@@ -907,6 +908,7 @@ time and memory are recorded for the reader.
 | 2026-12-13 | 0aedaed0 | vm x64-linux | 6 | 59843066 | 8769.7 | 11482 | 1046.9 | 2.014 | 2.34 | 1.93 | — |
 | 2026-12-13 | 0366e79f | desky x64-windows | 6 | 59852668 | 8772.6 | 8265 | 1049.5 | 2.014 | 2.17 | 1.92 | — |
 | 2026-12-13 | e4565dfc | eric-pc x64-windows | 6 | 59857307 | 8773.6 | 10140 | 1039.2 | 2.014 | 2.10 | 1.89 | — |
+| 2026-12-13 | 6a6df180 | eric-pc x64-windows | 6 | 59857410 | 8773.8 | 9718 | 1042.8 | 2.014 | 2.12 | 1.88 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
