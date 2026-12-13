@@ -1437,35 +1437,35 @@ function failureText(p ast.Project, ms ast.ModuleState, op String, fails Byte, t
 	return "the result of '{op}' may be above the maximum of {name}, {t.hi.toString()}"
 end 'failureText'
 
-// guardAdvice is a condition that would rule the failure out, when one is short to say.
-function guardAdvice(tree ast.Tree, fails Byte, e ast.NodeID) returns String
-	if tree.kindOf(e) != ast.NodeKind.binaryExpr then return ""
+// guardAdvice is a condition that would rule the failure out, or none where none is short to say.
+function guardAdvice(tree ast.Tree, fails Byte, e ast.NodeID) returns Option with String
+	if tree.kindOf(e) != ast.NodeKind.binaryExpr then return Option.none
 	let right = ast.binaryExprR(tree, id: e)
-	if tree.kindOf(right) != ast.NodeKind.nameExpr then return ""
+	if tree.kindOf(right) != ast.NodeKind.nameExpr then return Option.none
 	let name = ast.nameExprName(tree, id: right)
-	if (fails and ast.failDivZero) != 0 then return "if {name} != 0"
-	if (fails and ast.failShift) != 0 then return "if {name} >= 0"
-	return ""
+	if (fails and ast.failDivZero) != 0 then return Option.some("if {name} != 0")
+	if (fails and ast.failShift) != 0 then return Option.some("if {name} >= 0")
+	return Option.none
 end 'guardAdvice'
 
 // operandFix is the end of the error for an operation that can fail because of its operands: a try, or the condition
 // that guard says rules the failure out, or a general one.
-function operandFix(guard String) returns String
-	if guard == "" 'general'
-		return "; handle the failure with 'try', or check the operands first with an 'if' that rules it out"
-	end 'general'
-	return "; handle the failure with 'try', or guard it with '{guard}'"
+function operandFix(consumes guard Option with String) returns String
+	match consumes guard 'guard'
+		some(condition) then return "; handle the failure with 'try', or guard it with '{condition}'"
+		none then return "; handle the failure with 'try', or check the operands first with an 'if' that rules it out"
+	end 'guard'
 end 'operandFix'
 
 // castText is the error for a conversion to ty that can fail where no try covers it.
 function castText(p ast.Project, ms ast.ModuleState, ty ast.TypeID) returns String
 	if ast.isFloatType(ms.types, reads: p.types, t: ty) 'float'
-		return "the value may not fit {nameOfType(p, ms: ms, t: ty)} ({floatRangeText(p, ms: ms, t: ty)}){operandFix("")}"
+		return "the value may not fit {nameOfType(p, ms: ms, t: ty)} ({floatRangeText(p, ms: ms, t: ty)}){operandFix(Option.none)}"
 	end 'float'
 	if ast.isTupleType(ms.types, reads: p.types, t: ty) 'tuple'
-		return "the value may not fit {nameOfType(p, ms: ms, t: ty)}: an element may lie outside the range of its element there{operandFix("")}"
+		return "the value may not fit {nameOfType(p, ms: ms, t: ty)}: an element may lie outside the range of its element there{operandFix(Option.none)}"
 	end 'tuple'
-	return "the value may not fit {nameOfType(p, ms: ms, t: ty)} ({typeSpan(ms.types, reads: p.types, t: ty).lo.toString()} to {typeSpan(ms.types, reads: p.types, t: ty).hi.toString()}){operandFix("")}"
+	return "the value may not fit {nameOfType(p, ms: ms, t: ty)} ({typeSpan(ms.types, reads: p.types, t: ty).lo.toString()} to {typeSpan(ms.types, reads: p.types, t: ty).hi.toString()}){operandFix(Option.none)}"
 end 'castText'
 
 // uncheckedStart is where the error for why is reported: a call at the name it calls, as maxon places it, or at the start of
@@ -1758,7 +1758,12 @@ end 'oneWithSend'
 // handlerBinding is the name that the handler of the try site gives the error.
 function handlerBinding(t ast.Tree, site ast.NodeID) returns String
 	let k = t.kindOf(site)
-	if k == ast.NodeKind.tryExpr then return ast.tryBinding(t, e: site).clone()
+	if k == ast.NodeKind.tryExpr 'tryExpr'
+		return match consumes ast.tryBinding(t, e: site) 'name'
+			some(name) gives name
+			none gives ""
+		end 'name'
+	end 'tryExpr'
 	if k == ast.NodeKind.tryStmt then return ast.tryStmtBinding(t, id: site).clone()
 	if k == ast.NodeKind.ifTryStmt then return ast.ifTryStmtErrName(t, id: site).clone()
 	panic("ranges: node {site} is no try with a handler")

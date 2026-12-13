@@ -330,25 +330,23 @@ end 'viewedWant'
 function refuseInterfaceStatic(mutates c Checker, p ast.Project, ms ast.ModuleState, e ast.NodeID, obj ast.NodeID, mutates errs diag.ErrorList) returns bool
 	let base = ast.nameExprName(ms.tree(), id: obj)
 	if lookupLocal(c, name: base) != ast.noLocal then return false
-	var noun = ""
-	match consumes ast.nodeDecl(p, ms: ms, node: obj as Count) 'bound'
-		some(ref) then noun = interfaceNoun(p, ms: ms, ref: ref)
-		none then return false
-	end 'bound'
-	if noun == "" then return false
-	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errUnknownStaticMember, msg: diag.memberThroughNoValue(base.clone(), noun: noun, member: ast.memberExprName(ms.tree(), id: e).clone()), errs: errs)
+	let decl = ast.nodeDecl(p, ms: ms, node: obj as Count)
+	if not decl.isSome() then return false
+	let interfaceWord = interfaceNoun(p, ms: ms, ref: decl.unwrap())
+	if not interfaceWord.isSome() then return false
+	checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: e), code: diag.errUnknownStaticMember, msg: diag.memberThroughNoValue(base.clone(), noun: interfaceWord.unwrap(), member: ast.memberExprName(ms.tree(), id: e).clone()), errs: errs)
 	return true
 end 'refuseInterfaceStatic'
 
-// interfaceNoun is how maxon names the interface or the alias of an interface's instance that ref declares, or "" where it
+// interfaceNoun is how maxon names the interface or the alias of an interface's instance that ref declares, or none where it
 // declares neither.
-function interfaceNoun(p ast.Project, ms ast.ModuleState, consumes ref ast.DeclRef) returns String
+function interfaceNoun(p ast.Project, ms ast.ModuleState, consumes ref ast.DeclRef) returns Option with String
 	let kind = ast.declKindOf(p, ref: ref)
-	if kind == ast.DeclKind.interfaceDecl then return "an interface"
-	if kind != ast.DeclKind.aliasDecl then return ""
+	if kind == ast.DeclKind.interfaceDecl then return Option.some("an interface")
+	if kind != ast.DeclKind.aliasDecl then return Option.none
 	match ast.declType(p, ms: ms, ref: ref) 'dt'
-		some(t) then return "an interface instance" if t != ast.noType and ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy else ""
-		none then return ""
+		some(t) then return Option.some("an interface instance") if t != ast.noType and ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.interfaceTy else Option.none
+		none then return Option.none
 	end 'dt'
 end 'interfaceNoun'
 

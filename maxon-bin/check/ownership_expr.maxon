@@ -708,9 +708,9 @@ function lentChanged(mutates o Ownership, p ast.Project, mutates ms ast.ModuleSt
 	var next = 0 as Count
 	while next < stale.count() 'lets'
 		let local = stale.get(next)
-		let why = heldWhy(o, p: p, ms: ms, local: local)
-		if why != "" 'held'
-			failLentHeld(o, p: p, ms: ms, site: site, place: lender, holder: o.c.typing.localAt(local as Count).name.clone(), why: why, bound: pr.bound)
+		let held = heldWhy(o, p: p, ms: ms, local: local)
+		if held.isSome() 'held'
+			failLentHeld(o, p: p, ms: ms, site: site, place: lender, holder: o.c.typing.localAt(local as Count).name.clone(), why: held.unwrap(), bound: pr.bound)
 			return true
 		end 'held'
 		o.stale.push(OwnStale.make(local, site: site, place: lender.clone(), bound: pr.bound if local == pr.lender else 0 as ast.NodeID))
@@ -732,24 +732,24 @@ function lendsOn(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState,
 end 'lendsOn'
 
 // heldWhy says what holds the let local, bound to a borrowed result, while code runs that would leave it stale, or is
-// empty where nothing does: a hold of the code around it (an argument of an enclosing call, the subject of a match, the
+// none where nothing does: a hold of the code around it (an argument of an enclosing call, the subject of a match, the
 // collection of a loop, an operand, a part of a string, a capture, a value that holds a borrow), a closure passed to an
 // enclosing call that captured it, or a function value or a value holding a borrow bound to a local whose roots hold it.
-function heldWhy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID) returns String
+function heldWhy(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, local ast.LocalID) returns Option with String
 	let name = o.c.typing.localAt(local as Count).name.clone()
 	let at = AccessPath.at(local)
 	for j in 0 upto o.projections.count() 'each'
 		if o.projectionAt(j).lender != ast.noLocal then continue 'each'
-		if projectionOverlaps(o, p: p, ms: ms, index: j, path: at) then return heldText(o.projectionAt(j).kind, name: name, holder: o.projectionAt(j).holder)
+		if projectionOverlaps(o, p: p, ms: ms, index: j, path: at) then return Option.some(heldText(o.projectionAt(j).kind, name: name, holder: o.projectionAt(j).holder))
 		let node = o.projectionAt(j).at
-		if node != 0 and capturedBy(o, p: p, ms: ms, e: node, local: local) then return "'{name}' is captured by the closure passed to this call"
+		if node != 0 and capturedBy(o, p: p, ms: ms, e: node, local: local) then return Option.some("'{name}' is captured by the closure passed to this call")
 	end 'each'
 	for h in 0 upto o.holders.count() 'holders'
 		if o.holders.get(h).borrows.roots.contains(local) 'holder'
-			return "'{name}' is borrowed by '{o.c.typing.localAt(o.holders.get(h).local as Count).name}', which lives until its scope ends"
+			return Option.some("'{name}' is borrowed by '{o.c.typing.localAt(o.holders.get(h).local as Count).name}', which lives until its scope ends")
 		end 'holder'
 	end 'holders'
-	return ""
+	return Option.none
 end 'heldWhy'
 
 // heldText is what a hold of kind, by holder where it names one, does with the let name while the change runs.
@@ -1492,9 +1492,9 @@ end 'closureCaptures'
 // its type says nothing of what it captured. It is true when it refused one.
 function refusesThreadBoundCapture(mutates o Ownership, p ast.Project, mutates ms ast.ModuleState, ref ast.NodeID, name String) returns bool
 	let t = ownType(o, node: ref)
-	let why = ast.threadBound(ms.types, reads: p.types, t: t)
-	if why == "" then return false
-	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: ref), code: diag.errNotSendable, msg: "the closure captures '{name}', a '{ast.typeName(ms.types, reads: p.types, t: t)}', which is bound to the green thread that made it: {why}; a closure may run on another green thread, so keep the value out of it and capture what it needs from it")
+	let bound = ast.threadBound(ms.types, reads: p.types, t: t)
+	if not bound.isSome() then return false
+	fail(o, p: p, site: offsetOfOwn(o, p: p, ms: ms, node: ref), code: diag.errNotSendable, msg: "the closure captures '{name}', a '{ast.typeName(ms.types, reads: p.types, t: t)}', which is bound to the green thread that made it: {bound.unwrap()}; a closure may run on another green thread, so keep the value out of it and capture what it needs from it")
 	return true
 end 'refusesThreadBoundCapture'
 

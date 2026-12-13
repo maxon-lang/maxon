@@ -835,9 +835,9 @@ end 'requireMessage'
 // refusesUncrossingResult refuses a reply or an error of type t, which verb says what returns it, when it cannot cross back
 // from the service to the sender, under code; advice ends the message.
 function refusesUncrossingResult(c Checker, p ast.Project, mutates ms ast.ModuleState, node ast.NodeID, code String, what String, verb String, t ast.TypeID, advice String, mutates errs diag.ErrorList) returns bool
-	let why = unsendable(p, ms: ms, t: t)
-	if why == "" then return false
-	failAt(c, p: p, ms: ms, node: node, code: code.clone(), msg: "{what} {verb} a '{nameOfType(p, ms: ms, t: t)}', which cannot cross back to the sender: {why}{advice}", errs: errs)
+	let refusal = unsendable(p, ms: ms, t: t)
+	if not refusal.isSome() then return false
+	failAt(c, p: p, ms: ms, node: node, code: code.clone(), msg: "{what} {verb} a '{nameOfType(p, ms: ms, t: t)}', which cannot cross back to the sender: {refusal.unwrap()}{advice}", errs: errs)
 	return true
 end 'refusesUncrossingResult'
 
@@ -859,19 +859,19 @@ function crossingParams(mutates c Checker, p ast.Project, mutates ms ast.ModuleS
 			continue 'params'
 		end 'byAddress'
 		if ast.mentionsTypeParam(ms.types, reads: p.types, t: param.ty) then continue 'params'
-		let why = unsendable(p, ms: ms, t: param.ty)
-		if why != "" 'unsendable'
-			failAt(c, p: p, ms: ms, node: e, code: diag.errNotSendable, msg: ast.paramCrossingText(param.name, what: what, typeName: nameOfType(p, ms: ms, t: param.ty), why: why), errs: errs)
+		let refusal = unsendable(p, ms: ms, t: param.ty)
+		if refusal.isSome() 'unsendable'
+			failAt(c, p: p, ms: ms, node: e, code: diag.errNotSendable, msg: ast.paramCrossingText(param.name, what: what, typeName: nameOfType(p, ms: ms, t: param.ty), why: refusal.unwrap()), errs: errs)
 		end 'unsendable'
 	end 'params'
 end 'crossingParams'
 
-// unsendable is why a value of type t cannot cross into or out of a service, or "" when it can: the rule of what crosses
+// unsendable is why a value of type t cannot cross into or out of a service, or none when it can: the rule of what crosses
 // between threads, ast.unsendableToService.
-export function unsendable(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns String
+export function unsendable(p ast.Project, mutates ms ast.ModuleState, t ast.TypeID) returns Option with String
 	if t == ast.noType 'untyped'
 		// The type's declaration failed, and was refused there.
-		return ""
+		return Option.none
 	end 'untyped'
 	return ast.unsendableToService(ms.types, reads: p.types, t: t)
 end 'unsendable'

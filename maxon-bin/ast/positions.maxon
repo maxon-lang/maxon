@@ -291,13 +291,13 @@ function qualifyHint(p Project, e diag.CompileError) returns String
 end 'qualifyHint'
 
 // hiddenElsewhere is why a bare name that an error did not find cannot name what the other modules of the program declare
-// under it, when each such declaration is one that its visibility keeps from the module of the error, or "" when another
+// under it, when each such declaration is one that its visibility keeps from the module of the error, or none when another
 // module declares none or one that the module could name qualified. That module names it from where the name is written,
 // as maxon refuses a declaration that its visibility does not reach (E3008).
-export function hiddenElsewhere(p Project, e diag.CompileError) returns String
+export function hiddenElsewhere(p Project, e diag.CompileError) returns Option with String
 	let m = e.site.module
 	if e.unqualified == "" or m == diag.stdlibID or modIndex(m) >= p.moduleCount() or p.moduleAt(modIndex(m)).tier.isLibrary 'notProgram'
-		return ""
+		return Option.none
 	end 'notProgram'
 	let from = modIndex(m)
 	var why = ""
@@ -307,16 +307,16 @@ export function hiddenElsewhere(p Project, e diag.CompileError) returns String
 		if not p.moduleAt(i).names.has(e.unqualified) then continue 'each'
 		let level = levelOf(p.moduleAt(i), name: e.unqualified)
 		if declaresConstant(p.moduleAt(i), name: e.unqualified) or isVisible(level, owner: p.moduleAt(i).id, ownerPath: p.moduleAt(i).path, from: m, fromPath: p.moduleAt(from).path) 'reached'
-			return ""
+			return Option.none
 		end 'reached'
 		hiders = hiders + 1
-		if why == "" 'first'
+		if hiders == 1 'first'
 			why = notVisibleText(e.unqualified, v: level, ownerWord: describeModuleOf(p.moduleAt(i)), tree: parentPath(p.moduleAt(i).path), fromWord: describeModuleOf(p.moduleAt(from)))
 		end 'first'
 	end 'each'
 	// A name that two modules each keep to themselves is no one declaration's, so it stays unknown, as maxon finds no callee.
-	if hiders > 1 then return ""
-	return why
+	if hiders != 1 then return Option.none
+	return Option.some(why)
 end 'hiddenElsewhere'
 
 // declaresConstant is whether what the module declares under the name is a module-level 'let' or 'var', which maxon does not
@@ -336,9 +336,9 @@ end 'levelOf'
 export function locateError(p Project, mutates e diag.CompileError)
 	if e.located then return
 	let hidden = hiddenElsewhere(p, e: e)
-	if hidden != "" 'hidden'
+	if hidden.isSome() 'hidden'
 		e.code = diag.errNotExported
-		e.message = hidden
+		e.message = hidden.unwrap()
 		e.site.offset = e.unqualifiedAt
 		e.unqualified = ""
 	end 'hidden'

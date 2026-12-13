@@ -569,11 +569,12 @@ function requireCondition(mutates c Checker, p ast.Project, mutates ms ast.Modul
 		errs.append(refused)
 		return
 	end 'other'
-	var method = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).name.clone()
-	if ast.builtinOfElementwise(method) != "" 'elementwise'
-		// The library's elementwise method of an array, which a call of the array's built-in one runs (ast.runsBuiltin), as
-		// maxon names it.
-		method = ast.builtinOfElementwise(method)
+	let written = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: bound.methodFn).name.clone()
+	// The library's elementwise method of an array, which a call of the array's built-in one runs (ast.runsBuiltin), as
+	// maxon names it.
+	let method = match consumes ast.builtinOfElementwise(written) 'elementwise'
+		some(builtin) gives builtin
+		none gives written.clone()
 	end 'elementwise'
 	let msg = diag.conditionalExtensionWithheld(nameOfType(p, ms: ms, t: bound.receiverTy), methodName: method, clause: conditionText(p, ms: ms, method: bound.methodFn), bindingName: nameOfType(p, ms: ms, t: bound.argTy), interfaceName: nameOfType(p, ms: ms, t: bound.ifaceTy))
 	checkFail(c.modID, off: bound.off, code: diag.errInvalidFieldAccess, msg: msg, errs: errs)
@@ -626,8 +627,9 @@ function requireConforms(mutates c Checker, p ast.Project, mutates ms ast.Module
 	if isFrozenType(p, ms: ms, t: arg) 'frozen'
 		// A frozen value meets the bounds that the type it holds meets, as maxon's immutable data keeps its type: a call
 		// through the bound runs that type's method on the contents (ir.resolveTarget), which only reads them.
-		let why = frozenRefusal(p, ms: ms, iface: iface)
-		if why != "" 'mutating'
+		let refusal = frozenRefusal(p, ms: ms, iface: iface)
+		if refusal.isSome() 'mutating'
+			let why = refusal.unwrap()
 			checkFail(c.modID, off: off, code: diag.errBoundNotMet, msg: "'{argName}' must be {ifaceName} for '{paramName}', and a frozen value meets it only where a call through the bound reads its contents, but {why}, and the contents of a frozen value are immutable and shared: pass an owned value, 'thaw(...)', or bound the parameter by an interface whose requirements read their receiver", errs: errs)
 			return
 		end 'mutating'

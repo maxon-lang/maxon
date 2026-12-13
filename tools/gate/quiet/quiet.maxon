@@ -218,12 +218,12 @@ export function takeBaseline(log Log) returns Baseline throws sys.Failure
 	return baseline
 end 'takeBaseline'
 
-// busyVerdict is "" when the other use over the wall time is no more than the baseline's busy line, and otherwise says how much the
+// busyVerdict is none when the other use over the wall time is no more than the baseline's busy line, and otherwise says how much the
 // other processes used, against which line, and names those that used the most, the processes of one name together.
-export function busyVerdict(other sys.Nanos, wall sys.Nanos, processors Count, baseline Baseline, uses Uses) returns String
+export function busyVerdict(other sys.Nanos, wall sys.Nanos, processors Count, baseline Baseline, uses Uses) returns Option with String
 	let cores = useOf(other, span: wall)
-	if wall == 0 or cores <= baseline.busyLine() then return ""
-	return "other processes used {other / sys.millisecond} ms of processor time in the {wall / sys.millisecond} ms of the build, {cores:.1} of {processors} processors, over the line {baseline.busyLine():.2}{busiest(uses)}"
+	if wall == 0 or cores <= baseline.busyLine() then return Option.none
+	return Option.some("other processes used {other / sys.millisecond} ms of processor time in the {wall / sys.millisecond} ms of the build, {cores:.1} of {processors} processors, over the line {baseline.busyLine():.2}{busiest(uses)}")
 end 'busyVerdict'
 
 // busiest names the processes that used the most, " (the most: ...)", or is "" when the listings saw none.
@@ -420,9 +420,12 @@ export type Bracket
 		let other = before.otherSince(after, children: children)
 		let wall = after.since(before)
 		let processors = Scheduler.machineCpuCount()
-		let busy = busyVerdict(other, wall: wall, processors: processors, baseline: baseline, uses: named)
-		if busy == "" and wall > 0 then say(log, line: "other processes used {useOf(other, span: wall):.2} of {processors} processors during {what}, under the line {baseline.busyLine():.2}")
-		return busy
+		match consumes busyVerdict(other, wall: wall, processors: processors, baseline: baseline, uses: named) 'busy'
+			some(words) then return words
+			none then break
+		end 'busy'
+		if wall > 0 then say(log, line: "other processes used {useOf(other, span: wall):.2} of {processors} processors during {what}, under the line {baseline.busyLine():.2}")
+		return ""
 	end 'verdict'
 end 'Bracket'
 

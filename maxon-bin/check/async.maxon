@@ -38,12 +38,12 @@ end 'checkAsync'
 function startedCall(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, consumes info ast.CallInfo) returns ast.CallInfo
 	if info.fn == ast.noFunc or info.kind != ast.CallKind.callStatic then return info
 	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: info.fn)
-	let name = ast.coroutineMethod(entry.intrinsic, name: entry.name)
-	if name == "" then return info
+	let named = ast.coroutineMethod(entry.intrinsic, name: entry.name)
+	if not named.isSome() then return info
 	let key = ast.extensionKey(p, ms: ms, t: entry.ownerTy)
 	if not key.isSome() then return info
 	var started = info
-	match consumes ast.extensionMethod(p, ms: ms, from: c.modID, owner: key.unwrap(), name: name) 'lookup'
+	match consumes ast.extensionMethod(p, ms: ms, from: c.modID, owner: key.unwrap(), name: named.unwrap()) 'lookup'
 		found(fid) then started.fn = fid
 		absent then return started
 		ambiguous(_, _) then return started
@@ -80,8 +80,9 @@ function requireStartable(mutates c Checker, p ast.Project, mutates ms ast.Modul
 	end 'float'
 	if not requireAsyncTakesNoReply(c, p: p, ms: ms, node: e, target: info.fn, errs: errs) then return false
 	for i in 0 upto info.paramSpecs.count() 'bound'
-		let why = ast.threadBound(ms.types, reads: p.types, t: info.paramSpecs.get(i).ty)
-		if why != "" 'threadBound'
+		let bound = ast.threadBound(ms.types, reads: p.types, t: info.paramSpecs.get(i).ty)
+		if bound.isSome() 'threadBound'
+			let why = bound.unwrap()
 			failAt(c, p: p, ms: ms, node: e, code: diag.errNotSendable, msg: "`async {name}(…)` gives the parameter '{info.paramSpecs.get(i).name}' a '{nameOfType(p, ms: ms, t: info.paramSpecs.get(i).ty)}', which is bound to the green thread that made it: {why}; a coroutine is a green thread of its own, so keep the value on this one and pass the coroutine what it needs from it", errs: errs)
 			return false
 		end 'threadBound'

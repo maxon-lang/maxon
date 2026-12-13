@@ -124,30 +124,31 @@ function requireHandleMessages(mutates c Checker, p ast.Project, mutates ms ast.
 			checkFail(c.modID, off: off, code: diag.errNotAMessage, msg: "`interface {ifaceName}` requires `{name}`, and `service {stateName}` implements it, but not as an `export` or `public` instance method — so it is not a message of `{stateName}`, and `{ifaceName}.handle` cannot send it to every service behind it. Declare `{name}` on `{stateName}` as an `export` or `public` instance method", errs: errs)
 			continue 'requirements'
 		end 'notMessage'
-		let why = messageDisagreement(p, ms: ms, method: method)
-		if why != "" 'disagrees'
+		let disagreement = messageDisagreement(p, ms: ms, method: method)
+		if disagreement.isSome() 'disagrees'
+			let why = disagreement.unwrap()
 			checkFail(c.modID, off: off, code: diag.errHandleImplementerDisagrees, msg: "the message '{stateName}.{name}' {why}, and a send through '{ifaceName}.handle' fails and is awaited only as '{ifaceName}.{name}' declares for every service behind it: send it through '{stateName}.handle', whose sender handles what it may fail with", errs: errs)
 		end 'disagrees'
 	end 'requirements'
 end 'requireHandleMessages'
 
 // messageDisagreement says how the send of the message method may fail beyond what the requirement it meets declares, which a
-// send through an interface handle passes and awaits, and is empty where it may not: the conformance holds its parameters,
+// send through an interface handle passes and awaits, and is none where it may not: the conformance holds its parameters,
 // reply and error to the requirement's, and its send and the await of its reply fail with more where its policy may refuse or
 // shed it (busy) or its type implements StopsNow (serviceStopped), and its send fails with its arguments where it takes a
 // value that cannot be dropped.
-function messageDisagreement(p ast.Project, ms ast.ModuleState, method ast.FuncID) returns String
+function messageDisagreement(p ast.Project, ms ast.ModuleState, method ast.FuncID) returns Option with String
 	let handler = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: method).clone()
 	if handler.sendErrTy != ast.noType 'linear'
-		return "takes a value that cannot be dropped, so its send fails with its arguments handed back in an error of its own, which a send through the interface handle cannot give back yet"
+		return Option.some("takes a value that cannot be dropped, so its send fails with its arguments handed back in an error of its own, which a send through the interface handle cannot give back yet")
 	end 'linear'
 	if ast.answersBusy(handler, voidTy: p.builtins.voidTy) 'refused'
-		return "replies and names a policy that may refuse it while its service is behind, so its send may fail with busy, which a send through the interface handle cannot"
+		return Option.some("replies and names a policy that may refuse it while its service is behind, so its send may fail with busy, which a send through the interface handle cannot")
 	end 'refused'
 	if handler.awaitErrTy != ast.noType 'widened'
-		return "may fail at its sender's await with more than it throws, busy where its policy sheds it or serviceStopped where its type implements StopsNow, which the requirement does not declare"
+		return Option.some("may fail at its sender's await with more than it throws, busy where its policy sheds it or serviceStopped where its type implements StopsNow, which the requirement does not declare")
 	end 'widened'
-	return ""
+	return Option.none
 end 'messageDisagreement'
 
 // sendReceivers is how many arguments beyond a requirement's parameters a send through an interface handle takes in maxon's

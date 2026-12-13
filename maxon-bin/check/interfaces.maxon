@@ -69,59 +69,60 @@ end 'isKeyType'
 // verifyValueTypes refuses an interface written as the type of a value that cannot be one.
 export function verifyValueTypes(c Checker, p ast.Project, ms ast.ModuleState, written PendingValueTypeList, mutates errs diag.ErrorList)
 	for i in 0 upto written.count() 'each'
-		let why = valueRefusal(p, ms: ms, iface: written.get(i).iface)
-		if why != "" 'bound'
+		let refusal = valueRefusal(p, ms: ms, iface: written.get(i).iface)
+		if refusal.isSome() 'bound'
+			let why = refusal.unwrap()
 			let name = written.get(i).written.clone()
 			checkFail(c.modID, off: written.get(i).off, code: diag.errInterfaceAsType, msg: "'{name}' cannot be the type of a value, since {why}: it only bounds a type parameter, so declare one with 'uses T where T implements {name}' and use T as the type", errs: errs)
 		end 'bound'
 	end 'each'
 end 'verifyValueTypes'
 
-// valueRefusal says why an interface cannot be the type of a value, and is empty when it can. A value of it holds a value
+// valueRefusal says why an interface cannot be the type of a value, and is none when it can. A value of it holds a value
 // of a type that the code around it does not know, so a requirement that names 'Self', which is that type, or that is
 // static, which has no value to run on, could not be called through it.
-export function valueRefusal(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns String
+export function valueRefusal(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns Option with String
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	for i in 0 upto reqs.count() 'each'
 		let sig = reqs.get(i).sig
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig)
 		let name = entry.name.clone()
-		if entry.isStatic then return "its requirement '{name}' is static, and a static function has no value to run on"
+		if entry.isStatic then return Option.some("its requirement '{name}' is static, and a static function has no value to run on")
 		let selfParam = ast.requirementSelfParam(ms.types, reads: p.types, req: reqs.get(i))
 		if selfParam != ast.noType and namesType(p, ms: ms, sig: sig, t: selfParam) 'self'
-			return "its requirement '{name}' names 'Self', which is another type in each value"
+			return Option.some("its requirement '{name}' names 'Self', which is another type in each value")
 		end 'self'
 	end 'each'
-	return ""
+	return Option.none
 end 'valueRefusal'
 
-// frozenRefusal says why a frozen value cannot meet a bound of an interface that the type it holds implements, and is empty
+// frozenRefusal says why a frozen value cannot meet a bound of an interface that the type it holds implements, and is none
 // when it can. A call through the bound runs the method of the type it holds on its contents, which are immutable and
 // shared, so every requirement reads its receiver, and 'Self', the frozen value's type there, is only a let parameter's
 // type, whose contents the method is lent: a result of it would be the contents' type, and one that is static has no
 // contents to run on.
-export function frozenRefusal(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns String
+export function frozenRefusal(p ast.Project, ms ast.ModuleState, iface ast.TypeID) returns Option with String
 	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
 	for i in 0 upto reqs.count() 'each'
 		let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: reqs.get(i).sig)
 		let name = entry.name.clone()
-		if entry.isStatic then return "its requirement '{name}' is static"
+		if entry.isStatic then return Option.some("its requirement '{name}' is static")
 		let conv = entry.selfConv
-		if conv != ast.Convention.convLet then return "its requirement '{name}' takes its receiver as {conv.keyword()}"
+		if conv != ast.Convention.convLet then return Option.some("its requirement '{name}' takes its receiver as {conv.keyword()}")
 		let selfParam = ast.requirementSelfParam(ms.types, reads: p.types, req: reqs.get(i))
 		if selfParam == ast.noType then continue 'each'
 		let ret = entry.retTy
 		if ret != ast.noType and ast.mentionsType(ms.types, reads: p.types, t: ret, target: selfParam) 'result'
-			return "its requirement '{name}' gives a 'Self'"
+			return Option.some("its requirement '{name}' gives a 'Self'")
 		end 'result'
 		for param in entry.params 'params'
 			let exact = param.ty == selfParam and param.conv == ast.Convention.convLet
 			if not exact and ast.mentionsType(ms.types, reads: p.types, t: param.ty, target: selfParam) 'named'
-				return "its requirement '{name}' takes 'Self' otherwise than as a let parameter, in '{param.name}'"
+				return Option.some("its requirement '{name}' takes 'Self' otherwise than as a let parameter, in '{param.name}'")
 			end 'named'
 		end 'params'
 	end 'each'
-	return ""
+	return Option.none
 end 'frozenRefusal'
 
 // namesType is whether the signature of a function names the type t in a parameter or in its result.
@@ -205,8 +206,9 @@ function holdable(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, 
 		return false
 	end 'borrows'
 	if not ast.mentionsTypeParam(ms.types, reads: p.types, t: src) 'judged'
-		let why = ast.unsendable(ms.types, reads: p.types, t: src)
-		if why != "" 'refused'
+		let refusal = ast.unsendable(ms.types, reads: p.types, t: src)
+		if refusal.isSome() 'refused'
+			let why = refusal.unwrap()
 			checkFail(c.modID, off: at, code: ast.boxRefusalCode(why), msg: ast.boxCrossingText(srcName, iface: ifaceName, why: why), errs: errs)
 			return false
 		end 'refused'
