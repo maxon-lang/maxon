@@ -826,29 +826,43 @@ end 'messages to one service run in the order they were sent'
 // fewMessages is how many messages the first run of the scheduler's work test sends.
 let fewMessages = 150 as Count
 
-// mostLiveThreads is the most threads live at once in that test: main, the message that runs and the service's end.
-let mostLiveThreads = 3 as Count
+// mostCandidates is the most threads and queued messages the walk may look at in a turn of that test: main, the message that
+// fans out, the message that runs, the ends of the two services, and the first message queued on each.
+let mostCandidates = 7 as Count
 
-// The scheduler's walk for the next step looks only at the threads that have not finished, not at every thread the run has
-// made: n messages to one service, each a thread that finishes before the next starts, cost the walk at most the live
-// threads a turn, at n messages and at 2n.
-test 'the scheduler looks only at the threads that have not finished'
+// fanOut is a message of a service that sends body n times to the service whose handle it captured. A behaviour's sends are
+// not slowed by backpressure, so the n messages wait queued together.
+function fanOut(mutates p ast.Project, body ir.IrFunction, n Count) returns ir.IrFunction
+	var b = message(p, name: "fan", convs: convs1(ast.Convention.convMutates))
+	let target = b.param(1, kind: ir.IrKind.kindManaged)
+	for i in 0 upto n 'sends'
+		b.send(body.clone(), handle: target, captures: ir.RegList.create(0))
+	end 'sends'
+	return b.idle()
+end 'fanOut'
+
+// The scheduler's walk for the next step looks only at the threads that have not finished and at the first message queued on
+// each service, not at every thread the run has made nor at every message queued: n messages queued on one service at once,
+// each a thread that finishes before the next starts, cost the walk a bounded number of candidates a turn, at n messages and
+// at 2n.
+test 'the scheduler looks only at the live threads and the first message queued on each service'
 	var p = ir.irProject()
 	let body = writer(p, name: "body", word: ".")
 	var n = fewMessages
 	for round in 0 upto 2 'sizes'
+		let fan = fanOut(p, body: body, n: n)
 		var b = Fn.main(p)
 		let c = b.service(1)
-		for i in 0 upto n 'sends'
-			b.send(body.clone(), handle: c, captures: ir.RegList.create(0))
-		end 'sends'
+		let d = b.service(1)
+		b.send(fan, handle: c, captures: ir.regs1(d))
 		shutDown(p, b: b, handle: c)
+		shutDown(p, b: b, handle: d)
 		let out = runCleanAt(p, main: b.idle(), seed: round)
 		if out.stdout.count() != n then panic("{n} messages wrote {out.stdout.count()} bytes")
-		if out.visits > out.turns * mostLiveThreads then panic("{n} messages: the walk looked at {out.visits} threads in {out.turns} turns")
+		if out.visits > out.turns * mostCandidates then panic("{n} messages: the walk looked at {out.visits} candidates in {out.turns} turns")
 		n = n * 2
 	end 'sizes'
-end 'the scheduler looks only at the threads that have not finished'
+end 'the scheduler looks only at the live threads and the first message queued on each service'
 
 // twoServiceMain sends left to one service and right to another, and waits for both to end.
 function twoServiceMain(mutates p ast.Project, left ir.IrFunction, right ir.IrFunction) returns ir.IrFunction

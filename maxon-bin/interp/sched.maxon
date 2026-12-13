@@ -38,11 +38,6 @@ function describeThread(vm Vm, t Count) returns String
 	return "{name} (behaviour #{vm.behaviours.seqAt(b)})"
 end 'describeThread'
 
-// runnable is whether a behaviour is first in the queue of its service.
-function runnable(vm Vm, b Count) returns bool
-	return vm.h.sharedAt(vm.h.oDataAt(vm.behaviours.serviceAt(b))).queueAt(0) == b
-end 'runnable'
-
 // A value belongs to the thread, the service or the frozen value that owns it, found by following its owners up to a frame's
 // slot, the state of a service, or the contents of a frozen value. A value that nothing owns yet, such as the result of a call,
 // belongs to whoever holds it.
@@ -184,6 +179,7 @@ function addBehaviour(mutates vm Vm, f ir.IrFunction, x ir.Instr) returns Count 
 	vm.behaviours.capturesN.push(capturesN)
 	vm.behaviours.capturesR.push(capturesR)
 	vm.behaviours.seq.push(vm.scheduled)
+	vm.behaviours.queuing.push(0)
 	vm.behaviours.started.push(false)
 	vm.behaviours.mute.push(muteNone)
 	vm.behaviours.mutedOn.push(0)
@@ -198,8 +194,12 @@ end 'addBehaviour'
 // started. A `when` takes a count on the service now; a posted record took its own when it was made, and is counted among the
 // posted messages its service holds queued (posted), which a sender's mark counts.
 function queueBehaviour(mutates vm Vm, b Count, posted bool)
-	queueOn(vm.h.sharedAt(vm.h.oDataAt(vm.behaviours.serviceAt(b))), b: b, posted: posted)
-	vm.pending.push(b)
+	let at = vm.h.oDataAt(vm.behaviours.serviceAt(b))
+	queueOn(vm.h.sharedAt(at), b: b, posted: posted)
+	vm.queuings = table.successor(vm.queuings)
+	try vm.behaviours.queuing.set(b, value: vm.queuings) otherwise panic("Behaviours.queuing: an index past the end")
+	vm.pending = table.successor(vm.pending)
+	if vm.h.sharedAt(at).queue.count() == 1 then vm.fronts.push(b)
 end 'queueBehaviour'
 
 function queueOn(mutates d SharedData, b Count, posted bool)
@@ -215,16 +215,30 @@ end 'queueOn'
 // then what was captured. The thread's frame is made when it first has the turn.
 function beginBehaviour(mutates vm Vm, b Count) returns Count
 	try vm.behaviours.started.set(b, value: true) otherwise panic("Behaviours.started: an index past the end")
-	for i in 0 upto vm.pending.count() 'pending'
-		if vm.pendingAt(i) == b 'found'
-			try vm.pending.remove(i) otherwise ignore
-			break 'pending'
-		end 'found'
-	end 'pending'
+	let i = frontPlace(vm, b: b)
+	if i == vm.fronts.count() or (try vm.fronts.get(i) otherwise panic("interp: a front past the list")) != b then panic("interp: behaviour {b} started and was not first in its queue")
+	try vm.fronts.remove(i) otherwise panic("interp: a front past the list")
+	vm.pending = try vm.pending - 1 otherwise panic("interp: a behaviour started that was not pending")
 	let t = vm.addThread(Thread.new(vm.behaviours.bodyAt(b), behaviour: b))
 	vm.h.sharedAt(vm.h.oDataAt(vm.behaviours.serviceAt(b))).running = b
 	return t
 end 'beginBehaviour'
+
+// frontPlace is where behaviour b is or goes in Vm.fronts: the first place whose behaviour was queued no earlier than b.
+function frontPlace(vm Vm, b Count) returns Count
+	let key = vm.behaviours.queuingAt(b)
+	var lo = 0 as Count
+	var hi = vm.fronts.count()
+	while lo < hi 'halve'
+		let mid = lo + (hi - lo) / 2
+		if vm.behaviours.queuingAt(try vm.fronts.get(mid) otherwise panic("interp: a front past the list")) < key 'below'
+			lo = mid + 1
+		end 'below' else 'above'
+			hi = mid
+		end 'above'
+	end 'halve'
+	return lo
+end 'frontPlace'
 
 // finishBehaviour releases the service of a behaviour that has run, unless backpressure mutes it (keepMuted).
 function finishBehaviour(mutates vm Vm, b Count) throws Halt
@@ -246,6 +260,10 @@ function releaseBehaviour(mutates vm Vm, b Count, svc Count) throws Halt
 	if vm.h.sharedAt(at).queueAt(0) != b then panic("interp: a behaviour finished that was not first in the queue of its service")
 	try vm.h.sharedAt(at).queue.remove(0) otherwise ignore
 	vm.h.sharedAt(at).running = 0
+	if vm.h.sharedAt(at).queue.count() > 0 'next'
+		let next = vm.h.sharedAt(at).queueAt(0)
+		vm.fronts.insert(frontPlace(vm, b: next), value: next)
+	end 'next'
 	if c == svc 'message'
 		try countTurn(vm, svc: c)
 		try endedIfClosed(vm, svc: c)
@@ -436,9 +454,10 @@ function runScheduler(mutates job Interp, p ast.Project, modules backend.Functio
 			at = job.m.vm.live.nextAt(at)
 		end 'threads'
 		var startable = project.CountList.create(0)
-		for b in job.m.vm.pending 'pending'
-			if (not ended or endedServiceMessage(job.m.vm, b: b)) and runnable(job.m.vm, b: b) then startable.push(b)
-		end 'pending'
+		for b in job.m.vm.fronts 'fronts'
+			job.m.vm.visits = table.successor(job.m.vm.visits)
+			if not ended or endedServiceMessage(job.m.vm, b: b) then startable.push(b)
+		end 'fronts'
 		let total = threadIds.count() + startable.count()
 		if total == 0 'none'
 			if ended then break 'turns'
@@ -486,6 +505,6 @@ end 'endedServiceMessage'
 // waitsOn is whether something of the program has not run to its end: a thread that has not finished, a behaviour queued,
 // or one that backpressure keeps muted.
 function waitsOn(vm Vm) returns bool
-	if vm.pending.count() > 0 or mutedBehaviours(vm).count() > 0 then return true
+	if vm.pending > 0 or mutedBehaviours(vm).count() > 0 then return true
 	return vm.live.nextAt(0) != 0
 end 'waitsOn'
