@@ -4338,7 +4338,6 @@ first ioFailed second ioFailed child exit 7
 ```
 
 <!-- test: subprocess-streaming-a-write-to-a-child-that-closed-its-stdin-and-went-on-running-is-refused -->
-<!-- skip-on: arm64-macos: on macOS a write to a pipe whose reader closed its end is now and then accepted under load (the same with Python's subprocess and /bin/sh) -->
 <!-- unsupported-targets: x64-windows -->
 A child may close its standard input and keep running. Once it has said so, the pipe has no reader and a write is
 refused as `ioFailed`; the child is still alive and ends on its own.

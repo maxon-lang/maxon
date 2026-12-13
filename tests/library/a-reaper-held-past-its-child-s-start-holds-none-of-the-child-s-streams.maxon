@@ -1,0 +1,36 @@
+// A Linux run's reaper holds none of its child's streams once the run's start has returned: the fds of the streams reach the
+// reaper above its standard streams, only its clone of the child puts them in place, and it gives them up before START. The run's
+// environment sets MAXON_TEST_HOLD_REAPER, which holds the reaper after START until the child has ended, so that a copy left in the
+// reaper would outlive everything the child does: the child closes its standard input, says so and goes on running, and the write
+// that follows is refused, since the pipe has no reader; its output's end comes with the child's own end.
+// unsupported-targets: x64-windows, arm64-macos
+// native-only
+//> closed refused ioFailed
+//> child exit 6
+//> rest ended
+
+function main() returns ExitCode
+	let exe = MxExecutable.path(try FilePath.from("/bin/sh") otherwise return 2)
+	let argv = StringArray from ["-c", "exec 0<&-; echo closed; sleep 0.3; exit 6"]
+	let held = Environment.inheritUpdating(["MAXON_TEST_HOLD_REAPER": "on"])
+	var child = try StreamingSubprocess.spawnWithEnvironment(exe, arguments: argv, workingDirectory: WorkingDirectory.inherit, environment: held) otherwise return 3
+	var out = try child.takeStdout() otherwise return 4
+	let read = try out.readLine() otherwise return 5
+	let announced = match read 'announced'
+		line(text) gives text.clone()
+		ended gives "ended"
+	end 'announced'
+	try child.writeStdin("late\n") otherwise (e) 'refused'
+		print("{announced} refused {e.name}\n")
+	end 'refused'
+	let code = try child.wait() otherwise return 6
+	print("child exit {code}\n")
+	let rest = try out.readLine() otherwise return 7
+	let after = match rest 'after'
+		line(text) gives "said {text}"
+		ended gives "ended"
+	end 'after'
+	print("rest {after}\n")
+	child.release()
+	return 0
+end 'main'

@@ -9,7 +9,9 @@
 // what errno: a child that executed closes it unwritten.
 //
 // An attached run's clone executes the program's own image again (/proc/self/exe) as the run's reaper (linux_reaper.maxon), with
-// the run's streams, directory, limit and environment, and the reaper starts the program the run names with the same launch. So the
+// the run's directory, limit and environment and the fds of the child's streams open at the numbers its arguments name, and the
+// reaper starts the program the run names with the same launch, whose clone alone puts those fds in place of the child's standard
+// streams: the reaper's own never hold them, or a child that closed its input would still have a reader in the reaper. So the
 // run's tree is the reaper's descendants, whatever became of their parents. The reaper and the run talk over a SEQPACKET relay: the
 // reaper sends the child's id and the errno of its exec (START), then its status and usage (STATUS), and holds the child unreaped
 // until the run ends its side, which is how the run lets it go (letRunGo); a run that read STATUS then reads the reaper's REAPED.
@@ -73,13 +75,21 @@
 	// noKeptSignals is the set of a clone whose caller keeps no signal blocked past it (cloneExec).
 	let noKeptSignals = 0 as Count
 
+	// standardStreamsWordsBytes is the room of a word for each standard stream (placeStreams).
+	let standardStreamsWordsBytes = 24 as Count
+
 	// execFailedExitCode is what a child whose execve failed exits with, as a shell's does.
 	let execFailedExitCode = 127
 
 	let noUsage = 0
 
-	// reaperDecimalsBytes is the room of the decimal digits of the reaper's two fds and their terminators in its arguments.
-	let reaperDecimalsBytes = 24 as Count
+	// reaperDecimalsBytes is the room in the reaper's arguments of its fds' decimal digits, at most ten for an fd's 31 bits, and their
+	// terminators: the relay, the program's pidfd and the child's three streams.
+	let fdDecimalBytes = 11 as Count
+
+	let reaperFdArguments = 5 as Count
+
+	let reaperDecimalsBytes = (reaperFdArguments * fdDecimalBytes) as Count
 
 	function pipeFd(pipes Count, writeEnd bool) returns Count
 		return __Raw.loadWord32(pipes, offset: pipeWriteEndOffset if writeEnd else 0)
@@ -144,8 +154,8 @@
 	end 'launchChild'
 
 	// prepareReaper makes what the clone of an attached run reads to execute the reaper: the relay, and the program's own pidfd, both
-	// above the standard streams so that the clone's placing of the child's streams never lands on them and closed on exec but in
-	// the clone (keepRelay), and the reaper's argument vector, in memory the clone only reads. It gives 0, or the failure, with what
+	// above the standard streams so that the reaped clone's placing of the child's streams never lands on them and closed on exec but
+	// in the clone (execChild), and the reaper's argument vector, in memory the clone only reads. It gives 0, or the failure, with what
 	// it made closed.
 	function prepareReaper(run Count, path Count, vector Count) returns Count
 		__Raw.storeWord(run, offset: runLaunchKindOffset, value: launchReaper)
@@ -165,9 +175,28 @@
 		__Raw.storeWord32(pair, offset: 0, value: ours)
 		__Raw.storeWord32(pair, offset: pipeWriteEndOffset, value: theirs)
 		__Raw.storeWord(run, offset: runProgramPidfdOffset, value: program)
-		__Raw.storeWord(run, offset: runReaperVectorOffset, value: reaperVector(path, vector: vector, relay: theirs, program: program))
+		__Raw.storeWord(run, offset: runReaperVectorOffset, value: reaperVector(run, path: path, vector: vector, relay: theirs, program: program))
 		return 0
 	end 'prepareReaper'
+
+	// childStream is the fd that the run names for a standard stream of its child's, or noFd for one the child inherits.
+	function childStream(run Count, stream Count) returns Count
+		return wordAt(childStreamField(run, stream: stream), offset: 0)
+	end 'childStream'
+
+	// childStreamField is the address of the run's word of a standard stream of its child's (placeChildStreams).
+	function childStreamField(run Count, stream Count) returns Count
+		return fieldAt(run, offset: __Raw.wrappingAdd(runChildStreamsOffset, right: wordsBytes(stream)))
+	end 'childStreamField'
+
+	// reaperStream is the fd that the reaper is given for a standard stream of the child's: the run's, or for one the child inherits
+	// the stream itself, which the reaper has as the run has it (closed where the run's is: the reaper then gives the child the null
+	// device).
+	function reaperStream(run Count, stream Count) returns Count
+		let fd = childStream(run, stream: stream)
+		if fd == noFd then return stream
+		return fd
+	end 'reaperStream'
 
 	// aboveStreams is an fd, or a copy of it at 3 or above that is closed on exec where it is a standard stream's number (one this
 	// process had closed), the fd then closed; or -errno.
@@ -181,7 +210,7 @@
 	// reaperVector is a new block of what the clone executes the reaper with: the address of /proc/self/exe's path in its first word,
 	// the vector of the reaper's arguments (linux_reaper.maxon) after it, and the texts they name after that. The child's program
 	// and its vector are the run's, which stay until the clone returns.
-	function reaperVector(path Count, vector Count, relay Count, program Count) returns Count
+	function reaperVector(run Count, path Count, vector Count, relay Count, program Count) returns Count
 		var argc = 0 as Count
 		while wordAt(vector, offset: wordsBytes(argc)) != 0 'count'
 			argc = __Raw.wrappingAdd(argc, right: 1)
@@ -203,7 +232,11 @@
 		__Raw.storeWord(arguments, offset: reaperRelayIndex * wordBytes, value: at)
 		at = storedDecimal(at, value: relay)
 		__Raw.storeWord(arguments, offset: reaperPidfdIndex * wordBytes, value: at)
-		_ = storedDecimal(at, value: program)
+		at = storedDecimal(at, value: program)
+		for stream in 0 upto standardStreams 'streams'
+			__Raw.storeWord(arguments, offset: wordsBytes(__Raw.wrappingAdd(reaperStreamsIndex, right: stream)), value: at)
+			at = storedDecimal(at, value: reaperStream(run, stream: stream))
+		end 'streams'
 		__Raw.storeWord(arguments, offset: reaperPathIndex * wordBytes, value: path)
 		for i in 0 upto argc 'arguments'
 			__Raw.storeWord(arguments, offset: wordsBytes(__Raw.wrappingAdd(reaperVectorIndex, right: i)), value: wordAt(vector, offset: wordsBytes(i)))
@@ -270,12 +303,13 @@
 
 	// execChild is the child of a clone: it closes its copy of each fd of the writers' list, which the fork lock that the run holds
 	// alone keeps as it is, before any step that may fail and end it (closeWriters, linux.maxon); it leads a process group of its own
-	// (a session of its own for a detached child), puts the fds that the run names (an end of a pipe, a file or the null device) in
-	// place of its standard input, output and error, in that order, which dup3 leaves open on exec, moves to the zero-terminated
-	// directory unless that is noDirectory, gives itself back the open-file limit the process started with where the process raised it
-	// (restoreFileLimit, as Go's child does), keeps the relay and the program's pidfd open where it executes the reaper, and executes
-	// with the environment that the vector of its entries is. The clone of the reaper or the launcher only leads a group and
-	// executes: the starter's own start did the rest for it. When a step fails it writes the errno down the status pipe and exits.
+	// (a session of its own for a detached child), moves to the zero-terminated directory unless that is noDirectory, gives itself
+	// back the open-file limit the process started with where the process raised it (restoreFileLimit, as Go's child does), and
+	// executes with the environment that the vector of its entries is. The clone of the program, a detached child's or the reaper's
+	// or the launcher's, puts the fds that the run names in place of its standard streams (placeStreams); the clone of the reaper
+	// places none, and keeps the relay, the program's pidfd and the fds of the child's streams open at their numbers instead, so
+	// that the streams of the reaper itself never hold them. The clone of the reaper or the launcher does nothing else: the starter's
+	// own start did the rest for it. When a step fails it writes the errno down the status pipe and exits.
 	//
 	// The child shares its parent's memory and runs on its stack below the frame of cloneExec, while the parent's thread waits in the
 	// clone, as Go's forkAndExecInChild1 does. So it makes only raw system calls and reads what the parent made for it before the clone
@@ -298,21 +332,21 @@
 		end 'session' else 'group'
 			failChildUnless(run, result: __Raw.syscall2(linuxSysSetpgid, arg1: 0, arg2: 0))
 		end 'group'
-		if kind != launchReaped 'placed'
-			// The output is placed before the error, whose fd is the child's stdout when the error is onto the output.
-			for stream in 0 upto standardStreams 'streams'
-				let fd = wordAt(run, offset: __Raw.wrappingAdd(runChildStreamsOffset, right: stream * wordBytes))
-				if fd != noFd then failChildUnless(run, result: placeFd(fd, at: stream))
-			end 'streams'
+		if kind != launchReaper then placeStreams(run)
+		if kind != launchReaped 'started'
 			if directory != noDirectory 'directory'
 				let moved = __Raw.syscall1(linuxSysChdir, arg1: directory)
 				if failed(moved) then failChild(run, errno: errnoOf(moved) or unmovedMark)
 			end 'directory'
 			restoreFileLimit(wordAt(run, offset: runFileLimitOffset))
-		end 'placed'
+		end 'started'
 		if kind == launchReaper 'kept'
-			failChildUnless(run, result: __Raw.syscall3(linuxSysFcntl, arg1: relayFd(run, reaperEnd: true), arg2: linuxFcntlSetDescriptorFlags, arg3: 0))
-			failChildUnless(run, result: __Raw.syscall3(linuxSysFcntl, arg1: wordAt(run, offset: runProgramPidfdOffset), arg2: linuxFcntlSetDescriptorFlags, arg3: 0))
+			keepOnExec(run, fd: relayFd(run, reaperEnd: true))
+			keepOnExec(run, fd: wordAt(run, offset: runProgramPidfdOffset))
+			for stream in 0 upto standardStreams 'streams'
+				let fd = childStream(run, stream: stream)
+				if fd != noFd then keepOnExec(run, fd: fd)
+			end 'streams'
 		end 'kept'
 		failChildUnless(run, result: __Raw.syscall4(linuxSysRtSigprocmask, arg1: linuxSigSetMask, arg2: fieldAt(run, offset: runCloneMaskOffset), arg3: 0, arg4: linuxSignalMaskBytes))
 		let result = __Raw.syscall3(linuxSysExecve, arg1: path, arg2: vector, arg3: envp)
@@ -347,13 +381,35 @@
 		return foundIgnored(found)
 	end 'keptIgnored'
 
-	// placeFd makes an fd the one at a standard stream that an execve keeps, and gives 0 or -errno. dup3 refuses an fd that is the
-	// stream already (the run's own standard stream was closed, so that the fd it opened took the number), whose close-on-exec flag
-	// is cleared instead.
-	function placeFd(fd Count, at Count) returns Count
-		if fd == at then return __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlSetDescriptorFlags, arg3: 0)
-		return __Raw.syscall3(linuxSysDup3, arg1: fd, arg2: at, arg3: noFlags)
-	end 'placeFd'
+	// placeStreams puts the fd that the run names for each standard stream of the child's (an end of a pipe, a file or the null
+	// device), unless it is noFd, at the stream's number, which an execve keeps, as Go's forkAndExecInChild1 dup2s attr.Files between
+	// the clone and the execve: an fd below the number of the stream it goes to is first copied above every stream (Go's first pass),
+	// so that placing an earlier stream never overwrites it, an error onto the output naming the output's own fd. The copies are
+	// closed on exec, and kept in the child's own frame, since the run's words are the run's memory.
+	function placeStreams(run Count)
+		let sources = __Raw.frameBuffer(standardStreamsWordsBytes)
+		for stream in 0 upto standardStreams 'moved'
+			var fd = childStream(run, stream: stream)
+			if fd != noFd and fd < stream 'below'
+				fd = __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlDupCloseOnExec, arg3: standardStreams)
+				failChildUnless(run, result: fd)
+			end 'below'
+			__Raw.storeWord(sources, offset: wordsBytes(stream), value: fd)
+		end 'moved'
+		for stream in 0 upto standardStreams 'placed'
+			let fd = wordAt(sources, offset: wordsBytes(stream))
+			if fd == stream 'kept'
+				keepOnExec(run, fd: fd)
+			end 'kept' else if fd != noFd 'copied'
+				failChildUnless(run, result: __Raw.syscall3(linuxSysDup3, arg1: fd, arg2: stream, arg3: noFlags))
+			end 'copied'
+		end 'placed'
+	end 'placeStreams'
+
+	// keepOnExec clears an fd's close-on-exec flag, so that the execve keeps it at its number.
+	function keepOnExec(run Count, fd Count)
+		failChildUnless(run, result: __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlSetDescriptorFlags, arg3: 0))
+	end 'keepOnExec'
 
 	// failChildUnless is failChild for the result of a system call of the child that failed, which is -errno.
 	function failChildUnless(run Count, result Count)

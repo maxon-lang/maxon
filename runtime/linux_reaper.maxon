@@ -64,17 +64,25 @@
 #endif
 
 #if os(Linux)
-	// The reaper's argument vector: its name, the marker, the decimal numbers of its end of the relay and of the program's pidfd, the
-	// child's program, then the child's own vector, which may be empty.
+	// The reaper's argument vector: its name, the marker, the decimal numbers of its end of the relay, of the program's pidfd and of
+	// the fds of the child's standard input, output and error, the child's program, then the child's own vector, which may be empty.
 	let reaperMarkerIndex = 1 as Count
 
 	let reaperRelayIndex = 2 as Count
 
 	let reaperPidfdIndex = 3 as Count
 
-	let reaperPathIndex = 4 as Count
+	let reaperStreamsIndex = 4 as Count
 
-	let reaperVectorIndex = 5 as Count
+	let reaperPathIndex = 7 as Count
+
+	let reaperVectorIndex = 8 as Count
+
+	// ownStreams is what takeStreams is given for a process whose child has its own standard streams.
+	let ownStreams = 0 as Count
+
+	// The variable of a run's environment that holds its reaper after START until the child has ended (holdUntilEnded).
+	let reaperHoldVariable = "MAXON_TEST_HOLD_REAPER"
 
 	let reaperName = "maxon-reaper"
 
@@ -174,8 +182,8 @@
 	end 'decimalArgument'
 
 	// serveRun is the reaper's life, which a program that starts no run links as nothing (rt.serveRun): it checks the two fds it
-	// was given, names itself, becomes the subreaper of what it starts, starts the child, relays START, gives up every fd it
-	// inherited from the program but its three, and serves the run (reaperLoop).
+	// was given, names itself, becomes the subreaper of what it starts, takes the fds of the child's streams, starts the child,
+	// relays START, gives up every fd it inherited from the program but its three, and serves the run (reaperLoop).
 	function serveRun()
 		if startWord(0) < reaperVectorIndex then refuse(reaperRefusedMessage)
 		let relay = decimalArgument(startWord(1 + reaperRelayIndex))
@@ -184,14 +192,34 @@
 		let run = startedRecord(reaperName)
 		_ = __Raw.syscall3(linuxSysFcntl, arg1: relay, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
 		_ = __Raw.syscall3(linuxSysFcntl, arg1: program, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
+		let untaken = takeStreams(run, given: reaperStreamsIndex)
+		if failed(untaken) then relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(untaken))
 		let child = startReaped(run, path: startWord(1 + reaperPathIndex), at: reaperVectorIndex, kept: sigchldMaskBit)
 		if failed(child) then relayStartAndExit(run, relay: relay, pid: 0, errno: errnoOf(child))
-		relayStart(run, relay: relay, pid: child, errno: 0)
+		// The fds of the child's streams are given up before START, which ends the run's start, as Go's os/exec closes the child's
+		// ends before its Start returns: a reaper that still held one would keep a reader on an input the child closed, or a writer
+		// on an output past the child's end.
 		quietOwnFds(run, relay: relay, program: program)
+		relayStart(run, relay: relay, pid: child, errno: 0)
+		if environmentValueOf(reaperHoldVariable) != noBox then holdUntilEnded(child)
 		let signals = signalsRead(run, signals: sigchldMaskBit, flags: linuxOpenCloseOnExec or linuxOpenNonblock)
 		if failed(signals) then exitProcess(reaperRefusedExitCode)
 		reaperLoop(run, child: child, relay: relay, program: program, signals: signals)
 	end 'serveRun'
+
+	// holdUntilEnded waits, past START, until the child has ended, leaving it unreaped: a test of the runtime's sets reaperHoldVariable
+	// in a run's environment to widen to the child's whole life the moment after the run's start returns, in which nothing of the
+	// child's streams may be left in the reaper.
+	function holdUntilEnded(child Count)
+		let info = allocUncounted(linuxSiginfoBytes)
+		while true 'wait'
+			let answered = __Raw.syscall5(linuxSysWaitid, arg1: linuxIdPid, arg2: child, arg3: info, arg4: linuxWaitExited or linuxWaitNoWait, arg5: noUsage)
+			if not interrupted(answered) 'answered'
+				freeUncounted(info)
+				return
+			end 'answered'
+		end 'wait'
+	end 'holdUntilEnded'
 
 	// refuse ends a binary given a marker without the arguments of its form.
 	function refuse(message String)
@@ -269,18 +297,48 @@
 		end 'send'
 	end 'relaySend'
 
-	// quietOwnFds gives up every fd the process holds of the program's but two of its own, relay and program, either noFd: its
-	// standard streams, the child's, become the null device (never left closed, so that no later fd takes their numbers), and every
-	// other is closed, so that the reaper holds no other run's pipe and no file a run of it would find busy. close_range is Linux
-	// 5.9's and the floor is 5.3.
-	function quietOwnFds(run Count, relay Count, program Count)
+	// takeStreams keeps in the run's words of the child's streams, above the standard streams and closed on exec, the fds that the
+	// child is to have at them, which the reaped clone places (execChild), as Go's forkAndExecInChild1 dup2s attr.Files in the child:
+	// the fds that the arguments from the index given on name, or with ownStreams the process's own streams; a stream whose fd is not
+	// open is noFd, which leaves the child the null device. Then the process's own streams become the null device, never left closed
+	// so that no later fd takes their numbers: from the clone on only the child holds its streams, so that a child that closes its
+	// input leaves the pipe with no reader, and one that ends leaves its outputs with no writer. It gives 0 or -errno.
+	function takeStreams(run Count, given Count) returns Count
+		for stream in 0 upto standardStreams 'streams'
+			var fd = stream
+			if given != ownStreams then fd = decimalArgument(startWord(__Raw.wrappingAdd(__Raw.wrappingAdd(given, right: 1), right: stream)))
+			var kept = noFd
+			if fdOpen(fd) 'open'
+				kept = keptAbove(fd)
+				if failed(kept) then return kept
+			end 'open'
+			__Raw.storeWord(childStreamField(run, stream: stream), offset: 0, value: kept)
+		end 'streams'
 		let null = openNullDevice()
-		if not failed(null) 'null'
-			for stream in 0 upto standardStreams 'streams'
-				if null != stream then _ = __Raw.syscall3(linuxSysDup3, arg1: null, arg2: stream, arg3: noFlags)
-			end 'streams'
-			if null >= standardStreams then closeFd(null)
-		end 'null'
+		if failed(null) then return null
+		for stream in 0 upto standardStreams 'nulled'
+			if null != stream 'other'
+				let placed = __Raw.syscall3(linuxSysDup3, arg1: null, arg2: stream, arg3: noFlags)
+				if failed(placed) then return placed
+			end 'other'
+		end 'nulled'
+		if null >= standardStreams then closeFd(null)
+		return 0
+	end 'takeStreams'
+
+	// keptAbove is an open fd, closed on exec, at 3 or above: the fd itself where it is above the standard streams, or else a copy of
+	// it, which the null device then replaces; or -errno.
+	function keptAbove(fd Count) returns Count
+		if fd < standardStreams then return __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlDupCloseOnExec, arg3: standardStreams)
+		let flagged = __Raw.syscall3(linuxSysFcntl, arg1: fd, arg2: linuxFcntlSetDescriptorFlags, arg3: linuxFdCloseOnExec)
+		if failed(flagged) then return flagged
+		return fd
+	end 'keptAbove'
+
+	// quietOwnFds gives up every fd the process holds of the program's but its standard streams, which takeStreams made the null
+	// device, and two of its own, relay and program, either noFd: every other is closed, so that the reaper holds no other run's pipe
+	// and no file a run of it would find busy. close_range is Linux 5.9's and the floor is 5.3.
+	function quietOwnFds(run Count, relay Count, program Count)
 		let directory = openPath(ownFdsPath, flags: linuxOpenDirectory, mode: 0)
 		if failed(directory) then return
 		let buffer = allocUncounted(directoryBufferBytes)
@@ -396,30 +454,34 @@
 	end 'childEnded'
 
 	// serveLaunch is the launcher's life: it names itself, becomes the subreaper of what it starts, makes the signalfd of every signal,
-	// starts the program with them blocked in itself alone, gives up every fd it holds of the program's but the signalfd, and serves
-	// the program (launchLoop). A program that did not execute ends it as a shell's exec does, with the path named.
+	// takes its own streams for the program's, starts the program with every signal blocked in itself alone, gives up every fd it
+	// holds of the program's but the signalfd, and serves the program (launchLoop). A program that did not execute ends it as a shell's
+	// exec does, with the path named on the error stream it was given.
 	function serveLaunch()
 		if startWord(0) <= launchProgramIndex then refuse(launcherRefusedMessage)
 		let path = startWord(1 + launchProgramIndex)
 		let run = startedRecord(launcherName)
 		let signals = signalsRead(run, signals: everySignal, flags: linuxOpenCloseOnExec)
-		if failed(signals) then launchFailed(path, errno: errnoOf(signals))
+		if failed(signals) then launchFailed(path, errno: errnoOf(signals), errors: stderrFd)
+		let untaken = takeStreams(run, given: ownStreams)
+		if failed(untaken) then launchFailed(path, errno: errnoOf(untaken), errors: stderrFd)
 		let program = startReaped(run, path: path, at: launchProgramIndex, kept: everySignal)
-		if failed(program) then launchFailed(path, errno: errnoOf(program))
+		if failed(program) then launchFailed(path, errno: errnoOf(program), errors: childStream(run, stream: stderrFd))
 		quietOwnFds(run, relay: signals, program: noFd)
 		launchLoop(run, program: program, signals: signals)
 	end 'serveLaunch'
 
-	// launchFailed says that the launcher could not execute the program at path, with the errno, and exits as a shell's exec does.
-	function launchFailed(path Count, errno Count)
-		writeHandleBytes(stderrFd, data: __Raw.stringBytes(launchFailedPrefix), length: __Raw.stringLength(launchFailedPrefix))
-		writeHandleBytes(stderrFd, data: path, length: cLength(path))
-		writeHandleBytes(stderrFd, data: __Raw.stringBytes(launchFailedErrno), length: __Raw.stringLength(launchFailedErrno))
+	// launchFailed says on the fd of errors that the launcher could not execute the program at path, with the errno, and exits as a
+	// shell's exec does.
+	function launchFailed(path Count, errno Count, errors Count)
+		writeHandleBytes(errors, data: __Raw.stringBytes(launchFailedPrefix), length: __Raw.stringLength(launchFailedPrefix))
+		writeHandleBytes(errors, data: path, length: cLength(path))
+		writeHandleBytes(errors, data: __Raw.stringBytes(launchFailedErrno), length: __Raw.stringLength(launchFailedErrno))
 		let digits = __Raw.frameBuffer(errnoDigitsBytes)
 		let length = decimalLength(errno, unsigned: true)
 		writeDecimal(digits, n: errno, unsigned: true, length: length)
-		writeHandleBytes(stderrFd, data: digits, length: length)
-		writeHandleBytes(stderrFd, data: __Raw.stringBytes(launchFailedEnd), length: __Raw.stringLength(launchFailedEnd))
+		writeHandleBytes(errors, data: digits, length: length)
+		writeHandleBytes(errors, data: __Raw.stringBytes(launchFailedEnd), length: __Raw.stringLength(launchFailedEnd))
 		exitProcess(launchNotFoundExitCode if errno == linuxEnoent else launchUnexecutedExitCode)
 	end 'launchFailed'
 
