@@ -858,6 +858,7 @@ of its own): what a change of one module costs; rows before 2026-11-29 have none
 | 2026-12-13 | e91ffee7 | An event entry's next owner starts with empty state words, so a new socket's arm is never told of its last socket's edge | 252859 | 5812 | 4568 | 4496 | 11480996 | 1038.8 | 1082.1 | eric-pc x64-windows |  | 2899 |
 | 2026-12-13 | 9ca6e5d3 | cache test: a warm build is judged by the modules it lowered, not by the lower row's time | 252867 | 6257 | 5720 | 5505 | 11488700 | 998.2 | — | vm x64-linux |  | 2799 |
 | 2026-12-13 | ebc7dcd3 | One Markdown structure reader in stdlib/text/markdown for every reader | 252681 | 5062 | 4134 | 4041 | 11481956 | 1046.7 | 1090.6 | desky x64-windows | C2 +29.3%, Cached +16.8% | 2346 |
+| 2026-12-13 | 529bbe86 | backend: arm64 macOS writes rt.sigreturn, the runtime's own signal trampoline, through __sigaction and __sigreturn | 252734 | 3115 | 2328 | 2336 | 11249452 | 1056.6 | — | joyces-macbook-pro.local arm64-macos | C2 +8.1%, Cached +5.8% | 1321 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
