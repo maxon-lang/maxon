@@ -877,6 +877,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | e4565dfc | The end of an open tree on macOS waits after the root's kill until the root is a zombie, which alone holds the group the root leads | 255822 | 4995 | 4643 | 4715 | 11556836 | 1063.7 | 1105.6 | eric-pc x64-windows |  | 2981 |
 | 2026-12-13 | 6a6df180 | A run's reaper gets its child's streams as numbered close-on-exec fds that only the child's clone dup3s onto 0-2, as Go's forkAndExecInChild1, so a write to a child that closed its stdin is refused | 255822 | 4797 | 4798 | 4691 | 11556836 | 1060.1 | 1102.8 | eric-pc x64-windows |  | 2911 |
 | 2026-12-13 | 0febde6a | Green threads that one take of events readies start the idle processors, as Go's injectglist does | 255822 | 4929 | 4729 | 4762 | 11557220 | 1062.3 | 1103.2 | eric-pc x64-windows |  | 2958 |
+| 2026-12-13 | 35246f3d | The interpreter models Process.machineCpu on the clock every other time it gives reads | 255822 | 10766 | 11604 | 12613 | 11568508 | 1011.4 | — | vm x64-linux | busy machine | 3369 |
 
 ## Growth with the size of a program
 
@@ -911,6 +912,7 @@ time and memory are recorded for the reader.
 | 2026-12-13 | e4565dfc | eric-pc x64-windows | 6 | 59857307 | 8773.6 | 10140 | 1039.2 | 2.014 | 2.10 | 1.89 | — |
 | 2026-12-13 | 6a6df180 | eric-pc x64-windows | 6 | 59857410 | 8773.8 | 9718 | 1042.8 | 2.014 | 2.12 | 1.88 | — |
 | 2026-12-13 | 0febde6a | eric-pc x64-windows | 6 | 59862593 | 8774.2 | 9859 | 1046.2 | 2.014 | 2.16 | 1.91 | — |
+| 2026-12-13 | 35246f3d | vm x64-linux | 6 | 59858912 | 8774.5 | 13146 | 1045.2 | 2.014 | 2.47 | 2.16 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
