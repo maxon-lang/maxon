@@ -11,9 +11,9 @@
 # release exists would install the compiler before it.
 #
 # ⛔ NO CREDENTIAL IS CREATED BY THIS FILE, AND IT FAILS CLEANLY WITHOUT ONE. `publish` runs in the
-# GitHub environment `extension-publish`, which holds them: the Marketplace takes a federated Entra login
-# (the variables `AZURE_CLIENT_ID` and `AZURE_TENANT_ID`, over this run's OIDC token), Open VSX the
-# secret `OVSX_PAT`. `docs/RELEASING.md` says how each is set up.
+# GitHub environment `extension-publish`, which holds them: the Marketplace takes the secret `VSCE_PAT`
+# (an organization-scoped Azure DevOps PAT with Marketplace (Manage) scope), Open VSX the secret
+# `OVSX_PAT`. `docs/RELEASING.md` says how each is set up.
 
 name: vscode-extension
 
@@ -31,13 +31,11 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
   publish:
     runs-on: ubuntu-latest
-    # ⛔ THE CREDENTIALS EXIST ONLY IN THIS ENVIRONMENT, and the Entra app's federated credential trusts
-    # this run's OIDC token only for a job in it.
+    # ⛔ THE CREDENTIALS EXIST ONLY IN THIS ENVIRONMENT.
     environment: extension-publish
     defaults:
       run:
@@ -74,18 +72,15 @@ jobs:
       - name: The environment holds every publishing credential
         if: steps.gate.outputs.decision == 'publish'
         env:
-          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
-          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
           set -euo pipefail
           missing=0
-          for name in AZURE_CLIENT_ID AZURE_TENANT_ID; do
-            if [ -z "${!name:-}" ]; then
-              echo "::error title=No $name::the extension must be published, but the environment extension-publish has no variable $name, which the Marketplace's Entra login needs."
-              missing=1
-            fi
-          done
+          if [ -z "${VSCE_PAT:-}" ]; then
+            echo "::error title=No VSCE_PAT::the extension must be published, but the environment extension-publish has no secret VSCE_PAT, which the VS Code Marketplace publish needs."
+            missing=1
+          fi
           if [ -z "${OVSX_PAT:-}" ]; then
             echo "::error title=No OVSX_PAT::the extension must be published, but the environment extension-publish has no secret OVSX_PAT. VSCodium, Cursor and Windsurf install from Open VSX and would stay on the old version."
             missing=1
@@ -111,20 +106,11 @@ jobs:
           path: vscode-extension/extension.vsix
           overwrite: true
 
-      # ⛔ THE LOGIN GOES RIGHT BEFORE THE PUBLISH. It leaves `az` signed in with this run's OIDC token as
-      # its assertion, which lasts minutes, and `vsce --azure-credential` asks `az account
-      # get-access-token` for the Marketplace's token only when it publishes. `allow-no-subscriptions`
-      # because the app has no Azure subscription; it needs none to publish.
-      - uses: azure/login@v3
-        if: steps.gate.outputs.decision == 'publish'
-        with:
-          client-id: ${{ vars.AZURE_CLIENT_ID }}
-          tenant-id: ${{ vars.AZURE_TENANT_ID }}
-          allow-no-subscriptions: true
-
       - name: Publish to the VS Code Marketplace
         if: steps.gate.outputs.decision == 'publish'
-        run: npx --no-install vsce publish --azure-credential --packagePath extension.vsix
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: npx --no-install vsce publish --packagePath extension.vsix
 
       - name: Publish to Open VSX
         if: steps.gate.outputs.decision == 'publish'

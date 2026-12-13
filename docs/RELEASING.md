@@ -390,7 +390,7 @@ release until someone adds a secret teaches people to ignore red marks.
 |---|---|---|---|
 | `TAP_TOKEN` | repository secret | `homebrew.yml` | The formula is generated but not pushed; commit `dist/homebrew/maxon.rb` to the tap by hand. |
 | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | repository secrets | `website.yml` | The deploy step prints a notice and deploys nothing, and the job still succeeds; the postflight's `website-deployed` fails on it. |
-| `AZURE_CLIENT_ID`, `AZURE_TENANT_ID` | variables of the environment `extension-publish` | `vscode-extension.yml`, its `azure/login` for the Marketplace | ⛔ **A hard failure, naming each one missing, when the release must publish the extension.** |
+| `VSCE_PAT` | secret of the environment `extension-publish` | `vscode-extension.yml`, its VS Code Marketplace publish | ⛔ **A hard failure, naming each one missing, when the release must publish the extension.** |
 | `OVSX_PAT` | secret of the environment `extension-publish` | `vscode-extension.yml`, its Open VSX publish | ⛔ Likewise — VSCodium, Cursor and Windsurf install from Open VSX. |
 
 ⛔ **The extension's credentials are the exception, and only in the case that has already been
@@ -400,17 +400,15 @@ a missing credential is a silent failure of something the gate just asserted: a 
 an old version of an extension whose install flow points at a release that has moved on. Every one
 missing is named before anything is built.
 
-⭐ **The Marketplace takes no stored token.** `vscode-extension.yml`'s `publish` job runs in the GitHub
-environment `extension-publish`, signs `az` in to Microsoft Entra ID with `azure/login` over the run's OIDC
-token, and publishes with `vsce publish --azure-credential`, which asks `az` for the Marketplace's token. It
-needs, once:
+⭐ **Both registries take secrets in the `extension-publish` environment.** `vscode-extension.yml`'s `publish` job
+runs in the GitHub environment `extension-publish`, passes `VSCE_PAT` to `vsce publish`, and passes `OVSX_PAT` to
+`ovsx publish`. It needs:
 
-- an Entra app registration whose client and tenant ids are the environment's `AZURE_CLIENT_ID` and
-  `AZURE_TENANT_ID`, with a federated credential for GitHub Actions: issuer
-  `https://token.actions.githubusercontent.com`, subject `repo:maxon-lang/maxon:environment:extension-publish`,
-  audience `api://AzureADTokenExchange`. It needs no Azure subscription (`allow-no-subscriptions`);
-- that app added to the Marketplace publisher `maxon-lang`'s members, with a role that may publish;
-- `OVSX_PAT`, an Open VSX access token of a member of the `maxon-lang` namespace, as the environment's secret.
+- `VSCE_PAT`, an organization-scoped Azure DevOps personal access token of a member of the `maxon-lang` publisher with
+  **Marketplace (Manage)** scope, stored as a secret of the `extension-publish` environment. Its expiry is the
+  maintainer's to renew, and a publish without it fails by name;
+- `OVSX_PAT`, an Open VSX access token of a member of the `maxon-lang` namespace, as a secret of the
+  `extension-publish` environment.
 
 `GITHUB_TOKEN` covers the release itself and nothing else; it cannot write to another repository,
 which is why the tap needs its own.
