@@ -243,3 +243,49 @@ test 'arm64 branch relaxation'
 	let size = backAt + tail.count()
 	if u.asm.code.count() != size then panic("the far function is {u.asm.code.count()} bytes, and {size} were expected")
 end 'arm64 branch relaxation'
+
+// macosTrampolineWords are clang's words for the instructions of rt.sigreturn on macOS: a frame record, the ucontext and
+// the token kept below it, the handler (x0) called with the signal (x2), the siginfo (x3) and the ucontext (x4), then
+// __sigreturn of the ucontext, UC_FLAVOR (30) and the token through its slot of __got, and a brk after it.
+let macosTrampolineWords = "fd7bbfa9fd030091e417bfa9e90300aae00302aae10303aae20304aa20013fd6e00bc1a8c10380d210000090100240f900023fd6000020d4"
+
+// macosSigreturnAdrp is where the trampoline's adrp of __sigreturn's slot is, and its ldr the word after it.
+let macosSigreturnAdrp = 40
+
+// The stub of arm64 macOS writes rt.sigreturn as the trampoline the kernel delivers a signal to, in a section of its own
+// that only it is in, which calls nothing but the handler and __sigreturn.
+test 'macos signal trampoline'
+	let target = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+	let u = emitRuntime(EntryCalls.make("main", reportsBoundsTests: false, coverage: Option.none), options: RuntimeOptions.make(false), target: target)
+	let symbol = ir.rtSymbol(ir.Rt.rtSigreturn)
+	var at = 0 as Count
+	var defined = 0 as Count
+	for def in u.codeSymbols 'symbols'
+		if def.symbol != symbol then continue
+		at = def.offset
+		defined = table.successor(defined)
+	end 'symbols'
+	if defined != 1 then panic("the stub of arm64 macOS defines {symbol} {defined} times, and once was expected")
+	var stop = u.asm.code.count()
+	var begins = false
+	for s in u.sections 'sections'
+		if s.code == at then begins = true
+		if s.code > at and s.code < stop then stop = s.code
+	end 'sections'
+	if not begins then panic("{symbol} does not begin a section of its own")
+	let expected = try Hex.decode(macosTrampolineWords) otherwise panic("the trampoline's words are no hex")
+	if stop != sum(at, b: expected.count()) then panic("{symbol}'s section ends at {stop}, and the trampoline at {sum(at, b: expected.count())}")
+	a64ExpectWords(u.asm.code, at: at, expected: expected, label: symbol)
+	let adrp = sum(at, b: macosSigreturnAdrp)
+	var imports = 0 as Count
+	for f in u.asm.importFixups 'imports'
+		if f.pos < at or f.pos >= stop then continue
+		if f.name != "__sigreturn" then panic("{symbol} calls {f.name}, and only __sigreturn was expected")
+		if f.pos != adrp and f.pos != sum(adrp, b: arm64WordBytes) then panic("{symbol} names __sigreturn at {f.pos}, outside its adrp and ldr")
+		imports = table.successor(imports)
+	end 'imports'
+	if imports != 2 then panic("{symbol} names __sigreturn {imports} times, and its adrp and ldr were expected")
+	for f in u.asm.symbolFixups 'symbols'
+		if f.pos >= at and f.pos < stop then panic("{symbol} names {f.symbol}, and only the handler it is given was expected")
+	end 'symbols'
+end 'macos signal trampoline'

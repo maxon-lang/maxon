@@ -148,14 +148,7 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 		arm64Linux then emitArm64FaultHandler(u, system: ast.TargetSystem.linux)
 		arm64Macos then emitArm64FaultHandler(u, system: ast.TargetSystem.macos)
 	end 'faultHandler'
-	// Windows's handler returns to the system, and macOS's sigaction supplies the trampoline a handler returns through.
-	if target.system == ast.TargetSystem.linux 'restorer'
-		u.defineCode(ir.rtSymbol(ir.Rt.rtSigreturn))
-		match target.arch 'arch'
-			x64 then stubSyscall(u, number: linuxSysRtSigreturn)
-			arm64 then arm64StubSyscall(u, number: arm64LinuxSysRtSigreturn)
-		end 'arch'
-	end 'restorer'
+	emitSignalReturn(u, stub: stub)
 	match target.arch 'green'
 		x64 then emitGreenRoutines(u, system: target.system)
 		arm64 then emitArm64GreenRoutines(u, system: target.system)
@@ -174,6 +167,25 @@ function emitRuntime(calls EntryCalls, options RuntimeOptions, target ast.Target
 	end 'dump'
 	return u
 end 'emitRuntime'
+
+// emitSignalReturn writes rt.sigreturn, the code a signal's handler returns through: on Linux the restorer, which shares the
+// fault handler's section, and on macOS the trampoline. Windows's handler returns to the system.
+function emitSignalReturn(mutates u CodeUnit, stub EntryStub)
+	match stub 'stub'
+		x64Windows then return
+		x64Linux then emitLinuxRestorer(u, a: ast.TargetArch.x64)
+		arm64Linux then emitLinuxRestorer(u, a: ast.TargetArch.arm64)
+		arm64Macos then emitArm64MacosSignalTrampoline(u)
+	end 'stub'
+end 'emitSignalReturn'
+
+function emitLinuxRestorer(mutates u CodeUnit, a ast.TargetArch)
+	u.defineCode(ir.rtSymbol(ir.Rt.rtSigreturn))
+	match a 'arch'
+		x64 then stubSyscall(u, number: linuxSysRtSigreturn)
+		arm64 then arm64StubSyscall(u, number: arm64LinuxSysRtSigreturn)
+	end 'arch'
+end 'emitLinuxRestorer'
 
 // emitGreenRoutines writes the stub's code of green threads, each a section that the link keeps only when the runtime's
 // code that names it is kept (green.maxon).

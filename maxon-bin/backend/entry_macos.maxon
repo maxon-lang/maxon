@@ -115,6 +115,57 @@ end 'emitArm64MacosSigactionFields'
 // macosSigactionMaskBits is the width of a struct sigaction's mask, which its flags follow.
 let macosSigactionMaskBits = 32
 
+// The words the kernel delivers a signal to the trampoline with, by their place among the host convention's arguments:
+// the handler, the style of its arguments (which the trampoline does not read, as libSystem's does not), the signal, the
+// siginfo, the ucontext and the token __sigreturn checks it by.
+let deliveredHandler = 0
+
+let deliveredSignal = 2
+
+let deliveredInfo = 3
+
+let deliveredContext = 4
+
+let deliveredToken = 5
+
+// The words a handler is called with, by their place among the host convention's arguments, and the words of __sigreturn.
+let handlerSignal = 0
+
+let handlerInfo = 1
+
+let handlerContext = 2
+
+let sigreturnContext = 0
+
+let sigreturnFlavor = 1
+
+let sigreturnToken = 2
+
+// emitArm64MacosSignalTrampoline writes rt.sigreturn on macOS: the trampoline that __sigaction names, which the kernel
+// delivers each signal to on the stack the handler runs on, as libSystem's _sigtramp. It calls the handler with the
+// signal, the siginfo and the ucontext, then returns to the stopped code by __sigreturn, which does not come back. Its
+// section is its own, so an executable whose runtime names it nowhere leaves it out.
+function emitArm64MacosSignalTrampoline(mutates u CodeUnit)
+	let host = ast.TargetSystem.macos
+	let handler = Arm64Register.x9
+	u.beginSection()
+	u.defineCode(ir.rtSymbol(ir.Rt.rtSigreturn))
+	u.asm.arm64Enter()
+	// The ucontext and the token are the pair below the frame record: once the handler runs, that pair is the one place
+	// the stopped code's context can be read from by a walk of the stack.
+	u.asm.arm64Push(arm64HostArg(host, index: deliveredContext), second: arm64HostArg(host, index: deliveredToken))
+	// Each word is read before the handler's argument of the same register is written.
+	u.asm.arm64Mov(handler, src: arm64HostArg(host, index: deliveredHandler))
+	u.asm.arm64Mov(arm64HostArg(host, index: handlerSignal), src: arm64HostArg(host, index: deliveredSignal))
+	u.asm.arm64Mov(arm64HostArg(host, index: handlerInfo), src: arm64HostArg(host, index: deliveredInfo))
+	u.asm.arm64Mov(arm64HostArg(host, index: handlerContext), src: arm64HostArg(host, index: deliveredContext))
+	u.asm.arm64CallRegister(handler)
+	u.asm.arm64Pop(arm64HostArg(host, index: sigreturnContext), second: arm64HostArg(host, index: sigreturnToken))
+	u.asm.arm64MovImm(arm64HostArg(host, index: sigreturnFlavor), value: macosSigreturnFlavor)
+	u.asm.arm64CallImport("__sigreturn")
+	u.asm.arm64Brk()
+end 'emitArm64MacosSignalTrampoline'
+
 // macosStubImport is the libSystem function of a call the stub makes on every arm64 system.
 function macosStubImport(call Arm64StubCall) returns String
 	return match call 'call'
