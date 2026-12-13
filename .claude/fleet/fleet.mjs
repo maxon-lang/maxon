@@ -1340,7 +1340,8 @@ function landTaskCommit(options) {
 const UNPRUNED_BRANCHES = new Set([MAIN_BRANCH, 'land-lock', 'HEAD']);
 
 // A squashed or rebased landing leaves its branch unmerged in git's eyes, and a cloud session's origin refuses its
-// delete: a branch is landed when every commit it holds past main has its subject on main.
+// delete: a branch is landed when every commit it holds past main has its subject on main, or when its tip holds the
+// tree of a commit on main (a session that cannot delete its branch merges main into it, leaving it equal to main).
 function pruneBranches() {
   git(['fetch', '--quiet', '--prune', MAIN_REMOTE]);
   const main = `${MAIN_REMOTE}/${MAIN_BRANCH}`;
@@ -1348,12 +1349,14 @@ function pruneBranches() {
     .split('\n').filter(branch => branch && !UNPRUNED_BRANCHES.has(branch));
   const ahead = new Map(branches.map(branch => [branch, git(['log', '--format=%ct %s', `${main}..${MAIN_REMOTE}/${branch}`]).split('\n').filter(Boolean)]));
   const oldest = Math.min(...[...ahead.values()].flat().map(line => Number(line.split(' ', 1)[0])));
-  const landed = Number.isFinite(oldest) ? new Set(git(['log', main, `--since=@${oldest - SECONDS_PER_DAY}`, '--format=%s']).split('\n')) : new Set();
+  const since = Number.isFinite(oldest) ? [`--since=@${oldest - SECONDS_PER_DAY}`] : ['-1'];
+  const landed = new Set(git(['log', main, ...since, '--format=%s']).split('\n'));
+  const mainTrees = new Set(git(['log', main, ...since, '--format=%T']).split('\n'));
 
   const gone = [];
   for (const [branch, commits] of ahead) {
     const unlanded = commits.filter(line => !landed.has(line.slice(line.indexOf(' ') + 1)));
-    if (unlanded.length === 0) gone.push(branch);
+    if (unlanded.length === 0 || mainTrees.has(git(['rev-parse', `${MAIN_REMOTE}/${branch}^{tree}`]))) gone.push(branch);
     else console.log(`${branch} kept: ${unlanded.length} of its ${commits.length} commits are not on ${MAIN_BRANCH}`);
   }
   if (gone.length === 0) return;
