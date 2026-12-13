@@ -445,7 +445,7 @@ let commaByte = 44 as Byte
 // tierPlace is where the case's tier directive stages it.
 function tierPlace(test SpecTest) returns project.TierPlace
 	for directive in test.directives 'directives'
-		if Markdown.commentKey(directive) == project.tierDirective then return project.tierPlaceOf(Markdown.commentValue(directive))
+		if Markdown.commentKey(directive) == project.tierDirective then return project.tierPlaceOf(valueOf(directive))
 	end 'directives'
 	return project.TierPlace.unstaged
 end 'tierPlace'
@@ -531,7 +531,6 @@ let stdinFedLine = "hello"
 // only where the host has it. Each other reason names a feature of maxon's runtime or of its runner that this compiler does not
 // have.
 function directiveSkip(directive String, honours RunHonours) returns Option with String
-	let value = Markdown.commentValue(directive)
 	return match directiveOf(directive) 'directive'
 		args or
 		unsupportedTargets or
@@ -547,9 +546,9 @@ function directiveSkip(directive String, honours RunHonours) returns Option with
 		mmTrace or
 		asyncTrace gives Option.some(perAllocationTraceReason(Markdown.commentKey(directive)))
 		poisonFreed gives Option.some(emittedCodeReason(poisonFreedDirective))
-		stdin gives Option.some("a stdin line that feeds the program nothing, which ends only at the deadline: {value}") if value == stdinHoldValue else Option.none
+		stdin gives Option.some("a stdin line that feeds the program nothing, which ends only at the deadline: {valueOf(directive)}") if valueOf(directive) == stdinHoldValue else Option.none
 		network gives Option.none if honours.includesNetwork else Option.some("reaches a real external host (network: live), which a run includes only with {commandline.networkFlag}")
-		host gives hostSkip(value, honours: honours)
+		host gives hostSkip(valueOf(directive), honours: honours)
 	end 'directive'
 end 'directiveSkip'
 
@@ -577,11 +576,11 @@ function environmentOf(test SpecTest) returns StringArray
 	for directive in test.directives 'directives'
 		let key = Markdown.commentKey(directive)
 		if key == procsDirective 'procs'
-			environment.push("{ir.maxProcsVariable}={Markdown.commentValue(directive)}")
+			environment.push("{ir.maxProcsVariable}={valueOf(directive)}")
 		end 'procs' else if key == preemptDirective 'preempt'
-			environment.push("{preemptVariable}={Markdown.commentValue(directive)}")
+			environment.push("{preemptVariable}={valueOf(directive)}")
 		end 'preempt' else if key == envDirective 'env'
-			environment.push(Markdown.commentValue(directive))
+			environment.push(valueOf(directive))
 		end 'env'
 	end 'directives'
 	return environment
@@ -591,7 +590,7 @@ end 'environmentOf'
 // separates, a run in double quotes is one argument and may be empty, and an unterminated quote runs to the end.
 function programArgumentsOf(test SpecTest) returns StringArray
 	for directive in test.directives 'directives'
-		if Markdown.commentKey(directive) == argsDirective then return splitProgramArguments(Markdown.commentValue(directive))
+		if Markdown.commentKey(directive) == argsDirective then return splitProgramArguments(valueOf(directive))
 	end 'directives'
 	return StringArray.create(0)
 end 'programArgumentsOf'
@@ -631,7 +630,7 @@ end 'splitProgramArguments'
 // has a stdin line.
 function stdinAnchorOf(test SpecTest) returns Option with String
 	for directive in test.directives 'directives'
-		if Markdown.commentKey(directive) == stdinDirective then return stdinAnchor(Markdown.commentValue(directive))
+		if Markdown.commentKey(directive) == stdinDirective then return stdinAnchor(valueOf(directive))
 	end 'directives'
 	return Option.none
 end 'stdinAnchorOf'
@@ -646,7 +645,7 @@ end 'stdinAnchor'
 // runsAloneSpec is whether the test's program runs with no other test's program beside it (runs: alone).
 function runsAloneSpec(test SpecTest) returns bool
 	for directive in test.directives 'directives'
-		if Markdown.commentKey(directive) == runsDirective and Markdown.commentValue(directive) == runsAloneValue then return true
+		if Markdown.commentKey(directive) == runsDirective and Markdown.commentValue(directive).holds(runsAloneValue) then return true
 	end 'directives'
 	return false
 end 'runsAloneSpec'
@@ -657,7 +656,7 @@ function hostNeeds(test SpecTest) returns HostCapabilities
 	var needs = HostCapabilities.create(0)
 	for directive in test.directives 'directives'
 		if Markdown.commentKey(directive) != hostDirective then continue 'directives'
-		match hostCapabilityNamed(Markdown.commentValue(directive)) 'capability'
+		match hostCapabilityNamed(valueOf(directive)) 'capability'
 			some(capability) then needs.push(capability)
 			none then continue 'directives'
 		end 'capability'
@@ -702,12 +701,12 @@ function targetSkip(test SpecTest, target ast.Target) returns Option with String
 		if not why.isEmpty() then return Option.some("unsupported on {name}: {why}")
 	end 'facilities'
 	for i in 0 upto test.directives.count() 'directives'
-		if Markdown.commentKey(test.directives.get(i)) == targetsDirective and listsTarget(Markdown.commentValue(test.directives.get(i)), target: name) 'excluded'
+		if Markdown.commentKey(test.directives.get(i)) == targetsDirective and listsTarget(valueOf(test.directives.get(i)), target: name) 'excluded'
 			return Option.some("unsupported on {name}")
 		end 'excluded'
 		if Markdown.commentKey(test.directives.get(i)) == skipOnDirective 'skipOn'
-			let value = Markdown.commentValue(test.directives.get(i))
-			if listsTarget(Markdown.commentKey(value), target: name) then return Option.some("skipped on {name}: {Markdown.commentValue(value)}")
+			let value = valueOf(test.directives.get(i))
+			if listsTarget(Markdown.commentKey(value), target: name) then return Option.some("skipped on {name}: {valueOf(value)}")
 		end 'skipOn'
 	end 'directives'
 	return Option.none
@@ -2207,7 +2206,7 @@ end 'checkSpecRun'
 
 // runSpecProgram runs the test's program with the assignments of environment.
 function runSpecProgram(test SpecTest, exe String, serial Count, options CorpusOptions, environment StringArray) returns ExecutableRun
-	return runExecutable(exe, runner: options.runner, directory: options.workingDirectory, environment: environment, arguments: programArgumentsOf(test), input: specInput(test), deadlineMs: specRunDeadlineMs(test), pins: options.pins, serial: serial)
+	return runExecutable(exe, runner: options.runner, directory: options.workingDirectory, environment: environment, arguments: programArgumentsOf(test), input: specInput(test), deadlineMs: specRunDeadlineMs(test), pins: options.pins, serial: serial, runEnd: Option.none)
 end 'runSpecProgram'
 
 // checkedSpecRun is the result of the test whose program ran as run says: a program that ended by itself is held to traced, the

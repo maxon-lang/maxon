@@ -522,6 +522,113 @@ end 'PlatformOptions'
 
 let defaultCaptureLimit = 16 * 1024 * 1024
 
+// Children of runs that hold a RunEnd, by the runtime's handle.
+typealias RunEndChildren = Array with FullRangeInt
+
+// indexIn is the index of a child in a list of children that holds it.
+function indexIn(children RunEndChildren, handle FullRangeInt) returns ElementIndex
+	for at in 0 upto children.count() 'each'
+		if children.get(at) == handle then return at
+	end 'each'
+	panic("RunEnd: a child that the list does not hold")
+end 'indexIn'
+
+/// The end of a run that its caller asks for, Go's `context` for a child: `spawn RunEnd.create()` gives its owner, the cancel, and
+/// its `handle`, which a `Configuration` holds in `runEnd`, a `StreamingSubprocess` takes with `setRunEnd` and
+/// `runChildFedAfterLine` takes as `runEnd`. `end()`, sent from any green thread, ends the tree of the child of every run that
+/// holds the handle as the run's deadline would: the child is asked for its dump where it has a `dumpGrace`, its whole process
+/// tree is ended, and the run throws `timeout` or `treeNotEnded` carrying what the child had written (a `StreamingSubprocess`'s
+/// `wait` throws them, and a fed child run reports `ChildEnd.deadline`). It replies once the trees of the runs that took the handle
+/// before it are ended; a run that takes the handle after the end was asked for has its child ended when the service handles its
+/// arrival. An end asked for after a run has given its result does nothing to it. A run never waits on the service. The owner's
+/// `shutdown()` is the end too, and so is `cancel()`, the kind to post when another service's end is the run's
+/// (`stop.notifyStopped(RunEnd.cancelOf(runEnd))`); a run that takes the handle once the service has ended ends its child as it
+/// starts. A test holds a program at a point with it: the program says it has reached the point (a file it writes), and the test
+/// asks for the end then, where a deadline counted from the spawn would race the program.
+/// @category System
+public service RunEnd implements services.Ends
+	var asked as bool
+	var children as RunEndChildren
+
+	/// A run end that nothing has asked for.
+	public static function create() returns Self
+		return Self{asked: false, children: RunEndChildren.create(0)}
+	end 'create'
+
+	/// Ends the tree of the child of every run that holds the handle, as its deadline would, and every later run's as it arrives;
+	/// replies once the trees of the runs that hold it now are ended, `true` where this call asked for the end and `false` where it
+	/// was asked for already.
+	public function end(mutates self) returns bool
+		if self.asked then return false
+		self.asked = true
+		self.endBound()
+		return true
+	end 'end'
+
+	/// Ends the service as its owner's `shutdown()` does, which is the end: the kind to post when another service's end is the run's.
+	public function cancel(mutates self)
+		self.stop()
+	end 'cancel'
+
+	/// The message that cancels the `RunEnd` of `runEnd` once it is posted, which another module cannot make:
+	/// `stop.notifyStopped(RunEnd.cancelOf(runEnd))` ends it with `stop`.
+	public static function cancelOf(runEnd RunEnd.handle) returns services.PostedMessage
+		return runEnd.post(RunEnd.Message.cancel)
+	end 'cancelOf'
+
+	// bind holds the run of the child that handle names to the end; one that arrives after the end was asked for has its child ended.
+	export function bind(mutates self, handle FullRangeInt)
+		if self.asked 'late'
+			_ = __Builtins.subprocessEndRunTree(handle)
+			return
+		end 'late'
+		self.children.push(handle)
+	end 'bind'
+
+	// unbind lets go of the run of the child that handle names once its wait has given its result, which keeps the list bounded.
+	export function unbind(mutates self, handle FullRangeInt)
+		if self.children.contains(handle) then _ = try self.children.remove(indexIn(self.children, handle: handle)) otherwise panic("RunEnd.unbind: a child past the list")
+	end 'unbind'
+
+	// endBound ends the tree of every bound child as its run's end; a child whose wait has given its result answers -1 and is skipped.
+	function endBound(mutates self)
+		while self.children.count() > 0 'bound'
+			_ = __Builtins.subprocessEndRunTree(self.children.pop())
+		end 'bound'
+	end 'endBound'
+
+	function finish(consumes self)
+		var state = self
+		state.endBound()
+	end 'finish'
+end 'RunEnd'
+
+// RunEndBinding is the RunEnd that the run of a child holds, where it holds one.
+union RunEndBinding
+	unbound
+	bound(runEnd RunEnd.handle)
+
+	// of binds the run of the child that handle names to runEnd, where there is one, without waiting on it: a RunEnd that has ended
+	// counts as an end asked for, and the run ends its child at once.
+	static function of(runEnd core.Option with RunEnd.handle, handle FullRangeInt) returns RunEndBinding
+		if not runEnd.isSome() then return RunEndBinding.unbound
+		let ending = runEnd.clone().unwrap()
+		try ending.bind(handle) otherwise 'stopped'
+			_ = __Builtins.subprocessEndRunTree(handle)
+			return RunEndBinding.unbound
+		end 'stopped'
+		return RunEndBinding.bound(ending)
+	end 'of'
+
+	// letGo lets go of the RunEnd once the run's wait has given its result; one that has ended holds the run no longer.
+	function letGo(handle FullRangeInt)
+		match self 'binding'
+			unbound then return
+			bound(ending) then try ending.unbind(handle) otherwise return
+		end 'binding'
+	end 'letGo'
+end 'RunEndBinding'
+
 /// Builder for a subprocess invocation. The fields are public mutable — set
 /// what you need with direct assignment after `Configuration.create(...)`,
 /// then call `.run()` or `.runDetached()`. There's no chained-setter form
@@ -543,6 +650,8 @@ public type Configuration
 	/// waits that long for it to exit before it ends the tree, so a Maxon program's dump is in the collected standard error.
 	/// The run is still a `timeout`. `none`, the default, asks for no dump.
 	public var dumpGrace as MxWaitDeadline
+	/// The handle of the `RunEnd` whose end ends the run as its deadline would. `none`, the default, has none.
+	public var runEnd = core.Option.none as core.Option with RunEnd.handle
 	public var platformOptions as PlatformOptions
 
 	/// Build a Configuration with sensible defaults: empty argv, the given working directory, inherited
@@ -600,13 +709,16 @@ public type MxSubprocess
 		if handle == SpawnFailedAnswer or handle == StartTreeNotEndedAnswer then throw startFailure(handle, launchPath: operands.executablePath)
 		let pid = __Builtins.subprocessGetPid(handle)
 		__Builtins.subprocessDumpGrace(handle, runtimeWaitMs(config.dumpGrace))
+		let binding = RunEndBinding.of(config.runEnd, handle: handle)
 		let result = __Builtins.subprocessWaitCollect(handle, runtimeWaitMs(config.deadline))
 		let osError = process.lastOsErrorCode()
 		if result == WaitFailedAnswer 'waitFailed'
 			let reason = lastErrorMessage()
+			binding.letGo(handle)
 			__Builtins.subprocessReleaseHandle(handle)
 			throw MxSubprocessError.ioFailed(reason)
 		end 'waitFailed'
+		binding.letGo(handle)
 		let statusKindRaw = __Builtins.subprocessResultStatusKind(result)
 		let statusCode = __Builtins.subprocessResultStatusCode(result)
 		let stdoutManaged = __Builtins.subprocessResultStdout(result)
@@ -1103,6 +1215,7 @@ public type StreamingSubprocess is noncopyable
 	// The child as an open process, opened as the child starts, while nothing has reaped it and so its id is no other process's. Like
 	// `handle`, it is a word of the runtime's that release() ends, and the one release() is the only place either is ended.
 	var opened as process.OpenProcess
+	var ending as RunEndBinding
 
 	/// Spawn `executable arguments...` with stdin/stdout/stderr as pipes the
 	/// caller drives. Working directory defaults to the parent's cwd; pass
@@ -1143,7 +1256,7 @@ public type StreamingSubprocess is noncopyable
 		if rawHandle == SpawnFailedAnswer or rawHandle == StartTreeNotEndedAnswer then throw startFailure(rawHandle, launchPath: operands.executablePath)
 		// rawHandle is the wide builtin return; -1 and -3 are excluded above, so the
 		// narrow StreamingHandle range is satisfied.
-		var child = StreamingSubprocess{handle: try rawHandle as StreamingHandle otherwise panic("out of range"), released: false, stdoutTaken: false, stderrTaken: false, standardOutput: standardOutput, standardError: standardError, opened: process.OpenProcess.absent()}
+		var child = StreamingSubprocess{handle: try rawHandle as StreamingHandle otherwise panic("out of range"), released: false, stdoutTaken: false, stderrTaken: false, standardOutput: standardOutput, standardError: standardError, opened: process.OpenProcess.absent(), ending: RunEndBinding.unbound}
 		try child.openOwnProcess() otherwise (e) 'unopened'
 			// The one way a child is given back is release(), which ends the process word as it ends the child's.
 			_ = child.endTree()
@@ -1240,9 +1353,13 @@ public type StreamingSubprocess is noncopyable
 	/// process (with empty output fields), or `MxSubprocessError.ioFailed` on a wait error (e.g. the
 	/// runtime can no longer locate the handle). Both deadline errors carry empty output fields: a
 	/// streaming child's bytes belong to the caller draining the streams, and this layer never sees them.
+	/// A wait that gives the exit of a child whose `RunEnd` (`setRunEnd`) ended its tree throws what the deadline throws, carrying the
+	/// time the wait took where a deadline's carry its bound.
 	public function wait(deadline MxWaitDeadline = MxWaitDeadline.none) returns ExitInt throws MxSubprocessError
 		try requireLive()
-		let rc = __Builtins.subprocessWaitExit(try handle as FullRangeInt otherwise panic("out of range"), runtimeWaitMs(deadline))
+		let word = try handle as FullRangeInt otherwise panic("out of range")
+		let started = Clock.nowMs()
+		let rc = __Builtins.subprocessWaitExit(word, runtimeWaitMs(deadline))
 		if rc >= 0 then return try rc as ExitInt otherwise panic("out of range")
 		if rc == WaitFailedAnswer then throw MxSubprocessError.ioFailed("wait failed: {lastErrorMessage()}")
 		if rc == WaitTimedOutAnswer 'timedOut'
@@ -1251,8 +1368,12 @@ public type StreamingSubprocess is noncopyable
 		if rc == WaitTreeSurvivedAnswer 'treeSurvived'
 			throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(expiredAfterMs(deadline)), stdout: "", stderr: "", osError: process.lastOsErrorCode())
 		end 'treeSurvived'
+		if rc == WaitRunEndedAnswer then throw MxSubprocessError.timeout(Clock.elapsedMs(started), stdout: "", stderr: "")
+		if rc == WaitRunEndSurvivedAnswer 'runEndSurvived'
+			throw MxSubprocessError.treeNotEnded(TreeEndCause.deadline(Clock.elapsedMs(started)), stdout: "", stderr: "", osError: process.lastOsErrorCode())
+		end 'runEndSurvived'
 		if rc == ReapedElsewhereAnswer then throw MxSubprocessError.statusLost("", stderr: "")
-		panic("StreamingSubprocess.wait: the runtime answered {rc}, which is none of an exit code, {WaitFailedAnswer}, {WaitTimedOutAnswer}, {WaitTreeSurvivedAnswer} and {ReapedElsewhereAnswer}")
+		panic("StreamingSubprocess.wait: the runtime answered {rc}, which is none of an exit code, {WaitFailedAnswer}, {WaitTimedOutAnswer}, {WaitTreeSurvivedAnswer}, {WaitRunEndedAnswer}, {WaitRunEndSurvivedAnswer} and {ReapedElsewhereAnswer}")
 	end 'wait'
 
 	/// End the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and return once the
@@ -1279,6 +1400,16 @@ public type StreamingSubprocess is noncopyable
 	public function setDumpGrace(grace MxWaitDeadline)
 		if not released then __Builtins.subprocessDumpGrace(try handle as FullRangeInt otherwise panic("out of range"), runtimeWaitMs(grace))
 	end 'setDumpGrace'
+
+	/// Make the child's run one that the `RunEnd` of `runEnd`, where there is one, ends: its `end()` ends the child's tree as a
+	/// `wait` deadline would, whether or not a `wait` is parked, at once where it was asked for already, and the next `wait` that
+	/// gives the child's exit throws what that deadline throws. Nothing after `release()`.
+	public function setRunEnd(mutates self, runEnd core.Option with RunEnd.handle)
+		if released then return
+		let word = try handle as FullRangeInt otherwise panic("out of range")
+		self.ending.letGo(word)
+		self.ending = RunEndBinding.of(runEnd, handle: word)
+	end 'setRunEnd'
 
 	/// Ends the child alone, as `ProcessHandle.kill` ends any process, over the open process this child holds: the runtime's one
 	/// signal row, not a second path. The child is left for `wait` or `pollExit` to reap, and a child that ended and has not been
@@ -1397,6 +1528,7 @@ public type StreamingSubprocess is noncopyable
 	/// running, no process of the run remains; a child released before then is reaped when it ends.
 	public function release(mutates self)
 		if not released 'notYet'
+			self.ending.letGo(try handle as FullRangeInt otherwise panic("out of range"))
 			__Builtins.subprocessReleaseHandle(try handle as FullRangeInt otherwise panic("out of range"))
 			released = true
 			opened.close()
@@ -1511,6 +1643,10 @@ let WaitFailedAnswer = -1
 let WaitTimedOutAnswer = -2
 
 let WaitTreeSurvivedAnswer = -3
+
+let WaitRunEndedAnswer = -6
+
+let WaitRunEndSurvivedAnswer = -7
 
 let ReapedElsewhereAnswer = -4
 

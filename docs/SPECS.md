@@ -322,7 +322,8 @@ case runs from its marker to the next test marker or `## ` heading. Each test ne
 
 Optional per-test directives go between the test marker and the case's first fence, one directive per
 line. A comment line's body is the text between `<!--` and `-->` with the white space at both ends left out, so
-`<!--  test: x -->` and a tab before the `-->` read as `<!-- test: x -->`:
+`<!--  test: x -->` and a tab before the `-->` read as `<!-- test: x -->`.
+A directive that takes a value is written with its colon (`<!-- Args: -->` is an empty value, `<!-- Args -->` has none and is refused), and a test marker names its case after the colon:
 
 | Directive | Effect |
 |-----------|--------|

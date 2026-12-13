@@ -345,7 +345,7 @@ them the same way. A comment line is a line that opens with `<!--`; the spec fil
 |--------|---------|-------------|
 | `Markdown.commentAt(text String, at Count, until Count)` | `Option with MarkdownComment` | The comment that the line of `text` from byte `at` until byte `until` holds, or none when the line, with its trailing white space left out, does not start with `<!--`. |
 | `Markdown.commentKey(body String)` | `String` | The word a comment's body starts with, before its first `:`, or the whole body when it has none, with the white space at both ends left out. |
-| `Markdown.commentValue(body String)` | `String` | The text after the body's first `:`, with the white space at both ends left out; empty where the body has no `:`. |
+| `Markdown.commentValue(body String)` | `Option with String` | The text after the body's first `:`, with the white space at both ends left out, or none where the body has no `:`. A body that ends at its `:` holds the empty text, which is not none. |
 | `Markdown.commentText(body String)` | `String` | The comment line that holds `body`: `<!-- body -->`. |
 | `Markdown.commentOpener()` | `String` | What opens a comment, `<!--`. |
 | `Markdown.commentCloser()` | `String` | What closes a comment, `-->`. |
@@ -361,7 +361,7 @@ A `MarkdownComment` is what `commentAt` finds:
 | `body` | `String` | The text between `<!--` and the `-->` that ends the line, with the white space at both ends left out, so that `<!--  test: x -->` and `<!-- test: x<TAB>-->` read alike. Where the line has no `-->`, the rest of the line. |
 | `closed` | `bool` | Whether the line ends with `-->`. |
 | `opensCase()` | `bool` | Whether the comment is the marker that opens a spec case: its key is `test`. |
-| `caseName()` | `String` | The name the marker gives its case: the text after its `test:`. |
+| `caseName()` | `Option with String` | The name the marker gives its case: the text after its `test:`, or none where the marker has no `:`. |
 
 ```maxon
 function main() returns ExitCode
@@ -369,7 +369,7 @@ function main() returns ExitCode
 	let found = Markdown.commentAt(line, at: 0, until: line.byteLength())
 	if not found.isSome() then return 1
 	let comment = found.unwrap()
-	print("{comment.body}|{comment.closed}|{comment.opensCase()}|{comment.caseName()}\n")
+	print("{comment.body}|{comment.closed}|{comment.opensCase()}|{comment.caseName().unwrap()}\n")
 	print("{Markdown.commentText(Markdown.commentKey("env: A=1"))}\n")
 	return 0
 end 'main'

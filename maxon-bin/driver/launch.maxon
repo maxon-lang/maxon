@@ -272,26 +272,28 @@ end 'ExecutableRun'
 // directory, or in the runner's working directory for inheritedDirectory, for no longer than deadlineMs, in the runner's
 // environment with programOverrides of the run's pins, the token of serial and the assignments (NAME=VALUE) of environment. The
 // deadline asks the executable for the dump of its runtime's state first (dumpGraceMs), so a program that hangs is reported with
-// it.
-function runExecutable(exe String, runner TargetRunner, directory String, environment StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, serial Count) returns ExecutableRun
+// it. runEnd, which only a test of the runner passes, ends the run as the deadline does, once the test has seen the program reach
+// a point.
+function runExecutable(exe String, runner TargetRunner, directory String, environment StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, serial Count, runEnd Option with RunEnd.handle) returns ExecutableRun
 	let exePath = try FilePath.from(exe) otherwise return ExecutableRun.cannotStart("{exe} is not a path")
 	let started = runnerExecutable(runner, exe: exePath)
 	let startArguments = runnerArguments(runner, exe: exe, arguments: arguments)
 	let overrides = programOverrides(pins, serial: serial, assignments: environment, runner: runner)
 	return match input 'input'
-		text(bytes) gives collectedRun(started, arguments: startArguments, directory: directory, overrides: overrides, text: bytes, deadlineMs: deadlineMs, environment: environment)
-		fedAfter(anchor, fedLine) gives fedRun(started, arguments: startArguments, directory: directory, overrides: overrides, anchor: anchor, fedLine: fedLine, deadlineMs: deadlineMs, environment: environment)
+		text(bytes) gives collectedRun(started, arguments: startArguments, directory: directory, overrides: overrides, text: bytes, deadlineMs: deadlineMs, environment: environment, runEnd: runEnd)
+		fedAfter(anchor, fedLine) gives fedRun(started, arguments: startArguments, directory: directory, overrides: overrides, anchor: anchor, fedLine: fedLine, deadlineMs: deadlineMs, environment: environment, runEnd: runEnd)
 	end 'input'
 end 'runExecutable'
 
 // collectedRun runs what started starts, given text as its standard input, and collects its output.
-function collectedRun(started MxExecutable, arguments StringArray, directory String, overrides EnvMap, text String, deadlineMs Count, environment StringArray) returns ExecutableRun
+function collectedRun(started MxExecutable, arguments StringArray, directory String, overrides EnvMap, text String, deadlineMs Count, environment StringArray, runEnd Option with RunEnd.handle) returns ExecutableRun
 	var config = Configuration.create(started.clone(), workingDirectory: startDirectory(directory))
 	config.arguments = arguments.clone()
 	config.environment = Environment.inheritUpdating(overrides.clone())
 	config.standardInput = InputSource.none if text == "" else InputSource.bytes(text.clone())
 	config.deadline = MxWaitDeadline.within(try deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"))
 	config.dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
+	config.runEnd = runEnd.clone()
 	let out = try config.run() otherwise (e) 'failed'
 		return unranOf(e, deadlineMs: deadlineMs, environment: environment)
 	end 'failed'
@@ -300,9 +302,9 @@ end 'collectedRun'
 
 // fedRun runs what started starts with a standard input that gets fedLine once its standard output shows the line anchor, until
 // its output ends and it exits (the library's runChildFedAfterLine, as maxon's harness runs such a case).
-function fedRun(started MxExecutable, arguments StringArray, directory String, overrides EnvMap, anchor String, fedLine String, deadlineMs Count, environment StringArray) returns ExecutableRun
+function fedRun(started MxExecutable, arguments StringArray, directory String, overrides EnvMap, anchor String, fedLine String, deadlineMs Count, environment StringArray, runEnd Option with RunEnd.handle) returns ExecutableRun
 	let dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
-	let outcome = try runChildFedAfterLine(started, argv: arguments, workingDirectory: startDirectory(directory), environment: Environment.inheritUpdating(overrides.clone()), deadlineMs: deadlineMs as DurationMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: fedTailSilenceMs, tailCapMs: fedTailCapMs, anchor: anchor, feed: fedLine, dumpGrace: dumpGrace) otherwise (e) 'unstarted'
+	let outcome = try runChildFedAfterLine(started, argv: arguments, workingDirectory: startDirectory(directory), environment: Environment.inheritUpdating(overrides.clone()), deadlineMs: deadlineMs as DurationMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: fedTailSilenceMs, tailCapMs: fedTailCapMs, anchor: anchor, feed: fedLine, dumpGrace: dumpGrace, runEnd: runEnd.clone()) otherwise (e) 'unstarted'
 		return unranOf(e, deadlineMs: deadlineMs, environment: environment)
 	end 'unstarted'
 	return match consumes outcome 'outcome'

@@ -1,0 +1,80 @@
+// A streaming child's tree may be ended both by its RunEnd and by its caller's own endTree; the first end made is what the child's
+// wait reports. The RunEnd's end first: the caller's endTree finds the tree ended, and the wait reports the run's end as its
+// deadline would, a timeout that carries the time the wait took. The caller's endTree first: the RunEnd's end finds the tree ended,
+// and the wait gives the exit the kill made. Each step is made after the one before it has answered, and the RunEnd's end replies
+// once the child bound before it is ended. The child is this program run again, and sleeps until it is ended.
+// native-only
+//> the run end first, its end: true
+//> the run end first, the caller's end: ended
+//> the run end first, the wait: timeout
+//> the caller's end first, the caller's end: ended
+//> the caller's end first, its end: true
+//> the caller's end first, the wait: the kill's exit true
+
+// The exit code of a child that the kill ended: Windows' TerminateProcess gives 1, and elsewhere it is 128 plus the signal.
+#if os(Windows)
+	let killedExit = 1 as ExitInt
+#else
+	let killedExit = 137 as ExitInt
+#endif
+
+function sleeper(own FilePath) returns StreamingSubprocess
+	var arguments = StringArray.create(0)
+	arguments.push("sleeper")
+	return try StreamingSubprocess.spawn(MxExecutable.path(own.clone()), arguments: arguments) otherwise (e) 'unspawned'
+		panic("the sleeper did not start: {e.displayReason()}")
+	end 'unspawned'
+end 'sleeper'
+
+function treeText(found TreeEnd) returns String
+	return match found 'found'
+		ended gives "ended"
+		unconfirmed(reason) gives "unconfirmed {reason}"
+		survived(osError) gives "survived {osError}"
+	end 'found'
+end 'treeText'
+
+// waitText is what the wait of a child gave, as the line says it.
+function waitText(mutates child StreamingSubprocess) returns String
+	let code = try child.wait() otherwise (e) 'failed'
+		return match e 'kind'
+			timeout gives "timeout"
+			treeNotEnded or
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			detachRefused or
+			inputTooLarge or
+			statusLost gives "failed {e.displayReason()}"
+		end 'kind'
+	end 'failed'
+	return "the kill's exit {code == killedExit}"
+end 'waitText'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'child'
+		sleep(60000)
+		return 0
+	end 'child'
+	let own = try Process.executablePath() otherwise panic("this program names no executable")
+	let first = spawn RunEnd.create()
+	var ended = sleeper(own)
+	ended.setRunEnd(Option.some(first.handle))
+	print("the run end first, its end: {try await first.handle.end() otherwise panic("the RunEnd stopped")}\n")
+	print("the run end first, the caller's end: {treeText(ended.endTree())}\n")
+	print("the run end first, the wait: {waitText(ended)}\n")
+	ended.release()
+	let second = spawn RunEnd.create()
+	var byCaller = sleeper(own)
+	byCaller.setRunEnd(Option.some(second.handle))
+	print("the caller's end first, the caller's end: {treeText(byCaller.endTree())}\n")
+	print("the caller's end first, its end: {try await second.handle.end() otherwise panic("the RunEnd stopped")}\n")
+	print("the caller's end first, the wait: {waitText(byCaller)}\n")
+	byCaller.release()
+	first.handle.shutdown()
+	first.wait()
+	second.handle.shutdown()
+	second.wait()
+	return 0
+end 'main'

@@ -352,19 +352,19 @@ union CheckEnd
 	stopped(checker Checker)
 end 'CheckEnd'
 
-// RunEnd is how a run of a project file ended: with the settlement of what its targets gave and the readings of what that rested
+// ProjectRunEnd is how a run of a project file ended: with the settlement of what its targets gave and the readings of what that rested
 // on, and whether one of them moved during the run, or stopped.
-export union RunEnd
+export union ProjectRunEnd
 	ran(settlement Settlement, moved bool)
 	stopped
-end 'RunEnd'
+end 'ProjectRunEnd'
 
 // SessionEvent is what the session waits for: the client's next frame, or the end of a check of the project ident, or the end
 // of the run ident of a project file, or the answer of the generate request id.
 union SessionEvent
 	client(read jsonrpc.ClientRead)
 	checkEnded(ident ProjectIdent, ending CheckEnd)
-	resolved(ident ProjectIdent, projectFile String, ending RunEnd)
+	resolved(ident ProjectIdent, projectFile String, ending ProjectRunEnd)
 	generated(id jsonrpc.RequestId, answer IrAnswer)
 end 'SessionEvent'
 
@@ -409,14 +409,14 @@ function resolvedEvent(consumes pending PendingRun) returns SessionEvent
 	let stopped = projectfile.isRequested(held.stop.handle)
 	held.stop.handle.shutdown()
 	held.stop.wait()
-	if stopped then return SessionEvent.resolved(held.ident, projectFile: held.path.clone(), ending: RunEnd.stopped)
+	if stopped then return SessionEvent.resolved(held.ident, projectFile: held.path.clone(), ending: ProjectRunEnd.stopped)
 	let asked = try held.records.ended(held.path.clone(), outcomes: outcomes, baseline: held.baseline.clone()) otherwise panic("resolvedEvent: the record of the disk ended before the run")
 	return SessionEvent.resolved(held.ident, projectFile: held.path.clone(), ending: await asked)
 end 'resolvedEvent'
 
 // ranEnd is the end of a run of the project file at path that was not stopped, read through walk as soon as it ended: what each
 // outcome rested on, a file the baseline read keeping the reading taken before the run read it.
-function ranEnd(path String, outcomes TargetOutcomes, baseline RunBaseline, mutates walk project.Walk) returns RunEnd
+function ranEnd(path String, outcomes TargetOutcomes, baseline RunBaseline, mutates walk project.Walk) returns ProjectRunEnd
 	var paths = ast.StringList.create(0)
 	paths.push(path.clone())
 	for outcome in outcomes 'outcomes'
@@ -434,7 +434,7 @@ function ranEnd(path String, outcomes TargetOutcomes, baseline RunBaseline, muta
 	for outcome in outcomes 'settled'
 		addOutcome(outcome, roots: roots, refusals: refusals, places: walk.places)
 	end 'settled'
-	return RunEnd.ran(Settlement.make(roots, refusals: refusals, kept: freeze(kept)), moved: moved)
+	return ProjectRunEnd.ran(Settlement.make(roots, refusals: refusals, kept: freeze(kept)), moved: moved)
 end 'ranEnd'
 
 typealias SessionEvents = Array with Promise with SessionEvent
@@ -663,7 +663,7 @@ export type Session
 	// runEnded settles the project file whose run ident ended, and runs it again where what it rested on moved during the run:
 	// nothing is published from that resolution, whose source list the build may no longer use. A run the session no longer
 	// awaits, or one that was stopped, settles nothing.
-	function runEnded(mutates self, ident ProjectIdent, projectFile String, consumes ending RunEnd)
+	function runEnded(mutates self, ident ProjectIdent, projectFile String, consumes ending ProjectRunEnd)
 		var at = 0 as Count
 		match projectFileAt(projectFiles, path: projectFile, places: places) 'held'
 			some(found) then at = found

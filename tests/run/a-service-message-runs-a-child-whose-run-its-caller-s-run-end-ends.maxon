@@ -1,0 +1,81 @@
+// A service's message may run a child whose run holds a RunEnd: the run binds to the RunEnd without waiting on it, so the message
+// never waits on another party. main asks for the end once the child has written a marker file after its output, and the run the
+// message made reports the end as its deadline would: a timeout that carries what the child had written. The run's deadline only
+// bounds a child that never writes the marker. The child is this program run again.
+// native-only
+//> the message's run: timeout stdout=[written] beforeDeadline=true
+//> the end asked for: true
+
+let ChildDeadlineMs = 30000
+
+let MarkerPollMs = 5
+
+let ChildRole = "child"
+
+service Runner
+	static function create() returns Self
+		return Self{}
+	end 'create'
+
+	// run runs this program as a child that writes its marker and then sleeps, in a run that runEnd ends.
+	export function run(own FilePath, marker FilePath, runEnd RunEnd.handle) returns String
+		var configuration = Configuration.create(MxExecutable.path(own.clone()))
+		configuration.arguments.push(ChildRole)
+		configuration.arguments.push(marker.toString())
+		configuration.standardError = OutputDestination.discard
+		configuration.deadline = MxWaitDeadline.within(ChildDeadlineMs)
+		configuration.runEnd = Option.some(runEnd.clone())
+		let out = try configuration.run() otherwise (e) 'failed'
+			return match e 'kind'
+				timeout(elapsedMs, stdout, _) gives "timeout stdout=[{stdout}] beforeDeadline={elapsedMs < ChildDeadlineMs}"
+				executableNotFound or
+				spawnFailed or
+				busy or
+				ioFailed or
+				treeNotEnded or
+				detachRefused or
+				inputTooLarge or
+				statusLost gives "failed {e.displayReason()}"
+			end 'kind'
+		end 'failed'
+		return "ran to its end with {out.stdout}"
+	end 'run'
+end 'Runner'
+
+function child(marker FilePath) returns ExitCode
+	print("written")
+	try File.writeText(marker, content: "") otherwise panic("the child cannot write its marker")
+	sleep(60000)
+	return 0
+end 'child'
+
+function removeMarker(marker FilePath)
+	if File.exists(marker) then try File.delete(marker.clone()) otherwise panic("the marker {marker.toString()} cannot be deleted")
+end 'removeMarker'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 2 'child'
+		return child(try FilePath.from(args.get(2)) otherwise panic("the marker is not a path"))
+	end 'child'
+	let own = try Process.executablePath() otherwise panic("this program names no executable")
+	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	let marker = area.join("minimaxon-service-run-end-{Process.id()}")
+	removeMarker(marker)
+	let runEnd = spawn RunEnd.create()
+	let runner = spawn Runner.create()
+	let ran = try runner.handle.run(own, marker: marker.clone(), runEnd: runEnd.handle) otherwise panic("the runner stopped")
+	while not File.exists(marker) 'marker'
+		sleep(MarkerPollMs)
+	end 'marker'
+	let asked = try await runEnd.handle.end() otherwise panic("the RunEnd stopped")
+	let said = await ran
+	print("the message's run: {said}\n")
+	print("the end asked for: {asked}\n")
+	runner.handle.shutdown()
+	runner.wait()
+	runEnd.handle.shutdown()
+	runEnd.wait()
+	removeMarker(marker)
+	return 0
+end 'main'

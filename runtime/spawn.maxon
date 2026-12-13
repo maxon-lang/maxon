@@ -937,8 +937,9 @@ function subprocessEndTree(handle Count) returns Count
 	return endTreeOfHandle(handle, endsRun: false)
 end 'subprocessEndTree'
 
-// subprocessEndRunTree is subprocessEndTree made as the end of the child's run: a later collect or wait of the child answers a timeout,
-// or the tree's survival where part of it still ran after the end, as a deadline's does (waitRunEndedOffset).
+// subprocessEndRunTree is subprocessEndTree made as the end of the child's run: a later collect answers a timeout, or the tree's
+// survival where part of it still ran after the end, as a deadline's does, and a later wait answers the run's end (waitRunEndedOffset).
+// One that finds the end made already, by the caller's own end or a deadline, leaves the run's answer to that end.
 function subprocessEndRunTree(handle Count) returns Count
 	return endTreeOfHandle(handle, endsRun: true)
 end 'subprocessEndRunTree'
@@ -964,8 +965,9 @@ function endTreeOf(wait Count, endsRun bool) returns Count
 		setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
 		return noHandle
 	end 'closed'
+	let makesRunEnd = endsRun and state == endNotMade
 	// The run's end is said before the kill, so a wait that the kill wakes reads it.
-	if endsRun then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedTree)
+	if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedTree)
 	if state == endNotMade 'unmade'
 		askedForDump(wait)
 		let refused = endTree(wait)
@@ -979,7 +981,7 @@ function endTreeOf(wait Count, endsRun bool) returns Count
 	if not treeEnded(wait) 'survived'
 		setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
 		answer = endTreeSurvived
-		if endsRun then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedSurvived)
+		if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedSurvived)
 	end 'survived'
 	__Raw.storeRelease(wait, offset: waitKilledOffset, value: endMade)
 	return answer

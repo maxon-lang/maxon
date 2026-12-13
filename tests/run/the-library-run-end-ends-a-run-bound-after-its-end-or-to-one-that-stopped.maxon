@@ -1,0 +1,73 @@
+// A RunEnd ends every run that holds its handle, however the run and the end are ordered. A run that gives its result before the
+// end was asked for is not touched by the end, which replies true and has nothing bound to end. A run that binds after the end was
+// asked for has its child ended by the service as the bind arrives, and a run whose RunEnd has stopped, whose bind is refused, ends
+// its own child as it starts: each reports a timeout, as its deadline would, well before that deadline, which only bounds a child
+// that is never ended. Each step is made after the one before it has answered. The child is this program run again.
+// native-only
+//> before the end: exited 0 stdout=[quick]
+//> the end after that run's result: true
+//> bound after the end: timeout beforeDeadline=true
+//> a second end: false
+//> bound to a stopped run end: timeout beforeDeadline=true
+
+let ChildDeadlineMs = 30000
+
+let QuickRole = "quick"
+
+let SleeperRole = "sleeper"
+
+function configurationOf(own FilePath, role String, runEnd RunEnd.handle) returns Configuration
+	var configuration = Configuration.create(MxExecutable.path(own.clone()))
+	configuration.arguments.push(role.clone())
+	configuration.standardError = OutputDestination.discard
+	configuration.deadline = MxWaitDeadline.within(ChildDeadlineMs)
+	configuration.runEnd = Option.some(runEnd.clone())
+	return configuration
+end 'configurationOf'
+
+// described is what the run of configuration gave, as one line.
+function described(configuration Configuration) returns String
+	let out = try configuration.run() otherwise (e) 'failed'
+		return match e 'kind'
+			timeout(elapsedMs, _, _) gives "timeout beforeDeadline={elapsedMs < ChildDeadlineMs}"
+			executableNotFound or
+			spawnFailed or
+			busy or
+			ioFailed or
+			treeNotEnded or
+			detachRefused or
+			inputTooLarge or
+			statusLost gives "failed {e.displayReason()}"
+		end 'kind'
+	end 'failed'
+	return match out.status 'status'
+		exited(code) gives "exited {code} stdout=[{out.stdout}]"
+		signalled(signal) gives "signalled {signal}"
+	end 'status'
+end 'described'
+
+function main() returns ExitCode
+	let args = CommandLine.args()
+	if args.count() > 1 'child'
+		if args.get(1) == QuickRole 'quick'
+			print("quick")
+			return 0
+		end 'quick'
+		sleep(60000)
+		return 0
+	end 'child'
+	let own = try Process.executablePath() otherwise panic("this program names no executable")
+	let runEnd = spawn RunEnd.create()
+	print("before the end: {described(configurationOf(own, role: QuickRole, runEnd: runEnd.handle))}\n")
+	print("the end after that run's result: {try await runEnd.handle.end() otherwise panic("the RunEnd stopped")}\n")
+	print("bound after the end: {described(configurationOf(own, role: SleeperRole, runEnd: runEnd.handle))}\n")
+	print("a second end: {try await runEnd.handle.end() otherwise panic("the RunEnd stopped")}\n")
+	let stopped = spawn RunEnd.create()
+	let stoppedHandle = stopped.handle
+	stopped.handle.shutdown()
+	stopped.wait()
+	print("bound to a stopped run end: {described(configurationOf(own, role: SleeperRole, runEnd: stoppedHandle))}\n")
+	runEnd.handle.shutdown()
+	runEnd.wait()
+	return 0
+end 'main'

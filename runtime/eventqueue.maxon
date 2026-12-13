@@ -190,15 +190,15 @@ function eventUserFree(entry Count)
 	entryGive(scheduler, entry: entry)
 end 'eventUserFree'
 
-// eventProcessNew gives the event entry of a process that the caller started, whose eventWait in the mode eventRead ends
-// with eventReady once the process has exited, or noEntry when the system refused to watch it. The process is named as the
-// system names it for this: its pid on Linux and macOS, its process handle on Windows, where the caller starts it suspended and
-// resumes it once it is watched, since a job object takes a process that has not ended. On a Linux whose kernel lacks
-// pidfd_open, and on a Windows without wait completion packets, the program stops with a message that says so, never waits another
-// way.
-function eventProcessNew(process Count) returns Count
-	return processWatch(schedulerOf(__Raw.threadContext()), process: process)
-end 'eventProcessNew'
+#if os(Linux) or os(macOS)
+	// eventProcessNew gives the event entry of a process that the caller started, named by its pid, whose eventWait in the mode
+	// eventRead ends with eventReady once the process has exited, or noEntry when the system refused to watch it. On a Linux whose
+	// kernel lacks pidfd_open the program stops with a message that says so, never waits another way. Windows watches its child
+	// with the jobs it was started in (eventChildNew).
+	function eventProcessNew(process Count) returns Count
+		return processWatch(schedulerOf(__Raw.threadContext()), process: process)
+	end 'eventProcessNew'
+#endif
 
 // eventProcessFree stops watching a process and gives its entry back, once no wait on it is in progress.
 function eventProcessFree(entry Count)
@@ -710,6 +710,12 @@ end 'tookBreak'
 
 	let jobBreakawayOk = 0x800 as Count
 
+	// jobKillOnClose is JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: when the last handle of the job closes, which the system does for the
+	// handles of a process that dies however it dies, every process still in the job is ended.
+	let jobKillOnClose = 0x2000 as Count
+
+	let noJobLimits = 0 as Count
+
 	// waitPacketMessage is the IoStatusInformation that every wait packet is tied with, which its completion gives as the
 	// OVERLAPPED_ENTRY's dwNumberOfBytesTransferred.
 	let waitPacketMessage = 0 as Count
@@ -1012,17 +1018,16 @@ end 'tookBreak'
 		postCompletion(__Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset), key: entry)
 	end 'eventSignal'
 
-	// processWatch puts the process in the jobs that hold its tree (jobsNested), the outer of which the entry holds, and ties a wait
-	// packet to the process's handle (waitPacketTie), or gives noEntry. The entry is reported ready once the process itself has exited,
-	// whatever the rest of the tree does; the outer job's members are the tree that its end ends. The packet is tied after the jobs hold
-	// the process, whose start the caller holds until then. Without wait packets the program stops: a wait that polled instead would be
+	// eventChildNew gives the event entry of a child that the caller started suspended and put in the jobs that hold its tree (jobsMade,
+	// guardJoined), the outer of which, job, the entry holds, and ties a wait packet to the child's handle (waitPacketTie); or it closes
+	// the job and gives noEntry. The entry is reported ready once the child itself has exited, whatever the rest of the tree does; the
+	// outer job's members are the tree that its end ends. Without wait packets the program stops: a wait that polled instead would be
 	// a different wait.
-	function processWatch(scheduler Count, process Count) returns Count
+	function eventChildNew(process Count, job Count) returns Count
+		let scheduler = schedulerOf(__Raw.threadContext())
 		if __Raw.loadWord(scheduler, offset: schedWaitCreateOffset) == 0 'missing'
 			panic("waiting for a child process needs ntdll's NtCreateWaitCompletionPacket, NtAssociateWaitCompletionPacket and NtCancelWaitCompletionPacket, which Windows 8 and later has")
 		end 'missing'
-		let job = jobsNested(process)
-		if job == 0 then return noEntry
 		let entry = entryTake(scheduler, kind: entryKindProcess, handle: job)
 		if not waitPacketTie(scheduler, entry: entry, object: process) 'unwatched'
 			entryGive(scheduler, entry: entry)
@@ -1030,7 +1035,7 @@ end 'tookBreak'
 			return noEntry
 		end 'unwatched'
 		return entry
-	end 'processWatch'
+	end 'eventChildNew'
 
 	// waitPacketTie makes a wait completion packet that ties an object to the port, keyed by an entry, which the object's becoming
 	// signalled completes, and says whether it did; the entry holds the packet (entryPacketOffset) for waitPacketUntie. An object that
@@ -1065,30 +1070,48 @@ end 'tookBreak'
 		return taken
 	end 'jobLimitsSet'
 
-	// jobsNested puts a process in a new job that lets nothing leave it, and then in a new job inside that one that lets a process of it
-	// start one that leaves it, and gives the outer job, or 0 with the handles it made closed. A breakaway from the inner job stops at
-	// the outer one, as Windows climbs a breakaway only up to the first job that forbids it, so the outer job holds every process that
-	// the process starts and theirs, a detach and msys's fork included, whether or not its parent still runs. The inner job's handle
-	// is closed: the job lives while a process is in it, and only the outer one is listed or ended.
-	function jobsNested(process Count) returns Count
+	// jobsMade makes the two jobs that hold a process and the tree it starts, the outer one with the limits that outerFlags names and
+	// lets nothing leave it, and the inner one that lets a process of it start one that leaves it, writes the inner one's handle at an
+	// address and gives the outer one, or 0 with the handles it made closed. A breakaway from the inner job stops at the outer one, as
+	// Windows climbs a breakaway only up to the first job that forbids it, so the outer job holds every process that the process starts
+	// and theirs, a detach and msys's fork included, whether or not its parent still runs. Only the outer one is listed or ended.
+	function jobsMade(outerFlags Count, innerAddress Count) returns Count
 		let outer = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
 		if outer == 0 then return 0
-		if dword(__Raw.callImport2("AssignProcessToJobObject", arg1: outer, arg2: process)) == 0 'unassigned'
-			closeHandle(outer)
-			return 0
-		end 'unassigned'
 		let inner = __Raw.callImport2("CreateJobObjectW", arg1: noSecurity, arg2: noName)
 		if inner == 0 'unmade'
 			closeHandle(outer)
 			return 0
 		end 'unmade'
-		let held = jobLimitsSet(inner, flags: jobBreakawayOk) and dword(__Raw.callImport2("AssignProcessToJobObject", arg1: inner, arg2: process)) != 0
-		closeHandle(inner)
-		if not held 'refused'
+		if not jobLimitsSet(outer, flags: outerFlags) or not jobLimitsSet(inner, flags: jobBreakawayOk) 'unlimited'
+			closeHandle(inner)
 			closeHandle(outer)
 			return 0
-		end 'refused'
+		end 'unlimited'
+		__Raw.storeWord(innerAddress, offset: 0, value: inner)
 		return outer
+	end 'jobsMade'
+
+	// jobsJoined puts a process in the outer job and then in the inner one, where there is one (not 0), and closes the inner one's
+	// handle, as the job lives while a process is in it, and says whether the system took the process in each. It neither allocates
+	// nor parks (guardJoined).
+	function jobsJoined(process Count, outer Count, inner Count) returns bool
+		var joined = dword(__Raw.callImport2("AssignProcessToJobObject", arg1: outer, arg2: process)) != 0
+		if inner != 0 'inner'
+			joined = joined and dword(__Raw.callImport2("AssignProcessToJobObject", arg1: inner, arg2: process)) != 0
+			closeHandle(inner)
+		end 'inner'
+		return joined
+	end 'jobsJoined'
+
+	// jobsNested puts a process in the two jobs of jobsMade and gives the outer one, or 0 with the handles it made closed.
+	function jobsNested(process Count, outerFlags Count) returns Count
+		var inner = 0 as Count
+		let outer = jobsMade(outerFlags, innerAddress: __Raw.addressOf(inner))
+		if outer == 0 then return 0
+		if jobsJoined(process, outer: outer, inner: inner) then return outer
+		closeHandle(outer)
+		return 0
 	end 'jobsNested'
 
 	// processWatchClose closes the outer job object of a process's entry.

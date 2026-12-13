@@ -28,10 +28,53 @@ test 'a native run starts the executable with its own arguments alone'
 	if got.get(0) != "" or got.get(1) != "a b" then panic("runners: a native run's arguments are not the program's")
 end 'a native run starts the executable with its own arguments alone'
 
-// stallSource prints to each stream and then sleeps far past stallDeadlineMs, so only the deadline ends it.
-let stallSource = "function main() returns ExitCode\n\tprint(\"before the stall\\n\")\n\tprintError(\"on the error stream\\n\")\n\tsleep(60000)\n\tprint(\"after the stall\\n\")\n\treturn 0\nend 'main'\n"
+// A held run's program writes a marker file when it reaches its point, and the test ends the run then (RunEnd), as its deadline
+// would: heldDeadlineMs only bounds a program that never reaches it. The test looks for the marker every markerPollMs.
+let heldDeadlineMs = 30000 as Count
 
-let stallDeadlineMs = 750 as Count
+let markerPollMs = 5
+
+// markerIn is the path of the marker file of a held run in its directory, written with forward slashes so that a program's source
+// holds it as a string literal on every host.
+function markerIn(root FilePath) returns String
+	return FilePath.joinedSpelling(root.toString(), name: "reached").replace("\\", with: "/")
+end 'markerIn'
+
+// markerWrite is the statement of a program's source that writes the marker file at marker.
+function markerWrite(marker String) returns String
+	return "try File.writeText(try FilePath.from(\"{marker}\") otherwise panic(\"no marker path\"), content: \"\") otherwise panic(\"no marker\")"
+end 'markerWrite'
+
+// stallSource prints to each stream, writes the marker as its last act, and then sleeps far past heldDeadlineMs.
+function stallSource(marker String) returns String
+	return "function main() returns ExitCode\n\tprint(\"before the stall\\n\")\n\tprintError(\"on the error stream\\n\")\n\t{markerWrite(marker)}\n\tsleep(60000)\n\tprint(\"after the stall\\n\")\n\treturn 0\nend 'main'\n"
+end 'stallSource'
+
+// endAtMarker ends the run that holds runEnd once its program has written the marker; the test cancels it where the run ends first.
+function endAtMarker(runEnd RunEnd.handle, marker String)
+	let path = try FilePath.from(marker) otherwise panic("runners: the marker {marker} is not a path")
+	while not File.exists(path) 'marker'
+		sleep(markerPollMs)
+	end 'marker'
+	_ = try await runEnd.end() otherwise false
+end 'endAtMarker'
+
+// heldRun compiles source as name in made, a temporary directory of its own, runs it natively with environment and input until its
+// program has written the marker and the run is ended then, and removes the directory.
+function heldRun(name String, source String, consumes made TestDirectory, marker String, environment StringArray, input StandardInput, what String) returns ExecutableRun
+	var held = made
+	let shared = prepareSharedRuntime(hostTarget(), given: held.process.options(project.findHome()))
+	let exe = compileSource(shared, dir: held.path, name: name, source: source, target: hostTarget(), what: what)
+	let runEnd = spawn RunEnd.create()
+	let asking = runEnd.handle
+	let ending = async endAtMarker(asking, marker: marker)
+	let run = runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: input, deadlineMs: heldDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.some(runEnd.handle))
+	ending.cancel()
+	runEnd.handle.shutdown()
+	runEnd.wait()
+	held.ended()
+	return run
+end 'heldRun'
 
 let runnerUse = "runner-runs"
 
@@ -40,7 +83,7 @@ let runnerUse = "runner-runs"
 function runOnce(name String, source String, deadlineMs Count, what String) returns ExecutableRun
 	var made = TestDirectory.make(runnerUse, of: name)
 	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
-	let run = runSource(shared, dir: made.path, name: name, source: source, target: hostTarget(), runner: TargetRunner.native, deadlineMs: deadlineMs, what: what, pins: HashPins.forRun(), serial: 0)
+	let run = runSource(shared, dir: made.path, name: name, source: source, target: hostTarget(), runner: TargetRunner.native, deadlineMs: deadlineMs, what: what, pins: HashPins.forRun(), serial: 0, runEnd: Option.none)
 	made.ended()
 	return run
 end 'runOnce'
@@ -56,15 +99,21 @@ function timedOutOf(consumes run ExecutableRun, what String) returns String
 end 'timedOutOf'
 
 test 'a program that outlives its deadline is reported with what it wrote until it was ended'
-	let report = timedOutOf(runOnce("stall", source: stallSource, deadlineMs: stallDeadlineMs, what: "the stalling program"), what: "the stalling program")
+	let made = TestDirectory.make(runnerUse, of: "stall")
+	let marker = markerIn(made.root)
+	let report = timedOutOf(heldRun("stall", source: stallSource(marker), made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the stalling program"), what: "the stalling program")
 	for wanted in ["timed out: ", "stderr: on the error stream", "stdout, its end:\nbefore the stall"] 'wanted'
 		if not findText(report, needle: wanted).isSome() then panic("runners: the report of a stalled program holds no `{wanted}`: {report}")
 	end 'wanted'
 	if findText(report, needle: "after the stall").isSome() then panic("runners: the report of a stalled program holds what it never wrote: {report}")
 end 'a program that outlives its deadline is reported with what it wrote until it was ended'
 
-// acceptSource parks on the event entry of a listener that nothing connects to, so only the deadline ends it.
-let acceptSource = "function main() returns ExitCode\n\tvar listener = try TcpListener.bind(\"127.0.0.1\", port: 0) otherwise return 1\n\tprint(\"listening\\n\")\n\tvar server = try listener.accept() otherwise (e) 'unaccepted'\n\t\ttry listener.close() otherwise ignore\n\t\treturn 2\n\tend 'unaccepted'\n\ttry server.close() otherwise ignore\n\ttry listener.close() otherwise ignore\n\treturn 0\nend 'main'\n"
+// acceptSource parks on the event entry of a listener that nothing connects to, and writes the marker once it is parked there: a
+// coroutine writes it, which runs only when main, the other member of its strand, waits, and main's first wait after it starts
+// the coroutine is that park, which nothing ends. So a dump asked for once the marker is there finds main parked on the entry.
+function acceptSource(marker String) returns String
+	return "function markParked()\n\t{markerWrite(marker)}\nend 'markParked'\n\nfunction main() returns ExitCode\n\tvar listener = try TcpListener.bind(\"127.0.0.1\", port: 0) otherwise return 1\n\tprint(\"listening\\n\")\n\tlet marking = async markParked()\n\tvar server = try listener.accept() otherwise (e) 'unaccepted'\n\t\tawait marking\n\t\ttry listener.close() otherwise ignore\n\t\treturn 2\n\tend 'unaccepted'\n\tawait marking\n\ttry server.close() otherwise ignore\n\ttry listener.close() otherwise ignore\n\treturn 0\nend 'main'\n"
+end 'acceptSource'
 
 // requireDump holds the report of a program that the deadline ended while it was parked on an event entry to the dump of its
 // runtime's state that the deadline asked it for: its first and last lines and the line of the parked entry.
@@ -75,18 +124,18 @@ function requireDump(report String, route String)
 end 'requireDump'
 
 test 'a program parked at its deadline is reported with the dump of its runtime state'
-	let report = timedOutOf(runOnce("parked", source: acceptSource, deadlineMs: stallDeadlineMs, what: "the parked program"), what: "the parked program")
+	let made = TestDirectory.make(runnerUse, of: "parked")
+	let marker = markerIn(made.root)
+	let report = timedOutOf(heldRun("parked", source: acceptSource(marker), made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the parked program"), what: "the parked program")
 	requireDump(report, route: "by the runner")
 end 'a program parked at its deadline is reported with the dump of its runtime state'
 
 test 'a fed program parked at its deadline is reported with the dump of its runtime state'
-	var made = TestDirectory.make(runnerUse, of: "fed-parked")
-	let shared = prepareSharedRuntime(hostTarget(), given: made.process.options(project.findHome()))
-	let exe = compileSource(shared, dir: made.path, name: "parked", source: acceptSource, target: hostTarget(), what: "the parked program")
+	let made = TestDirectory.make(runnerUse, of: "fed-parked")
+	let marker = markerIn(made.root)
 	var environment = StringArray.create(0)
 	environment.push("{ir.maxProcsVariable}=2")
-	let run = runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: StandardInput.fedAfter("never shown", fedLine: "hello"), deadlineMs: stallDeadlineMs, pins: HashPins.forRun(), serial: 0)
-	made.ended()
+	let run = heldRun("parked", source: acceptSource(marker), made: made, marker: marker, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked program")
 	let report = timedOutOf(run, what: "the fed parked program")
 	requireDump(report, route: "with a fed standard input")
 	if not findText(report, needle: "{ir.maxProcsVariable}=2").isSome() then panic("runners: the report of a fed program names no worker count of its environment: {report}")
@@ -154,7 +203,7 @@ test 'an interpreted run that fails names the pins it ran under, and its rerun c
 	arguments.push(commandline.hashEnvironmentFlag.clone())
 	arguments.push(commandline.interpCommandName.clone())
 	arguments.push(file.clone())
-	let rerun = runExecutable(compiler.toString(), runner: TargetRunner.native, directory: inheritedDirectory, environment: rerunAssignments(note), arguments: arguments, input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0)
+	let rerun = runExecutable(compiler.toString(), runner: TargetRunner.native, directory: inheritedDirectory, environment: rerunAssignments(note), arguments: arguments, input: StandardInput.text(""), deadlineMs: testRunDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.none)
 	made.ended()
 	let again = match consumes rerun 'rerun'
 		ran(out) gives out.stdout

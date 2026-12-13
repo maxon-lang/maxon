@@ -1,0 +1,183 @@
+// The library's runChildFedAfterLine, run until the child's output ends (RunEndsWhen.outputEnds), ends at the child's exit when
+// nothing else holds the child's pipes, and at the end its caller asks for (RunEnd), with the tree of the child ended, when a
+// process the child started does: a survivor that sleeps and one that writes without pause. The end is asked for once the
+// survivor has printed its id and written a marker file, so the run is held there, and it reports the end as it would a deadline
+// (ChildEnd.deadline); the run's deadline only bounds a survivor that never writes the marker. The child and the survivors are
+// this program run again.
+// native-only
+//> clean: exit 0, stdout anchor|done|tail|, prompt true
+//> holder: ended at the end true, before the survivor's life ends true, survivor gone true
+//> chatty: ended at the end true, before the survivor's life ends true, survivor gone true
+
+let QuietChildRole = "quiet-child"
+
+let HolderChildRole = "holder-child"
+
+let ChattyChildRole = "chatty-child"
+
+let SleepingSurvivorRole = "survivor"
+
+let NoisySurvivorRole = "chatty-survivor"
+
+let SurvivorLine = "survivor "
+
+let AnchorLine = "anchor"
+
+let FeedLine = "hello"
+
+let NoiseLine = "noise"
+
+let UnterminatedLine = "tail"
+
+let SurvivorLifeMs = 10000
+
+let HeldDeadlineMs = 30000
+
+let CleanDeadlineMs = 60000
+
+let GraceMs = 3000
+
+let PromptBoundMs = 5000
+
+let PollMs = 20
+
+let MarkerPollMs = 5
+
+function survivorIdIn(stdout String) returns Pid
+	for line in stdout.split("\n") 'eachLine'
+		if line.startsWith(SurvivorLine) then return try Pid.fromString(line.sliceBytes(SurvivorLine.byteLength(), endPos: line.byteLength()).trim()) otherwise panic("the survivor named no process id: {line}")
+	end 'eachLine'
+	panic("the survivor named no process id: {stdout}")
+end 'survivorIdIn'
+
+function endsWithinGrace(pid Pid) returns bool
+	var waited = 0 as DurationMs
+	while waited < GraceMs 'poll'
+		if not Process.isAlive(pid) then return true
+		sleep(PollMs)
+		waited = waited + PollMs
+	end 'poll'
+	return not Process.isAlive(pid)
+end 'endsWithinGrace'
+
+function pathOf(spelling String) returns FilePath
+	return try FilePath.from(spelling) otherwise panic("{spelling} is not a path")
+end 'pathOf'
+
+// survivor prints its id, which reaches the run before the marker it writes next says it has, and then sleeps or writes without
+// pause.
+function survivor(noisy bool, marker String) returns ExitCode
+	print("{SurvivorLine}{Process.id()}\n")
+	try File.writeText(pathOf(marker), content: "") otherwise panic("the survivor cannot write its marker")
+	if noisy 'writes'
+		let begun = Clock.nowMs()
+		while Clock.elapsedMs(begun) < SurvivorLifeMs 'noise'
+			print("{NoiseLine}\n")
+		end 'noise'
+		return 0
+	end 'writes'
+	sleep(SurvivorLifeMs)
+	return 0
+end 'survivor'
+
+// startSurvivor starts this program in the role as a survivor, which shares the pipes of the child that starts it, and lets go of it.
+function startSurvivor(me FilePath, role String, marker String) returns ExitCode
+	var started = try StreamingSubprocess.spawnTraceable(MxExecutable.path(me.clone()), arguments: [role.clone(), marker.clone()], workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, traced: false, standardInput: StreamingInput.none, standardOutput: StreamingOutput.inherit, standardError: StreamingErrorOutput.inherit) otherwise return 3
+	started.release()
+	return 0
+end 'startSurvivor'
+
+// runChild is a child that starts the survivor of its role, if it has one, prints its anchor, reads one line and ends.
+function runChild(me FilePath, survivorRole Option with String, marker String, tail bool) returns ExitCode
+	if survivorRole.isSome() 'withSurvivor'
+		let started = startSurvivor(me, role: survivorRole.clone().unwrap(), marker: marker)
+		if started != 0 then return started
+	end 'withSurvivor'
+	print("{AnchorLine}\n")
+	var input = Console.stdin()
+	_ = try input.readLine() otherwise LineOrEnd.ended
+	print("done\n")
+	if tail then print(UnterminatedLine)
+	return 0
+end 'runChild'
+
+function fedRun(me FilePath, argv StringArray, deadlineMs DurationMs, runEnd Option with RunEnd.handle) returns ChildRunReport
+	let outcome = try runChildFedAfterLine(MxExecutable.path(me.clone()), argv: argv, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit, deadlineMs: deadlineMs, endsWhen: RunEndsWhen.outputEnds, tailSilenceMs: GraceMs, tailCapMs: GraceMs, anchor: AnchorLine, feed: FeedLine, runEnd: runEnd) otherwise (e) 'failed'
+		panic("the run threw: {e.displayReason()}")
+	end 'failed'
+	return match consumes outcome 'outcome'
+		ran(r) gives r
+		outputBroken(_, _, r) gives r
+	end 'outcome'
+end 'fedRun'
+
+function exitText(ending ChildEnd) returns String
+	return match ending 'ending'
+		exited(code) gives "exit {code}"
+		reapedElsewhere gives "reaped elsewhere"
+		deadline gives "deadline"
+		waitFailed(refusal) gives "wait failed ({refusal.displayReason()})"
+	end 'ending'
+end 'exitText'
+
+// endedAsAtADeadline is whether the run reports the end that ended it as it reports a deadline.
+function endedAsAtADeadline(ending ChildEnd) returns bool
+	return match ending 'ending'
+		deadline gives true
+		exited or
+		reapedElsewhere or
+		waitFailed gives false
+	end 'ending'
+end 'endedAsAtADeadline'
+
+// endAtMarker ends the run that holds runEnd once its survivor has written the marker.
+function endAtMarker(runEnd RunEnd.handle, marker String)
+	let path = pathOf(marker)
+	while not File.exists(path) 'marker'
+		sleep(MarkerPollMs)
+	end 'marker'
+	_ = try await runEnd.end() otherwise false
+end 'endAtMarker'
+
+function removeMarker(marker String)
+	let path = pathOf(marker)
+	if File.exists(path) then try File.delete(path) otherwise panic("the marker {marker} cannot be deleted")
+end 'removeMarker'
+
+function clean(me FilePath) returns String
+	let report = fedRun(me, argv: [QuietChildRole.clone()], deadlineMs: CleanDeadlineMs, runEnd: Option.none)
+	return "{exitText(report.ending)}, stdout {report.stdout.replace("\n", with: "|")}, prompt {report.elapsedMs < PromptBoundMs}"
+end 'clean'
+
+// held runs the child of the role, whose survivor writes the marker, and ends the run once the marker is there.
+function held(me FilePath, role String) returns String
+	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	let marker = area.join("minimaxon-fed-held-{role}-{Process.id()}").toString()
+	removeMarker(marker)
+	let runEnd = spawn RunEnd.create()
+	let asking = runEnd.handle
+	let ending = async endAtMarker(asking, marker: marker)
+	let report = fedRun(me, argv: [role.clone(), marker.clone()], deadlineMs: HeldDeadlineMs, runEnd: Option.some(runEnd.handle))
+	ending.cancel()
+	runEnd.handle.shutdown()
+	runEnd.wait()
+	let atTheEnd = endedAsAtADeadline(report.ending) and File.exists(pathOf(marker)) and report.elapsedMs < HeldDeadlineMs
+	removeMarker(marker)
+	let gone = endsWithinGrace(survivorIdIn(report.stdout))
+	return "ended at the end {atTheEnd}, before the survivor's life ends {report.elapsedMs < PromptBoundMs}, survivor gone {gone}"
+end 'held'
+
+function main() returns ExitCode
+	let me = try Process.executablePath() otherwise return 2
+	let mode = (try CommandLine.args().get(1) otherwise "").clone()
+	let marker = (try CommandLine.args().get(2) otherwise "").clone()
+	if mode == SleepingSurvivorRole then return survivor(false, marker: marker)
+	if mode == NoisySurvivorRole then return survivor(true, marker: marker)
+	if mode == QuietChildRole then return runChild(me, survivorRole: Option.none, marker: marker, tail: true)
+	if mode == HolderChildRole then return runChild(me, survivorRole: Option.some(SleepingSurvivorRole.clone()), marker: marker, tail: false)
+	if mode == ChattyChildRole then return runChild(me, survivorRole: Option.some(NoisySurvivorRole.clone()), marker: marker, tail: false)
+	print("clean: {clean(me)}\n")
+	print("holder: {held(me, role: HolderChildRole)}\n")
+	print("chatty: {held(me, role: ChattyChildRole)}\n")
+	return 0
+end 'main'

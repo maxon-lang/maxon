@@ -23,8 +23,13 @@ let stdinBroken = 1 as Count
 let stdinQueuePending = 2 as Count
 
 // What a wait for the child's exit answers besides its exit code: the deadline ended the child's tree (-2), or part of the tree still
-// ran afterwards (-3, endTreeSurvived).
+// ran afterwards (-3, endTreeSurvived); the end of the child's run (subprocessEndRunTree) ended it (-6), or part of it still ran
+// afterwards (-7). The library reports a deadline's at the deadline's bound and a run end's at the time the wait took.
 let waitTimedOutAnswer = 0xFFFFFFFFFFFFFFFE as Count
+
+let waitRunEndedAnswer = 0xFFFFFFFFFFFFFFFA as Count
+
+let waitRunEndSurvivedAnswer = 0xFFFFFFFFFFFFFFF9 as Count
 
 // What a poll of the child's exit answers while the child runs (-1, as noHandle), and for a word that names no live streaming
 // child (-5).
@@ -395,9 +400,10 @@ end 'subprocessCloseStdin'
 
 // subprocessWaitExit parks the calling green thread until the child has exited, and gives its exit code (a POSIX child that a
 // signal ended gives 128 plus the signal), or until ms milliseconds (0 for none) have passed, which ends the child's tree: it gives
-// -2 then, and -3 where part of the tree still ran after the bound. It gives -1 for a word that names no live streaming child, for
-// a wait that another is parked in and for a child that was released while it waited. The child may be waited for again, and gives
-// its exit code again.
+// -2 then, and -3 where part of the tree still ran after the bound. A child whose run's end ended its tree gives -6, or -7 where part
+// of it still ran, to this wait and every later one. It gives -1 for a word that names no live streaming child, for a wait that
+// another is parked in and for a child that was released while it waited. The child may be waited for again, and gives its exit code
+// again.
 function subprocessWaitExit(handle Count, ms Count) returns Count
 	let child = streamingHold(handle)
 	if child == 0 'none'
@@ -427,9 +433,9 @@ function subprocessWaitExit(handle Count, ms Count) returns Count
 			end 'survived'
 		end 'late' else if runEnded == runEndedSurvived 'runSurvived'
 			setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
-			answer = endTreeSurvived
+			answer = waitRunEndSurvivedAnswer
 		end 'runSurvived' else if runEnded == runEndedTree 'runEnded'
-			answer = waitTimedOutAnswer
+			answer = waitRunEndedAnswer
 		end 'runEnded' else 'ended'
 			answer = exitAnswer(wait, signal: false)
 		end 'ended'

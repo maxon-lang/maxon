@@ -781,24 +781,11 @@ end 'CapturedArrival'
 
 typealias CapturedArrivals = Array with Promise with CapturedArrival
 
-// RunStop is a captured run's own stop, which the run watches in place of its caller's: it ends itself once the caller's stop
-// ends, and the run ends it once its program's streams have ended. A cancel never ends a coroutine's await of a watch, so a
-// watch of the caller's stop, which the run cannot end, would hold the run until that stop ended.
-service RunStop
-	var unused as bool
-
-	static function create() returns Self
-		return Self{unused: false}
-	end 'create'
-
-	export function asked(mutates self)
-		self.stop()
-	end 'asked'
-end 'RunStop'
-
 // capturedRun runs the program with its standard input closed, its standard output drained and dropped and its standard error
-// retained, beside a watch of its RunStop, which ends the program's whole tree once the caller's stop ends. The streams are
-// read to their end before the program is waited for: a program blocked on a full pipe would never exit.
+// retained. The run's own RunEnd ends the program's whole tree once the caller's stop ends; the run watches that RunEnd, which it
+// can end itself, in place of the caller's stop, which it cannot, and a cancel never ends a coroutine's await of a watch. The streams
+// are read to their end before the program is waited for, as long as the stop did not leave part of the tree running: a program
+// blocked on a full pipe would never exit.
 function capturedRun(program FilePath, path String, arguments StringArray, consumes environment Environment, consumes directory WorkingDirectory, stop StopRequest.handle, speaker String) returns ProgramExit
 	var child = try StreamingSubprocess.spawnWithEnvironment(MxExecutable.path(program.clone()), arguments: arguments, workingDirectory: directory, environment: environment) otherwise (e) 'unspawnable'
 		return ProgramExit.refused(unrunnable(path, reason: e.displayReason(), speaker: speaker))
@@ -806,8 +793,9 @@ function capturedRun(program FilePath, path String, arguments StringArray, consu
 	child.closeStdin()
 	let output = try child.takeStdout() otherwise panic("manifest: the output of a program just spawned is taken")
 	let errors = try child.takeStderr() otherwise panic("manifest: the error output of a program just spawned is taken")
-	let own = spawn RunStop.create()
-	stop.notifyStopped(own.handle.post(RunStop.Message.asked))
+	let own = spawn RunEnd.create()
+	stop.notifyStopped(RunEnd.cancelOf(own.handle))
+	child.setRunEnd(Option.some(own.handle))
 	var arrivals = CapturedArrivals.create(0)
 	arrivals.push(async droppedOutput(output))
 	arrivals.push(async retainedErrors(errors))
@@ -821,21 +809,45 @@ function capturedRun(program FilePath, path String, arguments StringArray, consu
 			stopped then state.stopEnded(treeEndedBy(child.endTree(), path: path, speaker: speaker))
 		end 'arrival'
 	end 'running'
-	// The run's own stop ends before the arrivals are dropped: their drop waits for the watch's coroutine, which only that end
-	// finishes where the program ended first.
+	let waited = try child.wait() otherwise (e) 'unwaited'
+		child.release()
+		own.handle.shutdown()
+		own.wait()
+		return ProgramExit.refused(unwaitedRefusal(e, path: path, speaker: speaker, state: state))
+	end 'unwaited'
+	child.release()
+	// The run's own RunEnd ends before the arrivals are dropped: their drop waits for the watch's coroutine, which only that end
+	// finishes where the program ended first. The wait lets go of the RunEnd first, whose end would otherwise be the run's.
 	own.handle.shutdown()
 	own.wait()
 	arrivals = CapturedArrivals.create(0)
-	let waited = try child.wait() otherwise (e) 'unwaited'
-		child.release()
-		return ProgramExit.refused(Refusal.make("{speaker}: {path} could not be waited for ({e.displayReason()})\n", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: state.retained))
-	end 'unwaited'
-	child.release()
 	return match state.stoppedBy 'stop'
-		some(unended) gives ProgramExit.refused(Refusal.make("{speaker}: {path} was stopped\n{unended}", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: state.retained))
+		some(unended) gives ProgramExit.refused(stoppedRefusal(path, unended: unended, speaker: speaker, retained: state.retained))
 		none gives ProgramExit.exited(waited as ExitCode, retained: state.retained)
 	end 'stop'
 end 'capturedRun'
+
+// stoppedRefusal is the refusal of a captured run that its stop ended, with the sentence that says its program's tree outlived the
+// stop, or "" where it did not.
+function stoppedRefusal(path String, unended String, speaker String, retained String) returns Refusal
+	return Refusal.make("{speaker}: {path} was stopped\n{unended}", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: retained.clone())
+end 'stoppedRefusal'
+
+// unwaitedRefusal is the refusal of a captured run whose wait threw: the stop, which its RunEnd reports as a deadline, where the stop
+// ended it, and a wait that failed otherwise.
+function unwaitedRefusal(failure MxSubprocessError, path String, speaker String, state CapturedState) returns Refusal
+	return match failure 'failure'
+		timeout gives stoppedRefusal(path, unended: state.unendedText(), speaker: speaker, retained: state.retained)
+		treeNotEnded(_, _, _, osError) gives stoppedRefusal(path, unended: "{speaker}: {path} outlived its stop (os error {osError})\n", speaker: speaker, retained: state.retained)
+		statusLost or
+		ioFailed or
+		executableNotFound or
+		spawnFailed or
+		busy or
+		detachRefused or
+		inputTooLarge gives Refusal.make("{speaker}: {path} could not be waited for ({failure.displayReason()})\n", listed: ast.StringList.create(0), code: refusedExitCode, diagnostics: diag.ErrorList.create(0), retained: state.retained.clone())
+	end 'failure'
+end 'unwaitedRefusal'
 
 // CapturedState is where a captured run stands: how many of its streams ended, what was retained of them, and where its stop
 // was asked for, the sentence that says its program's tree outlived the stop, or "" where it did not.
@@ -856,6 +868,14 @@ type CapturedState
 	function stopEnded(mutates self, consumes unended String)
 		stoppedBy = Option.some(unended)
 	end 'stopEnded'
+
+	// unendedText is the sentence that says the program's tree outlived the stop, or "" where it did not or no stop was asked for.
+	function unendedText() returns String
+		return match stoppedBy 'stop'
+			some(unended) gives unended.clone()
+			none gives ""
+		end 'stop'
+	end 'unendedText'
 
 	// outlivedItsStop is whether the stop could not end the program's tree, whose streams then may never end.
 	function outlivedItsStop() returns bool
@@ -898,7 +918,7 @@ function retainedErrors(consumes reader ChildOutputReader) returns CapturedArriv
 	return CapturedArrival.drained(retention.take())
 end 'retainedErrors'
 
-function stopAsked(consumes stop RunStop.handle) returns CapturedArrival
+function stopAsked(consumes stop RunEnd.handle) returns CapturedArrival
 	await stop.stopped()
 	return CapturedArrival.stopped
 end 'stopAsked'

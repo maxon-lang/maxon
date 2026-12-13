@@ -1,15 +1,30 @@
 // Markdown.commentAt reads a line that opens with `<!--`, and gives the text between the opener and the `-->` that ends the
 // line with the white space at both ends left out; a line with no `-->` is not closed.
-// commentKey is the word before the body's first `:` and commentValue the text after it, each trimmed.
+// commentKey is the word before the body's first `:` and commentValue the text after it, each trimmed, or nothing where the body
+// has no `:`; a body that ends at its `:` has the empty text.
+function valueText(body String) returns String
+	return match Markdown.commentValue(body) 'value'
+		some(text) gives "some [{text}]"
+		none gives "none"
+	end 'value'
+end 'valueText'
+
 function describe(line String) returns String
 	let found = Markdown.commentAt(line, at: 0, until: line.byteLength())
 	if not found.isSome() then return "[{line}] no comment"
 	let comment = found.unwrap()
-	return "[{line}] body [{comment.body}] closed {comment.closed} key [{Markdown.commentKey(comment.body)}] value [{Markdown.commentValue(comment.body)}] opens case {comment.opensCase()}"
+	return "[{line}] body [{comment.body}] closed {comment.closed} key [{Markdown.commentKey(comment.body)}] value {valueText(comment.body)} case name {nameText(comment)} opens case {comment.opensCase()}"
 end 'describe'
 
+function nameText(comment MarkdownComment) returns String
+	return match comment.caseName() 'name'
+		some(text) gives "some [{text}]"
+		none gives "none"
+	end 'name'
+end 'nameText'
+
 function main() returns ExitCode
-	for line in ["<!-- test: a -->", "<!--  test:  a b  -->", "<!--\ttest:\ta\t-->", "  <!-- test: a -->  ", "<!-- test: a", "<!---->", "<!-- skip -->", "<!-- skip: why: because -->", "<!-- env: A=1 -->", "<!-test: a -->", "text <!-- test: a -->", ""] 'eachLine'
+	for line in ["<!-- test: a -->", "<!--  test:  a b  -->", "<!--\ttest:\ta\t-->", "  <!-- test: a -->  ", "<!-- test: a", "<!---->", "<!-- skip -->", "<!-- skip: -->", "<!-- skip:-->", "<!-- test -->", "<!-- test: -->", "<!-- skip: why: because -->", "<!-- env: A=1 -->", "<!-test: a -->", "text <!-- test: a -->", ""] 'eachLine'
 		print("{describe(line)}\n")
 	end 'eachLine'
 	print("{Markdown.commentText("test: a")}\n")
@@ -17,15 +32,19 @@ function main() returns ExitCode
 	return 0
 end 'main'
 
-//> [<!-- test: a -->] body [test: a] closed true key [test] value [a] opens case true
-//> [<!--  test:  a b  -->] body [test:  a b] closed true key [test] value [a b] opens case true
-//> [<!--	test:	a	-->] body [test:	a] closed true key [test] value [a] opens case true
+//> [<!-- test: a -->] body [test: a] closed true key [test] value some [a] case name some [a] opens case true
+//> [<!--  test:  a b  -->] body [test:  a b] closed true key [test] value some [a b] case name some [a b] opens case true
+//> [<!--	test:	a	-->] body [test:	a] closed true key [test] value some [a] case name some [a] opens case true
 //> [  <!-- test: a -->  ] no comment
-//> [<!-- test: a] body [test: a] closed false key [test] value [a] opens case true
-//> [<!---->] body [] closed true key [] value [] opens case false
-//> [<!-- skip -->] body [skip] closed true key [skip] value [] opens case false
-//> [<!-- skip: why: because -->] body [skip: why: because] closed true key [skip] value [why: because] opens case false
-//> [<!-- env: A=1 -->] body [env: A=1] closed true key [env] value [A=1] opens case false
+//> [<!-- test: a] body [test: a] closed false key [test] value some [a] case name some [a] opens case true
+//> [<!---->] body [] closed true key [] value none case name none opens case false
+//> [<!-- skip -->] body [skip] closed true key [skip] value none case name none opens case false
+//> [<!-- skip: -->] body [skip:] closed true key [skip] value some [] case name some [] opens case false
+//> [<!-- skip:-->] body [skip:] closed true key [skip] value some [] case name some [] opens case false
+//> [<!-- test -->] body [test] closed true key [test] value none case name none opens case true
+//> [<!-- test: -->] body [test:] closed true key [test] value some [] case name some [] opens case true
+//> [<!-- skip: why: because -->] body [skip: why: because] closed true key [skip] value some [why: because] case name some [why: because] opens case false
+//> [<!-- env: A=1 -->] body [env: A=1] closed true key [env] value some [A=1] case name some [A=1] opens case false
 //> [<!-test: a -->] no comment
 //> [text <!-- test: a -->] no comment
 //> [] no comment

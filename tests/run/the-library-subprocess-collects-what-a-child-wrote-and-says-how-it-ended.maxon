@@ -2,8 +2,9 @@
 // ended (`exited` with its code, `signalled` with the signal where the system has them), what it wrote, its process id and how
 // long it ran. The child is this program run again, so every system runs the same. Its standard input is none, inherited or
 // bytes that hold a NUL, which reach it whole; its output and error are collected, capped (a limit caps what is kept and never
-// what is read), discarded or, for the output, inherited, where it is this program's own; a deadline ends a child that goes on,
-// and the error that says so carries what it had written.
+// what is read), discarded or, for the output, inherited, where it is this program's own; the end its caller asks for
+// (RunEnd), once the child says it has written, ends a child that goes on as a deadline would, and the error that says so
+// carries what it had written.
 // native-only
 //> plain: exited 3 succeeded=false exitCode=3 stdout=[out:one two] stderr=[err:one two] pid=true timed=true
 //> run: exited 3 stdout=[out:one two] stderr=[err:one two]
@@ -14,8 +15,26 @@
 //> from the child
 //> inherited: exited 0 stdout=[] stderr=[err:one two]
 //> capped: exited 0 stdout=10 whole=true
-//> deadline: timeout timedOut=true fired=true stdout=[partial] timed=true
+//> ended: timeout timedOut=true fired=true stdout=[partial] beforeDeadline=true
 //> abnormal: true
+
+// The sleeper's run ends when it has written its marker; SleeperDeadlineMs only bounds a child that never does. The marker is
+// looked for every MarkerPollMs.
+let SleeperDeadlineMs = 30000
+
+let MarkerPollMs = 5
+
+// endAtMarker ends the run that holds runEnd once its child has written the marker.
+function endAtMarker(runEnd RunEnd.handle, marker FilePath)
+	while not File.exists(marker) 'marker'
+		sleep(MarkerPollMs)
+	end 'marker'
+	_ = try await runEnd.end() otherwise false
+end 'endAtMarker'
+
+function removeMarker(marker FilePath)
+	if File.exists(marker) then try File.delete(marker.clone()) otherwise panic("the marker {marker.toString()} cannot be deleted")
+end 'removeMarker'
 
 // childArguments are the arguments that make this program a child of a mode.
 function childArguments(mode String) returns StringArray
@@ -82,6 +101,8 @@ function child(mode String) returns ExitCode
 	end 'capped'
 	if mode == "sleeper" 'sleeper'
 		print("partial")
+		let marker = try FilePath.from(try CommandLine.args().get(3) otherwise panic("the sleeper names no marker")) otherwise panic("the marker is not a path")
+		try File.writeText(marker, content: "") otherwise panic("the sleeper cannot write its marker")
 		sleep(60000)
 		return 0
 	end 'sleeper'
@@ -136,15 +157,23 @@ function main() returns ExitCode
 	capped.standardOutput = OutputDestination.collect(10)
 	capped.standardError = OutputDestination.discard
 	describe("capped", configuration: capped, capped: true)
+	let area = try Directory.temporary() otherwise panic("the system names no directory of temporary files")
+	let marker = area.join("minimaxon-collects-sleeper-{Process.id()}")
+	removeMarker(marker)
 	var sleeper = configurationOf(executable.clone(), mode: "sleeper")
-	sleeper.deadline = MxWaitDeadline.within(400)
+	sleeper.arguments.push(marker.toString())
+	sleeper.deadline = MxWaitDeadline.within(SleeperDeadlineMs)
 	sleeper.standardError = OutputDestination.discard
+	let runEnd = spawn RunEnd.create()
+	sleeper.runEnd = Option.some(runEnd.handle)
+	let asking = runEnd.handle
+	let ending = async endAtMarker(asking, marker: marker)
 	try 'deadline'
 		_ = sleeper.run()
-		print("deadline: ran to its end\n")
+		print("ended: ran to its end\n")
 	end 'deadline' otherwise (e) 'late'
 		match e 'kind'
-			timeout(elapsedMs, stdout, _) then print("deadline: timeout timedOut={e.timedOut()} fired={e.deadlineFired()} stdout=[{stdout}] timed={elapsedMs >= 300 and elapsedMs < 30000}\n")
+			timeout(elapsedMs, stdout, _) then print("ended: timeout timedOut={e.timedOut()} fired={e.deadlineFired()} stdout=[{stdout}] beforeDeadline={elapsedMs < SleeperDeadlineMs}\n")
 			executableNotFound or
 			spawnFailed or
 			busy or
@@ -152,9 +181,13 @@ function main() returns ExitCode
 			treeNotEnded or
 			detachRefused or
 			inputTooLarge or
-			statusLost then print("deadline: failed {e.displayReason()}\n")
+			statusLost then print("ended: failed {e.displayReason()}\n")
 		end 'kind'
 	end 'late'
+	ending.cancel()
+	runEnd.handle.shutdown()
+	runEnd.wait()
+	removeMarker(marker)
 	print("abnormal: {abnormal()}\n")
 	return 0
 end 'main'

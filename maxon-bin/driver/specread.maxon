@@ -401,10 +401,12 @@ end 'blockAt'
 
 // readCase is the test of a case, each of its comment lines and blocks read.
 function readCase(c syntax.SpecCase, doc syntax.MarkdownDocument, text String) returns SpecTest throws SpecFault
-	let problem = specresults.testNameProblem(c.name)
+	if not c.name.isSome() then throw SpecFault.refused(c.line, reason: "the test marker names no case: write {Markdown.commentText("test: <name>")}")
+	let name = c.name.clone().unwrap()
+	let problem = specresults.testNameProblem(name)
 	if problem.isSome() then throw SpecFault.refused(c.line, reason: problem.unwrap())
 	if not c.closed then throw SpecFault.refused(c.line, reason: "the test marker has no {Markdown.commentCloser()} of its own")
-	var test = SpecTest.make(c.name.clone())
+	var test = SpecTest.make(name)
 	test.line = c.line
 	test.markerEnd = c.next
 	for comment in c.comments 'comments'
@@ -490,16 +492,15 @@ function addComment(mutates test SpecTest, comment syntax.PlacedComment) throws 
 	if not comment.comment.closed then throw SpecFault.refused(comment.line, reason: "the comment line has no {Markdown.commentCloser()} of its own")
 	if body.contains(Markdown.commentOpener()) or body.contains(Markdown.commentCloser()) then throw SpecFault.refused(comment.line, reason: "two comments on one line: write one to a line")
 	let key = Markdown.commentKey(body)
-	let value = Markdown.commentValue(body)
 	let claim = claimOf(key)
 	if not claim.isSome() then throw SpecFault.refused(comment.line, reason: "no directive claims the comment line {Markdown.commentText(body)}; a case's comment lines are {claimedKeys()}")
 	match claim.unwrap() 'claim'
-		mark(kind) then try addMark(test, kind: kind, value: value, line: comment.line)
+		mark(kind) then try addMark(test, kind: kind, value: Markdown.commentValue(body), line: comment.line)
 		directive(kind) then try addDirective(test, kind: kind, body: body, line: comment.line)
 	end 'claim'
 end 'addComment'
 
-function addMark(mutates test SpecTest, kind ConversionMark, value String, line Count) throws SpecFault
+function addMark(mutates test SpecTest, kind ConversionMark, value Option with String, line Count) throws SpecFault
 	let repeated = match kind 'mark'
 		skip gives false
 		manual gives test.manual
@@ -509,7 +510,7 @@ function addMark(mutates test SpecTest, kind ConversionMark, value String, line 
 	end 'mark'
 	if repeated then throw SpecFault.refused(line, reason: "a second {kind.key()} line: a case carries one")
 	match kind 'mark'
-		skip then test.skips.push(value.clone())
+		skip then try addSkip(test, reason: value, line: line)
 		manual then test.manual = true
 		native then test.native = true
 		deadline then test.longDeadline = true
@@ -517,8 +518,13 @@ function addMark(mutates test SpecTest, kind ConversionMark, value String, line 
 	end 'mark'
 end 'addMark'
 
-function markPositions(mutates test SpecTest, value String, line Count) throws SpecFault
-	if value != positionsMoved then throw SpecFault.refused(line, reason: "{positionsKey} is {positionsMoved}, not {value}")
+function addSkip(mutates test SpecTest, reason Option with String, line Count) throws SpecFault
+	if not reason.isSome() then throw SpecFault.refused(line, reason: "{skipKey} takes a reason: write {Markdown.commentText("{skipKey}{directiveSeparator} <reason>")}")
+	test.skips.push(reason.clone().unwrap())
+end 'addSkip'
+
+function markPositions(mutates test SpecTest, value Option with String, line Count) throws SpecFault
+	if not value.holds(positionsMoved) then throw SpecFault.refused(line, reason: "{positionsKey} is {positionsMoved}: write {Markdown.commentText("{positionsKey}{directiveSeparator} {positionsMoved}")}")
 	test.positionsMoved = true
 end 'markPositions'
 
@@ -527,16 +533,34 @@ end 'markPositions'
 function addDirective(mutates test SpecTest, kind Directive, body String, line Count) throws SpecFault
 	let key = kind.key()
 	if kind.isFlag() and body != key then throw SpecFault.refused(line, reason: "{key} takes no value: write {Markdown.commentText(key)}")
-	let value = Markdown.commentValue(body)
-	let fault = kind.valueFault(value)
+	let fault = bodyFault(kind, body: body)
 	if fault.isSome() then throw SpecFault.refused(line, reason: "{Markdown.commentText(body)}: {fault.unwrap()}")
 	for held in test.directives 'held'
 		if Markdown.commentKey(held) != key then continue 'held'
 		if kind != Directive.env then throw SpecFault.refused(line, reason: "a second {key} line: a case carries one")
-		if assignedName(Markdown.commentValue(held)) == assignedName(value) then throw SpecFault.refused(line, reason: "a second {envDirective} line for {assignedName(value)}: a case sets a variable once")
+		let name = assignedName(valueOf(body))
+		if assignedName(valueOf(held)) == name then throw SpecFault.refused(line, reason: "a second {envDirective} line for {name}: a case sets a variable once")
 	end 'held'
 	test.directives.push(body.clone())
 end 'addDirective'
+
+// bodyFault is why a directive may not carry the body, or nothing when it may: a directive that takes a value has the value's colon.
+function bodyFault(kind Directive, body String) returns Option with String
+	if kind.isFlag() then return Option.none
+	return match Markdown.commentValue(body) 'value'
+		some(value) gives kind.valueFault(value)
+		none gives Option.some("{kind.key()} takes a value: write {Markdown.commentText("{kind.key()}{directiveSeparator} <value>")}")
+	end 'value'
+end 'bodyFault'
+
+// valueOf is the value of a body that the strict read took to carry one: a directive of a kind that takes a value, or the
+// reason of a skip-on line.
+function valueOf(body String) returns String
+	return match consumes Markdown.commentValue(body) 'value'
+		some(value) gives value
+		none gives panic("spec: the line {body} carries no value, which the strict read refuses")
+	end 'value'
+end 'valueOf'
 
 function onlyValueFault(kind Directive, value String, only String) returns Option with String
 	if value == only then return Option.none
@@ -570,7 +594,11 @@ end 'targetListFault'
 
 // skipOnFault refuses a skip-on line that is not a list of targets, then the reason.
 function skipOnFault(value String) returns Option with String
-	if Markdown.commentValue(value).isEmpty() then return Option.some("{skipOnDirective} is a list of targets, then {directiveSeparator} and the reason")
+	let named = match Markdown.commentValue(value) 'reason'
+		some(reason) gives not reason.isEmpty()
+		none gives false
+	end 'reason'
+	if not named then return Option.some("{skipOnDirective} is a list of targets, then {directiveSeparator} and the reason")
 	return targetListFault(Markdown.commentKey(value))
 end 'skipOnFault'
 

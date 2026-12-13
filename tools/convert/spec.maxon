@@ -130,7 +130,7 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 			i = i + 1
 			continue 'lines'
 		end 'skip'
-		if c.open and holdsDirective(line, key: specPositionsKey) and directiveValue(line) == specPositionsValue 'positions'
+		if c.open and holdsDirective(line, key: specPositionsKey) and directiveValue(line).holds(specPositionsValue) 'positions'
 			// The original's layout is gone from converted text, so the mark it carries stays.
 			c.moved = true
 		end 'positions' else if opensCase(line) 'test'
@@ -144,7 +144,10 @@ function convertSpec(mutates run Run, file String, src String) returns FileResul
 			names.keepsLines = caseOutputNamesLines(lines, fences: fences)
 			c.names = names
 		end 'test' else if c.open and holdsDirective(line, key: specTargetsKey) 'targets'
-			c.out.append(targetsLineHere(line, list: directiveValue(line)))
+			match directiveValue(line) 'list'
+				some(list) then c.out.append(targetsLineHere(line, list: list))
+				none then c.out.push(line.clone())
+			end 'list'
 		end 'targets' else if line.startsWith(specHeadingPrefix) 'heading'
 			c.closeTest()
 			if trimRightBlanks(line) == specTestsHeading then inTests = true
@@ -168,8 +171,8 @@ function holdsDirective(line String, key String) returns bool
 	return Markdown.commentKey(comment.unwrap().body) == key
 end 'holdsDirective'
 
-// directiveValue is the value of the comment that a line holds, which holdsDirective said it does.
-function directiveValue(line String) returns String
+// directiveValue is the value of the comment that a line holds, which holdsDirective said it does, or nothing where the comment has no colon.
+function directiveValue(line String) returns Option with String
 	let comment = Markdown.commentAt(line, at: 0, until: line.byteLength())
 	if not comment.isSome() then panic("convert: a line that holds a directive")
 	return Markdown.commentValue(comment.unwrap().body)
@@ -257,7 +260,10 @@ type SpecConverter
 	end 'of'
 
 	function startTest(mutates self, marker String)
-		let name = directiveValue(marker)
+		let name = match consumes directiveValue(marker) 'name'
+			some(text) gives text
+			none gives panic("convert: the test marker {marker} names no case")
+		end 'name'
 		tests.push(SpecTest.make(name, skips: StringArray.create(0)))
 		open = true
 		markerAt = out.count()

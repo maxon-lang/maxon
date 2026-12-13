@@ -829,6 +829,7 @@ assign the fields you need, then run it.
 | `standardError` | `OutputDestination` | `collect` up to 16 MiB |
 | `deadline` | [`MxWaitDeadline`](#mxwaitdeadline) | `none` |
 | `dumpGrace` | [`MxWaitDeadline`](#mxwaitdeadline) | `none` |
+| `runEnd` | `Option with` [`RunEnd`](#runend)`.handle` | `none` |
 | `platformOptions` | `PlatformOptions` | `PlatformOptions.defaults()` |
 
 | Method | Returns | Description |
@@ -842,6 +843,33 @@ child; `windowsHideWindow` gives the child a console of its own, which has no wi
 A child of a program that has no console (a service, a GUI program, an agent's tool) and a detached child always get such a
 console, so no child, and no console program it starts, opens a window. `windowsCreateNewProcessGroup` makes the child lead a
 process group of its own.
+
+### RunEnd
+
+`RunEnd` is a service, the end of a run that its caller asks for, as Go's `context` is for `exec.CommandContext`.
+`spawn RunEnd.create()` gives its owner, the cancel, which the scope that holds it ends (`shutdown()` then `wait()`), and its
+`handle`, which a `Configuration` holds in `runEnd`, a `StreamingSubprocess` takes with `setRunEnd`, and `runChildFedAfterLine`
+takes as `runEnd`. `end()`, sent from any green thread, ends the child of every run that holds the handle as its deadline would:
+the child is asked for its dump where it has a `dumpGrace`, its whole process tree is ended, and `run()` throws `timeout` or
+`treeNotEnded` carrying what the child had written (a `StreamingSubprocess`'s `wait` throws them too, and a fed child run reports
+`ChildEnd.deadline`). The error carries the time the run took: `run()`'s duration, and for a `wait` the time that wait took,
+where a `wait` deadline's carries its bound. It replies once the trees of the runs that took the handle before it are ended. A run
+never waits on the service: it tells the service it holds the handle, and lets go once it has given its result, by messages that do
+not reply, so a service's message or factory may run a child that holds one. A run whose message arrives after the end was asked
+for has its child ended by the service as the message arrives; one that takes the handle of a service that has ended ends its
+child itself as it starts; an end asked for after a run has given its result does nothing to it. Where the caller's own `endTree()`
+ended the tree first, the `wait` gives the exit that end made. The owner's `shutdown()` is the end too, and so is `cancel()`, the
+kind to post when another service's end is the run's end (`stop.notifyStopped(RunEnd.cancelOf(runEnd))`). A test holds a program at a point with it:
+the program says it has reached the point, by a file it writes, and the test asks for the end then, where a deadline counted
+from the spawn would race the program.
+
+| Member | Returns | Description |
+|--------|---------|-------------|
+| `RunEnd.create()` | `RunEnd` | The state of an end that nothing has asked for, which `spawn` starts. |
+| `end()` | `bool` | A message: ends the child of every run that holds the handle as its deadline would, and every later run's as it arrives, and replies once the trees of the runs that took the handle before it are ended: `true` where this call asked for the end, `false` where it was asked for already. |
+| `cancel()` | — | A message that does not reply: ends the service as its owner's `shutdown()` does, which is the end. |
+| `RunEnd.cancelOf(runEnd)` | `PostedMessage` | The message that posts `cancel()` to the `RunEnd` of `runEnd`, which only the library's module can make: `stop.notifyStopped(RunEnd.cancelOf(runEnd))`. |
+
 
 ### Environment, input and output
 
@@ -1039,7 +1067,7 @@ end 'TreeEndCause'
 ```
 
 `TreeEndCause` is what ended the tree of a `treeNotEnded`: a deadline that passed after `elapsedMs`, or a start that
-failed after its child ran. Its `displayReason()` is the opening of the error's reason (`timed out after <ms>ms`, or
+failed after its child ran. The end of a run's [`RunEnd`](#runend) is its deadline, whose `elapsedMs` is the time the wait took. Its `displayReason()` is the opening of the error's reason (`timed out after <ms>ms`, or
 `the start failed after the child ran`), and its `deadlineFired()` is true for `deadline`. The error's
 `deadlineFired()` is true for a `treeNotEnded` whose cause is a deadline and false for a start's, and its `timedOut()`
 is false for both.
@@ -1117,6 +1145,7 @@ cause `TreeEndCause.start` ([MxSubprocessError](#mxsubprocesserror)).
 | `wait(deadline MxWaitDeadline = MxWaitDeadline.none)` | exit code | `MxSubprocessError` | Park the calling green thread until the child exits, or until `deadline` passes ([MxWaitDeadline](#mxwaitdeadline)): then it throws `timeout` and kills the child's whole process tree, or `treeNotEnded` when that tree cannot be fully ended. A child whose exit status went to another process throws `statusLost`, and a failed wait `ioFailed`. Both deadline errors carry empty output fields — a streaming child's bytes belong to the caller reading the streams. |
 | `endTree()` | `TreeEnd` | — | Ends the child's whole process tree at once, the kill a `wait` deadline sends but with no wait to expire, and returns once every process it killed has ended, waiting at most five seconds for them. The child may already have exited: what it left running is the tree: on Windows and Linux every process the child started and theirs at any depth, whatever became of their parents, and on macOS the process groups the run holds, as [MxSubprocessError](#mxsubprocesserror) states for each host. The answer is `ended` when the tree is gone, `survived(osError)` when the child is gone but part of its tree could not be ended or had not ended within those five seconds (its code as `treeNotEnded`'s, [MxSubprocessError](#mxsubprocesserror)), and `unconfirmed(reason)` when the kill was refused and no wait saw the child end within those five seconds, or the handle is released. |
 | `setDumpGrace(grace MxWaitDeadline)` | — | — | Give the child the dump grace of `Configuration.dumpGrace`: from then on a `wait` deadline and `endTree()` first ask the child for the dump of its runtime's state and wait up to the grace for it to exit, so its dump reaches the standard error the caller reads. `none` asks for no dump. Nothing after `release()`. |
+| `setRunEnd(runEnd Option with RunEnd.handle)` | — | — | Make the child's run one that the [`RunEnd`](#runend) of `runEnd`, where there is one, ends: its `end()` ends the child's tree as a `wait` deadline would, whether or not a `wait` is parked, at once where it was asked for already, and a `wait` that gives the child's exit after it throws what that deadline throws. Nothing after `release()`. |
 | `release()` | — | — | Free the OS handle. Idempotent. Forgetting it leaks the handle and a process slot. A reader taken from the child throws `StreamError.closed` afterwards. |
 | `released` | field | — | Whether the handle has been released. |
 
