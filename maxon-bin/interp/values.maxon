@@ -100,6 +100,9 @@ function sitePc(site Count) returns ir.Word
 	return ((site and sitePcMask) as ir.Word) - 1
 end 'sitePc'
 
+// queueCompactFloor is the fewest finished behaviours a service's queue holds before queuePop drops them.
+let queueCompactFloor = 32 as Count
+
 // SharedData is what a frozen value or a service has besides its contents: how many owners it has, which are the references
 // that places hold or that are in flight, and for a service the behaviours that have been scheduled on it and have not
 // finished. holders are the places that hold one.
@@ -107,8 +110,10 @@ type SharedData
 	var count as ir.Word
 	var holders as project.CountList
 	// queue is the behaviours waiting for a service, in the order they were scheduled, the first of them being the one that runs
-	// once it has its service; running is the behaviour that has the service now.
+	// once it has its service, from queueHead on (the places before it are behaviours that finished). running is the behaviour
+	// that has the service now.
 	var queue as project.CountList
+	var queueHead as Count
 	var running as Count
 	// ending is the destructor a service ends its value with when its count reaches 0, instead of dropping the value: a function
 	// index, or 0 for any other object.
@@ -162,7 +167,7 @@ type SharedData
 	var released as bool
 
 	static function new() returns SharedData
-		return SharedData{count: 1, holders: project.CountList.create(0), queue: project.CountList.create(0), running: 0, ending: 0, cell: 0, owned: BoolList.create(0), gate: 0, behind: false, muted: false, turn: 0, senders: project.CountList.create(0), marks: project.CountList.create(0), handled: 0, most: 0, listedOn: 0, kept: 0, pending: project.CountList.create(0), sheds: false, stoppedNow: false, watchers: project.CountList.create(0), posted: 0, armedEnded: false, generation: firstGeneration, ownEnded: false, children: 0, parent: 0, tableIndex: 0, released: false}
+		return SharedData{count: 1, holders: project.CountList.create(0), queue: project.CountList.create(0), queueHead: 0, running: 0, ending: 0, cell: 0, owned: BoolList.create(0), gate: 0, behind: false, muted: false, turn: 0, senders: project.CountList.create(0), marks: project.CountList.create(0), handled: 0, most: 0, listedOn: 0, kept: 0, pending: project.CountList.create(0), sheds: false, stoppedNow: false, watchers: project.CountList.create(0), posted: 0, armedEnded: false, generation: firstGeneration, ownEnded: false, children: 0, parent: 0, tableIndex: 0, released: false}
 	end 'new'
 
 	function holderAt(at Count) returns borrowed Count
@@ -177,9 +182,40 @@ type SharedData
 		return try pending.get(at) otherwise panic("SharedData.pending: an index past the end")
 	end 'pendingAt'
 
+	function queueCount() returns Count
+		return try queue.count() - queueHead otherwise panic("SharedData.queue: a head past the end")
+	end 'queueCount'
+
 	function queueAt(at Count) returns borrowed Count
-		return try queue.get(at) otherwise panic("SharedData.queue: an index past the end")
+		let place = try queueHead + at otherwise panic("interp: a count past a word")
+		return try queue.get(place) otherwise panic("SharedData.queue: an index past the end")
 	end 'queueAt'
+
+	function queuePush(mutates self, b Count)
+		queue.push(b)
+	end 'queuePush'
+
+	// queuePop takes the first behaviour off the queue in constant time and says how many elements it moved: the dead
+	// prefix is dropped only once it is the larger half of the list, so each element moves at most once.
+	function queuePop(mutates self) returns Count
+		queueHead = table.successor(queueHead)
+		if queueHead == queue.count() 'emptied'
+			while queue.count() > 0 'clear'
+				_ = queue.pop()
+			end 'clear'
+			queueHead = 0
+			return 0
+		end 'emptied'
+		if queueHead < queueCompactFloor or queueHead < queueCount() then return 0
+		var live = project.CountList.create(0)
+		for i in queueHead upto queue.count() 'live'
+			live.push(queue.get(i))
+		end 'live'
+		let moved = live.count()
+		queue = live
+		queueHead = 0
+		return moved
+	end 'queuePop'
 end 'SharedData'
 
 typealias SharedDatas = Array with SharedData

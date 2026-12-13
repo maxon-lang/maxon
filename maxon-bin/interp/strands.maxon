@@ -938,15 +938,13 @@ end 'mutes'
 // first of its queue, and it is behind itself, by its turns or the length of its queue, or has senders waiting on it. The
 // queue is read and not the gate, which holds the message of a task parked at its send before it is queued.
 function drainsOn(vm Vm, at Count) returns bool
-	return vm.h.sharedAt(at).queue.count() > 1 and (vm.h.sharedAt(at).behind or vm.h.sharedAt(at).gate mod serviceClosed >= vm.turnLimit or vm.h.sharedAt(at).senders.count() > 0)
+	return vm.h.sharedAt(at).queueCount() > 1 and (vm.h.sharedAt(at).behind or vm.h.sharedAt(at).gate mod serviceClosed >= vm.turnLimit or vm.h.sharedAt(at).senders.count() > 0)
 end 'drainsOn'
 
 // drainsBehind makes a listed service that drains on because it holds a turn's worth behind, as the runtime's does: its
 // senders stay slowed until it empties.
 function drainsBehind(mutates d SharedData, turn Count)
-	if d.listedOn != 0 and d.queue.count() > 1 and not d.behind and d.gate mod serviceClosed >= turn 'length'
-		d.behind = true
-	end 'length'
+	if d.listedOn != 0 and d.queueCount() > 1 and not d.behind and d.gate mod serviceClosed >= turn then d.behind = true
 end 'drainsBehind'
 
 // keepMuted mutes a service as its message's handler ends, and says whether it did: it lets go the senders listed on it so
@@ -971,7 +969,7 @@ end 'keepMuted'
 // more queued it is behind.
 function countTurn(mutates vm Vm, svc Count) throws Halt
 	let at = vm.h.oDataAt(svc)
-	if vm.h.sharedAt(at).queue.count() == 0 'drained'
+	if vm.h.sharedAt(at).queueCount() == 0 'drained'
 		vm.h.sharedAt(at).turn = 0
 		try caughtUp(vm, svc: svc)
 		return
@@ -1065,7 +1063,7 @@ end 'entryServiceStopped'
 // and not started, none queued, none running and none kept muted, has ended itself.
 function endedIfClosed(mutates vm Vm, svc Count) throws Halt
 	let at = vm.h.oDataAt(svc)
-	if vm.h.sharedAt(at).gate == serviceClosed and vm.h.sharedAt(at).queue.count() == 0 and vm.h.sharedAt(at).running == 0 and vm.h.sharedAt(at).kept == 0 'ended'
+	if vm.h.sharedAt(at).gate == serviceClosed and vm.h.sharedAt(at).queueCount() == 0 and vm.h.sharedAt(at).running == 0 and vm.h.sharedAt(at).kept == 0 'ended'
 		try ownEnded(vm, svc: svc)
 	end 'ended'
 end 'endedIfClosed'
@@ -1456,15 +1454,15 @@ function entryServiceViewOpen(mutates vm Vm, f ir.IrFunction, x ir.Instr) throws
 	let at = vm.h.oDataAt(svc)
 	let slot = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 1))
 	let policy = ir.bitsOfWord(argNum(vm, f: f, x: x, i: 2))
-	let queue = vm.h.sharedAt(at).queue.clone()
-	if queue.count() == 0 or queue.get(0) != vm.threadAt(vm.cur).behaviour 'head'
+	if vm.h.sharedAt(at).queueCount() == 0 or vm.h.sharedAt(at).queueAt(0) != vm.threadAt(vm.cur).behaviour 'head'
 		panic("interp: a view of a service whose message that starts is not first in its queue")
 	end 'head'
-	if vm.h.sharedAt(at).pendingAt(slot) == 0 then try vm.h.sharedAt(at).pending.set(slot, value: queue.get(queue.count() - 1)) otherwise panic("SharedData.pending: an index past the end")
+	let newest = try vm.h.sharedAt(at).queueCount() - 1 otherwise panic("interp: a view of an empty queue")
+	if vm.h.sharedAt(at).pendingAt(slot) == 0 then try vm.h.sharedAt(at).pending.set(slot, value: vm.h.sharedAt(at).queueAt(newest)) otherwise panic("SharedData.pending: an index past the end")
 	let last = vm.h.sharedAt(at).pendingAt(slot)
 	var held = project.CountList.create(0)
-	for i in 0 upto queue.count() 'queue'
-		let b = queue.get(i)
+	for i in 0 upto vm.h.sharedAt(at).queueCount() 'queue'
+		let b = vm.h.sharedAt(at).queueAt(i)
 		if markOf(vm, b: b) / markPolicyUnit == policy then held.push(b)
 		if b == last then break 'queue'
 	end 'queue'
