@@ -46,42 +46,24 @@ function linkStamped(mutates p ast.Project, consumes modules UnitList, ready fro
 	return link(units, entry: ir.rtSymbol(ir.Rt.rtEntry), choice: schedulerChoice(options.honoursHashEnvironment, countsBoundsTests: options.countsBoundsTests, covers: covers), platform: p.target, stamp: stamp, mapsSymbols: mapsSymbols, describesLines: p.keepsSpans, countsCopies: options.countsInstanceCopies)
 end 'linkStamped'
 
-// compileProgram writes the executable that linkProgram makes of the modules' units to out, stamped with version and out's name, the map of its code's symbols to
-// symbolMap when that is not empty, and its debug info beside it when p keeps spans (writeSidecar), and gives what the link
-// found of it: whether it runs the scheduler. An executable of tests starts in the __maxon_test_main of its staged tree (driver/testrun.maxon).
-export function compileProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, out FilePath, version project.CountList, symbolMap String) returns LinkFacts
+// compileProgram places the executable that linkProgram makes of the modules' units, stamped with version and the name of the
+// delivery's executable, with the files beside it that the delivery names: the map of its code's symbols and its debug info
+// (sidecarBytes). It gives what the link found of it: whether it runs the scheduler. An executable of tests starts in the
+// __maxon_test_main of its staged tree (driver/testrun.maxon).
+export function compileProgram(mutates p ast.Project, consumes modules UnitList, ready frozen with UnitList, entry ast.FuncID, options RuntimeOptions, delivery ast.Delivery, version project.CountList, log Logger) returns LinkFacts
 	var coverage = Option.none as Option with CoverageImage
-	if p.coverage then coverage = Option.some(CoverageImage.of(p, out: out.toString()))
-	var linked = linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.of(out.toString(), version: version), coverage: coverage, mapsSymbols: symbolMap != "")
+	if p.coverage then coverage = Option.some(CoverageImage.of(p, out: delivery.executable))
+	var linked = linkStamped(p, modules: modules, ready: ready, entry: entry, options: options, stamp: ImageStamp.of(delivery.executable, version: version), coverage: coverage, mapsSymbols: delivery.symbolMap.isSome())
 	stampBuildId(linked.image.file)
-	deleteStaleCoverage(out.toString())
-	try writeImage(linked.image, path: out, attachable: options.attachable) otherwise (e) 'image'
-		ast.unwritableOutput(out.toString(), reason: ast.replaceRefusal(e))
-	end 'image'
-	if symbolMap != "" 'symbolMap'
-		let mapPath = try FilePath.from(symbolMap) otherwise panic("backend: the symbol map of {out.toString()} is not a path")
-		try ast.replaceWhole(mapPath, bytes: linked.symbolMap.toByteArray(), mode: FilePermission.normal) otherwise (e) 'map'
-			ast.unwritableOutput(symbolMap, reason: ast.replaceRefusal(e))
-		end 'map'
-	end 'symbolMap'
-	if p.keepsSpans 'debugInfo'
-		try writeSidecar(p, lines: linked.lines, out: out) otherwise (e) 'sidecar'
-			ast.unwritableOutput(sidecarPathOf(out.toString()), reason: ast.replaceRefusal(e))
-		end 'sidecar'
-	end 'debugInfo'
+	var sidecar = Option.none as Option with ByteArray
+	if delivery.sidecar.isSome() then sidecar = Option.some(sidecarBytes(p, lines: linked.lines))
+	var symbolMap = Option.none as Option with ByteArray
+	if delivery.symbolMap.isSome() then symbolMap = Option.some(linked.symbolMap.toByteArray())
+	try writeImage(linked.image, delivery: delivery, attachable: options.attachable, sidecar: sidecar, symbolMap: symbolMap, log: log) otherwise (e) 'refused'
+		ast.refuseDelivery(e)
+	end 'refused'
 	return LinkFacts.make(linked.scheduled, copies: exchange(linked.copies, value: InstanceCopies.make(false)))
 end 'compileProgram'
-
-// deleteStaleCoverage deletes the counts that a run of an earlier build of out wrote, which this build's points would misread:
-// every build does, with coverage or without.
-function deleteStaleCoverage(out String)
-	let path = mxdbg.mxcovPathOf(out)
-	let file = try FilePath.from(path) otherwise panic("backend: the coverage data of {out} is no path")
-	try File.delete(file) otherwise (e) 'stale'
-		if e == FileAccessError.notFound then return
-		ast.unwritableOutput(path, reason: ast.deleteRefusal(e))
-	end 'stale'
-end 'deleteStaleCoverage'
 
 // LinkFacts is what the link of a program found of it (Linked): whether it runs the scheduler, and the instance copies it
 // dropped where the options count them, which the compile's timings report.

@@ -1,0 +1,140 @@
+public let EmitMapFlag = "--emit-map"
+
+public let SymbolMapSuffix = ".map"
+
+public let CountsSuffix = ".mxcov"
+
+public let RefusedBuildExitCode = 1
+
+let NotReplaceableStart = "error E6002: could not replace the build output at "
+
+let NotReplaceableEnd = ", so the output and the files beside it are as they were"
+
+let RecordWordBytes = 8 as Count
+
+let RecordDigestBytes = 16 as Count
+
+public function symbolMapBeside(output FilePath) returns FilePath
+	return try FilePath.from("{output}{SymbolMapSuffix}") otherwise panic("{output}{SymbolMapSuffix} is no path")
+end 'symbolMapBeside'
+
+public function countsBeside(output FilePath) returns FilePath
+	return try FilePath.from("{output}{CountsSuffix}") otherwise panic("{output}{CountsSuffix} is no path")
+end 'countsBeside'
+
+typealias ByteContents = Array with ByteArray
+
+// FilesAsTheyWere is files with the bytes they held when it was made, to hold a refused build to leaving them as they were.
+public type FilesAsTheyWere
+	let paths as FilePathArray
+	let contents as ByteContents
+
+	public static function of(paths FilePathArray) returns Self
+		var contents = ByteContents.create(0)
+		for path in paths 'eachPath'
+			contents.push(harness.fileBytes(path))
+		end 'eachPath'
+		return Self{paths: paths.clone(), contents: contents}
+	end 'of'
+
+	public function expectUnchanged(what String) throws TestFailure
+		for (at, path) in self.paths.enumerated() 'eachPath'
+			try Expect.isTrue(File.exists(path), message: "{what} deleted {path}.")
+			let was = try self.contents.get(at as Count) otherwise panic("the gate could not run — a file past the files kept")
+			try Expect.isTrue(harness.fileBytes(path).equals(was), message: "{what} changed {path}.")
+		end 'eachPath'
+	end 'expectUnchanged'
+end 'FilesAsTheyWere'
+
+// deliveredWithMap is the files a build with debug info and --emit-map places at output.
+public function deliveredWithMap(output FilePath) returns FilePathArray
+	return [harness.debugInfoBeside(output), symbolMapBeside(output), output.clone()].clone()
+end 'deliveredWithMap'
+
+// expectNotReplaceable holds built to the refusal of a build whose set could not be placed: exit RefusedBuildExitCode, nothing on
+// standard output, and on standard error the one line of E6002 for output, whose step and reason each hold every fragment.
+public function expectNotReplaceable(built MxCollectedOutput, output FilePath, fragments StringArray, what String) throws TestFailure
+	let said = "It wrote to stdout: {built.stdout} and to stderr: {built.stderr}"
+	let line = harness.withoutCarriageReturns(built.stderr)
+	try Expect.equal(built.exitCode(), expected: RefusedBuildExitCode, message: "{what} did not exit {RefusedBuildExitCode}. {said}")
+	try Expect.equal(built.stdout, expected: "", message: "{what} wrote on standard output. {said}")
+	try Expect.isTrue(line.startsWith("{NotReplaceableStart}{output}: "), message: "{what} did not refuse with E6002 naming {output}. {said}")
+	try Expect.isTrue(line.endsWith("{NotReplaceableEnd}{harness.LineFeed}"), message: "{what} did not say that the output and the files beside it are as they were. {said}")
+	try Expect.equal(line.split(harness.LineFeed).count(), expected: 2, message: "{what} wrote more than the one line of its refusal. {said}")
+	for fragment in fragments 'eachFragment'
+		try Expect.contains(line, needle: fragment, message: "{what} did not name `{fragment}` in its refusal. {said}")
+	end 'eachFragment'
+end 'expectNotReplaceable'
+
+// ranOutput is the program at the output of program run with no arguments in its case's directory.
+public function ranOutput(program BuildCase, what String) returns MxCollectedOutput
+	return harness.spawnIn(MxExecutable.path(program.output.clone()), arguments: StringArray.create(0), staged: program.caseDir, what: what)
+end 'ranOutput'
+
+// expectGreeting holds ran to a program that printed greeting on one line and exited 0.
+public function expectGreeting(ran MxCollectedOutput, greeting String, what String) throws TestFailure
+	let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	try Expect.equal(ran.exitCode(), expected: 0, message: "{what} exited {ran.exitCode()}. {said}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "{greeting}{harness.LineFeed}", message: "{what} did not print `{greeting}`. {said}")
+end 'expectGreeting'
+
+// RecordCursor reads the bytes of a build record, which lays out each count as eight bytes, the low byte first, and each text
+// after its count (driver/buildrecord.maxon).
+type RecordCursor
+	var source as String
+	var at as Count
+
+	static function of(consumes source String) returns Self
+		return Self{source: source, at: 0}
+	end 'of'
+
+	function count(mutates self) returns Count
+		let word = try source.readWord64(at) otherwise panic("the gate could not run — a build record ends inside a count")
+		self.skip(RecordWordBytes)
+		return word as Count
+	end 'count'
+
+	function skip(mutates self, n Count)
+		at = try at + n otherwise panic("the gate could not run — a build record holds a run past memory")
+		if at > source.byteLength() then panic("the gate could not run — a build record ends inside a run")
+	end 'skip'
+
+	function text(mutates self) returns String
+		let length = self.count()
+		let first = at
+		self.skip(length)
+		return source.sliceBytes(first, endPos: at).clone()
+	end 'text'
+
+	function atEnd() returns bool
+		return at == source.byteLength()
+	end 'atEnd'
+end 'RecordCursor'
+
+// recordedOutputs are the files the build record at record holds as written by its build, in the order it holds them.
+public function recordedOutputs(record FilePath) returns StringArray
+	var cursor = RecordCursor.of(harness.fileText(record))
+	_ = cursor.text()
+	_ = cursor.count()
+	cursor.skip(RecordDigestBytes * 2)
+	let reads = cursor.count()
+	for _ in 0 upto reads 'reads'
+		_ = cursor.text()
+		cursor.skip(RecordDigestBytes)
+	end 'reads'
+	let listings = cursor.count()
+	for _ in 0 upto listings 'listings'
+		_ = cursor.text()
+		_ = cursor.count()
+		_ = cursor.text()
+		cursor.skip(RecordDigestBytes)
+	end 'listings'
+	let written = cursor.count()
+	var paths = StringArray.create(0)
+	for _ in 0 upto written 'written'
+		paths.push(cursor.text())
+		cursor.skip(RecordDigestBytes)
+	end 'written'
+	if not cursor.atEnd() then panic("the gate could not run — the build record {record} holds more than the files the gate reads from it")
+	return paths
+end 'recordedOutputs'

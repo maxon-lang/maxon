@@ -1,0 +1,38 @@
+// The `build` tool's boolean `rebuild` passes `--rebuild`: the build compiles an output its record finds up to date, and the next
+// build without it says the output is up to date again. A `rebuild` of false is no flag.
+
+let RebuildCaseDirName = "mcp-build-with-rebuild-compiles-an-up-to-date-output"
+
+let RebuildGreeting = "rebuilt"
+
+let UpToDateReportPrefix = "Up to date -> "
+
+test 'the build tool given rebuild compiles an output that is up to date, and the build after it says Up to date'
+	let program = harness.stagedProgram(RebuildCaseDirName, source: harness.greetingSource(RebuildGreeting))
+	let caseDir = try program.parent() otherwise panic("a staged program sits in a directory: {program}")
+	let cacheRoot = harness.stagingDir("{caseDir.join(harness.CaseCacheDirName)}")
+	let output = harness.executableIn(caseDir, stem: harness.ProgramOutputStem)
+	let built = argumentsOf([pathMember(program), outputMember(output)])
+	var session = McpSession.start(environment: harness.cacheRootEnvironment(cacheRoot))
+	session.handshake()
+	let first = session.call(2, tool: BuildTool, argumentsJson: built)
+	let second = session.call(3, tool: BuildTool, argumentsJson: built)
+	let notRebuilt = session.call(4, tool: BuildTool, argumentsJson: argumentsOf([pathMember(program), outputMember(output), rebuildMember(false)]))
+	let rebuilt = session.call(5, tool: BuildTool, argumentsJson: argumentsOf([pathMember(program), outputMember(output), rebuildMember(true)]))
+	let after = session.call(6, tool: BuildTool, argumentsJson: built)
+	let code = session.close()
+	harness.discardStagedDir(caseDir)
+	let compiled = "{harness.CompiledReportPrefix}{output}"
+	let upToDate = "{UpToDateReportPrefix}{output}"
+	try Expect.isFalse(toolCallIsError(first), message: "the first `{BuildTool}` of {program} failed: {toolCallText(first)}")
+	try Expect.contains(structuredText(first, key: StdoutKey), needle: compiled, message: "the first `{BuildTool}` of {program} did not compile it: {toolCallText(first)}")
+	try Expect.isFalse(toolCallIsError(second), message: "the second `{BuildTool}`, over a tree nothing changed in, failed: {toolCallText(second)}")
+	try Expect.contains(structuredText(second, key: StdoutKey), needle: upToDate, message: "the second `{BuildTool}`, over a tree nothing changed in, did not say the output is up to date: {toolCallText(second)}")
+	try Expect.isFalse(toolCallIsError(notRebuilt), message: "`{BuildTool}` given a `rebuild` of false failed: {toolCallText(notRebuilt)}")
+	try Expect.contains(structuredText(notRebuilt, key: StdoutKey), needle: upToDate, message: "`{BuildTool}` given a `rebuild` of false did not say the output is up to date: {toolCallText(notRebuilt)}")
+	try Expect.isFalse(toolCallIsError(rebuilt), message: "`{BuildTool}` given `rebuild` failed: {toolCallText(rebuilt)}")
+	try Expect.contains(structuredText(rebuilt, key: StdoutKey), needle: compiled, message: "`{BuildTool}` given `rebuild` did not compile the output that was up to date: {toolCallText(rebuilt)}")
+	try Expect.isFalse(toolCallIsError(after), message: "the `{BuildTool}` after the one given `rebuild` failed: {toolCallText(after)}")
+	try Expect.contains(structuredText(after, key: StdoutKey), needle: upToDate, message: "the `{BuildTool}` after the one given `rebuild` did not say the output is up to date: {toolCallText(after)}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+end 'the build tool given rebuild compiles an output that is up to date, and the build after it says Up to date'

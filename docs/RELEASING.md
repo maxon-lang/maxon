@@ -626,7 +626,7 @@ Re-download from the release page — not the local `dist/` copy, which is the t
 
 - Extract into a directory **outside any git checkout**, `cd` somewhere else entirely, and compile a
   program with the full path to the extracted `maxon`. This is what proves the walk up from the
-  executable finds the packaged `stdlib/` and `runtime/`, and that the tree lock behaves when there is
+  executable finds the packaged `stdlib/` and `runtime/`, and that a build places its output when there is
   no checkout above either the compiler or the source.
 - Both install scripts on a clean machine, then `maxon version` in a new terminal.
 - `docker run --rm ghcr.io/maxon-lang/maxon maxon version`, logged out, so the package is public.

@@ -1,0 +1,42 @@
+// A `build` onto the slot a server was started from that cannot make its staging directory, because a file is there, is refused with
+// E6002 before it touches the slot, and the slot and its debug info are as they were. A build after the file is gone places them.
+
+let UnstageableCaseDirName = "mcp-build-that-cannot-stage-its-files"
+
+let UnstageableLine = "built once the staging directory could be made"
+
+let UnstageableOccupiedContent = "a file where the staging directory goes\n"
+
+let UnstageableDebugInfoContent = "the slot's debug info\n"
+
+let UnstageableNotReplaceableCode = "E6002"
+
+test 'a build that cannot make its staging directory is refused E6002, leaves the slot and its debug info as they were, and the next build places them'
+	let staged = SlotBuild.stagedIn(UnstageableCaseDirName)
+	let program = staged.sourceFile()
+	harness.writeStagedFile(program, content: harness.greetingSource(UnstageableLine))
+	let debugInfo = harness.debugInfoBeside(staged.slot)
+	harness.writeStagedFile(debugInfo, content: UnstageableDebugInfoContent)
+	let staging = harness.stagingDirectoryOf(staged.slot)
+	harness.writeStagedFile(staging, content: UnstageableOccupiedContent)
+	let before = harness.fileBytes(staged.slot)
+	var session = staged.serve()
+	let refused = staged.buildOverSlot(session, id: 2, file: program)
+	let kept = harness.fileBytes(staged.slot)
+	let debugInfoKept = harness.fileText(debugInfo)
+	let stagingKept = harness.fileText(staging)
+	try File.delete(staging) otherwise panic("the gate could not run — could not remove {staging}")
+	let placed = staged.buildOverSlot(session, id: 3, file: program)
+	let code = session.close()
+	let built = harness.spawnIn(MxExecutable.path(staged.slot.clone()), arguments: StringArray.create(0), staged: staged.caseDir, what: "the slot {staged.slot} after the build that could stage its files")
+	staged.discard()
+	try Expect.isTrue(toolCallIsError(refused), message: "`{BuildTool}` with no directory to stage its files in was answered as a success: {toolCallText(refused)}")
+	try Expect.contains(toolCallText(refused), needle: UnstageableNotReplaceableCode, message: "the refusal must carry {UnstageableNotReplaceableCode}: {toolCallText(refused)}")
+	try Expect.equal(structuredInt(refused, key: ExitCodeKey), expected: SlotBuildFailureExit, message: "a refused build must answer the exit code of the command: {toolCallText(refused)}")
+	try Expect.isTrue(kept.equals(before), message: "the slot must still be the image the server runs ({before.count()} bytes) after a build that could not stage its files; it holds {kept.count()} bytes that differ.")
+	try Expect.equal(debugInfoKept, expected: UnstageableDebugInfoContent, message: "the slot's debug info must survive a build that could not stage its files unchanged.")
+	try Expect.equal(stagingKept, expected: UnstageableOccupiedContent, message: "the file where the staging directory goes must survive the refused build unchanged.")
+	try Expect.isFalse(toolCallIsError(placed), message: "`{BuildTool}` after the file in the staging directory's place was removed failed: {toolCallText(placed)}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	try Expect.equal(harness.withoutCarriageReturns(built.stdout), expected: "{UnstageableLine}{harness.LineFeed}", message: "the slot is not the program the second build wrote. It wrote to stdout: {built.stdout} and to stderr: {built.stderr}")
+end 'a build that cannot make its staging directory is refused E6002, leaves the slot and its debug info as they were, and the next build places them'

@@ -1671,6 +1671,17 @@ The compiler reports it as:
 
 - `'{name}' holds a 256-bit vector, which arm64 has no register for: write the routine under '#if arch(x64)' and give arm64 the 128-bit one, or none`
 
+## Output (E6xxx)
+
+### E6002 — `binaryOutputNotReplaceable`
+
+A compiled executable, or a file a build delivers beside it (its debug info or its symbol map), could not be put at its output path: the system refused to make the staging directory beside the output or to open the lock in it that every build of the output holds, to write the new files there, to move an earlier file aside or to rename a new one into place. The output and the files beside it are left as they were, or, where putting them back was refused too, the message names where the earlier and the new files are. Make the output's directory writable, or remove what stands in the way (a directory at the output's path, a file where the staging directory goes, or a directory where its lock goes), and build again.
+
+The compiler reports it as:
+
+- `could not replace the build output at {output}: {step} was refused ({reason}), so the output and the files beside it are as they were`
+- `could not replace the build output at {output}: {step} was refused ({reason}), and putting the earlier files back was refused too ({putBack}). The earlier files are at {earlier} and the new ones at {fresh}: move each to its place by hand`
+
 ## Internal (E9xxx)
 
 ### E9000 — `unsupported`

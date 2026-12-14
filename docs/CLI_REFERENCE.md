@@ -7,7 +7,7 @@ this one does not yet. The compiler is described in `COMPILER.md`.
 
 | Command | What it does |
 |---|---|
-| `maxon build [<file\|dir\|target>] [--output=<path>] [--target=<arch>-<os>] [--rebuild] [--log=[<category>:]<level>]...` | compile, and print `Compiled -> <path>` on standard output, the path being the executable's as the build spells it, relative to the working directory where its output is (`.maxon/<name>` for a project's target, the path of `--output=` as it was given, and else the one derived from the path built, below), and with the host's separators; where the build record of the output (see "Build cache" in COMPILER.md) finds that nothing the output was made from has changed (the options, the compiler, each file the build read and each directory it listed, by content, and the files it wrote), print `Up to date -> <path>` instead and compile nothing. `--rebuild` compiles regardless, still linking unchanged modules from the build cache, and writes a new record. So does an option that asks for what only the compile produces, a report, a file or a check (`--emit-ir`, `--emit-ir-function=`, `--emit-reach`, `--explain-inline`, `--timings`, `--metrics=`, `--trace=`, `--verify-cache`, `--verify-reads` and `--reverse-modules`), which changes nothing of the output and so is in no record: the build compiles, and keeps its record where the cache allows one (`--emit-ir`, `--emit-reach` and `--explain-inline` use no build cache). `--log=build:info` names, on standard error, why a build compiles (see `--log=` below). A build of an output that another build holds says `waiting for another build of <path>` once on standard error and waits for it. With the cache off (`MAXON_RUN_CACHE_ROOT=off`) every build compiles and keeps no record; the path given is the project's root, and a directory is a project, one module per directory (see "Modules" in COMPILER.md); `--target` names the target, `x64-windows`, `x64-linux`, `arm64-linux` or `arm64-macos` (see "Targets"), the system the compiler runs on by default. As maxon's, the executable is `--output=`'s path with the target's extension where it does not end in it, or else named for the path: a file is built beside itself (`app.maxon` gives `app.exe`) and a directory into itself under its own name (`app` gives `app/app.exe`, `.` the working directory's name), and a file system's root, which has no name, is refused naming `--output=`. A file of tests (`.maxtest`) is refused as a path to build (exit 1) naming `maxon test <path>`, which builds and runs it. A second path is refused (see "Where it differs from Maxon" in DIFFERENCES.md) |
+| `maxon build [<file\|dir\|target>] [--output=<path>] [--target=<arch>-<os>] [--rebuild] [--log=[<category>:]<level>]...` | compile, and print `Compiled -> <path>` on standard output, the path being the executable's as the build spells it, relative to the working directory where its output is (`.maxon/<name>` for a project's target, the path of `--output=` as it was given, and else the one derived from the path built, below), and with the host's separators; where the build record of the output (see "Build cache" in COMPILER.md) finds that nothing the output was made from has changed (the options, the compiler, each file the build read and each directory it listed, by content, and the files it wrote), print `Up to date -> <path>` instead and compile nothing. `--rebuild` compiles regardless, still linking unchanged modules from the build cache, and writes a new record. So does an option that asks for what only the compile produces, a report, a file or a check (`--emit-ir`, `--emit-ir-function=`, `--emit-reach`, `--explain-inline`, `--timings`, `--metrics=`, `--trace=`, `--verify-cache`, `--verify-reads` and `--reverse-modules`), which changes nothing of the output and so is in no record: the build compiles, and keeps its record where the cache allows one (`--emit-ir`, `--emit-reach` and `--explain-inline` use no build cache). `--log=build:info` names, on standard error, why a build compiles (see `--log=` below). Every build of one output, with a record or without, holds the output's lock, `.staging-<hex>/lock` (see "How a build places its output"), from before it decides whether to compile until its files are placed and its record written: a build of an output that another build holds says `waiting for another build of <path>` once on standard error and waits for it. With the cache off (`MAXON_RUN_CACHE_ROOT=off`) every build compiles and keeps no record; the path given is the project's root, and a directory is a project, one module per directory (see "Modules" in COMPILER.md); `--target` names the target, `x64-windows`, `x64-linux`, `arm64-linux` or `arm64-macos` (see "Targets"), the system the compiler runs on by default. As maxon's, the executable is `--output=`'s path with the target's extension where it does not end in it, or else named for the path: a file is built beside itself (`app.maxon` gives `app.exe`) and a directory into itself under its own name (`app` gives `app/app.exe`, `.` the working directory's name), and a file system's root, which has no name, is refused naming `--output=`. A file of tests (`.maxtest`) is refused as a path to build (exit 1) naming `maxon test <path>`, which builds and runs it. A second path is refused (see "Where it differs from Maxon" in DIFFERENCES.md) |
 | `maxon build [<target>] [--output=<path>] [--target=<arch>-<os>] [--rebuild]` | with no path, build a target of the `.maxproj` file of the working directory, as maxon's `maxon build` does (see "Project files" in COMPILER.md): its one target, or the target that a lone word names (a `-` in it reads as `_`; a word that names no target is a path). It first reports on standard error the breaking changes since the compiler release that last built the project, and records this compiler's release once the build succeeds (see [Breaking changes since the last build](#breaking-changes-since-the-last-build)) |
 | `maxon breaking-changes [<path>] [--since=X.Y.Z] [--json]` | print on standard output what a build of the project reports on standard error of the breaking changes since the compiler release that last built it, line for line, and nothing where there is none: the project is the one whose `.maxproj` file governs the path (the working directory when none is named; see [Which project a path is in](#which-project-a-path-is-in)), and its record is read, never written, nor anything made for it. `--since=X.Y.Z` lists the changes since that release instead, under the first line `Breaking changes since maxon X.Y.Z:`, and reads no record and needs no project. `--json` prints one JSON document instead: `recordedVersion` (the release recorded or named; absent where the project has no record), `compilerVersion` (this compiler's version) and `changes`, each `{version, change, fix}`, newest first. Exit 0 when it answered; 1 for a path that is not there or in no project, a record the build would refuse (with the build's words; see [Breaking changes since the last build](#breaking-changes-since-the-last-build)), or a `--since=` that names no release; 2 for a command line it refuses, a second path among them |
 | `maxon init [<directory>]` | make a project, as maxon's `init` does (`maxon-bin/projectfile/init.maxon`): `<name>.maxproj`, whose one target `build` describes the build of the directory with no output, so `build` writes `.maxon/<name>`, and a `main.maxon` that prints `Hello, world!`, in the directory (the working directory when none is named, made when it is not there), `<name>` being its name; it prints the two paths and the command that builds them. Both files are checked before either is written: a directory that holds a `.maxproj` file or a `main.maxon` is refused naming it, and one inside another project's tree with `E2074`, each with nothing written and exit 1, as is a second word or a directory with no name |
@@ -171,8 +171,7 @@ file or directory and `build.why=<text>` where it carries a text. The reason is 
 `optionsChanged` (the options, the absolute path of the program built, and the absolute paths of the compiler's runtime and library
 directories), `sourceChanged` and `sourceMissing` (a file the build read), `listingChanged` (a directory its discovery
 listed), `outputChanged` and `outputMissing` (a file it wrote); or, for a build that keeps no record, `cacheUnused` (the cache
-off, or an option that uses none), `noCacheRoot`, `outputUnidentified` (an output with no identity to key a record by) and
-`lockUnopened` (an output's lock whose file cannot be opened), the last two after their warning.
+off, or an option that uses none), `noCacheRoot` and `outputUnidentified` (an output with no identity to key a record by), the last after its warning.
 `--count-allocations` builds an executable that counts its live heap boxes (see "Counting allocations" in COMPILER.md); it is for
 development, and `maxon corpus` always uses it. `--count-bounds-tests` (development only, on `build` and `execute`)
 builds an executable that counts the bounds tests it runs, those of an access by index that the range analysis did not prove
@@ -463,7 +462,7 @@ names the argument; a name that is no tool is error `-32602`.
 
 | Tool | Runs | Arguments |
 |---|---|---|
-| `build` | `maxon build [<path>] [--output=<output>] [--target=<target>] [--emit-ir]` | `path` (a file or a project directory; the server's working directory when neither it nor `source` is given), `source`, `output`, `target`, `emitIr` (true or false) |
+| `build` | `maxon build [<path>] [--output=<output>] [--target=<target>] [--emit-ir] [--rebuild]` | `path` (a file or a project directory; the server's working directory when neither it nor `source` is given), `source`, `output`, `target`, `emitIr` and `rebuild` (true or false) |
 | `execute` | `maxon execute <path> [<arguments>...]` | `path` or `source` (one of them), `arguments` (a list of text, each handed to the program untouched) |
 | `test` | `maxon test --json [<path>] [--filter=<pattern>]...` | `path` (a project directory or one `.maxtest` file; the working directory when absent), `filter` (a list of text, each passed as `--filter=<pattern>`) |
 | `spec_test` | `maxon spec-test [<path>] --save-results=<scratch> [--filter=<pattern>]... [--only=<file.md>]... [--shard=<K/N>] [--network] [--interpret]` | `path` (a spec `.md` file or directory, choosing the compiler through checkout routing; when absent, the server's working directory chooses the compiler and `spec-test` runs the specs nearest that compiler), `filter` (list of text, each `--filter=`), `only` (list of text, each `--only=`), `shard` (`K/N`, validated by `spec-test`), `network` (true or false), `interpret` (true or false), `cases` (true or false, default false: include per-case `cases` in the answer) |
@@ -1061,12 +1060,43 @@ A plain `maxon build <directory>` without `--output=` writes the executable into
 for it (`maxon build app` writes `app/app.exe` on Windows). Pass `--output=` or build a project target
 to choose the location.
 
-### Not in this compiler yet
+### How a build places its output
 
-The old compiler's tree lock (the `.maxon-tree.lock` file, `E6002` and exit code 2 when held), the staging directory
-`.staging-<hex>/` that a build's output is renamed out of, the renaming aside of a running compiler's image to
-`maxon.previous`, and the MCP server's rebuild tool return in a later release. Until then `build` writes its output beside its name and
-renames it over (see "Build cache" in COMPILER.md), under the output's lock alone.
+Every executable the compiler writes (`build`, `run`, `execute`, a runner's and a spec case's) is placed with the files
+beside it that the build makes, its debug info (`<output>.mxdbg`) and its symbol map (`<output>.map`, with `--emit-map`), as
+one set. The build writes the whole set into a directory of its own process in `.staging-<hex>/` beside the output, where
+`<hex>` is 12 hexadecimal digits of the SHA-256 of the output's file name, then renames each file into place, the executable
+last. Where the system refuses to rename a file over the one at its name, as Windows does over an executable that a program
+runs, the earlier file is moved aside into the staging directory and the new one renamed in, on every system, so a build
+replaces a program that is running, the compiler's own image among them. If a file cannot be placed, every file already
+placed is put back, so the output's files are all the earlier ones or all the new ones; a compile that fails leaves them as
+they were. The counts of a coverage run of the earlier executable (`<output>.mxcov`) are deleted once the set is placed.
+Whether the output can be replaced is the directory's permission, never the output's read-only mark.
+
+The staging directory stays beside the output as its one hidden companion: it holds the lock, `lock`, that every `build` of
+the output holds from before it decides whether to compile until its files are placed and its record written, so that two
+builds of one output, with the build cache or without it, never place it at once; a build that finds it held says `waiting for
+another build of <path>` once on standard error and waits. A lock's file is never deleted, since a build that has it open would
+hold a file another build no longer finds. A process removes its own entry once it is empty. A file the system will not
+remove, as a program that runs holds its executable on Windows, stays in its process's entry, and a later build of the output
+removes the entries of processes that have ended, judged by whether the process runs, never by age, and never the lock;
+`--log=build:debug` names one it could not remove. `run`, `execute`, the runners and the language server build to names of
+their own process and take no lock.
+
+A build whose set cannot be placed fails with `E6002`, exit 1, and one line on standard error that names the output, the
+step the system refused and its reason:
+
+```
+error E6002: could not replace the build output at <output>: <step> was refused (<reason>), so the output and the files beside it are as they were
+```
+
+A build whose lock cannot be made or opened is refused the same way before it compiles, with the step `locking the output
+with <staging>/lock` and the system's reason, and the output is left as it was; no build places its output unlocked.
+
+Where putting the earlier files back was refused too, the line names that refusal and where the earlier and the new files
+are, to move into place by hand. A file the line names lies in the staging directory under a name that starts `stranded-`,
+which no build removes: the compiler never deletes a file that `E6002` names for recovery, and it is yours to move or delete.
+Any other file the compiler cannot write is `error: cannot write <path>: <reason>`, with no code.
 
 ## Targets
 
@@ -1180,6 +1210,5 @@ and blobs.
 The old compiler had these; the compiler of `maxon-bin/` brings them back in a later release, and until then the command or
 flag is refused or absent.
 
-- The MCP server's `rebuild` tool (#419).
 - The debugger on Linux (#408; `maxon debug` and `maxon dap` run on x64 Windows and arm64 macOS; `--symbolize` and `--dump-info` work everywhere).
 - WebAssembly output (#425) and the sanitizer (#424).

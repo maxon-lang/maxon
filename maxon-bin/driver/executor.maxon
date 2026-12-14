@@ -179,6 +179,8 @@ service ProjectStation
 	var answered as bool
 	// stopped is whether the compile was asked to stop (stop).
 	var stopped as bool
+	// delivered is the set of files the link placed (linkUnits).
+	var delivered as Option with ast.Delivery
 
 	static function create(consumes p ast.Project, consumes ready frozen with Ready, consumes errs diag.ErrorList, makesProgram bool, modules Count, consumes timings Timings, consumes trace Trace) returns Self
 		var units = backend.UnitList.create(0)
@@ -186,7 +188,7 @@ service ProjectStation
 			units.push(backend.CodeUnit.new())
 		end 'modules'
 		let earlier = errs.count()
-		return Self{p: p, ready: ready, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homes: 0, timings: timings, trace: trace, orderParts: OrderParts.create(0), stale: project.CountList.create(0), ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false}
+		return Self{p: p, ready: ready, errs: errs, earlier: earlier, gates: Gates.create(0), states: TaskStates.create(0), errors: ErrorLists.create(0), entryPlan: check.EntryPlan.none(makesProgram), units: units, homes: 0, timings: timings, trace: trace, orderParts: OrderParts.create(0), stale: project.CountList.create(0), ended: CompileEnd.of(PathBuild.ended(0), tests: 0), answered: false, stopped: false, delivered: Option.none}
 	end 'create'
 
 	// arrive takes in what an input gave task, and runs the task once every input of it arrived.
@@ -357,7 +359,9 @@ service ProjectStation
 	function linkOrDrop(mutates self, c Compile, known Known)
 		let made = exchange(units, value: backend.UnitList.create(0))
 		if c.goal == Goal.units then return
-		var linked = linkUnits(c, p: p, units: made, ready: ready.units, known: known)
+		var placed as Option with ast.Delivery
+		var linked = linkUnits(c, p: p, units: made, ready: ready.units, known: known, delivered: placed)
+		self.delivered = placed
 		timings.addLink(linked)
 	end 'linkOrDrop'
 
@@ -423,7 +427,7 @@ service ProjectStation
 		let built = PathBuild.settled(exchange(errs, value: diag.ErrorList.create(0)), options: ctx.compile.options)
 		if ctx.compile.cache.enabled() then trimWhenDue(ctx.compile.cache)
 		recordAfter(ctx.compile.options.recordedProject, code: built.code)
-		deliverBuild(ctx.compile, known: known, code: built.code)
+		deliverBuild(ctx.compile, delivered: delivered, known: known, code: built.code)
 		if not ctx.compile.options.countAllocations and not ctx.compile.options.runsTests and not ctx.compile.options.keepsRunning and not ctx.compile.options.answersErrors 'atOnce'
 			// Every output is written and every diagnostic printed: dropping the compile's data would only cost time.
 			Process.exit(built.code)

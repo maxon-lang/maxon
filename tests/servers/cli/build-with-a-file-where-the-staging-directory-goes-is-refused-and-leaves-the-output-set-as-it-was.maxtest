@@ -1,0 +1,26 @@
+let OccupiedStagingCaseDirName = "cli-build-with-a-file-where-the-staging-directory-goes"
+
+let OccupiedStagingContent = "a file where the staging directory goes\n"
+
+test 'a build with a file where its staging directory goes is refused with E6002 and leaves the output, its debug info and its map as they were, and the build after the file is gone replaces them'
+	let program = BuildCase.stagedIn(OccupiedStagingCaseDirName)
+	let first = program.build(extraArguments: [EmitMapFlag])
+	try program.expectReport(first, prefix: harness.CompiledReportPrefix, what: "the first build of {program.programDir} with {EmitMapFlag}")
+	let earlier = FilesAsTheyWere.of(deliveredWithMap(program.output))
+	let staging = harness.stagingDirectoryOf(program.output)
+	if not Directory.removeTree(staging).isEmpty() then panic("the gate could not run — could not remove the staging directory {staging} the first build kept.")
+	harness.writeStagedFile(staging, content: OccupiedStagingContent)
+	program.writeGreeting(SecondGreeting)
+	let refused = program.build(extraArguments: [EmitMapFlag])
+	let step = "locking the output with {harness.outputLockOf(program.output)}"
+	let reason = "{staging} is there and is not a directory"
+	try expectNotReplaceable(refused, output: program.output, fragments: [step, reason], what: "the build of {program.programDir} with a file at {staging}")
+	try earlier.expectUnchanged("the build of {program.programDir} that was refused")
+	try Expect.equal(harness.fileText(staging), expected: OccupiedStagingContent, message: "the refused build touched the file at {staging}.")
+	try File.delete(staging) otherwise panic("the gate could not run — could not remove {staging}.")
+	let again = program.build(extraArguments: [EmitMapFlag])
+	try program.expectReport(again, prefix: harness.CompiledReportPrefix, what: "the build of {program.programDir} once {staging} was gone")
+	try expectGreeting(ranOutput(program, what: "the program {program.output} of the build once {staging} was gone"), greeting: SecondGreeting, what: "the program {program.output} of the build once {staging} was gone")
+	try Expect.equal(harness.stagingLeftoversOf(program.output).count(), expected: 0, message: "the build left entries in {staging} once it had placed its files: {harness.spacedPaths(harness.stagingLeftoversOf(program.output))}")
+	program.discard()
+end 'a build with a file where its staging directory goes is refused with E6002 and leaves the output, its debug info and its map as they were, and the build after the file is gone replaces them'

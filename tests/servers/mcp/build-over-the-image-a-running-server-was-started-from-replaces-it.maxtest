@@ -1,0 +1,40 @@
+// A server started from the slot of a checkout survives a `build` whose output is that slot: the build's child runs the slot's
+// image and replaces it, the server holds it as its own, and where the system refuses to rename over a running executable the
+// earlier file is moved aside into the output's staging directory. A later build, once nothing holds an image, leaves nothing beside
+// the slot but what it placed.
+
+let RunningImageCaseDirName = "mcp-build-over-the-image-a-running-server-runs"
+
+let RunningImageLine = "built over a running server"
+
+let RunningImageSecondLine = "built over a slot nothing runs"
+
+test 'a build onto the image a running server was started from replaces it, the server keeps answering, and the next build leaves nothing beside the slot'
+	let staged = SlotBuild.stagedIn(RunningImageCaseDirName)
+	let program = staged.sourceFile()
+	harness.writeStagedFile(program, content: harness.greetingSource(RunningImageLine))
+	var session = staged.serve()
+	let built = staged.buildOverSlot(session, id: 2, file: program)
+	let answered = session.call(3, tool: LookupTool, argumentsJson: "\{\"code\":\"{ErrorCodeAsked}\"\}")
+	let code = session.close()
+	let replaced = harness.spawnIn(MxExecutable.path(staged.slot.clone()), arguments: StringArray.create(0), staged: staged.caseDir, what: "the slot {staged.slot} after a build onto it")
+	staged.reinstall()
+	harness.writeStagedFile(program, content: harness.greetingSource(RunningImageSecondLine))
+	var second = staged.serve()
+	let rebuilt = staged.buildOverSlot(second, id: 2, file: program)
+	let secondCode = second.close()
+	let leftovers = staged.leftoversBesideSlot()
+	let rebuiltRan = harness.spawnIn(MxExecutable.path(staged.slot.clone()), arguments: StringArray.create(0), staged: staged.caseDir, what: "the slot {staged.slot} after the second build onto it")
+	staged.discard()
+	try Expect.isFalse(toolCallIsError(built), message: "`{BuildTool}` onto the image the server runs failed: {toolCallText(built)}")
+	try Expect.contains(structuredText(built, key: StdoutKey), needle: "{harness.CompiledReportPrefix}{staged.slot}", message: "`{BuildTool}` onto the image the server runs did not compile into the slot: {toolCallText(built)}")
+	try Expect.isFalse(toolCallIsError(answered), message: "the server did not answer after its image was replaced: {toolCallText(answered)}")
+	try Expect.equal(structuredText(answered, key: "code"), expected: ErrorCodeAsked, message: "the server answered another code than the one asked after its image was replaced: {toolCallText(answered)}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	try Expect.equal(replaced.exitCode(), expected: 0, message: "the slot, built over while the server ran it, exited {replaced.exitCode()}. It wrote to stderr: {replaced.stderr}")
+	try Expect.equal(harness.withoutCarriageReturns(replaced.stdout), expected: "{RunningImageLine}{harness.LineFeed}", message: "the slot is not the program the build wrote. It wrote to stdout: {replaced.stdout}")
+	try Expect.isFalse(toolCallIsError(rebuilt), message: "`{BuildTool}` onto an image no process runs failed: {toolCallText(rebuilt)}")
+	try Expect.equal(secondCode, expected: 0, message: EndOfInputExitMessage)
+	try Expect.equal(harness.withoutCarriageReturns(rebuiltRan.stdout), expected: "{RunningImageSecondLine}{harness.LineFeed}", message: "the slot is not the program the second build wrote. It wrote to stdout: {rebuiltRan.stdout}")
+	try Expect.isEmpty(leftovers, message: "a build onto the slot, with no process running an earlier image, may leave only the slot and its debug info in its directory; it left:{leftovers}")
+end 'a build onto the image a running server was started from replaces it, the server keeps answering, and the next build leaves nothing beside the slot'
