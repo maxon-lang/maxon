@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { STATUS, claimedIssues, assignableIssues, isClassWork, roadmapIssue, unprioritizedIssues } from '../roadmap/items.mjs';
 import { REPEAT, GhError, gh, api, runGh, ghOutcome, sleep } from '../lib/gh.mjs';
 import { LIVE_HEARTBEAT_MINUTES, SCOPE_SEPARATOR, PAUSE_ACTION, STOP_ACTION, HELD_ACTION, ORCHESTRATOR_ID, PACE, STATE, POLL_INTERVAL_MINUTES, planBudget } from './budget.mjs';
+import { endFailuresWithTheirMessage } from '../lib/failure.mjs';
+
+endFailuresWithTheirMessage(import.meta.url);
 
 const SESSION_KEY = 'session';
 const STATUS_LINE_LIMIT_KINDS = { five_hour: SESSION_KEY, seven_day: 'weekly_all' };

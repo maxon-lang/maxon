@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import { REPEAT, gh } from '../lib/gh.mjs';
+import { endFailuresWithTheirMessage } from '../lib/failure.mjs';
+
+endFailuresWithTheirMessage(import.meta.url);
 
 const OWNER = 'maxon-lang';
 const REPO = 'maxon-lang/maxon';

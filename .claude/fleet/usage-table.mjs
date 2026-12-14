@@ -2,6 +2,9 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { endFailuresWithTheirMessage } from '../lib/failure.mjs';
+
+endFailuresWithTheirMessage(import.meta.url);
 
 const JSONL_SUFFIX = '.jsonl';
 const META_SUFFIX = '.meta.json';

@@ -5,6 +5,9 @@ import { REPEAT, gh } from '../lib/gh.mjs';
 import { requirePublicText } from './public-text.mjs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { endFailuresWithTheirMessage } from '../lib/failure.mjs';
+
+endFailuresWithTheirMessage(import.meta.url);
 
 const REPO = 'maxon-lang/maxon';
 const PRIORITIES = ['P0', 'P1', 'P2', 'P3'];

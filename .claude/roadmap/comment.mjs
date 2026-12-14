@@ -2,6 +2,9 @@
 import { readFileSync } from 'node:fs';
 import { REPEAT, gh } from '../lib/gh.mjs';
 import { requirePublicText } from './public-text.mjs';
+import { endFailuresWithTheirMessage } from '../lib/failure.mjs';
+
+endFailuresWithTheirMessage(import.meta.url);
 
 const REPO = 'maxon-lang/maxon';
 

@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import { PRIORITY_FIELD, unprioritizedIssues } from './items.mjs';
+import { endFailuresWithTheirMessage } from '../lib/failure.mjs';
+
+endFailuresWithTheirMessage(import.meta.url);
 
 const missing = unprioritizedIssues();
 for (const issue of missing) console.log(`#${issue.number} ${issue.title}`);
