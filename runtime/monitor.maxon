@@ -304,17 +304,28 @@ end 'preemptOne'
 // The exit claim, Go's suspendLock of os_windows.go: a thread the monitor has suspended may hold a lock of the system's that
 // ExitProcess takes, so the monitor suspends a thread only while it holds the claim, a runtime lock, and a thread that ends
 // the process takes the claim for good first; once it has, the monitor stops no thread again. schedExitingOffset holds the
-// claimer's context, so a thread that has it may end the process again (checkLeaks after mainRunCounted).
+// claimant (exitClaimant), so the code that has it may end the process again (checkLeaks after mainRunCounted).
 
 // takeExitClaim is Go's lock of suspendLock before ExitProcess, which is never let go: it takes the claim for good for the
-// running thread, sleeping out a suspension the monitor has under way.
+// running claimant, sleeping out a suspension the monitor has under way.
 function takeExitClaim(context Count)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	if scheduler == noScheduler then return
-	if __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == context then return
+	let claimant = exitClaimant(context)
+	if __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == claimant then return
 	lock(scheduler, offset: schedExitClaimOffset)
-	__Raw.storeRelease(scheduler, offset: schedExitingOffset, value: context)
+	__Raw.storeRelease(scheduler, offset: schedExitingOffset, value: claimant)
 end 'takeExitClaim'
+
+// exitClaimant is who holds the exit claim that code running on a thread takes: its green thread, or the thread off one. Go's
+// suspendLock is its M's, whose fatal path never leaves the M (systemstack); the fatal door runs on the failing green thread's own
+// stack, and a blocking call's bracket there (the door's test hold, endHold) may resume it on another thread (exitBlocking, Go's
+// exitsyscall), where a claim of the thread's would be another's and its next take would wait on itself for good.
+function exitClaimant(context Count) returns Count
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	if g == noGreen then return context
+	return g
+end 'exitClaimant'
 
 #if os(Windows)
 	let suspendFailed = 0xFFFFFFFF as Count
@@ -336,7 +347,7 @@ end 'takeExitClaim'
 		// Go's preemptM takes suspendLock with a blocking lock. This tries the lock's door alone: an exit holds the claim for good
 		// and its hooks still need the monitor, which a blocking lock would put to sleep for good. The thread that holds the claim
 		// for good, the fatal door's as it freezes the world, suspends under it, since it alone ends the process.
-		let claimed = __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == __Raw.threadContext()
+		let claimed = __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == exitClaimant(__Raw.threadContext())
 		if not claimed and __Raw.compareExchange(scheduler, offset: schedExitClaimOffset, expected: 0, desired: mutexLocked) != 0 then return
 		let counted = preemptCounts(scheduler) != 0
 		var start = 0 as Count

@@ -1,19 +1,34 @@
 // Two green threads that fail at once write one panic line: the first to take the exit claim holds the fatal door, and the second
 // waits on the claim for good, as Go's second panicking M sleeps, so its line is never written and the process exits with 2 once
 // the first has written its own and the listing. The door's hold (testHoldDoorClaimed) keeps the first, once it has the claim, from
-// writing until main has seen the second sleep on the claim and lets the first go; both fail with the same words, since either may
-// take it first. At one processor the second would keep the only one as it waits, so there one panic runs unheld.
+// writing until main has seen the second sleep on the claim; both fail with the same words, since either may take it first. The
+// first sleeps out the hold in a blocking call, whose processor the monitor retakes once main, the second and a spinner on each
+// other processor hold every one, so the first comes back from the call to no processor and goes to the global run queue (Go's
+// exitsyscall), from which another thread runs the rest of its door: the claim is the green thread's, which its next take finds
+// its own there. Nothing is preempted meanwhile (testHoldNoPreempt), so the spinners keep their processors until main lets them go.
+// At one processor the second would keep the only one as it waits, so there one panic runs unheld.
 // expect-exit: 2
 // expect-stderr: panic at
 // expect-stderr: : one of two at once
 // expect-stderr: green thread
 //> two green threads fail at once
 
+// The words main and the spinners share: how many spinners have started, and whether main has let them go.
+let spinStartedOffset = 0 as Count
+
+let spinReleasedOffset = 8 as Count
+
+let spinWordsBytes = 16 as Count
+
+// Main and the second failing green thread hold a processor each; a spinner holds every other.
+let heldByMainAndSecond = 2 as Count
+
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
 	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: "two green threads fail at once\n")
-	if procCount(scheduler) == 1 then panic("one of two at once")
-	testHoldsChange(scheduler, clear: everyHold, add: testHoldDoorClaimed)
+	let procs = procCount(scheduler)
+	if procs == 1 then panic("one of two at once")
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldDoorClaimed + testHoldNoPreempt)
 	let first = greenSpawn(__Raw.codeAddress("failing"))
 	greenReady(first)
 	let second = greenSpawn(__Raw.codeAddress("failing"))
@@ -24,6 +39,23 @@ function main() returns ExitCode
 	while (__Raw.loadAcquire(scheduler, offset: schedExitClaimOffset) and mutexSleeping) == 0 'unwaited'
 		greenYield()
 	end 'unwaited'
+	let words = allocUncounted(spinWordsBytes)
+	__Raw.storeWord(words, offset: spinStartedOffset, value: 0)
+	__Raw.storeWord(words, offset: spinReleasedOffset, value: 0)
+	let spinners = try procs - heldByMainAndSecond otherwise panic("two processors at least run the hold")
+	for _ in 0 upto spinners 'spawn'
+		let spinner = greenSpawn(__Raw.codeAddress("spinning"))
+		greenSetArgument(spinner, index: 0, value: words)
+		greenReady(spinner)
+	end 'spawn'
+	while __Raw.loadAcquire(words, offset: spinStartedOffset) != spinners 'starting'
+		__Raw.spinPause()
+	end 'starting'
+	testHoldsChange(scheduler, clear: testHoldDoorClaimed + testEndHeld, add: 0)
+	while not globalQueued(scheduler) 'returning'
+		__Raw.spinPause()
+	end 'returning'
+	__Raw.storeRelease(words, offset: spinReleasedOffset, value: set)
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	_ = greenAwait(first)
 	return 0
@@ -33,3 +65,13 @@ end 'main'
 function failing(g Count) returns Count
 	panic("one of two at once")
 end 'failing'
+
+// spinning holds its processor until main lets it go.
+function spinning(g Count) returns Count
+	let words = greenArgument(g, index: 0)
+	_ = __Raw.atomicAdd(words, offset: spinStartedOffset, value: 1)
+	while __Raw.loadAcquire(words, offset: spinReleasedOffset) == 0 'held'
+		__Raw.spinPause()
+	end 'held'
+	return 0
+end 'spinning'
