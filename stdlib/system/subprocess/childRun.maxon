@@ -62,22 +62,28 @@ function progressWhileOutputIsOpen(child StreamingSubprocess, endsWhen RunEndsWh
 	end 'endsWhen'
 end 'progressWhileOutputIsOpen'
 
+// A poll that finds the exit says only that the child has exited, as it does for a child whose RunEnd is ending its tree, so the
+// exit is taken through the wait, which answers such a run as its deadline's: the host decides whether the child's exit or the
+// close of its output is seen first.
 function exitPolled(child StreamingSubprocess) returns ChildProgress
 	match child.pollExit() 'exitPoll'
 		running then return ChildProgress.carryOn
 		reapedElsewhere then return ChildProgress.ended(ChildEnd.reapedElsewhere)
-		exited(code) then return ChildProgress.ended(ChildEnd.exited(code))
+		exited then return ChildProgress.ended(exitWaited(child, within: MxWaitDeadline.none))
 	end 'exitPoll'
 end 'exitPolled'
 
 function exitAwaited(child StreamingSubprocess, remainingMs clock.DurationMs) returns ChildEnd
 	if remainingMs == 0 then return ChildEnd.deadline
-	let within = remainingMs as WaitDeadlineMs
-	let code = try child.wait(MxWaitDeadline.within(within)) otherwise (e) 'notExited'
+	return exitWaited(child, within: MxWaitDeadline.within(remainingMs as WaitDeadlineMs))
+end 'exitAwaited'
+
+function exitWaited(child StreamingSubprocess, within MxWaitDeadline) returns ChildEnd
+	let code = try child.wait(within) otherwise (e) 'notExited'
 		return endAfterFailedWait(e)
 	end 'notExited'
 	return ChildEnd.exited(code)
-end 'exitAwaited'
+end 'exitWaited'
 
 function endAfterFailedWait(failure MxSubprocessError) returns ChildEnd
 	return match failure 'failure'
