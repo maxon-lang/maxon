@@ -59,6 +59,14 @@ let PreemptionNoStops = ", stopped 0, "
 // session breaks. Its first behaviour makes the scheduler, which the monitor and the counts need.
 let PreemptionCountsSource = "typealias Tick = int(0 to 1000000000)\n\ntypealias Round = int(0 to 100)\n\nfunction grind(laps Tick) returns Tick\n\tvar total = 0 as Tick\n\tvar lap = 0 as Tick\n\twhile lap < laps 'laps'\n\t\ttotal = (try total + 1 otherwise panic(\"out of range\"))\n\t\ttotal = 0 if total > 100000 else total\n\t\tlap = lap + 1\n\tend 'laps'\n\treturn total\nend 'grind'\n\nfunction report(round Round, total Tick)\n\tprint(\"round \{round\} ends at \{total\}\\n\")\nend 'report'\n\nfunction lapsOfRound() returns Tick\n\treturn 60000000\nend 'lapsOfRound'\n\nfunction main() returns ExitCode\n\tlet counted = async lapsOfRound()\n\tlet laps = await counted\n\tvar round = 0 as Round\n\twhile round < 6 'rounds'\n\t\treport(round, total: grind(laps))\n\t\tround = round + 1\n\tend 'rounds'\n\treturn 0\nend 'main'\n"
 
+// expectAsked holds a session that ran a program counting its preemption to its end with 0, and to counts with an ask among
+// them, for the reason given.
+function expectAsked(ran MxCollectedOutput, reason String) throws TestFailure
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	try Expect.contains(ran.stdout, needle: PreemptionCountsLine, message: "the program counts its preemption on the variable the session sets, and prints the counts at its end: {ran.stdout}")
+	try Expect.isFalse(ran.stdout.contains(PreemptionNoAsks), message: "{reason}: {ran.stdout}")
+end 'expectAsked'
+
 // Each round spins well past the monitor's slice, so it asks on every one; with the session stopping at each report, the
 // monitor's stops of the green thread land while a debugger holds the program.
 test 'a program that runs between two stops of the debugger is asked to yield and stopped by the monitor'
@@ -67,9 +75,7 @@ test 'a program that runs between two stops of the debugger is asked to yield an
 	let caseDir = harness.testScratchDir().join(PreemptionCountsCaseDirName)
 	let ran = harness.spawnCompiler([harness.DebugCommandName, PreemptedBatchFlag, PreemptionCountsCommands, PreemptionCountsFlag, "{executable}"], staged: caseDir)
 	harness.discardStagedDir(caseDir)
-	try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	try expectAsked(ran, reason: "the program spun for well past a slice with nothing to stop it, so the monitor must have asked its green thread to yield")
 	try Expect.contains(ran.stdout, needle: "round 5 ends at", message: "the program must run to its last round under the session: {ran.stdout}")
-	try Expect.contains(ran.stdout, needle: PreemptionCountsLine, message: "the program counts its preemption on the variable the session sets, and prints the counts at its end: {ran.stdout}")
-	try Expect.isFalse(ran.stdout.contains(PreemptionNoAsks), message: "the program spun for well past a slice with nothing to stop it, so the monitor must have asked its green thread to yield: {ran.stdout}")
 	try Expect.isFalse(ran.stdout.contains(PreemptionNoStops), message: "the monitor must have stopped the green thread that spun: {ran.stdout}")
 end 'a program that runs between two stops of the debugger is asked to yield and stopped by the monitor'

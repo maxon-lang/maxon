@@ -5859,6 +5859,7 @@ another OS thread between that call and the report.
   green thread from its processor's pool only while it runs.
 - **Parallelism.** By default the scheduler runs one processor for each processor available to the process (its
   affinity mask, and on Linux its control group's CPU quota). `MAXON_MAX_PROCS=N` sets the count exactly.
+  `MAXON_AFFINITY=I`, a testing aid on Windows and Linux, runs the whole process on logical processor `I` alone.
   `Scheduler.processorCount()` answers the resolved count, a `WorkerCount`. Services and parallel loops use the
   processors at once; a program's coroutines stay on the green thread that started them.
 - **Preemption.** A green thread that has run for 10 ms is stopped and moved behind the other runnable work, so a
