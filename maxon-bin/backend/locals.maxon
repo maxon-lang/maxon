@@ -8,7 +8,8 @@
 // a reload is the value it reloads, and so is a copy of it into another virtual register or a block's parameter that no other
 // edge passes. A copy into a fixed register that is a value's last use leaves it in that register up to the call or return
 // that reads the register. A parameter's word is in its argument register from the start, where its reach starts, until the
-// register is written or, where the function reads it, past the prologue's copy of it out of that register. Every parameter's word is optimized out wherever no record holds it: one whose value the jump
+// register is written or, where the function reads it, past the prologue's copy of it out of that register; one passed on the
+// stack that the prologue loads is so in its place there, which no code writes, from the frame setup's end. Every parameter's word is optimized out wherever no record holds it: one whose value the jump
 // out of the prologue passes to a block that other edges enter, in the register that block's parameter takes, is no longer
 // its own at that block's start. All of this holds only within the binding's reach (findReach): from each of its anchored
 // definitions up to the next, an end of its value or the end of its scope; where definitions of different values meet it is
@@ -70,8 +71,9 @@ end 'DebugFrame'
 export typealias DebugFrameList = Array with DebugFrame
 
 // MNamed is a word of a binding (firstWord, or a String's secondWord): in a virtual register, or, where reg is noMReg, at a
-// displacement from the frame pointer for the whole function. A parameter's word passed in a register has that register's
-// number as incoming, any other word noValue. value is which value of the binding it holds (valueOfReg, paramValue, heldInFrame).
+// displacement from the frame pointer for the whole function. A parameter's word that selection takes into a register has
+// the place its caller passed it in as incoming (an argument register's number, or a place on the stack), any other word
+// noValue. value is which value of the binding it holds (valueOfReg, paramValue, heldInFrame).
 type MNamed
 	var binding as Count
 	var reg as MReg
@@ -211,9 +213,7 @@ end 'paramValue'
 function nameParamWord(mutates named MNamedList, sel Selector, binding Count, w Count, word Count, value Count)
 	let v = sel.paramAt(w)
 	if v != noMReg 'register'
-		let place = sel.paramPlaceAt(w)
-		let incoming = noValue if isStackPlace(sel.arch, place: place) else physicalNumber(placeRegister(place)) as Count
-		named.push(MNamed.inRegister(binding, reg: v, word: word, incoming: incoming, value: value))
+		named.push(MNamed.inRegister(binding, reg: v, word: word, incoming: sel.paramPlaceAt(w), value: value))
 		return
 	end 'register'
 	match sel.arch 'arch'
@@ -574,7 +574,7 @@ type LocalHarvest
 				end 'framed'
 				if incoming != noValue 'incoming'
 					let copy = self.copyOut(s, r: reg)
-					self.addIncoming(fn, s: s, c: c, number: incoming, binding: binding, copy: copy)
+					self.addIncoming(fn, s: s, c: c, place: incoming, binding: binding, copy: copy)
 					if not copy.isSome() then continue 'members'
 				end 'incoming'
 				self.addValuePieces(f, fn: fn, s: s, c: c, r: reg, binding: binding, everywhere: shared or not self.isTracked(binding))
@@ -1048,8 +1048,8 @@ type LocalHarvest
 	end 'predecessorsGive'
 
 	// findLocations describes each named value once (findValuePieces) and lists, by value, the blocks whose start one of its
-	// pieces gives a place at: wholeFunction for a word in the frame, the argument register's blocks for a parameter's word the
-	// function never reads.
+	// pieces gives a place at: wholeFunction for a word in the frame, the blocks of the place its caller passed it in for a
+	// parameter's word the function never reads.
 	function findLocations(mutates self, f ir.IrFunction, fn MirFunction, s Spiller, c Colourer)
 		let values = paramValue(f, place: f.paramCount)
 		self.findValuePieces(fn, s: s, c: c)
@@ -1070,7 +1070,7 @@ type LocalHarvest
 			if incoming != noValue 'incoming'
 				let copy = self.copyOut(s, r: reg)
 				self.clearPieces()
-				self.addIncoming(fn, s: s, c: c, number: incoming, binding: binding, copy: copy)
+				self.addIncoming(fn, s: s, c: c, place: incoming, binding: binding, copy: copy)
 				for p in 0 upto pieceBlock.count() 'pieces'
 					self.locate(c, v: v, b: table.itemAt(pieceBlock, at: p), lo: table.itemAt(pieceLo, at: p))
 				end 'pieces'
@@ -1611,29 +1611,33 @@ type LocalHarvest
 		return Option.some(countOfIndex(at))
 	end 'copyOut'
 
-	// addIncoming adds where the argument register number holds a parameter's word from the function's entry, as its reach
-	// starts there: from the start of the prologue block, and on into each block that only the jump ending the one before
-	// enters, up to the first instruction whose code writes the register, which a stop at its start still reads it at, or
-	// past the copy out of the register, after which the copy's register holds the word.
-	function addIncoming(mutates self, fn MirFunction, s Spiller, c Colourer, number Count, binding Count, copy Option with Count)
-		let register = try number as target.RegNum otherwise panic("backend: an argument register past the register file")
+	// addIncoming adds where the place its caller passed a parameter's word in holds it from the function's entry, as its reach
+	// starts there: an argument register from the start of the prologue block, and a place on the stack, which the frame
+	// pointer finds only once the frame is set up, from the frame setup's end; and on into each block that only the jump ending
+	// the one before enters, up to the first instruction whose code writes the register, which a stop at its start still reads
+	// it at, or past the copy or the load out of that place, after which the register it went to holds the word.
+	function addIncoming(mutates self, fn MirFunction, s Spiller, c Colourer, place Count, binding Count, copy Option with Count)
+		let stacked = isStackPlace(fn.arch, place: place)
+		let fixed = noValue if stacked else place
+		let disp = incomingStackDisp(fn, place: place) if stacked else 0 as FullRangeInt
 		var b as Count
 		_ = frameSetupAt(fn, block: b)
+		var lo = table.successor(origFrameSetupIn(c, b: b)) if stacked else c.origBlockAt(b).first
 		for _ in 0 upto c.origBlocks.count() 'blocks'
-			let first = c.origBlockAt(b).first
 			let stop = c.origBlockAt(b).endAt
-			for k in first upto stop 'instrs'
-				var held = heldThrough(fn, s: s, c: c, k: k, number: register)
+			for k in lo upto stop 'instrs'
+				var held = incomingWrittenAt(fn, s: s, c: c, k: k, place: place)
 				if not held.isSome() and copy.holds(k) then held = Option.some(table.successor(k))
 				if not held.isSome() then continue 'instrs'
-				self.addPiece(b, lo: first, hi: held.unwrap(), member: noValue, key: entryKey, binding: binding, disp: 0, fixed: number)
+				self.addPiece(b, lo: lo, hi: held.unwrap(), member: noValue, key: entryKey, binding: binding, disp: disp, fixed: fixed)
 				return
 			end 'instrs'
-			self.addPiece(b, lo: first, hi: stop, member: noValue, key: entryKey, binding: binding, disp: 0, fixed: number)
-			if stop == first or not isEdgeJump(c.origInstrAt(table.predecessor(stop))) then return
+			self.addPiece(b, lo: lo, hi: stop, member: noValue, key: entryKey, binding: binding, disp: disp, fixed: fixed)
+			if stop == c.origBlockAt(b).first or not isEdgeJump(c.origInstrAt(table.predecessor(stop))) then return
 			let next = c.origEdgeAt(refIndex(c.origInstrAt(table.predecessor(stop)))).target as Count
 			if (try edgesInto.get(next) otherwise panic("edgesInto: index out of range")) != 1 then return
 			b = next
+			lo = c.origBlockAt(b).first
 		end 'blocks'
 		panic("backend: in {fn.symbol}, blocks that only one jump each enters go round from the prologue")
 	end 'addIncoming'
@@ -2302,6 +2306,21 @@ function heldThrough(fn MirFunction, s Spiller, c Colourer, k Count, number targ
 	return Option.none
 end 'heldThrough'
 
+// incomingWrittenAt is heldThrough of the argument register of place, and nothing for a place on the stack: no code of a
+// function writes the arguments its caller passed there.
+function incomingWrittenAt(fn MirFunction, s Spiller, c Colourer, k Count, place Count) returns Option with Count
+	if isStackPlace(fn.arch, place: place) then return Option.none
+	return heldThrough(fn, s: s, c: c, k: k, number: try place as target.RegNum otherwise panic("backend: an argument register past the register file"))
+end 'incomingWrittenAt'
+
+// incomingStackDisp is where an argument its caller passed on the stack is above the frame pointer, by its place.
+function incomingStackDisp(fn MirFunction, place Count) returns FullRangeInt
+	return match fn.arch 'arch'
+		x64 gives paramDisp(place) as FullRangeInt
+		arm64 gives try (arm64IncomingDisp(fn) + stackSlotOf(fn.arch, place: place) * wordBytes) as FullRangeInt otherwise panic("backend: a parameter past memory")
+	end 'arch'
+end 'incomingStackDisp'
+
 // optimizedOutOver adds a record to u that the named word entry, of f, is optimized out from start up to stop.
 function optimizedOutOver(mutates u CodeUnit, f ir.IrFunction, entry MNamed, ty Count, start Count, stop Count)
 	pushLocal(u, f: f, binding: entry.binding, ty: ty, held: LocalFold.make(mxdbg.MxdbgLocKind.optimizedOut, value: 0, words: 0), start: start, stop: stop, second: entry.word == secondWord)
@@ -2756,6 +2775,14 @@ function frameSetupAt(fn MirFunction, sets block Count) returns Count
 	end 'blocks'
 	panic("backend: {fn.symbol} keeps spans and has no frame setup")
 end 'frameSetupAt'
+
+// origFrameSetupIn is the instruction of the coloured function's block b, the prologue's, that sets up its frame.
+function origFrameSetupIn(c Colourer, b Count) returns Count
+	for k in c.origBlockAt(b).first upto c.origBlockAt(b).endAt 'instrs'
+		if c.origInstrAt(k).kind == MKind.frameSetup then return k
+	end 'instrs'
+	panic("backend: a prologue block with no frame setup")
+end 'origFrameSetupIn'
 
 // frameSetupEndOf is where the frame setup of fn ends in its code, from which a slot of its frame and a parameter on the
 // stack hold their locals.

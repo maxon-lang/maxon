@@ -2552,7 +2552,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   holds, at each reload, the value that the spills reaching it store. Where two values of one local are live, it is the
   one defined last. A slot that stays in the frame holds its local over the reach of its definitions, and on x64 a
   parameter on the stack holds it from the frame setup's end to the function's; arm64 loads a parameter on the
-  stack in its prologue. A local that is nowhere is optimized out over the whole function. A local that holds one register,
+  stack in its prologue, and its place there holds it from the frame setup's end up to past that load, or, where the
+  function never reads it, as far as an argument register would. A local that is nowhere is optimized out over the whole function. A local that holds one register,
   which a `Const` or a `Datum` makes (`foldsOf`), is that constant wherever it has a record, and over the reach of its
   definitions where it has none and no other local has its name: a `constant`, its value in the record's figure where it fits it and
   else in two constant words, or a `folded aggregate`, the words of the datum's box, only where every word is a plain value
@@ -2574,7 +2575,8 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   ends the entry (`BlockLayout.entryMark`) and the prologue ends at it, so the address is one only a call runs, once per
   call, on every target. A breakpoint on the function, which stands there, finds every parameter described, and the debug
   info step holds every parameter word of the compiler's own build, and of its params program on every target, to a record
-  there; on arm64 it checks that no branch of the params program's loop goes to that address, and on x64-windows that a
+  there, a word passed on the stack among them, which a record that it is optimized out from the function's entry names as
+  a parameter; on arm64 it checks that no branch of the params program's loop goes to that address, and on x64-windows that a
   breakpoint on the loop's function stops once. The code after a jump table opens a row of its own (`CodeUnit.noteTableEnd`).
 - **Types** (`maxon-bin/backend/debugtypes.maxon`, maxon's `MxdbgTypeTable`) are every type a local has, closed over their
   fields, cases and elements, numbered in the order of their names. Each unit closes the types of its locals at its emit, while

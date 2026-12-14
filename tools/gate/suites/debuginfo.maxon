@@ -932,16 +932,17 @@ function walkedTypes(dump String) returns bool
 end 'walkedTypes'
 
 // DumpedWord is a record of a word of a local in a dump of the functions: its name, whether it is a String's second word, the
-// code from lo up to hi that it holds over, and the local's type.
+// code from lo up to hi that it holds over, whether it is optimized out there, and the local's type.
 type DumpedWord
 	var name as String
 	var second as bool
 	var lo as Count
 	var hi as Count
+	var out as bool
 	var ty as String
 
-	static function make(consumes name String, second bool, lo Count, hi Count, consumes ty String) returns DumpedWord
-		return DumpedWord{name: name, second: second, lo: lo, hi: hi, ty: ty}
+	static function make(consumes name String, second bool, lo Count, hi Count, out bool, consumes ty String) returns DumpedWord
+		return DumpedWord{name: name, second: second, lo: lo, hi: hi, out: out, ty: ty}
 	end 'make'
 end 'DumpedWord'
 
@@ -949,7 +950,7 @@ typealias DumpedWords = Array with DumpedWord
 
 // ParamCheck walks a dump of the functions and keeps, of each function with parameters, the words of its parameters that no
 // record describes at its breakpoint, the function's start plus its prologue; where held, a record that it is optimized out
-// describes nothing.
+// describes nothing, though it still marks a name as a parameter, as one of a word on the stack that the prologue has yet to load.
 type ParamCheck
 	var owner as String
 	var breakpoint as Count
@@ -966,10 +967,10 @@ type ParamCheck
 	// a local's, `        <name>  [0x<lo>, 0x<hi>)  <place>[ (second word)][  in [<site>]]  : <type>`.
 	function line(mutates self, text String)
 		if text.startsWith(localIndent) 'local'
-			if text.contains(inlinedBodyMark) or (held and text.contains(optimizedOutMark)) then return
+			if text.contains(inlinedBodyMark) then return
 			let range = lineRange(text, indent: localIndent, what: "local")
 			let typeAt = pastMark(text, mark: typeSeparator, from: range.nameEnd, what: "local")
-			words.push(DumpedWord.make(text.sliceBytes(localIndent.byteLength(), endPos: range.nameEnd).clone(), second: text.contains(secondWordMark), lo: range.lo, hi: range.hi, ty: text.sliceBytes(typeAt, endPos: text.byteLength()).clone()))
+			words.push(DumpedWord.make(text.sliceBytes(localIndent.byteLength(), endPos: range.nameEnd).clone(), second: text.contains(secondWordMark), lo: range.lo, hi: range.hi, out: text.contains(optimizedOutMark), ty: text.sliceBytes(typeAt, endPos: text.byteLength()).clone()))
 			return
 		end 'local'
 		if not text.startsWith(functionIndent) then return
@@ -980,8 +981,9 @@ type ParamCheck
 		hasParams = not text.contains(noParamsMark)
 	end 'line'
 
-	// flush checks the function the walk has just left: a name with a record that starts at or before the breakpoint is a
-	// parameter (a local of the body starts after it, a slot of the frame covers it), and its first word, and its second where
+	// flush checks the function the walk has just left: a name with a record that starts at or before the breakpoint, and one
+	// that describes it anywhere, is a parameter (a local of the body starts after it, a slot of the frame covers it, and one
+	// passed on the stack is optimized out from the entry up to the frame setup), and its first word, and its second where
 	// it has a record of one of the type of the first word's record over the breakpoint (a local of the body may take the
 	// parameter's name), must have a record over the breakpoint.
 	function flush(mutates self)
@@ -1006,16 +1008,24 @@ type ParamCheck
 	end 'namedBefore'
 
 	function startsBy(name String) returns bool
+		var starts = false
+		var described = false
 		for w in words 'words'
-			if w.name == name and w.lo <= breakpoint then return true
+			if w.name != name then continue 'words'
+			if w.lo <= breakpoint then starts = true
+			if self.describes(w) then described = true
 		end 'words'
-		return false
+		return starts and described
 	end 'startsBy'
+
+	function describes(w DumpedWord) returns bool
+		return not (held and w.out)
+	end 'describes'
 
 	function needsSecond(name String) returns bool
 		let firstHeld = self.heldAs(name, second: false, ty: Option.none)
 		for w in words 'words'
-			if w.name == name and w.second and (not firstHeld or self.heldAs(name, second: false, ty: Option.some(w.ty.clone()))) then return true
+			if w.name == name and w.second and self.describes(w) and (not firstHeld or self.heldAs(name, second: false, ty: Option.some(w.ty.clone()))) then return true
 		end 'words'
 		return false
 	end 'needsSecond'
@@ -1023,7 +1033,7 @@ type ParamCheck
 	// heldAs is whether a record of the word of the name holds over the breakpoint, of the type where one is given.
 	function heldAs(name String, second bool, ty Option with String) returns bool
 		for w in words 'words'
-			if w.name != name or w.second != second or w.lo > breakpoint or breakpoint >= w.hi then continue 'words'
+			if w.name != name or w.second != second or w.lo > breakpoint or breakpoint >= w.hi or not self.describes(w) then continue 'words'
 			let typed = match ty 'ty'
 				some(t) gives t == w.ty
 				none gives true

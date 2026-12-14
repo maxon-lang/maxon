@@ -357,43 +357,62 @@ test 'a value a binding is given stands for it where a value defined later is li
 	end 'gaps'
 end 'a value a binding is given stands for it where a value defined later is live but no longer its'
 
-// passedOnFunction is a function of two parameters, unread, which it never reads, and passed, which it passes on as the first
-// argument of a call, so that the prologue copies passed into unread's argument register.
-function passedOnFunction(mutates p ast.Project, name String) returns ir.IrFunction
+// passedOnFunction is a function of params parameters whose last two are named: unread, which it never reads, and passed,
+// which it passes on as the first argument of a call, so that where both are passed in registers the prologue copies passed
+// into unread's argument register.
+function passedOnFunction(mutates p ast.Project, name String, params Count) returns ir.IrFunction
 	let decl = addFunction(p, name: name, errTy: ast.noType)
 	let callee = addFunction(p, name: "{name}Callee", errTy: ast.noType)
-	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: 2)
+	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: params)
 	b.f.keepsSpans = true
 	let span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: 0)
+	let first = try params - 2 otherwise panic("passOn takes two parameters at least")
 	let unread = b.reg()
-	b.emit(ir.newLoadParam(unread, param: 0))
+	b.emit(ir.newLoadParam(unread, param: first))
 	let passed = b.reg()
-	b.emit(ir.newLoadParam(passed, param: 1))
-	for (place, name) in ["unread", "passed"].enumerated() 'params'
-		b.f.debug.push(ir.DebugEntry.local(name.clone(), ty: ast.noType, param: place as Count, slot: ir.noBinding, byRef: false, body: ir.ownBody))
+	b.emit(ir.newLoadParam(passed, param: table.successor(first)))
+	for (offset, name) in ["unread", "passed"].enumerated() 'params'
+		let place = try first + offset as Count otherwise panic("a parameter past memory")
+		b.f.debug.push(ir.DebugEntry.local(name.clone(), ty: ast.noType, param: place, slot: ir.noBinding, byRef: false, body: ir.ownBody))
 	end 'params'
 	let result = b.call(callee, args: ir.regs1(passed), errReg: ir.noReg)
 	spannedReturn(b, r: result, span: span)
 	return b.f
 end 'passedOnFunction'
 
+// requirePassedOnHeld fails unless, on x64 and arm64 Linux, a breakpoint on passedOnFunction of params parameters finds both
+// its named ones in a record of the kind.
+function requirePassedOnHeld(params Count, kind mxdbg.MxdbgLocKind)
+	for target in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'targets'
+		var p = ir.irProject()
+		p.target = target.clone()
+		let f = passedOnFunction(p, name: "passOn", params: params)
+		let sel = harvested(p, f: f, symbol: "passOn")
+		let frame = try sel.u.debugFrames.get(0) otherwise panic("passOn has no frame")
+		let breakpoint = try frame.start + frame.prologue otherwise panic("passOn's breakpoint past memory")
+		for name in ["unread", "passed"] 'params'
+			var held = false
+			for r in recordsOf(sel, name: name, kind: kind) 'records'
+				if r.start <= breakpoint and breakpoint < r.stop then held = true
+			end 'records'
+			if not held then panic("on {target.arch}, {name} of {params} parameters has no record of kind {kind} at the breakpoint on passOn, {breakpoint}")
+		end 'params'
+	end 'targets'
+end 'requirePassedOnHeld'
+
 // A parameter is defined at the function's entry, so a breakpoint on the function, which stands where its prologue ends, finds
 // every parameter in a register there on each target: unread, which the function never reads, before the prologue's copy of
 // passed writes over its argument register, and passed in its own argument register before that copy.
 test 'a breakpoint on a function finds each parameter where its caller passed it, before the prologue copies one over another'
-	for target in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'targets'
-		var p = ir.irProject()
-		p.target = target.clone()
-		let f = passedOnFunction(p, name: "passOn")
-		let sel = harvested(p, f: f, symbol: "passOn")
-		let frame = try sel.u.debugFrames.get(0) otherwise panic("passOn has no frame")
-		let breakpoint = frame.start + frame.prologue
-		for name in ["unread", "passed"] 'params'
-			var held = false
-			for r in recordsOf(sel, name: name, kind: mxdbg.MxdbgLocKind.register) 'records'
-				if r.start <= breakpoint and breakpoint < r.stop then held = true
-			end 'records'
-			if not held then panic("on {target.arch}, {name} is in no register at the breakpoint on passOn, {breakpoint}")
-		end 'params'
-	end 'targets'
+	requirePassedOnHeld(2, kind: mxdbg.MxdbgLocKind.register)
 end 'a breakpoint on a function finds each parameter where its caller passed it, before the prologue copies one over another'
+
+// stackedParams is more parameters than the internal convention passes in registers on any target, so that the last two are
+// passed on the stack.
+let stackedParams = 10 as Count
+
+// A parameter passed on the stack is in its place there where a breakpoint on its function stops, on each target: the
+// breakpoint stands before arm64's prologue loads passed, and unread it never loads.
+test 'a breakpoint on a function finds each parameter passed on the stack in its place there'
+	requirePassedOnHeld(stackedParams, kind: mxdbg.MxdbgLocKind.stackSlot)
+end 'a breakpoint on a function finds each parameter passed on the stack in its place there'
