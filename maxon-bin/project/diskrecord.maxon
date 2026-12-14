@@ -110,8 +110,14 @@ function linkRefused(consumes refusal Unlistable) returns LinkFollowed
 	return LinkFollowed.refused(refusal)
 end 'linkRefused'
 
-// listEntries is the entries of the directory dir on disk that names admits (entriesNamed).
+// listEntries is the entries of the directory dir on disk that names admits: the one entry of an exact name is read by itself
+// (entryNamed), the others from a listing of dir (entriesNamed).
 function listEntries(dir String, names EntryNames) returns EntriesListed
+	match names 'names'
+		named(exact) then return entryNamed(dir, name: exact)
+		every or
+		endingIn then break
+	end 'names'
 	let dirPath = try FilePath.from(dir) otherwise panic("project: the walk's directory {dir} is not a path")
 	let listed = try Directory.list(dirPath) otherwise (e) 'refused'
 		return EntriesListed.unlistable(Unlistable.make(dir.clone(), reason: listFailureOfListing(e)))
@@ -119,33 +125,59 @@ function listEntries(dir String, names EntryNames) returns EntriesListed
 	return entriesNamed(dir, listed: listed, names: names)
 end 'listEntries'
 
-// entriesNamed is the entries of the directory dir that its listing listed names and that names admits. An entry's name is
-// tested first, then its own kind is read (File.linkMode), and only an entry that may name another place (mayNameAnotherPlace)
-// and whose name the walk does not leave out is followed. A link that cannot be followed refuses the listing at its own
-// spelling, as a directory that cannot be listed does at its: the walk would otherwise compile less than the directory holds.
-// An entry that has vanished by the time its kind or its link is read is left out (Unlistable.vanished).
+// EntryRead is what the read of one entry of a directory made of it: the entry, nothing where it is left out or has vanished, or
+// the refusal of its kind or its link.
+union EntryRead
+	found(entry Entry)
+	leftOut
+	unlistable(refusal Unlistable)
+end 'EntryRead'
+
+// entryRead is the entry of the directory dir called name. Its own kind is read (File.linkMode), and only an entry that may
+// name another place (mayNameAnotherPlace) and whose name the walk does not leave out is followed. A link that cannot be
+// followed refuses the listing at its own spelling, as a directory that cannot be listed does at its: the walk would otherwise
+// compile less than the directory holds. An entry that has vanished by the time its kind or its link is read is left out
+// (Unlistable.vanished).
+function entryRead(dir String, name String) returns EntryRead
+	let full = FilePath.joinedSpelling(dir, name: name)
+	let entryPath = try FilePath.from(full) otherwise panic("project: the entry {full} is not a path")
+	let own = try File.linkMode(entryPath) otherwise (e) 'refused'
+		let refusal = Unlistable.make(full.clone(), reason: listFailureOfInfo(e))
+		if refusal.vanished() then return EntryRead.leftOut
+		return EntryRead.unlistable(refusal)
+	end 'refused'
+	if not mayNameAnotherPlace(own.kind) then return EntryRead.found(Entry.make(name.clone(), kind: own.kind, link: Option.none))
+	if isLeftOutDirectoryName(name) then return EntryRead.leftOut
+	return match consumes followedLink(full) 'link'
+		followed(target) gives EntryRead.found(Entry.make(name.clone(), kind: own.kind, link: Option.some(target)))
+		gone gives EntryRead.leftOut
+		refused(refusal) gives EntryRead.unlistable(refusal)
+	end 'link'
+end 'entryRead'
+
+// entryNamed is the entry of the directory dir called name as a listing of dir that admits it alone would give it: none where
+// it is not there, with no read of any other entry of dir.
+function entryNamed(dir String, name String) returns EntriesListed
+	var entries = Entries.create(0)
+	match consumes entryRead(dir, name: name) 'entry'
+		found(entry) then entries.push(entry)
+		leftOut then break
+		unlistable(refusal) then return EntriesListed.unlistable(refusal)
+	end 'entry'
+	return EntriesListed.listed(entries)
+end 'entryNamed'
+
+// entriesNamed is the entries of the directory dir that its listing listed and that names admits, each as entryRead reads it.
 function entriesNamed(dir String, listed FilePathArray, names EntryNames) returns EntriesListed
 	var entries = Entries.create(0)
 	for i in 0 upto listed.count() 'entries'
 		let name = ast.lastComponent(listed.get(i).toString()).clone()
 		if not names.admits(name) then continue 'entries'
-		let full = FilePath.joinedSpelling(dir, name: name)
-		let entryPath = try FilePath.from(full) otherwise panic("project: the entry {full} that Directory.list gave is not a path")
-		let own = try File.linkMode(entryPath) otherwise (e) 'refused'
-			let refusal = Unlistable.make(full.clone(), reason: listFailureOfInfo(e))
-			if refusal.vanished() then continue 'entries'
-			return EntriesListed.unlistable(refusal)
-		end 'refused'
-		if not mayNameAnotherPlace(own.kind) 'plain'
-			entries.push(Entry.make(name, kind: own.kind, link: Option.none))
-			continue 'entries'
-		end 'plain'
-		if isLeftOutDirectoryName(name) then continue 'entries'
-		match consumes followedLink(full) 'link'
-			followed(target) then entries.push(Entry.make(name, kind: own.kind, link: Option.some(target)))
-			gone then continue 'entries'
-			refused(refusal) then return EntriesListed.unlistable(refusal)
-		end 'link'
+		match consumes entryRead(dir, name: name) 'entry'
+			found(entry) then entries.push(entry)
+			leftOut then continue 'entries'
+			unlistable(refusal) then return EntriesListed.unlistable(refusal)
+		end 'entry'
 	end 'entries'
 	return EntriesListed.listed(entries)
 end 'entriesNamed'

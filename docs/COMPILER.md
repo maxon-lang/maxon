@@ -1308,8 +1308,10 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   is a package, the module path `scriptlib.<package>` (`ast.scriptlibQualifier`), added after the library and marked
   `ModuleTier.isScriptlib`; a `.maxon` file directly in it belongs to no package and is never read. A package's module sees the
   library and the other packages; the program's layer (`ModuleTier.sharesLayer`) is the one that `lint`, `rename`, `rewrite` and
-  `qualify` edit. The presence of the directory is read from a listing of its parent, so the build record, which holds listings,
-  recompiles a program once a scriptlib appears, and every file a build read, a package's included, is in it.
+  `qualify` edit. The presence of the directory is read as the one entry of its parent that holds exactly its name
+  (`EntryNames.named`, read by its own kind, never through a listing of the parent), so the build record, which holds listings,
+  recompiles a program once a scriptlib appears or goes, no sibling of it changes the record, and every file a build read, a
+  package's included, is in it.
   `check scriptlib` (`project.isScriptlibDirectory`) checks every package as one project, whether a program reaches it or not.
 
 A module is named by a handle, `diag.ModuleID`, its index in `ast.Project.modules`: the root, then each module's children in

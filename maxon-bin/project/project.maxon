@@ -306,14 +306,15 @@ function addScriptlib(mutates p ast.Project, rootPath String, mutates walk Walk,
 	_ = addTierAt(p, dir: dir, tier: SourceTier.scriptlib, memory: SourceFiles.disk(), walk: walk, errs: errs)
 end 'addScriptlib'
 
-// isListedDirectory is whether the directory dir is there, read from a listing of the directory that holds it and not from dir:
-// a build's record holds listings alone, so a program compiled while dir was missing compiles again once it is made.
+// isListedDirectory is whether the directory dir is there, read from the entry of exactly its name in the directory that holds
+// it and not from dir: a build's record holds listings alone, so a program compiled while dir was missing compiles again once it
+// is made, and gone, while an entry beside dir changes nothing the record holds.
 function isListedDirectory(dir String, mutates walk Walk, mutates errs diag.ErrorList) returns bool
 	let holder = parentDir(dir)
 	let name = ast.lastComponent(dir).clone()
 	let key = walk.placeKey(holder)
 	var entries = Entries.create(0)
-	match consumes walk.view.entries(holder, identity: key, names: EntryNames.endingIn(name.clone())) 'listed'
+	match consumes walk.view.entries(holder, identity: key, names: EntryNames.named(name.clone())) 'listed'
 		listed(found) then entries = found
 		unlistable(refusal) then refusal.push(errs)
 	end 'listed'
@@ -867,18 +868,22 @@ export union EntriesListed
 	unlistable(refusal Unlistable)
 end 'EntriesListed'
 
-// EntryNames is which entries of a directory a listing reads: every one, as a walk of a project's directories does, or those
-// whose names end in a suffix, as the search for a project file in the directories above a project does. Those directories
-// are any on the path to the drive's root, the system's temporary directory among them, so a read of each entry's kind there
-// costs a call per entry of a directory that may hold thousands, and refuses the listing for an entry that goes meanwhile.
+// EntryNames is which entries of a directory a listing reads: every one, as a walk of a project's directories does, those
+// whose names end in a suffix, as the search for a project file in the directories above a project does, or the one entry
+// of an exact name, as the test of whether a place is there does. Those directories are any on the path to the drive's root,
+// the system's temporary directory among them, so a read of each entry's kind there costs a call per entry of a directory that
+// may hold thousands, and refuses the listing for an entry that goes meanwhile; the one entry of a name is read by itself, and
+// no other entry of its directory changes what the listing holds.
 export union EntryNames
 	every
 	endingIn(suffix String)
+	named(name String)
 
 	function admits(name String) returns bool
 		return match self 'names'
 			every gives true
 			endingIn(suffix) gives name.endsWith(suffix)
+			named(exact) gives name == exact
 		end 'names'
 	end 'admits'
 
@@ -889,6 +894,12 @@ export union EntryNames
 			endingIn(suffix) gives match other 'other'
 				every gives false
 				endingIn(otherSuffix) gives suffix == otherSuffix
+				named(otherName) gives otherName.endsWith(suffix)
+			end 'other'
+			named(exact) gives match other 'other'
+				every or
+				endingIn gives false
+				named(otherName) gives exact == otherName
 			end 'other'
 		end 'names'
 	end 'covers'

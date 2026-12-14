@@ -133,7 +133,7 @@ test 'a link retargeted inside a directory whose stamp agrees is seen'
 	let two = base.join("two")
 	let dir = base.join("dir")
 	for made in [one.clone(), two.clone(), dir.clone()] 'made'
-		try Directory.createAll(made) otherwise panic("the directory {made} cannot be made")
+		table.madeDirectory(made)
 	end 'made'
 	let link = dir.join("linked")
 	let held = fixedTime(1_600_000_000)
@@ -273,6 +273,46 @@ test 'an entry removed after its directory was listed is left out, and a link th
 	if goneLink != "gone" then panic("a link removed since its directory was listed is {goneLink}, not gone")
 	if danglingLink != "refused" then panic("a link that names nothing is {danglingLink}, not refused")
 end 'an entry removed after its directory was listed is left out, and a link that names nothing still refuses its listing'
+
+function namedListingDigest(dir FilePath, name String) returns table.Digest
+	return match consumes recordedListingNow(dir.toString(), names: EntryNames.named(name.clone())) 'now'
+		some(listing) gives listing.digest.clone()
+		none panic("the directory {dir} cannot be listed")
+	end 'now'
+end 'namedListingDigest'
+
+test 'a listing of one name reads that entry alone, and no entry beside it changes what it holds'
+	let base = linkScratch("diskrecord-named")
+	let name = "scriptlib"
+	let before = namedListingDigest(base, name: name)
+	table.madeDirectory(base.join("other-scriptlib"))
+	table.madeDirectory(base.join("scriptlib-two"))
+	writtenFile(base.join("B.maxon"), text: "let b = 1\n")
+	let beside = namedListingDigest(base, name: name)
+	let absentNames = namesListed(listEntries(base.toString(), names: EntryNames.named(name.clone())))
+	table.madeDirectory(base.join(name))
+	let present = namedListingDigest(base, name: name)
+	let presentNames = namesListed(listEntries(base.toString(), names: EntryNames.named(name.clone())))
+	_ = Directory.removeTree(base.join(name))
+	let removed = namedListingDigest(base, name: name)
+	let missingParent = namesListed(listEntries(base.join("missing").toString(), names: EntryNames.named(name.clone())))
+	_ = Directory.removeTree(base)
+	if not before.equals(beside) then panic("entries beside the named one changed what a listing of the name holds")
+	if absentNames != "" then panic("a listing of a name that is not there lists '{absentNames}'")
+	if before.equals(present) then panic("the named directory made no difference to what a listing of its name holds")
+	if presentNames != "scriptlib " then panic("a listing of a name that is there lists '{presentNames}'")
+	if not before.equals(removed) then panic("a listing of a name holds what it did before the directory was made once it is removed")
+	if missingParent != "" then panic("a listing of a name in a directory that is not there lists '{missingParent}'")
+end 'a listing of one name reads that entry alone, and no entry beside it changes what it holds'
+
+test 'a listing of some names covers those of another that it holds every entry of'
+	let everyEntry = EntryNames.every
+	let suffixedEntries = EntryNames.endingIn("scriptlib")
+	let scriptlibEntry = EntryNames.named("scriptlib")
+	let otherEntry = EntryNames.named("other")
+	if not everyEntry.covers(scriptlibEntry) or not suffixedEntries.covers(scriptlibEntry) or not scriptlibEntry.covers(scriptlibEntry) then panic("a listing does not cover the one of the name it holds")
+	if scriptlibEntry.covers(everyEntry) or scriptlibEntry.covers(suffixedEntries) or scriptlibEntry.covers(otherEntry) or suffixedEntries.covers(otherEntry) then panic("a listing covers entries it does not hold")
+end 'a listing of some names covers those of another that it holds every entry of'
 
 // refusalsOf is how many errors the walk's decision on the listing of dir, reached as reached, pushes, and whether it lists it.
 function refusalsOf(dir FilePath, reached DirectoryReached) returns String
