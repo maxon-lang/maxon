@@ -1,21 +1,26 @@
 // A program's executable is busy to a delete while the program runs: Windows refuses to delete a file that a process maps as
-// its image, which it may keep doing a moment after the process has ended, while Linux and macOS delete it. A copy of this
-// program deletes its own executable; once it has ended, the removal that waits for busy files takes the copy away.
+// its image, which it may keep doing a moment after the process has ended, while Linux and macOS delete it. The program deletes
+// its own image, the one the runner wrote for it: a program that copies its own image and runs the copy is what Defender
+// quarantines as a dropper. On Windows the delete names the image's only name, since Windows deletes a name of a mapped image
+// while another name stays; on Linux and macOS it names a second name that `ln` gives the image, where a delete never asks
+// whether a file is mapped, so the runner's name stays for its other runs of the executable (`--repeat`). Once the program has
+// ended, the runner removes its executable with a removal that waits for busy files and fails the run on any entry that stays
+// (Scratch.finish), so on Windows, where the image stays, that removal is held too.
 // native-only
 //> own executable refused as busy where the host maps images: true
-//> gone once the copy ended: true
+//> own executable kept only where the host maps images: true
 
 #if os(Windows)
 	let runningImageDelete = "busy"
 
-	let executableSuffix = ".exe"
+	let runningImageKept = true
 #else
 	let runningImageDelete = "deleted"
 
-	let executableSuffix = ""
-#endif
+	let runningImageKept = false
 
-let copyWaitMs = 2000 as Count
+	let secondNameSuffix = ".second-name"
+#endif
 
 // deleteOutcome is what a delete of the file answers.
 function deleteOutcome(path FilePath) returns String
@@ -30,25 +35,22 @@ function deleteOutcome(path FilePath) returns String
 	return "deleted"
 end 'deleteOutcome'
 
+// deletedName is the name of the running image that the delete is asked of.
+function deletedName(own FilePath) returns FilePath
+	#if os(Windows)
+		return own.clone()
+	#else
+		let second = try FilePath.from("{own.toString()}{secondNameSuffix}") otherwise panic("a second name of {own.toString()} is no path")
+		let out = try Subprocess.run(Executable.name("ln"), arguments: [own.toString(), second.toString()]) otherwise panic("ln cannot run")
+		if out.exitCode() != 0 then panic("ln could not give {own.toString()} a second name: {out.stderr}")
+		return second
+	#endif
+end 'deletedName'
+
 function main() returns ExitCode
-	let args = CommandLine.args()
-	if args.count() > 1 'copy'
-		let own = try Process.executablePath() otherwise return 1
-		print(deleteOutcome(own))
-		return 0
-	end 'copy'
-	let own = try Process.executablePath() otherwise return 2
-	let copy = (try Directory.temporary() otherwise return 3).join("minimaxon-own-image-{Process.id()}{executableSuffix}")
-	let bytes = try File.readBinary(own) otherwise return 4
-	try File.writeBinary(copy, content: bytes, mode: FilePermission.executable) otherwise return 5
-	var arguments = StringArray.create(0)
-	arguments.push("copy")
-	let out = try MxSubprocess.run(MxExecutable.path(copy.clone()), arguments: arguments) otherwise (e) 'unrun'
-		printError("the run of the copy failed: {e.displayReason()}\n")
-		return 6
-	end 'unrun'
-	print("own executable refused as busy where the host maps images: {out.stdout == runningImageDelete}\n")
-	let stuck = Directory.removeTree(copy, waitForBusy: WaitDeadline.within(copyWaitMs))
-	print("gone once the copy ended: {stuck.count() == 0 and not File.exists(copy)}\n")
+	let own = try Process.executablePath() otherwise return 1
+	let name = deletedName(own)
+	print("own executable refused as busy where the host maps images: {deleteOutcome(name) == runningImageDelete}\n")
+	print("own executable kept only where the host maps images: {File.exists(name) == runningImageKept}\n")
 	return 0
 end 'main'
