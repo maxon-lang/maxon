@@ -981,7 +981,7 @@ end 'copyPiece'
 // LinkImports are the library functions an executable imports, which are the ones its live sections call and no other:
 // the names its table binds, in the order of their slots, and the function's name of each slot that a fixup names. A PE
 // binds its DLL functions in the order of their names, by byte; a Mach-O binds its libSystem functions in the order of
-// macosImports, under their symbols, since dyld binds each slot at launch. A static ELF imports nothing.
+// ast.HostImport's cases, under their symbols, since dyld binds each slot at launch. A static ELF imports nothing.
 type LinkImports
 	var names as NameList
 	var called as NameList
@@ -1001,21 +1001,20 @@ type LinkImports
 		return LinkImports{names: sorted.clone(), called: sorted}
 	end 'dll'
 
-	// libSystem is a Mach-O's table: each libSystem function called, in the order of macosImports, under its symbol.
+	// libSystem is a Mach-O's table: each libSystem function called, in the order of ast.HostImport's macOS cases, under its
+	// symbol.
 	static function libSystem(called NameList) returns LinkImports
-		let all = macosImports()
-		var indices = project.CountList.create(0)
+		var symbols = NameList.create(0)
 		var ordered = NameList.create(0)
-		for i in 0 upto all.count() 'listed'
-			if called.contains(all.get(i)) 'calledHere'
-				indices.push(i)
-				ordered.push(all.get(i).clone())
+		for host in ast.HostImport.allCases 'listed'
+			if ast.hostImportSystem(host) != ast.TargetSystem.macos then continue 'listed'
+			if called.contains(ast.hostImportName(host)) 'calledHere'
+				symbols.push(machoSymbolOf(host))
+				ordered.push(ast.hostImportName(host))
 			end 'calledHere'
 		end 'listed'
-		for i in 0 upto called.count() 'known'
-			_ = macosImportIndex(called.get(i))
-		end 'known'
-		return LinkImports{names: machoSymbolsOf(indices), called: ordered}
+		if ordered.count() != called.count() then panic("link: a live call of a library function that macOS has no import row for")
+		return LinkImports{names: symbols, called: ordered}
 	end 'libSystem'
 
 	// slotOf is the slot of the library function that a live fixup names.

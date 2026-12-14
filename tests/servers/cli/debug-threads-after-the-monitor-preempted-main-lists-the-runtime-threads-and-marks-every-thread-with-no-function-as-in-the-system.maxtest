@@ -1,0 +1,41 @@
+let MonitorThreadsCaseDirName = "cli-debug-threads-after-the-monitor-preempted-a-spinner"
+
+let MonitorThreadsBatchFlag = "--batch"
+
+let MonitorThreadsOneProcessorFlag = "--env=MAXON_MAX_PROCS=1"
+
+let MonitorThreadsStopTimeoutFlag = "--stop-timeout=30"
+
+let MonitorThreadsMainFunction = "export::main"
+
+// A program the monitor has preempted lists, beside the thread the session stopped, the monitor's own thread and the workers: each
+// is in the runtime's code, or in a system call that the runtime made, and a thread that no function of the image is found for
+// stands in the system. The program is the spinner of the preemption case: on one processor main wakes from its sleep only once
+// the monitor has stopped the service that spins, so the monitor has certainly run when main stops at its print. The stopped
+// thread's row names the program's frame it stands in, as it does of a thread that never went into the system.
+test 'threads of a program the monitor has preempted lists the stopped thread in main, another thread in the runtime, and each thread with no function in the system'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(MonitorThreadsCaseDirName, source: PreemptedSpinnerSource)
+	let caseDir = harness.testScratchDir().join(MonitorThreadsCaseDirName)
+	let printLine = preemptedPrintLine()
+	let ran = harness.spawnCompiler([harness.DebugCommandName, MonitorThreadsBatchFlag, "--commands=break {printLine};run;threads", MonitorThreadsOneProcessorFlag, MonitorThreadsStopTimeoutFlag, "{executable}"], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	let listings = eventLines(ran.stdout, start: ThreadsEventStart)
+	try Expect.equal(listings.count(), expected: 1, message: "the session lists its threads once: {ran.stdout}")
+	var stoppedRows = 0 as Count
+	var runtimeRows = 0 as Count
+	for row in osRows(listings.get(0)) 'rows'
+		if row.stopped 'stopped'
+			stoppedRows = stoppedRows + 1
+			try Expect.isTrue(row.hasFunction and row.name == MonitorThreadsMainFunction and row.line == printLine and not row.runtime, message: "the stopped thread stands in main at line {printLine}: {row.describe()}")
+		end 'stopped'
+		if row.runtime and row.hasFunction then runtimeRows = runtimeRows + 1
+		if not row.hasFunction then try Expect.isTrue(row.system, message: "a thread with no function stands in the system: {row.describe()}")
+	end 'rows'
+	try Expect.equal(stoppedRows, expected: 1, message: "one thread is the stopped one: {listings.get(0)}")
+	try Expect.isTrue(runtimeRows > 0, message: "another thread stands in the runtime's code, with a function: {listings.get(0)}")
+	for row in greenRows(listings.get(0)) 'greens'
+		if not row.hasFunction then try Expect.isTrue(row.system, message: "a green thread with no function stands in the system: {row.describe()}")
+	end 'greens'
+end 'threads of a program the monitor has preempted lists the stopped thread in main, another thread in the runtime, and each thread with no function in the system'

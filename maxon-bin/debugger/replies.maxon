@@ -119,41 +119,53 @@ export type ValueTree
 	end 'rootAt'
 end 'ValueTree'
 
-// ThreadPlace is where a thread stands in the program's own code: its innermost frame there.
+// ThreadPlace is where a thread stands: its innermost frame in the program's own code, else its innermost frame in the
+// image's code, which is the runtime's and has runtime set.
 export type ThreadPlace
 	export var functionName as String
 	export var file as mxdbg.MxdbgIndex
 	export var line as Count
+	export var runtime as bool
 
-	export static function make(consumes functionName String, file mxdbg.MxdbgIndex, line Count) returns ThreadPlace
-		return ThreadPlace{functionName: functionName, file: file, line: line}
+	export static function make(consumes functionName String, file mxdbg.MxdbgIndex, line Count, runtime bool) returns ThreadPlace
+		return ThreadPlace{functionName: functionName, file: file, line: line, runtime: runtime}
 	end 'make'
 end 'ThreadPlace'
 
+// ThreadStand is where a thread stands as `threads` lists it: its place, none where it stands in no code of the image or its
+// frames cannot be read, and whether its code is the system's, outside the image.
+export type ThreadStand
+	export var place as Option with ThreadPlace
+	export var system as bool
+
+	export static function make(consumes place Option with ThreadPlace, system bool) returns ThreadStand
+		return ThreadStand{place: place, system: system}
+	end 'make'
+end 'ThreadStand'
+
 // OsThreadRow is an OS thread as `threads` lists it: its id, the green thread it runs, whether the stop is its, and where it
-// stands in the program's code.
+// stands.
 export type OsThreadRow
 	export var id as Count
 	export var green as Option with Count
 	export var stopped as bool
-	export var place as Option with ThreadPlace
+	export var stand as ThreadStand
 
-	export static function make(id Count, stopped bool, consumes place Option with ThreadPlace) returns OsThreadRow
-		return OsThreadRow{id: id, green: Option.none, stopped: stopped, place: place}
+	export static function make(id Count, stopped bool, consumes stand ThreadStand) returns OsThreadRow
+		return OsThreadRow{id: id, green: Option.none, stopped: stopped, stand: stand}
 	end 'make'
 end 'OsThreadRow'
 
-// GreenRow is a green thread as `threads` lists it: its id, status, hold, the OS thread that runs it and where it stands in
-// the program's code.
+// GreenRow is a green thread as `threads` lists it: its id, status, hold, the OS thread that runs it and where it stands.
 export type GreenRow
 	export var id as Count
 	export var status as String
 	export var held as bool
 	export var os as Option with Count
-	export var place as Option with ThreadPlace
+	export var stand as ThreadStand
 
-	export static function make(id Count, consumes status String, held bool, consumes os Option with Count, consumes place Option with ThreadPlace) returns GreenRow
-		return GreenRow{id: id, status: status, held: held, os: os, place: place}
+	export static function make(id Count, consumes status String, held bool, consumes os Option with Count, consumes stand ThreadStand) returns GreenRow
+		return GreenRow{id: id, status: status, held: held, os: os, stand: stand}
 	end 'make'
 end 'GreenRow'
 
@@ -311,26 +323,57 @@ function placeFields(functionName String, file mxdbg.MxdbgIndex, line Count, sou
 	return "{functionField(functionName)},\"file\":{Json.quote(sources.label(file))},\"line\":{line}"
 end 'placeFields'
 
-// threadPlaceText is where a thread stands as a rendering writes it after the thread, nothing where it stands in none of the
-// program's own code.
-function threadPlaceText(place Option with ThreadPlace, sources SourceFiles, rendering Rendering) returns String
-	return match place 'place'
-		some(p) gives match rendering 'rendering'
-			events gives placeFields(p.functionName, file: p.file, line: p.line, sources: sources)
-			text gives " at {spotText(p.file, line: p.line, sources: sources)}{namePhrase(p.functionName, lead: inFunctionLead)}"
-		end 'rendering'
-		none gives ""
+let runtimeKey = "runtime"
+
+let systemKey = "system"
+
+let runtimeText = " (runtime)"
+
+let systemText = " in a system call"
+
+// flagField is a flag under its key after a comma, nothing for a flag not set.
+function flagField(key String, set bool) returns String
+	return ",\"{key}\":true" if set else ""
+end 'flagField'
+
+// threadPlaceText is where a thread stands as a rendering writes it after the thread: its place, whether that is the
+// runtime's, and whether it is in a system call, nothing for a thread that stands in no code.
+function threadPlaceText(stand ThreadStand, sources SourceFiles, rendering Rendering) returns String
+	let system = match rendering 'system'
+		events gives flagField(systemKey, set: stand.system)
+		text gives systemPhrase(stand)
+	end 'system'
+	return match stand.place 'place'
+		some(p) gives "{placeText(p, sources: sources, rendering: rendering)}{system}"
+		none gives system
 	end 'place'
 end 'threadPlaceText'
+
+function placeText(place ThreadPlace, sources SourceFiles, rendering Rendering) returns String
+	return match rendering 'rendering'
+		events gives "{placeFields(place.functionName, file: place.file, line: place.line, sources: sources)}{flagField(runtimeKey, set: place.runtime)}"
+		text gives " at {spotText(place.file, line: place.line, sources: sources)}{namePhrase(place.functionName, lead: inFunctionLead)}{runtimePhrase(place)}"
+	end 'rendering'
+end 'placeText'
+
+function runtimePhrase(place ThreadPlace) returns String
+	return runtimeText if place.runtime else ""
+end 'runtimePhrase'
+
+// systemPhrase is a thread's phrase of being in a system call, after its place where it has one.
+function systemPhrase(stand ThreadStand) returns String
+	if not stand.system then return ""
+	return ",{systemText}" if stand.place.isSome() else systemText
+end 'systemPhrase'
 
 function threadsObject(view ThreadsView, sources SourceFiles) returns String
 	var os = StringArray.create(0)
 	for t in view.os 'os'
-		os.push("\{\"id\":{t.id}{optionalCount("green", value: t.green)},\"stopped\":{t.stopped}{threadPlaceText(t.place, sources: sources, rendering: Rendering.events)}\}")
+		os.push("\{\"id\":{t.id}{optionalCount("green", value: t.green)},\"stopped\":{t.stopped}{threadPlaceText(t.stand, sources: sources, rendering: Rendering.events)}\}")
 	end 'os'
 	var green = StringArray.create(0)
 	for g in view.green 'green'
-		green.push("\{\"id\":{g.id},\"status\":{Json.quote(g.status)},\"held\":{g.held}{optionalCount("os", value: g.os)}{threadPlaceText(g.place, sources: sources, rendering: Rendering.events)}\}")
+		green.push("\{\"id\":{g.id},\"status\":{Json.quote(g.status)},\"held\":{g.held}{optionalCount("os", value: g.os)}{threadPlaceText(g.stand, sources: sources, rendering: Rendering.events)}\}")
 	end 'green'
 	return "\{\"event\":\"threads\",\"scheduler\":{view.scheduler},\"os\":{jsonArray(os)},\"green\":{jsonArray(green)},\"truncated\":{view.truncated}\}"
 end 'threadsObject'

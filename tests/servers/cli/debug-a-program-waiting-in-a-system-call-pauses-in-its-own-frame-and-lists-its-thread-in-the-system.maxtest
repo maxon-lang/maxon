@@ -1,0 +1,65 @@
+let WaitingCaseDirName = "cli-debug-a-program-waiting-in-a-system-call"
+
+let WaitingBatchFlag = "--batch"
+
+let WaitingStopTimeoutFlag = "--stop-timeout=0.5"
+
+let WaitingLockFileName = "held.lock"
+
+let WaitingLockerFunction = "export::waitOnLock"
+
+let WaitingMainFunction = "export::main"
+
+// WaitingRounds is how many times the session continues the program and pauses it again; a pause finds the program's thread in
+// the system call once it waits in it, which the first does.
+let WaitingRounds = 3
+
+// waitingSource prints ready and then waits in a system call that never returns: it takes the exclusive lock of a file that its
+// own first lock holds, which the system makes it wait for in the thread that asked, with the program's frames beneath. The case
+// never releases it.
+function waitingSource() returns String
+	return ["function waitOnLock()", "\tlet path = try FilePath.from(\"{WaitingLockFileName}\") otherwise panic(\"the lock's path\")", "\tlet first = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise panic(\"the first lock\")", "\tlet second = try FileLock.acquire(path, kind: FileLockKind.exclusive) otherwise panic(\"the second lock\")", "\ttry second.release() otherwise panic(\"the second lock's release\")", "\ttry first.release() otherwise panic(\"the first lock's release\")", "end 'waitOnLock'", "", "function main() returns ExitCode", "\tprint(\"ready\\n\")", "\twaitOnLock()", "\treturn 0", "end 'main'", ""].joined(separator: "\n")
+end 'waitingSource'
+
+// waitingCommands run the program, which waits, then pause it, list its threads and walk it and let it go on, WaitingRounds times over, and
+// pause it a last time, so that the session ends with no motion pending.
+function waitingCommands() returns String
+	var commands = ["run"]
+	for round in 0 upto WaitingRounds 'rounds'
+		commands.push("pause;threads;backtrace;continue")
+	end 'rounds'
+	commands.push("pause")
+	return "--commands={commands.joined(separator: ";")}"
+end 'waitingCommands'
+
+// A thread that has called into the system stands, to the session, outside the image, where nothing of its registers says what
+// called: its place and its walk start at the program's frame that the call records. The thread the pause stops is main's, in the
+// wait, and its row is the program's caller of it.
+test 'a program waiting in a system call pauses with a program frame, walks back to main and lists its thread in the system'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(WaitingCaseDirName, source: waitingSource())
+	let caseDir = harness.testScratchDir().join(WaitingCaseDirName)
+	let ran = harness.spawnCompiler([harness.DebugCommandName, WaitingBatchFlag, waitingCommands(), WaitingStopTimeoutFlag, "--cwd={caseDir}", "{executable}"], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	var settled = false
+	var stopLine = ""
+	var rowFound = false
+	for line in ran.stdout.split("\n") 'lines'
+		if line.startsWith(StopEventStart) then stopLine = line.clone()
+		if line.startsWith(ThreadsEventStart) and not settled 'listing'
+			for row in osRows(line) 'rows'
+				if row.stopped and row.system and row.hasFunction and row.name == WaitingLockerFunction and not row.runtime then rowFound = true
+			end 'rows'
+			settled = rowFound
+			if not settled then stopLine = ""
+		end 'listing'
+		if settled and line.startsWith(BacktraceEventStart) 'walk'
+			try Expect.contains(backtraceFunctions(line).joined(separator: ","), needle: WaitingMainFunction, message: "the walk of the paused thread reaches main: {line}")
+			try Expect.isTrue(stopLine.startsWith(StopEventStart), message: "a pause stopped the thread before its threads were listed: {ran.stdout}")
+			try Expect.isFalse(stopLine.contains(PausedOutsideProgramLocation), message: "the pause stopped in the program's code: {stopLine}")
+			return
+		end 'walk'
+	end 'lines'
+	try Expect.isTrue(false, message: "no pause found the stopped thread in the system, standing in {WaitingLockerFunction}: {ran.stdout}")
+end 'a program waiting in a system call pauses with a program frame, walks back to main and lists its thread in the system'

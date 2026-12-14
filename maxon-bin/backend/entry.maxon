@@ -207,13 +207,13 @@ end 'callRuntime'
 // process when it returns (start.maxon), and exits with what main returns (0 after the tests).
 function emitEntry(mutates u CodeUnit, count bool)
 	u.asm.subImm(rsp, imm: windowsShadowSize)
-	u.asm.callImport("GetProcessHeap")
+	u.asm.callImport(ast.HostImport.getProcessHeap)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtHeap), src: rax)
 	u.asm.movImm(rcx, imm: stdOutputHandle)
-	u.asm.callImport("GetStdHandle")
+	u.asm.callImport(ast.HostImport.getStdHandle)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStdout), src: rax)
 	u.asm.movImm(rcx, imm: stdErrorHandle)
-	u.asm.callImport("GetStdHandle")
+	u.asm.callImport(ast.HostImport.getStdHandle)
 	u.asm.storeSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: rax)
 	emitFaultHandlerSetup(u)
 	let pastTheTeb = u.asm.newLabel()
@@ -249,15 +249,15 @@ end 'x64SystemArg'
 
 // SystemExit is how a process ends itself with a code on a system: a function of its libraries, or a system call.
 union SystemExit
-	imported(name String)
+	imported(host ast.HostImport)
 	kernel(number FullRangeInt)
 end 'SystemExit'
 
 // systemExit is the one place that maps a target to its exit, for the entry stubs and for the IR's ExitProcess.
 function systemExit(arch ast.TargetArch, system ast.TargetSystem) returns SystemExit
 	return match system 'system'
-		windows gives SystemExit.imported("ExitProcess")
-		macos gives SystemExit.imported("_exit")
+		windows gives SystemExit.imported(ast.HostImport.exitProcess)
+		macos gives SystemExit.imported(ast.HostImport.exit)
 		linux gives SystemExit.kernel(linuxExitGroup(arch))
 	end 'system'
 end 'systemExit'
@@ -272,7 +272,7 @@ end 'linuxExitGroup'
 // emitExit ends the process with the exit code in the first word of the system's call.
 function emitExit(mutates u CodeUnit, system ast.TargetSystem)
 	match systemExit(ast.TargetArch.x64, system: system) 'exit'
-		imported(name) then u.asm.callImport(name)
+		imported(host) then u.asm.callImport(host)
 		kernel(number) then stubSyscall(u, number: number)
 	end 'exit'
 end 'emitExit'
@@ -288,7 +288,7 @@ end 'emitStubPanic'
 // emitTlsSetup takes the thread-local slot every thread keeps its context in, goes to pastTheTeb when the slot is not
 // inline in the TEB (TLS_OUT_OF_INDEXES among them), and stores the main thread's context in it.
 function emitTlsSetup(mutates u CodeUnit, pastTheTeb LabelID)
-	u.asm.callImport("TlsAlloc")
+	u.asm.callImport(ast.HostImport.tlsAlloc)
 	u.asm.storeWord32(rsp, disp: dwordSlot, src: rax)
 	u.asm.loadWord32(rax, base: rsp, disp: dwordSlot)
 	u.asm.cmpImm(rax, imm: tebTlsSlots)
@@ -304,7 +304,7 @@ end 'emitTlsSetup'
 // emitTlsStore stores rdx in the running thread's thread-local slot.
 function emitTlsStore(mutates u CodeUnit)
 	u.asm.loadSymbol(rcx, symbol: ir.rtSymbol(ir.Rt.rtTlsSlot))
-	u.asm.callImport("TlsSetValue")
+	u.asm.callImport(ast.HostImport.tlsSetValue)
 end 'emitTlsStore'
 
 // threadContextRegister is where a thread's start holds the thread's context across its calls: a register the internal
@@ -549,29 +549,29 @@ function emitFaultHandlerSetup(mutates u CodeUnit)
 	emitStackGuarantee(u)
 	u.asm.movImm(rcx, imm: vectoredHandlerFirst)
 	u.asm.leaSymbol(rdx, symbol: faultSymbol)
-	u.asm.callImport("AddVectoredExceptionHandler")
+	u.asm.callImport(ast.HostImport.addVectoredExceptionHandler)
 	u.asm.movImm(rcx, imm: continueHandlerLast)
 	u.asm.leaSymbol(rdx, symbol: lastFaultSymbol)
-	u.asm.callImport("AddVectoredContinueHandler")
+	u.asm.callImport(ast.HostImport.addVectoredContinueHandler)
 end 'emitFaultHandlerSetup'
 
 // emitPreventErrorDialogs keeps the system from showing a dialog of its own for a program that fails, Go's preventErrorDialogs:
 // the error mode's bits and Windows Error Reporting's flag, each added to what the process has, in a frame of the entry's shape.
 function emitPreventErrorDialogs(mutates u CodeUnit)
-	u.asm.callImport("GetErrorMode")
+	u.asm.callImport(ast.HostImport.getErrorMode)
 	u.asm.mov(rcx, src: rax)
 	u.asm.movImm(r10, imm: windowsErrorModeNoDialogs)
 	u.asm.bitOr(rcx, src: r10)
-	u.asm.callImport("SetErrorMode")
+	u.asm.callImport(ast.HostImport.setErrorMode)
 	u.asm.movImm(rax, imm: 0)
 	u.asm.store(rsp, disp: guaranteeSlot, src: rax)
 	u.asm.movImm(rcx, imm: currentProcess)
 	u.asm.lea(rdx, base: rsp, disp: guaranteeSlot)
-	u.asm.callImport("WerGetFlags")
+	u.asm.callImport(ast.HostImport.werGetFlags)
 	u.asm.load(rcx, base: rsp, disp: guaranteeSlot)
 	u.asm.movImm(r10, imm: windowsWerNoUi)
 	u.asm.bitOr(rcx, src: r10)
-	u.asm.callImport("WerSetFlags")
+	u.asm.callImport(ast.HostImport.werSetFlags)
 end 'emitPreventErrorDialogs'
 
 // emitStackGuarantee keeps stack past the guard page of the running thread for the fault handler, in a frame of the
@@ -580,7 +580,7 @@ function emitStackGuarantee(mutates u CodeUnit)
 	u.asm.movImm(rax, imm: faultStackGuarantee)
 	u.asm.store(rsp, disp: guaranteeSlot, src: rax)
 	u.asm.lea(rcx, base: rsp, disp: guaranteeSlot)
-	u.asm.callImport("SetThreadStackGuarantee")
+	u.asm.callImport(ast.HostImport.setThreadStackGuarantee)
 end 'emitStackGuarantee'
 
 // emitFaultHandler writes the vectored exception handler (Win64 ABI: the EXCEPTION_POINTERS in rcx, the answer in rax).
@@ -760,5 +760,5 @@ function emitWriteFile(mutates u CodeUnit)
 	u.asm.lea(r9, base: rsp, disp: faultWrittenSlot)
 	u.asm.movImm(r10, imm: 0)
 	u.asm.store(rsp, disp: faultFifthArgSlot, src: r10)
-	u.asm.callImport("WriteFile")
+	u.asm.callImport(ast.HostImport.writeFile)
 end 'emitWriteFile'

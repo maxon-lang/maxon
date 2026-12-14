@@ -1,5 +1,4 @@
-// The ABI table's rules on a small table, the files generated from it, and the table's imports against the code that calls
-// them.
+// The ABI table's rules on a small table and the files generated from it.
 
 let smallConsts = "const\twordBytes\t8\tplain\truntime ir backend\t-\tthe size of a word.\nconst\tboxOffset\t2\twords\tir backend ast\t-\twhere a box holds it.\nconst\tlinuxSysRead\t0\tplain\truntime backend\t63\tread(fd, buffer, count).\nconst\tlinuxSysRename\t82\tplain\truntime\tnone\trename(old, new).\n"
 
@@ -7,22 +6,36 @@ let smallArm64 = "arm64\tlinuxSysMkdirat\t34\tplain\truntime\tmkdirat(directory 
 
 let smallEntry = "entry\tentryStateOffset\t0\t0\tthe state.\nentry\tentryOverlappedOffset\t1\t-\tthe OVERLAPPED.\nentry\teventEntryBytes\t8\t8\tthe size.\n"
 
-let smallImports = "import\twrite\t-\nimport\topen\t2\n"
+let smallImports = "import\tmacos\twrite\t-\nimport\tmacos\topen\t2\nimport\twindows\tWriteFile\t-\n"
+
+// smallSystems are the systems of the target table: Linux's programs make system calls, and the others import.
+function smallSystems() returns target.OsReaches
+	var systems = target.OsReaches.create(0)
+	systems.push(target.OsReach.make("windows", imports: true))
+	systems.push(target.OsReach.make("linux", imports: false))
+	systems.push(target.OsReach.make("macos", imports: true))
+	return systems
+end 'smallSystems'
 
 function smallTable() returns String
 	return "{smallConsts}{smallArm64}{smallEntry}{smallImports}"
 end 'smallTable'
 
+// generated is every output of a table's text, against the small systems.
+function generated(src String) returns output.Outputs throws AbiError
+	return try generate(src, systems: smallSystems())
+end 'generated'
+
 // tableProblem is the refusal of a table's text, which a test expects refused.
 function tableProblem(src String) returns String
-	_ = try generate(src) otherwise (error) 'refused'
+	_ = try generated(src) otherwise (error) 'refused'
 		return error.text()
 	end 'refused'
 	panic("the table was accepted, where a test expects a refusal")
 end 'tableProblem'
 
 test 'a small table generates each file of layouts and the imports'
-	let outs = try generate(smallTable()) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
+	let outs = try generated(smallTable()) otherwise panic("the small table is refused: {tableProblem(smallTable())}")
 	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
 	Expect.contains(runtimeCode, needle: "let wordBytes = 8 as Count\n", message: "a plain row")
 	Expect.contains(runtimeCode, needle: "\n#if os(Windows)\n\t// entryOverlappedOffset is the OVERLAPPED.\n\tlet entryOverlappedOffset = 8 as Count\n#else\n#endif\n", message: "a field only Windows' entry has")
@@ -37,31 +50,37 @@ test 'a small table generates each file of layouts and the imports'
 	Expect.contains(backendCode, needle: "export let boxOffset = 16\n", message: "a displacement")
 	Expect.contains(backendCode, needle: "// arm64LinuxSysRead is read(fd, buffer, count), on arm64.\nexport let arm64LinuxSysRead = 63\n", message: "a row's arm64 value")
 	let importsCode = fixture.outputCode(outs, path: importsOutput)
-	Expect.contains(importsCode, needle: "\tnames.push(\"write\")\n\tnames.push(\"open\")\n", message: "every import")
-	Expect.contains(importsCode, needle: "\twords.push(2)\n", message: "a variadic import's fixed words")
+	Expect.contains(importsCode, needle: "export enum HostImport\n\twrite\n\topen\n\twriteFile\nend 'HostImport'\n", message: "a case for each import row, in the table's order")
+	Expect.contains(importsCode, needle: "\t\twriteFile gives TargetSystem.windows\n\t\twrite or\n\t\topen gives TargetSystem.macos\n", message: "each case's system")
+	Expect.contains(importsCode, needle: "\t\twrite gives \"write\"\n\t\topen gives \"open\"\n\t\twriteFile gives \"WriteFile\"\n", message: "each case's C name")
+	Expect.contains(importsCode, needle: "\tif host == HostImport.open then return Option.some(2 as Count)\n\treturn Option.none\n", message: "a variadic import's fixed words, and none for the rest")
+	if importsCode.contains("HostImport.write ") then panic("a function that is not variadic has fixed words")
+	Expect.contains(importsCode, needle: "\t\twindows gives windowsImportNamed(name)\n\t\tlinux gives Option.none\n\t\tmacos gives macosImportNamed(name)\n", message: "the lookup by system, none for a system that imports nothing")
+	Expect.contains(importsCode, needle: "function macosImportNamed(name String) returns Option with HostImport\n\tif name == \"write\" then return Option.some(HostImport.write)\n\tif name == \"open\" then return Option.some(HostImport.open)\n\treturn Option.none\n", message: "the lookup of a macOS function by its C name")
+	Expect.contains(importsCode, needle: "function windowsImportNamed(name String) returns Option with HostImport\n\tif name == \"WriteFile\" then return Option.some(HostImport.writeFile)\n\treturn Option.none\n", message: "the lookup of a Windows function by its C name")
 end 'a small table generates each file of layouts and the imports'
 
 test 'a row of the target is in the target layout alone'
 	let src = "{smallTable()}const\tpageBytes\t4096\tplain\ttarget\t-\tthe size of a page.\n"
-	let outs = try generate(src) otherwise panic("the table with a target row is refused: {tableProblem(src)}")
+	let outs = try generated(src) otherwise panic("the table with a target row is refused: {tableProblem(src)}")
 	Expect.contains(fixture.outputCode(outs, path: targetOutput), needle: "// pageBytes is the size of a page.\nexport let pageBytes = 4096\n", message: "a target row")
 	if fixture.outputCode(outs, path: backendOutput).contains("pageBytes") then panic("a row of the target alone is in the backend's file")
 	Expect.contains(tableProblem("{smallTable()}const\tpageBytes\t4096\tplain\ttarget\t16384\tthe size of a page.\n"), needle: "the target's layout", message: "an arm64 value of a target row")
 end 'a row of the target is in the target layout alone'
 
 test 'a row the table cannot read is refused at its line'
-	_ = try generate(smallTable()) otherwise (error) 'refused'
+	_ = try generated(smallTable()) otherwise (error) 'refused'
 		panic("the small table: {error.text()}")
 	end 'refused'
-	Expect.contains(tableProblem("{smallTable()}frob\tx\n"), needle: ":11: \"frob\" is none of its column's words", message: "an unknown kind")
-	Expect.contains(tableProblem("{smallTable()}import\tread\n"), needle: "an import row has 3 tab-separated columns, found 2", message: "a short row")
-	Expect.contains(tableProblem("{smallTable()}{smallArm64}"), needle: ":11: linuxSysMkdirat is declared twice", message: "a name twice")
+	Expect.contains(tableProblem("{smallTable()}frob\tx\n"), needle: ":12: \"frob\" is none of its column's words", message: "an unknown kind")
+	Expect.contains(tableProblem("{smallTable()}import\tread\n"), needle: "an import row has 4 tab-separated columns, found 2", message: "a short row")
+	Expect.contains(tableProblem("{smallTable()}{smallArm64}"), needle: ":12: linuxSysMkdirat is declared twice", message: "a name twice")
 	Expect.contains(tableProblem(smallTable().replace("\tplain\truntime ir backend\t", with: "\twords\truntime ir backend\t")), needle: "has no plain const row wordBytes", message: "no word size")
 	Expect.equal(tableProblem(smallTable().replace("const\twordBytes\t8\t", with: "const\twordBytes\t0\t")), expected: "maxon-bin/backend/abi.tsv: the plain const row wordBytes is 0, and a word is at least one byte")
 end 'a row the table cannot read is refused at its line'
 
 // cellRefusals are cells of the small table, each written over by another that its column does not hold, and the refusal.
-let cellRefusals = [["\t2\twords\t", "\t0x\twords\t", ":2: \"0x\" is no number"], ["\tir backend ast\t", "\tir front\t", ":2: \"front\" is none of its column's words: write runtime, ir, backend, ast, debugger, toolchild, sampler or target"], ["\t2\twords\t", "\t2\tword\t", ":2: \"word\" is none of its column's words: write plain or words"], ["\t63\t", "\tsixty\t", ":3: \"sixty\" is no number"], ["entryOverlappedOffset\t1\t", "entryOverlappedOffset\t-1\t", ":7: \"-1\" is past the integers of its column: write one from 0 to 18446744073709551615"], ["import\topen\t2", "import\topen\ttwo", ":10: \"two\" is no number"]]
+let cellRefusals = [["\t2\twords\t", "\t0x\twords\t", ":2: \"0x\" is no number"], ["\tir backend ast\t", "\tir front\t", ":2: \"front\" is none of its column's words: write runtime, ir, backend, ast, debugger, toolchild, sampler or target"], ["\t2\twords\t", "\t2\tword\t", ":2: \"word\" is none of its column's words: write plain or words"], ["\t63\t", "\tsixty\t", ":3: \"sixty\" is no number"], ["entryOverlappedOffset\t1\t", "entryOverlappedOffset\t-1\t", ":7: \"-1\" is past the integers of its column: write one from 0 to 18446744073709551615"], ["import\tmacos\topen\t2", "import\tmacos\topen\ttwo", ":10: \"two\" is no number"]]
 
 test 'a cell that its column does not hold is refused at its line'
 	for c in cellRefusals 'cells'
@@ -74,12 +93,12 @@ end 'a cell that its column does not hold is refused at its line'
 
 test 'a row may hold any value a word holds, its top bit set'
 	let words = "{smallTable()}const\ttopBit\t0x8000000000000000\tplain\truntime\t-\tthe top bit.\nconst\tallBits\t0xFFFFFFFFFFFFFFFF\tplain\truntime\t-\tevery bit.\nconst\tmostCount\t18446744073709551615\tplain\truntime\t-\tthe most.\n"
-	let outs = try generate(words) otherwise panic("a table of whole words is refused: {tableProblem(words)}")
+	let outs = try generated(words) otherwise panic("a table of whole words is refused: {tableProblem(words)}")
 	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
 	Expect.contains(runtimeCode, needle: "let topBit = 9223372036854775808 as Count\n", message: "the top bit")
 	Expect.contains(runtimeCode, needle: "let allBits = 18446744073709551615 as Count\n", message: "every bit, in hex")
 	Expect.contains(runtimeCode, needle: "let mostCount = 18446744073709551615 as Count\n", message: "every bit, in decimal")
-	Expect.contains(tableProblem("{smallTable()}const\tpast\t0x10000000000000000\tplain\truntime\t-\tpast a word.\n"), needle: ":11: \"0x10000000000000000\" is past the integers of its column: write one from 0 to 18446744073709551615", message: "past a word")
+	Expect.contains(tableProblem("{smallTable()}const\tpast\t0x10000000000000000\tplain\truntime\t-\tpast a word.\n"), needle: ":12: \"0x10000000000000000\" is past the integers of its column: write one from 0 to 18446744073709551615", message: "past a word")
 end 'a row may hold any value a word holds, its top bit set'
 
 test 'the event entry is whole lines and its fields do not overlap'
@@ -96,7 +115,7 @@ let debuggerRows = "const\tgreenIdOffset\t3\twords\truntime debugger\t-\twhere i
 // which the generator accepts: the destination's file holds none of the small table's rows, and the runtime's holds runtimeLine.
 function destinationOutputs(rows String, destination String, runtimeLine String) returns output.Outputs
 	let table = "{smallTable()}{rows}"
-	let outs = try generate(table) otherwise panic("the rows of {destination} are refused: {tableProblem(table)}")
+	let outs = try generated(table) otherwise panic("the rows of {destination} are refused: {tableProblem(table)}")
 	if fixture.outputCode(outs, path: destination).contains("wordBytes") then panic("a row that {destination} does not read is in its file")
 	if not fixture.outputCode(outs, path: runtimeOutput).contains(runtimeLine) then panic("a row of the runtime's and {destination}'s is not in the runtime's file")
 	return outs
@@ -131,153 +150,57 @@ test 'a row a debugger reads has one figure on every target'
 end 'a row a debugger reads has one figure on every target'
 
 test 'a signal row holds flags, and a system has a name and a number of a signal once'
-	Expect.contains(tableProblem("{smallTable()}signal\tSIGX\t40\t-\t-\tx.\n"), needle: ":11: signal SIGX has no flags", message: "a signal row without flags")
-	Expect.contains(tableProblem("{smallTable()}signal\tSIGX\t40\t-\tnotify\tx.\nsignal\tSIGX\t41\t-\tnotify\tx.\n"), needle: ":12: signal SIGX has a number on Linux in two rows", message: "a name twice")
-	Expect.contains(tableProblem("{smallTable()}signal\tSIGX\t40\t-\tnotify\tx.\nsignal\tSIGY\t40\t-\tnotify\tx.\n"), needle: ":12: signal SIGY has the number of SIGX on Linux", message: "a number twice")
+	Expect.contains(tableProblem("{smallTable()}signal\tSIGX\t40\t-\t-\tx.\n"), needle: ":12: signal SIGX has no flags", message: "a signal row without flags")
+	Expect.contains(tableProblem("{smallTable()}signal\tSIGX\t40\t-\tnotify\tx.\nsignal\tSIGX\t41\t-\tnotify\tx.\n"), needle: ":13: signal SIGX has a number on Linux in two rows", message: "a name twice")
+	Expect.contains(tableProblem("{smallTable()}signal\tSIGX\t40\t-\tnotify\tx.\nsignal\tSIGY\t40\t-\tnotify\tx.\n"), needle: ":13: signal SIGY has the number of SIGX on Linux", message: "a number twice")
 end 'a signal row holds flags, and a system has a name and a number of a signal once'
 
 test 'an uncatchable signal has that flag alone, and its number is generated as every signal row has its own'
 	let src = "{smallTable()}signal\tSIGKILL\t9\t9\tuncatchable\tkill\nsignal\tSIGEMT\t-\t7\tthrow\temulate instruction executed\n"
-	let outs = try generate(src) otherwise panic("an uncatchable signal row is refused: {tableProblem(src)}")
+	let outs = try generated(src) otherwise panic("an uncatchable signal row is refused: {tableProblem(src)}")
 	let runtimeCode = fixture.outputCode(outs, path: runtimeOutput)
 	Expect.contains(runtimeCode, needle: "// linuxSigkill is SIGKILL's number on Linux: kill.\nlet linuxSigkill = 9 as Count\n", message: "a signal's number on Linux")
 	Expect.contains(runtimeCode, needle: "// macosSigemt is SIGEMT's number on macOS: emulate instruction executed.\nlet macosSigemt = 7 as Count\n", message: "a signal of macOS alone")
 	if runtimeCode.contains("linuxSigemt") then panic("a signal Linux lacks has a number on Linux")
 	Expect.contains(runtimeCode, needle: "let macosLastSignal = 9 as Count\n", message: "the highest number of a system's signals")
 	Expect.contains(fixture.outputCode(outs, path: targetOutput), needle: "export let macosSigkill = 9\n", message: "the target's number of a signal")
-	Expect.contains(tableProblem("{smallTable()}signal\tSIGKILL\t9\t9\tuncatchable notify\tkill\n"), needle: ":11: signal SIGKILL is uncatchable and has another flag", message: "an uncatchable signal with another flag")
+	Expect.contains(tableProblem("{smallTable()}signal\tSIGKILL\t9\t9\tuncatchable notify\tkill\n"), needle: ":12: signal SIGKILL is uncatchable and has another flag", message: "an uncatchable signal with another flag")
 	Expect.equal(tableProblem("{smallTable()}const\tlinuxSigkill\t9\tplain\truntime\t-\tSIGKILL.\nsignal\tSIGKILL\t9\t9\tuncatchable\tkill\n"), expected: "maxon-bin/backend/abi.tsv: a row declares linuxSigkill, which the signal rows make: delete the row")
 end 'an uncatchable signal has that flag alone, and its number is generated as every signal row has its own'
 
-test 'no libSystem function is listed twice'
-	Expect.contains(tableProblem("{smallTable()}import\twrite\t-\n"), needle: ":11: libSystem function write is listed twice", message: "an import twice")
-end 'no libSystem function is listed twice'
+test 'no library function is listed twice in a system'
+	Expect.contains(tableProblem("{smallTable()}import\tmacos\twrite\t-\n"), needle: ":12: the function write is listed twice for macos", message: "an import twice in macOS")
+	Expect.contains(tableProblem("{smallTable()}import\twindows\tWriteFile\t-\n"), needle: ":12: the function WriteFile is listed twice for windows", message: "an import twice in Windows")
+end 'no library function is listed twice in a system'
 
-// callImportName and arm64CallImportName start a call of a libSystem function by a string literal: the runtime's
-// `__Raw.callImportN("name", ...)` in its macOS source, its files named macos*, and the arm64 entry stub's
-// `arm64CallImport("name")`. A DLL function of Windows needs no row: a PE imports those its live code calls, by their names.
-let callImportName = "callImport"
+// importRefusals are import rows added to the small table, whose rows end at line 11, and the refusal of each: a Windows row
+// with fixed words, one name in two systems and two names of one case, a system whose programs make system calls, and a system
+// the target table lacks.
+let importRefusals = [["import\twindows\tSleep\t1\n", ":12: Sleep has fixed words, which windows's convention does not use"], ["import\tmacos\tget_x\t-\nimport\tmacos\tgetX\t-\n", ":13: the functions getX of macos and get_x of macos are both the case getX of HostImport"], ["import\tmacos\tWriteFile\t-\n", ":12: the functions WriteFile of macos and WriteFile of windows are both the case writeFile of HostImport"], ["import\tlinux\tread\t-\n", ":12: the programs of linux reach the system by system calls and import nothing"], ["import\tplan9\tread\t-\n", ":12: an import row is of a system of the target table: windows, linux, macos, not plan9"]]
 
-let arm64CallImportName = "arm64CallImport"
+test 'a malformed import row is refused at its line'
+	for c in importRefusals 'rows'
+		let rows = try c.get(0) otherwise panic("an import refusal's rows")
+		let refusal = try c.get(1) otherwise panic("an import refusal's refusal")
+		Expect.contains(tableProblem("{smallTable()}{rows}"), needle: refusal, message: rows)
+	end 'rows'
+	_ = try generated("{smallTable()}import\tmacos\tfcntl\t2\n") otherwise panic("a variadic function of macOS is refused")
+end 'a malformed import row is refused at its line'
 
-let macosFilePrefix = "macos"
+// importCaseOf is the name of the case of ast.HostImport that the import row of a C name makes.
+function importCaseOf(name String) returns String
+	let rows = tsv.rows("import\tmacos\t{name}\t-\n")
+	let row = try rows.get(0) otherwise panic("the import row of {name} is lost")
+	let f = try Import.fromRow(row) otherwise panic("the import row of {name} is refused")
+	return f.caseName()
+end 'importCaseOf'
 
-// importCallers are the directories whose files may call a libSystem function.
-let importCallers = ["runtime", "maxon-bin/backend", "tests/runtime"]
-
-let callOpen = "(\""
-
-let quoteByte = 34 as Byte
-
-let underscoreByte = 95 as Byte
-
-// isNameByte is whether a byte may be in a C name: an ASCII letter or digit, or an underscore.
-function isNameByte(b Byte) returns bool
-	return ascii.isUpper(b) or ascii.isLower(b) or ascii.isDigit(b) or b == underscoreByte
-end 'isNameByte'
-
-// ImportCall is a call of a libSystem function by a string literal: the function, and for a call of the runtime's
-// callImportN the words it passes.
-type ImportCall
-	var name as String
-	var counted as bool
-	var words as Count
-
-	static function make(consumes name String, counted bool, words Count) returns ImportCall
-		return ImportCall{name: name, counted: counted, words: words}
-	end 'make'
-end 'ImportCall'
-
-typealias ImportCalls = Array with ImportCall
-
-// importCalls are the calls of libSystem functions in a source's text after each start of a call named start, which
-// counts the words it passes in digits after its name where counted.
-function importCalls(src String, start String, counted bool) returns ImportCalls
-	var out = ImportCalls.create(0)
-	for (k, after) in src.split(start).enumerated() 'calls'
-		if k == 0 then continue 'calls'
-		let n = after.byteLength()
-		var i = 0 as Count
-		while counted and i < n and ascii.isDigit(after.byteAt(i)) 'digits'
-			i = i + 1
-		end 'digits'
-		if counted and i == 0 then continue 'calls'
-		var words = 0 as Count
-		if counted then words = try Count.fromString(after.sliceBytes(0, endPos: i)) otherwise continue 'calls'
-		if not after.sliceBytes(i, endPos: n).startsWith(callOpen) then continue 'calls'
-		i = i + callOpen.byteLength()
-		let nameStart = i
-		while i < n and isNameByte(after.byteAt(i)) 'name'
-			i = i + 1
-		end 'name'
-		if i == nameStart or i >= n or after.byteAt(i) != quoteByte then continue 'calls'
-		out.push(ImportCall.make(after.sliceBytes(nameStart, endPos: i).clone(), counted: counted, words: words))
-	end 'calls'
-	return out
-end 'importCalls'
-
-// importProblems are the calls of a file that name a libSystem function the table lacks, or pass a variadic one fewer
-// words than it fixes.
-function importProblems(path String, src String, imports Imports) returns StringArray
-	var problems = StringArray.create(0)
-	let macos = baseName(path).startsWith(macosFilePrefix)
-	var calls = importCalls(src, start: arm64CallImportName, counted: false)
-	if macos 'counted'
-		for c in importCalls(src, start: callImportName, counted: true) 'each'
-			calls.push(c.clone())
-		end 'each'
-	end 'counted'
-	for c in calls 'calls'
-		var listed = false
-		for f in imports 'imports'
-			if f.name != c.name then continue 'imports'
-			listed = true
-			if f.variadic and c.counted and c.words < f.fixed then problems.push("{path} calls the variadic {f.name} with {c.words} words, fewer than its {f.fixed} fixed ones")
-		end 'imports'
-		if not listed then problems.push("{path} calls the libSystem function {c.name}, which the import rows of {tablePath} lack")
-	end 'calls'
-	return problems
-end 'importProblems'
-
-// baseName is the last name of a path of slashes.
-function baseName(path String) returns String
-	let parts = path.split("/")
-	return (try parts.last() otherwise panic("a split has a part")).clone()
-end 'baseName'
-
-test 'a call of a libSystem function by a literal is found and held to the table'
-	let imports = (try parseTable(smallTable()) otherwise panic("the small table is refused")).imports.clone()
-	let src = "__Raw.callImport3(\"open\", a, b, c)\n__Raw.callImport1(\"open\", a)\narm64CallImport(\"read\")\n__Raw.callImport2(\"write\", a, b)\ncallImports(\"x\")\n"
-	let problems = importProblems("runtime/macos_files.maxon", src: src, imports: imports)
-	if problems.count() != 2 then panic("problems: {problems.count()}")
-	let few = problems.get(1)
-	if not few.contains("calls the variadic open with 1 words, fewer than its 2 fixed ones") then panic("few words: {few}")
-	let lacking = problems.get(0)
-	if not lacking.contains("calls the libSystem function read, which the import rows") then panic("unlisted: {lacking}")
-	if importProblems("runtime/linux.maxon", src: src, imports: imports).count() != 1 then panic("a callImportN outside a macOS file counts")
-end 'a call of a libSystem function by a literal is found and held to the table'
-
-test 'every libSystem function the code calls by a literal is listed'
-	let src = try output.readText(tablePath) otherwise (error) 'unread'
-		panic("{error.text()}")
-	end 'unread'
-	let table = try parseTable(src) otherwise (error) 'refused'
-		panic("{error.text()}")
-	end 'refused'
-	var problems = ""
-	for dir in importCallers 'dirs'
-		let names = try output.maxonFiles(dir) otherwise (error) 'unlisted'
-			panic("{error.text()}: run the tests from the repository's root")
-		end 'unlisted'
-		for name in names 'files'
-			let path = "{dir}/{name}"
-			let callerSrc = try output.readText(path) otherwise (error) 'callerUnread'
-				panic("{error.text()}")
-			end 'callerUnread'
-			for p in importProblems(path, src: callerSrc, imports: table.imports) 'problems'
-				problems = "{problems}{p}\n"
-			end 'problems'
-		end 'files'
-	end 'dirs'
-	if problems != "" then panic("{problems}")
-end 'every libSystem function the code calls by a literal is listed'
+test 'the case of an import is its C name in camel case, without leading underscores'
+	Expect.equal(importCaseOf("_exit"), expected: "exit")
+	Expect.equal(importCaseOf("__sigaction"), expected: "sigaction")
+	Expect.equal(importCaseOf("_NSGetExecutablePath"), expected: "nsGetExecutablePath")
+	Expect.equal(importCaseOf("GetProcessHeap"), expected: "getProcessHeap")
+	Expect.equal(importCaseOf("K32GetProcessMemoryInfo"), expected: "k32GetProcessMemoryInfo")
+	Expect.equal(importCaseOf("clock_gettime_nsec_np"), expected: "clockGettimeNsecNp")
+	Expect.equal(importCaseOf("pthread_key_create"), expected: "pthreadKeyCreate")
+end 'the case of an import is its C name in camel case, without leading underscores'

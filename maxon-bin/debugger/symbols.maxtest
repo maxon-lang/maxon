@@ -138,7 +138,7 @@ let trampolineStart = 0x200 as Count
 
 let trampolineEnd = 0x23C as Count
 
-// trampolineAfterSigreturn is where __sigreturn's call returns to in rt.sigreturn, the link register of a thread in __sigreturn.
+// trampolineAfterSigreturn is where __sigreturn's call returns to in rt.sigreturn, which the system record of a thread in __sigreturn holds.
 let trampolineAfterSigreturn = 0x234 as Count
 
 let staleLink = 0x1F4 as Count
@@ -150,6 +150,16 @@ let trampolineFp = 0x8020 as Count
 let ucontextAt = 0x8100 as Count
 
 let mcontextAt = 0x8200 as Count
+
+// The thread in libSystem's __sigreturn, whose context slot, in the stack's memory, names the context whose system record is the
+// trampoline's call of it.
+let sigreturnKeyAt = 0x8800 as Count
+
+let sigreturnSlotAt = 0x8808 as Count
+
+let sigreturnContextAt = 0x8900 as Count
+
+let sigreturnThread = 1 as Count
 
 let spinSp = 0x9000 as Count
 
@@ -164,17 +174,16 @@ function stubSidecar(targetTriple String, stub String, codeStart mxdbg.MxdbgInde
 	var w = mxdbg.MxdbgWriter.create()
 	w.addFile("spin.maxon")
 	addFramelessFunction(w, name: "export::spin", displayName: "spin", origin: mxdbg.MxdbgOrigin.authored, codeStart: spinStart as mxdbg.MxdbgIndex, codeEnd: 0x140)
-	w.addLine(spinStart as mxdbg.MxdbgIndex, fileId: 0, line: 1, column: 1, flags: mxdbg.MxdbgLineFlagLineEntry)
-	w.addLine(spinPc as mxdbg.MxdbgIndex, fileId: 0, line: 2, column: 1, flags: mxdbg.MxdbgLineFlagLineEntry)
-	w.addLine(spinLineAfter as mxdbg.MxdbgIndex, fileId: 0, line: 3, column: 1, flags: mxdbg.MxdbgLineFlagLineEntry)
+	addLineEntry(w, codeOffset: spinStart as mxdbg.MxdbgIndex, line: 1)
+	addLineEntry(w, codeOffset: spinPc as mxdbg.MxdbgIndex, line: 2)
+	addLineEntry(w, codeOffset: spinLineAfter as mxdbg.MxdbgIndex, line: 3)
 	w.addFunction(stub, displayName: stub, origin: mxdbg.MxdbgOrigin.synthesized, codeStart: codeStart, codeEnd: codeEnd, prologueOffset: prologue, frameSize: frameSize, paramCount: 0)
-	addContractFigures(w)
-	return readSidecar(w, targetTriple: targetTriple)
+	return sidecarWithThreadKey(w, keyAt: sigreturnKeyAt as mxdbg.MxdbgIndex, targetTriple: targetTriple)
 end 'stubSidecar'
 
 // signalEngine debugs the program over the stack of the delivery.
 function signalEngine() returns DebugEngine with CodeHost
-	return DebugEngine.make(CodeHost.over(signalStack(), framed: true), reader: signalSidecar(), textRva: 0, budgetMs: 1000)
+	return DebugEngine.make(CodeHost.over(signalStack()), reader: signalSidecar(), textRva: 0, budgetMs: 1000)
 end 'signalEngine'
 
 // signalSidecar is the sidecar of the program: spin, and rt.sigreturn's code up to trampolineEnd.
@@ -201,6 +210,11 @@ function signalStackWords() returns project.CountList
 	placed(words, at: wordAt(plus(mcontextAt, by: target.macosMcontextLrOffset)), value: staleLink)
 	placed(words, at: wordAt(plus(mcontextAt, by: target.macosMcontextSpOffset)), value: spinSp)
 	placed(words, at: wordAt(plus(mcontextAt, by: target.macosMcontextPcOffset)), value: spinPc)
+	let layout = contractLayout()
+	placed(words, at: wordAt(sigreturnSlotAt), value: sigreturnContextAt)
+	placed(words, at: wordAt(plus(sigreturnContextAt, by: plus(layout.systemRecord, by: layout.systemSp))), value: stackBase)
+	placed(words, at: wordAt(plus(sigreturnContextAt, by: plus(layout.systemRecord, by: layout.systemFp))), value: trampolineFp)
+	placed(words, at: wordAt(plus(sigreturnContextAt, by: plus(layout.systemRecord, by: layout.systemPc))), value: trampolineAfterSigreturn)
 	return words
 end 'signalStackWords'
 
@@ -246,8 +260,8 @@ end 'stoppedRegisters'
 
 // expectSpinBelow walks from the registers and holds the walk to a frame of the stub, then spin's at its own pc, stack pointer
 // sp and frame pointer, as a top frame, with on arm64 its link register.
-function expectSpinBelow(engine DebugEngine with CodeHost, registers RegisterFile, stub String, sp Count, what String)
-	let frames = physicalFrames(engine, seed: contextSeed(registers))
+function expectSpinBelow(engine DebugEngine with CodeHost, registers RegisterFile, stub String, sp Count, what String, thread Option with Count = Option.none)
+	let frames = physicalFrames(engine, seed: contextSeed(registers, thread: thread))
 	if frames.count() < 2 then panic("{what}: the walk has {frames.count()} frames, and spin was expected below {stub}")
 	let first = engine.reader.functionAt(lookupOffset(frames.get(0), textBase: engine.textBase))
 	if not first.isSome() or engine.reader.nameOf(engine.reader.funcs, i: first.unwrap()) != stub then panic("{what}: the walk starts at {frames.get(0).pc}, outside {stub}")
@@ -261,7 +275,10 @@ test 'a walk from the first instruction of the macOS trampoline goes on at the r
 end 'a walk from the first instruction of the macOS trampoline goes on at the registers of the ucontext delivered in its register'
 
 test 'a walk from __sigreturn goes on through the trampoline at the registers of the ucontext in its slot'
-	expectSpinBelow(signalEngine(), registers: signalRegisters(0x70000000, link: trampolineAfterSigreturn, fp: trampolineFp), stub: ir.rtSymbol(ir.Rt.rtSigreturn), sp: spinSp, what: "in __sigreturn")
+	var host = CodeHost.stepping(ScriptedEvents.create(0), shown: ShownThreads.create(0), stack: signalStack(), codeEnd: trampolineEnd)
+	host.slots.push(ThreadSlot.make(sigreturnThread, slot: sigreturnSlotAt))
+	let engine = DebugEngine.make(host, reader: signalSidecar(), textRva: 0, budgetMs: 1000)
+	expectSpinBelow(engine, registers: signalRegisters(0x70000000, link: trampolineAfterSigreturn, fp: trampolineFp), stub: ir.rtSymbol(ir.Rt.rtSigreturn), sp: spinSp, what: "in __sigreturn", thread: Option.some(sigreturnThread))
 end 'a walk from __sigreturn goes on through the trampoline at the registers of the ucontext in its slot'
 
 // A program stopped in spin, which the stop sent into rt.asyncPreempt: the stop wrote spin's address in the word below the
@@ -290,7 +307,7 @@ function preemptEngine(arch ast.TargetArch) returns DebugEngine with CodeHost
 		x64 gives stubSidecar("x64-linux", stub: stub, codeStart: preemptStart as mxdbg.MxdbgIndex, codeEnd: preemptEnd as mxdbg.MxdbgIndex, prologue: 0x40, frameSize: 0x200)
 	end 'arch'
 	if arch == ast.TargetArch.x64 then placed(words, at: 0, value: x64PreemptCode)
-	return DebugEngine.make(CodeHost.over(WordMemory.of(preemptStart, words: words), framed: arch == ast.TargetArch.arm64), reader: reader, textRva: 0, budgetMs: 1000)
+	return DebugEngine.make(CodeHost.over(WordMemory.of(preemptStart, words: words)), reader: reader, textRva: 0, budgetMs: 1000)
 end 'preemptEngine'
 
 // expectSpinBelowPreempt holds a walk from registers in rt.asyncPreempt at an offset to spin where it was stopped.

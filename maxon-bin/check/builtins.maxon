@@ -58,13 +58,53 @@ function checkArrayCreateZeroedArgs(mutates c Checker, p ast.Project, ms ast.Mod
 	end 'zeroed'
 end 'checkArrayCreateZeroedArgs'
 
-// checkRawCallImportArgs refuses a DLL import named by anything but a string literal: the name is the import's entry in
-// the executable's import table, which the link fixes, so it is never computed.
+// refusesUnreachedIntrinsic refuses a call of a __Raw intrinsic that the target's system does not lower (E3104) and names the
+// systems that do, since the runtime keeps such a call in the `#if` arm of them.
+function refusesUnreachedIntrinsic(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)
+	if ast.intrinsicRunsOn(entry.intrinsic, system: p.target.system) then return false
+	var names = ast.StringList.create(0)
+	var arms = ast.StringList.create(0)
+	for system in ast.TargetSystem.allCases 'systems'
+		if not ast.intrinsicRunsOn(entry.intrinsic, system: system) then continue 'systems'
+		names.push(ast.systemName(system))
+		arms.push("os({ast.systemName(system)})")
+	end 'systems'
+	failAt(c, p: p, ms: ms, node: call, code: diag.errTargetUnsupported, msg: "'__Raw.{entry.name}' is not available for {p.target.name()}: it is lowered only on {names.joined(separator: " and ")}; keep the call in the '#if {arms.joined(separator: " or ")}' arm of the function", errs: errs)
+	return true
+end 'refusesUnreachedIntrinsic'
+
+// checkRawCallImportArgs refuses a library function that is named by anything but a string literal: the name is the import's
+// entry in the executable's import table, which the link fixes, so it is never computed.
 function checkRawCallImportArgs(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
 	let name = try ordered.get(0) otherwise panic("ordered: index out of range")
-	if isPlainStringLiteral(c, p: p, ms: ms, node: name) then return
+	if isPlainStringLiteral(c, p: p, ms: ms, node: name) 'literal'
+		refusesUnlistedImport(c, p: p, ms: ms, call: call, ordered: ordered, errs: errs)
+		return
+	end 'literal'
 	failAt(c, p: p, ms: ms, node: name, code: diag.errExpressionError, msg: "a DLL import is named by a string literal, as in '__Raw.callImport1(\"ExitProcess\", arg1: code)'", errs: errs)
 end 'checkRawCallImportArgs'
+
+// refusesUnlistedImport refuses (E3993) a library function that the target's system has no import row for, and a variadic one
+// given fewer words than its fixed ones: the executable imports only the rows of maxon-bin/backend/abi.tsv.
+function refusesUnlistedImport(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, ordered ast.NodeIDList, mutates errs diag.ErrorList)
+	let name = try ordered.get(0) otherwise panic("ordered: index out of range")
+	let text = literalText(ms, node: name)
+	let system = p.target.system
+	let row = ast.hostImportNamed(system, name: text)
+	if not row.isSome() 'unlisted'
+		var variadic = ""
+		if system == ast.TargetSystem.macos then variadic = " (the number of its fixed words in place of '-' for a variadic function)"
+		failAt(c, p: p, ms: ms, node: name, code: diag.errHostImport, msg: "'{text}' has no import row for {ast.systemName(system)}: add the row 'import<tab>{system.name}<tab>{text}<tab>-' to maxon-bin/backend/abi.tsv{variadic}, then run 'gate generate'", errs: errs)
+		return
+	end 'unlisted'
+	let fixed = ast.hostImportFixed(row.unwrap())
+	let words = try ordered.count() - 1 otherwise panic("ordered: a call of callImport has no name")
+	if fixed.isSome() and words < fixed.clone().unwrap() 'short'
+		let least = fixed.unwrap()
+		failAt(c, p: p, ms: ms, node: call, code: diag.errHostImport, msg: "'{text}' is variadic with {least} fixed words on {ast.systemName(system)}, and this call gives it {words}: call it with '__Raw.callImport{least}' or more", errs: errs)
+	end 'short'
+end 'refusesUnlistedImport'
 
 // checkRawCodeAddressArgs refuses a function named by anything but a string literal, or by a name that the module does
 // not declare a function by: the address is the function's symbol, which the link fixes, so it is never computed.
@@ -74,7 +114,7 @@ function checkRawCodeAddressArgs(mutates c Checker, p ast.Project, ms ast.Module
 		failAt(c, p: p, ms: ms, node: name, code: diag.errExpressionError, msg: "the function whose code is wanted is named by a string literal, as in '__Raw.codeAddress(\"workerMain\")'", errs: errs)
 		return
 	end 'computed'
-	let text = ast.strPartsText(ms.tree(), partsRef: ast.strLitPartsRef(ms.tree(), id: name))
+	let text = literalText(ms, node: name)
 	let fid = ast.functionNamed(p, ms: ms, module: p.moduleAt(c.modIdx).id, name: text)
 	if fid == ast.noFunc 'missing'
 		failAt(c, p: p, ms: ms, node: name, code: diag.errUnknownFunction, msg: "this module declares no function '{text}': name a function it declares at its top level", errs: errs)
@@ -104,6 +144,11 @@ function checkConstantOperand(mutates c Checker, p ast.Project, ms ast.ModuleSta
 	let name = try entry.params.get(index) otherwise panic("params: index out of range")
 	failAt(c, p: p, ms: ms, node: operand, code: diag.errConstantOperand, msg: "the argument '{name.name}' of '__Raw.{entry.name}' must be {bounds.text()}: it is fixed when the code is made, so write a literal, the name of a constant or arithmetic over them (a parameter or a local is no constant, even where it holds one value)", errs: errs)
 end 'checkConstantOperand'
+
+// literalText is the text of a plain string literal.
+function literalText(ms ast.ModuleState, node ast.NodeID) returns String
+	return ast.strPartsText(ms.tree(), partsRef: ast.strLitPartsRef(ms.tree(), id: node))
+end 'literalText'
 
 // isPlainStringLiteral is whether the node is a string literal with no interpolation, whose text is known to the compile.
 function isPlainStringLiteral(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns bool

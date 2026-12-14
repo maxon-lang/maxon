@@ -12,6 +12,14 @@ function addContractFigures(mutates w mxdbg.MxdbgWriter, leftOut String = "")
 	end 'contract'
 end 'addContractFigures'
 
+// sidecarWithThreadKey reads the sidecar of w with the contract's figures and the global that holds the key of the threads'
+// context slots at the address keyAt.
+function sidecarWithThreadKey(mutates w mxdbg.MxdbgWriter, keyAt mxdbg.MxdbgIndex, targetTriple String = "x64-windows") returns mxdbg.MxdbgReader
+	w.addGlobal(tlsOffsetGlobal, imageOffset: keyAt, slotBytes: 8)
+	addContractFigures(w)
+	return readSidecar(w, targetTriple: targetTriple)
+end 'sidecarWithThreadKey'
+
 function contractLayout() returns GreenLayout
 	return GreenLayout.read(contractSidecar("")).unwrap()
 end 'contractLayout'
@@ -77,3 +85,134 @@ test 'a green thread is found by its id and its record, and run by the OS thread
 	if not id.isSome() or id.unwrap() != 2 then panic("the record of green thread 2 has no id 2")
 	if threads.idOfRecord(0x300).isSome() then panic("an address no green thread's record is at has an id")
 end 'a green thread is found by its id and its record, and run by the OS thread whose context names it'
+
+// The image of the places' tests: main, the program's, and monitorMain, the runtime's, over the offsets 0 to 16 and 16 to 32, and
+// the memory of the threads under it, at systemMemoryBase: the key of the context slot, a slot for each of the threads that has
+// one, the contexts they name, and the stack words the walks read.
+let systemMemoryBase = 0x1000 as Count
+
+let systemMemoryWords = 128 as Count
+
+let systemKeyAddress = 0x1000 as Count
+
+let outsideImage = 0x500 as Count
+
+let monitorStart = 16 as Count
+
+let mainReturn = 8 as Count
+
+// The threads: each has the context its slot names but the last, which has no slot.
+let recordedThread = 1 as Count
+
+let unrecordedThread = 2 as Count
+
+let runtimeThread = 3 as Count
+
+let programBelowThread = 4 as Count
+
+let contextlessThread = 5 as Count
+
+let recordedContext = 0x1100 as Count
+
+let unrecordedContext = 0x1300 as Count
+
+let recordedCallSp = 0x1200 as Count
+
+let runtimeSp = 0x1210 as Count
+
+let belowSp = 0x1218 as Count
+
+function systemSidecar() returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	w.addFile("main.maxon")
+	addLineEntry(w, codeOffset: 0, line: 1)
+	addFramelessFunction(w, name: "runtime::monitorMain", displayName: "monitorMain", origin: mxdbg.MxdbgOrigin.runtime, codeStart: monitorStart as mxdbg.MxdbgIndex, codeEnd: 32)
+	addLineEntry(w, codeOffset: monitorStart as mxdbg.MxdbgIndex, line: 2)
+	return sidecarWithThreadKey(w, keyAt: systemKeyAddress as mxdbg.MxdbgIndex)
+end 'systemSidecar'
+
+// placeWord puts a word in the memory at an address.
+function placeWord(mutates words project.CountList, address Count, value Count)
+	try words.set(minus(address, by: systemMemoryBase) / wordBytes, value: value) otherwise panic("a word past the memory of the threads")
+end 'placeWord'
+
+// systemMemory is the words of the threads' memory: the first two threads' slots name their contexts, the first context's
+// system record is a call from main's code with the stack pointer recordedCallSp, whose return address stands outside the
+// image, and the second's is 0; the runtime thread's stack returns outside the image, and the fourth's into main first.
+function systemMemory(layout GreenLayout) returns WordMemory
+	var words = project.CountList.create(0)
+	for i in 0 upto systemMemoryWords 'zero'
+		words.push(0)
+	end 'zero'
+	placeWord(words, address: systemKeyAddress + wordBytes, value: recordedContext)
+	placeWord(words, address: systemKeyAddress + 2 * wordBytes, value: unrecordedContext)
+	placeWord(words, address: systemKeyAddress + 3 * wordBytes, value: recordedContext)
+	placeWord(words, address: systemKeyAddress + 4 * wordBytes, value: recordedContext)
+	placeWord(words, address: plus(recordedContext, by: plus(layout.systemRecord, by: layout.systemSp)), value: recordedCallSp)
+	placeWord(words, address: plus(recordedContext, by: plus(layout.systemRecord, by: layout.systemFp)), value: 0)
+	placeWord(words, address: plus(recordedContext, by: plus(layout.systemRecord, by: layout.systemPc)), value: mainReturn)
+	placeWord(words, address: recordedCallSp, value: outsideImage)
+	placeWord(words, address: runtimeSp, value: outsideImage)
+	placeWord(words, address: belowSp, value: mainReturn)
+	placeWord(words, address: plus(belowSp, by: wordBytes), value: outsideImage)
+	return WordMemory.of(systemMemoryBase, words: words)
+end 'systemMemory'
+
+// systemStand is where each of the threads stands, as `threads` lists them, in the order of the threads.
+function systemStands() returns ThreadStands
+	let layout = contractLayout()
+	var shown = ShownThreads.create(0)
+	for t in [recordedThread, unrecordedThread, contextlessThread] 'outside'
+		shown.push(ShownThread.make(t, registers: stoppedRegisters(ast.TargetArch.x64, pc: outsideImage, sp: 0x1400, fp: 0, link: 0)))
+	end 'outside'
+	shown.push(ShownThread.make(runtimeThread, registers: stoppedRegisters(ast.TargetArch.x64, pc: monitorStart, sp: runtimeSp, fp: 0, link: 0)))
+	shown.push(ShownThread.make(programBelowThread, registers: stoppedRegisters(ast.TargetArch.x64, pc: monitorStart, sp: belowSp, fp: 0, link: 0)))
+	var host = CodeHost.stepping(ScriptedEvents.create(0), shown: shown, stack: systemMemory(layout), codeEnd: 32)
+	host.slots.push(ThreadSlot.make(recordedThread, slot: systemKeyAddress + wordBytes))
+	host.slots.push(ThreadSlot.make(unrecordedThread, slot: systemKeyAddress + 2 * wordBytes))
+	host.slots.push(ThreadSlot.make(runtimeThread, slot: systemKeyAddress + 3 * wordBytes))
+	host.slots.push(ThreadSlot.make(programBelowThread, slot: systemKeyAddress + 4 * wordBytes))
+	let engine = DebugEngine.make(host, reader: systemSidecar(), textRva: 0, budgetMs: 1000)
+	var os = OsGreens.create(0)
+	for t in [recordedThread, unrecordedThread, runtimeThread, programBelowThread, contextlessThread] 'os'
+		os.push(OsGreen.make(t, green: 0))
+	end 'os'
+	let view = threadsView(engine, threads: ProgramThreads.make(layout.clone(), scheduler: 0, os: os, greens: GreenRecords.create(0)))
+	var stands = ThreadStands.create(0)
+	for row in view.os 'rows'
+		stands.push(row.stand.clone())
+	end 'rows'
+	return stands
+end 'systemStands'
+
+// standText is a stand as the case names it: its place's function, with runtime where it is the runtime's, and system.
+function standText(stand ThreadStand) returns String
+	var text = "none"
+	if stand.place.isSome() 'placed'
+		let p = stand.place.clone().unwrap()
+		text = p.functionName.clone()
+		if p.runtime then text = "{text} runtime"
+	end 'placed'
+	if stand.system then text = "{text} system"
+	return text
+end 'standText'
+
+typealias ThreadStands = Array with ThreadStand
+
+test 'a thread stands in the innermost frame of the runtime where it has none of the program, with runtime, and in the program below runtime frames'
+	let stands = systemStands()
+	let runtime = standText(stands.get(2))
+	if runtime != "runtime::monitorMain runtime" then panic("a thread in runtime code only stands in '{runtime}'")
+	let below = standText(stands.get(3))
+	if below != "main" then panic("a thread whose runtime frame returns into the program stands in '{below}'")
+end 'a thread stands in the innermost frame of the runtime where it has none of the program, with runtime, and in the program below runtime frames'
+
+test 'a thread outside the image stands in the system, at the program frame its system record names, and nowhere where the record is 0'
+	let stands = systemStands()
+	let recorded = standText(stands.get(0))
+	if recorded != "main system" then panic("a thread in a system call stands in '{recorded}'")
+	let unrecorded = standText(stands.get(1))
+	if unrecorded != "none system" then panic("a thread in the system with a record of 0 stands in '{unrecorded}'")
+	let contextless = standText(stands.get(4))
+	if contextless != "none system" then panic("a thread in the system with no context stands in '{contextless}'")
+end 'a thread outside the image stands in the system, at the program frame its system record names, and nowhere where the record is 0'

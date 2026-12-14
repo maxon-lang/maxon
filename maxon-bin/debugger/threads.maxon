@@ -30,11 +30,15 @@ let waitingStatus = "waiting"
 
 let unknownStatus = "unknown"
 
-// GreenLayout is the contract's figures, read from the program's sidecar: the words of a thread's context, a switch record,
-// the scheduler's record and a green thread's record, and the values its status and hold words hold.
+// GreenLayout is the contract's figures, read from the program's sidecar: the words of a thread's context, a system record, a
+// switch record, the scheduler's record and a green thread's record, and the values its status and hold words hold.
 export type GreenLayout
 	var contextScheduler as Count
 	var contextGreen as Count
+	var systemRecord as Count
+	var systemSp as Count
+	var systemFp as Count
+	var systemPc as Count
 	var switchSp as Count
 	var switchRbp as Count
 	var holds as Count
@@ -59,7 +63,7 @@ export type GreenLayout
 	// read is the layout the sidecar describes, none for a sidecar that lacks a figure of the contract.
 	export static function read(reader mxdbg.MxdbgReader) returns Option with GreenLayout
 		var lacks = false
-		let layout = GreenLayout{contextScheduler: figureOf(reader, name: mxdbg.ContextSchedulerOffsetFigureName, lacks: lacks), contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), switchSp: figureOf(reader, name: mxdbg.SwitchSpOffsetFigureName, lacks: lacks), switchRbp: figureOf(reader, name: mxdbg.SwitchRbpOffsetFigureName, lacks: lacks), holds: figureOf(reader, name: mxdbg.SchedHoldsOffsetFigureName, lacks: lacks), allGreens: figureOf(reader, name: mxdbg.SchedAllGreensOffsetFigureName, lacks: lacks), status: figureOf(reader, name: mxdbg.GreenStatusOffsetFigureName, lacks: lacks), stack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), switchRecord: figureOf(reader, name: mxdbg.GreenSwitchOffsetFigureName, lacks: lacks), id: figureOf(reader, name: mxdbg.GreenIdOffsetFigureName, lacks: lacks), hold: figureOf(reader, name: mxdbg.GreenHoldOffsetFigureName, lacks: lacks), allNext: figureOf(reader, name: mxdbg.GreenAllNextOffsetFigureName, lacks: lacks), recordBytes: figureOf(reader, name: mxdbg.GreenBytesFigureName, lacks: lacks), idle: figureOf(reader, name: mxdbg.GreenIdleFigureName, lacks: lacks), runnable: figureOf(reader, name: mxdbg.GreenRunnableFigureName, lacks: lacks), running: figureOf(reader, name: mxdbg.GreenRunningFigureName, lacks: lacks), waiting: figureOf(reader, name: mxdbg.GreenWaitingFigureName, lacks: lacks), notified: figureOf(reader, name: mxdbg.GreenNotifiedFigureName, lacks: lacks), dead: figureOf(reader, name: mxdbg.GreenDeadFigureName, lacks: lacks), held: figureOf(reader, name: mxdbg.GreenHeldFigureName, lacks: lacks), notHeld: figureOf(reader, name: mxdbg.GreenNotHeldFigureName, lacks: lacks), noId: figureOf(reader, name: mxdbg.NoGreenIdFigureName, lacks: lacks)}
+		let layout = GreenLayout{contextScheduler: figureOf(reader, name: mxdbg.ContextSchedulerOffsetFigureName, lacks: lacks), contextGreen: figureOf(reader, name: mxdbg.ContextGreenOffsetFigureName, lacks: lacks), systemRecord: figureOf(reader, name: mxdbg.ContextSystemRecordOffsetFigureName, lacks: lacks), systemSp: figureOf(reader, name: mxdbg.SystemRecordSpOffsetFigureName, lacks: lacks), systemFp: figureOf(reader, name: mxdbg.SystemRecordFpOffsetFigureName, lacks: lacks), systemPc: figureOf(reader, name: mxdbg.SystemRecordPcOffsetFigureName, lacks: lacks), switchSp: figureOf(reader, name: mxdbg.SwitchSpOffsetFigureName, lacks: lacks), switchRbp: figureOf(reader, name: mxdbg.SwitchRbpOffsetFigureName, lacks: lacks), holds: figureOf(reader, name: mxdbg.SchedHoldsOffsetFigureName, lacks: lacks), allGreens: figureOf(reader, name: mxdbg.SchedAllGreensOffsetFigureName, lacks: lacks), status: figureOf(reader, name: mxdbg.GreenStatusOffsetFigureName, lacks: lacks), stack: figureOf(reader, name: mxdbg.GreenStackOffsetFigureName, lacks: lacks), switchRecord: figureOf(reader, name: mxdbg.GreenSwitchOffsetFigureName, lacks: lacks), id: figureOf(reader, name: mxdbg.GreenIdOffsetFigureName, lacks: lacks), hold: figureOf(reader, name: mxdbg.GreenHoldOffsetFigureName, lacks: lacks), allNext: figureOf(reader, name: mxdbg.GreenAllNextOffsetFigureName, lacks: lacks), recordBytes: figureOf(reader, name: mxdbg.GreenBytesFigureName, lacks: lacks), idle: figureOf(reader, name: mxdbg.GreenIdleFigureName, lacks: lacks), runnable: figureOf(reader, name: mxdbg.GreenRunnableFigureName, lacks: lacks), running: figureOf(reader, name: mxdbg.GreenRunningFigureName, lacks: lacks), waiting: figureOf(reader, name: mxdbg.GreenWaitingFigureName, lacks: lacks), notified: figureOf(reader, name: mxdbg.GreenNotifiedFigureName, lacks: lacks), dead: figureOf(reader, name: mxdbg.GreenDeadFigureName, lacks: lacks), held: figureOf(reader, name: mxdbg.GreenHeldFigureName, lacks: lacks), notHeld: figureOf(reader, name: mxdbg.GreenNotHeldFigureName, lacks: lacks), noId: figureOf(reader, name: mxdbg.NoGreenIdFigureName, lacks: lacks)}
 		if lacks then return Option.none
 		return Option.some(layout)
 	end 'read'
@@ -231,19 +235,40 @@ end 'schedulerRecord'
 // osGreens are the program's OS threads, in the host's order, each with the green thread its context names: the context
 // is in the thread-local slot the host places by the key g.tlsOffset holds, and a thread that has no slots yet runs none.
 function osGreens(engine DebugEngine with H, layout GreenLayout) uses H returns OsGreens where H implements DebugHost
-	let key = match consumes globalAddress(engine, name: tlsOffsetGlobal) 'key'
-		some(at) gives Option.some(engine.host.knownWord(at))
-		none gives Option.none as Option with Count
-	end 'key'
 	var os = OsGreens.create(0)
 	for t in engine.host.threadList() 'threads'
 		var green = 0 as Count
-		let context = threadContext(engine.host, thread: t, key: key.clone().unwrap()) if key.isSome() else 0
+		let context = contextOf(engine, thread: t)
 		if context != 0 then green = engine.host.knownWord(plus(context, by: layout.contextGreen))
 		os.push(OsGreen.make(t, green: green))
 	end 'threads'
 	return os
 end 'osGreens'
+
+// contextOf is a thread's context in the runtime, 0 for a thread that has none and for an image with no key for it.
+function contextOf(engine DebugEngine with H, thread Count) uses H returns Count where H implements DebugHost
+	return match consumes globalAddress(engine, name: tlsOffsetGlobal) 'key'
+		some(at) gives threadContext(engine.host, thread: thread, key: engine.host.knownWord(at))
+		none gives 0
+	end 'key'
+end 'contextOf'
+
+// systemEntry is the frame of the program that a thread entered the system from, which the system record of its context
+// holds as the call's stack pointer, frame pointer and return address: none for a thread with no context, a sidecar that
+// does not place the record, and a record of 0, which no call into the system is in.
+function systemEntry(engine DebugEngine with H, thread Count) uses H returns Option with PhysicalFrame where H implements DebugHost
+	let read = GreenLayout.read(engine.reader)
+	if not read.isSome() then return Option.none
+	let layout = read.unwrap()
+	let context = contextOf(engine, thread: thread)
+	if context == 0 then return Option.none
+	let record = plus(context, by: layout.systemRecord)
+	let sp = engine.host.knownWord(plus(record, by: layout.systemSp))
+	if sp == 0 then return Option.none
+	let fp = engine.host.knownWord(plus(record, by: layout.systemFp))
+	let pc = engine.host.knownWord(plus(record, by: layout.systemPc))
+	return Option.some(PhysicalFrame.make(pc, sp: sp, fp: fp, link: Option.none, top: false))
+end 'systemEntry'
 
 // liveGreens are the records of the scheduler's list that hold a green thread, newest first, at most one past what
 // `threads` lists: a record that never held one has no id, and a finished one, a free one among them, is dead.
@@ -279,7 +304,7 @@ end 'greenFrames'
 // threadFrames are the frames of an OS thread, from its registers, none where they cannot be read.
 export function threadFrames(engine DebugEngine with H, thread Count) uses H returns PhysicalFrames where H implements DebugHost
 	return match consumes engine.host.registers(thread) 'read'
-		some(r) gives physicalFrames(engine, seed: contextSeed(r))
+		some(r) gives physicalFrames(engine, seed: contextSeed(r, thread: Option.some(thread)))
 		none gives PhysicalFrames.create(0)
 	end 'read'
 end 'threadFrames'
@@ -293,24 +318,45 @@ export function programFrame(engine DebugEngine with H, frames PhysicalFrames) u
 	return Option.none
 end 'programFrame'
 
-// placeOf is where a thread stands in the program's own code: its innermost frame there, the innermost inlined body's
-// place in it.
+// placeOf is where a thread stands in the image's code: its innermost frame in the program's own code, else its innermost
+// frame, which is the runtime's, and the innermost inlined body's place in it.
 function placeOf(engine DebugEngine with H, frames PhysicalFrames, hidden Count) uses H returns Option with ThreadPlace where H implements DebugHost
-	let at = programFrame(engine, frames: frames)
-	if not at.isSome() then return Option.none
+	if frames.count() == 0 then return Option.none
+	let program = programFrame(engine, frames: frames)
+	let at = program.clone().unwrap() if program.isSome() else 0
 	var one = PhysicalFrames.create(0)
-	one.push((try frames.get(at.clone().unwrap()) otherwise panic("debugger: a program frame past the walk")).clone())
-	let logical = logicalFrames(engine.reader, textBase: engine.textBase, physical: one, hidden: hidden if at.unwrap() == 0 else 0)
-	let innermost = try logical.get(0) otherwise panic("debugger: a program frame with no logical frame")
-	return Option.some(ThreadPlace.make(innermost.functionName.clone(), file: innermost.file, line: innermost.line))
+	one.push((try frames.get(at) otherwise panic("debugger: a frame past the walk")).clone())
+	let logical = logicalFrames(engine.reader, textBase: engine.textBase, physical: one, hidden: hidden if at == 0 else 0)
+	let innermost = try logical.get(0) otherwise panic("debugger: a frame with no logical frame")
+	return Option.some(ThreadPlace.make(innermost.functionName.clone(), file: innermost.file, line: innermost.line, runtime: not program.isSome()))
 end 'placeOf'
+
+// osStand is where an OS thread stands: the place of its frames, and whether its registers stand outside the image, in a
+// system call whose program frame the thread's system record names, a thread whose registers cannot be read standing nowhere.
+function osStand(engine DebugEngine with H, thread Count, hidden Count) uses H returns ThreadStand where H implements DebugHost
+	return match consumes engine.host.registers(thread) 'read'
+		some(r) gives osStandAt(engine, seed: contextSeed(r, thread: Option.some(thread)), hidden: hidden)
+		none gives ThreadStand.make(Option.none, system: false)
+	end 'read'
+end 'osStand'
+
+function osStandAt(engine DebugEngine with H, seed PhysicalFrame, hidden Count) uses H returns ThreadStand where H implements DebugHost
+	return ThreadStand.make(placeOf(engine, frames: physicalFrames(engine, seed: seed), hidden: hidden), system: not inProgramCode(engine, frame: seed))
+end 'osStandAt'
+
+// greenStand is where a green thread stands: an OS thread's that runs it, else the frames of its switch record.
+function greenStand(engine DebugEngine with H, threads ProgramThreads, record GreenRecord) uses H returns ThreadStand where H implements DebugHost
+	let runner = threads.runner(record.address)
+	if runner.isSome() then return osStand(engine, thread: runner.unwrap(), hidden: 0)
+	return ThreadStand.make(placeOf(engine, frames: greenFrames(engine, threads: threads, record: record), hidden: 0), system: false)
+end 'greenStand'
 
 // threadsView is `threads`'s answer: every OS thread, each live green thread up to mostListedGreens, newest last, and
 // whether more live.
 export function threadsView(engine DebugEngine with H, threads ProgramThreads) uses H returns ThreadsView where H implements DebugHost
 	var view = ThreadsView.make(threads.scheduler != 0)
 	for t in threads.os 'os'
-		var row = OsThreadRow.make(t.thread, stopped: t.thread == engine.thread, place: placeOf(engine, frames: threadFrames(engine, thread: t.thread), hidden: engine.hidden if t.thread == engine.thread else 0))
+		var row = OsThreadRow.make(t.thread, stopped: t.thread == engine.thread, stand: osStand(engine, thread: t.thread, hidden: engine.hidden if t.thread == engine.thread else 0))
 		if t.green != 0 then row.green = threads.idOfRecord(t.green)
 		view.os.push(row)
 	end 'os'
@@ -322,7 +368,7 @@ export function threadsView(engine DebugEngine with H, threads ProgramThreads) u
 		let g = (try threads.greens.get(i) otherwise panic("debugger: a green thread past the list")).clone()
 		let runner = threads.runner(g.address)
 		let status = runningStatus if runner.isSome() else threads.layout.statusName(g.status)
-		view.green.push(GreenRow.make(g.id, status: status, held: g.hold == threads.layout.held, os: runner, place: placeOf(engine, frames: greenFrames(engine, threads: threads, record: g), hidden: 0)))
+		view.green.push(GreenRow.make(g.id, status: status, held: g.hold == threads.layout.held, os: runner, stand: greenStand(engine, threads: threads, record: g)))
 	end 'greens'
 	return view
 end 'threadsView'
@@ -396,7 +442,7 @@ end 'FocusWalk'
 export function stoppedWalk(engine DebugEngine with H) uses H returns FocusWalk where H implements DebugHost
 	let registers = engine.registers()
 	if not registers.isSome() then return FocusWalk.empty()
-	let physical = physicalFrames(engine, seed: contextSeed(registers.clone().unwrap()))
+	let physical = physicalFrames(engine, seed: contextSeed(registers.clone().unwrap(), thread: Option.some(engine.thread)))
 	return FocusWalk.make(physical, registers: registers, unselected: Option.some(0), hidden: engine.hidden)
 end 'stoppedWalk'
 
