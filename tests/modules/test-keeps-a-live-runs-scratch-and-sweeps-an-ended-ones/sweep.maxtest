@@ -36,7 +36,7 @@ end 'compiler'
 
 // heldTestSource is a test that writes the ready marker and then holds its run until the release marker is there.
 function heldTestSource(ready FilePath, release FilePath) returns String
-	let readyPath = Json.quote(ready.toString())
+	let readyPath = Json.quote(ready.path)
 	let releasePath = Json.quote(release.toString())
 	return "test 'a test held until it is released'\n\ttry File.writeText(FilePath.init({readyPath}), content: \"ready\\n\") otherwise panic(\"cannot write the ready marker\")\n\tvar waited = 0 as Count\n\twhile not File.exists(FilePath.init({releasePath})) 'held'\n\t\tif waited >= {MarkerWaitMs} then panic(\"the release marker never came\")\n\t\tsleep({MarkerPollMs})\n\t\twaited = waited + {MarkerPollMs}\n\tend 'held'\nend 'a test held until it is released'\n"
 end 'heldTestSource'
@@ -48,15 +48,15 @@ let MainSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
 // sharedProject writes a project at dir with two files of tests, held.maxtest and plain.maxtest, which a filter of each name
 // selects alone.
 function sharedProject(dir FilePath, held String) returns FilePath
-	try Directory.createAll(dir) otherwise panic("cannot create {dir}")
-	try File.writeText(dir.join("main.maxon"), content: MainSource) otherwise panic("cannot write the main of {dir}")
-	try File.writeText(dir.join("held.maxtest"), content: held) otherwise panic("cannot write the held tests of {dir}")
-	try File.writeText(dir.join("plain.maxtest"), content: PlainTestSource) otherwise panic("cannot write the plain tests of {dir}")
+	try Directory.createAll(dir) otherwise panic("cannot create {dir.path}")
+	try File.writeText(dir.join("main.maxon"), content: MainSource) otherwise panic("cannot write the main of {dir.path}")
+	try File.writeText(dir.join("held.maxtest"), content: held) otherwise panic("cannot write the held tests of {dir.path}")
+	try File.writeText(dir.join("plain.maxtest"), content: PlainTestSource) otherwise panic("cannot write the plain tests of {dir.path}")
 	return dir.clone()
 end 'sharedProject'
 
 function startedTestRun(dir FilePath, filter String) returns StreamingSubprocess throws MxSubprocessError
-	return try StreamingSubprocess.spawnWithCwd(compiler(), arguments: ["test", dir.toString(), "--filter={filter}"], workingDirectory: WorkingDirectory.inherit)
+	return try StreamingSubprocess.spawnWithCwd(compiler(), arguments: ["test", dir.path, "--filter={filter}"], workingDirectory: WorkingDirectory.inherit)
 end 'startedTestRun'
 
 function pidOf(run StreamingSubprocess) returns Pid
@@ -115,18 +115,18 @@ end 'scratchOf'
 // problem and answers as the opposite of present, so that the check fails with it.
 function scratchHeld(parent FilePath, prefix String, owner Pid, mutates problems StringArray) returns bool
 	let found = try scratchOf(parent, prefix: prefix, owner: owner) otherwise 'unlisted'
-		problems.push("cannot list {parent}")
+		problems.push("cannot list {parent.path}")
 		return false
 	end 'unlisted'
 	return found.isSome()
 end 'scratchHeld'
 
 function requireScratch(parent FilePath, prefix String, owner Pid, present bool, why String, mutates problems StringArray)
-	if scratchHeld(parent, prefix: prefix, owner: owner, problems: problems) != present then problems.push("the {prefix}{owner} directory of {parent} is {"there" if not present else "gone"}: {why}")
+	if scratchHeld(parent, prefix: prefix, owner: owner, problems: problems) != present then problems.push("the {prefix}{owner} directory of {parent.path} is {"there" if not present else "gone"}: {why}")
 end 'requireScratch'
 
 function requireDirectory(dir FilePath, present bool, why String, mutates problems StringArray)
-	if Directory.isDirectory(dir) != present then problems.push("{dir} is {"there" if not present else "gone"}: {why}")
+	if Directory.isDirectory(dir) != present then problems.push("{dir.path} is {"there" if not present else "gone"}: {why}")
 end 'requireDirectory'
 
 // requireRemoved records a problem for each of owner's two scratch directories that its run left behind once it ended.
@@ -137,20 +137,20 @@ end 'requireRemoved'
 
 function requireStaged(products FilePath, owner Pid, why String, mutates problems StringArray)
 	let found = try scratchOf(products, prefix: ProjectScratchPrefix, owner: owner) otherwise 'unlisted'
-		problems.push("cannot list {products}")
+		problems.push("cannot list {products.path}")
 		return
 	end 'unlisted'
 	match found 'staging'
 		some(dir) then requireDirectory(dir.join(StagedName), present: true, why: why, problems: problems)
-		none then problems.push("no {ProjectScratchPrefix} directory of {products} is named for {owner}: {why}")
+		none then problems.push("no {ProjectScratchPrefix} directory of {products.path} is named for {owner}: {why}")
 	end 'staging'
 end 'requireStaged'
 
 // plantedScratch is a scratch directory named for the ended process in parent, holding a file, as a killed run leaves one.
 function plantedScratch(parent FilePath, prefix String, ended Pid) returns FilePath
 	let dir = parent.join("{prefix}{ended}")
-	try Directory.createAll(dir.join(LeftDirName)) otherwise panic("cannot create {dir}")
-	try File.writeText(dir.join(LeftDirName).join(LeftFileName), content: "left by an ended run\n") otherwise panic("cannot write into {dir}")
+	try Directory.createAll(dir.join(LeftDirName)) otherwise panic("cannot create {dir.path}")
+	try File.writeText(dir.join(LeftDirName).join(LeftFileName), content: "left by an ended run\n") otherwise panic("cannot write into {dir.path}")
 	return dir
 end 'plantedScratch'
 
@@ -158,7 +158,7 @@ end 'plantedScratch'
 // when it did not start.
 function besideRun(shared FilePath, mutates problems StringArray) returns Option with Pid
 	let run = try startedTestRun(shared, filter: "plain") otherwise 'unstarted'
-		problems.push("cannot start maxon test on {shared} beside the held run")
+		problems.push("cannot start maxon test on {shared.path} beside the held run")
 		return Option.none
 	end 'unstarted'
 	let pid = pidOf(run)
@@ -176,7 +176,7 @@ end 'reported'
 
 test 'two runs of one directory at once keep their own scratch apart and sweep an ended run'
 	let mine = TestScratch.outsideCheckout()
-	let ownRun = try mine.parent() otherwise panic("the scratch {mine} has no parent")
+	let ownRun = try mine.parent() otherwise panic("the scratch {mine.path} has no parent")
 	let area = try ownRun.parent() otherwise panic("the run's scratch {ownRun} has no parent")
 	let endedPid = endedProcessId()
 	let endedRun = plantedScratch(area, prefix: RunScratchPrefix, ended: endedPid)
@@ -185,11 +185,11 @@ test 'two runs of one directory at once keep their own scratch apart and sweep a
 	let shared = sharedProject(mine.join("shared"), held: heldTestSource(ready, release: release))
 	let products = shared.join(ProductsPath)
 	var problems = StringArray.create(0)
-	let held = try startedTestRun(shared, filter: "held") otherwise panic("cannot start maxon test on {shared}")
+	let held = try startedTestRun(shared, filter: "held") otherwise panic("cannot start maxon test on {shared.path}")
 	let heldPid = pidOf(held)
 	var besidePid = Option.none as Option with Pid
 	let readied = markerCame(ready)
-	if not readied then problems.push("the ready marker {ready} never came")
+	if not readied then problems.push("the ready marker {ready.path} never came")
 	if readied 'held'
 		let endedProject = plantedScratch(products, prefix: ProjectScratchPrefix, ended: endedPid)
 		requireScratch(area, prefix: RunScratchPrefix, owner: heldPid, present: true, why: "a held run's scratch is there while its test runs", problems: problems)
@@ -202,7 +202,7 @@ test 'two runs of one directory at once keep their own scratch apart and sweep a
 		requireDirectory(ownRun, present: true, why: "a run never removes the scratch of the live run that started it", problems: problems)
 	end 'held'
 	try File.writeText(release, content: "release\n") otherwise 'unwritten'
-		problems.push("cannot write the release marker {release}")
+		problems.push("cannot write the release marker {release.path}")
 	end 'unwritten'
 	ended(held, what: "the held run", problems: problems)
 	match besidePid 'beside'
@@ -211,7 +211,7 @@ test 'two runs of one directory at once keep their own scratch apart and sweep a
 	end 'beside'
 	requireRemoved(area, products: products, owner: heldPid, who: "the held run", problems: problems)
 	if problems.count() > 0 then panic("the checks that did not hold:{reported(problems)}")
-	if Directory.removeTree(shared).count() > 0 then panic("{shared} could not be removed")
-	try File.delete(ready) otherwise panic("cannot delete {ready}")
-	try File.delete(release) otherwise panic("cannot delete {release}")
+	if Directory.removeTree(shared).count() > 0 then panic("{shared.path} could not be removed")
+	try File.delete(ready) otherwise panic("cannot delete {ready.path}")
+	try File.delete(release) otherwise panic("cannot delete {release.path}")
 end 'two runs of one directory at once keep their own scratch apart and sweep an ended run'
