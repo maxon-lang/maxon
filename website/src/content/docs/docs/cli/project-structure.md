@@ -366,5 +366,6 @@ error E6002: could not replace the build output at <output>: <step> was refused 
 ```
 
 Where putting the earlier files back was refused too, the line names that refusal and where the earlier and the new files
-are, to move into place by hand. Any other file the compiler cannot write is `error: cannot write <path>: <reason>`, with no
-code.
+are, to move into place by hand. A file the line names lies in the staging directory under a name that starts `stranded-`,
+which no build removes: the compiler never deletes a file that `E6002` names for recovery, and it is yours to move or delete.
+Any other file the compiler cannot write is `error: cannot write <path>: <reason>`, with no code.
