@@ -910,6 +910,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-14 | 0f590a79 | lint --fix repairs see grouping parentheses and never change what a name means | 260561 | 3826 | 3973 | 3904 | 11782052 | 1093.1 | 1137.0 | desky x64-windows |  | 2235 | 75862 |
 | 2026-12-14 | a61678fa | The checker refuses a vector intrinsic's or __Raw.frameBuffer's operand that is not a constant in range | 260641 | 4220 | 4193 | 3968 | 11786212 | 1094.4 | 1138.6 | desky x64-windows |  | 2246 | 75862 |
 | 2026-12-14 | a917b8e3 | fix carries the repairs the old lint --fix made for E2008, E3071, E2052/E2067 and E3075 | 260730 | 3875 | 4200 | 3978 | 11791396 | 1095.4 | 1139.3 | desky x64-windows |  | 2254 | 75862 |
+| 2026-12-14 | ad28627f | The page heap's out-of-memory case does no heap work between the address-space limit and its run | 260965 | 4644 | 5633 | 4706 | 11801764 | 1081.4 | 1125.6 | eric-pc x64-windows | C2 +2.5% | 2979 | 75864 |
 
 ## Growth with the size of a program
 
@@ -975,6 +976,7 @@ time and memory are recorded for the reader.
 | 2026-12-14 | 0f590a79 | desky x64-windows | 6 | 61546380 | 10199.0 | 7609 | 1088.6 | 1.999 | 2.09 | 1.85 | — |
 | 2026-12-14 | a61678fa | desky x64-windows | 6 | 61651270 | 10202.1 | 7703 | 1080.8 | 1.999 | 2.01 | 1.83 | — |
 | 2026-12-14 | a917b8e3 | desky x64-windows | 6 | 61651270 | 10202.1 | 8078 | 1080.7 | 1.999 | 2.15 | 1.89 | — |
+| 2026-12-14 | ad28627f | eric-pc x64-windows | 6 | 61657470 | 10203.1 | 10343 | 1082.5 | 1.999 | 2.13 | 1.85 | NONDETERMINISTIC: rung 0 is nondeterministic: its two builds made 9893766 and 9893766 allocations of 1124755560 and 1124755570 bytes |
 
 ## Self-build A/B and the run-time checks in the compiler
 
