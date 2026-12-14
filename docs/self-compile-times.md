@@ -898,6 +898,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | cccd2974 | Nothing lowers the compiler's priority: the gate, freeze-seed, and Process.enterBackgroundPriority | 256383 | 4197 | 4249 | 3969 | 11618276 | 1070.3 | 1116.1 | desky x64-windows |  | 2362 | 74366 |
 | 2026-12-14 | 7b3c3f98 | Self compile times are per line compiled, with the library's lines a column of their own | 256192 | 6217 | 6447 | 6076 | 11626300 | 1012.4 | — | vm x64-linux |  | 3154 | 74162 |
 | 2026-12-14 | 210278b3 | Convert maxon's command-line, help, init and run cli cases onto the command-test harness | 256304 | 5976 | 6097 | 5951 | 11626684 | 1015.6 | — | vm x64-linux |  | 3088 | 74243 |
+| 2026-12-14 | d8b3854d | A run can end its process tree at its child's exit, naming what the child left, and WSL's launcher ends what its program left | 256512 | 4552 | 4629 | 4628 | 11622884 | 1057.9 | 1101.0 | eric-pc x64-windows |  | 2905 | 74604 |
 
 ## Growth with the size of a program
 
@@ -951,6 +952,7 @@ time and memory are recorded for the reader.
 | 2026-12-13 | cccd2974 | desky x64-windows | 6 | 60019099 | 8811.4 | 8062 | 1048.0 | 2.014 | 2.37 | 1.95 | — |
 | 2026-12-14 | 7b3c3f98 | vm x64-linux | 6 | 59931955 | 8798.1 | 11044 | 1043.9 | 2.014 | 2.02 | 1.88 | — |
 | 2026-12-14 | 210278b3 | vm x64-linux | 6 | 60038168 | 8805.6 | 11463 | 1042.2 | 2.014 | 2.07 | 1.93 | — |
+| 2026-12-14 | d8b3854d | eric-pc x64-windows | 6 | 60028557 | 8813.3 | 9546 | 1054.7 | 2.014 | 2.27 | 1.92 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
