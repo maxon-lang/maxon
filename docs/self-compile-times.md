@@ -902,6 +902,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-14 | a6ab0f55 | Checking: a task indexes the extensions its named modules add, once | 256754 | 3770 | 3754 | 3770 | 11624804 | 1073.9 | 1117.3 | desky x64-windows |  | 2247 | 74604 |
 | 2026-12-14 | d7a99a5a | A local is shown with the value whose definition reaches the code, from its declaration on and only in its own scope | 259370 | 6420 | 7575 | 7645 | 11741116 | 1028.1 | — | vm x64-linux |  | 3868 | 74604 |
 | 2026-12-14 | c90474d9 | A program that needs no scheduler is linked without one again: WSL's launcher, in every Linux image, reaches none of the green thread, event queue or handle table code | 259732 | 5019 | 4685 | 4543 | 11739556 | 1075.0 | 1118.5 | eric-pc x64-windows |  | 2902 | 74632 |
+| 2026-12-14 | fcb70dd6 | The duplicates the batch made are folded: a name put together a part after another (storeNextText, storeNextDecimal), a run request of two alike outputs (newRunRequest), a test that a leftover is reported (requireLeaverReported), and two texts joined by a separator (joinedBy); their ledger rows are dropped | 259953 | 4468 | 4598 | 4550 | 11756324 | 1074.4 | 1119.2 | eric-pc x64-windows |  | 2910 | 75805 |
 
 ## Growth with the size of a program
 
@@ -959,6 +960,7 @@ time and memory are recorded for the reader.
 | 2026-12-14 | a6ab0f55 | desky x64-windows | 6 | 60611658 | 8867.7 | 7156 | 1053.4 | 2.014 | 1.89 | 1.82 | — |
 | 2026-12-14 | d7a99a5a | vm x64-linux | 6 | 61398765 | 10052.4 | 12951 | 1066.7 | 1.999 | 2.18 | 1.92 | — |
 | 2026-12-14 | c90474d9 | eric-pc x64-windows | 6 | 61315689 | 10041.3 | 10234 | 1070.8 | 1.999 | 2.08 | 1.87 | — |
+| 2026-12-14 | fcb70dd6 | eric-pc x64-windows | 6 | 61459058 | 10050.3 | 10187 | 1077.4 | 1.999 | 2.13 | 1.87 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
