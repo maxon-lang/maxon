@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STATUS, claimedIssues, assignableIssues, isClassWork, roadmapIssue, unprioritizedIssues } from '../roadmap/items.mjs';
 import { REPEAT, GhError, gh, api, runGh, ghOutcome, sleep } from '../lib/gh.mjs';
-import { LIVE_HEARTBEAT_MINUTES, SCOPE_SEPARATOR, PAUSE_ACTION, STOP_ACTION, HELD_ACTION, ORCHESTRATOR_ID, PACE, STATE, POLL_INTERVAL_MINUTES, planBudget } from './budget.mjs';
+import { LIVE_HEARTBEAT_MINUTES, SCOPE_SEPARATOR, PAUSE_ACTION, STOP_ACTION, HELD_ACTION, ORCHESTRATOR_ID, PACE, STATE, POLL_INTERVAL_MINUTES, RECORD_KIND, PROVIDER, ACCOUNT_LABEL_LENGTH, accountLabel, budgetInput, planBudget } from './budget.mjs';
 import { endFailuresWithTheirMessage } from '../lib/failure.mjs';
 
 endFailuresWithTheirMessage(import.meta.url);
@@ -19,7 +19,6 @@ const SILENT_HEARTBEAT_MINUTES = 60;
 const DEFAULT_POLL_SECONDS = 30;
 const WAITING_HEARTBEAT_SECONDS = 600;
 const WAIT_TIMEOUT_EXIT = 3;
-const ACCOUNT_LABEL_LENGTH = 8;
 const ACCOUNT_NAME_KIND = 'account';
 const ACCOUNT_NAME_WIDTH = 12;
 const STATES = Object.values(STATE);
@@ -280,8 +279,8 @@ function readFleet() {
     .map(comment => ({ comment, key: /^<!-- fleet-\w+:(.*?) -->/.exec(comment.body)[1], data: parseJsonBody(comment.body) }));
   const names = new Map(pick(ACCOUNT_NAME_KIND).map(entry => [entry.key, entry.data.name]));
   const retired = new Set(pick(RETIRED_KIND).map(entry => entry.key));
-  const beats = pick('heartbeat');
-  return { issue, finished: pick(FINISHED_KIND), retired, heartbeats: beats.filter(entry => !retired.has(entry.key)), retiredBeats: beats.filter(entry => retired.has(entry.key)), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), usages: pick(USAGE_KIND), holds: pick(HOLD_KIND), clouds: pick(CLOUD_KIND).filter(entry => !entry.data.assignedAt), cloudRequests: pick(CLOUD_KIND), starts: pick(START_KIND), notices: pick(NOTICE_KIND), names };
+  const beats = pick(RECORD_KIND.heartbeat);
+  return { issue, pick, finished: pick(FINISHED_KIND), retired, heartbeats: beats.filter(entry => !retired.has(entry.key)), retiredBeats: beats.filter(entry => retired.has(entry.key)), histories: pick(RECORD_KIND.history), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), usages: pick(USAGE_KIND), holds: pick(HOLD_KIND), clouds: pick(CLOUD_KIND).filter(entry => !entry.data.assignedAt), cloudRequests: pick(CLOUD_KIND), starts: pick(START_KIND), notices: pick(NOTICE_KIND), names };
 }
 
 function configDir() {
@@ -333,7 +332,6 @@ const ACCOUNT_ENV = 'MAXON_FLEET_ACCOUNT';
 const SESSION_ORG_ENV = 'CLAUDE_CODE_ORGANIZATION_UUID';
 const UNKNOWN_PLAN_TIER = 'unknown';
 const PROVIDER_ENV = 'MAXON_FLEET_PROVIDER';
-const PROVIDER = { claude: 'claude', agy: 'agy' };
 const PROVIDERS = Object.values(PROVIDER);
 const AGY_USAGE_COMMAND = 'agy usage --json';
 const AGY_PACED_GROUP = 'Gemini Models';
@@ -341,10 +339,6 @@ const AGY_WINDOW_KINDS = { weekly: 'weekly_all', '5h': 'session' };
 // `agy usage` gives a bucket whose window has not started no reset time, or the epoch's.
 const AGY_WINDOW_STARTED_AFTER_MS = Date.UTC(2000, 0, 1);
 const ACCOUNT_OPTION_HINT = `pass --account <label> or set ${ACCOUNT_ENV}, the account's label as \`fleet.mjs status\` shows it`;
-
-function accountLabel(orgId) {
-  return createHash('sha256').update(orgId).digest('hex').slice(0, ACCOUNT_LABEL_LENGTH);
-}
 
 function provider(options) {
   const given = options.provider ?? process.env[PROVIDER_ENV] ?? PROVIDER.claude;
@@ -455,7 +449,7 @@ async function usageSample(session, sampled, from) {
   }
 }
 
-const USAGE_KIND = 'usage';
+const USAGE_KIND = RECORD_KIND.usage;
 const POLL_SOURCE = 'poll';
 const POLL_TASK_NAME = 'MaxonFleetUsagePoll';
 const POLL_HEADLESS_HOST = ['conhost.exe', '--headless'];
@@ -1132,7 +1126,7 @@ async function commandHeartbeat(options) {
   };
   const { issue, heartbeats, retired } = readFleet();
   if (retired.has(id)) fail(`${id} is retired: end this session; a retired id never heartbeats again`);
-  upsertComment(issue, heartbeats.find(entry => entry.key === id)?.comment, 'heartbeat', id, data);
+  upsertComment(issue, heartbeats.find(entry => entry.key === id)?.comment, RECORD_KIND.heartbeat, id, data);
   const sampleNote = !usage ? ' (no usage sample yet)' : usage.account === label ? '' : ` (its usage sample is account ${usage.account}'s)`;
   console.log(`heartbeat ${id} ${state} on account ${label}${sampleNote}${context === null ? ' (no context size)' : ''}`);
 }
@@ -1183,13 +1177,9 @@ function commandStatus() {
 }
 
 function budgetPlan(fleet = readFleet()) {
-  const { issue, heartbeats, histories, usages, names, holds, clouds, starts } = fleet;
-  // A heartbeat sent before its task was closed still reads `working`; the task, not the heartbeat, says whether the worker is busy.
-  const open = new Set(openIssues(LABELS.task).map(task => String(task.number)));
-  const current = heartbeats.map(entry => entry.data)
-    .map(data => data.state === STATE.working && data.task !== undefined && !open.has(String(data.task)) ? { ...data, state: STATE.idle } : data);
-  const { plan, changed } = planBudget({ heartbeats: current, histories, usages, names, holds, clouds, starts, localOnly: [accountLabel(PROVIDER.agy)], now: nowSeconds() });
-  for (const { account, comment, history } of changed) upsertComment(issue, comment, 'history', account, history);
+  const openTasks = new Set(openIssues(LABELS.task).map(task => String(task.number)));
+  const { plan, changed } = planBudget(budgetInput({ pick: fleet.pick, names: fleet.names, openTasks, now: nowSeconds() }));
+  for (const { account, comment, history } of changed) upsertComment(fleet.issue, comment, RECORD_KIND.history, account, history);
   return plan;
 }
 
@@ -1202,16 +1192,16 @@ const MAIN_BRANCH = 'main';
 const FINISHED_KIND = 'finished';
 // A reaped cloud worker's id is never reused, and its session may still post one last heartbeat after
 // the reap: the marker keeps that id off every reader and refuses its heartbeats.
-const RETIRED_KIND = 'retired';
+const RETIRED_KIND = RECORD_KIND.retired;
 // The user's ruling that an account takes no work until a time.
-const HOLD_KIND = 'hold';
+const HOLD_KIND = RECORD_KIND.hold;
 // A cloud worker requested and not yet heard from, with the account it will bill.
-const CLOUD_KIND = 'cloud';
+const CLOUD_KIND = RECORD_KIND.cloud;
 // The fleet-panel's activity log covers 48 hours; an assigned request is kept as long, so it shows there for its whole window.
 const CLOUD_REQUEST_KEEP_HOURS = 48;
 const SECONDS_PER_HOUR = 3600;
 // The last session started on an account: `budget` allows no further start there until it has a burn rate measured since.
-const START_KIND = 'start';
+const START_KIND = RECORD_KIND.start;
 // What the wake has already done once about a finding (a PING, a PAUSE, a question about a red main), keyed by what it
 // acted on, so that a later round or a restarted wake does not do it again.
 const NOTICE_KIND = 'notice';

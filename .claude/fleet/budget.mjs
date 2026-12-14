@@ -1,6 +1,8 @@
 // The pacing rule of `fleet.mjs budget`, as pure functions of what the fleet issue holds. Importing this file reads and
 // writes nothing: the fleet-panel mod imports it from the session's checkout, so it imports only Node's built-ins.
 
+import { createHash } from 'node:crypto';
+
 export const LIMIT_PERCENT = 99;
 // The orchestrator's own session spends from the account it runs on, so its workers keep below this there.
 export const ORCHESTRATOR_LIMIT_PERCENT = 95;
@@ -39,12 +41,22 @@ function openLimits(sample, now) {
     .map(limit => [limit.key, { used: limit.used, resetsAt: limit.resetsAt }]));
 }
 
-// After a start the rate is read only from samples taken since it, so the projection carries the new session's spend.
+// A start adds a session and never lowers the burn, so the rate is the greater of the history's and the one measured since the
+// last start. Usage is sampled in whole percents: a since-start span of under an hour often reads no rise at all, and alone it
+// would let a start follow a start on an account already burning past its limit.
 function burnRate(history, key, current, now, startedAt) {
+  const sinceStart = startedAt === null ? null : rateSince(history, key, current, now, startedAt);
+  const overHistory = rateSince(history, key, current, now, 0);
+  if (startedAt !== null && sinceStart === null) return null;
+  if (overHistory === null) return sinceStart;
+  return sinceStart === null ? overHistory : Math.max(sinceStart, overHistory);
+}
+
+function rateSince(history, key, current, now, since) {
   const points = history.filter(point =>
     point.limits?.[key] &&
     Math.abs(point.limits[key].resetsAt - current.resetsAt) < SAME_WINDOW_TOLERANCE_SECONDS &&
-    point.at >= Math.max(now - HISTORY_HOURS * SECONDS_PER_HOUR, startedAt ?? 0));
+    point.at >= Math.max(now - HISTORY_HOURS * SECONDS_PER_HOUR, since));
   if (points.length < 2) return null;
   const first = points[0];
   const last = points[points.length - 1];
@@ -87,13 +99,41 @@ function slowest(paces) {
   return [PACE.pause, PACE.wait].find(pace => paces.includes(pace)) ?? PACE.start;
 }
 
-// `heartbeats` are the heartbeat rows; `histories` and `usages` are `{ key: account, data }` entries as `fleet.mjs` reads them
-// from the fleet issue; `names` maps an account to its name. Returns the plan, one row per account, and the histories whose
-// stored comment now differs, for the caller to write if it may. Nothing passed in is modified.
+export const RECORD_KIND = { heartbeat: 'heartbeat', history: 'history', usage: 'usage', hold: 'hold', cloud: 'cloud', start: 'start', retired: 'retired' };
+export const PROVIDER = { claude: 'claude', agy: 'agy' };
+export const ACCOUNT_LABEL_LENGTH = 8;
+
+export function accountLabel(orgId) {
+  return createHash('sha256').update(orgId).digest('hex').slice(0, ACCOUNT_LABEL_LENGTH);
+}
+
+// The one reading of the fleet issue's records into `planBudget`'s input: `fleet.mjs budget` and the fleet panel both build it
+// here, so neither can weigh records the other leaves out. `pick(kind)` gives the `{ key, data }` entries of one record kind;
+// `openTasks` the numbers of the open task issues, as strings.
+export function budgetInput({ pick, names, openTasks, now }) {
+  const retired = new Set(pick(RECORD_KIND.retired).map(entry => entry.key));
+  // A heartbeat sent before its task was closed still reads `working`; the task, not the heartbeat, says whether the worker is busy.
+  const heartbeats = pick(RECORD_KIND.heartbeat).filter(entry => !retired.has(entry.key)).map(entry => entry.data)
+    .map(data => data.state === STATE.working && data.task !== undefined && !openTasks.has(String(data.task)) ? { ...data, state: STATE.idle } : data);
+  return {
+    heartbeats,
+    histories: pick(RECORD_KIND.history),
+    usages: pick(RECORD_KIND.usage),
+    holds: pick(RECORD_KIND.hold),
+    clouds: pick(RECORD_KIND.cloud).filter(entry => !entry.data.assignedAt),
+    starts: pick(RECORD_KIND.start),
+    names,
+    localOnly: [accountLabel(PROVIDER.agy)],
+    now,
+  };
+}
+
+// The input is `budgetInput`'s. Returns the plan, one row per account, and the histories whose stored comment now differs,
+// for the caller to write if it may. Nothing passed in is modified.
 // `holds` are the user's rulings that keep an account off work until a time, and `clouds` the cloud workers requested and not
-// yet heard from, both `{ key, data }` entries; the fleet panel passes neither.
+// yet heard from, both `{ key, data }` entries.
 // `starts` holds, per account, the time of the last session started on it (`{ key: account, data: { at } }`).
-export function planBudget({ heartbeats, histories, usages, names, now, holds = [], clouds = [], starts = [], localOnly = [] }) {
+export function planBudget({ heartbeats, histories, usages, names, now, holds, clouds, starts, localOnly }) {
   const ageMinutes = at => (now - at) / SECONDS_PER_MINUTE;
   const live = heartbeats.filter(row => ageMinutes(row.at) < LIVE_HEARTBEAT_MINUTES);
   const heard = heartbeats.flatMap(row => row.usage ? [row.account, usageAccount(row)] : [row.account]);
