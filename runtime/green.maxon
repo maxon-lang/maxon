@@ -443,7 +443,7 @@ end 'switchStacks'
 // switched back with unanswered, so a chain of green threads that each live shorter than an ask still honours it.
 function execute(context Count, entry Count, inherit bool)
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
-	if __Raw.loadWord(scheduler, offset: schedHoldsOffset) != 0 and heldBack(context, scheduler: scheduler, entry: entry) 'holdBack'
+	if __Raw.loadWord(scheduler, offset: schedHoldsOffset) != 0 and heldBack(scheduler, entry: entry) 'holdBack'
 		return
 	end 'holdBack'
 	let g = greenOf(context, entry: entry)
@@ -486,22 +486,55 @@ function execute(context Count, entry Count, inherit bool)
 end 'execute'
 
 // heldBack is a debugger's hold (greenHoldOffset), which execute alone checks, since it is the one place a green thread is
-// switched onto: a held green thread goes back to the tail of the global run queue with its status as it was, so a permit that
-// a ready gave it is kept, and wakes no thread. It never leaves the run queues, so a release needs neither a queue nor a wake:
-// the next search finds it. The thread that put it back pauses before it looks for work again, so threads that find only held
-// green threads do not spin. A behaviour that starts has no green thread yet, and none to hold.
-function heldBack(context Count, scheduler Count, entry Count) returns bool
+// switched onto: a held green thread is parked on the scheduler's list of held ones (schedHeldGreensOffset) with its status as
+// it was, so a permit that a ready gave it is kept, and no thread is woken or paused for it: Go's gopark on a list that
+// goready empties, where a debugger's release is a write of memory that no thread sees, so the monitor, which Go's sysmon is,
+// looks at the list each round (releaseHeldGreens). Each green thread listed counts as a party that runs in the count of locked threads
+// (incidleLocked), since the program is no deadlock while a debugger may release it. A behaviour that starts has no green thread
+// yet, and none to hold.
+function heldBack(scheduler Count, entry Count) returns bool
 	if isBehaviourEntry(entry) or __Raw.loadWord(entry, offset: greenHoldOffset) != greenHeld then return false
 	lock(scheduler, offset: schedLockOffset)
-	globalPut(scheduler, g: entry)
+	setEntryLink(entry, next: __Raw.loadWord(scheduler, offset: schedHeldGreensOffset))
+	__Raw.storeRelease(scheduler, offset: schedHeldGreensOffset, value: entry)
+	_ = addWord(scheduler, offset: schedLockedThreadCountOffset, change: stepDown)
 	unlock(scheduler, offset: schedLockOffset)
-	sleepMicros(context, micros: holdBackPauseMicros)
 	return true
 end 'heldBack'
 
-// holdBackPauseMicros is how long a thread pauses after it put a held green thread back, about a millisecond: a release is seen
-// that much later, and the threads that pass a held green thread round take no core.
-let holdBackPauseMicros = 1000 as Count
+// releaseHeldGreens is the monitor's look at the held green threads, each round: those whose hold a debugger has lifted go on the global
+// run queue with a thread started for each (injectGreenList, Go's injectglist, as the monitor's take of events does), counted as
+// parties that run until they are queued and started for, and no longer after (incidleLocked, which asks the scheduler's deadlock
+// question again). It reads the list's head without the lock, since a round that finds none held is every round but a debugger's.
+function releaseHeldGreens(scheduler Count)
+	if __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) == noGreen then return
+	var released = noGreen
+	var kept = noGreen
+	var count = 0 as Count
+	lock(scheduler, offset: schedLockOffset)
+	var g = __Raw.loadWord(scheduler, offset: schedHeldGreensOffset)
+	while g != noGreen 'walk'
+		let next = entryLink(g)
+		if __Raw.loadWord(g, offset: greenHoldOffset) == greenHeld 'held'
+			setEntryLink(g, next: kept)
+			kept = g
+		end 'held' else 'lifted'
+			setEntryLink(g, next: released)
+			released = g
+			count = __Raw.wrappingAdd(count, right: 1)
+		end 'lifted'
+		g = next
+	end 'walk'
+	if released == noGreen 'none'
+		unlock(scheduler, offset: schedLockOffset)
+		return
+	end 'none'
+	__Raw.storeRelease(scheduler, offset: schedHeldGreensOffset, value: kept)
+	injectGreenList(scheduler, proc: noProc, list: released)
+	for _ in 0 upto count 'counted'
+		incidleLocked(scheduler)
+	end 'counted'
+end 'releaseHeldGreens'
 
 // taggedOffset is the offset from a tagged entry of a field kept at record in a record of the tag's kind and at green in a
 // green thread: such an entry is a green thread's address or a record's address plus the tag (a run queue's entry, a

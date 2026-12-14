@@ -5052,11 +5052,13 @@ so the code at `run` must have released and freed what the behaviour holds by th
   no green thread: it runs no code (`noGreenCode`) and keeps `noGreenId`, so a debugger lists none. A debugger holds a green thread
   by writing `greenHeld` into its record (`greenHoldOffset`) and counting it in the scheduler's `schedHoldsOffset`, while the
   program is stopped: `execute`, the one place a green thread is switched onto (whatever brought it there: a run queue,
-  runnext, a steal, a timer, a wake, a pinned green thread's hand-off), puts a held green thread back at the tail of the global
-  run queue with its status as it was and no wake, and its thread pauses about a millisecond before it looks for work again. A
-  held green thread never leaves the run queues, so its release needs no queue and no wake; one held while it waits, or before
-  its first ready, is held once it is readied. With no hold the check is a load of the scheduler, a load of the count and a
-  compare. A debugger finds the context of an OS thread by the thread's TEB and `g.tlsOffset`, and the green thread it runs
+  runnext, a steal, a timer, a wake, a pinned green thread's hand-off), parks a held green thread on the scheduler's list of held
+  ones (`schedHeldGreensOffset`, under the lock) with its status as it was, and wakes and pauses no thread for it (Go's `gopark`
+  on a list that `goready` empties). A lifted hold is a write of memory that no thread sees, so the monitor looks at the list
+  each round (`releaseHeldGreens`) and puts the green threads whose hold is lifted on the global run queue, starting a thread for
+  each (`injectGreenList`); the list's length counts in `schedLockedThreadCountOffset` as parties that run, so a program whose
+  threads are all idle but for held green threads is no deadlock. One held while it waits, or before its first ready, is held
+  once it is readied. With no hold the check is a load of the scheduler, a load of the count and a compare. A debugger finds the context of an OS thread by the thread's TEB and `g.tlsOffset`, and the green thread it runs
   by `contextGreenOffset`; the frames of one that is not running start at its switch record (`greenSwitchOffset`,
   `switchSpOffset`, `switchRbpOffset`).
 
