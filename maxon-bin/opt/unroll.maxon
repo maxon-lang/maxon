@@ -70,6 +70,8 @@ export type Unroller
 	// to it, the block that enters it, the edge of the latch's branch that goes back and how many times it runs.
 	var inLoop as Array with bool
 	var inRegion as Array with bool
+	// regionMarked is the blocks inRegion marks.
+	var regionMarked as Array with Count
 	var regionBlocks as Array with Count
 	// anchors is the entries of f's debug list anchored in each block, which each copy of the block carries into the copy.
 	var anchors as ir.PastAnchors
@@ -82,8 +84,14 @@ export type Unroller
 	var trips as Count
 	var counter as TripCounter
 	var nothingKnown as KnownWords
-	// passedAtLoop is the sums whose checks passed on every path into the loop being decided (findPassed).
+	// passedAtLoop is the sums whose checks passed on every path into the loop being decided (findPassed), kept for the round:
+	// passedPath is the segments whose checks it holds, from the entry down the dominator tree, passedHeights how many sums it
+	// held after each, and passedOn, by segment, its place in passedPath plus one, or 0.
 	var passedAtLoop as PassedSums
+	var passedPath as Array with Count
+	var passedHeights as Array with Count
+	var passedOn as Array with Count
+	var passedPending as Array with Count
 	// copies is how many copies rewrite makes: trips, or one where the first iteration is peeled, or, where chained, one fewer
 	// than the loop's body is repeated in it.
 	var copies as Count
@@ -91,7 +99,8 @@ export type Unroller
 	// splits), where they otherwise go before it.
 	var chained as bool
 	// By register: whether the loop defines it, and, plus 1, the slot that holds it for the code after the loop.
-	var definedIn as Array with bool
+	var definedIn as Array with Count
+	var definedStamp as Count
 	var slotOf as Array with Count
 	// outside is the registers the loop defines that code after it reads.
 	var outside as ir.RegList
@@ -119,7 +128,7 @@ export type Unroller
 	var planOutside as ir.RegList
 
 	export static function new() returns Unroller
-		return Unroller{unrolled: 0, fullRoom: 0, room: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), passedAtLoop: PassedSums.new(), copies: 0, chained: false, definedIn: Array.create(0), slotOf: Array.create(0), outside: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), datums: Array.create(0), tables: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
+		return Unroller{unrolled: 0, fullRoom: 0, room: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), passedAtLoop: PassedSums.new(), passedPath: Array.create(0), passedHeights: Array.create(0), passedOn: Array.create(0), passedPending: Array.create(0), regionMarked: Array.create(0), copies: 0, chained: false, definedIn: Array.create(0), definedStamp: 0, slotOf: Array.create(0), outside: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), datums: Array.create(0), tables: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
 	end 'new'
 
 	// unroll is one round of unrolling f, and gives whether it copied a loop. Every innermost loop is decided against
@@ -183,6 +192,13 @@ export type Unroller
 		roundBlocks = f.blocks.count()
 		ir.resetFlags(claimedInstrs, n: f.instrs.count())
 		ir.resetFlags(claimedTerms, n: roundBlocks)
+		ir.resetFlags(inLoop, n: roundBlocks)
+		ir.resetFlags(inRegion, n: roundBlocks)
+		regionMarked.clear()
+		regionBlocks.clear()
+		loopSpan = 0
+		self.truncatePassed(0)
+		counter.prepare(f)
 	end 'beginRound'
 
 	// decide finds whether loop l may be unrolled, and how many times it runs, or else whether its body is repeated in it
@@ -195,6 +211,7 @@ export type Unroller
 		whole = false
 		var counts as Count
 		self.findPassed(f, analysis: analysis)
+		counter.scopeTo(regionBlocks, span: loopSpan)
 		let counted = counter.count(f, defOf: analysis.flow.defs.instr, given: nothingKnown, passed: passedAtLoop, base: 0, head: head, latch: latch, entering: entering, inLoop: inLoop, limit: maxCountedTrips, trips: counts)
 		trips = counts
 		if counted and trips <= maxUnrolledTrips and (try size * trips otherwise maxUnrolledInstrs + 1) <= maxUnrolledInstrs 'unrolled'
@@ -212,19 +229,55 @@ export type Unroller
 	end 'decide'
 
 	// findPassed makes passedAtLoop the sums of a register and a constant whose checks passed on every path into the loop's
-	// header: the checks before the segments that dominate it.
+	// header: the checks before the segments that dominate it. It moves from the segments the last loop's sums came from to
+	// this one's along the dominator tree, so that the loops of a function, which a round decides one after another, learn
+	// the check of each segment once.
 	function findPassed(mutates self, f ir.IrFunction, analysis Analysis)
-		passedAtLoop.truncate(0)
-		var s = analysis.flow.segBaseAt(head)
-		while s != 0 'dominators'
-			s = analysis.flow.graph.idomAt(s)
+		let start = analysis.flow.segBaseAt(head)
+		passedPending.clear()
+		var kept = 0 as Count
+		if start != 0 'chain'
+			var s = analysis.flow.graph.idomAt(start)
+			while true 'up'
+				while passedOn.count() <= s 'room'
+					passedOn.push(0)
+				end 'room'
+				kept = table.itemAt(passedOn, at: s)
+				if kept != 0 then break 'up'
+				passedPending.push(s)
+				if s == 0 then break 'up'
+				s = analysis.flow.graph.idomAt(s)
+			end 'up'
+		end 'chain'
+		self.truncatePassed(kept)
+		var left = passedPending.count()
+		while left > 0 'down'
+			left = table.predecessor(left)
+			let s = table.itemAt(passedPending, at: left)
 			var k as Count
-			if not passedCheck(f, flow: analysis.flow, s: s, k: k) then continue 'dominators'
-			var base as ir.Reg
-			var by as ir.Word
-			if constantSum(f, defOf: analysis.flow.defs.instr, x: f.instrAt(k), base: base, by: by) then passedAtLoop.learn(base, by: by, isUnsigned: ir.binUnsigned(f.instrAt(k)))
-		end 'dominators'
+			if passedCheck(f, flow: analysis.flow, s: s, k: k) 'check'
+				var base as ir.Reg
+				var by as ir.Word
+				if constantSum(f, defOf: analysis.flow.defs.instr, x: f.instrAt(k), base: base, by: by) then passedAtLoop.learn(base, by: by, isUnsigned: ir.binUnsigned(f.instrAt(k)))
+			end 'check'
+			passedPath.push(s)
+			passedHeights.push(passedAtLoop.count())
+			table.setItemAt(passedOn, at: s, value: passedPath.count())
+		end 'down'
 	end 'findPassed'
+
+	// truncatePassed forgets the segments of passedPath from place n on, with their sums.
+	function truncatePassed(mutates self, n Count)
+		while passedPath.count() > n 'forget'
+			let top = table.predecessor(passedPath.count())
+			table.setItemAt(passedOn, at: table.itemAt(passedPath, at: top), value: 0)
+			passedPath.truncate(top)
+		end 'forget'
+		passedHeights.truncate(n)
+		var sums = 0 as Count
+		if n > 0 then sums = table.itemAt(passedHeights, at: table.predecessor(n))
+		passedAtLoop.truncate(sums)
+	end 'truncatePassed'
 
 	// claim is whether the rewrite of the loop decide found reads and edits nothing that the rewrite of a loop the round
 	// already copies edits, or edits what it reads, and if so claims what it reads and edits: the instructions and
@@ -376,13 +429,19 @@ export type Unroller
 	// a branch whose other edge leaves, and no failure to a block that anything outside the region enters.
 	function shape(mutates self, f ir.IrFunction, l Count, analysis Analysis, facts LoopFacts, sets size Count) returns bool
 		size = 0
-		if not facts.isInnermost(l) then return false
-		ir.resetFlags(inLoop, n: f.blocks.count())
+		for j in 0 upto loopSpan 'unmark'
+			table.setItemAt(inLoop, at: table.itemAt(regionBlocks, at: j), value: false)
+		end 'unmark'
 		regionBlocks.clear()
+		loopSpan = 0
+		if not facts.isInnermost(l) then return false
 		for m in facts.members.rowStart(l) upto facts.members.rowEnd(l) 'members'
 			let b = analysis.flow.segBlockAt(facts.members.entryAt(m))
 			if not (try inLoop.get(b) otherwise panic("inLoop: index out of range")) 'new'
-				if f.blockAt(b).term.kind == ir.TermKind.termSwitch then return false
+				if f.blockAt(b).term.kind == ir.TermKind.termSwitch 'switch'
+					loopSpan = regionBlocks.count()
+					return false
+				end 'switch'
 				try inLoop.set(b, value: true) otherwise panic("inLoop: index out of range")
 				regionBlocks.push(b)
 			end 'new'
@@ -457,7 +516,7 @@ export type Unroller
 				if fail != ir.noBlock and not table.itemAt(inRegion, at: ir.blockIndex(fail)) 'out'
 					let target = ir.blockIndex(fail)
 					if not self.onlyRegionEnters(target, flow: flow) then return false
-					table.setItemAt(inRegion, at: target, value: true)
+					self.markRegionBlock(target)
 					regionBlocks.push(target)
 				end 'out'
 			end 'instrs'
@@ -478,28 +537,25 @@ export type Unroller
 
 	// markRegion makes inRegion mark the blocks of regionBlocks among the blocks f had when the round began.
 	function markRegion(mutates self)
-		ir.resetFlags(inRegion, n: roundBlocks)
+		for j in 0 upto regionMarked.count() 'unmark'
+			table.setItemAt(inRegion, at: regionMarked.get(j), value: false)
+		end 'unmark'
+		regionMarked.clear()
 		for j in 0 upto regionBlocks.count() 'blocks'
-			table.setItemAt(inRegion, at: regionBlocks.get(j), value: true)
+			self.markRegionBlock(table.itemAt(regionBlocks, at: j))
 		end 'blocks'
 	end 'markRegion'
 
+	// markRegionBlock marks block b in inRegion, which a region of a few blocks clears again without a sweep of the function.
+	function markRegionBlock(mutates self, b Count)
+		table.setItemAt(inRegion, at: b, value: true)
+		regionMarked.push(b)
+	end 'markRegionBlock'
+
 	// markDefined makes definedIn mark the registers that the region's blocks define, as parameters or by instructions.
 	function markDefined(mutates self, f ir.IrFunction)
-		ir.resetFlags(definedIn, n: f.regs.count())
-		for j in 0 upto regionBlocks.count() 'blocks'
-			let b = regionBlocks.get(j)
-			for i in 0 upto f.blockAt(b).paramCount 'params'
-				table.setItemAt(definedIn, at: ir.regIndex(f.blockParam(b, i: i)), value: true)
-			end 'params'
-			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-				reads.clear()
-				ir.instrWrites(f.instrAt(k), out: reads)
-				for w in 0 upto reads.count() 'writes'
-					table.setItemAt(definedIn, at: ir.regIndex(reads.get(w)), value: true)
-				end 'writes'
-			end 'instrs'
-		end 'blocks'
+		definedStamp = table.successor(definedStamp)
+		stampDefined(f, blocks: regionBlocks, span: regionBlocks.count(), marks: definedIn, stamp: definedStamp, scratch: reads)
 	end 'markDefined'
 
 	// backStart is where the arguments start in f.args that the latch passes on its edge back to the header.
@@ -540,7 +596,7 @@ export type Unroller
 		read = false
 		for i in 0 upto reads.count() 'reads'
 			let r = ir.regIndex(reads.get(i))
-			if (try definedIn.get(r) otherwise panic("definedIn: index out of range")) 'defined'
+			if (try definedIn.get(r) otherwise panic("definedIn: index out of range")) == definedStamp 'defined'
 				read = true
 				if (try slotOf.get(r) otherwise panic("slotOf: index out of range")) == noUnrollSlot 'first'
 					if ir.owning(f.regAt(r)) then return false
@@ -580,7 +636,7 @@ export type Unroller
 		for c in 0 upto copies 'copies'
 			names.clear()
 			for r in 0 upto regs 'names'
-				if (try definedIn.get(r) otherwise panic("definedIn: index out of range")) 'fresh'
+				if (try definedIn.get(r) otherwise panic("definedIn: index out of range")) == definedStamp 'fresh'
 					let kind = f.regAt(r)
 					names.push(f.newReg(kind))
 				end 'fresh' else 'same'
@@ -861,6 +917,26 @@ end 'claimOne'
 // noInstr is the place of a block's terminator among its instructions, for loadCarried.
 let noInstr = 4294967295 as Count
 
+// stampDefined sets to stamp, in marks by register, each register that the first span of blocks define, as parameters or by
+// what an instruction writes: its result and the error of a call that throws. A register marked with another stamp is not
+// defined, so that a sweep of every register to clear the last marks is never made; scratch is a list to fill.
+function stampDefined(f ir.IrFunction, blocks Array with Count, span Count, mutates marks Array with Count, stamp Count, mutates scratch ir.RegList)
+	if marks.count() < f.regs.count() then marks.resize(f.regs.count())
+	scratch.clear()
+	for j in 0 upto span 'blocks'
+		let b = table.itemAt(blocks, at: j)
+		for i in 0 upto f.blockAt(b).paramCount 'params'
+			scratch.push(f.blockParam(b, i: i))
+		end 'params'
+		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			ir.instrWrites(f.instrAt(k), out: scratch)
+		end 'instrs'
+	end 'blocks'
+	for w in 0 upto scratch.count() 'writes'
+		table.setItemAt(marks, at: ir.regIndex(scratch.get(w)), value: stamp)
+	end 'writes'
+end 'stampDefined'
+
 // storeCarried appends to block nb the store of the copy of r, a register the loop carries, to its slot.
 function storeCarried(mutates editor Editor, slotOf Array with Count, nb Count, r ir.Reg, at ir.Relocation)
 	editor.append(nb, x: ir.newStoreSlot(slotIn(slotOf, r: r), src: ir.renamedReg(at.names, r: r), borrow: false), span: ir.noSpan)
@@ -942,15 +1018,41 @@ export type TripCounter
 	var nextKnown as Array with bool
 	var nextBases as ir.RegList
 	var nextValues as ir.WordList
-	// loopDefined is, by register, whether the loop defines it; one it does not holds one value while the loop runs.
-	var loopDefined as Array with bool
-	// paramReads is, by parameter of the function, the register that stands for its reads (findParamReads).
+	// loopDefined is, by register, the stamp of the last count whose loop defines it (stamp is the count's): one it does not
+	// define holds one value while the loop runs.
+	var loopDefined as Array with Count
+	var stamp as Count
+	// paramReads is, by parameter of the function, the register that stands for its reads (findParamReads); prepared is
+	// whether prepare found them for the function being counted, where count finds them for each loop otherwise.
 	var paramReads as ir.RegList
+	var prepared as bool
+	// members is the blocks of the loop being counted, which scopeTo gives where the caller has them, and count collects from
+	// inLoop where not (scoped).
+	var members as Array with Count
+	var scoped as bool
+	var defined as ir.RegList
 	var edges as ir.SuccessorVisitor
 
 	export static function new() returns TripCounter
-		return TripCounter{header: 0, givenBase: 0, known: Array.create(0), bases: ir.RegList.create(0), values: ir.WordList.create(0), nextKnown: Array.create(0), nextBases: ir.RegList.create(0), nextValues: ir.WordList.create(0), loopDefined: Array.create(0), paramReads: ir.RegList.create(0), edges: ir.SuccessorVisitor.new()}
+		return TripCounter{header: 0, givenBase: 0, known: Array.create(0), bases: ir.RegList.create(0), values: ir.WordList.create(0), nextKnown: Array.create(0), nextBases: ir.RegList.create(0), nextValues: ir.WordList.create(0), loopDefined: Array.create(0), stamp: 0, paramReads: ir.RegList.create(0), prepared: false, members: Array.create(0), scoped: false, defined: ir.RegList.create(0), edges: ir.SuccessorVisitor.new()}
 	end 'new'
+
+	// prepare finds what the counts of f's loops share, once for them all: the registers that stand for f's parameters. A
+	// counter that is not prepared finds them in each count, over the whole function.
+	export function prepare(mutates self, f ir.IrFunction)
+		self.findParamReads(f)
+		prepared = true
+	end 'prepare'
+
+	// scopeTo makes the loop the next counts run over the first span of blocks, so that a count marks the registers the loop
+	// defines from them alone and not from a sweep of the function.
+	export function scopeTo(mutates self, blocks Array with Count, span Count)
+		members.clear()
+		for j in 0 upto span 'blocks'
+			members.push(table.itemAt(blocks, at: j))
+		end 'blocks'
+		scoped = true
+	end 'scopeTo'
 
 	// count runs the exit test of a loop of f from the values its header's parameters enter with, and sets trips to how many
 	// times the loop runs its body; it gives whether that is a constant no more than limit. head is the loop's header, latch
@@ -970,8 +1072,9 @@ export type TripCounter
 		if not soleEdge(edges, f: f, from: latch, to: head, start: back) then return false
 		header = head
 		givenBase = base
-		self.markLoopDefined(f, inLoop: inLoop)
-		self.findParamReads(f)
+		if not scoped then self.collectMembers(f, inLoop: inLoop)
+		self.markLoopDefined(f)
+		if not prepared then self.findParamReads(f)
 		let pc = f.blockAt(head).paramCount
 		ir.resetFlags(known, n: pc)
 		ir.resetFlags(nextKnown, n: pc)
@@ -1000,20 +1103,19 @@ export type TripCounter
 		panic("opt: a count of trips past its runs")
 	end 'count'
 
-	// markLoopDefined makes loopDefined mark the registers that the blocks inLoop marks define, as parameters or by
-	// instructions.
-	function markLoopDefined(mutates self, f ir.IrFunction, inLoop Array with bool)
-		ir.resetFlags(loopDefined, n: f.regs.count())
+	// collectMembers makes members the blocks that inLoop marks.
+	function collectMembers(mutates self, f ir.IrFunction, inLoop Array with bool)
+		members.clear()
 		for b in 0 upto f.blocks.count() 'blocks'
-			if not table.itemAt(inLoop, at: b) then continue 'blocks'
-			for i in 0 upto f.blockAt(b).paramCount 'params'
-				table.setItemAt(loopDefined, at: ir.regIndex(f.blockParam(b, i: i)), value: true)
-			end 'params'
-			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-				let dst = f.instrAt(k).dst
-				if dst != ir.noReg then table.setItemAt(loopDefined, at: ir.regIndex(dst), value: true)
-			end 'instrs'
+			if table.itemAt(inLoop, at: b) then members.push(b)
 		end 'blocks'
+	end 'collectMembers'
+
+	// markLoopDefined makes loopDefined mark, with a new stamp, the registers that the blocks of members define, as parameters
+	// or by instructions.
+	function markLoopDefined(mutates self, f ir.IrFunction)
+		stamp = table.successor(stamp)
+		stampDefined(f, blocks: members, span: members.count(), marks: loopDefined, stamp: stamp, scratch: defined)
 	end 'markLoopDefined'
 
 	// findParamReads makes paramReads, by parameter of f, the first register that reads it.
@@ -1089,7 +1191,7 @@ export type TripCounter
 				return true
 			end 'param'
 		end 'defined'
-		if table.itemAt(loopDefined, at: ir.regIndex(r)) then return false
+		if table.itemAt(loopDefined, at: ir.regIndex(r)) == stamp then return false
 		base = r
 		value = 0
 		return true
