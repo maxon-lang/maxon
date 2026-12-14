@@ -1629,22 +1629,46 @@ function redMain() {
 const CI_RED_LABEL = 'ci-red';
 const RUN_ID_IN_URL = /\/actions\/runs\/(\d+)/;
 
-function failedLanes(runUrl) {
+const GATE_FAILED_STEP = /check failed at: (.+)$/;
+const GATE_FAILED_CASE = /^(?:FAIL|LOST)\s+(\S+)/;
+const LOG_TIMESTAMP = /^\S+Z /;
+
+// A failure is named by its lane, the gate step that stopped it and each case that step failed, so a step or case
+// failing anew inside a lane that was already red is a new failure. A lane's job with no gate step line (setup, a
+// workflow step outside the gate) is named by the lane alone.
+function failures(runUrl) {
   const id = runUrl?.match(RUN_ID_IN_URL)?.[1];
   if (id === undefined) return null;
-  const names = gh(['api', '--paginate', `repos/${PUBLIC_REPO}/actions/runs/${id}/jobs?per_page=100`,
-    '-q', '.jobs[] | select(.conclusion == "failure") | .name'], { repeat: REPEAT.safe });
-  return new Set(names.split('\n').map(name => name.trim()).filter(Boolean));
+  const jobs = gh(['api', '--paginate', `repos/${PUBLIC_REPO}/actions/runs/${id}/jobs?per_page=100`,
+    '-q', '.jobs[] | select(.conclusion == "failure") | "\\(.id)\\t\\(.name)"'], { repeat: REPEAT.safe });
+
+  const named = new Set();
+  for (const line of jobs.split('\n').filter(Boolean)) {
+    const [job, lane] = line.split('\t');
+    const log = gh(['api', `repos/${PUBLIC_REPO}/actions/jobs/${job}/logs`], { repeat: REPEAT.safe })
+      .split('\n').map(text => text.replace(LOG_TIMESTAMP, '').trimEnd());
+    const steps = log.map(text => GATE_FAILED_STEP.exec(text)?.[1]).filter(Boolean);
+    if (steps.length === 0) {
+      named.add(lane);
+      continue;
+    }
+    for (const step of steps) named.add(`${lane}: ${step}`);
+    for (const text of log) {
+      const failedCase = GATE_FAILED_CASE.exec(text)?.[1];
+      if (failedCase) named.add(`${lane}: ${failedCase}`);
+    }
+  }
+  return named;
 }
 
 // While main stays red, every landing lands on a red main, and the next red verdict would name it a suspect of a red it
-// did not cause. A red whose failing lanes all failed in the previous red verdict, while a ci-red issue is open, is that
-// red: its owner has it, and no landing is named a suspect. A lane failing anew, or a red with no open ci-red issue, names them.
+// did not cause. A red whose failures all failed in the previous red verdict, while a ci-red issue is open, is that
+// red: its owner has it, and no landing is named a suspect. A failure seen anew, or a red with no open ci-red issue, names them.
 function redStillOwned(runUrl, previousRunUrl) {
-  const now = failedLanes(runUrl);
-  const before = failedLanes(previousRunUrl);
+  const now = failures(runUrl);
+  const before = failures(previousRunUrl);
   if (now === null || before === null || now.size === 0) return false;
-  if (![...now].every(lane => before.has(lane))) return false;
+  if (![...now].every(failure => before.has(failure))) return false;
 
   const open = JSON.parse(gh(['issue', 'list', '-R', PUBLIC_REPO, '--label', CI_RED_LABEL, '--state', 'open', '--json', 'number'],
     { repeat: REPEAT.safe }));
