@@ -891,6 +891,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | 38452acc | macOS imports pthread_cond_timedwait_relative_np, for the timed sema that Go's os_darwin.go semasleep uses | 256160 | 10652 | 9454 | 5147 | 11612836 | 1071.9 | 1116.3 | eric-pc x64-windows | busy machine | 2996 |
 | 2026-12-13 | c2accfd8 | target: the facts both the code generator and the debugger read, so that debugger never names backend | 256337 | 2654 | 2529 | 2454 | 11416108 | 1062.9 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1494 | 74233 |
 | 2026-12-13 | 78dd4a94 | debugstream's comments state the attach as a once under the stream's lock, and the busy-delete case names why its copy's run failed | 256192 | 4603 | 4641 | 4633 | 11614116 | 1074.2 | 1116.0 | eric-pc x64-windows |  | 2900 | 74233 |
+| 2026-12-13 | 13418b00 | The park hold's case keeps main on its thread, so no wake but its own reaches the held thread | 256337 | 4921 | 4968 | 5146 | 11616484 | 1058.7 | 1103.3 | eric-pc x64-windows |  | 3088 | 74243 |
 | 2026-12-14 | 7b3c3f98 | Self compile times are per line compiled, with the library's lines a column of their own | 256192 | 6217 | 6447 | 6076 | 11626300 | 1012.4 | — | vm x64-linux |  | 3154 | 74162 |
 
 ## Growth with the size of a program
@@ -938,6 +939,7 @@ time and memory are recorded for the reader.
 | 2026-12-13 | 38452acc | eric-pc x64-windows | 6 | 59935275 | 8805.6 | 15125 | 1051.5 | 2.014 | 4.73 | 2.94 | WATCH: the processor time grew 2.94x at the top rung, over 2.30x |
 | 2026-12-13 | c2accfd8 | joyces-macbook-pro.local arm64-macos | 6 | 59597304 | 8659.2 | 4774 | 1030.8 | 2.014 | 2.23 | 1.93 | — |
 | 2026-12-13 | 78dd4a94 | eric-pc x64-windows | 6 | 59945177 | 8806.0 | 9421 | 1047.0 | 2.014 | 2.11 | 1.88 | — |
+| 2026-12-13 | 13418b00 | eric-pc x64-windows | 6 | 59946125 | 8806.1 | 10250 | 1049.7 | 2.014 | 2.14 | 1.89 | — |
 | 2026-12-14 | 7b3c3f98 | vm x64-linux | 6 | 59931955 | 8798.1 | 11044 | 1043.9 | 2.014 | 2.02 | 1.88 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
