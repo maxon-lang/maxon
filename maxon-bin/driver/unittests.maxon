@@ -18,7 +18,7 @@ end 'moduleTests'
 function placedTests(path String, options Options, flags TestFlags) returns ExitCode
 	return match consumes projectOfPath(path, options: options) 'project'
 		rooted(root) gives moduleTests(path, root: root, options: options, flags: flags)
-		refused(refusal, _) gives refusedTests(refusal)
+		refused(refusal, _) gives refusedTests(refusal, command: flags.command)
 	end 'project'
 end 'placedTests'
 
@@ -41,14 +41,14 @@ function projectTests(words ast.StringList, options Options, flags TestFlags) re
 	return match consumes testPlaceOf(words) 'place'
 		directory(dir, target) gives directoryTests(dir, target: target, options: options, flags: flags)
 		file(path) gives placedTests(path, options: options, flags: flags)
-		refused(problem) gives refuseTestRun(problem)
-		unreadTargets(refusal, word) gives refuseUnreadTargets(refusal, word: word)
+		refused(problem) gives refuseTestRun(problem, command: flags.command)
+		unreadTargets(refusal, word) gives refuseUnreadTargets(refusal, word: word, command: flags.command)
 	end 'place'
 end 'projectTests'
 
-function refuseUnreadTargets(consumes refusal projectfile.Refusal, word String) returns ExitCode
+function refuseUnreadTargets(consumes refusal projectfile.Refusal, word String, command String) returns ExitCode
 	_ = printRefusal(refusal)
-	return refuseTestRun("the targets of the `.maxproj` file here could not be read, so `{word}` could not be told apart from a path")
+	return refuseTestRun("the targets of the `.maxproj` file here could not be read, so `{word}` could not be told apart from a path", command: command)
 end 'refuseUnreadTargets'
 
 // testPlaceOf is what the words of `test` name: a lone word is a target of the working directory's project file where it
@@ -91,7 +91,7 @@ function directoryTests(dir String, target String, options Options, flags TestFl
 	return match consumes projectfile.testPlan(dir, word: target) 'plan'
 		walk gives placedTests(dir, options: options, flags: flags)
 		sources(step) gives describedTests(step, options: options, flags: flags)
-		refused(refusal) gives refusedTests(refusal)
+		refused(refusal) gives refusedTests(refusal, command: flags.command)
 	end 'plan'
 end 'directoryTests'
 
@@ -102,7 +102,7 @@ function describedTests(consumes step projectfile.Step, options Options, flags T
 		resolved(described) gives moduleTests(projectfile.sourceOf(described), root: projectfile.sourceOf(described), options: options, flags: recordingProject(flags, described: described))
 		ended(_) panic("test: the runs of a build's sources describe a build or are refused, and never end as a task does")
 		stopped panic("test: a command-line build is never stopped")
-		refused(refusal, _) gives refusedTests(refusal)
+		refused(refusal, _) gives refusedTests(refusal, command: flags.command)
 	end 'step'
 end 'describedTests'
 
@@ -114,15 +114,15 @@ end 'recordingProject'
 
 // refusedTests prints the refusal of a project file whose tests `test` was to run, which it exits from as from a word it
 // cannot take.
-function refusedTests(consumes refusal projectfile.Refusal) returns ExitCode
+function refusedTests(consumes refusal projectfile.Refusal, command String) returns ExitCode
 	_ = printRefusal(refusal)
-	return usageExitCode
+	return commandline.refusedExitCodeOf(command)
 end 'refusedTests'
 
 // selftestCommand is `selftest [--compile-only] [--manual]`: the tests of the compiler's own modules (moduleTests of self). A file
 // of tests that is run by hand (project.isManualTestFile) is left out unless --manual.
 function selftestCommand(rest StringArray, given Options) returns ExitCode
-	var flags = TestFlags.new()
+	var flags = TestFlags.new(commandline.selftestCommandName)
 	for arg in rest 'arguments'
 		if arg == commandline.compileOnlyFlag 'compileOnly'
 			flags.compilesOnly = true
@@ -130,12 +130,12 @@ function selftestCommand(rest StringArray, given Options) returns ExitCode
 			flags.includesManual = true
 		end 'manual' else if arg != commandline.selftestCommandName 'unknown'
 			printError("selftest: unknown argument '{arg}' (it takes {commandline.compileOnlyFlag} and {commandline.manualFlag})\n")
-			return usageExitCode
+			return commandline.refusedExitCodeOf(commandline.selftestCommandName)
 		end 'unknown'
 	end 'arguments'
 	if not project.isOnDisk(selfDirectory) 'elsewhere'
 		printError("selftest: no directory {selfDirectory} here: run it in the repository's root\n")
-		return usageExitCode
+		return commandline.refusedExitCodeOf(commandline.selftestCommandName)
 	end 'elsewhere'
 	return placedTests(selfDirectory, options: given, flags: flags)
 end 'selftestCommand'

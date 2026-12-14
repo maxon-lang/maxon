@@ -128,6 +128,11 @@ public function programCase(name String, statements StringArray, blocks StringAr
 	return specCase(name, directives: StringArray.create(0), source: mainSource(statements), blocks: blocks)
 end 'programCase'
 
+// zeroExitCase is a case of a program that exits 0 and pins that, with the directives, one to a line.
+public function zeroExitCase(name String, directives StringArray) returns String
+	return specCase(name, directives: directives, source: mainSource(["return 0"]), blocks: [exitCodeBlock(0)])
+end 'zeroExitCase'
+
 // printingCase is a case whose program prints the text and exits with the code, and which pins both.
 public function printingCase(name String, text String, code Count) returns String
 	return programCase(name, statements: ["print(\"{text}\\n\")", "return {code}"], blocks: [exitCodeBlock(code), stdoutBlock(text)])
@@ -240,6 +245,33 @@ public function specRunRefused(caseDirName String, files TreeFileArray, argument
 	expectSpecRun(staged, ran: ranSpecTest(staged, arguments: arguments), exitCode: exitCode, stdout: "", stderr: stderr)
 	staged.discard()
 end 'specRunRefused'
+
+let SpecReadRefusalSubject = "test"
+
+let SpecReadRefusalExitCode = 1
+
+// specLineOf is the line, counted from 1, of the spec file as it is staged, that is the `occurrence`th line of exactly `text`.
+public function specLineOf(spec TreeFile, text String, occurrence Count) returns Count
+	let lines = outputLines(spec.content)
+	var seen = 0 as Count
+	for index in 0 upto lines.count() 'eachLine'
+		if lines.get(index) != text then continue 'eachLine'
+		seen = seen + 1
+		if seen == occurrence then return index + 1
+	end 'eachLine'
+	panic("the gate could not run — the spec file {spec.path} holds no line {text} that many times: {occurrence}")
+end 'specLineOf'
+
+// specReadRefused stages the spec file, runs `spec-test` over it and holds the run to the strict read's refusal: exit 1, nothing
+// on standard output, `<file>:<line>: <reason>` on standard error, where the line is the `occurrence`th line of exactly `at`, and
+// the directory as it was staged.
+public function specReadRefused(caseDirName String, spec TreeFile, at String, reason String, occurrence Count = 1)
+	let staged = StagedSpecs.stage(caseDirName, files: [spec.clone()])
+	let ran = ranSpecTest(staged, arguments: StringArray.create(0))
+	let line = specLineOf(spec, text: at, occurrence: occurrence)
+	expectSpecRun(staged, ran: ran, exitCode: SpecReadRefusalExitCode, stdout: "", stderr: "{SpecReadRefusalSubject}: {TreePlaceholder}/{spec.path}:{line}: {reason}\n")
+	staged.discard()
+end 'specReadRefused'
 
 public function failedLine(specName String, testName String, why String) returns String
 	return "FAIL {specName}{SpecFileExtension}: {testName}: {why}; {HashSeedVariable}={PinnedHashSeed} {HashTierVariable}={PinnedHashTier}\n"

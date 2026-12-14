@@ -393,8 +393,12 @@ parse failure naming the file and line, and the run exits 1. It refuses:
 - a result fence of no kind this document names, a second block of a kind the case holds one of, an unqualified
   `TargetIr` fence, and a target-qualified fence naming no target of this compiler;
 - a block the file ends inside, and a tagged fence opened inside a block;
-- `<!-- MmTrace -->` and `<!-- LogTrace -->` on one case, or a trace marker and a trace block naming
-  different families.
+- a case whose trace markers and capture blocks name more than one family between them: `<!-- MmTrace -->` and
+  `<!-- LogTrace -->`, a marker and a block of another family, or an ` ```mm-trace ` and a ` ```log-trace ` block,
+  refused at the marker or block that brings in the second family.
+
+A comment line is one comment, the case's marker as any other. Each refusal names the line of what it refuses, and a
+file with several is refused at the earliest of them.
 
 ### mm-trace blocks
 

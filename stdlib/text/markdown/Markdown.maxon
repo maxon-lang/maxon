@@ -310,12 +310,8 @@ end 'PlacedComment'
 /// A case of a spec file: a `<!-- test: name -->` line of the `## Tests` section, with the comment lines and the fenced
 /// blocks that follow it up to the next marker or heading. Lines are counted from 1.
 public type SpecCase
-	/// The marker's value: the text after its `test:`, or nothing where the marker has no `:`.
-	public let name as core.Option with String
-	/// Whether the marker's line ends its comment with `-->`.
-	public let closed as bool
-	/// The marker's line.
-	public let line as Count
+	/// The marker's comment line, whose `caseName` names the case.
+	public let marker as PlacedComment
 	/// Where the line after the marker starts.
 	public let next as Count
 	/// The comment lines between the marker and the next marker or heading.
@@ -324,8 +320,8 @@ public type SpecCase
 	public let firstBlock as Count
 	public let untilBlock as Count
 
-	static function make(consumes name core.Option with String, closed bool, line Count, next Count, consumes comments PlacedComments, firstBlock Count, untilBlock Count) returns SpecCase
-		return SpecCase{name: name, closed: closed, line: line, next: next, comments: comments, firstBlock: firstBlock, untilBlock: untilBlock}
+	static function make(consumes marker PlacedComment, next Count, consumes comments PlacedComments, firstBlock Count, untilBlock Count) returns SpecCase
+		return SpecCase{marker: marker, next: next, comments: comments, firstBlock: firstBlock, untilBlock: untilBlock}
 	end 'make'
 end 'SpecCase'
 
@@ -350,7 +346,7 @@ public type MarkdownDocument
 		while at < length 'lines'
 			let shape = LineShape.at(text, at: at)
 			if shape.opensFence 'fence'
-				let block = FencedBlock.read(text, shape: shape, open: at, line: lineNumber, inCase: scan.inCase)
+				let block = FencedBlock.read(text, shape: shape, open: at, line: lineNumber, inCase: scan.inCase())
 				at = block.after
 				lineNumber = block.nextLine()
 				scan.blocks.push(block)
@@ -365,8 +361,8 @@ public type MarkdownDocument
 				let comment = read.unwrap()
 				let marker = comment.opensCase()
 				if marker and scan.tests.isSome() 'opens'
-					scan.openCase(comment.caseName(), closed: comment.closed, line: lineNumber, next: shape.next)
-				end 'opens' else if scan.inCase 'held'
+					scan.openCase(PlacedComment.make(comment.clone(), line: lineNumber), next: shape.next)
+				end 'opens' else if scan.inCase() 'held'
 					scan.caseComments.push(PlacedComment.make(comment.clone(), line: lineNumber))
 				end 'held' else if marker or scan.tests.isSome() 'loose'
 					scan.loose.push(PlacedComment.make(comment.clone(), line: lineNumber))
@@ -389,35 +385,32 @@ type DocumentScan
 	var cases as SpecCases
 	var tests as core.Option with Count
 	var loose as PlacedComments
-	var inCase as bool
-	var caseName as core.Option with String
-	var caseClosed as bool
-	var caseLine as Count
+	var caseMarker as core.Option with PlacedComment
 	var caseNext as Count
 	var caseComments as PlacedComments
 	var caseFirstBlock as Count
 
 	static function new() returns DocumentScan
-		return DocumentScan{blocks: FencedBlocks.create(0), cases: SpecCases.create(0), tests: core.Option.none, loose: PlacedComments.create(0), inCase: false, caseName: core.Option.none, caseClosed: false, caseLine: 0, caseNext: 0, caseComments: PlacedComments.create(0), caseFirstBlock: 0}
+		return DocumentScan{blocks: FencedBlocks.create(0), cases: SpecCases.create(0), tests: core.Option.none, loose: PlacedComments.create(0), caseMarker: core.Option.none, caseNext: 0, caseComments: PlacedComments.create(0), caseFirstBlock: 0}
 	end 'new'
 
-	// openCase ends the case the scan is in and opens the one whose marker is on line, its blocks those added from now on.
-	function openCase(mutates self, consumes name core.Option with String, closed bool, line Count, next Count)
+	// openCase ends the case the scan is in and opens the one of the marker, its blocks those added from now on.
+	function openCase(mutates self, consumes marker PlacedComment, next Count)
 		self.endCase()
-		caseName = name
-		caseClosed = closed
-		caseLine = line
+		caseMarker = core.Option.some(marker)
 		caseNext = next
 		caseFirstBlock = blocks.count()
-		inCase = true
 	end 'openCase'
+
+	function inCase() returns bool
+		return caseMarker.isSome()
+	end 'inCase'
 
 	// endCase adds the case the scan is in, whose blocks are those added since it opened.
 	function endCase(mutates self)
-		if not inCase then return
-		let name = exchange(caseName, value: core.Option.none as core.Option with String)
-		let comments = exchange(caseComments, value: PlacedComments.create(0))
-		cases.push(SpecCase.make(name, closed: caseClosed, line: caseLine, next: caseNext, comments: comments, firstBlock: caseFirstBlock, untilBlock: blocks.count()))
-		inCase = false
+		match consumes exchange(caseMarker, value: core.Option.none as core.Option with PlacedComment) 'marker'
+			some(marker) then cases.push(SpecCase.make(marker, next: caseNext, comments: exchange(caseComments, value: PlacedComments.create(0)), firstBlock: caseFirstBlock, untilBlock: blocks.count()))
+			none then return
+		end 'marker'
 	end 'endCase'
 end 'DocumentScan'

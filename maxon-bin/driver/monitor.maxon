@@ -3,6 +3,10 @@
 
 let traceFilterPrefix = "--filter="
 
+// monitorFailedExitCode is the exit code of a monitor that could not publish the segment, run the program or read what it left,
+// where the program's own exit code is the monitor's otherwise.
+let monitorFailedExitCode = 2 as ExitCode
+
 // How long the monitor waits between drains of a ring it found empty while the program runs.
 let tracePollMs = 5
 
@@ -18,23 +22,23 @@ function monitorCommand(args StringArray, consumes input InputSource) returns Ex
 		let family = try args.get(at).cutPrefix(traceFilterPrefix) otherwise panic("monitor: the argument begins with the filter prefix")
 		if family != "log" and family != "mm" and family != "sched" and family != "all" 'unknown'
 			printError("Unknown --filter value '{family}'.\n{commandline.usageBlock(commandline.monitorCommandName)}")
-			return usageExitCode
+			return commandline.refusedExitCodeOf(commandline.monitorCommandName)
 		end 'unknown'
 		decodes = family == "log" or family == "all"
 		at = at + 1
 	end 'filters'
 	if at >= args.count() 'noExecutable'
 		printError(commandline.usageBlock(commandline.monitorCommandName))
-		return usageExitCode
+		return commandline.refusedExitCodeOf(commandline.monitorCommandName)
 	end 'noExecutable'
 	let exe = args.get(at).clone()
 	let path = try FilePath.from(exe) otherwise 'unnamed'
 		printError("{commandline.programName} {commandline.monitorCommandName}: no such executable: {exe}\n")
-		return usageExitCode
+		return commandline.refusedExitCodeOf(commandline.monitorCommandName)
 	end 'unnamed'
 	if not File.exists(path) 'missing'
 		printError("{commandline.programName} {commandline.monitorCommandName}: no such executable: {exe}\n")
-		return usageExitCode
+		return commandline.refusedExitCodeOf(commandline.monitorCommandName)
 	end 'missing'
 	var arguments = StringArray.create(0)
 	for i in at + 1 upto args.count() 'arguments'
@@ -46,7 +50,7 @@ function monitorCommand(args StringArray, consumes input InputSource) returns Ex
 	let name = debugger.traceSegmentName(0)
 	var segment = try debugger.publishTraceSegment(name) otherwise (e) 'noRing'
 		printError("{commandline.programName} {commandline.monitorCommandName}: the shared segment {name} could not be published ({e})\n")
-		return usageExitCode
+		return monitorFailedExitCode
 	end 'noRing'
 	var config = Configuration.create(MxExecutable.path(path))
 	config.arguments = arguments
@@ -71,7 +75,7 @@ function monitorCommand(args StringArray, consumes input InputSource) returns Ex
 	end 'running'
 	let ran = try await child otherwise (e) 'failed'
 		printError("{commandline.programName} {commandline.monitorCommandName}: could not run {exe} ({e})\n")
-		return usageExitCode
+		return monitorFailedExitCode
 	end 'failed'
 	if not fault.isSome() then fault = endTrace(segment, names: names, decodes: decodes)
 	match fault 'fault'
@@ -92,7 +96,7 @@ end 'traceNamesOrNone'
 // refusedTrace reports why the monitor could not read what the run left, and gives the monitor's exit code for it.
 function refusedTrace(fault debugger.TraceFault) returns ExitCode
 	printError("{commandline.programName} {commandline.monitorCommandName}: {fault.text()}\n")
-	return usageExitCode
+	return monitorFailedExitCode
 end 'refusedTrace'
 
 // endTrace drains what the program left in the ring once it ended and prints the summary, or gives why it could not.

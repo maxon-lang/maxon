@@ -621,6 +621,8 @@ end 'CorpusOptions'
 function testCommand(rest StringArray, given Options, mode TestMode) returns ExitCode
 	if mode == TestMode.projectTests then return projectTestCommand(rest, given: given)
 	if mode == TestMode.corpus and rest.contains(commandline.testListFlag) then return corpusListCommand(rest, given: given)
+	let command = commandline.corpusCommandName if mode == TestMode.corpus else commandline.specTestCommandName
+	let refused = commandline.refusedExitCodeOf(command)
 	var options = SpecOptions.new()
 	var corpus = CorpusOptions.new(given.blank())
 	var corpusFlags = false
@@ -635,7 +637,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			end 'cap'
 			if executables < 1 'malformed'
 				printError("test: {commandline.executablesFlag} takes a number of executables from 1\n")
-				return usageExitCode
+				return refused
 			end 'malformed'
 		end 'executables' else if rest.get(i).startsWith(commandline.workerCountsFlag) 'workerCounts'
 			let words = afterPrefix(rest.get(i), prefix: commandline.workerCountsFlag).split(commaText)
@@ -646,7 +648,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 				end 'count'
 				if count < 1 'malformed'
 					printError("test: {commandline.workerCountsFlag} takes worker counts from 1, apart by commas\n")
-					return usageExitCode
+					return refused
 				end 'malformed'
 				corpus.workerCounts.push(count)
 			end 'counts'
@@ -667,7 +669,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			end 'count'
 			if corpus.slowest < 1 'malformed'
 				printError("test: {commandline.slowestFlag} takes a number of tests from 1\n")
-				return usageExitCode
+				return refused
 			end 'malformed'
 		end 'slowest' else if rest.get(i) == commandline.compileOnlyFlag 'compileOnly'
 			corpus.compilesOnly = true
@@ -682,7 +684,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			end 'runs'
 			if runs < 1 'malformed'
 				printError("test: {commandline.repeatFlag} takes a number of runs from 1\n")
-				return usageExitCode
+				return refused
 			end 'malformed'
 			corpus.repeats = 1
 			corpus.copies = runs
@@ -715,7 +717,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 			let pattern = afterPrefix(rest.get(i), prefix: commandline.filterFlag)
 			if pattern == "" 'empty'
 				printError("{commandline.specTestCommandName}: {commandline.filterFlag} takes a pattern that a test's <spec>/<test> label holds\n")
-				return usageExitCode
+				return refused
 			end 'empty'
 			options.filters.push(pattern.clone())
 		end 'filter' else if rest.get(i).startsWith(commandline.shardFlag) 'shard'
@@ -731,11 +733,10 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		let nearest = given.home.specs.clone()
 		if not nearest.isSome() 'none'
 			printError("{commandline.specTestCommandName}: no directory of spec tests: name one, or run the compiler from a checkout that has specs\n")
-			return usageExitCode
+			return refused
 		end 'none'
 		paths.push(nearest.unwrap())
 	end 'nearest'
-	let command = commandline.corpusCommandName if mode == TestMode.corpus else commandline.specTestCommandName
 	for path in paths 'paths'
 		if mode == TestMode.specs and endsWith(path, suffix: specExtension) 'specName'
 			let fault = validateSpecName(path, display: ast.lastComponent(path))
@@ -743,32 +744,32 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'specName'
 		if not project.isOnDisk(path) 'missing'
 			printError("{command}: no such file or directory: {path}\n")
-			return usageExitCode
+			return refused
 		end 'missing'
 		if mode == TestMode.specs and not isSpecPath(path) 'notSpecs'
 			printError("{command}: {path} is neither a spec file (.md) nor a directory of them\n")
-			return usageExitCode
+			return refused
 		end 'notSpecs'
 		if mode == TestMode.corpus and isSpecPath(path) 'specs'
 			printError("{command}: {path} holds spec tests, which {commandline.specTestCommandName} runs\n")
-			return usageExitCode
+			return refused
 		end 'specs'
 	end 'paths'
 	let resultsFlagged = options.keepsResults() or resultsPathless
 	if mode == TestMode.corpus and (options.needsList() or options.changesCompiles() or options.selects() or resultsFlagged) 'listFlags'
 		printError("{command}: {commandline.recordPassedFlag}, {commandline.skipPassedFlag}, {commandline.requirePassedFlag}, {commandline.saveResultsFlag}, {commandline.replayResultsFlag}, {commandline.noSharedLibraryFlag}, {commandline.onlyErrorsFlag}, {commandline.onlyFlag}, {commandline.filterFlag} and {commandline.shardFlag} are for the spec files, which {commandline.specTestCommandName} runs\n")
-		return usageExitCode
+		return refused
 	end 'listFlags'
 	if options.lists 'listing'
 		let refused = options.resultFlags()
 		if refused.count() > 0 then return refusedListing(refused)
 	end 'listing' else if options.json 'jsonWithoutList'
 		printError("{command}: {commandline.jsonFlag} prints the listing of {commandline.testListFlag} as one JSON document: give it with {commandline.testListFlag}\n")
-		return usageExitCode
+		return refused
 	end 'jsonWithoutList'
 	if resultsFlagged and (options.leavesTestsOut() or resultsPathless) 'results'
 		printError("test: {commandline.saveResultsFlag} and {commandline.replayResultsFlag} take a path and cannot run with {commandline.skipPassedFlag}, {commandline.onlyErrorsFlag} or {commandline.onlyScopedElsewhereFlag}\n")
-		return usageExitCode
+		return refused
 	end 'results'
 	let width = RunWidth.of(runWorkers(), executables: executables)
 	// The executables of a target run through its runner, which the host has for its own target and, on Windows, for x64 Linux's
@@ -780,23 +781,23 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		if not found.isSome() 'noRunner'
 			let advice = ", so its spec tests run on another host: {commandline.compileOnlyFlag} compiles them for {given.target.name()}" if mode == TestMode.specs else ""
 			printError("test: {noRunnerText(given.target, choice: choice)}{advice}\n")
-			return usageExitCode
+			return refused
 		end 'noRunner'
 		corpus.runner = found.unwrap()
 	end 'runner'
 	if mode == TestMode.specs 'specs'
 		if corpusFlags 'corpusFlags'
 			printError("test: {commandline.behavioursFlag}, {commandline.repeatFlag}N, and {commandline.workerCountsFlag} are for the corpus, not the spec files\n")
-			return usageExitCode
+			return refused
 		end 'corpusFlags'
 		if corpus.compilesOnly and (options.needsList() or resultsFlagged) 'compileOnlyList'
 			printError("test: {commandline.compileOnlyFlag} holds each spec test to the host's compile of it, not to {passedListName} or kept results\n")
-			return usageExitCode
+			return refused
 		end 'compileOnlyList'
 		// The spec tests' executables run only on the host, so a run for another target only compiles them.
 		if corpus.interprets and corpus.compilesOnly 'compileOnlyInterpret'
 			printError("test: {commandline.interpretFlag} runs what {commandline.compileOnlyFlag} does not run: give one\n")
-			return usageExitCode
+			return refused
 		end 'compileOnlyInterpret'
 		corpus.target = given.target.clone()
 		corpus.verifiesIr = given.verifyIr
@@ -805,7 +806,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	end 'specs'
 	if corpus.interprets 'interpretCorpus'
 		printError("test: {commandline.interpretFlag} is for the spec files, and the corpus always runs under the interpreter: name the specs directory\n")
-		return usageExitCode
+		return refused
 	end 'interpretCorpus'
 	corpus.verbose = options.verbose
 	corpus.target = given.target.clone()
@@ -815,7 +816,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		let nearest = given.home.tests.clone()
 		if not nearest.isSome() 'none'
 			printError("{command}: no directory of tests: name one, or run the compiler from a checkout that has tests\n")
-			return usageExitCode
+			return refused
 		end 'none'
 		paths.push(nearest.unwrap())
 	end 'nearest'
@@ -1027,7 +1028,7 @@ end 'runTests'
 
 function refusedCorpus(reason String) returns ExitCode
 	printError("{commandline.corpusCommandName}: {reason}\n")
-	return usageExitCode
+	return commandline.refusedExitCodeOf(commandline.corpusCommandName)
 end 'refusedCorpus'
 
 // tierPrefix is the start of the path of every program of the tier's directory of the corpus at root.

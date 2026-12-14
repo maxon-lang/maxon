@@ -1,0 +1,65 @@
+let BlockCaseDirName = "cli-spec-test-refuses-a-block-a-case-cannot-hold"
+
+let BlockSpecName = "block"
+
+let BlockCaseName = "block.case"
+
+let BlockMarker = "<!-- test: block.case -->"
+
+let ProgramFence = "```maxon"
+
+let QualifiedFence = "```Stdout:x64-linux"
+
+let MisspeltTargetFence = "```Stdout:x64-windwos"
+
+let TargetRoster = "x64-windows, x64-linux, arm64-linux, arm64-macos"
+
+let ProseFence = "```text"
+
+let ExitCodeFence = "```exitcode"
+
+function blockCase(blocks StringArray) returns String
+	return harness.programCase(BlockCaseName, statements: ["return 0"], blocks: blocks)
+end 'blockCase'
+
+function blockRefused(cases StringArray, at String, reason String, occurrence Count = 1)
+	harness.specReadRefused(BlockCaseDirName, spec: harness.specFile(BlockSpecName, cases: cases), at: at, reason: reason, occurrence: occurrence)
+end 'blockRefused'
+
+test 'a case with a program and no block that pins a result is refused at its marker'
+	blockRefused([blockCase(StringArray.create(0))], at: BlockMarker, reason: "the case has no block that says what its run prints, exits with or is refused with")
+end 'a case with a program and no block that pins a result is refused at its marker'
+
+test 'a case with a result block and no program is refused at its marker'
+	let programless = "{BlockMarker}\n\n{harness.exitCodeBlock(0)}"
+	blockRefused([programless], at: BlockMarker, reason: "the case has no {ProgramFence} block")
+end 'a case with a result block and no program is refused at its marker'
+
+test 'a second program block in a case is refused at the second block'
+	let again = "{ProgramFence}\n{harness.mainSource(["return 1"])}\n```\n"
+	blockRefused([blockCase([again, harness.exitCodeBlock(0)])], at: ProgramFence, reason: "a second {ProgramFence} block: a case holds one program", occurrence: 2)
+end 'a second program block in a case is refused at the second block'
+
+test 'a second block of a target-qualified kind in a case is refused at the second block'
+	let first = "{QualifiedFence}\nfirst\n```\n"
+	let second = "{QualifiedFence}\nsecond\n```\n"
+	blockRefused([blockCase([harness.exitCodeBlock(0), first, second])], at: QualifiedFence, reason: "a second {QualifiedFence} block: a case holds one", occurrence: 2)
+end 'a second block of a target-qualified kind in a case is refused at the second block'
+
+test 'a block qualified by a name that is no target of the compiler is refused, listing the targets'
+	let misspelt = "{MisspeltTargetFence}\nsomething\n```\n"
+	blockRefused([blockCase([harness.exitCodeBlock(0), misspelt])], at: MisspeltTargetFence, reason: "the block {MisspeltTargetFence} names no target of the compiler: {TargetRoster}")
+end 'a block qualified by a name that is no target of the compiler is refused, listing the targets'
+
+test 'a block that the file ends inside is refused at the line it opens, naming how to close it'
+	let open = "{ExitCodeFence}\n0"
+	blockRefused([blockCase([open])], at: ExitCodeFence, reason: "the file ends inside the block {ExitCodeFence} that opens here: close it with a line of its backticks")
+end 'a block that the file ends inside is refused at the line it opens, naming how to close it'
+
+test 'a prose block that a tagged fence opens inside is refused at that fence, naming the line the block opened at'
+	let unclosed = "{ProseFence}\nthis prose block is never closed\n"
+	let second = harness.zeroExitCase("block.second", directives: StringArray.create(0))
+	let spec = harness.specFile(BlockSpecName, cases: [blockCase([harness.exitCodeBlock(0), unclosed]), second])
+	let opened = harness.specLineOf(spec, text: ProseFence, occurrence: 1)
+	harness.specReadRefused(BlockCaseDirName, spec: spec, at: ProgramFence, reason: "a fence with a tag inside the block opened at line {opened}, which would close it: close that block first", occurrence: 2)
+end 'a prose block that a tagged fence opens inside is refused at that fence, naming the line the block opened at'

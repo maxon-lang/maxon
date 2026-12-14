@@ -12,6 +12,9 @@
 // chunk, run again.
 let programsPerWorker = 100 as Count
 
+// fuzzFailedExitCode is the exit code of a run that could not be carried out: no library of programs to draw on, or a worker that ended before its first program.
+let fuzzFailedExitCode = 2 as ExitCode
+
 // workerMarker starts the line that a worker writes before each program, which says where it was if it dies.
 let workerMarker = "@"
 
@@ -200,13 +203,13 @@ function fuzzCommand(args StringArray, given Options) returns ExitCode
 	let read = readFuzzOptions(args, given: given)
 	if not read.isSome() 'invalid'
 		printError(commandline.usageBlock(commandline.fuzzCommandName))
-		return usageExitCode
+		return commandline.refusedExitCodeOf(commandline.fuzzCommandName)
 	end 'invalid'
 	let options = read.unwrap()
 	let found = libraryText(options.base.home, name: libraryFileOf(options))
 	if not found.isSome() 'noLibrary'
 		printError("fuzz: no {project.compilerDirName}/{fuzzDirName}/{libraryFileOf(options)} in the compiler's directory or above it\n")
-		return usageExitCode
+		return fuzzFailedExitCode
 	end 'noLibrary'
 	let library = found.unwrap()
 	if options.dump 'dump'
@@ -725,7 +728,7 @@ function fuzzSupervisor(options FuzzOptions) returns ExitCode
 		let room = last - first
 		var size = programsPerWorker
 		if room < size then size = room
-		if not runChunk(options, first: first, count: size, tally: tally) then return usageExitCode
+		if not runChunk(options, first: first, count: size, tally: tally) then return fuzzFailedExitCode
 		first = try first + size otherwise panic("fuzz: the seeds pass the largest number")
 	end 'chunks'
 	return fuzzSummary(tally, options: options)

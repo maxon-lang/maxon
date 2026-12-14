@@ -44,8 +44,6 @@ union SpecParse
 	malformed(line Count, reason String)
 end 'SpecParse'
 
-typealias TraceFamilies = Array with TraceFamily
-
 // TraceFamily is a family of maxon's debug stream that a case captures: the memory manager's events, the log, or the
 // scheduler's events. A case captures one.
 enum TraceFamily
@@ -337,30 +335,53 @@ function fenceNames() returns String
 	return names.joined(separator: ", ")
 end 'fenceNames'
 
-// parseSpec is the tests of a spec file, or the line and reason of the first claim of it that its strict read refuses.
-function parseSpec(text String) returns SpecParse
-	let tests = try readSpec(text) otherwise (fault) 'refused'
-		return match fault 'fault'
-			refused(line, reason) gives SpecParse.malformed(line, reason: reason.clone())
-		end 'fault'
-	end 'refused'
-	return SpecParse.ok(tests)
-end 'parseSpec'
+// EarliestFault is the fault a read reports of those it finds: the one on the earliest line, and of those on one line the first
+// found.
+type EarliestFault
+	var at as Count
+	var why as Option with String
 
-function readSpec(text String) returns SpecTests throws SpecFault
+	static function none() returns EarliestFault
+		return EarliestFault{at: 0, why: Option.none}
+	end 'none'
+
+	function note(mutates self, fault SpecFault)
+		match fault 'fault'
+			refused(line, reason) then self.hold(line, reason: reason)
+		end 'fault'
+	end 'note'
+
+	function hold(mutates self, line Count, reason String)
+		if self.why.isSome() and self.at <= line then return
+		self.at = line
+		self.why = Option.some(reason.clone())
+	end 'hold'
+end 'EarliestFault'
+
+// parseSpec is the tests of a spec file, or the line and reason of the fault its strict read finds on the earliest line.
+function parseSpec(text String) returns SpecParse
 	let doc = MarkdownDocument.scan(text)
+	var earliest = EarliestFault.none()
 	for block in doc.blocks 'blocks'
-		try checkBlock(block, tests: doc.tests)
+		try checkBlock(block, tests: doc.tests) otherwise (fault) 'refused'
+			earliest.note(fault)
+		end 'refused'
 	end 'blocks'
 	for loose in doc.loose 'loose'
-		throw SpecFault.refused(loose.line, reason: looseReason(loose, tests: doc.tests))
+		earliest.note(SpecFault.refused(loose.line, reason: looseReason(loose, tests: doc.tests)))
 	end 'loose'
 	var tests = SpecTests.create(0)
 	for c in doc.cases 'cases'
-		tests.push(try readCase(c, doc: doc, text: text))
+		match consumes readCase(c, doc: doc, text: text, earliest: earliest) 'read'
+			some(test) then tests.push(test)
+			none then continue 'cases'
+		end 'read'
 	end 'cases'
-	return tests
-end 'readSpec'
+	return match consumes earliest.why 'earliest'
+		some(reason) gives SpecParse.malformed(earliest.at, reason: reason)
+		none gives SpecParse.ok(tests)
+	end 'earliest'
+end 'parseSpec'
 
 // checkBlock refuses a block that the file ends inside, one that holds a fence it would be closed by, and, in the Tests
 // section, a tagged block outside any case: there a block that is no case's is prose.
@@ -400,28 +421,59 @@ function blockAt(doc MarkdownDocument, at Count) returns borrowed FencedBlock
 	return try doc.blocks.get(at) otherwise panic("spec: a case holds a block past the document's")
 end 'blockAt'
 
-// readCase is the test of a case, each of its comment lines and blocks read.
-function readCase(c SpecCase, doc MarkdownDocument, text String) returns SpecTest throws SpecFault
-	if not c.name.isSome() then throw SpecFault.refused(c.line, reason: "the test marker names no case: write {Markdown.commentText("test: <name>")}")
-	let name = c.name.clone().unwrap()
-	let problem = specresults.testNameProblem(name)
-	if problem.isSome() then throw SpecFault.refused(c.line, reason: problem.unwrap())
-	if not c.closed then throw SpecFault.refused(c.line, reason: "the test marker has no {Markdown.commentCloser()} of its own")
+// readCase is the test of a case, each of its comment lines and blocks read, noting in earliest each fault it finds, or nothing
+// when its marker is refused: nothing of the case stands on a line before its marker's.
+function readCase(c SpecCase, doc MarkdownDocument, text String, mutates earliest EarliestFault) returns Option with SpecTest
+	let name = try caseName(c.marker) otherwise (fault) 'marker'
+		earliest.note(fault)
+		return Option.none
+	end 'marker'
+	let line = c.marker.line
 	var test = SpecTest.make(name)
-	test.line = c.line
+	test.line = line
 	test.markerEnd = c.next
 	for comment in c.comments 'comments'
-		if c.firstBlock < c.untilBlock and comment.line > blockAt(doc, at: c.firstBlock).line then throw SpecFault.refused(comment.line, reason: "a comment line after the case's first block: write it between the marker and the first block")
-		try addComment(test, comment: comment)
+		try readComment(test, comment: comment, c: c, doc: doc) otherwise (fault) 'refused'
+			earliest.note(fault)
+		end 'refused'
 	end 'comments'
 	for b in c.firstBlock upto c.untilBlock 'blocks'
-		try addFence(test, text: text, block: blockAt(doc, at: b))
+		try addFence(test, text: text, block: blockAt(doc, at: b)) otherwise (fault) 'refused'
+			earliest.note(fault)
+		end 'refused'
 	end 'blocks'
-	if not test.hasSource then throw SpecFault.refused(c.line, reason: "the case has no ```{Markdown.maxonFenceTag()} block")
-	if not pinsResult(test) then throw SpecFault.refused(c.line, reason: "the case has no block that says what its run prints, exits with or is refused with")
-	try checkTraceFamilies(test, line: c.line)
-	return test
+	if not test.hasSource then earliest.note(SpecFault.refused(line, reason: "the case has no ```{Markdown.maxonFenceTag()} block"))
+	if not pinsResult(test) then earliest.note(SpecFault.refused(line, reason: "the case has no block that says what its run prints, exits with or is refused with"))
+	try checkTraceFamilies(c, doc: doc) otherwise (fault) 'families'
+		earliest.note(fault)
+	end 'families'
+	return Option.some(test)
 end 'readCase'
+
+// caseName is the name a case's marker gives it, refusing a marker whose comment line is refused and one that names no case.
+function caseName(marker PlacedComment) returns String throws SpecFault
+	try checkCommentLine(marker, what: "the test marker")
+	let name = match consumes marker.comment.caseName() 'name'
+		some(written) gives written
+		none throws SpecFault.refused(marker.line, reason: "the test marker names no case: write {Markdown.commentText("test: <name>")}")
+	end 'name'
+	let problem = specresults.testNameProblem(name)
+	if problem.isSome() then throw SpecFault.refused(marker.line, reason: problem.unwrap())
+	return name
+end 'caseName'
+
+// checkCommentLine refuses a comment line, a case's marker or a line after it, that does not end with its own closer or that
+// holds a second comment.
+function checkCommentLine(placed PlacedComment, what String) throws SpecFault
+	if not placed.comment.closed then throw SpecFault.refused(placed.line, reason: "{what} has no {Markdown.commentCloser()} of its own")
+	if placed.comment.body.contains(Markdown.commentOpener()) or placed.comment.body.contains(Markdown.commentCloser()) then throw SpecFault.refused(placed.line, reason: "two comments on one line: write one to a line")
+end 'checkCommentLine'
+
+// readComment adds a comment line of a case that stands between its marker and its first block.
+function readComment(mutates test SpecTest, comment PlacedComment, c SpecCase, doc MarkdownDocument) throws SpecFault
+	if c.firstBlock < c.untilBlock and comment.line > blockAt(doc, at: c.firstBlock).line then throw SpecFault.refused(comment.line, reason: "a comment line after the case's first block: write it between the marker and the first block")
+	try addComment(test, comment: comment)
+end 'readComment'
 
 function pinsResult(test SpecTest) returns bool
 	for fence in test.fences 'fences'
@@ -430,25 +482,63 @@ function pinsResult(test SpecTest) returns bool
 	return false
 end 'pinsResult'
 
-// checkTraceFamilies refuses a case whose trace directives and blocks name more than one family.
-function checkTraceFamilies(test SpecTest, line Count) throws SpecFault
-	var families = TraceFamilies.create(0)
-	for directive in test.directives 'directives'
-		match directiveOf(directive).traceFamily() 'family'
-			some(family) then families.push(family)
-			none then continue 'directives'
-		end 'family'
-	end 'directives'
-	for fence in test.fences 'fences'
-		match fenceKindOf(fenceBase(fence.name)).unwrap().traceFamily() 'family'
-			some(family) then families.push(family)
-			none then continue 'fences'
-		end 'family'
-	end 'fences'
-	for family in families 'families'
-		if family != (try families.get(0) otherwise panic("spec: a family past the families")) then throw SpecFault.refused(line, reason: "the case captures more than one family of the debug stream: its trace directives and blocks name one")
-	end 'families'
+// checkTraceFamilies refuses, at its line, the comment line or block of a case that names a family of the debug stream other than
+// the one a line of the case before it names. The case's comment lines and blocks are taken in the order of their lines.
+function checkTraceFamilies(c SpecCase, doc MarkdownDocument) throws SpecFault
+	var held = Option.none as Option with TraceFamily
+	var next = c.firstBlock
+	for placed in c.comments 'comments'
+		while next < c.untilBlock and blockAt(doc, at: next).line < placed.line 'before'
+			try holdBlockFamily(held, block: blockAt(doc, at: next))
+			next = next + 1
+		end 'before'
+		try holdFamily(held, family: commentFamily(placed.comment.body), line: placed.line)
+	end 'comments'
+	for b in next upto c.untilBlock 'blocks'
+		try holdBlockFamily(held, block: blockAt(doc, at: b))
+	end 'blocks'
 end 'checkTraceFamilies'
+
+function holdBlockFamily(mutates held Option with TraceFamily, block FencedBlock) throws SpecFault
+	try holdFamily(held, family: blockFamily(block.tag), line: block.line)
+end 'holdBlockFamily'
+
+function holdFamily(mutates held Option with TraceFamily, family Option with TraceFamily, line Count) throws SpecFault
+	if not family.isSome() then return
+	let named = match family 'family'
+		some(value) gives value
+		none gives panic("spec: a family that is none")
+	end 'family'
+	let clashes = match held 'held'
+		some(value) gives value != named
+		none gives false
+	end 'held'
+	if clashes then throw SpecFault.refused(line, reason: "the case captures more than one family of the debug stream: its trace directives and blocks name one")
+	held = Option.some(named)
+end 'holdFamily'
+
+// commentFamily is the family of the debug stream that a directive of the comment line's key captures.
+function commentFamily(body String) returns Option with TraceFamily
+	return match claimOf(Markdown.commentKey(body)) 'claim'
+		some(claim) gives match claim 'kind'
+			mark(_) gives Option.none
+			directive(kind) gives kind.traceFamily()
+		end 'kind'
+		none gives Option.none
+	end 'claim'
+end 'commentFamily'
+
+// blockFamily is the family of the debug stream that a result block of the tag captures.
+function blockFamily(tag String) returns Option with TraceFamily
+	return match Markdown.caseBlockRole(tag) 'role'
+		result gives match fenceKindOf(fenceBase(tag)) 'kind'
+			some(kind) gives kind.traceFamily()
+			none gives Option.none
+		end 'kind'
+		source or
+		prose gives Option.none
+	end 'role'
+end 'blockFamily'
 
 // addFence adds a block of a test's case, whose text is the block's without the newline that ends it.
 function addFence(mutates test SpecTest, text String, block FencedBlock) throws SpecFault
@@ -489,9 +579,8 @@ end 'checkResultFence'
 
 // addComment adds a comment line between a test marker and its first block: a mark of the conversion or a directive.
 function addComment(mutates test SpecTest, comment PlacedComment) throws SpecFault
+	try checkCommentLine(comment, what: "the comment line")
 	let body = comment.comment.body.clone()
-	if not comment.comment.closed then throw SpecFault.refused(comment.line, reason: "the comment line has no {Markdown.commentCloser()} of its own")
-	if body.contains(Markdown.commentOpener()) or body.contains(Markdown.commentCloser()) then throw SpecFault.refused(comment.line, reason: "two comments on one line: write one to a line")
 	let key = Markdown.commentKey(body)
 	let claim = claimOf(key)
 	if not claim.isSome() then throw SpecFault.refused(comment.line, reason: "no directive claims the comment line {Markdown.commentText(body)}; a case's comment lines are {claimedKeys()}")

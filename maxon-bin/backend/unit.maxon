@@ -345,6 +345,13 @@ end 'StackDepthWord'
 
 export typealias StackDepthWordList = Array with StackDepthWord
 
+// textRoom is how many bytes the bytes of a text take in the data: whole words, so a word-at-a-time read of them stays in
+// their piece, and at least one byte for the empty text, whose address, never 0, is what tells it from an empty place and
+// must name a byte of the piece that holds it, which the link moves whole.
+export function textRoom(text String) returns Count
+	return target.alignUp(maxOf(text.byteLength(), b: 1), alignment: wordBytes)
+end 'textRoom'
+
 // DataSection is the bytes of the executable's data: the strings that code names, the constants it reads and the globals
 // it reads.
 export type DataSection
@@ -446,17 +453,23 @@ export type DataSection
 	end 'wordOffset'
 
 	// textOffset is where the bytes of a literal are, which a String's first word points at, put there once however often
-	// it is asked for: aligned to a word, so a word-at-a-time read of them stays in the piece. The empty literal takes a
-	// byte all the same, since its address, never 0, is what tells it from an empty place.
+	// it is asked for.
 	export function textOffset(mutates self, text String) returns Count
 		var knownSlot as Count
 		if literals.find(text, slot: knownSlot) then return literals.valueAt(knownSlot)
 		let at = self.startPiece(true)
-		bytes.append(text.toByteArray())
-		if text.byteLength() == 0 then bytes.push(0)
+		self.pushTextBytes(text)
 		literals.insert(text.clone(), value: at)
 		return at
 	end 'textOffset'
+
+	// pushTextBytes writes the bytes of a text that a String's first word points at, from a word boundary, in the
+	// textRoom they take.
+	export function pushTextBytes(mutates self, text String)
+		if bytes.count() mod wordBytes != 0 then panic("backend: the bytes of a text off a word boundary")
+		bytes.append(text.toByteArray())
+		target.pushZeros(bytes, n: try textRoom(text) - text.byteLength() otherwise panic("backend: a text past its room"))
+	end 'pushTextBytes'
 
 	// inlineOffset is where the two words of a literal that holds its bytes in them are, first and second, put there once
 	// however often they are asked for: two loads make the literal where the moves of the words would take up to eight.
