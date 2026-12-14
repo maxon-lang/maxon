@@ -427,6 +427,7 @@ function subprocessWaitExit(handle Count, ms Count) returns Count
 		end 'runSurvived' else if runEnded == runEndedTree 'runEnded'
 			answer = waitRunEndedAnswer
 		end 'runEnded' else 'ended'
+			exitEnd(wait)
 			answer = exitAnswer(wait, signal: false)
 		end 'ended'
 	end 'exited' else 'aborted'
@@ -437,14 +438,18 @@ function subprocessWaitExit(handle Count, ms Count) returns Count
 	return answer
 end 'subprocessWaitExit'
 
-// hasExited says whether a streaming child has exited, which it asks without waiting, and keeps what it ended with in the wait.
+// hasExited says whether a streaming child has exited, which it asks without waiting, and keeps what it ended with in the wait. A
+// child that has exited has its tree ended where its run asks for that (exitEnd).
 function hasExited(child Count) returns bool
 	let wait = childWait(child)
-	return childExited(wait, child: wordAt(wait, offset: waitChildOffset))
+	if not childExited(wait, child: wordAt(wait, offset: waitChildOffset)) then return false
+	exitEnd(wait)
+	return true
 end 'hasExited'
 
 // subprocessPollExit gives the child's exit code once it has exited, -1 while it runs and -5 for a word that names no live
-// streaming child. It never waits and never ends the child.
+// streaming child. It never waits for the child and never ends it; one that sees the exit of a child whose run asks for it ends the
+// tree the child left (exitEnd).
 function subprocessPollExit(handle Count) returns Count
 	let child = streamingHold(handle)
 	if child == 0 then return pollNoSuchChildAnswer
@@ -477,8 +482,9 @@ end 'subprocessChildUsage'
 
 // releaseStreaming gives back a streaming child that a word named: it takes the child out of the table, so that no call finds it,
 // evicts what a call may be parked on (a read, a write, a wait for the input or for the exit), waits for the calls that use the
-// child to have returned, ends a write of a queued payload that is in flight, closes its pipes and leaves the child where it still runs, as
-// maxon's release does, for the event queue to wait for once it ends (renounceRun), and frees what it held.
+// child to have returned, ends a write of a queued payload that is in flight, ends the tree of a child that has exited where its run
+// asks for that and no exit was answered (exitEnd), closes its pipes and leaves the child where it still runs, as maxon's release
+// does, for the event queue to wait for once it ends (renounceRun), and frees what it held.
 function releaseStreaming(handle Count, child Count)
 	if handleFind(handle, kind: childKind, remove: true) == 0 then return
 	let run = wordAt(child, offset: childRunOffset)
@@ -489,7 +495,9 @@ function releaseStreaming(handle Count, child Count)
 	eventKeyed(__Raw.loadAcquire(wait, offset: waitLostKeyOffset), evicts: true)
 	awaitNoUsers(child)
 	drainInFlight(fieldAt(wait, offset: waitInputOffset))
+	if wordAt(wait, offset: waitLeftVerdictOffset) == leftArmed then _ = hasExited(child)
 	renounceRun(run)
+	freeLeft(wait)
 	freeStream(fieldAt(wait, offset: waitOutputOffset))
 	freeStream(fieldAt(wait, offset: waitErrorOffset))
 	if wordAt(child, offset: childQueueOffset) != 0 then free(wordAt(child, offset: childQueueOffset))

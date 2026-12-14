@@ -262,8 +262,9 @@
 	// which the unreaped child holds, and waits for them, and lists the groups again until they hold no live member but their holders
 	// (endWalked, as the end of the descendants does), at most treeEndBoundMs. It says whether the end was complete. A child that a
 	// wait has reaped is no record: the list holds its id alone, which reaches its group only through this process's anchor of it
-	// (adoptAnchor). The child is reaped after the end, by the run's wait or treeEnded.
-	function runTreeEnded(wait Count) returns bool
+	// (adoptAnchor). The child is reaped after the end, by the run's wait or treeEnded. One that names keeps what it ended in the wait
+	// (noteLeft).
+	function runTreeEnded(wait Count, names bool) returns bool
 		let pid = wordAt(wait, offset: waitPidOffset)
 		let short = (__Raw.loadAcquire(schedulerOfThread(), offset: schedTestHoldsOffset) and testShortTreeEnd) != 0
 		let boundMs = shortTreeEndMs if short else treeEndBoundMs
@@ -275,6 +276,7 @@
 		var unended = 0 as Count
 		let list = endWalked(trackOff, walk: walk, found: foundNew(pid, record: root), leavers: false, greenThread: true, deadline: deadline, root: root, leads: root != noMember, completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended))
 		walkRelease(walk)
+		if names then noteLeft(wait, found: list, complete: complete != 0, unended: unended)
 		foundRelease(list)
 		if root != noMember then memberRelease(root)
 		return complete != 0
@@ -283,8 +285,8 @@
 	// endTree ends the run's tree (runTreeEnded) and gives 0: no signal goes by an id that the tree does not hold. An end that was not
 	// complete, a member still running after treeEndBoundMs or a listing the host could not give, leaves the end not seen
 	// (waitSweptOffset).
-	function endTree(wait Count) returns Count
-		if not runTreeEnded(wait) then __Raw.storeWord(wait, offset: waitSweptOffset, value: set)
+	function endTree(wait Count, names bool) returns Count
+		if not runTreeEnded(wait, names: names) then __Raw.storeWord(wait, offset: waitSweptOffset, value: set)
 		return 0
 	end 'endTree'
 
@@ -304,7 +306,7 @@
 	// (runTreeEnded), waits for the child, and says whether the end was complete.
 	function endAndReap(run Count, pid Count) returns bool
 		let wait = waitOf(run)
-		let ended = runTreeEnded(wait)
+		let ended = runTreeEnded(wait, names: false)
 		if not isReaped(wait) 'unreaped'
 			enterBlocking()
 			_ = childWaited(wait, child: pid, options: noWaitOptions)

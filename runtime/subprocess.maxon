@@ -164,8 +164,9 @@ end 'wordAt'
 // a process outside the child's group still running then), the dump grace in milliseconds
 // (askedForDump, 0 for none), on Linux the pid of the run's reaper and the key of the entry of the child's own exit once the reaper ended before it
 // relayed the child's status (noEntry until then: the status is lost, runStatusLost), whether a green thread is asking whether the
-// child has exited (lookHold), what an end of the child's run left (runEndedTree), what the reap that took the child's status measured of it (a usage), and a record for each of the
-// two output streams and for the input.
+// child has exited (lookHold), what an end of the child's run left (runEndedTree), what the end of the tree at the child's exit left
+// (exitEnd: the room and the length of its report, its verdict and the id of a process it did not end), what the reap that took the
+// child's status measured of it (a usage), and a record for each of the two output streams and for the input.
 let waitProcessKeyOffset = 0
 
 let waitChildOffset = 8
@@ -198,7 +199,15 @@ let waitLookOffset = 112
 
 let waitRunEndedOffset = 120
 
-let waitUsageOffset = 128
+let waitLeftOffset = 128
+
+let waitLeftLengthOffset = 136
+
+let waitLeftVerdictOffset = 144
+
+let waitLeftUnendedOffset = 152
+
+let waitUsageOffset = 160
 
 let waitOutputOffset = waitUsageOffset + usageBytes
 
@@ -723,11 +732,70 @@ function endRun(wait Count)
 	let state = endClaim(wait)
 	if state == endClosed then panic("a deadline ends the tree of a run whose wait has given its result")
 	if state == endNotMade 'unmade'
+		forestallExitEnd(wait)
 		askedForDump(wait)
-		_ = endTree(wait)
+		_ = endTree(wait, names: false)
 	end 'unmade'
 	__Raw.storeRelease(wait, offset: waitKilledOffset, value: endMade)
 end 'endRun'
+
+// What the end of a run's tree at the child's exit stands at (waitLeftVerdictOffset): not asked, the run's flag (endsTreeAtExit) not
+// given or another end made first; asked and not made yet; and made, with every member ended, with a listing the host could not
+// give, or with a member still running after the end's bound (its id kept, waitLeftUnendedOffset).
+let leftNotAsked = 0 as Count
+
+let leftArmed = 1 as Count
+
+let leftEnded = 2 as Count
+
+let leftUnlisted = 3 as Count
+
+let leftSurvived = 4 as Count
+
+// forestallExitEnd is what an end that the deadline or the caller makes leaves of the end at the child's exit, which it takes the
+// place of: nothing. The caller holds the end (endClaim).
+function forestallExitEnd(wait Count)
+	if wordAt(wait, offset: waitLeftVerdictOffset) == leftArmed then __Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: leftNotAsked)
+end 'forestallExitEnd'
+
+// exitEnd ends every member of a flagged run's tree (endsTreeAtExit) once the run has seen the child's exit, before its streams have
+// ended, and keeps the id and the name of each process it ended in the wait (noteLeft); the run then goes on to collect. A deadline or
+// an end the caller made first (endRun, endTreeOf) leaves it nothing to do. Go's os/exec Cmd.Wait reaches the same point in time, the
+// child's exit, and then waits for its copying goroutines, bounded by WaitDelay, after which it closes the pipes and abandons
+// whatever still holds them: Go has no tree to end. A run differs: it ends each leftover and names it, with no grace, so that a
+// process that holds a pipe ends the run at once and is reported, never waited for until a deadline (#660 C), and every host ends its
+// exact tree (#660: the Linux reaper's descendants, the Windows job, the macOS groups the run holds), never a group signal by id.
+function exitEnd(wait Count)
+	if wordAt(wait, offset: waitLeftVerdictOffset) != leftArmed then return
+	let state = endClaim(wait)
+	if state == endClosed then panic("the end at a child's exit comes after its run's wait has given its result")
+	if state == endNotMade and wordAt(wait, offset: waitLeftVerdictOffset) == leftArmed 'unmade'
+		_ = endTree(wait, names: true)
+		__Raw.storeRelease(wait, offset: waitKilledOffset, value: endMade)
+		return
+	end 'unmade'
+	__Raw.storeRelease(wait, offset: waitKilledOffset, value: state)
+end 'exitEnd'
+
+// noteLeft keeps in a wait the report of what the end at the child's exit ended (foundReport: a line of the id and the name of each),
+// and its verdict: ended, or where it was not complete unlisted, or survived with the id of the first process that ran on.
+function noteLeft(wait Count, found Count, complete bool, unended Count)
+	let length = foundReport(found, report: 0, capacity: 0)
+	let room = allocUncounted(__Raw.wrappingAdd(length, right: 1))
+	_ = foundReport(found, report: room, capacity: length)
+	__Raw.storeWord(wait, offset: waitLeftOffset, value: room)
+	__Raw.storeWord(wait, offset: waitLeftLengthOffset, value: length)
+	__Raw.storeWord(wait, offset: waitLeftUnendedOffset, value: unended)
+	var verdict = leftEnded
+	if not complete then verdict = leftSurvived if unended != 0 else leftUnlisted
+	__Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: verdict)
+end 'noteLeft'
+
+// freeLeft frees the report that the end at the child's exit kept in a wait, once the run is let go.
+function freeLeft(wait Count)
+	let room = wordAt(wait, offset: waitLeftOffset)
+	if room != 0 then freeUncounted(room)
+end 'freeLeft'
 
 // closeEnd closes the end of an attached run's tree once its wait has its answer, before what an end reads is let go (finishRun): an
 // end that is under way is waited out, and none is made after.
@@ -921,6 +989,7 @@ function awaitChild(wait Count, deadlineMs Count) returns bool
 		inputWriter = startHelper(__Raw.codeAddress("inputWriterMain"), argument: inputRecord)
 	end 'input'
 	_ = greenAwait(exitWaiter)
+	if wordAt(wait, offset: waitExpiredOffset) == 0 then exitEnd(wait)
 	if held then releaseOurEnd(inputRecord)
 	if outputReader != noGreen then _ = greenAwait(outputReader)
 	if errorReader != noGreen then _ = greenAwait(errorReader)
@@ -1354,13 +1423,18 @@ end 'osRunCommandLine'
 	// endTree ends the child and every process of its tree, and gives the Win32 error of an end of the tree that was refused, or 0.
 	// The tree is the members of the outer job that the child was put in (jobsNested), which a process that breaks away from the inner
 	// job, a detach or msys's fork, never leaves: the end of the job and of its members by its list (jobMembersEnded) waits for each, at
-	// most treeEndBoundMs, ends any that the job's end was racing, and says in the wait how many still ran (treeEnded).
-	function endTree(wait Count) returns Count
+	// most treeEndBoundMs, ends any that the job's end was racing, and says in the wait how many still ran (treeEnded). One that names
+	// keeps the members its first list held in the wait (noteLeft).
+	function endTree(wait Count, names bool) returns Count
 		let job = wordAt(entryOfWord(wait, offset: waitProcessKeyOffset), offset: entryHandleOffset)
 		var refused = 0 as Count
 		var unended = 0 as Count
-		let survived = jobMembersEnded(job, tracking: trackOff, foundAddress: noFoundList, refusedAddress: __Raw.addressOf(refused), deadline: treeEndDeadline(), greenThread: true, unendedAddress: __Raw.addressOf(unended))
+		var found = foundNew(osProcessId(), record: noMember)
+		let foundAddress = __Raw.addressOf(found) if names else noFoundList
+		let survived = jobMembersEnded(job, tracking: trackOff, foundAddress: foundAddress, refusedAddress: __Raw.addressOf(refused), deadline: treeEndDeadline(), greenThread: true, unendedAddress: __Raw.addressOf(unended))
 		__Raw.storeWord(wait, offset: waitSweptOffset, value: survived)
+		if names then noteLeft(wait, found: found, complete: survived == 0 and refused == 0, unended: unended)
+		freeUncounted(found)
 		return refused
 	end 'endTree'
 

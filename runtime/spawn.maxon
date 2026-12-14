@@ -47,7 +47,10 @@ let spawnFlagDetachInTree = 16 as Count
 
 let spawnFlagsDetached = spawnFlagDetach or spawnFlagDetachInTree
 
-let spawnFlagsKnown = 31 as Count
+// A run whose tree is ended at the child's exit (exitEnd), past the bits a streaming spawn reads as its streams'.
+let spawnFlagEndsTreeAtExit = 0x800 as Count
+
+let spawnFlagsKnown = 31 or spawnFlagEndsTreeAtExit
 
 // The flags that a start of the system does not serve. A traced child is served where its debugger needs the child held from its
 // first instruction: on Windows its debugger is the thread that created it (DEBUG_ONLY_THIS_PROCESS), and on macOS the child's
@@ -597,7 +600,8 @@ function spawnRefusal(argv Count, argc Count, cwd String, env Count, envInherit 
 	if stdoutKind > spawnOutputFile or stderrKind > spawnOutputOntoOutput then return refusedFailure(codeInvalidParameter)
 	if (flags and spawnFlagsKnown) != flags then return refusedFailure(codeInvalidParameter)
 	if (flags and spawnFlagsUnserved) != 0 then return refusedFailure(codeNotSupported)
-	// A detached child is never waited for, so no pipe of the caller's could be served or drained.
+	// A detached child is never waited for, so no pipe of the caller's could be served or drained, and no exit of its seen.
+	if (flags and spawnFlagsDetached) != 0 and (flags and spawnFlagEndsTreeAtExit) != 0 then return refusedFailure(codeInvalidParameter)
 	if (flags and spawnFlagsDetached) != 0 and (stdinKind == spawnStdinBytes or stdinKind == spawnStdinHold or stdoutKind == spawnOutputCollect or stderrKind == spawnOutputCollect) 'piped'
 		return refusedFailure(codeInvalidParameter)
 	end 'piped'
@@ -613,9 +617,10 @@ function spawnRefusal(argv Count, argc Count, cwd String, env Count, envInherit 
 	return 0
 end 'spawnRefusal'
 
-// prepareRun fills what a start leaves in the run's wait that awaitChild serves: the caps of the two streams and the input's
-// bytes. The wait is new: its run is a zeroed box.
+// prepareRun fills what a start leaves in the run's wait that awaitChild serves: the caps of the two streams, the input's bytes and
+// whether the tree is ended at the child's exit. The wait is new: its run is a zeroed box.
 function prepareRun(wait Count, request Count)
+	if (wordAt(request, offset: requestFlagsOffset) and spawnFlagEndsTreeAtExit) != 0 then __Raw.storeWord(wait, offset: waitLeftVerdictOffset, value: leftArmed)
 	__Raw.storeWord(fieldAt(wait, offset: waitOutputOffset), offset: streamLimitOffset, value: wordAt(request, offset: requestOutputLimitOffset))
 	__Raw.storeWord(fieldAt(wait, offset: waitErrorOffset), offset: streamLimitOffset, value: wordAt(request, offset: requestErrorLimitOffset))
 	__Raw.storeWord(fieldAt(wait, offset: waitInputOffset), offset: inputTextOffset, value: wordAt(request, offset: requestInputOffset))
@@ -970,12 +975,13 @@ function endTreeOf(wait Count, endsRun bool) returns Count
 	if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedTree)
 	if state == endNotMade 'unmade'
 		askedForDump(wait)
-		let refused = endTree(wait)
+		let refused = endTree(wait, names: false)
 		if refused != 0 'refused'
 			__Raw.storeRelease(wait, offset: waitKilledOffset, value: endNotMade)
 			setLastError(systemFailure(failureStepProgram, code: win32CodeOf(refused)))
 			return noHandle
 		end 'refused'
+		forestallExitEnd(wait)
 	end 'unmade'
 	var answer = 0 as Count
 	if not treeEnded(wait) 'survived'
@@ -988,6 +994,52 @@ function endTreeOf(wait Count, endsRun bool) returns Count
 	__Raw.storeRelease(wait, offset: waitKilledOffset, value: endMade)
 	return answer
 end 'endTreeOf'
+
+// What subprocessLeftRunning answers in place of the length of its report: the run made no end at the child's exit (its flag was not
+// given, another end came first, or its child has not been seen to exit), and a word that names no live child.
+let leftNotAskedAnswer = 0xFFFFFFFFFFFFFFFD as Count
+
+let leftNoSuchChildAnswer = 0xFFFFFFFFFFFFFFFC as Count
+
+// Where the report of an end at the child's exit that was not complete puts, before its lines, the id of the process that ran on (0
+// where the host could not list the tree) and the length of the lines; the library repeats them.
+let leftUnendedOffset = 0 as Count
+
+let leftLinesLengthOffset = 8 as Count
+
+let leftLinesOffset = 16 as Count
+
+// subprocessLeftRunning writes into the buffer, up to the capacity and the buffer's length, the report of what the end of a child's
+// tree at its exit ended (exitEnd): a line `<pid> <name>` of each process, a whole line where it fits. It gives the bytes the lines
+// need where the end was complete; descendantsEndUnlisted or descendantsEndSurvived where it was not, with the id of the process that
+// ran on at leftUnendedOffset, the length of the lines at leftLinesLengthOffset and the lines from leftLinesOffset; leftNotAskedAnswer
+// where no such end was made; and leftNoSuchChildAnswer for a word that names no live child.
+function subprocessLeftRunning(handle Count, buffer Count, capacity Count) returns Count
+	let child = childHold(handle)
+	if child == 0 then return leftNoSuchChildAnswer
+	let wait = waitOf(wordAt(child, offset: childRunOffset))
+	let verdict = wordAt(wait, offset: waitLeftVerdictOffset)
+	var answer = leftNotAskedAnswer
+	if verdict == leftEnded or verdict == leftUnlisted or verdict == leftSurvived 'made'
+		let length = collectionLength(buffer)
+		let room = capacity if capacity < length else length
+		let report = collectionData(buffer)
+		let lines = wordAt(wait, offset: waitLeftLengthOffset)
+		var at = 0 as Count
+		if verdict != leftEnded 'failed'
+			if room < leftLinesOffset then panic("a report of an end at a child's exit is given no room for its failure")
+			__Raw.storeWord(report, offset: leftUnendedOffset, value: wordAt(wait, offset: waitLeftUnendedOffset))
+			__Raw.storeWord(report, offset: leftLinesLengthOffset, value: lines)
+			at = leftLinesOffset
+		end 'failed'
+		if __Raw.wrappingAdd(at, right: lines) <= room then copyBytes(wordAt(wait, offset: waitLeftOffset), target: __Raw.wrappingAdd(report, right: at), count: lines)
+		answer = lines
+		if verdict == leftUnlisted then answer = descendantsEndUnlisted
+		if verdict == leftSurvived then answer = descendantsEndSurvived
+	end 'made'
+	childDrop(child)
+	return answer
+end 'subprocessLeftRunning'
 
 // subprocessReleaseHandle gives back a child's slot and what it still holds; a word that names no child is skipped. A child that
 // no wait has taken is given up, with the pipes it holds closed, and left running, as maxon's is: it is reaped by the event queue once
@@ -1007,6 +1059,7 @@ function subprocessReleaseHandle(handle Count)
 	awaitNoUsers(child)
 	let run = wordAt(child, offset: childRunOffset)
 	if state == childIdle then renounceRun(run)
+	freeLeft(waitOf(run))
 	free(run)
 	if wordAt(child, offset: childInputOffset) != 0 then free(wordAt(child, offset: childInputOffset))
 	free(child)

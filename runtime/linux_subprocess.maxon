@@ -548,18 +548,21 @@
 	// endTree ends every process of the run's tree: the reaper's descendants, walked from it, each opened (a pidfd and its start time),
 	// stopped, killed and waited for by that identity (endWalked, leavers false: a detach made inside the tree is the tree's). The
 	// reaper is the walk's root, never stopped or killed: its run's answer is its STATUS. Where the reaper was ended from outside
-	// (statusLost), the end reaches what it can from the child down, the child the root it kills. It gives 0: no signal goes by an id.
-	function endTree(wait Count) returns Count
+	// (statusLost), the end reaches what it can from the child down, the child the root it kills. One that names keeps what it ended in
+	// the wait (noteLeft). It gives 0: no signal goes by an id.
+	function endTree(wait Count, names bool) returns Count
 		let deadline = treeEndDeadline()
 		var opened = 0 as Count
+		var complete = 0 as Count
+		var unended = 0 as Count
 		let reaper = memberOpen(wordAt(wait, offset: waitReaperOffset), answerAddress: __Raw.addressOf(opened))
-		if reaper == noMember or hostEnded(reaper) 'lost'
-			if reaper != noMember then memberRelease(reaper)
-			_ = endBelow(wordAt(wait, offset: waitChildOffset), leavers: false, killRoot: true, leads: false, deadline: deadline)
-			return 0
-		end 'lost'
-		_ = endBelow(reaper, leavers: false, killRoot: false, leads: false, deadline: deadline)
-		memberRelease(reaper)
+		let lost = reaper == noMember or hostEnded(reaper)
+		if lost and reaper != noMember then memberRelease(reaper)
+		let root = wordAt(wait, offset: waitChildOffset) if lost else reaper
+		let found = endBelow(root, leavers: false, killRoot: lost, leads: false, deadline: deadline, completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended))
+		if names then noteLeft(wait, found: found, complete: complete != 0, unended: unended)
+		foundRelease(found)
+		if not lost then memberRelease(reaper)
 		return 0
 	end 'endTree'
 
