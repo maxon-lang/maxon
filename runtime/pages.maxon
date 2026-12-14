@@ -17,7 +17,8 @@
 // pass gives back the free pages that were free at the pass before as well, from the highest page down, until the
 // committed free pages are no more than retainDivisor-th of the pages in use, Go's retainExtraPercent. The monitor's round
 // decides when one is due, at most once a scavengePeriodNanos by the clock it reads for its round anyway, as Go's sysmon
-// wakes the scavenger; a program without the scheduler has no monitor, so there a count of the pages freed since the last
+// wakes the scavenger, and the monitor's sleep while every processor is idle ends at the next one (pagesNextPass), so an idle
+// program still gives its pages back; a program without the scheduler has no monitor, so there a count of the pages freed since the last
 // pass decides it (scavengeFreedPages). No path of the page heap reads the clock: a free, under the lock that every
 // thread's slow path takes, pays a word's add at most. A program that keeps freeing and allocating keeps its free pages
 // and faults none in again; one that goes idle gives them back within two periods, down to a tenth of what it holds. What
@@ -184,8 +185,7 @@ end 'pagesMonitored'
 // and one after a HeapStats.scavenge() a period after it: a pass at once would age a run the program had only just freed,
 // and a HeapStats.scavenge() soon after would give back pages that were free at no pass the program saw.
 function pagesTick(pages Count, now Count)
-	let last = __Raw.loadWord(pages, offset: pagesScavengedAtOffset)
-	if last != passUntimed and __Raw.wrappingSub(now, right: last) < scavengePeriodNanos then return
+	if pagesNextPass(pages, now: now) > now then return
 	lock(pages, offset: pagesLockOffset)
 	let timed = __Raw.loadWord(pages, offset: pagesScavengedAtOffset)
 	if timed == passUntimed 'start'
@@ -195,6 +195,14 @@ function pagesTick(pages Count, now Count)
 	end 'due'
 	unlock(pages, offset: pagesLockOffset)
 end 'pagesTick'
+
+// pagesNextPass is when the monitor's round is next to run a release pass (pagesTick), read without the lock as pagesTick reads it:
+// a period after the last, or now while no pass is timed, since the round then starts the period.
+function pagesNextPass(pages Count, now Count) returns Count
+	let last = __Raw.loadWord(pages, offset: pagesScavengedAtOffset)
+	if last == passUntimed then return now
+	return __Raw.wrappingAdd(last, right: scavengePeriodNanos)
+end 'pagesNextPass'
 
 // newArena reserves an arena that has a free run of count pages after its header, arenaPages or a multiple of it, commits
 // its header and marks every other page free and released. The words of its header start zero, so the first arena of a

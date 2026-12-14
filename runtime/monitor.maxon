@@ -1,7 +1,9 @@
 // The monitor, Go's sysmon: a thread of its own that holds no processor, runs no green thread and allocates no box (it frees
 // some, the dead timers it sweeps when it hands off a processor, so its heap is among those a sum of the boxes reads), and
-// wakes every monitorFirstMicros, sleeping longer while it finds nothing to do, up to monitorLongestMicros. Each round it
-// first ends the process with the dump of the runtime's state where SIGQUIT asked for one (dump.maxon), then it takes events
+// wakes every monitorFirstMicros, sleeping longer while it finds nothing to do, up to monitorLongestMicros; while every processor
+// is idle it sleeps until the earliest timer or the page heap's next release pass, or until a thread takes a processor
+// (monitorRest). Each round it first stops for good once the dump of the runtime's state is under way (dump.maxon), which on
+// Windows it writes itself, then it takes events
 // when no thread has for eventsStaleNanos, starts a thread for a timer that is due when no thread waits in the event queue, and
 // retakes processors: a processor whose green thread has run for preemptNanos is asked to stop it, and asked
 // again until it does (askAgain), and one whose thread has been in a blocking call since the monitor's last look, while
@@ -82,12 +84,24 @@ function monitorMain(context Count)
 		let napMicros = __Raw.wrappingAdd(nap, right: nanosPerMicro - 1) / nanosPerMicro
 		if napMicros < sleep then sleep = napMicros
 		sleepMicros(context, micros: sleep)
-		if __Raw.loadAcquire(scheduler, offset: schedDumpOffset) != unset then dumpAndExit(context, scheduler: scheduler)
+		// A wake of the rest is Go's syscallWake: the monitor bets that a program that takes a processor again will soon need one taken
+		// from a blocking call, and starts its sleeps short; a rest that timed out keeps them as they were.
+		if monitorRest(context, scheduler: scheduler, pages: pages) 'woken'
+			idle = 0
+			delay = monitorFirstMicros
+		end 'woken'
+		if isFrozen(scheduler) 'frozen'
+			#if os(Windows)
+				dumpAndExit(scheduler, writer: context, signalContext: noSignalContext)
+			#else
+				freezeStop(context)
+			#endif
+		end 'frozen'
 		let now = nanotime(context)
 		takeEventsIfStale(context, scheduler: scheduler, now: now)
 		let next = timersNext(scheduler)
 		// The monitor is on no green thread, so it starts the thread as startThreadFor would, with no clock to set aside.
-		if next != noTimer and next <= now and __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) != 0 'timer'
+		if next != noTimer and next <= now and not timersOwnedByWaiter(scheduler) 'timer'
 			if takeThreadFor(scheduler, proc: noProc, spinning: false) 'started'
 				stepCount(scheduler, offset: schedTimerStartsOffset)
 			end 'started'
@@ -101,6 +115,47 @@ function monitorMain(context Count)
 		pagesTick(pages, now: now)
 	end 'rounds'
 end 'monitorMain'
+
+// timersOwnedByWaiter is whether the thread that holds the event queue's claim owns the earliest timer: its wait ends at that
+// timer's when, since every arm or move that makes a timer its heap's earliest breaks the wait (wakeEventQueue), and every end of
+// the wait gives the claim back, taking a processor (idleProcGet) unless nothing is pending. The monitor then neither starts a
+// thread for a due timer nor wakes for one.
+function timersOwnedByWaiter(scheduler Count) returns bool
+	return __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0
+end 'timersOwnedByWaiter'
+
+// monitorRest is sysmon's deep sleep, Go's sysmonwait and sysmonnote: while every processor is idle, read again under the
+// scheduler's lock (Go's npidle == gomaxprocs), nothing runs for the monitor to watch, so it sleeps on its note (notetsleep) until
+// the next release pass of the page heap and, unless the holder of the event queue's claim owns it (timersOwnedByWaiter), the
+// earliest timer, all read in that hold, unless that is now or past or the dump is under way. The flag of its sleep is set in the
+// hold, so the first take of an idle processor, which reads it under the same lock, wakes it (idleProcGet). It says whether that
+// wake ended the sleep. Go bounds the sleep by timeSleepUntil whatever its netpoller waits for, and by forcegcperiod/2 for its
+// collector's forced cycle, which this runtime has not. The departure is deliberate: the claim's holder already waits for the
+// timer's when, so a second sleeper on it only races that wait, waking first, on Linux by up to a millisecond and a fraction of the
+// wait (epoll's timeout in milliseconds, rounded up, and its slack), and taking rounds until the holder takes a processor; the
+// holder's take wakes the monitor here, where Go's sysmon has no such wake.
+function monitorRest(context Count, scheduler Count, pages Count) returns bool
+	if not allProcsIdle(scheduler) then return false
+	stepCount(scheduler, offset: schedMonitorIdleLapsOffset)
+	lock(scheduler, offset: schedLockOffset)
+	let now = nanotime(context)
+	var until = pagesNextPass(pages, now: now)
+	let next = timersNext(scheduler)
+	if next != noTimer and next < until and not timersOwnedByWaiter(scheduler) then until = next
+	if not allProcsIdle(scheduler) or until <= now or isFrozen(scheduler) 'awake'
+		unlock(scheduler, offset: schedLockOffset)
+		return false
+	end 'awake'
+	__Raw.storeWord(scheduler, offset: schedMonitorWaitingOffset, value: set)
+	unlock(scheduler, offset: schedLockOffset)
+	let woken = notetsleep(scheduler, offset: schedMonitorNoteOffset, nanos: __Raw.wrappingSub(until, right: now))
+	lock(scheduler, offset: schedLockOffset)
+	__Raw.storeWord(scheduler, offset: schedMonitorWaitingOffset, value: unset)
+	noteclear(scheduler, offset: schedMonitorNoteOffset)
+	unlock(scheduler, offset: schedLockOffset)
+	if woken then stepCount(scheduler, offset: schedMonitorNoteWakesOffset)
+	return woken
+end 'monitorRest'
 
 // takeEventsIfStale is Go's sysmon poll: when no thread has taken events for eventsStaleNanos, the monitor takes them without waiting and
 // hands what that readied to injectGreenList with no processor, as Go's sysmon calls injectglist. Not once main has returned in
@@ -337,7 +392,7 @@ end 'takeExitClaim'
 	// that the monitor's short sleeps and its asks again would come no faster than that. The monitor sleeps on its own timer, and
 	// any other thread on one made for the sleep: a timer has one due time and its expiry wakes one waiter, so two threads on one
 	// would move each other's wake, and one of them could wait for good. Either wait ends too when another process
-	// sets the event of the dump (askDump), which stores 1 in schedDumpOffset, as rt.dumpHandler does on Linux and macOS.
+	// sets the event of the dump (askDump), which stores 1 in schedDumpOffset, the dump's start (dump.maxon).
 	function sleepMicros(context Count, micros Count)
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let asked = __Raw.loadWord(scheduler, offset: schedDumpEventOffset)
@@ -400,7 +455,7 @@ end 'takeExitClaim'
 	// preemptThread stops a thread on Linux and macOS: it sends it the preemption signal, unless one is not yet answered, as
 	// Go's preemptM does.
 	function preemptThread(scheduler Count, context Count, g Count)
-		if __Raw.compareExchange(context, offset: contextSignalPendingOffset, expected: unset, desired: set) != unset 'pending'
+		if not claimPreemptSignal(context) 'pending'
 			countPreempt(scheduler, offset: preemptCountPendingOffset, value: 1)
 			return
 		end 'pending'
@@ -408,6 +463,12 @@ end 'takeExitClaim'
 		countPreempt(scheduler, offset: preemptCountSignalsOffset, value: 1)
 		signalThread(__Raw.loadWord(context, offset: contextThreadOffset))
 	end 'preemptThread'
+
+	// claimPreemptSignal claims the sending of the preemption signal to a thread, which the signal's handler gives back once it has
+	// answered, and says whether it did: one not yet answered is not sent again (Go's preemptM and its signalPending).
+	function claimPreemptSignal(context Count) returns bool
+		return __Raw.compareExchange(context, offset: contextSignalPendingOffset, expected: unset, desired: set) == unset
+	end 'claimPreemptSignal'
 
 	// preemptSignal is the code the preemption signal's handler calls (contextSignalCodeOffset) with the signal's context,
 	// on the thread's signal stack: Go's doSigPreempt, which makes the stopped code return into rt.asyncPreempt when it may
@@ -418,8 +479,8 @@ end 'takeExitClaim'
 		let counted = scheduler != noScheduler and preemptCounts(scheduler) != 0
 		var start = 0 as Count
 		if counted then start = signalNanos(context)
-		let pc = signalPcAddress(signalContext)
-		let sp = signalSpAddress(signalContext)
+		let pc = signalRegisterAddress(signalContext, register: SignalRegister.pc)
+		let sp = signalRegisterAddress(signalContext, register: SignalRegister.sp)
 		let rip = __Raw.loadWord(pc, offset: 0)
 		let rsp = __Raw.loadWord(sp, offset: 0)
 		let g = __Raw.loadWord(context, offset: contextGreenOffset)

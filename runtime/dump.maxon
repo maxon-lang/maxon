@@ -1,10 +1,13 @@
-// The dump of the runtime's state that SIGQUIT asks for, for a program that hangs: rt.dumpHandler stores 1 in schedDumpOffset
-// (initDump makes it SIGQUIT's action on Linux and macOS), as the monitor's sleep does on Windows when another process sets the
-// named event of the dump (askDump), and the monitor, at its next round, writes the dump to standard error
-// and ends the process with dumpExitCode, as Go's runtime ends on SIGQUIT. It reads the scheduler's words as the deadlock detector
-// does, but without the lock, which a stuck thread may hold: each word is read once, plainly or with an acquire, so two words of
-// one line may be a moment apart. It allocates nothing and parks on nothing: each line is made in a buffer of the monitor's frame
-// and written whole.
+// The dump of the runtime's state that SIGQUIT asks for, for a program that hangs, Go's crash on SIGQUIT. On Linux and macOS
+// SIGQUIT's handler writes it, on the thread the signal came to (dumpSignalled, Go's sighandler), whatever the monitor and the
+// processors are doing; on Windows, which has no SIGQUIT, the monitor writes it as soon as another process sets the named event of
+// the dump (askDump), which every sleep of the monitor waits on, Go's console control handler's part. Either first freezes the
+// world (freezeWorld, Go's freezetheworld): every thread stops for good at its next schedule point, and each green thread that runs
+// is asked to stop. It then writes the dump to standard error, the stack of each green thread last, and ends the process with
+// dumpExitCode, as Go's sighandler does. It reads the scheduler's words as the deadlock detector does, but without the lock, which
+// a stopped thread may hold: each word is read once, plainly or with an acquire, so two words of one line may be a moment apart. It
+// takes no lock, allocates nothing, parks on nothing and calls nothing that is not safe in a signal's handler (a write, the clock,
+// a nanosleep, a signal to a thread, the process's exit): each line is made in a buffer of the writer's frame and written whole.
 //
 // The format, one line each, which a tool may read:
 //   maxon: SIGQUIT: runtime state
@@ -26,15 +29,115 @@
 //   entry 0x<address>: <kind>, read <state>, write <state>, closing N, waiting N
 //     <mode> armed on socket 0x<address>: armed word 0x<word>, agrees | disagrees
 //       service 0x<address>: gate <gate>, tail idle | 0x<slot> of record 0x<address> | illegal 0x<word>
+//   green thread <green>, id N:
+//     at 0x<address> | running on another thread, its stack unavailable | not started
 //   maxon: SIGQUIT: end of runtime state
 // with a line of each made processor, of each thread that runs green threads, newest first, and of each event entry in use,
 // each page's newest first, and under an entry the line of each mode that holds an armed record and of the service that record
-// posts to. A processor that no thread has taken yet is not made and counts as idle (idleProcPop). A state is a name, a green
-// thread, an armed record or an illegal word (entryStateOf); a green thread is none or its address and status (greenStateOf); a
-// flag is no, yes or an illegal word; a gate is its counts and the names of its flags, or an illegal word (dumpGate).
+// posts to; then each green thread that has not finished, newest first, with a line of each frame of its stack, innermost first,
+// at most tracebackMostFrames. A processor that no thread has taken yet is not made and counts as idle (idleProcPop). A state is a
+// name, a green thread, an armed record or an illegal word (entryStateOf); a green thread is none or its address and status
+// (greenStateOf); a flag is no, yes or an illegal word; a gate is its counts and the names of its flags, or an illegal word
+// (dumpGate).
 
-// dumpExitCode is what the process ends with once the dump is written, Go's on SIGQUIT.
+// dumpExitCode is what the process ends with once the dump is written, Go's exit(2) at the end of sighandler.
 let dumpExitCode = 2 as Count
+
+// freezeRounds is how many times freezeWorld asks the running green threads to stop while one still runs, freezeWaitNanos apart,
+// Go's freezetheworld's five rounds of a millisecond.
+let freezeRounds = 5 as Count
+
+#if os(Windows)
+	let freezeWaitMillis = 1 as Count
+#else
+	let freezeWaitNanos = 1000000 as Count
+#endif
+
+// tracebackMostFrames is how many frames of a green thread's stack the dump writes at most, Go's traceback's 100.
+let tracebackMostFrames = 100 as Count
+
+// noSignalContext is the signal's context of a dump that no signal asked for, the monitor's on Windows.
+let noSignalContext = 0 as Count
+
+// isFrozen is whether the dump is under way (schedDumpOffset), which every schedule point reads (Go's freezing).
+function isFrozen(scheduler Count) returns bool
+	return __Raw.loadAcquire(scheduler, offset: schedDumpOffset) != unset
+end 'isFrozen'
+
+// freezeStop is the stop of a thread at a freeze, Go's gcstopm while freezetheworld's stopwait is set, which never ends: the thread
+// parks on its note for good, holding what it holds, so the world the dump reads no longer moves. Nothing wakes the note of a thread
+// that holds no place on the idle list and no pinned green thread; a wake that comes regardless only parks it again.
+function freezeStop(context Count)
+	let block = semaBlock(context)
+	while true 'frozen'
+		notesleep(block, offset: threadBlockParkOffset)
+		noteclear(block, offset: threadBlockParkOffset)
+	end 'frozen'
+end 'freezeStop'
+
+// freezeWorld is Go's freezetheworld, once the dump's claim has set schedDumpOffset, which stops every thread at its next schedule
+// point: the green threads that run are asked to stop (preemptAll), up to freezeRounds times freezeWaitNanos apart while one runs,
+// and once more after a wait; one that has not stopped by then is written as running. writer is the writer's thread, whose own green
+// thread it does not ask. It takes no lock and sleeps only by the system's clock: on Linux and macOS it runs in SIGQUIT's handler.
+function freezeWorld(scheduler Count, writer Count)
+	for _ in 0 upto freezeRounds 'rounds'
+		if not preemptAll(scheduler, writer: writer) then break 'rounds'
+		freezeWait()
+	end 'rounds'
+	freezeWait()
+	_ = preemptAll(scheduler, writer: writer)
+	freezeWait()
+end 'freezeWorld'
+
+// preemptAll is Go's preemptall: the green thread of each processor that runs one, but writer's, is asked to stop, and it says whether
+// there was one. On Windows the monitor writes the dump, and asks as it does each round (preemptOne); on Linux and macOS SIGQUIT's
+// handler does, which signals the thread without the counts that only the monitor writes (claimPreemptSignal).
+function preemptAll(scheduler Count, writer Count) returns bool
+	var asked = false
+	for i in 0 upto madeProcs(scheduler) 'procs'
+		let proc = procAt(scheduler, index: i)
+		if __Raw.loadAcquire(proc, offset: procStatusOffset) != procRunning or __Raw.loadAcquire(proc, offset: procThreadOffset) == writer then continue 'procs'
+		#if os(Windows)
+			if preemptOne(scheduler, proc: proc, again: true) then asked = true
+		#else
+			let thread = __Raw.loadAcquire(proc, offset: procThreadOffset)
+			if thread == noThread then continue 'procs'
+			let g = __Raw.loadAcquire(thread, offset: contextGreenOffset)
+			if g == noGreen then continue 'procs'
+			__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
+			if claimPreemptSignal(thread) then signalThread(__Raw.loadWord(thread, offset: contextThreadOffset))
+			asked = true
+		#endif
+	end 'procs'
+	return asked
+end 'preemptAll'
+
+// freezeWait is freezetheworld's usleep(1000).
+function freezeWait()
+	#if os(Windows)
+		_ = __Raw.callImport1("Sleep", arg1: freezeWaitMillis)
+	#else
+		let time = __Raw.frameBuffer(timespecBytes)
+		__Raw.storeWord(time, offset: 0, value: 0)
+		__Raw.storeWord(time, offset: wordBytes, value: freezeWaitNanos)
+		_ = sysNanosleep(time, remaining: noRemaining)
+	#endif
+end 'freezeWait'
+
+#if os(Linux) or os(macOS)
+	// dumpSignalled is Go's sighandler for SIGQUIT, which rt.dumpHandler calls (schedDumpCodeOffset) with the signal's context and the
+	// scheduler, on the signal stack of the thread the signal came to, which may run no green thread or be no thread of the runtime's:
+	// the first SIGQUIT claims the dump, freezes the world and writes the dump, then ends the process; a SIGQUIT that comes to another
+	// thread meanwhile waits for that end, as Go's waits on paniclk, since a second dump would only interleave with the first.
+	function dumpSignalled(signalContext Count, scheduler Count)
+		if __Raw.compareExchange(scheduler, offset: schedDumpOffset, expected: unset, desired: set) != unset 'claimed'
+			while true 'ending'
+				freezeWait()
+			end 'ending'
+		end 'claimed'
+		dumpAndExit(scheduler, writer: __Raw.threadContext(), signalContext: signalContext)
+	end 'dumpSignalled'
+#endif
 
 #if os(Windows)
 	// The name of the event that asks a process for its dump is dumpEventPrefix and the process's id in decimal: the parent of a run
@@ -139,10 +242,13 @@ function entryStateOf(word Count) returns EntryState
 	return EntryState.illegal
 end 'entryStateOf'
 
-// dumpAndExit writes the dump, on the monitor's thread, and ends the process.
-function dumpAndExit(context Count, scheduler Count)
+// dumpAndExit freezes the world, writes the dump and ends the process: on the thread SIGQUIT came to, whose context is writer (noThread
+// for a thread that is not the runtime's) and whose signal's context holds the code it stopped, or on Windows on the monitor's,
+// with noSignalContext. The clock is read with no thread's block, which a thread that is not the runtime's has none of.
+function dumpAndExit(scheduler Count, writer Count, signalContext Count)
+	freezeWorld(scheduler, writer: writer)
 	let line = __Raw.frameBuffer(dumpLineBytes)
-	let now = nanotime(context)
+	let now = monotonicNanos()
 	dumpLine(line, length: dumpText(line, at: 0, text: dumpHeader))
 	dumpEventQueue(line, scheduler: scheduler, now: now)
 	dumpCount(line, label: "event waiters: ", count: __Raw.loadAcquire(scheduler, offset: schedEventWaitersOffset))
@@ -163,9 +269,92 @@ function dumpAndExit(context Count, scheduler Count)
 		thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
 	end 'threads'
 	dumpEntries(line, scheduler: scheduler)
+	dumpStacks(line, scheduler: scheduler, writer: writer, signalContext: signalContext)
 	dumpLine(line, length: dumpText(line, at: 0, text: dumpFooter))
 	exitProcess(dumpExitCode)
 end 'dumpAndExit'
+
+// dumpStacks writes the stack of each green thread that has not finished, from the list of every record carved, newest first (Go's
+// tracebackothers, which reads allgs without its lock while the world is frozen): one that runs on the writer's thread from the
+// signal's context, one that runs on another thread as running, as Go's does, and one that does not run from its switch record.
+function dumpStacks(line Count, scheduler Count, writer Count, signalContext Count)
+	var interrupted = noGreen
+	if writer != noThread and signalContext != noSignalContext then interrupted = __Raw.loadAcquire(writer, offset: contextGreenOffset)
+	var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)
+	while g != noGreen 'greens'
+		let status = __Raw.loadAcquire(g, offset: greenStatusOffset)
+		if status != greenIdle and status != greenDead then dumpGreenStack(line, g: g, interrupted: interrupted, signalContext: signalContext)
+		g = __Raw.loadWord(g, offset: greenAllNextOffset)
+	end 'greens'
+end 'dumpStacks'
+
+// dumpGreenStack writes a green thread's line and the frames of its stack.
+function dumpGreenStack(line Count, g Count, interrupted Count, signalContext Count)
+	let named = dumpGreen(line, at: dumpText(line, at: 0, text: "green thread "), g: g)
+	dumpLine(line, length: dumpText(line, at: dumpDecimal(line, at: dumpText(line, at: named, text: ", id "), n: __Raw.loadWord(g, offset: greenIdOffset)), text: ":"))
+	let stack = __Raw.loadAcquire(g, offset: greenStackOffset)
+	if stack == 0 'unstarted'
+		dumpLine(line, length: dumpText(line, at: 0, text: "  not started"))
+		return
+	end 'unstarted'
+	let low = stackReadLow(g, stack: stack)
+	let high = __Raw.loadWord(stack, offset: pooledStackHighOffset)
+	#if os(Linux) or os(macOS)
+		if g == interrupted 'here'
+			let pc = __Raw.loadWord(signalRegisterAddress(signalContext, register: SignalRegister.pc), offset: 0)
+			dumpFrames(line, low: low, high: high, pc: pc, fp: __Raw.loadWord(signalRegisterAddress(signalContext, register: SignalRegister.fp), offset: 0))
+			return
+		end 'here'
+	#endif
+	if __Raw.loadAcquire(g, offset: greenStatusOffset) == greenRunning 'elsewhere'
+		dumpLine(line, length: dumpText(line, at: 0, text: "  running on another thread, its stack unavailable"))
+		return
+	end 'elsewhere'
+	let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+	let sp = __Raw.loadWord(record, offset: switchSpOffset)
+	if sp < low or sp >= high 'lost'
+		dumpLine(line, length: dumpHex(line, at: dumpText(line, at: 0, text: "  stack pointer out of its stack "), n: sp))
+		return
+	end 'lost'
+	dumpFrames(line, low: low, high: high, pc: __Raw.loadWord(sp, offset: 0), fp: __Raw.loadWord(record, offset: switchRbpOffset))
+end 'dumpGreenStack'
+
+// stackReadLow is the lowest address of a green thread's stack that a read may touch: on Linux and macOS the reserve's first byte
+// past its guard, on Windows the lowest one committed, which its switch record holds, since below it the system has committed none.
+function stackReadLow(g Count, stack Count) returns Count
+	#if os(Windows)
+		return __Raw.loadWord(__Raw.wrappingAdd(g, right: greenSwitchOffset), offset: switchStackLimitOffset)
+	#else
+		return __Raw.wrappingAdd(__Raw.loadWord(stack, offset: pooledStackLowOffset), right: stackGuardBytes)
+	#endif
+end 'stackReadLow'
+
+// frameRecordBytes is a frame record's room: the caller's frame pointer, then the return address, on x64 (push rbp) and arm64 (x29
+// and x30) alike.
+let frameRecordBytes = 16 as Count
+
+// dumpFrames writes a frame of the code at pc, then of each caller the chain of frame records from fp names, while each record is
+// inside the stack between low and high and above the one before, at most tracebackMostFrames.
+function dumpFrames(line Count, low Count, high Count, pc Count, fp Count)
+	dumpFrame(line, pc: pc)
+	var frame = fp
+	var written = 1 as Count
+	while frame >= low and frame <= __Raw.wrappingSub(high, right: frameRecordBytes) and (frame and wordAlignMask) == 0 'frames'
+		if written == tracebackMostFrames 'elided'
+			dumpLine(line, length: dumpText(line, at: 0, text: "  ...more frames"))
+			return
+		end 'elided'
+		dumpFrame(line, pc: __Raw.loadWord(frame, offset: wordBytes))
+		let caller = __Raw.loadWord(frame, offset: 0)
+		if caller <= frame then return
+		frame = caller
+		written = __Raw.wrappingAdd(written, right: 1)
+	end 'frames'
+end 'dumpFrames'
+
+function dumpFrame(line Count, pc Count)
+	dumpLine(line, length: dumpHex(line, at: dumpText(line, at: 0, text: "  at "), n: pc))
+end 'dumpFrame'
 
 // dumpEventQueue writes who holds the event queue's claim (schedLastTakeOffset), and when the thread that waits there wakes for a
 // timer.

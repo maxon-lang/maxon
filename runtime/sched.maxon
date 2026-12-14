@@ -351,6 +351,8 @@ end 'startPinned'
 function findRunnable(context Count) returns Count
 	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 	while true 'top'
+		// Go's schedule stops at a freeze (gcwaiting with freezetheworld's stopwait): nothing starts once the dump is under way.
+		if isFrozen(scheduler) then freezeStop(context)
 		let proc = __Raw.loadWord(context, offset: contextProcOffset)
 		// The processor runs no green thread here: a scheduling point, which the service table's grace period counts.
 		stepProgress(proc)
@@ -1039,9 +1041,20 @@ end 'unlockForDrain'
 // idleProcGet is Go's pidleget, under the lock: an idle processor, or noProc, and noProc for good once the end of the drain is
 // decided: every way a thread comes to hold a processor goes through here (a thread's start, a take of events, a return from a
 // blocking call, a hand-off), so after the decision none runs anything.
+//
+// It is also the monitor's wake (Go's sysmonwait and sysmonnote): the monitor sleeps only while every processor is idle (monitorRest),
+// so the first processor taken from the idle ones wakes it, under the lock that its sleep's flag is written under. Go wakes it where
+// the world starts again and where a thread enters or leaves a system call, and not where startm or findRunnable after its netpoll
+// takes a processor, so a program that an event wakes runs unwatched until sysmon's own timeout; here every take goes through this
+// door, and a thread entering a blocking call keeps its processor out of the idle ones, so the monitor is not asleep then.
 function idleProcGet(scheduler Count) returns Count
 	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided then return noProc
-	return idleProcPop(scheduler)
+	let proc = idleProcPop(scheduler)
+	if proc != noProc and __Raw.loadWord(scheduler, offset: schedMonitorWaitingOffset) == set 'monitor'
+		__Raw.storeWord(scheduler, offset: schedMonitorWaitingOffset, value: unset)
+		notewakeup(scheduler, offset: schedMonitorNoteOffset)
+	end 'monitor'
+	return proc
 end 'idleProcGet'
 
 // idleProcPop is the idle processor, or noProc, a processor that no thread has taken yet being idle too, and made when it is first
@@ -1573,10 +1586,9 @@ function semasleep(block Count)
 	#if os(macOS)
 		let mutex = __Raw.wrappingAdd(block, right: threadBlockSemaMutexOffset)
 		_ = __Raw.callImport1("pthread_mutex_lock", arg1: mutex)
-		while __Raw.loadWord(block, offset: threadBlockSemaOffset) == 0 'sleep'
+		while not takeSemaCount(block) 'sleep'
 			_ = __Raw.callImport2("pthread_cond_wait", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaCondOffset), arg2: mutex)
 		end 'sleep'
-		__Raw.storeWord(block, offset: threadBlockSemaOffset, value: __Raw.wrappingSub(__Raw.loadWord(block, offset: threadBlockSemaOffset), right: 1))
 		_ = __Raw.callImport1("pthread_mutex_unlock", arg1: mutex)
 	#endif
 end 'semasleep'
@@ -1633,14 +1645,123 @@ function notesleep(record Count, offset Count)
 		end 'sleep'
 	#else
 		let context = __Raw.threadContext()
-		let block = semaBlock(context)
-		if __Raw.compareExchange(record, offset: offset, expected: 0, desired: context) != 0 'woken'
-			if __Raw.loadAcquire(record, offset: offset) != noteWoken then lockFatal("notesleep: the note is out of sync")
-			return
-		end 'woken'
-		semasleep(block)
+		if noteSleepClaimed(record, offset: offset, context: context) then semasleep(semaBlock(context))
 	#endif
 end 'notesleep'
+
+// notetsleep is Go's notetsleep, on the running thread: notesleep for at most a number of nanoseconds, which says whether the note
+// was woken. On Linux it is lock_futex.go's notetsleep_internal, a futex wait on the key for what is left of the time, through the
+// timespec of the thread's block; on Windows and macOS lock_sema.go's, a timed semasleep, after which a sleeper that timed out
+// takes its context back off the key, and where a wake took it first consumes that wake's count, which is on its way.
+function notetsleep(record Count, offset Count, nanos Count) returns bool
+	let context = __Raw.threadContext()
+	#if os(Linux)
+		if __Raw.loadAcquire(record, offset: offset) != 0 then return true
+		let time = __Raw.wrappingAdd(semaBlock(context), right: threadBlockClockOffset)
+		let deadline = __Raw.wrappingAdd(nanotime(context), right: nanos)
+		var left = nanos
+		while true 'sleep'
+			futexWaitFor(__Raw.wrappingAdd(record, right: offset), value: 0, nanos: left, time: time)
+			if __Raw.loadAcquire(record, offset: offset) != 0 then return true
+			let now = nanotime(context)
+			if now >= deadline then return false
+			left = __Raw.wrappingSub(deadline, right: now)
+		end 'sleep'
+		panic("a timed sleep on a note left its loop")
+	#else
+		if not noteSleepClaimed(record, offset: offset, context: context) then return true
+		let block = semaBlock(context)
+		if semasleepFor(block, nanos: nanos) then return true
+		if __Raw.compareExchange(record, offset: offset, expected: context, desired: 0) == context then return false
+		noteWokenChecked(record, offset: offset)
+		semasleep(block)
+		return true
+	#endif
+end 'notetsleep'
+
+#if os(Windows) or os(macOS)
+	// noteSleepClaimed is lock_sema.go's start of a sleep on a note: the sleeper's context goes in the key, unless a wake came first,
+	// which the key then says, and it says whether the sleeper is to sleep.
+	function noteSleepClaimed(record Count, offset Count, context Count) returns bool
+		if __Raw.compareExchange(record, offset: offset, expected: 0, desired: context) == 0 then return true
+		noteWokenChecked(record, offset: offset)
+		return false
+	end 'noteSleepClaimed'
+
+	function noteWokenChecked(record Count, offset Count)
+		if __Raw.loadAcquire(record, offset: offset) != noteWoken then lockFatal("a note's key is neither its sleeper nor woken")
+	end 'noteWokenChecked'
+#endif
+
+#if os(Windows)
+	// semasleepFor is Go's os_windows.go semasleep with a timeout, which says whether it took the count: WaitForMultipleObjects on the
+	// thread's event for a count of milliseconds, at least one, until the time is spent. Its first handle is the event of the dump
+	// where Go's is its resume event: a sleeper that only another process's ask can wake must answer it, so a wait that ends on it
+	// stores the ask (noteDumpAsked) and ends the sleep as a time spent would.
+	function semasleepFor(block Count, nanos Count) returns bool
+		let context = __Raw.threadContext()
+		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+		let handles = __Raw.frameBuffer(sleepHandlesBytes)
+		__Raw.storeWord(handles, offset: 0, value: __Raw.loadWord(scheduler, offset: schedDumpEventOffset))
+		__Raw.storeWord(handles, offset: wordBytes, value: __Raw.loadWord(block, offset: threadBlockSemaOffset))
+		let start = nanotime(context)
+		var elapsed = 0 as Count
+		while true 'wait'
+			var millis = __Raw.wrappingSub(nanos, right: elapsed) / nanosPerMilli
+			if millis == 0 then millis = 1
+			let waited = dword(__Raw.callImport4("WaitForMultipleObjects", arg1: sleepHandles, arg2: handles, arg3: waitAny, arg4: millis))
+			if waited == semaWaitSignalled then return true
+			if waited == waitObjectSignalled 'dump'
+				noteDumpAsked(scheduler, waited: waited)
+				return false
+			end 'dump'
+			if waited != waitTimeout then lockFatal("semasleep: the wait on a thread's event failed")
+			elapsed = __Raw.wrappingSub(nanotime(context), right: start)
+			if elapsed >= nanos then return false
+		end 'wait'
+		panic("a timed sleep on a thread's event left its loop")
+	end 'semasleepFor'
+
+	// semaWaitSignalled is WAIT_OBJECT_0 + 1, the answer of a timed sleep's wait that took the thread's event, its second handle.
+	let semaWaitSignalled = 1 as Count
+#endif
+
+#if os(macOS)
+	// semasleepFor is Go's os_darwin.go semasleep with a timeout, which says whether it took the count: under the block's mutex, the
+	// count taken where there is one, else pthread_cond_timedwait_relative_np for what is left of the time, through the timespec of
+	// the thread's block, until the time is spent.
+	function semasleepFor(block Count, nanos Count) returns bool
+		let context = __Raw.threadContext()
+		let start = nanotime(context)
+		let mutex = __Raw.wrappingAdd(block, right: threadBlockSemaMutexOffset)
+		let time = __Raw.wrappingAdd(block, right: threadBlockClockOffset)
+		_ = __Raw.callImport1("pthread_mutex_lock", arg1: mutex)
+		while true 'sleep'
+			if takeSemaCount(block) 'taken'
+				_ = __Raw.callImport1("pthread_mutex_unlock", arg1: mutex)
+				return true
+			end 'taken'
+			let spent = __Raw.wrappingSub(nanotime(context), right: start)
+			if spent >= nanos 'spent'
+				_ = __Raw.callImport1("pthread_mutex_unlock", arg1: mutex)
+				return false
+			end 'spent'
+			let left = __Raw.wrappingSub(nanos, right: spent)
+			__Raw.storeWord(time, offset: 0, value: left / nanosPerSecond)
+			__Raw.storeWord(time, offset: wordBytes, value: left mod nanosPerSecond)
+			_ = __Raw.callImport3("pthread_cond_timedwait_relative_np", arg1: __Raw.wrappingAdd(block, right: threadBlockSemaCondOffset), arg2: mutex, arg3: time)
+		end 'sleep'
+		panic("a timed sleep on a thread's condition left its loop")
+	end 'semasleepFor'
+
+	// takeSemaCount takes one of the block's counts where it holds one, under its mutex, and says whether it did.
+	function takeSemaCount(block Count) returns bool
+		let count = __Raw.loadWord(block, offset: threadBlockSemaOffset)
+		if count == 0 then return false
+		__Raw.storeWord(block, offset: threadBlockSemaOffset, value: __Raw.wrappingSub(count, right: 1))
+		return true
+	end 'takeSemaCount'
+#endif
 
 // waitStopped is Go's mPark, the park of a thread with no processor on its note (Go's m.park): one notesleep and its noteclear,
 // which consume the one wake of the stop (wakeThread), whether it came before the sleep or after. Every stop is woken exactly

@@ -640,8 +640,10 @@ A compiled program ends with its own `main`'s code, or with one of the runtime's
 | `141` | On Linux and macOS, a write to a standard stream whose reader has gone, where SIGPIPE did not already end the process |
 
 **SIGQUIT dumps the runtime's state.** On Linux and macOS a program that runs the scheduler (one that starts a behaviour, a
-green thread, a sleep or any other wait) answers SIGQUIT (Ctrl-\ in a terminal, `kill -QUIT <pid>`) as Go's runtime does: within
-about 10 ms its monitor writes what the scheduler holds to standard error and the program ends with exit code 2. The dump is
+green thread, a sleep or any other wait) answers SIGQUIT (Ctrl-\ in a terminal, `kill -QUIT <pid>`) as Go's runtime does: the
+signal's handler stops the program's other threads at their next schedule point, asks each green thread that runs to stop (for
+a few milliseconds at most), writes what the scheduler holds to standard error, whatever the processors are doing, and ends
+the program with exit code 2. The dump is
 line by line, between a first line `maxon: SIGQUIT: runtime state` and a last line `maxon: SIGQUIT: end of runtime state`: who
 holds the event queue's claim and when its waiter wakes, the counts of event waiters, live green threads and behaviours, made
 processors, idle processors (a processor no thread has taken yet is not made and counts as idle) and idle threads, the earliest
@@ -653,14 +655,17 @@ call, and the green thread pinned to it), and a line for each event entry in use
 and of its write by name, whether it is closing and how many wait on it), under which a mode armed with a socket's message gets
 a line of the socket's own word and whether the two agree, and a line of the service the message posts to: its gate (the
 messages queued, the places of slowed senders, and the flags closed, behind, muted and stopped now) and its tail (idle, or the
-newest request slot queued and the record that owns it). A word that holds none of the values a name stands for is written
-`illegal 0x<word>`. The words are read without a lock, so a line is a
-snapshot of a program that is still running. A program that watches `quit` ([`InterruptWatch`](/docs/stdlib/interrupts/#interruptwatch))
+newest request slot queued and the record that owns it); then, for each green thread that has not finished, newest first, a line
+`green thread 0x<address> <status>, id <id>:` and under it a line `  at 0x<address>` for each frame of its stack, innermost
+first and at most 100, read along the frame pointers: a green thread that runs on another thread gets `  running on another
+thread, its stack unavailable` instead, and one that has not started `  not started`. A word that holds none of the values a name
+stands for is written `illegal 0x<word>`. The words are read without a lock, so a line is a snapshot of a program whose stopped
+threads may have stopped between two of its words. A program that watches `quit` ([`InterruptWatch`](/docs/stdlib/interrupts/#interruptwatch))
 gets the signal instead, and the dump comes back when its last watch of `quit` is cancelled. A program started with SIGQUIT ignored
 keeps it ignored, and a program that never runs the scheduler keeps the system's default, death by the signal (131 in a shell).
 Windows has no SIGQUIT: there another process asks for the dump by setting the named event `Local\maxon-dump-<pid>` (`<pid>` the
-program's process id in decimal), which the program makes as its scheduler starts and its monitor waits on beside its timer, and the
-dump, the same lines, follows as on Linux and macOS. Ctrl-C and Ctrl-Break stay the console's interrupt, which a program may watch.
+program's process id in decimal), which the program makes as its scheduler starts and its monitor waits on in every sleep, and the
+monitor writes the dump, the same lines, as SIGQUIT's handler does on Linux and macOS. Ctrl-C and Ctrl-Break stay the console's interrupt, which a program may watch.
 `maxon test`, `maxon corpus` and `maxon spec-test` ask a program for its dump when it outlives its deadline, and its `timed out`
 report carries the dump in the program's standard error; the library's `Configuration.dumpGrace` does the same for any program
 ([STDLIB_REFERENCE](/docs/stdlib/io/#configuration)).

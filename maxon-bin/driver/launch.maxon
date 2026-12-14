@@ -424,11 +424,33 @@ function streamsNote(stdout String, stderr String) returns String
 	return "; stderr: {streamTail(stderr)}{"" if stdoutEnd.byteLength() == 0 else "; stdout, its end:\n{stdoutEnd}"}"
 end 'streamsNote'
 
+// dumpFirstLine starts the dump of the runtime's state that a deadline asks a program for (the runtime's dumpHeader, dump.maxon).
+let dumpFirstLine = "maxon: SIGQUIT: runtime state\n"
+
 // streamTail is the end of a failed program's output stream for its report: its last streamTailLines lines and at most
 // streamTailBytes bytes, cut at a character's first byte, with "..." before it where more came first, or "" for none. No report
-// shows a stream's head, since a panic is at the end of standard error.
+// shows a stream's head, since a panic is at the end of standard error. A stream that holds the dump of the runtime's state shows
+// the dump whole, from its first line, after the end of what the program wrote before it: the dump is what the deadline asked
+// for, and its head says what the rest describes.
 function streamTail(text String) returns String
-	let stop = text.byteLength()
+	let dump = dumpStart(text)
+	if not dump.isSome() then return tailBefore(text, stop: text.byteLength())
+	let start = dump.unwrap()
+	let before = tailBefore(text, stop: start)
+	let whole = trimSpace(text.sliceBytes(start, endPos: text.byteLength()))
+	return whole.clone() if before.byteLength() == 0 else "{before}\n{whole}"
+end 'streamTail'
+
+// dumpStart is where a stream's dump of the runtime's state starts: its first line, at the start of a line.
+function dumpStart(text String) returns Option with Count
+	if text.startsWith(dumpFirstLine) then return Option.some(0)
+	let found = findText(text, needle: "\n{dumpFirstLine}")
+	if not found.isSome() then return Option.none
+	return Option.some(try found.unwrap() + 1 otherwise panic("test: a dump past the end of its output"))
+end 'dumpStart'
+
+// tailBefore is streamTail's cut of the text before stop.
+function tailBefore(text String, stop Count) returns String
 	var at = stop
 	var lines = 0 as Count
 	while at > 0 'back'
@@ -443,4 +465,4 @@ function streamTail(text String) returns String
 	let tail = trimSpace(text.sliceBytes(at, endPos: stop))
 	if tail.byteLength() == 0 then return ""
 	return "{"..." if at > 0 else ""}{tail}"
-end 'streamTail'
+end 'tailBefore'

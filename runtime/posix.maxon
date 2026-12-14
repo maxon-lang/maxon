@@ -5,6 +5,14 @@
 // statSizeOffset.
 
 #if os(Linux) or os(macOS)
+	// SignalRegister is a register of the code a signal stopped, which its context holds (signalRegisterAddress): the program counter,
+	// the stack pointer and the frame pointer.
+	enum SignalRegister
+		pc
+		sp
+		fp
+	end 'SignalRegister'
+
 	// The fds of standard input, output and error.
 	let stdinFd = 0
 
@@ -117,15 +125,17 @@
 	end 'initPreemption'
 
 	// initDump makes rt.dumpHandler SIGQUIT's action for every thread, with the preemption signal's flags, and lets SIGQUIT through
-	// to the main thread, which lives as long as the process; the handler asks the monitor for the dump of the runtime's state
-	// (dump.maxon). A watch of SIGQUIT keeps the action it found, this one, and its last cancel gives it back (actionTaken). A SIGQUIT
-	// the process was started with ignored stays ignored, and a program whose compiler emitted no handler (C1, by the seed) keeps the
-	// default. The handler's address comes in a word of the main thread's context that is the link of the idle threads once the
-	// scheduler runs (contextDumpHandlerOffset), so it is cleared here, before the main thread can idle.
+	// to the main thread, which lives as long as the process; the handler writes the dump of the runtime's state (dumpSignalled,
+	// whose address it reads from schedDumpCodeOffset, stored first). A watch of SIGQUIT keeps the action it found, this one, and its
+	// last cancel gives it back (actionTaken). A SIGQUIT the process was started with ignored stays ignored, and a program whose
+	// compiler emitted no handler (C1, by the seed) keeps the default. The handler's address comes in a word of the main thread's
+	// context that is the link of the idle threads once the scheduler runs (contextDumpHandlerOffset), so it is cleared here, before
+	// the main thread can idle.
 	function initDump(mainContext Count)
 		let handler = __Raw.loadWord(mainContext, offset: contextDumpHandlerOffset)
 		__Raw.storeWord(mainContext, offset: contextDumpHandlerOffset, value: 0)
 		if handler == 0 then return
+		__Raw.storeRelease(__Raw.loadWord(mainContext, offset: contextSchedulerOffset), offset: schedDumpCodeOffset, value: __Raw.codeAddress("dumpSignalled"))
 		let action = allocUncounted(sigactionBytes)
 		if not signalActionRead(dumpSignal, found: action) then panic("cannot read the action of SIGQUIT")
 		if not foundIgnored(action) 'dump'

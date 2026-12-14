@@ -1,0 +1,46 @@
+// A thread that takes an idle processor while the monitor sleeps because every processor is idle wakes it (idleProcGet, Go's
+// sysmonnote): main enters a blocking call and stays in it, the monitor takes its processor once the call is older than
+// syscallRetakeNanos (retake), which leaves every processor idle, and sleeps; the call's end finds its processor taken and takes an
+// idle one, which ends the monitor's sleep (schedMonitorNoteWakesOffset). No timer is armed, so nothing else ends that sleep but the
+// page heap's release pass, a second apart: a call that ends in the moment between two of the monitor's sleeps finds no sleep to
+// end, so main makes the call again, up to testCalls times.
+// native-only
+//> a processor taken while the monitor slept woke it
+
+let testBlockMillis = 200 as Count
+
+let testCalls = 5 as Count
+
+let testTimespecBytes = 16 as Count
+
+function main() returns ExitCode
+	// A program runs the scheduler only where it reaches it, which a blocking call's bracket alone does not.
+	greenYield()
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	let before = __Raw.loadAcquire(scheduler, offset: schedMonitorNoteWakesOffset)
+	for _ in 0 upto testCalls 'calls'
+		enterBlocking()
+		testBlock(testBlockMillis)
+		exitBlocking()
+		if __Raw.loadAcquire(scheduler, offset: schedMonitorNoteWakesOffset) != before then break 'calls'
+	end 'calls'
+	let wakes = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedMonitorNoteWakesOffset), right: before)
+	if wakes == 0 then panic("no end of a blocking call woke the monitor in {testCalls} calls of {testBlockMillis} ms (retakes={__Raw.loadAcquire(scheduler, offset: schedRetakesOffset)})")
+	testWrite("a processor taken while the monitor slept woke it\n")
+	return 0
+end 'main'
+
+function testBlock(millis Count)
+	#if os(Windows)
+		_ = __Raw.callImport1("Sleep", arg1: millis)
+	#else
+		let time = __Raw.frameBuffer(testTimespecBytes)
+		__Raw.storeWord(time, offset: 0, value: 0)
+		__Raw.storeWord(time, offset: wordBytes, value: try millis * nanosPerMilli otherwise panic("sleep past a word"))
+		_ = sysNanosleep(time, remaining: 0)
+	#endif
+end 'testBlock'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

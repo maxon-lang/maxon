@@ -5,8 +5,9 @@
 // more than a store of 1 in the hub's word of the signal and one wake of the hub. It takes no lock, allocates nothing and calls no
 // code of the runtime. The entry keeps its address in the main thread's context (contextInterruptHandlerOffset), where the runtime
 // finds it. The scheduler's record is there whenever the handler is an action, since the watch that installs it makes the hub, which
-// needs the scheduler, first. rt.dumpHandler, SIGQUIT's action on Linux and macOS, reaches the scheduler the same way and only
-// stores its word of the dump.
+// needs the scheduler, first. rt.dumpHandler, SIGQUIT's action on Linux and macOS, reaches the scheduler the same way and calls the
+// runtime's code that writes the dump on the thread the signal came to, as Go's sighandler does, which does none of the things the
+// interrupt handler leaves out (runtime/dump.maxon).
 
 // hubUnmade is the most that the scheduler's word of the hub holds while there is no hub: 0, or 1 while the first watch makes it.
 let hubUnmade = 1
@@ -66,28 +67,28 @@ function emitArm64SchedulerOf(mutates u CodeUnit, into target.Arm64Register)
 	u.asm.arm64Load(into, base: into, disp: contextSchedulerOffset)
 end 'emitArm64SchedulerOf'
 
-// emitX64DumpHandler writes the x64 Linux rt.dumpHandler (System V), on the thread's signal stack: for the reasons that the
-// interrupt handler does no more, it stores 1 in the scheduler's word of the dump and returns, and the monitor writes the dump at its
-// next round. The scheduler is made before makeScheduler makes the handler SIGQUIT's action.
+// emitX64DumpHandler writes the x64 Linux rt.dumpHandler, which the kernel calls by System V with the signal's context in rdx, on
+// the thread's signal stack: Go's sighandler for SIGQUIT, it calls the runtime's code that the scheduler's schedDumpCodeOffset names
+// with that context and the scheduler, which writes the dump and ends the process (dumpSignalled), so it never returns. It reaches
+// the scheduler through rt.mainContext, never the thread's own context, as the interrupt handler does, since the thread may not be
+// the runtime's. The scheduler and that word are written before initDump makes the handler SIGQUIT's action.
 function emitX64DumpHandler(mutates u CodeUnit)
+	let scheduler = x64InternalArg(1)
 	u.beginSection()
 	u.defineCode(dumpSymbol())
-	emitX64SchedulerOf(u, into: target.X64Register.rax)
-	u.asm.movImm(target.X64Register.rcx, imm: pendingStored)
-	u.asm.store(target.X64Register.rax, disp: imm32Of(schedDumpOffset), src: target.X64Register.rcx)
+	u.asm.mov(argWord(), src: target.X64Register.rdx)
+	emitX64SchedulerOf(u, into: scheduler)
+	emitX64CallCodeAt(u, holder: scheduler, offset: schedDumpCodeOffset)
 	u.asm.ret()
 end 'emitX64DumpHandler'
 
-// emitArm64DumpHandler is emitX64DumpHandler on arm64 (AAPCS64), for Linux and macOS alike: it calls nothing, so it keeps no frame,
-// and stores with a release, as the interrupt handler does.
-function emitArm64DumpHandler(mutates u CodeUnit)
-	u.beginSection()
-	u.defineCode(dumpSymbol())
-	emitArm64SchedulerOf(u, into: interruptHub)
-	u.asm.arm64AddImm(interruptAt, src: interruptHub, value: schedDumpOffset)
-	u.asm.arm64MovImm(interruptOne, value: pendingStored)
-	encodeArm64Stlr(u.asm.code, src: interruptOne, base: interruptAt)
-	u.asm.arm64Ret()
+// emitArm64DumpHandler is emitX64DumpHandler on arm64, which the system calls by AAPCS64 with the signal's context in x2, for Linux
+// and macOS alike.
+function emitArm64DumpHandler(mutates u CodeUnit, system ast.TargetSystem)
+	let scheduler = arm64InternalArg(1)
+	emitArm64SignalHandlerEntry(u, system: system, symbol: dumpSymbol())
+	emitArm64SchedulerOf(u, into: scheduler)
+	emitArm64SignalHandlerCall(u, code: interruptHub, holder: scheduler, offset: schedDumpCodeOffset)
 end 'emitArm64DumpHandler'
 
 // emitX64HubOrLeave loads the hub into a register from rt.mainContext's scheduler, and goes to a label where there is none yet.

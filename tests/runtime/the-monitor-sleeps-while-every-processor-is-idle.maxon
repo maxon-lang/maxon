@@ -1,0 +1,29 @@
+// While every processor is idle the monitor sleeps until the earliest timer or the page heap's next release pass (monitorRest),
+// rather than on the ladder of its busy rounds, which makes about a hundred rounds a second; the timer is the event queue's
+// waiter's to wake for (timersOwnedByWaiter): main sleeps on a timer with nothing else to run, and the monitor's rounds that find
+// every processor idle over that sleep are counted (schedMonitorIdleLapsOffset). A round counts at its start, so the rounds after the
+// waiter's take of a processor at the timer, which wakes the monitor, do not. The bound is a count that no timing of the run moves:
+// the round in which main has parked, one for each of the two release passes a second apart that a sleep of less than two seconds
+// can span, and one at the timer, where that first round slept before the waiter held the event queue's claim and so slept until
+// the timer itself.
+//> the monitor slept while every processor was idle
+
+// testSleepNanos is how long main sleeps.
+let testSleepNanos = 1500000000 as Count
+
+// testMostLaps is the most rounds the monitor may make over the sleep.
+let testMostLaps = 4 as Count
+
+function main() returns ExitCode
+	let scheduler = __Raw.loadWord(__Raw.threadContext(), offset: contextSchedulerOffset)
+	let before = __Raw.loadAcquire(scheduler, offset: schedMonitorIdleLapsOffset)
+	greenSleep(testSleepNanos)
+	let laps = __Raw.wrappingSub(__Raw.loadAcquire(scheduler, offset: schedMonitorIdleLapsOffset), right: before)
+	if laps > testMostLaps then panic("the monitor made {laps} rounds while every processor was idle for {testSleepNanos / nanosPerMilli} ms, more than {testMostLaps}")
+	testWrite("the monitor slept while every processor was idle\n")
+	return 0
+end 'main'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

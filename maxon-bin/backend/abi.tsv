@@ -399,7 +399,7 @@ const	schedCounterGlobalPushes	13	plain	runtime ir	-	the count of pushes on the 
 const	schedProcsOffset	0	words	runtime	-	where the scheduler's record holds how many processors there are (Go's gomaxprocs): the processors the process may use, or what MAXON_MAX_PROCS asks.
 const	schedMadeProcsOffset	1	words	runtime	-	where the scheduler's record holds how many processors are made: a processor is made when a thread first takes it, and those made are the first of the ids, under the lock.
 const	schedLockOffset	2	words	runtime	-	where the scheduler's record holds its lock (Go's sched.lock): 1 while a thread holds it.
-const	schedDumpOffset	3	words	runtime backend	-	where the scheduler's record holds 1 once the dump of the runtime's state is asked for (runtime/dump.maxon), which rt.dumpHandler stores, reaching the record through rt.mainContext as rt.interruptHandler does, and the monitor reads each round.
+const	schedDumpOffset	3	words	runtime	-	where the scheduler's record holds 1 once the dump of the runtime's state is under way (runtime/dump.maxon), Go's freezing: every thread that reaches the scheduler, the end of a blocking call or the monitor's round stops there for good. On Linux and macOS SIGQUIT's handler claims it with a compare-exchange, so a second SIGQUIT writes no second dump; on Windows the monitor's sleep stores it when another process sets the event of the dump.
 const	schedExitSetOffset	4	words	runtime	-	where the scheduler's record holds 1 once Process.setExitCode has been called.
 const	schedExitCodeOffset	5	words	runtime	-	where the scheduler's record holds the code that Process.setExitCode set last, which the process ends with in place of main's when main returns.
 const	schedRunqHeadOffset	6	words	runtime	-	where the scheduler's record holds the oldest green thread of the global run queue, linked through greenLinkOffset, under the lock.
@@ -504,7 +504,14 @@ const	schedStopWaitOffset	356	words	runtime	-	where the scheduler's record holds
 const	schedStopNoteOffset	357	words	runtime	-	where the scheduler's record holds the note that the thread whose park ends the quiesce's wait wakes it with (Go's sched.stopnote).
 const	schedDebugStreamLockOffset	358	words	runtime	-	where the scheduler's record holds the lock that the attach of the debug stream is made once under (dsBase), a runtime lock (lock2).
 const	schedSpinOffset	359	words	runtime	-	where the scheduler's record holds how many rounds a lock's waiter pauses before it yields (Go's mutexActiveSpinCount where numCPUStartup is above 1, else 0), written once by makeScheduler.
-const	schedProcessorsOffset	360	words	runtime	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
+# The monitor's sleep while every processor is idle and the code SIGQUIT's handler calls, on a line of their own (words 365 to
+# 367 are left empty): the monitor steps its counts each round, which the processors' addresses after them would share.
+const	schedMonitorNoteOffset	360	words	runtime	-	where the scheduler's record holds the note the monitor sleeps on while every processor is idle (Go's sched.sysmonnote), which the thread that takes an idle processor wakes (idleProcGet).
+const	schedMonitorWaitingOffset	361	words	runtime	-	where the scheduler's record holds 1 while the monitor sleeps on its note (Go's sched.sysmonwait), written under the lock.
+const	schedMonitorIdleLapsOffset	362	words	runtime	-	where the scheduler's record holds how many of the monitor's rounds found every processor idle, which only the monitor writes and the tests of its sleep read.
+const	schedMonitorNoteWakesOffset	363	words	runtime	-	where the scheduler's record holds how many of the monitor's sleeps while every processor was idle a thread that took a processor ended, which only the monitor writes and the tests of its sleep read.
+const	schedDumpCodeOffset	364	words	runtime backend	-	where the scheduler's record holds the address of the runtime's code that rt.dumpHandler, SIGQUIT's action on Linux and macOS, calls with the signal's context (dumpSignalled), written by initDump before it makes the handler the action, and read by the handler through rt.mainContext.
+const	schedProcessorsOffset	368	words	runtime	-	where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
 
 # A processor (Go's P): what a thread must hold to run green threads, its local run queue (a ring that its owner puts
 # at the tail of and that the owner and thieves take from the head of, and runnext, the green thread readied last),
@@ -908,6 +915,7 @@ const	linuxSigIgnore	1	plain	runtime	-	SIG_IGN: the action that drops a signal.
 # The ucontext_t that a handler is given holds the registers of the code the signal stopped.
 const	linuxUcontextSpOffset	160	plain	runtime backend	432	where a ucontext_t holds the stopped code's stack pointer.
 const	linuxUcontextPcOffset	168	plain	runtime backend	440	where a ucontext_t holds the address of the stopped code, its program counter.
+const	linuxUcontextFpOffset	120	plain	runtime	416	where a ucontext_t holds the stopped code's frame pointer: rbp on x64, x29 on arm64.
 
 # A system call that fails returns -errno, a word in the last page of the address space.
 const	linuxErrnoLimit	4096	plain	runtime backend	-	one past the largest errno: a result above the word -linuxErrnoLimit is a failure.

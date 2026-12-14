@@ -678,7 +678,7 @@ let schedMadeProcsOffset = 8 as Count
 // schedLockOffset is where the scheduler's record holds its lock (Go's sched.lock): 1 while a thread holds it.
 let schedLockOffset = 16 as Count
 
-// schedDumpOffset is where the scheduler's record holds 1 once the dump of the runtime's state is asked for (runtime/dump.maxon), which rt.dumpHandler stores, reaching the record through rt.mainContext as rt.interruptHandler does, and the monitor reads each round.
+// schedDumpOffset is where the scheduler's record holds 1 once the dump of the runtime's state is under way (runtime/dump.maxon), Go's freezing: every thread that reaches the scheduler, the end of a blocking call or the monitor's round stops there for good. On Linux and macOS SIGQUIT's handler claims it with a compare-exchange, so a second SIGQUIT writes no second dump; on Windows the monitor's sleep stores it when another process sets the event of the dump.
 let schedDumpOffset = 24 as Count
 
 // schedExitSetOffset is where the scheduler's record holds 1 once Process.setExitCode has been called.
@@ -966,8 +966,23 @@ let schedDebugStreamLockOffset = 2864 as Count
 // schedSpinOffset is where the scheduler's record holds how many rounds a lock's waiter pauses before it yields (Go's mutexActiveSpinCount where numCPUStartup is above 1, else 0), written once by makeScheduler.
 let schedSpinOffset = 2872 as Count
 
+// schedMonitorNoteOffset is where the scheduler's record holds the note the monitor sleeps on while every processor is idle (Go's sched.sysmonnote), which the thread that takes an idle processor wakes (idleProcGet).
+let schedMonitorNoteOffset = 2880 as Count
+
+// schedMonitorWaitingOffset is where the scheduler's record holds 1 while the monitor sleeps on its note (Go's sched.sysmonwait), written under the lock.
+let schedMonitorWaitingOffset = 2888 as Count
+
+// schedMonitorIdleLapsOffset is where the scheduler's record holds how many of the monitor's rounds found every processor idle, which only the monitor writes and the tests of its sleep read.
+let schedMonitorIdleLapsOffset = 2896 as Count
+
+// schedMonitorNoteWakesOffset is where the scheduler's record holds how many of the monitor's sleeps while every processor was idle a thread that took a processor ended, which only the monitor writes and the tests of its sleep read.
+let schedMonitorNoteWakesOffset = 2904 as Count
+
+// schedDumpCodeOffset is where the scheduler's record holds the address of the runtime's code that rt.dumpHandler, SIGQUIT's action on Linux and macOS, calls with the signal's context (dumpSignalled), written by initDump before it makes the handler the action, and read by the handler through rt.mainContext.
+let schedDumpCodeOffset = 2912 as Count
+
 // schedProcessorsOffset is where the scheduler's record holds the address of each processor (Go's allp), a word each, by its id, 0 until it is made.
-let schedProcessorsOffset = 2880 as Count
+let schedProcessorsOffset = 2944 as Count
 
 // procIdOffset is where a processor holds its index among the processors.
 let procIdOffset = 0 as Count
@@ -3012,6 +3027,9 @@ let entryLinkOffset = 48 as Count
 	// linuxUcontextPcOffset is where a ucontext_t holds the address of the stopped code, its program counter.
 	let linuxUcontextPcOffset = 440 as Count
 
+	// linuxUcontextFpOffset is where a ucontext_t holds the stopped code's frame pointer: rbp on x64, x29 on arm64.
+	let linuxUcontextFpOffset = 416 as Count
+
 	// linuxOpenDirectory is O_RDONLY | O_DIRECTORY | O_CLOEXEC.
 	let linuxOpenDirectory = 540672 as Count
 
@@ -3269,6 +3287,9 @@ let entryLinkOffset = 48 as Count
 
 	// linuxUcontextPcOffset is where a ucontext_t holds the address of the stopped code, its program counter.
 	let linuxUcontextPcOffset = 168 as Count
+
+	// linuxUcontextFpOffset is where a ucontext_t holds the stopped code's frame pointer: rbp on x64, x29 on arm64.
+	let linuxUcontextFpOffset = 120 as Count
 
 	// linuxOpenDirectory is O_RDONLY | O_DIRECTORY | O_CLOEXEC.
 	let linuxOpenDirectory = 589824 as Count

@@ -298,13 +298,25 @@ end 'emitArm64LoadTsdContext'
 // context, which may make the stopped code resume in rt.asyncPreempt, and returns.
 function emitArm64PreemptHandler(mutates u CodeUnit, system ast.TargetSystem)
 	let code = target.Arm64Register.x9
+	emitArm64SignalHandlerEntry(u, system: system, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler))
+	emitArm64LoadContext(u, system: system, dst: code)
+	emitArm64SignalHandlerCall(u, code: code, holder: code, offset: contextSignalCodeOffset)
+end 'emitArm64PreemptHandler'
+
+// emitArm64SignalHandlerEntry starts a handler of a signal at symbol, which the system calls by AAPCS64 with the signal's context in
+// x2: a frame, and the context as the first argument of the runtime's code it calls (emitArm64SignalHandlerCall).
+function emitArm64SignalHandlerEntry(mutates u CodeUnit, system ast.TargetSystem, symbol String)
 	u.beginSection()
-	u.defineCode(ir.rtSymbol(ir.Rt.rtPreemptHandler))
+	u.defineCode(symbol)
 	arm64EnterFrame(u, below: 0)
 	u.asm.arm64Mov(arm64ArgWord(), src: arm64HostArg(system, index: 2))
-	emitArm64LoadContext(u, system: system, dst: code)
-	u.asm.arm64Load(code, base: code, disp: arm64Disp(contextSignalCodeOffset))
+end 'emitArm64SignalHandlerEntry'
+
+// emitArm64SignalHandlerCall ends a handler that emitArm64SignalHandlerEntry started: it calls the code whose address the word at
+// offset of the record in holder names, through the register code, and returns.
+function emitArm64SignalHandlerCall(mutates u CodeUnit, code target.Arm64Register, holder target.Arm64Register, offset Count)
+	u.asm.arm64Load(code, base: holder, disp: arm64Disp(offset))
 	u.asm.arm64CallRegister(code)
 	u.asm.arm64Leave()
 	u.asm.arm64Ret()
-end 'emitArm64PreemptHandler'
+end 'emitArm64SignalHandlerCall'
