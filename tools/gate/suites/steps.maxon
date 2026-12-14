@@ -27,25 +27,25 @@ export let stdlibCompilesStep = "stdlib compiles for "
 // each target is paid for once, where it is seen least: the Mac takes x64-windows, whose register set and calling convention
 // no lane but Windows's sees, while CI runs the x64-linux spec tests natively on every push. Windows and Linux take none.
 function specsCompiledFor(host String) returns Option with String
-	if host == "arm64-macos" then return Option.some("x64-windows")
+	if host == macOSTarget then return Option.some(windowsTarget.clone())
 	return Option.none
 end 'specsCompiledFor'
 
 // runsTarget is why the host cannot run the executables of a target, or none when it can: Windows runs x64 Linux's under WSL,
-// in its default distribution; x64 Linux and macOS run only their own, and no host but macOS runs macOS's; arm64 Linux runs
-// only its own, and no host runs arm64-linux's but an arm64 Linux one: the gate never runs an executable through an emulator.
-// A Windows machine without WSL or a distribution fails the step instead.
+// in its default distribution; x64 Linux and macOS run only their own, and no host but macOS runs macOS's; a host of a target
+// that runs a cross-built compiler runs only its own, and no other host runs that target's: the gate never runs an executable
+// through an emulator. A Windows machine without WSL or a distribution fails the step instead.
 function runsTarget(h Host, t String) returns Option with String throws sys.Failure
 	if h.hostOnly then return Option.some(hostOnlyWhy.clone())
-	if t == "arm64-linux" and not h.armLinux() then return Option.some(armLinuxOnlyWhy.clone())
-	if h.windows() and t == "x64-linux" 'wsl'
+	if h.table.crossBuilt.contains(t) and t != h.target then return Option.some(crossBuiltOnlyWhy(t))
+	if h.windows() and t == wslTarget 'wsl'
 		try specs.assertWsl()
 		return Option.none
 	end 'wsl'
-	if not h.windows() and t == "x64-windows" then return Option.some("Windows executables run only on Windows")
-	if not h.macos() and t == "arm64-macos" then return Option.some("macOS executables run only on macOS")
-	if h.armLinux() and t == "x64-linux" then return Option.some("an arm64 Linux host has no emulator for x64 executables, and x64 Linux's gate runs that corpus natively")
-	if h.macos() and t == "x64-linux" then return Option.some("Linux executables run on Linux or under WSL, and macOS has no way to run them")
+	if not h.windows() and t == windowsTarget then return Option.some("Windows executables run only on Windows")
+	if not h.macos() and t == macOSTarget then return Option.some("macOS executables run only on macOS")
+	if h.crossBuilt() then return Option.some("{h.target} runs a cross-built compiler and only its own executables, with no emulator for {t}'s, whose own gate runs that corpus natively")
+	if h.macos() and t == wslTarget then return Option.some("Linux executables run on Linux or under WSL, and macOS has no way to run them")
 	throw sys.fail("gate: {h.target} has no way to run {t} executables")
 end 'runsTarget'
 
@@ -54,9 +54,9 @@ end 'runsTarget'
 // fails that target's lanes instead.
 function foreignTargets(h Host) returns StringArray
 	var foreign = StringArray.create(0)
-	for t in targets() 'targets'
+	for t in h.table.all 'targets'
 		if t == h.target then continue 'targets'
-		if t == "arm64-macos" 'mac'
+		if t == macOSTarget 'mac'
 			if not h.macos() then foreign.push(t.clone())
 			continue 'targets'
 		end 'mac'
@@ -71,16 +71,16 @@ end 'foreignTargets'
 function localTargets(h Host) returns StringArray
 	let foreign = foreignTargets(h)
 	var local = StringArray.create(0)
-	for t in targets() 'targets'
+	for t in h.table.all 'targets'
 		if not foreign.contains(t) then local.push(t.clone())
 	end 'targets'
 	return local
 end 'localTargets'
 
-// runsExecutablesOf is whether a host of the target runs the executables of t (localTargets), whatever a run of it is limited to:
-// the focused gate runs there a case its host skips.
-export function runsExecutablesOf(target String, t String) returns bool
-	return localTargets(Host.of(target, hostOnly: false, part: Option.none)).contains(t)
+// runsExecutablesOf is whether a host of the run's target runs the executables of t (localTargets), whatever a run of it is limited
+// to: the focused gate runs there a case its host skips.
+export function runsExecutablesOf(h Host, t String) returns bool
+	return localTargets(Host.of(h.target, table: h.table, hostOnly: false, part: Option.none)).contains(t)
 end 'runsExecutablesOf'
 
 // words are the words of the text, separated by spaces, as arguments.

@@ -28,23 +28,65 @@ export function target() returns String
 	#endif
 end 'target'
 
-// seedName is the file name of the host target's seed. arm64 Linux has none.
+// The systems of the targets, as each target's spelling ends.
+let windowsSystem = "-windows"
+
+let macOSSystem = "-macos"
+
+let linuxSystem = "-linux"
+
+// seedName is the file name of a seed for the target, which its system names.
 function seedName(target String) returns String throws sys.Failure
-	if target == "x64-windows" then return windowsSeedName
-	if target == "x64-linux" then return linuxSeedName
-	if target == "arm64-macos" then return macOSSeedName
-	throw sys.fail("gate: {target} has no seed to build the compiler from (arm64 Linux runs only `tools/gate.sh suites <compiler>`)")
+	if target.endsWith(windowsSystem) then return windowsSeedName
+	if target.endsWith(macOSSystem) then return macOSSeedName
+	if target.endsWith(linuxSystem) then return linuxSeedName
+	throw sys.fail("gate: {target} is of no system the gate knows a seed's name for")
 end 'seedName'
 
-export function hasSeed(target String) returns bool
-	_ = try seedName(target) otherwise return false
-	return true
-end 'hasSeed'
+// matrixScript is the one reader of tools/scripts/targets/targets.tsv: the gate asks it for the table's facts and parses no row.
+let matrixScript = "tools/scripts/targets/matrix.sh"
 
-// seedPath is the seed of a host target, relative to the repository's root.
-export function seedPath(target String) returns String throws sys.Failure
-	return FilePath.joinedSpelling(seedDirectory, name: try seedName(target))
-end 'seedPath'
+let matrixList = "list"
+
+export let targetColumn = "target"
+
+// crossBuiltSelector picks the rows of the targets that have no seed: CI runs their lanes on a compiler another host cross-built.
+let crossBuiltSelector = "roles=cross-built-compiler"
+
+// tableColumn is the column's cell of each row of the table of targets that every selector holds, in the table's order
+// (`matrix.sh list`).
+export function tableColumn(column String, selectors StringArray) returns StringArray throws sys.Failure
+	var args = [matrixScript, matrixList, column.clone()]
+	args.append(selectors.clone())
+	let bash = try bashProgram()
+	let out = try sys.ran("", env: sys.noEnvironment(), name: bash, args: args)
+	if not out.succeeded then throw sys.fail("{out.output}{sys.commandText(bash, args: args)}: {out.ending}")
+	return out.standardOutput.lines()
+end 'tableColumn'
+
+// Targets are the facts of the table of targets that the gate acts on, read once by each command that needs them.
+export type Targets
+	// all are every target the compiler compiles for, in the table's order, which is the order the gate checks them in.
+	export var all as StringArray
+	// crossBuilt are the targets that have no seed and run the lanes of a compiler another host cross-built.
+	export var crossBuilt as StringArray
+
+	export static function read() returns Targets throws sys.Failure
+		var selectors = StringArray.create(0)
+		selectors.push(crossBuiltSelector.clone())
+		return Targets{all: try tableColumn(targetColumn, selectors: StringArray.create(0)), crossBuilt: try tableColumn(targetColumn, selectors: selectors)}
+	end 'read'
+
+	export function hasSeed(target String) returns bool
+		return not crossBuilt.contains(target)
+	end 'hasSeed'
+
+	// seedPath is the seed of a host target, relative to the repository's root.
+	export function seedPath(target String) returns String throws sys.Failure
+		if not self.hasSeed(target) then throw sys.fail("gate: {target} has no seed to build the compiler from (it runs only `tools/gate.sh suites <compiler>`, on a compiler another host cross-built)")
+		return FilePath.joinedSpelling(seedDirectory, name: try seedName(target))
+	end 'seedPath'
+end 'Targets'
 
 #if os(Windows)
 	let gitBashPath = "bin/bash.exe"

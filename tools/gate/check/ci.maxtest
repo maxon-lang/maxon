@@ -1,0 +1,110 @@
+// The focused gate leaves to CI every step it has no rule for, runs some only for the paths that call for them, and its case steps run
+// a part of the full gate's steps (narrowedBy): each of those is held to a job of CI's gate as the rows of targets.tsv make them
+// (suites.ciJobs), so that a change of the table cannot leave a step that the focused gate counts on CI for to no lane.
+
+// Narrowed are steps of the full gate that a case step runs a part of: run by a job of CI's anywhere, or by a job on each target.
+union Narrowed
+	anywhere(steps StringArray)
+	onEachTarget(steps StringArray)
+
+	function steps() returns StringArray
+		return match self 'narrowed'
+			anywhere(steps) gives steps.clone()
+			onEachTarget(steps) gives steps.clone()
+		end 'narrowed'
+	end 'steps'
+end 'Narrowed'
+
+// narrowedBy are the full gate's steps of which the case step runs the change's own cases.
+function narrowedBy(c CaseStep) returns Narrowed
+	return match c 'step'
+		corpus gives Narrowed.anywhere(["corpus", "behaviours"])
+		benchmarks gives Narrowed.anywhere(["benchmarks compile"])
+		testFiles gives Narrowed.anywhere([suites.selftestStep, "generators' tests", "gate's tests", suites.serverTestsStep, "coverage tests", "real git tests", suites.libraryTestsStep])
+		specs gives Narrowed.anywhere(["specs", "specs unshared"])
+		otherTargets gives Narrowed.onEachTarget(["corpus", "behaviours"])
+	end 'step'
+end 'narrowedBy'
+
+// CIRuns are the steps that the jobs of CI's gate run: each by its name, and each as "<target> <name>", the target of its job's host.
+type CIRuns
+	var names as StringArray
+	var onTargets as StringArray
+
+	static function make() returns CIRuns
+		return CIRuns{names: StringArray.create(0), onTargets: StringArray.create(0)}
+	end 'make'
+
+	// add adds the steps that the job runs: those before the suites and the proof of reproduction for a job of `gate check`, and the
+	// suites' steps of the lanes of its phases.
+	function add(mutates self, job suites.CIJob)
+		var ran = StringArray.create(0)
+		let gate = Gate.make(job.host.clone())
+		if job.checks 'checks'
+			for s in before() 'before'
+				if gate.runsBeforeSuites(s) then ran.push(s.name.clone())
+			end 'before'
+			if gate.provesReproduction() then ran.push(chainStep().name.clone())
+		end 'checks'
+		let suite = suites.Suite.make(job.host.clone(), compiler: "")
+		var lanes = StringArray.create(0)
+		for phase in suite.phases() 'phases'
+			lanes.append(phase.clone())
+		end 'phases'
+		for s in suite.steps() 'steps'
+			if lanes.contains(s.lane) then ran.push(s.name.clone())
+		end 'steps'
+		for name in ran 'ran'
+			names.push(name.clone())
+			onTargets.push("{job.host.target} {name}")
+		end 'ran'
+	end 'add'
+
+	function expectAnywhere(step String, why String)
+		if not names.contains(step) then panic("no job of CI's gate runs {step}, which the focused gate leaves to CI ({why}): give a row of targets.tsv a lane that runs it")
+	end 'expectAnywhere'
+
+	function expectOnEachTarget(step String, by String)
+		for t in targetsTable().all 'targets'
+			if not onTargets.contains("{t} {step}") and not onTargets.contains("{t} {step} on {t}") then panic("no job of CI's gate on {t} runs {step}, which the focused gate's {by} runs a part of: give {t}'s row of targets.tsv a lane that runs it")
+		end 'targets'
+	end 'expectOnEachTarget'
+
+	function expectNarrowed(c CaseStep)
+		let narrowed = narrowedBy(c)
+		for s in narrowed.steps() 'steps'
+			match narrowed 'narrowed'
+				anywhere then self.expectAnywhere(s, why: "its {c.name()} runs a part of it")
+				onEachTarget then self.expectOnEachTarget(s, by: c.name())
+			end 'narrowed'
+		end 'steps'
+	end 'expectNarrowed'
+end 'CIRuns'
+
+// A step that only the focused gate runs (site pages, extension types) has no lane of CI's gate: CI runs it in the site's workflow and
+// the extension's end-to-end suite.
+test 'every step the focused gate leaves out or narrows is run by a job of CI gate'
+	var runs = CIRuns.make()
+	for job in try suites.ciJobs(targetsTable()) otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread' 'jobs'
+		runs.add(job)
+	end 'jobs'
+	for c in focusedOn("README.md").candidates() 'candidates'
+		let focusedOnly = match c.doing 'doing'
+			suite(s) gives s.focusedOnly()
+			gate or
+			cases gives false
+		end 'doing'
+		if focusedOnly then continue 'candidates'
+		match ruleOf(c.name) 'rule'
+			always then continue 'candidates'
+			none then runs.expectAnywhere(c.name, why: "it has no rule")
+			when or
+			onGeneratorChange then runs.expectAnywhere(c.name, why: "it runs only for some paths")
+		end 'rule'
+	end 'candidates'
+	for c in CaseStep.allCases 'cases'
+		runs.expectNarrowed(c)
+	end 'cases'
+end 'every step the focused gate leaves out or narrows is run by a job of CI gate'

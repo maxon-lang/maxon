@@ -82,7 +82,7 @@ function Get-LaunchWords($bound) {
 		}
 		if (-not $given[$i].StartsWith('-')) { $switchesOnly = $false }
 	}
-	# Started from a command, which reads a bare word with commas (--part=main,fuzz) as an array: each is given back as the one word it
+	# Started from a command, which reads a bare word with commas (--worker-counts=1,2 among the corpus arguments) as an array: each is given back as the one word it
 	# was written as.
 	return @(foreach ($arg in $bound) { if ($arg -is [array]) { $arg -join ',' } else { "$arg" } })
 }

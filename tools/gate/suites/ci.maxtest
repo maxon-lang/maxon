@@ -1,33 +1,26 @@
-// CI runs every part of the gate (allParts), each as a job of its own: a part that no job runs is a check that no push makes.
+// CI runs every part of the gate (allParts) on each lane whose row of targets.tsv has the role gate: the job `main`, and a job
+// for each of the row's gate-parts, which a comma separates and each of which joins its parts with partJoiner. A part that no
+// job runs is a check that no push makes, and one that two jobs run is a job's time spent twice.
 
-function workflow() returns String
-	return try sys.readText(FilePath.joinedSpelling(FilePath.joinedSpelling(".github", name: "workflows"), name: "ci.yml")) otherwise panic("ci.yml is not there")
-end 'workflow'
-
-// occurrences is how many times the text holds the line.
-function occurrences(text String, line String) returns Count
-	var n = 0 as Count
-	for each in text.lines() 'lines'
-		if each.trim().endsWith(line) and each.trim().contains("run: ") then n = try n + 1 otherwise panic("too many lines")
-	end 'lines'
-	return n
-end 'occurrences'
-
-test 'CI runs every part of the gate on Linux, macOS and Windows'
-	let text = workflow()
-	let shell = "./tools/gate.sh check {partFlag}"
-	for part in allParts() 'parts'
-		if occurrences(text, line: "{shell}{part}") == 0 then panic(".github/workflows/ci.yml has no job that runs {shell}{part}")
-	end 'parts'
-	// macOS has two jobs, the part main and the parts fuzz and cross together, so Linux's three and macOS's two run every part.
-	let fuzzAndCross = "{partFuzz},{partCross}"
-	if occurrences(text, line: "{shell}{partMain}") != 2 then panic("the main part has {occurrences(text, line: "{shell}{partMain}")} jobs, want a Linux one and a macOS one")
-	if occurrences(text, line: "{shell}{partFuzz}") != 1 then panic("the fuzz part has {occurrences(text, line: "{shell}{partFuzz}")} jobs, want a Linux one")
-	if occurrences(text, line: "{shell}{partCross}") != 1 then panic("the cross part has {occurrences(text, line: "{shell}{partCross}")} jobs, want a Linux one")
-	if occurrences(text, line: "{shell}{fuzzAndCross}") != 1 then panic(".github/workflows/ci.yml has no macOS job that runs {shell}{fuzzAndCross}")
-	// Windows has two jobs as well, the part main and the parts fuzz and cross together.
-	let windows = ".\\tools\\gate.ps1 check {hostOnlyFlag} {partFlag}"
-	for part in [partMain, fuzzAndCross] 'windows'
-		if occurrences(text, line: "{windows}{part}") != 1 then panic(".github/workflows/ci.yml has {occurrences(text, line: "{windows}{part}")} Windows jobs that run {windows}{part}, want 1")
-	end 'windows'
-end 'CI runs every part of the gate on Linux, macOS and Windows'
+test 'the jobs of every gate lane run every part of the gate once'
+	let lanes = try ciLanes() otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
+	if lanes.count() == 0 then panic("no row of targets.tsv has the role gate")
+	for lane in lanes 'lanes'
+		var runs = StringArray.create(0)
+		for job in lane.jobs() 'jobs'
+			_ = try checkedPart(job) otherwise (error) 'refused'
+				panic("{lane.target}: {error.text()}")
+			end 'refused'
+			runs.append(partNames(job))
+		end 'jobs'
+		for part in allParts() 'parts'
+			var times = 0 as Count
+			for each in runs 'runs'
+				if each == part then times = try times + 1 otherwise panic("too many jobs")
+			end 'runs'
+			if times != 1 then panic("{lane.target}'s jobs main and gate-parts {lane.gateParts} run the part {part} {times} times, want once")
+		end 'parts'
+	end 'lanes'
+end 'the jobs of every gate lane run every part of the gate once'

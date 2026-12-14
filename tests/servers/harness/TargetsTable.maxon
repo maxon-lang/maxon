@@ -4,7 +4,12 @@ public let TargetColumnName = "target"
 
 let RunnerColumnName = "runner"
 
-let NoRunnerMark = "-"
+let RolesColumnName = "roles"
+
+// A cell that holds nothing reads `-`, and a cell of several values separates them with commas.
+let EmptyCell = "-"
+
+let CellListSeparator = ","
 
 let HeaderRowIndex = 0
 
@@ -14,15 +19,50 @@ end 'tableTargets'
 
 // nativeTargets are the targets of the table that a runner runs natively: the rows whose `runner` is not `-`.
 public function nativeTargets() returns StringArray
-	let targets = tableTargets()
-	let runners = targetsTableColumn(RunnerColumnName)
-	var natives = StringArray.create(0)
-	for (at, target) in targets.enumerated() 'eachTarget'
-		let runner = try runners.get(at) otherwise panic("the gate could not run — {TargetsTablePath} read {targets.count()} targets but only {runners.count()} runners.")
-		if runner != NoRunnerMark then natives.push(target.clone())
-	end 'eachTarget'
-	return natives
+	return nativeRowsColumn(TargetColumnName)
 end 'nativeTargets'
+
+public function nativeRunners() returns StringArray
+	return nativeRowsColumn(RunnerColumnName)
+end 'nativeRunners'
+
+public function nativeRunnersWithRole(role String) returns StringArray
+	let runners = nativeRunners()
+	var found = StringArray.create(0)
+	for (at, cell) in nativeRowsColumn(RolesColumnName).enumerated() 'eachRow'
+		let runner = try runners.get(at) otherwise panic("the gate could not run — {TargetsTablePath} read more roles cells of native rows than its {runners.count()} runners.")
+		if cellItems(cell).contains(role) then found.push(runner.clone())
+	end 'eachRow'
+	return found
+end 'nativeRunnersWithRole'
+
+// tableRoles are the roles the rows of the table give, each once.
+public function tableRoles() returns StringArray
+	var roles = StringArray.create(0)
+	for cell in targetsTableColumn(RolesColumnName) 'eachRow'
+		for role in cellItems(cell) 'eachRole'
+			if not roles.contains(role) then roles.push(role.clone())
+		end 'eachRole'
+	end 'eachRow'
+	return roles
+end 'tableRoles'
+
+function cellItems(cell String) returns StringArray
+	if cell == EmptyCell then return StringArray.create(0)
+	return cell.split(CellListSeparator)
+end 'cellItems'
+
+function nativeRowsColumn(name String) returns StringArray
+	let runners = targetsTableColumn(RunnerColumnName)
+	let cells = targetsTableColumn(name)
+	var natives = StringArray.create(0)
+	for (at, runner) in runners.enumerated() 'eachRow'
+		if runner == EmptyCell then continue 'eachRow'
+		let cell = try cells.get(at) otherwise panic("the gate could not run — {TargetsTablePath} read {runners.count()} runners but only {cells.count()} `{name}` cells.")
+		natives.push(cell.clone())
+	end 'eachRow'
+	return natives
+end 'nativeRowsColumn'
 
 function targetsTableRows() returns StringArray
 	var rows = StringArray.create(0)

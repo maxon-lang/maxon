@@ -11,11 +11,6 @@
 // loaded machine fails (a timer that fires late reorders what such a program prints), so they run when the other lanes are
 // done. Every step runs in this process, lane by lane, and the first that fails stops the run.
 
-// targets are every target the compiler compiles for, in the order the gate checks them.
-export function targets() returns StringArray
-	return ["x64-windows", "x64-linux", "arm64-linux", "arm64-macos"]
-end 'targets'
-
 // behaviourWorkers are the worker counts that the programs that schedule behaviours run under again after the corpus has
 // run with the machine's: a bug of the runtime's memory ordering showed only at four workers, so the counts reach past two.
 export let behaviourWorkers = "1,2,4"
@@ -81,14 +76,17 @@ let partFuzz = "fuzz"
 
 let partCross = "cross"
 
-// partWhy, hostOnlyWhy, armLinuxOnlyWhy and armLinuxWhy are what a run says of each step it leaves out.
+// partWhy, hostOnlyWhy, crossBuiltOnlyWhy and crossBuiltWhy are what a run says of each step it leaves out.
 let partWhy = "another part of the gate has this step (--part), and CI runs each part as a job of its own"
 
 let hostOnlyWhy = "--host-only: the other targets' executables run on other hosts, and only their compiles run here"
 
-let armLinuxOnlyWhy = "arm64-linux's executables run only on an arm64 Linux host (CI's linux-arm64 job, armLinuxLanes), and never under an emulator"
+let crossBuiltWhy = "what is compiled and not run here is the work of the host that cross-built the compiler"
 
-let armLinuxWhy = "what is compiled and not run here is the work of the host that cross-built the compiler"
+// crossBuiltOnlyWhy is why only a host of t runs t's executables, t being a target that runs a cross-built compiler.
+function crossBuiltOnlyWhy(t String) returns String
+	return "{t}'s executables run only on a host of {t} (CI's cross-built-lanes job, crossBuiltLanes), and never under an emulator"
+end 'crossBuiltOnlyWhy'
 
 // The programs of the repository that the steps build or check.
 let samplerSource = "tools/sampler"
@@ -109,15 +107,24 @@ export function compileOnlyFlags(t String) returns StringArray
 	return words("--compile-only --target={t} {compilers.verifyIrFlag}")
 end 'compileOnlyFlags'
 
-// partRuns is whether a run of the part runs the steps of the lane: none runs every lane, and a list of parts
-// separated by commas (`--part=main,fuzz`) runs the lanes of each.
+// partJoiner joins the parts of a run of several (`--part=fuzz+cross`), as targets.tsv's gate-parts joins those of one CI job; a
+// comma there separates the jobs.
+let partJoiner = "+"
+
+// partNames are the names of the parts that a run's part joins.
+function partNames(part String) returns StringArray
+	return part.split(partJoiner)
+end 'partNames'
+
+// partRuns is whether a run of the part runs the steps of the lane: none runs every lane, and parts joined by partJoiner
+// run the lanes of each.
 export function partRuns(part Option with String, lane String) returns bool
 	var text = ""
 	match part 'part'
 		none then return true
 		some(p) then text = p.clone()
 	end 'part'
-	for name in text.split(",") 'names'
+	for name in partNames(text) 'names'
 		if name == partFuzz 'fuzz'
 			if lane == fuzzLane then return true
 		end 'fuzz' else if name == partCross 'cross'
@@ -133,18 +140,25 @@ end 'partRuns'
 export function partHas(part Option with String, name String) returns bool
 	return match part 'part'
 		none gives true
-		some(p) gives p.split(",").contains(name)
+		some(p) gives partNames(p).contains(name)
 	end 'part'
 end 'partHas'
 
 // checkedPart is the part, or none for all parts, failing when a name of it is no part's.
 export function checkedPart(part String) returns Option with String throws sys.Failure
 	if part == "" then return Option.none
-	for name in part.split(",") 'names'
-		if not allParts().contains(name) then throw sys.fail("{partFlag}{part}: the parts are {allParts().joined(separator: ", ")}, which a list of them joins with commas")
+	for name in partNames(part) 'names'
+		if not allParts().contains(name) then throw sys.fail("{partFlag}{part}: the parts are {allParts().joined(separator: ", ")}, which a list of them joins with {partJoiner}")
 	end 'names'
 	return Option.some(part.clone())
 end 'checkedPart'
+
+// The targets of the systems whose executables only some hosts run: Windows runs x64 Linux's under WSL, and only macOS runs macOS's.
+let windowsTarget = "x64-windows"
+
+let macOSTarget = "arm64-macos"
+
+let wslTarget = "x64-linux"
 
 // Host is the system the suites run on, as the compiler names targets, and what it has to run another target's executables.
 export type Host
@@ -158,14 +172,15 @@ export type Host
 	export var hostOnly as bool
 	// part is the part of the gate that the run is limited to (--part), or none for all of it.
 	export var part as Option with String
+	export var table as hosts.Targets
 
-	export static function of(target String, hostOnly bool, part Option with String) returns Host
-		var h = Host{target: target.clone(), limited: false, lanes: StringArray.create(0), lanesWhy: "", hostOnly: false, part: part.clone()}
-		if target == "arm64-linux" 'armLinux'
+	export static function of(target String, table hosts.Targets, hostOnly bool, part Option with String) returns Host
+		var h = Host{target: target.clone(), limited: false, lanes: StringArray.create(0), lanesWhy: "", hostOnly: false, part: part.clone(), table: table.clone()}
+		if h.crossBuilt() 'crossBuilt'
 			h.limited = true
-			h.lanes = armLinuxLanes()
-			h.lanesWhy = armLinuxWhy.clone()
-		end 'armLinux'
+			h.lanes = crossBuiltLanes()
+			h.lanesWhy = crossBuiltWhy.clone()
+		end 'crossBuilt'
 		if hostOnly then h.ownTargetOnly()
 		return h
 	end 'of'
@@ -180,16 +195,17 @@ export type Host
 	end 'ownTargetOnly'
 
 	export function windows() returns bool
-		return target == "x64-windows"
+		return target == windowsTarget
 	end 'windows'
 
 	export function macos() returns bool
-		return target == "arm64-macos"
+		return target == macOSTarget
 	end 'macos'
 
-	export function armLinux() returns bool
-		return target == "arm64-linux"
-	end 'armLinux'
+	// crossBuilt is whether the host has no seed and runs a compiler that another host cross-built.
+	export function crossBuilt() returns bool
+		return table.crossBuilt.contains(target)
+	end 'crossBuilt'
 
 	// runsLane is whether the host runs the lane at all (its lanes, when it is limited to some).
 	export function runsLane(lane String) returns bool
@@ -202,14 +218,14 @@ function ownLanes() returns StringArray
 	return [checksLane, serversLane, fuzzLane, buildsLane, crossLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
 end 'ownLanes'
 
-// armLinuxLanes are the lanes that arm64 Linux runs natively on a compiler that x64 Linux cross-built: the compiler's own
-// suites, the debug info (whose fault line of an arm64-linux program only this host runs), the spec tests (held to the rows of
+// crossBuiltLanes are the lanes that a host with no seed runs natively on a compiler that another host cross-built: the compiler's
+// own suites, the debug info (whose fault line of its target's program only such a host runs), the spec tests (held to the rows of
 // specs/passed.txt that are unscoped, as a host that does not record is), and the corpus and the reruns of the programs that
-// schedule behaviours for arm64-linux. What is compiled and not run (the lanes builds and cross) is the building host's. No other
-// host runs arm64-linux's executables: the gate uses no emulator.
-export function armLinuxLanes() returns StringArray
+// schedule behaviours for its target. What is compiled and not run (the lanes builds and cross) is the building host's. No other
+// host runs its target's executables: the gate uses no emulator.
+export function crossBuiltLanes() returns StringArray
 	return [checksLane, serversLane, fuzzLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
-end 'armLinuxLanes'
+end 'crossBuiltLanes'
 
 // Work is what a step does.
 union Work
@@ -263,6 +279,11 @@ export type Step
 	static function make(name String, lane String, consumes work Work) returns Step
 		return Step{name: name.clone(), lane: lane.clone(), work: work}
 	end 'make'
+
+	// focusedOnly is whether only the focused gate runs the step, in the lane that no phase of the suites has.
+	export function focusedOnly() returns bool
+		return lane == focusedLane
+	end 'focusedOnly'
 end 'Step'
 
 export typealias Steps = Array with Step
@@ -276,13 +297,15 @@ export type Suite
 	export var testArgs as StringArray
 	// samples are the documents whose samples the step `samples` checks.
 	export var samples as Documents
+	// libraryModules are the modules of the library whose tests the step `stdlib's tests` runs.
+	export var libraryModules as LibraryModules
 	// change is a focused gate's change, by which the duplication ledger names the cause of a problem in an area it did not touch.
 	export var change as Option with dupes.Change
 	// env is what the environment of every program the run starts gains: the pins of the hash's seed and tier, named in WSLENV.
 	var env as EnvMap
 
 	export static function make(consumes host Host, compiler String) returns Suite
-		return Suite{host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, change: Option.none, env: specs.environment()}
+		return Suite{host: host, compiler: compiler.clone(), testArgs: StringArray.create(0), samples: Documents.every, libraryModules: LibraryModules.every, change: Option.none, env: specs.environment()}
 	end 'make'
 
 	// steps are the suites' steps, each in its lane, in the order they run (the focused gate's own steps among them, in the lane
@@ -516,7 +539,7 @@ export type Suite
 	end 'compilesFor'
 
 	// compileUnits compiles each unit for the target, and runs none.
-	export function compileUnits(units TargetUnits, t String) throws sys.Failure
+	function compileUnits(units TargetUnits, t String) throws sys.Failure
 		for u in units 'units'
 			try self.compile(try u.args(t))
 		end 'units'
@@ -526,7 +549,7 @@ export type Suite
 	// every function verified: the benchmarks are not part of the corpus, since they run long enough to time, so a change that
 	// stops one compiling would show only when somebody next measures.
 	function benchmarksCompile() throws sys.Failure
-		for t in targets() 'targets'
+		for t in host.table.all 'targets'
 			var args = StringArray.create(0)
 			args.push("corpus")
 			args.push(FilePath.joinedSpelling("tests", name: "bench"))
@@ -538,12 +561,28 @@ export type Suite
 	// selfCompilesForArm64 compiles the compiler's own source, the largest program there is, for arm64 as well, uncached, with the
 	// IR and the allocation of every function verified, since only the host's build of it runs in the gate.
 	function selfCompilesForArm64() throws sys.Failure
-		try Arm64SelfBuilds.run(compiler, env: self.cacheOffEnvironment())
+		try Arm64SelfBuilds.run(compiler, targets: arm64Targets(host.table), env: self.cacheOffEnvironment())
 	end 'selfCompilesForArm64'
 
+	// testLibrary runs the library's tests: every module's in one run, or each named module's in a run of its own, which `maxon test`
+	// refuses for a module whose files of tests declare none (helpers that its spec tests compile with): that one is named instead.
 	function testLibrary() throws sys.Failure
-		try self.compile(words("test {libraryUnit().root}"))
+		match libraryModules 'modules'
+			every then try self.compile(words("test {libraryUnit().root}"))
+			only(modules) then try self.testLibraryModules(modules)
+		end 'modules'
 	end 'testLibrary'
+
+	function testLibraryModules(modules StringArray) throws sys.Failure
+		for module in modules 'modules'
+			let files = try libraryTestFiles(module)
+			if (try declaringTests(compiler, env: env, files: files)).count() == 0 'helpers'
+				print("{libraryTestsStep}: {libraryUnit().root}/{module} declares no test: its files of tests are helpers\n")
+				continue 'modules'
+			end 'helpers'
+			try self.compile(words("test {libraryUnit().root}/{module}"))
+		end 'modules'
+	end 'testLibraryModules'
 
 	// compilesWithoutTmpdir runs a program with TMPDIR taken out of the environment, as a GitHub runner leaves it: the compiler
 	// must then use /tmp, as maxon does, and the run, which builds its executable there, must succeed and leave the compiler's
@@ -640,20 +679,33 @@ export type Suite
 	end 'otherSelftest'
 end 'Suite'
 
+// arm64Prefix begins the spelling of every arm64 target.
+let arm64Prefix = "arm64-"
+
+// arm64Targets are the table's arm64 targets, which the step `self compiles for arm64` builds the compiler for.
+function arm64Targets(table hosts.Targets) returns StringArray
+	var out = StringArray.create(0)
+	for t in table.all 'targets'
+		if t.startsWith(arm64Prefix) then out.push(t.clone())
+	end 'targets'
+	return out
+end 'arm64Targets'
+
 type Arm64SelfBuilds implements sys.DirectoryWork
 	var compiler as String
+	var targets as StringArray
 	var env as EnvMap
 
 	function runIn(mutates self, root String) throws sys.Failure
 		let builder = compilers.Builder.make()
-		for t in ["arm64-linux", "arm64-macos"] 'targets'
+		for t in targets 'targets'
 			let args = try builder.selfBuildArgs(compiler, path: FilePath.joinedSpelling(root, name: "maxon"), extra: words("--target={t} {compilers.verifyIrFlag}"))
 			_ = try sys.capture("", env: env, name: compiler, args: args)
 		end 'targets'
 	end 'runIn'
 
-	static function run(compiler String, consumes env EnvMap) throws sys.Failure
-		var builds = Arm64SelfBuilds{compiler: compiler.clone(), env: env}
+	static function run(compiler String, consumes targets StringArray, consumes env EnvMap) throws sys.Failure
+		var builds = Arm64SelfBuilds{compiler: compiler.clone(), targets: targets, env: env}
 		try sys.inScratch("minimaxon-self-arm64-", work: builds)
 	end 'run'
 end 'Arm64SelfBuilds'
@@ -679,12 +731,12 @@ type OtherSelftest implements sys.DirectoryWork
 	end 'run'
 end 'OtherSelftest'
 
-// otherRunTargets are the targets other than the host's whose lanes the suites have: arm64-linux's executables run only on an
-// arm64 Linux host, whose native lanes they are (armLinuxLanes), and the Mac's lane is the one that runs arm64-macos's.
+// otherRunTargets are the targets other than the host's whose lanes the suites have: a cross-built target's executables run only
+// on a host of it, whose native lanes they are (crossBuiltLanes), and the Mac's lane is the one that runs macOS's.
 function otherRunTargets(h Host) returns StringArray
 	var out = StringArray.create(0)
-	for t in targets() 'targets'
-		if t == h.target or t == "arm64-macos" or t == "arm64-linux" then continue 'targets'
+	for t in h.table.all 'targets'
+		if t == h.target or t == macOSTarget or h.table.crossBuilt.contains(t) then continue 'targets'
 		out.push(t.clone())
 	end 'targets'
 	return out
@@ -719,7 +771,7 @@ type Options
 end 'Options'
 
 // run is the command `gate suites`.
-export function run(args StringArray) returns ExitCode
+export function run(args StringArray, table hosts.Targets) returns ExitCode
 	let started = sys.now()
 	let o = try Options.parse(args) otherwise (error) 'refused'
 		print("{error.text()}\n")
@@ -737,7 +789,7 @@ export function run(args StringArray) returns ExitCode
 		print("{error.text()}\n")
 		return 1
 	end 'path'
-	var suite = Suite.make(Host.of(hosts.target(), hostOnly: o.hostOnly, part: checked), compiler: compiler)
+	var suite = Suite.make(Host.of(hosts.target(), table: table, hostOnly: o.hostOnly, part: checked), compiler: compiler)
 	suite.testArgs = o.testArgs.clone()
 	var times = Times.create()
 	let verdict = failureOf(suite, times: times)
@@ -761,7 +813,7 @@ export function failureOf(suite Suite, mutates times Times) returns sys.StepVerd
 	if h.limited 'lanes'
 		print("{h.target} runs the lanes {h.lanes.joined(separator: ", ")} only: {h.lanesWhy}\n")
 		for s in steps 'steps'
-			if s.lane != preludeLane and s.lane != focusedLane and not h.lanes.contains(s.lane) then skip(s.name, why: h.lanesWhy)
+			if s.lane != preludeLane and not s.focusedOnly() and not h.lanes.contains(s.lane) then skip(s.name, why: h.lanesWhy)
 		end 'steps'
 	end 'lanes'
 	match h.part 'part'
@@ -782,7 +834,7 @@ end 'failureOf'
 function skipOutsidePart(h Host, partName String, steps Steps)
 	print("{h.target} runs the part {partName} of the gate only: {partWhy}\n")
 	for s in steps 'steps'
-		if s.lane != preludeLane and s.lane != focusedLane and not partRuns(h.part, lane: s.lane) and h.runsLane(s.lane) then skip(s.name, why: partWhy)
+		if s.lane != preludeLane and not s.focusedOnly() and not partRuns(h.part, lane: s.lane) and h.runsLane(s.lane) then skip(s.name, why: partWhy)
 	end 'steps'
 end 'skipOutsidePart'
 

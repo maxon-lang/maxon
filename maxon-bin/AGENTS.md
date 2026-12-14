@@ -105,10 +105,11 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   (arm64 Linux has no gate seed: CI runs its lanes with a compiler another job cross-built): every script runs `gate check` (`./tools/gate.sh check`, `.\tools\gate.ps1 check`), which
   holds the one list of steps (docs/COMPILER.md, "Building on Linux" and "Building on macOS"). A step is added or changed there, never
   in a script.
-- **CI** (`.github/workflows/ci.yml`, docs/COMPILER.md, "Continuous integration") runs the Linux gate (as three jobs at once, `--part=main`,
-  `--part=fuzz` and `--part=cross` of `./tools/gate.sh check`) and the macOS gate (two jobs, `--part=main` and `--part=fuzz,cross`) and, natively on GitHub's
-  arm64 Linux runner, the `arm64-linux` lanes (`./tools/gate.sh suites <compiler>`) on every push; on GitHub's Windows runner, which has no
-  WSL distribution or Mac, it runs the lanes of x64 Windows alone (`.\tools\gate.ps1 check --host-only`, as two jobs at once, `--part=main` and `--part=fuzz,cross`).
+- **CI** (`.github/workflows/ci.yml`, docs/COMPILER.md, "Continuous integration") takes every lane's target, runner and gate jobs from its row of
+  `tools/scripts/targets/targets.tsv` (docs/RELEASING.md, "Targets are rows of `tools/scripts/targets/targets.tsv`"): no workflow spells a target or a runner. Each row with the role `gate` runs
+  `./tools/gate.sh check` from its own seed as `--part=main` and as one job for each item of its `gate-parts` cell (`--part=fuzz`, `--part=cross` or `--part=fuzz+cross`: a run of several parts joins them with `+`), at once.
+  The row with `host-only-gate`, on GitHub's Windows runner, which has no WSL distribution or Mac, runs the lanes of x64 Windows alone (`.\tools\gate.ps1 check --host-only`). The row with `cross-built-compiler` has no seed: on every push its lanes
+  (`./tools/gate.sh suites <compiler>`) run natively on GitHub's arm64 Linux runner, on a compiler another job cross-built.
 - **A landing on `main` is `.\tools\gate.ps1 land`** (`./tools/gate.sh land`) (docs/COMPILER.md, "Tests"; `.claude/skills/land`): the focused gate on the branch, then
   a rebase and, when main gained more than rows of the self compile times, the focused gate again on the rebased tip, then a
   fast-forward push: origin refuses it when main moved (that refusal is what makes agents on several machines land one at a
@@ -130,7 +131,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   may only go up. The full gate runs every spec test (`spec-test specs --require-passed`) and fails when a test that
   `specs/passed.txt` lists does not pass; a test that passes and is not listed is counted as new. A landing runs the tests of
   the spec files its change touches, or whose rows of the list it changes (`spec-test specs --only=<file.md>... --require-passed
-  --record-passed --interpret`), and records them; a change of `maxon-bin/`, `runtime/` or `stdlib/` also holds every spec test to the list natively on the shared library (`spec-test specs --require-passed`), a check that records nothing. `gate specs --record [<file.md>...]` writes the list again (`--record-passed`), of every
+  --record-passed --interpret`), and records them; every other spec file is CI's. `gate specs --record [<file.md>...]` writes the list again (`--record-passed`), of every
   file or of the named ones, every other row as it was: it adds the new passes, each scoped
   to the host that recorded it (`file.md: test @x64-windows`, until every platform that runs it has passed it; docs/COMPILER.md, "Tests"),
   drops a listed test only where its spec file now skips it, and keeps one that fails. A host is held only to the rows that

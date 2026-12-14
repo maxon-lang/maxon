@@ -32,64 +32,87 @@ function inPart(suite Suite, part String) returns StringArray
 	return names
 end 'inPart'
 
-// No lane of an x64 host runs an arm64-linux executable: the gate uses no emulator, and arm64-linux's executables run on the
-// native arm64 job alone. What an x64 host does for arm64-linux is compile. A Windows host that is not host-only is left out of
-// the lists of steps, whose building asks WSL whether it runs x64-linux's executables.
-test 'no lane of an x64 host runs arm64-linux'
-	for h in [Host.of("x64-windows", hostOnly: false, part: Option.none), Host.of("x64-windows", hostOnly: true, part: Option.none), Host.of("x64-linux", hostOnly: false, part: Option.none), Host.of("x64-linux", hostOnly: true, part: Option.none)] 'hosts'
-		let why = try runsTarget(h, t: "arm64-linux") otherwise panic("{h.target} cannot say whether it runs arm64-linux")
-		if not why.isSome() then panic("{h.target} (host-only {h.hostOnly}) runs arm64-linux's executables")
-		match try faultRunner(h, t: "arm64-linux", exe: "overflow") otherwise panic("{h.target} has no fault runner") 'fault'
-			run(_, _) then panic("{h.target} (host-only {h.hostOnly}) runs the fault line of arm64-linux's program")
-			skipped(_) then break
-		end 'fault'
-		if h.windows() and not h.hostOnly then continue 'hosts'
-		let suite = Suite.make(h.clone(), compiler: "maxon")
-		for lane in reached(suite) 'lanes'
-			if lane.contains("arm64-linux") then panic("{h.target} (host-only {h.hostOnly}) has the lane {lane}")
-		end 'lanes'
-		let names = stepNames(suite)
-		for name in names 'names'
-			if name.contains("arm64-linux") and not name.startsWith("compiles for ") and not name.startsWith(stdlibCompilesStep) then panic("{h.target} has the step {name}, which is not a compile")
-		end 'names'
-		for want in ["compiles for arm64-linux", "self compiles for arm64"] 'wanted'
-			if not names.contains(want) then panic("{h.target} (host-only {h.hostOnly}) has no step {want}")
-		end 'wanted'
-	end 'hosts'
-end 'no lane of an x64 host runs arm64-linux'
+function targetsTable() returns hosts.Targets
+	return try hosts.Targets.read() otherwise panic("matrix.sh did not read tools/scripts/targets/targets.tsv")
+end 'targetsTable'
+
+typealias Hosts = Array with Host
+
+// hostsOf are a host of each target of the table, and of each seeded one a host-only one too; a Windows host is host-only alone,
+// since building its steps asks WSL whether it runs x64-linux's executables.
+function hostsOf(table hosts.Targets) returns Hosts
+	var out = Hosts.create(0)
+	for t in table.all 'targets'
+		if t != windowsTarget then out.push(Host.of(t, table: table, hostOnly: false, part: Option.none))
+		if table.hasSeed(t) then out.push(Host.of(t, table: table, hostOnly: true, part: Option.none))
+	end 'targets'
+	return out
+end 'hostsOf'
+
+// No lane of a seeded host runs the executables of a target that runs a cross-built compiler: the gate uses no emulator, and
+// they run on that target's native job alone. What another host does for that target is compile.
+test 'no lane of a seeded host runs a cross-built target'
+	let table = targetsTable()
+	for c in table.crossBuilt 'crossBuilt'
+		for h in hostsOf(table) 'hosts'
+			if h.crossBuilt() then continue 'hosts'
+			let why = try runsTarget(h, t: c) otherwise panic("{h.target} cannot say whether it runs {c}")
+			if not why.isSome() then panic("{h.target} (host-only {h.hostOnly}) runs {c}'s executables")
+			match try faultRunner(h, t: c, exe: "overflow") otherwise panic("{h.target} has no fault runner") 'fault'
+				run(_, _) then panic("{h.target} (host-only {h.hostOnly}) runs the fault line of {c}'s program")
+				skipped(_) then break
+			end 'fault'
+			let suite = Suite.make(h.clone(), compiler: "maxon")
+			for lane in reached(suite) 'lanes'
+				if lane.contains(c) then panic("{h.target} (host-only {h.hostOnly}) has the lane {lane}")
+			end 'lanes'
+			let names = stepNames(suite)
+			for name in names 'names'
+				if name.contains(c) and not name.startsWith("compiles for ") and not name.startsWith(stdlibCompilesStep) then panic("{h.target} has the step {name}, which is not a compile")
+			end 'names'
+			for want in ["compiles for {c}", "self compiles for arm64"] 'wanted'
+				if not names.contains(want) then panic("{h.target} (host-only {h.hostOnly}) has no step {want}")
+			end 'wanted'
+		end 'hosts'
+	end 'crossBuilt'
+end 'no lane of a seeded host runs a cross-built target'
 
 // Every host says of every other target's executables whether it runs them, as the fault line of each target's program asks:
 // only macOS runs macOS's, and none fails the step for want of an answer.
 test 'every host answers whether it runs each target'
-	for h in [Host.of("x64-windows", hostOnly: true, part: Option.none), Host.of("x64-linux", hostOnly: false, part: Option.none), Host.of("arm64-linux", hostOnly: false, part: Option.none), Host.of("arm64-macos", hostOnly: false, part: Option.none)] 'hosts'
-		for t in ["x64-windows", "x64-linux", "arm64-linux", "arm64-macos"] 'targets'
+	let table = targetsTable()
+	for h in hostsOf(table) 'hosts'
+		for t in table.all 'targets'
 			if t == h.target then continue 'targets'
 			let why = try runsTarget(h, t: t) otherwise panic("{h.target} cannot say whether it runs {t}")
-			if t == "arm64-macos" and not why.isSome() then panic("{h.target} runs arm64-macos's executables")
+			if t == macOSTarget and not why.isSome() then panic("{h.target} runs {macOSTarget}'s executables")
 		end 'targets'
 	end 'hosts'
 end 'every host answers whether it runs each target'
 
-// The native arm64 job (`gate suites` on arm64 Linux, which holds armLinuxLanes) reaches the steps that only it can run: the
-// compiler's own suites, the debug info with the fault line of an arm64-linux program, the spec tests, the corpus, the
-// behaviours reruns and the servers' tests.
-test 'the arm64 Linux job reaches what only it runs'
-	let h = Host.of("arm64-linux", hostOnly: false, part: Option.none)
-	let suite = Suite.make(h.clone(), compiler: "maxon")
-	let lanes = reached(suite)
-	for name in ["selftest", "debug info", "specs", specsUnsharedStep, "corpus", "behaviours", serverTestsStep] 'names'
-		if not lanes.contains(laneOf(suite, name: name)) then panic("the step {name} is in a lane that the arm64 job leaves out")
-	end 'names'
-	match try faultRunner(h, t: "arm64-linux", exe: "overflow") otherwise panic("arm64 Linux has no fault runner") 'fault'
-		run(_, _) then break
-		skipped(why) then panic("an arm64 Linux host does not run the fault line of arm64-linux's program: {why}")
-	end 'fault'
-end 'the arm64 Linux job reaches what only it runs'
+// The native job of a target that runs a cross-built compiler (`gate suites`, which holds crossBuiltLanes) reaches the steps that
+// only it can run: the compiler's own suites, the debug info with the fault line of its target's program, the spec tests, the
+// corpus, the behaviours reruns and the servers' tests.
+test 'a cross-built host reaches what only it runs'
+	let table = targetsTable()
+	for c in table.crossBuilt 'crossBuilt'
+		let h = Host.of(c, table: table, hostOnly: false, part: Option.none)
+		let suite = Suite.make(h.clone(), compiler: "maxon")
+		let lanes = reached(suite)
+		for name in ["selftest", "debug info", "specs", specsUnsharedStep, "corpus", "behaviours", serverTestsStep] 'names'
+			if not lanes.contains(laneOf(suite, name: name)) then panic("the step {name} is in a lane that {c}'s job leaves out")
+		end 'names'
+		match try faultRunner(h, t: c, exe: "overflow") otherwise panic("{c} has no fault runner") 'fault'
+			run(_, _) then break
+			skipped(why) then panic("a host of {c} does not run the fault line of its own program: {why}")
+		end 'fault'
+	end 'crossBuilt'
+end 'a cross-built host reaches what only it runs'
 
 // The parts of the gate (--part) are the whole of it, each lane in exactly one, and the steps that make CI's jobs long are where
 // the parts put them: the fuzz steps in `fuzz`, the compiles for the other targets in `cross`, everything else in `main`.
 test 'the parts of the gate are the whole of it'
-	for h in [Host.of("x64-linux", hostOnly: false, part: Option.none), Host.of("x64-linux", hostOnly: true, part: Option.none), Host.of("arm64-macos", hostOnly: false, part: Option.none), Host.of("x64-windows", hostOnly: true, part: Option.none), Host.of("arm64-linux", hostOnly: false, part: Option.none)] 'hosts'
+	for h in hostsOf(targetsTable()) 'hosts'
 		let suite = Suite.make(h.clone(), compiler: "maxon")
 		for lane in reached(suite) 'lanes'
 			var runBy = 0 as Count
@@ -99,7 +122,7 @@ test 'the parts of the gate are the whole of it'
 			if runBy != 1 then panic("{h.target}: the lane {lane} is run by {runBy} parts")
 		end 'lanes'
 		if inPart(suite, part: partFuzz).joined(separator: ",") != "fuzz,fuzz proofs,fuzz services,fuzz concurrent" then panic("{h.target}: the fuzz part is {inPart(suite, part: partFuzz).joined(separator: ",")}")
-		if h.armLinux() then continue 'hosts'
+		if h.crossBuilt() then continue 'hosts'
 		var wantCross = StringArray.create(0)
 		for t in foreignTargets(h) 'foreign'
 			wantCross.push("compiles for {t}")
@@ -119,13 +142,15 @@ test 'the parts of the gate are the whole of it'
 end 'the parts of the gate are the whole of it'
 
 test 'a part that is no part fails'
-	if not (try checkedPart("main,fuzz") otherwise Option.none).holds("main,fuzz") then panic("main,fuzz is refused")
+	if not (try checkedPart("main+fuzz") otherwise Option.none).holds("main+fuzz") then panic("main+fuzz is refused")
 	if (try checkedPart("") otherwise Option.some("x")).isSome() then panic("no part is refused")
-	_ = try checkedPart("main,fast") otherwise (error) 'refused'
-		if not error.text().contains("the parts are main, fuzz, cross") then panic("the refusal says {error.text()}")
-		return
+	for refused in ["main+fast", "fuzz,cross"] 'refused'
+		_ = try checkedPart(refused) otherwise (error) 'refusal'
+			if not error.text().contains("the parts are main, fuzz, cross, which a list of them joins with +") then panic("the refusal says {error.text()}")
+			continue 'refused'
+		end 'refusal'
+		panic("{refused} was accepted")
 	end 'refused'
-	panic("main,fast was accepted")
 end 'a part that is no part fails'
 
 test 'the matchers read the lines of a dump'

@@ -2,6 +2,16 @@ Work here is compiler work.
 
 @../../maxon-bin/AGENTS.md
 
+## The table of targets
+
+- `targets/targets.tsv` is read through `targets/matrix.sh` alone: a script, a workflow or `tools/gate` that
+  needs a target, a runner or a role asks `matrix.sh list COLUMN [selector...]` or `matrix.sh json`, and parses no row
+  itself. No workflow spells a target or a runner but `runs-on:` followed by the `services` row's runner (the
+  repository-fact test in `tests/servers/cli`).
+- `matrix.sh`'s options (`--columns`, `--with`, `--each`) and selectors are held by `test-matrix.sh`, which
+  CI's job `scripts` runs with the other once-only script tests (`test-seed-slot.sh`, `test-ci-verdict.sh`,
+  `test-workflows.sh`). A new option or selector gets a case there.
+
 ## Shell scripts
 
 - Never edit a script while a background job is running it: bash reads a script incrementally by byte

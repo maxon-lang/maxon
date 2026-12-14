@@ -12,8 +12,10 @@ export MAXON_TARGETS_TABLE
 
 usage() {
 	printf '%s\n' \
-		'usage: matrix.sh json [--with NAME=A,B ...] [--count NAME=COLUMN ...] [SELECTOR ...]' \
-		'--count NAME=COLUMN expands each row into NAME=1..N, N being that row'"'"'s COLUMN cell' \
+		'usage: matrix.sh json [--columns A,B,...] [--with NAME=A,B ...] [--each NAME=COLUMN ...] [SELECTOR ...]' \
+		'--columns A,B,... emits only these columns, in this order, before the added dimensions' \
+		'--with NAME=A,B crosses every row with the listed values' \
+		'--each NAME=COLUMN crosses every row with the items of its comma-list COLUMN cell: none for `-`' \
 		'       matrix.sh list COLUMN [SELECTOR ...]' \
 		'a SELECTOR is native, cross or COLUMN=VALUE (the cell is a comma list holding VALUE); all must hold' >&2
 	exit 2
@@ -34,19 +36,27 @@ add_dimension() {
 	option="$1"
 	name="$2"
 
-	for column in $(maxon_table_header); do
-		[ "$column" != "$name" ] || { echo "matrix.sh: $option \`$name\` is already a column of $MAXON_TARGETS_TABLE" >&2; exit 2; }
-	done
-
 	for declared in $dimensions; do
 		[ "$(dimension_name "$declared")" != "$name" ] || { echo "matrix.sh: $option \`$name\` is given twice" >&2; exit 2; }
 	done
 
 	dimensions="$dimensions $3"
+	dimension_names="$dimension_names $option:$name"
+}
+
+require_column() {
+	for column in $(maxon_table_header); do
+		[ "$column" != "$1" ] || return 0
+	done
+
+	echo "matrix.sh: $2 \`$1\` is not a column of $MAXON_TARGETS_TABLE" >&2
+	exit 2
 }
 
 json_matrix() {
 	dimensions=""
+	dimension_names=""
+	columns=""
 	selectors=""
 
 	while [ $# -gt 0 ]; do
@@ -65,26 +75,50 @@ json_matrix() {
 
 				add_dimension --with "${2%%=*}" "$2"
 				shift 2 ;;
-			--count)
+			--each)
 				[ $# -ge 2 ] || usage
 
 				case "$2" in
 					?*=?*) ;;
-					*) echo "matrix.sh: --count takes NAME=COLUMN, not \`$2\`" >&2; exit 2 ;;
+					*) echo "matrix.sh: --each takes NAME=COLUMN, not \`$2\`" >&2; exit 2 ;;
 				esac
 
-				count_column="${2#*=}"
-				header_holds=no
+				require_column "${2#*=}" "--each \`$2\` names"
+				add_dimension --each "${2%%=*}" "${2%%=*}#${2#*=}"
+				shift 2 ;;
+			--columns)
+				[ $# -ge 2 ] || usage
+				[ -z "$columns" ] || { echo "matrix.sh: --columns is given twice" >&2; exit 2; }
 
-				for column in $(maxon_table_header); do
-					[ "$column" != "$count_column" ] || header_holds=yes
-				done
+				case "$2" in
+					""|,*|*,|*",,"*) echo "matrix.sh: --columns takes A,B,..., not \`$2\`" >&2; exit 2 ;;
+				esac
 
-				[ "$header_holds" = yes ] || { echo "matrix.sh: --count \`$2\` names \`$count_column\`, which is not a column of $MAXON_TARGETS_TABLE" >&2; exit 2; }
-
-				add_dimension --count "${2%%=*}" "${2%%=*}#$count_column"
+				columns="$2"
 				shift 2 ;;
 			*) selectors="$selectors $1"; shift ;;
+		esac
+	done
+
+	emitted="$(maxon_table_header | paste -s -d , -)"
+
+	if [ -n "$columns" ]; then
+		emitted=""
+
+		for column in $(printf '%s' "$columns" | tr ',' ' '); do
+			require_column "$column" "--columns"
+
+			case ",$emitted," in
+				*",$column,"*) echo "matrix.sh: --columns names \`$column\` twice" >&2; exit 2 ;;
+			esac
+
+			emitted="${emitted:+$emitted,}$column"
+		done
+	fi
+
+	for declared in $dimension_names; do
+		case ",$emitted," in
+			*",${declared#*:},"*) echo "matrix.sh: ${declared%%:*} \`${declared#*:}\` is already a column of the matrix" >&2; exit 2 ;;
 		esac
 	done
 
@@ -100,7 +134,7 @@ json_matrix() {
 
 	header="$(maxon_table_header | paste -s -d "$TableSeparator" -)"
 
-	printf '%s\n%s\n' "$header" "$rows" | awk -F "$TableSeparator" -v dimensions="$dimensions" '
+	printf '%s\n%s\n' "$header" "$rows" | awk -F "$TableSeparator" -v dimensions="$dimensions" -v emitted="$emitted" '
 		function quoted(text) {
 			if (text ~ /["\\]/) {
 				print "matrix.sh: `" text "` holds a quote or a backslash, which this does not escape" > "/dev/stderr"
@@ -117,11 +151,15 @@ json_matrix() {
 
 		NR == 1 {
 			for (i = 1; i <= NF; i++) {
-				key[i] = $i
 				column_index[$i] = i
 			}
 
-			width = NF
+			width = split(emitted, key, ",")
+
+			for (i = 1; i <= width; i++) {
+				source[i] = column_index[key[i]]
+			}
+
 			next
 		}
 
@@ -129,7 +167,7 @@ json_matrix() {
 			object = ""
 
 			for (i = 1; i <= width; i++) {
-				object = object (i > 1 ? "," : "") quoted(key[i]) ":" quoted($i)
+				object = object (i > 1 ? "," : "") quoted(key[i]) ":" quoted($(source[i]))
 			}
 
 			variants[1] = object
@@ -144,20 +182,16 @@ json_matrix() {
 				} else {
 					at = index(dimension[d], "#")
 					name = substr(dimension[d], 1, at - 1)
-					count_column = substr(dimension[d], at + 1)
-					count_cell = $(column_index[count_column])
+					each_column = substr(dimension[d], at + 1)
+					each_cell = $(column_index[each_column])
 
-					if (count_cell !~ /^[1-9][0-9]*$/) {
-						print "matrix.sh: --count " name "=" count_column " needs a positive count, but " $(column_index["target"]) " holds `" count_cell "`" > "/dev/stderr"
+					if (each_cell == "") {
+						print "matrix.sh: --each " name "=" each_column " needs a list or `-`, but " $(column_index["target"]) " holds an empty cell" > "/dev/stderr"
 						failed = 1
 						exit 1
 					}
 
-					value_count = count_cell + 0
-
-					for (w = 1; w <= value_count; w++) {
-						value[w] = w
-					}
+					value_count = each_cell == "-" ? 0 : split(each_cell, value, ",")
 				}
 
 				next_count = 0

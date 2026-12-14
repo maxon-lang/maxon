@@ -1,0 +1,172 @@
+// Every target and runner a workflow or an installer uses is read from the table of targets: no line of either, comment or not,
+// names one of the table's targets, and none names one of its runners but the line that puts a job that is no target's lane on
+// the runner of the row with the role `services`, since no job can read the table before a runner takes it.
+
+let WorkflowsDir = ".github/workflows"
+
+let WorkflowSuffix = ".yml"
+
+let InstallerDir = "tools/installer"
+
+let InstallerScripts = ["website/public/install.sh", "website/public/install.ps1"]
+
+// The gate reads roles too, through `matrix.sh`, as does the check of the workflows' verdict jobs.
+let GateDir = "tools/gate"
+
+let GateSourceSuffixes = [".maxon", ".maxtest"]
+
+let WorkflowCheckScript = "tools/scripts/test-workflows.sh"
+
+let FirstLineNumber = 1
+
+let RunsOnKey = "runs-on:"
+
+let ExpressionOpener = "$\{\{"
+
+let ServicesRole = "services"
+
+// A role is named as a `matrix.sh` selector, or in a workflow expression by the one idiom that tests a matrix entry's roles.
+let RoleSelector = "roles="
+
+let RoleSelectorEnders = [" ", ")", "\"", "'", "`", ",", "{", "}"]
+
+let RoleTestOpener = "matrix.roles), ',"
+
+let RoleTestEnders = [",'"]
+
+function pathOf(spelled String) returns FilePath
+	return try FilePath.from(spelled) otherwise panic("the gate could not run — '{spelled}' is not a spellable path.")
+end 'pathOf'
+
+function workflowPaths() returns StringArray
+	var paths = StringArray.create(0)
+	for workflow in harness.filesUnderEndingWith(harness.fixtureDir(WorkflowsDir), suffix: WorkflowSuffix) 'eachWorkflow'
+		paths.push("{workflow}")
+	end 'eachWorkflow'
+	if paths.isEmpty() then panic("the gate could not run — {WorkflowsDir} holds no *{WorkflowSuffix} file, so the search would miss every workflow.")
+	paths.sort()
+	return paths
+end 'workflowPaths'
+
+// scannedPaths are the files whose lines may not spell a target or a runner, sorted: every workflow, the two install scripts and
+// every file below the installers' directory.
+function scannedPaths() returns StringArray
+	var paths = workflowPaths()
+	let installers = harness.filesUnder(harness.fixtureDir(InstallerDir))
+	if installers.isEmpty() then panic("the gate could not run — {InstallerDir} holds no file, so the search would miss every installer.")
+	for installer in installers 'eachInstaller'
+		paths.push("{installer}")
+	end 'eachInstaller'
+	for script in InstallerScripts 'eachScript'
+		paths.push("{harness.checkoutFile(script)}")
+	end 'eachScript'
+	paths.sort()
+	return paths
+end 'scannedPaths'
+
+// roleReaderPaths are the files that choose lanes by role, sorted: every workflow, the gate's sources and the check of the
+// workflows' verdict jobs.
+function roleReaderPaths() returns StringArray
+	var paths = workflowPaths()
+	for suffix in GateSourceSuffixes 'eachSuffix'
+		for source in harness.filesUnderEndingWith(harness.fixtureDir(GateDir), suffix: suffix) 'eachSource'
+			paths.push("{source}")
+		end 'eachSource'
+	end 'eachSuffix'
+	paths.push("{harness.checkoutFile(WorkflowCheckScript)}")
+	paths.sort()
+	return paths
+end 'roleReaderPaths'
+
+function linesOf(spelled String) returns StringArray
+	return harness.outputLines(harness.fileText(pathOf(spelled)))
+end 'linesOf'
+
+// servicesRunsOn is the one line that may spell a runner: `runs-on:` and the runner of the one native row with the role `services`.
+function servicesRunsOn() returns String throws TestFailure
+	let runners = harness.nativeRunnersWithRole(ServicesRole)
+	try Expect.equal(runners.count(), expected: 1, message: "exactly one native row of {harness.TargetsTablePath} gives the role `{ServicesRole}`, whose runner runs every job that is no target's lane; the rows with it have the runners: {harness.joined(runners, separator: harness.Space)}")
+	let runner = try runners.first() otherwise panic("the gate could not run — one services runner was counted and none was read.")
+	return "{RunsOnKey} {runner}"
+end 'servicesRunsOn'
+
+// namesAfter are the names that follow each `opener` in `line`, each ending at the first of `enders` or at the line's end.
+function namesAfter(line String, opener String, enders StringArray) returns StringArray
+	var names = StringArray.create(0)
+	for (at, piece) in line.split(opener).enumerated() 'eachPiece'
+		if at == 0 then continue 'eachPiece'
+		var name = piece.clone()
+		for ender in enders 'eachEnder'
+			if not name.contains(ender) then continue 'eachEnder'
+			let nameEnd = try name.findFirst(ender) otherwise panic("the gate could not run — '{name}' holds `{ender}` and yet does not contain it.")
+			name = name.slice(name.startIndex(), endIndex: nameEnd).clone()
+		end 'eachEnder'
+		if not name.isEmpty() then names.push(name)
+	end 'eachPiece'
+	return names
+end 'namesAfter'
+
+function rolesNamedIn(line String) returns StringArray
+	var roles = namesAfter(line, opener: RoleSelector, enders: RoleSelectorEnders)
+	roles.append(namesAfter(line, opener: RoleTestOpener, enders: RoleTestEnders))
+	return roles
+end 'rolesNamedIn'
+
+test 'no workflow or installer spells a target'
+	let targets = harness.tableTargets()
+	var findings = StringArray.create(0)
+	for spelled in scannedPaths() 'eachFile'
+		for (at, line) in linesOf(spelled).enumerated() 'eachLine'
+			for target in targets 'eachTarget'
+				if line.contains(target) then findings.push("{spelled}:{at + FirstLineNumber}: `{target}`")
+			end 'eachTarget'
+		end 'eachLine'
+	end 'eachFile'
+	try Expect.isTrue(findings.isEmpty(), message: "these lines spell a target that {harness.TargetsTablePath} lists, instead of reading it from the table:{harness.listedLines(findings)}")
+end 'no workflow or installer spells a target'
+
+test 'no workflow or installer spells a runner but on the services line'
+	let allowed = try servicesRunsOn()
+	let runners = harness.nativeRunners()
+	var findings = StringArray.create(0)
+	for spelled in scannedPaths() 'eachFile'
+		for (at, line) in linesOf(spelled).enumerated() 'eachLine'
+			if line.trim() == allowed then continue 'eachLine'
+			for runner in runners 'eachRunner'
+				if line.contains(runner) then findings.push("{spelled}:{at + FirstLineNumber}: `{runner}`")
+			end 'eachRunner'
+		end 'eachLine'
+	end 'eachFile'
+	try Expect.isTrue(findings.isEmpty(), message: "these lines spell a runner that {harness.TargetsTablePath} lists, instead of reading it from the table (`$\{\{ matrix.runner \}\}` over a matrix of `matrix.sh json`), and are not `{allowed}`:{harness.listedLines(findings)}")
+end 'no workflow or installer spells a runner but on the services line'
+
+test 'every runs-on of a workflow is an expression or the services line'
+	let allowed = try servicesRunsOn()
+	var findings = StringArray.create(0)
+	for spelled in workflowPaths() 'eachFile'
+		for (at, line) in linesOf(spelled).enumerated() 'eachLine'
+			let trimmed = line.trim()
+			if not trimmed.startsWith(RunsOnKey) or trimmed == allowed then continue 'eachLine'
+			let value = trimmed.replaceFirst(RunsOnKey, with: "")
+			if not value.trim().startsWith(ExpressionOpener) then findings.push("{spelled}:{at + FirstLineNumber}: `{trimmed}`")
+		end 'eachLine'
+	end 'eachFile'
+	try Expect.isTrue(findings.isEmpty(), message: "these jobs name a runner by hand: a target's lane reads its runner from {harness.TargetsTablePath} (`$\{\{ matrix.runner \}\}`), and every other job is `{allowed}`:{harness.listedLines(findings)}")
+end 'every runs-on of a workflow is an expression or the services line'
+
+test 'every role read is given by a row, and every role a row gives is read'
+	let given = harness.tableRoles()
+	var read = StringArray.create(0)
+	var unknown = StringArray.create(0)
+	for spelled in roleReaderPaths() 'eachFile'
+		for (at, line) in linesOf(spelled).enumerated() 'eachLine'
+			for role in rolesNamedIn(line) 'eachRole'
+				if not given.contains(role) then unknown.push("{spelled}:{at + FirstLineNumber}: `{role}`")
+				if not read.contains(role) then read.push(role.clone())
+			end 'eachRole'
+		end 'eachLine'
+	end 'eachFile'
+	try Expect.isTrue(unknown.isEmpty(), message: "these lines read a role that no row of {harness.TargetsTablePath} gives, so they select nothing:{harness.listedLines(unknown)}")
+	let unread = harness.wordsMissingFrom(given, second: read)
+	try Expect.isTrue(unread.isEmpty(), message: "no workflow, no source of {GateDir} and not {WorkflowCheckScript} reads these roles that {harness.TargetsTablePath} gives (as `{RoleSelector}<role>` or `contains(format(',\{0\},', matrix.roles), ',<role>,')`), so a row's role decides nothing: {harness.joined(unread, separator: harness.Space)}")
+end 'every role read is given by a row, and every role a row gives is read'

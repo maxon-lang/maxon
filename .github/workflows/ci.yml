@@ -1,8 +1,12 @@
-# The gate on the hosts GitHub runs: x64 Linux runs `./tools/gate.sh check` in three parts at once and arm64 macOS in two (main, and fuzz with cross), arm64 Linux, which
-# has no seed, runs natively the lanes of a compiler that another job cross-built, and x64 Windows runs the lanes of its own target
-# in two parts the same way (`gate check --host-only --part=...`: the runner has no WSL distribution or Mac, and the run names each step it leaves out)
-# (docs/COMPILER.md, "Continuous integration"). Every job's tools/gate.ps1 or tools/gate.sh fetches the seed that tools/scripts/seed-tag pins
-# (tools/scripts/fetch-seed.sh, with the workflow's token) into .bootstrap/ before it builds anything.
+# The gate on the hosts GitHub runs. Each lane's target, runner and gate jobs are its row of tools/scripts/targets/targets.tsv, which
+# the job `lanes` reads: every row with the role `gate` runs `gate check --part=main` in one job and each item of its `gate-parts` cell
+# in another, at once; a row with `host-only-gate` passes `--host-only` (the runner has no WSL distribution or Mac, and the run names
+# each step it leaves out); the row with `cross-built-compiler` has no seed, and runs natively the lanes of a compiler that another job
+# cross-built (docs/COMPILER.md, "Continuous integration"). Every job's tools/gate.ps1 or tools/gate.sh fetches the seed that
+# tools/scripts/seed-tag pins (tools/scripts/fetch-seed.sh, with the workflow's token) into .bootstrap/ before it builds anything.
+#
+# A job that is no target's lane runs on the runner of the row with the role `services`, spelled here as the one runner a workflow
+# may spell, since no job can read the table before a runner takes it (the targets table's fact test in tests/servers/cli).
 name: ci
 
 on:
@@ -30,59 +34,105 @@ env:
   GH_TOKEN: ${{ github.token }}
 
 jobs:
-  # The x64 Linux gate is three jobs that run at once, each a part of it (tools/gate/suites, partFlag; a test holds that each part has a job
-  # here): the whole of it took 26 to 30 minutes in one job. The generators and the suites of the host's own target are `main`.
-  linux-x64:
+  lanes:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 5
+    outputs:
+      main: ${{ steps.matrix.outputs.main }}
+      parts: ${{ steps.matrix.outputs.parts }}
     steps:
       - uses: actions/checkout@v5
-      - name: Archive, seed slot, CI verdict, workflow and bench helper tests
+        with:
+          sparse-checkout: |
+            tools/scripts/targets/targets.tsv
+            tools/scripts/lib/host-binaries.sh
+            tools/scripts/targets/matrix.sh
+          sparse-checkout-cone-mode: false
+      - name: Read the gate lanes from the table
+        id: matrix
         run: |
-          bash tools/scripts/test-archive.sh
+          main="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --with part=main native roles=gate)"
+          parts="$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles --each part=gate-parts native roles=gate)"
+          {
+            echo "main=$main"
+            echo "parts=$parts"
+          } >> "$GITHUB_OUTPUT"
+
+  # The tests of the scripts that run once, whatever the lanes.
+  scripts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Seed slot, CI verdict, workflow, target matrix and bench helper tests
+        run: |
           bash tools/scripts/test-seed-slot.sh
           bash tools/scripts/test-ci-verdict.sh
           bash tools/scripts/test-workflows.sh
+          sh tools/scripts/test-matrix.sh
           python3 -I tools/scripts/test-bench-common.py
-      - name: Gate, the part main
-        run: ./tools/gate.sh check --part=main
-      # The VS Code extension's end-to-end suite runs against the compiler the gate just built, on the lanes whose row of
-      # tools/scripts/targets/targets.tsv has the role `vscode-suite`. Each step runs after a gate failure too, so one red step cannot
-      # hide the other's result.
-      - &extension-role
-        name: Does this lane run the VS Code extension suite
-        id: extension
-        if: ${{ !cancelled() }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          . tools/scripts/lib/host-binaries.sh
-          target="$(maxon_host_target)"
-          lanes="$(./tools/scripts/targets/matrix.sh list target native roles=vscode-suite)"
 
-          if printf '%s\n' "$lanes" | grep -qx "$target"; then
-            echo "runs=yes" >> "$GITHUB_OUTPUT"
-            echo "compiler=$(maxon_compiler_path "$GITHUB_WORKSPACE")" >> "$GITHUB_OUTPUT"
-          else
-            echo "runs=no" >> "$GITHUB_OUTPUT"
-          fi
-      - &extension-node
-        name: Node for the VS Code extension suite
-        if: ${{ !cancelled() && steps.extension.outputs.runs == 'yes' }}
+  # The part main of a lane's gate: the generators, the suites of the host's own target and, on every host, the proof that the
+  # compiler reproduces itself. Every part of tools/gate/suites is in exactly one of a lane's jobs (its test holds the table to it).
+  gate-main:
+    needs: lanes
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.lanes.outputs.main) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      # The runner's git converts line endings (its system config has core.autocrlf=true), and the repository's files are as committed:
+      # a layout check rejects a carriage return. Its long paths are already on (LongPathsEnabled), and git is asked for them too.
+      - &windows-git
+        name: Git settings
+        if: runner.os == 'Windows'
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v5
+      # macOS gives a process the task of another (task_for_pid, which a test that samples its child asks for) only where
+      # developer mode lets the developer tools debug: every program a runner builds carries get-task-allow, and the machine
+      # must allow it, as maxon's lane does.
+      - &macos-developer-tools
+        name: Authorize the developer tools
+        if: runner.os == 'macOS'
+        run: |
+          sudo /usr/sbin/DevToolsSecurity -enable
+          /usr/sbin/DevToolsSecurity -status
+      # On Windows with the bash tools/gate.ps1 runs the scripts with, as its seed fetch unpacks with them.
+      - name: Archive tests
+        if: runner.os != 'Windows'
+        run: bash tools/scripts/test-archive.sh
+      - name: Archive tests (Windows)
+        if: runner.os == 'Windows'
+        run: '& (.\tools\scripts\git-bash.ps1) tools/scripts/test-archive.sh'
+      - &gate-unix
+        name: Gate, the part ${{ matrix.part }}
+        if: runner.os != 'Windows'
+        run: ./tools/gate.sh check ${{ contains(format(',{0},', matrix.roles), ',host-only-gate,') && '--host-only' || '' }} --part=${{ matrix.part }}
+      - &gate-windows
+        name: Gate, the part ${{ matrix.part }} (Windows)
+        if: runner.os == 'Windows'
+        run: .\tools\gate.ps1 check ${{ contains(format(',{0},', matrix.roles), ',host-only-gate,') && '--host-only' || '' }} --part=${{ matrix.part }}
+      # The VS Code extension's end-to-end suite runs against the compiler the gate just built, on the lanes whose row has the role
+      # `vscode-suite`. Each step runs after a gate failure too, so one red step cannot hide the other's result.
+      - name: Node for the VS Code extension suite
+        if: ${{ !cancelled() && contains(format(',{0},', matrix.roles), ',vscode-suite,') }}
         uses: actions/setup-node@v5
         with:
           node-version-file: vscode-extension/.node-version
           cache: npm
           cache-dependency-path: vscode-extension/package-lock.json
-      - &extension-suite
-        name: VS Code extension suite
-        if: ${{ !cancelled() && steps.extension.outputs.runs == 'yes' }}
+      - name: VS Code extension suite
+        if: ${{ !cancelled() && contains(format(',{0},', matrix.roles), ',vscode-suite,') }}
         shell: bash
-        working-directory: vscode-extension
-        env:
-          MAXON_E2E_COMPILER: ${{ steps.extension.outputs.compiler }}
         run: |
           set -euo pipefail
+          . tools/scripts/lib/host-binaries.sh
+          MAXON_E2E_COMPILER="$(maxon_compiler_path "$GITHUB_WORKSPACE")"
+          export MAXON_E2E_COMPILER
+          cd vscode-extension
           npm ci
 
           case "$RUNNER_OS" in
@@ -101,31 +151,29 @@ jobs:
               ;;
           esac
 
-  # The fuzz steps.
-  linux-x64-fuzz:
-    runs-on: ubuntu-latest
+  # The other gate jobs of a lane, one for each item of its `gate-parts` cell: the fuzz steps, and the compiles of the corpus and of
+  # the compiler's own tests for the targets that the lane's host does not run.
+  gate-parts:
+    needs: lanes
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.lanes.outputs.parts) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
+      - *windows-git
       - uses: actions/checkout@v5
-      - name: Gate, the part fuzz
-        run: ./tools/gate.sh check --part=fuzz
+      - *macos-developer-tools
+      - *gate-unix
+      - *gate-windows
 
-  # The compiles of the corpus and of the compiler's own tests for the targets that x64 Linux does not run.
-  linux-x64-cross:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      - name: Gate, the part cross
-        run: ./tools/gate.sh check --part=cross
+  # The compiler for the lane with no seed. It does not wait for the gate: the workflow fails if the gate does.
+  cross-built-compiler:
+    uses: ./.github/workflows/cross-built-compiler.yml
 
-  # The compiler for the arm64 job, which has no seed. It does not wait for the gate: the workflow fails if the gate does.
-  arm64-compiler:
-    uses: ./.github/workflows/arm64-compiler.yml
-
-  linux-arm64:
-    needs: arm64-compiler
-    runs-on: ${{ needs.arm64-compiler.outputs.runner }}
+  cross-built-lanes:
+    needs: cross-built-compiler
+    runs-on: ${{ needs.cross-built-compiler.outputs.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -140,82 +188,9 @@ jobs:
       # SHA-512 take the hardware path (runtime/sha512.maxon) or the software one here.
       - name: SHA-512 instructions
         run: grep -o -m1 -w sha512 /proc/cpuinfo || echo "no sha512"
-      # The compiler's own suites, the debug info (with the fault line of a program of this lane's target), the spec tests, and the corpus and the behaviours reruns for this lane's target run natively (tools/gate/suites, armLinuxLanes); no gate lane uses an emulator. The compiler of the suites builds tools/gate/, as this host has no seed.
+      # The compiler's own suites, the debug info (with the fault line of a program of this lane's target), the spec tests, and the corpus and the behaviours reruns for this lane's target run natively (tools/gate/suites, crossBuiltLanes); no gate lane uses an emulator. The compiler of the suites builds tools/gate/, as this host has no seed.
       - name: Lanes
         run: ./tools/gate.sh suites bin/maxon
-
-  # The arm64 macOS gate is two jobs that run at once: the part main, and the parts fuzz and cross.
-  macos-arm64:
-    runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v5
-      # macOS gives a process the task of another (task_for_pid, which a test that samples its child asks for) only where
-      # developer mode lets the developer tools debug: every program a runner builds carries get-task-allow, and the machine
-      # must allow it, as maxon's lane does.
-      - name: Authorize the developer tools
-        run: |
-          sudo /usr/sbin/DevToolsSecurity -enable
-          /usr/sbin/DevToolsSecurity -status
-      - name: Archive tests
-        run: bash tools/scripts/test-archive.sh
-      - name: Gate, the part main
-        run: ./tools/gate.sh check --part=main
-      - *extension-role
-      - *extension-node
-      - *extension-suite
-
-  macos-arm64-cross:
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
-      # macOS gives a process the task of another (task_for_pid, which a test that samples its child asks for) only where
-      # developer mode lets the developer tools debug: every program a runner builds carries get-task-allow, and the machine
-      # must allow it, as maxon's lane does.
-      - name: Authorize the developer tools
-        run: |
-          sudo /usr/sbin/DevToolsSecurity -enable
-          /usr/sbin/DevToolsSecurity -status
-      - name: Gate, the parts fuzz and cross
-        run: ./tools/gate.sh check --part=fuzz,cross
-
-  # The x64 Windows gate is two jobs that run at once: the part main, which also holds the proof that the compiler reproduces
-  # itself, and the parts fuzz and cross. Each has the runner's settings below.
-  windows-x64:
-    runs-on: windows-latest
-    timeout-minutes: 40
-    steps:
-      # The runner's git converts line endings (its system config has core.autocrlf=true), and the repository's files are as committed:
-      # a layout check rejects a carriage return. Its long paths are already on (LongPathsEnabled), and git is asked for them too.
-      - name: Git settings
-        run: |
-          git config --global core.autocrlf false
-          git config --global core.longpaths true
-      - uses: actions/checkout@v5
-      # With the bash tools/gate.ps1 runs the scripts with, as its seed fetch unpacks with them.
-      - name: Archive tests
-        run: '& (.\tools\scripts\git-bash.ps1) tools/scripts/test-archive.sh'
-      # The runner has no WSL or Mac, so the gate runs only the lanes of x64 Windows, names each step it leaves out and
-      # still compiles for the other targets (tools/gate/suites, ownLanes).
-      - name: Gate, the part main
-        run: .\tools\gate.ps1 check --host-only --part=main
-      - *extension-role
-      - *extension-node
-      - *extension-suite
-
-  windows-x64-cross:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - name: Git settings
-        run: |
-          git config --global core.autocrlf false
-          git config --global core.longpaths true
-      - uses: actions/checkout@v5
-      # The fuzz steps and the compiles for the other targets.
-      - name: Gate, the parts fuzz and cross
-        run: .\tools\gate.ps1 check --host-only --part=fuzz,cross
 
   # The verdict of this attempt, as every workflow's job `verdict` reports it (tools/scripts/ci-verdict.sh; docs/COMPILER.md,
   # "Continuous integration"), and here also the commit status ci/main-verdict of the run's commit, which every reader of CI's
@@ -228,7 +203,7 @@ jobs:
   # that was replaced while it waited ran no job, this one included, and an undecided one says nothing about main.
   verdict:
     if: always()
-    needs: [linux-x64, linux-x64-fuzz, linux-x64-cross, arm64-compiler, linux-arm64, macos-arm64, macos-arm64-cross, windows-x64, windows-x64-cross]
+    needs: [lanes, scripts, gate-main, gate-parts, cross-built-compiler, cross-built-lanes]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

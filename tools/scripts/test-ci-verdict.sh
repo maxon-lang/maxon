@@ -76,47 +76,47 @@ classified() {
 	classify_jobs "${2:-}" <"$1"
 }
 
-green="$(jobs_file green.json "$(lane linux-x64 success 1000023739 6)" "$(lane macos-arm64 success 1000023559 6)" "$(lane linux-arm64 skipped null 0)" "$(verdict_running)")"
-failed="$(jobs_file failed.json "$(lane linux-x64 failure 1000023739 6)" "$(lane macos-arm64 success 1000023559 6)" "$(verdict_running)")"
-timed_out="$(jobs_file timed-out.json "$(lane linux-x64 timed_out 1000023739 6)" "$(verdict_running)")"
-ran_then_cancelled="$(jobs_file ran-then-cancelled.json "$(lane windows-x64 cancelled 1000023741 4)" "$(lane linux-x64 success 1000023739 6)" "$(verdict_running)")"
-runner_then_cancelled="$(jobs_file runner-then-cancelled.json "$(lane windows-x64 cancelled 1000023741 0)" "$(verdict_running)")"
-steps_then_cancelled="$(jobs_file steps-then-cancelled.json "$(lane windows-x64 cancelled 0 2)" "$(verdict_running)")"
-# The jobs of run 47948441834's first attempt, where GitHub never placed macos-arm64.
-unplaced="$(jobs_file unplaced.json "$(never_acquired macos-arm64)" "$(lane windows-x64-cross success 1000023740 6)" "$(lane macos-arm64-cross success 1000023745 6)" "$(lane "arm64-compiler / build" success 1000023736 7)" "$(lane linux-x64-fuzz success 1000023737 5)" "$(lane windows-x64 success 1000023741 6)" "$(lane linux-x64-cross success 1000023738 5)" "$(lane linux-x64 success 1000023739 6)" "$(lane linux-arm64 success 1000023744 8)" "$(verdict_running)")"
-unplaced_both="$(jobs_file unplaced-both.json "$(never_acquired macos-arm64)" "$(never_acquired macos-arm64-cross)" "$(lane linux-x64 success 1000023739 6)" "$(verdict_running)")"
-unplaced_and_failed="$(jobs_file unplaced-and-failed.json "$(never_acquired macos-arm64)" "$(lane linux-x64 failure 1000023739 6)" "$(verdict_running)")"
-unplaced_dependency="$(jobs_file unplaced-dependency.json "$(never_acquired arm64-compiler)" "$(lane linux-arm64 skipped null 0)" "$(verdict_running)")"
-unplaced_verdict_done="$(jobs_file unplaced-verdict-done.json "$(never_acquired macos-arm64)" "$(lane verdict success 1000023750 3)")"
-verdict_unplaced="$(jobs_file verdict-unplaced.json "$(lane linux-x64 success 1000023739 6)" "$(lane macos-arm64 success 1000023559 6)" "$(never_acquired verdict)")"
-verdict_failed="$(jobs_file verdict-failed.json "$(lane linux-x64 success 1000023739 6)" "$(lane verdict failure 1000023750 3)")"
-no_verdict_job="$(jobs_file no-verdict-job.json "$(lane linux-x64 success 1000023739 6)" "$(lane linux-arm64 skipped null 0)")"
+green="$(jobs_file green.json "$(lane "gate-main (x64-linux)" success 1000023739 6)" "$(lane "gate-main (arm64-macos)" success 1000023559 6)" "$(lane "cross-built-lanes" skipped null 0)" "$(verdict_running)")"
+failed="$(jobs_file failed.json "$(lane "gate-main (x64-linux)" failure 1000023739 6)" "$(lane "gate-main (arm64-macos)" success 1000023559 6)" "$(verdict_running)")"
+timed_out="$(jobs_file timed-out.json "$(lane "gate-main (x64-linux)" timed_out 1000023739 6)" "$(verdict_running)")"
+ran_then_cancelled="$(jobs_file ran-then-cancelled.json "$(lane "gate-main (x64-windows)" cancelled 1000023741 4)" "$(lane "gate-main (x64-linux)" success 1000023739 6)" "$(verdict_running)")"
+runner_then_cancelled="$(jobs_file runner-then-cancelled.json "$(lane "gate-main (x64-windows)" cancelled 1000023741 0)" "$(verdict_running)")"
+steps_then_cancelled="$(jobs_file steps-then-cancelled.json "$(lane "gate-main (x64-windows)" cancelled 0 2)" "$(verdict_running)")"
+# The jobs of run 47948441834's first attempt, where GitHub never placed the arm64 macOS gate's part main, by this ci.yml's job names.
+unplaced="$(jobs_file unplaced.json "$(never_acquired "gate-main (arm64-macos)")" "$(lane "gate-parts (x64-windows)" success 1000023740 6)" "$(lane "gate-parts (arm64-macos)" success 1000023745 6)" "$(lane "cross-built-compiler / build" success 1000023736 7)" "$(lane "gate-parts (x64-linux, fuzz)" success 1000023737 5)" "$(lane "gate-main (x64-windows)" success 1000023741 6)" "$(lane "gate-parts (x64-linux, cross)" success 1000023738 5)" "$(lane "gate-main (x64-linux)" success 1000023739 6)" "$(lane "cross-built-lanes" success 1000023744 8)" "$(verdict_running)")"
+unplaced_both="$(jobs_file unplaced-both.json "$(never_acquired "gate-main (arm64-macos)")" "$(never_acquired "gate-parts (arm64-macos)")" "$(lane "gate-main (x64-linux)" success 1000023739 6)" "$(verdict_running)")"
+unplaced_and_failed="$(jobs_file unplaced-and-failed.json "$(never_acquired "gate-main (arm64-macos)")" "$(lane "gate-main (x64-linux)" failure 1000023739 6)" "$(verdict_running)")"
+unplaced_dependency="$(jobs_file unplaced-dependency.json "$(never_acquired "cross-built-compiler")" "$(lane "cross-built-lanes" skipped null 0)" "$(verdict_running)")"
+unplaced_verdict_done="$(jobs_file unplaced-verdict-done.json "$(never_acquired "gate-main (arm64-macos)")" "$(lane verdict success 1000023750 3)")"
+verdict_unplaced="$(jobs_file verdict-unplaced.json "$(lane "gate-main (x64-linux)" success 1000023739 6)" "$(lane "gate-main (arm64-macos)" success 1000023559 6)" "$(never_acquired verdict)")"
+verdict_failed="$(jobs_file verdict-failed.json "$(lane "gate-main (x64-linux)" success 1000023739 6)" "$(lane verdict failure 1000023750 3)")"
+no_verdict_job="$(jobs_file no-verdict-job.json "$(lane "gate-main (x64-linux)" success 1000023739 6)" "$(lane "cross-built-lanes" skipped null 0)")"
 # The jobs of nightly-fuzz's first attempts of Dec 7, 9 and 10 (runs 47832141700, 48354358054 and 48615218196): GitHub never
 # placed `prepare`, both lanes were skipped for it, and the workflow had no job `verdict`.
-nightly="$(jobs_file nightly.json "$(never_acquired prepare)" "$(lane linux-arm64 skipped null 0)" "$(lane macos-arm64 skipped null 0)")"
-unfinished="$(jobs_file unfinished.json "$(job linux-x64 in_progress null 1000023739 2)" "$(verdict_running)")"
-unhandled="$(jobs_file unhandled.json "$(lane linux-x64 action_required 0 0)" "$(verdict_running)")"
+nightly="$(jobs_file nightly.json "$(never_acquired prepare)" "$(lane "fuzz (arm64-linux)" skipped null 0)" "$(lane "fuzz (arm64-macos)" skipped null 0)")"
+unfinished="$(jobs_file unfinished.json "$(job "gate-main (x64-linux)" in_progress null 1000023739 2)" "$(verdict_running)")"
+unhandled="$(jobs_file unhandled.json "$(lane "gate-main (x64-linux)" action_required 0 0)" "$(verdict_running)")"
 only_verdict="$(jobs_file only-verdict.json "$(verdict_running)")"
 # The jobs of run 48441299331's first attempt, which a newer push to main replaced while it waited.
 no_job="$(jobs_file no-job.json)"
 
 assert_eq "$(classified "$green")" "green	" "every lane passed or was skipped"
-assert_eq "$(classified "$failed")" "red	linux-x64" "a failed lane"
-assert_eq "$(classified "$timed_out")" "red	linux-x64" "a lane that timed out"
-assert_eq "$(classified "$ran_then_cancelled")" "red	windows-x64" "a lane cancelled after it ran steps"
-assert_eq "$(classified "$runner_then_cancelled")" "red	windows-x64" "a lane cancelled after a runner took it"
-assert_eq "$(classified "$steps_then_cancelled")" "red	windows-x64" "a lane cancelled with steps and no runner id"
-assert_eq "$(classified "$unplaced")" "undecided	macos-arm64" "a lane GitHub never placed"
-assert_eq "$(classified "$unplaced_both")" "undecided	macos-arm64, macos-arm64-cross" "two lanes GitHub never placed"
-assert_eq "$(classified "$unplaced_and_failed")" "red	linux-x64" "a lane never placed beside a failed one"
-assert_eq "$(classified "$unplaced_dependency")" "undecided	arm64-compiler" "a lane skipped because its dependency was never placed"
-assert_eq "$(classified "$unplaced_verdict_done")" "undecided	macos-arm64" "a finished verdict job that passed changes nothing"
+assert_eq "$(classified "$failed")" "red	gate-main (x64-linux)" "a failed lane"
+assert_eq "$(classified "$timed_out")" "red	gate-main (x64-linux)" "a lane that timed out"
+assert_eq "$(classified "$ran_then_cancelled")" "red	gate-main (x64-windows)" "a lane cancelled after it ran steps"
+assert_eq "$(classified "$runner_then_cancelled")" "red	gate-main (x64-windows)" "a lane cancelled after a runner took it"
+assert_eq "$(classified "$steps_then_cancelled")" "red	gate-main (x64-windows)" "a lane cancelled with steps and no runner id"
+assert_eq "$(classified "$unplaced")" "undecided	gate-main (arm64-macos)" "a lane GitHub never placed"
+assert_eq "$(classified "$unplaced_both")" "undecided	gate-main (arm64-macos), gate-parts (arm64-macos)" "two lanes GitHub never placed"
+assert_eq "$(classified "$unplaced_and_failed")" "red	gate-main (x64-linux)" "a lane never placed beside a failed one"
+assert_eq "$(classified "$unplaced_dependency")" "undecided	cross-built-compiler" "a lane skipped because its dependency was never placed"
+assert_eq "$(classified "$unplaced_verdict_done")" "undecided	gate-main (arm64-macos)" "a finished verdict job that passed changes nothing"
 assert_eq "$(classified "$verdict_unplaced" failure)" "undecided	verdict" "a completed run whose verdict job was never placed has a gap"
 assert_eq "$(classified "$verdict_failed" failure)" "red	verdict" "a finished verdict job that failed is a red lane"
 assert_eq "$(classified "$no_verdict_job" success)" "green	" "a run with no verdict job is classified by its lanes"
 assert_eq "$(classified "$nightly" failure)" "undecided	prepare" "a nightly whose prepare was never placed"
 assert_eq "$(classified "$no_job" cancelled)" "unstarted	" "an attempt cancelled before any job was created"
-assert_eq "$(classified "$unplaced" cancelled)" "undecided	macos-arm64" "a cancelled attempt that has jobs is classified by them"
+assert_eq "$(classified "$unplaced" cancelled)" "undecided	gate-main (arm64-macos)" "a cancelled attempt that has jobs is classified by them"
 
 for refused in "$unfinished" "$unhandled" "$only_verdict" "$no_job"; do
 	if (classified "$refused") >/dev/null 2>&1; then
@@ -228,16 +228,16 @@ expect_state() {
 export STUB_JOBS="$unplaced"
 stage_run push main 1 o/r no
 expect_state 1 pending "never placed, first attempt, nothing newer"
-assert_eq "$Description" "undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "the description of a pending attempt"
+assert_eq "$Description" "undecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due" "the description of a pending attempt"
 assert_eq "$Sha" "abc123" "the run's commit"
 stage_run push main 3 o/r no
 expect_state 3 pending "never placed, third attempt"
 stage_run push main 4 o/r no
 expect_state 4 error "never placed, fourth attempt"
-assert_eq "$Description" "undecided: macos-arm64 got no runner after 3 re-runs; re-run the failed jobs" "the description of an attempt past the bound"
+assert_eq "$Description" "undecided: gate-main (arm64-macos) got no runner after 3 re-runs; re-run the failed jobs" "the description of an attempt past the bound"
 stage_run push main 1 o/r yes
 expect_state 1 error "never placed, a newer run on the branch"
-assert_eq "$Description" "undecided: macos-arm64 got no runner; a newer run or attempt decides, so no re-run follows" "the description of a superseded attempt"
+assert_eq "$Description" "undecided: gate-main (arm64-macos) got no runner; a newer run or attempt decides, so no re-run follows" "the description of a superseded attempt"
 stage_run push main 2 o/r no
 expect_state 1 error "never placed, a newer attempt of the run"
 stage_run push release/0.3.0 1 o/r no
@@ -254,7 +254,7 @@ stage_run pull_request cloud/x 1 o/r no
 expect_state 1 pending "never placed in a pull request from a branch of this repository"
 stage_run pull_request patch-1 1 fork/r no
 expect_state 1 error "never placed in a fork's pull request"
-assert_eq "$Description" "undecided: macos-arm64 got no runner; a fork's run is not re-run: re-run the failed jobs" "the description of a fork's undecided attempt"
+assert_eq "$Description" "undecided: gate-main (arm64-macos) got no runner; a fork's run is not re-run: re-run the failed jobs" "the description of a fork's undecided attempt"
 stage_run push main 1 fork/r no
 expect_state 1 error "never placed in another repository's push"
 
@@ -282,7 +282,7 @@ assert_eq "$(cat "$calls")" "POST repos/o/r/actions/runs/7/rerun-failed-jobs" "a
 export STUB_JOBS="$unplaced_and_failed"
 stage_run push main 1 o/r no
 expect_state 1 failure "never placed beside a failure"
-assert_eq "$Description" "red: linux-x64" "the description of a red attempt"
+assert_eq "$Description" "red: gate-main (x64-linux)" "the description of a red attempt"
 export STUB_JOBS="$green"
 stage_run push main 1 o/r no
 expect_state 1 success "green"
@@ -301,7 +301,7 @@ expect_report() {
 	: >"$outputs"
 	output="$(GITHUB_OUTPUT="$outputs" bash tools/scripts/ci-verdict.sh report o/r 7 "$attempt")"
 	assert_eq "$(first_line "$output")" "$want" "$label"
-	assert_contains "$output" "| linux-x64 | 10m 0s | 40m | 25% |" "$label: the margins"
+	assert_contains "$output" "| gate-main (x64-linux) | 10m 0s | 40m | 25% |" "$label: the margins"
 	assert_lacks "$output" "title=Lane" "$label: the margins"
 	assert_eq "$(cat "$outputs")" "state=$state" "$label: the step output"
 	assert_eq "$(cat "$calls")" "" "$label: report posts nothing"
@@ -309,12 +309,12 @@ expect_report() {
 
 export STUB_JOBS="$unplaced_and_failed"
 stage_run push main 1 o/r no
-expect_report 1 "::error title=Red::red: linux-x64" failure "report of a red attempt"
+expect_report 1 "::error title=Red::red: gate-main (x64-linux)" failure "report of a red attempt"
 export STUB_JOBS="$unplaced"
 stage_run push main 1 o/r no
-expect_report 1 "::warning title=Never placed::undecided: macos-arm64 got no runner; re-run 1 of 3 is due" pending "report of an attempt whose re-run is due"
+expect_report 1 "::warning title=Never placed::undecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due" pending "report of an attempt whose re-run is due"
 stage_run push main 4 o/r no
-expect_report 4 "::error title=Never placed::undecided: macos-arm64 got no runner after 3 re-runs; re-run the failed jobs" error "report of an attempt past the bound"
+expect_report 4 "::error title=Never placed::undecided: gate-main (arm64-macos) got no runner after 3 re-runs; re-run the failed jobs" error "report of an attempt past the bound"
 export STUB_JOBS="$green"
 stage_run push main 1 o/r no
 expect_report 1 "::notice title=Green::green" success "report of a green attempt"
@@ -324,11 +324,11 @@ assert_eq "$(first_line "$(env -u GITHUB_OUTPUT bash tools/scripts/ci-verdict.sh
 export STUB_JOBS="$unplaced"
 stage_run push main 1 o/r no
 : >"$outputs"
-assert_eq "$(first_line "$(GITHUB_OUTPUT="$outputs" bash tools/scripts/ci-verdict.sh publish o/r 7 1 2>/dev/null)")" "::warning title=Never placed::undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "publish reports"
+assert_eq "$(first_line "$(GITHUB_OUTPUT="$outputs" bash tools/scripts/ci-verdict.sh publish o/r 7 1 2>/dev/null)")" "::warning title=Never placed::undecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due" "publish reports"
 assert_eq "$(cat "$outputs")" "state=pending" "publish leaves the step output"
-assert_eq "$(cat "$calls")" "POST repos/o/r/statuses/abc123 state=pending context=ci/main-verdict target_url=https://github.com/o/r/actions/runs/7 description=undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "publish posts the status"
+assert_eq "$(cat "$calls")" "POST repos/o/r/statuses/abc123 state=pending context=ci/main-verdict target_url=https://github.com/o/r/actions/runs/7 description=undecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due" "publish posts the status"
 stage_run pull_request cloud/x 1 o/r no
-assert_eq "$(first_line "$(publish o/r 7 1 2>/dev/null)")" "::warning title=Never placed::undecided: macos-arm64 got no runner; re-run 1 of 3 is due" "publish reports a pull request's run"
+assert_eq "$(first_line "$(publish o/r 7 1 2>/dev/null)")" "::warning title=Never placed::undecided: gate-main (arm64-macos) got no runner; re-run 1 of 3 is due" "publish reports a pull request's run"
 assert_eq "$(cat "$calls")" "" "publish posts no status for a pull request's run"
 
 stage_run push main 1 o/r no

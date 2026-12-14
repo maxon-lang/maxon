@@ -1,12 +1,7 @@
 // The change's own cases: every changed path is classified by one closed table (PathKind), and the focused gate's case steps run
-// what it selects, each kind in one run however many cases it has (the files of tests in one for each directory). Nothing is
-// inferred from a source file's text: the build and the chain hold a change of the compiler, its runtime or its library on the
-// host, and the step `other targets` compiles the unit of the table of every target (suites.targetUnits) that holds a changed path
-// for each other target. A selected unit's corpus tier (suites.TargetUnit.tier), whose programs are compiled inside its module, is
-// a case of the corpus. A changed module of the library (reachedModule) selects the cases whose module graph after resolve reaches
-// it, which the changed compiler lists once it is built (addReached): Maxon has no imports, and that graph is the record of what a
-// program uses of the library. The compiler and the runtime select nothing that way, nor does the library's base, which every
-// module depends on and tests/library holds. Each of them, and the library, selects the native check of every spec file instead (specInput).
+// what it selects, each kind in one run however many cases it has (the files of tests in one for each directory). A case is a file
+// the diff itself changes: nothing is inferred from a source file's text, and a change of the compiler, its runtime or its library
+// selects no case, as the build and the chain hold it on the host and CI's lanes hold it everywhere else.
 
 let debugInfoPrefix = "tests/check/debug-info-"
 
@@ -26,17 +21,6 @@ let fixedExtension = ".fixed"
 
 let libraryDirectory = "stdlib/"
 
-let compilerDirectory = "maxon-bin/"
-
-let runtimeDirectory = "runtime/"
-
-let everySpecCheck = "every spec file, native check"
-
-// libraryCoreModule and libraryHelpersModule are the library's base, the directories of the modules every other module depends on.
-let libraryCoreModule = "core"
-
-let libraryHelpersModule = "_helpers"
-
 // PathKind is what a changed path is to the focused gate. A path is of the first kind whose row holds it, in the order of the
 // members.
 export enum PathKind
@@ -44,8 +28,8 @@ export enum PathKind
 	debugInfo
 	project
 	// libraryTest is a file of tests of a module of the library, a manual one apart, a deleted one included: the step `stdlib's tests`
-	// runs every such file of the library in one run (a module of only helpers is fine there, where `test files` refuses a directory
-	// with no test), so it is no case of `test files`.
+	// runs its module's tests (a module of only helpers runs none, where `test files` refuses a directory with no test), so it is no
+	// case of `test files`.
 	libraryTest
 	// testFile is a file of tests, or a source of a project of tests of its own below tests/, which any file of tests of the project
 	// may call: the runs of named files (suites.testFileRuns) say which tests each selects.
@@ -97,16 +81,6 @@ export function classify(path String) returns PathKind
 	return PathKind.noCase
 end 'classify'
 
-// specInput is whether the path, a deleted one included, is of what a spec test's verdict follows besides its spec file and its row of
-// the list: the compiler, the runtime and the library it compiles against, whose change can fail a spec file the diff does not touch.
-// A file of tests of the compiler or the runtime is compiled into no spec test; a spec test staged in a module of the library is
-// compiled with that module's files of tests.
-function specInput(path String) returns bool
-	if path.startsWith(libraryDirectory) then return true
-	if path.endsWith(suites.testFileExtension) then return false
-	return path.startsWith(compilerDirectory) or path.startsWith(runtimeDirectory)
-end 'specInput'
-
 function present(path String) returns bool
 	let p = try sys.pathOf(path) otherwise return false
 	return File.exists(p) or Directory.isDirectory(p)
@@ -124,45 +98,52 @@ function programCase(path String) returns String
 	return "{stem}{fixExtension}"
 end 'programCase'
 
-// reachedModule is the module of the library, by its directory below stdlib/, of a changed .maxon file of it while that directory
-// is there, a deleted file's included; a file of the library's base, any other file of stdlib/ and any other path have none.
-export function reachedModule(path String) returns Option with String
-	if not path.endsWith(programExtension) then return Option.none
+// testedLibraryModule is the module of the library, by its directory below stdlib/, of a changed .maxon file of it or a file of tests
+// of it but a manual one, a deleted one included, when that directory holds a file of tests that `stdlib's tests` runs: the base of
+// the library (core, _helpers) as any other module. Any other path has none.
+export function testedLibraryModule(path String) returns Option with String
+	if not path.endsWith(programExtension) and classify(path) != PathKind.libraryTest then return Option.none
 	let below = try path.cutPrefix(libraryDirectory) otherwise return Option.none
 	var parts = below.split("/")
 	_ = try parts.pop() otherwise panic("gate: a path of stdlib/ with no name")
 	if parts.count() == 0 then return Option.none
-	let base = parts.get(0)
-	if base == libraryCoreModule or base == libraryHelpersModule then return Option.none
 	let module = parts.joined(separator: "/")
-	if not present("{libraryDirectory}{module}") then return Option.none
+	let files = try suites.libraryTestFiles(module) otherwise (error) 'unlisted'
+		panic("gate: {error.text()}")
+	end 'unlisted'
+	if files.count() == 0 then return Option.none
 	return Option.some(module)
-end 'reachedModule'
+end 'testedLibraryModule'
+
+// testedLibraryModules are the modules of the paths (testedLibraryModule), each once, in the order of the paths.
+export function testedLibraryModules(paths StringArray) returns StringArray
+	var modules = StringArray.create(0)
+	for path in paths 'paths'
+		match testedLibraryModule(path) 'module'
+			some(m) then once(modules, path: m)
+			none then continue 'paths'
+		end 'module'
+	end 'paths'
+	return modules
+end 'testedLibraryModules'
 
 // Selection is the cases of a change, each list in the order of the changed paths, each case once.
 export type Selection
-	// corpus are the programs, projects and tiers of selected units run on the host, each run again under each worker count when the
-	// runner finds it schedules.
+	// corpus are the programs and projects run on the host, each run again under each worker count when the runner finds it schedules.
 	export var corpus as StringArray
-	// hostSkipped are the programs and projects that name the host among the targets they do not run on, which only the other
-	// targets' compiles take.
+	// hostSkipped are the programs and projects that name the host among the targets they do not run on, which the step `other
+	// targets` runs on a target the host runs.
 	export var hostSkipped as StringArray
 	export var benchmarks as StringArray
 	export var testFiles as StringArray
 	// specFiles are names of files of specs/.
 	export var specFiles as StringArray
-	// everySpec is whether a changed path is a spec input (specInput), which selects the check of every spec file beside specFiles.
-	export var everySpec as bool
-	// units are the units of the table of every target that hold a changed path, whatever its kind.
-	export var units as suites.TargetUnits
-	// reaching are the modules of the library that changed (reachedModule), each once, whose reach addReached adds.
-	export var reaching as StringArray
 	export var host as String
 
 	// of is the selection of the changed paths on the host; the list of passes as it was at the change's base and as it is now
 	// give the rows that changed, read only when the list is a changed path.
 	export static function of(changed StringArray, host String, passedBefore String, passedAfter String) returns Selection throws sys.Failure
-		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), everySpec: false, units: suites.TargetUnits.create(0), reaching: StringArray.create(0), host: host.clone()}
+		var s = Selection{corpus: StringArray.create(0), hostSkipped: StringArray.create(0), benchmarks: StringArray.create(0), testFiles: StringArray.create(0), specFiles: StringArray.create(0), host: host.clone()}
 		for path in changed 'paths'
 			try s.add(path, passedBefore: passedBefore, passedAfter: passedAfter)
 		end 'paths'
@@ -184,12 +165,6 @@ export type Selection
 	end 'make'
 
 	function add(mutates self, path String, passedBefore String, passedAfter String) throws sys.Failure
-		self.addUnitOf(path)
-		if specInput(path) then everySpec = true
-		match reachedModule(path) 'module'
-			some(m) then once(reaching, path: m)
-			none then break
-		end 'module'
 		match classify(path) 'kind'
 			debugInfo then try self.addDebugInfo(path)
 			project then try self.addProgram(projectOf(path))
@@ -204,56 +179,14 @@ export type Selection
 		end 'kind'
 	end 'add'
 
-	// addUnitOf adds the unit of the table of every target that holds the path, once.
-	function addUnitOf(mutates self, path String)
-		match suites.unitHolding(path) 'unit'
-			some(u) then self.addUnit(u)
-			none then return
-		end 'unit'
-	end 'addUnitOf'
-
-	// addUnit adds the unit and its tier, which is pushed as a directory and never read as one program (unitText): the runner skips a
-	// program that names the host in `// unsupported-targets:` file by file, and a case below the tier is dropped as run by it.
-	function addUnit(mutates self, u suites.TargetUnit)
-		if self.unitRoots().contains(u.root) then return
-		units.push(u.clone())
-		match u.tier() 'tier'
-			some(dir) then self.addTier(dir, owner: u)
-			none then return
-		end 'tier'
-	end 'addUnit'
-
-	function addTier(mutates self, dir String, owner suites.TargetUnit)
-		corpus = outsideTier(corpus, owner: owner)
-		hostSkipped = outsideTier(hostSkipped, owner: owner)
-		once(corpus, path: dir)
-	end 'addTier'
-
-	// inSelectedTier is whether the tier of a selected unit holds the case.
-	function inSelectedTier(unit String) returns bool
-		for u in units 'units'
-			if u.tierHolds(unit) then return true
-		end 'units'
-		return false
-	end 'inSelectedTier'
-
 	// addDebugInfo adds a program of the debug info step as a case of the corpus too, since the corpus holds it to compiling clean.
 	function addDebugInfo(mutates self, path String) throws sys.Failure
 		if path.startsWith(debugInfoPrefix) and path.endsWith(programExtension) and present(path) then try self.addProgram(path)
 	end 'addDebugInfo'
 
-	// addReached adds each case of a listing of the cases that reach a changed module of the library (`maxon corpus --list
-	// --reaching`) as a case of the change's own.
-	export function addReached(mutates self, listing StringArray) throws sys.Failure
-		for unit in listing 'cases'
-			try self.addProgram(unit)
-		end 'cases'
-	end 'addReached'
-
 	// addProgram adds a program or a project of the corpus: on the host, or for the other targets when it names the host among those it
-	// does not run on. A case below a selected tier is run and compiled as part of it.
+	// does not run on.
 	function addProgram(mutates self, unit String) throws sys.Failure
-		if self.inSelectedTier(unit) then return
 		let text = try unitText(unit)
 		if suites.unsupportedOn(text, target: host) 'elsewhere'
 			once(hostSkipped, path: unit)
@@ -262,23 +195,6 @@ export type Selection
 		once(corpus, path: unit)
 	end 'addProgram'
 
-	// unitRoots are the directories of the units.
-	export function unitRoots() returns StringArray
-		var out = StringArray.create(0)
-		for u in units 'units'
-			out.push(u.root.clone())
-		end 'units'
-		return out
-	end 'unitRoots'
-
-	// specCases are the spec cases: the check of every spec file, then the named ones, which are recorded.
-	function specCases() returns StringArray
-		var out = StringArray.create(0)
-		if everySpec then out.push(everySpecCheck.clone())
-		out.append(specFiles.clone())
-		return out
-	end 'specCases'
-
 	// lines are the cases, each its kind and its path.
 	export function lines() returns StringArray
 		var out = StringArray.create(0)
@@ -286,8 +202,7 @@ export type Selection
 		addLines(out, kind: "corpus but the host", paths: hostSkipped)
 		addLines(out, kind: "benchmark", paths: benchmarks)
 		addLines(out, kind: "test", paths: testFiles)
-		addLines(out, kind: "spec", paths: self.specCases())
-		addLines(out, kind: "unit", paths: self.unitRoots())
+		addLines(out, kind: "spec", paths: specFiles)
 		return out
 	end 'lines'
 end 'Selection'
@@ -301,15 +216,6 @@ end 'addLines'
 function once(mutates list StringArray, path String)
 	if not list.contains(path) then list.push(path.clone())
 end 'once'
-
-// outsideTier are the paths of the list that the unit's tier does not hold.
-function outsideTier(list StringArray, owner suites.TargetUnit) returns StringArray
-	var out = StringArray.create(0)
-	for path in list 'paths'
-		if not owner.tierHolds(path) then out.push(path.clone())
-	end 'paths'
-	return out
-end 'outsideTier'
 
 // unitText is the text of a program, or of every source file of a project, which says where it runs.
 function unitText(unit String) returns String throws sys.Failure

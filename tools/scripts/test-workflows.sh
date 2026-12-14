@@ -23,6 +23,13 @@ CalledTrigger="workflow_call"
 
 failures=0
 
+# The runner of every job that is no target's lane, which a workflow spells as it is.
+ServicesRunner="$(tools/scripts/targets/matrix.sh list runner native roles=services)"
+if [ "$(printf '%s\n' "$ServicesRunner" | wc -l)" -ne 1 ]; then
+	echo "test-workflows.sh: tools/scripts/targets/targets.tsv must give the role services to exactly one native target, but its runners are: $ServicesRunner" >&2
+	exit 2
+fi
+
 fail() {
 	echo "test-workflows.sh: FAIL: $*" >&2
 	failures=$((failures + 1))
@@ -36,7 +43,7 @@ field() {
 verdict_job() {
 	local needs="$1" command="$2" permission
 	shift 2
-	printf '%s\n' "  verdict:" "    if: always()" "    needs: [$needs]" "    runs-on: ubuntu-latest" "    timeout-minutes: 5" \
+	printf '%s\n' "  verdict:" "    if: always()" "    needs: [$needs]" "    runs-on: $ServicesRunner" "    timeout-minutes: 5" \
 		"    permissions:" "      actions: read" "      contents: read"
 	for permission in "$@"; do
 		printf '      %s\n' "$permission"
@@ -127,8 +134,8 @@ if [ $# -eq 0 ]; then
 		"$(printf '%s\n' "  build:" "    runs-on: ubuntu-latest" "  pinned:" "    name: build (x64)" "    runs-on: ubuntu-latest")"
 
 	ci_lanes="$(workflow_lanes .github/workflows/ci.yml)"
-	grep -q "^arm64-compiler / build"$'\t'"[0-9][0-9]*$" <<<"$ci_lanes" \
-		|| fail "the lanes of ci.yml have no 'arm64-compiler / build', the job of the workflow it calls: $ci_lanes"
+	grep -q "^cross-built-compiler / build"$'\t'"[0-9][0-9]*$" <<<"$ci_lanes" \
+		|| fail "the lanes of ci.yml have no 'cross-built-compiler / build', the job of the workflow it calls: $ci_lanes"
 	grep -qx "verdict"$'\t'"5" <<<"$ci_lanes" || fail "the lanes of ci.yml have no 'verdict' with its 5 minutes: $ci_lanes"
 fi
 

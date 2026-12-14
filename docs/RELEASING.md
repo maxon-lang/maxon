@@ -178,16 +178,28 @@ empty cell, and a cell that holds several values is a comma list. Readers find a
 | `channels` | where a release ships it: `release`, `homebrew`, `install-sh`, `install-ps1`, `docker` |
 | `docker` | its Docker platform architecture |
 | `shell` | the login shell `install-script.yml` runs `install.sh` under |
-| `roles` | the single-lane CI work it hosts. `ci.yml` reads one, `vscode-suite`: the steps after the gate of `linux-x64`, `macos-arm64` and `windows-x64` ask `matrix.sh list target native roles=vscode-suite` whether the lane they run on has it, and the lane that does runs the VS Code extension suite (on the Node version `vscode-extension/.node-version` names, `npm test` in `vscode-extension/`, under `xvfb-run` on Linux, where `npm run package` then builds the `.vsix` as the publish does) with `MAXON_E2E_COMPILER` set to the compiler its gate built. `arm64-compiler.yml` reads the other, `cross-built-compiler`: the one lane that has it (`matrix.sh list target native roles=cross-built-compiler` and `list runner`, which must name exactly one) is the target the compiler is cross-built for and the runner that runs its lanes, the `linux-arm64` jobs of `ci.yml` and `nightly-fuzz.yml`, which take both from the workflow's outputs |
-| `suite-shards` | how many shards a matrix built with `--count shard=suite-shards` gives that lane's spec suite. No workflow builds one: `ci.yml` splits the gate by its parts |
+| `roles` | the CI work the row's lane hosts, as a comma list of the roles below; a workflow tests one with `contains(format(',{0},', matrix.roles), ',<role>,')`, or selects the rows that hold it with `matrix.sh`'s `roles=<role>` |
+| `gate-parts` | the gate jobs of the lane's CI run other than `main`, as a comma list, each job's parts joined by `+`: `fuzz,cross` is two jobs, `fuzz+cross` is one job that runs both parts, `-` is none. `ci.yml` makes one `gate-parts` job per item (`matrix.sh json --each part=gate-parts native roles=gate`) and passes it to `gate check --part=` |
+
+The roles a row can hold:
+
+| Role | Meaning |
+|---|---|
+| `gate` | `ci.yml` runs `gate check` on the lane's runner, from the lane's own seed: the `main` part, then the lane's `gate-parts` jobs |
+| `host-only-gate` | the lane's gate jobs pass `--host-only`, because its runner has no WSL distribution to run the Linux targets in |
+| `services` | the lane's runner runs every `ci.yml` job that is no target's lane (`lanes`, `scripts`, `cross-built-compiler`, `verdict`). Exactly one native row has it, and a workflow spells its runner as `runs-on: ` followed by the runner of that row |
+| `vscode-suite` | the lane runs the VS Code extension suite after its gate: on the Node version `vscode-extension/.node-version` names, `npm test` in `vscode-extension/`, under `xvfb-run` on Linux, where `npm run package` then builds the `.vsix` as the publish does, with `MAXON_E2E_COMPILER` set to the compiler its gate built |
+| `nightly-fuzz` | `nightly-fuzz.yml` fuzzes on the lane |
+| `cross-built-compiler` | the lane has no seed: its compiler is cross-built for the target, and its jobs run on the lane's runner. Exactly one row has it (`matrix.sh list target native roles=cross-built-compiler` and `list runner`), and the gate reads it from the table too |
 
 Workflows build their matrices with `tools/scripts/targets/matrix.sh`, which selects rows by `native`, `cross`
-or `COLUMN=VALUE`. `--with NAME=A,B` crosses every row with a list, and `--count NAME=COLUMN` expands each
-row into `NAME=1,…,N` with N read from that row's `COLUMN`.
+or `COLUMN=VALUE`. `--columns A,B,...` emits only those columns, in that order. `--with NAME=A,B` crosses every
+row with a list, and `--each NAME=COLUMN` crosses every row with the items of that row's comma-list `COLUMN` cell,
+none for `-`. The added dimensions follow the columns.
 
 ### Adding a target
 
-1. Add its row.
+1. Add its row. Its `roles` and `gate-parts` put it in the CI gate, the nightly fuzz and the installer lanes, and no workflow names it.
 2. This table is the release matrix only. The compiler's own targets are `maxon-bin/backend/targets.tsv`, from which
    `gate generate` writes the target model (`docs/COMPILER.md`, "Generated code"): what a target means — its backend,
    its runtime and its debugger — is compiler code, and a row here without it builds nothing.

@@ -1,8 +1,9 @@
-// The focused gate (`gate check --focused`, docs/COMPILER.md "Tests", .claude/skills/land) is what a landing runs on its branch
-// and on its rebased tip, where CI runs the full gate on main. It is the gate's own steps (those of `gate check` before the
-// suites, the suites' steps and the proof that the compiler reproduces itself) and its case steps, which run the change's own
-// cases (Selection). ruleOf says, for each step by its name, whether the focused gate always runs it or only when a path that the
-// change touches is one that the step reads; a step with no rule is CI's and named as such. A test holds every name of the rules
+// The focused gate (`gate check --focused`, docs/COMPILER.md "Tests", .claude/skills/land) is what a landing runs on its branch,
+// and on its rebased tip over the paths the rebase calls for (rebasedPaths), where CI runs the full gate on main. It is the gate's
+// own steps (those of `gate check` before the suites, the suites' steps and the proof that the compiler reproduces itself) and its
+// case steps, which run the change's own cases (Selection). ruleOf says, for each step by its name, whether the focused gate always
+// runs it or only when a path that the run is over, or its generator change, is one that the step reads; a step with no rule is CI's
+// and named as such. A test holds every name of the rules
 // to a step, so a renamed step cannot leave a rule behind.
 
 let focusedFlag = "--focused"
@@ -33,6 +34,8 @@ union Match
 	sampleDocument
 	// generated is a file a generator reads outside tools/gen/, or a file a generator writes.
 	generated
+	// testedLibraryModule is a file of a module of the library whose tests the step `stdlib's tests` runs (testedLibraryModule).
+	testedLibraryModule
 
 	function holds(path String) returns bool
 		return match self 'match'
@@ -41,6 +44,7 @@ union Match
 			classedAs(kind) gives classify(path) == kind
 			sampleDocument gives isSampleDocument(path)
 			generated gives generatorInputs().contains(path) or sys.isGeneratedPath(path)
+			testedLibraryModule gives testedLibraryModule(path).isSome()
 		end 'match'
 	end 'holds'
 end 'Match'
@@ -119,24 +123,74 @@ function generatorChange() returns Trigger
 	return Trigger.under("{programs.generatorsSource}/").plus(Trigger.of("a generator's input or a *_gen.* file", kind: Match.generated))
 end 'generatorChange'
 
-// readByAGenerator is whether one of the paths is a generator, a file one reads or one it writes, after which a landing writes the
-// generated files again.
-export function readByAGenerator(paths StringArray) returns bool
-	return generatorChange().matching(paths).count() > 0
-end 'readByAGenerator'
+// Rebased is what a landing's focused gate runs over on a tip it rebased onto a main that moved: the paths that both the landing and
+// main changed and those whose conflict a tool resolved, and the paths of either side that are a generator, one's input or a file one
+// writes, which call for the step `generators`. A tip whose sides share no path and change no generator is held by the steps that
+// always run.
+export type Rebased
+	export var paths as StringArray
+	export var generatorPaths as StringArray
+	var resolved as bool
 
-// Rule says when the focused gate runs a step: always, when a changed path is one of the trigger's, or never (no rule: CI runs
-// it).
+	static function make(consumes paths StringArray, consumes generatorPaths StringArray, resolved bool) returns Rebased
+		return Rebased{paths: paths, generatorPaths: generatorPaths, resolved: resolved}
+	end 'make'
+
+	// disjoint is whether the sides share no path and neither changes a generator.
+	export function disjoint() returns bool
+		return paths.count() == 0 and generatorPaths.count() == 0
+	end 'disjoint'
+
+	// regenerates is whether the landing writes the generated files again before its recheck: when a tool resolved a conflict, or a
+	// side changed a generator, what one reads or what one writes.
+	export function regenerates() returns bool
+		return resolved or generatorPaths.count() > 0
+	end 'regenerates'
+
+	// words say what the recheck runs over, for the line of the round.
+	export function words() returns String
+		if self.disjoint() then return "disjoint"
+		var parts = StringArray.create(0)
+		if paths.count() > 0 then parts.push("overlap: {summarize(paths)}")
+		if generatorPaths.count() > 0 then parts.push("a generator change: {summarize(generatorPaths)}")
+		return parts.joined(separator: "; ")
+	end 'words'
+end 'Rebased'
+
+// rebasedPaths is what the rebase of a landing whose commits change own over main's commits that change over calls for, a tool having
+// resolved the conflicts of resolved: the paths that both sides change, by their exact paths, and those resolved, sorted, and the
+// generator paths of either side, sorted.
+export function rebasedPaths(own StringArray, over StringArray, resolved StringArray) returns Rebased
+	var paths = StringArray.create(0)
+	for path in own 'own'
+		if over.contains(path) then once(paths, path: path)
+	end 'own'
+	for path in resolved 'resolved'
+		once(paths, path: path)
+	end 'resolved'
+	paths.sort()
+	var generators = generatorChange().matching(own)
+	for path in generatorChange().matching(over) 'over'
+		once(generators, path: path)
+	end 'over'
+	generators.sort()
+	return Rebased.make(paths, generatorPaths: generators, resolved: resolved.count() > 0)
+end 'rebasedPaths'
+
+// Rule says when the focused gate runs a step: always, when a changed path is one of the trigger's, when the run has a generator
+// change (Focused.generatorPaths), or never (no rule: CI runs it).
 union Rule
 	always
 	when(trigger Trigger)
+	onGeneratorChange
 	none
 end 'Rule'
 
 // ruleOf is the rule of the step of the name. What always runs is what no later run can fix forward: the compiler from the seed,
 // the proof that it reproduces itself, the layout, and the change's own cases; by path, the steps whose output the landing
 // commits, the gate's own tests, since a broken gate cannot be fixed forward, the compiler's tests, which a change of the
-// compiler can break where its build and the chain pass, and the server tests, which read the runtime's and the library's sources.
+// compiler can break where its build and the chain pass, and the tests of a changed module of the library. A test
+// holds every step that this leaves out or narrows to a lane of CI's.
 function ruleOf(name String) returns Rule
 	for each in [compilerFromSeedStep, chainStep().name.clone(), "layout", "single-line ifs"] 'always'
 		if name == each then return Rule.always
@@ -144,25 +198,16 @@ function ruleOf(name String) returns Rule
 	for c in CaseStep.allCases 'cases'
 		if name == c.name() then return Rule.always
 	end 'cases'
-	if name == "generators" then return Rule.when(generatorChange())
+	if name == generatorsStep then return Rule.onGeneratorChange
 	if name == "gate's tests" then return Rule.when(Trigger.of("{gateDirectory} but a test file", kind: Match.classedAs(PathKind.gateSource)))
 	// The landing, its git and its lock, run on repositories of their own, with what a rebase merges by tool (the rows of the tables),
 	// the regeneration after one (gate generate and the build of tools/gen/) and the record of the focused gates that --gated reads. A
 	// test file is a case of its own.
 	if name == "real git tests" then return Rule.when(Trigger.within("the sources of tools/gate/land/, main.maxon, programs/, rows/, passedrows/, selftime/table.maxon, check/record.maxon", prefixes: "tools/gate/land/ tools/gate/main.maxon tools/gate/programs/ tools/gate/rows/ tools/gate/passedrows/ tools/gate/selftime/table.maxon tools/gate/check/record.maxon", suffixes: programExtension))
-	// The tests of tools/gen/ read the generators and their inputs, and the sources whose calls of libSystem functions tools/gen/abi's test
-	// holds to the ABI table's imports. They also compile programs other than the compiler, whose code the lowering, the optimizer and
-	// the backend decide: a change there can fail on a shape that the compiler's own source, which its build and the chain compile,
-	// never makes.
-	if name == "generators' tests" then return Rule.when(generatorChange().plus(Trigger.under("runtime/ maxon-bin/ir/ maxon-bin/opt/ maxon-bin/backend/ tests/runtime/")))
+	if name == "generators' tests" then return Rule.when(generatorChange())
 	if name == suites.selftestStep then return Rule.when(Trigger.under("maxon-bin/"))
-	// A module's files of tests hold its own code, which the cases by reach do not run, and the step is the run of every file of tests of
-	// the library but a manual one, a deleted one included.
-	if name == suites.libraryTestsStep then return Rule.when(Trigger.within("the .maxon files of stdlib/", prefixes: "stdlib/", suffixes: programExtension).plus(Trigger.of("a file of tests of stdlib/", kind: Match.classedAs(PathKind.libraryTest))))
-	// The server tests open the runtime's and the library's files as an editor's documents and find their positions in that text, so
-	// a refactor of either that no compile refuses can fail them; the MCP and CLI ones also read four documents, the examples, the
-	// benchmarks they run and the getting-started and README programs by path.
-	if name == suites.serverTestsStep then return Rule.when(Trigger.within("the .maxon files of runtime/ and stdlib/", prefixes: "runtime/ stdlib/", suffixes: programExtension).plus(Trigger.under("docs/CLI_REFERENCE.md docs/WRITING_MAXON_CODE.md RELEASE_NOTES.md maxon-bin/diag/codes.tsv examples/ bench/aes/ bench/hash/ bench/concurrency/ bench/common/ README.md website/src/content/docs/docs/getting-started/introduction.md website/src/content/docs/docs/getting-started/first-program.md")))
+	// The step runs the tests of each module that a changed path names (Focused.make).
+	if name == suites.libraryTestsStep then return Rule.when(Trigger.of("the modules of stdlib/ that hold files of tests", kind: Match.testedLibraryModule))
 	// The scan reads the Maxon source of its roots, which a .maxonignore below them leaves out of it, and the ledger is tools/dupes/.
 	if name == suites.duplicationLedgerStep then return Rule.when(Trigger.within("a .maxon, .maxtest or .maxonignore file under maxon-bin/, runtime/, stdlib/ or tools/", prefixes: "maxon-bin/ runtime/ stdlib/ tools/", suffixes: ".maxon .maxtest .maxonignore").plus(Trigger.under("tools/dupes/")))
 	if name == suites.examplesStep then return Rule.when(Trigger.under("examples/ bench/"))
@@ -214,19 +259,23 @@ export type Focused
 	var suite as suites.Suite
 	var changed as StringArray
 	var selection as Selection
+	// generatorPaths are the paths of a generator change that the run is for, which call for the step `generators`.
+	var generatorPaths as StringArray
 
-	// make is the run for the paths that changed since the revision and the cases they select. The other targets' lanes are CI's: of their executables
-	// the focused gate runs only a selected case that the host skips, on a target the host runs (CaseStep.otherTargets).
-	export static function make(consumes changed StringArray, since String, selection Selection) returns Focused throws sys.Failure
-		let host = suites.Host.of(hosts.target(), hostOnly: true, part: Option.none)
+	// make is the run for the paths, changed since the revision, the cases they select and the generator change. The other targets'
+	// lanes are CI's: of their executables the focused gate runs only a selected case that the host skips, on a target the host runs
+	// (CaseStep.otherTargets).
+	export static function make(consumes changed StringArray, since String, selection Selection, generatorPaths StringArray) returns Focused throws sys.Failure
+		let host = suites.Host.of(hosts.target(), table: try hosts.Targets.read(), hostOnly: true, part: Option.none)
 		var suite = suites.Suite.make(host.clone(), compiler: try sys.absolute(compilers.compilerPath()))
 		var documents = StringArray.create(0)
 		for path in changed 'documents'
 			if isSampleDocument(path) then documents.push(path.clone())
 		end 'documents'
 		suite.samples = suites.Documents.only(documents)
+		suite.libraryModules = suites.LibraryModules.only(testedLibraryModules(changed))
 		suite.change = Option.some(dupes.Change.of(changed, base: since))
-		return Focused{gate: Gate.make(host), suite: suite, changed: changed, selection: selection.clone()}
+		return Focused{gate: Gate.make(host), suite: suite, changed: changed, selection: selection.clone(), generatorPaths: generatorPaths.clone()}
 	end 'make'
 
 	// candidates are every step of the gate, in the order the focused gate runs them: the steps of `gate check` before the
@@ -255,20 +304,12 @@ export type Focused
 			match ruleOf(c.name) 'rule'
 				none then leftOut.push(c.name.clone())
 				always then run.push(Planned.make(c, why: "always{self.alwaysWhy(c)}"))
-				when(t) then self.choose(c, trigger: t, run: run, notNeeded: notNeeded)
+				when(t) then choose(c, hit: t.matching(changed), needs: t.about, run: run, notNeeded: notNeeded)
+				onGeneratorChange then choose(c, hit: generatorPaths, needs: generatorChange().about, run: run, notNeeded: notNeeded)
 			end 'rule'
 		end 'candidates'
 		return run
 	end 'plan'
-
-	function choose(c Candidate, trigger Trigger, mutates run Plan, mutates notNeeded StringArray)
-		let hit = trigger.matching(changed)
-		if hit.count() > 0 'hit'
-			run.push(Planned.make(c, why: "changed: {summarize(hit)}"))
-			return
-		end 'hit'
-		notNeeded.push("{c.name} (needs a change under {trigger.about})")
-	end 'choose'
 
 	// alwaysWhy is what the line of a step that always runs adds: the cases of a case step.
 	function alwaysWhy(c Candidate) returns String
@@ -304,6 +345,15 @@ export type Focused
 	end 'ranOne'
 end 'Focused'
 
+// choose plans the step when the paths that call for it are some, and otherwise says what it would have needed.
+function choose(c Candidate, hit StringArray, needs String, mutates run Plan, mutates notNeeded StringArray)
+	if hit.count() > 0 'hit'
+		run.push(Planned.make(c, why: "changed: {summarize(hit)}"))
+		return
+	end 'hit'
+	notNeeded.push("{c.name} (needs a change under {needs})")
+end 'choose'
+
 // summarize names the first of the paths and counts the rest.
 export function summarize(paths StringArray) returns String
 	if paths.count() <= summarized then return paths.joined(separator: ", ")
@@ -319,11 +369,11 @@ let summarized = 3
 
 // generalized is the names of the steps with a target's name written <target> and each name once, so that the steps that are
 // for each of the targets are one in a list.
-function generalized(names StringArray) returns StringArray
+function generalized(names StringArray, targets StringArray) returns StringArray
 	var out = StringArray.create(0)
 	for each in names 'names'
 		var n = each.clone()
-		for t in suites.targets() 'targets'
+		for t in targets 'targets'
 			n = n.replace(t, with: "<target>")
 		end 'targets'
 		if not out.contains(n) then out.push(n)
@@ -367,9 +417,22 @@ end 'runFocused'
 // to).
 export function changedRun(mutates since String) returns Focused throws sys.Failure
 	let changed = try changedPaths(since)
-	let selection = try Selection.make(changed, since: since)
-	return try Focused.make(changed, since: since, selection: selection)
+	let generators = generatorChange().matching(changed)
+	return try pathsRun(changed, since: since, generatorPaths: generators)
 end 'changedRun'
+
+// rebasedRun is the focused gate of a rebased tip over the paths that its rebase calls for (rebasedPaths), since the revision (the
+// merge base with origin/main for "", which since is set to).
+export function rebasedRun(r Rebased, mutates since String) returns Focused throws sys.Failure
+	try resolveSince(since)
+	return try pathsRun(r.paths.clone(), since: since, generatorPaths: r.generatorPaths)
+end 'rebasedRun'
+
+// pathsRun is the focused gate of the paths, the cases they select and the generator change.
+function pathsRun(consumes paths StringArray, since String, generatorPaths StringArray) returns Focused throws sys.Failure
+	let selection = try Selection.make(paths, since: since)
+	return try Focused.make(paths, since: since, selection: selection, generatorPaths: generatorPaths)
+end 'pathsRun'
 
 // planned chooses the steps of the run, and says what it runs and why, what it does not and what it leaves out.
 export function planned(run Focused, since String) returns Candidates
@@ -385,7 +448,7 @@ export function planned(run Focused, since String) returns Candidates
 	for n in notNeeded 'skipped'
 		print("  skip {n}\n")
 	end 'skipped'
-	print("left out, as CI runs them: {generalized(leftOut).joined(separator: ", ")}\n")
+	print("left out, as CI runs them: {generalized(leftOut, targets: run.suite.host.table.all).joined(separator: ", ")}\n")
 	return steps
 end 'planned'
 
@@ -536,13 +599,8 @@ let planNameWidth = 28
 // uncommitted changes and the files that git does not know yet, as the repository's paths with slashes, sorted. Without a
 // revision it is the merge base with origin/main, which is what a rebased tip adds to main, and since is set to it.
 function changedPaths(mutates since String) returns StringArray throws sys.Failure
+	try resolveSince(since)
 	let none = sys.noEnvironment()
-	if since == "" 'base'
-		var base = suites.words("merge-base origin/main HEAD")
-		let out = try sys.ran("", env: none, name: "git", args: base)
-		if not out.succeeded then throw sys.fail("{out.output}: name the revision the change is made on with {sinceFlag}<rev>, or fetch origin/main")
-		since = out.standardOutput.trim().clone()
-	end 'base'
 	var diff = suites.words("diff --name-only --no-renames")
 	diff.push(since.clone())
 	let changed = try sys.capture("", env: none, name: "git", args: diff)
@@ -554,6 +612,14 @@ function changedPaths(mutates since String) returns StringArray throws sys.Failu
 	paths.sort()
 	return paths
 end 'changedPaths'
+
+// resolveSince sets since, when it is "", to the merge base of HEAD with origin/main.
+function resolveSince(mutates since String) throws sys.Failure
+	if since != "" then return
+	let out = try sys.ran("", env: sys.noEnvironment(), name: "git", args: suites.words("merge-base origin/main HEAD"))
+	if not out.succeeded then throw sys.fail("{out.output}: name the revision the change is made on with {sinceFlag}<rev>, or fetch origin/main")
+	since = out.standardOutput.trim().clone()
+end 'resolveSince'
 
 // head is HEAD's short name, or HEAD where git cannot say.
 function head() returns String

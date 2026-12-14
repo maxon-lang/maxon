@@ -1,5 +1,5 @@
-# The nightly fuzz: `fuzz --native` over 20,000 new seeds a night on arm64 macOS and arm64 Linux, sharded over the runner's cores
-# by tools/fuzzshards/, built by the job's compiler (docs/COMPILER.md, "Continuous integration"). A night's first seed is the days since 2026-01-01 times 20,000, so
+# The nightly fuzz: `fuzz --native` over 20,000 new seeds a night on each lane whose row of tools/scripts/targets/targets.tsv has the role
+# `nightly-fuzz`, sharded over the runner's cores by tools/fuzzshards/, built by the job's compiler (docs/COMPILER.md, "Continuous integration"). A night's first seed is the days since 2026-01-01 times 20,000, so
 # each night runs seeds no night ran before; a manual run may name its own range. A job fails when a shard finds a failure, names
 # the lowest failing seed and the command that reproduces it in its summary, and keeps the failing programs as an artifact. It
 # writes nothing to the repository and opens no issue.
@@ -40,14 +40,25 @@ env:
   EPOCH_DAY: "20454"
 
 jobs:
-  # The range, decided once so that both hosts run the same seeds.
+  # The range, decided once so that every lane runs the same seeds, and the lanes, read from the table.
   prepare:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       start: ${{ steps.range.outputs.start }}
       count: ${{ steps.range.outputs.count }}
+      lanes: ${{ steps.lanes.outputs.lanes }}
     steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: |
+            tools/scripts/targets/targets.tsv
+            tools/scripts/lib/host-binaries.sh
+            tools/scripts/targets/matrix.sh
+          sparse-checkout-cone-mode: false
+      - name: Read the fuzz lanes from the table
+        id: lanes
+        run: echo "lanes=$(./tools/scripts/targets/matrix.sh json --columns target,runner,roles native roles=nightly-fuzz)" >> "$GITHUB_OUTPUT"
       # The night is the day the run was created, not the clock's, so that a re-run after midnight UTC fuzzes the seeds its first
       # attempt did.
       - name: Range
@@ -69,48 +80,31 @@ jobs:
           echo "count=$count" >> "$GITHUB_OUTPUT"
           echo "Seeds **$start** to **$(( start + count - 1 ))** ($count seeds), commit \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
 
-  # The arm64 Linux compiler, which the x64 Linux seed builds, as arm64 Linux has no seed.
-  arm64-compiler:
-    uses: ./.github/workflows/arm64-compiler.yml
+  # The compiler of the lane with no seed, which the seed of the services runner builds.
+  cross-built-compiler:
+    uses: ./.github/workflows/cross-built-compiler.yml
 
-  macos-arm64:
-    needs: prepare
-    runs-on: macos-latest
+  fuzz:
+    needs: [prepare, cross-built-compiler]
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.prepare.outputs.lanes) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v5
       - name: Build the compiler from the seed
+        if: ${{ !contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
         run: ./tools/gate.sh compiler
-      - name: Fuzz
-        env:
-          START: ${{ needs.prepare.outputs.start }}
-          COUNT: ${{ needs.prepare.outputs.count }}
-          FUZZ_OUT: ${{ runner.temp }}/fuzz
-        run: |
-          ./maxon-bin/.maxon/maxon build tools/fuzzshards --no-debug-info --output=bin/fuzzshards
-          ./bin/fuzzshards maxon-bin/.maxon/maxon "$START" "$COUNT" --native
-      - uses: actions/upload-artifact@v6
-        if: failure()
-        with:
-          name: fuzz-failures-macos-arm64
-          path: ${{ runner.temp }}/fuzz/failures
-          if-no-files-found: ignore
-          retention-days: 30
-          overwrite: true
-
-  linux-arm64:
-    needs: [prepare, arm64-compiler]
-    runs-on: ${{ needs.arm64-compiler.outputs.runner }}
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v5
       - uses: actions/download-artifact@v7
+        if: ${{ contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
         with:
           name: cross-built-compiler
           path: bin
       # An artifact keeps no file mode. The compiler takes the place it has on every other host, so that the reproduction command
       # is the same; it finds runtime/ and stdlib/ by walking up from it.
       - name: Make the compiler executable
+        if: ${{ contains(format(',{0},', matrix.roles), ',cross-built-compiler,') }}
         run: |
           mkdir -p maxon-bin/.maxon
           mv bin/maxon maxon-bin/.maxon/maxon
@@ -126,7 +120,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: failure()
         with:
-          name: fuzz-failures-linux-arm64
+          name: fuzz-failures-${{ matrix.target }}
           path: ${{ runner.temp }}/fuzz/failures
           if-no-files-found: ignore
           retention-days: 30
@@ -134,7 +128,7 @@ jobs:
 
   verdict:
     if: always()
-    needs: [prepare, arm64-compiler, macos-arm64, linux-arm64]
+    needs: [prepare, cross-built-compiler, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

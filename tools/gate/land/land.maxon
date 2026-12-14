@@ -54,7 +54,7 @@ export type Options
 end 'Options'
 
 // Checks are what the landing runs the steps of the gate with: the gate itself, or a script for the tests of the landing's own
-// logic, which passes every check but the one it names (focused, rebased <the landing's paths>, regenerate) and runs no compiler.
+// logic, which passes every check but the one it names (focused, the round's tier text of a recheck, regenerate) and runs no compiler.
 export union Checks
 	gate
 	scripted(failing String)
@@ -103,12 +103,12 @@ end 'PushOutcome'
 type Round
 	var number as Count
 	var total as Count
-	var tier as Tier
+	var rechecked as Rechecked
 	var recheck as sys.Nanos
 	var ended as String
 
 	static function make(number Count, total Count) returns Round
-		return Round{number: number, total: total, tier: Tier.none, recheck: 0, ended: ""}
+		return Round{number: number, total: total, rechecked: Rechecked.none, recheck: 0, ended: ""}
 	end 'make'
 
 	function last() returns bool
@@ -116,7 +116,7 @@ type Round
 	end 'last'
 
 	function line() returns String
-		return "Round {number} of {total}: tier {tier.name()}; recheck {rounded(recheck)}; {ended}"
+		return "Round {number} of {total}: tier {rechecked.text()}; recheck {rounded(recheck)}; {ended}"
 	end 'line'
 end 'Round'
 
@@ -162,7 +162,7 @@ export type Landing
 			try self.requireGated()
 		end 'gated' else 'gate'
 			print("Running the focused gate on {tipName}, as it is\n")
-			try self.focused("focused") otherwise (error) 'failed'
+			try self.focused(GateOver.branch) otherwise (error) 'failed'
 				throw sys.fail("landing stopped at the focused gate on the branch: {error.text()}")
 			end 'failed'
 			// The gate writes the generated files again, which go into the tip's commit as they do after
@@ -253,10 +253,10 @@ export type Landing
 	function landingRoundSteps(mutates self, mutates r Round, subject String) returns PushOutcome throws sys.Failure
 		let start = clock.mark()
 		let done = try self.rebaseAndCheck() otherwise (error) 'failed'
-			self.noteRecheck(r, start: start, level: Tier.none)
+			self.noteRecheck(r, start: start, done: Rechecked.none)
 			throw error
 		end 'failed'
-		self.noteRecheck(r, start: start, level: done)
+		self.noteRecheck(r, start: start, done: done)
 		let dry = try self.readyToPush(subject)
 		if dry then return PushOutcome.dryRun
 		return try self.pushMain(Pushing.landing)
@@ -275,10 +275,10 @@ export type Landing
 		return try self.pushMain(Pushing.row)
 	end 'rowRound'
 
-	function noteRecheck(mutates self, mutates r Round, start WorkMark, level Tier)
+	function noteRecheck(mutates self, mutates r Round, start WorkMark, done Rechecked)
 		r.recheck = clock.working(start)
-		r.tier = higher(r.tier, b: level)
-		tier = higher(tier, b: level)
+		r.rechecked = done.clone()
+		tier = higher(tier, b: done.tier())
 	end 'noteRecheck'
 
 	// finish says that the commits are on main: whatever fails from here on is said on the Landed line, which a landing that is pushed
@@ -390,14 +390,14 @@ export type Landing
 	end 'squash'
 
 	// rebaseAndCheck fetches main, rebases the branch onto it and, when main gained more than rows of the self compile times, runs the
-	// focused gate on the rebased tip over the landing's own paths, and gives the tier it ran. The commits that main gained are the
+	// focused gate on the rebased tip over the paths the rebase calls for, and gives what it ran. The commits that main gained are the
 	// ones since the branch's merge base with it, which the last rebase made main's tip as it was.
-	function rebaseAndCheck(mutates self) returns Tier throws sys.Failure
+	function rebaseAndCheck(mutates self) returns Rechecked throws sys.Failure
 		try self.fetchMain(Pushing.landing)
 		let upToDate = try repo.mainInHead()
 		if upToDate 'upToDate'
 			print("Main has not moved since the tip was gated: no rebase, tier {Tier.none.name()}\n")
-			return Tier.none
+			return Rechecked.none
 		end 'upToDate'
 		let base = try repo.mergeBase()
 		let over = try repo.changedPaths(base, to: main)
@@ -410,27 +410,30 @@ export type Landing
 		for path in resolved 'resolved'
 			print("The rebase conflicted in {path}, resolved by tool: {resolutionOf(path).text()}\n")
 		end 'resolved'
+		var done = Rechecked.none
 		match c.tier 'tier'
 			none then try self.requireClean("the rebase")
-			rebased then try self.recheckRebased(own, over: over, resolved: resolved)
+			rebased then done = Rechecked.rebased(try self.recheckRebased(own, over: over, resolved: resolved))
 		end 'tier'
 		try self.markGated()
-		return c.tier
+		return done
 	end 'rebaseAndCheck'
 
 	// recheckRebased writes the generated files again where the rebase calls for it and puts them into the tip, then runs the focused
-	// gate on the rebased tip, whose own paths are the landing's, and puts what that wrote again into the tip too.
-	function recheckRebased(mutates self, own StringArray, over StringArray, resolved StringArray) throws sys.Failure
-		if regenerates(own, over: over, resolved: resolved) 'regenerate'
+	// gate on the rebased tip over the paths the rebase calls for, puts what that wrote again into the tip too, and gives those paths.
+	function recheckRebased(mutates self, own StringArray, over StringArray, resolved StringArray) returns check.Rebased throws sys.Failure
+		let rebased = check.rebasedPaths(own, over: over, resolved: resolved)
+		if rebased.regenerates() 'regenerate'
 			try self.regenerate() otherwise (error) 'unwritten'
 				throw sys.fail("landing stopped at writing the generated files again after the rebase: {error.text()}")
 			end 'unwritten'
 			try self.commitRegenerated("the regeneration after the rebase")
 		end 'regenerate'
-		try self.focused("rebased {(try repo.changedPaths(main, to: "HEAD")).joined(separator: " ")}") otherwise (error) 'failed'
+		try self.focused(GateOver.rebase(rebased.clone())) otherwise (error) 'failed'
 			throw sys.fail("landing stopped at the focused gate on the rebased tip: {error.text()}")
 		end 'failed'
 		try self.commitRegenerated("the focused gate on the rebased tip")
+		return rebased
 	end 'recheckRebased'
 
 	// rebase rebases the branch onto main, and leaves it as it was when that conflicts in a file that no tool merges. It gives the files
@@ -458,21 +461,21 @@ export type Landing
 		return held
 	end 'underMachine'
 
-	// focused runs the focused gate on the checkout: the note of main's CI, the steps that the paths changed since the merge base
-	// with origin/main call for, each timed; a scripted landing notes it as named.
-	function focused(mutates self, named String) throws sys.Failure
+	// focused runs the focused gate on the checkout: the note of main's CI, the steps that the paths it is over call for, each timed; a
+	// scripted landing notes it by its name.
+	function focused(mutates self, over GateOver) throws sys.Failure
 		let chosen = checks.clone()
 		match chosen 'checks'
-			scripted(failing) then try self.scripted(named, failing: failing)
-			gate then try self.focusedGate()
+			scripted(failing) then try self.scripted(over.named(), failing: failing)
+			gate then try self.focusedGate(over)
 		end 'checks'
 	end 'focused'
 
-	function focusedGate(mutates self) throws sys.Failure
+	function focusedGate(mutates self, over GateOver) throws sys.Failure
 		let held = try self.underMachine()
 		check.mainCINote()
 		var since = ""
-		var run = try check.changedRun(since) otherwise (error) 'unchanged'
+		var run = try over.run(since) otherwise (error) 'unchanged'
 			sys.releaseMachineLock(held)
 			throw error
 		end 'unchanged'
@@ -561,6 +564,29 @@ export type Landing
 		return Row.onMain(words)
 	end 'timeSelfBuild'
 end 'Landing'
+
+// GateOver is what a landing's focused gate runs over: the paths that the branch changed since its merge base with origin/main, or,
+// on a rebased tip, the paths that its rebase calls for.
+union GateOver
+	branch
+	rebase(paths check.Rebased)
+
+	// named is the check that a scripted landing notes the gate as.
+	function named() returns String
+		return match self 'over'
+			branch gives "focused"
+			rebase(paths) gives Rechecked.rebased(paths.clone()).text()
+		end 'over'
+	end 'named'
+
+	// run is the focused gate over the paths, since the merge base with origin/main, which since is set to.
+	function run(mutates since String) returns check.Focused throws sys.Failure
+		return match self 'over'
+			branch gives try check.changedRun(since)
+			rebase(paths) gives try check.rebasedRun(paths, since: since)
+		end 'over'
+	end 'run'
+end 'GateOver'
 
 // Row is how the row of the self compile time ended: none was called for, or how far it got, with the measurement's words once
 // there is one.

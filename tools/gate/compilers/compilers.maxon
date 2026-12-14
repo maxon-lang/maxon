@@ -43,7 +43,7 @@ let baseCompilerFix = ": pass a compiler of your own (gate selfab: --base-compil
 // seed of the pin before it, and that seed cannot build a runtime that has moved on.
 export function hostSeed() returns String throws sys.Failure
 	var fetcher = ScriptFetcher.make()
-	return try pinnedSeed(".", target: hosts.target(), fetcher: fetcher)
+	return try pinnedSeed(".", target: hosts.target(), table: try hosts.Targets.read(), fetcher: fetcher)
 end 'hostSeed'
 
 // seedFor is the seed that builds the tree, as an absolute path: the repository's for the repository (the gate's working directory), else
@@ -51,7 +51,8 @@ end 'hostSeed'
 export function seedFor(tree String) returns String throws sys.Failure
 	if (try physicalPath(tree)) == (try physicalPath(".")) then return try hostSeed()
 	var fetcher = ScriptFetcher.make()
-	return try treeSeed(tree, target: hosts.target(), rootSeed: try hosts.seedPath(hosts.target()), fetcher: fetcher)
+	let table = try hosts.Targets.read()
+	return try treeSeed(tree, target: hosts.target(), table: table, rootSeed: try table.seedPath(hosts.target()), fetcher: fetcher)
 end 'seedFor'
 
 // physicalPath is the path of an existing directory with every link followed, so two spellings of one directory are equal.
@@ -63,10 +64,10 @@ end 'physicalPath'
 
 // treeSeed is the tree's seed for the target, in its .bootstrap/, as an absolute path: the one it holds of the release it pins, else a
 // copy of the repository's when that is the release, else the release fetched into the tree.
-function treeSeed(tree String, target String, rootSeed String, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
-	let slot = try SeedSlot.of(tree, target: target, fix: baseCompilerFix)
+function treeSeed(tree String, target String, table hosts.Targets, rootSeed String, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
+	let slot = try SeedSlot.of(tree, target: target, table: table, fix: baseCompilerFix)
 	if not (try slot.holds()) and (try seedHolds(rootSeed, record: slot.expected)) then try copySeed(rootSeed, slot: slot, target: target)
-	return try pinnedSeed(tree, target: target, fetcher: fetcher)
+	return try pinnedSeed(tree, target: target, table: table, fetcher: fetcher)
 end 'treeSeed'
 
 // copySeed puts the seed into the slot of the target with the slot's record, through the repository's fetch-seed.sh: a slot is
@@ -90,13 +91,13 @@ type SeedSlot
 	var expected as String
 
 	// of is the tree's slot for the target; fix ends the refusal of a tree that pins no release.
-	static function of(tree String, target String, fix String) returns SeedSlot throws sys.Failure
+	static function of(tree String, target String, table hosts.Targets, fix String) returns SeedSlot throws sys.Failure
 		let pinPath = FilePath.joinedSpelling(tree, name: seedPinFile)
 		if not File.exists(try sys.pathOf(pinPath)) then throw sys.fail("gate: {tree} has no {seedPinFile}, so no seed to build it with (a revision from before the move to tools/ keeps its pin at scripts/seed-tag){fix}")
 		let pin = (try sys.readText(pinPath)).trim().clone()
 		if pin == "" then throw sys.fail("gate: {pinPath} is empty, so there is no seed to build {tree} with{fix}")
 		let expected = "{pin} {target}"
-		return SeedSlot{seed: FilePath.joinedSpelling(tree, name: try hosts.seedPath(target)), pin: pin, expected: expected}
+		return SeedSlot{seed: FilePath.joinedSpelling(tree, name: try table.seedPath(target)), pin: pin, expected: expected}
 	end 'of'
 
 	// holds is whether the slot holds a seed of the pinned release.
@@ -126,8 +127,8 @@ end 'ScriptFetcher'
 
 // pinnedSeed is the tree's seed for the target, as an absolute path, fetched first unless its record is of the release that the tree
 // pins now.
-function pinnedSeed(tree String, target String, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
-	let slot = try SeedSlot.of(tree, target: target, fix: "")
+function pinnedSeed(tree String, target String, table hosts.Targets, mutates fetcher F) uses F returns String throws sys.Failure where F implements SeedFetcher
+	let slot = try SeedSlot.of(tree, target: target, table: table, fix: "")
 	if not (try slot.holds()) 'stale'
 		print("gate: {slot.seed} is {try seedRecordOf(slot.seed)}, not {slot.expected}, which {seedPinFile} names: fetching it\n")
 		try fetcher.fetch(tree)

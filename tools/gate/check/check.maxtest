@@ -1,21 +1,26 @@
+function targetsTable() returns hosts.Targets
+	return try hosts.Targets.read() otherwise panic("matrix.sh did not read tools/scripts/targets/targets.tsv")
+end 'targetsTable'
+
 // The proof that the host's seed reproduces itself is made by every run of the whole gate and of the parts that include main,
 // on every host that has a seed, and by no other run.
 test 'only a run with the main part proves reproduction'
-	for target in ["x64-windows", "x64-linux", "arm64-macos"] 'targets'
-		for part in [Option.none as Option with String, Option.some("main"), Option.some("main,fuzz")] 'proving'
-			if not Gate.make(suites.Host.of(target, hostOnly: false, part: part)).provesReproduction() then panic("{target}: no proof")
+	let table = targetsTable()
+	for target in table.all 'targets'
+		for part in [Option.none as Option with String, Option.some("main"), Option.some("main+fuzz")] 'proving'
+			let proves = Gate.make(suites.Host.of(target, table: table, hostOnly: false, part: part)).provesReproduction()
+			if proves != table.hasSeed(target) then panic("{target}, seeded {table.hasSeed(target)}: proof {proves}")
 		end 'proving'
 		for part in [Option.some("fuzz"), Option.some("cross")] 'notProving'
-			if Gate.make(suites.Host.of(target, hostOnly: false, part: part)).provesReproduction() then panic("{target}: a proof")
+			if Gate.make(suites.Host.of(target, table: table, hostOnly: false, part: part)).provesReproduction() then panic("{target}: a proof")
 		end 'notProving'
 	end 'targets'
-	if Gate.make(suites.Host.of("arm64-linux", hostOnly: false, part: Option.none)).provesReproduction() then panic("arm64 Linux, which has no seed, proves that a seed reproduces itself")
 end 'only a run with the main part proves reproduction'
 
 // A part other than main leaves the steps before the suites to main, and still builds the compiler from the seed, which every
 // part needs.
 test 'a part other than main runs only the compiler from the seed before the suites'
-	let gate = Gate.make(suites.Host.of("x64-linux", hostOnly: false, part: Option.some("cross")))
+	let gate = Gate.make(suites.Host.of("x64-linux", table: targetsTable(), hostOnly: false, part: Option.some("cross")))
 	for s in before() 'steps'
 		if s.name == compilerFromSeedStep then continue 'steps'
 		if not gate.failureOfStep(s).isPassed() then panic("the step {s.name} of the cross part failed")
