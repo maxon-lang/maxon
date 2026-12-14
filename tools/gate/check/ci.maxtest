@@ -79,17 +79,34 @@ type CIRuns
 			end 'narrowed'
 		end 'steps'
 	end 'expectNarrowed'
+
+	function expectLibraryOnEachTarget()
+		for t in targetsTable().all 'targets'
+			if not onTargets.contains("{t} {suites.stdlibCompilesStep}{t}") then panic("no job of CI's gate on {t} runs {suites.stdlibCompilesStep}{t}: give {t}'s row of targets.tsv a lane that runs it")
+		end 'targets'
+	end 'expectLibraryOnEachTarget'
 end 'CIRuns'
 
-// A step that only the focused gate runs (site pages, extension types) has no lane of CI's gate: CI runs it in the site's workflow and
-// the extension's end-to-end suite.
-test 'every step the focused gate leaves out or narrows is run by a job of CI gate'
+// ciRuns are the steps of every job of CI's gate, as the rows of targets.tsv make them.
+function ciRuns() returns CIRuns
 	var runs = CIRuns.make()
 	for job in try suites.ciJobs(targetsTable()) otherwise (error) 'unread'
 		panic("{error.text()}")
 	end 'unread' 'jobs'
 		runs.add(job)
 	end 'jobs'
+	return runs
+end 'ciRuns'
+
+// Each target's library is carried through code generation by the job whose host is that target, whatever machine runs this test.
+test 'the job of every target runs the library compile for it'
+	ciRuns().expectLibraryOnEachTarget()
+end 'the job of every target runs the library compile for it'
+
+// A step that only the focused gate runs (site pages, extension types) has no lane of CI's gate: CI runs it in the site's workflow and
+// the extension's end-to-end suite.
+test 'every step the focused gate leaves out or narrows is run by a job of CI gate'
+	let runs = ciRuns()
 	for c in focusedOn("README.md").candidates() 'candidates'
 		let focusedOnly = match c.doing 'doing'
 			suite(s) gives s.focusedOnly()

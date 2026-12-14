@@ -48,6 +48,10 @@ let buildsLane = "builds"
 
 let crossLane = "cross"
 
+// libraryLane holds the steps that carry the library through code generation for a target the host runs: in the cross part of a
+// seeded host, and in a lane of a host that runs a cross-built compiler, which has no crossLane.
+let libraryLane = "library"
+
 let debugInfoLane = "debug-info"
 
 let specsLane = "specs"
@@ -128,9 +132,9 @@ export function partRuns(part Option with String, lane String) returns bool
 		if name == partFuzz 'fuzz'
 			if lane == fuzzLane then return true
 		end 'fuzz' else if name == partCross 'cross'
-			if lane == crossLane then return true
+			if lane == crossLane or lane == libraryLane then return true
 		end 'cross' else 'main'
-			if lane != fuzzLane and lane != crossLane then return true
+			if lane != fuzzLane and lane != crossLane and lane != libraryLane then return true
 		end 'main'
 	end 'names'
 	return false
@@ -215,16 +219,16 @@ end 'Host'
 
 // ownLanes are the lanes of the host's own target: a lane for another target is left out of a host-only run.
 function ownLanes() returns StringArray
-	return [checksLane, serversLane, fuzzLane, buildsLane, crossLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
+	return [checksLane, serversLane, fuzzLane, buildsLane, crossLane, libraryLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
 end 'ownLanes'
 
 // crossBuiltLanes are the lanes that a host with no seed runs natively on a compiler that another host cross-built: the compiler's
-// own suites, the debug info (whose fault line of its target's program only such a host runs), the spec tests (held to the rows of
-// specs/passed.txt that are unscoped, as a host that does not record is), and the corpus and the reruns of the programs that
-// schedule behaviours for its target. What is compiled and not run (the lanes builds and cross) is the building host's. No other
+// own suites, the library carried through code generation for its target, the debug info (whose fault line of its target's program
+// only such a host runs), the spec tests (held to the rows of specs/passed.txt that are unscoped, as a host that does not record is),
+// and the corpus and the reruns of the programs that schedule behaviours for its target. What is compiled and not run (the lanes builds and cross) is the building host's. No other
 // host runs its target's executables: the gate uses no emulator.
 export function crossBuiltLanes() returns StringArray
-	return [checksLane, serversLane, fuzzLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
+	return [checksLane, serversLane, fuzzLane, libraryLane, debugInfoLane, specsLane, nativeLane, "{nativeLane}{behavioursSuffix}"]
 end 'crossBuiltLanes'
 
 // Work is what a step does.
@@ -378,7 +382,7 @@ export type Suite
 		// library, and every instance of a generic that the library makes, through code generation, for each target that no
 		// step above compiles the library for.
 		for t in localTargets(host) 'library'
-			all.push(Step.make("{stdlibCompilesStep}{t}", lane: crossLane, work: Work.stdlibCompilesFor(t.clone())))
+			all.push(Step.make("{stdlibCompilesStep}{t}", lane: libraryLane, work: Work.stdlibCompilesFor(t.clone())))
 		end 'library'
 		for t in otherRunTargets(host) 'others'
 			all.push(Step.make("selftest on {t}", lane: t, work: Work.selftestOn(t.clone())))
@@ -391,7 +395,7 @@ export type Suite
 	// phases are the lanes of each phase that the run has, the second beginning when the first has ended.
 	export function phases() returns Phases
 		var first = StringArray.create(0)
-		first.append([checksLane, serversLane, fuzzLane, buildsLane, crossLane, debugInfoLane, specsLane, nativeLane])
+		first.append([checksLane, serversLane, fuzzLane, buildsLane, crossLane, libraryLane, debugInfoLane, specsLane, nativeLane])
 		var second = StringArray.create(0)
 		second.push("{nativeLane}{behavioursSuffix}")
 		for t in otherRunTargets(host) 'others'
