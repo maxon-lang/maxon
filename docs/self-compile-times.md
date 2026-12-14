@@ -906,6 +906,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-14 | 20478861 | A Linux program under WSL is asked for its dump and has its tree ended through its launcher's route, and the runtime's unused osEnterBackgroundPriority is gone | 259966 | 4554 | 4608 | 4577 | 11759140 | 1076.2 | 1121.8 | eric-pc x64-windows |  | 2914 | 75855 |
 | 2026-12-14 | ce95751d | A build without debug info runs no step of the anchor bookkeeping, per instruction or per function | 260109 | 6816 | 6263 | 6483 | 11777724 | 1034.5 | — | vm x64-linux |  | 3677 | 75855 |
 | 2026-12-14 | cc0dd64c | A corpus case says how many processes it leaves running at its exit, and the drain's end case (c) leaves its child by design and says so | 260368 | 4542 | 4674 | 4644 | 11774436 | 1072.6 | 1117.6 | eric-pc x64-windows |  | 2942 | 75855 |
+| 2026-12-14 | 05c95210 | A claim of the event queue that finds nothing pending is given back as a take's end gives it, taking an idle processor and looking again, so a timer armed meanwhile is waited for | 260368 | 4530 | 4666 | 4658 | 11774436 | 1072.5 | 1115.1 | eric-pc x64-windows |  | 2954 | 75862 |
 
 ## Growth with the size of a program
 
@@ -967,6 +968,7 @@ time and memory are recorded for the reader.
 | 2026-12-14 | 20478861 | eric-pc x64-windows | 6 | 61457287 | 10050.2 | 10218 | 1077.9 | 1.999 | 2.09 | 1.85 | — |
 | 2026-12-14 | ce95751d | vm x64-linux | 6 | 61254613 | 10033.4 | 13345 | 1074.5 | 1.999 | 2.30 | 1.96 | — |
 | 2026-12-14 | cc0dd64c | eric-pc x64-windows | 6 | 61519181 | 10187.5 | 10171 | 1075.4 | 1.999 | 2.12 | 1.85 | — |
+| 2026-12-14 | 05c95210 | eric-pc x64-windows | 6 | 61520490 | 10187.8 | 10234 | 1076.0 | 1.999 | 2.09 | 1.85 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
