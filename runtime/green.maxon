@@ -893,13 +893,15 @@ end 'honourAsk'
 // stopFinding is what a thread the monitor has stopped (suspended on Windows, in the preemption signal's handler on Linux
 // and macOS), at an instruction and a stack pointer, was found doing, as the count of preemption it is counted in:
 // preemptCountStoppedOffset when it may be made to return into rt.asyncPreempt, which it may when it runs a green thread
-// that the monitor asked to stop, it is not in a call into the system, the instruction is of the code that the link marks
-// preemptible (the program's, never the runtime's, a routine, the stub or a DLL's), and the stack pointer is within the
-// green thread's stack, above its guard page.
+// that the monitor asked to stop, it is not in a call into the system, no test of the runtime holds green threads unstopped
+// (testHoldNoPreempt), the instruction is of the code that the link marks preemptible (the program's, never the runtime's, a
+// routine, the stub or a DLL's), and the stack pointer is within the green thread's stack, above its guard page.
 function stopFinding(context Count, g Count, instruction Count, stackPointer Count) returns Count
 	if g == noGreen or __Raw.loadWord(context, offset: contextGreenOffset) != g then return preemptCountUnaskedOffset
 	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != set then return preemptCountUnaskedOffset
 	if __Raw.loadWord(context, offset: contextSyscallOffset) != unset then return preemptCountCallOffset
+	let holds = __Raw.loadAcquire(__Raw.loadWord(context, offset: contextSchedulerOffset), offset: schedTestHoldsOffset)
+	if (holds and testHoldNoPreempt) != 0 then return preemptCountUnsafeOffset
 	let stack = __Raw.loadWord(g, offset: greenStackOffset)
 	if stack == noStack then return preemptCountUnsafeOffset
 	let lowest = __Raw.wrappingAdd(__Raw.loadWord(stack, offset: pooledStackLowOffset), right: stackGuardBytes)

@@ -255,7 +255,8 @@ goroutine's is. Where it differs from Go, and why:
   the program's.
 - **Preemption is asynchronous only.** maxon's guard-word checks in prologues are not ported, nor Go's cooperative
   stackguard requests: a green thread is stopped from outside (`SuspendThread` and `SetThreadContext` on Windows, SIGURG on
-  Linux) in the program's code, never in the runtime's, a drop or copy routine, the stub or a DLL. Go asks once a round
+  Linux) in the program's code, never in the runtime's, a drop or copy routine, the stub or a DLL, and never while a test of
+  the runtime holds every green thread unstopped (`testHoldNoPreempt`, which the stopped thread reads). Go asks once a round
   and leaves a missed ask to the next call's prologue; here nothing takes a missed ask later, so the monitor asks again
   (`askAgain`) 100 µs after an ask that the tick shows was not taken, then after twice as long each time up to 1 ms
   (`reaskFirstNanos`, `reaskLongestNanos`), until the tick moves: a green thread that spends nearly all its time in the

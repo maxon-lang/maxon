@@ -1,8 +1,9 @@
 // A wake of a stopped thread that comes between its join of the idle threads and its park is that park's: the park consumes it,
 // and the wake of the thread's next stop finds the note cleared, so it is never a second wake of one note. The park hold
 // (testHoldPark) holds each thread of two processors that stops before its park; in each round main readies a green thread,
-// whose wake takes the held thread off the idle list and wakes its park note, and only then lets it park. Main never parks
-// during the rounds, so at most one thread is held at a time, and of two threads one is held in at least two of the rounds.
+// whose wake takes the held thread off the idle list and wakes its park note, and only then lets it park. Main never leaves its
+// thread during the rounds: it sleeps on the hold rather than yielding, and testHoldNoPreempt keeps it from being preempted, so
+// no other wake reaches the held thread, which is the one other thread in every round.
 //> 8 wakes that came before their park each woke one park
 
 let parkRounds = 8 as Count
@@ -10,15 +11,13 @@ let parkRounds = 8 as Count
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
 	if procCount(scheduler) == 2 'held'
-		testHoldsChange(scheduler, clear: everyHold, add: testHoldPark)
+		testHoldsChange(scheduler, clear: everyHold, add: testHoldPark or testHoldNoPreempt)
 		let woken = keep((parkRounds + 1) * wordBytes)
 		let starter = greenSpawn(__Raw.codeAddress("parkNothing"))
 		__Raw.storeWord(woken, offset: parkRounds * wordBytes, value: starter)
 		greenReady(starter)
 		for round in 0 upto parkRounds 'rounds'
-			while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testParkHeld) == 0 'unheld'
-				greenYield()
-			end 'unheld'
+			holdUntil(scheduler, bits: testParkHeld, value: testParkHeld)
 			lock(scheduler, offset: schedLockOffset)
 			let held = __Raw.loadWord(scheduler, offset: schedIdleThreadsOffset)
 			unlock(scheduler, offset: schedLockOffset)
@@ -26,8 +25,8 @@ function main() returns ExitCode
 			let g = greenSpawn(__Raw.codeAddress("parkNothing"))
 			__Raw.storeWord(woken, offset: round * wordBytes, value: g)
 			greenReady(g)
-			while __Raw.loadAcquire(threadBlockSwitch(held), offset: threadBlockParkOffset) != noteWoken 'unwoken'
-				greenYield()
+			if __Raw.loadAcquire(threadBlockSwitch(held), offset: threadBlockParkOffset) != noteWoken 'unwoken'
+				panic("round {round}: the ready did not wake the held thread")
 			end 'unwoken'
 			testHoldsChange(scheduler, clear: testParkHeld, add: 0)
 		end 'rounds'
