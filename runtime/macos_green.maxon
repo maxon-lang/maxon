@@ -144,17 +144,42 @@
 
 	let longestEventWaitNanos = (longestKeventSeconds * nanosPerSecond) as Count
 
+	// readiedRead and readiedWrite are the bits of readiedModes: the waits of an entry that an event readies.
+	let readiedRead = 1 as Count
+
+	let readiedWrite = 2 as Count
+
+	// readiedModes gives the waits of an entry that a kqueue's event readies, from its filter and flags, as netpoll of Go's
+	// runtime/netpoll_kqueue.go does: the read filter readies a wait to read, and its end of file a wait to write as well, since a
+	// pipe whose read end closed may report no write filter; the write filter readies a wait to write alone. Go ignores the
+	// events of any other filter, where an entry of a process (EVFILT_PROC) is read.
+	function readiedModes(filter Count, flags Count) returns Count
+		if filter == macosEvfiltWrite then return readiedWrite
+		if filter == macosEvfiltRead and (flags and macosEvEof) != 0 then return readiedRead or readiedWrite
+		return readiedRead
+	end 'readiedModes'
+
+	// eventIsError is whether a kqueue's event is an error and no more (Go's `ev.flags == _EV_ERROR`), whose data is the errno.
+	function eventIsError(flags Count) returns bool
+		return flags == macosEvError
+	end 'eventIsError'
+
+	// waitEndedEarly is whether a kevent that waits failed with EINTR or ETIMEDOUT, which end it with nothing taken and leave it to be
+	// made again, as Go's netpoll ignores both (go.dev/issue/59679); any other failure is the kqueue's loss.
+	function waitEndedEarly(got Count) returns bool
+		return failed(got) and (errnoOf(got) == macosEintr or errnoOf(got) == macosEtimedout)
+	end 'waitEndedEarly'
+
 	// takeEvents takes what is ready, waiting up to delay nanoseconds for something when nothing is, into the thread's block,
 	// whose timespec holds the wait, and gives the list of the green threads it readied. An event that came was reset as
-	// it was reported (EV_CLEAR); a handle's read filter readies a wait to read and its write filter a wait to write, an
-	// end of file or an error either.
+	// it was reported (EV_CLEAR), and readies the waits that readiedModes says; an error is noted in the entry (entryEventTaken).
 	function takeEvents(context Count, delay Count) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
 		let timeout = eventWaitArgument(context, delay: delay)
 		let got = checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(scheduler, offset: schedEventQueueOffset), arg2: noChanges, arg3: noKevents, arg4: events, arg5: eventSlots, arg6: timeout))
 		if failed(got) 'failed'
-			if interrupted(got) then return noGreen
+			if waitEndedEarly(got) then return noGreen
 			panic("the event queue's wait failed")
 		end 'failed'
 		var list = noGreen
@@ -166,8 +191,9 @@
 			end 'break' else if key == eventReapKey 'reap'
 				heldZombiesLook()
 			end 'reap' else 'entry'
-				let writable = __Raw.loadWord16(event, offset: macosKeventFilterOffset) == macosEvfiltWrite
-				list = entryEventTaken(context, key: key, readable: not writable, writable: writable, list: list)
+				let flags = __Raw.loadWord16(event, offset: macosKeventFlagsOffset)
+				let modes = readiedModes(__Raw.loadWord16(event, offset: macosKeventFilterOffset), flags: flags)
+				list = entryEventTaken(context, key: key, readable: (modes and readiedRead) != 0, writable: (modes and readiedWrite) != 0, errored: eventIsError(flags), list: list)
 			end 'entry'
 			event = __Raw.wrappingAdd(event, right: macosKeventBytes)
 		end 'events'
@@ -304,7 +330,7 @@
 		let events = __Raw.wrappingAdd(threadBlockSwitch(context), right: threadBlockEventsOffset)
 		while true 'poll'
 			let got = checkedInt(__Raw.callImport6("kevent", arg1: __Raw.loadWord(entry, offset: entryHandleOffset), arg2: noChanges, arg3: noKevents, arg4: events, arg5: oneEvent, arg6: eventWaitArgument(context, delay: takeEventsNoWait)))
-			if interrupted(got) then continue 'poll'
+			if waitEndedEarly(got) then continue 'poll'
 			if failed(got) then panic("the kqueue of an open process's exit cannot be read")
 			return got > 0
 		end 'poll'

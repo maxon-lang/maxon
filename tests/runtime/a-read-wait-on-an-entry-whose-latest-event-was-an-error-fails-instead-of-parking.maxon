@@ -1,0 +1,64 @@
+// An entry whose latest event the system reported as an error and no more (Go's pollEventErr, set by setEventErr in netpoll) fails a
+// wait to read before it parks (pollErrNotPollable), while a wait to write is left to its call, which gives the more specific error;
+// the next event of any other kind clears the note.
+// unsupported-targets: x64-windows
+//> a read of an entry noted as an error failed where it would have parked
+//> a write of an entry noted as an error went through
+//> the next event cleared the note, and the read took its data
+//> a note set again failed the read once more
+
+let testSleepNanos = 100000000 as Count
+
+let testChunkBytes = 64 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let ends = alloc(pipeEndBytes)
+	if not eventPipe(ends) then panic("cannot make a pipe")
+	let readHandle = __Raw.loadWord(ends, offset: 0)
+	let writeHandle = __Raw.loadWord(ends, offset: wordBytes)
+	let reader = eventRegister(readHandle)
+	let writer = eventRegister(writeHandle)
+	if reader == noEntry or writer == noEntry then panic("the event queue refused a pipe's end")
+	let buffer = alloc(testChunkBytes)
+	__Raw.storeByte(buffer, offset: 0, value: 104)
+	// The events of the registrations are taken before the notes are set, which any event clears.
+	greenSleep(testSleepNanos)
+	__Raw.storeRelease(reader, offset: entryEventErrOffset, value: set)
+	__Raw.storeRelease(writer, offset: entryEventErrOffset, value: set)
+	if eventTransfer(reader, mode: eventRead, buffer: buffer, length: testChunkBytes, deadline: eventNoDeadline) != transferFailed 'parked'
+		panic("a read of an entry noted as an error did not fail")
+	end 'parked'
+	testWrite("a read of an entry noted as an error failed where it would have parked\n")
+	if eventTransfer(writer, mode: eventWrite, buffer: buffer, length: 1, deadline: eventNoDeadline) != 1 'written'
+		panic("a write of an entry noted as an error did not go through")
+	end 'written'
+	testWrite("a write of an entry noted as an error went through\n")
+	greenSleep(testSleepNanos)
+	if eventTransfer(reader, mode: eventRead, buffer: buffer, length: testChunkBytes, deadline: eventNoDeadline) != 1 'cleared'
+		panic("the event of the written byte did not clear the note")
+	end 'cleared'
+	testWrite("the next event cleared the note, and the read took its data\n")
+	__Raw.storeRelease(reader, offset: entryEventErrOffset, value: set)
+	if eventTransfer(reader, mode: eventRead, buffer: buffer, length: testChunkBytes, deadline: eventNoDeadline) != transferFailed 'again'
+		panic("a note set again did not fail the read")
+	end 'again'
+	testWrite("a note set again failed the read once more\n")
+	eventForget(reader)
+	eventForget(writer)
+	closeSystemHandle(readHandle)
+	closeSystemHandle(writeHandle)
+	free(buffer)
+	free(ends)
+	return 0
+end 'testCoordinator'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

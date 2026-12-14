@@ -1,0 +1,43 @@
+// The waits of an entry that a kqueue's event readies follow its filter and flags as Go's netpoll_kqueue.go netpoll gives them: the
+// read filter a read, and its end of file a write as well (a pipe whose read end closed may report no write filter); the write filter
+// a write alone, its end of file included; an error (EV_ERROR, and no more) is noted in the entry, and readies the filter's own mode.
+// A wait of kevent that ends with EINTR or ETIMEDOUT is made again, and any other failure is not.
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+//> a read filter readies a read
+//> a read filter's end of file readies a read and a write
+//> a write filter readies a write, its end of file too
+//> an event is an error only when EV_ERROR is its one flag, and it readies the filter's own mode
+//> a process's exit readies a read
+//> EINTR and ETIMEDOUT are waits made again, no other failure is
+
+function main() returns ExitCode
+	if readiedModes(macosEvfiltRead, flags: macosEvAddClear) != readiedRead then panic("the read filter did not ready a read alone")
+	testWrite("a read filter readies a read\n")
+	if readiedModes(macosEvfiltRead, flags: macosEvAddClear or macosEvEof) != (readiedRead or readiedWrite) 'eof'
+		panic("the end of file of the read filter did not ready a read and a write")
+	end 'eof'
+	testWrite("a read filter's end of file readies a read and a write\n")
+	if readiedModes(macosEvfiltWrite, flags: macosEvAddClear) != readiedWrite then panic("the write filter did not ready a write alone")
+	if readiedModes(macosEvfiltWrite, flags: macosEvAddClear or macosEvEof) != readiedWrite 'writeEof'
+		panic("the end of file of the write filter did not ready a write alone")
+	end 'writeEof'
+	testWrite("a write filter readies a write, its end of file too\n")
+	if not eventIsError(macosEvError) then panic("EV_ERROR alone was not an error")
+	if eventIsError(macosEvError or macosEvAddClear) then panic("EV_ERROR with other flags was an error")
+	if eventIsError(macosEvEof) then panic("EV_EOF was an error")
+	if readiedModes(macosEvfiltRead, flags: macosEvError) != readiedRead then panic("an error of the read filter did not ready a read alone")
+	if readiedModes(macosEvfiltWrite, flags: macosEvError) != readiedWrite then panic("an error of the write filter did not ready a write alone")
+	testWrite("an event is an error only when EV_ERROR is its one flag, and it readies the filter's own mode\n")
+	if readiedModes(macosEvfiltProc, flags: macosEvAddClear or macosEvEof) != readiedRead then panic("a process's exit did not ready a read alone")
+	testWrite("a process's exit readies a read\n")
+	if not waitEndedEarly(__Raw.wrappingSub(0, right: macosEintr)) then panic("EINTR did not end a wait early")
+	if not waitEndedEarly(__Raw.wrappingSub(0, right: macosEtimedout)) then panic("ETIMEDOUT did not end a wait early")
+	if waitEndedEarly(__Raw.wrappingSub(0, right: macosEbadf)) then panic("EBADF ended a wait early")
+	if waitEndedEarly(3) then panic("a count of events ended a wait early")
+	testWrite("EINTR and ETIMEDOUT are waits made again, no other failure is\n")
+	return 0
+end 'main'
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'

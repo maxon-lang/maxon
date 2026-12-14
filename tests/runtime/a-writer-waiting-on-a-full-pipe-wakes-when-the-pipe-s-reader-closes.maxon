@@ -1,0 +1,51 @@
+// A writer parked on a full pipe is woken when the pipe's reader closes its end, and its write fails: the event queue
+// readies a wait to write by the closed read end's report, and the write the writer tries again is refused (EPIPE).
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+//> a writer parked on a full pipe failed once the pipe's reader closed
+
+let testSleepNanos = 100000000 as Count
+
+let testDeadlineNanos = 30000000 as Count
+
+let testChunkBytes = 4096 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testCoordinator"))
+	greenReady(started)
+	_ = greenAwait(started)
+	return 0
+end 'main'
+
+function testCoordinator(g Count) returns Count
+	let ends = alloc(pipeEndBytes)
+	if not eventPipe(ends) then panic("cannot make a pipe")
+	let readHandle = __Raw.loadWord(ends, offset: 0)
+	let writeHandle = __Raw.loadWord(ends, offset: wordBytes)
+	let writer = eventRegister(writeHandle)
+	if writer == noEntry then panic("the event queue refused a pipe's write end")
+	let chunk = alloc(testChunkBytes)
+	// The pipe is full when a write of it expires at its deadline.
+	while true 'fill'
+		let wrote = eventTransfer(writer, mode: eventWrite, buffer: chunk, length: testChunkBytes, deadline: eventDeadline(testDeadlineNanos))
+		if wrote == transferExpired then break 'fill'
+		if wrote > testChunkBytes then panic("a write to an unread pipe failed before it was full")
+	end 'fill'
+	let blocked = greenSpawn(__Raw.codeAddress("testBlockedWriter"))
+	greenSetArgument(blocked, index: 0, value: writer)
+	greenSetArgument(blocked, index: 1, value: chunk)
+	greenReady(blocked)
+	greenSleep(testSleepNanos)
+	closeSystemHandle(readHandle)
+	if greenAwait(blocked) != transferFailed then panic("a writer parked on a full pipe did not fail once its reader closed")
+	eventForget(writer)
+	closeSystemHandle(writeHandle)
+	free(chunk)
+	free(ends)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: "a writer parked on a full pipe failed once the pipe's reader closed\n")
+	return 0
+end 'testCoordinator'
+
+// testBlockedWriter writes one byte to the entry of a full pipe, waiting for room that no reader makes, and gives the write's result.
+function testBlockedWriter(g Count) returns Count
+	return eventTransfer(greenArgument(g, index: 0), mode: eventWrite, buffer: greenArgument(g, index: 1), length: 1, deadline: eventNoDeadline)
+end 'testBlockedWriter'

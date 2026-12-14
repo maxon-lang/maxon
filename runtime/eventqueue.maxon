@@ -91,6 +91,11 @@ let eventClosed = 2 as Count
 
 let eventCancelled = 3 as Count
 
+// eventNotPollable is the status of a wait to read on an entry whose latest event was an error (entryEventErrOffset): Go's
+// pollErrNotPollable, which poll_runtime_pollWait gives a read before it parks. A wait that an error's event readied ends eventReady,
+// and its call gives the error.
+let eventNotPollable = 4 as Count
+
 // eventNoDeadline is a wait's deadline when it has none.
 let eventNoDeadline = 0 as Count
 
@@ -317,8 +322,9 @@ end 'eventProcessOrphan'
 
 	// entryEventTaken is what a take does with an event that the system reported with an entry's key, readable, writable or both,
 	// and gives the list of what it readied with it, which it is given: an event whose key an earlier owner of the entry made is
-	// dropped, and an orphan's reaps its process.
-	function entryEventTaken(context Count, key Count, readable bool, writable bool, list Count) returns Count
+	// dropped, and an orphan's reaps its process. An event that is an error and no more (errored) is noted in a handle's entry before it
+	// readies a wait, and any other event of the entry clears the note, as Go's netpoll does with setEventErr.
+	function entryEventTaken(context Count, key Count, readable bool, writable bool, errored bool, list Count) returns Count
 		let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
 		let held = readable and takeHeld(scheduler, hold: testHoldTakenRead, letGo: testNoMark)
 		let entry = deliveryEntered(key)
@@ -329,6 +335,9 @@ end 'eventProcessOrphan'
 			if __Raw.loadAcquire(entry, offset: entryKindOffset) == entryKindUser 'user'
 				if userEventDrained(context, entry: entry) then readied = eventQueuedInto(entry, mode: eventRead, list: readied)
 			end 'user' else if orphan == notOrphaned 'handle'
+				if __Raw.loadAcquire(entry, offset: entryKindOffset) == entryKindHandle 'noted'
+					__Raw.storeRelease(entry, offset: entryEventErrOffset, value: set if errored else unset)
+				end 'noted'
 				if readable then readied = eventQueuedInto(entry, mode: eventRead, list: readied)
 				if writable then readied = eventQueuedInto(entry, mode: eventWrite, list: readied)
 			end 'handle'
@@ -383,6 +392,12 @@ function eventWaitOnce(scheduler Count, g Count, entry Count, mode Count, deadli
 		if __Raw.loadAcquire(entry, offset: entryClosingOffset) == set then return eventClosed
 		if isCancelled(g) then return eventCancelled
 	end 'early'
+	// Go's netpollcheckerr: after a closing and a deadline that has passed, before any event is taken; only a read fails, a write's
+	// call gives the more specific error.
+	if mode == eventRead and __Raw.loadAcquire(entry, offset: entryEventErrOffset) == set 'errored'
+		if deadline != eventNoDeadline and deadline <= nanotime(context) then return eventExpired
+		return eventNotPollable
+	end 'errored'
 	if __Raw.compareExchange(entry, offset: mode, expected: eventQueued, desired: eventNobody) == eventQueued 'kept'
 		#if os(Windows)
 			completionTaken(entry, mode: mode)
@@ -711,6 +726,7 @@ function entryTake(scheduler Count, kind Count, handle Count) returns Count
 	__Raw.storeWord(entry, offset: entryWaitingOffset, value: 0)
 	__Raw.storeWord(entry, offset: entryLinkOffset, value: noEntry)
 	__Raw.storeWord(entry, offset: entryOrphanOffset, value: 0)
+	__Raw.storeWord(entry, offset: entryEventErrOffset, value: 0)
 	__Raw.storeRelease(entry, offset: entryKindOffset, value: kind)
 	return entry
 end 'entryTake'
