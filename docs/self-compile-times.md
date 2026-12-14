@@ -919,70 +919,72 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 
 One row per run of `gate scale` (`.\gate.ps1 scale`, `./gate.sh scale`; `docs/COMPILER.md`, "Tests") that a landing's
 self-compile timing makes with the compiler it just built, in the same commit as its row of the table above. A ladder of generated programs
-doubles every growth shape at each rung, and each rung is built twice with `--timings`, with the build cache off, one process and no preemption.
+doubles every growth shape at each rung, and each rung is built twice and linted twice with `--timings`, with the build cache off, one process and no preemption.
 Date and Commit are those of the commit measured, as in the table above, and Host is the machine's name and its target. Rungs is the length of
 the ladder. Allocations and MB allocated are the heap's allocations made and bytes allocated by the top rung's build, which both builds of a rung
 agree on exactly; CPU ms and Peak MB are the processor time and peak memory of the faster of its two builds. g allocations and g CPU are the
-difference ratios `(f(r) - f(r-1)) / (f(r-1) - f(r-2))` at the top pair of rungs, which are 2.00 for a build linear in the program; `gate scale`
-fails a run whose g of the allocations exceeds 2.05. A landing records its ladder whatever the verdict, so Watch says `BENT` for a g over 2.05 and
-`NONDETERMINISTIC` for a rung whose two builds allocated differently, and a ladder that could not be measured at all has no row. CPU ratio is the
-plain ratio of the top rung's processor time to the rung below, and Watch also says `WATCH` when that ratio is over 2.30 (the time is the machine's,
-so it is a reading and never a verdict). Watch is `—` for a linear ladder whose time grew within bounds. Only allocations decide; bytes, processor
-time and memory are recorded for the reader.
+difference ratios `(f(r) - f(r-1)) / (f(r-1) - f(r-2))` at the top pair of rungs, which are 2.00 for a build linear in the program. Lint allocations
+are the allocations made by the top rung's lint, one figure for the whole lint, which both lints of a rung agree on exactly, and g lint is their
+difference ratio at the top pair; the rows from before the lint series have `—` in both. `gate scale` fails a run whose g of the allocations of the
+builds or of the lints exceeds 2.05. A landing records its ladder whatever the verdict, so Watch says `BENT` for a g of the builds over 2.05 and
+`NONDETERMINISTIC` for a rung whose two builds allocated differently, and `lint BENT` and `lint NONDETERMINISTIC` for the same of the lints, and a
+ladder that could not be measured at all has no row. CPU ratio is the plain ratio of the top rung's processor time to the rung below, and Watch also
+says `WATCH` when that ratio is over 2.30 (the time is the machine's, so it is a reading and never a verdict). Watch is `—` for a linear ladder
+whose time grew within bounds. Only allocations decide; bytes, processor time and memory are recorded for the reader.
 
-| Date | Commit | Host | Rungs | Allocations | MB allocated | CPU ms | Peak MB | g allocations | g CPU | CPU ratio | Watch |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| 2026-12-13 | 8c1b539c | vm x64-linux | 6 | 59477760 | 9801.9 | 13163 | 1263.7 | 2.014 | 2.41 | 2.10 | — |
-| 2026-12-13 | 64848b04 | desky x64-windows | 6 | 59519426 | 9804.0 | 9859 | 1271.0 | 2.014 | 2.60 | 2.18 | — |
-| 2026-12-13 | 7df08398 | vm x64-linux | 6 | 59575676 | 9831.2 | 13188 | 1288.3 | 2.014 | 2.79 | 2.20 | — |
-| 2026-12-13 | 7f7ae027 | vm x64-linux | 6 | 59591298 | 9832.4 | 13264 | 1260.5 | 2.014 | 2.43 | 2.17 | — |
-| 2026-12-13 | d12ebd00 | vm x64-linux | 6 | 59591298 | 9832.4 | 12806 | 1259.6 | 2.014 | 2.31 | 2.11 | — |
-| 2026-12-13 | 69816453 | vm x64-linux | 6 | 59612211 | 9857.7 | 13813 | 1286.2 | 2.014 | 3.19 | 2.38 | WATCH: the processor time grew 2.38x at the top rung, over 2.30x |
-| 2026-12-13 | 6267083a | desky x64-windows | 6 | 59681494 | 9860.2 | 9468 | 1288.7 | 2.014 | 2.40 | 2.08 | — |
-| 2026-12-13 | ec5dacd5 | vm x64-linux | 6 | 59641764 | 9858.7 | 14177 | 1279.1 | 2.014 | 2.68 | 2.28 | — |
-| 2026-12-13 | 9c88e58f | vm x64-linux | 6 | 59646057 | 9859.6 | 13560 | 1287.5 | 2.014 | 2.48 | 2.19 | — |
-| 2026-12-13 | 5d028b3c | eric-pc x64-windows | 6 | 59715530 | 9870.1 | 11890 | 1286.5 | 2.014 | 2.40 | 2.08 | — |
-| 2026-12-13 | 0f2addf0 | joyces-macbook-pro.local arm64-macos | 6 | 59525798 | 8645.7 | 4786 | 1029.6 | 2.014 | 2.20 | 1.93 | — |
-| 2026-12-13 | 0aedaed0 | vm x64-linux | 6 | 59843066 | 8769.7 | 11482 | 1046.9 | 2.014 | 2.34 | 1.93 | — |
-| 2026-12-13 | 0366e79f | desky x64-windows | 6 | 59852668 | 8772.6 | 8265 | 1049.5 | 2.014 | 2.17 | 1.92 | — |
-| 2026-12-13 | e4565dfc | eric-pc x64-windows | 6 | 59857307 | 8773.6 | 10140 | 1039.2 | 2.014 | 2.10 | 1.89 | — |
-| 2026-12-13 | 6a6df180 | eric-pc x64-windows | 6 | 59857410 | 8773.8 | 9718 | 1042.8 | 2.014 | 2.12 | 1.88 | — |
-| 2026-12-13 | 0febde6a | eric-pc x64-windows | 6 | 59862593 | 8774.2 | 9859 | 1046.2 | 2.014 | 2.16 | 1.91 | — |
-| 2026-12-13 | 35246f3d | vm x64-linux | 6 | 59858912 | 8774.5 | 13146 | 1045.2 | 2.014 | 2.47 | 2.16 | — |
-| 2026-12-13 | 3ee39bd0 | desky x64-windows | 6 | 59847020 | 8784.1 | 7671 | 1054.2 | 2.014 | 2.11 | 1.90 | — |
-| 2026-12-13 | 4c15ab59 | vm x64-linux | 6 | 59854926 | 8791.5 | 11332 | 1037.2 | 2.014 | 2.22 | 1.92 | — |
-| 2026-12-13 | 21cfe2fc | vm x64-linux | 6 | 59854926 | 8791.5 | 12013 | 1046.9 | 2.014 | 1.66 | 1.83 | — |
-| 2026-12-13 | 52d3d21e | cloud x64-linux | 6 | 59856647 | 8791.6 | 9386 | 1047.4 | 2.014 | 2.18 | 1.96 | — |
-| 2026-12-13 | e6c32d82 | vm x64-linux | 6 | 59856663 | 8791.6 | 12536 | 1047.3 | 2.014 | 1.93 | 1.92 | — |
-| 2026-12-13 | 5cf320ac | vm x64-linux | 6 | 59849647 | 8791.2 | 11509 | 1047.3 | 2.014 | 2.36 | 1.95 | — |
-| 2026-12-13 | 160c0b88 | eric-pc x64-windows | 6 | 59935275 | 8805.6 | 9421 | 1050.6 | 2.014 | 2.24 | 1.91 | — |
-| 2026-12-13 | 33d4f683 | vm x64-linux | 6 | 59849647 | 8791.2 | 11167 | 1047.8 | 2.014 | 2.05 | 1.87 | — |
-| 2026-12-13 | 38452acc | eric-pc x64-windows | 6 | 59935275 | 8805.6 | 15125 | 1051.5 | 2.014 | 4.73 | 2.94 | WATCH: the processor time grew 2.94x at the top rung, over 2.30x |
-| 2026-12-13 | c2accfd8 | joyces-macbook-pro.local arm64-macos | 6 | 59597304 | 8659.2 | 4774 | 1030.8 | 2.014 | 2.23 | 1.93 | — |
-| 2026-12-13 | 78dd4a94 | eric-pc x64-windows | 6 | 59945177 | 8806.0 | 9421 | 1047.0 | 2.014 | 2.11 | 1.88 | — |
-| 2026-12-13 | 13418b00 | eric-pc x64-windows | 6 | 59946125 | 8806.1 | 10250 | 1049.7 | 2.014 | 2.14 | 1.89 | — |
-| 2026-12-13 | 5ea16f34 | desky x64-windows | 6 | 60037392 | 8811.8 | 7546 | 1052.9 | 2.014 | 2.09 | 1.85 | — |
-| 2026-12-13 | 0c450c0d | eric-pc x64-windows | 6 | 60064397 | 8814.5 | 9546 | 1048.1 | 2.014 | 2.23 | 1.90 | — |
-| 2026-12-13 | e955d706 | desky x64-windows | 6 | 60021435 | 8811.5 | 8093 | 1048.1 | 2.014 | 2.42 | 1.96 | — |
-| 2026-12-13 | cccd2974 | desky x64-windows | 6 | 60019099 | 8811.4 | 8062 | 1048.0 | 2.014 | 2.37 | 1.95 | — |
-| 2026-12-14 | 7b3c3f98 | vm x64-linux | 6 | 59931955 | 8798.1 | 11044 | 1043.9 | 2.014 | 2.02 | 1.88 | — |
-| 2026-12-14 | 210278b3 | vm x64-linux | 6 | 60038168 | 8805.6 | 11463 | 1042.2 | 2.014 | 2.07 | 1.93 | — |
-| 2026-12-14 | d8b3854d | eric-pc x64-windows | 6 | 60028557 | 8813.3 | 9546 | 1054.7 | 2.014 | 2.27 | 1.92 | — |
-| 2026-12-14 | a6ab0f55 | desky x64-windows | 6 | 60611658 | 8867.7 | 7156 | 1053.4 | 2.014 | 1.89 | 1.82 | — |
-| 2026-12-14 | d7a99a5a | vm x64-linux | 6 | 61398765 | 10052.4 | 12951 | 1066.7 | 1.999 | 2.18 | 1.92 | — |
-| 2026-12-14 | c90474d9 | eric-pc x64-windows | 6 | 61315689 | 10041.3 | 10234 | 1070.8 | 1.999 | 2.08 | 1.87 | — |
-| 2026-12-14 | fcb70dd6 | eric-pc x64-windows | 6 | 61459058 | 10050.3 | 10187 | 1077.4 | 1.999 | 2.13 | 1.87 | — |
-| 2026-12-14 | 20478861 | eric-pc x64-windows | 6 | 61457287 | 10050.2 | 10218 | 1077.9 | 1.999 | 2.09 | 1.85 | — |
-| 2026-12-14 | ce95751d | vm x64-linux | 6 | 61254613 | 10033.4 | 13345 | 1074.5 | 1.999 | 2.30 | 1.96 | — |
-| 2026-12-14 | cc0dd64c | eric-pc x64-windows | 6 | 61519181 | 10187.5 | 10171 | 1075.4 | 1.999 | 2.12 | 1.85 | — |
-| 2026-12-14 | 05c95210 | eric-pc x64-windows | 6 | 61520490 | 10187.8 | 10234 | 1076.0 | 1.999 | 2.09 | 1.85 | — |
-| 2026-12-14 | 0f590a79 | desky x64-windows | 6 | 61546380 | 10199.0 | 7609 | 1088.6 | 1.999 | 2.09 | 1.85 | — |
-| 2026-12-14 | a61678fa | desky x64-windows | 6 | 61651270 | 10202.1 | 7703 | 1080.8 | 1.999 | 2.01 | 1.83 | — |
-| 2026-12-14 | a917b8e3 | desky x64-windows | 6 | 61651270 | 10202.1 | 8078 | 1080.7 | 1.999 | 2.15 | 1.89 | — |
-| 2026-12-14 | ad28627f | eric-pc x64-windows | 6 | 61657470 | 10203.1 | 10343 | 1082.5 | 1.999 | 2.13 | 1.85 | NONDETERMINISTIC: rung 0 is nondeterministic: its two builds made 9893766 and 9893766 allocations of 1124755560 and 1124755570 bytes |
-| 2026-12-14 | e6b4d5db | desky x64-windows | 6 | 61699177 | 10204.3 | 8187 | 1084.1 | 1.999 | 2.01 | 1.83 | NONDETERMINISTIC: rung 1 is nondeterministic: its two builds made 11592669 and 11592669 allocations of 1407366181 and 1407366161 bytes |
-| 2026-12-14 | 03fc807c | eric-pc x64-windows | 6 | 61703832 | 10205.3 | 10296 | 1082.6 | 1.999 | 2.35 | 1.86 | — |
-| 2026-12-14 | 246bc68a | eric-pc x64-windows | 6 | 61747664 | 10206.7 | 10156 | 1082.9 | 1.999 | 2.05 | 1.82 | — |
+| Date | Commit | Host | Rungs | Allocations | MB allocated | CPU ms | Peak MB | g allocations | g CPU | CPU ratio | Watch | Lint allocations | g lint |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|
+| 2026-12-13 | 8c1b539c | vm x64-linux | 6 | 59477760 | 9801.9 | 13163 | 1263.7 | 2.014 | 2.41 | 2.10 | — | — | — |
+| 2026-12-13 | 64848b04 | desky x64-windows | 6 | 59519426 | 9804.0 | 9859 | 1271.0 | 2.014 | 2.60 | 2.18 | — | — | — |
+| 2026-12-13 | 7df08398 | vm x64-linux | 6 | 59575676 | 9831.2 | 13188 | 1288.3 | 2.014 | 2.79 | 2.20 | — | — | — |
+| 2026-12-13 | 7f7ae027 | vm x64-linux | 6 | 59591298 | 9832.4 | 13264 | 1260.5 | 2.014 | 2.43 | 2.17 | — | — | — |
+| 2026-12-13 | d12ebd00 | vm x64-linux | 6 | 59591298 | 9832.4 | 12806 | 1259.6 | 2.014 | 2.31 | 2.11 | — | — | — |
+| 2026-12-13 | 69816453 | vm x64-linux | 6 | 59612211 | 9857.7 | 13813 | 1286.2 | 2.014 | 3.19 | 2.38 | WATCH: the processor time grew 2.38x at the top rung, over 2.30x | — | — |
+| 2026-12-13 | 6267083a | desky x64-windows | 6 | 59681494 | 9860.2 | 9468 | 1288.7 | 2.014 | 2.40 | 2.08 | — | — | — |
+| 2026-12-13 | ec5dacd5 | vm x64-linux | 6 | 59641764 | 9858.7 | 14177 | 1279.1 | 2.014 | 2.68 | 2.28 | — | — | — |
+| 2026-12-13 | 9c88e58f | vm x64-linux | 6 | 59646057 | 9859.6 | 13560 | 1287.5 | 2.014 | 2.48 | 2.19 | — | — | — |
+| 2026-12-13 | 5d028b3c | eric-pc x64-windows | 6 | 59715530 | 9870.1 | 11890 | 1286.5 | 2.014 | 2.40 | 2.08 | — | — | — |
+| 2026-12-13 | 0f2addf0 | joyces-macbook-pro.local arm64-macos | 6 | 59525798 | 8645.7 | 4786 | 1029.6 | 2.014 | 2.20 | 1.93 | — | — | — |
+| 2026-12-13 | 0aedaed0 | vm x64-linux | 6 | 59843066 | 8769.7 | 11482 | 1046.9 | 2.014 | 2.34 | 1.93 | — | — | — |
+| 2026-12-13 | 0366e79f | desky x64-windows | 6 | 59852668 | 8772.6 | 8265 | 1049.5 | 2.014 | 2.17 | 1.92 | — | — | — |
+| 2026-12-13 | e4565dfc | eric-pc x64-windows | 6 | 59857307 | 8773.6 | 10140 | 1039.2 | 2.014 | 2.10 | 1.89 | — | — | — |
+| 2026-12-13 | 6a6df180 | eric-pc x64-windows | 6 | 59857410 | 8773.8 | 9718 | 1042.8 | 2.014 | 2.12 | 1.88 | — | — | — |
+| 2026-12-13 | 0febde6a | eric-pc x64-windows | 6 | 59862593 | 8774.2 | 9859 | 1046.2 | 2.014 | 2.16 | 1.91 | — | — | — |
+| 2026-12-13 | 35246f3d | vm x64-linux | 6 | 59858912 | 8774.5 | 13146 | 1045.2 | 2.014 | 2.47 | 2.16 | — | — | — |
+| 2026-12-13 | 3ee39bd0 | desky x64-windows | 6 | 59847020 | 8784.1 | 7671 | 1054.2 | 2.014 | 2.11 | 1.90 | — | — | — |
+| 2026-12-13 | 4c15ab59 | vm x64-linux | 6 | 59854926 | 8791.5 | 11332 | 1037.2 | 2.014 | 2.22 | 1.92 | — | — | — |
+| 2026-12-13 | 21cfe2fc | vm x64-linux | 6 | 59854926 | 8791.5 | 12013 | 1046.9 | 2.014 | 1.66 | 1.83 | — | — | — |
+| 2026-12-13 | 52d3d21e | cloud x64-linux | 6 | 59856647 | 8791.6 | 9386 | 1047.4 | 2.014 | 2.18 | 1.96 | — | — | — |
+| 2026-12-13 | e6c32d82 | vm x64-linux | 6 | 59856663 | 8791.6 | 12536 | 1047.3 | 2.014 | 1.93 | 1.92 | — | — | — |
+| 2026-12-13 | 5cf320ac | vm x64-linux | 6 | 59849647 | 8791.2 | 11509 | 1047.3 | 2.014 | 2.36 | 1.95 | — | — | — |
+| 2026-12-13 | 160c0b88 | eric-pc x64-windows | 6 | 59935275 | 8805.6 | 9421 | 1050.6 | 2.014 | 2.24 | 1.91 | — | — | — |
+| 2026-12-13 | 33d4f683 | vm x64-linux | 6 | 59849647 | 8791.2 | 11167 | 1047.8 | 2.014 | 2.05 | 1.87 | — | — | — |
+| 2026-12-13 | 38452acc | eric-pc x64-windows | 6 | 59935275 | 8805.6 | 15125 | 1051.5 | 2.014 | 4.73 | 2.94 | WATCH: the processor time grew 2.94x at the top rung, over 2.30x | — | — |
+| 2026-12-13 | c2accfd8 | joyces-macbook-pro.local arm64-macos | 6 | 59597304 | 8659.2 | 4774 | 1030.8 | 2.014 | 2.23 | 1.93 | — | — | — |
+| 2026-12-13 | 78dd4a94 | eric-pc x64-windows | 6 | 59945177 | 8806.0 | 9421 | 1047.0 | 2.014 | 2.11 | 1.88 | — | — | — |
+| 2026-12-13 | 13418b00 | eric-pc x64-windows | 6 | 59946125 | 8806.1 | 10250 | 1049.7 | 2.014 | 2.14 | 1.89 | — | — | — |
+| 2026-12-13 | 5ea16f34 | desky x64-windows | 6 | 60037392 | 8811.8 | 7546 | 1052.9 | 2.014 | 2.09 | 1.85 | — | — | — |
+| 2026-12-13 | 0c450c0d | eric-pc x64-windows | 6 | 60064397 | 8814.5 | 9546 | 1048.1 | 2.014 | 2.23 | 1.90 | — | — | — |
+| 2026-12-13 | e955d706 | desky x64-windows | 6 | 60021435 | 8811.5 | 8093 | 1048.1 | 2.014 | 2.42 | 1.96 | — | — | — |
+| 2026-12-13 | cccd2974 | desky x64-windows | 6 | 60019099 | 8811.4 | 8062 | 1048.0 | 2.014 | 2.37 | 1.95 | — | — | — |
+| 2026-12-14 | 7b3c3f98 | vm x64-linux | 6 | 59931955 | 8798.1 | 11044 | 1043.9 | 2.014 | 2.02 | 1.88 | — | — | — |
+| 2026-12-14 | 210278b3 | vm x64-linux | 6 | 60038168 | 8805.6 | 11463 | 1042.2 | 2.014 | 2.07 | 1.93 | — | — | — |
+| 2026-12-14 | d8b3854d | eric-pc x64-windows | 6 | 60028557 | 8813.3 | 9546 | 1054.7 | 2.014 | 2.27 | 1.92 | — | — | — |
+| 2026-12-14 | a6ab0f55 | desky x64-windows | 6 | 60611658 | 8867.7 | 7156 | 1053.4 | 2.014 | 1.89 | 1.82 | — | — | — |
+| 2026-12-14 | d7a99a5a | vm x64-linux | 6 | 61398765 | 10052.4 | 12951 | 1066.7 | 1.999 | 2.18 | 1.92 | — | — | — |
+| 2026-12-14 | c90474d9 | eric-pc x64-windows | 6 | 61315689 | 10041.3 | 10234 | 1070.8 | 1.999 | 2.08 | 1.87 | — | — | — |
+| 2026-12-14 | fcb70dd6 | eric-pc x64-windows | 6 | 61459058 | 10050.3 | 10187 | 1077.4 | 1.999 | 2.13 | 1.87 | — | — | — |
+| 2026-12-14 | 20478861 | eric-pc x64-windows | 6 | 61457287 | 10050.2 | 10218 | 1077.9 | 1.999 | 2.09 | 1.85 | — | — | — |
+| 2026-12-14 | ce95751d | vm x64-linux | 6 | 61254613 | 10033.4 | 13345 | 1074.5 | 1.999 | 2.30 | 1.96 | — | — | — |
+| 2026-12-14 | cc0dd64c | eric-pc x64-windows | 6 | 61519181 | 10187.5 | 10171 | 1075.4 | 1.999 | 2.12 | 1.85 | — | — | — |
+| 2026-12-14 | 05c95210 | eric-pc x64-windows | 6 | 61520490 | 10187.8 | 10234 | 1076.0 | 1.999 | 2.09 | 1.85 | — | — | — |
+| 2026-12-14 | 0f590a79 | desky x64-windows | 6 | 61546380 | 10199.0 | 7609 | 1088.6 | 1.999 | 2.09 | 1.85 | — | — | — |
+| 2026-12-14 | a61678fa | desky x64-windows | 6 | 61651270 | 10202.1 | 7703 | 1080.8 | 1.999 | 2.01 | 1.83 | — | — | — |
+| 2026-12-14 | a917b8e3 | desky x64-windows | 6 | 61651270 | 10202.1 | 8078 | 1080.7 | 1.999 | 2.15 | 1.89 | — | — | — |
+| 2026-12-14 | ad28627f | eric-pc x64-windows | 6 | 61657470 | 10203.1 | 10343 | 1082.5 | 1.999 | 2.13 | 1.85 | NONDETERMINISTIC: rung 0 is nondeterministic: its two builds made 9893766 and 9893766 allocations of 1124755560 and 1124755570 bytes | — | — |
+| 2026-12-14 | e6b4d5db | desky x64-windows | 6 | 61699177 | 10204.3 | 8187 | 1084.1 | 1.999 | 2.01 | 1.83 | NONDETERMINISTIC: rung 1 is nondeterministic: its two builds made 11592669 and 11592669 allocations of 1407366181 and 1407366161 bytes | — | — |
+| 2026-12-14 | 03fc807c | eric-pc x64-windows | 6 | 61703832 | 10205.3 | 10296 | 1082.6 | 1.999 | 2.35 | 1.86 | — | — | — |
+| 2026-12-14 | 246bc68a | eric-pc x64-windows | 6 | 61747664 | 10206.7 | 10156 | 1082.9 | 1.999 | 2.05 | 1.82 | — | — | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 

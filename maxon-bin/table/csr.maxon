@@ -145,6 +145,72 @@ export type Csr
 		end 'entries'
 	end 'pushRow'
 
+	// components are the strongly connected components of the graph whose edges are the rows, from each row's node to its
+	// entries, as the rows of a Csr: each component after every one that its edges reach (Tarjan's order), so a pass over
+	// them meets what a node's edges reach before the node, unless the two are in one component.
+	export function components() returns Csr
+		let nodes = self.rowCount()
+		var found = Csr.new()
+		found.openRows()
+		var order = Array.create(0) as Array with Count
+		var low = Array.create(0) as Array with Count
+		var next = Array.create(0) as Array with Count
+		resetCounts(order, n: nodes)
+		resetCounts(low, n: nodes)
+		resetCounts(next, n: nodes)
+		var seen = Array.create(0) as Array with bool
+		var held = Array.create(0) as Array with bool
+		for _ in 0 upto nodes 'marks'
+			seen.push(false)
+			held.push(false)
+		end 'marks'
+		var stack = Array.create(0) as Array with Count
+		var walk = Array.create(0) as Array with Count
+		var visited = 0 as Count
+		for root in 0 upto nodes 'roots'
+			if itemAt(seen, at: root) then continue 'roots'
+			walk.push(root)
+			while not walk.isEmpty() 'walk'
+				let v = itemAt(walk, at: predecessor(walk.count()))
+				if not itemAt(seen, at: v) 'enter'
+					setItemAt(seen, at: v, value: true)
+					setItemAt(order, at: v, value: visited)
+					setItemAt(low, at: v, value: visited)
+					setItemAt(next, at: v, value: self.rowStart(v))
+					visited = successor(visited)
+					stack.push(v)
+					setItemAt(held, at: v, value: true)
+				end 'enter'
+				let at = itemAt(next, at: v)
+				if at < self.rowEnd(v) 'edge'
+					setItemAt(next, at: v, value: successor(at))
+					let w = self.entryAt(at)
+					if not itemAt(seen, at: w) 'deeper'
+						walk.push(w)
+					end 'deeper' else if itemAt(held, at: w) and itemAt(order, at: w) < itemAt(low, at: v) 'back'
+						setItemAt(low, at: v, value: itemAt(order, at: w))
+					end 'back'
+					continue 'walk'
+				end 'edge'
+				_ = walk.pop()
+				if not walk.isEmpty() 'parent'
+					let u = itemAt(walk, at: predecessor(walk.count()))
+					if itemAt(low, at: v) < itemAt(low, at: u) then setItemAt(low, at: u, value: itemAt(low, at: v))
+				end 'parent'
+				if itemAt(low, at: v) != itemAt(order, at: v) then continue 'walk'
+				var closed = false
+				while not closed 'component'
+					let w = try stack.pop() otherwise panic("table: a component's node left the stack early")
+					setItemAt(held, at: w, value: false)
+					found.push(w)
+					closed = w == v
+				end 'component'
+				found.closeRow()
+			end 'walk'
+		end 'roots'
+		return found
+	end 'components'
+
 	// sameRow is whether row holds the same entries, in the same order, here and in other.
 	export function sameRow(row Count, other Csr) returns bool
 		if self.rowLength(row) != other.rowLength(row) then return false

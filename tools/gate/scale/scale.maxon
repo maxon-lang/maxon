@@ -1,6 +1,7 @@
-// gate scale: the ladder of programs that the generator writes (corpus.maxon), each rung built twice by a fresh copy of the
-// compiler with --timings, its allocations held to a linear growth (verdict.maxon) and its program run against the witness the
-// generator computed.
+// gate scale: the ladder of programs that the generator writes (corpus.maxon), each rung built twice and linted twice with --timings,
+// the allocations of the builds and of the lints each held to a linear growth (verdict.maxon) and each built program run against the
+// witness the generator computed. The ladder is recorded by a fresh copy of the compiler, one compile after another on a quiet
+// machine, which keeps the processor time (gate scale, gate selftime), or only judged, its compiles at once (the suites' step).
 
 let usageText = "usage: gate scale [--rungs=<n>] [--knob=<name>] [--compiler=<path>]"
 
@@ -14,19 +15,6 @@ let exitOK = 0 as ExitCode
 
 let exitFailed = 1 as ExitCode
 
-// A rung's build runs on one worker and is never preempted, so that its allocations are the program's alone and the same in both
-// builds.
-let maxProcsVariable = "MAXON_MAX_PROCS"
-
-let oneWorker = "1"
-
-let preemptVariable = "MAXON_PREEMPT"
-
-let preemptOff = "off"
-
-// workPrefix names the directory of a ladder in bin/, which bindir owns.
-export let workPrefix = "scale-"
-
 export function run(args StringArray) returns ExitCode
 	try runCommand(args) otherwise (error) 'failed'
 		print("scale: {error.text()}\n")
@@ -38,15 +26,23 @@ end 'run'
 function runCommand(args StringArray) throws sys.Failure
 	let o = try Options.parse(args)
 	let start = sys.now()
-	let ladder = try measureLadder(o.compiler, rungs: o.rungs, growth: o.growth, log: quiet.Log.printed)
+	let ladder = try measureLadder(o.compiler, rungs: o.rungs, growth: o.growth, log: quiet.Log.printed, way: Way.recorded)
 	print("scale: the ladder took {sys.durationText(sys.since(start))}\n")
 	match ladder.watch 'watch'
 		some(words) then print("scale: {words}\n")
 		none then print("scale: the processor time grew within {cpuWatchRatio:.2}x at the top rung\n")
 	end 'watch'
-	if not ladder.verdict.passes() then throw sys.fail(ladder.verdict.words())
+	try ladder.requireLinear()
 	print("scale: {ladder.verdict.words()}\n")
 end 'runCommand'
+
+// requireLinearGrowth is the suites' step: the default ladder judged against the compiler, which fails with the words of what is
+// not linear.
+export function requireLinearGrowth(compiler String) throws sys.Failure
+	let ladder = try measureLadder(compiler, rungs: defaultRungs, growth: Growth.every, log: quiet.Log.printed, way: Way.verdictOnly)
+	try ladder.requireLinear()
+	print("scale: {ladder.verdict.words()}\n")
+end 'requireLinearGrowth'
 
 // Options are the flags of gate scale.
 type Options
@@ -89,11 +85,10 @@ export type Ladder
 		return Ladder{readings: readings, verdict: verdict, watch: watch}
 	end 'make'
 
-	// alarms are the words of what the ladder found wrong: a verdict that is not linear first, then the WATCH. None for a linear ladder whose
-	// processor time grew within bounds.
+	// alarms are the words of what the ladder found wrong: the series that are not linear first, then the WATCH. None for a linear
+	// ladder whose processor time grew within bounds.
 	export function alarms() returns StringArray
-		var said = StringArray.create(0)
-		if not verdict.passes() then said.push(verdict.words())
+		var said = verdict.failures()
 		let cpu = match watch 'watch'
 			some(words) gives words.clone()
 			none gives ""
@@ -101,13 +96,28 @@ export type Ladder
 		if cpu != "" then said.push(cpu)
 		return said
 	end 'alarms'
+
+	// requireLinear fails with the words of every series whose allocations are not linear.
+	export function requireLinear() throws sys.Failure
+		let failures = verdict.failures()
+		if failures.count() > 0 then throw sys.fail(failures.joined(separator: "\n"))
+	end 'requireLinear'
 end 'Ladder'
 
-// measureLadder writes the ladder of rungs that the growth shapes into bin/, has the compiler build each twice and runs each
-// program, saying each rung's figures on log.
-export function measureLadder(compiler String, rungs RungCount, growth Growth, log quiet.Log) returns Ladder throws sys.Failure
+// Way is how a ladder's compiles run.
+export enum Way
+	// recorded runs them one after another, each build quietly in a fresh copy of the compiler, and keeps the processor time that
+	// the WATCH reads.
+	recorded
+	// verdictOnly runs them at once, lane by lane (lanes.maxon), and judges the allocations alone.
+	verdictOnly
+end 'Way'
+
+// measureLadder writes the ladder of rungs that the growth shapes into bin/, has the compiler build and lint each rung twice and
+// runs each built program, saying each rung's figures on log.
+export function measureLadder(compiler String, rungs RungCount, growth Growth, log quiet.Log, way Way) returns Ladder throws sys.Failure
 	let work = try sys.temporaryDirectoryIn(compilers.binDirectory, prefix: workPrefix)
-	let ladder = try measuredIn(work, compiler: compiler, rungs: rungs, growth: growth, log: log) otherwise (error) 'failed'
+	let ladder = try measuredIn(work, compiler: compiler, rungs: rungs, growth: growth, log: log, way: way) otherwise (error) 'failed'
 		sys.removeTree(work)
 		throw error
 	end 'failed'
@@ -115,107 +125,98 @@ export function measureLadder(compiler String, rungs RungCount, growth Growth, l
 	return ladder
 end 'measureLadder'
 
-function measuredIn(work String, compiler String, rungs RungCount, growth Growth, log quiet.Log) returns Ladder throws sys.Failure
-	quiet.say(log, line: "scale: {rungs} rungs growing {growth.words()}, built by {compiler}")
-	let baseline = try quiet.takeBaseline(log)
-	var readings = RungReadings.create(0)
-	var repeats = Repeats.create(0)
+function measuredIn(work String, compiler String, rungs RungCount, growth Growth, log quiet.Log, way Way) returns Ladder throws sys.Failure
+	quiet.say(log, line: "scale: {rungs} rungs growing {growth.words()}, compiled by {compiler}")
+	var written = WrittenRungs.create(0)
 	for r in 0 upto rungs as Count 'rungs'
-		let rung = r as RungIndex
-		let written = try WrittenRung.write(work, growth: growth, rung: rung)
-		let first = try builtOnce(compiler, args: written.args, what: "the first build of rung {rung}", baseline: baseline, log: log)
-		let second = try builtOnce(compiler, args: written.args, what: "the second build of rung {rung}", baseline: baseline, log: log)
-		repeats.push(Repeat.make(rung, first: first.heap, second: second.heap))
-		try checkWitness(written.program, witness: written.witness)
-		let faster = first.copied() if first.cpu <= second.cpu else second.copied()
-		readings.push(RungReading.make(first.heap.allocations, bytes: first.heap.bytes, cpu: faster.cpu, peakBytes: faster.peak, stages: faster.stages.clone()))
-		quiet.say(log, line: try rungWords(readings, busy: faster.busy))
+		written.push(try WrittenRung.write(work, growth: growth, rung: r as RungIndex))
 	end 'rungs'
-	let verdict = try verdictOf(readings, repeats: repeats)
-	let watch = try cpuWatch(readings)
-	return Ladder.make(readings, verdict: verdict, watch: watch)
+	match way 'way'
+		recorded then return try recordedLadder(compiler, written: written, log: log)
+		verdictOnly then return try verdictOnlyLadder(compiler, written: written, rungs: rungs, log: log)
+	end 'way'
 end 'measuredIn'
 
-// WrittenRung is a rung as the generator wrote it under work: the witness its program must print, where its build puts that
-// program and the arguments of that build.
-type WrittenRung
-	var witness as String
-	var program as String
-	var args as StringArray
+// Measured is what the rungs gave so far: their readings and the repeats that the verdict holds to agreeing.
+type Measured
+	var readings as RungReadings
+	var repeats as Repeats
 
-	static function write(work String, growth Growth, rung RungIndex) returns WrittenRung throws sys.Failure
-		let dir = rungSourceDir(work, rung: rung)
-		let witness = try writeRung(dir, shape: RungShape.make(growth, rung: rung))
-		let program = rungProgram(work, rung: rung)
-		var args = StringArray.create(0)
-		args.append(["build", dir.clone(), "--timings"])
-		args.append(hosts.outputArgs(hosts.OutputSpelling.flag, path: program))
-		return WrittenRung{witness: witness, program: program, args: args}
-	end 'write'
-end 'WrittenRung'
+	static function empty() returns Measured
+		return Measured{readings: RungReadings.create(0), repeats: Repeats.create(0)}
+	end 'empty'
 
-// Built is one build of a rung: what its compiler allocated, its processor time and peak resident memory, its report's stages and the
-// words of a busy machine, "" on a quiet one.
-type Built
-	var heap as timings.Heap
-	var cpu as sys.Nanos
-	var peak as Count
-	var stages as timings.Stages
-	var busy as String
+	// add takes the rung's compiles: the allocations of its first build and first lint, the processor time and memory of its faster
+	// build, and a repeat for each series.
+	function add(mutates self, rung RungIndex, runs RungRuns)
+		for series in Series.allCases 'series'
+			repeats.push(runs.of(series).repeat(rung, series: series))
+		end 'series'
+		let faster = runs.builds.faster()
+		readings.push(RungReading.make(runs.builds.first.heap.allocations, bytes: runs.builds.first.heap.bytes, lint: runs.lints.first.heap, cpu: faster.cpu, peakBytes: faster.peak, stages: faster.stages.clone()))
+	end 'add'
 
-	static function make(heap timings.Heap, cpu sys.Nanos, peak Count, stages timings.Stages, busy String) returns Built
-		return Built{heap: timings.Heap.make(heap.allocations, bytes: heap.bytes), cpu: cpu, peak: peak, stages: stages.clone(), busy: busy.clone()}
-	end 'make'
+	function ladder(consumes watch Option with String) returns Ladder throws sys.Failure
+		return Ladder.make(readings.clone(), verdict: try verdictOf(readings, repeats: repeats), watch: watch)
+	end 'ladder'
+end 'Measured'
 
-	function copied() returns Built
-		return Built.make(heap, cpu: cpu, peak: peak, stages: stages, busy: busy)
-	end 'copied'
-end 'Built'
+// recordedLadder has each rung's compiles run one after another, a build only once the machine is quiet, and watches the processor
+// time of the top pair of rungs.
+function recordedLadder(compiler String, written WrittenRungs, log quiet.Log) returns Ladder throws sys.Failure
+	let running = Running.recorded(try quiet.takeBaseline(log), log: log)
+	var measured = Measured.empty()
+	for rung in written 'rungs'
+		var done = Dones.create(0)
+		for job in Job.ofRung(rung.rung) 'jobs'
+			done.push(Done.make(job, built: try compiledOnce(running, compiler: compiler, written: rung, job: job)))
+		end 'jobs'
+		let runs = try RungRuns.collect(done, rung: rung.rung)
+		measured.add(rung.rung, runs: runs)
+		quiet.say(log, line: try rungWords(measured.readings, busy: runs.builds.faster().busy))
+	end 'rungs'
+	return try measured.ladder(try cpuWatch(measured.readings))
+end 'recordedLadder'
 
-// builtOnce waits for the machine to settle, then has a fresh copy of the compiler build with args, uncached, on one worker and
-// unpreempted, and reads its --timings report.
-function builtOnce(compiler String, args StringArray, what String, baseline quiet.Baseline, log quiet.Log) returns Built throws sys.Failure
-	_ = try quiet.settle(what, baseline: baseline, log: log)
-	let bracket = try quiet.Bracket.open()
-	let timed = try selftouch.timedBuild("", env: buildEnvironment(), compiler: compiler, args: args)
-	let out = timed.out
-	if not out.succeeded then throw sys.fail("{what}: {out.ending}\n{out.output}")
-	let cpu = try quiet.childCpu(out.usage)
-	let busy = try bracket.verdict(cpu, baseline: baseline, what: what, log: log)
-	let report = try timings.read(out.output)
-	return Built.make(try report.heapUse(), cpu: cpu, peak: sys.bytesOf(out.usage.peakResident), stages: report.stages, busy: busy)
-end 'builtOnce'
+// verdictOnlyLadder has the lanes of partition run every compile at once, and says each rung's allocations once they have. It
+// watches no processor time, which concurrent compiles share.
+function verdictOnlyLadder(compiler String, written WrittenRungs, rungs RungCount, log quiet.Log) returns Ladder throws sys.Failure
+	var lanes = partition(rungs)
+	parallel (_, lane) in lanes.enumerated() 'lanes'
+		lane.work(compiler, rungs: written)
+	end 'lanes'
+	var done = Dones.create(0)
+	var failures = StringArray.create(0)
+	for lane in lanes 'lanes'
+		done.append(lane.done.clone())
+		match lane.failure 'failure'
+			some(words) then failures.push(words.clone())
+			none then continue 'lanes'
+		end 'failure'
+	end 'lanes'
+	if failures.count() > 0 then throw sys.fail(failures.joined(separator: "\n"))
+	var measured = Measured.empty()
+	for rung in written 'rungs'
+		measured.add(rung.rung, runs: try RungRuns.collect(done, rung: rung.rung))
+		quiet.say(log, line: try allocationWords(measured.readings))
+	end 'rungs'
+	return try measured.ladder(Option.none)
+end 'verdictOnlyLadder'
 
-function buildEnvironment() returns EnvMap
-	var env = compilers.cacheOffEnvironment()
-	env.upsert(maxProcsVariable.clone(), value: oneWorker.clone())
-	env.upsert(preemptVariable.clone(), value: preemptOff.clone())
-	return env
-end 'buildEnvironment'
+// allocationWords say the top reading's allocations, and g of the build's and the lint's once the ladder has three rungs.
+function allocationWords(readings RungReadings) returns String throws sys.Failure
+	let topRung = try readings.count() - 1 otherwise panic("scale: words of no rung")
+	let top = try readings.get(topRung) otherwise panic("scale: a rung past the ladder")
+	var words = "rung {topRung}: {top.allocations} allocations, {megabytes(top.bytes)} MB allocated, lint {top.lint.allocations} allocations"
+	if readings.count() >= (fewestRungs as Count) then words = "{words}, g {try topRatio(readings, figure: Figure.allocations):.3}, g lint {try topRatio(readings, figure: Figure.lintAllocations):.3}"
+	return words
+end 'allocationWords'
 
-function rungSourceDir(work String, rung RungIndex) returns String
-	return FilePath.joinedSpelling(work, name: "rung{rung}")
-end 'rungSourceDir'
-
-// The program is not named as its source directory, which it would collide with where executables have no suffix.
-function rungProgram(work String, rung RungIndex) returns String
-	return FilePath.joinedSpelling(work, name: "rung{rung}-program{hosts.executableSuffix()}")
-end 'rungProgram'
-
-// checkWitness runs a rung's program, which must print the witness that the generator computed for it. A driver may print a
-// line of its own before main's witness (the coverage driver does), so the witness is the last line.
-function checkWitness(program String, witness String) throws sys.Failure
-	let out = try sys.ran("", env: sys.noEnvironment(), name: program, args: StringArray.create(0))
-	let expected = "{witness}\n"
-	if not out.succeeded or (out.standardOutput != expected and not out.standardOutput.endsWith("\n{expected}")) then throw sys.fail("{program} printed \"{out.standardOutput}\" and {out.endText()}, where the generator computed \"{witness}\"")
-end 'checkWitness'
-
-// rungWords say the top reading's figures, its stages and g of its allocations once the ladder has three rungs.
+// rungWords say the top reading's allocations and its processor time and memory, and its stages.
 function rungWords(readings RungReadings, busy String) returns String throws sys.Failure
 	let topRung = try readings.count() - 1 otherwise panic("scale: words of no rung")
 	let top = try readings.get(topRung) otherwise panic("scale: a rung past the ladder")
-	var words = "rung {topRung}: {top.allocations} allocations, {megabytes(top.bytes)} MB allocated, CPU {top.cpu / sys.millisecond} ms, peak {megabytes(top.peakBytes)} MB"
-	if readings.count() >= (fewestRungs as Count) then words = "{words}, g {try topRatio(readings, figure: Figure.allocations):.3}"
+	var words = "{try allocationWords(readings)}, CPU {top.cpu / sys.millisecond} ms, peak {megabytes(top.peakBytes)} MB"
 	if busy != "" then words = "{words} ({busy})"
 	var stages = ""
 	for s in top.stages 'stages'

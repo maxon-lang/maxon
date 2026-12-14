@@ -637,8 +637,8 @@ end 'isWalked'
 // listDirectory is what a directory of the project read with memory holds.
 function listDirectory(dir String, memory SourceFiles, mutates walk Walk) returns DirectoryListed
 	return match memory.mode 'mode'
-		whole gives DirectoryListed.listed(listMemory(dir, memory: memory.files))
-		overDisk gives listOverDisk(dir, memory: memory.files, walk: walk)
+		whole gives DirectoryListed.listed(memory.listed(dir))
+		overDisk gives listOverDisk(dir, memory: memory, walk: walk)
 	end 'mode'
 end 'listDirectory'
 
@@ -646,16 +646,16 @@ end 'listDirectory'
 // files held in memory there and the directories below it that hold one, each once. A held file is the disk file at its path,
 // so it is sorted by the disk's rule: a held file of tests is no source file, and only a compile of tests adds it
 // (testFilesOf).
-function listOverDisk(dir String, memory SourceFileList, mutates walk Walk) returns DirectoryListed
+function listOverDisk(dir String, memory SourceFiles, mutates walk Walk) returns DirectoryListed
 	// SourceFiles.isDirectory admits a directory that is not on disk only for the files memory holds below it.
-	if not walk.isDirectory(dir) then return DirectoryListed.listed(listMemory(dir, memory: memory))
+	if not walk.isDirectory(dir) then return DirectoryListed.listed(memory.listed(dir))
 	var listing as DirectoryListing
 	match consumes DirectoryListing.of(dir, walk: walk) 'disk'
 		listed(found) then listing = found
 		unlistable(refusal) then return DirectoryListed.unlistable(refusal)
 	end 'disk'
-	if memory.isEmpty() then return DirectoryListed.listed(listing)
-	let held = listMemory(dir, memory: memory)
+	if memory.files.isEmpty() then return DirectoryListed.listed(listing)
+	let held = memory.listed(dir)
 	for path in held.files 'files'
 		if endsWithMaxon(path) 'source'
 			if not listing.files.contains(path) then listing.files.push(path.clone())
@@ -1053,15 +1053,30 @@ end 'SourceMode'
 // (mode). Files lying over the disk with none held are the disk alone.
 export type SourceFiles
 	export var mode as SourceMode
-	export var files as SourceFileList
+	var files as SourceFileList
+	var index as HeldFiles
 
 	export static function whole(consumes files SourceFileList) returns SourceFiles
-		return SourceFiles{mode: SourceMode.whole, files: files}
+		let index = HeldFiles.of(files)
+		return SourceFiles{mode: SourceMode.whole, files: files, index: index}
 	end 'whole'
 
 	export static function overDisk(consumes files SourceFileList) returns SourceFiles
-		return SourceFiles{mode: SourceMode.overDisk, files: files}
+		let index = HeldFiles.of(files)
+		return SourceFiles{mode: SourceMode.overDisk, files: files, index: index}
 	end 'overDisk'
+
+	// add holds one more file, which the index takes in with it.
+	export function add(mutates self, consumes file SourceFile)
+		index.include(file.path, at: files.count())
+		files.push(file)
+	end 'add'
+
+	// take is the files held, which are no longer held.
+	export function take(mutates self) returns SourceFileList
+		index = HeldFiles.of(SourceFileList.create(0))
+		return exchange(files, value: SourceFileList.create(0))
+	end 'take'
 
 	// disk is the disk alone.
 	export static function disk() returns SourceFiles
@@ -1100,21 +1115,18 @@ export type SourceFiles
 
 	// heldAt is the place of the file at path among the files, where one is held.
 	function heldAt(path String) returns Option with Count
-		for i in 0 upto files.count() 'each'
-			if files.get(i).path == path then return Option.some(i)
-		end 'each'
-		return Option.none
+		return index.placeOf(path)
 	end 'heldAt'
 
 	// holdsBelow is whether the directory dir is where some held file lies, or above it.
 	function holdsBelow(dir String) returns bool
-		let base = absolutePath(dir)
-		for f in files 'files'
-			let below = belowAbsolute(absolutePath(f.path), base: base)
-			if below.isSome() and not below.unwrap().isEmpty() then return true
-		end 'files'
-		return false
+		return index.holdsBelow(dir)
 	end 'holdsBelow'
+
+	// listed is what the directory dir holds among the files.
+	function listed(dir String) returns DirectoryListing
+		return index.listed(dir)
+	end 'listed'
 
 	// isDirectory is whether path is a directory of the project read with the files: one where a held file lies, or above
 	// it, and for files lying over the disk, a directory on disk.
@@ -1147,30 +1159,106 @@ function belowAbsolute(full String, base String) returns Option with String
 	return Option.some(full.sliceBytes(n + 1, endPos: full.byteLength()).clone())
 end 'belowAbsolute'
 
-// listMemory is listDirectory for the files that are held in memory, which a program names itself, and so its files of
-// tests are among its source files. A project held in memory is the one project, so it has no project files.
-function listMemory(dir String, memory SourceFileList) returns DirectoryListing
-	var listing = DirectoryListing.empty()
-	let base = absolutePath(dir)
-	for i in 0 upto memory.count() 'each'
-		let path = memory.get(i).path.clone()
-		let below = belowAbsolute(absolutePath(path), base: base)
-		if not below.isSome() then continue 'each'
-		let rest = below.unwrap()
-		if rest.isEmpty() then continue 'each'
-		let names = rest.split(FilePath.separator())
-		let name = try names.first() otherwise panic("project: a path below a directory with no name")
-		if names.count() > 1 'below'
-			if not listing.dirs.contains(name) then listing.dirs.push(name.clone())
-		end 'below' else if isSourceFile(path) 'source'
-			listing.files.push(path)
-		end 'source' else if name == ignoreMarkerName 'marker'
-			listing.ignored = true
-		end 'marker'
-	end 'each'
-	listing.sort()
-	return listing
-end 'listMemory'
+// HeldDirectory is what the held files put directly in one directory: the paths of its source files as they are spelled, the
+// names of the directories below it that hold a file, each once, and whether it holds an ignore marker.
+type HeldDirectory
+	var files as ast.StringList
+	var dirs as ast.StringList
+	var ignored as bool
+
+	static function new() returns HeldDirectory
+		return HeldDirectory{files: ast.StringList.create(0), dirs: ast.StringList.create(0), ignored: false}
+	end 'new'
+end 'HeldDirectory'
+
+typealias HeldDirectories = Array with HeldDirectory
+
+// HeldFiles index the files that are held in memory, which a program names itself, and so its files of tests are among its
+// source files. A project held in memory is the one project, so it has no project files. Each directory above a held file is
+// found by its absolute path as the host compares it (FilePath.canonicalForCompare), in the one pass that makes the index.
+type HeldFiles
+	var places as table.StringMap with Count
+	var directories as table.StringMap with Count
+	var entries as HeldDirectories
+	var named as NameSet
+
+	static function of(files SourceFileList) returns HeldFiles
+		var held = HeldFiles{places: table.StringMap.new(), directories: table.StringMap.new(), entries: HeldDirectories.create(0), named: NameSet.new()}
+		for i in 0 upto files.count() 'each'
+			held.include(files.get(i).path, at: i)
+		end 'each'
+		return held
+	end 'of'
+
+	// include enters the file held at place at, spelled path: the first file at a path is the one found there. The file goes
+	// into the directory above it and each directory above that: a name of its absolute path is a directory of the one before
+	// it, or, the last, a file of it.
+	function include(mutates self, path String, at Count)
+		if not places.has(path) then places.insert(path.clone(), value: at)
+		let full = absolutePath(path)
+		let n = full.byteLength()
+		var dirEnd = FilePath.rootLengthOf(full) as Count
+		var nameStart = dirEnd
+		while nameStart < n 'names'
+			var nameEnd = nameStart
+			while nameEnd < n and not FilePath.isSeparator(full.byteAt(nameEnd)) 'name'
+				nameEnd = nameEnd + 1
+			end 'name'
+			let name = full.sliceBytes(nameStart, endPos: nameEnd)
+			let key = FilePath.canonicalForCompare(full.sliceBytes(0, endPos: dirEnd))
+			let entry = self.entryAt(key)
+			if nameEnd < n 'directory'
+				let childKey = "{key}{FilePath.separator()}{name}"
+				if not self.named.has(childKey) 'first'
+					self.named.insert(childKey, value: 0)
+					(try entries.get(entry) otherwise panic("project: a held directory past the entries")).dirs.push(name.clone())
+				end 'first'
+			end 'directory' else if isSourceFile(path) 'source'
+				(try entries.get(entry) otherwise panic("project: a held directory past the entries")).files.push(path.clone())
+			end 'source' else if name == ignoreMarkerName 'marker'
+				(try entries.get(entry) otherwise panic("project: a held directory past the entries")).ignored = true
+			end 'marker'
+			dirEnd = nameEnd
+			nameStart = nameEnd + 1
+		end 'names'
+	end 'include'
+
+	// entryAt is the place among the entries of the directory held under key, which a first file below it makes.
+	function entryAt(mutates self, key String) returns Count
+		var slot as Count
+		if directories.find(key, slot: slot) then return directories.valueAt(slot)
+		let at = entries.count()
+		entries.push(HeldDirectory.new())
+		directories.insert(key.clone(), value: at)
+		return at
+	end 'entryAt'
+
+	// placeOf is the place among the files of the first file held at path.
+	function placeOf(path String) returns Option with Count
+		var slot as Count
+		if places.find(path, slot: slot) then return Option.some(places.valueAt(slot))
+		return Option.none
+	end 'placeOf'
+
+	// holdsBelow is whether a held file lies below the directory dir.
+	function holdsBelow(dir String) returns bool
+		return directories.has(FilePath.canonicalForCompare(absolutePath(dir)))
+	end 'holdsBelow'
+
+	// listed is listDirectory for the directory dir of the files that are held in memory.
+	function listed(dir String) returns DirectoryListing
+		var listing = DirectoryListing.empty()
+		var slot as Count
+		if directories.find(FilePath.canonicalForCompare(absolutePath(dir)), slot: slot) 'held'
+			let entry = try entries.get(directories.valueAt(slot)) otherwise panic("project: a held directory past the entries")
+			listing.files = entry.files.clone()
+			listing.dirs = entry.dirs.clone()
+			listing.ignored = entry.ignored
+		end 'held'
+		listing.sort()
+		return listing
+	end 'listed'
+end 'HeldFiles'
 
 // Reach is where a walk reaches a directory: its spelling from the root as the project was given, its identity (Places), and
 // whether the spelling passed through a link.
@@ -2251,7 +2339,7 @@ end 'addModuleTestFiles'
 
 // testFilesOf are the files of tests of the module at dir that a compile of tests adds to its source files, read with files,
 // in order: those on disk and those held there, each once, as a held file is the disk file at its path; and none where the
-// files are the whole program, whose discovery lists the files of tests it holds among its source files (listMemory).
+// files are the whole program, whose discovery lists the files of tests it holds among its source files (SourceFiles.listed).
 function testFilesOf(dir String, files SourceFiles, includesManual bool, mutates walk Walk, mutates errs diag.ErrorList) returns ast.StringList
 	return match files.mode 'mode'
 		whole gives ast.StringList.create(0)

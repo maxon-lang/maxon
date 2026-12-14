@@ -255,6 +255,58 @@ end 'NumberRegs'
 
 export typealias NumberRegsList = Array with NumberRegs
 
+// RegMarks are a yes or no for each register of a function, by its index, as long as the highest one marked needs.
+typealias RegMarks = Array with bool
+
+// markReg marks r in marks and is whether it was not marked before.
+function markReg(mutates marks RegMarks, r Reg) returns bool
+	let at = regIndex(r)
+	while marks.count() <= at 'grow'
+		marks.push(false)
+	end 'grow'
+	if table.itemAt(marks, at: at) then return false
+	table.setItemAt(marks, at: at, value: true)
+	return true
+end 'markReg'
+
+function regMarked(marks RegMarks, r Reg) returns bool
+	let at = regIndex(r)
+	return at < marks.count() and table.itemAt(marks, at: at)
+end 'regMarked'
+
+// NumberNotes are the registers of the function being lowered that hold a number (noteNumber), each once, in the order noted.
+export type NumberNotes
+	var regs as RegList
+	var noted as RegMarks
+
+	export static function new() returns NumberNotes
+		return NumberNotes{regs: RegList.create(0), noted: RegMarks.create(0)}
+	end 'new'
+
+	function note(mutates self, v Reg)
+		if markReg(noted, r: v) then regs.push(v)
+	end 'note'
+
+	// taken are the registers noted, which it then holds none of, for the next function's lowering.
+	function taken(mutates self) returns RegList
+		noted.clear()
+		return exchange(regs, value: RegList.create(0))
+	end 'taken'
+end 'NumberNotes'
+
+// sharedRegs are the registers of a that b holds too, in a's order.
+function sharedRegs(a RegList, b RegList) returns RegList
+	var held = RegMarks.create(0)
+	for r in b 'held'
+		_ = markReg(held, r: r)
+	end 'held'
+	var kept = RegList.create(0)
+	for r in a 'kept'
+		if regMarked(held, r: r) then kept.push(r)
+	end 'kept'
+	return kept
+end 'sharedRegs'
+
 // CallRecord is what the lowering of a module made of its calls, in a compile that checks the lint tier: the record of each
 // call of a built-in (recordedIntrinsic) and of each statement that takes none of a call's result (recordsStatement), the
 // function each call of a declared one called (noteCalled), the closures' bodies' among them, the calls made through an
@@ -267,7 +319,7 @@ export type CallRecord
 	var numbers as NumberRegsList
 	// numbered are the places among numbers of each function declaration's entries, by its FuncID, which a module of tens of
 	// thousands of functions asks for one at a time.
-	var numbered as table.IntMap with NumberPlaces
+	var numbered as table.IntMap with table.Places
 
 	export static function new() returns CallRecord
 		return CallRecord{builtins: LoweredOpsList.create(0), statements: LoweredOpsList.create(0), called: CalledAts.create(0), witnessed: ast.NodeIDList.create(0), numbers: NumberRegsList.create(0), numbered: table.IntMap.new()}
@@ -275,13 +327,7 @@ export type CallRecord
 
 	// addNumbers adds entry to numbers.
 	export function addNumbers(mutates self, consumes entry NumberRegs)
-		let key = entry.decl as Count
-		var places = match consumes numbered.remove(key) 'places'
-			some(held) gives held
-			none gives NumberPlaces.create(0)
-		end 'places'
-		places.push(numbers.count())
-		numbered.insert(key, value: places)
+		table.pushPlace(numbered, key: entry.decl as Count, place: numbers.count())
 		numbers.push(entry)
 	end 'addNumbers'
 
@@ -296,11 +342,7 @@ export type CallRecord
 			let entry = try numbers.get(at) otherwise panic("ir: a number's entry past the entries")
 			if entry.name != f.name then continue 'entries'
 			if seen 'again'
-				var kept = RegList.create(0)
-				for r in found 'found'
-					if entry.regs.contains(r) then kept.push(r)
-				end 'found'
-				found = kept
+				found = sharedRegs(found, b: entry.regs)
 			end 'again' else 'first'
 				found = entry.regs.clone()
 				seen = true
@@ -309,9 +351,6 @@ export type CallRecord
 		return found
 	end 'numbersOf'
 end 'CallRecord'
-
-// NumberPlaces are places among a CallRecord's numbers.
-typealias NumberPlaces = Array with Count
 
 // recordsOwn is whether the lowering records what it emits at a node (CallRecord): where the module's lowering records its
 // calls (InstanceSet.recordsCalls) and the body it lowers is of the module that ms holds. A generic body of another module that
@@ -337,7 +376,7 @@ end 'noteWitnessed'
 function noteNumber(mutates l Lowerer, p ast.Project, ms ast.ModuleState, e ast.NodeID, t ast.TypeID, v Reg)
 	if v == noReg or ast.isRuntimeModule(p, modID: l.module) or regKind(l, v: v) != IrKind.kindScalar then return
 	if ast.boxedTo(p.typingAt(l.mi), node: e) != ast.noType or p.typingAt(l.mi).ownerHandles.has(e as Count) then return
-	if holdsNumber(ast.typeKind(ms.types, reads: p.types, t: t)) and not l.numbers.contains(v) then l.numbers.push(v)
+	if holdsNumber(ast.typeKind(ms.types, reads: p.types, t: t)) then l.numbers.note(v)
 end 'noteNumber'
 
 // recordNumbers records in instances, where the module's lowering records its calls, numbers, the registers of f that its

@@ -134,8 +134,8 @@ let qualifierDot = "."
 
 let keySeparator = "\t"
 
-// methodKeySpan is more than any node of a module, so that a module and a node make one key.
-let methodKeySpan = 4294967296 as Count
+// nodeKeySpan is more than any node of a module, so that a module and a node make one key (nodeKey).
+let nodeKeySpan = 4294967296 as Count
 
 // visibleWords open a member that another module sees, and memberWords one that it does not, where they open a line of a type's
 // body; any other line there is a case.
@@ -163,7 +163,7 @@ type ReferenceWalk
 	var text as String
 	var kinds as Array with ast.DeclKind
 	// extensionNames are the names (methodOfExtension) of the methods of the extensions of the modules in scanned, by
-	// methodKey.
+	// nodeKey.
 	var extensionNames as table.IntMap with String
 	var scanned as table.IntMap with bool
 
@@ -266,12 +266,12 @@ type ReferenceWalk
 				end 'extension'
 			end 'decls'
 		end 'scan'
-		return extensionNames.copied(methodKey(m as Count, node: node))
+		return extensionNames.copied(nodeKey(m as Count, node: node))
 	end 'extensionMethod'
 
 	function addExtensionNames(mutates self, m Count, t ast.Tree, xd ast.ExtensionDecl)
 		for method in xd.methods 'methods'
-			extensionNames.insert(methodKey(m, node: method.id), value: methodOfExtension(t, xd: xd, method: method))
+			extensionNames.insert(nodeKey(m, node: method.id), value: methodOfExtension(t, xd: xd, method: method))
 		end 'methods'
 	end 'addExtensionNames'
 
@@ -519,10 +519,9 @@ function methodOfExtension(t ast.Tree, xd ast.ExtensionDecl, method ast.FuncDecl
 	return "{t.text.sliceBytes(target, endPos: ast.wordEnd(t.text, at: target))}{qualifierDot}{method.name}"
 end 'methodOfExtension'
 
-// methodKey is the key of the method declared at node in the module m among a walk's extension names.
-function methodKey(m Count, node ast.NodeID) returns Count
-	return try m * methodKeySpan + (node as Count) otherwise panic("check: a module past the method keys")
-end 'methodKey'
+function nodeKey(m Count, node ast.NodeID) returns Count
+	return try m * nodeKeySpan + (node as Count) otherwise panic("check: a module past the node keys")
+end 'nodeKey'
 
 // ownerName is the name of the declaration that nests the one named name (isNested), the name before its last dot, or none for
 // one that no declaration nests.
@@ -678,11 +677,27 @@ function unusedNoun(kind ast.DeclKind) returns Option with String
 	end 'k'
 end 'unusedNoun'
 
-// DeclIndex finds a top-level declaration of the references of a program by its module's path and its name: its module and
-// its place among that module's declarations, as one index into every module's declarations in order (flat).
+// NamedRef is a reference of a program that names one of its top-level declarations: the module it is written in, its place
+// among that module's references, and the declaration it names, flat (ReferenceIndex).
+type NamedRef
+	var module as Count
+	var ref as Count
+	var target as Count
+
+	static function make(module Count, ref Count, target Count) returns NamedRef
+		return NamedRef{module: module, ref: ref, target: target}
+	end 'make'
+end 'NamedRef'
+
+typealias NamedRefs = Array with NamedRef
+
+// ReferenceIndex numbers the top-level declarations of the references of a program as one list of every module's declarations
+// in order (flat), and holds each reference that names one of them, by its module's path and its name (named), with those
+// written in each declaration grouped by it (written).
 type ReferenceIndex
-	var byName as table.StringMap with Count
 	var firsts as DeclOrdinals
+	var named as NamedRefs
+	var written as table.Csr
 
 	static function of(facts ModuleReferencesList) returns ReferenceIndex
 		var byName = table.StringMap.new() as table.StringMap with Count
@@ -691,18 +706,29 @@ type ReferenceIndex
 		for module in facts 'modules'
 			firsts.push(flat)
 			for decl in module.decls 'decls'
-				let key = "{module.path}{keySeparator}{decl.name}"
+				let key = declKey(module.path, name: decl.name)
 				if not byName.has(key) then byName.insert(key, value: flat)
 				flat = table.successor(flat)
 			end 'decls'
 		end 'modules'
 		firsts.push(flat)
-		return ReferenceIndex{byName: byName, firsts: firsts}
+		var index = ReferenceIndex{firsts: firsts, named: NamedRefs.create(0), written: table.Csr.new()}
+		var sources = DeclOrdinals.create(0)
+		var places = DeclOrdinals.create(0)
+		for (m, module) in facts.enumerated() 'modules'
+			for (k, ref) in module.refs.enumerated() 'refs'
+				let target = byName.copied(declKey(ref.module, name: ref.name))
+				if not target.isSome() then continue 'refs'
+				if ref.hasFrom 'from'
+					sources.push(index.flatOf(m as Count, d: ref.from))
+					places.push(index.named.count())
+				end 'from'
+				index.named.push(NamedRef.make(m as Count, ref: k as Count, target: target.unwrap()))
+			end 'refs'
+		end 'modules'
+		index.written.build(sources, targets: places, nodes: flat)
+		return index
 	end 'of'
-
-	function find(ref TopRef) returns Option with Count
-		return byName.copied("{ref.module}{keySeparator}{ref.name}")
-	end 'find'
 
 	function flatOf(m Count, d Count) returns Count
 		return try (try firsts.get(m) otherwise panic("check: a module past the references")) + d otherwise panic("check: a declaration past the references")
@@ -711,7 +737,19 @@ type ReferenceIndex
 	function total() returns Count
 		return try firsts.get(firsts.count() - 1) otherwise panic("check: references of no module")
 	end 'total'
+
+	// carries is whether reference, of facts, carries a mark under spread, where fromMarked is whether the
+	// declaration it is written in is marked.
+	function carries(facts ModuleReferencesList, reference NamedRef, spread MarkSpread, fromMarked bool) returns bool
+		let module = table.itemAt(facts, at: reference.module)
+		return refCarries(table.itemAt(module.refs, at: reference.ref), spread: spread, module: module, fromMarked: fromMarked)
+	end 'carries'
 end 'ReferenceIndex'
+
+// declKey is the key of the top-level declaration name of the module at path among a program's (ReferenceIndex).
+function declKey(path String, name String) returns String
+	return "{path}{keySeparator}{name}"
+end 'declKey'
 
 // judgeReferences gives the findings of the audits of unused declarations on the program whose modules' references are facts,
 // of the modules that judged marks: E3092 on an export that nothing outside its module's directory names, and only where there
@@ -730,12 +768,10 @@ function reportUnusedExports(facts ModuleReferencesList, judged Marks, index Ref
 	for _ in 0 upto index.total() 'flat'
 		credited.push(false)
 	end 'flat'
-	for module in facts 'modules'
-		for ref in module.refs 'refs'
-			let target = index.find(ref)
-			if target.isSome() and not ast.isWithin(module.path, under: ref.module) then try credited.set(target.unwrap(), value: true) otherwise panic("check: a declaration past the credits")
-		end 'refs'
-	end 'modules'
+	for named in index.named 'named'
+		let module = table.itemAt(facts, at: named.module)
+		if not ast.isWithin(module.path, under: table.itemAt(module.refs, at: named.ref).module) then table.setItemAt(credited, at: named.target, value: true)
+	end 'named'
 	spreadMarks(facts, index: index, marks: credited, spread: MarkSpread.credit)
 	let mark = errs.count()
 	for (m, module) in facts.enumerated() 'modules'
@@ -762,29 +798,41 @@ enum MarkSpread
 	life
 end 'MarkSpread'
 
-// spreadMarks marks, until nothing more is marked, what each reference that carries a mark under spread names.
+// spreadMarks marks, until nothing more is marked, what each reference that carries a mark under spread names. A reference
+// is followed once whatever marks the declaration it is written in, and once more when that declaration is marked, so the
+// spread is linear in the references however long the chains of marks are.
 function spreadMarks(facts ModuleReferencesList, index ReferenceIndex, mutates marks Marks, spread MarkSpread)
-	var changed = true
-	while changed 'rounds'
-		changed = false
-		for (m, module) in facts.enumerated() 'modules'
-			for ref in module.refs 'refs'
-				let fromMarked = ref.hasFrom and (try marks.get(index.flatOf(m as Count, d: ref.from)) otherwise panic("check: a declaration past the marks"))
-				if not carries(ref, spread: spread, module: module, fromMarked: fromMarked) then continue 'refs'
-				if marksTarget(ref, index: index, marks: marks) then changed = true
-			end 'refs'
-		end 'modules'
-	end 'rounds'
+	var pending = DeclOrdinals.create(0)
+	for (flat, marked) in marks.enumerated() 'marked'
+		if marked then pending.push(flat as Count)
+	end 'marked'
+	for named in index.named 'unmarked'
+		if index.carries(facts, reference: named, spread: spread, fromMarked: false) then markSpreading(named.target, marks: marks, pending: pending)
+	end 'unmarked'
+	while not pending.isEmpty() 'spread'
+		let flat = pending.pop()
+		for e in index.written.rowStart(flat) upto index.written.rowEnd(flat) 'refs'
+			let named = table.itemAt(index.named, at: index.written.entryAt(e))
+			if index.carries(facts, reference: named, spread: spread, fromMarked: true) then markSpreading(named.target, marks: marks, pending: pending)
+		end 'refs'
+	end 'spread'
 end 'spreadMarks'
 
-// carries is whether ref, of module, carries a mark under spread, where fromMarked is whether the declaration it is a line of
-// is marked.
-function carries(ref TopRef, spread MarkSpread, module ModuleReferences, fromMarked bool) returns bool
+// markSpreading marks the declaration flat where it is not marked, and holds it for spreadMarks to follow its references.
+function markSpreading(flat Count, mutates marks Marks, mutates pending DeclOrdinals)
+	if table.itemAt(marks, at: flat) then return
+	table.setItemAt(marks, at: flat, value: true)
+	pending.push(flat)
+end 'markSpreading'
+
+// refCarries is whether ref, of module, carries a mark under spread, where fromMarked is whether the declaration it is a line
+// of is marked.
+function refCarries(ref TopRef, spread MarkSpread, module ModuleReferences, fromMarked bool) returns bool
 	return match spread 'spread'
 		credit gives ref.surface != Exposure.inside and surfaceRead(ref, module: module, fromMarked: fromMarked)
 		life gives not ref.hasFrom or fromMarked
 	end 'spread'
-end 'carries'
+end 'refCarries'
 
 // surfaceRead is whether another module reads the line ref of a declaration's surface.
 function surfaceRead(ref TopRef, module ModuleReferences, fromMarked bool) returns bool
@@ -795,16 +843,6 @@ function surfaceRead(ref TopRef, module ModuleReferences, fromMarked bool) retur
 		unexported gives ref.surface == Exposure.member
 	end 'level'
 end 'surfaceRead'
-
-// marksTarget marks the declaration ref names and is whether it was not marked before.
-function marksTarget(ref TopRef, index ReferenceIndex, mutates marks Marks) returns bool
-	let target = index.find(ref)
-	if not target.isSome() then return false
-	let flat = target.unwrap()
-	if (try marks.get(flat) otherwise panic("check: a declaration past the marks")) then return false
-	try marks.set(flat, value: true) otherwise panic("check: a declaration past the marks")
-	return true
-end 'marksTarget'
 
 // shownName is the name E3092 gives decl of the module at path: a function's qualified by the module's path, as it is linked.
 function shownName(decl TopDecl, path String) returns String
@@ -822,6 +860,7 @@ function reportUnusedDeclarations(facts ModuleReferencesList, judged Marks, inde
 		end 'decls'
 	end 'modules'
 	spreadMarks(facts, index: index, marks: live, spread: MarkSpread.life)
+	let values = verdictValues(verdicts)
 	for (m, module) in facts.enumerated() 'modules'
 		if not (try judged.get(m) otherwise panic("check: a module past the judged")) then continue 'modules'
 		for (d, decl) in module.decls.enumerated() 'decls'
@@ -833,7 +872,7 @@ function reportUnusedDeclarations(facts ModuleReferencesList, judged Marks, inde
 			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unusedUnexportedDeclaration(noun, name: decl.name.clone()), module: module.module, offset: decl.nameAt, fix: deletedFix(module.module, kind: fixKindDeleteUnused, begin: decl.linesBegin, until: decl.linesUntil))
 		end 'decls'
 		for local in module.unread 'locals'
-			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unreadLocal(local.name.clone()), module: module.module, offset: local.nameAt, fix: unreadFix(module.module, local: local, verdicts: verdicts))
+			diag.pushFixedError(errs, code: diag.errUnusedUnexportedDeclaration, message: diag.unreadLocal(local.name.clone()), module: module.module, offset: local.nameAt, fix: unreadFix(module.module, local: local, verdicts: values))
 		end 'locals'
 	end 'modules'
 end 'reportUnusedDeclarations'
@@ -848,17 +887,27 @@ end 'deletedFix'
 // statement is deleted where it stands alone on its lines, since `_ = ` of it is itself refused (E3064, E3067); a discarded
 // one is bound to `_`, the one change keeping the program's meaning where dropping it at once releases nothing, and one the
 // author chooses otherwise. A kept value, or a local with no verdict, gets none.
-function unreadFix(module diag.ModuleID, local UnreadLocal, verdicts UnreadVerdicts) returns diag.Fix
-	for verdict in verdicts 'verdicts'
-		if verdict.module != module or verdict.statement != local.statement then continue 'verdicts'
-		return match verdict.value 'value'
-			erased gives deletedLinesFix(module, begin: local.linesBegin, until: local.linesUntil) if local.alone else diag.Fix.none()
-			kept gives diag.Fix.none()
-			discarded gives unreadDiscardFix(module, local: local)
-		end 'value'
-	end 'verdicts'
-	return diag.Fix.none()
+function unreadFix(module diag.ModuleID, local UnreadLocal, verdicts VerdictValues) returns diag.Fix
+	let verdict = verdicts.copied(nodeKey(ast.modIndex(module), node: local.statement))
+	if not verdict.isSome() then return diag.Fix.none()
+	return match verdict.unwrap() 'value'
+		erased gives deletedLinesFix(module, begin: local.linesBegin, until: local.linesUntil) if local.alone else diag.Fix.none()
+		kept gives diag.Fix.none()
+		discarded gives unreadDiscardFix(module, local: local)
+	end 'value'
 end 'unreadFix'
+
+typealias VerdictValues = table.IntMap with UnreadValue
+
+// verdictValues are the values of verdicts by their statements (nodeKey), the first verdict's where two judge one statement.
+function verdictValues(verdicts UnreadVerdicts) returns VerdictValues
+	var values = VerdictValues.new()
+	for verdict in verdicts 'verdicts'
+		let key = nodeKey(ast.modIndex(verdict.module), node: verdict.statement)
+		if not values.has(key) then values.insert(key, value: verdict.value)
+	end 'verdicts'
+	return values
+end 'verdictValues'
 
 function unreadDiscardFix(module diag.ModuleID, local UnreadLocal) returns diag.Fix
 	var edits = diag.FixEdits.create(0)
