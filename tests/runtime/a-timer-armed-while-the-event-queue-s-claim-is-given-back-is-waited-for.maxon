@@ -1,14 +1,18 @@
 // A timer armed while the thread that claimed the event queue and found nothing pending gives the claim back is waited for in the
 // event queue. The arm sees the claim and breaks a wait that is not made yet, so the claimant must look again before it stops, as
 // Go's findRunnable takes a processor and looks again after every netpoll: a claim given back unseen leaves the timer to no thread
-// while every processor is idle, and to a monitor whose rest, made while the claim was held, left it to the claim's holder. Two holds
+// while every processor is idle, and to a monitor whose rest, made while the claim was held, left it to the claim's holder. Holds
 // put each party at its point:
 // - a thread started for a green thread of its own idles while main's heap holds a sleep an hour away, claims the event queue and
 //   is held before it looks at what is pending (testHoldEventWait);
 // - main moves that sleep to now and awaits its sleeper, which its own search for work runs, so that nothing is pending, and lets the
 //   claimant find that and be held before it gives the claim back (testHoldEmptyClaim);
-// - main arms a second sleep an hour away, enters a blocking call until the monitor has taken its processor and every processor is
-//   idle, and lets the claimant go, which must then wait in the event queue until that sleep.
+// - main awaits the hop, a green thread on a thread of its own that finishes once main's thread has stopped and is held before its
+//   park (testHoldPark), so main goes on on another thread;
+// - main arms a second sleep an hour away, lets its first thread park, enters a blocking call until the monitor has taken its
+//   processor and every processor is idle, and lets the claimant go, which must then wait in the event queue until that sleep.
+// A green thread may go on on another thread after any park, so main reads its thread's context at each use, never once for all:
+// the hop makes the move certain, and a context read before it names a thread that holds no processor.
 // One processor cannot hold the case: main holds it.
 //> a thread waits in the event queue for the timer armed as the claim was given back: true
 
@@ -16,14 +20,21 @@ let hourNanos = 3600000000000 as Count
 
 let pollMicros = 100 as Count
 
+// The record the hop shares with main: whether it has started, and the context of the thread main ran on before it.
+let hopStartedOffset = 0 as Count
+
+let hopThreadOffset = 8 as Count
+
+let hopRecordBytes = 16 as Count
+
 function main() returns ExitCode
-	let context = __Raw.threadContext()
-	let scheduler = schedulerOf(context)
+	let scheduler = schedulerOf(__Raw.threadContext())
 	var waited = true
 	if procCount(scheduler) >= 2 'held'
 		testHoldsChange(scheduler, clear: everyHold, add: testHoldEventWait or testHoldEmptyClaim or testHoldNoPreempt)
 		let first = greenSpawn(__Raw.codeAddress("doNothing"))
-		if not greenTimerArm(context, g: first, due: __Raw.wrappingAdd(nanotime(context), right: hourNanos), checkCancel: false) then panic("the first sleep was not armed")
+		let firstDue = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: hourNanos)
+		if not greenTimerArm(__Raw.threadContext(), g: first, due: firstDue, checkCancel: false) then panic("the first sleep was not armed")
 		// The nudge goes to the global queue with a thread started for it on an idle processor (injectglist), which then idles.
 		let nudge = greenSpawn(__Raw.codeAddress("doNothing"))
 		if not markReady(nudge) then panic("the nudge was not new")
@@ -32,26 +43,46 @@ function main() returns ExitCode
 		injectGreenList(scheduler, proc: noProc, list: nudge)
 		holdUntil(scheduler, bits: testEndHeld, value: testEndHeld)
 		lockEntry(first)
-		_ = modifyEntry(first, due: nanotime(context))
+		_ = modifyEntry(first, due: nanotime(__Raw.threadContext()))
 		unlockEntry(first)
 		_ = greenAwait(first)
 		testHoldsChange(scheduler, clear: testHoldEventWait or testEndHeld, add: 0)
 		holdUntil(scheduler, bits: testEndHeld, value: testEndHeld)
+		let record = alloc(hopRecordBytes)
+		let before = __Raw.threadContext()
+		__Raw.storeWord(record, offset: hopStartedOffset, value: unset)
+		__Raw.storeWord(record, offset: hopThreadOffset, value: before)
+		// The hop goes to the global queue with a thread started for it, and main waits on its thread until it runs there.
+		let hop = greenSpawn(__Raw.codeAddress("hop"))
+		greenSetArgument(hop, index: 0, value: record)
+		if not markReady(hop) then panic("the hop was not new")
+		setEntryLink(hop, next: noGreen)
+		lock(scheduler, offset: schedLockOffset)
+		injectGreenList(scheduler, proc: noProc, list: hop)
+		while __Raw.loadAcquire(record, offset: hopStartedOffset) == unset 'starting'
+			sleepMicros(__Raw.threadContext(), micros: pollMicros)
+		end 'starting'
+		// Set once the hop runs: every thread that stops is held, and one held as the hop's start handed it a processor never runs it.
+		testHoldsChange(scheduler, clear: 0, add: testHoldPark)
+		_ = greenAwait(hop)
+		free(record)
+		if __Raw.threadContext() == before then panic("main went on on the thread the hop saw stop")
 		let second = greenSpawn(__Raw.codeAddress("doNothing"))
-		let due = __Raw.wrappingAdd(nanotime(context), right: hourNanos)
-		if not greenTimerArm(context, g: second, due: due, checkCancel: false) then panic("the second sleep was not armed")
+		let due = __Raw.wrappingAdd(nanotime(__Raw.threadContext()), right: hourNanos)
+		if not greenTimerArm(__Raw.threadContext(), g: second, due: due, checkCancel: false) then panic("the second sleep was not armed")
+		testHoldsChange(scheduler, clear: testHoldPark or testParkHeld, add: 0)
 		enterBlocking()
 		while not allProcsIdle(scheduler) 'retaking'
-			sleepMicros(context, micros: pollMicros)
+			sleepMicros(__Raw.threadContext(), micros: pollMicros)
 		end 'retaking'
 		let running = threadsRunning(scheduler)
 		testHoldsChange(scheduler, clear: testHoldEmptyClaim or testEndHeld, add: 0)
 		// The claimant either stops, one thread fewer running, or waits in the event queue until the second sleep.
 		while __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset) != due and threadsRunning(scheduler) == running 'settling'
-			sleepMicros(context, micros: pollMicros)
+			sleepMicros(__Raw.threadContext(), micros: pollMicros)
 		end 'settling'
 		waited = __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset) == due
-		let now = nanotime(context)
+		let now = nanotime(__Raw.threadContext())
 		lockEntry(second)
 		_ = modifyEntry(second, due: now)
 		unlockEntry(second)
@@ -68,3 +99,15 @@ end 'main'
 function doNothing(g Count) returns Count
 	return 0
 end 'doNothing'
+
+// hop finishes once the thread main ran on has stopped, held before its park, so that main's await of it goes on on another thread.
+// It waits on its own thread, never yielding, so that main's thread finds nothing to run.
+function hop(g Count) returns Count
+	let record = greenArgument(g, index: 0)
+	let thread = __Raw.loadWord(record, offset: hopThreadOffset)
+	__Raw.storeRelease(record, offset: hopStartedOffset, value: set)
+	while __Raw.loadAcquire(thread, offset: contextStoppedOffset) == unset 'stopping'
+		sleepMicros(__Raw.threadContext(), micros: pollMicros)
+	end 'stopping'
+	return 0
+end 'hop'
