@@ -1417,3 +1417,44 @@ bag clone
 sack clone
 3 3 3 3
 ```
+
+### A typealias of an interface extension of another module, named through a conformer
+
+<!-- test: interface-extensions.a-typealias-an-interface-extension-of-a-named-module-declares-is-named-through-a-conformer-in-a-body -->
+`scale`'s extension of `Scaled` nests `Units` in every conformer, at the conformer's binding of `Unit`: `Meter`,
+which implements `Scaled` in the root, names it as `Meter.Units` in a body, an array of `scale.Total`.
+```maxon
+// --- file: scale/scale.maxon
+export typealias Total = int(0 to 1000)
+
+export interface Scaled uses Unit
+	function unit() returns Unit
+end 'Scaled'
+
+export extension Scaled
+	export typealias Units = Array with Unit
+end 'Scaled'
+
+// --- file: main.maxon
+type Meter implements scale.Scaled with scale.Total
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function unit() returns scale.Total
+		return 7
+	end 'unit'
+end 'Meter'
+
+function main() returns ExitCode
+	var all = Meter.Units.create(0)
+	all.push(Meter.make().unit())
+	all.push(5)
+	if all.count() != 2 then return 1
+	let first = all.get(0)
+	return first as ExitCode
+end 'main'
+```
+```exitcode
+7
+```

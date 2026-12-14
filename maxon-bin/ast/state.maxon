@@ -38,10 +38,12 @@ export type ModuleState
 	// makes of its source, which becomes the module's products when the task ends (Module.takeParsed).
 	export var source as Module
 	export var parsed as ParsedModule
+	// seen is what the extensions of the modules the module names add, which its task's lookups read (extensionsSeen).
+	var seen as ExtensionsSeen
 
 	// idle is the state of a module between its tasks, which holds none of its parts.
 	export static function idle(module diag.ModuleID) returns ModuleState
-		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: ""), sharedTree: freeze(Tree.new(module, text: "")), sharesTree: false, source: Module.new(module, path: "", text: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, text: "", files: FileSpanList.create(0))}
+		return ModuleState{module: module, lent: Lent.none, types: TypeSlot.none(), funcs: FuncSlot.none(), tables: ModuleTables.lentOut(), resolution: Resolution.new(module), ownTree: Tree.new(module, text: ""), sharedTree: freeze(Tree.new(module, text: "")), sharesTree: false, source: Module.new(module, path: "", text: "", files: FileSpanList.create(0)), parsed: ParsedModule.new(module, text: "", files: FileSpanList.create(0)), seen: ExtensionsSeen.unbuilt()}
 	end 'idle'
 
 	// tree is the module's tree as the task's stage reads it. A task lent no tree reads it in the project, as its stage's
@@ -326,6 +328,12 @@ export function lendHome(mutates home ModuleHome, reads Project, lent Lent, phas
 	beginTypeSegment(ms.types, segment: phase.ordinal, reads: reads.types, inputs: inputs)
 	ms.funcs = exchange(home.funcs, value: FuncSlot.none())
 	beginFuncSegment(ms.funcs, segment: phase.ordinal)
+	// The products in reads are frozen, so what it shows of the extensions of the modules the module names holds for the whole
+	// task. The stages before the aliases look none up.
+	if phase.ordinal >= Phase.aliases.ordinal 'extensions'
+		let seen = extensionsSeen(reads, ms: ms, from: module, filter: SeenFilter.every)
+		ms.seen = seen
+	end 'extensions'
 	match lent 'lent'
 		none then return ms
 		tables then break
@@ -694,6 +702,36 @@ end 'viewInputs'
 export function resolutionOf(p Project, ms ModuleState) returns borrowed Resolution
 	return p.resolutionAt(modIndex(ms.module))
 end 'resolutionOf'
+
+// requireReadable panics where the task of module still holds its parts: what another module made is read in the project
+// once its task ended.
+export function requireReadable(p Project, module diag.ModuleID)
+	p.moduleAt(modIndex(module)).tables.requireHeld(module)
+end 'requireReadable'
+
+// treeOf is the tree of a module as the task of ms reads it: its own in its state, the standard library's and another module's
+// in the project.
+export function treeOf(p Project, ms ModuleState, module diag.ModuleID) returns borrowed Tree
+	if module == ms.module then return ms.tree()
+	if module == diag.stdlibID then return p.stdlib.tree
+	requireReadable(p, module: module)
+	return p.moduleAt(modIndex(module)).tree
+end 'treeOf'
+
+// resolutionIn is the resolution of a program module: the project holds it for the task's own module and for another's.
+export function resolutionIn(p Project, ms ModuleState, module diag.ModuleID) returns borrowed Resolution
+	if module != ms.module then requireReadable(p, module: module)
+	return p.resolutionAt(modIndex(module))
+end 'resolutionIn'
+
+// tablesOf is the tables of the module as the task of ms reads them: the standard library's and another module's in the
+// project, the task's own module's in its state.
+function tablesOf(p Project, ms ModuleState, module diag.ModuleID) returns borrowed ModuleTables
+	if module == diag.stdlibID then return p.stdlib.tables
+	if module == ms.module then return ms.tables
+	requireReadable(p, module: module)
+	return p.moduleAt(modIndex(module)).tables
+end 'tablesOf'
 
 // nodeDecl is the declaration that the name or the type written at node, in the module of ms, is bound to: by the resolve,
 // or, for a type written Owner.member, which the resolve leaves unbound, by the stage of the check that found the typealias

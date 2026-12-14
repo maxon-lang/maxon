@@ -682,3 +682,195 @@ end 'main'
 ```exitcode
 9
 ```
+
+### What the extensions of other modules add, where a module names them
+
+What an extension of another module adds is seen where code names that module, and nowhere else: two such
+modules that add one member to a type are ambiguous wherever both are named, a module named only through
+another adds nothing, and a member its own module hides is found only to be refused.
+
+<!-- test: error.two-named-modules-that-add-one-method-to-a-type-are-ambiguous -->
+`alpha` and `zeta` both add `label` to `Counter`, and the root names both: the call names neither, and the
+refusal names the two modules in the order of the modules.
+```maxon
+// --- file: shapes/shapes.maxon
+export type Counter
+	export var n as ExitCode
+
+	export static function make(n ExitCode) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Counter'
+
+// --- file: zeta/zeta.maxon
+extension shapes.Counter
+	export function label() returns ExitCode
+		return 2
+	end 'label'
+end 'Counter'
+
+export function two() returns ExitCode
+	return 2
+end 'two'
+
+// --- file: alpha/alpha.maxon
+extension shapes.Counter
+	export function label() returns ExitCode
+		return 1
+	end 'label'
+end 'Counter'
+
+export function one() returns ExitCode
+	return 1
+end 'one'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	let c = shapes.Counter.make(21)
+	return try zeta.two() + alpha.one() + c.label() otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3942: <fragment>:36:42: 'Counter.label' is ambiguous here: an extension in module alpha and an extension in module zeta both add 'label' to 'Counter', and the project root sees both; a call cannot name the method through its module, so rename or remove one of the two
+```
+
+<!-- test: error.two-named-modules-that-add-one-typealias-to-a-type-are-ambiguous -->
+The same for a typealias that two named modules nest in one type.
+```maxon
+// --- file: shapes/shapes.maxon
+export type Counter
+	export var n as ExitCode
+
+	export static function make(n ExitCode) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Counter'
+
+// --- file: zeta/zeta.maxon
+extension shapes.Counter
+	export typealias Step = int(0 to 99)
+end 'Counter'
+
+export function two() returns ExitCode
+	return 2
+end 'two'
+
+// --- file: alpha/alpha.maxon
+extension shapes.Counter
+	export typealias Step = int(0 to 9)
+end 'Counter'
+
+export function one() returns ExitCode
+	return 1
+end 'one'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	let step = 3 as shapes.Counter.Step
+	return try zeta.two() + alpha.one() + step otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3942: <fragment>:31:18: 'Counter.Step' is ambiguous here: an extension in module alpha and an extension in module zeta both add the typealias 'Step' to 'Counter', and the project root sees both; a type cannot name it through its module, so rename or remove one of the two
+```
+
+<!-- test: error.an-extension-of-a-module-named-only-through-another-is-not-seen -->
+The root names `near`, and `near` names `far`, whose extension adds `label`: the root does not name `far`, so
+`Counter` has no `label` there.
+```maxon
+// --- file: shapes/shapes.maxon
+export type Counter
+	export var n as ExitCode
+
+	export static function make(n ExitCode) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Counter'
+
+// --- file: far/far.maxon
+extension shapes.Counter
+	export function label() returns ExitCode
+		return 2
+	end 'label'
+end 'Counter'
+
+export function two() returns ExitCode
+	return 2
+end 'two'
+
+// --- file: near/near.maxon
+export function three() returns ExitCode
+	return try far.two() + 1 otherwise panic("out of range")
+end 'three'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	let c = shapes.Counter.make(21)
+	return try near.three() + c.label() otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E4006: <fragment>:30:30: Type 'Counter' has no method named 'label'
+```
+
+<!-- test: error.a-hidden-extension-method-of-a-named-module-is-refused-as-not-exported -->
+The only `label` the root sees is one its module does not export: it is found, to be refused by name.
+```maxon
+// --- file: shapes/shapes.maxon
+export type Counter
+	export var n as ExitCode
+
+	export static function make(n ExitCode) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Counter'
+
+// --- file: inner/inner.maxon
+extension shapes.Counter
+	function label() returns ExitCode
+		return 2
+	end 'label'
+end 'Counter'
+
+export function two() returns ExitCode
+	return 2
+end 'two'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	let c = shapes.Counter.make(21)
+	return try inner.two() + c.label() otherwise panic("out of range")
+end 'main'
+```
+```maxoncstderr
+error E3008: <fragment>:25:29: 'Counter.label' is not exported from module inner: mark it 'export' to use it from the project root
+```
+
+<!-- test: a-typealias-the-modules-own-extension-adds-is-named-by-its-own-typealiases -->
+A typealias that an extension nests in a type of the same module is a typealias of that type as the module's
+own typealiases are given their types, so one of them may name it.
+```maxon
+type Box
+	export var n as ExitCode
+
+	static function make(n ExitCode) returns Self
+		return Self{n: n}
+	end 'make'
+end 'Box'
+
+extension Box
+	typealias Step = int(0 to 9)
+end 'Box'
+
+typealias Steps = Array with Box.Step
+
+function main() returns ExitCode
+	var steps = Steps.create(0)
+	steps.push(4)
+	let first = steps.get(0)
+	return try (first as ExitCode) + Box.make(3).n otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+7
+```

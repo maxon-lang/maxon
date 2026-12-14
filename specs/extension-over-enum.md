@@ -1099,3 +1099,38 @@ end 'main'
 ```maxoncstderr
 error E2010: <fragment>:7:2: Expected 'function' but got 'typealias'
 ```
+
+<!-- test: a-case-of-an-enum-of-a-named-module-takes-a-method-another-named-module-adds -->
+`paint.Color.green` is a case reached through its enum's name, and the method after it is one that `shades`, which the
+root names, adds to `Color`; `.ordinal` after a case is the enum's own (1 + 20 + 2).
+```maxon
+// --- file: paint/paint.maxon
+export enum Color
+	red
+	green
+	blue
+end 'Color'
+
+// --- file: shades/shades.maxon
+export extension paint.Color
+	export function shade() returns ExitCode
+		return match self 'which'
+			red gives 10
+			green gives 20
+			blue gives 30
+		end 'which'
+	end 'shade'
+end 'Color'
+
+export function base() returns ExitCode
+	return 1
+end 'base'
+
+// --- file: main.maxon
+function main() returns ExitCode
+	return try shades.base() + paint.Color.green.shade() + paint.Color.blue.ordinal as ExitCode otherwise panic("out of range")
+end 'main'
+```
+```exitcode
+23
+```

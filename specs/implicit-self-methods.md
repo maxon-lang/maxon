@@ -507,3 +507,41 @@ end 'main'
 ```maxoncstderr
 error E3942: <fragment>:38:10: 'Both.label' is ambiguous here: an extension of Named in the project root and an extension of Sized in the project root both add 'label' to 'Both', and the project root sees both; a call cannot name the method through its module, so rename or remove one of the two
 ```
+
+<!-- test: a-bare-call-inside-a-method-reaches-an-interface-extension-method-of-a-named-module -->
+`Five` implements `tag.Tagged`, to which `tag`'s extension adds `doubled`: a bare `doubled()` inside a method of `Five`
+finds no method of its own and reaches the extension's, as `self.doubled()` would (2 × 5 + 1).
+```maxon
+// --- file: tag/tag.maxon
+export interface Tagged
+	function tag() returns ExitCode
+end 'Tagged'
+
+export extension Tagged
+	export function doubled() returns ExitCode
+		return try self.tag() * 2 otherwise panic("out of range")
+	end 'doubled'
+end 'Tagged'
+
+// --- file: main.maxon
+type Five implements tag.Tagged
+	static function make() returns Self
+		return Self{}
+	end 'make'
+
+	function tag() returns ExitCode
+		return 5
+	end 'tag'
+
+	function report() returns ExitCode
+		return try doubled() + 1 otherwise panic("out of range")
+	end 'report'
+end 'Five'
+
+function main() returns ExitCode
+	return Five.make().report()
+end 'main'
+```
+```exitcode
+11
+```
