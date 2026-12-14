@@ -124,6 +124,16 @@ make_zip() {
 	fi
 }
 
+# ⛔ AN ARCHIVE'S `runtime/` AND `stdlib/` ARE HEAD'S. Both ship as source beside the executable, which finds them
+# by walking UP from itself, so `maxon`, `stdlib/` and `runtime/` side by side IS the contract, and an archive
+# missing either holds a compiler that compiles nothing. They are taken from the commit, never copied from the
+# working tree: a build cache (`.maxon/`) or any other file git ignores there is no part of what was built.
+stage_library() {
+	local stage="$1"
+
+	git archive --format=tar HEAD -- $MaxonLibraryDirectories | tar -xf - -C "$stage"
+}
+
 make_archive() {
 	local archive="$1" stage="$2"
 

@@ -16,6 +16,7 @@ SeedLockOwnerFile="owner"
 SeedLockPollSeconds="0.1"
 SeedLockUnownedPolls=100
 SeedHeldSuffix=".held"
+SeedLibraryPrefix="lib-"
 SeedCommitAbbreviation=12
 SeedDateFormat="%Y-%m-%d"
 SeedDatePattern="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
@@ -104,18 +105,11 @@ seed_install_hold() {
 	done
 }
 
-# Installs under the slot's lock, so that callers fetching into one slot at once (a launcher and the
-# gate's `hostSeed` on a fresh tree) never interleave. A slot already holding the release is kept:
-# its bytes are that release's, and replacing them would open a window with no record, in which a
-# concurrent reader sees the slot as stale (and on Windows the rename fails while the seed runs).
-# Otherwise the record is deleted before the rename and written after, so a crash leaves no record
-# and the slot reads as stale. The staged file is consumed either way.
-seed_install_binary() {
-	local staged="$1" seed="$2" tag="$3" target="$4" lock record
-
-	lock="$seed$SeedLockSuffix"
-	record="$(seed_record_path "$seed")"
-	mkdir -p "$(dirname "$seed")" || return 1
+# Runs the command with its arguments in a subshell that holds lock (seed_lock_acquire) and releases it however
+# the subshell ends.
+seed_under_lock() {
+	local lock="$1"
+	shift
 
 	(
 		held=0
@@ -125,26 +119,44 @@ seed_install_binary() {
 		trap 'exit 143' TERM
 		seed_lock_acquire "$lock" || exit 1
 		held=1
-		seed_install_hold
-
-		if seed_is_current "$seed" "$tag" "$target"; then
-			rm -f "$staged"
-			exit 0
-		fi
-
-		rm -f "$record" || exit 1
-
-		if ! mv -f "$staged" "$seed"; then
-			if [ "$MAXON_HOST_IS_WINDOWS" = 1 ] && [ -f "$staged" ] && [ -e "$seed" ]; then
-				echo "$(basename "$0"): cannot replace $seed — on Windows a likely cause is that the seed binary is in use (for example by another build or an editor's language server); stop it and retry" >&2
-			fi
-
-			exit 1
-		fi
-
-		printf '%s %s\n' "$tag" "$target" > "$record.partial" || { rm -f "$record.partial"; exit 1; }
-		mv -f "$record.partial" "$record" || { rm -f "$record.partial"; exit 1; }
+		"$@"
 	)
+}
+
+# Installs under the slot's lock, so that callers fetching into one slot at once (a launcher and the
+# gate's `hostSeed` on a fresh tree) never interleave. A slot already holding the release is kept:
+# its bytes are that release's, and replacing them would open a window with no record, in which a
+# concurrent reader sees the slot as stale (and on Windows the rename fails while the seed runs).
+# Otherwise the record is deleted before the rename and written after, so a crash leaves no record
+# and the slot reads as stale. The staged file is consumed either way.
+seed_install_binary() {
+	mkdir -p "$(dirname "$2")" || return 1
+	seed_under_lock "$2$SeedLockSuffix" seed_replace_binary "$@"
+}
+
+seed_replace_binary() {
+	local staged="$1" seed="$2" tag="$3" target="$4" record
+
+	record="$(seed_record_path "$seed")"
+	seed_install_hold
+
+	if seed_is_current "$seed" "$tag" "$target"; then
+		rm -f "$staged"
+		return 0
+	fi
+
+	rm -f "$record" || return 1
+
+	if ! mv -f "$staged" "$seed"; then
+		if [ "$MAXON_HOST_IS_WINDOWS" = 1 ] && [ -f "$staged" ] && [ -e "$seed" ]; then
+			echo "$(basename "$0"): cannot replace $seed — on Windows a likely cause is that the seed binary is in use (for example by another build or an editor's language server); stop it and retry" >&2
+		fi
+
+		return 1
+	fi
+
+	printf '%s %s\n' "$tag" "$target" > "$record.partial" || { rm -f "$record.partial"; return 1; }
+	mv -f "$record.partial" "$record" || { rm -f "$record.partial"; return 1; }
 }
 
 # Each call stages its own copy beside the seed (a rename crosses no file system), so concurrent
@@ -158,23 +170,99 @@ seed_install_from() {
 	cp "$source" "$staged" && chmod +x "$staged" && seed_install_binary "$staged" "$seed" "$tag" "$target"
 }
 
-# Installs another slot's seed, which its record must say is the release, into the seed's slot.
+# Installs another slot's seed, which its record must say is the release, into the seed's slot, and its library's
+# staging with it where the other slot has one.
 seed_install_copy() {
 	local source="$1" seed="$2" tag="$3" target="$4" record
 
 	[ -f "$source" ] && record="$(seed_read_record "$source")" && [ "$record" = "$tag $target" ] || return "$SeedExitNotCurrent"
-	seed_install_from "$source" "$seed" "$tag" "$target"
+	seed_install_from "$source" "$seed" "$tag" "$target" || return 1
+	seed_library_is_current "$source" "$tag" "$target" || return 0
+	seed_install_library "$(seed_library_directory "$source" "$tag")" "$seed" "$tag" "$target"
 }
 
-# What another shell needs to run seed_install_binary: `mac-host.sh` sends it to the Mac.
-seed_install_definitions() {
-	local name
+# ⭐ A SEED'S OWN LIBRARY IS STAGED IN `lib-<tag>/` BESIDE ITS SLOT: a second copy of the seed with the `runtime/` and
+# `stdlib/` its archive carries beside it, where that copy finds them by walking up from itself, as the seed in the
+# slot finds the tree's. It is a directory below the slot's, never the slot's own directory: a `stdlib/` beside the
+# slot would be the one the seed in it compiles against. The copy's record says that the staging of the tag and
+# target is complete; a release whose archive carries no library leaves that record alone, without the copy.
+seed_library_directory() {
+	printf '%s/%s%s' "$(dirname "$1")" "$SeedLibraryPrefix" "$2"
+}
 
-	for name in SeedRecordSuffix SeedLockSuffix SeedLockOwnerFile SeedLockPollSeconds SeedLockUnownedPolls SeedHeldSuffix; do
-		printf 'readonly %s=%q\n' "$name" "${!name}"
+seed_library_seed() {
+	printf '%s/maxon%s' "$(seed_library_directory "$1" "$2")" "$(maxon_target_exe_ext "$3")"
+}
+
+seed_library_is_current() {
+	local record
+
+	record="$(seed_read_record "$(seed_library_seed "$1" "$2" "$3")")" || return 1
+	[ "$record" = "$2 $3" ]
+}
+
+# Stages the library of the seed in source, a directory holding it and, where its release carries one, the library
+# beside it, for the slot seed; a source holding a part of the library and not the rest is refused.
+seed_install_library() {
+	local source="$1" seed="$2" tag="$3" target="$4" library name staged directory held="" missing=""
+
+	library="$(seed_library_directory "$seed" "$tag")"
+	name="$(basename "$(seed_library_seed "$seed" "$tag" "$target")")"
+
+	for directory in $MaxonLibraryDirectories; do
+		if [ -d "$source/$directory" ]; then
+			held="$held $directory/"
+		else
+			missing="$missing $directory/"
+		fi
 	done
 
-	declare -f seed_record_path seed_read_record seed_is_current seed_lock_acquire seed_install_hold seed_install_binary
+	if [ -n "$held" ] && [ -n "$missing" ]; then
+		echo "$(basename "$0"): the seed $tag ($target) carries$held but not$missing" >&2
+		return 1
+	fi
+
+	mkdir -p "$(dirname "$seed")" || return 1
+	staged="$(mktemp -d "$library$SeedStageSuffix.XXXXXX")" || return 1
+	temp_register "$staged"
+
+	if [ -n "$held" ]; then
+		for directory in $MaxonLibraryDirectories; do
+			cp -R "$source/$directory" "$staged/$directory" || return 1
+		done
+
+		cp "$source/$name" "$staged/$name" && chmod +x "$staged/$name" || return 1
+	fi
+
+	printf '%s %s\n' "$tag" "$target" > "$(seed_record_path "$staged/$name")" || return 1
+	seed_under_lock "$library$SeedLockSuffix" seed_replace_library "$staged" "$seed" "$tag" "$target"
+}
+
+# Replaces the staging of the tag with staged, under its lock, and removes every other seed's staging beside the slot.
+seed_replace_library() {
+	local staged="$1" seed="$2" tag="$3" target="$4" library name other
+
+	library="$(seed_library_directory "$seed" "$tag")"
+	name="$(basename "$(seed_library_seed "$seed" "$tag" "$target")")"
+
+	if seed_library_is_current "$seed" "$tag" "$target"; then
+		rm -rf "$staged"
+		return 0
+	fi
+
+	if ! { rm -rf "$library" && mv "$staged" "$library"; }; then
+		echo "$(basename "$0"): cannot replace $library — on Windows a likely cause is that its seed is in use; stop it and retry" >&2
+		return 1
+	fi
+
+	for other in "$(dirname "$seed")/$SeedLibraryPrefix"*; do
+		case "$other" in
+			"$library" | *"$SeedStageSuffix".* | *"$SeedLockSuffix") continue ;;
+		esac
+
+		seed_read_record "$other/$name" >/dev/null || continue
+		rm -rf "$other" || echo "$(basename "$0"): cannot remove $other, the library of another seed — remove it once nothing runs from it" >&2
+	done
 }
 
 seed_require_current() {

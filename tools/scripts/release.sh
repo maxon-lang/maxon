@@ -107,15 +107,7 @@ package_one() {
 	# being spelled differently.
 	find "$stage" -maxdepth 1 -type f -name '*.mxdbg' -delete
 
-	# ⚠ `stdlib/` AND `runtime/` SHIP AS SOURCE, WITHOUT THEIR BUILD CACHES. The compiler reads both
-	# from source and finds them by walking up from its own executable — `runtime/` as a sibling of
-	# `stdlib/` — so the layout here IS the contract: `maxon`, `stdlib/` and `runtime/` side by side.
-	# `.maxon/` is this machine's cache and means nothing anywhere else. An archive missing either
-	# directory yields a compiler that cannot compile anything, so neither copy may be made optional.
-	cp -r stdlib "$stage/stdlib"
-	rm -rf "$stage/stdlib/.maxon"
-	cp -r runtime "$stage/runtime"
-	rm -rf "$stage/runtime/.maxon"
+	stage_library "$stage" || return 1
 	cp -r examples "$stage/examples" 2>/dev/null || true
 	rm -rf "$stage/examples/.maxon"
 	mkdir "$stage/docs"

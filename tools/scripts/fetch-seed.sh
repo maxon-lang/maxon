@@ -1,18 +1,24 @@
 #!/usr/bin/env bash
 #
 # Place the pinned seed compiler at `.bootstrap/maxon` (with its `.tag` record), the compiler that
-# builds this tree.
+# builds this tree, and stage the library its release carries in `.bootstrap/lib-<tag>/`.
 #
 # ⭐ THE SEED IS THE RELEASE `tools/scripts/seed-tag` NAMES. It is a compiler frozen by
 # `tools/scripts/freeze-seed.sh` and published as a `seed-*` pre-release by `land.yml`, and it
 # stays the seed until a commit moves the pin: a new release does not change what builds this tree.
 # The pin is read from the checkout, so a commit and the seed that builds it travel together.
 #
-# ⛔ THE SEED IS THE BINARY ALONE. A release archive may ship its own `stdlib/` and `runtime/`, and the
+# ⛔ THE SEED'S SLOT HOLDS THE BINARY ALONE. An archive carries its own `stdlib/` and `runtime/`, and the
 # compiler resolves both by walking UP from its own executable — so an archive unpacked into `.bootstrap/`
-# would leave a RELEASED stdlib and runtime beside the seed, and this checkout's own would never be read.
+# would leave the release's stdlib and runtime beside the seed, and this checkout's own would never be read.
 # The build would succeed and compile the wrong sources, silently. The archive is unpacked in a temporary
-# directory and only the executable is copied out.
+# directory and only the executable is copied into the slot.
+#
+# ⭐ THE RELEASE'S OWN LIBRARY IS STAGED APART, in `lib-<tag>/` beside the slot (`seed_install_library`):
+# a second copy of the executable with the archive's `runtime/` and `stdlib/` beside it, which compiles
+# against the library the seed was frozen with. A release whose archive carries none stages only the
+# record that says so. `--if-stale` counts the staging as part of the slot, and `--copy-from` copies it
+# with the seed where the other slot has it.
 #
 # ⛔ THE ARCHIVE IS CHECKED AGAINST THE `SHA256SUMS` BESIDE IT BEFORE IT IS UNPACKED, and a release
 # or `--from` directory without one is refused: a pinned seed means exactly the bytes that were
@@ -24,7 +30,8 @@
 #                                                # that seed
 #   tools/scripts/fetch-seed.sh v0.2.2                 # that release
 #   tools/scripts/fetch-seed.sh --if-stale             # exit 0 without fetching when the slot already holds
-#                                                # the tag and target (checked via `<seed>.tag`)
+#                                                # the tag and target (checked via `<seed>.tag`) and
+#                                                # `lib-<tag>/` records their staging
 #   tools/scripts/fetch-seed.sh --print-record         # print the slot's recorded `<tag> <target>` (or `none`)
 #                                                # and exit 0 without fetching
 #   tools/scripts/fetch-seed.sh --allow-none           # a pinned release this repository has not published is a
@@ -112,7 +119,7 @@ if [ -z "$tag" ]; then
 	tag="$(seed_pinned_tag fetch-seed.sh)"
 fi
 
-if [ "$if_stale" = 1 ] && seed_is_current "$seed" "$tag" "$target"; then
+if [ "$if_stale" = 1 ] && seed_is_current "$seed" "$tag" "$target" && seed_library_is_current "$seed" "$tag" "$target"; then
 	exit 0
 fi
 
@@ -177,9 +184,17 @@ unpack_archive "$archive" "$work/unpacked"
 
 exe_ext="$(maxon_target_exe_ext "$target")"
 binary_name="maxon$exe_ext"
-found="$(find "$work/unpacked" -type f -name "$binary_name" | head -n1)"
+found="$(find "$work/unpacked" -mindepth 2 -maxdepth 2 -type f -name "$binary_name")"
 [ -n "$found" ] || { echo "fetch-seed.sh: no maxon binary in $tag's $target archive" >&2; exit 1; }
 
-seed_install_from "$found" "$seed" "$tag" "$target"
+# The library is staged first, so that an archive whose library is refused leaves the slot as it was.
+seed_install_library "$(dirname "$found")" "$seed" "$tag" "$target"
 
+if [ -x "$(seed_library_seed "$seed" "$tag" "$target")" ]; then
+	echo "fetch-seed.sh: $(seed_library_directory "$seed" "$tag") holds the seed with the runtime/ and stdlib/ of $tag"
+else
+	echo "fetch-seed.sh: $tag carries no runtime/ and stdlib/, so $(seed_library_directory "$seed" "$tag") records only that"
+fi
+
+seed_install_from "$found" "$seed" "$tag" "$target"
 echo "fetch-seed.sh: $seed is $tag ($target)"

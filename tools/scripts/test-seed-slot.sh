@@ -80,18 +80,26 @@ done
 tag_a="seed-2026-01-01-aaaaaaaaaaaa"
 tag_b="seed-2026-01-02-bbbbbbbbbbbb"
 
+# A fifth argument names the library directories the archive carries beside the binary, each holding one file that
+# names the payload.
 stage_dummy_dist() {
-	local dir="$1" tag="$2" target="$3" payload="$4"
-	local stem archive target_exe stage
+	local dir="$1" tag="$2" target="$3" payload="$4" library="${5:-}"
+	local stem archive target_exe stage directory
 
 	stem="$(maxon_archive_stem "$tag" "$target")"
 	archive="$dir/$(maxon_archive_file "$tag" "$target")"
 	target_exe="$(maxon_target_exe_ext "$target")"
-	stage="$work/stage-$tag-$target"
+	stage="$work/stage-$(basename "$dir")-$tag-$target"
 
 	mkdir -p "$dir" "$stage/$stem"
 	printf '#!/bin/sh\necho %s\n' "$payload" > "$stage/$stem/maxon$target_exe"
 	chmod +x "$stage/$stem/maxon$target_exe"
+
+	for directory in $library; do
+		mkdir -p "$stage/$stem/$directory"
+		printf '%s\n' "$payload" > "$stage/$stem/$directory/files.txt"
+	done
+
 	make_archive "$archive" "$stage/$stem"
 	write_checksums "$dir" "$(basename "$archive")"
 }
@@ -99,6 +107,9 @@ stage_dummy_dist() {
 stage_dummy_dist "$work/dist-a" "$tag_a" "$host_target" "seed-a"
 stage_dummy_dist "$work/dist-b" "$tag_b" "$host_target" "seed-b"
 stage_dummy_dist "$work/dist-other" "$tag_a" "$other_target" "seed-other"
+stage_dummy_dist "$work/dist-lib-a" "$tag_a" "$host_target" "seed-lib-a" "$MaxonLibraryDirectories"
+stage_dummy_dist "$work/dist-lib-b" "$tag_b" "$host_target" "seed-lib-b" "$MaxonLibraryDirectories"
+stage_dummy_dist "$work/dist-lib-part" "$tag_b" "$host_target" "seed-lib-part" "stdlib"
 
 mkdir -p "$work/dist-bad-sum"
 cp "$work/dist-b/$(maxon_archive_file "$tag_b" "$host_target")" "$work/dist-bad-sum/"
@@ -122,6 +133,8 @@ missing_from="$work/does-not-exist"
 bash tools/scripts/fetch-seed.sh "$tag_a" --from="$work/dist-a" --output="$slot" --if-stale
 assert_file_contains "$slot" "seed-a" "empty slot binary"
 assert_eq "$(tr -d '\r\n' < "$record")" "$tag_a $host_target" "empty slot record"
+assert_eq "$(tr -d '\r\n' < "$work/slot/lib-$tag_a/maxon$exe_ext$SeedRecordSuffix")" "$tag_a $host_target" "an archive without a library records its staging"
+[ ! -e "$work/slot/lib-$tag_a/maxon$exe_ext" ] || fail "an archive without a library staged a copy of the seed"
 
 # Passing a nonexistent --from proves --if-stale skips the fetch when current.
 bash tools/scripts/fetch-seed.sh "$tag_a" --from="$missing_from" --output="$slot" --if-stale
@@ -218,6 +231,49 @@ bash tools/scripts/fetch-seed.sh "$tag_a" --copy-from="$race_slot" --output="$co
 assert_file_contains "$copy_slot" "seed-a" "copied binary"
 assert_eq "$(tr -d '\r\n' < "$copy_slot$SeedRecordSuffix")" "$tag_a $host_target" "copied record"
 assert_no_stage "$copy_slot" "a copy"
+
+# An archive that carries runtime/ and stdlib/ stages them in lib-<tag>/ beside the slot with a copy of the seed, and never
+# beside the slot itself, where the seed would compile against them.
+lib_slot="$work/lib/maxon$exe_ext"
+bash tools/scripts/fetch-seed.sh "$tag_a" --from="$work/dist-lib-a" --output="$lib_slot" --if-stale > "$work/lib-a.log" 2>&1 || fail "the fetch of a library failed: $(cat "$work/lib-a.log")"
+assert_file_contains "$lib_slot" "seed-lib-a" "a seed with a library"
+assert_file_contains "$work/lib/lib-$tag_a/maxon$exe_ext" "seed-lib-a" "the staged copy of the seed"
+assert_eq "$(tr -d '\r\n' < "$work/lib/lib-$tag_a/maxon$exe_ext$SeedRecordSuffix")" "$tag_a $host_target" "the staged library's record"
+for directory in $MaxonLibraryDirectories; do
+	assert_file_contains "$work/lib/lib-$tag_a/$directory/files.txt" "seed-lib-a" "the staged $directory/"
+	[ ! -e "$work/lib/$directory" ] || fail "the library's $directory/ was put beside the slot"
+done
+assert_eq "$(find "$work/lib" -maxdepth 1 -name "lib-$tag_a$SeedStageSuffix*" | wc -l | tr -d ' ')" 0 "a staged library left behind"
+
+# Passing a nonexistent --from proves --if-stale counts the library's staging as current, and then as stale without its record.
+bash tools/scripts/fetch-seed.sh "$tag_a" --from="$missing_from" --output="$lib_slot" --if-stale
+rm -f "$work/lib/lib-$tag_a/maxon$exe_ext$SeedRecordSuffix"
+lib_rc=0
+lib_err="$(bash tools/scripts/fetch-seed.sh "$tag_a" --from="$missing_from" --output="$lib_slot" --if-stale 2>&1)" || lib_rc=$?
+[ "$lib_rc" -ne 0 ] || fail "a staging without its record must not be treated as current"
+assert_contains "$lib_err" "$missing_from" "a staging without its record attempted fetch"
+bash tools/scripts/fetch-seed.sh "$tag_a" --from="$work/dist-lib-a" --output="$lib_slot" --if-stale > "$work/lib-a2.log" 2>&1 || fail "the refetch of a library failed: $(cat "$work/lib-a2.log")"
+assert_eq "$(tr -d '\r\n' < "$work/lib/lib-$tag_a/maxon$exe_ext$SeedRecordSuffix")" "$tag_a $host_target" "the restaged library's record"
+
+# An archive that carries a part of the library is refused before the slot changes.
+if bash tools/scripts/fetch-seed.sh "$tag_b" --from="$work/dist-lib-part" --output="$lib_slot" > "$work/lib-part.log" 2>&1; then
+	fail "an archive with stdlib/ and no runtime/ must be refused"
+fi
+assert_file_contains "$work/lib-part.log" "carries stdlib/ but not runtime/" "a partial library names what it lacks"
+assert_file_contains "$lib_slot" "seed-lib-a" "a partial library kept the old binary"
+[ ! -e "$work/lib/lib-$tag_b" ] || fail "a partial library was staged"
+
+# Another release's staging replaces the one before it.
+bash tools/scripts/fetch-seed.sh "$tag_b" --from="$work/dist-lib-b" --output="$lib_slot" > "$work/lib-b.log" 2>&1 || fail "the fetch of another library failed: $(cat "$work/lib-b.log")"
+assert_file_contains "$work/lib/lib-$tag_b/stdlib/files.txt" "seed-lib-b" "another release's library"
+[ ! -e "$work/lib/lib-$tag_a" ] || fail "the staging of the release before was kept"
+
+# A copy of a slot copies its library's staging with it.
+lib_copy_slot="$work/lib-copy/maxon$exe_ext"
+bash tools/scripts/fetch-seed.sh "$tag_b" --copy-from="$lib_slot" --output="$lib_copy_slot" > "$work/lib-copy.log" 2>&1 || fail "the copy of a library failed: $(cat "$work/lib-copy.log")"
+assert_file_contains "$work/lib-copy/lib-$tag_b/maxon$exe_ext" "seed-lib-b" "the copied staging's seed"
+assert_file_contains "$work/lib-copy/lib-$tag_b/runtime/files.txt" "seed-lib-b" "the copied staging's runtime/"
+bash tools/scripts/fetch-seed.sh "$tag_b" --from="$missing_from" --output="$lib_copy_slot" --if-stale
 
 # A lock left by a process that ended without releasing it is refused with the fix, not waited on forever or taken.
 rm -rf "$race_slot" "$race_slot$SeedRecordSuffix"

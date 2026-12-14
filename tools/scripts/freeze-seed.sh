@@ -7,10 +7,12 @@
 # ⭐ A SEED IS A COMPILER THAT ACCEPTS THE TREE IT BUILDS. `tools/scripts/fetch-seed.sh` downloads the tag
 # `tools/scripts/seed-tag` names, and `tools/scripts/build-from-seed.sh` builds the tree with it.
 #
-# ⛔ THE SEED IS THE BINARY ALONE. Each archive holds one directory with `maxon` (`maxon.exe` for
-# x64-windows) and nothing else: the compiler resolves `stdlib/` and `runtime/` by walking up from its own
-# executable, and `fetch-seed.sh` copies only the binary out, so the tree being built is the tree whose
-# sources are read.
+# ⛔ THE SEED CARRIES ITS LIBRARY. Each archive holds one directory with `maxon` (`maxon.exe` for
+# x64-windows) and, beside it, the `runtime/` and `stdlib/` of the commit it was built from
+# (`stage_library`), laid out as a release archive is. `fetch-seed.sh` puts the binary alone into the seed's
+# slot, where it walks up to the tree's own `runtime/` and `stdlib/`, so the tree being built is the tree
+# whose sources are read; it stages the archive's library apart, with a second copy of the binary, for what
+# must build against the library the seed was frozen with.
 #
 # ⛔ THE COMPILER THAT RUNS THIS MUST BE BUILT FROM THE COMMIT IT FREEZES: the gate's compiler at
 # `maxon-bin/.maxon/` after `./tools/gate.sh build` or `.\tools\gate.ps1 build`. The seed is whatever
@@ -91,6 +93,7 @@ freeze_one() {
 
 	find "$stage" -maxdepth 1 -type f -name '*.mxdbg' -delete
 	chmod +x "$binary"
+	stage_library "$stage" || { echo "freeze-seed.sh: staging the runtime and library of $commit for $target failed" >&2; return 1; }
 
 	make_archive "$archive" "$stage"
 
@@ -116,7 +119,8 @@ seed_version="$("$host_binary" version)"
 
 {
 	printf 'Frozen bootstrap seed, not a release. Built from commit %s by `tools/scripts/freeze-seed.sh`.\n\n' "$commit"
-	printf 'Each archive holds the compiler binary alone, for one target. `tools/scripts/seed-tag` pins this tag and\n'
+	printf 'Each archive holds the compiler for one target, with the `runtime/` and `stdlib/` of that commit beside it.\n'
+	printf '`tools/scripts/seed-tag` pins this tag and\n'
 	printf '`tools/scripts/fetch-seed.sh` downloads it; CI and `tools/scripts/build-from-seed.sh` build the tree with it.\n'
 	printf 'It is a pre-release so that `releases/latest`, which the installers and `maxon upgrade` follow, never\n'
 	printf 'resolves to it. Never move this tag or replace an asset: the pin means exactly these bytes.\n\n'

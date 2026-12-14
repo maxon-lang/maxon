@@ -33,6 +33,10 @@ maxon_compiler_path() { printf '%s/maxon-bin/.maxon/maxon%s' "${1:-.}" "${2-$MAX
 # empty. It is a previous build of THIS compiler and not a second implementation.
 maxon_downloaded_path() { printf '%s/.bootstrap/maxon%s' "${1:-.}" "${2-$MAXON_EXE_EXT}"; }
 
+# The directories a compiler finds by walking up from its executable and compiles every program against, which an
+# archive carries beside it.
+MaxonLibraryDirectories="runtime stdlib"
+
 # ⛔ THE HOST'S `<arch>-<os>` TARGET KEY, DERIVED ONCE. Release archives, the vendored toolchain and
 #    `--target=` all name a platform the same way, so the mapping from `uname` to that spelling is one
 #    fact — and a second copy is how one script learns about a platform the others never hear of.

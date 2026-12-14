@@ -70,7 +70,8 @@ root `AGENTS.md` says otherwise, this file wins for them.
 The compiler is `maxon-bin/`, written in Maxon, and nothing else in the repository compiles Maxon. Every build starts from
 the seed, `.bootstrap\maxon.exe` (`.bootstrap/maxon` on Linux and macOS): a compiler built from `maxon-bin/` and published
 as the `seed-*` pre-release that `tools/scripts/seed-tag` pins, which `tools/gate.ps1` and `tools/gate.sh` fetch (`tools/scripts/fetch-seed.sh`,
-with an authenticated `gh`) whenever it is absent or its `<seed>.tag` record does not match the pin and host target, and the gate
+with an authenticated `gh`) whenever it is absent or its `<seed>.tag` record does not match the pin and host target, staging the
+`runtime/` and `stdlib/` its archive carries in `.bootstrap/lib-<tag>/` with a second copy of the seed, and the gate
 again before each run of it (`compilers.hostSeed`), since a rebase can move the pin under a running gate. No binary is committed. The gate itself
 (`tools/gate/`) is a Maxon program that `.\tools\gate.ps1` (`./tools/gate.sh` on Linux and macOS) builds with the seed and runs: every command
 of the repository is `.\tools\gate.ps1 <command>`. Nothing in the gate needs Go; Go 1.27 (at `C:\Program Files\Go\bin`, which may
@@ -97,7 +98,7 @@ a distribution must be installed: the step fails without them and never skips), 
 `CombTables.maxon`, which the step `curve tables` holds to what `.\tools\gate.ps1 stdlib` writes.
 `.\tools\seed.ps1` (`./tools/seed.sh`) freezes and publishes a new seed from HEAD, which must be pushed: `gate chain` (the current seed reproduces
 itself), `gate build`, `tools/scripts/freeze-seed.sh` (that compiler builds `maxon-bin/` for each native target, packaged as a
-release archive) and `tools/scripts/publish-seed.sh` (the tag `seed-<date>-<12 characters of HEAD>` pushed, the pre-release
+release archive is, with the commit's `runtime/` and `stdlib/` beside it) and `tools/scripts/publish-seed.sh` (the tag `seed-<date>-<12 characters of HEAD>` pushed, the pre-release
 created, `tools/scripts/seed-tag` written); the pin is then committed. Every gate whose parts include `main` holds the host's
 seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identical to it).
 
