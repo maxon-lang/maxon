@@ -900,6 +900,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-14 | 210278b3 | Convert maxon's command-line, help, init and run cli cases onto the command-test harness | 256304 | 5976 | 6097 | 5951 | 11626684 | 1015.6 | — | vm x64-linux |  | 3088 | 74243 |
 | 2026-12-14 | d8b3854d | A run can end its process tree at its child's exit, naming what the child left, and WSL's launcher ends what its program left | 256512 | 4552 | 4629 | 4628 | 11622884 | 1057.9 | 1101.0 | eric-pc x64-windows |  | 2905 | 74604 |
 | 2026-12-14 | a6ab0f55 | Checking: a task indexes the extensions its named modules add, once | 256754 | 3770 | 3754 | 3770 | 11624804 | 1073.9 | 1117.3 | desky x64-windows |  | 2247 | 74604 |
+| 2026-12-14 | d7a99a5a | A local is shown with the value whose definition reaches the code, from its declaration on and only in its own scope | 259370 | 6420 | 7575 | 7645 | 11741116 | 1028.1 | — | vm x64-linux |  | 3868 | 74604 |
 
 ## Growth with the size of a program
 
@@ -955,6 +956,7 @@ time and memory are recorded for the reader.
 | 2026-12-14 | 210278b3 | vm x64-linux | 6 | 60038168 | 8805.6 | 11463 | 1042.2 | 2.014 | 2.07 | 1.93 | — |
 | 2026-12-14 | d8b3854d | eric-pc x64-windows | 6 | 60028557 | 8813.3 | 9546 | 1054.7 | 2.014 | 2.27 | 1.92 | — |
 | 2026-12-14 | a6ab0f55 | desky x64-windows | 6 | 60611658 | 8867.7 | 7156 | 1053.4 | 2.014 | 1.89 | 1.82 | — |
+| 2026-12-14 | d7a99a5a | vm x64-linux | 6 | 61398765 | 10052.4 | 12951 | 1066.7 | 1.999 | 2.18 | 1.92 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
