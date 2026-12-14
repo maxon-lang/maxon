@@ -110,9 +110,9 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   arm64 Linux runner, the `arm64-linux` lanes (`./tools/gate.sh suites <compiler>`) on every push; on GitHub's Windows runner, which has no
   WSL distribution or Mac, it runs the lanes of x64 Windows alone (`.\tools\gate.ps1 check --host-only`, as two jobs at once, `--part=main` and `--part=fuzz,cross`).
 - **A landing on `main` is `.\tools\gate.ps1 land`** (`./tools/gate.sh land`) (docs/COMPILER.md, "Tests"; `.claude/skills/land`): the focused gate on the branch, then
-  a rebase and, when main gained more than rows of the self compile times, the focused gate again on the rebased tip, without the
-  landing lock, then the lock on origin (the branch `land-lock`, so that agents on several machines push one at a time) and a
-  fast-forward push, the last round holding the lock through its checks. Never push to `main` around it.
+  a rebase and, when main gained more than rows of the self compile times, the focused gate again on the rebased tip, then a
+  fast-forward push: origin refuses it when main moved (that refusal is what makes agents on several machines land one at a
+  time), and the next round, at most `--rounds` (default 5), rebases over the new main. Never push to `main` around it.
 - **Before a landing, the focused gate passes, through `gate land`.** It is the build from the seed, the chain, the layout and the
   change's own cases (the tests and spec files it adds or changes, by path); a change to the compiler, its runtime or its library is
   held by the build and the chain, and one to the compiler by its tests (`selftest`) as well, and the full gate

@@ -122,9 +122,9 @@ seed and the gate in full.
 
 A change reaches `main` with `gate land` (`.\tools\gate.ps1 land`, `./tools/gate.sh land`), run in the worktree of
 your branch with the work committed. It runs the focused gate on the branch, rebases onto `origin/main`,
-repeats as much of the gate as what `main` gained calls for, takes the landing lock (the branch
-`land-lock` of the origin, so that agents on several machines push one at a time) and pushes
-fast-forward only. Never push to `main` around it. A pull request from a fork needs none of this: open it,
+repeats as much of the gate as what `main` gained calls for and pushes fast-forward only: origin
+refuses the push when `main` moved, which is what makes agents on several machines land one at a time, and the
+next round rebases over the new `main`. Never push to `main` around it. A pull request from a fork needs none of this: open it,
 and a maintainer lands it.
 
 ### Tests

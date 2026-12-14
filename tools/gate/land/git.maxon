@@ -1,4 +1,4 @@
-// The git that a landing and its lock use: every command runs git in the checkout, with a credential prompt turned off, since no
+// The git that a landing uses: every command runs git in the checkout, with a credential prompt turned off, since no
 // agent has a terminal for one.
 
 // remote and main are what a landing rebases onto and pushes to.
@@ -8,16 +8,6 @@ export let main = "origin/main"
 
 // head is the checkout's tip, as a revision.
 let head = "HEAD"
-
-// lockRefName is the one name of the lock. A name outside the branches that CI runs on (.github/workflows/ci.yml) keeps every take
-// and release from starting a run.
-export let lockRefName = "refs/heads/land-lock"
-
-// lockTrackingRef is where the lock's commit is fetched to.
-let lockTrackingRef = "refs/remotes/origin/land-lock"
-
-// lockCommitEmail is the address of the lock's commit, which nobody reads.
-let lockCommitEmail = "land-lock@minimaxon.invalid"
 
 // tipAbbrev is how many digits of a commit the landing's lines give.
 let tipAbbrev = "8"
@@ -30,20 +20,6 @@ let mainStage = "2"
 
 let landingStage = "3"
 
-// Holder is the tip of the lock, as its commit says.
-export type Holder
-	// sha is the commit that the lock's ref pointed at when it was read: the parent of the commit that moves the lock next.
-	export var sha as String
-	// text is its message, "<machine> <branch> <UTC time>", which "released " begins once its holder let it go.
-	export var text as String
-	// at is its time in seconds since 1970, which says when the holder last refreshed it.
-	export var at as Count
-
-	static function of(consumes sha String, consumes text String, at Count) returns Holder
-		return Holder{sha: sha, text: text, at: at}
-	end 'of'
-end 'Holder'
-
 // Rebased is what a rebase did: the files whose conflicts a tool resolved, or the files it conflicted in by hand, when it was aborted.
 export union Rebased
 	clean(resolved StringArray)
@@ -51,7 +27,7 @@ export union Rebased
 end 'Rebased'
 
 // gitDeadlineMs is how long a git command of a landing may run: a fetch or a push that hangs on the network or on a hook would
-// otherwise hold the landing, and the landing lock with it, until the lock went stale.
+// otherwise hold the landing without end.
 let gitDeadlineMs = 120000 as WaitDeadlineMs
 
 // Repo is a checkout that git runs in ("" for the gate's own directory), and how long each git command may run there.
@@ -124,6 +100,10 @@ export type Repo
 	export function mergeBase() returns String throws sys.Failure
 		return try self.git("merge-base {main} {head}")
 	end 'mergeBase'
+
+	export function mainIsHead() returns bool throws sys.Failure
+		return (try self.git("rev-parse {main}")) == (try self.git("rev-parse {head}"))
+	end 'mainIsHead'
 
 	// mainInHead is whether origin/main is part of the history of HEAD.
 	export function mainInHead() returns bool throws sys.Failure
@@ -249,52 +229,6 @@ export type Repo
 	export function pushMain() throws sys.Failure
 		_ = try self.git("push --quiet {remote} {head}:main")
 	end 'pushMain'
-
-	// lockRef is the commit that the lock's ref on origin points at, or none when there is none.
-	export function lockRef() returns Option with String throws sys.Failure
-		let listed = try self.git("ls-remote {remote} {lockRefName}")
-		let fields = listed.splitOn()
-		if fields.count() == 0 then return Option.none
-		return Option.some(fields.get(0).clone())
-	end 'lockRef'
-
-	// fetchLock reads the commit that the lock's ref points at now.
-	export function fetchLock() returns Holder throws sys.Failure
-		_ = try self.git("fetch --quiet {remote} +{lockRefName}:{lockTrackingRef}")
-		let sha = try self.git("rev-parse {lockTrackingRef}")
-		var args = StringArray.create(0)
-		args.append(["log", "-1", "--format=%ct%n%s", sha.clone()])
-		let lines = (try self.out(args)).lines()
-		if lines.count() < 2 then throw sys.fail("the lock's commit {sha} has no time")
-		let seconds = try Count.fromString(lines.get(0)) otherwise throw sys.fail("the lock's commit {sha} has no time")
-		return Holder.of(sha, text: lines.get(1).clone(), at: seconds)
-	end 'fetchLock'
-
-	// newLockCommit makes every commit of the lock: one on main's tree, a child of parent, with the message, dated at (seconds since
-	// 1970), without touching the checkout.
-	export function newLockCommit(parent String, who String, at Count, message String) returns String throws sys.Failure
-		let stamp = utcText(at)
-		var env = EnvMap.create()
-		for role in ["AUTHOR", "COMMITTER"] 'roles'
-			env.upsert("GIT_{role}_NAME", value: who.clone())
-			env.upsert("GIT_{role}_EMAIL", value: lockCommitEmail.clone())
-			env.upsert("GIT_{role}_DATE", value: stamp.clone())
-		end 'roles'
-		var args = StringArray.create(0)
-		args.append(["commit-tree", "{main}^\{tree\}", "-p", parent.clone(), "-m", message.clone()])
-		let out = try self.ran(args, env: env)
-		if not out.succeeded then throw sys.fail("git commit-tree: {out.ending}: {out.output.trim()}")
-		return out.standardOutput.trim().clone()
-	end 'newLockCommit'
-
-	// pushLock moves the lock's ref on origin to sha, a child of the tip that was read, or creates it. It is a plain push, which git
-	// and origin refuse when it is no fast-forward of the ref as origin holds it then: of two landings that move one tip, one
-	// succeeds.
-	export function pushLock(sha String) throws sys.Failure
-		var args = StringArray.create(0)
-		args.append(["push", "--quiet", remote.clone(), "{sha}:{lockRefName}"])
-		_ = try self.out(args)
-	end 'pushLock'
 end 'Repo'
 
 // words are the words of the text, then one more, which may hold spaces.
@@ -303,15 +237,3 @@ function words(text String, then String) returns StringArray
 	all.push(then.clone())
 	return all
 end 'words'
-
-// utcText is the time, in seconds since 1970, as RFC 3339 writes it in UTC to the second.
-export function utcText(at Count) returns String
-	let nanos = try (try at * 1000000000 otherwise 0) as UnixNanos otherwise 0
-	let full = WallClock.rfc3339Millis(nanos)
-	return "{full.sliceBytes(0, endPos: 19)}Z"
-end 'utcText'
-
-// nowSeconds is the wall clock in seconds since 1970.
-export function nowSeconds() returns Count
-	return try (WallClock.nowUnixNanos() / 1000000000) as Count otherwise 0
-end 'nowSeconds'

@@ -1212,57 +1212,8 @@ function git(args) {
 const SHORT_SHA_LENGTH = 9;
 const FIXES_PATTERN = /\b(?:fix(?:es|ed)?|close[sd]?|resolve[sd]?)\s+#(\d+)/gi;
 
-// A cloud session pushes only to its own branch: its one commit fast-forwards main, and the branch goes.
-// The landing lock, as the `land` skill's "The landing lock" defines it and `gate land` keeps it. A push to main outside the lock
-// defeats every landing's locked recheck: its push is refused and its whole gate runs again.
-const LOCK_REF = 'refs/heads/land-lock';
-const LOCK_TRACKING_REF = `refs/remotes/${MAIN_REMOTE}/land-lock`;
-const LOCK_EMAIL = 'land-lock@minimaxon.invalid';
-const LOCK_HOLDER = 'orchestrator';
-const LOCK_RELEASED = 'released ';
-const LOCK_STALE_SECONDS = 900;
-const LOCK_POLL_SECONDS = 15;
-const LOCK_WAIT_SECONDS = 1200;
-
-function lockTip() {
-  if (!git(['ls-remote', MAIN_REMOTE, LOCK_REF])) return null;
-  git(['fetch', '--quiet', MAIN_REMOTE, `+${LOCK_REF}:${LOCK_TRACKING_REF}`]);
-  const [sha, at, text] = git(['log', '-1', '--format=%H%n%ct%n%s', LOCK_TRACKING_REF]).split('\n');
-  return { sha, at: Number(at), text };
-}
-
-// Every move of the lock is a new commit on main's tree, a child of the tip just read, pushed without force: of two landings that
-// move one tip, origin takes one.
-function moveLock(parent, message) {
-  const stamp = `${new Date().toISOString().slice(0, 19)}Z`;
-  const env = { ...process.env };
-  for (const role of ['AUTHOR', 'COMMITTER']) Object.assign(env, { [`GIT_${role}_NAME`]: LOCK_HOLDER, [`GIT_${role}_EMAIL`]: LOCK_EMAIL, [`GIT_${role}_DATE`]: stamp });
-  const made = spawnSync('git', ['commit-tree', `${MAIN_REMOTE}/${MAIN_BRANCH}^{tree}`, ...(parent ? ['-p', parent] : []), '-m', `${message} ${stamp}`], { encoding: 'utf8', env });
-  if (made.status !== 0) return null;
-  const sha = made.stdout.trim();
-  return spawnSync('git', ['push', '--quiet', MAIN_REMOTE, `${sha}:${LOCK_REF}`], { encoding: 'utf8' }).status === 0 ? sha : null;
-}
-
-function takeLock(branch) {
-  const deadline = nowSeconds() + LOCK_WAIT_SECONDS;
-  for (;;) {
-    const tip = lockTip();
-    const free = !tip || tip.text.startsWith(LOCK_RELEASED) || nowSeconds() - tip.at > LOCK_STALE_SECONDS;
-    if (free) {
-      const held = moveLock(tip?.sha, `${LOCK_HOLDER} ${branch}`);
-      if (held) return held;
-    } else if (nowSeconds() >= deadline) {
-      fail(`the landing lock is held (${tip.text}) past ${LOCK_WAIT_SECONDS / 60} minutes; land ${branch} again when it is free`);
-    }
-    sleep(LOCK_POLL_SECONDS);
-  }
-}
-
-function releaseLock(held, branch) {
-  if (!moveLock(held, `${LOCK_RELEASED}${LOCK_HOLDER} ${branch}`)) console.error(`fleet: the landing lock was not released; it goes stale in ${LOCK_STALE_SECONDS / 60} minutes`);
-}
-
-// The branch is checked against main before the lock is taken and again under it, since main may move while the lock is awaited.
+// A cloud session pushes only to its own branch: its one commit fast-forwards main, and the branch goes. Origin's fast-forward
+// check on main decides who lands; the worker rebases when main has moved.
 function branchRefusal(branch) {
   const main = `${MAIN_REMOTE}/${MAIN_BRANCH}`;
   const tip = `${MAIN_REMOTE}/${branch}`;
@@ -1278,18 +1229,12 @@ function landBranch(branch) {
   const refused = branchRefusal(branch);
   if (refused) fail(refused);
 
-  const held = takeLock(branch);
-  const refusedUnderLock = branchRefusal(branch);
-  if (refusedUnderLock) {
-    releaseLock(held, branch);
-    fail(refusedUnderLock);
-  }
-
   const tip = `${MAIN_REMOTE}/${branch}`;
   const sha = git(['rev-parse', `--short=${SHORT_SHA_LENGTH}`, tip]);
   const pushed = spawnSync('git', ['push', '--quiet', MAIN_REMOTE, `${tip}:refs/heads/${MAIN_BRANCH}`], { encoding: 'utf8' });
-  releaseLock(held, branch);
-  if (pushed.status !== 0) fail(`push of ${branch} to ${MAIN_BRANCH}: ${(pushed.stderr || pushed.stdout).trim().split('\n')[0]}`);
+  if (pushed.status !== 0) {
+    fail(branchRefusal(branch) ?? `push of ${branch} to ${MAIN_BRANCH}: ${(pushed.stderr || pushed.stdout).trim().split('\n')[0]}`);
+  }
   git(['push', '--quiet', MAIN_REMOTE, '--delete', branch]);
   return sha;
 }
@@ -1336,8 +1281,7 @@ function landTaskCommit(options) {
 }
 
 // A landing inside a task whose worker cannot push main: the task stays open and its worker carries on.
-// `land-lock` is taken by every `gate land`; deleting it under a holder breaks that landing's lock.
-const UNPRUNED_BRANCHES = new Set([MAIN_BRANCH, 'land-lock', 'HEAD']);
+const UNPRUNED_BRANCHES = new Set([MAIN_BRANCH, 'HEAD']);
 
 // A squashed or rebased landing leaves its branch unmerged in git's eyes, and a cloud session's origin refuses its
 // delete: a branch is landed when every commit it holds past main has its subject on main, or when its tip holds the

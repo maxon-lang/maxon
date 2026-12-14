@@ -172,9 +172,9 @@ compiler is built and gated, and [docs/RELEASING.md](docs/RELEASING.md) for how 
 
 A change reaches `main` with `.\tools\gate.ps1 land` (`./tools/gate.sh land`), run in the worktree of your branch with the work committed.
 It runs the focused gate on the branch (the build from the seed, the chain, the layout and the change's own cases), rebases onto
-`origin/main`, runs the focused gate again on the rebased tip when `main` gained more than rows of the self compile times, takes
-the landing lock (the branch `land-lock` of the origin, so that agents on several machines push one at a time) and pushes
-fast-forward only. Never push to `main` around it; the procedure is `.claude/skills/land`. CI runs the full gate on every push,
+`origin/main`, runs the focused gate again on the rebased tip when `main` gained more than rows of the self compile times, and
+pushes fast-forward only: origin refuses the push when `main` moved, which is what makes agents on several machines land one
+at a time, and the next round rebases over the new `main`. Never push to `main` around it; the procedure is `.claude/skills/land`. CI runs the full gate on every push,
 and a break that only it shows is fixed forward.
 
 ## Tests

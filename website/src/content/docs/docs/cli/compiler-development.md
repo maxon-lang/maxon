@@ -1,6 +1,6 @@
 ---
 title: Compiler Development
-description: How the compiler is built from a seed, the gate that every change passes, how a change lands with gate land and the landing lock, and how the seed is frozen and renewed.
+description: How the compiler is built from a seed, the gate that every change passes, how a change lands with gate land, and how the seed is frozen and renewed.
 sidebar:
   order: 10
 ---
@@ -66,8 +66,8 @@ A change reaches `main` with `gate land`, run in the worktree of its branch with
 ```
 
 It runs the focused gate on the branch, rebases onto `origin/main`, and repeats as much of the gate as what `main` gained calls for.
-Then it takes the **landing lock**, the branch `land-lock` of the origin, whose commit says which machine and branch holds it and when,
-so that agents on several machines push one at a time. It pushes fast-forward only, and the last round holds the lock through its checks.
+Then it pushes fast-forward only. Origin refuses the push when `main` moved, which is what makes agents on several machines land one at a time,
+and the next round rebases over the new `main` and repeats what that calls for, for at most `--rounds` rounds (default 5).
 Nothing pushes to `main` around it. There is no landing workflow and no bootstrap chain: a tree that the pinned seed cannot build waits for a
 renewed seed. Continuous integration runs the full gate on every push to `main`, on Linux, macOS and Windows, and natively on arm64
 Linux.

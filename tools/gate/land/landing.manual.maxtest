@@ -4,6 +4,9 @@
 // firstRow is the one row that the table of builds starts with.
 let firstRow = "| 2026-11-01 | aaaaaaaa | first | 190000 | 1000 | 1000 | 2000 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |\n"
 
+// growthRow is a row of the growth table that main gains.
+let growthRow = "| 2026-11-02 | bbbbbbbb | eric-pc x64-windows | 6 | 3245728 | 3.1 | 400 | — | 2.000 | 2.00 | 2.00 | — |\n"
+
 // tableWith is the self compile times file with rows added after the first row of the table of builds and after the header of the growth table.
 function tableWith(builds String, growth String) returns String
 	return "# Self compile times\n\n| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|\n{firstRow}{builds}\n## Growth with the size of a program\n\n{scale.growthHeader}\n{scale.growthRule}\n{growth}"
@@ -54,32 +57,10 @@ type Repos
 		return try work.out(args(["ls-remote", origin.clone(), "refs/heads/main"])) otherwise panic("no main")
 	end 'mainOfOrigin'
 
-	// lockFree is whether the lock of origin is free, as a landing that left no lock of its own reads it.
-	function lockFree() returns bool
-		let k = lockOf(work, who: "observer", timing: timing())
-		let tip = try k.read() otherwise (error) 'unread'
-			panic("the lock of origin is not read: {error.text()}")
-		end 'unread'
-		return k.free(tip)
-	end 'lockFree'
-
-	// lockTip is the commit that the lock's ref of origin points at.
-	function lockTip() returns String
-		return try Repo.at(origin).git("rev-parse {lockRefName}") otherwise panic("origin has no lock")
-	end 'lockTip'
-
-	// expectLockCommit fails unless the commit of origin's lock is a child of parent whose message begins with prefix.
-	function expectLockCommit(sha String, parent String, prefix String)
-		let said = (try Repo.at(origin).out(args(["log", "-1", "--format=%P%n%s", sha.clone()])) otherwise panic("no commit {sha}")).lines()
-		if said.count() != 2 or said.get(0) != parent or not said.get(1).startsWith(prefix) then panic("the lock's commit {sha} says \"{said.joined(separator: " / ")}\", want a child of {parent} saying \"{prefix}...\"")
-	end 'expectLockCommit'
-
-	// refuseReleases has origin refuse every commit of the lock that releases it, as the hook of an origin that refuses one would.
-	function refuseReleases()
-		let hook = FilePath.joinedSpelling(FilePath.joinedSpelling(origin, name: "hooks"), name: "update")
-		try sys.writeText(hook, text: refusingReleaseHook) otherwise panic("cannot write the hook")
-		makeRunnable(hook)
-	end 'refuseReleases'
+	// subjectsOfMain are the subjects of the commits of main of origin, a line each.
+	function subjectsOfMain() returns StringArray
+		return (try Repo.at(origin).out(args(["log", "--format=%s", "main"])) otherwise panic("no log of main")).lines()
+	end 'subjectsOfMain'
 
 	// pushOther commits the file on the other checkout and pushes it to main.
 	function pushOther(path String, text String)
@@ -87,7 +68,58 @@ type Repos
 		commitFile(other, path: path, text: text, message: "main moves in {path}")
 		git(other, args: ["push", "--quiet", "origin", "HEAD:main"])
 	end 'pushOther'
+
+	// moveMainAtPush has the work checkout's push to main wait while the other checkout adds text to the file at path and pushes it to
+	// main, as another landing that pushes between a round's recheck and its push: at the first push alone, or at every push.
+	function moveMainAtPush(path String, text String, every bool)
+		try sys.writeText(FilePath.joinedSpelling(dir, name: movingText), text: text) otherwise panic("cannot write the text")
+		var stop = "\t\ttouch ../{movedMarker}\n"
+		if every then stop = ""
+		let hook = "#!/bin/sh\nwhile read localRef localSha remoteRef remoteSha; do\n\tif [ \"$remoteRef\" = refs/heads/main ] && [ ! -e ../{movedMarker} ]; then\n\t\t(unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE; cd ../other && git pull --quiet origin main && mkdir -p \"$(dirname {path})\" && cat ../{movingText} >> {path} && git add -- {path} && git commit --quiet -m '{movingSubject}' && git push --quiet origin HEAD:main) < /dev/null || exit 1\n{stop}\tfi\ndone\nexit 0\n"
+		try sys.writeText(self.prePushHook(), text: hook) otherwise panic("cannot write the hook")
+		makeRunnable(self.prePushHook())
+	end 'moveMainAtPush'
+
+	function prePushHook() returns String
+		return FilePath.joinedSpelling(FilePath.joinedSpelling(FilePath.joinedSpelling(work.dir, name: ".git"), name: "hooks"), name: "pre-push")
+	end 'prePushHook'
+
+	// expectMainMoved fails unless the hook of moveMainAtPush moved main as often as named.
+	function expectMainMoved(times Count)
+		var moved = 0 as Count
+		for s in self.subjectsOfMain() 'subjects'
+			if s == movingSubject then moved = try moved + 1 otherwise panic("more moves than a count")
+		end 'subjects'
+		if moved != times then panic("main moved at {moved} pushes, want {times}")
+	end 'expectMainMoved'
+
+	// refuseMain has origin refuse every push to main for a reason that is not main moving, and count the pushes it refused.
+	function refuseMain()
+		let hook = FilePath.joinedSpelling(FilePath.joinedSpelling(origin, name: "hooks"), name: "update")
+		try sys.writeText(hook, text: refusingMainHook) otherwise panic("cannot write the hook")
+		makeRunnable(hook)
+	end 'refuseMain'
+
+	// refusals are how many pushes to main origin refused (refuseMain).
+	function refusals() returns Count
+		let said = try sys.readText(FilePath.joinedSpelling(origin, name: refusalsFile)) otherwise ""
+		return said.lines().count()
+	end 'refusals'
 end 'Repos'
+
+// movingText is the file of the test's directory that holds the text the hook of moveMainAtPush adds; movedMarker is the file it
+// leaves once it moved main at the first push alone.
+let movingText = "main.txt"
+
+let movedMarker = "moved"
+
+let movingSubject = "main moves at the push"
+
+// refusingMainHook is an update hook of origin that refuses main, counting each refusal in a file of origin's directory, where git runs
+// the hook of a bare repository.
+let refusingMainHook = "#!/bin/sh\nif [ \"$1\" = refs/heads/main ]; then\n\techo refused >> refusals\n\techo \"origin refuses main for a reason of its own\" >&2\n\texit 1\nfi\nexit 0\n"
+
+let refusalsFile = "refusals"
 
 function args(list StringArray) returns StringArray
 	return list.clone()
@@ -116,28 +148,22 @@ function commitFile(repo Repo, path String, text String, message String)
 end 'commitFile'
 
 function options(gated bool) returns Options
-	var o = try Options.parse(StringArray.create(0), hostname: "tester") otherwise panic("the options are refused")
+	var o = try Options.parse(StringArray.create(0)) otherwise panic("the options are refused")
 	o.gated = gated
 	return o
 end 'options'
 
-// timing is a landing's that waits for no lock.
-function timing() returns Timing
-	return Timing.of(900, refresh: 300, poll: 1, wait: 0)
-end 'timing'
-
-// landing is the landing of the work checkout with the checks scripted to fail at failing ("" for none), which waits for no lock.
+// landing is the landing of the work checkout with the checks scripted to fail at failing ("" for none).
 function landing(r Repos, gated bool, failing String) returns Landing
-	return Landing.make(r.work, opts: options(gated), checks: Checks.scripted(failing.clone()), timing: timing())
+	return Landing.make(r.work, opts: options(gated), checks: Checks.scripted(failing.clone()))
 end 'landing'
 
-// oneRound is a gated landing of the checkout in one round, the whole recheck under the lock, with the checks scripted to fail at
-// failing.
-function oneRound(repo Repo, failing String) returns Landing
+// gatedLanding is a gated landing of the checkout in the rounds, with the checks scripted to fail at failing.
+function gatedLanding(repo Repo, rounds Count, failing String) returns Landing
 	var o = options(true)
-	o.rounds = 1
-	return Landing.make(repo, opts: o, checks: Checks.scripted(failing.clone()), timing: timing())
-end 'oneRound'
+	o.rounds = rounds
+	return Landing.make(repo, opts: o, checks: Checks.scripted(failing.clone()))
+end 'gatedLanding'
 
 // branch is the repositories of a test with a commit on the work checkout's branch that main lacks.
 function branch() returns Repos
@@ -171,14 +197,13 @@ function tipOf(repo Repo) returns String
 	return try repo.git("rev-parse HEAD") otherwise panic("no HEAD")
 end 'tipOf'
 
-// expectLands runs the landing, and fails unless it pushed the tip, let the lock go and ran the checks named.
+// expectLands runs the landing, and fails unless it pushed the tip and ran the checks named.
 function expectLands(r Repos, mutates l Landing, ran String)
 	try l.run() otherwise (error) 'failed'
 		panic("the landing failed: {error.text()}")
 	end 'failed'
 	let pushed = r.mainOfOrigin()
 	if not pushed.startsWith(tipOf(r.work)) then panic("main of origin is {pushed}, not the tip {tipOf(r.work)}")
-	if not r.lockFree() then panic("the lock is left on origin: {r.lockTip()}")
 	if l.ran.joined(separator: ", ") != ran then panic("the checks ran {l.ran.joined(separator: ", ")}, want {ran}")
 end 'expectLands'
 
@@ -194,14 +219,12 @@ function expectLandsOverMain(path String, text String, ran String, tier Tier)
 	r.remove()
 end 'expectLandsOverMain'
 
-// expectStops runs the landing, and fails unless it stops saying so, with main where it was and the lock of origin as it found it.
+// expectStops runs the landing, and fails unless it stops saying so, with main where it was.
 function expectStops(r Repos, mutates l Landing, saying String)
 	let main = r.mainOfOrigin()
-	let free = r.lockFree()
 	try l.run() otherwise (error) 'stopped'
 		if not error.text().contains(saying) then panic("the landing failed otherwise: {error.text()}")
 		if r.mainOfOrigin() != main then panic("main moved")
-		if r.lockFree() != free then panic("the lock of origin is free: {r.lockFree()}, not {free} as the landing found it")
 		return
 	end 'stopped'
 	panic("the landing went on, where it should stop saying {saying}")
@@ -215,12 +238,12 @@ function expectUngated(r Repos)
 	if l.ran.count() != 0 then panic("the checks ran {l.ran.joined(separator: ", ")}")
 end 'expectUngated'
 
-test 'a branch on a main that did not move is gated and pushed, and the lock let go'
+test 'a branch on a main that did not move is gated and pushed'
 	let r = branch()
 	var l = landing(r, gated: false, failing: "")
 	expectLands(r, l: l, ran: "focused, selftime")
 	r.remove()
-end 'a branch on a main that did not move is gated and pushed, and the lock let go'
+end 'a branch on a main that did not move is gated and pushed'
 
 test 'a gated landing with no passing focused gate recorded for its tip is refused, and nothing is pushed'
 	let r = branch()
@@ -264,7 +287,7 @@ test 'a rebased tip whose focused gate failed is refused when it is landed again
 	let r = branch()
 	recordPassed(r)
 	r.pushOther("maxon-bin/y.maxon", text: "y\n")
-	var l = oneRound(r.work, failing: "rebased maxon-bin/x.maxon")
+	var l = gatedLanding(r.work, rounds: 1, failing: "rebased maxon-bin/x.maxon")
 	expectStops(r, l: l, saying: "landing stopped at the focused gate on the rebased tip")
 	expectUngated(r)
 	r.remove()
@@ -272,7 +295,6 @@ end 'a rebased tip whose focused gate failed is refused when it is landed again 
 
 test 'a main that gained only rows of the self compile times calls for no check'
 	let buildsRow = "| 2026-11-02 | bbbbbbbb | second | 190000 | 1000 | 1000 | 2000 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |\n"
-	let growthRow = "| 2026-11-02 | bbbbbbbb | eric-pc x64-windows | 6 | 3245728 | 3.1 | 400 | — | 2.000 | 2.00 | 2.00 | — |\n"
 	expectLandsOverMain(selftime.tablePath, text: tableWith(buildsRow, growth: growthRow), ran: "selftime", tier: Tier.none)
 end 'a main that gained only rows of the self compile times calls for no check'
 
@@ -297,30 +319,17 @@ test 'a conflict in a generated file is resolved by writing it again'
 	r.remove()
 end 'a conflict in a generated file is resolved by writing it again'
 
-test 'a lock that another holds stops a landing that waits no longer, and nothing is pushed'
-	let r = branch()
-	recordPassed(r)
-	git(r.other, args: ["fetch", "--quiet", "origin"])
-	var held = lockOf(r.other, who: "elsewhere", timing: Timing.standard())
-	expectTaken(take(held))
-	var l = landing(r, gated: true, failing: "")
-	expectStops(r, l: l, saying: "the lock is held by \"elsewhere theirs")
-	expectReleased(held.release())
-	r.remove()
-end 'a lock that another holds stops a landing that waits no longer, and nothing is pushed'
-
-test 'a failing step pushes nothing and lets the lock go'
+test 'a failing step pushes nothing'
 	let r = branch()
 	recordPassed(r)
 	r.pushOther("maxon-bin/y.maxon", text: "y\n")
-	var l = oneRound(r.work, failing: "rebased maxon-bin/x.maxon")
+	var l = gatedLanding(r.work, rounds: 1, failing: "rebased maxon-bin/x.maxon")
 	expectStops(r, l: l, saying: "landing stopped at the focused gate on the rebased tip")
 	r.remove()
-end 'a failing step pushes nothing and lets the lock go'
+end 'a failing step pushes nothing'
 
-// hungPushHook is a pre-push hook that never ends for a push to main, and lets every other push (the lock's) through. It spins in
-// the shell rather than starting a sleep: on Windows a sleep that Git's shell started outlived the end of the hook's tree at the
-// deadline.
+// hungPushHook is a pre-push hook that never ends for a push to main, and lets every other push through. It spins in the shell rather
+// than starting a sleep: on Windows a sleep that Git's shell started outlived the end of the hook's tree at the deadline.
 let hungPushHook = "#!/bin/sh\nwhile read localRef localSha remoteRef remoteSha; do\n\tif [ \"$remoteRef\" = refs/heads/main ]; then while :; do :; done; fi\ndone\nexit 0\n"
 
 // hungGitMs is how long a git command of the test of a git that hangs may run: long enough for the test's other commands.
@@ -332,204 +341,145 @@ function makeRunnable(path String)
 	_ = try sys.ran("", env: sys.noEnvironment(), name: "chmod", args: args(["+x", path.clone()])) otherwise return
 end 'makeRunnable'
 
-test 'a git that hangs is ended at its deadline, and the landing stops with the lock let go'
+test 'a git that hangs is ended at its deadline, and the landing stops'
 	let r = branch()
-	let hook = FilePath.joinedSpelling(FilePath.joinedSpelling(FilePath.joinedSpelling(r.work.dir, name: ".git"), name: "hooks"), name: "pre-push")
-	try sys.writeText(hook, text: hungPushHook) otherwise panic("cannot write the hook")
-	makeRunnable(hook)
+	try sys.writeText(r.prePushHook(), text: hungPushHook) otherwise panic("cannot write the hook")
+	makeRunnable(r.prePushHook())
 	recordPassed(r)
-	var l = oneRound(Repo.within(r.work.dir, deadlineMs: hungGitMs), failing: "")
+	var l = gatedLanding(Repo.within(r.work.dir, deadlineMs: hungGitMs), rounds: 1, failing: "")
 	expectStops(r, l: l, saying: "timed out")
 	r.remove()
-end 'a git that hangs is ended at its deadline, and the landing stops with the lock let go'
+end 'a git that hangs is ended at its deadline, and the landing stops'
 
-// refusingReleaseHook is an update hook of origin that refuses a commit of the lock whose message says it releases it.
-let refusingReleaseHook = "#!/bin/sh\nif [ \"$1\" = refs/heads/land-lock ] && git log -1 --format=%s \"$3\" | grep -q '^released '; then\n\techo \"origin refuses to release the lock\" >&2\n\texit 1\nfi\nexit 0\n"
-
-// lockOf is a lock of the checkout, on the branch "theirs", that left none before.
-function lockOf(repo Repo, who String, timing Timing) returns Lock
-	return Lock.make(repo, who: who, branch: "theirs", timing: timing, left: Option.none as Option with String)
-end 'lockOf'
-
-// take takes the lock, and fails the test when it cannot be had.
-function take(mutates k Lock) returns Taken
-	var clock = WorkClock.start()
-	return try k.acquire(clock) otherwise (error) 'untaken'
-		panic("the lock is not taken: {error.text()}")
-	end 'untaken'
-end 'take'
-
-function expectTaken(taken Taken)
-	match taken 'taken'
-		taken then return
-		broke(line) then panic("the lock was broken, where it was free: {line}")
-		refused(reason) then panic("origin refused the lock: {reason}")
-	end 'taken'
-end 'expectTaken'
-
-function expectReleased(released Released)
-	match released 'released'
-		released then return
-		lost then panic("the lock was lost before its release")
-		kept(why, sha) then panic("the lock {sha} is not released: {why}")
-	end 'released'
-end 'expectReleased'
-
-function expectBroke(taken Taken, prefix String)
-	let said = match taken 'taken'
-		broke(line) gives line.clone()
-		taken gives "taken without saying so"
-		refused(reason) gives "refused by origin: {reason}"
-	end 'taken'
-	if not said.startsWith("Broke the lock of \"{prefix}") then panic("the stale lock of \"{prefix}...\" is not broken saying whose it was: {said}")
-end 'expectBroke'
-
-// expectHeld fails unless the lock, which waits for none, is held by the holder whose message begins with prefix.
-function expectHeld(mutates k Lock, prefix String)
-	var clock = WorkClock.start()
-	_ = try k.acquire(clock) otherwise (error) 'held'
-		if not error.text().contains("the lock is held by \"{prefix}") then panic("the lock is not taken otherwise: {error.text()}")
-		return
-	end 'held'
-	panic("the lock held by \"{prefix}...\" is taken")
-end 'expectHeld'
-
-test 'a released lock is taken by a commit on top of its release'
-	let r = Repos.make()
-	var first = lockOf(r.work, who: "first", timing: timing())
-	expectTaken(take(first))
-	let held = r.lockTip()
-	r.expectLockCommit(held, parent: try r.work.git("rev-parse {main}") otherwise panic("no main"), prefix: "first theirs ")
-	expectReleased(first.release())
-	let released = r.lockTip()
-	r.expectLockCommit(released, parent: held, prefix: "{releasedMarker}first theirs ")
-	if not r.lockFree() then panic("a released lock is not free")
-	var second = lockOf(r.other, who: "second", timing: timing())
-	expectTaken(take(second))
-	r.expectLockCommit(r.lockTip(), parent: released, prefix: "second theirs ")
-	r.remove()
-end 'a released lock is taken by a commit on top of its release'
-
-test 'a stale lock is broken by a commit on top of it, which names whose it was, and its holder has lost it'
-	let r = Repos.make()
-	var first = lockOf(r.work, who: "first", timing: timing())
-	expectTaken(take(first))
-	let held = r.lockTip()
-	var second = lockOf(r.other, who: "second", timing: Timing.of(0, refresh: 300, poll: 1, wait: 0))
-	expectBroke(take(second), prefix: "first theirs ")
-	let broken = r.lockTip()
-	r.expectLockCommit(broken, parent: held, prefix: "second theirs ")
-	let lostIt = match first.release() 'released'
-		lost gives true
-		released gives false
-		kept(why, sha) gives false
-	end 'released'
-	if not lostIt then panic("the release of a lock broken as stale is not read as lost")
-	if r.lockTip() != broken then panic("the release of a lost lock moved it")
-	r.remove()
-end 'a stale lock is broken by a commit on top of it, which names whose it was, and its holder has lost it'
-
-// expectOlderLock pushes the lock as an older gate made one, a commit on main taken at the time, and gives its commit.
-function expectOlderLock(r Repos, at Count) returns String
-	let older = try r.work.newLockCommit(main, who: "older", at: at, message: "older theirs {utcText(at)}") otherwise panic("no lock commit")
-	git(r.work, args: ["push", "--quiet", "origin", "{older}:{lockRefName}"])
-	return older
-end 'expectOlderLock'
-
-test 'the lock of an older gate, a commit on main, is held while fresh and broken once stale'
-	let fresh = Repos.make()
-	_ = expectOlderLock(fresh, at: nowSeconds())
-	var waiting = lockOf(fresh.other, who: "second", timing: timing())
-	expectHeld(waiting, prefix: "older theirs ")
-	fresh.remove()
-	let stale = Repos.make()
-	let older = expectOlderLock(stale, at: try nowSeconds() - 3600 otherwise panic("no time"))
-	var breaking = lockOf(stale.other, who: "second", timing: timing())
-	expectBroke(take(breaking), prefix: "older theirs ")
-	stale.expectLockCommit(stale.lockTip(), parent: older, prefix: "second theirs ")
-	stale.remove()
-end 'the lock of an older gate, a commit on main, is held while fresh and broken once stale'
-
-// expectOneWins has the two checkouts each push a commit of the lock on top of parent, as two landings that read one tip do, and
-// fails unless the first is the lock and the second is refused.
-function expectOneWins(r Repos, parent String)
-	let at = nowSeconds()
-	let mine = try r.work.newLockCommit(parent, who: "first", at: at, message: "first theirs {utcText(at)}") otherwise panic("no lock commit")
-	let theirs = try r.other.newLockCommit(parent, who: "second", at: at, message: "second theirs {utcText(at)}") otherwise panic("no lock commit")
-	try r.work.pushLock(mine) otherwise (error) 'refused'
-		panic("the first push of the lock is refused: {error.text()}")
-	end 'refused'
-	var won = true
-	try r.other.pushLock(theirs) otherwise 'lost'
-		won = false
-	end 'lost'
-	if won then panic("both landings moved the lock from {parent}")
-	if r.lockTip() != mine then panic("the lock is {r.lockTip()}, not the first landing's {mine}")
-end 'expectOneWins'
-
-test 'of two landings that move one tip of the lock, only one succeeds'
-	let r = Repos.make()
-	expectOneWins(r, parent: main)
-	var first = lockOf(r.work, who: "first", timing: timing())
-	first.sha = r.lockTip()
-	expectReleased(first.release())
-	let released = r.lockTip()
-	git(r.other, args: ["fetch", "--quiet", "origin", "+{lockRefName}:refs/remotes/origin/land-lock"])
-	expectOneWins(r, parent: released)
-	r.remove()
-end 'of two landings that move one tip of the lock, only one succeeds'
-
-test 'a refresh moves the lock by a commit on top of it'
-	let r = Repos.make()
-	var first = lockOf(r.work, who: "first", timing: Timing.of(900, refresh: 0, poll: 1, wait: 0))
-	expectTaken(take(first))
-	let held = r.lockTip()
-	first.refreshIfDue()
-	if first.lost != "" then panic("the refresh lost the lock: {first.lost}")
-	let renewed = r.lockTip()
-	if renewed == held then panic("the refresh did not move the lock")
-	r.expectLockCommit(renewed, parent: held, prefix: "first theirs ")
-	try first.stillHeld() otherwise (error) 'lost'
-		panic("the refreshed lock is not held: {error.text()}")
-	end 'lost'
-	expectReleased(first.release())
-	r.remove()
-end 'a refresh moves the lock by a commit on top of it'
-
-test 'a lock that origin refused to release is taken again by its landing without waiting, and by nobody else'
-	let r = Repos.make()
-	r.refuseReleases()
-	var first = lockOf(r.work, who: "first", timing: timing())
-	expectTaken(take(first))
-	let held = r.lockTip()
-	var left = ""
-	match first.release() 'released'
-		kept(why, sha) then left = sha.clone()
-		released then panic("origin released the lock that its hook refuses to")
-		lost then panic("the lock was lost before its release")
-	end 'released'
-	if left != held then panic("the lock kept is {left}, not {held}")
-	if r.lockFree() then panic("a lock that was not released reads as free")
-	var other = lockOf(r.other, who: "second", timing: timing())
-	expectHeld(other, prefix: "first theirs ")
-	var again = Lock.make(r.work, who: "first", branch: "theirs", timing: timing(), left: Option.some(left))
-	expectTaken(take(again))
-	r.expectLockCommit(r.lockTip(), parent: held, prefix: "first theirs ")
-	r.remove()
-end 'a lock that origin refused to release is taken again by its landing without waiting, and by nobody else'
-
-test 'a landing whose lock origin refuses to release says that it landed and that the lock is not released'
+// landsAfterMoveAtPush lands the gated branch, whose first push main moves before by text added to the file at path, and fails unless
+// the landing pushed, ran the checks named and calls for the tier. It gives the repositories, which the caller removes.
+function landsAfterMoveAtPush(path String, text String, ran String, tier Tier) returns Repos
 	let r = branch()
-	r.refuseReleases()
 	recordPassed(r)
+	r.moveMainAtPush(path, text: text, every: false)
 	var l = landing(r, gated: true, failing: "")
-	try l.run() otherwise (error) 'failed'
-		panic("the landing failed: {error.text()}")
-	end 'failed'
-	if not r.mainOfOrigin().startsWith(tipOf(r.work)) then panic("main of origin is {r.mainOfOrigin()}, not the tip {tipOf(r.work)}")
-	if not l.landedText.isSome() then panic("the landing said no Landed line")
-	let line = l.landedText.unwrap()
-	if not line.startsWith("Landed: the landing at ") or not line.contains("; the lock is NOT released: ") or not line.endsWith(" (stale after 15m0s))") then panic("the Landed line is \"{line}\"")
-	if r.lockFree() then panic("a lock that was not released reads as free")
+	expectLands(r, l: l, ran: ran)
+	if l.tier != tier then panic("the tier is {l.tier.name()}, want {tier.name()}")
+	r.expectMainMoved(1)
+	return r
+end 'landsAfterMoveAtPush'
+
+// The first round finds main where the tip was gated, so only the second rebases and rechecks.
+test 'a main that moved in a compiler file before the push is rebased over and rechecked in the next round'
+	let r = landsAfterMoveAtPush("maxon-bin/y.maxon", text: "y\n", ran: "rebased maxon-bin/x.maxon, selftime", tier: Tier.rebased)
 	r.remove()
-end 'a landing whose lock origin refuses to release says that it landed and that the lock is not released'
+end 'a main that moved in a compiler file before the push is rebased over and rechecked in the next round'
+
+test 'a main that gained only a row of the self compile times before the push is rebased over in the next round with no check'
+	let r = landsAfterMoveAtPush(selftime.tablePath, text: growthRow, ran: "selftime", tier: Tier.none)
+	let table = try sys.readText(FilePath.joinedSpelling(r.work.dir, name: selftime.tablePath)) otherwise panic("no table")
+	if not table.endsWith(growthRow) then panic("the pushed tip lacks the row that main gained: {table}")
+	r.remove()
+end 'a main that gained only a row of the self compile times before the push is rebased over in the next round with no check'
+
+// stopsOutOfRounds runs a gated landing of the branch in the rounds, whose every push main moves before, and fails unless it stops
+// saying exactly want after its rounds, each of which met main moved, having run the checks named and pushed nothing of the landing.
+// It gives the repositories, with main no longer moved at a push, which the caller removes.
+function stopsOutOfRounds(rounds Count, want String, ran String) returns Repos
+	let r = branch()
+	recordPassed(r)
+	r.moveMainAtPush("maxon-bin/y.maxon", text: "y\n", every: true)
+	var l = gatedLanding(r.work, rounds: rounds, failing: "")
+	try l.run() otherwise (error) 'stopped'
+		if error.text() != want then panic("the landing stopped saying \"{error.text()}\", want \"{want}\"")
+		if r.subjectsOfMain().contains("the landing") then panic("the landing is on main")
+		r.expectMainMoved(rounds)
+		if l.ran.joined(separator: ", ") != ran then panic("the checks ran {l.ran.joined(separator: ", ")}, want {ran}")
+		sys.remove(r.prePushHook())
+		return r
+	end 'stopped'
+	panic("the landing went on, where it should stop after its rounds")
+end 'stopsOutOfRounds'
+
+// A tip that no round rebased keeps the key its pass was recorded for, which a landing again with --gated reads as gated; a tip that a
+// round rebased and rechecked has no pass recorded in a scripted landing, and a landing again with --gated is refused.
+test 'a landing that main moves before at every push stops after its rounds, naming --gated only when its pass is recorded'
+	let recorded = stopsOutOfRounds(1, want: "landing stopped: main moved before the push in each of 1 rounds: land again with --gated", ran: "")
+	var again = landing(recorded, gated: true, failing: "")
+	expectLands(recorded, l: again, ran: "rebased maxon-bin/x.maxon, selftime")
+	recorded.remove()
+	let rechecked = stopsOutOfRounds(3, want: "landing stopped: main moved before the push in each of 3 rounds: land again", ran: "rebased maxon-bin/x.maxon, rebased maxon-bin/x.maxon")
+	expectUngated(rechecked)
+	rechecked.remove()
+end 'a landing that main moves before at every push stops after its rounds, naming --gated only when its pass is recorded'
+
+test 'a push that origin refuses for anything but main moving stops the landing in its first round'
+	let r = branch()
+	recordPassed(r)
+	r.refuseMain()
+	var l = landing(r, gated: true, failing: "")
+	expectStops(r, l: l, saying: "landing stopped at the push: ")
+	if r.refusals() != 1 then panic("origin refused {r.refusals()} pushes to main, want 1")
+	if l.ran.count() != 0 then panic("the checks ran {l.ran.joined(separator: ", ")}")
+	r.remove()
+end 'a push that origin refuses for anything but main moving stops the landing in its first round'
+
+// hungReceiveHook is a post-receive hook of origin that never ends: origin has moved main when git runs it, and the push that waits
+// on it is ended at its deadline, as one whose hook or network outlasts it is.
+let hungReceiveHook = "#!/bin/sh\nwhile :; do :; done\n"
+
+test 'a push that origin took but that git says failed is a landing that pushed'
+	let r = branch()
+	let hook = FilePath.joinedSpelling(FilePath.joinedSpelling(r.origin, name: "hooks"), name: "post-receive")
+	try sys.writeText(hook, text: hungReceiveHook) otherwise panic("cannot write the hook")
+	makeRunnable(hook)
+	recordPassed(r)
+	var l = gatedLanding(Repo.within(r.work.dir, deadlineMs: hungGitMs), rounds: 1, failing: "")
+	expectLands(r, l: l, ran: "selftime")
+	match l.landedText 'landed'
+		some then break
+		none then panic("the landing pushed and printed no Landed line")
+	end 'landed'
+	r.remove()
+end 'a push that origin took but that git says failed is a landing that pushed'
+
+// laterBuild is the row of the table of builds that a landing commits after its push, and rowSubject that commit's subject.
+let laterBuild = "| 2026-11-03 | cccccccc | later | 190000 | 1000 | 1000 | 2000 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |\n"
+
+let rowSubject = "the row"
+
+// rowLanding is the repositories of a test whose work checkout has committed a row of the self compile times on main, as a landing
+// does after its push, with main moved before its push as moveMainAtPush has it.
+function rowLanding(every bool) returns Repos
+	let r = Repos.make()
+	try sys.writeText(FilePath.joinedSpelling(r.work.dir, name: selftime.tablePath), text: tableWith(laterBuild, growth: "")) otherwise panic("cannot write the table")
+	try r.work.commitSelfTimes(rowSubject) otherwise (error) 'uncommitted'
+		panic("the row is not committed: {error.text()}")
+	end 'uncommitted'
+	r.moveMainAtPush(selftime.tablePath, text: growthRow, every: every)
+	return r
+end 'rowLanding'
+
+test 'a row of the self compile times that main moved before at its push is rebased over in the next round with no check'
+	let r = rowLanding(false)
+	var l = gatedLanding(r.work, rounds: 2, failing: "")
+	let pushed = try l.inRounds(Pushing.row, subject: rowSubject) otherwise (error) 'failed'
+		panic("the row's rounds failed: {error.text()}")
+	end 'failed'
+	if not pushed then panic("the row's rounds pushed nothing")
+	r.expectMainMoved(1)
+	if not r.mainOfOrigin().startsWith(tipOf(r.work)) then panic("main of origin is {r.mainOfOrigin()}, not the row {tipOf(r.work)}")
+	let table = try sys.readText(FilePath.joinedSpelling(r.work.dir, name: selftime.tablePath)) otherwise panic("no table")
+	if not table.contains(laterBuild) or not table.endsWith(growthRow) then panic("the pushed row lacks a row of either side: {table}")
+	if l.ran.count() != 0 then panic("the checks ran {l.ran.joined(separator: ", ")}")
+	r.remove()
+end 'a row of the self compile times that main moved before at its push is rebased over in the next round with no check'
+
+test 'a row of the self compile times that main moves before at every push stops after its rounds, and is not on main'
+	let r = rowLanding(true)
+	var l = gatedLanding(r.work, rounds: 2, failing: "")
+	let want = "the row stopped: main moved before the push in each of 2 rounds"
+	_ = try l.inRounds(Pushing.row, subject: rowSubject) otherwise (error) 'stopped'
+		if error.text() != want then panic("the row's rounds stopped saying \"{error.text()}\", want \"{want}\"")
+		if r.subjectsOfMain().contains(rowSubject) then panic("the row is on main")
+		r.expectMainMoved(2)
+		r.remove()
+		return
+	end 'stopped'
+	panic("the row's rounds pushed, where they should stop after their rounds")
+end 'a row of the self compile times that main moves before at every push stops after its rounds, and is not on main'

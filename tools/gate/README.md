@@ -21,7 +21,7 @@ The gate: every command of the repository's checks, builds, renewals, regenerati
 | `timings/` | the gate's one reader of the compiler's `--timings` report: its stages and the line of the process's allocations and bytes allocated, which `gate scale` and `gate selfab` read |
 | `quiet/` | whether the machine is quiet enough to time a build: the baseline of the other processes' use, the wait until it settles, the bracket that checks a timed build stayed quiet and the processes it names; `gate selftime` and `gate scale` time their builds under it |
 | `rows/` | the union of two sides of a table of rows that people and landings append to, each row where it was |
-| `land/` | `gate land`, the landing of a branch on main, its rounds, the tier, none or rebased, that what main gained calls for (`tier.maxon`), its git and the resolution of a conflict in a file that a tool merges or a generator writes (`git.maxon`), the landing lock on origin (`lock.maxon`) and the clock of its working time (`clock.maxon`); the focused gate runs in this process, on the branch and on a rebased tip, and `Landing.requireGated` is the one place that lets a tip go without it, which every push asks first |
+| `land/` | `gate land`, the landing of a branch on main, its rounds, the tier, none or rebased, that what main gained calls for (`tier.maxon`), its git and the resolution of a conflict in a file that a tool merges or a generator writes (`git.maxon`) and the clock of its working time (`clock.maxon`); the focused gate runs in this process, on the branch and on a rebased tip, and `Landing.requireGated` is the one place that lets a tip go without it, which every push asks first |
 | `passedrows/` | the rows of `specs/passed.txt` and their scopes, the union of two sides of it in conflict (`gate passedrows union`, which the landing's rebase runs) and the count of the scoped rows |
 | `cachetest/` | `gate cache`, the gate's step that holds the build cache to an uncached build |
 | `preempt/` | `gate preempt`, the stress of fast preemption |
@@ -69,6 +69,5 @@ and `passedrows` and `selftime union`, merges of text that a landing's rebase ru
   during the build against the busy line, and times a build on a busy machine again. Both lines come from the baseline it reads once a run
   (the low quartile of ten windows, capped at a tenth of the processors) and print with it. `Process.list` only names the busiest processes. Its Commit MB cell is the build's `ProcessUse.peakCommit`, a dash on Linux and macOS,
   where the system keeps no such figure of a child that has ended.
-- `gate land` refreshes the landing lock between the steps of its checks once it is 5 minutes old; an interrupted landing leaves
-  the lock to go stale (15 minutes); and the landing does not clean `bin/` before each step (every other command cleans it when it starts).
+- `gate land` does not clean `bin/` before each step (every other command cleans it when it starts).
 - `gate preempt` runs its builds in rounds of three, each a coroutine of the command.

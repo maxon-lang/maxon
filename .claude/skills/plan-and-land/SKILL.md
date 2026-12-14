@@ -6,7 +6,7 @@ description: Plan a change, get the design approved, then carry it to a pushed c
 # Plan it, approve it, then land it
 
 **One invocation = one approved design, carried to one pushed commit.** You plan; dispatched agents
-read; `gate land` (the `land` skill) does the focused gate, the rebase, the lock and the push. This skill
+read; `gate land` (the `land` skill) does the focused gate, the rebase and the push. This skill
 adds what a landing lacks: **approach selection, an approval halt, and a way for an implementer to say
 the design is wrong.**
 

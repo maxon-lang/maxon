@@ -1,6 +1,6 @@
 ---
 name: land
-description: How an agent lands a change on main in minimaxon — `gate land`, the landing queue with its lock on origin, the focused landing gate and which steps a change needs, the rules about red CI, slow tests, tests that are slow only under the interpreter, gate time and what the landing report must carry. Use it before landing or pushing anything to main, when writing a brief that ends in a landing, and when a landing gate or CI fails.
+description: How an agent lands a change on main in minimaxon — `gate land`, the landing rounds that serialise on main's fast-forward push, the focused landing gate and which steps a change needs, the rules about red CI, slow tests, tests that are slow only under the interpreter, gate time and what the landing report must carry. Use it before landing or pushing anything to main, when writing a brief that ends in a landing, and when a landing gate or CI fails.
 ---
 
 # Landing a change on main
@@ -10,7 +10,7 @@ Every agent lands its own work, on every machine. A landing is a fast-forward pu
 coordinating session).
 
 **`.\tools\gate.ps1 land` (`./tools/gate.sh land` on Linux and macOS: tools/gate/'s `land`, `tools/gate/land`, which the script builds with the seed and runs) does steps 3 to 5 below and is how every agent lands**, so that four agents (three machines and
-the cloud agent) never push a tip on a main it was not checked against: see "The landing queue".
+the cloud agent) never push a tip on a main it was not checked against: see "The landing rounds".
 
 ## The order of a landing
 
@@ -35,15 +35,15 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
 6. **Report** (below), then watch your commit's CI run. A red run is fixed forward at once by whoever landed it;
    when the fault is another machine's (a Windows fault found from the Mac), say so to the coordinating session at once.
 
-## The landing queue
+## The landing rounds
 
 ```
-.\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--who=<name>] [--wait=<duration>] [--rounds=<n>]
+.\tools\gate.ps1 land [--squash --message-file=<path>] [--gated] [--dry-run] [--rounds=<n>]
 ```
 
 Run it in the worktree of the branch to land, with the work committed (a changed tracked file stops it). It runs, in order:
 
-1. the focused gate on the branch as it is, **without** the lock. `--gated` leaves it out only when a passing focused gate
+1. the focused gate on the branch as it is. `--gated` leaves it out only when a passing focused gate
    is recorded for the tip's exact tree and its merge base with `origin/main`: `check --focused` writes that record when it
    passes on a working tree with no uncommitted change and no untracked file, and leaves it so (in `maxon-gate/` of the
    checkout's own git directory, never a tracked file), and a failing one takes it away. Without such a record the landing
@@ -55,8 +55,8 @@ Run it in the worktree of the branch to land, with the work committed (a changed
    `--gated` after its own `check --focused`, and the rebased tip is gated by the new `tools/gate/`. The files that this gate
    writes again (a generator's `*_gen.*`, the rows its spec step records in `specs/passed.txt`) are amended into your commit and
    printed, as after a rebase; any other tracked file it changes stops the landing;
-2. at most `--rounds` rounds (default 3: two that check without the lock, and the last). A round:
-   1. fetches and rebases onto `origin/main`, **without the lock**. A conflict in a file that no tool merges aborts the
+2. at most `--rounds` rounds (default 5). A round:
+   1. fetches and rebases onto `origin/main`. A conflict in a file that no tool merges aborts the
       rebase and exits 1, naming the files. It prints the **tier** and why: **none** when main has not moved since the tip
       was checked, or gained only rows of `docs/self-compile-times.md`; **rebased** for anything else. A rebased tip has the
       generated files written again (`gate generate`) and amended into your commit when the rebase resolved a conflict by
@@ -65,30 +65,29 @@ Run it in the worktree of the branch to land, with the work committed (a changed
       conflict in a file a tool merges is resolved by it (`specs/passed.txt` and `skips.tsv`: the union of the rows, none that
       a side deleted, the scopes of a row both sides hold united; the self compile times: the rows of both sides; a
       `*_gen.*` file: main's copy, written again);
-   2. takes the **landing lock**, the branch `land-lock` of origin ("The landing lock" below). A lock held by another is
-      waited for (the holder is printed every 15 s, for at most `--wait`, 20 minutes, then it exits 1, saying to land again
-      later); one older than 15 minutes is stale and is broken, saying whose it was. If origin refuses to move the branch at
-      all (an agent that may push only its own branches), it says so and lands without the lock;
-   3. fetches. If main is where 2.1 rebased onto, or gained only rows of the self compile times since, it rebases over them
-      and pushes, `git push origin HEAD:main`, fast-forward only. If main gained anything else, or main refuses the push, it
-      lets the lock go and starts the next round;
-3. **the last round takes the lock first** and holds it through its rebase, checks and push (a refused push is tried once
-   more, a second refusal exits 1), so a landing always finishes. `--rounds=1` is the last round alone, the whole recheck
-   under the lock. The lock is therefore held for a fetch and the push in the common case, and a recheck only when main
-   moved twice.
+   2. holds the tip to a gated one (1 above) and pushes, `git push origin HEAD:main`, fast-forward only. **The push is what
+      decides which landing goes first**: origin refuses it unless main is still the commit that 2.1 rebased onto, so
+      landings that race are serialised by it alone;
+   3. a push that git says failed is decided by main as a fetch then finds it. Main is the tip: origin took the push although
+      git did not hear it (a hook or the network past git's deadline), and the landing goes on as pushed. Main is no longer in
+      the tip's history (main moved): origin's refusal is printed on a line of its own and the next round starts at 2.1, which
+      rebases over the new main and runs the tier those commits call for, none for rows of the self compile times alone. Main
+      is still in the tip's history (main unmoved): the refusal (a hook, a protected branch, a rejected ref) exits 1 at once,
+      naming it. A refusal for another reason that coincides with a move of main takes another round, within `--rounds`;
+3. when the rounds run out, nothing is pushed and it exits 1 with `landing stopped: main moved before the push in each of <n> rounds:
+   land again`, followed by ` with --gated` exactly when the tip's pass is recorded (so the next landing does not repeat the
+   first gate). Land again, with `--rounds` raised if main is busy.
 
-
-Each round prints a line, `Round <n> of <rounds>: tier <x>; recheck <t> without the lock and <t> under it; lock held <t>;
-<how it ended>`, and just before the `Landed:` line `Landing time: <work> working, <machine wait> waiting for this machine's lock,
-<origin wait> waiting for the landing lock, from start to push <wall>`. **Every time a landing prints counts only the time it
+Each round prints a line, `Round <n> of <rounds>: tier <x>; recheck <t>; <pushed | dry run | main moved before the push, another
+round | stopped>`, and just before the `Landed:` line `Landing time: <work> working, <wait> waiting for this machine's lock,
+from start to push <wall>`. **Every time a landing prints counts only the time it
 worked** (the Landing time line, the rechecks of the round lines, the step times, `gate time: total`, the gate time of the `Landed:`
-line): one clock stops while the landing waits for this machine's lock of the heavy commands and for origin's landing lock, so a
-landing that sat behind another gate does not read as a slow one, and the 15% gate-time watch compares work with work. Only `lock held`
-is wall time, since it is what other landings wait for. The machine's lock holds every `gate`, `selftime` and `selfab` run and heavy script
+line): one clock stops while the landing waits for this machine's lock of the heavy commands, so a
+landing that sat behind another gate does not read as a slow one, and the 15% gate-time watch compares work with work. The machine's lock holds every `gate`, `selftime` and `selfab` run and heavy script
 for a whole step, so no other gate runs beside a step; only a process that does not take it (a hand-run build, a benchmark, another tool)
 can slow one, and nothing prints that: when a step is over its recent times with no cause in the landing, look at what else ran on the
-machine before explaining it. A failing step in any round never pushes: the lock is released (an interrupted landing leaves it to go stale) and the command exits 1
-naming the step. It prints a `Landing:` line when it takes the lock, and at the end one line to paste to the coordinating
+machine before explaining it. A failing step in any round never pushes and the command exits 1
+naming the step. At the end it prints one line to paste to the coordinating
 session:
 
 ```
@@ -101,8 +100,8 @@ the landing from the lines before it.
 
 **The self compile time is recorded by the landing, not by you.** A landing whose commits change `maxon-bin/` or `runtime/` (not
 the skip table alone, specs, `stdlib/` or documents) builds `maxon-bin/` on the commit it has pushed with `gate selftime`
-(the median of five C2 builds and of five cached rebuilds after a touch, each after a wait of up to 30 s for the machine to settle, under the machine lock and **not** the landing lock), adds a row to `docs/self-compile-times.md`
-and pushes it as a commit of its own that changes only that file (under the landing lock for the fetch, rebase and push),
+(the median of five C2 builds and of five cached rebuilds after a touch, each after a wait of up to 30 s for the machine to settle, under the machine lock), adds a row to `docs/self-compile-times.md`
+and pushes it as a commit of its own that changes only that file (rounds of the landing's own kind: a fetch and a rebase, no check, and the push, which main refuses when it moved),
 and says so after `tier <x>` in the `Landed:` line. Never run `.\tools\gate.ps1 selftime` by hand after a task, never put a row in your
 own commit, and do not gate a row. The row's Host cell is this machine's name and its target (`workstation x64-windows`): the
 lowercased hostname, or `MAXON_SELFTIME_MACHINE` when set (the cloud container sets it to `cloud`), and rows with no machine are the
@@ -117,28 +116,12 @@ quote it as possibly perturbed, not as a regression. `settled N s` says how long
 are the verdict of `gate scale` on the compiler the landing built (its row is in the second table of `docs/self-compile-times.md`, recorded whatever the verdict, and it never fails the landing):
 quote them in the report and name the stage that grew faster than the program (run `gate scale`, `--knob=<name>` finds the shape); `growth WATCH` is the processor time of the top rung, a reading and no verdict;
 `growth ladder failed` says why no row was written. `self compile time NOT recorded` or `its row is committed here and NOT on main` means
-the landing happened and the row did not (the clause says the row's outcome alone; the lock's release has a clause of its
-own, above): say so, and run `.\tools\gate.ps1 selftime`, then commit and land the row. A main
+the landing happened and the row did not (the clause says the row's outcome alone): say so, and run `.\tools\gate.ps1 selftime`, then commit and land the row. A main
 that gained only rows of that table is no change for the checks (tier `none`), and a conflict in the table is resolved by tool
 to the rows of both sides.
 
-The lock is what tells another agent to wait: no message announces a landing.
-
-**The landing lock** is a chain of commits on `land-lock` that only grows. A lock's commit, on main's tree, says `<machine> <branch>
-<UTC time>`; its release is a child that says `released <machine> <branch> <UTC time>` (`--who` may not be `released`). **Every move
-is a fast-forward**: taking it, refreshing it (every 5 minutes of a landing's checks), releasing it and breaking a stale one each push
-a new child of the tip just read with a plain `git push origin <sha>:refs/heads/land-lock`, which git and origin refuse when it is no
-fast-forward, so of two landings that move one tip only one succeeds. The lock is **free** when the branch is absent, its tip is a
-release, its tip is stale (older than 15 minutes), or its tip is the lock this landing could not release; any other tip, an older
-gate's lock commit on main included, is held. **No session deletes the branch**, and nobody deletes it by hand: an origin may refuse a
-delete (the cloud's does), and a lock whose holder died goes stale after 15 minutes, when the next landing breaks it. A release fails
-no step: one that origin refuses because the tip moved past it means that another broke the lock as stale (said as lost); one refused
-otherwise leaves the lock to go stale, the same landing's next take (the row's) takes it again without waiting, and the `Landed:` line
-says `; the lock is NOT released: <why> (stale after 15m0s)`.
-
-`--squash --message-file=<path>` makes your commits since the merge base with `origin/main` one commit with that message,
-`--dry-run` does everything but the push to main, the lock included, and
-`--who=<name>` names the holder when the hostname is no good name. Never push to `main` around it.
+`--squash --message-file=<path>` makes your commits since the merge base with `origin/main` one commit with that message and
+`--dry-run` runs the first round up to the push and stops there. Never push to `main` around it.
 
 ## The focused gate
 
@@ -299,8 +282,8 @@ green: a Mac change to the Windows timed wait is the example.
 
 ## The landing report
 
-One short message to the coordinating session after the landing (`gate land` prints it as its `Landed:` line; the lock tells
-the other agents that a landing is on its way, so there is no "landing in 1 minute" message before the push):
+One short message to the coordinating session after the landing (`gate land` prints it as its `Landed:` line; there is
+no "landing in 1 minute" message before the push):
 
 - the commits and what each does, in a line;
 - the gate's **total and its slowest steps**, and the step list when it changed;

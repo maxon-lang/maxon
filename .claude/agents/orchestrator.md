@@ -165,7 +165,7 @@ on the other account. Your fleet id is `orchestrator`.
   its waiters, sends a cloud worker `RETIRE` and reaps it, and prunes (below).
 - `… prune` — deletes every branch on origin whose commits past main all have their subject on main: a squashed or
   rebased landing leaves its branch unmerged in git's eyes, and a cloud session's origin refuses its delete. A branch
-  with a commit not on main is kept and named; ask its owner. `done` and `land` run it; `land-lock` is never pruned.
+  with a commit not on main is kept and named; ask its owner. `done` and `land` run it.
 - `… hold --account <label> --until <ISO time> --reason <text>` (or `--release yes`) — the user's ruling that an
   account takes no work until a time: `budget` reads `held` and `send` refuses an `ASSIGN` there.
 - The `wake` checks on demand: `… inbox --as orchestrator` — unread messages, each with its id. `… status`
