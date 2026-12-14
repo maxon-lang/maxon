@@ -56,9 +56,10 @@ let freeStacksKept = 16 as Count
 
 let schedStacksKept = 64 as Count
 
-// stackKeptBytes is how much of a stack its last green thread may have committed for the stack to be pooled: one that grew
-// past it goes back to the system when it is freed, as Go's gfput frees a stack that is not of the starting size, so the
-// pages of one deep recursion do not stay committed in the pool. It is maxon's largest adaptive stack seed.
+// stackKeptBytes is how much of a stack a pooled one keeps committed, so the pages of one deep recursion do not stay in the
+// pool: where the system says how much a green thread committed, one that grew past it goes back to the system when it is
+// freed, as Go's gfput frees a stack that is not of the starting size, and elsewhere its pages below it are given back by
+// the processor's trim (trimFreeStacks). It is maxon's largest adaptive stack seed.
 let stackKeptBytes = 65536 as Count
 
 // newGreen is a green thread of a kind that runs code, not yet runnable: from the processor's free records, the
@@ -790,36 +791,69 @@ end 'takeFreeStack'
 
 // putFreeStack keeps a stack for reuse on the processor, and sends half of what it keeps to the scheduler's list when it
 // keeps too many, which gives back to the system what it has no room for; a stack that grew past stackKeptBytes goes back
-// at once. A pooled stack keeps the pages its last green thread committed. The system calls are made after the lock.
+// at once where the system says so (stackGrew). A stack put is untrimmed: it keeps the pages its last green thread committed
+// until its processor finds nothing to run (trimFreeStacks) or it is spilled, and a stack on the scheduler's list is always
+// trimmed, since it is trimmed before the lock that another thread takes it by. The system calls are made outside the lock.
+// Go's gfput, which keeps a stack of the starting size and frees the others, whose pages its stack cache gives back.
 function putFreeStack(scheduler Count, proc Count, stack Count)
 	if stackGrew(stack) 'grew'
 		releaseStack(stack)
 		return
 	end 'grew'
+	__Raw.storeWord(stack, offset: pooledStackTrimmedOffset, value: unset)
 	listPush(proc, head: procFreeStacksOffset, item: stack, link: pooledStackNextOffset)
 	let kept = addWord(proc, offset: procFreeStackCountOffset, change: 1)
 	if kept <= freeStacksKept then return
+	var spilled = noStack
+	for i in 0 upto freeStacksKept / 2 'spill'
+		let one = listPop(proc, head: procFreeStacksOffset, link: pooledStackNextOffset)
+		if __Raw.loadWord(one, offset: pooledStackTrimmedOffset) == unset then trimStack(one)
+		__Raw.storeWord(one, offset: pooledStackNextOffset, value: spilled)
+		spilled = one
+	end 'spill'
+	__Raw.storeWord(proc, offset: procFreeStackCountOffset, value: __Raw.wrappingSub(kept, right: freeStacksKept / 2))
 	var released = noStack
 	lock(scheduler, offset: schedLockOffset)
-	for i in 0 upto freeStacksKept / 2 'spill'
-		let spilled = listPop(proc, head: procFreeStacksOffset, link: pooledStackNextOffset)
+	while spilled != noStack 'place'
+		let one = spilled
+		spilled = __Raw.loadWord(one, offset: pooledStackNextOffset)
 		let shared = __Raw.loadWord(scheduler, offset: schedFreeStackCountOffset)
 		if shared < schedStacksKept 'room'
-			listPush(scheduler, head: schedFreeStacksOffset, item: spilled, link: pooledStackNextOffset)
+			listPush(scheduler, head: schedFreeStacksOffset, item: one, link: pooledStackNextOffset)
 			__Raw.storeWord(scheduler, offset: schedFreeStackCountOffset, value: __Raw.wrappingAdd(shared, right: 1))
 		end 'room' else 'full'
-			__Raw.storeWord(spilled, offset: pooledStackNextOffset, value: released)
-			released = spilled
+			__Raw.storeWord(one, offset: pooledStackNextOffset, value: released)
+			released = one
 		end 'full'
-	end 'spill'
+	end 'place'
 	unlock(scheduler, offset: schedLockOffset)
-	__Raw.storeWord(proc, offset: procFreeStackCountOffset, value: __Raw.wrappingSub(kept, right: freeStacksKept / 2))
 	while released != noStack 'release'
 		let next = __Raw.loadWord(released, offset: pooledStackNextOffset)
 		releaseStack(released)
 		released = next
 	end 'release'
 end 'putFreeStack'
+
+// trimFreeStacks is the processor's pass over its pooled stacks once it has found nothing to run, which gives back the pages
+// of each stack put since the last pass (trimStack): the untrimmed ones are the head of the list, since a put pushes there and
+// a trim marks them all, so the pass ends at the first trimmed one. It runs off the put path, once per stay in the pool, and
+// before the processor's thread stops, outside the scheduler's lock. Go's stackcache_clear, which hands a processor's cached
+// stacks to the global pool when the collector runs, whose pages the scavenger returns, in place of a collector's cycle: a
+// processor with nothing to run is the end of a burst of green threads.
+function trimFreeStacks(proc Count)
+	var stack = __Raw.loadWord(proc, offset: procFreeStacksOffset)
+	while stack != noStack and __Raw.loadWord(stack, offset: pooledStackTrimmedOffset) == unset 'untrimmed'
+		trimStack(stack)
+		stack = __Raw.loadWord(stack, offset: pooledStackNextOffset)
+	end 'untrimmed'
+end 'trimFreeStacks'
+
+// trimStack gives back the pages of a pooled stack that only the caller reaches (on its processor's list, or taken off it for a
+// spill), and marks it trimmed.
+function trimStack(stack Count)
+	releaseStackPages(stack)
+	__Raw.storeWord(stack, offset: pooledStackTrimmedOffset, value: set)
+end 'trimStack'
 
 // The blocking-call hand-off, Go's entersyscall and exitsyscall. A runtime function that makes a system call that may
 // block brackets it, so that the monitor can take the processor from the thread meanwhile and hand it to another thread
@@ -1004,6 +1038,11 @@ end 'resumeAt'
 		let top = __Raw.wrappingAdd(stack, right: pooledStackBytes)
 		return __Raw.wrappingSub(top, right: __Raw.loadWord(stack, offset: pooledStackLimitOffset)) > stackKeptBytes
 	end 'stackGrew'
+
+	// releaseStackPages has nothing to give back: a stack that committed more than a pooled stack keeps was freed when it was put
+	// (stackGrew), so a pooled one holds no more than that.
+	function releaseStackPages(stack Count)
+	end 'releaseStackPages'
 #endif
 
 // stackRecord is the record of a new stack, at the top of its reserve, below high, which the stack starts under.
@@ -1013,5 +1052,6 @@ function stackRecord(low Count, high Count, limit Count) returns Count
 	__Raw.storeWord(stack, offset: pooledStackHighOffset, value: stack)
 	__Raw.storeWord(stack, offset: pooledStackLimitOffset, value: limit)
 	__Raw.storeWord(stack, offset: pooledStackNextOffset, value: noStack)
+	__Raw.storeWord(stack, offset: pooledStackTrimmedOffset, value: set)
 	return stack
 end 'stackRecord'

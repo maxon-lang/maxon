@@ -430,6 +430,16 @@
 		return stackRecord(low, high: __Raw.wrappingAdd(low, right: stackReserveBytes), limit: low)
 	end 'newStack'
 
+	// releaseStackPages gives back the pages of a stack's reserve below the part a pooled stack keeps (stackKeptBytes, rounded down
+	// to a page below the record), which read zero from then on and which the system commits again as they are touched. The
+	// guard page stays as it is: macOS gives pages back by mapping over them.
+	function releaseStackPages(stack Count)
+		let first = __Raw.wrappingAdd(__Raw.loadWord(stack, offset: pooledStackLowOffset), right: stackGuardBytes)
+		let kept = __Raw.wrappingSub(__Raw.loadWord(stack, offset: pooledStackHighOffset), right: stackKeptBytes)
+		let past = __Raw.wrappingSub(kept, right: kept mod stackGuardBytes)
+		releasePagesToSystem(first, bytes: __Raw.wrappingSub(past, right: first))
+	end 'releaseStackPages'
+
 	// releaseStack unmaps a stack's reserve, its record with it.
 	function releaseStack(stack Count)
 		if failed(unmapBlock(__Raw.loadWord(stack, offset: pooledStackLowOffset), bytes: stackReserveBytes)) 'failed'
