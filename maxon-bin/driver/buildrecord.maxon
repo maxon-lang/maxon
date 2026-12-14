@@ -358,12 +358,12 @@ union CompileReason
 	end 'attrs'
 end 'CompileReason'
 
-// deliverBuild ends a delivered build that succeeded: it keeps the build's record where the build plans one, then says
-// Compiled. Every output is written by then, and their digests are read back as written.
-function deliverBuild(c Compile, known Known, code ExitCode)
+// deliverBuild ends a delivered build that succeeded: it keeps the build's record of the files its link placed (delivered)
+// where the build plans one, then says Compiled. Every file is placed by then, and their digests are read back as placed.
+function deliverBuild(c Compile, delivered Option with ast.Delivery, known Known, code ExitCode)
 	if code != 0 or not c.options.deliversBuild then return
 	match c.options.buildRecord 'recording'
-		kept(plan) then keepBuildRecord(plan, written: writtenFiles(c.output, options: c.options), read: readsOf(plan, known: known))
+		kept(plan) then keepBuildRecord(plan, written: placedFiles(delivered), read: readsOf(plan, known: known))
 		unkept then break
 	end 'recording'
 	print("{compiledReport}{c.output}\n")
@@ -378,15 +378,13 @@ function readsOf(plan BuildPlan, known Known) returns SourceReads
 	return reads
 end 'readsOf'
 
-// writtenFiles are the files a build with options writes at output that its record holds: the executable, and beside it its debug
-// info and the map of its symbols where it writes them. A build that writes its IR keeps no record (usesBuildCache).
-function writtenFiles(output String, options Options) returns ast.StringList
-	var files = ast.StringList.create(0)
-	files.push(output.clone())
-	if options.debugInfo then files.push(backend.sidecarPathOf(output))
-	if options.emitMap then files.push("{output}{mapExtension}")
-	return files
-end 'writtenFiles'
+// placedFiles are the files of the delivery of a build that succeeded, which its link placed.
+function placedFiles(delivered Option with ast.Delivery) returns ast.StringList
+	match delivered 'delivered'
+		some(delivery) then return delivery.files()
+		none then panic("driver: a delivered build succeeded without placing its files")
+	end 'delivered'
+end 'placedFiles'
 
 // keepBuildRecord writes the record of plan, of a build that read read and wrote written, whole (ast.replaceWhole), and keeps the
 // records' directory bounded; a written file that cannot be read back keeps no record.

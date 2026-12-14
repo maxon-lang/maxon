@@ -194,12 +194,17 @@ function buildIdField(file ByteArray) returns Count
 	return noBuildIdField
 end 'buildIdField'
 
-// writeImage replaces the file at path with the image, which for Mach-O is signed under the file's name first, with the
-// get-task-allow entitlement where it is attachable (RuntimeOptions.attachable); Windows and Linux attach to any image.
-export function writeImage(image Image, path FilePath, attachable bool) throws ast.ReplaceError
-	match image.format 'format'
+// writeImage places the image as the delivery's executable, with the files beside it whose bytes sidecar and symbolMap hold,
+// through the door (ast.deliver) in this process's own entry of the staging directory. A Mach-O image is signed under the
+// executable's name first, with the get-task-allow entitlement where it is attachable (RuntimeOptions.attachable); Windows and
+// Linux attach to any image. The image's file is taken from it.
+function writeImage(mutates image Image, delivery ast.Delivery, attachable bool, consumes sidecar Option with ByteArray, consumes symbolMap Option with ByteArray) throws ast.DeliveryRefusal
+	let format = image.format
+	let bytes = match format 'format'
 		pe or
-		elf then try ast.replaceWhole(path, bytes: image.file, mode: FilePermission.executable)
-		machO then try ast.replaceWhole(path, bytes: target.signedMachO(image.file.clone(), identifier: target.machoIdentifierOf(path), attachable: attachable), mode: FilePermission.executable)
+		elf gives exchange(image.file, value: ByteArray.create(0))
+		machO gives target.signedMachO(exchange(image.file, value: ByteArray.create(0)), identifier: target.machoIdentifierOf(try FilePath.from(delivery.executable) otherwise panic("backend: the executable {delivery.executable} is not a path")), attachable: attachable)
 	end 'format'
+	let entry = delivery.staging().join(scratch.ownName(ast.stagingEntryPrefix))
+	try ast.deliver(delivery, contents: ast.DeliveredBytes.make(bytes, sidecar: sidecar, symbolMap: symbolMap), entry: entry)
 end 'writeImage'

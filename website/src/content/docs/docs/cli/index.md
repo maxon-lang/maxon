@@ -467,7 +467,7 @@ names the argument; a name that is no tool is error `-32602`.
 
 | Tool | Runs | Arguments |
 |---|---|---|
-| `build` | `maxon build [<path>] [--output=<output>] [--target=<target>] [--emit-ir]` | `path` (a file or a project directory; the server's working directory when neither it nor `source` is given), `source`, `output`, `target`, `emitIr` (true or false) |
+| `build` | `maxon build [<path>] [--output=<output>] [--target=<target>] [--emit-ir] [--rebuild]` | `path` (a file or a project directory; the server's working directory when neither it nor `source` is given), `source`, `output`, `target`, `emitIr` and `rebuild` (true or false) |
 | `execute` | `maxon execute <path> [<arguments>...]` | `path` or `source` (one of them), `arguments` (a list of text, each handed to the program untouched) |
 | `test` | `maxon test --json [<path>] [--filter=<pattern>]...` | `path` (a project directory or one `.maxtest` file; the working directory when absent), `filter` (a list of text, each passed as `--filter=<pattern>`) |
 | `spec_test` | `maxon spec-test [<path>] --save-results=<scratch> [--filter=<pattern>]... [--only=<file.md>]... [--shard=<K/N>] [--network] [--interpret]` | `path` (a spec `.md` file or directory, choosing the compiler through checkout routing; when absent, the server's working directory chooses the compiler and `spec-test` runs the specs nearest that compiler), `filter` (list of text, each `--filter=`), `only` (list of text, each `--only=`), `shard` (`K/N`, validated by `spec-test`), `network` (true or false), `interpret` (true or false), `cases` (true or false, default false: include per-case `cases` in the answer) |
@@ -724,6 +724,5 @@ later release.
 The old compiler had these; the compiler of `maxon-bin/` brings them back in a later release, and until then the command or
 flag is refused or absent.
 
-- The MCP server's `rebuild` tool (#419).
 - The debugger on Linux (#408; `maxon debug` and `maxon dap` run on x64 Windows and arm64 macOS; `--symbolize` and `--dump-info` work everywhere).
 - WebAssembly output (#425) and the sanitizer (#424).

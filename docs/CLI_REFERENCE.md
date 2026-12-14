@@ -462,7 +462,7 @@ names the argument; a name that is no tool is error `-32602`.
 
 | Tool | Runs | Arguments |
 |---|---|---|
-| `build` | `maxon build [<path>] [--output=<output>] [--target=<target>] [--emit-ir]` | `path` (a file or a project directory; the server's working directory when neither it nor `source` is given), `source`, `output`, `target`, `emitIr` (true or false) |
+| `build` | `maxon build [<path>] [--output=<output>] [--target=<target>] [--emit-ir] [--rebuild]` | `path` (a file or a project directory; the server's working directory when neither it nor `source` is given), `source`, `output`, `target`, `emitIr` and `rebuild` (true or false) |
 | `execute` | `maxon execute <path> [<arguments>...]` | `path` or `source` (one of them), `arguments` (a list of text, each handed to the program untouched) |
 | `test` | `maxon test --json [<path>] [--filter=<pattern>]...` | `path` (a project directory or one `.maxtest` file; the working directory when absent), `filter` (a list of text, each passed as `--filter=<pattern>`) |
 | `spec_test` | `maxon spec-test [<path>] --save-results=<scratch> [--filter=<pattern>]... [--only=<file.md>]... [--shard=<K/N>] [--network] [--interpret]` | `path` (a spec `.md` file or directory, choosing the compiler through checkout routing; when absent, the server's working directory chooses the compiler and `spec-test` runs the specs nearest that compiler), `filter` (list of text, each `--filter=`), `only` (list of text, each `--only=`), `shard` (`K/N`, validated by `spec-test`), `network` (true or false), `interpret` (true or false), `cases` (true or false, default false: include per-case `cases` in the answer) |
@@ -1051,12 +1051,34 @@ A plain `maxon build <directory>` without `--output=` writes the executable into
 for it (`maxon build app` writes `app/app.exe` on Windows). Pass `--output=` or build a project target
 to choose the location.
 
-### Not in this compiler yet
+### How a build places its output
 
-The old compiler's tree lock (the `.maxon-tree.lock` file, `E6002` and exit code 2 when held), the staging directory
-`.staging-<hex>/` that a build's output is renamed out of, the renaming aside of a running compiler's image to
-`maxon.previous`, and the MCP server's rebuild tool return in a later release. Until then `build` writes its output beside its name and
-renames it over (see "Build cache" in COMPILER.md), under the output's lock alone.
+Every executable the compiler writes (`build`, `run`, `execute`, a runner's and a spec case's) is placed with the files
+beside it that the build makes, its debug info (`<output>.mxdbg`) and its symbol map (`<output>.map`, with `--emit-map`), as
+one set. The build writes the whole set into a directory of its own process in `.staging-<hex>/` beside the output, where
+`<hex>` is 12 hexadecimal digits of the SHA-256 of the output's file name, then renames each file into place, the executable
+last. Where the system refuses to rename a file over the one at its name, as Windows does over an executable that a program
+runs, the earlier file is moved aside into the staging directory and the new one renamed in, on every system, so a build
+replaces a program that is running, the compiler's own image among them. If a file cannot be placed, every file already
+placed is put back, so the output's files are all the earlier ones or all the new ones; a compile that fails leaves them as
+they were. The counts of a coverage run of the earlier executable (`<output>.mxcov`) are deleted once the set is placed.
+Whether the output can be replaced is the directory's permission, never the output's read-only mark.
+
+The staging directory is removed when the build leaves it empty. A file the system will not remove, as a program that runs
+holds its executable on Windows, stays in its process's entry, and a later build of the output removes the entries of
+processes that have ended, judged by whether the process runs, never by age; `--log=build:debug` names one it could not
+remove.
+
+A build whose set cannot be placed fails with `E6002`, exit 1, and one line on standard error that names the output, the
+step the system refused and its reason:
+
+```
+error E6002: could not replace the build output at <output>: <step> was refused (<reason>), so the output and the files beside it are as they were
+```
+
+Where putting the earlier files back was refused too, the line names that refusal and where the earlier and the new files
+are, to move into place by hand. Any other file the compiler cannot write is `error: cannot write <path>: <reason>`, with no
+code.
 
 ## Targets
 
@@ -1170,6 +1192,5 @@ and blobs.
 The old compiler had these; the compiler of `maxon-bin/` brings them back in a later release, and until then the command or
 flag is refused or absent.
 
-- The MCP server's `rebuild` tool (#419).
 - The debugger on Linux (#408; `maxon debug` and `maxon dap` run on x64 Windows and arm64 macOS; `--symbolize` and `--dump-info` work everywhere).
 - WebAssembly output (#425) and the sanitizer (#424).

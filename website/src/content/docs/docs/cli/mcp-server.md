@@ -58,7 +58,7 @@ calls' process trees (`204`). Calls across all sessions run concurrently.
 
 | Tool | What it does |
 |------|--------------|
-| `build` | `maxon build`: builds a file or a project directory; `output`, `target` and `emitIr` are `--output=`, `--target=` and `--emit-ir` |
+| `build` | `maxon build`: builds a file or a project directory; `output`, `target`, `emitIr` and `rebuild` are `--output=`, `--target=`, `--emit-ir` and `--rebuild` |
 | `execute` | `maxon execute`: compiles and runs a program, with `arguments` as its command line |
 | `test` | `maxon test --json`: runs a project's tests, selected by `filter`, and answers the report as `report` |
 | `spec_test` | `maxon spec-test --save-results=<scratch>`: runs spec tests, selected by `filter`, `only` or `shard`, and answers pass/fail counts, `failures` and optional `cases` |
@@ -128,8 +128,3 @@ and is answered as an error with what it had printed; the same ends a call that 
 serving.
 
 [The CLI reference](/docs/cli/#the-mcp-server) lists the framing, the answers' fields and every tool's arguments.
-
-## What returns in a later release
-
-The `rebuild` tool is not served yet. See
-[Returns in a Later Release](/docs/cli/later-releases/).

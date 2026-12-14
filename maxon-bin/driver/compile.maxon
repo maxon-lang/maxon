@@ -198,6 +198,7 @@ end 'buildPath'
 // compile prepared. A compile that failed on names that modules it did not reach hide is done again with them, once
 // (hiddenModules), and one that mispredicted is done again, taking no summary before it is made.
 function buildWith(work BuildWork.handle, path String, output String, options Options, hold Option with BuildHold) returns BuildEnd
+	sweepStaging(output, options: options)
 	var at = path.clone()
 	var built = options.clone()
 	while true 'builds'
@@ -225,8 +226,22 @@ function buildWith(work BuildWork.handle, path String, output String, options Op
 	panic("driver: a build ended without its end")
 end 'buildWith'
 
+// sweepStaging removes, before a compile that makes the executable at output writes it, the entries that processes which have
+// ended left in its staging directory (ast.stagingOf). It runs before the compile's services start, as removeEndedIn may wait
+// (its afterRun removal does), which no message of a service may. An entry whose file a running program still holds is left
+// at once (EndedRemoval.atOnce), and the build category names it at debug.
+function sweepStaging(output String, options Options)
+	if goalOf(output, options: options) != Goal.executable then return
+	let at = try FilePath.from(output) otherwise return
+	let log = options.log.logger(LogCategory.build)
+	for problem in scratch.removeEndedIn(ast.stagingOf(at), prefix: ast.stagingEntryPrefix, removal: scratch.EndedRemoval.atOnce) 'swept'
+		log.debug(problem)
+	end 'swept'
+end 'sweepStaging'
+
 // compileProject is compilePath's compile, which leaves the diagnostics in errs for the caller to report.
 function compileProject(path String, output String, options Options, mutates errs diag.ErrorList)
+	sweepStaging(output, options: options)
 	var p = projectFor(options)
 	var walk = project.Walk.new()
 	let ready = runtimeFor(p, path: path, output: output, options: options, walk: walk, errs: errs)

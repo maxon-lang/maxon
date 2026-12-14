@@ -1,0 +1,158 @@
+// deliveryScratch is an empty directory of the temporary files for the test named test.
+function deliveryScratch(test String) returns FilePath
+	let dir = try FilePath.from(temporaryPath("ast-delivery-{Process.id()}-{test}")) otherwise panic("the scratch path of {test} is not a path")
+	_ = Directory.removeTree(dir.clone())
+	try Directory.createAll(dir.clone()) otherwise panic("the scratch directory of {test} cannot be made")
+	return dir
+end 'deliveryScratch'
+
+function plant(path String, text String)
+	try File.writeBinary(FilePath.init(path), content: text.toByteArray(), mode: FilePermission.normal) otherwise panic("{path} cannot be written")
+end 'plant'
+
+function textAt(path String) returns String
+	return try File.readText(FilePath.init(path)) otherwise panic("{path} cannot be read")
+end 'textAt'
+
+function expectText(path String, expected String)
+	let text = textAt(path)
+	if text != expected then panic("{path} holds \"{text}\", not \"{expected}\"")
+end 'expectText'
+
+// digestOf is the SHA-256 of the file at path, in hexadecimal.
+function digestOf(path String) returns String
+	return Hex.encode(sha256(try File.readBinary(FilePath.init(path)) otherwise panic("{path} cannot be read")))
+end 'digestOf'
+
+// fullDelivery is the delivery of an executable called program in dir with its debug info and its map.
+function fullDelivery(dir FilePath) returns Delivery
+	return Delivery.of(dir.join("program").toString(), debugInfo: true, mapsSymbols: true)
+end 'fullDelivery'
+
+function fullBytes(text String) returns DeliveredBytes
+	return DeliveredBytes.make("{text} program".toByteArray(), sidecar: Option.some("{text} sidecar".toByteArray()), symbolMap: Option.some("{text} map".toByteArray()))
+end 'fullBytes'
+
+// ownEntry is this process's entry of the staging directory of delivery, as the backend names it.
+function ownEntry(delivery Delivery) returns FilePath
+	return delivery.staging().join("{stagingEntryPrefix}{processTag()}")
+end 'ownEntry'
+
+function delivered(delivery Delivery, consumes contents DeliveredBytes)
+	try deliver(delivery, contents: contents, entry: ownEntry(delivery)) otherwise (e) 'refused'
+		panic("the delivery of {delivery.executable} was refused: {e.message()}")
+	end 'refused'
+end 'delivered'
+
+function refusalOfDelivery(delivery Delivery, consumes contents DeliveredBytes) returns DeliveryRefusal
+	if try deliver(delivery, contents: contents, entry: ownEntry(delivery)) 'placed'
+		panic("the delivery of {delivery.executable} was placed")
+	end 'placed' else (e) 'refused'
+		return e
+	end 'refused'
+	panic("the delivery of {delivery.executable} neither placed nor refused")
+end 'refusalOfDelivery'
+
+// besideAt is the path a delivery names beside its executable.
+function besideAt(path Option with String) returns String
+	match path 'path'
+		some(at) then return at.clone()
+		none then panic("the delivery places no file there")
+	end 'path'
+end 'besideAt'
+
+function expectNoStaging(delivery Delivery)
+	if File.exists(delivery.staging()) then panic("the staging directory {delivery.staging()} is left")
+end 'expectNoStaging'
+
+function expectStep(at String, step String)
+	if not at.contains(step) then panic("the refusal names the step \"{at}\", not one of {step}")
+end 'expectStep'
+
+function expectRefused(refusal DeliveryRefusal, step String)
+	match refusal 'refusal'
+		refused(_, at, _) then expectStep(at, step: step)
+		stranded then panic("a refusal that left the earlier files whole stranded some: {refusal.message()}")
+	end 'refusal'
+end 'expectRefused'
+
+test 'a delivery places every file of its set, deletes the stale counts and leaves no staging directory'
+	let dir = deliveryScratch("placed")
+	let delivery = fullDelivery(dir)
+	for path in delivery.files() 'earlier'
+		plant(path, text: "old")
+	end 'earlier'
+	plant(delivery.counts, text: "counts")
+	delivered(delivery, contents: fullBytes("new"))
+	expectText(delivery.executable, expected: "new program")
+	match delivery.sidecar 'sidecar'
+		some(path) then expectText(path, expected: "new sidecar")
+		none then panic("a delivery with debug info has no sidecar")
+	end 'sidecar'
+	match delivery.symbolMap 'map'
+		some(path) then expectText(path, expected: "new map")
+		none then panic("a delivery with a map has none")
+	end 'map'
+	if File.exists(FilePath.init(delivery.counts)) then panic("the counts of the earlier executable are left")
+	expectNoStaging(delivery)
+	_ = Directory.removeTree(dir)
+end 'a delivery places every file of its set, deletes the stale counts and leaves no staging directory'
+
+// On Windows a rename over a file that a handle holds is refused, and the held file is moved aside; elsewhere the rename
+// replaces it. Either way a reader of the earlier executable reads it whole, and the path names the new one.
+test 'a target that a reader holds is replaced, moved aside where the rename over it is refused'
+	let dir = deliveryScratch("held")
+	let delivery = Delivery.of(dir.join("program").toString(), debugInfo: false, mapsSymbols: false)
+	plant(delivery.executable, text: "old")
+	var held = try File.openRead(FilePath.init(delivery.executable)) otherwise panic("{delivery.executable} cannot be opened")
+	delivered(delivery, contents: DeliveredBytes.make("new".toByteArray(), sidecar: Option.none, symbolMap: Option.none))
+	let old = try held.readToEnd() otherwise panic("the held file cannot be read")
+	try held.source.close() otherwise panic("the held file cannot be closed")
+	if old != "old".toByteArray() then panic("the reader of the earlier executable reads what replaced it")
+	expectText(delivery.executable, expected: "new")
+	_ = Directory.removeTree(dir)
+end 'a target that a reader holds is replaced, moved aside where the rename over it is refused'
+
+// A directory planted at the map's path refuses its placing after the debug info is placed, so the earlier debug info must be
+// put back; one at the debug info's path refuses the first placing, before anything is placed.
+test 'a file of the set that cannot be placed puts back what was placed, leaving the earlier set whole'
+	let dir = deliveryScratch("putback")
+	let delivery = fullDelivery(dir)
+	let sidecar = besideAt(delivery.sidecar)
+	plant(delivery.executable, text: "old program")
+	plant(sidecar, text: "old sidecar")
+	try Directory.createAll(FilePath.init(besideAt(delivery.symbolMap)).join("held")) otherwise panic("the map's directory cannot be made")
+	let program = digestOf(delivery.executable)
+	let debugInfo = digestOf(sidecar)
+	expectRefused(refusalOfDelivery(delivery, contents: fullBytes("new")), step: "renaming")
+	if digestOf(delivery.executable) != program then panic("a refused delivery changed the executable")
+	if digestOf(sidecar) != debugInfo then panic("a refused delivery did not put the earlier debug info back")
+	if not Directory.isDirectory(FilePath.init(besideAt(delivery.symbolMap))) then panic("a refused delivery took the directory at the map's path")
+	expectNoStaging(delivery)
+	let first = Delivery.of(dir.join("first").toString(), debugInfo: true, mapsSymbols: false)
+	plant(first.executable, text: "old program")
+	try Directory.createAll(FilePath.init(besideAt(first.sidecar)).join("held")) otherwise panic("the sidecar's directory cannot be made")
+	let firstProgram = digestOf(first.executable)
+	expectRefused(refusalOfDelivery(first, contents: DeliveredBytes.make("new".toByteArray(), sidecar: Option.some("new".toByteArray()), symbolMap: Option.none)), step: "renaming")
+	if digestOf(first.executable) != firstProgram then panic("a delivery refused at its debug info changed the executable")
+	expectNoStaging(first)
+	_ = Directory.removeTree(dir)
+end 'a file of the set that cannot be placed puts back what was placed, leaving the earlier set whole'
+
+test 'a file where the staging directory goes refuses the delivery with E6002 and leaves the outputs as they were'
+	let dir = deliveryScratch("planted")
+	let delivery = fullDelivery(dir)
+	for path in delivery.files() 'earlier'
+		plant(path, text: "old")
+	end 'earlier'
+	plant(delivery.staging().toString(), text: "in the way")
+	let refusal = refusalOfDelivery(delivery, contents: fullBytes("new"))
+	expectRefused(refusal, step: "making the staging directory")
+	let message = refusal.message()
+	if not message.startsWith("could not replace the build output at {delivery.executable}: ") then panic("E6002 reads \"{message}\"")
+	for path in delivery.files() 'kept'
+		expectText(path, expected: "old")
+	end 'kept'
+	expectText(delivery.staging().toString(), expected: "in the way")
+	_ = Directory.removeTree(dir)
+end 'a file where the staging directory goes refuses the delivery with E6002 and leaves the outputs as they were'

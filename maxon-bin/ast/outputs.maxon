@@ -31,11 +31,12 @@ export function writeRefusal(e FileWriteError) returns String
 	end 'kind'
 end 'writeRefusal'
 
-// ReplaceError is why replaceWhole left a file as it was: the write of the new file beside it, or the rename of that over it,
-// was refused.
+// ReplaceError is why a file was not replaced: the write of the new file (writeNew), or its rename into place (renameInto), was
+// refused; stranded is a rename into place refused after the file there was moved aside to aside, which could not be moved back.
 export union ReplaceError implements Error
 	unwritten(refusal FileWriteError)
 	unrenamed(refusal FileRenameError)
+	stranded(refusal FileRenameError, aside FilePath)
 end 'ReplaceError'
 
 // replaceRefusal is the reason the system gave for refusing to replace a file, in words.
@@ -43,9 +44,11 @@ export function replaceRefusal(e ReplaceError) returns String
 	return match e 'error'
 		unwritten(refusal) gives writeRefusal(refusal)
 		unrenamed(refusal) gives renameRefusal(refusal)
+		stranded(refusal, aside) gives "{renameRefusal(refusal)}, and the file that was there could not be moved back from {aside.toString()}"
 	end 'error'
 end 'replaceRefusal'
 
+// renameRefusal is the reason the system gave for refusing a rename, in words.
 function renameRefusal(e FileRenameError) returns String
 	match e 'kind'
 		failed then return "the system refused to rename the new file over it"
@@ -77,21 +80,62 @@ export function processTag() returns String
 	return "{Process.id():010}"
 end 'processTag'
 
+// asideMark names a file that renameInto moved aside, before the suffix that makes its name the writer's own.
+let asideMark = ".aside"
+
 // replaceWhole replaces the file at path with bytes, made with mode, by writing them to a file of its own beside path and
 // renaming that over it, never by writing path in place: a signed Mach-O rewritten in place is SIGKILLed at its next exec, and
 // on Linux a running executable cannot be rewritten in place ("text file busy"). A reader meets the old file or the new one
 // whole. A refused write or rename deletes the file it made and leaves the one at path as it was.
 export function replaceWhole(path FilePath, bytes ByteArray, mode FilePermission) throws ReplaceError
-	let beside = try FilePath.from("{path.toString()}{temporarySuffix()}") otherwise panic("ast: {path.toString()} names a file and refuses a suffix")
-	try File.writeBinary(beside.clone(), content: bytes, mode: mode) otherwise (e) 'unwritten'
+	let beside = suffixedPath(path, mark: "")
+	try writeNew(beside, bytes: bytes, mode: mode)
+	let displaced = try renameInto(beside.clone(), to: path, aside: suffixedPath(path, mark: asideMark)) otherwise (e) 'unrenamed'
 		try File.delete(beside) otherwise ignore
+		throw e
+	end 'unrenamed'
+	match displaced 'displaced'
+		renamedOver then return
+		movedAside(aside) then try File.delete(aside) otherwise ignore
+	end 'displaced'
+end 'replaceWhole'
+
+// suffixedPath is path with mark and temporarySuffix appended: a file of this write's own beside it.
+function suffixedPath(path FilePath, mark String) returns FilePath
+	return try FilePath.from("{path.toString()}{mark}{temporarySuffix()}") otherwise panic("ast: {path.toString()} names a file and refuses a suffix")
+end 'suffixedPath'
+
+// writeNew writes bytes, made with mode, to a file of its own at path, which no reader knows yet; a refused write deletes what it
+// made.
+function writeNew(path FilePath, bytes ByteArray, mode FilePermission) throws ReplaceError
+	try File.writeBinary(path.clone(), content: bytes, mode: mode) otherwise (e) 'unwritten'
+		try File.delete(path) otherwise ignore
 		throw ReplaceError.unwritten(e)
 	end 'unwritten'
-	try File.rename(beside.clone(), to: path.clone()) otherwise (e) 'unrenamed'
-		try File.delete(beside) otherwise ignore
-		throw ReplaceError.unrenamed(e)
-	end 'unrenamed'
-end 'replaceWhole'
+end 'writeNew'
+
+// Displaced is what renameInto did with the file at its target, where there was one: renamed the new file over it, or moved it
+// aside to a path.
+union Displaced
+	renamedOver
+	movedAside(path FilePath)
+end 'Displaced'
+
+// renameInto renames the new file at from over the file at to. Where the system refuses that, as Windows does over an executable
+// that runs, the file at to is renamed to aside and the new file renamed in, on every host; a refusal of that rename moves the
+// file at aside back. A directory at to is never moved: its refusal is the rename's.
+function renameInto(from FilePath, to FilePath, aside FilePath) returns Displaced throws ReplaceError
+	try File.rename(from.clone(), to: to.clone()) otherwise (e) 'refused'
+		if Directory.isDirectory(to.clone()) or not File.exists(to.clone()) then throw ReplaceError.unrenamed(e)
+		try File.rename(to.clone(), to: aside.clone()) otherwise throw ReplaceError.unrenamed(e)
+		try File.rename(from.clone(), to: to.clone()) otherwise (again) 'unplaced'
+			try File.rename(aside.clone(), to: to.clone()) otherwise throw ReplaceError.stranded(again, aside: aside.clone())
+			throw ReplaceError.unrenamed(again)
+		end 'unplaced'
+		return Displaced.movedAside(aside.clone())
+	end 'refused'
+	return Displaced.renamedOver
+end 'renameInto'
 
 // deleteRefusal is the reason the system gave for refusing to delete a file, in words.
 export function deleteRefusal(e FileAccessError) returns String

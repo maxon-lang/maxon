@@ -1,0 +1,408 @@
+// The one door between a compiled executable and its output path. A build delivers a set of files (Delivery): the executable
+// and, beside it, its debug info and the map of its symbols where the build makes them. The door writes the whole set into this
+// process's own entry of a staging directory beside the output, then renames each file into place, the executable last, so that
+// the output's files are all the earlier ones or all the new ones.
+
+// mapExtension is appended to the output's path to name the map of its code's symbols.
+let mapExtension = ".map"
+
+// stagingPrefix and stagingDigestDigits name the staging directory beside an output: the prefix and the leading hexadecimal
+// digits of the SHA-256 of the output's file name, so that every build of one output, by any process, meets in one directory.
+let stagingPrefix = ".staging-"
+
+let stagingDigestDigits = 12 as Count
+
+// stagingEntryPrefix starts the name of a process's entry of a staging directory, which scratch.ownName completes with the
+// process's id, by which a later build removes the entries of processes that have ended (scratch.removeEndedIn).
+export let stagingEntryPrefix = "process-"
+
+// Delivery is the set of files a build places at its output: the executable, its debug info where the build keeps it, the map of
+// its symbols where the build writes one, and the counts a coverage run of an earlier executable left, which it deletes.
+export type Delivery
+	export var executable as String
+	export var sidecar as Option with String
+	export var symbolMap as Option with String
+	export var counts as String
+
+	// of is the delivery of a build to output, with its debug info where debugInfo and the map of its symbols where mapsSymbols.
+	export static function of(output String, debugInfo bool, mapsSymbols bool) returns Delivery
+		var sidecar = Option.none as Option with String
+		if debugInfo then sidecar = Option.some(mxdbg.sidecarPathOf(output))
+		var symbolMap = Option.none as Option with String
+		if mapsSymbols then symbolMap = Option.some("{output}{mapExtension}")
+		return Delivery{executable: output.clone(), sidecar: sidecar, symbolMap: symbolMap, counts: mxdbg.mxcovPathOf(output)}
+	end 'of'
+
+	// files are the paths the delivery places, in the order the door places them: the debug info, the map, the executable last.
+	export function files() returns StringList
+		var files = StringList.create(0)
+		pushSome(files, path: sidecar)
+		pushSome(files, path: symbolMap)
+		files.push(executable.clone())
+		return files
+	end 'files'
+
+	// staging is the staging directory beside the executable.
+	export function staging() returns FilePath
+		return stagingOf(deliveredPath(executable))
+	end 'staging'
+end 'Delivery'
+
+// stagingOf is the staging directory of the builds of output, beside it.
+export function stagingOf(output FilePath) returns FilePath
+	let digits = Hex.encode(sha256(output.filename().toByteArray()))
+	let name = "{stagingPrefix}{digits.sliceBytes(0, endPos: stagingDigestDigits)}"
+	let directory = try output.parent() otherwise return FilePath.init(name)
+	return directory.join(name)
+end 'stagingOf'
+
+function pushSome(mutates files StringList, path Option with String)
+	match path 'path'
+		some(at) then files.push(at.clone())
+		none then return
+	end 'path'
+end 'pushSome'
+
+function deliveredPath(path String) returns FilePath
+	return try FilePath.from(path) otherwise panic("ast: the delivered file {path} is not a path")
+end 'deliveredPath'
+
+export type DeliveredBytes
+	export var executable as ByteArray
+	export var sidecar as Option with ByteArray
+	export var symbolMap as Option with ByteArray
+
+	export static function make(consumes executable ByteArray, consumes sidecar Option with ByteArray, consumes symbolMap Option with ByteArray) returns DeliveredBytes
+		return DeliveredBytes{executable: executable, sidecar: sidecar, symbolMap: symbolMap}
+	end 'make'
+end 'DeliveredBytes'
+
+// DeliveryRefusal is why the door left a delivery's output as it was (refused), or placed some of its files and could not put
+// them all back (stranded): the output, the step the system refused and its reason, and where stranded, the refusals of the
+// put-back and where the earlier and the new files are.
+export union DeliveryRefusal implements Error
+	refused(output String, step String, reason String)
+	stranded(output String, step String, reason String, putBack String, earlier String, fresh String)
+
+	// message is the text of the refusal's E6002.
+	export function message() returns String
+		return match self 'refusal'
+			refused(output, step, reason) gives diag.binaryOutputNotReplaceable(output, step: step, reason: reason)
+			stranded(output, step, reason, putBack, earlier, fresh) gives diag.binaryOutputStranded(output, step: step, reason: reason, putBack: putBack, earlier: earlier, fresh: fresh)
+		end 'refusal'
+	end 'message'
+end 'DeliveryRefusal'
+
+// refuseDelivery reports refusal as E6002, an error of no place in the program, and ends the compiler with the code of a compile
+// with errors.
+export function refuseDelivery(refusal DeliveryRefusal)
+	printError("{diag.CompileError.unplaced(diag.errBinaryOutputNotReplaceable, message: refusal.message()).format()}\n")
+	Process.exit(unwritableExitCode)
+end 'refuseDelivery'
+
+// Placing is a file of a delivery on its way to its target: its bytes, made with mode, and the file of entry they are staged in.
+type Placing
+	var target as FilePath
+	var staged as FilePath
+	var bytes as ByteArray
+	var mode as FilePermission
+
+	static function make(target FilePath, consumes bytes ByteArray, mode FilePermission, entry FilePath) returns Placing
+		return Placing{target: target.clone(), staged: suffixedPath(entry.join(target.filename()), mark: ""), bytes: bytes, mode: mode}
+	end 'make'
+end 'Placing'
+
+typealias Placings = Array with Placing
+
+// Earlier is what was at a placed file's target before it: nothing, a file moved aside to a path, or a file the new one was
+// renamed over, which only the last file of a set is, so that nothing after it can ask for its earlier file back.
+union Earlier
+	nothing
+	movedAside(path FilePath)
+	renamedOver
+end 'Earlier'
+
+typealias Earliers = Array with Earlier
+
+// Failure is a step of the door the system refused and its reason, with the files the refusal left that hold the only copy of
+// an earlier or a new file (strands).
+type Failure
+	var step as String
+	var reason as String
+	var strands as Strands
+
+	static function of(consumes step String, consumes reason String) returns Failure
+		return Failure{step: step, reason: reason, strands: Strands.create(0)}
+	end 'of'
+end 'Failure'
+
+// Strand is a file the door could not put back: where its earlier file is, where nothing was there, where the new one is, and
+// the refusal.
+type Strand
+	var earlier as Option with FilePath
+	var fresh as FilePath
+	var reason as String
+
+	static function make(consumes earlier Option with FilePath, fresh FilePath, consumes reason String) returns Strand
+		return Strand{earlier: earlier, fresh: fresh.clone(), reason: reason}
+	end 'make'
+
+	function earlierText() returns Option with String
+		return match earlier 'earlier'
+			some(path) gives Option.some(path.toString())
+			none gives Option.none
+		end 'earlier'
+	end 'earlierText'
+end 'Strand'
+
+typealias Strands = Array with Strand
+
+// Staging is what a pass of stageAll came to: every file staged, or a refusal, which is vanished where the staging directory went
+// from under the pass.
+union Staging
+	staged
+	vanished(failure Failure)
+	refused(failure Failure)
+end 'Staging'
+
+union Placed
+	placed(earlier Earlier)
+	refused(failure Failure)
+end 'Placed'
+
+// deliver places the files of delivery, whose bytes contents holds, through entry, this process's own entry of the delivery's
+// staging directory: it writes every file there, then renames each into place in the order of Delivery.files. Every file but the
+// last is moved aside before its new one is renamed in, so that a refusal later in the set can put it back; the last, the
+// executable, is renamed over its target (renameInto), so that a program started at that moment runs the earlier executable or
+// the new one. A refusal puts back what was placed and throws. Either way the files this call wrote and moved aside are removed,
+// but those a refusal names; one the system will not remove, as Windows will not an executable a program runs, stays in entry
+// for the sweep of a build after this process has ended. The counts a run of the earlier executable left are deleted once the
+// set is placed.
+export function deliver(delivery Delivery, consumes contents DeliveredBytes, entry FilePath) throws DeliveryRefusal
+	let staging = delivery.staging()
+	let placings = placingsOf(delivery, contents: contents, entry: entry)
+	var asides = FilePathArray.create(0)
+	var unstaged = stageAll(placings, entry: entry, staging: staging)
+	if unstaged.isSome() 'unstaged'
+		leave(placings, asides: asides, keep: StringList.create(0), entry: entry, staging: staging)
+		throw refusalOf(delivery.executable, failure: unstaged.unwrap())
+	end 'unstaged'
+	var earliers = Earliers.create(0)
+	for (at, placing) in placings.enumerated() 'files'
+		match consumes placeOne(placing, last: table.successor(at as Count) == placings.count(), entry: entry, asides: asides) 'placed'
+			placed(earlier) then earliers.push(earlier)
+			refused(failure) then throw undone(delivery, failure: failure, placings: placings, earliers: earliers, asides: asides, entry: entry)
+		end 'placed'
+	end 'files'
+	leave(placings, asides: asides, keep: StringList.create(0), entry: entry, staging: staging)
+	let counts = deliveredPath(delivery.counts)
+	try File.delete(counts) otherwise (e) 'stale'
+		if e == FileAccessError.notFound then return
+		unwritableOutput(delivery.counts, reason: deleteRefusal(e))
+	end 'stale'
+end 'deliver'
+
+// undone is the refusal of delivery by failure, once it has put back what was placed (putBack) and removed what it made but the
+// files the refusal names.
+function undone(delivery Delivery, consumes failure Failure, placings Placings, earliers Earliers, asides FilePathArray, entry FilePath) returns DeliveryRefusal
+	var unplaced = failure
+	unplaced.strands.append(putBack(placings, earliers: earliers))
+	leave(placings, asides: asides, keep: strandedPaths(unplaced.strands), entry: entry, staging: delivery.staging())
+	return refusalOf(delivery.executable, failure: unplaced)
+end 'undone'
+
+// placingsOf are the files of delivery with their bytes from contents, in the order the door places them.
+function placingsOf(delivery Delivery, consumes contents DeliveredBytes, entry FilePath) returns Placings
+	var given = contents
+	var placings = Placings.create(0)
+	addBeside(placings, path: delivery.sidecar, bytes: exchange(given.sidecar, value: Option.none as Option with ByteArray), entry: entry, what: "debug info")
+	addBeside(placings, path: delivery.symbolMap, bytes: exchange(given.symbolMap, value: Option.none as Option with ByteArray), entry: entry, what: "symbol map")
+	placings.push(Placing.make(deliveredPath(delivery.executable), bytes: exchange(given.executable, value: ByteArray.create(0)), mode: FilePermission.executable, entry: entry))
+	return placings
+end 'placingsOf'
+
+// addBeside adds the file beside the executable at path with bytes, which a delivery has exactly where its build made them.
+function addBeside(mutates placings Placings, path Option with String, consumes bytes Option with ByteArray, entry FilePath, what String)
+	if bytes.isSome() != path.isSome() then panic("ast: the {what} that a build made does not match what it delivers")
+	match consumes bytes 'bytes'
+		some(content) then placings.push(Placing.make(besidePath(path), bytes: content, mode: FilePermission.normal, entry: entry))
+		none then return
+	end 'bytes'
+end 'addBeside'
+
+function besidePath(path Option with String) returns FilePath
+	match path 'path'
+		some(at) then return deliveredPath(at)
+		none then panic("ast: a file beside the executable that the delivery does not place")
+	end 'path'
+end 'besidePath'
+
+// stageAll writes every placing's bytes to its staged file, making entry where it is missing. A staging directory that went from
+// under the first pass, as another build of the output removes it once it is empty, is made again by a second, whose refusal is
+// final. It is none, or why nothing was staged.
+function stageAll(placings Placings, entry FilePath, staging FilePath) returns Option with Failure
+	match consumes stageOnce(placings, entry: entry, staging: staging) 'first'
+		staged then return Option.none
+		refused(failure) then return Option.some(failure)
+		vanished then break
+	end 'first'
+	return match consumes stageOnce(placings, entry: entry, staging: staging) 'second'
+		staged gives Option.none
+		refused(failure) gives Option.some(failure)
+		vanished(failure) gives Option.some(failure)
+	end 'second'
+end 'stageAll'
+
+// stageOnce is one pass of stageAll; a refused write removes what the pass wrote.
+function stageOnce(placings Placings, entry FilePath, staging FilePath) returns Staging
+	try Directory.createAll(entry.clone()) otherwise (e) 'unmade'
+		let step = "making the staging directory {staging.toString()}"
+		return match e 'why'
+			notADirectory(path) gives Staging.refused(Failure.of(step, reason: "{path.toString()} is there and is not a directory"))
+			createFailed(path) gives Staging.vanished(Failure.of(step, reason: "the system refused to make {path.toString()}"))
+		end 'why'
+	end 'unmade'
+	for placing in placings 'files'
+		try writeNew(placing.staged, bytes: placing.bytes, mode: placing.mode) otherwise (e) 'unwritten'
+			for written in placings 'written'
+				try File.delete(written.staged) otherwise ignore
+			end 'written'
+			return stagingRefusal(Failure.of("writing {placing.staged.toString()}", reason: replaceRefusal(e)), error: e)
+		end 'unwritten'
+	end 'files'
+	return Staging.staged
+end 'stageOnce'
+
+// stagingRefusal is failure, a refused write of a staged file by error, as stageOnce ends: vanished where the write found no
+// directory to write in.
+function stagingRefusal(consumes failure Failure, error ReplaceError) returns Staging
+	match error 'why'
+		unwritten(refusal) then return Staging.vanished(failure) if refusal == FileWriteError.notFound else Staging.refused(failure)
+		unrenamed or
+		stranded then panic("ast: a write was refused as a rename")
+	end 'why'
+end 'stagingRefusal'
+
+// placeOne renames placing into place, the last of a set over its target (renameInto), any other after moving its target aside;
+// each path a file was moved aside to is added to asides.
+function placeOne(placing Placing, last bool, entry FilePath, mutates asides FilePathArray) returns Placed
+	let target = placing.target.clone()
+	let staged = placing.staged.clone()
+	var earlier = Earlier.nothing
+	if not last and File.exists(target.clone()) and not Directory.isDirectory(target.clone()) 'aside'
+		let aside = asideIn(entry, target: target)
+		try File.rename(target.clone(), to: aside.clone()) otherwise (e) 'unmoved'
+			return Placed.refused(Failure.of("moving {target.toString()} aside to {aside.toString()}", reason: renameRefusal(e)))
+		end 'unmoved'
+		asides.push(aside.clone())
+		earlier = Earlier.movedAside(aside)
+	end 'aside'
+	let displaced = try renameInto(staged.clone(), to: target.clone(), aside: asideIn(entry, target: target)) otherwise (e) 'unplaced'
+		return Placed.refused(placingRefusal(e, staged: staged, target: target))
+	end 'unplaced'
+	match displaced 'displaced'
+		renamedOver then break
+		movedAside(aside) then asides.push(aside.clone())
+	end 'displaced'
+	if last then earlier = earlierOf(displaced)
+	return Placed.placed(earlier)
+end 'placeOne'
+
+// placingRefusal is the failure of the rename of the file staged at staged to target by error, with the earlier file it strands
+// where error moved it aside and could not move it back.
+function placingRefusal(error ReplaceError, staged FilePath, target FilePath) returns Failure
+	var failure = Failure.of("renaming {staged.toString()} to {target.toString()}", reason: replaceRefusal(error))
+	match error 'why'
+		stranded(_, aside) then failure.strands.push(Strand.make(Option.some(aside.clone()), fresh: staged, reason: "moving {aside.toString()} back to {target.toString()} was refused"))
+		unwritten or
+		unrenamed then break
+	end 'why'
+	return failure
+end 'placingRefusal'
+
+// earlierOf is what was at the target of the file renameInto placed, which displaced says.
+function earlierOf(displaced Displaced) returns Earlier
+	return match displaced 'displaced'
+		renamedOver gives Earlier.renamedOver
+		movedAside(aside) gives Earlier.movedAside(aside.clone())
+	end 'displaced'
+end 'earlierOf'
+
+// asideIn is a path of entry, this write's own, that the file at target is moved aside to.
+function asideIn(entry FilePath, target FilePath) returns FilePath
+	return suffixedPath(entry.join(target.filename()), mark: asideMark)
+end 'asideIn'
+
+// putBack puts back what was at the target of each placed file, last placed first, and is the files it could not.
+function putBack(placings Placings, earliers Earliers) returns Strands
+	var strands = Strands.create(0)
+	var at = earliers.count()
+	while at > 0 'placed'
+		at = table.predecessor(at)
+		let target = (try placings.get(at) otherwise panic("ast: a placed file past the placings")).target.clone()
+		match try earliers.get(at) otherwise panic("ast: a placed file past its earlier files") 'earlier'
+			nothing then deleteNew(target, strands: strands)
+			movedAside(aside) then moveBack(aside, target: target, strands: strands)
+			renamedOver then panic("ast: a file renamed over its target is the last of its set, which no refusal follows")
+		end 'earlier'
+	end 'placed'
+	return strands
+end 'putBack'
+
+// deleteNew deletes the new file placed at target, where nothing was before it; a refusal is added to strands.
+function deleteNew(target FilePath, mutates strands Strands)
+	try File.delete(target.clone()) otherwise (e) 'undeleted'
+		strands.push(Strand.make(Option.none, fresh: target, reason: "deleting the new {target.toString()}: {deleteRefusal(e)}"))
+	end 'undeleted'
+end 'deleteNew'
+
+// moveBack renames the earlier file at aside back over the new one at target; a refusal is added to strands.
+function moveBack(aside FilePath, target FilePath, mutates strands Strands)
+	try File.rename(aside.clone(), to: target.clone()) otherwise (e) 'unmoved'
+		strands.push(Strand.make(Option.some(aside.clone()), fresh: target, reason: "moving {aside.toString()} back to {target.toString()}: {renameRefusal(e)}"))
+	end 'unmoved'
+end 'moveBack'
+
+// strandedPaths are the paths of every earlier and new file of strands, which only those paths hold.
+function strandedPaths(strands Strands) returns StringList
+	var paths = StringList.create(0)
+	for strand in strands 'strands'
+		pushSome(paths, path: strand.earlierText())
+		paths.push(strand.fresh.toString())
+	end 'strands'
+	return paths
+end 'strandedPaths'
+
+// refusalOf is the refusal of the delivery of output by failure: refused where it strands nothing, stranded otherwise.
+function refusalOf(output String, failure Failure) returns DeliveryRefusal
+	if failure.strands.isEmpty() then return DeliveryRefusal.refused(output.clone(), step: failure.step.clone(), reason: failure.reason.clone())
+	var putBacks = StringList.create(0)
+	var earlier = StringList.create(0)
+	var fresh = StringList.create(0)
+	for strand in failure.strands 'strands'
+		putBacks.push(strand.reason.clone())
+		pushSome(earlier, path: strand.earlierText())
+		fresh.push(strand.fresh.toString())
+	end 'strands'
+	if earlier.isEmpty() then earlier.push(nothingEarlier)
+	return DeliveryRefusal.stranded(output.clone(), step: failure.step.clone(), reason: failure.reason.clone(), putBack: putBacks.joined(separator: strandSeparator), earlier: earlier.joined(separator: strandSeparator), fresh: fresh.joined(separator: strandSeparator))
+end 'refusalOf'
+
+let strandSeparator = "; "
+
+// nothingEarlier is where the earlier files of a stranded delivery are when nothing was at the target of any.
+let nothingEarlier = "no place: nothing was there before"
+
+// leave removes the staged files of placings and the files in asides, all but those keep names, then entry and the staging
+// directory where they are empty, as another build of the output may still work in them. What the system will not remove stays
+// for the sweep (stagingEntryPrefix), as an executable that a program runs does on Windows.
+function leave(placings Placings, asides FilePathArray, keep StringList, entry FilePath, staging FilePath)
+	for placing in placings 'staged'
+		if not keep.contains(placing.staged.toString()) then try File.delete(placing.staged.clone()) otherwise ignore
+	end 'staged'
+	for aside in asides 'asides'
+		if not keep.contains(aside.toString()) then try File.delete(aside.clone()) otherwise ignore
+	end 'asides'
+	try Directory.delete(entry.clone()) otherwise ignore
+	try Directory.delete(staging.clone()) otherwise ignore
+end 'leave'
