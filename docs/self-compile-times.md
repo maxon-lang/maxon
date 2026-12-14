@@ -914,6 +914,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-14 | e6b4d5db | The scriptlib tier returns for single-file programs, with maxon check scriptlib | 261186 | 3938 | 3970 | 4058 | 11806820 | 1092.6 | 1137.5 | desky x64-windows | busy machine | 2356 | 75864 |
 | 2026-12-14 | 03fc807c | Every name the compiler makes from its process id has one length, so two builds of one program allocate alike | 261194 | 5029 | 5054 | 4696 | 11807204 | 1077.5 | 1121.2 | eric-pc x64-windows | busy machine | 2955 | 75864 |
 | 2026-12-14 | 246bc68a | Every signal Go's sigtable throws or panics on and every Windows exception no handler takes ends through the fatal door, from one signal table in the ABI table | 261884 | 4564 | 4672 | 4692 | 11833764 | 1083.8 | 1127.7 | eric-pc x64-windows |  | 2953 | 76021 |
+| 2026-12-14 | e9e3b762 | The seed archive carries its runtime and library, fetch-seed stages them apart, and the tools spell a pid as the compiler does | 262498 | 4594 | 4713 | 4693 | 11860580 | 1081.3 | 1124.9 | eric-pc x64-windows |  | 2956 | 76029 |
 
 ## Growth with the size of a program
 
@@ -985,6 +986,7 @@ whose time grew within bounds. Only allocations decide; bytes, processor time an
 | 2026-12-14 | e6b4d5db | desky x64-windows | 6 | 61699177 | 10204.3 | 8187 | 1084.1 | 1.999 | 2.01 | 1.83 | NONDETERMINISTIC: rung 1 is nondeterministic: its two builds made 11592669 and 11592669 allocations of 1407366181 and 1407366161 bytes | — | — |
 | 2026-12-14 | 03fc807c | eric-pc x64-windows | 6 | 61703832 | 10205.3 | 10296 | 1082.6 | 1.999 | 2.35 | 1.86 | — | — | — |
 | 2026-12-14 | 246bc68a | eric-pc x64-windows | 6 | 61747664 | 10206.7 | 10156 | 1082.9 | 1.999 | 2.05 | 1.82 | — | — | — |
+| 2026-12-14 | e9e3b762 | eric-pc x64-windows | 6 | 61809938 | 10201.3 | 10218 | 1078.8 | 1.999 | 2.08 | 1.84 | — | 155800748 | 2.000 |
 
 ## Self-build A/B and the run-time checks in the compiler
 
