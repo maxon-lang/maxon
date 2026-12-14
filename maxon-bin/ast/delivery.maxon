@@ -54,6 +54,15 @@ export type Delivery
 	end 'entry'
 end 'Delivery'
 
+// outputLockOf is the lock that every build of output holds from before its decision until its set is placed, in its staging
+// directory, which therefore stays: a lock's file is never deleted, as a build that opened it holds the file a delete would
+// leave and the next build would lock another.
+export function outputLockOf(output FilePath) returns FilePath
+	return stagingOf(output).join(outputLockName)
+end 'outputLockOf'
+
+let outputLockName = "lock"
+
 // stagingOf is the staging directory of the builds of output, beside it.
 export function stagingOf(output FilePath) returns FilePath
 	let digits = Hex.encode(sha256(output.filename().toByteArray()))
@@ -175,8 +184,8 @@ end 'Strand'
 
 typealias Strands = Array with Strand
 
-// Staging is what a pass of stageAll came to: every file staged, or a refusal, which is vanished where the staging directory went
-// from under the pass.
+// Staging is what a pass of stageAll came to: every file staged, or a refusal, which is vanished where the entry went from under
+// the pass.
 union Staging
 	staged
 	vanished(failure Failure)
@@ -203,7 +212,7 @@ export function deliver(delivery Delivery, consumes contents DeliveredBytes) thr
 	var asides = FilePathArray.create(0)
 	var unstaged = stageAll(placings, entry: entry, staging: staging)
 	if unstaged.isSome() 'unstaged'
-		leave(placings, asides: asides, keep: StringList.create(0), entry: entry, staging: staging)
+		leave(placings, asides: asides, keep: StringList.create(0), entry: entry)
 		throw refusalOf(delivery.executable, failure: unstaged.unwrap())
 	end 'unstaged'
 	var earliers = Earliers.create(0)
@@ -213,7 +222,7 @@ export function deliver(delivery Delivery, consumes contents DeliveredBytes) thr
 			refused(failure) then throw undone(delivery, failure: failure, placings: placings, earliers: earliers, asides: asides, entry: entry)
 		end 'placed'
 	end 'files'
-	leave(placings, asides: asides, keep: StringList.create(0), entry: entry, staging: staging)
+	leave(placings, asides: asides, keep: StringList.create(0), entry: entry)
 	let counts = deliveredPath(delivery.counts)
 	try File.delete(counts) otherwise (e) 'stale'
 		if e == FileAccessError.notFound then return
@@ -232,7 +241,7 @@ function undone(delivery Delivery, consumes failure Failure, placings Placings, 
 		kept.push(strand.keptIn(staging))
 	end 'strands'
 	unplaced.strands = kept
-	leave(placings, asides: asides, keep: strandedPaths(unplaced.strands), entry: entry, staging: staging)
+	leave(placings, asides: asides, keep: strandedPaths(unplaced.strands), entry: entry)
 	return refusalOf(delivery.executable, failure: unplaced)
 end 'undone'
 
@@ -262,8 +271,8 @@ function besidePath(path Option with String) returns FilePath
 	end 'path'
 end 'besidePath'
 
-// stageAll writes every placing's bytes to its staged file, making entry where it is missing. A staging directory that went from
-// under the first pass, as another build of the output removes it once it is empty, is made again by a second, whose refusal is
+// stageAll writes every placing's bytes to its staged file, making entry where it is missing. An entry that went from under the
+// first pass, as another delivery of this process removes it once it is empty, is made again by a second, whose refusal is
 // final. It is none, or why nothing was staged.
 function stageAll(placings Placings, entry FilePath, staging FilePath) returns Option with Failure
 	match consumes stageOnce(placings, entry: entry, staging: staging) 'first'
@@ -282,9 +291,10 @@ end 'stageAll'
 function stageOnce(placings Placings, entry FilePath, staging FilePath) returns Staging
 	try Directory.createAll(entry.clone()) otherwise (e) 'unmade'
 		let step = "making the staging directory {staging.toString()}"
+		let failure = Failure.of(step, reason: createRefusal(e))
 		return match e 'why'
-			notADirectory(path) gives Staging.refused(Failure.of(step, reason: "{path.toString()} is there and is not a directory"))
-			createFailed(path) gives Staging.vanished(Failure.of(step, reason: "the system refused to make {path.toString()}"))
+			notADirectory gives Staging.refused(failure)
+			createFailed gives Staging.vanished(failure)
 		end 'why'
 	end 'unmade'
 	for placing in placings 'files'
@@ -414,10 +424,11 @@ let nothingEarlier = "nowhere, as nothing was there before"
 // so that no sweep removes the one copy of an earlier or a new file.
 let strandedPrefix = "stranded-"
 
-// leave removes the staged files of placings and the files in asides, all but those keep names, then entry and the staging
-// directory where they are empty, as another build of the output may still work in them. What the system will not remove stays
-// for the sweep (stagingEntryPrefix), as an executable that a program runs does on Windows.
-function leave(placings Placings, asides FilePathArray, keep StringList, entry FilePath, staging FilePath)
+// leave removes the staged files of placings and the files in asides, all but those keep names, then entry where it is empty, as
+// another delivery of this process may still work in it. What the system will not remove stays for the sweep
+// (stagingEntryPrefix), as an executable that a program runs does on Windows. The staging directory stays, as it holds the
+// output's lock (outputLockOf).
+function leave(placings Placings, asides FilePathArray, keep StringList, entry FilePath)
 	for placing in placings 'staged'
 		if not keep.contains(placing.staged.toString()) then try File.delete(placing.staged.clone()) otherwise ignore
 	end 'staged'
@@ -425,7 +436,6 @@ function leave(placings Placings, asides FilePathArray, keep StringList, entry F
 		if not keep.contains(aside.toString()) then try File.delete(aside.clone()) otherwise ignore
 	end 'asides'
 	try Directory.delete(entry.clone()) otherwise ignore
-	try Directory.delete(staging.clone()) otherwise ignore
 end 'leave'
 
 // strandedOutOf is path, moved out of a process's entry of staging to a name of strandedPrefix where it lies in one, or path
@@ -438,3 +448,11 @@ function strandedOutOf(path FilePath, staging FilePath) returns FilePath
 	try File.renameNew(path.clone(), to: kept.clone()) otherwise return path.clone()
 	return kept
 end 'strandedOutOf'
+
+// createRefusal is the reason the system gave for making no directory, in words.
+export function createRefusal(e DirectoryCreateError) returns String
+	return match e 'why'
+		notADirectory(path) gives "{path.toString()} is there and is not a directory"
+		createFailed(path) gives "the system refused to make {path.toString()}"
+	end 'why'
+end 'createRefusal'

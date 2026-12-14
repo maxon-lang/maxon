@@ -8,8 +8,6 @@ let buildRecordsFolder = "builds"
 
 let buildRecordExtension = ".mxbr"
 
-let buildLockExtension = ".lock"
-
 let buildRecordMagic = "maxon build record"
 
 let buildRecordFormat = 2 as Count
@@ -189,13 +187,22 @@ function discoveryWalk(recording BuildRecording) returns project.Walk
 	end 'recording'
 end 'discoveryWalk'
 
-// deliveredBuild is the build of path to output, which `build` delivers where the options say so (Options.deliversBuild). Where
-// the build cache allows a record (usesBuildCache), the output's lock is held from the decision until its record is written, so
-// that two builds of one output never write it at once, and an output its record finds up to date is not compiled unless
-// --rebuild or an option that observes the compile (observesCompile) asks. The record is written, and the build says Compiled, as
-// its compile ends (deliverBuild). Every path of it that compiles logs why, once (CompileReason).
+// deliveredBuild is the build of path to output, which `build` delivers where the options say so (Options.deliversBuild). Every
+// such build holds the output's lock (heldOutputLock) from before its decision until its set is placed and its record written,
+// so that two builds of one output never place it at once, whether or not the cache keeps a record of it.
 function deliveredBuild(path String, output String, options Options) returns ExitCode
 	if not options.deliversBuild then return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
+	var lock = heldOutputLock(output)
+	let code = lockedBuild(path, output: output, options: options)
+	try lock.release() otherwise panic("driver: the lock of the build of {output} could not be given up")
+	return code
+end 'deliveredBuild'
+
+// lockedBuild is deliveredBuild under the output's lock. Where the build cache allows a record (usesBuildCache), an output its
+// record finds up to date is not compiled unless --rebuild or an option that observes the compile (observesCompile) asks. The
+// record is written, and the build says Compiled, as its compile ends (deliverBuild). Every path of it that compiles logs why,
+// once (CompileReason).
+function lockedBuild(path String, output String, options Options) returns ExitCode
 	let cached = withCache(options, makesProgram: true)
 	if not usesBuildCache(cached) then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.cacheUnused)
 	var place as String
@@ -204,27 +211,20 @@ function deliveredBuild(path String, output String, options Options) returns Exi
 		none then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.noCacheRoot)
 		unidentified(why) then return unidentifiedBuild(path, output: output, options: options, why: why)
 	end 'place'
-	var lock as FileLock
-	match consumes heldBuildLock("{place}{buildLockExtension}", output: output) 'lock'
-		held(taken) then lock = taken
-		unopened(why) then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.lockUnopened(why))
-	end 'lock'
 	let record = "{place}{buildRecordExtension}"
 	let key = buildKeyOf(options, compiler: cached.compiler, program: path)
 	var reason as CompileReason
 	match consumes decision(record, key: key, compiler: cached.compiler, options: options) 'decided'
 		stale(why) then reason = why
-		fresh then return upToDate(lock, output: output, options: options)
+		fresh then return upToDate(output, options: options)
 	end 'decided'
 	logCompiling(options, output: output, reason: reason)
 	// A compile that fails, or writes an output it cannot read back, leaves no record that could find the output up to date.
 	_ = deleteAll([record.clone()])
 	var planned = options.clone()
 	planned.buildRecord = BuildRecording.kept(BuildPlan.make(record.clone(), key: key, compiler: cached.compiler.clone()))
-	let code = buildPath(path, output: output, options: planned, hold: Option.none).unstopped().code
-	try lock.release() otherwise panic("driver: the lock of the build of {output} could not be given up")
-	return code
-end 'deliveredBuild'
+	return buildPath(path, output: output, options: planned, hold: Option.none).unstopped().code
+end 'lockedBuild'
 
 // decision is whether a delivered build with options compiles the output whose record is at record, for key by compiler:
 // --rebuild, then an option that observes the compile, then what the record finds.
@@ -234,10 +234,9 @@ function decision(record String, key table.Digest, compiler table.Digest, option
 	return freshness(record, key: key, compiler: compiler)
 end 'decision'
 
-// upToDate ends a delivered build whose output its record finds up to date, holding lock: it says so and compiles nothing.
-function upToDate(consumes lock FileLock, output String, options Options) returns ExitCode
+// upToDate ends a delivered build whose output its record finds up to date: it says so and compiles nothing.
+function upToDate(output String, options Options) returns ExitCode
 	print("{upToDateReport}{output}\n")
-	try lock.release() otherwise panic("driver: the lock of the build of {output} could not be given up")
 	recordAfter(options.recordedProject, code: 0)
 	return 0
 end 'upToDate'
@@ -254,23 +253,29 @@ function unrecordedBuild(path String, output String, options Options, reason Com
 	return buildPath(path, output: output, options: options, hold: Option.none).unstopped().code
 end 'unrecordedBuild'
 
-// BuildLock is the lock of the build of an output, held, or why its file could not be opened.
-union BuildLock
-	held(lock FileLock)
-	unopened(why String)
-end 'BuildLock'
-
-// heldBuildLock is the lock at path of the build of output, taken at once where no other build holds it, and otherwise after saying
-// once on standard error that this build waits for it; unopened, after a warning, where the lock's file cannot be opened.
-function heldBuildLock(path String, output String) returns BuildLock
-	let at = try FilePath.from(path) otherwise panic("driver: the build lock {path} is not a path")
-	let lock = try FileLock.acquireAnnouncing(at, kind: FileLockKind.exclusive, line: "{waitingReport}{output}", stream: LogStream.standardError) otherwise (e) 'unlocked'
-		let why = "cannot take the lock {path}: {e.name}"
-		printError("warning: no build record is kept for {output}: {why}\n")
-		return BuildLock.unopened(why)
+// heldOutputLock is the lock of the builds of output (ast.outputLockOf), taken at once where no other build holds it, and
+// otherwise after saying once on standard error that this build waits for it. A lock that cannot be made or opened refuses the
+// build with E6002 before it compiles, and the output stays as it was: no build places an output unlocked.
+function heldOutputLock(output String) returns FileLock
+	let at = try FilePath.from(output) otherwise 'unnamed'
+		ast.unwritablePath(output)
+		panic("driver: the build went on past an output the system cannot name: {output}")
+	end 'unnamed'
+	let lock = ast.outputLockOf(at)
+	let staging = try lock.parent() otherwise panic("driver: the lock {lock.toString()} lies in no directory")
+	try Directory.createAll(staging.clone()) otherwise (e) 'unmade'
+		refuseLock(output, lock: lock, reason: ast.createRefusal(e))
+	end 'unmade'
+	return try FileLock.acquireAnnouncing(lock.clone(), kind: FileLockKind.exclusive, line: "{waitingReport}{output}", stream: LogStream.standardError) otherwise (e) 'unlocked'
+		refuseLock(output, lock: lock, reason: ast.writeRefusal(e))
+		panic("driver: the build went on past the refusal of its lock {lock.toString()}")
 	end 'unlocked'
-	return BuildLock.held(lock)
-end 'heldBuildLock'
+end 'heldOutputLock'
+
+// refuseLock ends a build of output whose lock could not be taken, for reason, with E6002.
+function refuseLock(output String, lock FilePath, reason String)
+	ast.refuseDelivery(ast.DeliveryRefusal.refused(output.clone(), step: "locking the output with {lock.toString()}", reason: reason.clone()))
+end 'refuseLock'
 
 // compilingMessage and the attribute keys make the line of the build category that says why a delivered build compiles:
 // tests/servers/cli's build cases match it.
@@ -307,7 +312,6 @@ union CompileReason
 	cacheUnused
 	noCacheRoot
 	outputUnidentified(why String)
-	lockUnopened(why String)
 
 	function name() returns String
 		return match self 'reason'
@@ -326,7 +330,6 @@ union CompileReason
 			cacheUnused gives "cacheUnused"
 			noCacheRoot gives "noCacheRoot"
 			outputUnidentified gives "outputUnidentified"
-			lockUnopened gives "lockUnopened"
 		end 'reason'
 	end 'name'
 
@@ -343,7 +346,6 @@ union CompileReason
 			outputChanged(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
 			outputMissing(path) then attrs.push(LogAttr.string(pathAttribute, value: path.clone()))
 			outputUnidentified(why) then attrs.push(LogAttr.string(whyAttribute, value: why.clone()))
-			lockUnopened(why) then attrs.push(LogAttr.string(whyAttribute, value: why.clone()))
 			noRecord or
 			recordFormat or
 			recordBroken or
