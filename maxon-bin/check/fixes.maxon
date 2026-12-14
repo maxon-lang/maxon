@@ -48,6 +48,17 @@ let discardPrefix = "_ = "
 
 let fixKindEnds = "ends"
 
+let fixKindUnreachable = "unreachable"
+
+let fixKindLabel = "label"
+
+let fixKindBareCase = "bare case"
+
+// nameRefToStart is how far a name's reference, which a node records for the name it holds, is past where the name starts.
+let nameRefToStart = 1 as Count
+
+let colonByte = 58 as Byte
+
 let fixKindService = "service"
 
 // typeKeyword and serviceKeyword are the words that open the declaration of a type and of a service.
@@ -1347,6 +1358,54 @@ export function deletedLinesFix(module diag.ModuleID, begin diag.U32, until diag
 	edits.push(diag.FixEdit.make(module, begin: begin, until: until, text: ""))
 	return fixOf(fixKindDiscard, edits: edits)
 end 'deletedLinesFix'
+
+// unreachableFix deletes the lines of the statements of a block that never run: from the line of the statement first, the
+// first that follows a keyword terminator, to the end of the block, which the layout ends at the first line indented less. A
+// line that holds code and a comment after it is the author's to change, and so is a statement that shares its line with
+// code that stays, so neither has a fix.
+function unreachableFix(t ast.Tree, first ast.NodeID) returns diag.Fix
+	let begin = t.startOf(first) as Count
+	let lineStart = ast.lineBegin(t.text, at: begin)
+	let indent = indentWidth(t.text, begin: lineStart)
+	if indent == 0 or not isGrouping(t.text, begin: offsetPast(lineStart, by: indent), until: begin) then return diag.Fix.none()
+	var at = lineStart
+	while at < t.text.byteLength() and indentWidth(t.text, begin: at) >= indent 'lines'
+		if ast.trailsComment(t.text, at: at) then return diag.Fix.none()
+		at = ast.lineAfter(t.text, at: at)
+	end 'lines'
+	return replaceFix(t, kind: fixKindUnreachable, begin: ast.textOffset(lineStart), until: ast.textOffset(at), text: "")
+end 'unreachableFix'
+
+// isGrouping is whether the bytes from begin until until are opening parentheses alone, which a statement that starts with a
+// grouped expression has before its first node.
+function isGrouping(text String, begin Count, until Count) returns bool
+	for i in begin upto until 'bytes'
+		if text.byteAt(i) != openParenByte then return false
+	end 'bytes'
+	return true
+end 'isGrouping'
+
+// labelDroppedFix deletes the label of the argument arg and the colon after it, which leaves the argument to bind the
+// parameter its place gives: the caller asks it only where that is the parameter the label named.
+function labelDroppedFix(t ast.Tree, arg ast.NodeID) returns diag.Fix
+	let label = ast.argLabel(t, id: arg).clone()
+	let begin = try (ast.argLabelRef(t, id: arg) as Count) - nameRefToStart otherwise panic("fixes: a label starts before its module")
+	let value = ast.exprStart(t, e: ast.argValue(t, id: arg))
+	let colon = begin + label.byteLength()
+	if not holdsAt(t.text, at: begin, word: label) or colon >= value or t.text.byteAt(colon) != colonByte then return diag.Fix.none()
+	return replaceFix(t, kind: fixKindLabel, begin: ast.textOffset(begin), until: ast.textOffset(value), text: "")
+end 'labelDroppedFix'
+
+// qualifiedCaseFix writes the case of the pattern pattern bare, by deleting the type's name and the dot before it.
+function qualifiedCaseFix(t ast.Tree, pattern ast.NodeID) returns diag.Fix
+	let begin = t.startOf(pattern) as Count
+	let qualifier = ast.patternCaseName(t, id: pattern).clone()
+	let member = ast.patternMember(t, id: pattern).clone()
+	let dot = ast.skipSpace(t.text, at: offsetPast(begin, by: qualifier.byteLength()))
+	let bare = ast.skipSpace(t.text, at: offsetPast(dot, by: 1))
+	if not holdsAt(t.text, at: begin, word: qualifier) or not holdsAt(t.text, at: dot, word: ".") or not holdsAt(t.text, at: bare, word: member) then return diag.Fix.none()
+	return replaceFix(t, kind: fixKindBareCase, begin: ast.textOffset(begin), until: ast.textOffset(bare), text: "")
+end 'qualifiedCaseFix'
 
 // discardResultFix writes '_ = ' at at in module, the start of a statement that is a call alone, which then discards the call's
 // result.

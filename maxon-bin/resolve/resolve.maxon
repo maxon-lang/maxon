@@ -125,9 +125,23 @@ function checkEnd(r Resolver, label String, endNode ast.NodeID, mutates errs dia
 	let got = ast.endLabelName(r.tree, id: endNode)
 	if got != label 'bad'
 		let off = r.tree.leadStart(endNode, lead: ast.LeadToken.endKeyword)
-		pushErr(errs, modID: r.modID, off: off, code: diag.errMismatchedEndLabel, msg: diag.mismatchedEndLabel(label, got: got))
+		diag.pushFixedError(errs, code: diag.errMismatchedEndLabel, message: diag.mismatchedEndLabel(label, got: got), module: r.modID, offset: off, fix: endLabelFix(r, label: label, endNode: endNode))
 	end 'bad'
 end 'checkEnd'
+
+// fixKindEndLabel is the kind of the fix that writes the label a header opened where its block's end names another.
+let fixKindEndLabel = "end label"
+
+// endLabelFix writes the label the header opened in place of the label of the end of endNode, which nothing refers to: no
+// program can tell the two apart. A header with no label has none to write.
+function endLabelFix(r Resolver, label String, endNode ast.NodeID) returns diag.Fix
+	if label == "" then return diag.Fix.none()
+	let begin = r.tree.startOf(endNode)
+	let until = ast.textOffset((begin as Count) + ast.endLabelName(r.tree, id: endNode).byteLength())
+	var edits = diag.FixEdits.create(0)
+	edits.push(diag.FixEdit.make(r.modID, begin: begin, until: until, text: label.clone()))
+	return diag.Fix.make(fixKindEndLabel, edits: edits, standing: diag.FixStanding.onlyChange)
+end 'endLabelFix'
 
 // openLabel starts a block or declaration that is labelled name at at, and reports it when a block or declaration that
 // encloses it has the same label.

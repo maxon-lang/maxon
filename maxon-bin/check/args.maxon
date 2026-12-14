@@ -34,6 +34,14 @@ function argSlot(index Count, label String, specs ast.ParamSpecList) returns Opt
 	return Option.none
 end 'argSlot'
 
+// firstLabelFix drops the label of the first argument where the argument then binds the parameter the label named: an
+// argument with no label stands for the first parameter. A label that names another parameter, or none, is the author's to
+// settle, since without it the argument would bind a different one.
+function firstLabelFix(t ast.Tree, arg ast.NodeID, label String, specs ast.ParamSpecList) returns diag.Fix
+	if (try specs.get(0) otherwise panic("specs: index out of range")).name != label then return diag.Fix.none()
+	return labelDroppedFix(t, arg: arg)
+end 'firstLabelFix'
+
 function argumentCount(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID) returns Count
 	return ms.tree().listLen(ast.callExprArgsRef(ms.tree(), id: call))
 end 'argumentCount'
@@ -98,7 +106,7 @@ function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID
 		var slot = seen
 		if seen < specs.count() and specs.get(seen).name == positionalName and (label == "" or not specs.get(seen).has(ast.ParamFlag.discard)) 'positional'
 			if label != "" 'labelled'
-				failAt(c, p: p, ms: ms, node: arg, code: diag.errBuiltinArgNamed, msg: diag.builtinArgNamed(), errs: errs)
+				checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: arg), code: diag.errBuiltinArgNamed, msg: diag.builtinArgNamed(), fix: labelDroppedFix(ms.tree(), arg: arg), errs: errs)
 				return false
 			end 'labelled'
 		end 'positional' else if seen == 0 and label == "" 'first'
@@ -110,7 +118,7 @@ function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID
 			end 'taken'
 		end 'placed' else 'labelled'
 			if seen == 0 and not (try specs.get(0) otherwise panic("specs: index out of range")).hasDefault() and not (try specs.get(0) otherwise panic("specs: index out of range")).has(ast.ParamFlag.labelled) 'noDefault'
-				failAt(c, p: p, ms: ms, node: arg, code: diag.errCallFirstArgNamed, msg: diag.firstArgNamed(), errs: errs)
+				checkFailFixed(c.modID, off: offsetOf(c, p: p, ms: ms, node: arg), code: diag.errCallFirstArgNamed, msg: diag.firstArgNamed(), fix: firstLabelFix(ms.tree(), arg: arg, label: label, specs: specs), errs: errs)
 				return false
 			end 'noDefault'
 			if label == "" 'unlabelled'
