@@ -6,6 +6,10 @@ let StagingDigestDigits = 12 as Count
 
 let StagingEntryPrefix = "process-"
 
+// OutputLockName is the file of the staging directory that every build of the output holds, and which stays: the compiler's
+// ast.outputLockOf names it so.
+public let OutputLockName = "lock"
+
 // A build of an output stages its files in a directory beside it that its file name alone fixes, so that every build of one output
 // meets in one directory (ast.stagingOf), and each process has its own entry of it (ast.Delivery.entry).
 
@@ -21,11 +25,21 @@ public function stagingEntryOf(output FilePath, pid Pid) returns FilePath
 	return stagingDirectoryOf(output).join("{StagingEntryPrefix}{processTag(pid)}")
 end 'stagingEntryOf'
 
-// stagingLeftoversOf are the entries a build of output leaves in its staging directory, none where the directory is gone.
+// outputLockOf is the lock that every build of output holds, in its staging directory.
+public function outputLockOf(output FilePath) returns FilePath
+	return stagingDirectoryOf(output).join(OutputLockName)
+end 'outputLockOf'
+
+// stagingLeftoversOf are the entries a build of output leaves in its staging directory (a process's entry, a stranded file): all
+// but the output's lock, none where the directory is gone.
 public function stagingLeftoversOf(output FilePath) returns FilePathArray
 	let staging = stagingDirectoryOf(output)
-	if not Directory.isDirectory(staging) then return FilePathArray.create(0)
-	return listing(staging)
+	var left = FilePathArray.create(0)
+	if not Directory.isDirectory(staging) then return left
+	for entry in listing(staging) 'entries'
+		if entry.filename() != OutputLockName then left.push(entry.clone())
+	end 'entries'
+	return left
 end 'stagingLeftoversOf'
 
 // debugInfoBeside is the sidecar an executable that was built with debug info has beside it.
