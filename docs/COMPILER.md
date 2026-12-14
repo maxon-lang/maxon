@@ -2775,9 +2775,9 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
     trap answers the `pause` as itself, and the trap is passed by the run it comes in. `pause` of a stopped program is
     refused (`the program is already stopped`). A fault stops the program with a `stop` of reason `fault` whose `fault`
     names it as the program's own fault handler would (the host's `FaultClass`): the Windows host by the exception code,
-    through the table the handler is written from (`backend.windowsFaults`), and the macOS host by the handler's rule for a
-    bad access (`backend.isStackOverflow`), walking the paths to the guards of the faulting thread's stacks
-    (`backend.stackGuardPaths`) with the figures of the program's sidecar; a sidecar that lacks them is refused at the
+    through the table the handler is written from (`target.windowsFaults`), and the macOS host by the handler's rule for a
+    bad access (`target.isStackOverflow`), walking the paths to the guards of the faulting thread's stacks
+    (`target.stackGuardPaths`) with the figures of the program's sidecar; a sidecar that lacks them is refused at the
     launch, naming the rebuild. `detach` writes back the byte of every trap, answers every event
     the system holds for the session (a running program is broken into first, so that a trap a thread took before its byte
     was written back is reported, and put back on that byte, ahead of the break-in), holds every thread from the last
@@ -4963,7 +4963,12 @@ link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon
   it from there on. On Linux and macOS the stop is the signal's handler, on the stopped thread itself. On Windows it is
   the monitor's thread, and Windows grows a stack through its guard page only for the thread whose stack it is, by its
   TEB's bounds: the monitor writes the word only where `VirtualQuery` finds its page committed and not the guard page,
-  and otherwise leaves the green thread running, counted as `guarded`, for its next ask. On Linux the stub also has `rt.preemptHandler`, the
+  and otherwise leaves the green thread running, counted as `guarded`, for its next ask. A stop is taken only with at least
+  `asyncPreemptStackBytes` between the stopped stack pointer and the stack's guard page, the room that `rt.asyncPreempt`'s frame
+  and the code it calls on that stack need (Go's `asyncPreemptStack`, tested in `isAsyncSafePoint`); the link fails a program
+  whose stub's frame and what a stop reaches before the switch to the scheduler's stack outgrow it. On Windows the monitor
+  also stops a thread only where `GetThreadContext` reports (`CONTEXT_EXCEPTION_REQUEST`) that it is not in the kernel handling
+  an exception or a system call (Go's `preemptM`). On Linux the stub also has `rt.preemptHandler`, the
   handler of the preemption signal (SIGURG, as Go's), which calls the code at `contextSignalCodeOffset` with the signal's
   context, which may rewrite its rsp and rip to return into `rt.asyncPreempt`; on Windows the monitor suspends the thread
   and sets its registers (`SuspendThread`, `GetThreadContext`, `SetThreadContext`, `ResumeThread`, kernel32 imports). Every target's stub has
@@ -5249,20 +5254,34 @@ array before it counts. The interpreter makes a new array at each take and frees
 `maxon-bin/backend/pe.maxon`): the compiler's passes recurse once per level of nesting of an expression, except down a chain of
 operators, which each pass walks with a loop (`ast.leftChain`), so a sum of 200,000 terms needs no deep stack. A reserve is address space, committed a page at a time as the stack grows:
 the header has the system commit one page when a thread starts (`peStackCommit`, maxon's 4 KB), and a green thread's
-stack starts with one page and its guard. Before `main` the stub keeps 32 KB
-past the stack's guard page (`SetThreadStackGuarantee`) and registers a vectored exception handler (`rt.fault`), as
-maxon's runtime does: a stack overflow, an access violation or an integer divide fault writes `panic: stack overflow at
-rip=0x<address> diag_base=0x<address>` (or `nil pointer or invalid memory access`, `integer divide by zero`, `integer overflow`) to standard
-error and exits with 2, the panic code, so a program, the compiler among them, never dies without a word. On Linux the entry
-makes the handler (`rt.fault` of `entry_linux.maxon`) the action of `SIGSEGV`, `SIGBUS` and `SIGFPE` (`rt_sigaction`, with`SA_ONSTACK` and the
-restorer `rt.sigreturn` that x86-64 requires), and each thread maps a signal stack of the same 32 KB (`sigaltstack`); a
+stack starts with one page and its guard. Before `main` the stub has the system show no dialog for a failing program
+(`SetErrorMode` with `SEM_FAILCRITICALERRORS`, `SEM_NOGPFAULTERRORBOX` and `SEM_NOOPENFILEERRORBOX`, then Windows Error Reporting's
+`WER_FAULT_REPORTING_NO_UI`, Go's `preventErrorDialogs`), keeps 32 KB past the stack's guard page (`SetThreadStackGuarantee`),
+registers a vectored exception handler (`rt.fault`) and, to run after every other, a vectored continue handler (`rt.lastFault`,
+Go's `lastcontinuehandler`). `rt.fault` judges an exception as Go's `isgoexception` does: a stack overflow is the program's
+wherever it is, and an access violation, an in-page error, an integer divide fault, an integer overflow, a floating-point
+exception, a breakpoint or an illegal instruction only where the faulting instruction lies in the program's own code
+(`rt.codeStart` up to `rt.codeEnd`; the codes are `target.windowsFaults`), so a DLL's handler of its own fault (`IsBadReadPtr`'s) still
+runs. A converted fault writes `panic: stack overflow at rip=0x<address> diag_base=0x<address>` (or `nil pointer or invalid
+memory access`, `integer divide by zero`, `integer overflow`, `floating point error`), or for a breakpoint and an illegal
+instruction `fatal error: trace trap at …` and `fatal error: illegal instruction at …`, to standard error, and exits with 2,
+the panic code, so a program, the compiler among them, never dies without a word; an exception that reaches `rt.lastFault`, which
+no handler took, ends it as `fatal error: exception 0x<code> at rip=0x<address> diag_base=0x<address>` with 2. On Linux the entry
+makes the handler (`rt.fault` of `entry_linux.maxon`) the action, as Go's `initsig` makes `sighandler` the action of each signal
+that throws or panics, of every `signal` row of `maxon-bin/backend/abi.tsv` (Go's `sigtable` flags) that has `panic` or `throw`:
+`SIGSEGV`, `SIGBUS` and `SIGFPE` write `panic: <words> at …`, and `SIGILL`, `SIGTRAP`, `SIGABRT`, `SIGSYS`, `SIGQUIT` and
+`SIGSTKFLT` (`SIGEMT` on macOS) write `fatal error: <words> at …` with the words of the row (the scheduler's dump handler takes
+`SIGQUIT`'s action over when it starts), each then writing the stack of every green
+thread and exiting with 2 (`emitFaultExit`; `rt_sigaction`, with `SA_ONSTACK` and the
+restorer `rt.sigreturn` that x86-64 requires), and each thread maps a signal stack of the same 32 KB (`sigaltstack`) with a
+`PROT_NONE` guard page below it, a signal stack that cannot be mapped ending the program with a line; a
 `SIGSEGV` or `SIGBUS` within 64 KB of the faulting `rsp` is a stack overflow (maxon's `StackFaultReachBytes`) when that `rsp` is
 within 64 KB of the guard of a stack the thread knows, its own (`contextStackGuardOffset`, which the entry and a worker's start
 write) or the running green thread's (its pooled stack's low end), any other an access violation (arm64 on Linux and macOS alike), and a `SIGFPE` an integer divide fault, an integer overflow when its `si_code` says so. The handler
-calls only kernel32 and allocates nothing; it prints no backtrace, which maxon's does. Every other exception goes on to
-the system. A `panic(message)` of the program, or of the runtime's source, writes maxon's line, `panic at <file>:<line>:
+calls only kernel32 and allocates nothing up to the end of its line, so the line is written when the heap or the stack is what
+failed. An exception that is not the program's, outside its code, goes on to the system's handlers. A `panic(message)` of the program, or of the runtime's source, writes maxon's line, `panic at <file>:<line>:
 <message>`, with the last component of the file's path (`runtime::panicAt`, the location a constant of the call), and
-no backtrace either; a panic of an operation the runtime refuses (an index past the end) writes `panic: <message>`.
+then the stack of every green thread, as a fault does; a panic of an operation the runtime refuses (an index past the end) writes `panic: <message>`.
 
 **What runtime source may do.** It is ordinary Maxon apart from the intrinsics: integers, `bool`, loops, `panic` with a
 literal (which calls the runtime's own `panicAt`, which allocates nothing), and `String` values, borrowed as a

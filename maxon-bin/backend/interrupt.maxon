@@ -74,9 +74,7 @@ end 'emitArm64SchedulerOf'
 // the runtime's. The scheduler and that word are written before initDump makes the handler SIGQUIT's action.
 function emitX64DumpHandler(mutates u CodeUnit)
 	let scheduler = x64InternalArg(1)
-	u.beginSection()
-	u.defineCode(dumpSymbol())
-	u.asm.mov(argWord(), src: target.X64Register.rdx)
+	emitX64SignalHandlerEntry(u, symbol: dumpSymbol(), contextless: ContextlessThread.serve)
 	emitX64SchedulerOf(u, into: scheduler)
 	emitX64CallCodeAt(u, holder: scheduler, offset: schedDumpCodeOffset)
 	u.asm.ret()
@@ -86,7 +84,7 @@ end 'emitX64DumpHandler'
 // and macOS alike.
 function emitArm64DumpHandler(mutates u CodeUnit, system ast.TargetSystem)
 	let scheduler = arm64InternalArg(1)
-	emitArm64SignalHandlerEntry(u, system: system, symbol: dumpSymbol())
+	emitArm64SignalHandlerEntry(u, system: system, symbol: dumpSymbol(), contextless: ContextlessThread.serve)
 	emitArm64SchedulerOf(u, into: scheduler)
 	emitArm64SignalHandlerCall(u, code: interruptHub, holder: scheduler, offset: schedDumpCodeOffset)
 end 'emitArm64DumpHandler'
@@ -183,12 +181,12 @@ let wordShift = 3
 // emitArm64LinuxWake adds 1 to the eventfd of the hub's entry, from a word of 1 below the stack pointer.
 function emitArm64LinuxWake(mutates u CodeUnit)
 	u.asm.arm64Load(arm64StubArg(0), base: interruptHub, disp: interruptWakeOffset)
-	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Negated(arm64Disp(interruptStackRoom)))
+	u.asm.arm64ReserveStack(interruptStackRoom)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: 0, src: interruptOne)
 	u.asm.arm64Mov(arm64StubArg(1), src: target.Arm64Register.sp)
 	u.asm.arm64MovImm(arm64StubArg(2), value: wordBytes)
 	arm64StubSyscall(u, number: arm64LinuxSysWrite)
-	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Disp(interruptStackRoom))
+	u.asm.arm64ReleaseStack(interruptStackRoom)
 end 'emitArm64LinuxWake'
 
 // emitArm64MacosWake writes a byte of 1 to the pipe of the hub's entry, with errno, an int, read before and stored back after.
@@ -198,14 +196,14 @@ function emitArm64MacosWake(mutates u CodeUnit)
 	u.asm.arm64Mov(interruptKeptHub, src: interruptHub)
 	u.asm.arm64CallImport("__error")
 	encodeArm64Ldr32Off(u.asm.code, dest: interruptKeptErrno, base: arm64HostResult(host), disp: 0)
-	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Negated(arm64Disp(interruptStackRoom)))
+	u.asm.arm64ReserveStack(interruptStackRoom)
 	u.asm.arm64MovImm(interruptOne, value: pendingStored)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: 0, src: interruptOne)
 	u.asm.arm64Load(arm64HostArg(host, index: 0), base: interruptKeptHub, disp: interruptWakeOffset)
 	u.asm.arm64Mov(arm64HostArg(host, index: 1), src: target.Arm64Register.sp)
 	u.asm.arm64MovImm(arm64HostArg(host, index: 2), value: 1)
 	u.asm.arm64CallImport("write")
-	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Disp(interruptStackRoom))
+	u.asm.arm64ReleaseStack(interruptStackRoom)
 	u.asm.arm64CallImport("__error")
 	encodeArm64Str32Off(u.asm.code, src: interruptKeptErrno, base: arm64HostResult(host), disp: 0)
 	u.asm.arm64Pop(interruptKeptHub, second: interruptKeptErrno)

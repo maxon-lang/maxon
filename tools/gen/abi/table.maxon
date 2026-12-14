@@ -19,6 +19,7 @@ enum RowKind
 	arm64 = tsv.Shape.of(6)
 	entry = tsv.Shape.of(5)
 	import = tsv.Shape.of(3)
+	signal = tsv.Shape.of(6)
 end 'RowKind'
 
 // Dests are the files a row is written to.
@@ -54,6 +55,10 @@ type Dests
 	static function runtimeOnly() returns Dests
 		return Dests{runtime: true, ir: false, backend: false, ast: false, debugger: false, toolchild: false, sampler: false, target: false}
 	end 'runtimeOnly'
+
+	static function runtimeAndTarget() returns Dests
+		return Dests{runtime: true, ir: false, backend: false, ast: false, debugger: false, toolchild: false, sampler: false, target: true}
+	end 'runtimeAndTarget'
 
 	function has(dest Dest) returns bool
 		return match dest 'dest'
@@ -141,6 +146,11 @@ type Const
 		return Const{name: row.column(1), value: value, plain: plain, to: to, arm64: Arm64.same, doc: row.column(5)}
 	end 'fromArm64Row'
 
+	// derived is a plain number that no row of the table holds as it is, which the generator works out from its rows.
+	static function derived(consumes name String, value Count, consumes to Dests, consumes doc String) returns Const
+		return Const{name: name, value: value, plain: true, to: to, arm64: Arm64.same, doc: doc}
+	end 'derived'
+
 	// made is a row of the event entry's layout as the runtime's file writes it.
 	static function made(consumes name String, words Count, consumes doc String) returns Const
 		return Const{name: name, value: words, plain: false, to: Dests.runtimeOnly(), arm64: Arm64.same, doc: doc}
@@ -211,15 +221,89 @@ end 'Import'
 
 typealias Imports = Array with Import
 
+// signalFlagWords are the words of a signal row's flags, each the bit 1 shl its place: Go's sigtable flags in the order of
+// runtime2.go's _SigNotify and the rest (with _SigGoExit, which no Linux or macOS row has, held at its place), then own, a
+// signal whose notify the runtime keeps for itself (Go's has no such flag: it lets a program watch them), and uncatchable, a
+// signal no action can be set for, SIGKILL and SIGSTOP (Go's sigtable gives them 0, which a row here may not have).
+let signalFlagWords = ["notify", "kill", "throw", "panic", "default", "goexit", "setstack", "unblock", "ign", "own", uncatchableWord]
+
+let uncatchableWord = "uncatchable"
+
+// SignalRow is a signal: its number on Linux and on macOS, none where the system has no such signal, its flags (bits of
+// signalFlagWords) and the words a throw or panic of it is written with, Go's sigtable name after the signal's own.
+type SignalRow
+	var line as Count
+	var name as String
+	var linux as Option with Count
+	var macos as Option with Count
+	var flags as Count
+	var words as String
+
+	static function fromRow(row tsv.Row) returns SignalRow throws tsv.CellError
+		var flags = 0 as Count
+		for word in tsv.words(row.column(4)) 'flags'
+			match signalFlagBit(word) 'bit'
+				some(bit) then flags = flags or bit
+				none then throw tsv.CellError.notWord(row.line, word: word.clone(), words: signalFlagWords.clone())
+			end 'bit'
+		end 'flags'
+		return SignalRow{line: row.line, name: row.column(1), linux: try placeOf(row, at: 2), macos: try placeOf(row, at: 3), flags: flags, words: row.column(5)}
+	end 'fromRow'
+
+	// number is the signal's number on a system, none where the system lacks it.
+	function number(linuxSystem bool) returns Option with Count
+		return linux.clone() if linuxSystem else macos.clone()
+	end 'number'
+
+	function has(word String) returns bool
+		return (flags and flagBit(word)) != 0
+	end 'has'
+
+	// numberName is the name the generated files give the signal's number on a system, linuxSigsegv for SIGSEGV on Linux.
+	function numberName(linuxSystem bool) returns String
+		return "{systemPrefix(linuxSystem)}{output.upperFirst(name.toLower())}"
+	end 'numberName'
+end 'SignalRow'
+
+// flagBit is the bit of a word of signalFlagWords.
+function flagBit(word String) returns Count
+	return match signalFlagBit(word) 'bit'
+		some(bit) gives bit
+		none gives panic("abi: {word} is no signal flag")
+	end 'bit'
+end 'flagBit'
+
+// systemPrefix starts the name of a generated constant of one system's.
+function systemPrefix(linuxSystem bool) returns String
+	return "linux" if linuxSystem else "macos"
+end 'systemPrefix'
+
+// systemName is a system's name in a refusal or a doc.
+function systemName(linuxSystem bool) returns String
+	return "Linux" if linuxSystem else "macOS"
+end 'systemName'
+
+typealias SignalRows = Array with SignalRow
+
+// signalFlagBit is the bit of a word of signalFlagWords, none for another word.
+function signalFlagBit(word String) returns Option with Count
+	for i in 0 upto signalFlagWords.count() 'words'
+		let w = try signalFlagWords.get(i) otherwise panic("abi: a signal flag's word")
+		if w == word then return Option.some(try (1 as Count) shl i otherwise panic("abi: a signal flag past a word"))
+	end 'words'
+	return Option.none
+end 'signalFlagBit'
+
 // Table is the whole table, each kind of row in its order.
 type Table
 	var consts as Consts
 	var arm64Only as Consts
 	var entry as EntryRows
 	var imports as Imports
+	var signals as SignalRows
 
 	static function empty() returns Table
-		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0)}
+		return Table{consts: Consts.create(0), arm64Only: Consts.create(0), entry: EntryRows.create(0), imports: Imports.create(0), signals: SignalRows.create(0)}
 	end 'empty'
 
 	// wordBytes is the size of a word, which parseTable has found.
@@ -234,6 +318,7 @@ type Table
 			arm64 then arm64Only.push(try Const.fromArm64Row(row))
 			entry then self.entry.push(try EntryRow.fromRow(row))
 			import then imports.push(try Import.fromRow(row))
+			signal then signals.push(try SignalRow.fromRow(row))
 		end 'kind'
 	end 'add'
 end 'Table'
@@ -256,7 +341,8 @@ export union TableError implements Error
 end 'TableError'
 
 // parseTable reads the table's text. A name is declared once among the const, arm64 and entry rows, which are all
-// constants of the runtime's file, and once among the import rows.
+// constants of the runtime's file, and once among the import rows. A signal's name may have two rows, one for each system
+// whose flags differ, which checkTable holds to one number of a system each.
 function parseTable(src String) returns Table throws TableError
 	var table = Table.empty()
 	var names = NameSet.create()
@@ -265,7 +351,7 @@ function parseTable(src String) returns Table throws TableError
 		try row.shaped(kind.rawValue) otherwise (error) 'shape'
 			throw TableError.cell(error)
 		end 'shape'
-		if kind != RowKind.import then try declare(names, name: row.column(1), line: row.line)
+		if kind != RowKind.import and kind != RowKind.signal then try declare(names, name: row.column(1), line: row.line)
 		try table.add(row, kind: kind) otherwise (error) 'cell'
 			throw TableError.cell(error)
 		end 'cell'

@@ -1,48 +1,145 @@
-// Fault is every fault the runtime's handlers name in a panic line, which a debugger's stop names the same way.
-export enum Fault
+// Fault is every fault the runtime's handlers name in a fault line, which a debugger's stop names the same way: the four a
+// panic line names, and a signal the handler throws (a row of signalTable with throw), by its words.
+export union Fault
 	stackOverflow
 	accessViolation
 	divideByZero
 	integerOverflow
+	floatingPoint
+	thrown(words String)
 
-	// words are what the panic line says the fault was, as maxon's runtime words it, after "panic: " and before the
-	// faulting address.
+	// words are what the fault line says the fault was, as maxon's runtime words it, after its opening and before the
+	// faulting address; a floating-point exception is Go's panicfloat.
 	export function words() returns String
 		return match self 'fault'
 			stackOverflow gives "stack overflow"
 			accessViolation gives "nil pointer or invalid memory access"
 			divideByZero gives "integer divide by zero"
 			integerOverflow gives "integer overflow"
+			floatingPoint gives "floating point error"
+			thrown(words) gives words.clone()
 		end 'fault'
 	end 'words'
+
+	// opening is the fault line's first words: a fault that Go's sighandler turns into a panic is a panic line, and a thrown
+	// signal a fatal error, as Go's throw writes one.
+	export function opening() returns String
+		return match self 'fault'
+			stackOverflow or
+			accessViolation or
+			divideByZero or
+			integerOverflow or
+			floatingPoint gives panicOpening
+			thrown(words) gives fatalOpening
+		end 'fault'
+	end 'opening'
 end 'Fault'
 
-// WindowsFault is a Windows exception code that the handler converts, as maxon's does, and the fault it is.
+export let panicOpening = "panic: "
+
+export let fatalOpening = "fatal error: "
+
+// SystemSignal is a row of signalTable: a signal, its number on Linux and on macOS (none where the system lacks it), its flags (the
+// bits signalNotifyFlag and the rest, Go's sigtable flags) and the words a throw or a panic of it is written with.
+export type SystemSignal
+	export var name as String
+	export var linux as Option with Count
+	export var macos as Option with Count
+	export var flags as Count
+	export var words as String
+
+	static function make(consumes name String, consumes linux Option with Count, consumes macos Option with Count, flags Count, consumes words String) returns SystemSignal
+		return SystemSignal{name: name, linux: linux, macos: macos, flags: flags, words: words}
+	end 'make'
+
+	export function has(flag Count) returns bool
+		return (flags and flag) != 0
+	end 'has'
+
+	// number is the signal's number on Linux or on macOS, none where that system lacks it.
+	export function number(linuxSystem bool) returns Option with Count
+		return linux.clone() if linuxSystem else macos.clone()
+	end 'number'
+
+	// caught is whether the fault handler is the signal's action from the start, as Go's initsig makes sighandler the action
+	// of a signal that throws or panics.
+	export function caught() returns bool
+		return has(signalThrowFlag) or has(signalPanicFlag)
+	end 'caught'
+
+	// thrown is whether the fault handler ends the program with a fatal error line of the signal's words, Go's throw path of
+	// sighandler; a panic signal's line is the fault it is (Fault).
+	export function thrown() returns bool
+		return has(signalThrowFlag) and not has(signalPanicFlag)
+	end 'thrown'
+end 'SystemSignal'
+
+export typealias SystemSignals = Array with SystemSignal
+
+// caughtSignals are the signals of a system that the fault handler is the action of from the start, in signalTable's order.
+export function caughtSignals(linuxSystem bool) returns SystemSignals
+	var out = SystemSignals.create(0)
+	for s in signalTable() 'rows'
+		if s.caught() and s.number(linuxSystem).isSome() then out.push(s.clone())
+	end 'rows'
+	return out
+end 'caughtSignals'
+
+// thrownFault is the fault a signal of a system is when the handler throws it, none for a signal it does not throw.
+export function thrownFault(number Count, linuxSystem bool) returns Option with Fault
+	for s in caughtSignals(linuxSystem) 'rows'
+		if s.thrown() and s.number(linuxSystem).holds(number) then return Option.some(Fault.thrown(s.words.clone()))
+	end 'rows'
+	return Option.none
+end 'thrownFault'
+
+// WindowsFault is a Windows exception code that the handler converts, and the fault it is. anywhere is whether the handler
+// converts it wherever the faulting instruction is; every other code it converts only in the program's code, as Go's
+// isgoexception does, so that a DLL's own handler of it (IsBadReadPtr's) still runs.
 export type WindowsFault
 	export var code as Count
 	export var fault as Fault
+	export var anywhere as bool
 
-	static function make(code Count, fault Fault) returns WindowsFault
-		return WindowsFault{code: code, fault: fault}
+	static function make(code Count, consumes fault Fault, anywhere bool) returns WindowsFault
+		return WindowsFault{code: code, fault: fault, anywhere: anywhere}
 	end 'make'
 end 'WindowsFault'
 
 export typealias WindowsFaults = Array with WindowsFault
 
-// windowsFaults are the exception codes the handler converts, each with its fault, in the order it tests them.
+// windowsFaults are the exception codes the handler converts, Go's isgoexception's, each with its fault, in the order it tests
+// them: a breakpoint and an illegal instruction throw with the words of SIGTRAP and SIGILL. A stack overflow is converted
+// wherever it is, since the program's stack is what is spent, and with the stack Windows keeps for the handler.
 export function windowsFaults() returns WindowsFaults
 	var faults = WindowsFaults.create(0)
-	faults.push(WindowsFault.make(0xC00000FD, fault: Fault.stackOverflow))
-	faults.push(WindowsFault.make(0xC0000005, fault: Fault.accessViolation))
-	faults.push(WindowsFault.make(0xC0000094, fault: Fault.divideByZero))
-	faults.push(WindowsFault.make(0xC0000095, fault: Fault.integerOverflow))
+	faults.push(WindowsFault.make(0xC00000FD, fault: Fault.stackOverflow, anywhere: true))
+	faults.push(WindowsFault.make(0xC0000005, fault: Fault.accessViolation, anywhere: false))
+	faults.push(WindowsFault.make(0xC0000006, fault: Fault.accessViolation, anywhere: false))
+	faults.push(WindowsFault.make(0xC0000094, fault: Fault.divideByZero, anywhere: false))
+	faults.push(WindowsFault.make(0xC0000095, fault: Fault.integerOverflow, anywhere: false))
+	faults.push(WindowsFault.make(0xC000008D, fault: Fault.floatingPoint, anywhere: false))
+	faults.push(WindowsFault.make(0xC000008E, fault: Fault.floatingPoint, anywhere: false))
+	faults.push(WindowsFault.make(0xC000008F, fault: Fault.floatingPoint, anywhere: false))
+	faults.push(WindowsFault.make(0xC0000091, fault: Fault.floatingPoint, anywhere: false))
+	faults.push(WindowsFault.make(0xC0000093, fault: Fault.floatingPoint, anywhere: false))
+	faults.push(WindowsFault.make(0x80000003, fault: signalFault("SIGTRAP"), anywhere: false))
+	faults.push(WindowsFault.make(0xC000001D, fault: signalFault("SIGILL"), anywhere: false))
 	return faults
 end 'windowsFaults'
+
+// signalFault is the fault the handlers throw a signal of signalTable as, by its name.
+export function signalFault(name String) returns Fault
+	for s in signalTable() 'rows'
+		if s.name == name then return Fault.thrown(s.words.clone())
+	end 'rows'
+	panic("target: signalTable has no signal {name}")
+end 'signalFault'
 
 // windowsFaultOf is the fault a Windows exception code is, none for a code the handler leaves to the system.
 export function windowsFaultOf(code Count) returns Option with Fault
 	for f in windowsFaults() 'faults'
-		if f.code == code then return Option.some(f.fault)
+		if f.code == code then return Option.some(f.fault.clone())
 	end 'faults'
 	return Option.none
 end 'windowsFaultOf'

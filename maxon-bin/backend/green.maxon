@@ -84,6 +84,7 @@ function emitStackSwitch(mutates u CodeUnit, system ast.TargetSystem)
 	end 'loadGprs'
 	u.asm.mov(resultWord(), src: switchFrom)
 	u.asm.ret()
+	u.setSectionStack(wordBytes)
 end 'emitStackSwitch'
 
 // emitSwitchVectors saves the xmm registers the internal convention keeps into a switch record, or loads them from it.
@@ -238,6 +239,10 @@ function emitAsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	let vectorFile = try target.x64RegisterFileSize - target.x64FirstVector otherwise panic("backend: a register file of no xmm register")
 	if vectorFile != vectorRegisters then panic("backend: rt.asyncPreempt does not save every xmm register")
 	let vectorBytes = imm32Of(try vectorRegisters * xmmSlotBytes otherwise panic("backend: a frame past 2 GiB"))
+	var pushed = 2 as Count
+	for r in 0 upto target.x64FirstVector 'kept'
+		if isFrameKept(target.x64RegisterOf(regNumOfCount(r))) then pushed = pushed + 1
+	end 'kept'
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtAsyncPreempt))
 	u.asm.push(target.X64Register.rbp)
@@ -265,6 +270,7 @@ function emitAsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.popFlags()
 	u.asm.pop(target.X64Register.rbp)
 	u.asm.ret()
+	u.setSectionStack((pushed + 1) * wordBytes + vectorRegisters * xmmSlotBytes)
 end 'emitAsyncPreempt'
 
 // emitX64CallCodeAt calls the code whose address the word at offset of the record in holder names, through rax.
@@ -297,10 +303,45 @@ end 'emitLoadContext'
 // of the thread's context names with that context, which may make the stopped code return into rt.asyncPreempt, and
 // returns to the restorer. The code it calls keeps what System V has a handler keep, rbx, rbp and r12 to r15.
 function emitPreemptHandler(mutates u CodeUnit)
-	u.beginSection()
-	u.defineCode(ir.rtSymbol(ir.Rt.rtPreemptHandler))
-	u.asm.mov(argWord(), src: target.X64Register.rdx)
-	emitLoadContext(u, system: ast.TargetSystem.linux, dst: target.X64Register.rax)
-	emitX64CallCodeAt(u, holder: target.X64Register.rax, offset: contextSignalCodeOffset)
+	emitX64SignalHandlerEntry(u, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler), contextless: ContextlessThread.leave)
+	emitX64CallCodeAt(u, holder: x64HandlerContext, offset: contextSignalCodeOffset)
 	u.asm.ret()
 end 'emitPreemptHandler'
+
+// ContextlessThread is what a signal's handler does on a thread that has no context, one the runtime did not make (libSystem's
+// on macOS, or a raw thread a program made). leave returns at once, Go's sigtrampgo for sigPreempt with no g: the preemption
+// signal of such a thread was sent while it ran the program's code and finds nothing to stop. serve goes on, for a handler that
+// reaches the runtime through rt.mainContext.
+enum ContextlessThread
+	leave
+	serve
+end 'ContextlessThread'
+
+// x64HandlerContext holds the thread's context after the entry of a handler that leaves a thread with none, and
+// arm64HandlerContext on arm64.
+let x64HandlerContext = target.X64Register.rax
+
+let arm64HandlerContext = target.Arm64Register.x9
+
+// emitX64SignalHandlerEntry starts a handler of a signal at symbol, which the kernel calls by System V with the signal's context in
+// rdx, on the thread's signal stack: the context as the first argument of the runtime's code it calls, and for a handler that leaves
+// a thread with no context, the thread's context in x64HandlerContext.
+function emitX64SignalHandlerEntry(mutates u CodeUnit, symbol String, contextless ContextlessThread)
+	u.beginSection()
+	u.defineCode(symbol)
+	u.asm.mov(argWord(), src: target.X64Register.rdx)
+	match contextless 'contextless'
+		leave then emitX64LeaveContextless(u)
+		serve then return
+	end 'contextless'
+end 'emitX64SignalHandlerEntry'
+
+// emitX64LeaveContextless returns from a handler on a thread with no context, and goes on with the thread's context in
+// x64HandlerContext on every other.
+function emitX64LeaveContextless(mutates u CodeUnit)
+	let held = u.asm.newLabel()
+	emitLoadContext(u, system: ast.TargetSystem.linux, dst: x64HandlerContext)
+	u.asm.jumpIfNotZero(x64HandlerContext, label: held)
+	u.asm.ret()
+	u.asm.bind(held)
+end 'emitX64LeaveContextless'

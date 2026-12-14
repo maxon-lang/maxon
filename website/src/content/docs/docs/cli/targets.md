@@ -79,7 +79,8 @@ and an `int` result is sign-extended from its lower half (`intResult`), which AA
 dyld calls the entry, `LC_MAIN`, as C's main: the entry keeps the word before the arguments as where the process started
 (the kernel lays out the count, the arguments and the environment as Linux's does), makes the `pthread_key_create` key
 whose slot of a thread's TSD array (`tpidrro_el0`) holds its context, gives the main thread its context there, moves to a
-stack of the reserve, gives each thread a `sigaltstack` and the fault handler (`SIGSEGV`, `SIGBUS`, `SIGFPE`) through
+stack of the reserve, gives each thread a `sigaltstack` (with a guard page below it) and the fault handler (the action of each signal
+the ABI table marks throw or panic: `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGTRAP`, `SIGABRT`, `SIGSYS`, `SIGEMT`, `SIGQUIT`) through
 libSystem's `sigaction`, whose trampoline the handlers return through, and exits by `_exit`. A worker starts in
 `rt.threadStart`, which `pthread_create` runs on a stack of the reserve (`pthread_attr_setstacksize`); a parked thread
 waits on a mutex and a condition of its own (macOS 13, maxon's floor, has no futex); preemption is `SIGURG` through

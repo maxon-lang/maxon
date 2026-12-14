@@ -358,11 +358,14 @@ end 'exitClaimant'
 			var finding = preemptCountUnaskedOffset
 			let buffer = __Raw.loadWord(scheduler, offset: schedRegistersOffset)
 			let registers = __Raw.wrappingAdd(buffer, right: __Raw.wrappingSub(windowsContextAlignment, right: buffer mod windowsContextAlignment))
-			__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl)
+			__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl or windowsContextExceptionRequest)
 			if dword(__Raw.callImport2("GetThreadContext", arg1: handle, arg2: registers)) != 0 'read'
+				let reported = dword(__Raw.loadWord32(registers, offset: windowsContextFlagsOffset))
+				__Raw.storeWord32(registers, offset: windowsContextFlagsOffset, value: windowsContextControl)
 				let rip = __Raw.loadWord(registers, offset: windowsContextRipOffset)
 				let rsp = __Raw.loadWord(registers, offset: windowsContextRspOffset)
 				finding = stopFinding(context, g: g, instruction: rip, stackPointer: rsp)
+				if finding == preemptCountStoppedOffset and not redirectable(reported) then finding = preemptCountUnsafeOffset
 				if finding == preemptCountStoppedOffset and not writableByOthers(__Raw.wrappingAdd(registers, right: windowsContextBytes), address: resumeSlot(rsp)) then finding = preemptCountGuardedOffset
 				if finding == preemptCountStoppedOffset 'stop'
 					resumeAt(__Raw.wrappingAdd(registers, right: windowsContextRipOffset), sp: __Raw.wrappingAdd(registers, right: windowsContextRspOffset))
@@ -377,6 +380,14 @@ end 'exitClaimant'
 		end 'suspended'
 		if not claimed then unlock(scheduler, offset: schedExitClaimOffset)
 	end 'preemptThread'
+
+	// redirectable is whether a thread suspended with the context flags GetThreadContext reported may be sent elsewhere, Go's
+	// preemptM's test (#79249): Windows reports the thread's kernel state, and the thread is not in the kernel handling an
+	// exception or a system call, where the system may apply a new context to a thread that still runs.
+	function redirectable(flags Count) returns bool
+		if (flags and windowsContextExceptionReporting) == 0 then return false
+		return (flags and (windowsContextExceptionActive or windowsContextServiceActive)) == 0
+	end 'redirectable'
 
 	// writableByOthers is whether a thread other than the stack's own may write the word at an address: its page is
 	// committed and is not the stack's guard page, which the system grows the stack through only for the stack's thread

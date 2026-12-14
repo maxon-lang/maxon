@@ -383,9 +383,9 @@ function switchToScheduler(context Count, intent Count)
 		switchStacks(context, from: from, onto: threadBlockSwitch(context))
 		return
 	end 'unkept'
-	let left = threadCpuTime(context)
+	let left = threadCpuTime()
 	switchStacks(context, from: from, onto: threadBlockSwitch(context))
-	let gap = __Raw.wrappingSub(left, right: threadCpuTime(__Raw.threadContext()))
+	let gap = __Raw.wrappingSub(left, right: threadCpuTime())
 	_ = addWord(g, offset: greenCpuClockOffset, change: gap)
 end 'switchToScheduler'
 
@@ -405,7 +405,7 @@ function shiftGreenClock(context Count, ending bool)
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
 	if g == noGreen then return
 	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset then return
-	let now = threadCpuTime(context)
+	let now = threadCpuTime()
 	let clock = __Raw.loadWord(g, offset: greenCpuClockOffset)
 	__Raw.storeWord(g, offset: greenCpuClockOffset, value: __Raw.wrappingSub(clock, right: now) if ending else __Raw.wrappingAdd(clock, right: now))
 end 'shiftGreenClock'
@@ -419,13 +419,13 @@ end 'shiftGreenClock'
 function osThreadCpuTicks() returns Count
 	let context = __Raw.threadContext()
 	let g = __Raw.loadWord(context, offset: contextGreenOffset)
-	if g == noGreen then return threadCpuTime(context)
+	if g == noGreen then return threadCpuTime()
 	if __Raw.loadWord(g, offset: greenCpuKeptOffset) == unset 'first'
 		__Raw.storeWord(g, offset: greenCpuClockOffset, value: 0)
 		__Raw.storeWord(g, offset: greenCpuKeptOffset, value: set)
 	end 'first'
 	enterBlocking()
-	let ticks = __Raw.wrappingAdd(threadCpuTime(context), right: __Raw.loadWord(g, offset: greenCpuClockOffset))
+	let ticks = __Raw.wrappingAdd(threadCpuTime(), right: __Raw.loadWord(g, offset: greenCpuClockOffset))
 	exitBlocking()
 	return ticks
 end 'osThreadCpuTicks'
@@ -963,7 +963,8 @@ end 'honourAsk'
 // preemptCountStoppedOffset when it may be made to return into rt.asyncPreempt, which it may when it runs a green thread
 // that the monitor asked to stop, it is not in a call into the system, no test of the runtime holds green threads unstopped
 // (testHoldNoPreempt), the instruction is of the code that the link marks preemptible (the program's, never the runtime's, a
-// routine, the stub or a DLL's), and the stack pointer is within the green thread's stack, above its guard page.
+// routine, the stub or a DLL's), and the stack pointer is within the green thread's stack, at least asyncPreemptStackBytes above
+// its guard page, Go's isAsyncSafePoint's test of asyncPreemptStack: rt.asyncPreempt's frame and the code it calls go below it.
 function stopFinding(context Count, g Count, instruction Count, stackPointer Count) returns Count
 	if g == noGreen or __Raw.loadWord(context, offset: contextGreenOffset) != g then return preemptCountUnaskedOffset
 	if __Raw.loadAcquire(g, offset: greenPreemptOffset) != set then return preemptCountUnaskedOffset
@@ -973,7 +974,8 @@ function stopFinding(context Count, g Count, instruction Count, stackPointer Cou
 	let stack = __Raw.loadWord(g, offset: greenStackOffset)
 	if stack == noStack then return preemptCountUnsafeOffset
 	let lowest = __Raw.wrappingAdd(__Raw.loadWord(stack, offset: pooledStackLowOffset), right: stackGuardBytes)
-	if stackPointer <= lowest or stackPointer > __Raw.loadWord(stack, offset: pooledStackHighOffset) then return preemptCountUnsafeOffset
+	let roomy = stackPointer >= __Raw.wrappingAdd(lowest, right: asyncPreemptStackBytes)
+	if not roomy or stackPointer > __Raw.loadWord(stack, offset: pooledStackHighOffset) then return preemptCountUnsafeOffset
 	if not preemptibleAt(instruction) then return preemptCountUnsafeOffset
 	return preemptCountStoppedOffset
 end 'stopFinding'

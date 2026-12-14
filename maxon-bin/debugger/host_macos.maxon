@@ -27,6 +27,16 @@ let tsdSlotBytes = wordBytes
 // process that made it (scratch.ownName), by which a later session knows a copy whose session has ended.
 let attachedCopyMark = ".attached-"
 
+// The codes of EXC_SOFTWARE that xnu's ux_exception turns into a signal: EXC_UNIX_BAD_SYSCALL, EXC_UNIX_BAD_PIPE,
+// EXC_UNIX_ABORT, and EXC_SOFT_SIGNAL, a signal sent to a traced program, whose number is the subcode.
+let excUnixBadSyscall = 0x10000 as Count
+
+let excUnixBadPipe = 0x10001 as Count
+
+let excUnixAbort = 0x10002 as Count
+
+let excSoftSignal = 0x10003 as Count
+
 typealias MacosLaunch = HostLaunch with MacosHost
 
 typealias MachExceptions = Array with MachException
@@ -343,15 +353,18 @@ export type MacosHost implements DebugHost
 			none gives panic("debugger: a thread stopped at an exception has no identity")
 		end 'identity'
 		let kind = raised.kind
+		let code = countOf(raised.code)
 		let subcode = countOf(raised.subcode)
 		let registers = self.stoppedRegisters(id)
 		let pc = registers.pc
 		return match kind 'kind'
 			breakpoint gives self.reportedBreakpoint(raised, id: id, subcode: subcode, pc: pc)
 			badAccess gives self.reportedFault(raised, id: id, kind: self.badAccessOf(id, address: subcode, stackPointer: registers.stackPointer()), pc: pc)
+			// arm64 has no integer divide fault: the kernel gives an arithmetic exception's SIGFPE a floating-point si_code, which
+			// the program's own handler reads as a division by zero, as it reads every SIGFPE but FPE_INTOVF.
 			arithmetic gives self.reportedFault(raised, id: id, kind: FaultClass.named(target.Fault.divideByZero), pc: pc)
-			badInstruction or
-			software gives self.reportedFault(raised, id: id, kind: FaultClass.unnamed(countOf(kind.number()), host: HostKind.machTask), pc: pc)
+			badInstruction gives self.reportedFault(raised, id: id, kind: thrownClassOf(kind, signal: Option.some(target.macosSigill)), pc: pc)
+			software gives self.reportedFault(raised, id: id, kind: thrownClassOf(kind, signal: softwareSignalOf(code, subcode: subcode)), pc: pc)
 		end 'kind'
 	end 'reported'
 
@@ -550,6 +563,27 @@ function registerWordOf(value Count) returns RegisterWord
 	let bits = value as Word
 	return bits as RegisterWord
 end 'registerWordOf'
+
+// thrownClassOf is an exception as the program's handler names the signal the kernel makes of it (xnu's ux_exception), or by the
+// exception's own number where the kernel makes no signal of it or the handler does not throw that signal.
+function thrownClassOf(kind MachExceptionKind, consumes signal Option with Count) returns FaultClass
+	if signal.isSome() 'signal'
+		match consumes target.thrownFault(signal.unwrap(), linuxSystem: false) 'thrown'
+			some(fault) then return FaultClass.named(fault)
+			none then break
+		end 'thrown'
+	end 'signal'
+	return FaultClass.unnamed(countOf(kind.number()), host: HostKind.machTask)
+end 'thrownClassOf'
+
+// softwareSignalOf is the signal ux_exception makes of a software exception's code, none for a code it makes none of.
+function softwareSignalOf(code Count, subcode Count) returns Option with Count
+	if code == excUnixBadSyscall then return Option.some(target.macosSigsys)
+	if code == excUnixBadPipe then return Option.some(target.macosSigpipe)
+	if code == excUnixAbort then return Option.some(target.macosSigabrt)
+	if code == excSoftSignal then return Option.some(subcode)
+	return Option.none
+end 'softwareSignalOf'
 
 // taskRefusal is why a launch could not take the program's task or claim its exceptions.
 function taskRefusal(e MachError) returns String

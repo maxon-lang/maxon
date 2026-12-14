@@ -1,0 +1,39 @@
+// A SIGSYS is a signal the fault handler catches from the start and throws, as Go's initsig and sighandler do: the fatal door
+// writes Go's sigtable words for it and the listing, and the program ends with 2.
+// unsupported-targets: x64-windows
+// expect-exit: 2
+// expect-stderr: fatal error: bad system call at rip=0x
+//> raising
+
+// thrownSignal is SIGSYS, whose number the two systems differ in.
+#if os(macOS)
+	let thrownSignal = 12 as Count
+#else
+	let thrownSignal = 31 as Count
+#endif
+
+function main() returns ExitCode
+	print("raising\n")
+	raiseSignal(thrownSignal)
+	return 0
+end 'main'
+
+#if os(Linux)
+	function raiseSignal(signal Count)
+		let process = __Raw.syscall0(linuxSysGetpid)
+		let thread = __Raw.syscall0(linuxSysGettid)
+		_ = __Raw.syscall3(linuxSysTgkill, arg1: process, arg2: thread, arg3: signal)
+	end 'raiseSignal'
+#endif
+
+#if os(macOS)
+	function raiseSignal(signal Count)
+		_ = __Raw.callImport2("pthread_kill", arg1: __Raw.callImport0("pthread_self"), arg2: signal)
+	end 'raiseSignal'
+#endif
+
+#if os(Windows)
+	function raiseSignal(signal Count)
+		panic("not on Windows")
+	end 'raiseSignal'
+#endif

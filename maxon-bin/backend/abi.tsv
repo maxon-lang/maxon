@@ -3,7 +3,7 @@
 # which of them get it, so that none keeps a copy that can drift. tools/gen/abi writes runtime/layout_gen.maxon,
 # maxon-bin/ast/layout_gen.maxon, maxon-bin/ir/layout_gen.maxon, maxon-bin/backend/layout_gen.maxon, maxon-bin/target/layout_gen.maxon,
 # maxon-bin/toolchild/layout_gen.maxon, stdlib/system/sampler/layout_gen.maxon and maxon-bin/mxdbg/contract_gen.maxon from its
-# const, arm64 and entry rows, and maxon-bin/backend/imports_gen.maxon from its
+# const, arm64, entry and signal rows, and maxon-bin/backend/imports_gen.maxon from its
 # import rows. Columns are apart by tabs, a list's words by spaces, and - is an empty cell. A row's first column says what it is:
 #
 # const	name	value	scale	to	arm64	doc
@@ -35,6 +35,14 @@
 #   convention passes a variadic argument. An executable binds only those its live code calls (the link narrows them and
 #   numbers their slots of __got), so the order is no slot's. A PE imports the DLL functions its live code calls by their
 #   names (maxon-bin/backend's LinkImports), so they have no rows.
+# signal	name	linux	macos	flags	words
+#   a signal: its number on Linux and on macOS (- where the system has none), Go's sigtable flags of it (notify, kill, throw,
+#   panic, default, goexit, setstack, unblock, ign; own, a signal whose notify the runtime keeps for itself; and uncatchable,
+#   alone, SIGKILL and SIGSTOP, whose action cannot be changed, which Go's sigtable gives no flag), which a row has at least
+#   one of, and the words of Go's sigtable name that a throw or a panic of it is written with. tools/gen/abi writes them as
+#   maxon-bin/target's signalTable; each signal's number on a system, by the system and its name (linuxSigsegv, macosSigbus),
+#   to the runtime and the target; and the runtime's set of the signals no watch may take (linuxUnwatchableSignals and
+#   macosUnwatchableSignals) and the highest number of a signal of each system (linuxLastSignal and macosLastSignal).
 
 # The boxes: what a box of each kind holds and at which offset.
 
@@ -52,6 +60,7 @@ const	stringOwnedBit	1	plain	runtime ir backend	-	the bit of a String's word tha
 const	stringViewBit	4	plain	runtime ir backend	-	the bit of a String's word that says it is a view of another String's bytes, which it owns none of: its copy copies them, where a literal's copy is the literal, since its bytes outlive every copy.
 const	stringAsciiBit	2	plain	runtime ir backend	-	the bit of a String's word that says every byte is below 0x80 and none is a carriage return, so each grapheme cluster and each code point is one byte; clear means nothing is known.
 const	stringLengthShift	3	plain	runtime ir backend	-	how far a String's length is shifted up in its word, past its flags: the length is the word shifted right by it.
+const	fatalExitCode	2	plain	runtime backend	-	what a panic, a fatal error, a runtime abort and a fault end the process with, Go's exit(2) at the end of fatalpanic, fatalthrow and sighandler's throw.
 const	leakExitCode	99	plain	runtime backend	-	what an executable built to count its allocations exits with when main returned and a box, a behaviour or a green thread is still live; it differs from every code a program or a trap gives, and `maxon test` reads it as a leak.
 
 # A String of 1 to stringInlineBytes bytes holds them in its two words (runtime/inline.maxon), and so does a Character,
@@ -184,6 +193,7 @@ const	contextSignalPendingOffset	14	words	runtime	-	where a thread's context hol
 const	contextThreadOffset	15	words	runtime	-	where a thread's context holds what the monitor stops the thread by: on Windows a handle that may suspend it and read and set its registers, on Linux its thread id.
 const	asyncPreemptArm64FrameBytes	98	words	target debugger	-	the size of arm64's rt.asyncPreempt frame, which a walk adds to the stack pointer of a stop inside its prologue past its first instruction to find the stopped code's, whose word below holds the address the stop wrote.
 const	asyncPreemptArm64PrologueBytes	264	plain	target debugger	-	how many bytes of arm64's rt.asyncPreempt come before its frame record holds the stopped code's frame pointer and address: inside them a walk finds the stopped code by the stack pointer.
+const	asyncPreemptStackBytes	2048	plain	runtime backend	-	the room above a green thread's guard that a stop needs, Go's asyncPreemptStack: the monitor stops no green thread whose stack pointer is nearer its guard. The link fails a program whose rt.asyncPreempt frame, which the stop pushes on the stopped code's stack, and rt.asyncPreempted's deepest calls under it take more.
 const	contextPreemptCodeOffset	16	words	runtime backend	-	where a thread's context holds the address of the runtime's code that rt.asyncPreempt calls with the context once it has saved every register, which parks the green thread it stopped.
 const	contextSignalCodeOffset	17	words	runtime backend	-	where a thread's context holds the address of the runtime's code that the Linux preemption signal's handler calls with the signal's context.
 const	contextNextProcOffset	18	words	runtime	-	where a thread's context holds the processor that the thread that woke it hands it (Go's m.nextp), 0 for none.
@@ -257,6 +267,10 @@ const	windowsContextRipOffset	0xF8	plain	runtime	-	where a CONTEXT holds Rip.
 const	windowsContextBytes	0x4D0	plain	runtime	-	the size of a CONTEXT.
 const	windowsContextAlignment	16	plain	runtime	-	the alignment that GetThreadContext asks of a CONTEXT.
 const	windowsContextControl	0x100001	plain	runtime	-	CONTEXT_AMD64 | CONTEXT_CONTROL: the part of a CONTEXT that holds the segments, the flags, Rsp and Rip.
+const	windowsContextExceptionRequest	0x40000000	plain	runtime	-	CONTEXT_EXCEPTION_REQUEST: asks GetThreadContext to report whether the thread is in the kernel, in the flags below.
+const	windowsContextExceptionReporting	0x80000000	plain	runtime	-	CONTEXT_EXCEPTION_REPORTING: GetThreadContext reports the kernel state of the thread, without which a stop cannot tell it.
+const	windowsContextExceptionActive	0x08000000	plain	runtime	-	CONTEXT_EXCEPTION_ACTIVE: the thread is in the kernel, handling an exception.
+const	windowsContextServiceActive	0x10000000	plain	runtime	-	CONTEXT_SERVICE_ACTIVE: the thread is in the kernel, in a system call.
 
 # The MEMORY_BASIC_INFORMATION that VirtualQuery and VirtualQueryEx describe a region of pages in.
 const	windowsRegionBaseOffset	0	plain	runtime	-	where a MEMORY_BASIC_INFORMATION holds the region's lowest address (BaseAddress).
@@ -265,6 +279,11 @@ const	windowsRegionSizeOffset	24	plain	runtime	-	where a MEMORY_BASIC_INFORMATIO
 const	windowsRegionStateOffset	32	plain	runtime	-	where a MEMORY_BASIC_INFORMATION holds whether the region's pages are committed (State, 32 bits).
 const	windowsRegionProtectOffset	36	plain	runtime	-	where a MEMORY_BASIC_INFORMATION holds the region's protection (Protect, 32 bits).
 const	windowsRegionBytes	48	plain	runtime	-	the size of a MEMORY_BASIC_INFORMATION.
+
+# The error mode and the reporting flags that keep the system from showing a dialog of its own for a program that fails, Go's
+# preventErrorDialogs.
+const	windowsErrorModeNoDialogs	0x8003	plain	backend	-	SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX: the error mode bits that keep the system's dialogs from a failing program.
+const	windowsWerNoUi	0x20	plain	backend	-	WER_FAULT_REPORTING_NO_UI: Windows Error Reporting shows no window for the process.
 
 # The machine's name (<sysinfoapi.h>): the COMPUTER_NAME_FORMAT that GetComputerNameExW is asked for.
 const	windowsComputerNamePhysicalDnsHostname	5	plain	runtime	-	ComputerNamePhysicalDnsHostname: the DNS host name of the machine itself, which a cluster's name does not replace, as Go's os.Hostname asks for it.
@@ -800,7 +819,8 @@ const	linuxSysChdir	80	plain	runtime	49	chdir(path).
 const	linuxSysRename	82	plain	runtime	none	rename(old, new), which replaces what is at new.
 const	linuxSysMkdir	83	plain	runtime	none	mkdir(path, mode).
 const	linuxSysUnlinkat	263	plain	runtime	35	unlinkat(directory fd, path, flags), which with no flags refuses a directory and with AT_REMOVEDIR removes an empty one.
-const	linuxSysSigaltstack	131	plain	backend	132	sigaltstack(stack, old stack).
+const	linuxSysSigaltstack	131	plain	runtime backend	132	sigaltstack(stack, old stack).
+const	linuxSysMsync	26	plain	runtime	227	msync(address, length, flags), which refuses a range that holds a page no mapping covers (ENOMEM).
 const	linuxSysArchPrctl	158	plain	backend	none	arch_prctl(code, address).
 const	linuxSysPrctl	157	plain	runtime	167	prctl(option, argument): PR_SET_CHILD_SUBREAPER makes the process the parent of its descendants' orphans.
 const	linuxSysWaitid	247	plain	runtime	95	waitid(which, id, siginfo, options, usage): with WNOWAIT the child's status and usage are read and the child is left a zombie, its id its own.
@@ -913,11 +933,9 @@ const	linuxSigactionBytes	32	plain	runtime backend	-	the size of a struct sigact
 const	linuxSignalMaskBytes	8	plain	runtime backend	-	the size of the signal mask that rt_sigaction takes.
 const	linuxFaultActionFlags	0x0C000004	plain	backend	-	SA_SIGINFO | SA_ONSTACK | SA_RESTORER: the flags of the fault handler's action, which runs on the thread's signal stack and is handed the siginfo and the context.
 const	linuxPreemptActionFlags	0x1C000004	plain	runtime	-	SA_SIGINFO | SA_ONSTACK | SA_RESTORER | SA_RESTART: the flags of the preemption signal's action and of a watched interrupt's, which also has a system call that the signal broke off made again where it can be.
-const	linuxSigurg	23	plain	runtime	-	SIGURG, the signal the monitor stops a thread with, as Go's runtime does: no program of the runtime's asks for it.
 const	linuxSigUnblock	1	plain	runtime	-	SIG_UNBLOCK: rt_sigprocmask lets the signals of the set through and leaves the others as they are.
 const	linuxSigBlock	0	plain	runtime	-	SIG_BLOCK: rt_sigprocmask adds the signals of the set to the mask.
 const	linuxSigSetMask	2	plain	runtime	-	SIG_SETMASK: rt_sigprocmask makes the set the mask.
-const	linuxSigpipe	13	plain	runtime	-	SIGPIPE, which a write to a pipe with no reader sends the writing thread.
 const	linuxSigDefault	0	plain	runtime	-	SIG_DFL: the action a signal has when nothing changed it, which for SIGPIPE ends the process.
 const	linuxSigIgnore	1	plain	runtime	-	SIG_IGN: the action that drops a signal.
 # The ucontext_t that a handler is given holds the registers of the code the signal stopped.
@@ -930,6 +948,11 @@ const	linuxErrnoLimit	4096	plain	runtime backend	-	one past the largest errno: a
 
 # mmap and mprotect.
 const	linuxPageBytes	4096	plain	runtime backend	-	the size of a page.
+const	linuxMsAsync	1	plain	runtime	-	MS_ASYNC: the flag of an msync that starts no write and waits for none, which a probe of whether a range is mapped takes.
+const	linuxStackSpOffset	0	plain	runtime backend	-	where a stack_t holds ss_sp, the lowest address of the stack.
+const	linuxStackFlagsOffset	8	plain	backend	-	where a stack_t holds ss_flags, 32 bits, padded to a word.
+const	linuxStackSizeOffset	16	plain	runtime backend	-	where a stack_t holds ss_size.
+const	linuxStackRecordBytes	24	plain	runtime backend	-	the size of a stack_t.
 const	linuxProtNone	0	plain	runtime backend	-	PROT_NONE: a page that faults when touched, a stack's guard.
 const	linuxProtReadWrite	3	plain	runtime backend	-	PROT_READ | PROT_WRITE.
 const	linuxMapAnonPrivate	0x22	plain	runtime backend	-	MAP_PRIVATE | MAP_ANONYMOUS: zeroed pages of no file.
@@ -1039,7 +1062,7 @@ const	linuxTimevalMicrosOffset	8	plain	runtime	-	where a struct timeval holds tv
 const	linuxAtPagesz	6	plain	runtime	-	AT_PAGESZ: the system's page size in bytes, the unit of the resident memory of /proc/<pid>/stat.
 const	linuxAtClktck	17	plain	runtime	-	AT_CLKTCK: the frequency of times() and of the clock ticks of /proc/<pid>/stat (USER_HZ).
 
-# The errors told apart, and the signals.
+# The errors told apart.
 const	linuxEperm	1	plain	runtime	-	EPERM.
 const	linuxEnoent	2	plain	runtime	-	ENOENT.
 const	linuxEsrch	3	plain	runtime	-	ESRCH: a signal to a process or a group that has no member left.
@@ -1066,18 +1089,7 @@ const	linuxEconnaborted	103	plain	runtime	-	ECONNABORTED: a connection that ende
 const	linuxEisconn	106	plain	runtime	-	EISCONN: a connect of a socket that is connected.
 const	linuxEalready	114	plain	runtime	-	EALREADY: a connect while one is in progress.
 const	linuxEinprogress	115	plain	runtime	-	EINPROGRESS: a non-blocking connect that has started and not ended.
-const	linuxSigkill	9	plain	runtime	-	SIGKILL.
-const	linuxSighup	1	plain	runtime	-	SIGHUP, which a child keeps ignored when this process was started with it ignored, as Go's children do.
-const	linuxSigint	2	plain	runtime	-	SIGINT, which a child keeps ignored when this process was started with it ignored, as Go's children do.
-const	linuxSigquit	3	plain	runtime	-	SIGQUIT, which asks a program that runs the scheduler for the dump of its state (runtime/dump.maxon) unless a watch has it.
-const	linuxSigstop	19	plain	runtime	-	SIGSTOP, whose action cannot be changed.
-const	linuxSigcont	18	plain	runtime	-	SIGCONT, whose default action, past continuing a stopped process, is to ignore it.
-const	linuxSigwinch	28	plain	runtime	-	SIGWINCH, whose default action is to ignore it.
-const	linuxSigchld	17	plain	runtime	-	SIGCHLD, which the runtime's waits for children are told by: no watch may take it.
-const	linuxSigsegv	11	plain	runtime	-	SIGSEGV, which the fault handler takes: no watch may take it.
-const	linuxSigbus	7	plain	runtime	-	SIGBUS, which the fault handler takes: no watch may take it.
-const	linuxSigfpe	8	plain	runtime	-	SIGFPE, which the fault handler takes: no watch may take it.
-const	linuxLastSignal	64	plain	runtime	-	the last signal's number, SIGRTMAX: the signals are 1 to it.
+const	linuxFpeIntegerOverflow	2	plain	backend	-	FPE_INTOVF: the si_code of a SIGFPE of an integer overflow; every other SIGFPE the fault handler reads as a division by zero, which is what the processor's divide fault is.
 
 # The calls the runtime makes on the arm64 kernel in place of those it lacks, and the flags only it uses.
 arm64	linuxSysMkdirat	34	plain	runtime	mkdirat(directory fd, path, mode).
@@ -1245,26 +1257,10 @@ const	macosAddrinfoFamilyOffset	4	plain	runtime	-	where a struct addrinfo holds 
 const	macosAddrinfoSocktypeOffset	8	plain	runtime	-	where a struct addrinfo holds ai_socktype, 32 bits.
 const	macosAddrinfoAddrOffset	32	plain	runtime	-	where a struct addrinfo holds ai_addr, the address of its sockaddr: after ai_canonname, which BSD puts first.
 
-# The signals; the struct sigaction that __sigaction gives an action back in: the handler, the mask and the flags, 16
+# The actions of signals; the struct sigaction that __sigaction gives an action back in: the handler, the mask and the flags, 16
 # bytes; and the struct __sigaction it takes one in, which names the trampoline as well: the handler, the trampoline, the
 # mask and the flags, 24 bytes.
-const	macosSigfpe	8	plain	runtime backend	-	SIGFPE.
-const	macosSigkill	9	plain	runtime	-	SIGKILL.
-const	macosSighup	1	plain	runtime	-	SIGHUP, which a child keeps ignored when this process was started with it ignored, as Go's children do, but a traced one, which takes its default action, so that the SIGHUP of its orphaned group ends it.
-const	macosSigint	2	plain	runtime	-	SIGINT, which a child keeps ignored when this process was started with it ignored, as Go's children do.
-const	macosSigquit	3	plain	runtime	-	SIGQUIT, which asks a program that runs the scheduler for the dump of its state (runtime/dump.maxon) unless a watch has it.
-const	macosSigstop	17	plain	runtime	-	SIGSTOP, whose action cannot be changed.
-const	macosSigchld	20	plain	runtime	-	SIGCHLD, which the runtime's waits for children are told by: no watch may take it.
-const	macosSigcont	19	plain	runtime	-	SIGCONT, whose default action, past continuing a stopped process, is to ignore it.
-const	macosSigio	23	plain	runtime	-	SIGIO, whose default action is to ignore it.
-const	macosSigwinch	28	plain	runtime	-	SIGWINCH, whose default action is to ignore it.
-const	macosSiginfo	29	plain	runtime	-	SIGINFO, whose default action is to ignore it.
-const	macosLastSignal	31	plain	runtime	-	the last signal's number: the signals are 1 to it, a bit each of a 32-bit sigset_t.
-const	macosSigbus	10	plain	runtime backend	-	SIGBUS: an access a mapped page refuses, which a stack's guard page gives.
-const	macosSigsegv	11	plain	runtime backend	-	SIGSEGV.
-const	macosSigurg	16	plain	runtime	-	SIGURG, the signal the monitor stops a thread with, as Go's runtime does: no program of the runtime's asks for it.
 const	macosSigUnblock	2	plain	runtime	-	SIG_UNBLOCK: pthread_sigmask lets the signals of the set, a 32-bit sigset_t, through and leaves the others as they are.
-const	macosSigpipe	13	plain	runtime	-	SIGPIPE, which a write to a pipe with no reader sends the writing thread.
 const	macosSigDefault	0	plain	runtime	-	SIG_DFL: the action a signal has when nothing changed it, which for SIGPIPE ends the process.
 const	macosSigIgnore	1	plain	runtime	-	SIG_IGN: the action that drops a signal.
 const	macosFpeIntegerOverflow	8	plain	backend	-	FPE_INTOVF: the si_code of a SIGFPE of an integer overflow.
@@ -1282,10 +1278,11 @@ const	macosTrampolinePrologueBytes	12	plain	backend sampler	-	the bytes of rt.si
 const	macosTrampolineBytes	60	plain	backend sampler	-	the bytes of rt.sigreturn's code, by which a sampler spans it from the entry its executable's symbol table names.
 const	macosSiginfoCodeOffset	8	plain	backend	-	where a siginfo_t holds si_code, 32 bits.
 const	macosSiginfoAddressOffset	24	plain	backend	-	where a siginfo_t holds si_addr, the address a fault was at, after six 32-bit fields.
-const	macosStackSpOffset	0	plain	backend	-	where a stack_t holds ss_sp, the lowest address of the stack.
-const	macosStackSizeOffset	8	plain	backend	-	where a stack_t holds ss_size.
+const	macosStackSpOffset	0	plain	runtime backend	-	where a stack_t holds ss_sp, the lowest address of the stack.
+const	macosStackSizeOffset	8	plain	runtime backend	-	where a stack_t holds ss_size.
 const	macosStackFlagsOffset	16	plain	backend	-	where a stack_t holds ss_flags, 32 bits.
-const	macosStackRecordBytes	24	plain	backend	-	the size of a stack_t.
+const	macosStackRecordBytes	24	plain	runtime backend	-	the size of a stack_t.
+const	macosMsAsync	1	plain	runtime	-	MS_ASYNC: the flag of an msync that starts no write and waits for none, which a probe of whether a range is mapped takes.
 # The ucontext_t a handler is given holds a pointer to the registers of the code the signal stopped.
 const	macosUcontextMcontextOffset	48	plain	runtime target	-	where a ucontext_t holds uc_mcontext, the address of the stopped code's registers, after uc_onstack, uc_sigmask, uc_stack, uc_link and uc_mcsize.
 const	macosMcontextFpOffset	0xF8	plain	runtime target	-	where an mcontext64 holds the stopped code's frame pointer: __ss, after the 16 bytes of __es, holds x0 to x28, fp, lr, sp and pc.
@@ -1465,6 +1462,7 @@ import	pthread_key_create	-
 import	pthread_setspecific	-
 import	pthread_self	-
 import	pthread_kill	-
+import	pthread_join	-
 import	pthread_sigmask	-
 import	pthread_mutex_init	-
 import	pthread_mutex_lock	-
@@ -1474,6 +1472,7 @@ import	pthread_cond_wait	-
 import	pthread_cond_timedwait_relative_np	-
 import	pthread_cond_signal	-
 import	sigaltstack	-
+import	msync	-
 # libsystem_kernel's own sigaction, which names the trampoline the kernel delivers a signal to (the stub's rt.sigreturn on
 # macOS) and gives the action it replaces, and the return from a delivery that the trampoline makes. libSystem's sigaction
 # names its own _sigtramp, whose instructions no walk of the program's code can recognise, so the runtime never calls it.
@@ -1559,3 +1558,75 @@ import	host_processor_info	-
 import	dlopen	-
 import	dlsym	-
 
+
+# The signals of Linux and macOS, as Go's sigtable has them (sigtab_linux_generic.go, signal_darwin.go): a row of each, with
+# its number on each system, its flags and the words a throw or a panic of it is written with. The fault handler is the action
+# of each row with throw or panic from the start, as Go's initsig makes sighandler theirs; a watch may take a row with notify
+# but not own. A signal whose flags differ between the systems has a row for each.
+signal	SIGHUP	1	1	notify kill	terminal line hangup
+signal	SIGINT	2	2	notify kill	interrupt
+signal	SIGQUIT	3	3	notify throw	quit
+signal	SIGILL	4	4	throw unblock	illegal instruction
+signal	SIGTRAP	5	5	throw unblock	trace trap
+signal	SIGABRT	6	6	notify throw	abort
+signal	SIGBUS	7	10	panic unblock	bus error
+signal	SIGFPE	8	8	panic unblock	floating-point exception
+signal	SIGKILL	9	9	uncatchable	kill
+signal	SIGUSR1	10	30	notify	user-defined signal 1
+signal	SIGSEGV	11	11	panic unblock	segmentation violation
+signal	SIGUSR2	12	31	notify	user-defined signal 2
+signal	SIGPIPE	13	13	notify own	write to broken pipe
+signal	SIGALRM	14	14	notify	alarm clock
+signal	SIGTERM	15	15	notify kill	termination
+signal	SIGSTKFLT	16	-	throw unblock	stack fault
+signal	SIGCHLD	17	20	notify unblock ign own	child status has changed
+signal	SIGCONT	18	19	notify default ign	continue
+signal	SIGSTOP	19	17	uncatchable	stop
+signal	SIGTSTP	20	18	notify default ign	keyboard stop
+signal	SIGTTIN	21	21	notify default ign	background read from tty
+signal	SIGTTOU	22	22	notify default ign	background write to tty
+signal	SIGURG	23	16	notify ign own	urgent condition on socket
+signal	SIGXCPU	24	24	notify	cpu limit exceeded
+signal	SIGXFSZ	25	25	notify	file size limit exceeded
+signal	SIGVTALRM	26	26	notify	virtual alarm clock
+signal	SIGPROF	27	27	notify unblock	profiling alarm clock
+signal	SIGWINCH	28	28	notify ign	window size change
+signal	SIGIO	29	-	notify	i/o now possible
+signal	SIGIO	-	23	notify ign	i/o now possible
+signal	SIGPWR	30	-	notify	power failure restart
+signal	SIGSYS	31	12	throw	bad system call
+signal	SIGEMT	-	7	throw	emulate instruction executed
+signal	SIGINFO	-	29	notify ign	status request from keyboard
+signal	SIG32	32	-	setstack unblock	signal 32
+signal	SIG33	33	-	setstack unblock	signal 33
+signal	SIG34	34	-	setstack unblock	signal 34
+signal	SIG35	35	-	notify	signal 35
+signal	SIG36	36	-	notify	signal 36
+signal	SIG37	37	-	notify	signal 37
+signal	SIG38	38	-	notify	signal 38
+signal	SIG39	39	-	notify	signal 39
+signal	SIG40	40	-	notify	signal 40
+signal	SIG41	41	-	notify	signal 41
+signal	SIG42	42	-	notify	signal 42
+signal	SIG43	43	-	notify	signal 43
+signal	SIG44	44	-	notify	signal 44
+signal	SIG45	45	-	notify	signal 45
+signal	SIG46	46	-	notify	signal 46
+signal	SIG47	47	-	notify	signal 47
+signal	SIG48	48	-	notify	signal 48
+signal	SIG49	49	-	notify	signal 49
+signal	SIG50	50	-	notify	signal 50
+signal	SIG51	51	-	notify	signal 51
+signal	SIG52	52	-	notify	signal 52
+signal	SIG53	53	-	notify	signal 53
+signal	SIG54	54	-	notify	signal 54
+signal	SIG55	55	-	notify	signal 55
+signal	SIG56	56	-	notify	signal 56
+signal	SIG57	57	-	notify	signal 57
+signal	SIG58	58	-	notify	signal 58
+signal	SIG59	59	-	notify	signal 59
+signal	SIG60	60	-	notify	signal 60
+signal	SIG61	61	-	notify	signal 61
+signal	SIG62	62	-	notify	signal 62
+signal	SIG63	63	-	notify	signal 63
+signal	SIG64	64	-	notify	signal 64

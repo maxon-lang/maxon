@@ -30,6 +30,24 @@
   stack pointer must also be within that reach of the guard of the thread's own stack or of the running green thread's
   (`backend.stackFaultReach`), which it is only when that stack is spent. Windows is as maxon: the system raises
   `STATUS_STACK_OVERFLOW` by the stack's bounds.
+- **Every signal and exception a fault can raise ends through the fatal door, from one signal table** (`signal` rows of
+  `maxon-bin/backend/abi.tsv`: each signal's number on Linux and macOS and Go's `sigtable` flags). As Go's `initsig` does, the
+  entry makes the fault handler the action of every signal that throws or panics, from the start. A panic signal (`SIGSEGV`,
+  `SIGBUS`, `SIGFPE`) writes `panic: <words> at rip=0x… diag_base=0x…`; a throw signal (`SIGILL`, `SIGTRAP`, `SIGABRT`, `SIGSYS`,
+  `SIGQUIT` where no scheduler runs, `SIGSTKFLT` on Linux, `SIGEMT` on macOS) writes `fatal error: <words> at rip=0x… diag_base=0x…`
+  (`illegal instruction`, `trace trap`, `abort`, `bad system call`, …), where Go writes `SIGILL: illegal instruction`
+  and `PC=…`; both then write the listing of every green thread and exit with 2, as Go's `fatalthrow` does. The signal stack, 32 KiB
+  on each thread, has a guard page below it, which Go's gsignal stack has not: a handler that overruns it faults on
+  the guard, and a signal stack that cannot be made ends the program with a line. Windows judges an exception as Go's
+  `isgoexception` does: the codes of Go's set (access violation, in-page error, the divide, overflow and floating-point
+  exceptions, a breakpoint and an illegal instruction) are converted only where the faulting instruction is in
+  `[rt.codeStart, rt.codeEnd)`, the program's own code, so a structured exception handler of a library's (`IsBadReadPtr`'s) still
+  runs; a stack overflow is converted wherever it is, with the stack that `SetThreadStackGuarantee` keeps for the handler. An
+  exception that no handler takes reaches `rt.lastFault`, added as Go's `lastcontinuehandler` is, and ends as
+  `fatal error: exception 0x<code> at rip=0x… diag_base=0x…` with exit 2; the entry has the system show no dialog, as Go's
+  `preventErrorDialogs` does. A green thread is stopped for a preemption only with room above its guard for
+  `rt.asyncPreempt`'s frame and what it calls (`asyncPreemptStackBytes`, Go's `asyncPreemptStack`), and a Windows thread only
+  where it is not in the kernel handling an exception or a system call (Go's `preemptM`).
 - **`Table with (K, T)`, `TableKey`, `KeyRange with K` and `SideTable with (K, V)` are minimaxon's** (see "Tables" in SUBSET.md), where maxon has no table: a grow-only
   array indexed by keys of a type of its own, whose accesses at a key the table gave have no test and no `try`, and a run of its
   keys, named after maxon's `OpenRange` (from `start` up to `endExclusive`). The record that holds a table owns it, and the keys it
@@ -823,8 +841,8 @@
   where its one register is a constant's, a constant past the record's figure in two constant words (the flag
   `constantWords`, 8, minimaxon's) where maxon's is optimized out.
 - A compiled program frees each value where its owner dies, as the IR says (see "Drops" in COMPILER.md and "Native freeing" in COMPILER.md), with one
-  free and no reference counting; Maxon counts references. A panic and a fault print no backtrace after their line
-  (the spec runner leaves maxon's `Stack trace:` lines out of what it compares). A frozen value, a service's record and a
+  free and no reference counting; Maxon counts references. A panic and a fault write the stack of every green thread after their line,
+  its frames named by address (the spec runner leaves maxon's `Stack trace:` lines out of what it compares). A frozen value, a service's record and a
   function value are the values with a count of owners, always stepped by one locked add, whatever the program. Messages run
   as green threads on Go's scheduler, as maxon's do (`runtime/sched.maxon`, `green.maxon`, `monitor.maxon`; see "The
   scheduler"), with `MAXON_MAX_PROCS`. Stacks never move, since a borrow is an
@@ -1378,7 +1396,8 @@
   program, which it does to a service and not to an interactive console program, nor to one whose process loaded user32 or gdi32)
   and arms the watch with the record of a posted message, or 0 for none, and gives the
   word of the watch, or `-1` where the host refused an action, nothing armed and the record dropped; a signal of the runtime's own
-  (SIGPIPE, SIGCHLD, SIGURG, SIGSEGV, SIGBUS, SIGFPE, SIGKILL, SIGSTOP, or any but 2 and 15 on Windows) panics. A signal that comes
+  (SIGPIPE, SIGCHLD, SIGURG, and each signal that Go's `sigtable` gives no notify: SIGILL, SIGTRAP, SIGBUS, SIGFPE, SIGKILL,
+  SIGSEGV, SIGSTKFLT, SIGSTOP, SIGSYS and SIGEMT, by the `signal` rows of the ABI table; or any but 2 and 15 on Windows) panics. A signal that comes
   while watched is one pending signal of each watch of it, however often it comes (Go's queue, which coalesces each signal); a
   second watch of a signal gets its own copy. `interruptNext(watch, ms)` parks until a signal of the watch is pending, takes the
   lowest and gives its number, or `0` where the milliseconds (0 for none) passed first, `-1` where the coroutine was cancelled;
@@ -1436,11 +1455,13 @@
   for its own. The entry
   writes the handler's address in a word of the main thread's context that is the link of the idle threads once the scheduler runs
   (`contextDumpHandlerOffset`), which `makeScheduler` takes and clears, so a program built by a compiler that emits no handler
-  (C1, by the seed) keeps the default. A watch of SIGQUIT keeps the action it found, the dump, and its last cancel gives it back; a
-  program that never runs the scheduler, and one started with SIGQUIT ignored, keep the system's action (death by the signal,
-  which a shell reports as 131, or the ignore). **It differs from Go** in that a signal other than SIGHUP and SIGINT that the
-  program was started with ignored stays ignored while nothing watches it, SIGQUIT among them, where Go's runtime would install its
-  handler and die by it (Go keeps an ignored SIGHUP or SIGINT alone). **On Windows the dump is asked by a named event**, where Go
+  (C1, by the seed) keeps the default. A watch of SIGQUIT keeps the action it found, the dump, and its last cancel gives it
+  back; a program that never runs the scheduler has the fault handler as SIGQUIT's action from the start, as Go's `initsig` makes
+  `sighandler` the action of a signal that throws, and writes `fatal error: quit at rip=0x… diag_base=0x…`, the listing and exits
+  with 2. **It differs from Go** in that a signal that Go's `sigtable` gives notify and no throw or panic, and other than SIGHUP
+  and SIGINT, that the program was started with ignored stays ignored while nothing watches it, where Go's runtime would install
+  its handler and die by it (Go keeps an ignored SIGHUP or SIGINT alone); a signal that throws or panics, SIGQUIT among them,
+  has the fault handler as its action whatever the program inherited. **On Windows the dump is asked by a named event**, where Go
   has none: `makeScheduler` makes the manual-reset event `Local\maxon-dump-<pid>` (`makeDumpEvent`, before it starts the monitor;
   an event of that name that is there already, an earlier process's of the same id, is reset), the monitor's every sleep waits on it
   beside its timer or its note (`WaitForMultipleObjects`, the event first), and a wait that ends on it stores 1 in
@@ -2663,8 +2684,8 @@
   §6.6.1), the second it was sent in as an IMF-fixdate. The head holds a placeholder of its 29 bytes, and the send writes the field
   over it in the buffer the head is sent from (`__Builtins.httpDateInto(buffer, at)`, the runtime's `osHttpDateInto`,
   `runtime/httpdate.maxon`), copied out of the running processor's own Date field, which that processor formats again only on
-  its first answer of a new second, from the clock read the answer makes (on Linux a raw `clock_gettime` into the thread's own
-  timespec): no String and no allocation for it, no timer refreshes it and no connection holds one for it. An answer is
+  its first answer of a new second, from the clock read the answer makes (on Linux a raw `clock_gettime` into a timespec of the reading
+  function's frame): no String and no allocation for it, no timer refreshes it and no connection holds one for it. An answer is
   written into the buffer the connection's `Wire` keeps (`exchange.maxon`, `writeAnswerHead`): its head, of literals, the
   code's digits and the reason, and its body behind it where that is at most 16 KiB (`MostCopiedBodyBytes`), so it leaves in
   one send from one buffer and writing it makes no String; a longer body is sent from its own bytes behind the head, in one

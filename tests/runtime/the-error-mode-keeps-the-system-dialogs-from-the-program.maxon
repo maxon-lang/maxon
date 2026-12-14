@@ -1,0 +1,91 @@
+// The entry sets the process's error mode before main runs, as Go's preventErrorDialogs does, so that a program that fails
+// shows no dialog of the system's: SEM_NOGPFAULTERRORBOX among its bits. A process inherits its parent's error mode, so the
+// program's own mode says nothing of its entry: it starts itself again with CREATE_DEFAULT_ERROR_MODE, which gives the child the
+// system's default mode instead of the program's, and the child's exit code says whether its own entry set the bit.
+// unsupported-targets: x64-linux, arm64-linux, arm64-macos
+//> no dialogs
+
+// noGpFaultErrorBox is SEM_NOGPFAULTERRORBOX.
+let noGpFaultErrorBox = 0x2 as Count
+
+// childVariable marks the child, which inherits it from the program's environment.
+let childVariable = "MAXON_TEST_ERROR_MODE_CHILD"
+
+function main() returns ExitCode
+	if isChild() 'child'
+		if (errorMode() and noGpFaultErrorBox) == 0 then return 1
+		return 0
+	end 'child'
+	let code = childExitCode()
+	if code != 0 'failed'
+		print("the child of the default error mode ended with {code}\n")
+		return 1
+	end 'failed'
+	print("no dialogs\n")
+	return 0
+end 'main'
+
+#if os(Windows)
+	// CREATE_DEFAULT_ERROR_MODE, and what GetEnvironmentVariableW answers for a variable that is not set.
+	let createDefaultErrorMode = 0x04000000 as Count
+
+	let unsetLength = 0 as Count
+
+	function errorMode() returns Count
+		return dword(__Raw.callImport0("GetErrorMode"))
+	end 'errorMode'
+
+	function isChild() returns bool
+		let name = wideOf(childVariable)
+		let length = dword(__Raw.callImport3("GetEnvironmentVariableW", arg1: name, arg2: 0, arg3: 0))
+		free(name)
+		return length != unsetLength
+	end 'isChild'
+
+	// childExitCode runs this program again, marked as the child and created with the system's default error mode, and gives its
+	// exit code.
+	function childExitCode() returns Count
+		let name = wideOf(childVariable)
+		let value = wideOf("1")
+		let marked = dword(__Raw.callImport2("SetEnvironmentVariableW", arg1: name, arg2: value))
+		free(name)
+		free(value)
+		if marked == 0 then panic("the child's variable was not set: {win32Error()}")
+		var unset = 0 as Count
+		let executable = osExecutablePath(__Raw.addressOf(unset))
+		if unset != 0 then panic("the program's own path is unknown")
+		let command = wideOf("\"{executable}\"")
+		let startup = alloc(startupBytes)
+		zeroRange(startup, from: 0, count: startupBytes as ZeroedBytes)
+		__Raw.storeWord32(startup, offset: startupSizeOffset, value: startupBytes)
+		let process = alloc(processBytes)
+		zeroRange(process, from: 0, count: processBytes as ZeroedBytes)
+		let started = dword(__Raw.callImport10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: 0, arg6: createDefaultErrorMode, arg7: noEnvironment, arg8: noCurrentDirectory, arg9: startup, arg10: process))
+		let failure = win32Error()
+		free(command)
+		free(startup)
+		if started == 0 then panic("the child was not started: {failure}")
+		let child = __Raw.loadWord(process, offset: processHandleOffset)
+		closeHandle(__Raw.loadWord(process, offset: processThreadOffset))
+		free(process)
+		enterBlocking()
+		_ = __Raw.callImport2("WaitForSingleObject", arg1: child, arg2: infinite)
+		exitBlocking()
+		var exitCode = 0 as Count
+		_ = __Raw.callImport2("GetExitCodeProcess", arg1: child, arg2: __Raw.addressOf(exitCode))
+		closeHandle(child)
+		return dword(exitCode)
+	end 'childExitCode'
+#else
+	function errorMode() returns Count
+		panic("only on Windows")
+	end 'errorMode'
+
+	function isChild() returns bool
+		panic("only on Windows")
+	end 'isChild'
+
+	function childExitCode() returns Count
+		panic("only on Windows")
+	end 'childExitCode'
+#endif

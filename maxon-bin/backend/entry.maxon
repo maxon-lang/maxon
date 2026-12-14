@@ -376,10 +376,6 @@ end 'emitThreadStart'
 // without it a stack overflow or an access violation ends the process with no word of what happened.
 let faultSymbol = "rt.fault"
 
-// faultExitCode is what the stub ends the process with at a fault and at a panic of its own: the runtime's fatal door's code, Go's
-// exit(2), since a fault ends the program as a panic does.
-let faultExitCode = 2
-
 // faultStackGuarantee is the stack Windows keeps past the guard page for the handler (SetThreadStackGuarantee), since a
 // stack overflow runs the handler on the stack it has spent. Maxon keeps the same.
 let faultStackGuarantee = 32768
@@ -389,6 +385,27 @@ let vectoredHandlerFirst = 1
 
 // continueSearch is the handler's answer for an exception it does not convert, which leaves it to the system.
 let continueSearch = 0
+
+// lastFaultSymbol is the vectored continue handler the system calls after every other, Go's lastcontinuehandler.
+let lastFaultSymbol = "rt.lastFault"
+
+// continueHandlerLast has AddVectoredContinueHandler call the handler after every other.
+let continueHandlerLast = 0
+
+// currentProcess is GetCurrentProcess's pseudo-handle.
+let currentProcess = -1
+
+// exceptionCodeDigits is how many hexadecimal digits a fatal error line gives a Windows exception code, a 32-bit word.
+let exceptionCodeDigits = 8
+
+// The fatal error line of an exception no handler took, around its code's digits.
+function unconvertedOpening() returns String
+	return "{target.fatalOpening}exception 0x"
+end 'unconvertedOpening'
+
+function unconvertedClosing() returns String
+	return " at {faultRipKey}0x"
+end 'unconvertedClosing'
 
 // The handler's argument is an EXCEPTION_POINTERS, whose first word points at the EXCEPTION_RECORD; the record holds the
 // 32-bit exception code first and the address of the faulting instruction at exceptionAddressOffset.
@@ -401,10 +418,41 @@ let exceptionAddressOffset = 16
 // exceptionContextOffset is where an EXCEPTION_POINTERS holds its CONTEXT, the registers of the faulting code.
 let exceptionContextOffset = 8
 
-// faultLineOpening is a fault's panic line up to the faulting address.
+// faultLineOpening is a fault's line up to the faulting address.
 function faultLineOpening(fault target.Fault) returns String
-	return "panic: {fault.words()} at {faultRipKey}0x"
+	return "{fault.opening()}{fault.words()} at {faultRipKey}0x"
 end 'faultLineOpening'
+
+// signalImm is a caught signal's number on a system.
+function signalImm(signal target.SystemSignal, system ast.TargetSystem) returns FullRangeInt
+	let number = match signal.number(system == ast.TargetSystem.linux) 'number'
+		some(n) gives n
+		none gives panic("backend: signal {signal.name} is caught on a system that lacks it")
+	end 'number'
+	return try number as FullRangeInt otherwise panic("backend: a signal's number past an immediate")
+end 'signalImm'
+
+// thrownSignals are the signals of a system that the fault handler throws: a fatal error line of the signal's words, Go's
+// throw path of sighandler. Every other signal it catches is a panic, a memory fault or SIGFPE.
+function thrownSignals(system ast.TargetSystem) returns target.SystemSignals
+	var out = target.SystemSignals.create(0)
+	for s in target.caughtSignals(system == ast.TargetSystem.linux) 'signals'
+		if s.thrown() then out.push(s.clone())
+	end 'signals'
+	return out
+end 'thrownSignals'
+
+// emitThrownArms goes to report with the fault line's opening in rax when the Linux signal in rdi is one the handler throws.
+function emitThrownArms(mutates u CodeUnit, report LabelID)
+	for s in thrownSignals(ast.TargetSystem.linux) 'signals'
+		let next = u.asm.newLabel()
+		u.asm.cmpImm(rdi, imm: try signalImm(s, system: ast.TargetSystem.linux) as Imm32 otherwise panic("backend: a signal's number past an Imm32"))
+		u.asm.jcc(MCond.notEqual, label: next)
+		u.asm.leaData(rax, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.thrown(s.words.clone()))))
+		u.asm.jmp(report)
+		u.asm.bind(next)
+	end 'signals'
+end 'emitThrownArms'
 
 // runtimeStackGuardPaths are the paths of the runtime this compiler builds, which its fault handlers walk.
 function runtimeStackGuardPaths() returns target.GuardPaths
@@ -434,6 +482,15 @@ let faultOpeningSlot = 120
 let faultContextSlot = 128
 
 let faultFrameSize = 136
+
+// A Windows handler's frame goes on past faultFrameSize: the exception code at faultCodeSlot, which a call does not keep in a
+// register, then a room at faultRoomSlot, for the MEMORY_BASIC_INFORMATION of the program's code that rt.fault asks VirtualQuery
+// for, or the line rt.lastFault writes. windowsFaultFrameSize keeps rsp 16-byte aligned at each call, as faultFrameSize does.
+let faultCodeSlot = 136
+
+let faultRoomSlot = 144
+
+let windowsFaultFrameSize = 232
 
 // faultRipKey and faultBaseKey name the fault line's two addresses, which `debug --symbolize` takes as they are printed: it maps
 // the first against the second alone, since macOS and a DYNAMIC_BASE PE load the image anywhere.
@@ -481,16 +538,41 @@ let newlineByte = 10
 
 let hexDigits = "0123456789abcdef"
 
-// guaranteeSlot is the word above the entry's shadow space, where SetThreadStackGuarantee reads the size from.
+// guaranteeSlot is the word above the entry's shadow space, where SetThreadStackGuarantee reads the size from and WerGetFlags
+// writes the flags.
 let guaranteeSlot = 32
 
-// emitFaultHandlerSetup keeps stack for the fault handler and registers it, before main runs.
+// emitFaultHandlerSetup keeps the system's dialogs from the program, keeps stack for the fault handler and registers it and the
+// last handler, before main runs.
 function emitFaultHandlerSetup(mutates u CodeUnit)
+	emitPreventErrorDialogs(u)
 	emitStackGuarantee(u)
 	u.asm.movImm(rcx, imm: vectoredHandlerFirst)
 	u.asm.leaSymbol(rdx, symbol: faultSymbol)
 	u.asm.callImport("AddVectoredExceptionHandler")
+	u.asm.movImm(rcx, imm: continueHandlerLast)
+	u.asm.leaSymbol(rdx, symbol: lastFaultSymbol)
+	u.asm.callImport("AddVectoredContinueHandler")
 end 'emitFaultHandlerSetup'
+
+// emitPreventErrorDialogs keeps the system from showing a dialog of its own for a program that fails, Go's preventErrorDialogs:
+// the error mode's bits and Windows Error Reporting's flag, each added to what the process has, in a frame of the entry's shape.
+function emitPreventErrorDialogs(mutates u CodeUnit)
+	u.asm.callImport("GetErrorMode")
+	u.asm.mov(rcx, src: rax)
+	u.asm.movImm(r10, imm: windowsErrorModeNoDialogs)
+	u.asm.bitOr(rcx, src: r10)
+	u.asm.callImport("SetErrorMode")
+	u.asm.movImm(rax, imm: 0)
+	u.asm.store(rsp, disp: guaranteeSlot, src: rax)
+	u.asm.movImm(rcx, imm: currentProcess)
+	u.asm.lea(rdx, base: rsp, disp: guaranteeSlot)
+	u.asm.callImport("WerGetFlags")
+	u.asm.load(rcx, base: rsp, disp: guaranteeSlot)
+	u.asm.movImm(r10, imm: windowsWerNoUi)
+	u.asm.bitOr(rcx, src: r10)
+	u.asm.callImport("WerSetFlags")
+end 'emitPreventErrorDialogs'
 
 // emitStackGuarantee keeps stack past the guard page of the running thread for the fault handler, in a frame of the
 // entry's shape.
@@ -505,25 +587,90 @@ end 'emitStackGuarantee'
 // For a fault it converts it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>` to standard error and ends the
 // program through the fatal door (emitFaultExit), as maxon's does; up to the end of the line it calls nothing but the exit claim
 // and kernel32 and allocates nothing, so the line is written when the heap or the stack is what failed. Every other exception
-// goes on to the system.
+// goes on to the system, and so does a fault of the faulting code outside the program's code (target.WindowsFault). It then
+// writes rt.lastFault (emitLastFaultHandler).
 function emitFaultHandler(mutates u CodeUnit)
 	let report = u.asm.newLabel()
-	u.asm.subImm(rsp, imm: faultFrameSize)
-	u.asm.load(r11, base: rcx, disp: exceptionContextOffset)
-	u.asm.store(rsp, disp: faultRegistersSlot, src: r11)
-	u.asm.load(rax, base: rcx, disp: exceptionRecordOffset)
-	u.asm.loadWord32(rdx, base: rax, disp: exceptionCodeOffset)
-	u.asm.load(r11, base: rax, disp: exceptionAddressOffset)
-	u.asm.store(rsp, disp: faultAddressSlot, src: r11)
-	for f in target.windowsFaults() 'faults'
-		emitFaultArm(u, code: try f.code as FullRangeInt otherwise panic("backend: a Windows exception code past a word"), fault: f.fault, report: report)
-	end 'faults'
-	u.asm.addImm(rsp, imm: faultFrameSize)
+	let leave = u.asm.newLabel()
+	emitWindowsHandlerStart(u)
+	emitWindowsFaultArms(u, anywhere: true, report: report)
+	emitInProgramCode(u, outside: leave)
+	u.asm.load(rdx, base: rsp, disp: faultCodeSlot)
+	emitWindowsFaultArms(u, anywhere: false, report: report)
+	u.asm.bind(leave)
+	u.asm.addImm(rsp, imm: windowsFaultFrameSize)
 	u.asm.movImm(rax, imm: continueSearch)
 	u.asm.ret()
 	u.asm.bind(report)
 	emitFaultExit(u, system: ast.TargetSystem.windows)
+	u.beginSection()
+	u.defineCode(lastFaultSymbol)
+	emitLastFaultHandler(u)
 end 'emitFaultHandler'
+
+// emitWindowsHandlerStart starts a vectored handler (Win64 ABI: the EXCEPTION_POINTERS in rcx): its frame, the fault's registers,
+// the faulting address, and the exception code at faultCodeSlot and in rdx.
+function emitWindowsHandlerStart(mutates u CodeUnit)
+	u.asm.subImm(rsp, imm: windowsFaultFrameSize)
+	u.asm.load(r11, base: rcx, disp: exceptionContextOffset)
+	u.asm.store(rsp, disp: faultRegistersSlot, src: r11)
+	u.asm.load(rax, base: rcx, disp: exceptionRecordOffset)
+	u.asm.loadWord32(rdx, base: rax, disp: exceptionCodeOffset)
+	u.asm.store(rsp, disp: faultCodeSlot, src: rdx)
+	u.asm.load(r11, base: rax, disp: exceptionAddressOffset)
+	u.asm.store(rsp, disp: faultAddressSlot, src: r11)
+end 'emitWindowsHandlerStart'
+
+// emitWindowsFaultArms goes to report for each code the handler converts wherever the faulting code is, or for each it converts
+// only in the program's code.
+function emitWindowsFaultArms(mutates u CodeUnit, anywhere bool, report LabelID)
+	for f in target.windowsFaults() 'faults'
+		if f.anywhere == anywhere then emitFaultArm(u, code: try f.code as FullRangeInt otherwise panic("backend: a Windows exception code past a word"), fault: f.fault, report: report)
+	end 'faults'
+end 'emitWindowsFaultArms'
+
+// emitInProgramCode goes to outside unless the faulting address is in the program's code, Go's isgoexception's test of
+// [text, etext): from rt.codeStart up to rt.codeEnd.
+function emitInProgramCode(mutates u CodeUnit, outside LabelID)
+	u.asm.load(r11, base: rsp, disp: faultAddressSlot)
+	u.asm.leaSymbol(r10, symbol: ir.rtSymbol(ir.Rt.rtCodeStart))
+	u.asm.cmp(r11, right: r10)
+	u.asm.jcc(MCond.below, label: outside)
+	u.asm.leaSymbol(r10, symbol: ir.rtSymbol(ir.Rt.rtCodeEnd))
+	u.asm.cmp(r11, right: r10)
+	u.asm.jcc(MCond.aboveEqual, label: outside)
+end 'emitInProgramCode'
+
+// emitLastFaultHandler writes rt.lastFault, the vectored continue handler the system calls after every other, Go's
+// lastcontinuehandler: an exception that no handler took ends the program through the fatal door with
+// `fatal error: exception 0x<code> at rip=0x<address> diag_base=0x<code start>`, the line built in the handler's room.
+function emitLastFaultHandler(mutates u CodeUnit)
+	let opening = unconvertedOpening()
+	let closing = unconvertedClosing()
+	let textAt = slotPast(faultRoomSlot, by: wordBytes)
+	let digitsAt = slotPast(textAt, by: opening.byteLength())
+	let closingAt = slotPast(digitsAt, by: exceptionCodeDigits)
+	let lineEnd = slotPast(closingAt, by: closing.byteLength())
+	if lineEnd > windowsFaultFrameSize then panic("backend: rt.lastFault's line runs past its frame")
+	emitWindowsHandlerStart(u)
+	emitCopyText(u, text: opening, at: textAt)
+	emitHexDigits(u, from: faultCodeSlot, at: digitsAt, digits: exceptionCodeDigits)
+	emitCopyText(u, text: closing, at: closingAt)
+	let length = try lineEnd - textAt otherwise panic("backend: rt.lastFault's line before its start")
+	u.asm.movImm(r11, imm: length as FullRangeInt)
+	u.asm.store(rsp, disp: faultRoomSlot, src: r11)
+	u.asm.lea(rax, base: rsp, disp: faultRoomSlot)
+	emitFaultExit(u, system: ast.TargetSystem.windows)
+end 'emitLastFaultHandler'
+
+// emitCopyText copies the bytes of a text of the data into the handler's frame from at, with r10 and r11.
+function emitCopyText(mutates u CodeUnit, text String, at Count)
+	u.asm.leaData(r10, dataOffset: u.data.countedTextOffset(text))
+	for i in 0 upto text.byteLength() 'bytes'
+		u.asm.loadByte(r11, base: r10, disp: imm32Of(slotPast(wordBytes, by: i)))
+		u.asm.storeByte(rsp, disp: imm32Of(slotPast(at, by: i)), src: r11)
+	end 'bytes'
+end 'emitCopyText'
 
 // emitFaultExit is the fault's way through the runtime's fatal door, as Go's sighandler goes through startpanic_m: the exit claim
 // first (rt.exitClaim), so that no other failure's line and no exit of main's comes between, then the panic line whose opening rax
@@ -546,7 +693,7 @@ function emitFaultExit(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.load(argWord(), base: rsp, disp: faultRegistersSlot)
 	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtFatalEnd))
 	u.asm.bind(alone)
-	u.asm.movImm(x64SystemArg(system, index: 0), imm: faultExitCode)
+	u.asm.movImm(x64SystemArg(system, index: 0), imm: fatalExitCode)
 	emitExit(u, system: system)
 end 'emitFaultExit'
 
@@ -561,13 +708,9 @@ function emitFaultReport(mutates u CodeUnit, system ast.TargetSystem)
 	let tail = FaultTail.layout()
 	u.asm.leaSymbol(r11, symbol: ir.rtSymbol(ir.Rt.rtCodeStart))
 	u.asm.store(rsp, disp: faultBaseSlot, src: r11)
-	emitAddressDigits(u, from: faultAddressSlot, at: tail.ripAt)
-	u.asm.leaData(r10, dataOffset: u.data.countedTextOffset(diagBaseTag()))
-	for i in 0 upto tail.tagBytes 'tag'
-		u.asm.loadByte(r11, base: r10, disp: imm32Of(slotPast(wordBytes, by: i)))
-		u.asm.storeByte(rsp, disp: imm32Of(slotPast(tail.tagAt, by: i)), src: r11)
-	end 'tag'
-	emitAddressDigits(u, from: faultBaseSlot, at: tail.baseAt)
+	emitHexDigits(u, from: faultAddressSlot, at: tail.ripAt, digits: addressDigits)
+	emitCopyText(u, text: diagBaseTag(), at: tail.tagAt)
+	emitHexDigits(u, from: faultBaseSlot, at: tail.baseAt, digits: addressDigits)
 	u.asm.movImm(r11, imm: newlineByte)
 	u.asm.storeByte(rsp, disp: imm32Of(tail.newlineAt), src: r11)
 	u.asm.lea(bytes, base: rsp, disp: faultDigitsSlot)
@@ -575,21 +718,21 @@ function emitFaultReport(mutates u CodeUnit, system ast.TargetSystem)
 	emitStderrWrite(u, system: system)
 end 'emitFaultReport'
 
-// emitAddressDigits writes the word in the handler's frame at from as addressDigits hexadecimal digits from at, with rax,
-// rcx, rdx, r10 and r11.
-function emitAddressDigits(mutates u CodeUnit, from Count, at Count)
+// emitHexDigits writes the word in the handler's frame at from as its lowest digits hexadecimal digits from at, with rax, rcx,
+// rdx, r10 and r11.
+function emitHexDigits(mutates u CodeUnit, from Count, at Count, digits Count)
 	u.asm.load(rax, base: rsp, disp: imm32Of(from))
 	u.asm.leaData(r10, dataOffset: u.data.countedTextOffset(hexDigits))
 	u.asm.movImm(rcx, imm: nibbleBits)
-	for i in 0 upto addressDigits 'digits'
+	for i in 0 upto digits 'digits'
 		u.asm.mov(rdx, src: rax)
 		u.asm.andImm(rdx, imm: nibbleMask)
 		u.asm.add(rdx, src: r10)
 		u.asm.loadByte(r11, base: rdx, disp: wordBytes)
-		u.asm.storeByte(rsp, disp: imm32Of(slotPast(at, by: addressDigits - 1 - i)), src: r11)
+		u.asm.storeByte(rsp, disp: imm32Of(slotPast(at, by: try digits - 1 - i otherwise panic("backend: a digit past the count"))), src: r11)
 		u.asm.shrCl(rax)
 	end 'digits'
-end 'emitAddressDigits'
+end 'emitHexDigits'
 
 // emitFaultArm goes to report with the panic line's opening in rax when the exception code in rdx is code.
 function emitFaultArm(mutates u CodeUnit, code FullRangeInt, fault target.Fault, report LabelID)

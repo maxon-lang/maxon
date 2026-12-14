@@ -151,14 +151,16 @@ function emitArm64LinuxEntry(mutates u CodeUnit, count bool)
 	u.asm.arm64MovImm(stubTemp, value: linuxStderrFd)
 	u.asm.arm64StoreSymbol(ir.rtSymbol(ir.Rt.rtStderr), src: stubTemp)
 	let unmapped = u.asm.newLabel()
+	let unstacked = u.asm.newLabel()
 	// tpidr_el0 is the main thread's context, as a worker's start makes it its own.
 	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	encodeArm64MsrTpidr(u.asm.code, src: stubTemp)
 	emitArm64MainStack(u, system: ast.TargetSystem.linux, unmapped: unmapped)
-	emitArm64SignalStack(u, system: ast.TargetSystem.linux)
+	emitArm64SignalStack(u, system: ast.TargetSystem.linux, failed: unstacked)
 	emitArm64FaultActions(u, system: ast.TargetSystem.linux)
 	emitArm64RunMainAndExit(u, count: count)
 	emitArm64StubPanic(u, at: unmapped, message: stackUnmapped)
+	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unstacked, message: signalStackUnmapped)
 end 'emitArm64LinuxEntry'
 
 // emitArm64RunMainAndExit runs main by rt.runMain and ends the program with what it returns through the exit door, as x64's
@@ -178,19 +180,37 @@ function emitArm64StubPanic(mutates u CodeUnit, at LabelID, message String)
 	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtPanic))
 end 'emitArm64StubPanic'
 
-// emitArm64MainStack moves the main thread to a stack of stackReserveBytes of its own, as a worker's, its lowest page the
-// guard, whose address it keeps in the main thread's context for the fault handler (contextStackGuardOffset), and goes to
-// unmapped when the system refuses.
-function emitArm64MainStack(mutates u CodeUnit, system ast.TargetSystem, unmapped LabelID)
-	emitArm64Map(u, system: system, bytes: stackReserveBytes, reserve: true)
-	arm64BranchIfFailed(u, system: system, to: unmapped)
+// emitArm64ContextlessPanic writes, at a label, the panic of a step of a thread's start that failed where the runtime's
+// panic is not to run, as x64's emitContextlessPanic does: the stub writes the line itself and exits with the panic code.
+function emitArm64ContextlessPanic(mutates u CodeUnit, system ast.TargetSystem, at LabelID, message String)
+	u.asm.bind(at)
+	u.asm.arm64AddressData(stubSecond, dataOffset: u.data.countedTextOffset("panic: {message}\n"))
+	u.asm.arm64Load(arm64StubArg(2), base: stubSecond, disp: 0)
+	u.asm.arm64AddImm(arm64StubArg(1), src: stubSecond, value: wordBytes)
+	emitArm64StderrWrite(u, system: system)
+	u.asm.arm64MovImm(arm64StubArg(0), value: fatalExitCode)
+	emitArm64Exit(u, system: system)
+end 'emitArm64ContextlessPanic'
+
+// emitArm64GuardedMap maps bytes as emitArm64Map does and makes their lowest page the guard, which faults when the stack
+// above it overflows; the address is in stubReserve. It goes to failed when the system refuses either.
+function emitArm64GuardedMap(mutates u CodeUnit, system ast.TargetSystem, bytes FullRangeInt, reserve bool, failed LabelID)
+	emitArm64Map(u, system: system, bytes: bytes, reserve: reserve)
+	arm64BranchIfFailed(u, system: system, to: failed)
 	u.asm.arm64Mov(stubReserve, src: arm64LinuxSyscallResult)
 	let numbers = MapNumbers.of(system)
 	u.asm.arm64MovImm(arm64StubArg(1), value: numbers.pageBytes)
 	u.asm.arm64MovImm(arm64StubArg(2), value: numbers.protNone)
 	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubProtect)
 	arm64IntOfResult(u, system: system)
-	u.asm.arm64BranchIfNotZero(arm64LinuxSyscallResult, label: unmapped)
+	u.asm.arm64BranchIfNotZero(arm64LinuxSyscallResult, label: failed)
+end 'emitArm64GuardedMap'
+
+// emitArm64MainStack moves the main thread to a stack of stackReserveBytes of its own, as a worker's, its lowest page the
+// guard, whose address it keeps in the main thread's context for the fault handler (contextStackGuardOffset), and goes to
+// unmapped when the system refuses.
+function emitArm64MainStack(mutates u CodeUnit, system ast.TargetSystem, unmapped LabelID)
+	emitArm64GuardedMap(u, system: system, bytes: stackReserveBytes, reserve: true, failed: unmapped)
 	u.asm.arm64Address(stubTemp, symbol: ir.rtSymbol(ir.Rt.rtMainContext))
 	u.asm.arm64Store(stubTemp, disp: contextStackGuardOffset, src: stubReserve)
 	emitArm64HandlerAddresses(u, context: stubTemp, handler: stubSecond, system: system)
@@ -234,12 +254,19 @@ function emitArm64ThreadStart(mutates u CodeUnit)
 	u.asm.arm64BranchIfZero(arm64LinuxSyscallResult, label: child)
 	u.asm.arm64Ret()
 	u.asm.bind(child)
-	emitArm64SignalStack(u, system: ast.TargetSystem.linux)
-	u.asm.arm64Load(arm64ArgWord(), base: target.Arm64Register.sp, disp: 0)
-	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtWorkerMain))
+	let unstacked = u.asm.newLabel()
+	emitArm64SignalStack(u, system: ast.TargetSystem.linux, failed: unstacked)
+	emitArm64CallWithStackWord(u, entry: ir.Rt.rtWorkerMain, disp: 0)
 	u.asm.arm64MovImm(arm64StubArg(0), value: workerExitCode)
 	arm64StubSyscall(u, number: arm64LinuxSysExit)
+	emitArm64ContextlessPanic(u, system: ast.TargetSystem.linux, at: unstacked, message: signalStackUnmapped)
 end 'emitArm64ThreadStart'
+
+// emitArm64CallWithStackWord calls a runtime entry with the word at disp above the stack pointer, the one word it takes.
+function emitArm64CallWithStackWord(mutates u CodeUnit, entry ir.Rt, disp FullRangeInt)
+	u.asm.arm64Load(arm64ArgWord(), base: target.Arm64Register.sp, disp: disp)
+	u.asm.arm64CallSymbol(ir.rtSymbol(entry))
+end 'emitArm64CallWithStackWord'
 
 // Arm64StackRecord is where a system's stack_t, which sigaltstack reads, holds each of its fields, and its size.
 type Arm64StackRecord
@@ -250,40 +277,48 @@ type Arm64StackRecord
 
 	static function of(system ast.TargetSystem) returns Arm64StackRecord
 		return match system 'system'
-			linux gives Arm64StackRecord{sp: stackSpOffset, flags: stackFlagsOffset, size: stackSizeOffset, bytes: stackRecordBytes}
+			linux gives Arm64StackRecord{sp: linuxStackSpOffset, flags: linuxStackFlagsOffset, size: linuxStackSizeOffset, bytes: linuxStackRecordBytes}
 			macos gives Arm64StackRecord{sp: macosStackSpOffset, flags: macosStackFlagsOffset, size: macosStackSizeOffset, bytes: macosStackRecordBytes}
 			windows gives panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
 		end 'system'
 	end 'of'
 end 'Arm64StackRecord'
 
-// emitArm64SignalStack gives the running thread a stack of faultStackGuarantee bytes that its signals run on, as x64's
-// does, through a stack_t below the stack pointer, a room the stack's alignment rounds up. Its flags are a word of zeros
-// on either system, whose stack_t pads them to one.
-function emitArm64SignalStack(mutates u CodeUnit, system ast.TargetSystem)
-	let skip = u.asm.newLabel()
+// emitArm64SignalStack gives the running thread a stack of faultStackGuarantee bytes that its signals run on above a guard
+// page of its own, as x64's does, through a stack_t below the stack pointer, a room the stack's alignment rounds up. Its
+// flags are a word of zeros on either system, whose stack_t pads them to one. The room also keeps stubReserve, which the
+// guarded map takes, across it: macOS's rt.threadStart holds the thread's context there. It goes to failed when the system
+// refuses any step.
+function emitArm64SignalStack(mutates u CodeUnit, system ast.TargetSystem, failed LabelID)
 	let record = Arm64StackRecord.of(system)
-	let room = target.alignUp(record.bytes, alignment: arm64StackAlignment)
-	emitArm64Map(u, system: system, bytes: faultStackGuarantee, reserve: false)
-	arm64BranchIfFailed(u, system: system, to: skip)
-	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Negated(arm64Disp(room)))
-	u.asm.arm64Store(target.Arm64Register.sp, disp: record.sp, src: arm64LinuxSyscallResult)
+	let kept = try record.bytes as FullRangeInt otherwise panic("backend: a stack_t is larger than a word can count")
+	let room = target.alignUp(try record.bytes + wordBytes otherwise panic("backend: a stack_t and a word overflow a word"), alignment: arm64StackAlignment)
+	let numbers = MapNumbers.of(system)
+	let guarded = try faultStackGuarantee + numbers.pageBytes otherwise panic("backend: a signal stack and its guard overflow a word")
+	u.asm.arm64ReserveStack(room)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: kept, src: stubReserve)
+	emitArm64GuardedMap(u, system: system, bytes: guarded, reserve: false, failed: failed)
+	u.asm.arm64MovImm(stubTemp, value: numbers.pageBytes)
+	u.asm.arm64Add(stubTemp, left: stubReserve, right: stubTemp)
+	u.asm.arm64Store(target.Arm64Register.sp, disp: record.sp, src: stubTemp)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: record.flags, src: arm64ZeroRegister)
 	u.asm.arm64MovImm(stubTemp, value: faultStackGuarantee)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: record.size, src: stubTemp)
 	u.asm.arm64Mov(arm64StubArg(0), src: target.Arm64Register.sp)
 	u.asm.arm64MovImm(arm64StubArg(1), value: noOldStack)
 	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubSignalStack)
-	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Disp(room))
-	u.asm.bind(skip)
+	arm64IntOfResult(u, system: system)
+	u.asm.arm64BranchIfNotZero(arm64LinuxSyscallResult, label: failed)
+	u.asm.arm64Load(stubReserve, base: target.Arm64Register.sp, disp: kept)
+	u.asm.arm64ReleaseStack(room)
 end 'emitArm64SignalStack'
 
-// emitArm64FaultActions makes the fault handler the action of each signal of a hardware fault, for every thread, through
+// emitArm64FaultActions makes the fault handler the action of each signal it catches (target.caughtSignals), for every thread, through
 // a struct sigaction below the stack pointer.
 function emitArm64FaultActions(mutates u CodeUnit, system ast.TargetSystem)
 	let signals = Arm64SignalLayout.of(system)
 	let room = target.alignUp(signals.sigactionBytes, alignment: arm64StackAlignment)
-	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Negated(arm64Disp(room)))
+	u.asm.arm64ReserveStack(room)
 	u.asm.arm64Address(stubTemp, symbol: faultSymbol)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: signals.sigactionHandlerOffset, src: stubTemp)
 	match system 'system'
@@ -291,10 +326,10 @@ function emitArm64FaultActions(mutates u CodeUnit, system ast.TargetSystem)
 		macos then emitArm64MacosSigactionFields(u)
 		windows then panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
 	end 'system'
-	emitArm64FaultAction(u, system: system, signal: signals.segv)
-	emitArm64FaultAction(u, system: system, signal: signals.bus)
-	emitArm64FaultAction(u, system: system, signal: signals.fpe)
-	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Disp(room))
+	for signal in target.caughtSignals(system == ast.TargetSystem.linux) 'signals'
+		emitArm64FaultAction(u, system: system, signal: signalImm(signal, system: system))
+	end 'signals'
+	u.asm.arm64ReleaseStack(room)
 end 'emitArm64FaultActions'
 
 // emitArm64LinuxSigactionFields writes the fields of a struct sigaction past its handler, whose restorer is the stub's.
@@ -315,8 +350,9 @@ function emitArm64FaultAction(mutates u CodeUnit, system ast.TargetSystem, signa
 	emitArm64StubCall(u, system: system, call: Arm64StubCall.stubSignalAction)
 end 'emitArm64FaultAction'
 
-// emitArm64FaultHandler writes the handler of the signals of a hardware fault (AAPCS64: the signal in x0, the siginfo in
-// x1, the context in x2), on the thread's signal stack: it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>` to standard error,
+// emitArm64FaultHandler writes the handler of the signals it catches (AAPCS64: the signal in x0, the siginfo in x1, the
+// context in x2), on the thread's signal stack: it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>` to standard
+// error, or `fatal error: <words> at ...` for a signal it throws (thrownSignals),
 // as maxon's arm64 runtime does, making nothing but system calls and the exit claim, and goes through the fatal door (emitFaultExit). arm64's division
 // raises no signal, so a SIGFPE reads as the x64 handler reads one. A memory fault is a stack overflow by x64's rule
 // (isStackOverflow): beside the stack pointer, with the stack pointer beside the guard of a stack the thread knows.
@@ -333,10 +369,18 @@ function emitArm64FaultHandler(mutates u CodeUnit, system ast.TargetSystem)
 	let walk = stubSecond
 	let signals = Arm64SignalLayout.of(system)
 	let info = arm64HostArg(system, index: 1)
-	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Negated(arm64Disp(frame)))
+	u.asm.arm64ReserveStack(frame)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: faultRegistersSlot, src: arm64HostArg(system, index: 2))
 	emitArm64StoppedRegister(u, system: system, dst: stubTemp, pc: true)
 	u.asm.arm64Store(target.Arm64Register.sp, disp: faultAddressSlot, src: stubTemp)
+	for s in thrownSignals(system) 'thrown'
+		let next = u.asm.newLabel()
+		u.asm.arm64CmpImm(arm64ArgWord(), value: signalImm(s, system: system))
+		u.asm.arm64BranchIf(MCond.notEqual, label: next)
+		u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.thrown(s.words.clone()))))
+		u.asm.arm64Jump(report)
+		u.asm.bind(next)
+	end 'thrown'
 	u.asm.arm64CmpImm(arm64ArgWord(), value: signals.fpe)
 	u.asm.arm64BranchIf(MCond.notEqual, label: memory)
 	u.asm.arm64LoadWord32(stubTemp, base: info, disp: signals.codeOffset)
@@ -374,7 +418,12 @@ function emitArm64FaultHandler(mutates u CodeUnit, system ast.TargetSystem)
 	u.asm.bind(wild)
 	u.asm.arm64AddressData(line, dataOffset: u.data.countedTextOffset(faultLineOpening(target.Fault.accessViolation)))
 	u.asm.bind(report)
-	// The exit claim comes before the line, as x64's emitFaultExit takes it.
+	emitArm64FaultExit(u, system: system, line: line)
+end 'emitArm64FaultHandler'
+
+// emitArm64FaultExit is arm64's way through the fatal door, emitFaultExit's steps in the same order, with the fault line's
+// opening in line.
+function emitArm64FaultExit(mutates u CodeUnit, system ast.TargetSystem, line target.Arm64Register)
 	let unclaimed = u.asm.newLabel()
 	u.asm.arm64Store(target.Arm64Register.sp, disp: faultOpeningSlot, src: line)
 	emitArm64LoadContext(u, system: system, dst: arm64ArgWord())
@@ -404,12 +453,11 @@ function emitArm64FaultHandler(mutates u CodeUnit, system ast.TargetSystem)
 	let alone = u.asm.newLabel()
 	u.asm.arm64Load(stubFourth, base: target.Arm64Register.sp, disp: faultContextSlot)
 	u.asm.arm64BranchIfZero(stubFourth, label: alone)
-	u.asm.arm64Load(arm64ArgWord(), base: target.Arm64Register.sp, disp: faultRegistersSlot)
-	u.asm.arm64CallSymbol(ir.rtSymbol(ir.Rt.rtFatalEnd))
+	emitArm64CallWithStackWord(u, entry: ir.Rt.rtFatalEnd, disp: faultRegistersSlot)
 	u.asm.bind(alone)
-	u.asm.arm64MovImm(arm64StubArg(0), value: faultExitCode)
+	u.asm.arm64MovImm(arm64StubArg(0), value: fatalExitCode)
 	emitArm64Exit(u, system: system)
-end 'emitArm64FaultHandler'
+end 'emitArm64FaultExit'
 
 // emitArm64BesideGuard goes to overflow when the faulting stack pointer in stubThird is within stackFaultReach of the guard
 // whose lowest address is in guard, a register other than stubFifth, which it works in; a guard of 0 is no stack's, and
@@ -429,12 +477,10 @@ function emitArm64WithinReach(mutates u CodeUnit, value target.Arm64Register, sc
 	u.asm.arm64BranchIf(MCond.below, label: overflow)
 end 'emitArm64WithinReach'
 
-// Arm64SignalLayout is what the stub reads and writes of a system's signals: the numbers of the signals of a hardware
-// fault, the si_code of an integer overflow, where a siginfo_t holds si_code and the address of a fault, and where a
+// Arm64SignalLayout is what the stub reads and writes of a system's signals: the number of SIGFPE, which its handler tells
+// apart from a memory fault, the si_code of an integer overflow, where a siginfo_t holds si_code and the address of a fault, and where a
 // struct sigaction holds the handler, and its size.
 type Arm64SignalLayout
-	var segv as FullRangeInt
-	var bus as FullRangeInt
 	var fpe as FullRangeInt
 	var integerOverflow as FullRangeInt
 	var codeOffset as FullRangeInt
@@ -444,8 +490,8 @@ type Arm64SignalLayout
 
 	static function of(system ast.TargetSystem) returns Arm64SignalLayout
 		return match system 'system'
-			linux gives Arm64SignalLayout{segv: linuxSigsegv, bus: linuxSigbus, fpe: linuxSigfpe, integerOverflow: fpeIntegerOverflow, codeOffset: siginfoCodeOffset, addressOffset: siginfoAddressOffset, sigactionHandlerOffset: linuxSigactionHandlerOffset, sigactionBytes: linuxSigactionBytes}
-			macos gives Arm64SignalLayout{segv: macosSigsegv, bus: macosSigbus, fpe: macosSigfpe, integerOverflow: macosFpeIntegerOverflow, codeOffset: macosSiginfoCodeOffset, addressOffset: macosSiginfoAddressOffset, sigactionHandlerOffset: macosSigactionHandlerOffset, sigactionBytes: macosTrampolineActionBytes}
+			linux gives Arm64SignalLayout{fpe: target.linuxSigfpe, integerOverflow: linuxFpeIntegerOverflow, codeOffset: siginfoCodeOffset, addressOffset: siginfoAddressOffset, sigactionHandlerOffset: linuxSigactionHandlerOffset, sigactionBytes: linuxSigactionBytes}
+			macos gives Arm64SignalLayout{fpe: target.macosSigfpe, integerOverflow: macosFpeIntegerOverflow, codeOffset: macosSiginfoCodeOffset, addressOffset: macosSiginfoAddressOffset, sigactionHandlerOffset: macosSigactionHandlerOffset, sigactionBytes: macosTrampolineActionBytes}
 			windows gives panic("backend: arm64 has no entry stub for Windows, which the target table runs no arm64 on")
 		end 'system'
 	end 'of'

@@ -167,6 +167,7 @@ function emitArm64StackSwitch(mutates u CodeUnit)
 	u.asm.arm64Pop(arm64LinkRegister, second: arm64ZeroRegister)
 	u.asm.arm64Mov(arm64ResultWord(), src: arm64SwitchFrom)
 	u.asm.arm64Ret()
+	u.setSectionStack(arm64FrameRecordBytes)
 end 'emitArm64StackSwitch'
 
 // emitArm64SwitchVectors saves the d registers the internal convention keeps into a switch record, or loads them.
@@ -230,7 +231,7 @@ function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 	u.beginSection()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtAsyncPreempt))
 	let start = u.asm.pos()
-	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Negated(arm64Disp(target.asyncPreemptArm64FrameBytes)))
+	u.asm.arm64ReserveStack(target.asyncPreemptArm64FrameBytes)
 	for r in 0 upto preemptGeneralSlots 'saveGprs'
 		if arm64Preserved(r) 'saved'
 			u.asm.arm64Store(target.Arm64Register.sp, disp: arm64Disp(r * wordBytes), src: target.arm64RegisterOf(regNumOfCount(r)))
@@ -262,8 +263,9 @@ function emitArm64AsyncPreempt(mutates u CodeUnit, system ast.TargetSystem)
 		end 'saved'
 	end 'loadGprs'
 	u.asm.arm64Load(resume, base: target.Arm64Register.sp, disp: resumeDisp)
-	u.asm.arm64AddImm(target.Arm64Register.sp, src: target.Arm64Register.sp, value: arm64Disp(target.asyncPreemptArm64FrameBytes))
+	u.asm.arm64ReleaseStack(target.asyncPreemptArm64FrameBytes)
 	u.asm.arm64JumpRegister(resume)
+	u.setSectionStack(target.asyncPreemptArm64FrameBytes)
 end 'emitArm64AsyncPreempt'
 
 // arm64Preserved is whether rt.asyncPreempt keeps the general register of a number: every one but x15, its own, and x18,
@@ -297,20 +299,33 @@ end 'emitArm64LoadTsdContext'
 // libSystem's trampoline on macOS: it calls the code that contextSignalCodeOffset of the thread's context names with that
 // context, which may make the stopped code resume in rt.asyncPreempt, and returns.
 function emitArm64PreemptHandler(mutates u CodeUnit, system ast.TargetSystem)
-	let code = target.Arm64Register.x9
-	emitArm64SignalHandlerEntry(u, system: system, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler))
-	emitArm64LoadContext(u, system: system, dst: code)
-	emitArm64SignalHandlerCall(u, code: code, holder: code, offset: contextSignalCodeOffset)
+	emitArm64SignalHandlerEntry(u, system: system, symbol: ir.rtSymbol(ir.Rt.rtPreemptHandler), contextless: ContextlessThread.leave)
+	emitArm64SignalHandlerCall(u, code: arm64HandlerContext, holder: arm64HandlerContext, offset: contextSignalCodeOffset)
 end 'emitArm64PreemptHandler'
 
 // emitArm64SignalHandlerEntry starts a handler of a signal at symbol, which the system calls by AAPCS64 with the signal's context in
-// x2: a frame, and the context as the first argument of the runtime's code it calls (emitArm64SignalHandlerCall).
-function emitArm64SignalHandlerEntry(mutates u CodeUnit, system ast.TargetSystem, symbol String)
+// x2: a frame, the context as the first argument of the runtime's code it calls (emitArm64SignalHandlerCall), and for a handler
+// that leaves a thread with no context (ContextlessThread), the thread's context in arm64HandlerContext.
+function emitArm64SignalHandlerEntry(mutates u CodeUnit, system ast.TargetSystem, symbol String, contextless ContextlessThread)
 	u.beginSection()
 	u.defineCode(symbol)
 	arm64EnterFrame(u, below: 0)
 	u.asm.arm64Mov(arm64ArgWord(), src: arm64HostArg(system, index: 2))
+	match contextless 'contextless'
+		leave then emitArm64LeaveContextless(u, system: system)
+		serve then return
+	end 'contextless'
 end 'emitArm64SignalHandlerEntry'
+
+// emitArm64LeaveContextless is emitX64LeaveContextless on arm64, inside the frame of the handler's entry.
+function emitArm64LeaveContextless(mutates u CodeUnit, system ast.TargetSystem)
+	let held = u.asm.newLabel()
+	emitArm64LoadContext(u, system: system, dst: arm64HandlerContext)
+	u.asm.arm64BranchIfNotZero(arm64HandlerContext, label: held)
+	u.asm.arm64Leave()
+	u.asm.arm64Ret()
+	u.asm.bind(held)
+end 'emitArm64LeaveContextless'
 
 // emitArm64SignalHandlerCall ends a handler that emitArm64SignalHandlerEntry started: it calls the code whose address the word at
 // offset of the record in holder names, through the register code, and returns.

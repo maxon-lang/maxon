@@ -1,0 +1,26 @@
+// A program started with SIGHUP and SIGINT ignored keeps both ignored while nothing watches them, though the entry makes the
+// fault handler the action of every signal that throws or panics: Go's sigInstallGoHandler keeps an inherited SIG_IGN for SIGHUP
+// and SIGINT alone, and neither throws. The program runs itself again under a shell that ignores both (`trap '' HUP INT`, then
+// exec, which keeps an ignored action); that run has a shell send it SIGHUP and SIGINT while it waits for the shell, so it runs the
+// scheduler, then says it lived. A run that took either's default would end by it (status 129 or 130) and say nothing.
+// unsupported-targets: x64-windows
+// native-only
+//> status=0 lived through hangup and interrupt
+function main() returns ExitCode
+	let args = CommandLine.args()
+	let shell = try FilePath.from("/bin/sh") otherwise return 2
+	if args.count() > 1 and args.get(1) == "child" 'child'
+		var argv = StringArray.create(0)
+		argv.append(["-c", "kill -HUP {Process.id()}; kill -INT {Process.id()}"])
+		_ = try MxSubprocess.run(MxExecutable.path(shell.clone()), arguments: argv) otherwise return 3
+		sleep(200)
+		print("lived through hangup and interrupt\n")
+		return 0
+	end 'child'
+	let me = try Process.executablePath() otherwise return 4
+	var argv = StringArray.create(0)
+	argv.append(["-c", "trap '' HUP INT; exec \"$0\" child", me.toString()])
+	let result = try MxSubprocess.run(MxExecutable.path(shell.clone()), arguments: argv) otherwise return 5
+	print("status={result.exitCode()} {result.stdout}")
+	return 0
+end 'main'

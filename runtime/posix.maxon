@@ -104,47 +104,38 @@
 	// whose reader has gone fails with EPIPE (endOnBrokenStandardStream ends the process for standard output and error). A
 	// child gets the default action back (Linux's defaultActions before its execve, macOS's POSIX_SPAWN_SETSIGDEF).
 	function ignoreBrokenPipes()
-		if not setPlainAction(brokenPipeSignal, handler: signalIgnore) then panic("cannot set the action of SIGPIPE")
+		if not setAction(brokenPipeSignal, handler: signalIgnore, flags: noFlags) then panic("cannot set the action of SIGPIPE")
 	end 'ignoreBrokenPipes'
 
-	// setPlainAction makes SIG_DFL or SIG_IGN the action of a signal for every thread, and is whether the system took it.
-	function setPlainAction(signal Count, handler Count) returns bool
+	// setAction makes a handler, SIG_DFL or SIG_IGN the action of a signal for every thread, and is whether the system took it.
+	function setAction(signal Count, handler Count, flags Count) returns bool
 		let action = allocUncounted(sigactionBytes)
-		let taken = signalActionTaken(signal, handler: handler, flags: noFlags, action: action, found: noOldAction)
+		let taken = signalActionTaken(signal, handler: handler, flags: flags, action: action, found: noOldAction)
 		freeUncounted(action)
 		return taken
-	end 'setPlainAction'
+	end 'setAction'
 
 	// initPreemption makes rt.preemptHandler the action of the preemption signal for every thread, on the thread's signal
 	// stack, with the calls it breaks off made again where the system can.
 	function initPreemption()
-		let action = allocUncounted(sigactionBytes)
-		let taken = signalActionTaken(preemptionSignal, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags, action: action, found: noOldAction)
-		freeUncounted(action)
-		if not taken then panic("cannot set the preemption signal's action")
+		if not setAction(preemptionSignal, handler: __Raw.preemptHandlerAddress(), flags: preemptActionFlags) then panic("cannot set the preemption signal's action")
 	end 'initPreemption'
 
 	// initDump makes rt.dumpHandler SIGQUIT's action for every thread, with the preemption signal's flags, and lets SIGQUIT through
 	// to the main thread, which lives as long as the process; the handler writes the dump of the runtime's state (dumpSignalled,
 	// whose address it reads from schedDumpCodeOffset, stored first). A watch of SIGQUIT keeps the action it found, this one, and its
-	// last cancel gives it back (actionTaken). A SIGQUIT the process was started with ignored stays ignored, and a program whose
-	// compiler emitted no handler (C1, by the seed) keeps the default. The handler's address comes in a word of the main thread's
-	// context that is the link of the idle threads once the scheduler runs (contextDumpHandlerOffset), so it is cleared here, before
-	// the main thread can idle.
+	// last cancel gives it back (actionTaken). It takes SIGQUIT whatever the process was started with, ignored too: the entry has made
+	// the fault handler its action already, as Go's initsig installs sighandler for every signal that throws (sigInstallGoHandler
+	// keeps an inherited SIG_IGN only for SIGHUP and SIGINT). A program whose compiler emitted no handler (C1, by the seed) keeps the
+	// action its entry gave SIGQUIT. The handler's address comes in a word of the main thread's context that is the link of the idle
+	// threads once the scheduler runs (contextDumpHandlerOffset), so it is cleared here, before the main thread can idle.
 	function initDump(mainContext Count)
 		let handler = __Raw.loadWord(mainContext, offset: contextDumpHandlerOffset)
 		__Raw.storeWord(mainContext, offset: contextDumpHandlerOffset, value: 0)
 		if handler == 0 then return
 		__Raw.storeRelease(__Raw.loadWord(mainContext, offset: contextSchedulerOffset), offset: schedDumpCodeOffset, value: __Raw.codeAddress("dumpSignalled"))
-		let action = allocUncounted(sigactionBytes)
-		if not signalActionRead(dumpSignal, found: action) then panic("cannot read the action of SIGQUIT")
-		if not foundIgnored(action) 'dump'
-			if not signalActionTaken(dumpSignal, handler: handler, flags: preemptActionFlags, action: action, found: noOldAction) 'refused'
-				panic("cannot set the action of SIGQUIT")
-			end 'refused'
-			_ = unblockSignals(signalSetBit(dumpSignal))
-		end 'dump'
-		freeUncounted(action)
+		if not setAction(dumpSignal, handler: handler, flags: preemptActionFlags) then panic("cannot set the action of SIGQUIT")
+		_ = unblockSignals(signalSetBit(dumpSignal))
 	end 'initDump'
 
 	// newStat is room for a struct stat, scratch that a system call fills in the blocking bracket, which may resume the green

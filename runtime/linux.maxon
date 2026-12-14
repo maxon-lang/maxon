@@ -150,12 +150,8 @@
 		return not failed(__Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: action, arg3: found, arg4: linuxSignalMaskBytes))
 	end 'signalActionTaken'
 
-	// signalActionRead fills the struct sigaction at found with the action of a signal, and is whether the kernel gave it.
-	function signalActionRead(signal Count, found Count) returns bool
-		return not failed(signalActionReadResult(signal, found: found))
-	end 'signalActionRead'
-
-	// signalActionReadResult is signalActionRead's call, which gives the kernel's result: 0 or -errno.
+	// signalActionReadResult fills the struct sigaction at found with the action of a signal, and gives the kernel's result: 0 or
+	// -errno.
 	function signalActionReadResult(signal Count, found Count) returns Count
 		return __Raw.syscall4(linuxSysRtSigaction, arg1: signal, arg2: noNewAction, arg3: found, arg4: linuxSignalMaskBytes)
 	end 'signalActionReadResult'
@@ -200,7 +196,7 @@
 	// dieOfSignal ends the process by a signal, as Go's dieFromSignal does: the default action, the signal let through to this
 	// thread and sent to it; a process that outlives it exits with exitCode.
 	function dieOfSignal(signal Count, exitCode Count)
-		_ = setPlainAction(signal, handler: signalDefault)
+		_ = setAction(signal, handler: signalDefault, flags: noFlags)
 		_ = unblockSignals(signalSetBit(signal))
 		_ = __Raw.syscall3(linuxSysTgkill, arg1: __Raw.syscall0(linuxSysGetpid), arg2: __Raw.syscall0(linuxSysGettid), arg3: signal)
 		exitProcess(exitCode)
@@ -322,19 +318,10 @@
 	end 'osTickMillis'
 
 	// threadCpuTime is the CPU time the running thread has used, in nanoseconds, as the runtime's own code reads it, outside
-	// any bracket, on the thread whose context is context, allocating nothing in a bracket or a switch (blockClockNanos).
-	function threadCpuTime(context Count) returns Count
-		return blockClockNanos(context, clock: linuxClockThreadCpu)
+	// any bracket.
+	function threadCpuTime() returns Count
+		return clockNanosOf(linuxClockThreadCpu)
 	end 'threadCpuTime'
-
-	// blockClockNanos is a clock in nanoseconds, read on the thread whose context is context through the timespec of the
-	// thread's block, so that it allocates nothing, or through one of its own on the one thread of a program without the
-	// scheduler, which has no block and no bracket.
-	function blockClockNanos(context Count, clock Count) returns Count
-		let block = threadBlockSwitch(context)
-		if block == noThreadBlock then return clockNanosOf(clock)
-		return clockNanosFrom(clock, time: __Raw.wrappingAdd(block, right: threadBlockClockOffset))
-	end 'blockClockNanos'
 
 	// osUnixNanos is the nanoseconds since 1970-01-01 UTC.
 	function osUnixNanos() returns Count
@@ -348,13 +335,11 @@
 	// takes its processor instead once it has held it for a slice (retake). The runtime's own reads, which may hold the
 	// running thread or a bracket of their own, are monotonicNanos, clockNanosOf and clockNanosInto.
 	function programClockNanos(clock Count) returns Count
-		let time = allocUncounted(linuxTimespecBytes)
+		let time = __Raw.frameBuffer(linuxTimespecBytes)
 		enterBlocking()
 		_ = __Raw.syscall2(linuxSysClockGettime, arg1: clock, arg2: time)
 		exitBlocking()
-		let nanos = timespecNanos(time)
-		freeUncounted(time)
-		return nanos
+		return timespecNanos(time)
 	end 'programClockNanos'
 
 	// monotonicNanos is the monotonic clock in nanoseconds as the runtime's own code reads it, outside any bracket.
@@ -362,20 +347,19 @@
 		return clockNanosOf(linuxClockMonotonic)
 	end 'monotonicNanos'
 
-	// wallNanos is the calendar in nanoseconds since 1970 as the runtime's own code reads it, outside any bracket, allocating
-	// nothing on a thread of the scheduler (blockClockNanos), since every answer's Date field reads it (httpdate.maxon). It is
-	// a raw clock_gettime: Go reads the clock through the vDSO's (runtime/vdso_linux.go), which makes no system call, and the
+	// wallNanos is the calendar in nanoseconds since 1970 as the runtime's own code reads it, outside any bracket. It is a raw
+	// clock_gettime: Go reads the clock through the vDSO's (runtime/vdso_linux.go), which makes no system call, and the
 	// runtime has no vDSO path yet (docs/DIFFERENCES.md, "The HTTP server").
 	function wallNanos() returns Count
-		return blockClockNanos(__Raw.threadContext(), clock: linuxClockRealtime)
+		return clockNanosOf(linuxClockRealtime)
 	end 'wallNanos'
 
-	// clockNanosOf is the clock that the system numbers clock, in nanoseconds.
+	// clockNanosOf is the clock that the system numbers clock, in nanoseconds, read into a timespec of its own frame, as Go's
+	// nanotime1 reads into its stack: it allocates nothing, since the code a stop of a green thread runs on the stopped stack
+	// reads the thread's clock (switchToScheduler) within the room the link holds it to (asyncPreemptStackBytes), and every
+	// answer's Date field reads the calendar (httpdate.maxon).
 	function clockNanosOf(clock Count) returns Count
-		let time = allocUncounted(linuxTimespecBytes)
-		let nanos = clockNanosFrom(clock, time: time)
-		freeUncounted(time)
-		return nanos
+		return clockNanosFrom(clock, time: __Raw.frameBuffer(linuxTimespecBytes))
 	end 'clockNanosOf'
 
 	// clockNanosInto is the monotonic clock in nanoseconds, read through a timespec at an address.

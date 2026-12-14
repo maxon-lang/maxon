@@ -1,0 +1,166 @@
+// The stack a thread's signals run on has a page below it that no access reaches, so a handler that overruns the stack
+// faults on the guard instead of writing over the mapping below: the kernel cannot read the page (a write from it fails with
+// EFAULT) and can read the stack's lowest byte. On Linux the guard is a mapping of its own, a page that ends at the stack,
+// since the kernel places the next mapping right below, and the page heap's reserve that lands there is no access's
+// either; on macOS the guard is mapped (msync refuses a page no mapping covers), as the mapping below is the main thread's
+// stack, which is readable.
+// unsupported-targets: x64-windows
+//> the signal stack has a guard page below it
+
+// probeBytes is how much a write probing whether the kernel can read a page takes from it.
+let probeBytes = 1 as Count
+
+function main() returns ExitCode
+	let low = signalStackLow()
+	if low == 0 then panic("the thread has no signal stack")
+	let guard = __Raw.wrappingSub(low, right: systemPageBytes())
+	if not guardMapped(guard, low: low) then panic("the page below the signal stack is not the stack's guard")
+	let ends = alloc(2 * wordBytes)
+	makePipe(ends)
+	let writer = __Raw.loadWord(ends, offset: wordBytes)
+	let fromGuard = writeByte(writer, from: guard)
+	if not failed(fromGuard) or errnoOf(fromGuard) != efault then panic("the page below the signal stack is readable")
+	if writeByte(writer, from: low) != probeBytes then panic("the signal stack's lowest byte is not readable")
+	free(ends)
+	print("the signal stack has a guard page below it\n")
+	return 0
+end 'main'
+
+#if os(Linux)
+	// The bytes of a line of /proc/self/maps that the test reads: the dash between a mapping's start and end, a permission
+	// the mapping lacks, and the end of the line.
+	let mapsRangeDash = 0x2D as Count
+
+	let mapsNoPermission = 0x2D as Count
+
+	let mapsNewline = 0x0A as Count
+
+	// mapsAccessPermissions are the read, write and execute permissions, the first of a line's four.
+	let mapsAccessPermissions = 3 as Count
+
+	// hexBase is a hexadecimal digit's base, and what hexValue gives for a byte that is no digit.
+	let hexBase = 16 as Count
+
+	function signalStackLow() returns Count
+		let old = alloc(linuxStackRecordBytes)
+		if failed(__Raw.syscall2(linuxSysSigaltstack, arg1: 0, arg2: old)) then panic("sigaltstack refused")
+		let low = __Raw.loadWord(old, offset: linuxStackSpOffset)
+		free(old)
+		return low
+	end 'signalStackLow'
+
+	function systemPageBytes() returns Count
+		return linuxPageBytes
+	end 'systemPageBytes'
+
+	// guardMapped is whether /proc/self/maps lists a mapping from guard to low that no access reaches.
+	function guardMapped(guard Count, low Count) returns bool
+		var length = 0 as Count
+		let path = "/proc/self/maps"
+		let maps = try cgroupFileRoom(__Raw.stringBytes(path), pathLength: __Raw.stringLength(path), lengthAddress: __Raw.addressOf(length)) otherwise panic("/proc/self/maps is unreadable")
+		var found = false
+		var at = 0 as Count
+		while at < length 'lines'
+			let dash = hexEnd(maps, at: at)
+			let space = hexEnd(maps, at: __Raw.wrappingAdd(dash, right: 1))
+			if __Raw.loadByte(maps, offset: dash) as Count == mapsRangeDash and hexAt(maps, at: at, until: dash) == guard 'line'
+				found = hexAt(maps, at: __Raw.wrappingAdd(dash, right: 1), until: space) == low and noAccess(maps, at: __Raw.wrappingAdd(space, right: 1))
+			end 'line'
+			at = __Raw.wrappingAdd(lineStop(maps, at: at, length: length), right: 1)
+		end 'lines'
+		freeUncounted(maps)
+		return found
+	end 'guardMapped'
+
+	function hexEnd(text Count, at Count) returns Count
+		var past = at
+		while hexValue(__Raw.loadByte(text, offset: past) as Count) < hexBase 'digits'
+			past = __Raw.wrappingAdd(past, right: 1)
+		end 'digits'
+		return past
+	end 'hexEnd'
+
+	function hexAt(text Count, at Count, until Count) returns Count
+		var value = 0 as Count
+		for i in at upto until 'digits'
+			let shifted = try value shl hexDigitBits otherwise panic("an address of /proc/self/maps is wider than a word")
+			value = shifted or hexValue(__Raw.loadByte(text, offset: i) as Count)
+		end 'digits'
+		return value
+	end 'hexAt'
+
+	function noAccess(text Count, at Count) returns bool
+		for i in at upto __Raw.wrappingAdd(at, right: mapsAccessPermissions) 'permissions'
+			if __Raw.loadByte(text, offset: i) as Count != mapsNoPermission then return false
+		end 'permissions'
+		return true
+	end 'noAccess'
+
+	function lineStop(text Count, at Count, length Count) returns Count
+		var past = at
+		while past < length and __Raw.loadByte(text, offset: past) as Count != mapsNewline 'bytes'
+			past = __Raw.wrappingAdd(past, right: 1)
+		end 'bytes'
+		return past
+	end 'lineStop'
+
+	function makePipe(ends Count)
+		if pipeCreated(ends, flags: 0) != 0 then panic("pipe2 refused")
+	end 'makePipe'
+
+	function writeByte(fd Count, from Count) returns Count
+		return __Raw.syscall3(linuxSysWrite, arg1: fd, arg2: from, arg3: probeBytes)
+	end 'writeByte'
+#endif
+
+#if os(macOS)
+	function signalStackLow() returns Count
+		let old = alloc(macosStackRecordBytes)
+		if failed(checkedInt(__Raw.callImport2("sigaltstack", arg1: 0, arg2: old))) then panic("sigaltstack refused")
+		let low = __Raw.loadWord(old, offset: macosStackSpOffset)
+		free(old)
+		return low
+	end 'signalStackLow'
+
+	function systemPageBytes() returns Count
+		return macosPageBytes
+	end 'systemPageBytes'
+
+	// guardMapped is whether a mapping covers the page at guard.
+	function guardMapped(guard Count, low Count) returns bool
+		return not failed(checkedInt(__Raw.callImport3("msync", arg1: guard, arg2: macosPageBytes, arg3: macosMsAsync)))
+	end 'guardMapped'
+
+	function makePipe(ends Count)
+		var pair = 0 as Count
+		if failed(checkedInt(__Raw.callImport1("pipe", arg1: __Raw.addressOf(pair)))) then panic("pipe refused")
+		__Raw.storeWord(ends, offset: 0, value: pair and lowHalfMask)
+		__Raw.storeWord(ends, offset: wordBytes, value: pair shr 32)
+	end 'makePipe'
+
+	function writeByte(fd Count, from Count) returns Count
+		return checked(__Raw.callImport3("write", arg1: fd, arg2: from, arg3: probeBytes))
+	end 'writeByte'
+#endif
+
+#if os(Windows)
+	function signalStackLow() returns Count
+		panic("not on Windows")
+	end 'signalStackLow'
+
+	function systemPageBytes() returns Count
+		panic("not on Windows")
+	end 'systemPageBytes'
+
+	function guardMapped(guard Count, low Count) returns bool
+		panic("not on Windows")
+	end 'guardMapped'
+
+	function makePipe(ends Count)
+		panic("not on Windows")
+	end 'makePipe'
+
+	function writeByte(fd Count, from Count) returns Count
+		panic("not on Windows")
+	end 'writeByte'
+#endif

@@ -630,7 +630,7 @@ A compiled program ends with its own `main`'s code, or with one of the runtime's
 | Code | Meaning |
 |------|---------|
 | `1` | A bad `MAXON_HASH_SEED` or `MAXON_HASH_TIER` (below) |
-| `2` | A panic, a fault (a nil read, a stack overflow, a divide fault), a fatal error (`fatal error: <reason>`), a runtime abort (`fatal error: runtime abort <N> (<name>)`) and a deadlock (`fatal error: all green threads are asleep - deadlock!`), as a Go program ends: the message on standard error, then the stack of every green thread. Also the dump of the runtime's state (below), asked of a program that runs the scheduler by SIGQUIT on Linux and macOS and by its event `Local\maxon-dump-<pid>` on Windows, which it writes to standard error first |
+| `2` | A panic, a fault (a nil read, a stack overflow, a divide fault), a fatal error (`fatal error: <reason>`), a runtime abort (`fatal error: runtime abort <N> (<name>)`), a deadlock (`fatal error: all green threads are asleep - deadlock!`), a signal the fault handler throws (SIGILL, SIGTRAP, SIGABRT, SIGSYS and the rest that Go's `sigtable` throws) and a Windows exception that no handler takes, as a Go program ends: the message on standard error, then the stack of every green thread. Also the dump of the runtime's state (below), asked of a program that runs the scheduler by SIGQUIT on Linux and macOS and by its event `Local\maxon-dump-<pid>` on Windows, which it writes to standard error first |
 | `99` | The leak check: a program built with `--count-allocations` (as `maxon test` and `maxon corpus` build every program) returned from `main` with a box, a behaviour or a green thread still live. `maxon test` reports it as `LEAKED` |
 | `141` | On Linux and macOS, a write to a standard stream whose reader has gone, where SIGPIPE did not already end the process |
 
@@ -656,8 +656,9 @@ first and at most 100, read along the frame pointers: a green thread that runs o
 thread, its stack unavailable` instead, and one that has not started `  not started`. A word that holds none of the values a name
 stands for is written `illegal 0x<word>`. The words are read without a lock, so a line is a snapshot of a program whose stopped
 threads may have stopped between two of its words. A program that watches `quit` ([`InterruptWatch`](STDLIB_REFERENCE.md#interruptwatch))
-gets the signal instead, and the dump comes back when its last watch of `quit` is cancelled. A program started with SIGQUIT ignored
-keeps it ignored, and a program that never runs the scheduler keeps the system's default, death by the signal (131 in a shell).
+gets the signal instead, and the dump comes back when its last watch of `quit` is cancelled. A program that never runs the
+scheduler ends by SIGQUIT as by any signal the fault handler throws: `fatal error: quit at rip=0x… diag_base=0x…`, the stack of
+every green thread and exit code 2.
 Windows has no SIGQUIT: there another process asks for the dump by setting the named event `Local\maxon-dump-<pid>` (`<pid>` the
 program's process id in decimal), which the program makes as its scheduler starts and its monitor waits on in every sleep, and the
 monitor writes the dump, the same lines, as SIGQUIT's handler does on Linux and macOS. Ctrl-C and Ctrl-Break stay the console's interrupt, which a program may watch.
@@ -1133,7 +1134,8 @@ and an `int` result is sign-extended from its lower half (`intResult`), which AA
 dyld calls the entry, `LC_MAIN`, as C's main: the entry keeps the word before the arguments as where the process started
 (the kernel lays out the count, the arguments and the environment as Linux's does), makes the `pthread_key_create` key
 whose slot of a thread's TSD array (`tpidrro_el0`) holds its context, gives the main thread its context there, moves to a
-stack of the reserve, gives each thread a `sigaltstack` and the fault handler (`SIGSEGV`, `SIGBUS`, `SIGFPE`) through
+stack of the reserve, gives each thread a `sigaltstack` (with a guard page below it) and the fault handler (the action of each signal
+the ABI table marks throw or panic: `SIGSEGV`, `SIGBUS`, `SIGFPE`, `SIGILL`, `SIGTRAP`, `SIGABRT`, `SIGSYS`, `SIGEMT`, `SIGQUIT`) through
 libSystem's `sigaction`, whose trampoline the handlers return through, and exits by `_exit`. A worker starts in
 `rt.threadStart`, which `pthread_create` runs on a stack of the reserve (`pthread_attr_setstacksize`); a parked thread
 waits on a mutex and a condition of its own (macOS 13, maxon's floor, has no futex); preemption is `SIGURG` through

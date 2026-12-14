@@ -21,8 +21,19 @@ release's version as its heading when the release is cut.
   `fatal error: all green threads are asleep - deadlock!` and exits with 2, where it wrote `fatal error: runtime abort 92
   (schedulerDeadlock)` and exited with 92, and the scheduler's and `Scheduler.quiesce()`'s aborts (116, 123) exit with 2. When
   two threads fail at once only the first writes, and a `main` that returns while another thread fails waits for its exit.
-  Fix: a caller or a test that checks for exit code 1, 70, 92, 116 or 123 from a failed program checks for 2, and one that
-  matches the deadlock's text matches the new line.
+  A program that receives SIGILL, SIGTRAP, SIGABRT or SIGSYS (SIGSTKFLT on Linux, SIGEMT on macOS), or SIGQUIT where it runs no
+  scheduler to write the dump, from a fault or from `kill`, ends the same way, with `fatal error: <words> at rip=0x… diag_base=0x…`
+  (`illegal instruction`, `trace trap`, `abort`, `bad system call`, `quit`) and the listing, exit 2, where it died by the signal.
+  On Windows a fault outside the program's own code (an `IsBadReadPtr` probe, a library that handles its own exceptions) is
+  left to the code that handles it, where the program ended with `panic: nil pointer or invalid memory access`; an exception
+  that no handler takes ends with `fatal error: exception 0x<code> at rip=0x… diag_base=0x…`, exit 2, where the system ended it,
+  and no Windows Error Reporting dialog is shown. A program started with any of these signals ignored, SIGQUIT among them,
+  handles it all the same, as a Go program does (SIGQUIT writes the dump where the program runs the scheduler), where it kept
+  it ignored; only an ignored SIGHUP or SIGINT stays ignored.
+  Fix: a caller or a test that checks for exit code 1, 70, 92, 116 or 123 from a failed program checks for 2, one that
+  checks for death by SIGILL, SIGTRAP, SIGABRT or SIGSYS, or for a Windows exception code as the exit code, checks for exit 2
+  and the `fatal error:` line, and one that matches the deadlock's text matches the new line. A program that must live through
+  a SIGQUIT it was started ignoring watches `quit` (`InterruptWatch`).
 - A raw newline inside a byte string `b"..."` ends it unterminated (`E1002`), as in a string, where it was a byte of the
   literal and the literal spanned source lines.
   Fix: write `\n` where the literal held a line break, and join the literal's lines into one.

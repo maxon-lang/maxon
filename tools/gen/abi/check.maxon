@@ -22,6 +22,11 @@ export union CheckError implements Error
 	importTwice(line Count, name String)
 	splitArm64(name String, reader String)
 	pastFigure(name String, value Count)
+	noFlags(line Count, name String)
+	uncatchableActs(line Count, name String)
+	signalConstRow(name String)
+	signalTwice(line Count, name String, system String)
+	numberTwice(line Count, name String, other String, system String)
 
 	export function text() returns String
 		return match self 'error'
@@ -32,6 +37,11 @@ export union CheckError implements Error
 			importTwice(line, name) gives "{at(line)}libSystem function {name} is listed twice"
 			splitArm64(name, reader) gives "{tablePath}: {name} goes to {reader}, and the arm64 kernel's differs"
 			pastFigure(name, value) gives "{tablePath}: {name} goes to the debugger, and its {value} bytes are past a figure of the sidecar, at most {mostFigure}"
+			noFlags(line, name) gives "{at(line)}signal {name} has no flags: write Go's sigtable flags of it"
+			uncatchableActs(line, name) gives "{at(line)}signal {name} is {uncatchableWord} and has another flag, which no action of it can act on"
+			signalConstRow(name) gives "{tablePath}: a row declares {name}, which the signal rows make: delete the row"
+			signalTwice(line, name, system) gives "{at(line)}signal {name} has a number on {system} in two rows"
+			numberTwice(line, name, other, system) gives "{at(line)}signal {name} has the number of {other} on {system}"
 		end 'error'
 	end 'text'
 end 'CheckError'
@@ -46,6 +56,9 @@ function checkTable(table Table) throws CheckError
 	try checkEntry(table, windows: true)
 	try checkEntry(table, windows: false)
 	try checkFigures(table)
+	try checkSignals(table, linuxSystem: true)
+	try checkSignals(table, linuxSystem: false)
+	try checkSignalConstNames(table)
 	var names = NameSet.create()
 	for f in table.imports 'imports'
 		if names.contains(f.name) then throw CheckError.importTwice(f.line, name: f.name.clone())
@@ -130,3 +143,41 @@ function checkOneValue(c Const) throws CheckError
 	if c.to.sampler then throw CheckError.splitArm64(c.name.clone(), reader: oneValueReader(Dest.sampler))
 	if c.to.target then throw CheckError.splitArm64(c.name.clone(), reader: oneValueReader(Dest.target))
 end 'checkOneValue'
+
+// checkSignalConstNames refuses a const, arm64 or entry row that declares a name of signalConsts, which the signal rows are the
+// one source of.
+function checkSignalConstNames(table Table) throws CheckError
+	var names = NameSet.create()
+	for c in signalConsts(table) 'made'
+		names.insert(c.name.clone())
+	end 'made'
+	for c in table.consts 'consts'
+		if names.contains(c.name) then throw CheckError.signalConstRow(c.name.clone())
+	end 'consts'
+	for c in table.arm64Only 'arm64'
+		if names.contains(c.name) then throw CheckError.signalConstRow(c.name.clone())
+	end 'arm64'
+	for r in table.entry 'entry'
+		if names.contains(r.name) then throw CheckError.signalConstRow(r.name.clone())
+	end 'entry'
+end 'checkSignalConstNames'
+
+// checkSignals refuses a signal row with no flags or an uncatchable one with another, and a system that has a signal's name
+// or a number in two rows.
+function checkSignals(table Table, linuxSystem bool) throws CheckError
+	let system = systemName(linuxSystem)
+	for i in 0 upto table.signals.count() 'rows'
+		let s = table.signals.get(i)
+		if s.flags == 0 then throw CheckError.noFlags(s.line, name: s.name.clone())
+		if s.has(uncatchableWord) and s.flags != flagBit(uncatchableWord) then throw CheckError.uncatchableActs(s.line, name: s.name.clone())
+		let number = s.number(linuxSystem)
+		if not number.isSome() then continue 'rows'
+		for j in 0 upto i 'above'
+			let above = table.signals.get(j)
+			let other = above.number(linuxSystem)
+			if not other.isSome() then continue 'above'
+			if above.name == s.name then throw CheckError.signalTwice(s.line, name: s.name.clone(), system: system)
+			if other.clone().unwrap() == number.clone().unwrap() then throw CheckError.numberTwice(s.line, name: s.name.clone(), other: above.name.clone(), system: system)
+		end 'above'
+	end 'rows'
+end 'checkSignals'

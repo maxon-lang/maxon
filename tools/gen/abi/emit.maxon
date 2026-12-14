@@ -83,7 +83,7 @@ function layoutText(table Table, dest Dest) returns String
 		ir or
 		ast gives layoutFile(rows, wordBytes: w, exported: true, count: true)
 		backend gives backendText(table, rows: rows)
-		target gives layoutFile(rows, wordBytes: w, exported: true, count: false)
+		target gives "{layoutFile(rows, wordBytes: w, exported: true, count: false)}{withoutHeader(layoutFile(signalNumbers(table), wordBytes: w, exported: true, count: false))}{signalsText(table)}"
 		debugger gives contractText(rows, wordBytes: w)
 		toolchild or
 		sampler gives layoutFile(rows, wordBytes: w, exported: false, count: false)
@@ -112,6 +112,7 @@ function runtimeText(table Table, rows Consts) returns String
 	for c in entryConsts(table, windows: true, same: true) 'entry'
 		shared.push(c.clone())
 	end 'entry'
+	shared.append(signalConsts(table))
 	let sharedText = layoutFile(shared, wordBytes: w, exported: false, count: true)
 	let windowsText = indented(layoutFile(entryConsts(table, windows: true, same: false), wordBytes: w, exported: false, count: true))
 	let elsewhereText = indented(layoutFile(entryConsts(table, windows: false, same: false), wordBytes: w, exported: false, count: true))
@@ -200,3 +201,91 @@ function importsText(imports Imports) returns String
 	b = "{b}\treturn words\nend 'macosVariadicFixedWords'\n"
 	return b
 end 'importsText'
+
+// signalsText is the target's signals: the bit of each flag a signal row has, and signalTable, every row.
+function signalsText(table Table) returns String
+	var b = ""
+	for i in 0 upto signalFlagWords.count() 'flags'
+		let word = try signalFlagWords.get(i) otherwise panic("abi: a signal flag's word")
+		let bit = try (1 as Count) shl i otherwise panic("abi: a signal flag past a word")
+		b = "{b}\n// {flagName(word)} is the bit of a signal's flag {word}.\nexport let {flagName(word)} = {bit}\n"
+	end 'flags'
+	b = "{b}\n// signalTable is every signal of Linux and macOS, with its number on each, its flags and the words it is thrown with.\n"
+	b = "{b}export function signalTable() returns SystemSignals\n\tvar rows = SystemSignals.create(0)\n"
+	for s in table.signals 'rows'
+		b = "{b}\trows.push(SystemSignal.make(\"{s.name}\", linux: {numberText(s.linux)}, macos: {numberText(s.macos)}, flags: {s.flags}, words: \"{s.words}\"))\n"
+	end 'rows'
+	return "{b}\treturn rows\nend 'signalTable'\n"
+end 'signalsText'
+
+// flagName is the target's name of the bit of a signal's flag.
+function flagName(word String) returns String
+	return "signal{output.upperFirst(word)}Flag"
+end 'flagName'
+
+function numberText(number Option with Count) returns String
+	return match number 'number'
+		some(n) gives "Option.some({n} as Count)"
+		none gives "Option.none"
+	end 'number'
+end 'numberText'
+
+// signalConsts are the runtime's constants the signal rows make: each system's set of the signals no watch may take, its last
+// signal and every signal's number.
+function signalConsts(table Table) returns Consts
+	var out = Consts.create(0)
+	for linuxSystem in [true, false] 'systems'
+		out.push(unwatchableSignals(table, linuxSystem: linuxSystem))
+		out.push(lastSignal(table, linuxSystem: linuxSystem))
+	end 'systems'
+	out.append(signalNumbers(table))
+	return out
+end 'signalConsts'
+
+// unwatchableSignals is the runtime's set of a system's signals that no watch may take, a bit each by its number below a
+// word's bits: every number that no row gives notify, and the rows whose notify the runtime keeps (own).
+function unwatchableSignals(table Table, linuxSystem bool) returns Const
+	var set = 0 as Count
+	for n in 0 upto wordBits 'numbers'
+		if not watchable(table, number: n, linuxSystem: linuxSystem) then set = set or ((1 as Count) shl n)
+	end 'numbers'
+	let doc = "the signals of {systemName(linuxSystem)} that no watch may take, a bit each by its number: those of no row with notify, and those whose notify the runtime keeps (own)."
+	return Const.derived("{systemPrefix(linuxSystem)}UnwatchableSignals", value: set, to: Dests.runtimeOnly(), doc: doc)
+end 'unwatchableSignals'
+
+// lastSignal is the runtime's highest number of a system's signals: the signals are 1 to it.
+function lastSignal(table Table, linuxSystem bool) returns Const
+	var last = 0 as Count
+	for s in table.signals 'rows'
+		match s.number(linuxSystem) 'number'
+			some(n) then last = last if last > n else n
+			none then continue 'rows'
+		end 'number'
+	end 'rows'
+	return Const.derived("{systemPrefix(linuxSystem)}LastSignal", value: last, to: Dests.runtimeOnly(), doc: "the highest number of a signal of {systemName(linuxSystem)}: the signals are 1 to it.")
+end 'lastSignal'
+
+// signalNumbers are the numbers of every signal row on each system that has it, by SignalRow.numberName, which the runtime
+// and the target get.
+function signalNumbers(table Table) returns Consts
+	var out = Consts.create(0)
+	for s in table.signals 'rows'
+		for linuxSystem in [true, false] 'systems'
+			match s.number(linuxSystem) 'number'
+				some(n) then out.push(Const.derived(s.numberName(linuxSystem), value: n, to: Dests.runtimeAndTarget(), doc: "{s.name}'s number on {systemName(linuxSystem)}: {s.words}."))
+				none then continue 'systems'
+			end 'number'
+		end 'systems'
+	end 'rows'
+	return out
+end 'signalNumbers'
+
+let wordBits = 64 as Count
+
+function watchable(table Table, number Count, linuxSystem bool) returns bool
+	for s in table.signals 'rows'
+		if not s.number(linuxSystem).holds(number) then continue 'rows'
+		return s.has("notify") and not s.has("own")
+	end 'rows'
+	return false
+end 'watchable'

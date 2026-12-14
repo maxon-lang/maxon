@@ -1,0 +1,69 @@
+// A preemption signal that comes to a thread the runtime did not make finds no context there, and its handler returns at once,
+// Go's sigtrampgo for sigPreempt with no g. The scheduler runs, so the handler is SIGURG's action, and a raw pthread spins
+// until main, having sent it the signal, lets it end.
+// unsupported-targets: x64-windows, x64-linux, arm64-linux
+//> the raw thread took the signal
+
+// testSignals is how many SIGURGs main sends.
+let testSignals = 100 as Count
+
+// pthreadBytes is room for a pthread_t.
+let pthreadBytes = 8 as Count
+
+function main() returns ExitCode
+	let started = greenSpawn(__Raw.codeAddress("testStarted"))
+	greenReady(started)
+	_ = greenAwait(started)
+	let done = alloc(wordBytes)
+	__Raw.storeRelease(done, offset: 0, value: 0)
+	let thread = alloc(pthreadBytes)
+	if createRawThread(thread, flag: done) != 0 then return 1
+	for i in 0 upto testSignals 'signals'
+		_ = signalRawThread(__Raw.loadWord(thread, offset: 0), signal: macosSigurg)
+	end 'signals'
+	__Raw.storeRelease(done, offset: 0, value: 1)
+	_ = joinRawThread(__Raw.loadWord(thread, offset: 0))
+	free(thread)
+	free(done)
+	print("the raw thread took the signal\n")
+	return 0
+end 'main'
+
+function testStarted(g Count) returns Count
+	return 0
+end 'testStarted'
+
+// rawThreadMain is the raw thread's start routine: it calls nothing, so it needs no context, and spins until the word at flag
+// is set.
+function rawThreadMain(flag Count) returns Count
+	while __Raw.loadAcquire(flag, offset: 0) == 0 'spin'
+		__Raw.spinPause()
+	end 'spin'
+	return 0
+end 'rawThreadMain'
+
+#if os(macOS)
+	function createRawThread(thread Count, flag Count) returns Count
+		return __Raw.callImport4("pthread_create", arg1: thread, arg2: 0, arg3: __Raw.codeAddress("rawThreadMain"), arg4: flag)
+	end 'createRawThread'
+
+	function signalRawThread(thread Count, signal Count) returns Count
+		return __Raw.callImport2("pthread_kill", arg1: thread, arg2: signal)
+	end 'signalRawThread'
+
+	function joinRawThread(thread Count) returns Count
+		return __Raw.callImport2("pthread_join", arg1: thread, arg2: 0)
+	end 'joinRawThread'
+#else
+	function createRawThread(thread Count, flag Count) returns Count
+		panic("only on macOS")
+	end 'createRawThread'
+
+	function signalRawThread(thread Count, signal Count) returns Count
+		panic("only on macOS")
+	end 'signalRawThread'
+
+	function joinRawThread(thread Count) returns Count
+		panic("only on macOS")
+	end 'joinRawThread'
+#endif
