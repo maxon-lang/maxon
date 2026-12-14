@@ -179,29 +179,37 @@ end 'declareInterfaceExtension'
 // which are the type's own and those that extensions add, and refuses one that another declaration the module sees says
 // too: a type has one conformance to an interface wherever it is used.
 export function checkExtensionConformances(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
-	for i in 0 upto ms.tables.extConformCount() 'each'
-		let entry = ms.tables.extConform(i).clone()
-		let mark = errs.count()
-		match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: entry.owner, iface: entry.iface) 'source'
-			ambiguous(first, second) then failAmbiguousConformance(c, p: p, off: offsetOf(c, p: p, ms: ms, node: entry.site), typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner), ifaceName: spelled(c, p: p, ms: ms, iface: entry.iface), first: first, second: second, errs: errs)
-			found(_) then break
-			absent then panic("the conformance of an extension of {ast.typeName(ms.types, reads: p.types, t: entry.owner)} is not seen from its own module")
-		end 'source'
-		if failedSince(errs, mark: mark) then continue 'each'
-		if not requireOnceInModule(c, p: p, ms: ms, index: i, errs: errs) then continue 'each'
-		var lacks = Shortfall.new()
-		checkInterface(c, p: p, ms: ms, site: entry.site, nt: entry.owner, iface: entry.iface, conditions: entry.conditions, lacks: lacks, errs: errs)
-		failIncomplete(c, p: p, ms: ms, site: entry.site, owner: entry.owner, typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner), lacks: lacks, errs: errs)
-	end 'each'
+	var earlier = ast.ExtConformList.create(0)
+	for k in 0 upto ms.tables.partCount() 'parts'
+		let conforms = ms.tables.extConformsAt(k).clone()
+		for entry in conforms 'each'
+			checkExtensionConformance(c, p: p, ms: ms, entry: entry, earlier: earlier, errs: errs)
+			earlier.push(entry.clone())
+		end 'each'
+	end 'parts'
 end 'checkExtensionConformances'
 
-// requireOnceInModule refuses the index-th conformance that the module's extensions declare where an earlier one of them
+// checkExtensionConformance checks the conformance entry that an extension of the module declares, after the ones earlier
+// declares.
+function checkExtensionConformance(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, entry ast.ExtConform, earlier ast.ExtConformList, mutates errs diag.ErrorList)
+	let mark = errs.count()
+	match consumes ast.conformanceSource(p, ms: ms, from: c.modID, t: entry.owner, iface: entry.iface) 'source'
+		ambiguous(first, second) then failAmbiguousConformance(c, p: p, off: offsetOf(c, p: p, ms: ms, node: entry.site), typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner), ifaceName: spelled(c, p: p, ms: ms, iface: entry.iface), first: first, second: second, errs: errs)
+		found(_) then break
+		absent then panic("the conformance of an extension of {ast.typeName(ms.types, reads: p.types, t: entry.owner)} is not seen from its own module")
+	end 'source'
+	if failedSince(errs, mark: mark) then return
+	if not requireOnceInModule(c, p: p, ms: ms, entry: entry, earlier: earlier, errs: errs) then return
+	var lacks = Shortfall.new()
+	checkInterface(c, p: p, ms: ms, site: entry.site, nt: entry.owner, iface: entry.iface, conditions: entry.conditions, lacks: lacks, errs: errs)
+	failIncomplete(c, p: p, ms: ms, site: entry.site, owner: entry.owner, typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner), lacks: lacks, errs: errs)
+end 'checkExtensionConformance'
+
+// requireOnceInModule refuses the conformance entry that an extension of the module declares where an earlier one of them
 // says the same: one of the type to the same interface, or to one that this one extends or that extends it, which would
 // give the type two sets of methods for one interface.
-function requireOnceInModule(mutates c Checker, p ast.Project, ms ast.ModuleState, index Count, mutates errs diag.ErrorList) returns bool
-	let entry = ms.tables.extConform(index).clone()
-	for j in 0 upto index 'earlier'
-		let other = ms.tables.extConform(j).clone()
+function requireOnceInModule(mutates c Checker, p ast.Project, ms ast.ModuleState, entry ast.ExtConform, earlier ast.ExtConformList, mutates errs diag.ErrorList) returns bool
+	for other in earlier 'earlier'
 		if other.owner == entry.owner and (ast.extendsInterface(ms.types, reads: p.types, have: other.iface, want: entry.iface) or ast.extendsInterface(ms.types, reads: p.types, have: entry.iface, want: other.iface)) 'same'
 			let typeName = ast.typeName(ms.types, reads: p.types, t: entry.owner)
 			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: entry.site), code: diag.errAmbiguousConformance, msg: "'{typeName}' implements {spelled(c, p: p, ms: ms, iface: entry.iface)} twice in {ast.describeModule(p, modID: c.modID)}: by this extension and by an earlier one, which already says '{typeName}' implements {spelled(c, p: p, ms: ms, iface: other.iface)}; remove one of them", errs: errs)
@@ -214,18 +222,18 @@ end 'requireOnceInModule'
 // verifyExtensions refuses a method that an extension adds under the name of one the type's own body declares. The type may
 // be declared in another module, so this waits for the verify stage, when its methods are declared.
 export function verifyExtensions(mutates c Checker, p ast.Project, ms ast.ModuleState, mutates errs diag.ErrorList)
-	for i in 0 upto ms.tables.extMethodCount() 'each'
-		let entry = ms.tables.extMethod(i).clone()
-		if bodyDeclares(p, ms: ms, owner: entry.owner, name: entry.name) 'dup'
-			checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).nodeID), code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(entry.name, typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner)), errs: errs)
-		end 'dup'
-	end 'each'
-	for i in 0 upto ms.tables.extAliasCount() 'statics'
-		let entry = ms.tables.extAlias(i).clone()
-		if entry.isStatic and entry.owner != ast.noType 'static'
-			verifyExtensionStatic(c, p: p, ms: ms, entry: entry, errs: errs)
-		end 'static'
-	end 'statics'
+	for k in 0 upto ms.tables.partCount() 'parts'
+		for entry in ms.tables.extMethodsAt(k) 'each'
+			if bodyDeclares(p, ms: ms, owner: entry.owner, name: entry.name) 'dup'
+				checkFail(c.modID, off: offsetOf(c, p: p, ms: ms, node: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: entry.func).nodeID), code: diag.errDuplicateDefinition, msg: diag.duplicateMethod(entry.name, typeName: ast.typeName(ms.types, reads: p.types, t: entry.owner)), errs: errs)
+			end 'dup'
+		end 'each'
+	end 'parts'
+	for k in 0 upto ms.tables.partCount() 'aliasParts'
+		for entry in ms.tables.extAliasesAt(k) 'statics'
+			if entry.isStatic and entry.owner != ast.noType then verifyExtensionStatic(c, p: p, ms: ms, entry: entry, errs: errs)
+		end 'statics'
+	end 'aliasParts'
 end 'verifyExtensions'
 
 // verifyExtensionStatic refuses a static let that an extension adds under a name that the type's own declaration or a method of

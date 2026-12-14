@@ -44,20 +44,22 @@ end 'extensionKey'
 
 // methodIn is the method of that name that the module's extensions add to the type owner, or none.
 export function methodIn(tables ModuleTables, owner TypeID, name String) returns FuncID
-	for i in 0 upto tables.extMethodCount() 'each'
-		if tables.extMethod(i).owner == owner and tables.extMethod(i).name == name then return tables.extMethod(i).func
-	end 'each'
+	for k in 0 upto tables.partCount() 'parts'
+		for m in tables.extMethodsAt(k) 'each'
+			if m.owner == owner and m.name == name then return m.func
+		end 'each'
+	end 'parts'
 	return noFunc
 end 'methodIn'
 
 // aliasIn is the typealias of that name that the module's extensions add to the type owner, or the static let where isStatic,
 // or none.
 function aliasIn(module diag.ModuleID, tables ModuleTables, owner TypeID, name String, isStatic bool) returns Option with DeclRef
-	for i in 0 upto tables.extAliasCount() 'each'
-		if tables.extAlias(i).owner == owner and tables.extAlias(i).name == name and tables.extAlias(i).isStatic == isStatic 'hit'
-			return Option.some(DeclRef.make(module, ordinal: tables.extAlias(i).ordinal))
-		end 'hit'
-	end 'each'
+	for k in 0 upto tables.partCount() 'parts'
+		for a in tables.extAliasesAt(k) 'each'
+			if a.owner == owner and a.name == name and a.isStatic == isStatic then return Option.some(DeclRef.make(module, ordinal: a.ordinal))
+		end 'each'
+	end 'parts'
 	return Option.none
 end 'aliasIn'
 
@@ -92,11 +94,22 @@ end 'aliasOfBody'
 // isRefusedExtensionAlias is whether the typealias at the ordinal is one that an extension declares and that was refused, which
 // gives it no type: a type that the extension does not extend, or a name that is taken.
 export function isRefusedExtensionAlias(tables ModuleTables, ordinal DeclOrdinal) returns bool
-	for i in 0 upto tables.extAliasCount() 'each'
-		if tables.extAlias(i).ordinal == ordinal and tables.extAlias(i).extended == noType then return true
-	end 'each'
-	return false
+	return match consumes extendedAt(tables, ordinal: ordinal) 'extended'
+		some(t) gives t == noType
+		none gives false
+	end 'extended'
 end 'isRefusedExtensionAlias'
+
+// extendedAt is the type that the extension declaring the typealias or the static let at the ordinal extends, noType where it
+// was refused, or none where no extension of the module declares it.
+function extendedAt(tables ModuleTables, ordinal DeclOrdinal) returns Option with TypeID
+	for k in 0 upto tables.partCount() 'parts'
+		for a in tables.extAliasesAt(k) 'each'
+			if a.ordinal == ordinal then return Option.some(a.extended)
+		end 'each'
+	end 'parts'
+	return Option.none
+end 'extendedAt'
 
 // extendedBy is the type that the extension adding the typealias or the static let at ref extends, whichever module writes it.
 export function extendedBy(p Project, ms ModuleState, ref DeclRef) returns TypeID
@@ -106,18 +119,15 @@ export function extendedBy(p Project, ms ModuleState, ref DeclRef) returns TypeI
 end 'extendedBy'
 
 function extendedIn(tables ModuleTables, ref DeclRef) returns TypeID
-	for i in 0 upto tables.extAliasCount() 'each'
-		if tables.extAlias(i).ordinal == ref.ordinal then return tables.extAlias(i).extended
-	end 'each'
-	panic("the declaration at ordinal {ref.ordinal} is added by no extension")
+	match consumes extendedAt(tables, ordinal: ref.ordinal) 'extended'
+		some(t) then return t
+		none then panic("the declaration at ordinal {ref.ordinal} is added by no extension")
+	end 'extended'
 end 'extendedIn'
 
 // isExtensionAlias is whether an extension of the module declares the typealias, or the static let, at the ordinal.
 export function isExtensionAlias(tables ModuleTables, ordinal DeclOrdinal) returns bool
-	for i in 0 upto tables.extAliasCount() 'each'
-		if tables.extAlias(i).ordinal == ordinal then return true
-	end 'each'
-	return false
+	return extendedAt(tables, ordinal: ordinal).isSome()
 end 'isExtensionAlias'
 
 // conformanceAt is the interface that an extension says t implements, which the extension writes over the parameters of t's
@@ -128,10 +138,10 @@ function conformanceAt(p Project, mutates ms ModuleState, written TypeID, t Type
 	return substituteType(ms.types, reads: p.types, t: written, params: params, args: typeArgsOf(ms.types, reads: p.types, t: t))
 end 'conformanceAt'
 
-// givesConformance is whether the index-th conformance that the extensions of the module m declare holds where code sees
-// it: everywhere in m, and outside it only where m declares the type or the interface.
-function givesConformance(p Project, ms ModuleState, module diag.ModuleID, tables ModuleTables, index Count, outside bool) returns bool
-	return not outside or declaringModuleIn(ms.types, reads: p.types, t: tables.extConform(index).owner) == module or declaringModuleIn(ms.types, reads: p.types, t: tables.extConform(index).iface) == module
+// givesConformance is whether the conformance that an extension of the module m declares holds where code sees it:
+// everywhere in m, and outside it only where m declares the type or the interface.
+function givesConformance(p Project, ms ModuleState, module diag.ModuleID, conform ExtConform, outside bool) returns bool
+	return not outside or declaringModuleIn(ms.types, reads: p.types, t: conform.owner) == module or declaringModuleIn(ms.types, reads: p.types, t: conform.iface) == module
 end 'givesConformance'
 
 // seenInterfaces are the interfaces that the declarations code in the module from sees say t implements, as they are
@@ -160,11 +170,11 @@ export function seenInterfaces(p Project, ms ModuleState, from diag.ModuleID, t 
 end 'seenInterfaces'
 
 function appendConformsInModule(p Project, ms ModuleState, module diag.ModuleID, tables ModuleTables, owner TypeID, outside bool, mutates out ExtConformList)
-	for i in 0 upto tables.extConformCount() 'each'
-		if tables.extConform(i).owner == owner and givesConformance(p, ms: ms, module: module, tables: tables, index: i, outside: outside) 'hit'
-			out.push(tables.extConform(i).clone())
-		end 'hit'
-	end 'each'
+	for k in 0 upto tables.partCount() 'parts'
+		for conform in tables.extConformsAt(k) 'each'
+			if conform.owner == owner and givesConformance(p, ms: ms, module: module, conform: conform, outside: outside) then out.push(conform.clone())
+		end 'each'
+	end 'parts'
 end 'appendConformsInModule'
 
 // interfaceExtensionMethod is what the name finds among the methods that extensions of interfaces add, where code in the
@@ -194,12 +204,13 @@ export function interfaceExtensionMethod(p Project, ms ModuleState, from diag.Mo
 end 'interfaceExtensionMethod'
 
 function collectInterfaceMethods(p Project, ms ModuleState, tables ModuleTables, have TypeIDList, name String, mutates found FuncIDList)
-	for i in 0 upto tables.extMethodCount() 'each'
-		let owner = tables.extMethod(i).owner
-		if tables.extMethod(i).name == name and typeKind(ms.types, reads: p.types, t: owner) == TypeKind.interfaceTy and reachedBy(ms.types, reads: p.types, have: have, want: owner) and not found.contains(tables.extMethod(i).func) 'hit'
-			found.push(tables.extMethod(i).func)
-		end 'hit'
-	end 'each'
+	for k in 0 upto tables.partCount() 'parts'
+		for m in tables.extMethodsAt(k) 'each'
+			if m.name == name and typeKind(ms.types, reads: p.types, t: m.owner) == TypeKind.interfaceTy and reachedBy(ms.types, reads: p.types, have: have, want: m.owner) and not found.contains(m.func) 'hit'
+				found.push(m.func)
+			end 'hit'
+		end 'each'
+	end 'parts'
 end 'collectInterfaceMethods'
 
 // reachedBy is whether one of the interfaces have is an instance of the interface declaration want, or extends one.
@@ -921,11 +932,11 @@ export function extensionAliasAt(p Project, ms ModuleState, module diag.ModuleID
 end 'extensionAliasAt'
 
 function aliasNamedAt(p Project, module diag.ModuleID, tables ModuleTables, tree Tree, owner TypeID, off diag.U32) returns Option with String
-	for i in 0 upto tables.extAliasCount() 'each'
-		if tables.extAlias(i).owner == owner and tree.reportStartOf(declNodeID(p, ref: DeclRef.make(module, ordinal: tables.extAlias(i).ordinal))) == off 'hit'
-			return Option.some(tables.extAlias(i).name.clone())
-		end 'hit'
-	end 'each'
+	for k in 0 upto tables.partCount() 'parts'
+		for a in tables.extAliasesAt(k) 'each'
+			if a.owner == owner and tree.reportStartOf(declNodeID(p, ref: DeclRef.make(module, ordinal: a.ordinal))) == off then return Option.some(a.name.clone())
+		end 'each'
+	end 'parts'
 	return Option.none
 end 'aliasNamedAt'
 

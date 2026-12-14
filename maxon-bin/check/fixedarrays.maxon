@@ -125,11 +125,12 @@ end 'namesOwnSelf'
 // every count, and a static that reads none takes none, so a call of it passes nothing.
 export function declareCountParams(c Checker, p ast.Project, mutates ms ast.ModuleState)
 	var statics = ast.FuncIDList.create(0)
-	for i in 0 upto ms.tables.extMethodCount() 'each'
-		let fid = ms.tables.extMethod(i).func
-		if ast.originOf(ms.types, reads: p.types, t: ms.tables.extMethod(i).owner) != p.builtins.fixedArrayOrigin then continue 'each'
-		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).isStatic then statics.push(fid)
-	end 'each'
+	for k in 0 upto ms.tables.partCount() 'parts'
+		for m in ms.tables.extMethodsAt(k) 'each'
+			if ast.originOf(ms.types, reads: p.types, t: m.owner) != p.builtins.fixedArrayOrigin then continue 'each'
+			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).isStatic then statics.push(m.func)
+		end 'each'
+	end 'parts'
 	var changed = statics.count() > 0
 	while changed 'settle'
 		changed = false
@@ -165,10 +166,12 @@ function callsCountingStatic(p ast.Project, ms ast.ModuleState, call ast.NodeID)
 	if t.kindOf(callee) != ast.NodeKind.memberExpr then return false
 	let obj = ast.memberExprObj(t, id: callee)
 	if t.kindOf(obj) != ast.NodeKind.nameExpr or not isOwnSelfName(p, ms: ms, name: ast.nameExprName(t, id: obj)) then return false
-	for i in 0 upto ms.tables.extMethodCount() 'each'
-		if ast.originOf(ms.types, reads: p.types, t: ms.tables.extMethod(i).owner) != p.builtins.fixedArrayOrigin or ms.tables.extMethod(i).name != ast.memberExprName(t, id: callee) then continue 'each'
-		return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: ms.tables.extMethod(i).func).facts.takesCount
-	end 'each'
+	for k in 0 upto ms.tables.partCount() 'parts'
+		for m in ms.tables.extMethodsAt(k) 'each'
+			if ast.originOf(ms.types, reads: p.types, t: m.owner) != p.builtins.fixedArrayOrigin or m.name != ast.memberExprName(t, id: callee) then continue 'each'
+			return ast.funcEntry(ms.funcs, funcReads: p.funcs, f: m.func).facts.takesCount
+		end 'each'
+	end 'parts'
 	return false
 end 'callsCountingStatic'
 

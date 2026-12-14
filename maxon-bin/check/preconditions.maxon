@@ -221,26 +221,30 @@ end 'meetRequirement'
 // them; one of another module, whose lines were published before the extension was seen, may neither have lines nor meet a
 // requirement with some, since a call through the interface and a call of the method would prove different lines.
 function declareExtensionPreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, mutates errs diag.ErrorList)
-	for i in 0 upto ms.tables.extConformCount() 'conformances'
-		let owner = ms.tables.extConform(i).owner
-		let iface = ms.tables.extConform(i).iface
-		let site = ms.tables.extConform(i).site
-		let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
-		for r in 0 upto reqs.count() 'requirements'
-			let sig = reqs.get(r).sig
-			let fid = meetingMethod(c, p: p, ms: ms, owner: owner, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name)
-			if fid == ast.noFunc then continue 'requirements'
-			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).module == c.modID 'own'
-				if statesOwn(p, ms: ms, fid: fid) or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).preconditions.count() > 0 then meetRequirement(c, p: p, ms: ms, fid: fid, sig: sig, iface: iface, errs: errs)
-				continue 'requirements'
-			end 'own'
-			if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.count() == 0 and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).preconditions.count() == 0 then continue 'requirements'
-			let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)).name.clone()
-			let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
-			failAt(c, p: p, ms: ms, node: site, code: diag.errRequiresRestated, msg: "this extension makes '{name}', a method of another module, meet the requirement '{ifaceName}.{name}', but one of them states 'requires' lines, which the method's module published without the other's: a call through '{ifaceName}' and a call of the method would prove different lines; declare the conformance where the method is declared, or meet the requirement with a method of this extension", errs: errs)
-		end 'requirements'
-	end 'conformances'
+	for k in 0 upto ms.tables.partCount() 'parts'
+		let conforms = ms.tables.extConformsAt(k).clone()
+		for conform in conforms 'conformances'
+			declareConformancePreconditions(c, p: p, ms: ms, owner: conform.owner, iface: conform.iface, site: conform.site, errs: errs)
+		end 'conformances'
+	end 'parts'
 end 'declareExtensionPreconditions'
+
+function declareConformancePreconditions(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, owner ast.TypeID, iface ast.TypeID, site ast.NodeID, mutates errs diag.ErrorList)
+	let reqs = ast.requirementsOf(ms.types, reads: p.types, iface: iface)
+	for r in 0 upto reqs.count() 'requirements'
+		let sig = reqs.get(r).sig
+		let fid = meetingMethod(c, p: p, ms: ms, owner: owner, name: ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name)
+		if fid == ast.noFunc then continue 'requirements'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).module == c.modID 'own'
+			if statesOwn(p, ms: ms, fid: fid) or ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).preconditions.count() > 0 then meetRequirement(c, p: p, ms: ms, fid: fid, sig: sig, iface: iface, errs: errs)
+			continue 'requirements'
+		end 'own'
+		if ast.funcEntry(ms.funcs, funcReads: p.funcs, f: fid).preconditions.count() == 0 and ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).preconditions.count() == 0 then continue 'requirements'
+		let ifaceName = ast.typeEntry(ms.types, reads: p.types, t: ast.originOf(ms.types, reads: p.types, t: iface)).name.clone()
+		let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: sig).name.clone()
+		failAt(c, p: p, ms: ms, node: site, code: diag.errRequiresRestated, msg: "this extension makes '{name}', a method of another module, meet the requirement '{ifaceName}.{name}', but one of them states 'requires' lines, which the method's module published without the other's: a call through '{ifaceName}' and a call of the method would prove different lines; declare the conformance where the method is declared, or meet the requirement with a method of this extension", errs: errs)
+	end 'requirements'
+end 'declareConformancePreconditions'
 
 // meetingMethod is the method called name that a value of the type owner has: its type's own, else one an extension the
 // module sees adds, or noFunc.

@@ -462,23 +462,32 @@ export type ModuleTables
 		(try open.get(k) otherwise panic("open: index out of range")).associatedBounds.push(b)
 	end 'pushAssociatedBound'
 
-	// extMethodCount and the rest read what the module's extensions add, all parts as one list in the order of the parts, an
-	// index running through them; a part past seen stops the read.
-	export function extMethodCount() returns Count
-		return extCount(ExtList.methods)
-	end 'extMethodCount'
+	// extMethodsAt and the rest are what the module's extensions add that the part k holds. A read of all of them walks the parts
+	// and each part's list, never an index running through every part, which would walk the parts for each entry: the lookups
+	// of every module that names this one read these lists.
+	export function extMethodsAt(k Count) returns borrowed ExtMethodList
+		return part(k).extMethods
+	end 'extMethodsAt'
 
-	export function extAliasCount() returns Count
-		return extCount(ExtList.aliases)
-	end 'extAliasCount'
+	export function extAliasesAt(k Count) returns borrowed ExtAliasList
+		return part(k).extAliases
+	end 'extAliasesAt'
 
-	export function extConformCount() returns Count
-		return extCount(ExtList.conforms)
-	end 'extConformCount'
+	export function extConformsAt(k Count) returns borrowed ExtConformList
+		return part(k).extConforms
+	end 'extConformsAt'
 
-	export function associatedBoundCount() returns Count
-		return extCount(ExtList.associatedBounds)
-	end 'associatedBoundCount'
+	export function associatedBoundsAt(k Count) returns borrowed AssociatedRegionBoundList
+		return part(k).associatedBounds
+	end 'associatedBoundsAt'
+
+	// holdsAssociatedBounds is whether a part holds an associated bound (associatedBoundsAt).
+	export function holdsAssociatedBounds() returns bool
+		for k in 0 upto partCount() 'parts'
+			if part(k).associatedBounds.count() > 0 then return true
+		end 'parts'
+		return false
+	end 'holdsAssociatedBounds'
 
 	// conformanceHead is the head of the conformance of the type declared at ord to the interface iface that the aliases stage
 	// typed (ConformanceHead), or none.
@@ -495,59 +504,9 @@ export type ModuleTables
 		let k = written()
 		(try open.get(k) otherwise panic("open: index out of range")).heads.push(h)
 	end 'pushConformanceHead'
-
-	export function extMethod(i Count) returns borrowed ExtMethod
-		var at = i
-		let k = extPart(ExtList.methods, at: at)
-		return part(k).extMethodAt(at)
-	end 'extMethod'
-
-	export function extAlias(i Count) returns borrowed ExtAlias
-		var at = i
-		let k = extPart(ExtList.aliases, at: at)
-		return part(k).extAliaseAt(at)
-	end 'extAlias'
-
-	export function extConform(i Count) returns borrowed ExtConform
-		var at = i
-		let k = extPart(ExtList.conforms, at: at)
-		return part(k).extConformAt(at)
-	end 'extConform'
-
-	export function associatedBound(i Count) returns borrowed AssociatedRegionBound
-		var at = i
-		let k = extPart(ExtList.associatedBounds, at: at)
-		return part(k).associatedBoundAt(at)
-	end 'associatedBound'
-
-	function extCount(list ExtList) returns Count
-		var n = 0 as Count
-		for k in 0 upto partCount() 'parts'
-			n = try n + part(k).extLength(list) otherwise panic("more extensions than memory")
-		end 'parts'
-		return n
-	end 'extCount'
-
-	// extPart is the part that holds the i-th entry of the list, and makes at its index in that part.
-	function extPart(list ExtList, mutates at Count) returns Count
-		for k in 0 upto partCount() 'parts'
-			let n = part(k).extLength(list)
-			if at < n then return k
-			at = at - n
-		end 'parts'
-		panic("an extension past those the module's tables hold")
-	end 'extPart'
 end 'ModuleTables'
 
 typealias TablesParts = Array with TablesPart
-
-// ExtList names a list of what a module's extensions add.
-enum ExtList
-	methods
-	aliases
-	conforms
-	associatedBounds
-end 'ExtList'
 
 // TablesPart is what one stage of a module decided about its declarations.
 type TablesPart
@@ -635,15 +594,6 @@ type TablesPart
 		return at
 	end 'localsFor'
 
-	function extLength(list ExtList) returns Count
-		return match list 'l'
-			methods gives extMethods.count()
-			aliases gives extAliases.count()
-			conforms gives extConforms.count()
-			associatedBounds gives associatedBounds.count()
-		end 'l'
-	end 'extLength'
-
 	function declFuncAt(at Count) returns borrowed FuncID
 		return try declFuncs.get(at) otherwise panic("TablesPart.declFuncs: an index past the end")
 	end 'declFuncAt'
@@ -651,22 +601,6 @@ type TablesPart
 	function declTypeAt(at Count) returns borrowed TypeID
 		return try declTypes.get(at) otherwise panic("TablesPart.declTypes: an index past the end")
 	end 'declTypeAt'
-
-	function extAliaseAt(at Count) returns borrowed ExtAlias
-		return try extAliases.get(at) otherwise panic("TablesPart.extAliases: an index past the end")
-	end 'extAliaseAt'
-
-	function extConformAt(at Count) returns borrowed ExtConform
-		return try extConforms.get(at) otherwise panic("TablesPart.extConforms: an index past the end")
-	end 'extConformAt'
-
-	function associatedBoundAt(at Count) returns borrowed AssociatedRegionBound
-		return try associatedBounds.get(at) otherwise panic("TablesPart.associatedBounds: an index past the end")
-	end 'associatedBoundAt'
-
-	function extMethodAt(at Count) returns borrowed ExtMethod
-		return try extMethods.get(at) otherwise panic("TablesPart.extMethods: an index past the end")
-	end 'extMethodAt'
 
 	function funcLocalAt(at Count) returns borrowed FuncLocals
 		return try funcLocals.get(at) otherwise panic("TablesPart.funcLocals: an index past the end")
