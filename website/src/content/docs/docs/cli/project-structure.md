@@ -353,10 +353,15 @@ placed is put back, so the output's files are all the earlier ones or all the ne
 they were. The counts of a coverage run of the earlier executable (`<output>.mxcov`) are deleted once the set is placed.
 Whether the output can be replaced is the directory's permission, never the output's read-only mark.
 
-The staging directory is removed when the build leaves it empty. A file the system will not remove, as a program that runs
-holds its executable on Windows, stays in its process's entry, and a later build of the output removes the entries of
-processes that have ended, judged by whether the process runs, never by age; `--log=build:debug` names one it could not
-remove.
+The staging directory stays beside the output as its one hidden companion: it holds the lock, `lock`, that every `build` of
+the output holds from before it decides whether to compile until its files are placed and its record written, so that two
+builds of one output, with the build cache or without it, never place it at once; a build that finds it held says `waiting for
+another build of <path>` once on standard error and waits. A lock's file is never deleted, since a build that has it open would
+hold a file another build no longer finds. A process removes its own entry once it is empty. A file the system will not
+remove, as a program that runs holds its executable on Windows, stays in its process's entry, and a later build of the output
+removes the entries of processes that have ended, judged by whether the process runs, never by age, and never the lock;
+`--log=build:debug` names one it could not remove. `run`, `execute`, the runners and the language server build to names of
+their own process and take no lock.
 
 A build whose set cannot be placed fails with `E6002`, exit 1, and one line on standard error that names the output, the
 step the system refused and its reason:
@@ -364,6 +369,9 @@ step the system refused and its reason:
 ```
 error E6002: could not replace the build output at <output>: <step> was refused (<reason>), so the output and the files beside it are as they were
 ```
+
+A build whose lock cannot be made or opened is refused the same way before it compiles, with the step `locking the output
+with <staging>/lock` and the system's reason, and the output is left as it was; no build places its output unlocked.
 
 Where putting the earlier files back was refused too, the line names that refusal and where the earlier and the new files
 are, to move into place by hand. A file the line names lies in the staging directory under a name that starts `stranded-`,

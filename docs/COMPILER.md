@@ -2214,8 +2214,8 @@ the IR (`--emit-ir`) and in a message is its plain symbol (`ir.funcSymbol`).
 
 ## Build cache
 
-`build` also keeps a **build record** of each output it delivers, `<root>/builds/<hex>.mxbr` beside the output's lock
-`<hex>.lock`, the hexadecimal digits being of the output's physical identity, as a project's record of the compiler release is
+`build` also keeps a **build record** of each output it delivers, `<root>/builds/<hex>.mxbr`, the hexadecimal digits being of
+the output's physical identity, as a project's record of the compiler release is
 named (`maxon-bin/driver/buildrecord.maxon`). The record holds the digest of the build's options (`BuildKeyInputs`: the inputs of every
 module's key, the options that change the link or what is written beside the output, and the roots of what the build reads: the
 absolute path of the program it compiles, and the absolute path of the compiler's runtime directory and of its library directory,
@@ -2234,11 +2234,13 @@ content and never by time, prints `Up to date -> <path>` and compiles nothing; a
 written the output and the new record. `--rebuild`, and then an option `observesCompile` finds set, compiles whatever the record
 says, and keeps a record where the cache allows one, since what a compile reports beside its output leaves its record as true. The
 record compares the compiler's identity before the key, which holds it, so a record of another compiler reads as
-`compilerChanged`; why a build compiles is the line `--log=build:info` writes (CLI_REFERENCE.md). The output's lock (the library's `FileLock`) is held from that
-decision until the record is written: a build that finds it held says `waiting for another build of <path>` once on standard error
-and waits. Only `build`'s own output has a record and a lock, never a project file's runner, `run`, `test` or `check`; with the cache
-off, or with an option that observes what a cached module does not make again (`usesBuildCache`), `build` always compiles and keeps
-no record. The records' directory keeps about 4,096 files, the least recently written going first, and `maxon cache clear` deletes them.
+`compilerChanged`; why a build compiles is the line `--log=build:info` writes (CLI_REFERENCE.md). The output's lock (the library's `FileLock` at `ast.outputLockOf`,
+`.staging-<hex>/lock` beside the output) is held by every `build` of it, with a record or without, from before that decision
+until its set is placed and its record written (`heldOutputLock`): a build that finds it held says `waiting for another build of
+<path>` once on standard error and waits, and one that cannot open it is refused with `E6002` before it compiles. Only `build`'s
+own output has a record and a lock, never a project file's runner, `run`, `test` or `check`, which build to names of their own
+process; with the cache off, or with an option that observes what a cached module does not make again (`usesBuildCache`),
+`build` always compiles and keeps no record. The records' directory keeps about 4,096 files, the least recently written going first, and `maxon cache clear` deletes them.
 
 **A file the compiler delivers or keeps is replaced whole.** The build records and the compiler's cache files are each written to a
 file of its own beside the name (the name and `temporarySuffix`) and renamed over it (`ast.replaceWhole`); a refused write or rename

@@ -79,10 +79,11 @@ end 'finishedAfterRelease'
 
 // buildHeldThenReleased starts a build of the program's output while the test holds the output's lock, waits until that build says
 // on standard error that it waits (or until WaitingLineBoundMs passes, or the stream ends), gives the lock up and is the build as it ended.
-function buildHeldThenReleased(program BuildCase, lockFile FilePath, needle String) returns HeldRun throws TestFailure
+function buildHeldThenReleased(program BuildCase, environment Environment, lockFile FilePath, needle String) returns HeldRun throws TestFailure
 	let what = "the build of {program.programDir} while its output was held"
+	try Directory.createAll(try lockFile.parent() otherwise panic("the gate could not run — the lock {lockFile} has no directory.")) otherwise panic("the gate could not run — could not make the directory of the lock {lockFile}.")
 	let lock = try FileLock.acquire(lockFile, kind: FileLockKind.exclusive) otherwise panic("the gate could not run — could not take the lock {lockFile}.")
-	var build = harness.spawnServer(harness.testedCompilerPath(), arguments: harness.buildArguments(program.programDir, output: program.output, extraArguments: StringArray.create(0)), environment: program.environment(), what: what)
+	var build = harness.spawnServer(harness.testedCompilerPath(), arguments: harness.buildArguments(program.programDir, output: program.output, extraArguments: StringArray.create(0)), environment: environment, what: what)
 	let stdout = harness.serverOutput(build, what: what)
 	let stderr = try build.takeStderr() otherwise panic("the gate could not run — the standard error of {what} could not be taken.")
 	let (kept, heard) = waitedFor(stderr, needle: needle)
@@ -94,9 +95,9 @@ test 'a build of an output that another build holds says once on standard error 
 	let program = BuildCase.stagedIn(HeldOutputCaseDirName)
 	let first = program.build()
 	try program.expectReport(first, prefix: harness.CompiledReportPrefix, what: "the first build of {program.programDir}")
-	let lockFile = try soleBuildFileUnder(program.cacheRoot, suffix: BuildLockSuffix)
+	let lockFile = outputLockOf(program.output)
 	let waiting = "{WaitingReportWording}{program.output}"
-	let run = try buildHeldThenReleased(program, lockFile: lockFile, needle: waiting)
+	let run = try buildHeldThenReleased(program, environment: program.environment(), lockFile: lockFile, needle: waiting)
 	let said = "It wrote to stdout: {run.stdout} and to stderr: {run.stderr}"
 	try Expect.equal(run.exitCode, expected: 0, message: "the build of {program.programDir} that waited for its output exited {run.exitCode}. {said}")
 	try Expect.equal(harness.withoutCarriageReturns(run.stderr).split(waiting).count(), expected: PiecesAroundOneWaitingLine, message: "the build of {program.programDir} that waited for its output did not say `{waiting}` exactly once on standard error. {said}")

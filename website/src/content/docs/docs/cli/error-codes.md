@@ -1675,7 +1675,7 @@ The compiler reports it as:
 
 ### E6002 — `binaryOutputNotReplaceable`
 
-A compiled executable, or a file a build delivers beside it (its debug info or its symbol map), could not be put at its output path: the system refused to make the staging directory beside the output, to write the new files there, to move an earlier file aside or to rename a new one into place. The output and the files beside it are left as they were, or, where putting them back was refused too, the message names where the earlier and the new files are. Make the output's directory writable, or remove what stands in the way (a directory at the output's path, or a file where the staging directory goes), and build again.
+A compiled executable, or a file a build delivers beside it (its debug info or its symbol map), could not be put at its output path: the system refused to make the staging directory beside the output or to open the lock in it that every build of the output holds, to write the new files there, to move an earlier file aside or to rename a new one into place. The output and the files beside it are left as they were, or, where putting them back was refused too, the message names where the earlier and the new files are. Make the output's directory writable, or remove what stands in the way (a directory at the output's path, a file where the staging directory goes, or a directory where its lock goes), and build again.
 
 The compiler reports it as:
 
