@@ -1164,20 +1164,35 @@ export type Fold
 	// layInstrs appends to source the instructions of block b that stay, in their order, and their spans.
 	function layInstrs(mutates self, f ir.IrFunction, b Count, block Count, first Count)
 		self.blockOrder(f, b: b)
-		// start is where what is laid for the next instruction of b starts: the instructions a rule put before it, then it.
-		var start = source.count()
+		let from = source.count()
 		for i in 0 upto orderCount 'instrs'
 			let k = try order.get(i) otherwise panic("order: index out of range")
-			let own = k >= f.blockAt(b).first and k < f.blockAt(b).endAt
-			if f.keepsSpans and own then moves.reachAt(b, k: k, block: block, to: try start - first otherwise panic("opt: an instruction before its block"))
 			if (try liveInstr.get(k) otherwise panic("liveInstr: index out of range")) and not (try dead.get(k) otherwise panic("dead: index out of range")) 'kept'
 				source.push(k)
 				ir.keepSpan(spans, f: f, k: k)
 			end 'kept'
-			if own then start = source.count()
 		end 'instrs'
-		if f.keepsSpans then moves.close(b, block: block, to: try source.count() - first otherwise panic("opt: a block that ends before it starts"))
+		if f.keepsSpans then self.carryAnchors(f, b: b, block: block, first: first, from: from)
 	end 'layInstrs'
+
+	// carryAnchors tells the moves where layInstrs laid, from source's instruction from on, what it laid for each instruction
+	// of block b: the instructions a rule put before it, then it. It follows the order against source, so that the loop that
+	// lays the instructions of a function that keeps no spans has none of it.
+	function carryAnchors(mutates self, f ir.IrFunction, b Count, block Count, first Count, from Count)
+		let ownFirst = f.blockAt(b).first
+		let ownEnd = f.blockAt(b).endAt
+		var start = from
+		var laid = from
+		for i in 0 upto orderCount 'instrs'
+			let k = try order.get(i) otherwise panic("order: index out of range")
+			let own = k >= ownFirst and k < ownEnd
+			if own then moves.reachAt(b, k: k, block: block, to: try start - first otherwise panic("opt: an instruction before its block"))
+			if laid < source.count() and source.get(laid) == k then laid = table.successor(laid)
+			if own then start = laid
+		end 'instrs'
+		if laid != source.count() then panic("opt: the anchors of b{b} of {f.name} follow {laid} instructions where {source.count()} were laid")
+		moves.close(b, block: block, to: try laid - first otherwise panic("opt: a block that ends before it starts"))
+	end 'carryAnchors'
 
 	// renumbered is the new number of the block target that an edge which stays goes to. One that is gone or absorbed has
 	// none: an edge to it is a fault of the fold.

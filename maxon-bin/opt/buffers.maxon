@@ -16,6 +16,7 @@ export type BufferSplit
 	// the next function's are written into, so that no list grows anew. spans are the spans of a function that keeps them.
 	var held as ir.InstrList
 	var spans as ir.SpanList
+	var moves as ir.AnchorMoves
 	// accesses are the places in the function split of the accesses it made that have a displacement (ElemAt, ElemAddrAt,
 	// ByteAt), and rewrite is what a rule of generic.rules rewrites one to.
 	var accesses as Array with Count
@@ -29,7 +30,7 @@ export type BufferSplit
 	var paramOfReg as Array with Count
 
 	export static function new() returns BufferSplit
-		return BufferSplit{held: ir.InstrList.create(0), spans: ir.SpanList.create(0), accesses: Array.create(0), rewrite: Rewrite.new(), stringBox: Array.create(0), paramBox: Array.create(0), paramOfReg: Array.create(0)}
+		return BufferSplit{held: ir.InstrList.create(0), spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), accesses: Array.create(0), rewrite: Rewrite.new(), stringBox: Array.create(0), paramBox: Array.create(0), paramOfReg: Array.create(0)}
 	end 'new'
 
 	// split splits the element accesses of f, and says whether it had one. Its instructions are held while the walk writes
@@ -40,10 +41,10 @@ export type BufferSplit
 		self.findParamReads(f)
 		var old = takeInstrs(f, held: held)
 		spans.clear()
-		var walk = ir.BlockWalk.start(f)
+		var walk = ir.BlockWalk.start(f, moves: moves)
 		var k = 0 as Count
 		for x in old.drain() 'instrs'
-			walk.reach(f, k: k, written: f.instrs.count())
+			walk.reach(f, moves: moves, k: k, written: f.instrs.count())
 			if self.splitInto(f, x: x) 'made'
 				self.noteAccess(f)
 			end 'made' else 'kept'
@@ -52,7 +53,7 @@ export type BufferSplit
 			spanWritten(spans, f: f, k: k)
 			k = table.successor(k)
 		end 'instrs'
-		walk.finish(f, k: k, written: f.instrs.count())
+		walk.finish(f, moves: moves, k: k, written: f.instrs.count())
 		held = old
 		ir.takeSpans(f, laid: spans)
 		return true

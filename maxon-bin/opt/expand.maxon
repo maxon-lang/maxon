@@ -43,6 +43,7 @@ export type Expander
 	// The spans of f's instructions and of traps, of a function that keeps them: what an instruction expands to has its span.
 	var spans as ir.SpanList
 	var trapSpans as ir.SpanList
+	var moves as ir.AnchorMoves
 	// pending is whether the address of an element waits for the instruction after it in its block, which may read it
 	// (expandOne): the address that the old instruction pendingAt, a call of the entry pendingSymbol whose arguments start
 	// at pendingArgs, gives to pendingDst.
@@ -53,7 +54,7 @@ export type Expander
 	var pendingDst as ir.Reg
 
 	export static function new() returns Expander
-		return Expander{reads: Array.create(0), operands: ir.RegList.create(0), held: ir.InstrList.create(0), traps: ir.InstrList.create(0), trapEnds: Array.create(0), spans: ir.SpanList.create(0), trapSpans: ir.SpanList.create(0), pending: false, pendingAt: 0, pendingSymbol: ir.Rt.rtArrayElem, pendingArgs: 0, pendingDst: ir.noReg}
+		return Expander{reads: Array.create(0), operands: ir.RegList.create(0), held: ir.InstrList.create(0), traps: ir.InstrList.create(0), trapEnds: Array.create(0), spans: ir.SpanList.create(0), trapSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), pending: false, pendingAt: 0, pendingSymbol: ir.Rt.rtArrayElem, pendingArgs: 0, pendingDst: ir.noReg}
 	end 'new'
 
 	// expandFunction expands the calls of f and of the bodies of its closures and behaviours, and says whether there was one.
@@ -72,11 +73,11 @@ export type Expander
 		spans.clear()
 		trapSpans.clear()
 		let own = f.blocks.count()
-		var walk = ir.BlockWalk.start(f)
+		var walk = ir.BlockWalk.start(f, moves: moves)
 		var k = 0 as Count
 		for x in old.drain() 'instrs'
 			if walk.endsAt(f, k: k) then self.flush(f)
-			walk.reach(f, k: k, written: f.instrs.count())
+			walk.reach(f, moves: moves, k: k, written: f.instrs.count())
 			if self.expandOne(f, x: x, k: k, last: walk.endsAt(f, k: table.successor(k)), own: own) 'kept'
 				f.instrs.push(x)
 				self.spanned(f, k: k)
@@ -84,7 +85,7 @@ export type Expander
 			k = table.successor(k)
 		end 'instrs'
 		self.flush(f)
-		walk.finish(f, k: k, written: f.instrs.count())
+		walk.finish(f, moves: moves, k: k, written: f.instrs.count())
 		held = old
 		var from = 0 as Count
 		for t in 0 upto trapEnds.count() 'traps'

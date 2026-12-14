@@ -465,7 +465,8 @@ export type Editor
 	// they name numbered again. The instructions are moved, not copied: those added go after the function's own, the order
 	// each one takes is worked out, and the list is put in that order by exchanging its elements in place.
 	function write(mutates self, mutates f ir.IrFunction)
-		if f.keepsSpans then moves.begin(f)
+		let anchored = f.keepsSpans
+		if anchored then moves.begin(f)
 		let own = f.instrs.count()
 		for e in 0 upto extras.count() 'extras'
 			f.instrs.push(extras.get(e).clone())
@@ -479,14 +480,17 @@ export type Editor
 			let first = order.count()
 			if b < original 'own'
 				for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-					let kept = not (try removed.get(k) otherwise panic("removed: index out of range"))
-					moves.layOld(order, spans: laidSpans, f: f, b: b, k: k, block: i, first: first, kept: kept)
+					if anchored then moves.reachAt(b, k: k, block: i, to: try order.count() - first otherwise panic("opt: an instruction before its block"))
+					if not (try removed.get(k) otherwise panic("removed: index out of range")) 'kept'
+						order.push(k)
+						ir.keepSpan(laidSpans, f: f, k: k)
+					end 'kept'
 					let instead = try insteadHead.get(k) otherwise panic("insteadHead: index out of range")
 					self.orderChain(f, head: instead, own: own, replaces: true, k: k)
 				end 'instrs'
 			end 'own'
-			if f.keepsSpans and b < original then moves.close(b, block: i, to: try order.count() - first otherwise panic("opt: a block that ends before it starts"))
-			if f.keepsSpans and b >= original then moves.lay(b, block: i)
+			if anchored and b < original then moves.close(b, block: i, to: try order.count() - first otherwise panic("opt: a block that ends before it starts"))
+			if anchored and b >= original then moves.lay(b, block: i)
 			let appended = try extraHead.get(b) otherwise panic("extraHead: index out of range")
 			self.orderChain(f, head: appended, own: own, replaces: false, k: 0)
 			let firstParam = blockParams.count()
@@ -498,7 +502,7 @@ export type Editor
 		end 'blocks'
 		self.permute(f)
 		ir.takeSpans(f, laid: laidSpans)
-		if f.keepsSpans then moves.apply(f)
+		if anchored then moves.apply(f)
 		for k in 0 upto f.instrs.count() 'fails'
 			self.renumberFail(f.instrs.get(k))
 		end 'fails'

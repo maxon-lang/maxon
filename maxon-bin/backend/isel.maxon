@@ -409,7 +409,7 @@ export type Selector
 			if word != noMReg then args.push(word)
 		end 'args'
 		let edge = mir.addEdge(blockOf(target), args: args)
-		anchors.edgeMade(mir, target: target, start: start, count: count, edge: edge)
+		if f.keepsSpans then anchors.edgeMade(mir, target: target, start: start, count: count, edge: edge)
 		return Referent.make(MRef.edge, aux: edge)
 	end 'edgeTo'
 
@@ -1902,7 +1902,7 @@ function switchEdge(mutates sel Selector, fn ir.IrFunction, ins ir.Term, slot Co
 		let arm = fn.caseAt(try ir.switchCasesStart(ins) + slot otherwise panic("backend: a case past the pool"))
 		edge = sel.edgeTo(fn, target: arm.target, start: arm.argsStart(), count: arm.argsCount())
 	end 'case'
-	sel.anchors.claim(sel.mir, slot: slot, edge: edge.aux)
+	if fn.keepsSpans then sel.anchors.claim(sel.mir, slot: slot, edge: edge.aux)
 	return edge
 end 'switchEdge'
 
@@ -1977,7 +1977,8 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	sel.prepare(p, ms: ms, f: f)
 	sel.fnSymbol = symbol.clone()
 	sel.closureBody = closure
-	sel.mir = MirFunction.new(symbol, canThrow: sel.canThrow, arch: sel.arch)
+	sel.mir.symbol = symbol.clone()
+	sel.mir.canThrow = sel.canThrow
 	sel.mir.instrs = exchange(sel.spareInstrs, value: MInstrList.create(0))
 	sel.mir.instrs.clear()
 	sel.mir.floatResult = sel.floatResult
@@ -2002,29 +2003,31 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	sel.zeroing.place(f)
 	sel.zeroManagedSlots(f)
 	sel.jumpBare(0)
+	let anchored = f.keepsSpans
 	sel.anchors.begin(f)
 	for i in 0 upto f.blocks.count() 'blocks'
 		sel.mir.writeBlock(try i as MBlockID otherwise panic("backend: more blocks than a branch names"))
 		for k in 0 upto f.blocks.get(i).paramCount 'params'
 			sel.addParamOf(f.blockParam(i, i: k))
 		end 'params'
-		sel.anchors.note(sel.mir, at: f.blocks.get(i).first)
+		let first = f.blocks.get(i).first
+		if anchored then sel.anchors.note(sel.mir, at: first)
 		sel.zeroPlacedSlots(f, b: i)
 		sel.irBlock = i
-		for k in f.blocks.get(i).first upto f.blocks.get(i).endAt 'instrs'
+		for k in first upto f.blocks.get(i).endAt 'instrs'
 			sel.irAt = k
-			if k > f.blocks.get(i).first then sel.anchors.note(sel.mir, at: k)
+			if anchored and k > first then sel.anchors.note(sel.mir, at: k)
 			sel.mir.pos = ir.spanAt(f, k: k)
 			sel.makeDueWords(i, at: k)
 			selectInstruction(sel, fn: f, ins: f.instrAt(k))
 		end 'instrs'
 		sel.irAt = f.blocks.get(i).endAt
-		sel.anchors.noteEnd(sel.mir, block: i)
+		if anchored then sel.anchors.noteEnd(sel.mir, block: i)
 		sel.mir.pos = ir.termSpanAt(f, b: i)
 		sel.makeDueWords(i, at: f.blocks.get(i).endAt)
-		sel.anchors.openTerm(f, b: i)
+		if anchored then sel.anchors.openTerm(f, b: i)
 		selectTerminator(sel, fn: f, ins: f.blocks.get(i).term)
-		sel.anchors.closeTerm()
+		if anchored then sel.anchors.closeTerm()
 		if f.blocks.get(i).term.kind == ir.TermKind.termTrap then sel.mir.blockAt(i).likelihood = Likelihood.cold
 	end 'blocks'
 	// The passes after selection emit code no statement wrote (an edge's block, a preheader) at whatever span is current:

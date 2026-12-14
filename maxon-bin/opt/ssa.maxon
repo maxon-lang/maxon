@@ -414,11 +414,12 @@ export type Ssa
 			end 'params'
 		end 'first'
 		let first = f.blockAt(b).first
+		let anchored = f.keepsSpans
 		for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
-			if f.keepsSpans then self.slotValues(f, b: b, offset: try k - first otherwise panic("opt: an instruction before its block"))
+			if anchored then self.slotValues(f, b: b, offset: try k - first otherwise panic("opt: an instruction before its block"))
 			self.instr(f, k: k)
 		end 'instrs'
-		if f.keepsSpans and analysis.flow.segEndAt(s) == f.blockAt(b).endAt then self.slotValues(f, b: b, offset: try f.blockAt(b).endAt - first otherwise panic("opt: a block that ends before it starts"))
+		if anchored and analysis.flow.segEndAt(s) == f.blockAt(b).endAt then self.slotValues(f, b: b, offset: try f.blockAt(b).endAt - first otherwise panic("opt: a block that ends before it starts"))
 		if not analysis.flow.endsInFailure(s) 'term'
 			ir.renameTermReads((try f.blocks.get(b) otherwise panic("IrFunction.blocks: an index past the end")).term, args: f.args, cases: f.cases, names: repl)
 			if self.passesToParams(f, b: b) then self.rebuildTerm(f, b: b)
@@ -724,7 +725,8 @@ export type Ssa
 		order.reserve(count)
 		spans.clear()
 		blockParams.clear()
-		if f.keepsSpans then moves.begin(f)
+		let anchored = f.keepsSpans
+		if anchored then moves.begin(f)
 		for b in 0 upto f.blocks.count() 'blocks'
 			let first = order.count()
 			if b == 0 'entry'
@@ -733,8 +735,11 @@ export type Ssa
 				if zeroString != ir.noReg then placeZero(order, spans: spans, f: f, r: zeroString)
 			end 'entry'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-				let keeps = try keep.get(k) otherwise panic("keep: index out of range")
-				moves.layOld(order, spans: spans, f: f, b: b, k: k, block: b, first: first, kept: keeps)
+				if anchored then moves.reachAt(b, k: k, block: b, to: try order.count() - first otherwise panic("opt: an instruction before its block"))
+				if (try keep.get(k) otherwise panic("keep: index out of range")) 'kept'
+					order.push(k)
+					ir.keepSpan(spans, f: f, k: k)
+				end 'kept'
 			end 'instrs'
 			let firstParam = blockParams.count()
 			for i in 0 upto f.blockAt(b).paramCount 'old'
@@ -747,10 +752,10 @@ export type Ssa
 			f.blockAt(b).endAt = order.count()
 			f.blockAt(b).params = firstParam
 			f.blockAt(b).paramCount = blockParams.count() - firstParam
-			if f.keepsSpans then moves.close(b, block: b, to: try order.count() - first otherwise panic("opt: a block that ends before it starts"))
+			if anchored then moves.close(b, block: b, to: try order.count() - first otherwise panic("opt: a block that ends before it starts"))
 		end 'blocks'
 		table.arrange(f.instrs, source: order, taken: listed)
-		if f.keepsSpans 'spans'
+		if anchored 'spans'
 			moves.apply(f)
 			let oldSpans = exchange(f.spans, value: exchange(spans, value: ir.SpanList.create(0)))
 			spans = oldSpans
