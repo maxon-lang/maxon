@@ -1,0 +1,47 @@
+// A run of the page heap is mapped when a run takes its pages, as Go's sysMap does, and a refusal of the kernel ends the
+// process through the fatal door as Go's sysMapOS does: `fatal error: runtime: out of memory` and exit code 2. On Linux the
+// test gives the arena's tail back to the kernel and then limits the address space to nothing, so mapping the tail again is
+// net growth that the limit refuses (a mapping over a reserved range the process still holds is no growth, which no limit
+// refuses); elsewhere the run asked for is past the address space, which refuses the reservation as it ends the same way.
+// native-only
+// expect-exit: 2
+// expect-stderr: fatal error: runtime: out of memory
+//> the address space is limited to nothing
+//> a run is next
+
+#if os(Linux)
+	// testRlimitAddressSpace is RLIMIT_AS.
+	let testRlimitAddressSpace = 9 as Count
+
+	// testKeptPages are the pages of the arena that stay mapped: its header's group.
+	let testKeptPages = 2 as Count
+
+	let testRunPages = 64 as Count
+
+	function main() returns ExitCode
+		let pages = newArena(noArena, count: 1)
+		let tail = pageAddress(pages, page: testKeptPages)
+		let tailPages = __Raw.wrappingSub(__Raw.loadWord(pages, offset: arenaPagesOffset), right: testKeptPages)
+		if failed(unmapBlock(tail, bytes: runBytes(tailPages))) then panic("the arena's tail was not given back")
+		let limit = alloc(fileLimitBytes)
+		__Raw.storeWord(limit, offset: 0, value: 0)
+		__Raw.storeWord(limit, offset: fileLimitHardOffset, value: allBits)
+		let set = __Raw.syscall4(linuxSysPrlimit64, arg1: 0, arg2: testRlimitAddressSpace, arg3: limit, arg4: 0)
+		free(limit)
+		if failed(set) then panic("the address space limit was not set")
+		write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: "the address space is limited to nothing\n")
+		write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: "a run is next\n")
+		_ = pageAlloc(pages, count: testRunPages, zeroFrom: 0, zeroTo: 0)
+		return 0
+	end 'main'
+#else
+	let testHugePages = 1099511627776 as Count
+
+	function main() returns ExitCode
+		let pages = newArena(noArena, count: 1)
+		write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: "the address space is limited to nothing\n")
+		write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: "a run is next\n")
+		_ = pageAlloc(pages, count: testHugePages, zeroFrom: 0, zeroTo: 0)
+		return 0
+	end 'main'
+#endif

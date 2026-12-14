@@ -4111,13 +4111,20 @@ nothing.
   lies past it (`inlineOfRoom`). A copy's box is reachable from nothing a drop reaches until it is written, and a panic runs no
   drop. Fixed-size boxes come zeroed from `alloc` (a record, a union case, a closure, an interface box, an array's box with no
   room), as does the runtime's uncounted scaffolding (`allocUncounted`), since their builders rely on the zero.
-- **The page heap** is `runtime/pages.maxon`, Go's mheap without its spans, the same code on every system over three calls of
-  the system's (reserve, commit, release: `VirtualAlloc` and `VirtualFree` on Windows, `mmap` and `madvise` on Linux, `mmap`
-  on macOS): the one place memory comes from and goes back to, shared by the threads under a lock that only their slow paths
+- **The page heap** is `runtime/pages.maxon`, Go's mheap without its spans, the same code on every system over Go's four calls
+  of the system's (`sysReserve`, `sysMap`, `sysUsed` and `sysUnused` of mem_linux.go, mem_darwin.go and mem_windows.go:
+  `VirtualAlloc` and `VirtualFree` on Windows, `mmap` and `madvise` on Linux, `mmap` on macOS): the one place memory comes
+  from and goes back to, shared by the threads under a lock that only their slow paths
   take (a chunk, a large box that no kept run serves, a stack of a class, a block the runtime keeps). Its memory is arenas of
-  64 MB of reserved address space, with a bitmap per arena of the 8 KB pages given out, those written since the system zeroed
-  them, those the system holds no memory for, and those freed since the last release pass, and one of the 16 KB groups a
-  release may give back (no page given out, one committed), so a release examines those alone, not the arena; a run is the
+  64 MB of address space reserved with no access, and mapped read-write from the arena's first page up, in whole groups, as
+  runs take pages past what it has mapped, so a page nothing has taken faults when read and a system that charges what is
+  mapped (a data limit, `vm.overcommit_memory=2`) charges what runs take. The system's page size is read from the system
+  (`AT_PAGESZ` of the auxiliary vector on Linux, `hw.pagesize` on macOS, `GetSystemInfo` on Windows), never assumed. A system call
+  that the system refuses ends the process through the fatal door, `fatal error: runtime: out of memory` where the system has
+  no more memory, as Go's `throw` does, once the page heap's lock is given up. An arena has a bitmap of the 8 KB pages given
+  out, those written since the system zeroed them, those the system holds no memory for, and those freed since the last release
+  pass, and one of the groups a release may give back (a group is the system's page, and at least 16 KB; no page given out,
+  one committed), so a release examines those alone, not the arena; a run is the
   lowest free one, so freed runs merge with their neighbours for nothing and are reused while still committed, and only
   its written pages are zeroed, as Go's needzero spares memory fresh from the system. Free pages go back to the system
   only by a release pass (Go's scavenger in its simplest form): it gives back the free pages that were free at the pass before too, from the highest down,

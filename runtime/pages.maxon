@@ -8,7 +8,16 @@
 // of its own size), each with a header in its first pages: the arena's place in the list, its size, where a search starts,
 // and four bitmaps of a bit per page: the pages given out, those written since the system last zeroed them (dirty), those
 // the system holds no memory for (released: never committed, or given back), and those freed since the last release pass
-// (recent); and a fifth of a bit per group of releasePages pages, those a release may give back (releasable). A run is the lowest one of the first arena that has room, as Go's page allocator finds the lowest address.
+// (recent); and a fifth of a bit per group of pages, those a release may give back (releasable). A group is the system's page
+// size in pages, and at least releasePages, so a release never splits a system page. A run is the lowest one of the first arena that has room, as Go's page allocator finds the lowest address.
+//
+// The system's protocol is Go's (mem_linux.go, mem_darwin.go and mem_windows.go): an arena's address space is reserved with no
+// access (sysReserve), mapped read-write from its first page up as runs take pages past what it has mapped, in whole groups
+// (sysMap, which Go does as the heap grows), made used again where a run takes pages that a release gave back (sysUsed), and given
+// back by a release (sysUnused). A page past the mapped part faults when read, so a stray access is found where it is made, and a
+// system that charges what is mapped (a data limit, vm.overcommit_memory=2) charges what runs take, not the arena. A call that the
+// system refuses ends the process through the fatal door as Go's throw does, once the page heap's lock is given up
+// (pagesRefused), since the end runs code that allocates.
 // Pages that are released are zero when the run takes them, and so are the pages of an arena never used; only the dirty
 // pages of a run are zeroed, and only the bytes of them that the caller asks for, as Go's needzero spares memory fresh
 // from the system, and growslice clears only the tail that its copy does not write.
@@ -41,9 +50,38 @@ let pageMask = 8191 as Count
 // which costs nothing until a run commits it.
 let arenaPages = 8192 as Count
 
-// releasePages is the run that a release gives back at least, aligned to it in its arena: 16 KB, the page of macOS on
-// arm64, the largest of the systems', which a release must not split.
+// releasePages is the fewest pages in a release group: 16 KB, so that a release gives back no less at a system call. A system
+// whose page is larger has groups of its page (arenaGroupPagesOffset), as Go's scavenger works in whole physPageSize.
 let releasePages = 2 as Count
+
+// leastSystemPageBytes and mostSystemPageBytes bound a system page size that is believed, Go's minPhysPageSize and
+// maxPhysPageSize (malloc.go, mallocinit).
+let leastSystemPageBytes = 4096 as Count
+
+let mostSystemPageBytes = 524288 as Count
+
+// largestRunBytes is the most bytes a run holds, which pagesFor can round up to a whole page without passing a word.
+let largestRunBytes = 18446744073709543424 as Count
+
+// outOfMemory is Go's throw of a heap that the system gives no more memory (mem_linux.go sysMapOS).
+let outOfMemory = "runtime: out of memory"
+
+let systemPageUnknown = "failed to get system page size"
+
+let systemPageBad = "bad system page size"
+
+let mapRefused = "runtime: cannot map pages in arena address space"
+
+let usedRefused = "runtime: failed to commit pages"
+
+let unusedRefused = "runtime: cannot give pages back to the system"
+
+// largestArenaPages is the most pages a run may ask an arena for: past it the arena's bytes would pass a word.
+let largestArenaPages = 1125899906842624 as Count
+
+let refusedPrefix = "runtime: a call on pages failed with errno="
+
+let refusedEnd = "\n"
 
 // retainDivisor keeps the committed free pages a release pass leaves at a tenth of those in use, Go's retainExtraPercent:
 // room to allocate from without faulting pages in.
@@ -74,7 +112,7 @@ let bitmapReleased = 2 as Count
 
 let bitmapRecent = 3 as Count
 
-// bitmapReleasable has a bit per group of releasePages pages, the bit of a group's index, set while no page of the group is
+// bitmapReleasable has a bit per group of pages (arenaGroupPagesOffset), the bit of a group's index, set while no page of the group is
 // given out and one is committed: the groups a release may give back. It takes the room of a bitmap of a bit per page, so
 // that every bitmap of an arena is found the same way.
 let bitmapReleasable = 4 as Count
@@ -104,8 +142,8 @@ let noReleasable = 0 as Count
 
 // pagesFor is how many pages hold a number of bytes.
 function pagesFor(bytes Count) returns Count
-	let rounded = try bytes + pageMask otherwise panic("out of memory: a block past the address space")
-	return rounded shr pageShift
+	if bytes > largestRunBytes then runtimeFatal(outOfMemory)
+	return __Raw.wrappingAdd(bytes, right: pageMask) shr pageShift
 end 'pagesFor'
 
 // pageAlloc is the address of a new run of count pages of the page heap whose first arena is pages, with its bytes from
@@ -118,7 +156,7 @@ function pageAlloc(pages Count, count Count, zeroFrom Count, zeroTo Count) retur
 	while first == noPage 'arenas'
 		var next = __Raw.loadWord(arena, offset: arenaNextOffset)
 		if next == noArena 'grow'
-			let grown = newArena(count)
+			let grown = newArena(pages, count: count)
 			__Raw.storeWord(arena, offset: arenaNextOffset, value: grown)
 			next = grown
 		end 'grow'
@@ -204,23 +242,75 @@ function pagesNextPass(pages Count, now Count) returns Count
 	return __Raw.wrappingAdd(last, right: scavengePeriodNanos)
 end 'pagesNextPass'
 
-// newArena reserves an arena that has a free run of count pages after its header, arenaPages or a multiple of it, commits
-// its header and marks every other page free and released. The words of its header start zero, so the first arena of a
-// page heap starts with no pass timed (passUntimed), no page freed and no monitor (unset).
-function newArena(count Count) returns Count
-	var total = arenaPages
+// newArena reserves an arena that has a free run of count pages after its header, arenaPages or a multiple of it, maps
+// the groups that hold its header and marks every other page free and released. The words of its header start zero, so the
+// first arena of a page heap starts with no pass timed (passUntimed), no page freed and no monitor (unset). pages is the page
+// heap the arena joins, whose lock the caller holds, or noArena for the first arena, which has no lock yet.
+function newArena(pages Count, count Count) returns Count
+	if count > largestArenaPages then pagesOutOfMemory(pages)
+	let group = releaseGroupPages(physPageSize())
+	var total = alignedUp(count, unit: arenaPages)
 	while total < __Raw.wrappingAdd(count, right: headerPages(total)) 'size'
-		total = try total + arenaPages otherwise panic("out of memory: a block past the address space")
+		total = __Raw.wrappingAdd(total, right: arenaPages)
 	end 'size'
 	let header = headerPages(total)
-	let arena = reservePages(runBytes(total))
-	commitPages(arena, bytes: runBytes(header))
+	let mapped = alignedUp(header, unit: group)
+	var arena as Count
+	let reserved = reservePages(runBytes(total), block: arena)
+	if reserved != 0 then pagesOutOfMemory(pages)
+	let mapping = mapPages(arena, bytes: runBytes(mapped))
+	if mapping != 0 then pagesRefused(pages, errno: mapping, reason: mapRefused)
+	let used = usedPages(arena, bytes: runBytes(header))
+	if used != 0 then pagesRefused(pages, errno: used, reason: usedRefused)
 	__Raw.storeWord(arena, offset: arenaPagesOffset, value: total)
 	__Raw.storeWord(arena, offset: arenaHintOffset, value: header)
+	__Raw.storeWord(arena, offset: arenaMappedOffset, value: mapped)
+	__Raw.storeWord(arena, offset: arenaGroupPagesOffset, value: group)
+	__Raw.storeWord(arena, offset: arenaGroupShiftOffset, value: __Builtins.trailingZeros(group))
 	setBits(arena, bitmap: bitmapUsed, first: 0, count: header, value: true)
 	setBits(arena, bitmap: bitmapReleased, first: header, count: __Raw.wrappingSub(total, right: header), value: true)
 	return arena
 end 'newArena'
+
+// releaseGroupPages is how many pages a release group holds on a system whose page is a number of bytes: its page, and at
+// least releasePages. A page size that no system has ends the process as Go's mallocinit does.
+function releaseGroupPages(system Count) returns Count
+	if system == 0 then runtimeFatal(systemPageUnknown)
+	if system < leastSystemPageBytes or system > mostSystemPageBytes or (system and __Raw.wrappingSub(system, right: 1)) != 0 then runtimeFatal(systemPageBad)
+	let pagesOfSystem = system / pageBytes
+	if pagesOfSystem < releasePages then return releasePages
+	return pagesOfSystem
+end 'releaseGroupPages'
+
+// alignedUp is the first multiple of unit, a power of two, that is at least value.
+function alignedUp(value Count, unit Count) returns Count
+	let mask = __Raw.wrappingSub(unit, right: 1)
+	return __Raw.wrappingAdd(value, right: mask) and not mask
+end 'alignedUp'
+
+// alignedDown is the last multiple of unit, a power of two, that is at most value.
+function alignedDown(value Count, unit Count) returns Count
+	return value and not __Raw.wrappingSub(unit, right: 1)
+end 'alignedDown'
+
+// pagesOutOfMemory ends the process through the fatal door as Go's throw("runtime: out of memory") does, once it has given up
+// the page heap's lock, which the end's own allocations would wait for for good; pages is noArena where there is no lock.
+function pagesOutOfMemory(pages Count)
+	if pages != noArena then unlock(pages, offset: pagesLockOffset)
+	runtimeFatal(outOfMemory)
+end 'pagesOutOfMemory'
+
+// pagesRefused is the end of the process for a call of the system that failed with an errno: out of memory where the system
+// says so, else the errno on standard error as Go's print does and the reason, which the callers' own words give.
+function pagesRefused(pages Count, errno Count, reason String)
+	if systemOutOfMemory(errno) then pagesOutOfMemory(pages)
+	if pages != noArena then unlock(pages, offset: pagesLockOffset)
+	let handle = standardError()
+	writeHandle(handle, text: refusedPrefix)
+	writeHandle(handle, text: itoa(errno, unsigned: true))
+	writeHandle(handle, text: refusedEnd)
+	runtimeFatal(reason)
+end 'pagesRefused'
 
 // headerPages is how many pages the header of an arena of a number of pages takes: its words and its bitmaps.
 function headerPages(total Count) returns Count
@@ -266,16 +356,16 @@ function findRun(arena Count, count Count) returns Count
 	return noPage
 end 'findRun'
 
-// takeRun marks a free run of an arena given out: it commits the pages of it that are released, which are zero, and marks
+// takeRun marks a free run of an arena given out: it makes the pages of it that are released usable, which are zero, and marks
 // every page of it in use and dirty, under the lock.
 function takeRun(pages Count, arena Count, first Count, count Count)
 	let released = countBits(arena, bitmap: bitmapReleased, first: first, count: count)
-	if released != 0 'commit'
+	if released != 0 'use'
 		let low = firstBit(arena, bitmap: bitmapReleased, first: first, count: count)
 		let high = endBit(arena, bitmap: bitmapReleased, first: first, count: count)
-		commitPages(pageAddress(arena, page: low), bytes: runBytes(__Raw.wrappingSub(high, right: low)))
+		useReleased(pages, arena: arena, low: low, high: high)
 		setBits(arena, bitmap: bitmapReleased, first: low, count: __Raw.wrappingSub(high, right: low), value: false)
-	end 'commit'
+	end 'use'
 	setBits(arena, bitmap: bitmapUsed, first: first, count: count, value: true)
 	setBits(arena, bitmap: bitmapDirty, first: first, count: count, value: true)
 	setBits(arena, bitmap: bitmapRecent, first: first, count: count, value: false)
@@ -287,6 +377,23 @@ function takeRun(pages Count, arena Count, first Count, count Count)
 	end 'past'
 	if released != 0 then releaseForGrowth(pages, grew: released)
 end 'takeRun'
+
+// useReleased is the system's part of a run that takes the released pages from low up to high: Go's mheap.grow, which maps
+// the arena from what it has mapped (sysMap) as the heap grows, then allocSpan's sysUsed of the pages the scavenger gave back.
+// The map starts at the mapped part and ends at a group's end: no page past the mapped part has ever held data, which a map
+// over it would zero, and a group is never part mapped, which a release of the group would not be a whole system page of.
+// Under the lock.
+function useReleased(pages Count, arena Count, low Count, high Count)
+	let mapped = __Raw.loadWord(arena, offset: arenaMappedOffset)
+	if high > mapped 'grow'
+		let past = alignedUp(high, unit: __Raw.loadWord(arena, offset: arenaGroupPagesOffset))
+		let mapping = mapPages(pageAddress(arena, page: mapped), bytes: runBytes(__Raw.wrappingSub(past, right: mapped)))
+		if mapping != 0 then pagesRefused(pages, errno: mapping, reason: mapRefused)
+		__Raw.storeWord(arena, offset: arenaMappedOffset, value: past)
+	end 'grow'
+	let used = usedPages(pageAddress(arena, page: low), bytes: runBytes(__Raw.wrappingSub(high, right: low)))
+	if used != 0 then pagesRefused(pages, errno: used, reason: usedRefused)
+end 'useReleased'
 
 // releaseForGrowth is Go's scavenging when the heap grows: a run that committed pages the program did not hold grows what it
 // holds, so as many committed free pages as that go back to the system at once, however recently they were freed, down to
@@ -342,26 +449,27 @@ function releaseDown(pages Count, goal Count, aged bool)
 end 'releaseDown'
 
 // releaseArena gives back to the system the free pages of an arena (where aged says so, only those free at the last pass
-// too), in aligned groups of releasePages from the highest down, while the page heap's committed free pages are above goal.
+// too), in aligned groups from the highest down, while the page heap's committed free pages are above goal.
 // Neighbouring groups go back in one call. It examines only the groups whose releasable bit is set, so a release costs the
 // groups it may give back, not the arena's size: it runs on every run that commits pages.
 function releaseArena(pages Count, arena Count, goal Count, aged bool)
 	let total = __Raw.loadWord(arena, offset: arenaPagesOffset)
-	var group = highestReleasable(arena, below: total / releasePages)
+	let span = __Raw.loadWord(arena, offset: arenaGroupPagesOffset)
+	var group = highestReleasable(arena, below: total shr __Raw.loadWord(arena, offset: arenaGroupShiftOffset))
 	var low = noPage
 	var high = noPage
 	var pending = 0 as Count
 	while group != noReleasable and __Raw.wrappingSub(__Raw.loadWord(pages, offset: pagesRetainedOffset), right: pending) > goal 'groups'
 		_ = addWord(pages, offset: pagesReleaseVisitsOffset, change: 1)
-		let first = groupPage(group)
-		if not aged or countBits(arena, bitmap: bitmapRecent, first: first, count: releasePages) == 0 'aged'
-			let top = __Raw.wrappingAdd(first, right: releasePages)
+		let first = groupPage(group, span: span)
+		if not aged or countBits(arena, bitmap: bitmapRecent, first: first, count: span) == 0 'aged'
+			let top = __Raw.wrappingAdd(first, right: span)
 			if top != low 'apart'
 				releaseRun(pages, arena: arena, first: low, past: high)
 				high = top
 				pending = 0
 			end 'apart'
-			let committed = __Raw.wrappingSub(releasePages, right: countBits(arena, bitmap: bitmapReleased, first: first, count: releasePages))
+			let committed = __Raw.wrappingSub(span, right: countBits(arena, bitmap: bitmapReleased, first: first, count: span))
 			pending = __Raw.wrappingAdd(pending, right: committed)
 			low = first
 		end 'aged'
@@ -375,23 +483,26 @@ function releaseRun(pages Count, arena Count, first Count, past Count)
 	if first >= past then return
 	let count = __Raw.wrappingSub(past, right: first)
 	let committed = __Raw.wrappingSub(count, right: countBits(arena, bitmap: bitmapReleased, first: first, count: count))
-	releasePagesToSystem(pageAddress(arena, page: first), bytes: runBytes(count))
+	let unused = unusedPages(pageAddress(arena, page: first), bytes: runBytes(count))
+	if unused != 0 then pagesRefused(pages, errno: unused, reason: unusedRefused)
 	setBits(arena, bitmap: bitmapReleased, first: first, count: count, value: true)
 	setBits(arena, bitmap: bitmapDirty, first: first, count: count, value: false)
 	clearReleasable(arena, first: first, count: count)
 	_ = addWord(pages, offset: pagesRetainedOffset, change: __Raw.wrappingSub(0, right: committed))
 end 'releaseRun'
 
-// groupPage is the first page of a group of releasePages pages.
-function groupPage(group Count) returns Count
-	return try group * releasePages otherwise panic("a group of pages past the address space")
+// groupPage is the first page of a group, of groups of span pages.
+function groupPage(group Count, span Count) returns Count
+	return try group * span otherwise panic("a group of pages past the address space")
 end 'groupPage'
 
 // clearReleasable marks every group that holds one of count pages from first as none a release gives back: a page of it is
 // given out, or every page of it is released.
 function clearReleasable(arena Count, first Count, count Count)
-	let low = first / releasePages
-	let past = __Raw.wrappingAdd(__Raw.wrappingAdd(first, right: count), right: releasePages - 1) / releasePages
+	let span = __Raw.loadWord(arena, offset: arenaGroupPagesOffset)
+	let shift = __Raw.loadWord(arena, offset: arenaGroupShiftOffset)
+	let low = first shr shift
+	let past = __Raw.wrappingAdd(__Raw.wrappingAdd(first, right: count), right: __Raw.wrappingSub(span, right: 1)) shr shift
 	setBits(arena, bitmap: bitmapReleasable, first: low, count: __Raw.wrappingSub(past, right: low), value: false)
 end 'clearReleasable'
 
@@ -399,8 +510,9 @@ end 'clearReleasable'
 // group inside the run has every page free and committed, since a page given out is never released, and the groups at its
 // two ends are decided by their other pages.
 function markFreed(arena Count, first Count, count Count)
-	let low = first / releasePages
-	let high = __Raw.wrappingSub(__Raw.wrappingAdd(first, right: count), right: 1) / releasePages
+	let shift = __Raw.loadWord(arena, offset: arenaGroupShiftOffset)
+	let low = first shr shift
+	let high = __Raw.wrappingSub(__Raw.wrappingAdd(first, right: count), right: 1) shr shift
 	if high > __Raw.wrappingAdd(low, right: 1) 'inside'
 		setBits(arena, bitmap: bitmapReleasable, first: __Raw.wrappingAdd(low, right: 1), count: __Raw.wrappingSub(__Raw.wrappingSub(high, right: low), right: 1), value: true)
 	end 'inside'
@@ -410,9 +522,10 @@ end 'markFreed'
 
 // markReleasable sets a group's releasable bit when no page of it is given out and one is committed.
 function markReleasable(arena Count, group Count)
-	let first = groupPage(group)
-	if countBits(arena, bitmap: bitmapUsed, first: first, count: releasePages) != 0 then return
-	if countBits(arena, bitmap: bitmapReleased, first: first, count: releasePages) == releasePages then return
+	let span = __Raw.loadWord(arena, offset: arenaGroupPagesOffset)
+	let first = groupPage(group, span: span)
+	if countBits(arena, bitmap: bitmapUsed, first: first, count: span) != 0 then return
+	if countBits(arena, bitmap: bitmapReleased, first: first, count: span) == span then return
 	setBits(arena, bitmap: bitmapReleasable, first: group, count: 1, value: true)
 end 'markReleasable'
 
@@ -527,7 +640,7 @@ end 'arenaOf'
 
 // runBytes is the bytes of a number of pages.
 function runBytes(count Count) returns Count
-	return try count shl pageShift otherwise panic("out of memory: a run past the address space")
+	return try count shl pageShift otherwise panic("a run past the address space")
 end 'runBytes'
 
 // bitmapWord is the offset in a bitmap of the word that holds a page's bit.
@@ -631,10 +744,13 @@ function clearBitmap(arena Count, bitmap Count)
 	end 'words'
 end 'clearBitmap'
 
-// The system's part, Go's sysReserve, sysMap and sysUnused, on Windows; the Linux and macOS ones are in their files.
-// reservePages reserves address space for a number of bytes, committing none of it; commitPages commits pages of it, which
-// read zero until written; releasePagesToSystem gives the memory of committed pages back, which read zero when committed
-// again.
+// The system's part, Go's sysReserve, sysMap, sysUsed and sysUnused (mem_windows.go) and physPageSize (os_windows.go, getPageSize),
+// on Windows; the Linux and macOS ones are in their files. Each call answers 0, or the system's error number. reservePages
+// reserves address space for a number of bytes and sets its address; mapPages maps a reserved range read-write, which Windows
+// does as it commits; usedPages commits pages of it, which read zero until written; unusedPages decommits committed pages, which
+// read zero when committed again; physPageSize is the system's page size, which no run is smaller than. Where Go's sysUsedOS
+// splits a commit that fails into halves, a range here is always inside one reservation, which one call commits and decommits
+// whole.
 #if os(Windows)
 	// The Win32 values of VirtualAlloc and VirtualFree.
 	let memReserve = 0x2000 as Count
@@ -649,21 +765,55 @@ end 'clearBitmap'
 
 	let pageGuard = 0x100 as Count
 
-	function reservePages(bytes Count) returns Count
-		let block = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: bytes, arg3: memReserve, arg4: pageReadWrite)
-		if block == 0 then panic("out of memory: the system reserves no more address space")
-		return block
+	// The Win32 errors that mean the system has no more memory to commit: ERROR_NOT_ENOUGH_MEMORY and ERROR_COMMITMENT_LIMIT,
+	// the two Go's sysUsedOS names.
+	let errorNotEnoughMemory = 8 as Count
+
+	let errorCommitmentLimit = 1455 as Count
+
+	// A SYSTEM_INFO, whose dwPageSize is a DWORD at byte 4.
+	let systemInfoBytes = 48 as Count
+
+	let systemInfoPageOffset = 4 as Count
+
+	function reservePages(bytes Count, sets block Count) returns Count
+		block = __Raw.callImport4("VirtualAlloc", arg1: 0, arg2: bytes, arg3: memReserve, arg4: pageReadWrite)
+		if block == 0 then return lastSystemError()
+		return 0
 	end 'reservePages'
 
-	function commitPages(block Count, bytes Count)
-		if __Raw.callImport4("VirtualAlloc", arg1: block, arg2: bytes, arg3: memCommit, arg4: pageReadWrite) == 0 'refused'
-			panic("out of memory: the system commits no more pages")
-		end 'refused'
-	end 'commitPages'
+	function mapPages(block Count, bytes Count) returns Count
+		return 0
+	end 'mapPages'
 
-	function releasePagesToSystem(block Count, bytes Count)
-		if dword(__Raw.callImport3("VirtualFree", arg1: block, arg2: bytes, arg3: memDecommit)) == 0 'failed'
-			panic("the page heap's pages cannot be given back to the system")
-		end 'failed'
-	end 'releasePagesToSystem'
+	function usedPages(block Count, bytes Count) returns Count
+		if __Raw.callImport4("VirtualAlloc", arg1: block, arg2: bytes, arg3: memCommit, arg4: pageReadWrite) == 0 then return lastSystemError()
+		return 0
+	end 'usedPages'
+
+	function unusedPages(block Count, bytes Count) returns Count
+		if dword(__Raw.callImport3("VirtualFree", arg1: block, arg2: bytes, arg3: memDecommit)) == 0 then return lastSystemError()
+		return 0
+	end 'unusedPages'
+
+	function physPageSize() returns Count
+		let info = __Raw.frameBuffer(systemInfoBytes)
+		_ = __Raw.callImport1("GetSystemInfo", arg1: info)
+		return dword(__Raw.loadWord32(info, offset: systemInfoPageOffset))
+	end 'physPageSize'
+
+	// systemOutOfMemory is whether an error number says the system has no more memory, as Go's sysUsedOS decides.
+	function systemOutOfMemory(errno Count) returns bool
+		return errno == errorNotEnoughMemory or errno == errorCommitmentLimit
+	end 'systemOutOfMemory'
+
+	// lastSystemError is the error number of the call that just failed, which the system always sets: a failure with none is
+	// a call that the callers would read as success.
+	function lastSystemError() returns Count
+		let errno = dword(__Raw.callImport0("GetLastError"))
+		if errno == 0 then runtimeFatal(noSystemError)
+		return errno
+	end 'lastSystemError'
+
+	let noSystemError = "runtime: a call on pages failed with no error number"
 #endif

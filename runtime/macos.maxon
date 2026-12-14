@@ -515,26 +515,56 @@
 		return osErrorOf(result)
 	end 'unlockFileHandle'
 
-	// The page heap's part of the system (pages.maxon): reservePages maps address space read-write with no reserve of
-	// memory, so a page costs nothing until it is touched and commitPages has nothing to do; releasePagesToSystem maps fresh
-	// pages over the ones given back, which frees their memory and has them read zero, where Go's madvise(MADV_FREE_REUSABLE)
-	// leaves what they held.
-	function reservePages(bytes Count) returns Count
-		return mappedPages(nullPointer, bytes: bytes, flags: macosMapAnonPrivate or macosMapNoReserve)
+	// The page heap's part of the system (pages.maxon), Go's mem_darwin.go, each call answering 0 or the errno: reservePages is
+	// sysReserveOS, address space with no access (PROT_NONE), set in block; mapPages is sysMapOS, a reserved range mapped
+	// read-write at its own address; usedPages is sysUsedOS's MADV_FREE_REUSE, which has nothing to undo here; unusedPages maps
+	// fresh pages over the ones given back, which frees their memory and has them read zero, where Go's
+	// madvise(MADV_FREE_REUSABLE) leaves what they held: the page heap hands out released pages as zero (pages.maxon).
+	function reservePages(bytes Count, sets block Count) returns Count
+		block = mappedPages(nullPointer, bytes: bytes, protection: macosProtNone, flags: macosMapAnonPrivate)
+		return osErrorOf(block)
 	end 'reservePages'
 
-	function commitPages(block Count, bytes Count)
-	end 'commitPages'
+	function mapPages(block Count, bytes Count) returns Count
+		return osErrorOf(mappedPages(block, bytes: bytes, protection: macosProtReadWrite, flags: macosMapAnonPrivate or macosMapFixed))
+	end 'mapPages'
 
-	function releasePagesToSystem(block Count, bytes Count)
-		_ = mappedPages(block, bytes: bytes, flags: macosMapAnonPrivate or macosMapNoReserve or macosMapFixed)
-	end 'releasePagesToSystem'
+	function usedPages(block Count, bytes Count) returns Count
+		return 0
+	end 'usedPages'
 
-	// mappedPages maps zeroed pages that hold a number of bytes, at an address or where the system puts them.
-	function mappedPages(address Count, bytes Count, flags Count) returns Count
-		let block = checked(__Raw.callImport6("mmap", arg1: address, arg2: bytes, arg3: macosProtReadWrite, arg4: flags, arg5: noFd, arg6: noMappingOffset))
-		if failed(block) then panic("out of memory: the system maps no more pages")
-		return block
+	function unusedPages(block Count, bytes Count) returns Count
+		return mapPages(block, bytes: bytes)
+	end 'unusedPages'
+
+	// The sysctl names of the page size: CTL_HW and HW_PAGESIZE, a 32-bit value, as Go's getPageSize (os_darwin.go) asks.
+	let ctlHw = 6 as Count
+
+	let hwPagesize = 7 as Count
+
+	let pageSizeMibWords = 2 as Count
+
+	// physPageSize is the system's page size, which sysctl gives as hw.pagesize, 0 where it does not.
+	function physPageSize() returns Count
+		let mib = __Raw.frameBuffer(pageSizeMibWords * 4)
+		__Raw.storeWord32(mib, offset: 0, value: ctlHw)
+		__Raw.storeWord32(mib, offset: 4, value: hwPagesize)
+		let value = __Raw.frameBuffer(wordBytes)
+		__Raw.storeWord(value, offset: 0, value: 0)
+		var size = 4 as Count
+		if intResult(__Raw.callImport6("sysctl", arg1: mib, arg2: pageSizeMibWords, arg3: value, arg4: __Raw.addressOf(size), arg5: 0, arg6: 0)) != 0 then return 0
+		return __Raw.loadWord32(value, offset: 0)
+	end 'physPageSize'
+
+	// systemOutOfMemory is whether an errno of a map says the system has no more memory, Go's sysMapOS test.
+	function systemOutOfMemory(errno Count) returns bool
+		return errno == macosEnomem
+	end 'systemOutOfMemory'
+
+	// mappedPages maps zeroed pages that hold a number of bytes, at an address or where the system puts them, and gives the
+	// address or -errno.
+	function mappedPages(address Count, bytes Count, protection Count, flags Count) returns Count
+		return checked(__Raw.callImport6("mmap", arg1: address, arg2: bytes, arg3: protection, arg4: flags, arg5: noFd, arg6: noMappingOffset))
 	end 'mappedPages'
 
 	// osExecutablePath is the full path of the running executable: the one dyld loaded it from, which may name links,

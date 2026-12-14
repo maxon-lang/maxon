@@ -425,19 +425,21 @@
 	// thread's (startThread).
 	function newStack() returns Count
 		let low = mapReserve(stackReserveBytes)
-		if failed(low) then panic("out of memory: no address space for a green thread's stack")
+		if failed(low) then runtimeFatal(outOfMemory)
 		if failed(guardPage(low, bytes: stackGuardBytes)) then panic("cannot guard a green thread's stack")
 		return stackRecord(low, high: __Raw.wrappingAdd(low, right: stackReserveBytes), limit: low)
 	end 'newStack'
 
-	// releaseStackPages gives back the pages of a stack's reserve below the part a pooled stack keeps (stackKeptBytes, rounded down
-	// to a page below the record), which read zero from then on and which the system commits again as they are touched. The
-	// guard page stays as it is: macOS gives pages back by mapping over them.
+	// releaseStackPages gives back the system pages of a stack's reserve between its guard and the part a pooled stack keeps
+	// (stackKeptBytes, below the record), which read zero from then on and which the system commits again as they are touched.
+	// Both ends are whole system pages, as Go's sysUnusedOS requires, and the guard page stays as it is: macOS gives pages back
+	// by mapping over them. A refused give-back leaves the pages committed, which a stack's next owner does not notice, as Go's
+	// sysUnusedOS reports none.
 	function releaseStackPages(stack Count)
-		let first = __Raw.wrappingAdd(__Raw.loadWord(stack, offset: pooledStackLowOffset), right: stackGuardBytes)
-		let kept = __Raw.wrappingSub(__Raw.loadWord(stack, offset: pooledStackHighOffset), right: stackKeptBytes)
-		let past = __Raw.wrappingSub(kept, right: kept mod stackGuardBytes)
-		releasePagesToSystem(first, bytes: __Raw.wrappingSub(past, right: first))
+		let system = physPageSize()
+		let first = alignedUp(__Raw.wrappingAdd(__Raw.loadWord(stack, offset: pooledStackLowOffset), right: stackGuardBytes), unit: system)
+		let past = alignedDown(__Raw.wrappingSub(__Raw.loadWord(stack, offset: pooledStackHighOffset), right: stackKeptBytes), unit: system)
+		if first < past then _ = unusedPages(first, bytes: __Raw.wrappingSub(past, right: first))
 	end 'releaseStackPages'
 
 	// releaseStack unmaps a stack's reserve, its record with it.

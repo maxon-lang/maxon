@@ -210,23 +210,41 @@
 		_ = __Raw.syscall1(linuxSysClose, arg1: fd)
 	end 'closeFd'
 
-	// The page heap's part of the kernel (pages.maxon), Go's: reservePages maps address space read-write with no reserve of
-	// memory, so a page costs nothing until it is touched and commitPages has nothing to do; releasePagesToSystem gives the
-	// memory of pages back by MADV_DONTNEED, after which they read zero.
-	function reservePages(bytes Count) returns Count
-		let block = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: bytes, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate or linuxMapNoReserve, arg5: noFd, arg6: noMappingOffset)
-		if failed(block) then panic("out of memory: the kernel maps no more pages")
-		return block
+	// The page heap's part of the kernel (pages.maxon), Go's mem_linux.go, each call answering 0 or the errno: reservePages is
+	// sysReserveOS, address space with no access (PROT_NONE), set in block; mapPages is sysMapOS, a reserved range mapped
+	// read-write at its own address; usedPages is sysUsedOS, which does nothing but under Go's harddecommit; unusedPages is
+	// sysUnusedOS, MADV_DONTNEED and, where the kernel refuses that (seccomp, a locked range), a fresh mapping over the range, as
+	// Go falls back to one, after which the pages read zero either way. Go tries MADV_FREE first, whose pages keep what they
+	// held until the kernel needs them: the page heap hands out released pages as zero (pages.maxon), which only
+	// MADV_DONTNEED and a fresh mapping give. Go latches a refused advice (adviseUnused) so as not to retry it; here each call
+	// tries again, the cost of a release pass, which runs once a period.
+	function reservePages(bytes Count, sets block Count) returns Count
+		block = __Raw.syscall6(linuxSysMmap, arg1: 0, arg2: bytes, arg3: linuxProtNone, arg4: linuxMapAnonPrivate, arg5: noFd, arg6: noMappingOffset)
+		return osErrorOf(block)
 	end 'reservePages'
 
-	function commitPages(block Count, bytes Count)
-	end 'commitPages'
+	function mapPages(block Count, bytes Count) returns Count
+		return osErrorOf(__Raw.syscall6(linuxSysMmap, arg1: block, arg2: bytes, arg3: linuxProtReadWrite, arg4: linuxMapAnonPrivate or linuxMapFixed, arg5: noFd, arg6: noMappingOffset))
+	end 'mapPages'
 
-	function releasePagesToSystem(block Count, bytes Count)
-		if failed(__Raw.syscall3(linuxSysMadvise, arg1: block, arg2: bytes, arg3: linuxMadvDontNeed)) 'failed'
-			panic("the page heap's pages cannot be given back to the kernel")
-		end 'failed'
-	end 'releasePagesToSystem'
+	function usedPages(block Count, bytes Count) returns Count
+		return 0
+	end 'usedPages'
+
+	function unusedPages(block Count, bytes Count) returns Count
+		if not failed(__Raw.syscall3(linuxSysMadvise, arg1: block, arg2: bytes, arg3: linuxMadvDontNeed)) then return 0
+		return mapPages(block, bytes: bytes)
+	end 'unusedPages'
+
+	// physPageSize is the system's page size, which the kernel gives as AT_PAGESZ of the auxiliary vector, as Go's sysauxv reads it.
+	function physPageSize() returns Count
+		return auxiliaryValue(linuxAtPagesz)
+	end 'physPageSize'
+
+	// systemOutOfMemory is whether an errno of a map says the kernel has no more memory, Go's sysMapOS test.
+	function systemOutOfMemory(errno Count) returns bool
+		return errno == linuxEnomem
+	end 'systemOutOfMemory'
 
 	// atCwd is the directory fd of a path relative to the working directory, AT_FDCWD.
 	function atCwd() returns Count

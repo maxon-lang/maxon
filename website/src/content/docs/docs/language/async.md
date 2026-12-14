@@ -665,7 +665,9 @@ Each of these aborts writes `fatal error: runtime abort N (name)` to stderr, the
 A program built with `--count-allocations` exits with 99 when `main` left a service's message or a green thread live,
 as it does for a leak. Exit code 2 with `fatal error: <reason>` on stderr is a broken runtime invariant: a bug in the
 compiler or its runtime, worth reporting with the program that produced it. Exit code 2 with
-`fatal error: cannot open standard fds` is the start-up check described under [Entry Point](/docs/language/overview/#entry-point). On Linux and
+`fatal error: cannot open standard fds` is the start-up check described under [Entry Point](/docs/language/overview/#entry-point). Exit code 2 with
+`fatal error: runtime: out of memory` is the system refusing the runtime the address space or the memory it asked for, as Go's runtime
+throws it. On Linux and
 macOS, SIGQUIT ends a program that runs the scheduler with exit code 2, after the dump of its runtime's state on stderr,
 unless the program watches `quit`; on Windows the event `Local\maxon-dump-<pid>` does (the [CLI reference](/docs/cli/)
 describes the dump).

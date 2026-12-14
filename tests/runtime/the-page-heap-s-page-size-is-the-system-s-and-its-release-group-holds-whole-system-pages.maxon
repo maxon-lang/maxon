@@ -1,0 +1,32 @@
+// The page heap takes the system's page size from the system, as Go's physPageSize is (AT_PAGESZ of the auxiliary vector on
+// Linux, hw.pagesize on macOS, GetSystemInfo on Windows), and an arena's release group, the run that a release gives back and
+// that a map is rounded to, is a whole number of system pages and at least 16 KB: a release never splits a system page, which
+// madvise would round up to over live neighbours. On Linux the size is the one getauxval(AT_PAGESZ) answers.
+// native-only
+//> the page size is a power of two of at least 4 KB
+//> the release group holds whole system pages
+//> the release group is at least 16 KB
+//> a 64 KB system page makes groups of 8 pages and a 4 KB one groups of 2
+
+let testLeastPageBytes = 4096 as Count
+
+let testLeastGroupBytes = 16384 as Count
+
+function testCheck(line String, holds bool)
+	if not holds then runtimeFatal(line)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: "{line}\n")
+end 'testCheck'
+
+function main() returns ExitCode
+	let pages = newArena(noArena, count: 1)
+	let system = physPageSize()
+	testCheck("the page size is a power of two of at least 4 KB", holds: system >= testLeastPageBytes and (system and __Raw.wrappingSub(system, right: 1)) == 0)
+	let group = runBytes(__Raw.loadWord(pages, offset: arenaGroupPagesOffset))
+	testCheck("the release group holds whole system pages", holds: (group and __Raw.wrappingSub(system, right: 1)) == 0)
+	testCheck("the release group is at least 16 KB", holds: group >= testLeastGroupBytes)
+	testCheck("a 64 KB system page makes groups of 8 pages and a 4 KB one groups of 2", holds: releaseGroupPages(65536) == 8 and releaseGroupPages(leastSystemPageBytes) == 2)
+	#if os(Linux)
+		if system != auxiliaryValue(linuxAtPagesz) then panic("the page size is not the auxiliary vector's")
+	#endif
+	return 0
+end 'main'

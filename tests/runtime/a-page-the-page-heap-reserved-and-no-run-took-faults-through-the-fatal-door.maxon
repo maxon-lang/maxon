@@ -1,0 +1,27 @@
+// The page heap reserves an arena's address space with no access and maps pages only as runs take them, as Go's sysReserve and
+// sysMap do: a run's pages read zero and take a write, and a page that no run has taken, past the part the arena has mapped,
+// faults when it is read, through the fatal door as a nil read does, so a stray access into the arena's tail is found where it
+// is made and not read as zero.
+// native-only
+// expect-exit: 2
+// expect-stderr: panic: nil pointer or invalid memory access at rip=0x
+//> a run of the page heap reads zero and takes a write
+//> a page past the mapped part is read next
+
+let testRunPages = 4 as Count
+
+function testWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'testWrite'
+
+function main() returns ExitCode
+	let pages = newArena(noArena, count: 1)
+	let run = pageAlloc(pages, count: testRunPages, zeroFrom: 0, zeroTo: runBytes(testRunPages))
+	if __Raw.loadWord(run, offset: 0) != 0 then panic("a run of the page heap did not read zero")
+	__Raw.storeWord(run, offset: __Raw.wrappingSub(runBytes(testRunPages), right: wordBytes), value: 1)
+	if __Raw.loadWord(run, offset: __Raw.wrappingSub(runBytes(testRunPages), right: wordBytes)) != 1 then panic("a run of the page heap kept no write")
+	testWrite("a run of the page heap reads zero and takes a write\n")
+	testWrite("a page past the mapped part is read next\n")
+	let untaken = pageAddress(pages, page: __Raw.wrappingSub(__Raw.loadWord(pages, offset: arenaPagesOffset), right: 1))
+	return 0 if __Raw.loadWord(untaken, offset: 0) == 0 else 1
+end 'main'

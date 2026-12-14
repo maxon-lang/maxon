@@ -5873,7 +5873,9 @@ Each of these aborts writes `fatal error: runtime abort N (name)` to stderr, the
 A program built with `--count-allocations` exits with 99 when `main` left a service's message or a green thread live,
 as it does for a leak. Exit code 2 with `fatal error: <reason>` on stderr is a broken runtime invariant: a bug in the
 compiler or its runtime, worth reporting with the program that produced it. Exit code 2 with
-`fatal error: cannot open standard fds` is the start-up check described under [Entry Point](#entry-point). On Linux and
+`fatal error: cannot open standard fds` is the start-up check described under [Entry Point](#entry-point). Exit code 2 with
+`fatal error: runtime: out of memory` is the system refusing the runtime the address space or the memory it asked for, as Go's runtime
+throws it. On Linux and
 macOS, SIGQUIT ends a program that runs the scheduler with exit code 2, after the dump of its runtime's state on stderr,
 unless the program watches `quit`; on Windows the event `Local\maxon-dump-<pid>` does (the [CLI reference](CLI_REFERENCE.md)
 describes the dump).
@@ -6641,7 +6643,7 @@ stack has the same size. Running past a stack's end stops the program with `pani
 
 Freeing a value returns its slot to the allocator, not to the operating system, so the next allocation of that size
 reuses it. `HeapStats.scavenge()` gives the thread's kept runs of large values back to the page heap and decommits the
-16 KB groups of free pages that were already free at the previous release pass, and returns the bytes decommitted. The first call after a burst of frees
+groups of free pages (the system's page, at least 16 KB) that were already free at the previous release pass, and returns the bytes decommitted. The first call after a burst of frees
 therefore returns little; a caller that wants memory back after a burst calls it twice.
 
 ```maxon

@@ -5121,7 +5121,7 @@ not counted.
 program with no green threads answers `thread()` from the process-wide totals.
 
 `scavenge()` gives the running thread's kept runs of large values back to the page heap, then hands the
-operating system the physical pages of every 16 KB group of free pages that was free at the release pass
+operating system the physical pages of every group of free pages (the system's page, at least 16 KB) that was free at the release pass
 before as well, whether that pass was an earlier call or one the runtime ran itself. The first call after a
 population is dropped can answer 0 and the second answers the bytes; a page reused in between stays committed.
 
