@@ -94,19 +94,35 @@ type Asked
 	end 'uriOf'
 end 'Asked'
 
+// Asking is where a request about an open document stands: ready, with the document checked as it stands; parked until its
+// project is settled; or about a document that is not open.
+union Asking
+	ready(asked Asked)
+	parked
+	unopened
+end 'Asking'
+
 extension Session
-	// asked is the open document the request names, checked as it stands.
-	function asked(mutates self, call jsonrpc.Call) returns Option with Asked
-		return match requestedDocument(call) 'open'
-			some(at) gives Option.some(askedAt(at))
-			none gives Option.none
+	// asked is the open document the request names, checked as it stands, where its project is settled.
+	function asked(mutates self, call jsonrpc.Call) returns Asking
+		var at = 0 as Count
+		match requestedDocument(call) 'open'
+			some(found) then at = found
+			none then return Asking.unopened
 		end 'open'
+		return match self.readinessAt(call, at: at) 'readiness'
+			settled(held) gives Asking.ready(self.askedAt(at, held: held))
+			parked gives Asking.parked
+		end 'readiness'
 	end 'asked'
 
-	function askedAt(mutates self, at Count) returns Asked
-		let snapshot = snapshotOf(at)
-		let held = self.projectOf(at)
-		if held >= projects.count() then panic("Session.askedAt: the project was just checked")
+	// askedAt is the document at `at` as the snapshot of its settled project at held checked it.
+	function askedAt(mutates self, at Count, held Count) returns Asked
+		if held >= projects.count() then panic("Session.askedAt: the project was just settled")
+		let snapshot = match projects.get(held).snapshot 'snapshot'
+			some(found) gives share(found)
+			none panic("Session.askedAt: a settled project has a snapshot")
+		end 'snapshot'
 		let root = projects.get(held).root.clone()
 		let document = openedAt(at)
 		let checked = spelledUnder(document.path, root: root, places: places)
@@ -139,11 +155,10 @@ function answerDocumentSymbol(mutates session Session, call jsonrpc.Call) return
 	return answerDocumentList(session, call: call, list: DocumentList.symbols)
 end 'answerDocumentSymbol'
 
-// DocumentList is what a request answers with a list drawn from the open document it names.
+// DocumentList is what a request answers with a list drawn from the open document's text alone.
 union DocumentList
 	symbols
 	foldingRanges
-	codeActions(start TextPosition, finish TextPosition)
 end 'DocumentList'
 
 // answerDocumentList answers the list drawn from the document, which a document that is not open has none of.
@@ -161,7 +176,6 @@ function pushDocumentList(mutates session Session, at Count, list DocumentList, 
 	match list 'list'
 		symbols then pushSymbols(session.openedAt(at), blocks: session.blocksAt(at), into: into, doc: doc)
 		foldingRanges then pushFoldingRanges(session.openedAt(at), blocks: session.blocksAt(at), into: into, doc: doc)
-		codeActions(start, finish) then pushActions(session, at: at, start: start, finish: finish, into: into, doc: doc)
 	end 'list'
 end 'pushDocumentList'
 

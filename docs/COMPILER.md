@@ -2422,8 +2422,8 @@ and the compiler's side of it, which the server asks for a check, is `driver/ser
   each step, and takes the load's state back (`release`) where the stop was asked for. What the store keeps of a whole check
   (`conclude`), and whether a file it read has moved since (`readFilesMoved`), are messages of such a service too. So a
   project's check holds up neither a request on another project nor that project's check. Every check starts through one door
-(`startCheck`), which takes the texts it reads; completion's check of a copy of the buffer starts there too, and the request
-that started it takes its end, which is neither published nor kept. A file no document holds has its diagnostics placed in the
+(`startCheck`), which takes the texts it reads; completion's check of a copy of the buffer starts there too, its end is
+neither published nor kept, and the request is answered when the loop takes that end, or with `-32801` when a change stopped it. A file no document holds has its diagnostics placed in the
 text the check read of it, never in its bytes on disk now. The server's tests hold a
   project's check at each step of its load with `MAXON_LSP_GATES` (CLI_REFERENCE.md, "Environment Variables"), which
   `loadStep` reads first.
@@ -2432,12 +2432,18 @@ text the check read of it, never in its bytes on disk now. The server's tests ho
   whole check's snapshot, so a request reads one version of the texts whatever check runs next. A change to a project while
   its check runs supersedes it: the check is stopped (its `StopRequest`), what it found is dropped and the project is checked
   again, so a stale diagnostic is never published.
+- **The session loop owns every wait.** A request that needs a check, or whose document is not yet placed (its project file's
+  first run), is parked. After every event the loop answers each parked request again, in the order they were parked: with
+  `-32801` (ContentModified) where its document changed or closed meanwhile, and otherwise with the answer, or parked again
+  where its project is still not settled. `maxon/listProjects` parks until every document is placed and every held project is
+  settled. At the session's end each parked request is answered `-32800`.
 - **Project files run in the session.** A trusted workspace's project file is run, target by target, as `maxon test` runs it,
   its program's streams captured and its run stoppable (`projectfile.runProgram`, `sourcesStep`), through
   `lsp.Resolver` (`LspResolver` in `driver/serve.maxon`), and the source root each target describes is a project of the
   session. The roster that names the targets is read off the tokens its runs compile, with no run (`projectfile.rosterOf`), so a refusal
   is placed at the name of its target. A project file is checked before its targets run, and no target runs if that check
-  finds errors. The files a run rests on are entries of the session's disk record: their readings before the run (`RunBaseline`),
+  finds errors: the run waits for that check as a state of the session loop, and its roster is read when the check is found
+  current. A change of trust asks the runs to stop without waiting for them. The files a run rests on are entries of the session's disk record: their readings before the run (`RunBaseline`),
 after it and whether one moved are read in the record's service (`DiskRecords`), never on the session's strand. The build of a target's runner is `buildPath`'s, whose blocking work runs in its service (`BuildWork`) while
   the run's coroutine waits, so a slow build holds up no other project; the run's stop ends a build its gate holds
   (`BuildHold`), which the server's tests hold with a file named as the project file's last element followed by `.build` in
@@ -2448,8 +2454,8 @@ after it and whether one moved are read in the record's service (`DiskRecords`),
   the session takes in its end (`SessionEvent.generated`) and writes the response by the request's id, so the answer may come
   after those of later requests. A generate's gate is the generated file's last element followed by `.build`, and the
   generate's stop ends it while its gate holds it. At the session's end every generate is stopped and answered, one stopped
-  before its compile with `requestCancelled`. A request that waits for its own project's check is not such a request: it
-  waits inline.
+  before its compile with `requestCancelled`. A request that needs its own project's check is not such a request: the
+  session loop parks it.
 - **A checkout is served by its own build.** A session of a server that is not the checkout's own passes the session to the
   `maxon lsp --relayed` of the compiler built in a trusted checkout (`relay.maxon`), replaying what it must know, so a
   change to the compiler is seen in the editor by the next build of it. Which compiler that is, and the wait while one is

@@ -1,0 +1,65 @@
+// parked-probe.maxtest — the staging and the session that the cases of a request parked behind its project's check share: two
+// projects, the checks of the first held at their gate, the second answered meanwhile. It declares no tests.
+
+// Where a hover asks: the name of `main` in harness.WellFormedMainSource.
+let ParkedHoverLine = 0 as LspCoordinate
+
+let ParkedHoverCharacter = 9 as LspCoordinate
+
+let ParkedEditedVersion = 2
+
+// ParkedPair is two staged projects of one well-formed `main.maxon` each, and the gate of the checks of the first, closed.
+type ParkedPair
+	export let slow as FilePath
+	export let quick as FilePath
+	export let gate as WorkGate
+
+	static function staged(slowDirName String, quickDirName String, gatesDirName String) returns ParkedPair
+		let slow = stagedProjectDiagnosticsRoot(slowDirName)
+		harness.writeCorpusFile(slow, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
+		let quick = stagedProjectDiagnosticsRoot(quickDirName)
+		harness.writeCorpusFile(quick, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
+		let gate = WorkGate.closedOnCheckOf(slow, gatesDirName: gatesDirName)
+		return Self{slow: slow, quick: quick, gate: gate}
+	end 'staged'
+
+	function slowUri() returns String
+		return fileUriOf(slow.join(harness.StagedProgramFileName))
+	end 'slowUri'
+
+	function quickUri() returns String
+		return fileUriOf(quick.join(harness.StagedProgramFileName))
+	end 'quickUri'
+
+	// discard opens the gate and removes it, and both projects.
+	function discard()
+		gate.discard()
+		harness.discardStagedDir(slow)
+		harness.discardStagedDir(quick)
+	end 'discard'
+
+	// abandoned reports a session that failed doing what doing names, once the gate is open and the projects are removed.
+	function abandoned(mutates client LspClient, failure LspClientError, doing String) throws TestFailure
+		gate.discard()
+		harness.discardStagedDir(quick)
+		try abandonedStagedSession(client, staged: slow, failure: failure, doing: doing)
+	end 'abandoned'
+end 'ParkedPair'
+
+// openedPair initializes the session at the slow project and opens both documents, the check of the slow one held.
+function openedPair(mutates client LspClient, pair ParkedPair) throws LspClientError
+	_ = try client.initializeAtRoot(pair.slow)
+	try client.initialized()
+	try client.openDocument(pair.slowUri(), content: harness.WellFormedMainSource)
+	try client.openDocument(pair.quickUri(), content: harness.WellFormedMainSource)
+end 'openedPair'
+
+// startSlowHover asks for a hover on the slow project's `main`, which its held check parks.
+function startSlowHover(mutates client LspClient, pair ParkedPair) returns LspRequestIdNumber throws LspClientError
+	return try client.startHover(pair.slowUri(), line: ParkedHoverLine, character: ParkedHoverCharacter)
+end 'startSlowHover'
+
+// quickHover is the hover on the quick project's `main`, which nothing holds.
+function quickHover(mutates client LspClient, pair ParkedPair) returns HoverResult throws LspClientError
+	return try client.hover(pair.quickUri(), line: ParkedHoverLine, character: ParkedHoverCharacter)
+end 'quickHover'

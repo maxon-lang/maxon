@@ -1,0 +1,67 @@
+let WithdrawnTrustDirName = "diagnostics-project-withdrawn-trust"
+
+let WithdrawnTrustQuickDirName = "diagnostics-project-withdrawn-trust-quick"
+
+let WithdrawnTrustGatesDirName = "diagnostics-project-withdrawn-trust-gates"
+
+// Named apart from the quick project's `app.maxproj`, so that the gate of this file's runner build holds no build of the other.
+let WithdrawnTrustManifestFileName = "held.maxproj"
+
+// The project file's target counts its program's runs in `runs.txt`, then describes the directory above, which holds `shared`.
+let WithdrawnTrustManifestSource = "export function build() returns ExitCode\n\tlet runs = try FilePath.from(\"runs.txt\") otherwise return 1\n\tvar earlier = \"\"\n\tif File.exists(runs) 'ranBefore'\n\t\tearlier = try File.readText(runs) otherwise return 1\n\tend 'ranBefore'\n\ttry File.writeText(runs, content: \"\{earlier\}ran\\n\") otherwise return 1\n\tBuild.build(\"..\", output: \"program\")\n\treturn 0\nend 'build'\n"
+
+// The run whose build the gate held when trust was withdrawn is stopped before its program ran; only the run after the grant
+// runs it.
+let WithdrawnTrustProgramRuns = 1
+
+test 'project diagnostics: trust withdrawn while a runner build is held runs the project file once, after the grant'
+	let staged = harness.freshOutsideCheckoutDir(WithdrawnTrustDirName)
+	let project = staged.join(harness.StagedProjectDirName)
+	let shared = staged.join(SharedModuleDirName)
+	for directory in [project.clone(), shared.clone()] 'eachDirectory'
+		try Directory.createAll(directory) otherwise panic("the test could not run: could not create {directory}")
+	end 'eachDirectory'
+	harness.writeCorpusFile(project, fileName: WithdrawnTrustManifestFileName, content: WithdrawnTrustManifestSource)
+	harness.writeCorpusFile(project, fileName: harness.StagedProgramFileName, content: SharedAnswerMainSource)
+	harness.writeCorpusFile(shared, fileName: SharedAnswerFileName, content: SharedAnswerSource)
+	let quick = stagedProjectDiagnosticsRoot(WithdrawnTrustQuickDirName)
+	harness.writeCorpusFile(quick, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
+	let gate = WorkGate.closedOnBuildOf(project.join(WithdrawnTrustManifestFileName), gatesDirName: WithdrawnTrustGatesDirName)
+	var client = LspClient.start(environment: gate.environment())
+	if let answered = try runsAcrossAWithdrawal(client, project: project, quick: quick, gate: gate) 'answered'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(staged)
+		harness.discardStagedDir(quick)
+		let (hover, described, runs) = answered
+		try Expect.isTrue(hover.isPresent, message: "a hover on `main` in the other project, asked while the workspace was untrusted, was answered with nothing")
+		try Expect.isTrue(described, message: "once trust was granted again and the gate opened, `{harness.StagedProgramFileName}` was never published clean in the root the project file describes, which holds `{SharedModuleDirName}/{SharedAnswerFileName}`")
+		try Expect.equal(runs, expected: WithdrawnTrustProgramRuns, message: "the project file's program ran {runs} time(s): the run the withdrawal stopped must not run it, and the grant runs it once")
+	end 'answered' else (e) 'failed'
+		gate.discard()
+		harness.discardStagedDir(quick)
+		try abandonedStagedSession(client, staged: staged, failure: e, doing: "the session did not settle a project file whose runner build was held across a withdrawal of trust")
+	end 'failed'
+end 'project diagnostics: trust withdrawn while a runner build is held runs the project file once, after the grant'
+
+// runsAcrossAWithdrawal opens a document under the project file, whose runner build the gate holds, withdraws trust, asks for a
+// hover on quick's document, grants trust again and opens the gate. It gives the hover, whether the document was then published
+// clean, and how many times the project file's program ran.
+function runsAcrossAWithdrawal(mutates client LspClient, project FilePath, quick FilePath, gate WorkGate) returns (HoverResult, bool, ElementIndex) throws LspClientError
+	let uri = fileUriOf(project.join(harness.StagedProgramFileName))
+	let quickUri = fileUriOf(quick.join(harness.StagedProgramFileName))
+	_ = try client.initializeAtRoot(project)
+	try client.initialized()
+	try client.openDocument(uri, content: SharedAnswerMainSource)
+	try client.openDocument(quickUri, content: harness.WellFormedMainSource)
+	try client.withdrawWorkspaceTrust()
+	let hover = try client.hover(quickUri, line: ParkedHoverLine, character: ParkedHoverCharacter)
+	try client.grantWorkspaceTrust()
+	gate.open()
+	let published = try client.awaitPublishWhilePolling(uri, polled: quickUri, wanted: function(candidate PublishedDiagnostics) gives candidate.items.isEmpty())
+	let described = match published 'published'
+		found gives true
+		none gives false
+	end 'published'
+	return (hover, described, runsOf(project))
+end 'runsAcrossAWithdrawal'

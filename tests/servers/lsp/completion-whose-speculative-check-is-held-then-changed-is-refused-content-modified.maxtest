@@ -1,0 +1,39 @@
+let HeldSpeculationDirName = "completion-held-speculation"
+
+let HeldSpeculationGatesDirName = "completion-held-speculation-gates"
+
+let HeldSpeculationEditedVersion = 2
+
+test 'completion: a completion whose speculative check is held while its document changes is refused content modified'
+	let root = stagedProjectDiagnosticsRoot(HeldSpeculationDirName)
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: bareDotFixture())
+	// Open until the project has settled, so that the completion's own speculative check is what the gate holds.
+	let gate = WorkGate.openNamed(root.filename(), gatesDirName: HeldSpeculationGatesDirName)
+	var client = LspClient.start(environment: gate.environment())
+	if let refusal = try completionAcrossAChange(client, root: root, gate: gate) 'answered'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(root)
+		try Expect.equal(refusal, expected: "{ContentModifiedCode}", message: "a completion whose document changed while its speculative check was held was answered {refusal}, not refused content modified: its members would be of a text the client no longer holds")
+	end 'answered' else (e) 'failed'
+		gate.discard()
+		try abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not answer a completion whose document changed while its speculative check was held")
+	end 'failed'
+end 'completion: a completion whose speculative check is held while its document changes is refused content modified'
+
+// completionAcrossAChange settles the project, closes the gate, asks for a completion after the bare dot, changes the document,
+// opens the gate, and gives how the completion was answered.
+function completionAcrossAChange(mutates client LspClient, root FilePath, gate WorkGate) returns String throws LspClientError
+	let uri = fileUriOf(root.join(harness.StagedProgramFileName))
+	_ = try client.initializeAtRoot(root)
+	try client.initialized()
+	try client.openDocument(uri, content: bareDotFixture())
+	_ = try client.awaitProjectCheckPublish(uri)
+	gate.close()
+	let held = try client.startCompletion(uri, line: BareDotLine, character: BareDotCharacter)
+	try client.changeDocument(uri, content: bareDotFixture(), version: HeldSpeculationEditedVersion)
+	// An answer read after the change is what makes the session have taken it in while the gate holds the speculative check.
+	_ = try client.documentSymbols(uri)
+	gate.open()
+	return try refusalTextOf(client, id: held)
+end 'completionAcrossAChange'

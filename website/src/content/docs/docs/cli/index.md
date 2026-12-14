@@ -278,7 +278,7 @@ for all of its open documents.
 every project file it delegates to, and each file its description declares in `inputs`, an absent one included, by its bytes: a
 rewrite with the same bytes moves nothing), holds back every document under it: none is checked, and nothing is published from a
 source list the build may no longer use. A request about such a document is answered from the previous resolution, or, on the first
-run, waits for it. A file a run learns it rests on, which the run before it did not, is read only once the run ends: where it is
+run, is parked until it ends (see "Parked requests" below). A file a run learns it rests on, which the run before it did not, is read only once the run ends: where it is
 absent then, or was modified or created after the run began, the run may have read other bytes, and the project file runs again. `maxon/projectLoading` is sent for every run, first or again, and one pair brackets one load of a project: `loading: true`
 when the run begins, `loading: false` when the first check of the project it describes ends, or when the project file settles where
 that project was loaded already (a run again). The run and that first check are one bracket on one path, the project file's
@@ -346,8 +346,14 @@ out of the outline.
 | `textDocument/semanticTokens/full` | Tokens with the legend `keyword`, `type`, `function`, `variable`, `enumMember`, `string`, `number`, `comment`, `capability`, `label` and no modifiers: exactly the types a token is sent with. A name is classed by what the check bound it to, a block label (after `end` always, and after an opener once an `end` of that name closes it) is a `label`, a capability word qualifying a type is a `capability`, and a document the check did not read is coloured by its tokens alone. |
 
 Hover, definition, rename, completion, semantic tokens and code actions are answered from the snapshot of the document's project as of the
-document's current text, so a request waits for the check that runs; the outline, the folds, the linked names and the formatting never
-wait.
+document's current text, so a request that needs the check that runs is parked until it ends; the outline, the folds, the linked names and
+the formatting never wait.
+
+**Parked requests.** A request that needs a check, or whose document is not yet placed (its project file's first run), is parked, and
+the server answers each parked request again, in the order the requests came, after every event it takes in. A request whose document
+changed or closed before its answer is answered with error `-32801` (ContentModified), and one still parked when the session ends with
+`-32800` (request cancelled); otherwise it is answered from the check as of the document's text. Completion, which checks a copy of the
+buffer, is answered when that check ends, and with `-32801` when a change to the document stopped it.
 
 **`maxon/generateIR`** is a request that is not advertised. It compiles a source text in memory for the host and returns its Target IR,
 which the VS Code Compiler Explorer shows. Its params are `source` and `filename`, both required (otherwise `-32602`); the result is
@@ -359,8 +365,9 @@ before it; one still compiling when the session ends is answered `-32800` (reque
 one entry for each distinct root:
 `{ "projects": [ { "rootPath": "/home/me/app", "isSingleFile": false, "fileCount": 12 } ] }`. `isSingleFile` is true where the
 document is a program of its own, and then `rootPath` is that file and `fileCount` 1; otherwise `fileCount` is the number of source files
-(no file of tests) the project's last check read below `rootPath`, and 0 for a project not held. A request waits for the first run of a
-project file that holds a document.
+(no file of tests) the project's last check read below `rootPath`, and 0 for a project not held. The request is parked until every
+document is placed (a project file's first run has ended) and every project held is settled, and is answered `-32800` where the session
+ends first.
 
 **`maxon/projectLoading`** is a notification the server sends: `{ "rootPath": "…", "loading": true }` when a load of a project begins and
 `loading: false` when it ends, one bracket for each load. The first check of a project that is a directory is one load, ended whether or

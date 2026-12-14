@@ -1,0 +1,47 @@
+let HeldProjectFileCheckDirName = "diagnostics-project-held-project-file-check"
+
+let HeldProjectFileCheckQuickDirName = "diagnostics-project-held-project-file-check-quick"
+
+let HeldProjectFileCheckGatesDirName = "diagnostics-project-held-project-file-check-gates"
+
+test 'project diagnostics: the held check of a project file does not stall a request on another project'
+	let held = harness.freshOutsideCheckoutDir(HeldProjectFileCheckDirName)
+	harness.writeCorpusFile(held, fileName: harness.StagedProjectFileName, content: harness.BuildingProjectFileSource)
+	harness.writeCorpusFile(held, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
+	let quick = stagedProjectDiagnosticsRoot(HeldProjectFileCheckQuickDirName)
+	harness.writeCorpusFile(quick, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
+	// The quick project's project file declares no target, so no check of it runs, and the gate holds only the held one's.
+	let gate = WorkGate.closedOnCheckOf(held.join(harness.StagedProjectFileName), gatesDirName: HeldProjectFileCheckGatesDirName)
+	var client = LspClient.start(environment: gate.environment())
+	if let answered = try hoverWhileTheProjectFileCheckIsHeld(client, held: held, quick: quick, gate: gate) 'answered'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(held)
+		harness.discardStagedDir(quick)
+		let (hover, heldPublishedWhileGated) = answered
+		try Expect.isTrue(hover.isPresent, message: "a hover on `main` in the other project's document was answered with nothing")
+		try Expect.isFalse(heldPublishedWhileGated, message: "the project whose project file's check its gate held had published by the time the hover on the other project was answered, so its targets ran before the check that decides whether they are built")
+	end 'answered' else (e) 'failed'
+		gate.discard()
+		harness.discardStagedDir(quick)
+		try abandonedStagedSession(client, staged: held, failure: e, doing: "the session did not answer a request on one project while the check of another's project file was held")
+	end 'failed'
+end 'project diagnostics: the held check of a project file does not stall a request on another project'
+
+// hoverWhileTheProjectFileCheckIsHeld opens a document under held's project file, whose run waits for the held check of it,
+// then asks for a hover on quick's document and takes quick's diagnostics, then opens the gate and awaits held's publish. It
+// gives the hover and whether held had published while the check was held.
+function hoverWhileTheProjectFileCheckIsHeld(mutates client LspClient, held FilePath, quick FilePath, gate WorkGate) returns (HoverResult, bool) throws LspClientError
+	let heldUri = fileUriOf(held.join(harness.StagedProgramFileName))
+	let quickUri = fileUriOf(quick.join(harness.StagedProgramFileName))
+	_ = try client.initializeAtRoot(held)
+	try client.initialized()
+	try client.openDocument(heldUri, content: harness.WellFormedMainSource)
+	try client.openDocument(quickUri, content: harness.WellFormedMainSource)
+	let hover = try client.hover(quickUri, line: ParkedHoverLine, character: ParkedHoverCharacter)
+	_ = try client.awaitSettledProjectCheckSet(quickUri)
+	let publishedWhileGated = try heldPublished(client, uri: heldUri, settled: quickUri)
+	gate.open()
+	_ = try client.awaitSettledProjectCheckSet(heldUri)
+	return (hover, publishedWhileGated)
+end 'hoverWhileTheProjectFileCheckIsHeld'

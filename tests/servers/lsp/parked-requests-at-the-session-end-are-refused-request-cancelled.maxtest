@@ -1,0 +1,29 @@
+let EndedParkedSlowDirName = "parked-ended-slow"
+
+let EndedParkedQuickDirName = "parked-ended-quick"
+
+let EndedParkedGatesDirName = "parked-ended-gates"
+
+test 'session end: a request still parked when the session ends is refused request cancelled'
+	let pair = ParkedPair.staged(EndedParkedSlowDirName, quickDirName: EndedParkedQuickDirName, gatesDirName: EndedParkedGatesDirName)
+	var client = LspClient.start(environment: pair.gate.environment())
+	if let refusal = try hoverAtTheEnd(client, pair: pair) 'answered'
+		client.release()
+		pair.discard()
+		try Expect.equal(refusal, expected: "{RequestCancelledCode}", message: "a hover its held check parked when the session ended was answered {refusal}, not refused request cancelled")
+	end 'answered' else (e) 'failed'
+		try pair.abandoned(client, failure: e, doing: "the session did not answer shutdown, or the hover still parked at its end")
+	end 'failed'
+end 'session end: a request still parked when the session ends is refused request cancelled'
+
+// hoverAtTheEnd asks for a hover the held check parks, ends the session, and gives how the hover was answered; the gate opens
+// only then, so that the session's end takes in the check it held.
+function hoverAtTheEnd(mutates client LspClient, pair ParkedPair) returns String throws LspClientError
+	try openedPair(client, pair: pair)
+	let held = try startSlowHover(client, pair: pair)
+	try client.shutdown()
+	try client.exit()
+	let refusal = try refusalTextOf(client, id: held)
+	pair.gate.open()
+	return refusal
+end 'hoverAtTheEnd'

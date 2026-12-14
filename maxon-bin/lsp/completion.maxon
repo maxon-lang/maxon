@@ -45,69 +45,98 @@ end 'Offered'
 
 typealias OfferedList = Array with Offered
 
+// Speculation is a completion whose speculative check of the project ident runs: the request's id, the document it names at
+// the text it had (ParkedOn), and the path the check reads that document's text at.
+type Speculation
+	var ident as ProjectIdent
+	var id as jsonrpc.RequestId
+	var on as ParkedOn
+	var path as String
+
+	static function make(ident ProjectIdent, consumes id jsonrpc.RequestId, consumes on ParkedOn, consumes path String) returns Speculation
+		return Speculation{ident: ident, id: id, on: on, path: path}
+	end 'make'
+end 'Speculation'
+
+typealias Speculations = Array with Speculation
+
 extension Session
-	// speculated is the snapshot of a check of the project of the document at i with text in place of the document's own,
-	// started through the door every check starts through, whose end this request takes in: it is never published nor kept as
-	// the project's snapshot, and the project is then due, so its real texts are checked again.
-	function speculated(mutates self, i Count, text String) returns frozen with Snapshot
-		let at = projectOf(i)
-		self.settle(at)
-		if at >= projects.count() or i >= documents.count() then panic("Session.speculated: the document and its project were just found")
+	// speculate begins a check of the project of the document at i with text in place of the document's own, through the door
+	// every check starts through, whose end answers the completion call (speculationEnded): it is never published nor kept as
+	// the project's snapshot, and the project is then due, so its real texts are checked again. A project not settled parks
+	// the call instead.
+	function speculate(mutates self, call jsonrpc.Call, i Count, text String)
+		var at = 0 as Count
+		match self.readinessAt(call, at: i) 'readiness'
+			settled(held) then at = held
+			parked then return
+		end 'readiness'
+		if at >= projects.count() or i >= documents.count() then panic("Session.speculate: the document and its project were just found")
 		let root = projects.get(at).root.clone()
 		let path = spelledUnder(documents.get(i).path, root: root, places: places)
 		var files = project.SourceFileList.create(0)
 		for file in self.buffersOf(root) 'buffers'
 			files.push(project.SourceFile.make(path.clone(), text: text.clone()) if project.sameSpelling(file.path, b: path) else file.clone())
 		end 'buffers'
-		if at >= projects.count() then panic("Session.speculated: reading the buffers dropped the project")
+		if at >= projects.count() or i >= documents.count() then panic("Session.speculate: reading the buffers dropped the project")
 		let ident = projects.get(at).ident
+		let on = ParkedOn.document(documents.get(i).uri.clone(), arrival: documents.get(i).arrival)
 		self.startCheck(at, buffers: files)
 		// Due only once the check began, whose start clears it: the check then ends as one a change superseded.
-		if at >= projects.count() then panic("Session.speculated: the speculative check just began on the project")
+		if at >= projects.count() then panic("Session.speculate: the speculative check just began on the project")
 		projects.get(at).due = true
-		match consumes self.eventOf(ident) 'event'
-			checkEnded(_, ending) then return self.speculationEnded(ident, ending: ending)
-			client or
-			resolved or
-			generated panic("Session.speculated: the event of a check is its end")
-		end 'event'
-	end 'speculated'
+		speculations.push(Speculation.make(ident, id: call.id.clone(), on: on, path: path))
+	end 'speculate'
 
-	function speculationEnded(mutates self, ident ProjectIdent, consumes ending CheckEnd) returns frozen with Snapshot
-		match consumes ending 'ending'
-			checked(checker, snapshot) then return self.speculationTakenIn(ident, checker: checker, snapshot: snapshot)
-			stopped panic("Session.speculationEnded: only a change stops a check, and none is read while the speculative check runs")
+	// takeSpeculation is the speculation of the project ident, taken off the list, where its check is one.
+	function takeSpeculation(mutates self, ident ProjectIdent) returns Option with Speculation
+		var at = 0 as Count
+		while at < speculations.count() and speculations.get(at).ident != ident 'speculations'
+			at = table.successor(at)
+		end 'speculations'
+		if at == speculations.count() then return Option.none
+		return Option.some(try speculations.remove(at) otherwise panic("Session.takeSpeculation: the speculation was just found"))
+	end 'takeSpeculation'
+
+	// speculationEnded answers the completion of the speculation whose check ended: with the members its check typed, or as
+	// content modified where its document changed or closed meanwhile, or its check was stopped, which only a change asks for.
+	function speculationEnded(mutates self, consumes speculation Speculation, consumes ending CheckEnd)
+		let answered = match consumes ending 'ending'
+			checked(checker, snapshot) gives self.speculationTakenIn(speculation.ident, checker: checker, found: Option.some(snapshot))
+			stopped(checker) gives self.speculationTakenIn(speculation.ident, checker: checker, found: Option.none)
 		end 'ending'
+		if self.outdated(speculation.on) or not answered.isSome() 'modified'
+			writeContentLengthFrame(outdatedText(speculation.id, method: MethodCompletion))
+			return
+		end 'modified'
+		writeContentLengthFrame(completionResponseText(speculation.id, offered: membersOffered(answered.unwrap(), path: speculation.path)))
 	end 'speculationEnded'
 
-	// speculationTakenIn gives the project ident back the checker of its speculative check.
-	function speculationTakenIn(mutates self, ident ProjectIdent, consumes checker Checker, consumes snapshot frozen with Snapshot) returns frozen with Snapshot
+	// speculationTakenIn gives the project ident back the checker of its speculative check, and is the snapshot it found, where
+	// it was not stopped.
+	function speculationTakenIn(mutates self, ident ProjectIdent, consumes checker Checker, consumes found Option with frozen with Snapshot) returns Option with frozen with Snapshot
 		if self.endCheck(ident, checker: checker).isSome() then panic("Session.speculationTakenIn: the project was due while its speculative check ran")
-		return snapshot
+		return found
 	end 'speculationTakenIn'
 end 'Session'
 
 // answerCompletion offers the members of the receiver before the dot the cursor follows, or the member name it is in: a
 // check of the document with `_ = receiver.__maxonComplete` in place of the cursor's line types the receiver, as the
-// compiler reads it there. Anywhere else it offers nothing.
+// compiler reads it there, and its end answers the request. Anywhere else it offers nothing, at once.
 function answerCompletion(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
 	let position = try positionOf(call) otherwise return jsonrpc.Reply.invalidParams(call)
-	return match session.requestedDocument(call) 'open'
-		some(at) gives completionReply(offeredAt(session, at: at, position: position))
-		none gives jsonrpc.Reply.nothing()
+	var at = 0 as Count
+	match session.requestedDocument(call) 'open'
+		some(found) then at = found
+		none then return jsonrpc.Reply.nothing()
 	end 'open'
-end 'answerCompletion'
-
-function offeredAt(mutates session Session, at Count, position TextPosition) returns OfferedList
 	let document = session.openedAt(at)
-	var text = ""
 	match consumes speculativeTextOf(document.text, at: document.lines().byteOf(position)) 'speculative'
-		some(found) then text = found
-		none then return OfferedList.create(0)
+		some(text) then session.speculate(call, i: at, text: text)
+		none then return completionReply(OfferedList.create(0))
 	end 'speculative'
-	let snapshot = session.speculated(at, text: text)
-	return membersOffered(snapshot, path: session.checkedPathAt(at))
-end 'offeredAt'
+	return jsonrpc.Reply.deferred
+end 'answerCompletion'
 
 // speculativeTextOf is the text with the line of the byte at written as the placeholder read of the receiver before the dot
 // that the cursor follows, or the member name it is in; none where no dot is there, or nothing on the line before the dot
@@ -322,3 +351,12 @@ function completionReply(offered OfferedList) returns jsonrpc.Reply
 	let node = list.finish(doc)
 	return jsonrpc.Reply.answered(doc, result: node)
 end 'completionReply'
+
+// completionResponseText is the response to the completion request id that offers offered.
+function completionResponseText(id jsonrpc.RequestId, offered OfferedList) returns String
+	match consumes completionReply(offered) 'reply'
+		answered(doc, result) then return jsonrpc.resultResponseText(id, doc: doc, result: result)
+		failed or
+		deferred panic("completionResponseText: a completion's list is an answer")
+	end 'reply'
+end 'completionResponseText'

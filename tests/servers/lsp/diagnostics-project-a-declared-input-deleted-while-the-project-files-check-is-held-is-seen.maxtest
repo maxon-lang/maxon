@@ -1,0 +1,45 @@
+let HeldInputCheckGatesDirName = "diagnostics-project-held-input-check-gates"
+
+// A comment the project file is rewritten to begin with: other bytes of the same targets, so that its check is due again.
+let HeldInputRewrittenLead = "// rewritten while its check is held\n"
+
+test 'project diagnostics: a declared input deleted while the check of its project file is held is seen by the run after it'
+	let staged = stagedDeclaredInputsProject(InputDeclaration.declared, plan: PlanFile.listing(DeclaredInputsSharedListing))
+	// Open until the project has settled, so that the gate holds the check of the rewritten project file.
+	let gate = WorkGate.openNamed(harness.StagedProjectFileName, gatesDirName: HeldInputCheckGatesDirName)
+	var client = LspClient.start(environment: gate.environment())
+	if let probes = try publishesAcrossAHeldProjectFileCheck(client, staged: staged, gate: gate) 'answered'
+		client.release()
+		gate.discard()
+		harness.discardStagedDir(staged.root)
+		try expectNoProjectDiagnostics(try projectDiagnosticsPublish(probes, index: ProjectDiagnosticsAtOpen), note: "`{DeclaredInputsPlanFileName}` names the directory as the root, so `main.maxon` sees `answer.maxon`.")
+		try expectSharedUndefined(try projectDiagnosticsPublish(probes, index: ProjectDiagnosticsAfterTheEdit), note: "the project file was rewritten and `{DeclaredInputsPlanFileName}` deleted while the check of the project file was held, so the run after that check reads no plan and the root is `main.maxon` alone.")
+	end 'answered' else (e) 'failed'
+		gate.discard()
+		try abandonedStagedSession(client, staged: staged.root, failure: e, doing: "the session did not publish across a project file whose check was held while its declared input was deleted")
+	end 'failed'
+end 'project diagnostics: a declared input deleted while the check of its project file is held is seen by the run after it'
+
+// publishesAcrossAHeldProjectFileCheck settles the project, closes the gate of the project file's checks, rewrites the
+// project file's bytes so that its check is due again, deletes the plan, re-sends the buffer, opens the gate, and gives the
+// publishes before and after.
+function publishesAcrossAHeldProjectFileCheck(mutates client LspClient, staged DeclaredInputsProject, gate WorkGate) returns ProjectDiagnosticsProbeArray throws LspClientError
+	let project = staged.project.clone()
+	let uri = fileUriOf(project.join(harness.StagedProgramFileName))
+	var probes = ProjectDiagnosticsProbeArray.create(0)
+	_ = try client.initializeAtRoot(project)
+	try client.initialized()
+	try client.openDocument(uri, content: DeclaredInputsMainSource)
+	let atOpen = try client.awaitProjectCheckPublish(uri)
+	probes.push(ProjectDiagnosticsProbe.published(atOpen.items))
+	gate.close()
+	harness.writeCorpusFile(project, fileName: harness.StagedProjectFileName, content: "{HeldInputRewrittenLead}{manifestFor(InputDeclaration.declared)}")
+	deleteCorpusFile(project, fileName: DeclaredInputsPlanFileName)
+	try client.changeDocument(uri, content: DeclaredInputsMainSource, version: DeclaredInputsEditedVersion)
+	// An answer read after the change makes the session have taken it in, and begun the held check, before the gate opens.
+	_ = try client.documentSymbols(uri)
+	gate.open()
+	let afterTheEdit = try client.awaitProjectCheckPublish(uri)
+	probes.push(ProjectDiagnosticsProbe.published(afterTheEdit.items))
+	return probes
+end 'publishesAcrossAHeldProjectFileCheck'

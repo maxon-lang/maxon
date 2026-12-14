@@ -56,9 +56,12 @@ end 'PlanFile'
 type DeclaredInputsProject
 	export let root as FilePath
 	export let project as FilePath
+	// countsRuns is whether the project file counts its runs (runsOf), which only the gated one does: a count of 0 from any other
+	// says nothing.
+	export let countsRuns as bool
 
-	static function create(root FilePath, project FilePath) returns DeclaredInputsProject
-		return Self{root: root.clone(), project: project.clone()}
+	static function create(root FilePath, project FilePath, countsRuns bool) returns DeclaredInputsProject
+		return Self{root: root.clone(), project: project.clone(), countsRuns: countsRuns}
 	end 'create'
 end 'DeclaredInputsProject'
 
@@ -104,7 +107,7 @@ function stagedDeclaredInputsProject(declaration InputDeclaration, plan PlanFile
 		absent then break
 		listing(text) then writtenLongAgo(project, fileName: DeclaredInputsPlanFileName, content: text)
 	end 'plan'
-	return DeclaredInputsProject.create(root, project: project)
+	return DeclaredInputsProject.create(root, project: project, countsRuns: declaration == InputDeclaration.declaredAndGated)
 end 'stagedDeclaredInputsProject'
 
 let DeclaredInputsLonelyDirectory = "../inner-lonely\n"
@@ -174,11 +177,63 @@ function lonelyProjectFileWidened(staged DeclaredInputsProject) returns CorpusDi
 	return edits
 end 'lonelyProjectFileWidened'
 
-function probeAcrossAnInputEdit(staged DeclaredInputsProject, edits CorpusDiskEditArray) returns ProjectDiagnosticsProbeArray
-	let probes = probeProjectCheckAcrossAnEdit(staged.project, fileName: harness.StagedProgramFileName, content: DeclaredInputsMainSource, diskEdits: edits, editedContent: DeclaredInputsMainSource)
+// InputEditProbes are the two publishes of a session across an input edit and what that session waited on (waitedOnText), which
+// every expectation on them names: a publish that arrived with the wrong diagnostics is as much a failure to explain as one that
+// never arrived.
+type InputEditProbes
+	export let publishes as ProjectDiagnosticsProbeArray
+	export let waitedOn as String
+
+	static function make(consumes publishes ProjectDiagnosticsProbeArray, consumes waitedOn String) returns InputEditProbes
+		return Self{publishes: publishes, waitedOn: waitedOn}
+	end 'make'
+
+	function noted(note String) returns String
+		return "{note} The session waited on this: {waitedOn}."
+	end 'noted'
+end 'InputEditProbes'
+
+// probeAcrossAnInputEdit opens the project's `main.maxon`, makes the disk edits, re-sends its text and gives the two publishes.
+function probeAcrossAnInputEdit(staged DeclaredInputsProject, edits CorpusDiskEditArray) returns InputEditProbes
+	var client = LspClient.start()
+	let uri = fileUriOf(staged.project.join(harness.StagedProgramFileName))
+	var publishes as ProjectDiagnosticsProbeArray
+	if let answered = try projectCheckAcrossAnEdit(client, root: staged.project, uri: uri, content: DeclaredInputsMainSource, diskEdits: edits, editedContent: DeclaredInputsMainSource) 'answered'
+		publishes = answered
+	end 'answered' else (e) 'failed'
+		publishes = brokenProjectDiagnosticsPair(e.explained())
+	end 'failed'
+	let waitedOn = waitedOnText(client, staged: staged)
+	client.release()
 	harness.discardStagedDir(staged.root)
-	return probes
+	return InputEditProbes.make(publishes, waitedOn: waitedOn)
 end 'probeAcrossAnInputEdit'
+
+// waitedOnText is what the session waited on, read from the disk and the stash alone, so that a session that already failed is
+// asked nothing: how many times the project file's program ran, where it counts its runs, the loads the session announced (a
+// run it began), and its last publish on the project file (a refusal of the run).
+function waitedOnText(mutates client LspClient, staged DeclaredInputsProject) returns String
+	let projectFileUri = fileUriOf(staged.project.join(harness.StagedProjectFileName))
+	var loads = ""
+	var refusals = "none"
+	if let notices = try client.takeProjectLoadingNotices() 'notices'
+		for notice in notices 'eachNotice'
+			loads = "{loads} {notice.rootPath}={notice.loading}"
+		end 'eachNotice'
+	end 'notices' else (e) 'unread'
+		loads = " unread: {e.explained()}"
+	end 'unread'
+	if let published = try client.takeLastStashedPublish(projectFileUri) 'published'
+		refusals = match published 'last'
+			found(last) gives "[{projectDiagnosticCodesAndLines(last.items)}]"
+			none gives "none"
+		end 'last'
+	end 'published' else (e) 'unread'
+		refusals = "unread: {e.explained()}"
+	end 'unread'
+	let runs = "the project file's program ran {runsOf(staged.project)} time(s); " if staged.countsRuns else ""
+	return "{runs}the loads announced were{loads}; its last publish on `{harness.StagedProjectFileName}` was {refusals}"
+end 'waitedOnText'
 
 function gatedRunsAfterAnInputEditedMidRun(staged DeclaredInputsProject, edit MidRunEdit) returns ElementIndex throws TestFailure
 	var client = LspClient.start()

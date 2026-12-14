@@ -1,0 +1,32 @@
+let ParkedHoverSlowDirName = "parked-hover-slow"
+
+let ParkedHoverQuickDirName = "parked-hover-quick"
+
+let ParkedHoverGatesDirName = "parked-hover-gates"
+
+test 'hover: a hover that the held check of its project parks is answered after a later request on another project'
+	let pair = ParkedPair.staged(ParkedHoverSlowDirName, quickDirName: ParkedHoverQuickDirName, gatesDirName: ParkedHoverGatesDirName)
+	var client = LspClient.start(environment: pair.gate.environment())
+	if let answered = try hoversAcrossTheHold(client, pair: pair) 'answered'
+		client.release()
+		pair.discard()
+		let (quick, answeredEarly, slow) = answered
+		try Expect.isTrue(quick.isPresent, message: "the hover on `main` in the project nothing holds was answered with nothing")
+		try Expect.isFalse(answeredEarly, message: "the hover on the project whose check its gate held was answered before the later hover on the other project, so the gate did not hold it")
+		try Expect.isTrue(slow.isPresent, message: "the parked hover on `main` was answered with nothing once its project's check ran")
+	end 'answered' else (e) 'failed'
+		try pair.abandoned(client, failure: e, doing: "the session did not answer a hover on one project while a hover on another waited for its held check")
+	end 'failed'
+end 'hover: a hover that the held check of its project parks is answered after a later request on another project'
+
+// hoversAcrossTheHold asks for a hover on the slow project, which its held check parks, then one on the quick project, and
+// opens the gate. It gives the quick hover, whether the slow one was answered before it, and the slow hover.
+function hoversAcrossTheHold(mutates client LspClient, pair ParkedPair) returns (HoverResult, bool, HoverResult) throws LspClientError
+	try openedPair(client, pair: pair)
+	let held = try startSlowHover(client, pair: pair)
+	let quick = try quickHover(client, pair: pair)
+	let answeredEarly = client.hasAnswered(held)
+	pair.gate.open()
+	let slow = try client.awaitHover(held)
+	return (quick, answeredEarly, slow)
+end 'hoversAcrossTheHold'

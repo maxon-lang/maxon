@@ -1,0 +1,29 @@
+let ChangedParkedSlowDirName = "parked-changed-slow"
+
+let ChangedParkedQuickDirName = "parked-changed-quick"
+
+let ChangedParkedGatesDirName = "parked-changed-gates"
+
+test 'hover: a hover whose document changes while its held check parks it is refused content modified'
+	let pair = ParkedPair.staged(ChangedParkedSlowDirName, quickDirName: ChangedParkedQuickDirName, gatesDirName: ChangedParkedGatesDirName)
+	var client = LspClient.start(environment: pair.gate.environment())
+	if let refusal = try hoverAcrossAChange(client, pair: pair) 'answered'
+		client.release()
+		pair.discard()
+		try Expect.equal(refusal, expected: "{ContentModifiedCode}", message: "a hover whose document changed before its parked answer was answered {refusal}, not refused content modified: its answer would be of a text the client no longer holds")
+	end 'answered' else (e) 'failed'
+		try pair.abandoned(client, failure: e, doing: "the session did not answer a parked hover whose document changed")
+	end 'failed'
+end 'hover: a hover whose document changes while its held check parks it is refused content modified'
+
+// hoverAcrossAChange asks for a hover the held check parks, changes its document, opens the gate, and gives how the hover was
+// answered.
+function hoverAcrossAChange(mutates client LspClient, pair ParkedPair) returns String throws LspClientError
+	try openedPair(client, pair: pair)
+	let held = try startSlowHover(client, pair: pair)
+	try client.changeDocument(pair.slowUri(), content: harness.WellFormedMainSource, version: ParkedEditedVersion)
+	// An answer read after the change is what makes the session have taken it in while the gate holds the check.
+	_ = try client.documentSymbols(pair.slowUri())
+	pair.gate.open()
+	return try refusalTextOf(client, id: held)
+end 'hoverAcrossAChange'

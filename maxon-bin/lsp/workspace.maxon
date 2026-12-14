@@ -15,12 +15,15 @@ export type Document
 	// published is the text of the diagnostics last published for it, and checkedVersion the version that publish was of.
 	export var published as Option with String
 	export var checkedVersion as JsonInt
+	// arrival is the number of the session's event that gave the document its text, which tells apart two texts that a client
+	// states under one version, as a change that states none or a document opened again does.
+	export var arrival as Count
 
 	export static function opened(uri String, consumes text String, version JsonInt) returns Document
 		let isFile = uri.startsWith(FileUriScheme)
 		var unchecked = Versions.create(0)
 		unchecked.push(version)
-		return Document{uri: uri.clone(), text: text, version: version, path: documentPathOf(uri), isFile: isFile, unchecked: unchecked, published: Option.none, checkedVersion: version}
+		return Document{uri: uri.clone(), text: text, version: version, path: documentPathOf(uri), isFile: isFile, unchecked: unchecked, published: Option.none, checkedVersion: version, arrival: 0}
 	end 'opened'
 
 	export function lines() returns LineIndex
@@ -347,6 +350,7 @@ function resolvedPlacementUnder(document Document, dir String, projectFile Strin
 		none then return Placement.waiting(projectFile.clone())
 	end 'held'
 	let entry = try files.get(at) otherwise panic("resolvedPlacementUnder: the project file was just found")
+	if entry.ending() then return Placement.waiting(projectFile.clone())
 	return match entry.settled 'settled'
 		some(settled) gives settled.placementOf(document, places: places)
 		none gives Placement.waiting(projectFile.clone()) if runsTargets(entry.roster) else rosterPlacement(entry.roster, document: document, dir: dir)
@@ -470,15 +474,25 @@ export type RunBaseline
 	end 'restedOn'
 end 'RunBaseline'
 
-// ProjectFileRun is a run of a project file's targets in progress: its ident, and the request that stops it.
-export type ProjectFileRun
-	export var ident as Count
-	export var stop as projectfile.StopRequest.handle
+// ProjectFileRun is where a run of a project file's targets stands: waiting for the store's check of the project file, which
+// decides whether its targets are built; running, with the request that stops it; or ending, asked to stop by a change of the
+// workspace's trust, its outcome to be dropped, and run again once it has ended where again asks.
+export union ProjectFileRun
+	awaitingCheck
+	running(ident Count, stop projectfile.StopRequest.handle)
+	ending(ident Count, again bool)
 
-	export static function make(ident Count, consumes stop projectfile.StopRequest.handle) returns ProjectFileRun
-		return ProjectFileRun{ident: ident, stop: stop}
-	end 'make'
+	// again is the stage, where it is ending, asked to be followed by another run once it has ended.
+	function again() returns ProjectFileRun
+		return match self 'run'
+			ending(ident, _) gives ProjectFileRun.ending(ident, again: true)
+			awaitingCheck or
+			running gives self.clone()
+		end 'run'
+	end 'again'
 end 'ProjectFileRun'
+
+export typealias HeldRun = Option with ProjectFileRun
 
 // ProjectFileEntry is a project file the session runs: the targets it declares, its last settled resolution, and the run in
 // progress.
@@ -486,20 +500,52 @@ export type ProjectFileEntry
 	export var path as String
 	export var roster as projectfile.Roster
 	export var settled as Option with Settlement
-	export var run as Option with ProjectFileRun
+	export var run as HeldRun
 
 	// unrun is the entry of the project file at path, which has not run.
 	export static function unrun(path String) returns ProjectFileEntry
 		return ProjectFileEntry{path: path.clone(), roster: projectfile.Roster.noProjectFile, settled: Option.none, run: Option.none}
 	end 'unrun'
 
+	// forgotten is the entry of the project file at path whose resolution is forgotten while its run, which ends, is kept.
+	export static function forgotten(path String, consumes run ProjectFileRun) returns ProjectFileEntry
+		var entry = ProjectFileEntry.unrun(path)
+		entry.run = Option.some(run)
+		return entry
+	end 'forgotten'
+
 	// runs is whether the run ident is this project file's run in progress.
 	export function runs(ident Count) returns bool
 		return match run 'run'
-			some(held) gives held.ident == ident
+			some(held) gives match held 'stage'
+				running(of, _) gives of == ident
+				ending(of, _) gives of == ident
+				awaitingCheck gives false
+			end 'stage'
 			none gives false
 		end 'run'
 	end 'runs'
+
+	// runAgainOnceEnded asks a run that is ending to be followed by another once it has ended; any other stage runs as it is.
+	export function runAgainOnceEnded(mutates self)
+		let next = match run 'run'
+			some(held) gives Option.some(held.again())
+			none gives HeldRun.none
+		end 'run'
+		run = next
+	end 'runAgainOnceEnded'
+
+	// ending is whether the run in progress was asked to stop and its outcome is to be dropped.
+	export function ending() returns bool
+		return match run 'run'
+			some(held) gives match held 'stage'
+				ending gives true
+				awaitingCheck or
+				running gives false
+			end 'stage'
+			none gives false
+		end 'run'
+	end 'ending'
 
 	// describes is whether the last settled resolution names root.
 	export function describes(root String, mutates places project.Places) returns bool

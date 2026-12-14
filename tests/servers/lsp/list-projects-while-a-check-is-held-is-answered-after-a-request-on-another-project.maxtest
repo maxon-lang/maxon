@@ -1,0 +1,35 @@
+let ParkedListingSlowDirName = "parked-listing-slow"
+
+let ParkedListingQuickDirName = "parked-listing-quick"
+
+let ParkedListingGatesDirName = "parked-listing-gates"
+
+// Both projects the documents are in.
+let ParkedListingProjectCount = 2
+
+test 'list projects: a listing a held check parks is answered after a later request on another project'
+	let pair = ParkedPair.staged(ParkedListingSlowDirName, quickDirName: ParkedListingQuickDirName, gatesDirName: ParkedListingGatesDirName)
+	var client = LspClient.start(environment: pair.gate.environment())
+	if let answered = try listingAcrossTheHold(client, pair: pair) 'answered'
+		client.release()
+		pair.discard()
+		let (quick, answeredEarly, listing) = answered
+		try Expect.isTrue(quick.isPresent, message: "the hover on `main` in the project nothing holds was answered with nothing")
+		try Expect.isFalse(answeredEarly, message: "maxon/listProjects was answered before the later hover on the other project while a check of a project it lists was held, so it listed a project not settled")
+		try Expect.equal(listing.projects.count(), expected: ParkedListingProjectCount, message: "the parked listing did not name both projects once the held check ran")
+	end 'answered' else (e) 'failed'
+		try pair.abandoned(client, failure: e, doing: "the session did not answer a request on one project while a listing waited for the held check of another")
+	end 'failed'
+end 'list projects: a listing a held check parks is answered after a later request on another project'
+
+// listingAcrossTheHold asks for the listing while the slow project's check is held, then for a hover on the quick project, and
+// opens the gate. It gives the hover, whether the listing was answered before it, and the listing.
+function listingAcrossTheHold(mutates client LspClient, pair ParkedPair) returns (HoverResult, bool, ListProjectsResult) throws LspClientError
+	try openedPair(client, pair: pair)
+	let held = try client.startListProjects()
+	let quick = try quickHover(client, pair: pair)
+	let answeredEarly = client.hasAnswered(held)
+	pair.gate.open()
+	let listing = try client.awaitListProjects(held)
+	return (quick, answeredEarly, listing)
+end 'listingAcrossTheHold'

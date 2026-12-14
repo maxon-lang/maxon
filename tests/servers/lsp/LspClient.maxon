@@ -68,6 +68,27 @@ public function abandonedSession(mutates client LspClient, failure LspClientErro
 	try failedWith(failure, doing: doing, afterwards: afterwards)
 end 'abandonedSession'
 
+// projectDiagnosticCodesAndLines is each item's code and line, `CODE@line` apart by a space.
+public function projectDiagnosticCodesAndLines(items PublishedDiagnosticArray) returns String
+	var published = ""
+	for item in items 'eachItem'
+		published = "{published} {item.code.describe()}@{item.range.startLine}"
+	end 'eachItem'
+	return published.trim().clone()
+end 'projectDiagnosticCodesAndLines'
+
+// AnsweredText is what refusalTextOf gives for a request the server answered.
+public let AnsweredText = "answered"
+
+// refusalTextOf is the code the server refused the request id with, or AnsweredText where it answered it, for a case that
+// expects one or the other.
+public function refusalTextOf(mutates client LspClient, id LspRequestIdNumber) returns String throws LspClientError
+	return match try client.refusalOf(id) 'refusal'
+		some(code) gives "{code}"
+		none gives AnsweredText
+	end 'refusal'
+end 'refusalTextOf'
+
 public function abandonedStagedSession(mutates client LspClient, staged FilePath, failure LspClientError, doing String, afterwards String = "") throws TestFailure
 	client.release()
 	// A session that failed may leave the staged tree held, and that refusal must not hide the failure that caused it.
@@ -566,6 +587,9 @@ public type LspClient
 	// of the next reply, so an `awaitReply` that discarded them would leave the messages tests assert
 	// on out of every test's reach.
 	var notifications as StringArray
+	// Every reply to a request other than the one awaited, in arrival order: the server answers a request whose project is not
+	// settled after requests sent later, and a later await of it takes it from here.
+	var otherReplies as StringArray
 
 	//
 	// ⛔ Everything that would stop the session happening at all PANICS rather than throwing: neither a
@@ -580,7 +604,7 @@ public type LspClient
 		let what = "`{binary} {LspServerCommandName}`"
 		var spawned = harness.spawnServer(binary, arguments: argv, environment: environment, what: what)
 		let replies = harness.serverOutput(spawned, what: what)
-		return Self{server: spawned, replies: harness.FramedReader.over(replies), nextRequestId: FirstRequestId, watchesFiles: true, serverRequests: StringArray.create(0), notifications: StringArray.create(0)}
+		return Self{server: spawned, replies: harness.FramedReader.over(replies), nextRequestId: FirstRequestId, watchesFiles: true, serverRequests: StringArray.create(0), notifications: StringArray.create(0), otherReplies: StringArray.create(0)}
 	end 'start'
 
 	public function declareNoFileWatching(mutates self)
@@ -647,6 +671,10 @@ public type LspClient
 	public function grantWorkspaceTrust() throws LspClientError
 		try self.notifyWorkspaceTrust(true)
 	end 'grantWorkspaceTrust'
+
+	public function withdrawWorkspaceTrust() throws LspClientError
+		try self.notifyWorkspaceTrust(false)
+	end 'withdrawWorkspaceTrust'
 
 	function notifyWorkspaceTrust(trusted bool) throws LspClientError
 		var doc = JsonDoc.create()
@@ -857,7 +885,7 @@ public type LspClient
 			end 'checked'
 			sleep(ProjectCheckPollPauseMs)
 		end 'untilChecked'
-		throw LspClientError.transportFailed("{arrived} of the {still} publishes still owed for one version of {uri} arrived within {within} ms, so the project check's set never did; the last publish held {latest.items.count()} diagnostic(s)")
+		throw LspClientError.transportFailed("{arrived} of the {still} publishes still owed for one version of {uri} arrived within {within} ms, so the project check's set never did; the last publish held {latest.items.count()} diagnostic(s) [{projectDiagnosticCodesAndLines(latest.items)}]")
 	end 'awaitPublishesOfThisVersion'
 
 	// The OLDEST stashed publish for `uri`, and only that one: a later one belongs to a later version, which a
@@ -868,6 +896,16 @@ public type LspClient
 		end 'eachPublish'
 		return StashedPublish.none
 	end 'takeStashedPublish'
+
+	// The NEWEST stashed publish for `uri`, every one taken. It reads the stash alone, so that a session that already failed is
+	// asked nothing.
+	public function takeLastStashedPublish(mutates self, uri String) returns StashedPublish throws LspClientError
+		var last = StashedPublish.none
+		for doc in try self.takeStashedWhere(function(candidate JsonDoc) gives publishesFor(candidate, uri: uri), take: StashTake.every) 'eachPublish'
+			last = StashedPublish.found(try readPublishedDiagnostics(doc, uri: uri))
+		end 'eachPublish'
+		return last
+	end 'takeLastStashedPublish'
 
 	// Reads the stash alone. A load's notices arrive ahead of the diagnostics of the open or the reply
 	// to the request that caused it, and a held project sends none, so a read off the wire would wait
@@ -1060,12 +1098,16 @@ public type LspClient
 	end 'methodIsServed'
 
 	public function hover(mutates self, uri String, line LspCoordinate, character LspCoordinate) returns HoverResult throws LspClientError
-		let (doc, result) = try self.positionRequest(MethodHover, uri: uri, line: line, character: character)
+		return try self.awaitHover(try self.startHover(uri, line: line, character: character))
+	end 'hover'
+
+	public function awaitHover(mutates self, id LspRequestIdNumber) returns HoverResult throws LspClientError
+		let (doc, result) = try self.awaitReply(id)
 		if isNull(doc, id: result) 'nothingHere'
 			return HoverResult.nothing()
 		end 'nothingHere'
 		return HoverResult.of(try renderHoverContents(doc, id: try memberNode(doc, of: result, key: ContentsKey)))
-	end 'hover'
+	end 'awaitHover'
 
 	public function definition(mutates self, uri String, line LspCoordinate, character LspCoordinate) returns DefinitionResult throws LspClientError
 		let (doc, result) = try self.positionRequest(MethodDefinition, uri: uri, line: line, character: character)
@@ -1073,9 +1115,17 @@ public type LspClient
 	end 'definition'
 
 	public function completion(mutates self, uri String, line LspCoordinate, character LspCoordinate) returns CompletionResult throws LspClientError
-		let (doc, result) = try self.positionRequest(MethodCompletion, uri: uri, line: line, character: character)
-		return try readCompletion(doc, id: result)
+		return try self.awaitCompletion(try self.startCompletion(uri, line: line, character: character))
 	end 'completion'
+
+	public function startCompletion(mutates self, uri String, line LspCoordinate, character LspCoordinate) returns LspRequestIdNumber throws LspClientError
+		return try self.startPositionRequest(MethodCompletion, uri: uri, line: line, character: character)
+	end 'startCompletion'
+
+	public function awaitCompletion(mutates self, id LspRequestIdNumber) returns CompletionResult throws LspClientError
+		let (doc, result) = try self.awaitReply(id)
+		return try readCompletion(doc, id: result)
+	end 'awaitCompletion'
 
 	// Completion as an editor raises it from a typed character rather than from an explicit invocation.
 	// The trigger kind is what tells the server which of the two happened.
@@ -1223,7 +1273,15 @@ public type LspClient
 
 	// The VS Code status bar's request: the projects the server holds, with no parameters of its own.
 	public function listProjects(mutates self) returns ListProjectsResult throws LspClientError
-		let (replyDoc, result) = try self.emptyParamsRequest(MethodListProjects)
+		return try self.awaitListProjects(try self.startListProjects())
+	end 'listProjects'
+
+	public function startListProjects(mutates self) returns LspRequestIdNumber throws LspClientError
+		return try self.startEmptyParamsRequest(MethodListProjects)
+	end 'startListProjects'
+
+	public function awaitListProjects(mutates self, id LspRequestIdNumber) returns ListProjectsResult throws LspClientError
+		let (replyDoc, result) = try self.awaitReply(id)
 		var projects = ProjectEntryArray.create(0)
 		for element in try elementsOf(replyDoc, id: try memberNode(replyDoc, of: result, key: ProjectsKey)) 'eachProject'
 			let rootPath = try stringMember(replyDoc, of: element, key: RootPathKey)
@@ -1231,7 +1289,7 @@ public type LspClient
 			projects.push(ProjectEntry.create(rootPath, isSingleFile: isSingleFile, fileCount: try integerMember(replyDoc, of: element, key: FileCountKey)))
 		end 'eachProject'
 		return ListProjectsResult.of(projects)
-	end 'listProjects'
+	end 'awaitListProjects'
 
 	// The launcher's request: no parameters, answered with the compiler the session runs under and its checkout.
 	public function compiler(mutates self) returns CompilerAnswer throws LspClientError
@@ -1246,20 +1304,28 @@ public type LspClient
 	// ----------------------------------------------------------------------------------------
 
 	function emptyParamsRequest(mutates self, method String) returns (JsonDoc, JsonNodeId) throws LspClientError
+		return try self.awaitReply(try self.startEmptyParamsRequest(method))
+	end 'emptyParamsRequest'
+
+	function startEmptyParamsRequest(mutates self, method String) returns LspRequestIdNumber throws LspClientError
 		var doc = JsonDoc.create()
 		var message = emptyParamsMessage(doc, method: method)
-		return try self.sendRequest(doc, message: message)
-	end 'emptyParamsRequest'
+		return try self.sendWithoutAwaiting(doc, message: message)
+	end 'startEmptyParamsRequest'
 
 	// The shape every `textDocument/*` request that names a cursor shares.
 	function positionRequest(mutates self, method String, uri String, line LspCoordinate, character LspCoordinate) returns (JsonDoc, JsonNodeId) throws LspClientError
+		return try self.awaitReply(try self.startPositionRequest(method, uri: uri, line: line, character: character))
+	end 'positionRequest'
+
+	function startPositionRequest(mutates self, method String, uri String, line LspCoordinate, character LspCoordinate) returns LspRequestIdNumber throws LspClientError
 		var doc = JsonDoc.create()
 		var message = beginMessage(doc, method: method)
 		var jsonObjectBuilder = positionParams(doc, uri: uri, line: line, character: character)
 		let jsonRpcParamsNode = jsonObjectBuilder.finish(doc)
 		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
-		return try self.sendRequest(doc, message: message)
-	end 'positionRequest'
+		return try self.sendWithoutAwaiting(doc, message: message)
+	end 'startPositionRequest'
 
 	// The shape every request that names only a document shares.
 	function documentRequest(mutates self, method String, uri String) returns (JsonDoc, JsonNodeId) throws LspClientError
@@ -1317,6 +1383,13 @@ public type LspClient
 	// to some other request — is skipped, under a budget so that a server answering nothing becomes a
 	// named failure rather than a hang.
 	function awaitReply(mutates self, id LspRequestIdNumber) returns (JsonDoc, JsonNodeId) throws LspClientError
+		for position in 0 upto self.otherReplies.count() 'eachKept'
+			let kept = try Json.parse(try self.otherReplies.get(position) otherwise panic("LspClient.awaitReply: a position below the count")) otherwise panic("LspClient.awaitReply: a kept reply was admitted as JSON")
+			if addressesRequest(kept, id: id) 'ours'
+				_ = try self.otherReplies.remove(position) otherwise panic("LspClient.awaitReply: a position below the count")
+				return try replyOf(kept)
+			end 'ours'
+		end 'eachKept'
 		var skipped = 0 as harness.SkippedMessageTally
 		while skipped < harness.UnaddressedMessageBudget 'correlate'
 			let body = try self.readFrame()
@@ -1334,7 +1407,7 @@ public type LspClient
 
 	// A message carrying no id at all is a NOTIFICATION and is kept for whoever asks; one carrying an id
 	// and a method is a REQUEST of the server's, kept and answered; one carrying somebody else's id and
-	// no method is a reply this client can do nothing with, and is dropped.
+	// no method is a reply to another request, kept for its own await.
 	function admit(mutates self, body String, doc JsonDoc) throws LspClientError
 		if not hasMember(doc, of: doc.root, key: JsonRpcIdKey) 'aNotification'
 			self.notifications.push(body.clone())
@@ -1343,8 +1416,32 @@ public type LspClient
 		if hasMember(doc, of: doc.root, key: JsonRpcMethodKey) 'aServerRequest'
 			self.serverRequests.push(body.clone())
 			try self.answerServerRequest(doc)
+			return
 		end 'aServerRequest'
+		self.otherReplies.push(body.clone())
 	end 'admit'
+
+	// hasAnswered is whether the reply to the request id arrived ahead of a reply awaited since, which reads only what earlier
+	// reads of the wire kept: the server writes its replies in the order it answers.
+	public function hasAnswered(id LspRequestIdNumber) returns bool
+		for body in self.otherReplies 'eachKept'
+			let kept = try Json.parse(body) otherwise panic("LspClient.hasAnswered: a kept reply was admitted as JSON")
+			if addressesRequest(kept, id: id) then return true
+		end 'eachKept'
+		return false
+	end 'hasAnswered'
+
+	// refusalOf awaits the reply to the request id, and is the code the server refused it with, or none where it answered it.
+	public function refusalOf(mutates self, id LspRequestIdNumber) returns Option with JsonRpcErrorCode throws LspClientError
+		_ = try self.awaitReply(id) otherwise (e) 'refused'
+			match e 'reason'
+				serverRefused(code, _) then return Option.some(code)
+				transportFailed or
+				malformedResponse then throw e
+			end 'reason'
+		end 'refused'
+		return Option.none
+	end 'refusalOf'
 
 	function answerServerRequest(request JsonDoc) throws LspClientError
 		var reply = JsonDoc.create()
@@ -1414,12 +1511,7 @@ public type LspClient
 	end 'notifyWatchedFileChanged'
 
 	public function startHover(mutates self, uri String, line LspCoordinate, character LspCoordinate) returns LspRequestIdNumber throws LspClientError
-		var doc = JsonDoc.create()
-		var message = beginMessage(doc, method: MethodHover)
-		var jsonObjectBuilder = positionParams(doc, uri: uri, line: line, character: character)
-		let jsonRpcParamsNode = jsonObjectBuilder.finish(doc)
-		message.putNode(doc, key: JsonRpcParamsKey, value: jsonRpcParamsNode)
-		return try self.sendWithoutAwaiting(doc, message: message)
+		return try self.startPositionRequest(MethodHover, uri: uri, line: line, character: character)
 	end 'startHover'
 
 	public function startShutdown(mutates self) returns LspRequestIdNumber throws LspClientError
@@ -2228,6 +2320,12 @@ let CheckoutKey = "checkout"
 // by NUMBER rather than by message text, because the sentence is a server's to word and the code is
 // the protocol's.
 let MethodNotFoundCode = -32601
+
+// The protocol's refusals of a request the server answers after later ones: its document changed or closed first, or the
+// session ended first.
+public let ContentModifiedCode = -32801 as JsonRpcErrorCode
+
+public let RequestCancelledCode = -32800 as JsonRpcErrorCode
 
 // The probe's position. Any position does — the server refuses the METHOD before it reads the
 // params — so this is simply the document's first character.

@@ -25,7 +25,14 @@ function codeActionsOf(mutates session Session, call jsonrpc.Call) returns jsonr
 	let range = try call.doc.getChild(call.params, key: RangeKey)
 	let start = try positionAt(call.doc, of: range, key: StartKey)
 	let finish = try positionAt(call.doc, of: range, key: EndKey)
-	return answerDocumentList(session, call: call, list: DocumentList.codeActions(start, finish: finish))
+	var doc = JsonDoc.create()
+	var items = JsonNodeIdArray.create(0)
+	match consumes session.asked(call) 'asked'
+		ready(asked) then pushActions(session, asked: asked, start: start, finish: finish, into: items, doc: doc)
+		parked then return jsonrpc.Reply.deferred
+		unopened then break 'asked'
+	end 'asked'
+	return listReply(doc, items: items)
 end 'codeActionsOf'
 
 // positionAt is the position that the member key of the object of writes.
@@ -36,8 +43,7 @@ function positionAt(doc JsonDoc, of JsonNodeId, key String) returns TextPosition
 	return TextPosition.at(try line as Coordinate otherwise throw JsonAccessError.wrongType, character: try character as Coordinate otherwise throw JsonAccessError.wrongType)
 end 'positionAt'
 
-function pushActions(mutates session Session, at Count, start TextPosition, finish TextPosition, mutates into JsonNodeIdArray, mutates doc JsonDoc)
-	let asked = session.askedAt(at)
+function pushActions(mutates session Session, asked Asked, start TextPosition, finish TextPosition, mutates into JsonNodeIdArray, mutates doc JsonDoc)
 	let lines = asked.document.lines()
 	let begin = lines.byteOf(start)
 	let until = lines.byteOf(finish)
