@@ -28,6 +28,10 @@ let expectFreePrefix = "// expect-free:"
 
 let expectExitPrefix = "// expect-exit:"
 
+// A program whose point needs processes it started to outlive its exit, as an event that comes after main's end does, says how many
+// the end of its tree at its exit ends and names; a run that names another count fails, naming them.
+let expectLeftRunningPrefix = "// expect-left-running:"
+
 let expectStdoutPrefix = "//>"
 
 let expectMemoryPrefix = "// memory-limit:"
@@ -152,6 +156,8 @@ let exitCodeRange = 4294967296
 type Expectation
 	var errors as ast.StringList
 	var exit as ExitCode
+	// leftRunning is how many processes the program leaves running at its exit (expectLeftRunningPrefix).
+	var leftRunning as Count
 	var stdout as String
 	// stdin is what the program reads as its standard input.
 	var stdin as String
@@ -196,7 +202,7 @@ type Expectation
 	var files as ast.StringList
 
 	static function new() returns Expectation
-		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), saysScheduler: false, scheduled: false}
+		return Expectation{files: ast.StringList.create(0), buildCase: false, build: BuildCase.new(), errors: ast.StringList.create(0), exit: 0, leftRunning: 0, stdout: "", stdin: "", memoryLimitMB: 0, deadlineMs: testRunDeadlineMs, nativeOnly: false, runsAlone: false, manual: false, frees: ast.StringList.create(0), checkOnly: false, runtimeTier: false, irClaims: ast.StringList.create(0), irTier: false, isProject: false, schedules: scheduleSeeds, mentionsConcurrency: false, unsupportedTargets: "", hosts: HostCapabilities.create(0), saysScheduler: false, scheduled: false}
 	end 'new'
 end 'Expectation'
 
@@ -367,7 +373,11 @@ function applyDirective(mutates expect Expectation, mutates stdout ByteArray, mu
 	end 'free' else if line.startsWith(expectExitPrefix) 'exit'
 		let n = directiveNumber(afterPrefix(line, prefix: expectExitPrefix), file: file, directive: "expect-exit")
 		expect.exit = try n as ExitCode otherwise panic("test: {file}: malformed expect-exit")
-	end 'exit' else if line.startsWith(expectMemoryPrefix) 'memory'
+	end 'exit' else if line.startsWith(expectLeftRunningPrefix) 'left'
+		let n = directiveNumber(afterPrefix(line, prefix: expectLeftRunningPrefix), file: file, directive: "expect-left-running")
+		if n < 1 then panic("test: {file}: malformed expect-left-running: write a number of processes from 1")
+		expect.leftRunning = n
+	end 'left' else if line.startsWith(expectMemoryPrefix) 'memory'
 		let n = directiveNumber(afterPrefix(line, prefix: expectMemoryPrefix), file: file, directive: "memory-limit")
 		if n < 1 then panic("test: {file}: malformed memory-limit: write a number of megabytes")
 		expect.memoryLimitMB = n
@@ -1343,12 +1353,27 @@ function runNative(exe String, expect Expectation, runner TargetRunner, workers 
 	var environment = StringArray.create(0)
 	if workers > 0 then environment.push("{ir.maxProcsVariable}={workers}")
 	match consumes runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: StandardInput.text(expect.stdin.clone()), deadlineMs: expect.deadlineMs, pins: pins, serial: serial, runEnd: Option.none) 'run'
-		ran(out) then return checkProgramOutput(out, exe: exe, expect: expect)
-		leftRunning(running) then return TestResult.failed(leftRunningReport(programReportSubject, entries: running))
+		ran(out) then return checkProgramRun(out, running: ast.StringList.create(0), exe: exe, expect: expect)
+		leftRunning(out, running) then return checkProgramRun(out, running: running, exe: exe, expect: expect)
 		cannotStart(reason) then return TestResult.failed("cannot run {exe}: {reason}")
 		timedOut(report) then return TestResult.failed(report)
 	end 'run'
 end 'runNative'
+
+function checkProgramRun(out ProgramOutput, running ast.StringList, exe String, expect Expectation) returns TestResult
+	let left = checkLeftRunning(running, expect: expect, subject: programReportSubject)
+	if left.outcome != TestOutcome.testPassed then return left
+	return checkProgramOutput(out, exe: exe, expect: expect)
+end 'checkProgramRun'
+
+// checkLeftRunning is whether a run left running, and so ended and named, as many processes as its case says it leaves
+// (expectLeftRunningPrefix), of a program's native run or a command case's.
+function checkLeftRunning(running ast.StringList, expect Expectation, subject String) returns TestResult
+	if running.count() == expect.leftRunning then return TestResult.of(TestOutcome.testPassed)
+	if running.count() == 0 then return TestResult.failed("the {subject} left no process running, and its case says it leaves {expect.leftRunning}")
+	let said = "" if expect.leftRunning == 0 else " (its case says it leaves {expect.leftRunning})"
+	return TestResult.failed("{leftRunningReport(subject, entries: running)}{said}")
+end 'checkLeftRunning'
 
 // checkProgramOutput is whether a program's native run exited as the test expects, wrote its standard output, and wrote
 // the text of each expect-stderr line to its standard error, which the interpreter's run is not held to.
