@@ -325,28 +325,43 @@ let releaseBranchPrefix = "release/"
 // a tree with no repository, a value keeps the source's default.
 function versionDefines() returns StringArray
 	var defines = StringArray.create(0)
-	let version = releaseVersion()
-	if version != "" then defines.push("--define={versionDefineName}={version}")
-	let commit = git(["rev-parse", "--short", "HEAD"])
-	if commit != "" then defines.push("--define={commitDefineName}={commit}")
-	let date = git(["log", "-1", "--format=%cd", "--date=short"])
-	if date != "" then defines.push("--define={commitDateDefineName}={date}")
+	match releaseVersion() 'version'
+		some(v) then defines.push("--define={versionDefineName}={v}")
+		none then break
+	end 'version'
+	try defines.push("--define={commitDefineName}={try git(["rev-parse", "--short", "HEAD"])}") otherwise ignore
+	try defines.push("--define={commitDateDefineName}={try git(["log", "-1", "--format=%cd", "--date=short"])}") otherwise ignore
 	return defines
 end 'versionDefines'
 
-// git is what git answers to the arguments, without the white space around it, or "" where it fails.
-function git(args StringArray) returns String
-	let out = try sys.ran("", env: sys.noEnvironment(), name: "git", args: args) otherwise return ""
-	if not out.succeeded then return ""
+// git is what git answers to the arguments, without the white space around it, throwing where git fails.
+function git(args StringArray) returns String throws sys.Failure
+	let out = try sys.ran("", env: sys.noEnvironment(), name: "git", args: args)
+	if not out.succeeded then throw sys.fail("{sys.commandText("git", args: args)}: {out.ending}")
 	return out.output.trim().clone()
 end 'git'
 
-// releaseVersion is the version that HEAD is a release of, or "": its tag `v<version>`, asked first because CI builds a tag on a
+// releaseVersion is the version that HEAD is a release of, or none: its tag `v<version>`, asked first because CI builds a tag on a
 // detached HEAD, or its branch `release/<version>`.
-function releaseVersion() returns String
-	let tag = git(["describe", "--exact-match", "--tags"])
-	let tagVersion = try tag.cutPrefix(releaseTagPrefix) otherwise ""
-	if tagVersion != "" then return tagVersion.clone()
-	let branch = git(["rev-parse", "--abbrev-ref", "HEAD"])
-	return (try branch.cutPrefix(releaseBranchPrefix) otherwise "").clone()
+function releaseVersion() returns Option with String
+	let tag = try Option.some(try git(["describe", "--exact-match", "--tags"])) otherwise Option.none
+	let tagged = match tag 'tag'
+		some(t) gives cutPrefixOption(t, prefix: releaseTagPrefix)
+		none gives Option.none as Option with String
+	end 'tag'
+	match consumes tagged 'version'
+		some(v) then return Option.some(v)
+		none then break
+	end 'version'
+	let branch = try Option.some(try git(["rev-parse", "--abbrev-ref", "HEAD"])) otherwise Option.none
+	return match branch 'branch'
+		some(b) gives cutPrefixOption(b, prefix: releaseBranchPrefix)
+		none gives Option.none
+	end 'branch'
 end 'releaseVersion'
+
+function cutPrefixOption(text String, prefix String) returns Option with String
+	let stripped = try text.cutPrefix(prefix) otherwise return Option.none
+	if stripped == "" then return Option.none
+	return Option.some(stripped.clone())
+end 'cutPrefixOption'

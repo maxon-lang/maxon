@@ -570,20 +570,20 @@ function isOwnershipCode(code String) returns bool
 end 'isOwnershipCode'
 
 // plantedRefusal is what the checker did with the program's planted shape when it did not refuse it as it must, with an
-// ownership error on one of the shape's lines, or nothing when it did. The planted program is the generator's text, which no
+// ownership error on one of the shape's lines, or none when it did. The planted program is the generator's text, which no
 // fix has touched, so a try that fixedProgram removes from the program that runs can neither accept nor hide a planted shape:
 // E3944 is reported only for a module with no other error, and a refusal for it alone is no ownership error.
-function plantedRefusal(generated fuzz.GeneratedProgram, given Options) returns String
+function plantedRefusal(generated fuzz.GeneratedProgram, given Options) returns Option with String
 	var errs = diag.ErrorList.create(0)
 	var p = loadedGenerated(generated.planted, home: given.home, errs: errs)
 	_ = checkLoaded(p, goal: Goal.checked, makesProgram: true, options: given, errs: errs)
 	ast.locateAllErrors(p, errs: errs)
 	for e in errs 'errors'
-		if isOwnershipCode(e.code) and e.line >= generated.plantFirst and e.line <= generated.plantLast then return ""
+		if isOwnershipCode(e.code) and e.line >= generated.plantFirst and e.line <= generated.plantLast then return Option.none
 	end 'errors'
-	if errs.count() == 0 then return "it accepted it"
+	if errs.count() == 0 then return Option.some("it accepted it")
 	diag.sortErrors(errs)
-	return "it refused it otherwise: {joinErrors(errs)}"
+	return Option.some("it refused it otherwise: {joinErrors(errs)}")
 end 'plantedRefusal'
 
 // JudgedProgram is the program of a seed as a run judges it: what the generator wrote, the source the checker took, and what
@@ -693,12 +693,10 @@ function fuzzWorker(options FuzzOptions, library String) returns ExitCode
 				tally.behaviours = try tally.behaviours + outcome.behaviours otherwise panic("fuzz: more behaviours than memory")
 			end 'concurrent'
 			if generated.isPlanted() 'planted'
-				let refusal = plantedRefusal(generated, given: options.base)
-				if refusal != "" 'plantAccepted'
-					fail(tally, options: options, seed: seed, source: generated.planted, message: "the checker must refuse the planted {generated.plantName} at lines {generated.plantFirst} to {generated.plantLast} with an ownership error, and {refusal}")
-				end 'plantAccepted' else 'plantRefused'
-					tally.planted = table.successor(tally.planted)
-				end 'plantRefused'
+				match plantedRefusal(generated, given: options.base) 'plant'
+					some(refusal) then fail(tally, options: options, seed: seed, source: generated.planted, message: "the checker must refuse the planted {generated.plantName} at lines {generated.plantFirst} to {generated.plantLast} with an ownership error, and {refusal}")
+					none then tally.planted = table.successor(tally.planted)
+				end 'plant'
 			end 'planted'
 			if options.native 'native'
 				let check = compareNative(shared, source: source, outcome: outcome, pins: options.pins)

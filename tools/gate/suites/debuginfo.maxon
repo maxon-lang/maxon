@@ -606,17 +606,10 @@ type DebugInfoCheck implements sys.DirectoryWork
 		try monitoredMagic(suite, root: root)
 		for t in targets() 'faults'
 			let exe = FilePath.joinedSpelling(root, name: "overflow-{t}.exe")
-			let runner = try faultRunner(suite.host, t: t, exe: exe)
-			if runner.why != "" 'skipped'
-				skip("debug info: the fault line of {t}", why: runner.why)
-				continue 'faults'
-			end 'skipped'
-			let fault = try sys.ran("", env: suite.env, name: runner.name, args: runner.args)
-			let found = faultAddresses(fault.output)
-			if not found.isSome() then throw sys.fail("debug info: {exe} printed no fault line: {fault.output}")
-			let addresses = found.unwrap()
-			let named = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--symbolize", exe.clone(), "rip={addresses.rip}", "diag_base={addresses.base}"]))
-			if not named.succeeded or not named.output.contains(overflowLine) then throw sys.fail("debug info: rip={addresses.rip} diag_base={addresses.base} of {exe} symbolizes to {named.output}, not {overflowLine}")
+			match consumes try faultRunner(suite.host, t: t, exe: exe) 'runner'
+				skipped(why) then skip("debug info: the fault line of {t}", why: why)
+				run(name, args) then try checkFaultLine(suite, compiler: compiler, exe: exe, name: name, args: args)
+			end 'runner'
 		end 'faults'
 	end 'runIn'
 
@@ -2376,15 +2369,19 @@ function launchRefused(suite Suite, root String, option String, said String) thr
 	if out.succeeded or not out.output.contains(said) then throw sys.fail("debug info: {option} is not refused by name ({said}): {out.output}")
 end 'launchRefused'
 
-// FaultRunner is the command that runs the overflowing program built for a target on the host, or why the host cannot run it.
-type FaultRunner
-	var name as String
-	var args as StringArray
-	var why as String
+function checkFaultLine(suite Suite, compiler String, exe String, name String, args StringArray) throws sys.Failure
+	let fault = try sys.ran("", env: suite.env, name: name, args: args)
+	let found = faultAddresses(fault.output)
+	if not found.isSome() then throw sys.fail("debug info: {exe} printed no fault line: {fault.output}")
+	let addresses = found.unwrap()
+	let named = try sys.ran("", env: suite.env, name: compiler, args: debugArgs(["--symbolize", exe.clone(), "rip={addresses.rip}", "diag_base={addresses.base}"]))
+	if not named.succeeded or not named.output.contains(overflowLine) then throw sys.fail("debug info: rip={addresses.rip} diag_base={addresses.base} of {exe} symbolizes to {named.output}, not {overflowLine}")
+end 'checkFaultLine'
 
-	static function make(name String, consumes args StringArray, why String) returns FaultRunner
-		return FaultRunner{name: name.clone(), args: args, why: why.clone()}
-	end 'make'
+// FaultRunner is the command that runs the overflowing program built for a target on the host, or why the host cannot run it.
+union FaultRunner
+	run(name String, args StringArray)
+	skipped(why String)
 end 'FaultRunner'
 
 // faultRunner is the command that runs the overflowing program built for a target on the host, or why the host cannot run
@@ -2393,11 +2390,13 @@ end 'FaultRunner'
 function faultRunner(h Host, t String, exe String) returns FaultRunner throws sys.Failure
 	if h.windows() and t == "x64-linux" and not h.hostOnly 'wsl'
 		try specs.assertWsl()
-		return FaultRunner.make(Wsl.executable().displayName(), args: try wslProgram(exe, arguments: StringArray.create(0)), why: "")
+		return FaultRunner.run(Wsl.executable().displayName(), args: try wslProgram(exe, arguments: StringArray.create(0)))
 	end 'wsl'
-	if t == h.target then return FaultRunner.make(exe, args: StringArray.create(0), why: "")
-	let why = try runsTarget(h, t: t)
-	return FaultRunner.make(exe, args: StringArray.create(0), why: why)
+	if t == h.target then return FaultRunner.run(exe.clone(), args: StringArray.create(0))
+	return match consumes try runsTarget(h, t: t) 'why'
+		some(reason) gives FaultRunner.skipped(reason)
+		none gives FaultRunner.run(exe.clone(), args: StringArray.create(0))
+	end 'why'
 end 'faultRunner'
 
 // imageOffsetsSymbolize holds --symbolize's image= form to its code offsets: an offset from the image's start, as macOS's

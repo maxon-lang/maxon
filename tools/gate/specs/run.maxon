@@ -350,11 +350,11 @@ function linesStarting(text String, prefix String) returns StringArray
 	return found
 end 'linesStarting'
 
-// toolsLine is the line of the runs of the tests that have a deadline row, or "" when no such test ran.
-export function toolsLine(text String) returns String
+// toolsLine is the line of the runs of the tests that have a deadline row, or none when no such test ran.
+export function toolsLine(text String) returns Option with String
 	let found = linesStarting(text, prefix: toolRunsPrefix)
-	if found.count() == 0 then return ""
-	return found.get(0).clone()
+	if found.count() == 0 then return Option.none
+	return Option.some(found.get(0).clone())
 end 'toolsLine'
 
 let digitZero = 48 as Byte
@@ -379,8 +379,8 @@ function countedAt(line String, start Count, word String) returns Option with Co
 end 'countedAt'
 
 // countsOf is the runner's count of the run, `<n> passed, <n> failed, <n> skipped`, from the start of the first line that has it,
-// or "" when it printed none.
-export function countsOf(text String) returns String
+// or none when it printed none.
+export function countsOf(text String) returns Option with String
 	for line in text.lines() 'lines'
 		let passed = countedAt(line, start: 0, word: " passed, ")
 		if not passed.isSome() then continue 'lines'
@@ -388,10 +388,17 @@ export function countsOf(text String) returns String
 		if not failed.isSome() then continue 'lines'
 		let skipped = countedAt(line, start: failed.unwrap(), word: " skipped")
 		if not skipped.isSome() then continue 'lines'
-		return line.sliceBytes(0, endPos: skipped.unwrap()).clone()
+		return Option.some(line.sliceBytes(0, endPos: skipped.unwrap()).clone())
 	end 'lines'
-	return ""
+	return Option.none
 end 'countsOf'
+
+export function countsShown(text String) returns String
+	return match countsOf(text) 'counts'
+		some(c) gives c.clone()
+		none gives "the runner printed no counts"
+	end 'counts'
+end 'countsShown'
 
 // lostLines are the lines of the tests of the list that did not pass: `LOST file.md: test: what`, and the runner's line of how
 // many tests of the list did not pass.
@@ -445,10 +452,14 @@ end 'required'
 
 function requiredOf(run SpecRun, compiler String, set SpecSet, recording bool, namesScoped bool) throws sys.Failure
 	let out = run.ran.output.clone()
-	let tools = toolsLine(out)
-	if tools != "" then print("{tools}\n")
-	let counts = countsOf(out)
-	if counts == "" then throw noCount(run.ran)
+	match toolsLine(out) 'tools'
+		some(tools) then print("{tools}\n")
+		none then break
+	end 'tools'
+	let counts = try match countsOf(out) 'counts'
+		some(c) gives c.clone()
+		none throws noCount(run.ran)
+	end 'counts'
 	if not run.ran.succeeded then throw failedRun(out, ending: run.ran.endText(), counts: counts)
 	let news = linesStarting(out, prefix: "NEW ").count()
 	if recording then try recordOnLinux(compiler, set: set)
@@ -514,7 +525,7 @@ function record(set SpecSet) throws sys.Failure
 	end 'failed'
 	try recordOnLinux(compiler, set: set)
 	let out = run.ran.output.clone()
-	print("specs: {countsOf(out)}; {linesStarting(out, prefix: "NEW ").count()} added to and {linesStarting(out, prefix: "DROPPED ").count()} dropped from specs/passed.txt; {try scopedCount()}\n")
+	print("specs: {countsShown(out)}; {linesStarting(out, prefix: "NEW ").count()} added to and {linesStarting(out, prefix: "DROPPED ").count()} dropped from specs/passed.txt; {try scopedCount()}\n")
 end 'record'
 
 // assertWsl fails unless WSL can run a Linux program: wsl.exe is installed and its default distribution starts one.
@@ -562,7 +573,7 @@ function recordOnLinux(compiler String, set SpecSet) throws sys.Failure
 	let after = try passedrows.read(passedPath())
 	let gained = passedrows.gainedTarget(before, after: after, target: linuxTarget)
 	let took = sys.durationText(sys.roundedTo(sys.since(start), unit: sys.tenthOfASecond))
-	print("{linuxStep}: {lacking.count()} rows of {passedName} lacked {linuxTarget}; {countsOf(out.output)}; {gained.count()} gained it, {try lacking.count() - gained.count() otherwise panic("gate: more rows gained the target than lacked it")} did not pass and stay as they were ({took})\n")
+	print("{linuxStep}: {lacking.count()} rows of {passedName} lacked {linuxTarget}; {countsShown(out.output)}; {gained.count()} gained it, {try lacking.count() - gained.count() otherwise panic("gate: more rows gained the target than lacked it")} did not pass and stay as they were ({took})\n")
 	for key in gained 'gained'
 		print("  gained {linuxTarget}: {key}\n")
 	end 'gained'

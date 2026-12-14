@@ -111,9 +111,13 @@ Apply these standards when writing or reviewing any code:
   change in all other targets (e.g. arm64) where applicable.
 - **Consolidate redundant match arms** — collapse multiple cases with the same result into one.
 - **No thin wrapper functions** — remove functions that do nothing but delegate to one other call.
-- **No sentinel return values** — a function that cannot return a valid value must throw, not return
-  `""`, `-1`, `null`, or similar. The anonymous identity
-  (`UnnamedTypeId`), real empty text and real domain values are not sentinels.
+- **No sentinel return values** — a result is a sentinel when it stands for none, failed, or not found
+  and some caller acts on that by comparing it with `""`, `-1`, or similar. Return `Option with T` when
+  absence is a normal outcome, throw when absence breaks an invariant or the work failed, or return a named
+  union when the outcome has states worth naming. Not sentinels: text every caller only concatenates or
+  prints (an empty report, a hint suffix, an empty executable suffix), a three-way compare's `-1`, the
+  empty text of the token past the last one, the anonymous identity (`UnnamedTypeId`), and real domain
+  values.
 - **Blank lines for readability** — around control flow statements and between logical sections.
 - **No magic values** — replace bare literal constants with named `static` constants that describe
   their meaning. Group a related set into a `static enum` rather than scattering them.

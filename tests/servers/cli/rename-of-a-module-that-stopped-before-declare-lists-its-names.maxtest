@@ -1,0 +1,23 @@
+let RenameBeforeDeclareCaseDirName = "cli-rename-before-declare"
+
+let RenameBeforeDeclareMainSource = "function main(x String) returns ExitCode\n\tlet y = sub.v\n\treturn 0\nend 'main'\n"
+
+let RenameBeforeDeclareBrokenSource = "let bad =\n"
+
+let RenameDeadlineMs = 60000
+
+test 'rename on a module that stopped before declare lists its matching names and leaves the file unchanged'
+	let root = harness.freshOutsideCheckoutDir(RenameBeforeDeclareCaseDirName)
+	let projectDir = harness.stagingDir("{root.join("prog")}")
+	let subDir = harness.stagingDir("{projectDir.join("sub")}")
+	let mainFile = projectDir.join("main.maxon")
+	harness.writeStagedFile(mainFile, content: RenameBeforeDeclareMainSource)
+	harness.writeStagedFile(subDir.join("broken.maxon"), content: RenameBeforeDeclareBrokenSource)
+	let ran = harness.spawnCompiler(["rename", "String=Text", "{projectDir}"], staged: root, deadline: MxWaitDeadline.within(RenameDeadlineMs as WaitDeadlineMs))
+	let after = try File.readText(mainFile) otherwise panic("could not read {mainFile} back")
+	harness.discardStagedDir(root)
+	if not ran.succeeded() then panic("maxon rename failed: {ran.stdout}{ran.stderr}")
+	if not ran.stdout.contains("unplaced ") or not ran.stdout.contains("'String'") then panic("expected rename output to list the unchecked String site, got: {ran.stdout}")
+	if not ran.stdout.contains("renamed in 0 files; 1 place was not checked and is listed above") then panic("expected rename summary of 1 unchecked place, got: {ran.stdout}")
+	if after != RenameBeforeDeclareMainSource then panic("rename modified a file that stopped before declare")
+end 'rename on a module that stopped before declare lists its matching names and leaves the file unchanged'

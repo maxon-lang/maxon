@@ -563,13 +563,13 @@ function missAt(s Scan, file Count, at Count, consumes name String) returns Rena
 	return sites
 end 'missAt'
 
-// nodeName is the name a type reference, a name or a member step writes, or "".
-function nodeName(t ast.Tree, id ast.NodeID) returns String
+// nodeName is the name a type reference, a name or a member step writes, or none.
+function nodeName(t ast.Tree, id ast.NodeID) returns Option with String
 	let kind = t.kindOf(id)
-	if kind == ast.NodeKind.typeRef then return ast.typeRefName(t, id: id).clone()
-	if kind == ast.NodeKind.nameExpr then return ast.nameExprName(t, id: id).clone()
-	if kind == ast.NodeKind.memberExpr then return ast.memberExprName(t, id: id).clone()
-	return ""
+	if kind == ast.NodeKind.typeRef then return Option.some(ast.typeRefName(t, id: id).clone())
+	if kind == ast.NodeKind.nameExpr then return Option.some(ast.nameExprName(t, id: id).clone())
+	if kind == ast.NodeKind.memberExpr then return Option.some(ast.memberExprName(t, id: id).clone())
+	return Option.none
 end 'nodeName'
 
 // typeName is the sites that rename the type that a type reference or a name writes, when it is a built-in one that a rule names.
@@ -818,12 +818,16 @@ function moduleSites(p ast.Project, s Scan) returns RenameSites
 		// The compile stopped before the declare stage, so nothing is resolved: the module's names are listed.
 		for n in 1 upto nodes 'names'
 			let id = ast.nodeOf(n)
+			var name = ""
+			match consumes nodeName(p.moduleAt(s.module).tree, id: id) 'named'
+				some(found) then name = found
+				none then continue 'names'
+			end 'named'
 			for r in 0 upto s.rules.count() 'rules'
-				let name = nodeName(p.moduleAt(s.module).tree, id: id)
-				if name != "" and name == s.rules.get(r).old 'named'
+				if name == s.rules.get(r).old 'matched'
 					let place = s.text.at(p.moduleAt(s.module).tree.startOf(id) as Count)
-					sites.append(missAt(s, file: place.file, at: place.local, name: name))
-				end 'named'
+					sites.append(missAt(s, file: place.file, at: place.local, name: name.clone()))
+				end 'matched'
 			end 'rules'
 		end 'names'
 		return sites

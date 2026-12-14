@@ -277,9 +277,18 @@ end 'runEndSide'
 // argument be written.
 function unprovenText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site CallSite, term ast.RequireTerm, info ast.CallInfo, receiver ast.NodeID) returns String
 	let name = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: owner).name.clone()
-	let first = argumentText(p, ms: ms, owner: owner, site: site, side: term.x, info: info, receiver: receiver, given: "")
-	let second = argumentText(p, ms: ms, owner: owner, site: site, side: term.y, info: info, receiver: receiver, given: first)
-	let given = "{first}{second}"
+	let first = argumentText(p, ms: ms, owner: owner, site: site, side: term.x, info: info, receiver: receiver)
+	let second = argumentText(p, ms: ms, owner: owner, site: site, side: term.y, info: info, receiver: receiver)
+	let given = match first 'first'
+		some(a) gives match second 'second'
+			some(b) gives ", where {a}" if a == b else ", where {a} and {b}"
+			none gives ", where {a}"
+		end 'second'
+		none gives match second 'second'
+			some(b) gives ", where {b}"
+			none gives ""
+		end 'second'
+	end 'first'
 	let words = SiteWords.of(site, name: name)
 	var fix = words.fix.clone()
 	let defaulted = defaultedParam(term, info: info)
@@ -298,8 +307,8 @@ function leftToDefault(side ast.RequireSide, info ast.CallInfo) returns bool
 	return side.isPlace() and side.root == ast.RequireRoot.requireParam and (side.param >= info.ordered.count() or info.ordered.get(side.param) == 0)
 end 'leftToDefault'
 
-function argumentText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site CallSite, side ast.RequireSide, info ast.CallInfo, receiver ast.NodeID, given String) returns String
-	if not side.isPlace() then return ""
+function argumentText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site CallSite, side ast.RequireSide, info ast.CallInfo, receiver ast.NodeID) returns Option with String
+	if not side.isPlace() then return Option.none
 	var param = "self"
 	var arg = receiver
 	if side.root == ast.RequireRoot.requireParam 'param'
@@ -307,7 +316,7 @@ function argumentText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site 
 		arg = 0 as ast.NodeID
 		if side.param < info.ordered.count() then arg = info.ordered.get(side.param)
 	end 'param'
-	if arg != 0 and argumentWords(ms.tree(), e: arg) == param then return ""
+	if arg != 0 and argumentWords(ms.tree(), e: arg) == param then return Option.none
 	var text = "the caller's 'self'"
 	if site == CallSite.siteCase then text = "the service the message is posted to"
 	if arg != 0 'written'
@@ -315,10 +324,7 @@ function argumentText(p ast.Project, ms ast.ModuleState, owner ast.FuncID, site 
 	end 'written' else if side.root == ast.RequireRoot.requireParam 'defaulted'
 		text = "left to its default"
 	end 'defaulted'
-	let part = "'{param}' is {text}"
-	if given.contains(part) then return ""
-	let lead = ", where " if given == "" else " and "
-	return "{lead}{part}"
+	return Option.some("'{param}' is {text}")
 end 'argumentText'
 
 // argumentWords is the text of an argument: a place as the code names it, or the expression as written.

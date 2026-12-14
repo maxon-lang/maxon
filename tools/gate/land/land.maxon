@@ -381,23 +381,18 @@ export type Landing
 				return Result.again
 			end 'bigger'
 		end 'moved'
-		let dry = try self.readyToPush(subject)
-		if dry 'dry'
-			r.ended = "dry run"
-			return Result.dryRun
-		end 'dry'
-		let pushed = try self.pushMain()
-		if pushed == "" 'pushed'
-			r.ended = "pushed"
-			return Result.landed
-		end 'pushed'
-		if pushed.startsWith(movedPrefix) 'movedBefore'
-			print("Main moved before the push ({pushed}): the lock is let go, and the next round rebases over it\n")
-			r.ended = "main moved before the push, another round"
-			return Result.again
-		end 'movedBefore'
-		throw sys.fail("landing stopped at the push: {pushed}")
+		match consumes try self.pushReady(r, subject: subject) 'outcome'
+			pushed then return Result.landed
+			dryRun then return Result.dryRun
+			moved(refused) then return self.movedBeforePush(r, refused: refused)
+		end 'outcome'
 	end 'pushUnderLock'
+
+	function movedBeforePush(mutates r Round, refused String) returns Result
+		print("Main moved before the push ({refused}): the lock is let go, and the next round rebases over it\n")
+		r.ended = "main moved before the push, another round"
+		return Result.again
+	end 'movedBeforePush'
 
 	// rebaseAndPush is the last round's part that holds the lock: the rebase onto main, the checks that what main gained calls for, and
 	// the push, once more when main moved.
@@ -406,23 +401,45 @@ export type Landing
 		var fetched = false
 		for attempt in 1 upto 3 'attempts'
 			_ = try self.recheck(r, underLock: true, fetched: fetched, limit: Tier.rebased)
-			let dry = try self.readyToPush(subject)
-			if dry 'dry'
-				r.ended = "dry run"
-				return Result.dryRun
-			end 'dry'
-			let pushed = try self.pushMain()
-			if pushed == "" 'pushed'
-				r.ended = "pushed"
-				return Result.landed
-			end 'pushed'
-			if not pushed.startsWith(movedPrefix) then throw sys.fail("landing stopped at the push: {pushed}")
-			if attempt == 2 then throw sys.fail("landing stopped at the push: main moved again after the retry: {pushed}")
-			print("Main moved before the push ({pushed}): rebasing once more\n")
+			match consumes try self.pushReady(r, subject: subject) 'outcome'
+				pushed then return Result.landed
+				dryRun then return Result.dryRun
+				moved(refused) then try self.retryMovedPush(attempt, refused: refused, prefix: "landing stopped at the push: ", of: "")
+			end 'outcome'
 			fetched = true
 		end 'attempts'
 		panic("land: the attempts to push ended")
 	end 'rebaseAndPush'
+
+	// pushReady verifies the tip and lock, stops for a dry run, or pushes to main; a refusal for any cause but main moving fails.
+	function pushReady(mutates self, mutates r Round, subject String) returns PushOutcome throws sys.Failure
+		let dry = try self.readyToPush(subject)
+		if dry 'dry'
+			r.ended = "dry run"
+			return PushOutcome.dryRun
+		end 'dry'
+		return match consumes try self.pushMain() 'pushed'
+			none gives self.markPushed(r)
+			some(why) gives PushOutcome.moved(try self.movedReason(why, prefix: "landing stopped at the push: "))
+		end 'pushed'
+	end 'pushReady'
+
+	function markPushed(mutates r Round) returns PushOutcome
+		r.ended = "pushed"
+		return PushOutcome.pushed
+	end 'markPushed'
+
+	// movedReason returns why when main moved, and fails with prefix otherwise.
+	function movedReason(consumes why String, prefix String) returns String throws sys.Failure
+		if not why.startsWith(movedPrefix) then throw sys.fail("{prefix}{why}")
+		return why
+	end 'movedReason'
+
+	// retryMovedPush reports that main moved before a push on the first attempt, and fails on the second.
+	function retryMovedPush(attempt Count, refused String, prefix String, of String) throws sys.Failure
+		if attempt == 2 then throw sys.fail("{prefix}main moved again after the retry: {refused}")
+		print("Main moved before the push{of} ({refused}): rebasing once more\n")
+	end 'retryMovedPush'
 
 	// readyToPush checks that the tip is gated and the lock is still the landing's, and tells whether this is a dry run, which ends
 	// here.
@@ -441,20 +458,24 @@ export type Landing
 		return false
 	end 'readyToPush'
 
-	// pushMain pushes the tip to main, which only a fast-forward can change. It gives "" when it pushed, else why not, starting with
-	// movedPrefix when main moved.
-	function pushMain(mutates self) returns String throws sys.Failure
-		var refused = ""
+	// pushMain pushes the tip to main, which only a fast-forward can change. It gives none when it pushed, else some(why),
+	// starting with movedPrefix when main moved.
+	function pushMain(mutates self) returns Option with String throws sys.Failure
+		var refused = Option.none as Option with String
 		try repo.pushMain() otherwise (error) 'refused'
-			refused = error.text()
+			refused = Option.some(error.text())
 		end 'refused'
-		if refused == "" then return ""
+		var why = ""
+		match refused 'r'
+			none then return Option.none
+			some(text) then why = text.clone()
+		end 'r'
 		try repo.fetchMain() otherwise (error) 'unfetched'
-			return "{refused}; {error.text()}"
+			return Option.some("{why}; {error.text()}")
 		end 'unfetched'
 		let contains = try repo.mainInHead() otherwise true
-		if not contains then return "{movedPrefix}{refused}"
-		return refused
+		if not contains then return Option.some("{movedPrefix}{why}")
+		return Option.some(why)
 	end 'pushMain'
 
 	// requireClean fails when the checkout has a tracked file that differs from its commit, which a rebase would refuse and a landing
@@ -592,27 +613,30 @@ export type Landing
 			throw error
 		end 'unkeyed'
 		let steps = check.planned(run, since: since)
-		let ranFailure = self.ranSteps(run, steps: steps)
-		let failure = check.failureRecorded(repo.dir, before: before, since: since, failure: ranFailure)
+		let ranVerdict = self.ranSteps(run, steps: steps)
+		let verdict = check.failureRecorded(repo.dir, before: before, since: since, verdict: ranVerdict)
 		sys.releaseMachineLock(held)
-		if failure != "" then throw sys.fail(failure)
+		match verdict 'verdict'
+			passed then break
+			failed(why) then throw sys.fail(why)
+		end 'verdict'
 	end 'focusedGate'
 
-	// ranSteps runs the steps, each timed, refreshing the lock between them, and gives what failed, or "".
-	function ranSteps(mutates self, mutates run check.Focused, steps check.Candidates) returns String
+	// ranSteps runs the steps, each timed, refreshing the lock between them, and gives their verdict.
+	function ranSteps(mutates self, mutates run check.Focused, steps check.Candidates) returns sys.StepVerdict
 		let started = sys.now()
 		var own = suites.Times.create()
 		for c in steps 'steps'
 			self.refreshLock()
-			let failure = run.ranOne(c, times: own)
-			if failure != "" 'failed'
+			let verdict = run.ranOne(c, times: own)
+			if not verdict.isPassed() 'failed'
 				times.addAll(own)
-				return failure
+				return verdict
 			end 'failed'
 		end 'steps'
 		own.printSummary(sys.since(started))
 		times.addAll(own)
-		return ""
+		return sys.StepVerdict.passed
 	end 'ranSteps'
 
 	// regenerate writes the generated files again, as a rebase that calls for it does before its recheck (regenerates): the generators
@@ -694,14 +718,20 @@ export type Landing
 					print("The rebase of the row conflicted in {path}, resolved by tool: {resolutionOf(path).text()}\n")
 				end 'resolved'
 			end 'rebase'
-			let pushed = try self.pushMain()
-			if pushed == "" then return
-			if not pushed.startsWith(movedPrefix) then throw sys.fail("the push of the row: {pushed}")
-			if attempt == 2 then throw sys.fail("main moved again after the retry: {pushed}")
-			print("Main moved before the push of the row ({pushed}): rebasing once more\n")
+			match consumes try self.pushMain() 'pushed'
+				none then return
+				some(why) then try self.retryMovedPush(attempt, refused: try self.movedReason(why, prefix: "the push of the row: "), prefix: "", of: " of the row")
+			end 'pushed'
 		end 'attempts'
 	end 'rowPushes'
 end 'Landing'
+
+// PushOutcome is how an attempt to push a ready tip ended: pushed, stopped for a dry run, or refused because main moved.
+union PushOutcome
+	pushed
+	dryRun
+	moved(why String)
+end 'PushOutcome'
 
 // Row is how the row of the self compile time ended: none was called for, or how far it got, with the measurement's words once
 // there is one.

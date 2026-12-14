@@ -217,7 +217,7 @@ export type Focused
 	// make is the run for the paths that changed since the revision and the cases they select. The other targets' lanes are CI's: of their executables
 	// the focused gate runs only a selected case that the host skips, on a target the host runs (CaseStep.otherTargets).
 	export static function make(consumes changed StringArray, since String, selection Selection) returns Focused throws sys.Failure
-		let host = suites.Host.of(hosts.target(), hostOnly: true, part: "")
+		let host = suites.Host.of(hosts.target(), hostOnly: true, part: Option.none)
 		var suite = suites.Suite.make(host.clone(), compiler: try sys.absolute(compilers.compilerPath()))
 		var documents = StringArray.create(0)
 		for path in changed 'documents'
@@ -278,8 +278,8 @@ export type Focused
 		end 'doing'
 	end 'alwaysWhy'
 
-	// failureOf does what the candidate does and gives what it failed with, or "".
-	function failureOf(mutates self, c Candidate) returns String
+	// failureOf does what the candidate does and gives its verdict.
+	function failureOf(mutates self, c Candidate) returns sys.StepVerdict
 		return match c.doing 'doing'
 			gate(work) gives gate.failureOfStep(Step.make(c.name, work: work.clone()))
 			suite(s) gives suite.failureOfStep(s)
@@ -287,19 +287,19 @@ export type Focused
 		end 'doing'
 	end 'failureOf'
 
-	// ran runs the steps, each timed into times, and gives what failed, or "".
-	function ran(mutates self, steps Candidates, mutates times suites.Times) returns String
+	// ran runs the steps, each timed into times, and gives their verdict.
+	function ran(mutates self, steps Candidates, mutates times suites.Times) returns sys.StepVerdict
 		for c in steps 'steps'
-			let failed = self.ranOne(c, times: times)
-			if failed != "" then return failed
+			let verdict = self.ranOne(c, times: times)
+			if not verdict.isPassed() then return verdict
 		end 'steps'
-		return ""
+		return sys.StepVerdict.passed
 	end 'ran'
 
-	// ranOne runs the step, timed into times, and gives what failed, or "".
-	export function ranOne(mutates self, c Candidate, mutates times suites.Times) returns String
+	// ranOne runs the step, timed into times, and gives its verdict.
+	export function ranOne(mutates self, c Candidate, mutates times suites.Times) returns sys.StepVerdict
 		let start = sys.now()
-		return times.ended(c.name, start: start, failure: self.failureOf(c))
+		return times.ended(c.name, start: start, verdict: self.failureOf(c))
 	end 'ranOne'
 end 'Focused'
 
@@ -352,13 +352,14 @@ end 'FocusedOptions'
 // runFocused is `gate check --focused`: the note of main's CI, then the steps that the paths that changed call for, each timed.
 export function runFocused(args StringArray) returns ExitCode
 	mainCINote()
-	let failure = try focusedFailure(args) otherwise (error) 'failed'
+	let verdict = try focusedFailure(args) otherwise (error) 'failed'
 		print("{error.text()}\n")
 		return 1
 	end 'failed'
-	if failure == "" then return 0
-	print("{failure}\n")
-	return 1
+	return match verdict 'verdict'
+		passed gives 0
+		failed(why) gives printCheckFailure(why)
+	end 'verdict'
 end 'runFocused'
 
 // changedRun is the focused gate of the paths changed since the revision (the merge base with origin/main for "", which since is set
@@ -387,8 +388,8 @@ export function planned(run Focused, since String) returns Candidates
 	return steps
 end 'planned'
 
-// focusedFailure runs the focused gate, and gives what failed, or "", or fails before it runs a step.
-function focusedFailure(args StringArray) returns String throws sys.Failure
+// focusedFailure runs the focused gate, and gives its verdict, or fails before it runs a step.
+function focusedFailure(args StringArray) returns sys.StepVerdict throws sys.Failure
 	let started = sys.now()
 	let o = try FocusedOptions.parse(args)
 	var since = o.since.clone()
@@ -396,10 +397,10 @@ function focusedFailure(args StringArray) returns String throws sys.Failure
 	let before = try cleanKey("", since: since)
 	let steps = planned(run, since: since)
 	var times = suites.Times.create()
-	let failure = failureRecorded("", before: before, since: since, failure: run.ran(steps, times: times))
+	let verdict = failureRecorded("", before: before, since: since, verdict: run.ran(steps, times: times))
 	times.printSummary(sys.since(started))
-	if failure == "" then print("focused gate passed\n")
-	return failure
+	if verdict.isPassed() then print("focused gate passed\n")
+	return verdict
 end 'focusedFailure'
 
 // mainVerdictsRead is how many of main's newest commits are looked through for a decided CI verdict, a call of GitHub's each: CI

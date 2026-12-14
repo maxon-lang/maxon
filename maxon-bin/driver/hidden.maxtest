@@ -27,3 +27,31 @@ test 'a consequence beside a reported refusal stays hidden'
 	if errs.count() != 1 or errs.get(0).code != diag.errUnknownType then panic("expected the reported refusal alone, got {errs.count()} errors")
 	if errs.get(0).message.startsWith(ast.hiddenRefusalNote) then panic("a reported refusal is noted as hidden: {errs.get(0).format()}")
 end 'a consequence beside a reported refusal stays hidden'
+
+test 'an unqualified library name in a library-tier build reports a qualify hint without panicking'
+	var process = TestProcess.start()
+	let root = ast.temporaryPath("minimaxon-driver-libqualify-{Process.id()}")
+	let stdlibDir = FilePath.joinedSpelling(root, name: "stdlib")
+	let coreDir = FilePath.joinedSpelling(stdlibDir, name: "core")
+	let useDir = FilePath.joinedSpelling(stdlibDir, name: "use")
+	let thingFile = FilePath.joinedSpelling(coreDir, name: "Thing.maxon")
+	let useFile = FilePath.joinedSpelling(useDir, name: "Use.maxon")
+	try Directory.createAll(try FilePath.from(coreDir) otherwise panic("invalid core dir")) otherwise panic("cannot create core dir")
+	try Directory.createAll(try FilePath.from(useDir) otherwise panic("invalid use dir")) otherwise panic("cannot create use dir")
+	try File.writeText(try FilePath.from(thingFile) otherwise panic("invalid thing file"), content: "public type Thing\n\tvar x as Count\nend 'Thing'\n") otherwise panic("cannot write thing file")
+	try File.writeText(try FilePath.from(useFile) otherwise panic("invalid use file"), content: "public function f(t Thing) returns Count\n\treturn t.x\nend 'f'\n") otherwise panic("cannot write use file")
+	var home = checkoutHome()
+	home.library = Option.some(stdlibDir.clone())
+	var options = process.options(home)
+	options.answersErrors = true
+	let built = buildPath(stdlibDir, output: "", options: options, hold: Option.none).unstopped()
+	try File.delete(try FilePath.from(thingFile) otherwise panic("invalid thing file")) otherwise ignore
+	try File.delete(try FilePath.from(useFile) otherwise panic("invalid use file")) otherwise ignore
+	try Directory.delete(try FilePath.from(coreDir) otherwise panic("invalid core dir")) otherwise ignore
+	try Directory.delete(try FilePath.from(useDir) otherwise panic("invalid use dir")) otherwise ignore
+	try Directory.delete(try FilePath.from(stdlibDir) otherwise panic("invalid stdlib dir")) otherwise ignore
+	try Directory.delete(try FilePath.from(root) otherwise panic("invalid root dir")) otherwise ignore
+	process.ended()
+	if built.errors.count() == 0 then panic("expected an unqualified-name error in a library-tier build")
+	if not built.errors.get(0).message.contains("core.Thing") then panic("expected a core.Thing qualify hint, got {built.errors.get(0).format()}")
+end 'an unqualified library name in a library-tier build reports a qualify hint without panicking'

@@ -123,9 +123,8 @@ function documentSamples(documents Documents) returns Found throws sys.Failure
 	return found
 end 'documentSamples'
 
-// failureOfSample writes the sample as a program in a directory of its own below scratch and checks it, and gives what the
-// compiler said when it refused it, or "".
-function failureOfSample(s Sample, number Count, compiler String, env EnvMap, scratch String) returns String throws sys.Failure
+// failureOfSample writes the sample as a program in a directory of its own below scratch and checks it, giving its verdict.
+function failureOfSample(s Sample, number Count, compiler String, env EnvMap, scratch String) returns sys.StepVerdict throws sys.Failure
 	let dir = FilePath.joinedSpelling(scratch, name: "{number}")
 	try sys.makeDirectories(dir)
 	var program = s.lines.clone()
@@ -152,23 +151,25 @@ function failureOfSample(s Sample, number Count, compiler String, env EnvMap, sc
 		args.push(file.clone())
 	end 'program'
 	let out = try sys.ran("", env: env, name: compiler, args: args)
-	if out.succeeded then return ""
-	return "{s.name()}: the sample does not compile ({out.ending}); its lines are counted from the line after the fence:\n{out.output}"
+	if out.succeeded then return sys.StepVerdict.passed
+	return sys.StepVerdict.failed("{s.name()}: the sample does not compile ({out.ending}); its lines are counted from the line after the fence:\n{out.output}")
 end 'failureOfSample'
 
-// outcomeOf is what checking the sample failed with, the gate's own failure to check it included, or "".
-function outcomeOf(s Sample, number Count, compiler String, env EnvMap, scratch String) returns String
+// outcomeOf is the verdict of checking the sample, the gate's own failure to check it included.
+function outcomeOf(s Sample, number Count, compiler String, env EnvMap, scratch String) returns sys.StepVerdict
 	return try failureOfSample(s, number: number, compiler: compiler, env: env, scratch: scratch) otherwise (error) 'failed'
-		return "{s.name()}: {error.text()}"
+		return sys.StepVerdict.failed("{s.name()}: {error.text()}")
 	end 'failed'
 end 'outcomeOf'
+
+typealias SampleVerdicts = Array with sys.StepVerdict
 
 // checkSamples checks every sample of the documents with the compiler, and fails naming each one it refused.
 export function checkSamples(compiler String, env EnvMap, documents Documents) throws sys.Failure
 	let found = try documentSamples(documents)
 	let scratch = try sys.scratchDirectory("samples-")
-	// Each sample is a compile of its own, so they run at once, each writing what it failed with into its own element.
-	var outcomes = StringArray.filled(found.samples.count(), value: "")
+	// Each sample is a compile of its own, so they run at once, each writing its verdict into its own element.
+	var outcomes = SampleVerdicts.filled(found.samples.count(), value: sys.StepVerdict.passed)
 	parallel (i, outcome) in outcomes.enumerated() 'samples'
 		let sample = try found.samples.get(i) otherwise panic("gate: an outcome has no sample")
 		outcome = outcomeOf(sample, number: i as Count, compiler: compiler, env: env, scratch: scratch)
@@ -176,7 +177,10 @@ export function checkSamples(compiler String, env EnvMap, documents Documents) t
 	sys.removeTree(scratch)
 	var failures = StringArray.create(0)
 	for outcome in outcomes 'outcomes'
-		if outcome != "" then failures.push(outcome.clone())
+		match outcome 'verdict'
+			passed then break
+			failed(why) then failures.push(why.clone())
+		end 'verdict'
 	end 'outcomes'
 	if failures.count() == 0 then return
 	throw sys.fail("{failures.joined(separator: "\n")}\n{failures.count()} of the {found.samples.count()} samples of {samplesDirectory}/*.md do not compile ({found.marked} more are marked {fragmentMarker} or {errorMarker} and not checked): fix each, or mark a block that is not a whole program ```{maxonLanguage} {fragmentMarker} (docs/COMPILER.md, \"The gate\")")

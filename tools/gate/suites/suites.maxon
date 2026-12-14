@@ -109,11 +109,15 @@ export function compileOnlyFlags(t String) returns StringArray
 	return words("--compile-only --target={t} {compilers.verifyIrFlag}")
 end 'compileOnlyFlags'
 
-// partRuns is whether a run of the part runs the steps of the lane: the part of no name runs every lane, and a list of parts
+// partRuns is whether a run of the part runs the steps of the lane: none runs every lane, and a list of parts
 // separated by commas (`--part=main,fuzz`) runs the lanes of each.
-export function partRuns(part String, lane String) returns bool
-	if part == "" then return true
-	for name in part.split(",") 'names'
+export function partRuns(part Option with String, lane String) returns bool
+	var text = ""
+	match part 'part'
+		none then return true
+		some(p) then text = p.clone()
+	end 'part'
+	for name in text.split(",") 'names'
 		if name == partFuzz 'fuzz'
 			if lane == fuzzLane then return true
 		end 'fuzz' else if name == partCross 'cross'
@@ -125,19 +129,21 @@ export function partRuns(part String, lane String) returns bool
 	return false
 end 'partRuns'
 
-// partHas is whether the run's part is, or lists, the named part; a run of no part has them all.
-export function partHas(part String, name String) returns bool
-	if part == "" then return true
-	return part.split(",").contains(name)
+// partHas is whether the run's part is, or lists, the named part; none has them all.
+export function partHas(part Option with String, name String) returns bool
+	return match part 'part'
+		none gives true
+		some(p) gives p.split(",").contains(name)
+	end 'part'
 end 'partHas'
 
-// checkedPart is the part, which fails when a name of it is no part's.
-export function checkedPart(part String) returns String throws sys.Failure
-	if part == "" then return ""
+// checkedPart is the part, or none for all parts, failing when a name of it is no part's.
+export function checkedPart(part String) returns Option with String throws sys.Failure
+	if part == "" then return Option.none
 	for name in part.split(",") 'names'
 		if not allParts().contains(name) then throw sys.fail("{partFlag}{part}: the parts are {allParts().joined(separator: ", ")}, which a list of them joins with commas")
 	end 'names'
-	return part.clone()
+	return Option.some(part.clone())
 end 'checkedPart'
 
 // Host is the system the suites run on, as the compiler names targets, and what it has to run another target's executables.
@@ -150,10 +156,10 @@ export type Host
 	export var lanesWhy as String
 	// hostOnly is whether the run is --host-only: it runs no other target's executables, and says so.
 	export var hostOnly as bool
-	// part is the part of the gate that the run is limited to (--part), "" for all of it.
-	export var part as String
+	// part is the part of the gate that the run is limited to (--part), or none for all of it.
+	export var part as Option with String
 
-	export static function of(target String, hostOnly bool, part String) returns Host
+	export static function of(target String, hostOnly bool, part Option with String) returns Host
 		var h = Host{target: target.clone(), limited: false, lanes: StringArray.create(0), lanesWhy: "", hostOnly: false, part: part.clone()}
 		if target == "arm64-linux" 'armLinux'
 			h.limited = true
@@ -429,12 +435,12 @@ export type Suite
 		end 'work'
 	end 'perform'
 
-	// failureOfStep does the work of the step and gives what it failed with, or "".
-	export function failureOfStep(s Step) returns String
+	// failureOfStep does the work of the step and gives its verdict.
+	export function failureOfStep(s Step) returns sys.StepVerdict
 		try self.perform(s.work) otherwise (error) 'failed'
-			return error.text()
+			return sys.StepVerdict.failed(error.text())
 		end 'failed'
-		return ""
+		return sys.StepVerdict.passed
 	end 'failureOfStep'
 
 	// quiet runs a program with the run's environment, and shows what it wrote only when it fails.
@@ -503,7 +509,7 @@ export type Suite
 		corpus.append(flags.clone())
 		try self.compile(self.withTestArgs(corpus))
 		try self.compileUnits(try targetUnits(), t: t)
-		if specsCompiledFor(host.target) != t then return
+		if not specsCompiledFor(host.target).holds(t) then return
 		var specRun = words("spec-test specs")
 		specRun.append(flags.clone())
 		try self.compile(specRun)
@@ -600,41 +606,37 @@ export type Suite
 		args.append(words("--require-passed --no-shared-library"))
 		args.push("--only-errors")
 		let out = try specs.inScratch(compiler, args: args, env: env)
-		let counts = specs.countsOf(out.output)
-		if counts == "" then throw specs.noCount(out)
+		let counts = try match specs.countsOf(out.output) 'counts'
+			some(c) gives c.clone()
+			none throws specs.noCount(out)
+		end 'counts'
 		if not out.succeeded then throw sys.fail("{specs.lostLines(out.output).joined(separator: "\n")}\n{specsUnsharedPrefix}{counts}")
 		print("{specsUnsharedPrefix}{counts}\n")
 	end 'specsUnshared'
 
 	// otherCorpus runs the corpus for another target that the host runs.
 	function otherCorpus(t String) throws sys.Failure
-		let why = try runsTarget(host, t: t)
-		if why != "" 'skipped'
-			skip("corpus on {t}", why: why)
-			return
-		end 'skipped'
-		try self.compile(self.withTestArgs(words("corpus --target={t} {compilers.verifyIrFlag}")))
+		match try runsTarget(host, t: t) 'why'
+			some(why) then skip("corpus on {t}", why: why)
+			none then try self.compile(self.withTestArgs(words("corpus --target={t} {compilers.verifyIrFlag}")))
+		end 'why'
 	end 'otherCorpus'
 
 	function otherBehaviours(t String) throws sys.Failure
-		let why = try runsTarget(host, t: t)
-		if why != "" 'skipped'
-			skip("behaviours on {t}", why: why)
-			return
-		end 'skipped'
-		try self.behaviours(t)
+		match try runsTarget(host, t: t) 'why'
+			some(why) then skip("behaviours on {t}", why: why)
+			none then try self.behaviours(t)
+		end 'why'
 	end 'otherBehaviours'
 
 	// otherSelftest runs the compiler's own tests with the compiler built for another target that the host runs. Its tests
 	// build programs for the target the compiler runs on and run them, so the host's selftest holds only the host's target to
 	// them. The compiler goes under bin/, which WSL reaches from the repository's root.
 	function otherSelftest(t String) throws sys.Failure
-		let why = try runsTarget(host, t: t)
-		if why != "" 'skipped'
-			skip("selftest on {t}", why: why)
-			return
-		end 'skipped'
-		try OtherSelftest.run(self, t: t)
+		match try runsTarget(host, t: t) 'why'
+			some(why) then skip("selftest on {t}", why: why)
+			none then try OtherSelftest.run(self, t: t)
+		end 'why'
 	end 'otherSelftest'
 end 'Suite'
 
@@ -738,15 +740,21 @@ export function run(args StringArray) returns ExitCode
 	var suite = Suite.make(Host.of(hosts.target(), hostOnly: o.hostOnly, part: checked), compiler: compiler)
 	suite.testArgs = o.testArgs.clone()
 	var times = Times.create()
-	let failure = failureOf(suite, times: times)
+	let verdict = failureOf(suite, times: times)
 	times.printTable(sys.since(started))
-	if failure == "" then return 0
-	print("{failure}\n")
-	return 1
+	return match verdict 'verdict'
+		passed gives 0
+		failed(why) gives printSuiteFailure(why)
+	end 'verdict'
 end 'run'
 
-// failureOf runs the suites, each step timed into times, and gives what failed them, or "".
-export function failureOf(suite Suite, mutates times Times) returns String
+function printSuiteFailure(why String) returns ExitCode
+	print("{why}\n")
+	return 1
+end 'printSuiteFailure'
+
+// failureOf runs the suites, each step timed into times, and gives their verdict.
+export function failureOf(suite Suite, mutates times Times) returns sys.StepVerdict
 	let steps = suite.steps()
 	let phases = suite.phases()
 	let h = suite.host.clone()
@@ -756,16 +764,14 @@ export function failureOf(suite Suite, mutates times Times) returns String
 			if s.lane != preludeLane and s.lane != focusedLane and not h.lanes.contains(s.lane) then skip(s.name, why: h.lanesWhy)
 		end 'steps'
 	end 'lanes'
-	if h.part != "" 'part'
-		print("{h.target} runs the part {h.part} of the gate only: {partWhy}\n")
-		for s in steps 'steps'
-			if s.lane != preludeLane and s.lane != focusedLane and not partRuns(h.part, lane: s.lane) and h.runsLane(s.lane) then skip(s.name, why: partWhy)
-		end 'steps'
+	match h.part 'part'
+		some(partName) then skipOutsidePart(h, partName: partName, steps: steps)
+		none then break
 	end 'part'
 	var prelude = StringArray.create(0)
 	prelude.push(preludeLane.clone())
 	let first = laneFailure(suite, steps: steps, lanes: prelude, times: times)
-	if first != "" then return first
+	if not first.isPassed() then return first
 	var lanes = StringArray.create(0)
 	for phase in phases 'phases'
 		lanes.append(phase.clone())
@@ -773,15 +779,22 @@ export function failureOf(suite Suite, mutates times Times) returns String
 	return laneFailure(suite, steps: steps, lanes: lanes, times: times)
 end 'failureOf'
 
-// laneFailure runs the steps of the lanes, in order, each timed, and stops at the first that fails, giving what failed it.
-function laneFailure(suite Suite, steps Steps, lanes StringArray, mutates times Times) returns String
+function skipOutsidePart(h Host, partName String, steps Steps)
+	print("{h.target} runs the part {partName} of the gate only: {partWhy}\n")
+	for s in steps 'steps'
+		if s.lane != preludeLane and s.lane != focusedLane and not partRuns(h.part, lane: s.lane) and h.runsLane(s.lane) then skip(s.name, why: partWhy)
+	end 'steps'
+end 'skipOutsidePart'
+
+// laneFailure runs the steps of the lanes, in order, each timed, and stops at the first that fails, giving its verdict.
+function laneFailure(suite Suite, steps Steps, lanes StringArray, mutates times Times) returns sys.StepVerdict
 	for s in steps 'steps'
 		if not lanes.contains(s.lane) then continue 'steps'
 		let start = sys.now()
-		let failure = times.ended(s.name, start: start, failure: suite.failureOfStep(s))
-		if failure != "" then return failure
+		let verdict = times.ended(s.name, start: start, verdict: suite.failureOfStep(s))
+		if not verdict.isPassed() then return verdict
 	end 'steps'
-	return ""
+	return sys.StepVerdict.passed
 end 'laneFailure'
 
 // skip says that a step does not run on this host and why.
@@ -830,14 +843,15 @@ export type Times
 		spans.push(elapsed)
 	end 'add'
 
-	// ended keeps the time of the step that began at start and says it, and gives what fails the run at the step: "" when it
-	// passed, else its failure and the step's name.
-	export function ended(mutates self, name String, start sys.Nanos, failure String) returns String
+	// ended keeps the time of the step that began at start and says it, and gives its verdict with the step's name on failure.
+	export function ended(mutates self, name String, start sys.Nanos, consumes verdict sys.StepVerdict) returns sys.StepVerdict
 		let elapsed = sys.since(start)
 		self.add(name, elapsed: elapsed)
 		print("[{secondsText(elapsed)}] {name}\n")
-		if failure == "" then return ""
-		return "{failure}\ncheck failed at: {name}"
+		return match verdict 'verdict'
+			passed gives sys.StepVerdict.passed
+			failed(why) gives sys.StepVerdict.failed("{why}\ncheck failed at: {name}")
+		end 'verdict'
 	end 'ended'
 
 	// addAll keeps the times of another table's steps too.

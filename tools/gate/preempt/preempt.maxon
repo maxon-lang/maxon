@@ -63,7 +63,9 @@ function stress(runs Count) throws sys.Failure
 	if failures.count() > 0 then throw sys.fail("preempt: a build under fast preemption failed")
 end 'stress'
 
-typealias Attempts = Array with Promise with String
+typealias Attempts = Array with Promise with sys.StepVerdict
+
+typealias Verdicts = Array with sys.StepVerdict
 
 // builds runs the builds, atOnce at once, each of them a coroutine whose wait for its build lets the others run, and gives a
 // line for each that failed, in order.
@@ -83,28 +85,30 @@ function builds(builder compilers.Builder, fast String, dir String, runs Count) 
 			end 'unargued'
 			attempts.push(async attempt(fast.clone(), args: args, number: number))
 		end 'start'
-		var lines = StringArray.create(0)
+		var verdicts = Verdicts.create(0)
 		while attempts.count() > 0 'finish'
 			let p = attempts.pop()
-			lines.push(await p)
+			verdicts.push(await p)
 		end 'finish'
-		while lines.count() > 0 'inOrder'
-			let line = lines.pop()
-			if line != "" then failures.push(line)
+		while verdicts.count() > 0 'inOrder'
+			match verdicts.pop() 'verdict'
+				passed then break
+				failed(why) then failures.push(why.clone())
+			end 'verdict'
 		end 'inOrder'
 		first = last
 	end 'rounds'
 	return failures
 end 'builds'
 
-// attempt is the build of the number with the arguments, "" where it succeeds and else a line that names it by the last line of
-// its output.
-function attempt(consumes fast String, consumes args StringArray, number Count) returns String
+// attempt is the build of the number with the arguments: passed where it succeeds and failed with a line that names it by
+// the last line of its output otherwise.
+function attempt(consumes fast String, consumes args StringArray, number Count) returns sys.StepVerdict
 	let out = try sys.ran("", env: compilers.cacheOffEnvironment(), name: fast, args: args) otherwise (error) 'unstarted'
-		return "build {number}: {error.text()}"
+		return sys.StepVerdict.failed("build {number}: {error.text()}")
 	end 'unstarted'
-	if out.succeeded then return ""
-	return "build {number}: {lastOutputLine(out.output)} ({sys.commandText(fast, args: args)}: {out.ending})"
+	if out.succeeded then return sys.StepVerdict.passed
+	return sys.StepVerdict.failed("build {number}: {lastOutputLine(out.output)} ({sys.commandText(fast, args: args)}: {out.ending})")
 end 'attempt'
 
 // lastOutputLine is the last line of a build's output: what a panic or a refused program ends with.

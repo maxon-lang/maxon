@@ -79,7 +79,7 @@ export type Lock
 
 	// read is the tip of the lock on origin, none when the ref is absent.
 	export function read() returns Option with Holder throws sys.Failure
-		if (try repo.lockRef()) == "" then return Option.none
+		if not (try repo.lockRef()).isSome() then return Option.none
 		return Option.some(try repo.fetchLock())
 	end 'read'
 
@@ -112,17 +112,20 @@ export type Lock
 			let standing = self.standingOf(tip, now: now)
 			if standing != Standing.held 'free'
 				var parent = main.clone()
-				var read = ""
-				if tip.isSome() 'tip'
-					read = tip.clone().unwrap().sha.clone()
-					parent = read.clone()
+				let read = match tip 'tip'
+					some(held) gives Option.some(held.sha.clone())
+					none gives Option.none as Option with String
 				end 'tip'
+				match read 'parent'
+					some(heldSha) then parent = heldSha.clone()
+					none then break
+				end 'parent'
 				let candidate = try repo.newLockCommit(parent, who: who, at: now, message: self.message(now))
-				var pushError = ""
+				var pushError = Option.none as Option with String
 				try repo.pushLock(candidate) otherwise (error) 'refused'
-					pushError = error.text()
+					pushError = Option.some(error.text())
 				end 'refused'
-				if pushError == "" 'taken'
+				if not pushError.isSome() 'taken'
 					if waiting then clock.waited(Wait.origin, span: sys.since(waitedSince))
 					self.sha = candidate.clone()
 					self.fresh = now
@@ -131,13 +134,18 @@ export type Lock
 				end 'taken'
 				// Another landing that moved the tip first is waited for; a tip that did not move means that origin refused the push
 				// for what it is, which once more confirms.
-				if (try repo.lockRef()) != read 'moved'
+				let current = try repo.lockRef()
+				let same = match read 'r'
+					some(prev) gives current.holds(prev)
+					none gives not current.isSome()
+				end 'r'
+				if not same 'moved'
 					refusedBefore = false
 					continue 'attempts'
 				end 'moved'
 				if refusedBefore 'refusedTwice'
 					if waiting then clock.waited(Wait.origin, span: sys.since(waitedSince))
-					return Taken.refused("origin refuses to move the lock: {pushError}")
+					return Taken.refused("origin refuses to move the lock: {pushError.unwrap()}")
 				end 'refusedTwice'
 				refusedBefore = true
 				continue 'attempts'
@@ -193,7 +201,7 @@ export type Lock
 		// Another may break the lock only once it is stale, which the refreshing prevents: asking origin is for a landing that went
 		// longer than that without a refresh.
 		if now >= fresh and now - fresh < timing.stale then return
-		if (try repo.lockRef()) != sha then throw sys.fail("the lock was lost: another landing broke it as stale")
+		if not (try repo.lockRef()).holds(sha) then throw sys.fail("the lock was lost: another landing broke it as stale")
 	end 'stillHeld'
 
 	// release lets the lock go by a child of the commit the landing holds that says so, which is no fast-forward once another broke
@@ -210,7 +218,7 @@ export type Lock
 			let tip = try repo.lockRef() otherwise (readError) 'unread'
 				return Released.kept("{error.text()}; the lock cannot be looked at: {readError.text()}", sha: held)
 			end 'unread'
-			if tip != held then return Released.lost
+			if not tip.holds(held) then return Released.lost
 			return Released.kept(error.text(), sha: held)
 		end 'refused'
 		return Released.released

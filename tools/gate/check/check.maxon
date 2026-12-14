@@ -66,17 +66,17 @@ type Gate
 		return hosts.hasSeed(host.target) and suites.partHas(host.part, name: suites.partMain)
 	end 'provesReproduction'
 
-	// failureOfStep does the work of the step and gives what it failed with, or "". A run of a part other than main only builds
+	// failureOfStep does the work of the step and gives its verdict. A run of a part other than main only builds
 	// the compiler before the suites, and names each step it leaves to main.
-	function failureOfStep(s Step) returns String
+	function failureOfStep(s Step) returns sys.StepVerdict
 		if not suites.partHas(host.part, name: suites.partMain) and s.name != compilerFromSeedStep 'otherPart'
 			suites.skip(s.name, why: partMainWhy)
-			return ""
+			return sys.StepVerdict.passed
 		end 'otherPart'
 		try self.perform(s.work) otherwise (error) 'failed'
-			return error.text()
+			return sys.StepVerdict.failed(error.text())
 		end 'failed'
-		return ""
+		return sys.StepVerdict.passed
 	end 'failureOfStep'
 
 	function perform(work Work) throws sys.Failure
@@ -88,18 +88,18 @@ type Gate
 		end 'work'
 	end 'perform'
 
-	// failure runs the gate, each step timed into times, and gives what failed it, or "".
-	function failure(consumes suite suites.Suite, mutates times suites.Times) returns String
+	// failure runs the gate, each step timed into times, and gives its verdict.
+	function failure(consumes suite suites.Suite, mutates times suites.Times) returns sys.StepVerdict
 		for s in before() 'steps'
 			let start = sys.now()
-			let failed = times.ended(s.name, start: start, failure: self.failureOfStep(s))
-			if failed != "" then return failed
+			let verdict = times.ended(s.name, start: start, verdict: self.failureOfStep(s))
+			if not verdict.isPassed() then return verdict
 		end 'steps'
-		let failed = suites.failureOf(suite, times: times)
-		if failed != "" or not self.provesReproduction() then return failed
+		let verdict = suites.failureOf(suite, times: times)
+		if not verdict.isPassed() or not self.provesReproduction() then return verdict
 		let s = chainStep()
 		let start = sys.now()
-		return times.ended(s.name, start: start, failure: self.failureOfStep(s))
+		return times.ended(s.name, start: start, verdict: self.failureOfStep(s))
 	end 'failure'
 end 'Gate'
 
@@ -181,12 +181,20 @@ export function run(args StringArray) returns ExitCode
 	var suite = suites.Suite.make(gate.host.clone(), compiler: compiler)
 	suite.testArgs = o.testArgs.clone()
 	var times = suites.Times.create()
-	let failure = gate.failure(suite, times: times)
+	let verdict = gate.failure(suite, times: times)
 	times.printTable(sys.since(started))
-	if failure == "" 'passed'
-		print("all checks passed\n")
-		return 0
-	end 'passed'
-	print("{failure}\n")
-	return 1
+	return match verdict 'verdict'
+		passed gives printAllChecksPassed()
+		failed(why) gives printCheckFailure(why)
+	end 'verdict'
 end 'run'
+
+function printAllChecksPassed() returns ExitCode
+	print("all checks passed\n")
+	return 0
+end 'printAllChecksPassed'
+
+function printCheckFailure(why String) returns ExitCode
+	print("{why}\n")
+	return 1
+end 'printCheckFailure'
