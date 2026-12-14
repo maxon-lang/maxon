@@ -1,0 +1,70 @@
+// A timer armed while the thread that claimed the event queue and found nothing pending gives the claim back is waited for in the
+// event queue. The arm sees the claim and breaks a wait that is not made yet, so the claimant must look again before it stops, as
+// Go's findRunnable takes a processor and looks again after every netpoll: a claim given back unseen leaves the timer to no thread
+// while every processor is idle, and to a monitor whose rest, made while the claim was held, left it to the claim's holder. Two holds
+// put each party at its point:
+// - a thread started for a green thread of its own idles while main's heap holds a sleep an hour away, claims the event queue and
+//   is held before it looks at what is pending (testHoldEventWait);
+// - main moves that sleep to now and awaits its sleeper, which its own search for work runs, so that nothing is pending, and lets the
+//   claimant find that and be held before it gives the claim back (testHoldEmptyClaim);
+// - main arms a second sleep an hour away, enters a blocking call until the monitor has taken its processor and every processor is
+//   idle, and lets the claimant go, which must then wait in the event queue until that sleep.
+// One processor cannot hold the case: main holds it.
+//> a thread waits in the event queue for the timer armed as the claim was given back: true
+
+let hourNanos = 3600000000000 as Count
+
+let pollMicros = 100 as Count
+
+function main() returns ExitCode
+	let context = __Raw.threadContext()
+	let scheduler = schedulerOf(context)
+	var waited = true
+	if procCount(scheduler) >= 2 'held'
+		testHoldsChange(scheduler, clear: everyHold, add: testHoldEventWait or testHoldEmptyClaim or testHoldNoPreempt)
+		let first = greenSpawn(__Raw.codeAddress("doNothing"))
+		if not greenTimerArm(context, g: first, due: __Raw.wrappingAdd(nanotime(context), right: hourNanos), checkCancel: false) then panic("the first sleep was not armed")
+		// The nudge goes to the global queue with a thread started for it on an idle processor (injectglist), which then idles.
+		let nudge = greenSpawn(__Raw.codeAddress("doNothing"))
+		if not markReady(nudge) then panic("the nudge was not new")
+		setEntryLink(nudge, next: noGreen)
+		lock(scheduler, offset: schedLockOffset)
+		injectGreenList(scheduler, proc: noProc, list: nudge)
+		holdUntil(scheduler, bits: testEndHeld, value: testEndHeld)
+		lockEntry(first)
+		_ = modifyEntry(first, due: nanotime(context))
+		unlockEntry(first)
+		_ = greenAwait(first)
+		testHoldsChange(scheduler, clear: testHoldEventWait or testEndHeld, add: 0)
+		holdUntil(scheduler, bits: testEndHeld, value: testEndHeld)
+		let second = greenSpawn(__Raw.codeAddress("doNothing"))
+		let due = __Raw.wrappingAdd(nanotime(context), right: hourNanos)
+		if not greenTimerArm(context, g: second, due: due, checkCancel: false) then panic("the second sleep was not armed")
+		enterBlocking()
+		while not allProcsIdle(scheduler) 'retaking'
+			sleepMicros(context, micros: pollMicros)
+		end 'retaking'
+		let running = threadsRunning(scheduler)
+		testHoldsChange(scheduler, clear: testHoldEmptyClaim or testEndHeld, add: 0)
+		// The claimant either stops, one thread fewer running, or waits in the event queue until the second sleep.
+		while __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset) != due and threadsRunning(scheduler) == running 'settling'
+			sleepMicros(context, micros: pollMicros)
+		end 'settling'
+		waited = __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset) == due
+		let now = nanotime(context)
+		lockEntry(second)
+		_ = modifyEntry(second, due: now)
+		unlockEntry(second)
+		wakeEventQueue(scheduler, at: now)
+		exitBlocking()
+		_ = greenAwait(second)
+		_ = greenAwait(nudge)
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+	end 'held'
+	print("a thread waits in the event queue for the timer armed as the claim was given back: {waited}\n")
+	return 0
+end 'main'
+
+function doNothing(g Count) returns Count
+	return 0
+end 'doNothing'

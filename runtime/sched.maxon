@@ -581,6 +581,11 @@ end 'eventDeliveredHeld'
 // queue before its take (endHold), so that what the test signals meanwhile is readied by that one take.
 let testHoldEventWait = 4194304 as Count
 
+// testHoldEmptyClaim is the bit of schedTestHoldsOffset that a test of the runtime sets to hold the thread that has claimed the event
+// queue and found nothing pending, before it gives the claim back (endHold), so that a timer armed meanwhile breaks a wait that is
+// never made.
+let testHoldEmptyClaim = 8589934592 as Count
+
 // mayStartSpinning is whether the thread may look for work on the other processors, which it marks itself as doing: Go
 // limits the spinning threads to half the busy processors, so that a burst of wakes does not have every idle thread
 // steal at once.
@@ -677,21 +682,15 @@ function nextRandom(context Count) returns Count
 end 'nextRandom'
 
 // waitInEventQueue is the wait of the one thread in the event queue, which has stored 0 in schedLastTakeOffset to claim it: until
-// the earliest timer, or a completion, or a break. Then it takes an idle processor, as Go's findRunnable does after its netpoll,
-// and says whether it got one: the first green thread readied goes on that processor's ring, where the thread finds it, and the
-// rest through injectGreenList; with no processor every one of them goes through injectGreenList, and the thread stops.
+// the earliest timer, or a completion, or a break. Then it gives the claim back (claimGivenBack) and says whether it got a processor.
 function waitInEventQueue(context Count, scheduler Count) returns bool
-	// A claim made after the drain's end was decided is given back: nothing runs any more and nobody would break the wait.
-	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided 'decided'
-		__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: nanotime(context))
-		return false
-	end 'decided'
-	if not eventsPending(scheduler) 'nothing'
-		// What was pending went before the claim, and its taker saw no claim to break (breakIdlePoller): nothing is waited for.
-		__Raw.storeRelease(scheduler, offset: schedLastTakeOffset, value: nanotime(context))
-		return false
-	end 'nothing'
 	endHold(false, hold: testHoldEventWait)
+	// A claim made after the drain's end was decided, or that finds nothing pending, is given back with no wait: nothing runs any more
+	// and nobody would break it, or what was pending went before the claim and its taker saw no claim to break (breakIdlePoller).
+	if __Raw.loadAcquire(scheduler, offset: schedMainEndedOffset) == drainDecided or not eventsPending(scheduler) 'nothing'
+		endHold(false, hold: testHoldEmptyClaim)
+		return claimGivenBack(context, scheduler: scheduler, list: noGreen)
+	end 'nothing'
 	// Read before the timers, so that a wait the adjust hold is told of read them inside its span.
 	let pastScan = (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testAdjustScanning) != 0
 	let next = timersNext(scheduler)
@@ -705,10 +704,20 @@ function waitInEventQueue(context Count, scheduler Count) returns bool
 	let list = takeEvents(context, delay: delay)
 	countParkWake(scheduler)
 	__Raw.storeRelease(scheduler, offset: schedTakeUntilOffset, value: noTimer)
+	return claimGivenBack(context, scheduler: scheduler, list: list)
+end 'waitInEventQueue'
+
+// claimGivenBack is the one door by which the thread that claimed the event queue gives the claim back, with what its take readied,
+// waited for or not: in the hold of the lock that takes an idle processor, which wakes a resting monitor (idleProcGet), after which
+// the thread looks again, as Go's findRunnable takes one and looks again after every netpoll. A timer armed while the claim is held
+// breaks the claim's wait and is left out of the monitor's rest (timersOwnedByWaiter), so a claim given back with no look again
+// would leave it to no thread while every processor is idle. It says whether the thread got a processor: the first green thread
+// readied goes on that processor's ring, where the thread finds it, and the rest through injectGreenList; with none, every one of
+// them goes through injectGreenList and the thread stops, while a running thread will look at the timers. The claim is given back
+// inside the hold that puts what the take readied where a thread runs it, so that the decision of the drain's end (endDrain), which
+// does not decide while the claim is held, never sees a thread that holds events and has not queued them as gone.
+function claimGivenBack(context Count, scheduler Count, list Count) returns bool
 	let took = nanotime(context)
-	// The claim is given back inside the hold that puts what the take readied where a thread runs it, so that the decision of the
-	// drain's end (endDrain), which does not decide while the claim is held, never sees a thread that holds events and has not
-	// queued them as gone.
 	lock(scheduler, offset: schedLockOffset)
 	let proc = idleProcGet(scheduler)
 	if proc == noProc 'none'
@@ -722,7 +731,7 @@ function waitInEventQueue(context Count, scheduler Count) returns bool
 	let first = eventsReadied(scheduler, proc: proc, list: list)
 	if first != noGreen then runqPut(proc, g: first, next: false)
 	return true
-end 'waitInEventQueue'
+end 'claimGivenBack'
 
 // eventsPending is whether a thread should wait in the event queue rather than stop: a timer is armed or a green thread waits
 // on an event entry. Once nothing is left (nothingLeft, exact with every processor idle) every entry left on a heap is
