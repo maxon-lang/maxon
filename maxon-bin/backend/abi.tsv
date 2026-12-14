@@ -3,7 +3,7 @@
 # which of them get it, so that none keeps a copy that can drift. tools/gen/abi writes runtime/layout_gen.maxon,
 # maxon-bin/ast/layout_gen.maxon, maxon-bin/ir/layout_gen.maxon, maxon-bin/backend/layout_gen.maxon, maxon-bin/target/layout_gen.maxon,
 # maxon-bin/toolchild/layout_gen.maxon, stdlib/system/sampler/layout_gen.maxon and maxon-bin/mxdbg/contract_gen.maxon from its
-# const, arm64, entry and signal rows, and maxon-bin/backend/imports_gen.maxon from its
+# const, arm64, entry and signal rows, and maxon-bin/ast/imports_gen.maxon from its
 # import rows. Columns are apart by tabs, a list's words by spaces, and - is an empty cell. A row's first column says what it is:
 #
 # const	name	value	scale	to	arm64	doc
@@ -29,12 +29,15 @@
 #   is written as a const row is; the others under `#if os(Windows)` and its `#else`. The entry is a whole number of cache
 #   lines (eventEntryBytes), and no two of its fields overlap (an OVERLAPPED, a field whose name ends in OverlappedOffset,
 #   is four words).
-# import	name	fixed
-#   a function of macOS's libSystem that the runtime or the entry stub may call, by its C name, and for a variadic one the
-#   words it takes in registers (- for one that is not variadic): every word after them goes on the stack, as Apple's
-#   convention passes a variadic argument. An executable binds only those its live code calls (the link narrows them and
-#   numbers their slots of __got), so the order is no slot's. A PE imports the DLL functions its live code calls by their
-#   names (maxon-bin/backend's LinkImports), so they have no rows.
+# import	system	name	fixed
+#   a library function that a system's executable may call, which the runtime, its tests or the entry stub name, by its C name:
+#   macOS's libSystem functions and Windows' kernel32 functions (windows or macos: a system whose programs reach it through
+#   its libraries, maxon-bin/ast's systemReach). For a variadic function of macOS, the words it takes in registers (- for one
+#   that is not variadic and for every function of Windows, whose Win64 convention passes a variadic word as a named one): every
+#   word after them goes on the stack, as Apple's convention passes a variadic argument. A name is listed once in a system,
+#   and no two rows' names make one case of maxon-bin/ast's HostImport. An executable binds only those its live code calls
+#   (the link narrows them and numbers their slots of __got, in the order of macOS's rows), and the checker refuses a call of a
+#   function that has no row for the target's system (E3993).
 # signal	name	linux	macos	flags	words
 #   a signal: its number on Linux and on macOS (- where the system has none), Go's sigtable flags of it (notify, kill, throw,
 #   panic, default, goexit, setstack, unblock, ign; own, a signal whose notify the runtime keeps for itself; and uncatchable,
@@ -1414,151 +1417,297 @@ entry	entryGiveNoteOffset	17	9	where an event entry holds the context of the thr
 entry	entryEventErrOffset	18	10	where an event entry holds 1 while the latest event the system reported for it was an error and no more (Go's pollEventErr): a wait to read then fails (eventNotPollable) instead of parking. Only Linux and macOS take events that set it.
 entry	eventEntryBytes	24	16	the size of an event entry: three lines on Windows, two on Linux and macOS.
 
-# The libSystem functions a macOS executable may call. A name missing here is found by the test of tools/gen/abi rather than by a
-# panic at link time.
-import	_exit	-
-import	write	-
-import	writev	-
-import	sendfile	-
-import	lseek	-
-import	read	-
-import	open	2
-import	close	-
-import	fcntl	2
-import	fstat	-
-import	stat	-
-import	lstat	-
-import	readlink	-
-import	utimensat	-
-import	mmap	-
-import	munmap	-
-import	mprotect	-
-import	getpid	-
-import	getpriority	-
-import	setpriority	-
-import	getcwd	-
-import	clock_gettime_nsec_np	-
-import	nanosleep	-
-import	__error	-
-import	rename	-
-import	renamex_np	-
-import	fsync	-
-import	flock	-
-import	unlink	-
-import	mkdir	-
-import	rmdir	-
-import	opendir	-
-import	readdir	-
-import	closedir	-
-import	_NSGetExecutablePath	-
-import	realpath	-
-import	free	-
-import	sysconf	-
-import	getentropy	-
-import	sched_yield	-
-import	pthread_attr_init	-
-import	pthread_attr_setstacksize	-
-import	pthread_attr_destroy	-
-import	pthread_create	-
-import	pthread_key_create	-
-import	pthread_setspecific	-
-import	pthread_self	-
-import	pthread_kill	-
-import	pthread_join	-
-import	pthread_sigmask	-
-import	pthread_mutex_init	-
-import	pthread_mutex_lock	-
-import	pthread_mutex_unlock	-
-import	pthread_cond_init	-
-import	pthread_cond_wait	-
-import	pthread_cond_timedwait_relative_np	-
-import	pthread_cond_signal	-
-import	sigaltstack	-
-import	msync	-
+# The libSystem functions a macOS executable may call.
+import	macos	_exit	-
+import	macos	write	-
+import	macos	writev	-
+import	macos	sendfile	-
+import	macos	lseek	-
+import	macos	read	-
+import	macos	open	2
+import	macos	close	-
+import	macos	fcntl	2
+import	macos	fstat	-
+import	macos	stat	-
+import	macos	lstat	-
+import	macos	readlink	-
+import	macos	utimensat	-
+import	macos	mmap	-
+import	macos	munmap	-
+import	macos	mprotect	-
+import	macos	getpid	-
+import	macos	getpriority	-
+import	macos	setpriority	-
+import	macos	getcwd	-
+import	macos	clock_gettime_nsec_np	-
+import	macos	nanosleep	-
+import	macos	__error	-
+import	macos	rename	-
+import	macos	renamex_np	-
+import	macos	fsync	-
+import	macos	flock	-
+import	macos	unlink	-
+import	macos	mkdir	-
+import	macos	rmdir	-
+import	macos	opendir	-
+import	macos	readdir	-
+import	macos	closedir	-
+import	macos	_NSGetExecutablePath	-
+import	macos	realpath	-
+import	macos	free	-
+import	macos	sysconf	-
+import	macos	getentropy	-
+import	macos	sched_yield	-
+import	macos	pthread_attr_init	-
+import	macos	pthread_attr_setstacksize	-
+import	macos	pthread_attr_destroy	-
+import	macos	pthread_create	-
+import	macos	pthread_key_create	-
+import	macos	pthread_setspecific	-
+import	macos	pthread_self	-
+import	macos	pthread_kill	-
+import	macos	pthread_join	-
+import	macos	pthread_sigmask	-
+import	macos	pthread_mutex_init	-
+import	macos	pthread_mutex_lock	-
+import	macos	pthread_mutex_unlock	-
+import	macos	pthread_cond_init	-
+import	macos	pthread_cond_wait	-
+import	macos	pthread_cond_timedwait_relative_np	-
+import	macos	pthread_cond_signal	-
+import	macos	sigaltstack	-
+import	macos	msync	-
 # libsystem_kernel's own sigaction, which names the trampoline the kernel delivers a signal to (the stub's rt.sigreturn on
 # macOS) and gives the action it replaces, and the return from a delivery that the trampoline makes. libSystem's sigaction
 # names its own _sigtramp, whose instructions no walk of the program's code can recognise, so the runtime never calls it.
-import	__sigaction	-
-import	__sigreturn	-
-import	kqueue	-
-import	kevent	-
-import	poll	-
-import	pipe	-
-import	waitpid	-
-import	wait4	-
-import	kill	-
-import	posix_spawn	-
-import	posix_spawn_file_actions_init	-
-import	posix_spawn_file_actions_adddup2	-
-import	posix_spawn_file_actions_addchdir_np	-
-import	posix_spawn_file_actions_addinherit_np	-
-import	posix_spawn_file_actions_destroy	-
-import	posix_spawnattr_init	-
-import	posix_spawnattr_setflags	-
-import	posix_spawnattr_setpgroup	-
-import	posix_spawnattr_setsigdefault	-
-import	posix_spawnattr_destroy	-
-import	socket	-
-import	socketpair	-
-import	bind	-
-import	listen	-
-import	accept	-
-import	connect	-
-import	getsockname	-
-import	getpeername	-
-import	getsockopt	-
-import	setsockopt	-
-import	shutdown	-
-import	getaddrinfo	-
-import	freeaddrinfo	-
-import	getrlimit	-
-import	setrlimit	-
-import	sysctl	-
-import	proc_listallpids	-
-import	proc_pidinfo	-
-import	sysctlbyname	-
-import	shm_open	2
-import	shm_unlink	-
-import	ftruncate	-
-import	link	-
+import	macos	__sigaction	-
+import	macos	__sigreturn	-
+import	macos	kqueue	-
+import	macos	kevent	-
+import	macos	poll	-
+import	macos	pipe	-
+import	macos	waitpid	-
+import	macos	wait4	-
+import	macos	kill	-
+import	macos	posix_spawn	-
+import	macos	posix_spawn_file_actions_init	-
+import	macos	posix_spawn_file_actions_adddup2	-
+import	macos	posix_spawn_file_actions_addchdir_np	-
+import	macos	posix_spawn_file_actions_addinherit_np	-
+import	macos	posix_spawn_file_actions_destroy	-
+import	macos	posix_spawnattr_init	-
+import	macos	posix_spawnattr_setflags	-
+import	macos	posix_spawnattr_setpgroup	-
+import	macos	posix_spawnattr_setsigdefault	-
+import	macos	posix_spawnattr_destroy	-
+import	macos	socket	-
+import	macos	socketpair	-
+import	macos	bind	-
+import	macos	listen	-
+import	macos	accept	-
+import	macos	connect	-
+import	macos	getsockname	-
+import	macos	getpeername	-
+import	macos	getsockopt	-
+import	macos	setsockopt	-
+import	macos	shutdown	-
+import	macos	getaddrinfo	-
+import	macos	freeaddrinfo	-
+import	macos	getrlimit	-
+import	macos	setrlimit	-
+import	macos	sysctl	-
+import	macos	proc_listallpids	-
+import	macos	proc_pidinfo	-
+import	macos	sysctlbyname	-
+import	macos	shm_open	2
+import	macos	shm_unlink	-
+import	macos	ftruncate	-
+import	macos	link	-
 # The Mach calls of the sampler, as maxon binds them (its OsImportSlot, MachOWriter's names): the task of a process and of
 # this one, the threads of a task and what each reports, a thread suspended, read and resumed, another task's memory read,
 # a port's right and a region of memory given back, which runtime/profile.maxon calls as plain imports.
-import	mach_task_self	-
-import	task_for_pid	-
-import	task_threads	-
-import	thread_info	-
-import	thread_suspend	-
-import	thread_resume	-
-import	thread_get_state	-
-import	mach_thread_self	-
-import	mach_vm_read_overwrite	-
-import	task_info	-
-import	mach_port_deallocate	-
-import	mach_vm_deallocate	-
+import	macos	mach_task_self	-
+import	macos	task_for_pid	-
+import	macos	task_threads	-
+import	macos	thread_info	-
+import	macos	thread_suspend	-
+import	macos	thread_resume	-
+import	macos	thread_get_state	-
+import	macos	mach_thread_self	-
+import	macos	mach_vm_read_overwrite	-
+import	macos	task_info	-
+import	macos	mach_port_deallocate	-
+import	macos	mach_vm_deallocate	-
 # The Mach calls the debugger's macOS host makes beyond the sampler's: another task's memory written, its protection changed and
 # its instruction cache flushed, a thread's state set, the task held and released, its exception ports set and read, a port made,
 # a right of it given and counted, and the exception messages received and answered.
-import	mach_vm_write	-
-import	mach_vm_protect	-
-import	mach_vm_machine_attribute	-
-import	thread_set_state	-
-import	task_suspend	-
-import	task_resume	-
-import	task_set_exception_ports	-
-import	task_get_exception_ports	-
-import	mach_port_allocate	-
-import	mach_port_insert_right	-
-import	mach_port_mod_refs	-
-import	mach_msg	-
+import	macos	mach_vm_write	-
+import	macos	mach_vm_protect	-
+import	macos	mach_vm_machine_attribute	-
+import	macos	thread_set_state	-
+import	macos	task_suspend	-
+import	macos	task_resume	-
+import	macos	task_set_exception_ports	-
+import	macos	task_get_exception_ports	-
+import	macos	mach_port_allocate	-
+import	macos	mach_port_insert_right	-
+import	macos	mach_port_mod_refs	-
+import	macos	mach_msg	-
 # The processors' load that Process.machineCpu reads on macOS: the host's port, and each processor's ticks in a region of memory
 # that mach_vm_deallocate gives back (hostMachineCpu in runtime/Process.maxon).
-import	mach_host_self	-
-import	host_processor_info	-
+import	macos	mach_host_self	-
+import	macos	host_processor_info	-
 # The loader, which the platform's trust (runtime/macos_trust.maxon, to come) opens Security and CoreFoundation by, and finds
 # their functions with.
-import	dlopen	-
-import	dlsym	-
+import	macos	dlopen	-
+import	macos	dlsym	-
+
+# The kernel32 functions a PE may call, by their names: every one the runtime, its tests and the entry stub name. A PE imports the
+# ones its live code calls. Win64 passes a variadic word as a named one, so no row has fixed words.
+import	windows	AddVectoredContinueHandler	-
+import	windows	AddVectoredExceptionHandler	-
+import	windows	AssignProcessToJobObject	-
+import	windows	CancelIoEx	-
+import	windows	CloseHandle	-
+import	windows	ClosePseudoConsole	-
+import	windows	CompareStringOrdinal	-
+import	windows	ContinueDebugEvent	-
+import	windows	CreateDirectoryW	-
+import	windows	CreateEventW	-
+import	windows	CreateFileMappingW	-
+import	windows	CreateFileW	-
+import	windows	CreateIoCompletionPort	-
+import	windows	CreateJobObjectW	-
+import	windows	CreateNamedPipeW	-
+import	windows	CreateProcessW	-
+import	windows	CreatePseudoConsole	-
+import	windows	CreateThread	-
+import	windows	CreateToolhelp32Snapshot	-
+import	windows	CreateWaitableTimerExW	-
+import	windows	DebugActiveProcessStop	-
+import	windows	DebugBreakProcess	-
+import	windows	DeleteFileW	-
+import	windows	DeleteProcThreadAttributeList	-
+import	windows	DeviceIoControl	-
+import	windows	DuplicateHandle	-
+import	windows	ExitProcess	-
+import	windows	FindClose	-
+import	windows	FindFirstFileW	-
+import	windows	FindNextFileW	-
+import	windows	FlushFileBuffers	-
+import	windows	FlushInstructionCache	-
+import	windows	FreeConsole	-
+import	windows	FreeEnvironmentStringsW	-
+import	windows	GenerateConsoleCtrlEvent	-
+import	windows	GetActiveProcessorCount	-
+import	windows	GetCommandLineW	-
+import	windows	GetComputerNameExW	-
+import	windows	GetConsoleCP	-
+import	windows	GetConsoleProcessList	-
+import	windows	GetConsoleWindow	-
+import	windows	GetCurrentDirectoryW	-
+import	windows	GetCurrentProcess	-
+import	windows	GetCurrentProcessId	-
+import	windows	GetCurrentThread	-
+import	windows	GetEnvironmentStringsW	-
+import	windows	GetEnvironmentVariableW	-
+import	windows	GetErrorMode	-
+import	windows	GetExitCodeProcess	-
+import	windows	GetFileAttributesExW	-
+import	windows	GetFileAttributesW	-
+import	windows	GetFileInformationByHandle	-
+import	windows	GetFileSizeEx	-
+import	windows	GetFileType	-
+import	windows	GetFinalPathNameByHandleW	-
+import	windows	GetFullPathNameW	-
+import	windows	GetLastError	-
+import	windows	GetModuleFileNameW	-
+import	windows	GetModuleHandleA	-
+import	windows	GetPriorityClass	-
+import	windows	GetProcAddress	-
+import	windows	GetProcessAffinityMask	-
+import	windows	GetProcessHandleCount	-
+import	windows	GetProcessHeap	-
+import	windows	GetProcessTimes	-
+import	windows	GetQueuedCompletionStatusEx	-
+import	windows	GetStdHandle	-
+import	windows	GetSystemDirectoryW	-
+import	windows	GetSystemInfo	-
+import	windows	GetSystemTimePreciseAsFileTime	-
+import	windows	GetSystemTimes	-
+import	windows	GetTempPathW	-
+import	windows	GetThreadContext	-
+import	windows	GetThreadId	-
+import	windows	GetTickCount64	-
+import	windows	GetWindowsDirectoryW	-
+import	windows	HeapAlloc	-
+import	windows	HeapFree	-
+import	windows	InitializeProcThreadAttributeList	-
+import	windows	IsBadReadPtr	-
+import	windows	IsProcessInJob	-
+import	windows	K32GetProcessMemoryInfo	-
+import	windows	LoadLibraryA	-
+import	windows	LockFileEx	-
+import	windows	MapViewOfFile	-
+import	windows	Module32FirstW	-
+import	windows	Module32NextW	-
+import	windows	MoveFileExW	-
+import	windows	OpenEventW	-
+import	windows	OpenFileMappingW	-
+import	windows	OpenJobObjectW	-
+import	windows	OpenProcess	-
+import	windows	PeekNamedPipe	-
+import	windows	PostQueuedCompletionStatus	-
+import	windows	Process32FirstW	-
+import	windows	Process32NextW	-
+import	windows	QueryFullProcessImageNameW	-
+import	windows	QueryInformationJobObject	-
+import	windows	QueryPerformanceCounter	-
+import	windows	QueryPerformanceFrequency	-
+import	windows	QueryThreadCycleTime	-
+import	windows	RaiseException	-
+import	windows	ReadFile	-
+import	windows	ReadProcessMemory	-
+import	windows	RegGetValueW	-
+import	windows	RemoveDirectoryW	-
+import	windows	ResetEvent	-
+import	windows	ResumeThread	-
+import	windows	SetConsoleCtrlHandler	-
+import	windows	SetEnvironmentVariableW	-
+import	windows	SetErrorMode	-
+import	windows	SetEvent	-
+import	windows	SetFileCompletionNotificationModes	-
+import	windows	SetFilePointerEx	-
+import	windows	SetFileTime	-
+import	windows	SetHandleInformation	-
+import	windows	SetInformationJobObject	-
+import	windows	SetPriorityClass	-
+import	windows	SetProcessAffinityMask	-
+import	windows	SetThreadContext	-
+import	windows	SetThreadStackGuarantee	-
+import	windows	SetWaitableTimer	-
+import	windows	Sleep	-
+import	windows	SuspendThread	-
+import	windows	SwitchToThread	-
+import	windows	TerminateJobObject	-
+import	windows	TerminateProcess	-
+import	windows	TlsAlloc	-
+import	windows	TlsSetValue	-
+import	windows	UnlockFileEx	-
+import	windows	UnmapViewOfFile	-
+import	windows	UpdateProcThreadAttribute	-
+import	windows	VirtualAlloc	-
+import	windows	VirtualFree	-
+import	windows	VirtualProtectEx	-
+import	windows	VirtualQuery	-
+import	windows	VirtualQueryEx	-
+import	windows	WaitForDebugEvent	-
+import	windows	WaitForMultipleObjects	-
+import	windows	WaitForSingleObject	-
+import	windows	WerGetFlags	-
+import	windows	WerSetFlags	-
+import	windows	WriteFile	-
+import	windows	WriteProcessMemory	-
 
 
 # The signals of Linux and macOS, as Go's sigtable has them (sigtab_linux_generic.go, signal_darwin.go): a row of each, with

@@ -660,67 +660,63 @@ end 'emitArm64CompareExchange'
 // emitArm64ImportCall calls a function of the system's libraries, whose symbol is slot, which an arm64 executable reaches
 // through its slot of the global offset table: the slot's page, the word at its low bits, and a call of that by the host
 // convention.
-function emitArm64ImportCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, name String, slot Imm32, start Count, count Count)
-	requireArm64Import(sel.system, name: name)
+function emitArm64ImportCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, host ast.HostImport, slot Imm32, start Count, count Count)
+	requireArm64Import(sel.system, host: host)
 	let refers = Referent.make(MRef.importSlot, aux: slot)
 	let page = sel.newTemp()
 	sel.arm64Refer(Arm64Form.adrp, a: page, b: noMReg, refers: refers)
 	let code = sel.newTemp()
 	sel.arm64Refer(Arm64Form.ldr64PageOff, a: code, b: page, refers: refers)
-	emitArm64HostCall(sel, fn: fn, ins: ins, start: start, count: count, fixed: arm64FixedWords(sel.system, name: name, count: count), code: code)
+	emitArm64HostCall(sel, fn: fn, ins: ins, start: start, count: count, fixed: arm64FixedWords(sel.system, host: host, count: count), code: code)
 end 'emitArm64ImportCall'
 
 // emitArm64CallHost calls the code at an address, the first of its arguments, by the host convention, which only a
 // system whose programs reach it through its libraries has.
 function emitArm64CallHost(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	requireSystemReach(sel.system, fn: fn, ins: ins, call: HostCall.byAddress)
+	requireSystemReach(sel.system, call: HostCall.byAddress)
 	let start = ir.callHostArgsStart(ins)
 	let words = table.predecessor(ir.callHostArgsCount(ins))
 	let first = table.successor(start)
 	emitArm64HostCall(sel, fn: fn, ins: ins, start: first, count: words, fixed: words, code: argAt(fn, start: start, index: 0))
 end 'emitArm64CallHost'
 
-// arm64ImportIndex is the index of a library function among the imports of the system, which the link numbers the
-// slots of those it calls from.
-function requireArm64Import(system ast.TargetSystem, name String)
-	match system 'system'
-		macos then _ = macosImportIndex(name)
-		windows then panic("backend: arm64 has no import table for Windows, which the target table runs no arm64 on")
-		linux then panic("backend: arm64 Linux programs make system calls and import nothing")
-	end 'system'
+// requireArm64Import is the invariant that a library function called on arm64 is one of the system's import rows, which the
+// checker holds the runtime to (E3104, E3993).
+function requireArm64Import(system ast.TargetSystem, host ast.HostImport)
+	if ast.intrinsicRunsOn(ast.Intrinsic.intrRawCallImport, system: system) and ast.hostImportSystem(host) == system then return
+	panic("backend: an arm64 {ast.systemName(system)} program calls the library function {ast.hostImportName(host)}, which is no import row of {ast.systemName(system)}: the checker refuses it (E3104, E3993)")
 end 'requireArm64Import'
 
 // arm64FixedWords is how many of the count words of a call of a library function its convention passes as the named
 // ones: all of them but where the function is variadic and the system passes what is variadic on the stack.
-function arm64FixedWords(system ast.TargetSystem, name String, count Count) returns Count
+function arm64FixedWords(system ast.TargetSystem, host ast.HostImport, count Count) returns Count
 	if not arm64HostVariadicOnStack(system) then return count
-	let fixed = macosFixedWords(name, count: count)
+	let fixed = macosFixedWords(host, count: count)
 	if fixed > count 'short'
-		panic("backend: the runtime calls the variadic {name} with {count} words, fewer than its {fixed} fixed ones")
+		panic("backend: the runtime calls the variadic {ast.hostImportName(host)} with {count} words, fewer than its {fixed} fixed ones: the checker refuses that call (E3993)")
 	end 'short'
 	return fixed
 end 'arm64FixedWords'
 
 // emitArm64HostCall calls the code a register holds by the host convention with the count words from start of the call's
-// arguments: the first fixed in their registers, and the rest, the variadic words of a convention that passes them on the
-// stack, stored a word each from the stack pointer, in the room the frame keeps for the most any call of the function
-// passes there. arm64's host conventions keep the registers the internal one keeps, so the call is one of the internal
-// convention as the allocator sees it.
+// arguments: the first fixed of them, as far as the convention has registers, in their registers, and every later word,
+// the variadic words of a convention that passes them on the stack and the words past its last register, stored a word each
+// in order from the stack pointer, in the room the frame keeps for the most any call of the function passes there. arm64's
+// host conventions keep the registers the internal one keeps, so the call is one of the internal convention as the
+// allocator sees it.
 function emitArm64HostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, start Count, count Count, fixed Count, code MReg)
 	if conventionKeptBy(sel.arch, kind: ConventionKind.host, system: sel.system) != conventionKeptBy(sel.arch, kind: ConventionKind.internal, system: sel.system) 'kept'
 		panic("backend: an arm64 host convention keeps other registers than the internal one, so a host call is not one of the internal convention")
 	end 'kept'
-	if fixed > arm64HostArgCount(sel.system) 'many'
-		panic("backend: a host call of more fixed words than the host convention has registers for")
-	end 'many'
+	let inRegisters = argsInRegisters(sel.arch, kind: ConventionKind.host, system: sel.system, count: fixed)
 	let sp = arm64PhysReg(target.Arm64Register.sp)
-	for i in fixed upto count 'stacked'
-		let at = try (i - fixed) * wordBytes otherwise panic("backend: more arguments than memory")
+	for i in inRegisters upto count 'stacked'
+		let at = try (i - inRegisters) * wordBytes otherwise panic("backend: more arguments than memory")
 		sel.arm64Store(sp, disp: arm64Disp(at), src: argAt(fn, start: start, index: i), float: false)
 	end 'stacked'
-	let room = try (count - fixed) * wordBytes otherwise panic("backend: more arguments than memory")
+	let room = try (count - inRegisters) * wordBytes otherwise panic("backend: more arguments than memory")
 	sel.mir.outgoingBytes = maxOf(sel.mir.outgoingBytes, b: room)
-	for i in 0 upto fixed 'registers'
+	for i in 0 upto inRegisters 'registers'
 		sel.copy(arm64PhysReg(arm64HostArg(sel.system, index: i)), src: argAt(fn, start: start, index: i))
 	end 'registers'
 	sel.emit(newArm64Call(Arm64Form.blr, a: code, ref: MRef.none, aux: 0, argRegs: wordArgRegs(sel.arch, kind: ConventionKind.host, system: sel.system, count: fixed)))

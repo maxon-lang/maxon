@@ -2,18 +2,20 @@
 // and sizes of the boxes, the numbers of the Linux kernel's calls and of macOS's libSystem, and the event entry's layout,
 // in the layouts of runtime/, maxon-bin/ast, maxon-bin/ir, maxon-bin/backend, maxon-bin/target, maxon-bin/toolchild and the library's sampler
 // (layout_gen.maxon), the figures of that layout a debugger reads in every sidecar (maxon-bin/mxdbg/contract_gen.maxon), and the
-// libSystem functions a macOS executable may call (maxon-bin/backend/imports_gen.maxon).
+// library functions an executable may call (maxon-bin/ast/imports_gen.maxon).
 
 // AbiError is what stopped the generator.
 export union AbiError implements Error
 	table(error TableError)
 	check(error CheckError)
+	systems(error target.TargetError)
 	file(error output.FileError)
 
 	export function text() returns String
 		return match self 'error'
 			table(error) gives error.text()
 			check(error) gives error.text()
+			systems(error) gives error.text()
 			file(error) gives error.text()
 		end 'error'
 	end 'text'
@@ -24,15 +26,18 @@ export function run() returns output.Outputs throws AbiError
 	let src = try output.readText(tablePath) otherwise (error) 'unread'
 		throw AbiError.file(error)
 	end 'unread'
-	return try generate(src)
+	let systems = try target.osReaches() otherwise (error) 'systems'
+		throw AbiError.systems(error)
+	end 'systems'
+	return try generate(src, systems: systems)
 end 'run'
 
-// generate is every output of the table's text, once it is checked.
-function generate(src String) returns output.Outputs throws AbiError
+// generate is every output of the table's text, once it is checked against the systems of the target table.
+function generate(src String, systems target.OsReaches) returns output.Outputs throws AbiError
 	let table = try parseTable(src) otherwise (error) 'table'
 		throw AbiError.table(error)
 	end 'table'
-	try checkTable(table) otherwise (error) 'refused'
+	try checkTable(table, systems: systems) otherwise (error) 'refused'
 		throw AbiError.check(error)
 	end 'refused'
 	var outs = output.Outputs.create(0)
@@ -44,6 +49,6 @@ function generate(src String) returns output.Outputs throws AbiError
 	outs.push(output.Output.make(toolchildOutput.clone(), code: layoutText(table, dest: Dest.toolchild)))
 	outs.push(output.Output.make(samplerOutput.clone(), code: layoutText(table, dest: Dest.sampler)))
 	outs.push(output.Output.make(targetOutput.clone(), code: layoutText(table, dest: Dest.target)))
-	outs.push(output.Output.make(importsOutput.clone(), code: importsText(table.imports)))
+	outs.push(output.Output.make(importsOutput.clone(), code: importsText(table.imports, systems: systems)))
 	return outs
 end 'generate'

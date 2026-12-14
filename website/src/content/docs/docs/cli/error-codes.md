@@ -960,7 +960,7 @@ The compiler reports it as:
 
 ### E3104 — `targetUnsupportedConstruct`
 
-A module outside the library names a type of the library that the target's system does not have yet: TcpClient, TcpListener or \_\_ManagedSocket on x64-windows.
+A module outside the library names a type of the library that the target's system does not have yet: TcpClient, TcpListener or \_\_ManagedSocket on x64-windows. In the runtime, a call of a \_\_Raw intrinsic that only some systems lower is refused in a program built for another: \_\_Raw.syscall1 for macOS or Windows, \_\_Raw.callImport1 or \_\_Raw.callHost1 for Linux, \_\_Raw.processStartAddress for Windows. The message names the systems that have it; keep the call in the `#if os(...)` arm of those systems.
 
 ### E3106 — `semanticArrayResizeManagedElement`
 
@@ -1628,6 +1628,10 @@ The compiler reports it as:
 ### E3992 — `constantOperand`
 
 An operand of a \_\_Raw intrinsic that the machine takes as an immediate, or the frame as a size, is not a constant inside the bounds of its intrinsic: a lane, a shift, an order, a mask, a selection, a register of cpuid, or the bytes of \_\_Raw.frameBuffer. It must be a literal, the name of a constant, or arithmetic over them, folded as a module's let is: a parameter or a local is no constant, even where it holds one value, and a constant past a bound or outside the values listed is refused. The message names the bounds; write the value as a constant inside them.
+
+### E3993 — `hostImport`
+
+A \_\_Raw.callImport call names a library function that the target's system has no import row for, or a variadic function of macOS with fewer words than its fixed ones. An executable imports only the functions listed in the import rows of maxon-bin/backend/abi.tsv, for kernel32 on Windows and libSystem on macOS, so that a name no row lists would fail at link time. Add the row (`import<TAB>system<TAB>name<TAB>fixed`, where fixed is `-` except for a variadic function of macOS, whose fixed words it counts) and run the generators (`gate generate`); or call a function that has one. A variadic function takes at least its fixed words: give the call that many arguments, which the message counts.
 
 ## IR (E4xxx)
 

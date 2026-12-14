@@ -337,24 +337,26 @@ type Tables
 	var runtime as RuntimeTable
 	var rows as Functions
 	var families as Families
+	var systems as StringArray
 
 	static function read() returns Tables
 		let types = try readTypes() otherwise panic("the table of the types: run the tests from the repository's root")
 		let runtime = try readEntries() otherwise panic("the table of the entries")
 		let tables = try readFunctions() otherwise panic("the tables of the functions")
-		return Tables{types: types, runtime: runtime, rows: tables.rows, families: tables.families}
+		let systems = try systemNames() otherwise panic("the target table")
+		return Tables{types: types, runtime: runtime, rows: tables.rows, families: tables.families, systems: systems}
 	end 'read'
 
 	// problem is the refusal of the tables, which a test expects refused.
 	function problem() returns String
-		_ = try loadAll(types, rows: rows, families: families, runtime: runtime) otherwise (error) 'refused'
+		_ = try loadAll(types, rows: rows, families: families, runtime: runtime, systems: systems) otherwise (error) 'refused'
 			return error.text()
 		end 'refused'
 		panic("the tables was accepted, where a test expects a refusal")
 	end 'problem'
 
 	function loaded() returns Built
-		return try loadAll(types, rows: rows, families: families, runtime: runtime) otherwise (error) 'refused'
+		return try loadAll(types, rows: rows, families: families, runtime: runtime, systems: systems) otherwise (error) 'refused'
 			panic("{error.text()}")
 		end 'refused'
 	end 'loaded'
@@ -486,6 +488,7 @@ function changed(owner String, name String, column String, value String, field S
 		"thrown" then f.thrown = tsv.optionalCell(value)
 		"result" then f.result = tsv.optionalCell(value)
 		"proven" then f.proven = tsv.optionalCell(value)
+		"on" then f.on = onOf(value)
 		"whole" then f.whole.push(try tsv.integer(value, line: 0) otherwise panic("{value} is no argument"))
 		default panic("changed has no column {column}")
 	end 'column'
@@ -630,6 +633,49 @@ test 'a constant operand of a row is a Count parameter of it, and the checker di
 	changed("Raw", name: "vectorWord", column: "params", value: "value Count").expectRefused("the constant operand is argument 1, which is no Count parameter of the row")
 	expectParseRefused([["function\tRaw\tx\tstatic\tvalue Count\tCount\t-\tX\tconstant=0:3..1\t-\n", "t.tsv:1: \"constant=0:3..1\" is no fact of a function row"], ["function\tRaw\tx\tstatic\tvalue Count\tCount\t-\tX\tconstant=0\t-\n", "t.tsv:1: \"constant=0\" is no fact of a function row"]])
 end 'a constant operand of a row is a Count parameter of it, and the checker dispatches the call to the bounds'
+
+test 'the systems a row lowers on are read, held to the target table, and become the predicate of the ast and the reach call of the checker'
+	var fs = Functions.create(0)
+	var families = Families.create(0)
+	try parseFunctions(fs, families: families, src: "function\tRaw\tx\tstatic\t-\t-\t-\tX\truntimeOnly on=windows,macos\t-\n", path: "t.tsv") otherwise (error) 'refused'
+		panic("{error.text()}")
+	end 'refused'
+	if not fs.first().on.isSome() or fs.first().on.clone().unwrap() != ["windows", "macos"] or fs.first().familyFacts.count() != 0 then panic("the systems of a row")
+	expectParseRefused([["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=\t-\n", "t.tsv:1: \"on=\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=windows,,macos\t-\n", "t.tsv:1: \"on=windows,,macos\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=,linux\t-\n", "t.tsv:1: \"on=,linux\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=linux,\t-\n", "t.tsv:1: \"on=linux,\" is no fact of a function row"], ["function\tRaw\tx\tstatic\t-\t-\t-\tX\ton=linux,linux\t-\n", "t.tsv:1: \"on=linux,linux\" is no fact of a function row"]])
+	let tables = Tables.read()
+	let b = tables.loaded()
+	let wants = [["RawCallImport", "windows,macos"], ["RawCallHost", "windows,macos"], ["RawSyscall", "linux"], ["RawProcessStartAddress", "linux,macos"], ["RawSignalReturnAddress", "linux,macos"], ["RawPreemptHandlerAddress", "linux,macos"], ["RawHeapAddress", "windows"]]
+	for want in wants 'wants'
+		let name = try want.get(0) otherwise panic("a want")
+		let systems = try want.get(1) otherwise panic("a want")
+		let said = intrinsicNamed(b, name: name).on.clone()
+		if not said.isSome() or output.joined(said.unwrap(), separator: ",") != systems then panic("{name} is lowered on other systems than {systems}")
+	end 'wants'
+	if intrinsicNamed(b, name: "RawStdoutAddress").on.isSome() then panic("an intrinsic every system lowers names no system")
+	let declared = try declareText(tables.types, built: b) otherwise (error) 'declare'
+		panic("{error.text()}")
+	end 'declare'
+	for each in ["export function intrinsicRunsOn(op Intrinsic, system TargetSystem) returns bool\n", "\tif op == Intrinsic.intrRawSyscall 'intrRawSyscall'\n\t\treturn system == TargetSystem.linux\n\tend 'intrRawSyscall'\n", "\tif op == Intrinsic.intrRawCallImport 'intrRawCallImport'\n\t\treturn system == TargetSystem.windows or system == TargetSystem.macos\n\tend 'intrRawCallImport'\n"] 'predicate'
+		if not declared.contains(each) then panic("the predicate of the ast lacks {output.quoted(each)}")
+	end 'predicate'
+	if declared.contains("\tif op == Intrinsic.intrRawStdoutAddress 'intrRawStdoutAddress'\n\t\treturn system") then panic("the predicate holds an intrinsic that names no system")
+	let dispatch = checkText(b)
+	for each in ["function refusesIntrinsicReach(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, target ast.FuncID, mutates errs diag.ErrorList) returns bool\n", "op == ast.Intrinsic.intrRawSyscall", "\t\treturn refusesUnreachedIntrinsic(c, p: p, ms: ms, call: call, target: target, errs: errs)\n"] 'reach'
+		if not dispatch.contains(each) then panic("the checker's dispatch lacks {output.quoted(each)}")
+	end 'reach'
+	let parts = dispatch.split("function refusesIntrinsicReach(")
+	let reach = try parts.get(1) otherwise panic("the reach call")
+	if reach.contains("intrRawStdoutAddress") then panic("the checker's reach call holds an intrinsic that names no system")
+	changed("Raw", name: "syscall1", column: "on", value: "linux,beos").expectRefused("Raw.syscall1: on names beos, which is no system of the target table")
+	changed("Raw", name: "syscall1", column: "on", value: "windows").expectRefused("the rows of intrinsic RawSyscall disagree")
+	changed("Raw", name: "syscall1", column: "on", value: "-").expectRefused("the rows of intrinsic RawSyscall disagree")
+end 'the systems a row lowers on are read, held to the target table, and become the predicate of the ast and the reach call of the checker'
+
+// onOf is the on fact a column value says, none for tsv.noneCell.
+function onOf(value String) returns Option with StringArray
+	if value == tsv.noneCell then return Option.none
+	return Option.some(tsv.words(value.replace(",", with: " ")))
+end 'onOf'
 
 // coroutineOf is the function an async call of the built-in that has the key starts, as the core's file writes it.
 function coroutineOf(tables Tables, b Built, key String) returns String

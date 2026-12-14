@@ -166,10 +166,11 @@ Linux and macOS wait by epoll's and kevent's own timeouts, which are not tied to
   is refused by `check runtime --target=<arch>-<os>` (`E3004`), never a stub.
 - **A system call is made by its number**, a named constant of `layout_gen.maxon` (the Linux rows of `maxon-bin/backend/abi.tsv`), with
   `__Raw.syscallN`; it gives `-errno` on a failure (`failed`, `errnoOf` of `linux.maxon`).
-- **A DLL function is called by its name**, a string literal of a kernel32 function: an executable imports the functions its
-  live code calls (the link's `LinkImports`), so a new one needs no list. A libSystem function must be in `macosImports`
-  (the import rows of `maxon-bin/backend/abi.tsv`, which `tools/gen/abi` writes to `maxon-bin/backend/imports_gen.maxon`), which says how a variadic one is called;
-  `maxon-bin/backend` panics on one that is not.
+- **A library function is called by its name**, a string literal of a kernel32 function on Windows or a libSystem function
+  on macOS, and has a row of its system in the import rows of `maxon-bin/backend/abi.tsv` (`windows`, the kernel32 functions
+  the runtime, its tests and the entry stub name, and `macos`, whose variadic rows say how many words go in registers), which
+  `tools/gen/abi` writes to `maxon-bin/ast/imports_gen.maxon` as the enum `HostImport`: the checker refuses a call of one with
+  no row for the target's system (`E3993`). An executable imports the functions its live code calls (the link's `LinkImports`).
 - **A system call that may block is bracketed** by `enterBlocking` and `exitBlocking` (Go's entersyscall and exitsyscall),
   so that the monitor can hand the thread's processor to another thread meanwhile, as Go brackets every call of its syscall
   package: file reads and writes, `write`, a read of standard input, the wait for a child, and every call that walks a path or

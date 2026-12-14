@@ -281,7 +281,7 @@ test 'macos signal trampoline'
 	var imports = 0 as Count
 	for f in u.asm.importFixups 'imports'
 		if f.pos < at or f.pos >= stop then continue
-		if f.name != "__sigreturn" then panic("{symbol} calls {f.name}, and only __sigreturn was expected")
+		if f.name != ast.hostImportName(ast.HostImport.sigreturn) then panic("{symbol} calls {f.name}, and only __sigreturn was expected")
 		if f.pos != adrp and f.pos != target.sum(adrp, b: arm64WordBytes) then panic("{symbol} names __sigreturn at {f.pos}, outside its adrp and ldr")
 		imports = table.successor(imports)
 	end 'imports'
@@ -290,3 +290,60 @@ test 'macos signal trampoline'
 		if f.pos >= at and f.pos < stop then panic("{symbol} names {f.symbol}, and only the handler it is given was expected")
 	end 'symbols'
 end 'macos signal trampoline'
+
+// hostCallOf is the IR of a function that calls the code at an address with words, by the host's convention.
+function hostCallOf(decl ast.FuncID, words Count) returns ir.IrFunction
+	var b = ir.FnBuilder.new(decl, name: "host", paramCount: 0)
+	var args = ir.RegList.create(0)
+	args.push(b.constant(0x1000))
+	for i in 0 upto words 'words'
+		args.push(b.constant(try table.successor(i) as ir.Word otherwise panic("too many words")))
+	end 'words'
+	let count = try args.count() as ir.Reg otherwise panic("too many arguments")
+	let start = b.pushArgs(args)
+	let result = b.reg()
+	b.emit(ir.newCallHost(result, argsStart: start, argsCount: count))
+	b.finish(ir.newRet(result))
+	return b.f
+end 'hostCallOf'
+
+// arm64StoreWord and arm64StorePair are the instructions str of a register and stp of two at an unsigned offset of the stack
+// pointer, with the registers' fields (and, of the pair, the offset's) set to 0. arm64StoreFixed is the bits that tell them
+// apart from any other instruction and from a store at another base; the offset is the field from bit 10 of a word and from
+// bit 15 of a pair, in words.
+let arm64StoreWord = 0xF90003E0 as Count
+
+let arm64StorePair = 0xA90003E0 as Count
+
+let arm64StoreWordFixed = 0xFFFFFFE0 as Count
+
+let arm64StorePairFixed = 0xFFFF83E0 as Count
+
+let arm64WordOffsetUnit = 0x400 as Count
+
+let arm64PairOffsetUnit = 0x8000 as Count
+
+// storesAtSp is how many instructions of the code store a register at the word word from the stack pointer: a str of it, or
+// an stp of it and a neighbour, which is how two words that are stored one after the other go.
+function storesAtSp(code ByteArray, word Count) returns Count
+	var found = arm64InstructionsOf(code, mask: arm64StoreWordFixed, bits: arm64StoreWord or target.product(word, b: arm64WordOffsetUnit))
+	found = target.sum(found, b: arm64InstructionsOf(code, mask: arm64StorePairFixed, bits: arm64StorePair or target.product(word, b: arm64PairOffsetUnit)))
+	if word > 0 then found = target.sum(found, b: arm64InstructionsOf(code, mask: arm64StorePairFixed, bits: arm64StorePair or target.product(table.predecessor(word), b: arm64PairOffsetUnit)))
+	return found
+end 'storesAtSp'
+
+// A host call on arm64 macOS passes the first eight words in x0 to x7 and every later word on the stack, in order from the stack
+// pointer: the ninth word at sp+0, and the tenth at sp+8.
+test 'a host call of more words than registers passes the rest on the stack from sp+0'
+	var p = ir.irProject()
+	p.target = ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos)
+	let id = addFunction(p, name: "host", errTy: ast.noType)
+	let nine = unitOf(p, f: hostCallOf(id, words: 9)).asm.code.clone()
+	if storesAtSp(nine, word: 0) != 1 or storesAtSp(nine, word: 1) != 0 'nine'
+		panic("a host call of nine words stores {storesAtSp(nine, word: 0)} words at sp+0 and {storesAtSp(nine, word: 1)} at sp+8, not 1 and 0")
+	end 'nine'
+	let ten = unitOf(p, f: hostCallOf(id, words: 10)).asm.code.clone()
+	if storesAtSp(ten, word: 0) != 1 or storesAtSp(ten, word: 1) != 1 or storesAtSp(ten, word: 2) != 0 'ten'
+		panic("a host call of ten words stores {storesAtSp(ten, word: 0)} words at sp+0, {storesAtSp(ten, word: 1)} at sp+8 and {storesAtSp(ten, word: 2)} at sp+16, not 1, 1 and 0")
+	end 'ten'
+end 'a host call of more words than registers passes the rest on the stack from sp+0'

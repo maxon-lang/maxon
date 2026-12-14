@@ -1,6 +1,7 @@
 // The check that the table does not contradict itself: the event entry is whole cache lines and its fields do not overlap,
-// no libSystem function is listed twice, and a row a debugger, the tool child's layout or the sampler's reads is one value on
-// every target.
+// no library function is listed twice in a system, no two import rows are one case of ast.HostImport, an import row is of a
+// system whose programs reach it through its libraries and Windows' has no fixed words, and a row a debugger, the tool child's
+// layout or the sampler's reads is one value on every target.
 
 // entryLineBytes is the cache line of x64 and of the arm64 Linux machines, which the size of an event entry is a multiple of.
 let entryLineBytes = 64 as Count
@@ -19,7 +20,11 @@ export union CheckError implements Error
 	notLines(line Count, windows bool, words Count)
 	pastEnd(line Count, windows bool, name String)
 	overlaps(line Count, windows bool, name String, other String, word Count)
-	importTwice(line Count, name String)
+	importTwice(line Count, name String, system String)
+	importCase(line Count, name String, system String, other String, otherSystem String, caseName String)
+	importSystem(line Count, system String, systems String)
+	importNoReach(line Count, system String)
+	importFixedWords(line Count, name String, system String)
 	splitArm64(name String, reader String)
 	pastFigure(name String, value Count)
 	noFlags(line Count, name String)
@@ -34,7 +39,11 @@ export union CheckError implements Error
 			notLines(line, windows, words) gives "{at(line)}windows={windows}: an event entry of {words} words is not a whole number of {entryLineBytes}-byte lines"
 			pastEnd(line, windows, name) gives "{at(line)}windows={windows}: {name} is past the end of the entry"
 			overlaps(line, windows, name, other, word) gives "{at(line)}windows={windows}: {name} overlaps {other} at word {word}"
-			importTwice(line, name) gives "{at(line)}libSystem function {name} is listed twice"
+			importTwice(line, name, system) gives "{at(line)}the function {name} is listed twice for {system}"
+			importCase(line, name, system, other, otherSystem, caseName) gives "{at(line)}the functions {name} of {system} and {other} of {otherSystem} are both the case {caseName} of HostImport, which has one case for each name: list one of them only"
+			importSystem(line, system, systems) gives "{at(line)}an import row is of a system of the target table: {systems}, not {system}"
+			importNoReach(line, system) gives "{at(line)}the programs of {system} reach the system by system calls and import nothing: delete the row"
+			importFixedWords(line, name, system) gives "{at(line)}{name} has fixed words, which {system}'s convention does not use, since it passes a variadic word as a named one: write - for them"
 			splitArm64(name, reader) gives "{tablePath}: {name} goes to {reader}, and the arm64 kernel's differs"
 			pastFigure(name, value) gives "{tablePath}: {name} goes to the debugger, and its {value} bytes are past a figure of the sidecar, at most {mostFigure}"
 			noFlags(line, name) gives "{at(line)}signal {name} has no flags: write Go's sigtable flags of it"
@@ -51,20 +60,63 @@ function at(line Count) returns String
 	return "{tablePath}:{line}: "
 end 'at'
 
-// checkTable refuses a table that contradicts itself.
-function checkTable(table Table) throws CheckError
+// windowsSystem is the system whose Win64 convention passes a variadic word like a named one, so its import rows have no fixed
+// words.
+let windowsSystem = "windows"
+
+// checkTable refuses a table that contradicts itself, and an import row of a system that the target table says its programs
+// do not reach through libraries.
+function checkTable(table Table, systems target.OsReaches) throws CheckError
 	try checkEntry(table, windows: true)
 	try checkEntry(table, windows: false)
 	try checkFigures(table)
 	try checkSignals(table, linuxSystem: true)
 	try checkSignals(table, linuxSystem: false)
 	try checkSignalConstNames(table)
-	var names = NameSet.create()
-	for f in table.imports 'imports'
-		if names.contains(f.name) then throw CheckError.importTwice(f.line, name: f.name.clone())
-		names.insert(f.name.clone())
-	end 'imports'
+	try checkImports(table, systems: systems)
 end 'checkTable'
+
+// checkImports refuses an import row of a system the target table lacks or whose programs import nothing, Windows' with fixed
+// words, a name listed twice in a system, and two rows that are one case of ast.HostImport.
+function checkImports(table Table, systems target.OsReaches) throws CheckError
+	var listed = NameSet.create()
+	var cases = NameSet.create()
+	for f in table.imports 'imports'
+		try checkImportSystem(f, systems: systems)
+		if f.system == windowsSystem and f.variadic then throw CheckError.importFixedWords(f.line, name: f.name.clone(), system: f.system.clone())
+		if listed.contains("{f.system} {f.name}") then throw CheckError.importTwice(f.line, name: f.name.clone(), system: f.system.clone())
+		listed.insert("{f.system} {f.name}")
+		let caseName = f.caseName()
+		if cases.contains(caseName) 'twice'
+			let other = importOfCase(table, caseName: caseName)
+			throw CheckError.importCase(f.line, name: f.name.clone(), system: f.system.clone(), other: other.name.clone(), otherSystem: other.system.clone(), caseName: caseName)
+		end 'twice'
+		cases.insert(caseName.clone())
+	end 'imports'
+end 'checkImports'
+
+// importOfCase is the first import row that is the case of ast.HostImport named caseName.
+function importOfCase(table Table, caseName String) returns Import
+	for f in table.imports 'imports'
+		if f.caseName() == caseName then return f.clone()
+	end 'imports'
+	panic("abi: no import row is the case {caseName}")
+end 'importOfCase'
+
+// checkImportSystem refuses an import row of a system that is none of the target table's, or whose programs make system
+// calls and import nothing.
+function checkImportSystem(f Import, systems target.OsReaches) throws CheckError
+	var names = StringArray.create(0)
+	for s in systems 'systems'
+		if s.name != f.system 'other'
+			names.push(s.name.clone())
+			continue 'systems'
+		end 'other'
+		if not s.imports then throw CheckError.importNoReach(f.line, system: f.system.clone())
+		return
+	end 'systems'
+	throw CheckError.importSystem(f.line, system: f.system.clone(), systems: output.joined(names, separator: ", "))
+end 'checkImportSystem'
 
 // checkEntry refuses a system's event entry that is not a whole number of lines, or that has a field past its end or two
 // fields in one word.

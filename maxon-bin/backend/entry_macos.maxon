@@ -39,7 +39,7 @@ function emitArm64MacosEntry(mutates u CodeUnit, count bool)
 	// (arm64.rules); pthread_key_create writes it into rt.tlsOffset.
 	u.asm.arm64Address(arm64HostArg(host, index: 0), symbol: ir.rtSymbol(ir.Rt.rtTlsOffset))
 	u.asm.arm64MovImm(arm64HostArg(host, index: 1), value: noKeyDestructor)
-	u.asm.arm64CallImport("pthread_key_create")
+	u.asm.arm64CallImport(ast.HostImport.pthreadKeyCreate)
 	arm64IntOfResult(u, system: host)
 	u.asm.arm64BranchIfNotZero(arm64HostResult(host), label: refused)
 	u.asm.arm64Address(arm64HostArg(host, index: 1), symbol: ir.rtSymbol(ir.Rt.rtMainContext))
@@ -59,7 +59,7 @@ end 'emitArm64MacosEntry'
 // pthread_setspecific gives 0 for.
 function emitArm64MacosSetContext(mutates u CodeUnit)
 	u.asm.arm64LoadSymbol(arm64HostArg(ast.TargetSystem.macos, index: 0), symbol: ir.rtSymbol(ir.Rt.rtTlsOffset))
-	u.asm.arm64CallImport("pthread_setspecific")
+	u.asm.arm64CallImport(ast.HostImport.pthreadSetspecific)
 end 'emitArm64MacosSetContext'
 
 // emitArm64MacosThreadStart writes rt.threadStart, the routine a worker's thread starts in, which pthread_create calls by
@@ -153,7 +153,7 @@ function emitArm64MacosSignalTrampoline(mutates u CodeUnit)
 	u.asm.arm64Load(arm64HostArg(host, index: sigreturnContext), base: arm64FramePointer, disp: arm64Negated(arm64Disp(macosTrampolineContextBelow)))
 	u.asm.arm64Load(arm64HostArg(host, index: sigreturnToken), base: arm64FramePointer, disp: arm64Negated(arm64Disp(macosTrampolineContextBelow - wordBytes)))
 	u.asm.arm64MovImm(arm64HostArg(host, index: sigreturnFlavor), value: macosSigreturnFlavor)
-	u.asm.arm64CallImport("__sigreturn")
+	u.asm.arm64CallImport(ast.HostImport.sigreturn)
 	u.asm.arm64Brk()
 	expectTrampolineBytes(u, start: start, bytes: macosTrampolineBytes, what: "code")
 end 'emitArm64MacosSignalTrampoline'
@@ -166,44 +166,29 @@ function expectTrampolineBytes(u CodeUnit, start Count, bytes Count, what String
 end 'expectTrampolineBytes'
 
 // macosStubImport is the libSystem function of a call the stub makes on every arm64 system.
-function macosStubImport(call Arm64StubCall) returns String
+function macosStubImport(call Arm64StubCall) returns ast.HostImport
 	return match call 'call'
-		stubWrite gives "write"
-		stubMap gives "mmap"
-		stubProtect gives "mprotect"
-		stubSignalStack gives "sigaltstack"
-		stubSignalAction gives "__sigaction"
+		stubWrite gives ast.HostImport.write
+		stubMap gives ast.HostImport.mmap
+		stubProtect gives ast.HostImport.mprotect
+		stubSignalStack gives ast.HostImport.sigaltstack
+		stubSignalAction gives ast.HostImport.sigaction
 	end 'call'
 end 'macosStubImport'
 
-// macosImportIndex is the index of a libSystem function among macosImports, which a call of it names its slot by.
-export function macosImportIndex(name String) returns Count
-	let names = macosImports()
-	for i in 0 upto names.count() 'names'
-		if names.get(i) == name then return i
-	end 'names'
-	panic("backend: the runtime calls the libSystem function {name}, which macosImports does not list")
-end 'macosImportIndex'
-
 // macosFixedWords is how many words of a call of a libSystem function of count words are its named ones: the fixed
 // words of a variadic function, and every word of another.
-function macosFixedWords(name String, count Count) returns Count
-	let variadics = macosVariadicImports()
-	for i in 0 upto variadics.count() 'variadics'
-		if variadics.get(i) == name then return try macosVariadicFixedWords().get(i) otherwise panic("macosVariadicFixedWords: index out of range")
-	end 'variadics'
-	return count
+function macosFixedWords(host ast.HostImport, count Count) returns Count
+	return match ast.hostImportFixed(host) 'fixed'
+		some(words) gives words
+		none gives count
+	end 'fixed'
 end 'macosFixedWords'
 
 // machoSymbolPrefix is what the platform puts before a C name to make its Mach-O symbol: `_exit` of exit.
 let machoSymbolPrefix = "_"
 
-// machoSymbolsOf are the Mach-O symbols of the libSystem functions of the indices, in their order.
-function machoSymbolsOf(indices project.CountList) returns NameList
-	let names = macosImports()
-	var symbols = NameList.create(0)
-	for i in 0 upto indices.count() 'indices'
-		symbols.push("{machoSymbolPrefix}{try names.get(indices.get(i)) otherwise panic("names: index out of range")}")
-	end 'indices'
-	return symbols
-end 'machoSymbolsOf'
+// machoSymbolOf is the Mach-O symbol of a libSystem function.
+function machoSymbolOf(host ast.HostImport) returns String
+	return "{machoSymbolPrefix}{ast.hostImportName(host)}"
+end 'machoSymbolOf'

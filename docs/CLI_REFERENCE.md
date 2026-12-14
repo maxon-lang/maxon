@@ -1166,11 +1166,11 @@ joins paths as the library's `FilePath` does there, `/` their one separator and 
 the system is one of a libSystem function: the runtime's macOS source (`macos.maxon`, `macos_green.maxon`,
 `macos_subprocess.maxon`, all of it in `#if os(macOS)`, beside the Linux files they mirror) calls them by
 `__Raw.callImportN("name", ...)`, the C name, and the entry stub by `arm64CallImport`. The ABI table (`maxon-bin/backend/abi.tsv`) lists the functions
-a macOS executable may call (`macosImports`, each variadic one with the words it fixes: `open`'s mode goes on the stack, as
+a macOS executable may call (its `macos` import rows, each variadic one with the words it fixes: `open`'s mode goes on the stack, as
 Apple's AAPCS64 passes every variadic argument) and macOS's numbers and layouts (its macOS rows: the flags, `struct stat`,
 `struct dirent`, the errno values, `struct sigaction` of libSystem's wrapper, `stack_t`, `siginfo_t`, the `ucontext_t` whose
 `uc_mcontext` points at the registers, `struct kevent`, the sizes of the pthread objects). A call is `adrp`/`ldr` of its
-`__got` slot and `blr`; the link binds only the functions its live code calls, numbered in the order of `macosImports`
+`__got` slot and `blr`; the link binds only the functions its live code calls, numbered in the order of those rows
 (`LinkImports`), as a PE binds only the kernel32 functions its live code calls, in the order of their names. A libSystem function that fails returns -1 with the error in errno,
 which the runtime's `checked` turns into -errno, so the macOS source reads its calls as the Linux source reads system calls,
 and an `int` result is sign-extended from its lower half (`intResult`), which AAPCS64 leaves the upper half of undefined.

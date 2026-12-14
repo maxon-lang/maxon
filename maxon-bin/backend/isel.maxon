@@ -1111,26 +1111,22 @@ enum HostCall
 	kernel
 end 'HostCall'
 
-// requireSystemReach refuses a call that the target's programs do not reach the system by: the runtime's source for the
-// target lacks it.
-function requireSystemReach(system ast.TargetSystem, fn ir.IrFunction, ins ir.Instr, call HostCall)
-	let wanted = match call 'wanted'
-		byName or
-		byAddress gives ast.SystemReach.imports
-		kernel gives ast.SystemReach.syscalls
-	end 'wanted'
-	if ast.systemReach(system) == wanted then return
-	match call 'call'
-		byName then panic("backend: the runtime calls the library function {ir.callImportName(fn, x: ins)} on a target whose programs reach the system by system calls: its source for the target lacks that function")
-		byAddress then panic("backend: the runtime calls a library function by its address on a target whose programs reach the system by system calls: its source for the target lacks that function")
-		kernel then panic("backend: the runtime makes a system call on a target whose programs reach the system through its libraries")
-	end 'call'
+// requireSystemReach is the invariant that the call is of an intrinsic the target's system lowers, which the checker holds the
+// runtime to (E3104).
+function requireSystemReach(system ast.TargetSystem, call HostCall)
+	let intrinsic = match call 'intrinsic'
+		byName gives ast.Intrinsic.intrRawCallImport
+		byAddress gives ast.Intrinsic.intrRawCallHost
+		kernel gives ast.Intrinsic.intrRawSyscall
+	end 'intrinsic'
+	if ast.intrinsicRunsOn(intrinsic, system: system) then return
+	panic("backend: the runtime makes a {call.name} call, which {ast.systemName(system)} does not lower: the checker refuses it (E3104)")
 end 'requireSystemReach'
 
 // emitSyscall calls the kernel by the system call convention: the number and the words in its registers, the kernel
 // call, and the result in its result register.
 function emitSyscall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	requireSystemReach(sel.system, fn: fn, ins: ins, call: HostCall.kernel)
+	requireSystemReach(sel.system, call: HostCall.kernel)
 	let start = ir.syscallArgsStart(ins)
 	emitKernelCall(sel, fn: fn, ins: ins, number: argAt(fn, start: start, index: 0), first: table.successor(start), words: table.predecessor(ir.syscallArgsCount(ins)))
 end 'emitSyscall'
@@ -1140,7 +1136,7 @@ function emitExitProcess(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let start = ir.exitProcessCodeStart(ins)
 	let count = ir.exitProcessCodeCount(ins)
 	match systemExit(sel.arch, system: sel.system) 'exit'
-		imported(name) then emitImportCall(sel, fn: fn, ins: ins, name: name, start: start, count: count)
+		imported(host) then emitImportCall(sel, fn: fn, ins: ins, host: host, start: start, count: count)
 		kernel(number) then emitKernelExit(sel, fn: fn, ins: ins, number: number, start: start, count: count)
 	end 'exit'
 end 'emitExitProcess'
@@ -1154,16 +1150,20 @@ end 'emitTally'
 
 // emitCallImport calls the library function that the runtime names, with its words.
 function emitCallImport(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
-	requireSystemReach(sel.system, fn: fn, ins: ins, call: HostCall.byName)
-	emitImportCall(sel, fn: fn, ins: ins, name: ir.callImportName(fn, x: ins), start: ir.callImportArgsStart(ins), count: ir.callImportArgsCount(ins))
+	requireSystemReach(sel.system, call: HostCall.byName)
+	let name = ir.callImportName(fn, x: ins)
+	match ast.hostImportNamed(sel.system, name: name) 'host'
+		some(host) then emitImportCall(sel, fn: fn, ins: ins, host: host, start: ir.callImportArgsStart(ins), count: ir.callImportArgsCount(ins))
+		none then panic("backend: the runtime calls the library function {name}, which the import rows of abi.tsv have no row for on {ast.systemName(sel.system)}: the checker refuses that call (E3993)")
+	end 'host'
 end 'emitCallImport'
 
-// emitImportCall calls the library function of a name with the count words of the pool from start, by the host convention.
-function emitImportCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, name String, start Count, count Count)
-	let slot = sel.mir.addSymbol(name, addend: 0)
+// emitImportCall calls a library function with the count words of the pool from start, by the host convention.
+function emitImportCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, host ast.HostImport, start Count, count Count)
+	let slot = sel.mir.addSymbol(ast.hostImportName(host), addend: 0)
 	match sel.arch 'arch'
 		x64 then emitHostCall(sel, fn: fn, ins: ins, start: start, count: count, form: X64Form.callRip, code: noMReg, ref: MRef.importSlot, aux: slot)
-		arm64 then emitArm64ImportCall(sel, fn: fn, ins: ins, name: name, slot: slot, start: start, count: count)
+		arm64 then emitArm64ImportCall(sel, fn: fn, ins: ins, host: host, slot: slot, start: start, count: count)
 	end 'arch'
 end 'emitImportCall'
 
