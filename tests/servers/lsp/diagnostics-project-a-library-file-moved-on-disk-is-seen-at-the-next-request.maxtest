@@ -2,12 +2,6 @@ let LibraryMovedCaseDirName = "diagnostics-project-library-moved"
 
 let LibraryMovedProjectDirName = "diagnostics-project-library-moved-project"
 
-let LibraryMovedMainFileName = "main.maxon"
-
-let LibraryMovedStdlibDirName = "stdlib"
-
-let LibraryMovedCoreDirName = "core"
-
 let LibraryMovedHelperFileName = "StagedHelper.maxon"
 
 let LibraryMovedHelperSource = "public function stagedHelper() returns Count\n\treturn 1\nend 'stagedHelper'\n"
@@ -44,13 +38,14 @@ end 'project diagnostics: a library file changed on disk is digested again at th
 function requireTheLibraryMoveSeen(edit LibraryMovedEdit, note String) throws TestFailure
 	let caseDir = harness.freshOutsideCheckoutDir(LibraryMovedCaseDirName)
 	let checkout = harness.stagedCheckoutIn(caseDir)
-	let core = checkout.join(LibraryMovedStdlibDirName).join(LibraryMovedCoreDirName)
-	harness.stageStoredTree(Directory.currentPath().join(LibraryMovedStdlibDirName), into: checkout.join(LibraryMovedStdlibDirName))
+	let stagedLibrary = harness.stdlibTierIn(checkout)
+	let core = stagedLibrary.join(CoreModuleDirName)
+	harness.stageStoredTree(harness.stdlibTierIn(harness.checkoutRoot()), into: stagedLibrary)
 	if edit == LibraryMovedEdit.changed then harness.writeCorpusFile(core, fileName: LibraryMovedHelperFileName, content: LibraryMovedHelperSource)
 	settledOnDisk(core)
 	let slot = harness.installTestedCompiler(checkout)
 	let project = stagedProjectDiagnosticsRoot(LibraryMovedProjectDirName)
-	harness.writeCorpusFile(project, fileName: LibraryMovedMainFileName, content: LibraryMovedSource)
+	harness.writeCorpusFile(project, fileName: harness.StagedProgramFileName, content: LibraryMovedSource)
 	var client = LspClient.start(binary: slot)
 	if let answered = try publishedAroundTheLibraryEdit(client, project: project, core: core, edit: edit) 'answered'
 		client.release()
@@ -87,7 +82,7 @@ end 'settledOnDisk'
 // publishedAroundTheLibraryEdit gives what the program's first check published, and what the check that a hover finds due
 // after the edit to the library published.
 function publishedAroundTheLibraryEdit(mutates client LspClient, project FilePath, core FilePath, edit LibraryMovedEdit) returns (PublishedDiagnosticArray, PublishedDiagnosticArray) throws LspClientError
-	let uri = fileUriOf(project.join(LibraryMovedMainFileName))
+	let uri = fileUriOf(project.join(harness.StagedProgramFileName))
 	try client.openedAtRoot(project, uri: uri, content: LibraryMovedSource)
 	let before = try client.awaitPublishedDiagnostics(uri)
 	match edit 'edit'

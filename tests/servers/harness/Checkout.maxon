@@ -1,17 +1,64 @@
-// A staged checkout is the layout by which the compiler's `checkout` module knows one: `stdlib/`, `runtime/` and
+// A checkout is the layout by which the compiler knows one (`project.isCheckoutDirectory`): `stdlib/`, `runtime/` and
 // `maxon-bin/`, whose slot `maxon-bin/.maxon/maxon` is the compiler the checkout's own build writes.
 
 let CheckoutDirName = "checkout"
 
-let CheckoutStdlibDirName = "stdlib"
+public let CheckoutStdlibDirName = "stdlib"
 
-let CheckoutRuntimeDirName = "runtime"
+public let CheckoutRuntimeDirName = "runtime"
 
 let CheckoutCompilerDirName = "maxon-bin"
 
-let CheckoutSlotDirName = ".maxon"
-
 let CheckoutSlotStem = "maxon"
+
+public function isCheckout(dir FilePath) returns bool
+	return Directory.isDirectory(runtimeTierIn(dir)) and Directory.isDirectory(stdlibTierIn(dir)) and Directory.isDirectory(compilerDirIn(dir))
+end 'isCheckout'
+
+public function stdlibTierIn(checkout FilePath) returns FilePath
+	return checkout.join(CheckoutStdlibDirName)
+end 'stdlibTierIn'
+
+public function runtimeTierIn(checkout FilePath) returns FilePath
+	return checkout.join(CheckoutRuntimeDirName)
+end 'runtimeTierIn'
+
+function compilerDirIn(checkout FilePath) returns FilePath
+	return checkout.join(CheckoutCompilerDirName)
+end 'compilerDirIn'
+
+// checkoutAtOrAbove is the nearest checkout that is dir or holds it.
+function checkoutAtOrAbove(dir FilePath) returns Option with FilePath
+	var level = dir.clone()
+	while true 'eachLevel'
+		if isCheckout(level) then return Option.some(level.clone())
+		let above = try level.parent() otherwise break
+		level = above
+	end 'eachLevel'
+	return Option.none
+end 'checkoutAtOrAbove'
+
+// checkoutRoot is the checkout this project of tests sits in, whatever directory `maxon test` was started from: the scratch
+// directory `maxon test` makes inside the project is below the project's `.maxon/test/`.
+public function checkoutRoot() returns FilePath
+	let start = try TestScratch.insideProject() otherwise panic("the gate could not run — this process has no scratch directory inside its project, which is where it finds its checkout from. Run these tests with `maxon test`.")
+	match consumes checkoutAtOrAbove(start) 'found'
+		some(root) then return root
+		none then panic("the gate could not run — no directory at or above {start} holds `{CheckoutStdlibDirName}/`, `{CheckoutRuntimeDirName}/` and `{CheckoutCompilerDirName}/`. These tests read the checkout their project sits in: run them in a checkout of the repository.")
+	end 'found'
+end 'checkoutRoot'
+
+// checkoutFile is the file or directory of the checkout at relative, spelled with `/`.
+public function checkoutFile(relative String) returns FilePath
+	return checkoutRoot().join(FilePath.fromSlash(relative))
+end 'checkoutFile'
+
+public function requireNoCheckoutAbove(dir FilePath)
+	match consumes checkoutAtOrAbove(dir) 'found'
+		some(checkout) then panic("the gate could not run — the checkout {checkout} holds {dir}, so a compiler command run there would take that checkout's tree lock and every concurrent case would be refused.")
+		none then return
+	end 'found'
+end 'requireNoCheckoutAbove'
 
 // checkoutIn is where a case's staged checkout sits in its directory.
 public function checkoutIn(caseDir FilePath) returns FilePath
@@ -21,15 +68,15 @@ end 'checkoutIn'
 // stagedCheckoutIn stages the directories of a checkout in the case's directory, its slot empty, and is the checkout.
 public function stagedCheckoutIn(caseDir FilePath) returns FilePath
 	let checkout = stagingDir("{checkoutIn(caseDir)}")
-	_ = stagingDir("{checkout.join(CheckoutStdlibDirName)}")
-	_ = stagingDir("{checkout.join(CheckoutRuntimeDirName)}")
-	_ = stagingDir("{checkout.join(CheckoutCompilerDirName)}")
+	_ = stagingDir("{stdlibTierIn(checkout)}")
+	_ = stagingDir("{runtimeTierIn(checkout)}")
+	_ = stagingDir("{compilerDirIn(checkout)}")
 	_ = stagingDir("{checkoutSlotDirectory(checkout)}")
 	return checkout
 end 'stagedCheckoutIn'
 
 public function checkoutSlotDirectory(checkout FilePath) returns FilePath
-	return checkout.join(CheckoutCompilerDirName).join(CheckoutSlotDirName)
+	return compilerDirIn(checkout).join(MaxonDirName)
 end 'checkoutSlotDirectory'
 
 public function checkoutSlotPath(checkout FilePath) returns FilePath

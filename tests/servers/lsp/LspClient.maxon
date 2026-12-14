@@ -61,6 +61,8 @@ let PublishedErrorSeverity = 1 as DiagnosticSeverityCode
 
 let PublishedInformationSeverity = 3 as DiagnosticSeverityCode
 
+let IncompleteSessionDoing = "the session did not complete"
+
 public function abandonedSession(mutates client LspClient, failure LspClientError, doing String, afterwards String = "") throws TestFailure
 	client.release()
 	try failedWith(failure, doing: doing, afterwards: afterwards)
@@ -234,6 +236,8 @@ public type InitializeResult
 	public var hasWorkspaceFoldersSupported = false
 	public var hasWorkspaceFolderChangeNotifications = false
 	public var advertisedCodeActionKinds = StringArray.create(0)
+	// semanticTokenTypes is the legend of the semantic tokens: a token's type is an index into it.
+	public var semanticTokenTypes = StringArray.create(0)
 
 	static function create() returns InitializeResult
 		return Self{}
@@ -1721,26 +1725,27 @@ function readAdvertised(replyDoc JsonDoc, result JsonNodeId) returns InitializeR
 	advertised.hasSemanticTokensProvider = advertises(replyDoc, capabilities: capabilities, key: SemanticTokensProviderKey)
 	advertised.hasWorkspaceFoldersSupported = advertisesWorkspaceFolders(replyDoc, capabilities: capabilities, key: WorkspaceFoldersSupportedKey)
 	advertised.hasWorkspaceFolderChangeNotifications = advertisesWorkspaceFolders(replyDoc, capabilities: capabilities, key: WorkspaceFoldersChangeNotificationsKey)
-	advertised.advertisedCodeActionKinds = try readCodeActionKinds(replyDoc, capabilities: capabilities)
+	advertised.advertisedCodeActionKinds = try advertisedStrings(replyDoc, capabilities: capabilities, path: [CodeActionProviderKey, CodeActionKindsKey])
+	advertised.semanticTokenTypes = try advertisedStrings(replyDoc, capabilities: capabilities, path: [SemanticTokensProviderKey, LegendKey, TokenTypesKey])
 	return advertised
 end 'readAdvertised'
 
-function readCodeActionKinds(doc JsonDoc, capabilities JsonNodeId) returns StringArray throws LspClientError
-	var kinds = StringArray.create(0)
-	let provider = try doc.getChild(capabilities, key: CodeActionProviderKey) otherwise return kinds
-	if doc.get(provider).kind != JsonKind.jsonObject or not hasMember(doc, of: provider, key: CodeActionKindsKey) 'noKindsListed'
-		return kinds
-	end 'noKindsListed'
-	let idNode = try memberNode(doc, of: provider, key: CodeActionKindsKey)
-	for element in try elementsOf(doc, id: idNode) 'eachKind'
-		let node = doc.get(element)
-		if node.kind != JsonKind.jsonString 'notAString'
-			throw LspClientError.malformedResponse("an entry of `codeActionProvider.codeActionKinds` is not a string")
-		end 'notAString'
-		kinds.push(node.stringValue.clone())
-	end 'eachKind'
-	return kinds
-end 'readCodeActionKinds'
+// advertisedStrings is the list of strings the capabilities hold at the path of keys, and none where a step of it is not an
+// object that has the next key: a provider may be advertised as a bare `true`, which lists nothing.
+function advertisedStrings(doc JsonDoc, capabilities JsonNodeId, path StringArray) returns StringArray throws LspClientError
+	var strings = StringArray.create(0)
+	var node = capabilities
+	for key in path 'steps'
+		if doc.get(node).kind != JsonKind.jsonObject or not hasMember(doc, of: node, key: key) then return strings
+		node = try memberNode(doc, of: node, key: key)
+	end 'steps'
+	for element in try elementsOf(doc, id: node) 'entries'
+		let entry = doc.get(element)
+		if entry.kind != JsonKind.jsonString then throw LspClientError.malformedResponse("an entry of `{path.joined(separator: ".")}` is not a string")
+		strings.push(entry.stringValue.clone())
+	end 'entries'
+	return strings
+end 'advertisedStrings'
 
 function advertisesWorkspaceFolders(doc JsonDoc, capabilities JsonNodeId, key String) returns bool
 	let workspace = try doc.getChild(capabilities, key: WorkspaceKey) otherwise return false
@@ -2409,6 +2414,10 @@ let EditKey = "edit"
 
 let CodeActionKindsKey = "codeActionKinds"
 
+let LegendKey = "legend"
+
+let TokenTypesKey = "tokenTypes"
+
 let FilenameKey = "filename"
 
 let IrKey = "ir"
@@ -2445,7 +2454,7 @@ public let InitialDocumentVersion = 1 as DocumentVersion
 let HoverSectionSeparator = "\n"
 
 function recordedManifestDiagnostics(mutates client LspClient, project FilePath) returns PublishedDiagnosticArray throws LspClientError
-	let uri = fileUriOf(project.join(harness.RecordedManifestFileName))
+	let uri = fileUriOf(project.join(harness.StagedProjectFileName))
 	_ = try client.initializeAtRootWithTrust(project, trusted: true)
 	try client.initialized()
 	try client.openDocument(uri, content: harness.RecordedManifestSource)
@@ -2469,12 +2478,8 @@ function expectBreakingChangeNotices(items PublishedDiagnosticArray) throws Test
 	try Expect.equal(harness.terminatedLines(notices), expected: harness.terminatedLines(expected), message: "the `.maxproj` of a project last built by maxon {harness.OlderRelease} did not carry exactly one Information-severity notice per breaking change RELEASE_NOTES.md names since that release, newest first.")
 end 'expectBreakingChangeNotices'
 
-let MaxprojFileName = "app.maxproj"
-
 let MaxprojSource = "export function app() returns ExitCode\n\treturn projectHelper()\nend 'app'\n"
-
-let MaxprojMainFileName = "main.maxon"
 
 let MaxprojMainSource = "function main() returns ExitCode\n\treturn projectHelper()\nend 'main'\n\nexport function projectHelper() returns ExitCode\n\treturn 0\nend 'projectHelper'\n"
 
-let RuntimeTierDirName = "runtime"
+let ServerName = "maxon"

@@ -1,9 +1,5 @@
 let UntrustedProjectDirName = "diagnostics-project-untrusted"
 
-let UntrustedProjectSubdirName = "proj"
-
-let UntrustedManifestFileName = "app.maxproj"
-
 let UntrustedMarkerFileName = "manifest-ran.txt"
 
 let UntrustedManifestSource = "export function build() returns ExitCode\n\tlet marker = try FilePath.from(\"manifest-ran.txt\") otherwise return 1\n\ttry File.writeText(marker, content: \"ran\") otherwise return 1\n\tBuild.buildWithConfig(BuildConfig.create([\".\"], output: \"program\"))\n\treturn 0\nend 'build'\n"
@@ -12,18 +8,18 @@ let UntrustedNoteNeedle = "once the workspace is trusted"
 
 test 'project diagnostics: an untrusted workspace never runs the project file and says its source list waits for trust'
 	let staged = harness.freshOutsideCheckoutDir(UntrustedProjectDirName)
-	let project = staged.join(UntrustedProjectSubdirName)
+	let project = staged.join(harness.StagedProjectDirName)
 	try Directory.createAll(project) otherwise panic("the test could not run: could not create {project}")
-	harness.writeCorpusFile(project, fileName: UntrustedManifestFileName, content: UntrustedManifestSource)
+	harness.writeCorpusFile(project, fileName: harness.StagedProjectFileName, content: UntrustedManifestSource)
 	var client = LspClient.start()
 	if let items = try untrustedManifestDiagnostics(client, project: project) 'answered'
 		client.release()
 		let ran = File.exists(project.join(UntrustedMarkerFileName))
 		harness.discardStagedDir(staged)
 		expectOneInformationNote(items)
-		Expect.isFalse(ran, message: "an untrusted workspace never runs `{UntrustedManifestFileName}`, but it wrote `{UntrustedMarkerFileName}` beside itself")
+		Expect.isFalse(ran, message: "an untrusted workspace never runs `{harness.StagedProjectFileName}`, but it wrote `{UntrustedMarkerFileName}` beside itself")
 	end 'answered' else (e) 'failed'
-		abandonedStagedSession(client, staged: staged, failure: e, doing: "the session did not complete")
+		abandonedStagedSession(client, staged: staged, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 end 'project diagnostics: an untrusted workspace never runs the project file and says its source list waits for trust'
 
@@ -38,7 +34,7 @@ function expectOneInformationNote(items PublishedDiagnosticArray) throws TestFai
 end 'expectOneInformationNote'
 
 function untrustedManifestDiagnostics(mutates client LspClient, project FilePath) returns PublishedDiagnosticArray throws LspClientError
-	let uri = fileUriOf(project.join(UntrustedManifestFileName))
+	let uri = fileUriOf(project.join(harness.StagedProjectFileName))
 	_ = try client.initializeAtRootWithTrust(project, trusted: false)
 	try client.initialized()
 	try client.openDocument(uri, content: UntrustedManifestSource)

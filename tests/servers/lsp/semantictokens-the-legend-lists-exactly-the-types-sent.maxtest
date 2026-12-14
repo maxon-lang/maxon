@@ -1,0 +1,56 @@
+test 'semantic tokens: the legend lists exactly the token types the server sends'
+	var client = LspClient.start()
+	if let coloured = try colouredDocumentOf(client, uri: TestDocumentUri, source: legendAgreementFixture()) 'tokens'
+		client.release()
+		assertLegendAgreesWithTheTokens(coloured)
+	end 'tokens' else (e) 'failed'
+		abandonedSession(client, failure: e, doing: IncompleteSemanticTokensDoing)
+	end 'failed'
+end 'semantic tokens: the legend lists exactly the token types the server sends'
+
+// The fixture holds a token of every class the server colours, so a type the legend lists and no token carries is one the
+// server never sends: a client offers its users a colour for it that nothing ever wears.
+function assertLegendAgreesWithTheTokens(coloured ColouredDocument) throws TestFailure
+	var unlisted = StringArray.create(0)
+	for token in coloured.tokens 'eachToken'
+		if not coloured.listedName(token.tokenType).isSome() then unlisted.push("{token.tokenType}")
+	end 'eachToken'
+	var unsent = StringArray.create(0)
+	var repeated = StringArray.create(0)
+	for (index, name) in coloured.legend.enumerated() 'listed'
+		if not legendTypeIsSent(coloured.tokens, tokenType: try index as SemanticTokenValue otherwise panic("a legend index is a token type")) then unsent.push(name.clone())
+		if legendRepeats(coloured.legend, name: name, before: index) then repeated.push(name.clone())
+	end 'listed'
+	try Expect.equal(unlisted.count(), expected: 0, message: "tokens carry the types [{unlisted.joined(separator: ", ")}], which index past the legend [{coloured.legend.joined(separator: ", ")}] that the server declares in `initialize`.")
+	try Expect.equal(unsent.count(), expected: 0, message: "the legend lists [{unsent.joined(separator: ", ")}], which no token of a document that holds every class the server colours carries.")
+	try Expect.equal(repeated.count(), expected: 0, message: "the legend lists [{repeated.joined(separator: ", ")}] more than once.")
+end 'assertLegendAgreesWithTheTokens'
+
+function legendTypeIsSent(tokens LocatedSemanticTokenArray, tokenType SemanticTokenValue) returns bool
+	for token in tokens 'eachToken'
+		if token.tokenType == tokenType then return true
+	end 'eachToken'
+	return false
+end 'legendTypeIsSent'
+
+function legendRepeats(legend StringArray, name String, before ElementIndex) returns bool
+	for (index, listed) in legend.enumerated() 'listed'
+		if index >= before then return false
+		if listed == name then return true
+	end 'listed'
+	return false
+end 'legendRepeats'
+
+// A class the server gains needs a token here, or this case fails naming its type as unsent.
+function legendAgreementFixture() returns String
+	return String.from(b"// every class
+enum Shade
+	light
+end 'Shade'
+
+function seeds(consumes seed ByteArray) returns frozen with ByteArray
+	let note = \"seed\"
+	let count = 1
+	return freeze(seed)
+end 'seeds'\n")
+end 'legendAgreementFixture'

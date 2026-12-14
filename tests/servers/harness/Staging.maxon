@@ -12,21 +12,26 @@ public function listing(dir FilePath) returns FilePathArray
 	return try Directory.list(dir) otherwise panic("the gate could not run — could not list {dir}")
 end 'listing'
 
-public function fixtureDir(spelled String) returns FilePath
-	let path = try FilePath.from(spelled) otherwise panic("the gate could not run — '{spelled}' is not a spellable path")
-	if not Directory.isDirectory(path) 'notThere'
-		panic("the gate could not run — there is no directory at '{spelled}'. Every path a corpus names is relative to the CHECKOUT ROOT, which is the working directory a test binary inherits from `maxon test`; a run started anywhere else finds nothing.")
-	end 'notThere'
+public function fixtureDir(relative String) returns FilePath
+	let path = checkoutFile(relative)
+	if not Directory.isDirectory(path) then panic("the gate could not run — the checkout holds no directory {path}.")
 	return path
 end 'fixtureDir'
 
 public function stagingDir(spelled String) returns FilePath
 	let path = try FilePath.from(spelled) otherwise panic("the gate could not run — '{spelled}' is not a spellable path")
+	requireAbsoluteStaging(path)
 	try Directory.createAll(path) otherwise 'couldNotCreate'
 		panic("the gate could not run — could not create '{spelled}'. It is where a case's runnable copy is built; nothing can be staged without it.")
 	end 'couldNotCreate'
-	return path.resolve(Directory.currentPath())
+	return path.normalize()
 end 'stagingDir'
+
+// A case stages and clears only below a directory the harness names (testScratchDir, checkoutRoot): a relative path would be read
+// against the working directory `maxon test` was started from.
+function requireAbsoluteStaging(path FilePath)
+	if not path.isAbsolute() then panic("the gate could not run — the staged path {path} is relative. Name it below `testScratchDir()` or `checkoutRoot()`.")
+end 'requireAbsoluteStaging'
 
 // The directories go too: a case asserting a directory is absent holds only if no earlier run left
 // one standing.
@@ -82,6 +87,7 @@ public union StagedRemoval
 end 'StagedRemoval'
 
 public function stagedRemoval(dir FilePath, reach StagedReach, boundMs Count = StagedRemovalBoundMs) returns StagedRemoval
+	requireAbsoluteStaging(dir)
 	let waitForBusy = WaitDeadline.within(boundMs)
 	let started = Clock.nowMs()
 	let unremoved = match reach 'reach'
@@ -277,14 +283,13 @@ end 'directoryRefusalMeaning'
 	// A probe that cannot run becomes a line of the report, never a panic that would replace it: hence
 	// `runIn` with a deadline over `runSystemTool`, and a missing script left to the probe's own exit.
 	function probeHolders(stillThere FilePathArray, mutates lines StringArray)
-		let checkout = Directory.currentPath()
 		let script = supportFixtureScript(HolderProbeFixtureName, script: HolderProbeScriptName)
 		var arguments = windowsScriptArguments(script)
 		for entry in stillThere 'eachEntry'
-			arguments.push("{entry.resolve(checkout)}")
+			arguments.push("{entry}")
 		end 'eachEntry'
 		lines.push("{HolderProbeHeading} ({script}):")
-		let ran = try runIn(MxExecutable.name(WindowsShellName), arguments: arguments, staged: checkout, deadline: MxWaitDeadline.within(HolderProbeDeadlineMs as WaitDeadlineMs)) otherwise (failure) 'probeFailed'
+		let ran = try runIn(MxExecutable.name(WindowsShellName), arguments: arguments, staged: checkoutRoot(), deadline: MxWaitDeadline.within(HolderProbeDeadlineMs as WaitDeadlineMs)) otherwise (failure) 'probeFailed'
 			lines.push(probeNotRun(failure.displayReason()))
 			pushProbeOutputOf(failure, lines: lines)
 			return

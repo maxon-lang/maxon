@@ -36,9 +36,34 @@ public function stageTree(staged FilePath, files TreeFileArray)
 	end 'eachFile'
 end 'stageTree'
 
-public let CaseTreeDirName = "tree"
+let CaseTreeDirName = "tree"
 
 public let CaseCacheDirName = "cache"
+
+public function stagedCaseTreeIn(root FilePath) returns FilePath
+	return stagingDir("{root.join(CaseTreeDirName)}")
+end 'stagedCaseTreeIn'
+
+// TreeCase is a fresh case directory whose tree a compiler command runs over, staged from files.
+public type TreeCase
+	public let root as FilePath
+	public let tree as FilePath
+
+	public static function staged(caseDirName String, files TreeFileArray) returns TreeCase
+		let root = freshOutsideCheckoutDir(caseDirName)
+		let tree = stagedCaseTreeIn(root)
+		stageTree(tree, files: files)
+		return Self{root: root.clone(), tree: tree.clone()}
+	end 'staged'
+
+	public function expectRun(arguments StringArray, exitCode Count, stdout String, stderr String, left TreeFileArray, what String)
+		harness.expectRun(spawnCompiler(arguments, staged: self.tree), staged: self.tree, exitCode: exitCode, stdout: stdout, stderr: stderr, tree: left, what: what)
+	end 'expectRun'
+
+	public function discard()
+		discardStagedDir(self.root)
+	end 'discard'
+end 'TreeCase'
 
 // CaseDirs is the two directories of a case that runs a compiler command over a tree: the tree, staged from files, and the build
 // cache root that every run of the case is given, kept beside the tree so that the tree after a run is the tree before it.
@@ -47,7 +72,7 @@ public type CaseDirs
 	public let cacheRoot as FilePath
 
 	public static function stagedIn(root FilePath, files TreeFileArray) returns CaseDirs
-		let tree = stagingDir("{root.join(CaseTreeDirName)}")
+		let tree = stagedCaseTreeIn(root)
 		stageTree(tree, files: files)
 		let cacheRoot = stagingDir("{root.join(CaseCacheDirName)}")
 		return Self{tree: tree.clone(), cacheRoot: cacheRoot.clone()}

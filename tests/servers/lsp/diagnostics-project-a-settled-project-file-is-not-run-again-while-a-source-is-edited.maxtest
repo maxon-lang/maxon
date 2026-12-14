@@ -1,11 +1,5 @@
 let EditedProjectDirName = "diagnostics-project-run-once"
 
-let EditedManifestFileName = "app.maxproj"
-
-let EditedMainFileName = "main.maxon"
-
-let EditedMarkerFileName = "runs.txt"
-
 let EditedManifestSource = "export function build() returns ExitCode\n\tlet marker = try FilePath.from(\"runs.txt\") otherwise return 1\n\tvar earlier = \"\"\n\tif File.exists(marker) 'ranBefore'\n\t\tearlier = try File.readText(marker) otherwise return 1\n\tend 'ranBefore'\n\ttry File.writeText(marker, content: \"\{earlier\}ran\\n\") otherwise return 1\n\tBuild.build(\".\")\n\treturn 0\nend 'build'\n"
 
 let EditedEditCount = 13
@@ -20,17 +14,17 @@ end 'editedMainSource'
 
 test 'project diagnostics: a settled project file is not run again while a source of the project is edited'
 	let root = harness.freshOutsideCheckoutDir(EditedProjectDirName)
-	harness.writeCorpusFile(root, fileName: EditedManifestFileName, content: EditedManifestSource)
-	harness.writeCorpusFile(root, fileName: EditedMainFileName, content: editedMainSource(0))
+	harness.writeCorpusFile(root, fileName: harness.StagedProjectFileName, content: EditedManifestSource)
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: editedMainSource(0))
 	var client = LspClient.start()
 	if let outline = try editTheSource(client, root: root) 'finished'
 		client.release()
 	end 'finished' else (e) 'failed'
-		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not complete")
+		abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
-	let runs = markerRuns(root.join(EditedMarkerFileName))
+	let runs = markerRuns(root.join(ProjectFileRunsFileName))
 	harness.discardStagedDir(root)
-	Expect.equal(runs, expected: 1, message: "`{EditedManifestFileName}` states a project that did not change, so the server runs it once while a source of the project is opened and then edited, a second apart, after its first run settled. It ran {runs} times.")
+	Expect.equal(runs, expected: 1, message: "`{harness.StagedProjectFileName}` states a project that did not change, so the server runs it once while a source of the project is opened and then edited, a second apart, after its first run settled. It ran {runs} times.")
 end 'project diagnostics: a settled project file is not run again while a source of the project is edited'
 
 function markerRuns(marker FilePath) returns ElementIndex
@@ -44,7 +38,7 @@ function markerRuns(marker FilePath) returns ElementIndex
 end 'markerRuns'
 
 function editTheSource(mutates client LspClient, root FilePath) returns DocumentSymbolArray throws LspClientError
-	let uri = fileUriOf(root.join(EditedMainFileName))
+	let uri = fileUriOf(root.join(harness.StagedProgramFileName))
 	_ = try client.initializeAtRoot(root)
 	try client.initialized()
 	try client.openDocument(uri, content: editedMainSource(0))

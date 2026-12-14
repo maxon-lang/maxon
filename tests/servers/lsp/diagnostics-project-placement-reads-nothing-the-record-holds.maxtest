@@ -4,20 +4,11 @@ let RecordedNoteDirName = "diagnostics-project-recorded-untrusted-note"
 
 let RecordedGatesDirName = "diagnostics-project-recorded-gates"
 
-let RecordedDocumentFileName = "main.maxon"
-
-let RecordedDocumentSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
-
-let RecordedProjectFileName = "app.maxproj"
-
-// A project file that declares a target, which an untrusted workspace never runs and notes so on the file.
-let RecordedProjectFileSource = "export function build() returns ExitCode\n\tBuild.build(\".\")\n\treturn 0\nend 'build'\n"
-
 let RecordedSecondVersion = 2
 
 test 'project diagnostics: with the reads of a settled project held, a change and a request are answered from the record'
 	let root = harness.freshOutsideCheckoutDir(RecordedPlacementDirName)
-	harness.writeCorpusFile(root, fileName: RecordedDocumentFileName, content: RecordedDocumentSource)
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
 	settledStaging()
 	let gate = WorkGate.openOnReadsOf(RecordedPlacementDirName, gatesDirName: RecordedGatesDirName)
 	var client = LspClient.start(environment: gate.environment())
@@ -35,8 +26,8 @@ end 'project diagnostics: with the reads of a settled project held, a change and
 
 test 'project diagnostics: with the reads of a settled project held, an untrusted project file is still noted'
 	let root = harness.freshOutsideCheckoutDir(RecordedNoteDirName)
-	harness.writeCorpusFile(root, fileName: RecordedProjectFileName, content: RecordedProjectFileSource)
-	harness.writeCorpusFile(root, fileName: RecordedDocumentFileName, content: RecordedDocumentSource)
+	harness.writeCorpusFile(root, fileName: harness.StagedProjectFileName, content: harness.BuildingProjectFileSource)
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
 	settledStaging()
 	let gate = WorkGate.openOnReadsOf(RecordedNoteDirName, gatesDirName: RecordedGatesDirName)
 	var client = LspClient.start(environment: gate.environment())
@@ -54,11 +45,11 @@ end 'project diagnostics: with the reads of a settled project held, an untrusted
 // listedPastTheReadGate opens the document and takes its check's publish, closes the gate on the project's reads, then changes
 // the document, takes that check's publish and lists the projects.
 function listedPastTheReadGate(mutates client LspClient, root FilePath, gate WorkGate) returns ListProjectsResult throws LspClientError
-	let uri = fileUriOf(root.join(RecordedDocumentFileName))
-	try client.openedAtRoot(root, uri: uri, content: RecordedDocumentSource)
+	let uri = fileUriOf(root.join(harness.StagedProgramFileName))
+	try client.openedAtRoot(root, uri: uri, content: harness.WellFormedMainSource)
 	_ = try client.awaitProjectCheckPublish(uri)
 	gate.close()
-	try client.changeDocument(uri, content: RecordedDocumentSource, version: RecordedSecondVersion)
+	try client.changeDocument(uri, content: harness.WellFormedMainSource, version: RecordedSecondVersion)
 	_ = try client.awaitProjectCheckPublish(uri)
 	let listed = try client.listProjects()
 	gate.open()
@@ -68,13 +59,13 @@ end 'listedPastTheReadGate'
 // notedPastTheReadGate opens the project file in an untrusted session and takes its publish, closes the gate on the project's
 // reads, then changes the project file's document and gives what that check published.
 function notedPastTheReadGate(mutates client LspClient, root FilePath, gate WorkGate) returns PublishedDiagnosticArray throws LspClientError
-	let uri = fileUriOf(root.join(RecordedProjectFileName))
+	let uri = fileUriOf(root.join(harness.StagedProjectFileName))
 	_ = try client.initializeAtRootWithTrust(root, trusted: false)
 	try client.initialized()
-	try client.openDocument(uri, content: RecordedProjectFileSource)
+	try client.openDocument(uri, content: harness.BuildingProjectFileSource)
 	_ = try client.awaitPublishedDiagnostics(uri)
 	gate.close()
-	try client.changeDocument(uri, content: RecordedProjectFileSource, version: RecordedSecondVersion)
+	try client.changeDocument(uri, content: harness.BuildingProjectFileSource, version: RecordedSecondVersion)
 	let published = try client.awaitPublishedDiagnostics(uri)
 	gate.open()
 	return published.items

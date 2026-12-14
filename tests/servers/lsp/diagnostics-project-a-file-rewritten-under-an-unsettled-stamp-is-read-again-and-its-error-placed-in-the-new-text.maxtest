@@ -1,14 +1,5 @@
 let CheckedTextDirName = "diagnostics-project-checked-text"
 
-let CheckedTextModuleDirName = "shelf"
-
-let CheckedTextMainFileName = "main.maxon"
-
-let CheckedTextShelfFileName = "broken.maxon"
-
-// The main document calls into the shelf module, so that the compile reaches the whole of it.
-let CheckedTextMainSource = "function main() returns ExitCode\n\treturn 0 if shelf.shelved() == 0 else 1\nend 'main'\n"
-
 // A second version of the main document's same text, which checks the project again.
 let CheckedTextSecondVersion = 2
 
@@ -28,17 +19,17 @@ let UnsettledFileTime = 4_102_444_800 as UnixSeconds
 
 test 'project diagnostics: a file rewritten under an agreeing but unsettled stamp is read again, and its error is placed in the new text'
 	let root = stagedProjectDiagnosticsRoot(CheckedTextDirName)
-	harness.writeCorpusFile(root, fileName: CheckedTextMainFileName, content: CheckedTextMainSource)
-	let shelfDir = createdStagingDirectory(CheckedTextModuleDirName, under: root)
-	harness.writeCorpusFile(shelfDir, fileName: CheckedTextShelfFileName, content: CheckedTextShelfRead)
-	let shelf = shelfDir.join(CheckedTextShelfFileName)
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: ShelfCallingMainSource)
+	let shelfDir = createdStagingDirectory(ShelfModuleDirName, under: root)
+	harness.writeCorpusFile(shelfDir, fileName: harness.BrokenFileName, content: CheckedTextShelfRead)
+	let shelf = shelfDir.join(harness.BrokenFileName)
 	pinnedUnsettledTime(shelf)
 	var client = LspClient.start()
 	if let published = try publishedAcrossARewrite(client, root: root, shelfDir: shelfDir) 'answered'
 		client.release()
 		harness.discardStagedDir(root)
 		let (read, rewritten) = published
-		let first = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(read.items.clone()), note: "`{CheckedTextModuleDirName}/{CheckedTextShelfFileName}` returns a string as a count, and no document holds it, so the first check publishes that error on the file.")
+		let first = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(read.items.clone()), note: "`{ShelfModuleDirName}/{harness.BrokenFileName}` returns a string as a count, and no document holds it, so the first check publishes that error on the file.")
 		let second = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(rewritten.items.clone()), note: "the second check read the rewritten file again, whose stamp is unsettled, and publishes its one error on the file.")
 		try Expect.equal(try underlinedIn(CheckedTextShelfRead, range: first.range), expected: CheckedTextErrorWord, message: "the first publish placed the error on {rangeText(first.range)}, which is not the `{CheckedTextErrorWord}` of the text the first check read. Published: {projectDiagnosticsRendering(read.items)}")
 		try Expect.isTrue(rangeText(second.range) != rangeText(first.range), message: "the second publish placed the error on {rangeText(second.range)}, where the first check placed it: the rewritten file was not read again, or this case could not tell the two texts apart.")
@@ -58,16 +49,16 @@ end 'pinnedUnsettledTime'
 // publishedAcrossARewrite opens the main document, takes the shelf file's publish, rewrites that file on disk at its length
 // with its stamp kept, sends the main document's text again as a new version, and takes the shelf file's next publish.
 function publishedAcrossARewrite(mutates client LspClient, root FilePath, shelfDir FilePath) returns (PublishedDiagnostics, PublishedDiagnostics) throws LspClientError
-	let mainUri = fileUriOf(root.join(CheckedTextMainFileName))
-	let shelfUri = fileUriOf(shelfDir.join(CheckedTextShelfFileName))
+	let mainUri = fileUriOf(root.join(harness.StagedProgramFileName))
+	let shelfUri = fileUriOf(shelfDir.join(harness.BrokenFileName))
 	_ = try client.initializeAtRoot(root)
 	try client.initialized()
-	try client.openDocument(mainUri, content: CheckedTextMainSource)
+	try client.openDocument(mainUri, content: ShelfCallingMainSource)
 	_ = try client.awaitProjectCheckPublish(mainUri)
 	let read = try client.awaitPublishedDiagnostics(shelfUri)
-	harness.writeCorpusFile(shelfDir, fileName: CheckedTextShelfFileName, content: CheckedTextShelfRewritten)
-	pinnedUnsettledTime(shelfDir.join(CheckedTextShelfFileName))
-	try client.changeDocument(mainUri, content: CheckedTextMainSource, version: CheckedTextSecondVersion)
+	harness.writeCorpusFile(shelfDir, fileName: harness.BrokenFileName, content: CheckedTextShelfRewritten)
+	pinnedUnsettledTime(shelfDir.join(harness.BrokenFileName))
+	try client.changeDocument(mainUri, content: ShelfCallingMainSource, version: CheckedTextSecondVersion)
 	_ = try client.awaitProjectCheckPublish(mainUri)
 	let rewritten = try client.awaitPublishedDiagnostics(shelfUri)
 	return (read, rewritten)

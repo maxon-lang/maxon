@@ -2,8 +2,6 @@ let TwoSpellingsDirName = "diagnostics-project-two-spellings"
 
 let TwoSpellingsLinkDirName = "diagnostics-project-two-spellings-link"
 
-let TwoSpellingsFileName = "main.maxon"
-
 let TwoSpellingsSource = "function main() returns ExitCode\n\tlet leftover = missingOne\n\treturn 0\nend 'main'\n"
 
 let TwoSpellingsEditedSource = "function main() returns ExitCode\n\tlet leftover = missingTwo\n\treturn 0\nend 'main'\n"
@@ -17,14 +15,6 @@ let UnheldSpellingLinkDirName = "diagnostics-project-unheld-spelling-link"
 let UnheldSpellingInnerDirName = "diagnostics-project-unheld-spelling-inner"
 
 let UnheldSpellingInnerLinkName = "inner"
-
-let UnheldSpellingMainFileName = "main.maxon"
-
-let UnheldSpellingOtherFileName = "other.maxon"
-
-let UnheldSpellingMainSource = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
-
-let UnheldSpellingOnDisk = "function other() returns ExitCode\n\treturn 0\nend 'other'\n"
 
 let UnheldSpellingInBuffer = "function other() returns ExitCode\n\treturn missingInBuffer\nend 'other'\n"
 
@@ -44,7 +34,7 @@ end 'TwoSpellingsSession'
 
 test 'project diagnostics: one project opened through a symbolic link and by its physical path is held once, and each document is answered under its own uri'
 	let root = stagedProjectDiagnosticsRoot(TwoSpellingsDirName)
-	harness.writeCorpusFile(root, fileName: TwoSpellingsFileName, content: TwoSpellingsSource)
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: TwoSpellingsSource)
 	let link = harness.testScratchDir().join(TwoSpellingsLinkDirName)
 	harness.plantedDirectoryLink(link, target: "{root}")
 	var client = LspClient.start()
@@ -56,39 +46,39 @@ test 'project diagnostics: one project opened through a symbolic link and by its
 		try requireHeldOnce(session)
 	end 'observed' else (e) 'failed'
 		harness.removedDirectoryLink(link)
-		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not complete")
+		abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 end 'project diagnostics: one project opened through a symbolic link and by its physical path is held once, and each document is answered under its own uri'
 
 test 'project diagnostics: the buffer of a document opened by a spelling of the project other than the held one reaches the check'
 	let root = stagedProjectDiagnosticsRoot(UnheldSpellingDirName)
-	harness.writeCorpusFile(root, fileName: UnheldSpellingMainFileName, content: UnheldSpellingMainSource)
-	harness.writeCorpusFile(root, fileName: UnheldSpellingOtherFileName, content: UnheldSpellingOnDisk)
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
+	harness.writeCorpusFile(root, fileName: OtherFileName, content: OtherFunctionSource)
 	let link = harness.testScratchDir().join(UnheldSpellingLinkDirName)
 	harness.plantedDirectoryLink(link, target: "{root}")
 	var client = LspClient.start()
-	if let published = try bufferOfAnUnheldSpelling(client, held: link, other: root.join(UnheldSpellingOtherFileName)) 'observed'
+	if let published = try bufferOfAnUnheldSpelling(client, held: link, other: root.join(OtherFileName)) 'observed'
 		client.release()
 		harness.removedDirectoryLink(link)
 		harness.discardStagedDir(root)
 		try requireTheBufferChecked(published, note: "The project is held under the link's spelling, and the document was opened by its physical path.")
 	end 'observed' else (e) 'failed'
 		harness.removedDirectoryLink(link)
-		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not complete")
+		abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 end 'project diagnostics: the buffer of a document opened by a spelling of the project other than the held one reaches the check'
 
 test 'project diagnostics: the buffer of a document below a link inside the project, opened by a spelling other than the held one, reaches the check'
 	let root = stagedProjectDiagnosticsRoot(UnheldSpellingDirName)
-	harness.writeCorpusFile(root, fileName: UnheldSpellingMainFileName, content: UnheldSpellingMainSource)
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
 	let inner = harness.freshOutsideCheckoutDir(UnheldSpellingInnerDirName)
-	harness.writeCorpusFile(inner, fileName: UnheldSpellingOtherFileName, content: UnheldSpellingOnDisk)
+	harness.writeCorpusFile(inner, fileName: OtherFileName, content: OtherFunctionSource)
 	let innerLink = root.join(UnheldSpellingInnerLinkName)
 	harness.plantedDirectoryLink(innerLink, target: "{inner}")
 	let link = harness.testScratchDir().join(UnheldSpellingLinkDirName)
 	harness.plantedDirectoryLink(link, target: "{root}")
 	var client = LspClient.start()
-	if let published = try bufferOfAnUnheldSpelling(client, held: link, other: innerLink.join(UnheldSpellingOtherFileName)) 'observed'
+	if let published = try bufferOfAnUnheldSpelling(client, held: link, other: innerLink.join(OtherFileName)) 'observed'
 		client.release()
 		harness.removedDirectoryLink(link)
 		harness.removedDirectoryLink(innerLink)
@@ -99,13 +89,13 @@ test 'project diagnostics: the buffer of a document below a link inside the proj
 		harness.removedDirectoryLink(link)
 		harness.removedDirectoryLink(innerLink)
 		harness.discardStagedDir(inner)
-		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not complete")
+		abandonedStagedSession(client, staged: root, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 end 'project diagnostics: the buffer of a document below a link inside the project, opened by a spelling other than the held one, reaches the check'
 
 function twoSpellingsSession(mutates client LspClient, root FilePath, link FilePath) returns TwoSpellingsSession throws LspClientError
-	let linkedUri = fileUriOf(link.join(TwoSpellingsFileName))
-	let physicalUri = fileUriOf(root.join(TwoSpellingsFileName))
+	let linkedUri = fileUriOf(link.join(harness.StagedProgramFileName))
+	let physicalUri = fileUriOf(root.join(harness.StagedProgramFileName))
 	_ = try client.initializeAtRoot(link)
 	try client.initialized()
 	try client.openDocument(linkedUri, content: TwoSpellingsSource)
@@ -125,11 +115,11 @@ end 'twoSpellingsSession'
 // bufferOfAnUnheldSpelling holds the project under the spelling held, then opens other, a file of the project whose disk text is
 // clean, with a buffer that is not: what is published for other is what the check read for it.
 function bufferOfAnUnheldSpelling(mutates client LspClient, held FilePath, other FilePath) returns PublishedDiagnostics throws LspClientError
-	let heldUri = fileUriOf(held.join(UnheldSpellingMainFileName))
+	let heldUri = fileUriOf(held.join(harness.StagedProgramFileName))
 	let otherUri = fileUriOf(other)
 	_ = try client.initializeAtRoot(held)
 	try client.initialized()
-	try client.openDocument(heldUri, content: UnheldSpellingMainSource)
+	try client.openDocument(heldUri, content: harness.WellFormedMainSource)
 	_ = try client.awaitSettledProjectCheckSet(heldUri)
 	try client.openDocument(otherUri, content: UnheldSpellingInBuffer)
 	return try client.awaitSettledProjectCheckSet(otherUri)

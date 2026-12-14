@@ -4,8 +4,6 @@ let DeclaredInputsSharedListing = ".\n"
 
 let DeclaredInputsNoListing = ""
 
-let DeclaredInputsUndefinedCode = "E3004"
-
 let DeclaredInputsBlankListing = "\n"
 
 let DeclaredInputsHoldFileName = "hold.txt"
@@ -15,8 +13,6 @@ let DeclaredInputsReleasePrefix = "release-"
 let DeclaredInputsReleaseSuffix = ".txt"
 
 let DeclaredInputsLaterAskMs = 1200
-
-let DeclaredInputsRunsFileName = "runs.txt"
 
 let DeclaredInputsRunPollMs = 100
 
@@ -28,14 +24,6 @@ let DeclaredInputsEditedVersion = 2
 
 let DeclaredInputsRootDirName = "diagnostics-project-declared-inputs"
 
-let DeclaredInputsManifestFileName = "app.maxproj"
-
-let DeclaredInputsProjectDirName = "proj"
-
-let DeclaredInputsMainFileName = "main.maxon"
-
-let DeclaredInputsSharedFileName = "answer.maxon"
-
 let DeclaredInputsReadingBody = "\tlet plan = try FilePath.from(\"sources.txt\") otherwise return 1\n\tvar source = \"main.maxon\"\n\tif File.exists(plan) 'planned'\n\t\tlet text = try File.readText(plan) otherwise return 1\n\t\tfor line in text.split(\"\\n\") 'eachLine'\n\t\t\tif not line.isEmpty() 'aSource'\n\t\t\t\tsource = line.clone()\n\t\t\tend 'aSource'\n\t\tend 'eachLine'\n\tend 'planned'\n"
 
 let DeclaredInputsGate = "\tlet runs = try FilePath.from(\"runs.txt\") otherwise return 1\n\tvar earlier = \"\"\n\tif File.exists(runs) 'ranBefore'\n\t\tearlier = try File.readText(runs) otherwise return 1\n\tend 'ranBefore'\n\ttry File.writeText(runs, content: \"\{earlier\}ran\\n\") otherwise return 1\n\tlet hold = try FilePath.from(\"hold.txt\") otherwise return 1\n\tvar number = 1 as Count\n\tfor line in earlier.split(\"\\n\") 'eachRun'\n\t\tif not line.isEmpty() 'aRun'\n\t\t\tnumber = try number + 1 otherwise return 1\n\t\tend 'aRun'\n\tend 'eachRun'\n\tlet release = try FilePath.from(\"release-\{number\}.txt\") otherwise return 1\n\tvar polls = 0 as Count\n\twhile File.exists(hold) and not File.exists(release) and polls < 1200 'untilReleased'\n\t\tsleep(50)\n\t\tpolls = polls + 1\n\tend 'untilReleased'\n"
@@ -45,8 +33,6 @@ let DeclaredInputsBuilding = "\tBuild.build(source, output: \"program\""
 let DeclaredInputsDeclaration = ", inputs: [\"sources.txt\"]"
 
 let DeclaredInputsMainSource = "function main() returns ExitCode\n\treturn sharedAnswer()\nend 'main'\n"
-
-let DeclaredInputsSharedSource = "export function sharedAnswer() returns ExitCode\n\treturn 0\nend 'sharedAnswer'\n"
 
 enum InputDeclaration
 	declared
@@ -109,11 +95,11 @@ end 'createdDirectory'
 
 function stagedDeclaredInputsProject(declaration InputDeclaration, plan PlanFile) returns DeclaredInputsProject
 	let root = harness.freshOutsideCheckoutDir(DeclaredInputsRootDirName)
-	let project = root.join(DeclaredInputsProjectDirName)
+	let project = root.join(harness.StagedProjectDirName)
 	createdDirectory(project)
-	harness.writeCorpusFile(project, fileName: DeclaredInputsManifestFileName, content: manifestFor(declaration))
-	harness.writeCorpusFile(project, fileName: DeclaredInputsMainFileName, content: DeclaredInputsMainSource)
-	harness.writeCorpusFile(project, fileName: DeclaredInputsSharedFileName, content: DeclaredInputsSharedSource)
+	harness.writeCorpusFile(project, fileName: harness.StagedProjectFileName, content: manifestFor(declaration))
+	harness.writeCorpusFile(project, fileName: harness.StagedProgramFileName, content: DeclaredInputsMainSource)
+	harness.writeCorpusFile(project, fileName: SharedAnswerFileName, content: SharedAnswerSource)
 	match plan 'plan'
 		absent then break
 		listing(text) then writtenLongAgo(project, fileName: DeclaredInputsPlanFileName, content: text)
@@ -154,11 +140,11 @@ function stagedDelegatingInputsProject(outer OuterDelegation, plan String) retur
 		choosingTheInnerProjectByAnInput gives DeclaredInputsChoosingManifest
 		toAProjectThatReadsItsOwnInput gives DeclaredInputsDelegatingManifest
 	end 'outer'
-	harness.writeCorpusFile(staged.project, fileName: DeclaredInputsManifestFileName, content: outerManifest)
+	harness.writeCorpusFile(staged.project, fileName: harness.StagedProjectFileName, content: outerManifest)
 	for (dirName, manifest) in [(DeclaredInputsLonelyDirName, DeclaredInputsLonelyManifest), (DeclaredInputsSharingDirName, DeclaredInputsSharingManifest), (DeclaredInputsReadingDirName, manifestFor(InputDeclaration.declared))] 'eachDelegate'
 		let directory = staged.root.join(dirName)
 		createdDirectory(directory)
-		writtenLongAgo(directory, fileName: DeclaredInputsManifestFileName, content: manifest)
+		writtenLongAgo(directory, fileName: harness.StagedProjectFileName, content: manifest)
 	end 'eachDelegate'
 	writtenLongAgo(staged.root.join(DeclaredInputsReadingDirName), fileName: DeclaredInputsPlanFileName, content: DeclaredInputsProjectOnlyListing)
 	return staged
@@ -184,12 +170,12 @@ end 'readingProjectPlanWrittenAs'
 
 function lonelyProjectFileWidened(staged DeclaredInputsProject) returns CorpusDiskEditArray
 	var edits = CorpusDiskEditArray.create(0)
-	edits.push(CorpusDiskEdit.wrote(staged.root.join(DeclaredInputsLonelyDirName), fileName: DeclaredInputsManifestFileName, content: DeclaredInputsSharingManifest))
+	edits.push(CorpusDiskEdit.wrote(staged.root.join(DeclaredInputsLonelyDirName), fileName: harness.StagedProjectFileName, content: DeclaredInputsSharingManifest))
 	return edits
 end 'lonelyProjectFileWidened'
 
 function probeAcrossAnInputEdit(staged DeclaredInputsProject, edits CorpusDiskEditArray) returns ProjectDiagnosticsProbeArray
-	let probes = probeProjectCheckAcrossAnEdit(staged.project, fileName: DeclaredInputsMainFileName, content: DeclaredInputsMainSource, diskEdits: edits, editedContent: DeclaredInputsMainSource)
+	let probes = probeProjectCheckAcrossAnEdit(staged.project, fileName: harness.StagedProgramFileName, content: DeclaredInputsMainSource, diskEdits: edits, editedContent: DeclaredInputsMainSource)
 	harness.discardStagedDir(staged.root)
 	return probes
 end 'probeAcrossAnInputEdit'
@@ -201,14 +187,14 @@ function gatedRunsAfterAnInputEditedMidRun(staged DeclaredInputsProject, edit Mi
 		harness.discardStagedDir(staged.root)
 		return runs
 	end 'finished' else (e) 'failed'
-		try abandonedStagedSession(client, staged: staged.root, failure: e, doing: "the session did not complete")
+		try abandonedStagedSession(client, staged: staged.root, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 	panic("gatedRunsAfterAnInputEditedMidRun: a failed session is reported by `abandonedStagedSession`, which always throws")
 end 'gatedRunsAfterAnInputEditedMidRun'
 
 function editInputMidRun(mutates client LspClient, staged DeclaredInputsProject, edit MidRunEdit) returns ElementIndex throws LspClientError
 	let project = staged.project.clone()
-	let uri = fileUriOf(project.join(DeclaredInputsMainFileName))
+	let uri = fileUriOf(project.join(harness.StagedProgramFileName))
 	let resolvedFirst = edit == MidRunEdit.restoringAnOldModifiedTime
 	var gatedRun = 1 as ElementIndex
 	if not resolvedFirst then harness.writeCorpusFile(project, fileName: DeclaredInputsHoldFileName, content: "hold")
@@ -242,7 +228,7 @@ function publishAfterAnInputDeletedMidRun(staged DeclaredInputsProject) returns 
 		harness.discardStagedDir(staged.root)
 		return ProjectDiagnosticsProbe.published(published.items)
 	end 'finished' else (e) 'failed'
-		try abandonedStagedSession(client, staged: staged.root, failure: e, doing: "the session did not complete")
+		try abandonedStagedSession(client, staged: staged.root, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 	panic("publishAfterAnInputDeletedMidRun: a failed session is reported by `abandonedStagedSession`, which always throws")
 end 'publishAfterAnInputDeletedMidRun'
@@ -251,7 +237,7 @@ end 'publishAfterAnInputDeletedMidRun'
 // that run ends; the hold goes with it, so every later run runs through.
 function deleteInputMidRun(mutates client LspClient, staged DeclaredInputsProject) returns PublishedDiagnostics throws LspClientError
 	let project = staged.project.clone()
-	let uri = fileUriOf(project.join(DeclaredInputsMainFileName))
+	let uri = fileUriOf(project.join(harness.StagedProgramFileName))
 	harness.writeCorpusFile(project, fileName: DeclaredInputsHoldFileName, content: "hold")
 	_ = try client.initializeAtRoot(project)
 	try client.initialized()
@@ -273,14 +259,14 @@ function runsAfterAnIdenticalRewrite(staged DeclaredInputsProject) returns Eleme
 		harness.discardStagedDir(staged.root)
 		return runs
 	end 'finished' else (e) 'failed'
-		try abandonedStagedSession(client, staged: staged.root, failure: e, doing: "the session did not complete")
+		try abandonedStagedSession(client, staged: staged.root, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 	panic("runsAfterAnIdenticalRewrite: a failed session is reported by `abandonedStagedSession`, which always throws")
 end 'runsAfterAnIdenticalRewrite'
 
 function rewriteInputIdentically(mutates client LspClient, staged DeclaredInputsProject) returns ElementIndex throws LspClientError
 	let project = staged.project.clone()
-	let uri = fileUriOf(project.join(DeclaredInputsMainFileName))
+	let uri = fileUriOf(project.join(harness.StagedProgramFileName))
 	_ = try client.initializeAtRoot(project)
 	try client.initialized()
 	try client.openDocument(uri, content: DeclaredInputsMainSource)
@@ -306,7 +292,7 @@ function runsReached(mutates client LspClient, uri String, project FilePath, wan
 end 'runsReached'
 
 function runsOf(project FilePath) returns ElementIndex
-	let marker = project.join(DeclaredInputsRunsFileName)
+	let marker = project.join(ProjectFileRunsFileName)
 	if not File.exists(marker) then return 0
 	let text = try File.readText(marker) otherwise panic("the test could not run: could not read {marker}")
 	var runs = 0 as ElementIndex
@@ -318,5 +304,5 @@ end 'runsOf'
 
 function expectSharedUndefined(probe ProjectDiagnosticsProbe, note String) throws TestFailure
 	let only = try onlyProjectDiagnostic(probe, note: note)
-	try Expect.equal(only.code.describe(), expected: DeclaredInputsUndefinedCode, message: "{note} {only.message}")
+	try Expect.equal(only.code.describe(), expected: harness.UnknownFunctionCode, message: "{note} {only.message}")
 end 'expectSharedUndefined'

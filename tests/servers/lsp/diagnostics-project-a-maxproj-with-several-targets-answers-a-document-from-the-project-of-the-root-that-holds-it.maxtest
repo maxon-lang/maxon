@@ -1,16 +1,8 @@
 let SeveralTargetsDirName = "diagnostics-project-several-targets"
 
-let SeveralTargetsProjectDirName = "proj"
-
 let SeveralTargetsAlphaDirName = "alpha"
 
 let SeveralTargetsBetaDirName = "beta"
-
-let SeveralTargetsManifestFileName = "app.maxproj"
-
-let SeveralTargetsMainFileName = "main.maxon"
-
-let SeveralTargetsBetaSourceFileName = "answer.maxon"
 
 let SeveralTargetsLooseFileName = "loose.maxon"
 
@@ -20,20 +12,18 @@ let SeveralTargetsMainSource = "function main() returns ExitCode\n\treturn betaA
 
 let SeveralTargetsBetaSource = "export function betaAnswer() returns ExitCode\n\treturn 0\nend 'betaAnswer'\n"
 
-let SeveralTargetsUndefinedCode = "E3004"
-
 test 'project diagnostics: a .maxproj with several targets answers a document from the project of the root that holds it'
 	let staged = harness.freshOutsideCheckoutDir(SeveralTargetsDirName)
-	let project = staged.join(SeveralTargetsProjectDirName)
+	let project = staged.join(harness.StagedProjectDirName)
 	let alpha = project.join(SeveralTargetsAlphaDirName)
 	let beta = project.join(SeveralTargetsBetaDirName)
 	for directory in [project.clone(), alpha.clone(), beta.clone()] 'eachDirectory'
 		try Directory.createAll(directory) otherwise panic("the test could not run: could not create {directory}")
 	end 'eachDirectory'
-	harness.writeCorpusFile(project, fileName: SeveralTargetsManifestFileName, content: SeveralTargetsManifestSource)
-	harness.writeCorpusFile(alpha, fileName: SeveralTargetsMainFileName, content: SeveralTargetsMainSource)
-	harness.writeCorpusFile(beta, fileName: SeveralTargetsMainFileName, content: SeveralTargetsMainSource)
-	harness.writeCorpusFile(beta, fileName: SeveralTargetsBetaSourceFileName, content: SeveralTargetsBetaSource)
+	harness.writeCorpusFile(project, fileName: harness.StagedProjectFileName, content: SeveralTargetsManifestSource)
+	harness.writeCorpusFile(alpha, fileName: harness.StagedProgramFileName, content: SeveralTargetsMainSource)
+	harness.writeCorpusFile(beta, fileName: harness.StagedProgramFileName, content: SeveralTargetsMainSource)
+	harness.writeCorpusFile(beta, fileName: SharedAnswerFileName, content: SeveralTargetsBetaSource)
 	harness.writeCorpusFile(project, fileName: SeveralTargetsLooseFileName, content: SeveralTargetsMainSource)
 	var client = LspClient.start()
 	if let published = try severalTargetsPublishes(client, project: project) 'answered'
@@ -41,7 +31,7 @@ test 'project diagnostics: a .maxproj with several targets answers a document fr
 		harness.discardStagedDir(staged)
 		expectEachDocumentAnsweredFromItsOwnRoot(published)
 	end 'answered' else (e) 'failed'
-		abandonedStagedSession(client, staged: staged, failure: e, doing: "the session did not complete")
+		abandonedStagedSession(client, staged: staged, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 end 'project diagnostics: a .maxproj with several targets answers a document from the project of the root that holds it'
 
@@ -56,18 +46,18 @@ type SeveralTargetsPublishes
 end 'SeveralTargetsPublishes'
 
 function expectEachDocumentAnsweredFromItsOwnRoot(published SeveralTargetsPublishes) throws TestFailure
-	let alphaNote = "`{SeveralTargetsAlphaDirName}/{SeveralTargetsMainFileName}` calls `betaAnswer`, which only the root of the `beta` target holds. The `alpha` and `alphaAgain` targets describe one root and share one project, which does not see `{SeveralTargetsBetaDirName}/`, so the call is undefined, and reported once."
+	let alphaNote = "`{SeveralTargetsAlphaDirName}/{harness.StagedProgramFileName}` calls `betaAnswer`, which only the root of the `beta` target holds. The `alpha` and `alphaAgain` targets describe one root and share one project, which does not see `{SeveralTargetsBetaDirName}/`, so the call is undefined, and reported once."
 	let alphaOnly = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(published.inAlpha.clone()), note: alphaNote)
-	try Expect.equal(alphaOnly.code.describe(), expected: SeveralTargetsUndefinedCode, message: "{alphaNote} {alphaOnly.message}")
-	try expectNoProjectDiagnostics(ProjectDiagnosticsProbe.published(published.inBeta.clone()), note: "`{SeveralTargetsBetaDirName}/{SeveralTargetsMainFileName}` calls `betaAnswer`, which `{SeveralTargetsBetaDirName}/{SeveralTargetsBetaSourceFileName}` declares. The `beta` target describes that directory as its root, and `maxon build beta` compiles it, so its project holds both files.")
+	try Expect.equal(alphaOnly.code.describe(), expected: harness.UnknownFunctionCode, message: "{alphaNote} {alphaOnly.message}")
+	try expectNoProjectDiagnostics(ProjectDiagnosticsProbe.published(published.inBeta.clone()), note: "`{SeveralTargetsBetaDirName}/{harness.StagedProgramFileName}` calls `betaAnswer`, which `{SeveralTargetsBetaDirName}/{SharedAnswerFileName}` declares. The `beta` target describes that directory as its root, and `maxon build beta` compiles it, so its project holds both files.")
 	let looseNote = "`{SeveralTargetsLooseFileName}` sits beside the project file and no target's root holds it, so it is a program of its own, as `maxon check {SeveralTargetsLooseFileName}` reads it: `betaAnswer` is undefined there, and nothing else is reported."
 	let looseOnly = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(published.loose.clone()), note: looseNote)
-	try Expect.equal(looseOnly.code.describe(), expected: SeveralTargetsUndefinedCode, message: "{looseNote} {looseOnly.message}")
+	try Expect.equal(looseOnly.code.describe(), expected: harness.UnknownFunctionCode, message: "{looseNote} {looseOnly.message}")
 end 'expectEachDocumentAnsweredFromItsOwnRoot'
 
 function severalTargetsPublishes(mutates client LspClient, project FilePath) returns SeveralTargetsPublishes throws LspClientError
-	let alphaUri = fileUriOf(project.join(SeveralTargetsAlphaDirName).join(SeveralTargetsMainFileName))
-	let betaUri = fileUriOf(project.join(SeveralTargetsBetaDirName).join(SeveralTargetsMainFileName))
+	let alphaUri = fileUriOf(project.join(SeveralTargetsAlphaDirName).join(harness.StagedProgramFileName))
+	let betaUri = fileUriOf(project.join(SeveralTargetsBetaDirName).join(harness.StagedProgramFileName))
 	let looseUri = fileUriOf(project.join(SeveralTargetsLooseFileName))
 	_ = try client.initializeAtRoot(project)
 	try client.initialized()

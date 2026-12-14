@@ -4,13 +4,11 @@ let IsolatedCheckQuickDirName = "diagnostics-project-isolated-check-quick"
 
 let IsolatedCheckGatesDirName = "diagnostics-project-isolated-check-gates"
 
-let IsolatedCheckMainFileName = "main.maxon"
-
 test 'project diagnostics: a slow check of one project does not delay the check of another'
 	let slow = stagedProjectDiagnosticsRoot(IsolatedCheckSlowDirName)
-	harness.writeCorpusFile(slow, fileName: IsolatedCheckMainFileName, content: BusyCheckBufferSource)
+	harness.writeCorpusFile(slow, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
 	let quick = stagedProjectDiagnosticsRoot(IsolatedCheckQuickDirName)
-	harness.writeCorpusFile(quick, fileName: IsolatedCheckMainFileName, content: BusyCheckBufferSource)
+	harness.writeCorpusFile(quick, fileName: harness.StagedProgramFileName, content: harness.WellFormedMainSource)
 	let gate = WorkGate.closedOnCheckOf(slow, gatesDirName: IsolatedCheckGatesDirName)
 	var client = LspClient.start(environment: gate.environment())
 	if let slowPublishedWhileHeld = try quickSettlesWhileSlowIsHeld(client, slow: slow, quick: quick, gate: gate) 'settled'
@@ -22,19 +20,19 @@ test 'project diagnostics: a slow check of one project does not delay the check 
 	end 'settled' else (e) 'failed'
 		gate.discard()
 		harness.discardStagedDir(quick)
-		abandonedStagedSession(client, staged: slow, failure: e, doing: "the session did not complete")
+		abandonedStagedSession(client, staged: slow, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 end 'project diagnostics: a slow check of one project does not delay the check of another'
 
 // quickSettlesWhileSlowIsHeld settles the check of quick while the gate holds the check of slow, then opens the gate and
 // awaits slow's publish, and gives whether slow had published while it was held.
 function quickSettlesWhileSlowIsHeld(mutates client LspClient, slow FilePath, quick FilePath, gate WorkGate) returns bool throws LspClientError
-	let slowUri = fileUriOf(slow.join(IsolatedCheckMainFileName))
-	let quickUri = fileUriOf(quick.join(IsolatedCheckMainFileName))
+	let slowUri = fileUriOf(slow.join(harness.StagedProgramFileName))
+	let quickUri = fileUriOf(quick.join(harness.StagedProgramFileName))
 	_ = try client.initializeAtRoot(slow)
 	try client.initialized()
-	try client.openDocument(slowUri, content: BusyCheckBufferSource)
-	try client.openDocument(quickUri, content: BusyCheckBufferSource)
+	try client.openDocument(slowUri, content: harness.WellFormedMainSource)
+	try client.openDocument(quickUri, content: harness.WellFormedMainSource)
 	_ = try client.awaitSettledProjectCheckSet(quickUri)
 	let publishedWhileHeld = try heldPublished(client, uri: slowUri, settled: quickUri)
 	gate.open()

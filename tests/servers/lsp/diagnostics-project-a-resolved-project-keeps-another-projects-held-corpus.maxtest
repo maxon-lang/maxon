@@ -4,14 +4,6 @@ let KeptHeldDirName = "held"
 
 let KeptResolvedDirName = "resolved"
 
-let KeptManifestFileName = "app.maxproj"
-
-let KeptMainFileName = "main.maxon"
-
-let KeptHelperFileName = "helper.maxon"
-
-let KeptManifestSource = "export function build() returns ExitCode\n\tBuild.build(\".\")\n\treturn 0\nend 'build'\n"
-
 let KeptHeldMainSource = "function main() returns ExitCode\n\treturn heldHelper()\nend 'main'\n"
 
 let KeptHeldHelperSource = "export function heldHelper() returns ExitCode\n\treturn 0\nend 'heldHelper'\n"
@@ -29,19 +21,19 @@ test 'project diagnostics: resolving one project keeps the corpus another projec
 	for directory in [held.clone(), resolved.clone()] 'eachDirectory'
 		try Directory.createAll(directory) otherwise panic("the test could not run: could not create {directory}")
 	end 'eachDirectory'
-	harness.writeCorpusFile(held, fileName: KeptManifestFileName, content: KeptManifestSource)
-	harness.writeCorpusFile(held, fileName: KeptMainFileName, content: KeptHeldMainSource)
-	harness.writeCorpusFile(held, fileName: KeptHelperFileName, content: KeptHeldHelperSource)
-	harness.writeCorpusFile(resolved, fileName: KeptManifestFileName, content: KeptManifestSource)
-	harness.writeCorpusFile(resolved, fileName: KeptMainFileName, content: KeptResolvedMainSource)
-	harness.writeCorpusFile(resolved, fileName: KeptHelperFileName, content: KeptResolvedHelperSource)
+	harness.writeCorpusFile(held, fileName: harness.StagedProjectFileName, content: harness.BuildingProjectFileSource)
+	harness.writeCorpusFile(held, fileName: harness.StagedProgramFileName, content: KeptHeldMainSource)
+	harness.writeCorpusFile(held, fileName: harness.HelperFileName, content: KeptHeldHelperSource)
+	harness.writeCorpusFile(resolved, fileName: harness.StagedProjectFileName, content: harness.BuildingProjectFileSource)
+	harness.writeCorpusFile(resolved, fileName: harness.StagedProgramFileName, content: KeptResolvedMainSource)
+	harness.writeCorpusFile(resolved, fileName: harness.HelperFileName, content: KeptResolvedHelperSource)
 	var client = LspClient.start()
 	if let afterResolution = try noticesAfterResolving(client, workspace: workspace, held: held, resolved: resolved) 'observed'
 		client.release()
 		harness.discardStagedDir(workspace)
 		requireOnlyTheResolvedProjectReloaded(afterResolution)
 	end 'observed' else (e) 'failed'
-		abandonedStagedSession(client, staged: workspace, failure: e, doing: "the session did not complete")
+		abandonedStagedSession(client, staged: workspace, failure: e, doing: IncompleteSessionDoing)
 	end 'failed'
 end 'project diagnostics: resolving one project keeps the corpus another project holds'
 
@@ -55,13 +47,13 @@ end 'noticesNaming'
 
 function requireOnlyTheResolvedProjectReloaded(afterResolution ProjectLoadingNoticeArray) throws TestFailure
 	let ofResolved = noticesNaming(afterResolution, dirName: KeptResolvedDirName)
-	try Expect.atLeast(ofResolved.count(), than: KeptNoticesAroundOneLoad, message: "`{KeptResolvedDirName}` was opened and its project file resolved, which forgets its own corpus, and `{KeptResolvedDirName}/{KeptMainFileName}` calls a function only a sibling file declares, so its next arrival reloads the project. No reload was announced, so this case would pass with nothing captured at all. Arrived: {afterResolution.count()} notice(s).")
-	try requireNoAnnouncedLoad(noticesNaming(afterResolution, dirName: KeptHeldDirName), note: "`{KeptHeldDirName}/{KeptMainFileName}` calls a function only a sibling file declares, so every arrival of it reads the project's corpus. `{KeptHeldDirName}` was opened and resolved, then `{KeptResolvedDirName}` was opened and its project file resolved. Resolving `{KeptResolvedDirName}` changes nothing about `{KeptHeldDirName}`, so its corpus stays held.")
+	try Expect.atLeast(ofResolved.count(), than: KeptNoticesAroundOneLoad, message: "`{KeptResolvedDirName}` was opened and its project file resolved, which forgets its own corpus, and `{KeptResolvedDirName}/{harness.StagedProgramFileName}` calls a function only a sibling file declares, so its next arrival reloads the project. No reload was announced, so this case would pass with nothing captured at all. Arrived: {afterResolution.count()} notice(s).")
+	try requireNoAnnouncedLoad(noticesNaming(afterResolution, dirName: KeptHeldDirName), note: "`{KeptHeldDirName}/{harness.StagedProgramFileName}` calls a function only a sibling file declares, so every arrival of it reads the project's corpus. `{KeptHeldDirName}` was opened and resolved, then `{KeptResolvedDirName}` was opened and its project file resolved. Resolving `{KeptResolvedDirName}` changes nothing about `{KeptHeldDirName}`, so its corpus stays held.")
 end 'requireOnlyTheResolvedProjectReloaded'
 
 function noticesAfterResolving(mutates client LspClient, workspace FilePath, held FilePath, resolved FilePath) returns ProjectLoadingNoticeArray throws LspClientError
-	let heldUri = fileUriOf(held.join(KeptMainFileName))
-	let resolvedUri = fileUriOf(resolved.join(KeptMainFileName))
+	let heldUri = fileUriOf(held.join(harness.StagedProgramFileName))
+	let resolvedUri = fileUriOf(resolved.join(harness.StagedProgramFileName))
 	_ = try client.initializeAtRoot(workspace)
 	try client.initialized()
 	try client.openDocument(heldUri, content: KeptHeldMainSource)

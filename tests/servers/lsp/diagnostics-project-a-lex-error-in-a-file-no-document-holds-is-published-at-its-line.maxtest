@@ -1,14 +1,5 @@
 let LexErrorDirName = "diagnostics-project-unheld-lex-error"
 
-let LexErrorModuleDirName = "shelf"
-
-let LexErrorMainFileName = "main.maxon"
-
-let LexErrorShelfFileName = "broken.maxon"
-
-// The main document calls into the shelf module, so that the compile reaches it.
-let LexErrorMainSource = "function main() returns ExitCode\n\treturn 0 if shelf.shelved() == 0 else 1\nend 'main'\n"
-
 // The shelf module's file: its second line is indented two tabs below a line at the margin, which its lexing refuses.
 let LexErrorShelfSource = "export function shelved() returns Count\n\t\treturn 0\nend 'shelved'\n"
 
@@ -17,14 +8,14 @@ let LexErrorPlace = "E2001@1:0"
 
 test 'project diagnostics: a lex error in a file no document holds is published at its line'
 	let root = stagedProjectDiagnosticsRoot(LexErrorDirName)
-	harness.writeCorpusFile(root, fileName: LexErrorMainFileName, content: LexErrorMainSource)
-	let shelfDir = createdStagingDirectory(LexErrorModuleDirName, under: root)
-	harness.writeCorpusFile(shelfDir, fileName: LexErrorShelfFileName, content: LexErrorShelfSource)
+	harness.writeCorpusFile(root, fileName: harness.StagedProgramFileName, content: ShelfCallingMainSource)
+	let shelfDir = createdStagingDirectory(ShelfModuleDirName, under: root)
+	harness.writeCorpusFile(shelfDir, fileName: harness.BrokenFileName, content: LexErrorShelfSource)
 	var client = LspClient.start()
 	if let published = try publishedOnTheShelf(client, root: root, shelfDir: shelfDir) 'answered'
 		client.release()
 		harness.discardStagedDir(root)
-		let only = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(published.items.clone()), note: "`{LexErrorModuleDirName}/{LexErrorShelfFileName}` does not lex, and no document holds it, so the check publishes that one error on the file.")
+		let only = try onlyProjectDiagnostic(ProjectDiagnosticsProbe.published(published.items.clone()), note: "`{ShelfModuleDirName}/{harness.BrokenFileName}` does not lex, and no document holds it, so the check publishes that one error on the file.")
 		try Expect.equal("{only.code.describe()}@{only.range.startLine}:{only.range.startCharacter}", expected: LexErrorPlace, message: "the lex error is published where `maxon check` reports it, in the text the check read. Published: {projectDiagnosticsRendering(published.items)}")
 	end 'answered' else (e) 'failed'
 		abandonedStagedSession(client, staged: root, failure: e, doing: "the session did not publish the lex error of a file no document holds")
@@ -33,10 +24,10 @@ end 'project diagnostics: a lex error in a file no document holds is published a
 
 // publishedOnTheShelf opens the main document and takes the shelf file's publish.
 function publishedOnTheShelf(mutates client LspClient, root FilePath, shelfDir FilePath) returns PublishedDiagnostics throws LspClientError
-	let mainUri = fileUriOf(root.join(LexErrorMainFileName))
+	let mainUri = fileUriOf(root.join(harness.StagedProgramFileName))
 	_ = try client.initializeAtRoot(root)
 	try client.initialized()
-	try client.openDocument(mainUri, content: LexErrorMainSource)
+	try client.openDocument(mainUri, content: ShelfCallingMainSource)
 	_ = try client.awaitProjectCheckPublish(mainUri)
-	return try client.awaitPublishedDiagnostics(fileUriOf(shelfDir.join(LexErrorShelfFileName)))
+	return try client.awaitPublishedDiagnostics(fileUriOf(shelfDir.join(harness.BrokenFileName)))
 end 'publishedOnTheShelf'

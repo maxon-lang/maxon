@@ -2,26 +2,16 @@ let WarmRecheckDirName = "diagnostics-project-warm-recheck"
 
 let WarmRecheckColdDirName = "diagnostics-project-warm-recheck-cold"
 
-let WarmRecheckDeclaringFileName = "a.maxon"
-
-let WarmRecheckBufferFileName = "b.maxon"
-
-let WarmRecheckDeclaringSource = "typealias Percent = int(0 to 100)\n\nfunction clamp(x Percent) returns Percent\n\treturn x\nend 'clamp'\n"
-
-let WarmRecheckCleanSource = "function main() returns ExitCode\n\treturn clamp(1)\nend 'main'\n"
-
-let WarmRecheckBrokenSource = "function main() returns ExitCode\n\treturn clamp(101)\nend 'main'\n"
-
 test 'a warm recheck after an unsaved edit publishes what a cold check of the saved text does'
 	let warmRoot = stagedProjectDiagnosticsRoot(WarmRecheckDirName)
-	harness.writeCorpusFile(warmRoot, fileName: WarmRecheckDeclaringFileName, content: WarmRecheckDeclaringSource)
-	harness.writeCorpusFile(warmRoot, fileName: WarmRecheckBufferFileName, content: WarmRecheckCleanSource)
-	let warm = probeProjectCheckAcrossAnEdit(warmRoot, fileName: WarmRecheckBufferFileName, content: WarmRecheckCleanSource, diskEdits: CorpusDiskEditArray.create(0), editedContent: WarmRecheckBrokenSource)
+	harness.writeCorpusFile(warmRoot, fileName: harness.FirstSiblingFileName, content: ClampDeclaringSource)
+	harness.writeCorpusFile(warmRoot, fileName: harness.SecondSiblingFileName, content: ClampInRangeMainSource)
+	let warm = probeProjectCheckAcrossAnEdit(warmRoot, fileName: harness.SecondSiblingFileName, content: ClampInRangeMainSource, diskEdits: CorpusDiskEditArray.create(0), editedContent: ClampOutOfRangeMainSource)
 	harness.discardStagedDir(warmRoot)
 	let coldRoot = stagedProjectDiagnosticsRoot(WarmRecheckColdDirName)
-	harness.writeCorpusFile(coldRoot, fileName: WarmRecheckDeclaringFileName, content: WarmRecheckDeclaringSource)
-	harness.writeCorpusFile(coldRoot, fileName: WarmRecheckBufferFileName, content: WarmRecheckBrokenSource)
-	let cold = probeProjectCheckDiagnostics(coldRoot, fileName: WarmRecheckBufferFileName, content: WarmRecheckBrokenSource, edits: StringArray.create(0))
+	harness.writeCorpusFile(coldRoot, fileName: harness.FirstSiblingFileName, content: ClampDeclaringSource)
+	harness.writeCorpusFile(coldRoot, fileName: harness.SecondSiblingFileName, content: ClampOutOfRangeMainSource)
+	let cold = probeProjectCheckDiagnostics(coldRoot, fileName: harness.SecondSiblingFileName, content: ClampOutOfRangeMainSource, edits: StringArray.create(0))
 	harness.discardStagedDir(coldRoot)
 	expectNoProjectDiagnostics(projectDiagnosticsPublish(warm, index: ProjectDiagnosticsAtOpen), note: "the buffer opened holding `clamp(1)`, exactly the disk's bytes, and a `maxon build` of the staged project exits 0. This publish is the CONTROL.")
 	let warmItems = try projectDiagnosticItems(projectDiagnosticsPublish(warm, index: ProjectDiagnosticsAfterTheEdit), note: "the warm session, after an unsaved `didChange` to `clamp(101)`")
@@ -52,13 +42,13 @@ let KeptFactsDiscardingSource = "function main() returns ExitCode\n\tlib.clamp(1
 test 'a warm recheck judges a discard by the effect facts of a kept module, as a cold check does'
 	let warmRoot = stagedProjectDiagnosticsRoot(KeptFactsDirName)
 	harness.writeCorpusFile(warmRoot, fileName: KeptFactsDeclaringFileName, content: KeptFactsDeclaringSource)
-	harness.writeCorpusFile(warmRoot, fileName: WarmRecheckBufferFileName, content: KeptFactsCleanSource)
-	let warm = probeProjectCheckAcrossAnEdit(warmRoot, fileName: WarmRecheckBufferFileName, content: KeptFactsCleanSource, diskEdits: CorpusDiskEditArray.create(0), editedContent: KeptFactsDiscardingSource)
+	harness.writeCorpusFile(warmRoot, fileName: harness.SecondSiblingFileName, content: KeptFactsCleanSource)
+	let warm = probeProjectCheckAcrossAnEdit(warmRoot, fileName: harness.SecondSiblingFileName, content: KeptFactsCleanSource, diskEdits: CorpusDiskEditArray.create(0), editedContent: KeptFactsDiscardingSource)
 	harness.discardStagedDir(warmRoot)
 	let coldRoot = stagedProjectDiagnosticsRoot(KeptFactsColdDirName)
 	harness.writeCorpusFile(coldRoot, fileName: KeptFactsDeclaringFileName, content: KeptFactsDeclaringSource)
-	harness.writeCorpusFile(coldRoot, fileName: WarmRecheckBufferFileName, content: KeptFactsDiscardingSource)
-	let cold = probeProjectCheckDiagnostics(coldRoot, fileName: WarmRecheckBufferFileName, content: KeptFactsDiscardingSource, edits: StringArray.create(0))
+	harness.writeCorpusFile(coldRoot, fileName: harness.SecondSiblingFileName, content: KeptFactsDiscardingSource)
+	let cold = probeProjectCheckDiagnostics(coldRoot, fileName: harness.SecondSiblingFileName, content: KeptFactsDiscardingSource, edits: StringArray.create(0))
 	harness.discardStagedDir(coldRoot)
 	expectNoProjectDiagnostics(projectDiagnosticsPublish(warm, index: ProjectDiagnosticsAtOpen), note: "the buffer opened returning `lib.clamp(1)`, which discards nothing. This publish is the CONTROL.")
 	let warmItems = try projectDiagnosticItems(projectDiagnosticsPublish(warm, index: ProjectDiagnosticsAfterTheEdit), note: "the warm session, after an unsaved `didChange` to a bare `lib.clamp(1)`")

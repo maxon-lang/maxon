@@ -8,7 +8,24 @@ let SemanticTokenLengthSlot = 2
 
 let SemanticTokenTypeSlot = 3
 
-let SemanticTokenLineBreak = "\n"
+let IncompleteSemanticTokensDoing = "the semantic-tokens request did not complete"
+
+// The names in the server's legend of the token types the cases claim.
+let KeywordTokenType = "keyword"
+
+let TypeTokenType = "type"
+
+let FunctionTokenType = "function"
+
+let VariableTokenType = "variable"
+
+let EnumMemberTokenType = "enumMember"
+
+let StringTokenType = "string"
+
+let CapabilityTokenType = "capability"
+
+let LabelTokenType = "label"
 
 typealias SemanticTokenTally = int(0 to i64.max)
 
@@ -47,15 +64,58 @@ function locatedSemanticTokensOf(data SemanticTokenValueArray) returns LocatedSe
 	return tokens
 end 'locatedSemanticTokensOf'
 
-function requireSemanticTokenType(tokens LocatedSemanticTokenArray, source String, line SemanticTokenValue, word String, expected SemanticTokenValue, what String) throws TestFailure
-	let lines = source.split(SemanticTokenLineBreak)
+// ColouredDocument is a document's semantic tokens with the legend that names their types: the token types the server's
+// `initialize` reply declares, in the order a token's type indexes them.
+type ColouredDocument
+	export var legend as StringArray
+	export var data as SemanticTokenValueArray
+	export var tokens as LocatedSemanticTokenArray
+
+	static function of(consumes legend StringArray, consumes data SemanticTokenValueArray) returns ColouredDocument
+		let tokens = locatedSemanticTokensOf(data)
+		return Self{legend: legend, data: data, tokens: tokens}
+	end 'of'
+
+	function typeNamed(name String) returns SemanticTokenValue throws TestFailure
+		for (index, listed) in legend.enumerated() 'listed'
+			if listed == name then return try index as SemanticTokenValue otherwise panic("ColouredDocument.typeNamed: the legend has more types than a token can index")
+		end 'listed'
+		try Expect.fail("the legend the server declares in `initialize`, [{legend.joined(separator: ", ")}], has no token type `{name}`.")
+		panic("ColouredDocument.typeNamed: Expect.fail throws")
+	end 'typeNamed'
+
+	function listedName(tokenType SemanticTokenValue) returns Option with String
+		let index = try tokenType as ElementIndex otherwise return Option.none
+		let name = try legend.get(index) otherwise return Option.none
+		return Option.some(name.clone())
+	end 'listedName'
+
+	function spelledType(tokenType SemanticTokenValue) returns String
+		return match listedName(tokenType) 'listed'
+			some(name) gives "`{name}`"
+			none gives "{tokenType}, an index past the legend"
+		end 'listed'
+	end 'spelledType'
+end 'ColouredDocument'
+
+function colouredDocumentOf(mutates client LspClient, uri String, source String) returns ColouredDocument throws LspClientError
+	let advertised = try client.initialize()
+	try client.initialized()
+	try client.openDocument(uri, content: source)
+	let coloured = try client.semanticTokensFull(uri)
+	return ColouredDocument.of(advertised.semanticTokenTypes.clone(), data: coloured.data.clone())
+end 'colouredDocumentOf'
+
+function requireSemanticTokenType(coloured ColouredDocument, source String, line SemanticTokenValue, word String, expected String, what String) throws TestFailure
+	let expectedType = try coloured.typeNamed(expected)
+	let lines = source.split(harness.LineFeed)
 	let text = try lines.get(try line as ElementIndex otherwise panic("requireSemanticTokenType: {what}: line {line} is no line of the fixture")) otherwise panic("requireSemanticTokenType: {what}: the fixture has {lines.count()} lines and the claim is about line {line}")
 	let found = try text.findFirst(word) otherwise panic("requireSemanticTokenType: {what}: line {line} of the fixture, `{text}`, does not contain `{word}`")
 	let character = try found.charIndex() as SemanticTokenValue otherwise panic("out of range")
 	var matched = 0 as SemanticTokenTally
 	var observed = -1 as SemanticTokenValue
 	var observedLength = -1 as SemanticTokenValue
-	for token in tokens 'eachToken'
+	for token in coloured.tokens 'eachToken'
 		if token.line == line and token.character == character 'atThePosition'
 			matched = try matched + 1 otherwise panic("out of range")
 			observed = token.tokenType
@@ -64,5 +124,5 @@ function requireSemanticTokenType(tokens LocatedSemanticTokenArray, source Strin
 	end 'eachToken'
 	try Expect.equal(matched, expected: 1, message: "{what}: exactly one token should start at line {line}, column {character} (`{word}`), and {matched} did.")
 	try Expect.equal(observedLength, expected: word.count() as SemanticTokenValue, message: "{what}: the token at line {line}, column {character} is {observedLength} wide and `{word}` is {word.count()}.")
-	try Expect.equal(observed, expected: expected, message: "{what}: `{word}` on line {line} is expected to be token type {expected} and was {observed}.")
+	try Expect.equal(observed, expected: expectedType, message: "{what}: `{word}` on line {line} is expected to be token type `{expected}` and was {coloured.spelledType(observed)}.")
 end 'requireSemanticTokenType'
