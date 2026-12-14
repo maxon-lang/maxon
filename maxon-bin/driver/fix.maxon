@@ -245,10 +245,13 @@ type FixProgram
 	// readsStagedCases is whether the check also reads the spec cases staged in modules of the library (loadStagedCases), whose
 	// names count as uses of those modules' declarations: for the library's lint.
 	var readsStagedCases as bool
+	// entry is the function the program is checked to start in: `main`, or the first target or task of a driver file named as the
+	// path (programRead).
+	var entry as ast.ProgramEntry
 
 	static function make(consumes root String, consumes name String, single bool, consumes files project.SourceFileList, candidates ast.TargetList, given Options) returns FixProgram
 		let targets = fixTargets(candidates, files: files)
-		return FixProgram{base: given.blank(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: targets, kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checkedTier: diag.CodeTier.build, readsStagedCases: false}
+		return FixProgram{base: given.blank(), root: root, name: name, single: single, files: files, inLibrary: false, stagedModule: "", targets: targets, kept: Kept.none(), qualifies: false, endsOwners: false, onlyFile: Option.none, checkedTier: diag.CodeTier.build, readsStagedCases: false, entry: ast.ProgramEntry.main()}
 	end 'make'
 
 	function fileIndex(path String) returns Option with Count
@@ -273,7 +276,7 @@ type FixProgram
 end 'FixProgram'
 
 // FixOutcome is what fixing a program came to: its files, which files changed, the findings repaired in each file, the kinds
-// of fix it applied, each once, the code and the cause of the first diagnostic that is left, or nothing when it checks clean, what it says of a round it undid,
+// of fix it applied, each once, the code and the cause of the first diagnostic that is left, or nothing when it checks clean, what it says of fixing it left undone,
 // and the first watched code that was the first diagnostic of a round, where fixing that halts at those codes would have
 // stopped.
 type FixOutcome
@@ -283,25 +286,24 @@ type FixOutcome
 	var kinds as ast.StringList
 	var left as String
 	var leftCause as diag.ErrorCause
-	var broken as bool
 	var said as String
 	var watched as Option with String
 	// rounds are the rounds that made a fix.
 	var rounds as Count
 
-	static function make(consumes files project.SourceFileList, consumes changed Flags, consumes fixed project.CountList, consumes kinds ast.StringList, consumes left String, leftCause diag.ErrorCause, broken bool, consumes said String, consumes watched Option with String, rounds Count) returns FixOutcome
-		return FixOutcome{files: files, changed: changed, fixed: fixed, kinds: kinds, left: left, leftCause: leftCause, broken: broken, said: said, watched: watched, rounds: rounds}
+	static function make(consumes files project.SourceFileList, consumes changed Flags, consumes fixed project.CountList, consumes kinds ast.StringList, consumes left String, leftCause diag.ErrorCause, consumes said String, consumes watched Option with String, rounds Count) returns FixOutcome
+		return FixOutcome{files: files, changed: changed, fixed: fixed, kinds: kinds, left: left, leftCause: leftCause, said: said, watched: watched, rounds: rounds}
 	end 'make'
 
 	// undone is the outcome of fixing that leaves every file as it was.
-	static function undone(consumes files project.SourceFileList, consumes left String, leftCause diag.ErrorCause, broken bool, consumes said String, consumes watched Option with String, rounds Count) returns FixOutcome
+	static function undone(consumes files project.SourceFileList, consumes left String, leftCause diag.ErrorCause, consumes said String, consumes watched Option with String, rounds Count) returns FixOutcome
 		var changed = Flags.create(0)
 		var fixed = project.CountList.create(0)
 		for _ in 0 upto files.count() 'files'
 			changed.push(false)
 			fixed.push(0)
 		end 'files'
-		return FixOutcome.make(files, changed: changed, fixed: fixed, kinds: ast.StringList.create(0), left: left, leftCause: leftCause, broken: broken, said: said, watched: watched, rounds: rounds)
+		return FixOutcome.make(files, changed: changed, fixed: fixed, kinds: ast.StringList.create(0), left: left, leftCause: leftCause, said: said, watched: watched, rounds: rounds)
 	end 'undone'
 
 	// haltedLeft is the code left by fixing that halts at the watched codes: the first of them that was the first diagnostic of a
@@ -446,6 +448,7 @@ function fixOptions(prog FixProgram, target ast.Target) returns Options
 	options.reportsAll = true
 	options.reportsOwners = prog.endsOwners
 	options.checkedTier = prog.checkedTier
+	options.entry = prog.entry.clone()
 	return options
 end 'fixOptions'
 
@@ -507,20 +510,15 @@ function qualifyFirst(prog FixProgram, libraries FixLibraries) returns Choice
 			edit.file = file.clone()
 			edit.fileBegin = q.offset
 			edit.fileUntil = q.offset
-			if not holdsEdit(choice.edits, edit: edit) then choice.edits.push(edit)
+			if not choice.holdsEdit(edit) 'new'
+				var edits = diag.FixEdits.create(0)
+				edits.push(edit)
+				choice.add(diag.Fix.make(ast.fixKindQualify.clone(), edits: edits, standing: diag.FixStanding.onlyChange))
+			end 'new'
 		end 'names'
 	end 'files'
-	if choice.edits.count() > 0 then addOnce(choice.kinds, word: ast.fixKindQualify)
 	return choice
 end 'qualifyFirst'
-
-// holdsEdit is whether the edits have one that is the same change as edit.
-function holdsEdit(edits diag.FixEdits, edit diag.FixEdit) returns bool
-	for held in edits 'edits'
-		if sameEdit(held, b: edit) then return true
-	end 'edits'
-	return false
-end 'holdsEdit'
 
 // editsMeet is whether two edits of one file cannot both be made: they replace text in common, or one inserts inside the
 // text the other replaces, or both insert at one place, which leaves their order open.
@@ -538,16 +536,28 @@ function sameEdit(a diag.FixEdit, b diag.FixEdit) returns bool
 	return a.file == b.file and a.fileBegin == b.fileBegin and a.fileUntil == b.fileUntil and a.text == b.text
 end 'sameEdit'
 
-// Choice is the edits of one round, from the fixes that can be made together, their kinds, and the file of each fix, once
-// for each file a fix edits, which counts the findings repaired in a file.
+// editsFile is whether the fix has an edit in the file at path.
+function editsFile(fix diag.Fix, path String) returns bool
+	for edit in fix.edits 'edits'
+		if edit.file == path then return true
+	end 'edits'
+	return false
+end 'editsFile'
+
+typealias ChosenFixes = Array with diag.Fix
+
+// Choice is the fixes of one round that can be made together, in the order of the diagnostics. A fix is kept or withheld whole,
+// every edit of it in every file (applyChoice), so what a round repaired is counted by the fixes kept.
 type Choice
-	var edits as diag.FixEdits
-	var kinds as ast.StringList
-	var fixedFiles as ast.StringList
+	var fixes as ChosenFixes
 
 	static function new() returns Choice
-		return Choice{edits: diag.FixEdits.create(0), kinds: ast.StringList.create(0), fixedFiles: ast.StringList.create(0)}
+		return Choice{fixes: ChosenFixes.create(0)}
 	end 'new'
+
+	function isEmpty() returns bool
+		return fixes.count() == 0
+	end 'isEmpty'
 
 	// fits is whether every edit of fix is in a file of the program and meets none chosen, and the fix is the one change that
 	// keeps the program's meaning, or choices names a choice too. A fix whose edits are all chosen already is the same change
@@ -557,26 +567,73 @@ type Choice
 		var repeated = 0 as Count
 		for i in 0 upto fix.edits.count() 'edits'
 			if not prog.mayChange(fix.edits.get(i).file) then return false
-			for j in 0 upto edits.count() 'chosen'
-				if sameEdit(fix.edits.get(i), b: edits.get(j)) 'same'
-					repeated = table.successor(repeated)
-					continue 'edits'
-				end 'same'
-				if editsMeet(fix.edits.get(i), b: edits.get(j)) then return false
+			for chosen in fixes 'chosen'
+				for held in chosen.edits 'held'
+					if sameEdit(fix.edits.get(i), b: held) 'same'
+						repeated = table.successor(repeated)
+						continue 'edits'
+					end 'same'
+					if editsMeet(fix.edits.get(i), b: held) then return false
+				end 'held'
 			end 'chosen'
 		end 'edits'
 		return repeated == 0
 	end 'fits'
 
+	function holdsEdit(edit diag.FixEdit) returns bool
+		for chosen in fixes 'chosen'
+			for held in chosen.edits 'held'
+				if sameEdit(held, b: edit) then return true
+			end 'held'
+		end 'chosen'
+		return false
+	end 'holdsEdit'
+
 	function add(mutates self, fix diag.Fix)
-		var files = ast.StringList.create(0)
-		for edit in fix.edits 'edits'
-			edits.push(edit.clone())
-			addOnce(files, word: edit.file)
-		end 'edits'
-		fixedFiles.append(files)
-		addOnce(kinds, word: fix.kind)
+		fixes.push(fix.clone())
 	end 'add'
+
+	// touches is whether a fix of the choice edits the file at path.
+	function touches(path String) returns bool
+		for chosen in fixes 'chosen'
+			if editsFile(chosen, path: path) then return true
+		end 'chosen'
+		return false
+	end 'touches'
+
+	// editsOfFile is the edits of the file at path, in text order, which keeps the order of the edits at one place.
+	function editsOfFile(path String) returns syntax.Edits
+		var out = syntax.Edits.create(0)
+		for chosen in fixes 'chosen'
+			for edit in chosen.edits 'edits'
+				if edit.file != path then continue 'edits'
+				out.push(syntax.Edit.make(edit.fileBegin, until: edit.fileUntil, replacement: edit.text.clone()))
+			end 'edits'
+		end 'chosen'
+		out.sortBy(function(a syntax.Edit, b syntax.Edit) gives table.countOrder(a.begin, b: b.begin))
+		return out
+	end 'editsOfFile'
+
+	// fixedFiles is the file of each fix, once for each file a fix edits, which counts the findings repaired in a file.
+	function fixedFiles() returns ast.StringList
+		var found = ast.StringList.create(0)
+		for chosen in fixes 'chosen'
+			var files = ast.StringList.create(0)
+			for edit in chosen.edits 'edits'
+				addOnce(files, word: edit.file)
+			end 'edits'
+			found.append(files)
+		end 'chosen'
+		return found
+	end 'fixedFiles'
+
+	function kinds() returns ast.StringList
+		var found = ast.StringList.create(0)
+		for chosen in fixes 'chosen'
+			addOnce(found, word: chosen.kind)
+		end 'chosen'
+		return found
+	end 'kinds'
 end 'Choice'
 
 // addKinds adds each of the kinds of a choice, each once.
@@ -598,7 +655,7 @@ end 'addOnce'
 function chooseFixes(prog FixProgram, errs diag.ErrorList, expected Option with String, only Option with String, choices bool) returns Choice
 	var choice = Choice.new()
 	addFixes(choice, prog: prog, errs: errs, expected: expected, only: only, endings: false, choices: choices)
-	if choice.edits.count() == 0 'settled'
+	if choice.isEmpty() 'settled'
 		addFixes(choice, prog: prog, errs: errs, expected: expected, only: only, endings: true, choices: choices)
 	end 'settled'
 	return choice
@@ -656,38 +713,67 @@ function isExpectedCode(code String, expected Option with String) returns bool
 	end 'expected'
 end 'isExpectedCode'
 
-// editsOfFile is the chosen edits of one file in text order, which keeps the order of the edits at one place.
-function editsOfFile(edits diag.FixEdits, file String) returns syntax.Edits
-	var out = syntax.Edits.create(0)
-	for i in 0 upto edits.count() 'each'
-		if edits.get(i).file != file then continue 'each'
-		out.push(syntax.Edit.make(edits.get(i).fileBegin, until: edits.get(i).fileUntil, replacement: edits.get(i).text.clone()))
-	end 'each'
-	out.sortBy(function(a syntax.Edit, b syntax.Edit) gives table.countOrder(a.begin, b: b.begin))
-	return out
-end 'editsOfFile'
+// laidOutText is the text of file with the edits that fixes holds for it made and put in the one layout, or nothing where the
+// layout refuses the result (an empty block).
+function laidOutText(file project.SourceFile, fixes Choice) returns Option with String
+	let edited = syntax.applyEdits(file.text, edits: fixes.editsOfFile(file.path))
+	return match syntax.formatSource(file.path, text: edited) 'layout'
+		formatted(text) gives Option.some(text.clone())
+		refused(_) gives Option.none
+	end 'layout'
+end 'laidOutText'
 
-// applyChoice makes the chosen edits in the program's files and puts each file they change in the one layout. A round that
-// leaves a file unparsable is a fix that is wrong: it is undone, said, and false.
-function applyChoice(mutates prog FixProgram, choice Choice, mutates changed Flags, mutates said String) returns bool
-	var files = prog.files.clone()
-	for i in 0 upto files.count() 'files'
-		let edits = editsOfFile(choice.edits, file: files.get(i).path)
-		if edits.count() == 0 then continue 'files'
-		let edited = syntax.applyEdits(files.get(i).text, edits: edits)
-		var refusal = diag.ErrorList.create(0)
-		match syntax.formatSource(files.get(i).path, text: edited) 'layout'
-			formatted(text) then files.get(i).text = text.clone()
-			refused(errors) then refusal = errors.clone()
+// laidOut is the files with the edits of fixes made in each file they edit, or nothing where the layout refuses one of them.
+function laidOut(files project.SourceFileList, fixes Choice) returns Option with project.SourceFileList
+	var out = files.clone()
+	for i in 0 upto out.count() 'files'
+		if not fixes.touches(out.get(i).path) then continue 'files'
+		match consumes laidOutText(out.get(i), fixes: fixes) 'layout'
+			some(text) then out.get(i).text = text
+			none then return Option.none
 		end 'layout'
-		if refusal.count() > 0 'broken'
-			said = "broken  a fix left {prog.name} unparsable, so its round is undone: {refusal.get(0).format()}\n"
-			return false
-		end 'broken'
-		try changed.set(i, value: true) otherwise panic("changed: index out of range")
 	end 'files'
-	prog.files = files
-	return true
+	return Option.some(out)
+end 'laidOut'
+
+// keptFixes is the fixes of choice that stand where the layout refuses the round as a whole: they are added one at a time to
+// the files as they are, in the round's order, and a fix stays only when each file it edits is still in a layout that
+// formatSource accepts, with the edits of the fixes kept before it.
+function keptFixes(files project.SourceFileList, choice Choice) returns Choice
+	var kept = Choice.new()
+	for fix in choice.fixes 'fixes'
+		kept.add(fix)
+		for file in files 'files'
+			if not editsFile(fix, path: file.path) then continue 'files'
+			if not laidOutText(file, fixes: kept).isSome() 'refused'
+				_ = try kept.fixes.pop() otherwise panic("fix: the fix just added is no longer there")
+				break 'files'
+			end 'refused'
+		end 'files'
+	end 'fixes'
+	return kept
+end 'keptFixes'
+
+// applyChoice makes the fixes of choice in the program's files and puts each file they change in the one layout, and is the
+// fixes made. A fix whose result the layout refuses in any file it edits (an empty block) is not made, whole: where the round as
+// a whole is refused, the fixes are made one at a time (keptFixes), and the finding of one that is not made stands.
+function applyChoice(mutates prog FixProgram, choice Choice, mutates changed Flags) returns Choice
+	var made = laidOut(prog.files, fixes: choice)
+	var kept = choice.clone()
+	if not made.isSome() 'refused'
+		kept = keptFixes(prog.files, choice: choice)
+		made = laidOut(prog.files, fixes: kept)
+	end 'refused'
+	prog.files = match consumes made 'made'
+		some(files) gives files
+		none panic("fix: the fixes kept for the layout do not lay out")
+	end 'made'
+	for i in 0 upto prog.files.count() 'files'
+		if kept.touches(prog.files.get(i).path) 'edited'
+			try changed.set(i, value: true) otherwise panic("changed: index out of range")
+		end 'edited'
+	end 'files'
+	return kept
 end 'applyChoice'
 
 // maxFixRounds bounds the rounds of fixing a program. Most programs take a round or two, since the check reports every missing
@@ -698,8 +784,8 @@ let maxFixRounds = 64 as Count
 
 // fixProgram applies the fixes of the program's diagnostics, round by round, until it checks clean, no diagnostic left has
 // a fix that can be made, or the rounds run out (maxFixRounds), when the fixing goes round in a circle and the program is left
-// as it was, which the outcome says: a half-made fix is no fixpoint. A round that leaves a file unparsable is undone, and the
-// outcome says so. For
+// as it was, which the outcome says: a half-made fix is no fixpoint. A fix whose files the layout would refuse is not made and
+// its finding stands (applyChoice); a round that makes no fix ends the fixing, as one that chooses none does. For
 // a test that expects a compile error it stops as soon as the first diagnostic has the expected code, or has no fix, and leaves the
 // diagnostics of that code alone. The first of the watched codes to be a round's first diagnostic is kept (FixOutcome.watched).
 // With only, the fixes of that kind are the only ones made. A fix that is one of several changes, each of which keeps a meaning
@@ -717,16 +803,12 @@ function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected O
 	var kinds = ast.StringList.create(0)
 	var left = ""
 	var leftCause = diag.ErrorCause.none
-	var broken = false
-	var said = ""
 	var watched = Option.none as Option with String
 	let rounds = maxFixRounds
 	var applied = 0 as Count
 	if current.qualifies 'qualifies'
 		let choice = qualifyFirst(current, libraries: libraries)
-		if choice.edits.count() > 0 and not applyRound(current, choice: choice, changed: changed, fixed: fixed, applied: applied, kinds: kinds, said: said) 'undone'
-			return FixOutcome.undone(original, left: left, leftCause: leftCause, broken: true, said: said, watched: watched, rounds: applied)
-		end 'undone'
+		if not choice.isEmpty() then _ = applyRound(current, choice: choice, changed: changed, fixed: fixed, applied: applied, kinds: kinds)
 	end 'qualifies'
 	for round in 0 upto table.successor(rounds) 'rounds'
 		let errs = checkFixing(current, libraries: libraries)
@@ -742,30 +824,24 @@ function fixProgram(consumes prog FixProgram, libraries FixLibraries, expected O
 			if not watched.isSome() and watches.contains(left) then watched = Option.some(left.clone())
 			if expected.isSome() and not errs.get(0).fix.isSome() then break 'rounds'
 			if round == rounds 'last'
-				said = "{said}unended  fixing {current.name}: did not converge after {rounds} rounds, so it is left as it was\n"
-				return FixOutcome.undone(original, left: left, leftCause: leftCause, broken: broken, said: said, watched: watched, rounds: applied)
+				return FixOutcome.undone(original, left: left, leftCause: leftCause, said: "unended  fixing {current.name}: did not converge after {rounds} rounds, so it is left as it was\n", watched: watched, rounds: applied)
 			end 'last'
 		end 'unreached'
 		// At the expected error the ends of owners and the copies are written past it too: maxon's test lets its services run on
 		// past main, and copies where it reads an element.
 		let choice = fixesPast(current, errs: errs, expected: expected, choices: choices) if reached else chooseFixes(current, errs: errs, expected: expected, only: only, choices: choices)
-		if choice.edits.count() == 0 then break 'rounds'
-		if not applyRound(current, choice: choice, changed: changed, fixed: fixed, applied: applied, kinds: kinds, said: said) 'undone'
-			broken = true
-			break 'rounds'
-		end 'undone'
+		if choice.isEmpty() then break 'rounds'
+		if not applyRound(current, choice: choice, changed: changed, fixed: fixed, applied: applied, kinds: kinds) then break 'rounds'
 	end 'rounds'
-	return FixOutcome.make(current.files, changed: changed, fixed: fixed, kinds: kinds, left: left, leftCause: leftCause, broken: broken, said: said, watched: watched, rounds: applied)
+	return FixOutcome.make(current.files, changed: changed, fixed: fixed, kinds: kinds, left: left, leftCause: leftCause, said: "", watched: watched, rounds: applied)
 end 'fixProgram'
 
-// applyRound makes a round's chosen edits (applyChoice) and counts the round, its kinds of fix and the findings it repaired in
-// each file, or is false and leaves changed as it was: applyChoice sets the flags of the files before it, and an undone round's
-// must not stand.
-function applyRound(mutates prog FixProgram, choice Choice, mutates changed Flags, mutates fixed project.CountList, mutates applied Count, mutates kinds ast.StringList, mutates said String) returns bool
-	var roundChanged = changed.clone()
-	if not applyChoice(prog, choice: choice, changed: roundChanged, said: said) then return false
-	changed = roundChanged
-	for file in choice.fixedFiles 'findings'
+// applyRound makes a round's chosen fixes (applyChoice) and counts the round, its kinds of fix and the findings it repaired in
+// each file, by the fixes made alone; it is whether the round made one.
+function applyRound(mutates prog FixProgram, choice Choice, mutates changed Flags, mutates fixed project.CountList, mutates applied Count, mutates kinds ast.StringList) returns bool
+	let made = applyChoice(prog, choice: choice, changed: changed)
+	if made.isEmpty() then return false
+	for file in made.fixedFiles() 'findings'
 		let at = match prog.fileIndex(file) 'file'
 			some(index) gives index
 			none panic("fix: a repaired finding in {file}, which is no file of the program")
@@ -774,7 +850,7 @@ function applyRound(mutates prog FixProgram, choice Choice, mutates changed Flag
 		try fixed.set(at, value: table.successor(count)) otherwise panic("fixed: index out of range")
 	end 'findings'
 	applied = table.successor(applied)
-	addKinds(kinds, added: choice.kinds)
+	addKinds(kinds, added: made.kinds())
 	return true
 end 'applyRound'
 
@@ -785,7 +861,6 @@ type FixTally
 	var changed as Count
 	var trapSkips as Count
 	var codeSkips as Count
-	var broken as Count
 	var refused as Count
 	var kinds as ast.StringList
 	var kindCounts as project.CountList
@@ -795,12 +870,11 @@ type FixTally
 	var rounds as Count
 
 	static function new() returns FixTally
-		return FixTally{changed: 0, trapSkips: 0, codeSkips: 0, broken: 0, refused: 0, kinds: ast.StringList.create(0), kindCounts: project.CountList.create(0), codes: ast.StringList.create(0), codeCounts: project.CountList.create(0), rounds: 0}
+		return FixTally{changed: 0, trapSkips: 0, codeSkips: 0, refused: 0, kinds: ast.StringList.create(0), kindCounts: project.CountList.create(0), codes: ast.StringList.create(0), codeCounts: project.CountList.create(0), rounds: 0}
 	end 'new'
 
 	function count(mutates self, outcome FixOutcome)
 		rounds = maxCount(rounds, b: outcome.rounds)
-		if outcome.broken then broken = table.successor(broken)
 		if outcome.left != "" then countIn(codes, counts: codeCounts, key: outcome.left, by: 1)
 	end 'count'
 
@@ -818,7 +892,6 @@ type FixTally
 		changed = maxCount(changed, b: other.changed)
 		trapSkips = maxCount(trapSkips, b: other.trapSkips)
 		codeSkips = maxCount(codeSkips, b: other.codeSkips)
-		broken = maxCount(broken, b: other.broken)
 		refused = maxCount(refused, b: other.refused)
 		rounds = offsetBy(rounds, by: other.rounds)
 		for i in 0 upto other.kinds.count() 'kinds'
@@ -835,7 +908,6 @@ type FixTally
 		changed = offsetBy(changed, by: other.changed)
 		trapSkips = offsetBy(trapSkips, by: other.trapSkips)
 		codeSkips = offsetBy(codeSkips, by: other.codeSkips)
-		broken = offsetBy(broken, by: other.broken)
 		refused = offsetBy(refused, by: other.refused)
 		rounds = maxCount(rounds, b: other.rounds)
 		for i in 0 upto other.kinds.count() 'kinds'
@@ -903,8 +975,7 @@ function printFixSummary(tally FixTally, checkOnly bool, unit String)
 	if tally.codeSkips > 0 'codes'
 		print("skipped {counted(tally.codeSkips, one: "test whose codes", many: "tests whose codes")} or causes the skip table names: an expected error that minimaxon reports otherwise, or a program that it refuses, for a known reason\n")
 	end 'codes'
-	if tally.broken > 0 then print("{tally.broken} {unit} had a round undone because a fix left them unparsable\n")
-	print("left with a diagnostic that has no fix, or one that is a choice, by the code of the first: {countsText(tally.codes, counts: tally.codeCounts)}\n")
+	print("left with a diagnostic that has no fix that can be made, or one that is a choice, by the code of the first: {countsText(tally.codes, counts: tally.codeCounts)}\n")
 end 'printFixSummary'
 
 // fixCommand is `fix [--check] [--choices] <path>...`: rest holds the command's name, then the paths and the flags in any order.
@@ -1010,27 +1081,35 @@ function programAt(path String, testsRoot Option with String, given Options, rea
 	return programRead(path, files: files, errs: errs, single: true, given: given)
 end 'programAt'
 
-// programPaths are the files that programAt reads of the program at path, in order: a project's directory's source files,
-// with its files of tests where readsTests, or the one file that path names.
+// programPaths are the files that programAt reads of the program at path, in path order: the source files of a project's
+// directory as a check walks them (project.sourceFiles), so that they are spelled as a check spells them, with its files of tests
+// where readsTests, those run by hand too, or the one file that path names.
 function programPaths(path String, readsTests bool, mutates errs diag.ErrorList) returns ast.StringList
-	var names = ast.StringList.create(0)
 	if not project.isDirectoryPath(path) 'file'
-		names.push(path.clone())
-		return names
+		var named = ast.StringList.create(0)
+		named.push(path.clone())
+		return named
 	end 'file'
-	var found = ast.StringList.create(0)
-	collectSourceFiles(path, kinds: SourceKinds.laidOut, files: found, errs: errs)
-	found.sort()
-	for name in found 'files'
-		if readsProgramFile(name, readsTests: readsTests) then names.push(name.clone())
-	end 'files'
+	var names = project.sourceFiles(path, errs: errs)
+	if readsTests 'tests'
+		var walk = project.Walk.new()
+		var walked = diag.ErrorList.create(0)
+		names.append(project.testFilesUnder(path, includesManual: true, walk: walk, errs: walked))
+		for e in walked 'walked'
+			if not holdsError(errs, e: e) then errs.push(e.clone())
+		end 'walked'
+	end 'tests'
+	names.sort()
 	return names
 end 'programPaths'
 
-// programRead is the program of the files read at path, or the refusal of a file that could not be read.
+// programRead is the program of the files read at path, started where a check of that path starts it (projectfile.checkedEntryOf),
+// or the refusal of a file that could not be read.
 function programRead(path String, consumes files project.SourceFileList, consumes errs diag.ErrorList, single bool, given Options) returns PlacedProgram
 	if errs.count() > 0 then return PlacedProgram.refused(projectfile.Refusal.coded(errs, text: ""))
-	return PlacedProgram.read(FixProgram.make(path.clone(), name: path.clone(), single: single, files: files, candidates: ast.knownTargets(), given: given))
+	var prog = FixProgram.make(path.clone(), name: path.clone(), single: single, files: files, candidates: ast.knownTargets(), given: given)
+	prog.entry = projectfile.checkedEntryOf(path, files: project.SourceFiles.disk(), conditions: given.conditions())
+	return PlacedProgram.read(prog)
 end 'programRead'
 
 // readSourceFile adds to files the file at path as the library reads it, or reports in errs that it cannot be read, as a compile
@@ -1055,12 +1134,6 @@ function placedProgramAt(path String, options Options, readsTests bool) returns 
 		refused(refusal) gives PlacedProgram.refused(refusal)
 	end 'tests'
 end 'placedProgramAt'
-
-// readsProgramFile is whether a program read from its directory reads the file at path: a source file, and a file of tests only
-// where it reads its tests, as a check does with --tests.
-function readsProgramFile(path String, readsTests bool) returns bool
-	return project.endsWithMaxon(path) or (readsTests and project.endsWithMaxtest(path))
-end 'readsProgramFile'
 
 // testFileProgram is the program of the file of tests at path, as `test` compiles one: the source files of the project at root
 // (project.testFileProject) with that one file of tests, of which only the file is fixed.

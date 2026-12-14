@@ -740,7 +740,7 @@ match_action  = statement [ 'and' 'fallthrough' ]
               | 'break' [ LABEL ]
 
 match_patterns
-              = match_pattern { 'or' NEWLINE match_pattern }      (* one alternative per line; E3147 otherwise *)
+              = match_pattern { 'or' NEWLINE match_pattern }      (* one alternative per line; a syntax error otherwise *)
 
 match_pattern = literal_pattern
               | case_pattern
@@ -766,7 +766,7 @@ range_pattern = expression 'to' expression              (* inclusive both bounds
 
 An arm's alternatives are joined by `or`, and the NEWLINE after each `or` is REQUIRED: one
 alternative per line, the chain continuing after a trailing `or`, with the last alternative
-carrying the arm's `then`/`gives` and its body. Packing two onto one line is E3147. The newline is
+carrying the arm's `then`/`gives` and its body. Packing two onto one line is a syntax error. The newline is
 admitted only AFTER an `or`, never before one — a line may not begin with `or`, which is itself a
 legal case name.
 

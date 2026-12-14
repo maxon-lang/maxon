@@ -1,0 +1,53 @@
+let LintFixCanFailPanicsCaseDirName = "cli-lint-fix-leaves-a-discarded-call-of-a-pure-function-that-can-panic"
+
+let LintFixCanFailNarrowsCaseDirName = "cli-lint-fix-leaves-a-discarded-pure-call-whose-argument-narrows"
+
+let LintFixCanFailAbortCaseDirName = "cli-lint-fix-discards-an-unread-local-whose-value-can-abort"
+
+let LintFixCanFailQuotientCaseDirName = "cli-lint-fix-discards-an-unread-quotient-that-can-overflow"
+
+let LintFixCanFailPanics = "typealias Wide = int(0 to 1000)\n\nlet Limit = 100\n\nlet Input = 4\n\nfunction checked(n Wide) returns Wide\n\tif n > Limit 'tooLarge'\n\t\tpanic(\"too large\")\n\tend 'tooLarge'\n\treturn n\nend 'checked'\n\nfunction main() returns ExitCode\n\tchecked(Input)\n\treturn 0\nend 'main'\n"
+
+let LintFixCanFailNarrows = "typealias Wide = int(0 to 1000)\n\ntypealias Small = int(0 to 10)\n\nlet Input = 4\n\nfunction narrowed(n Small) returns Small\n\treturn n\nend 'narrowed'\n\nfunction considered(wide Wide) returns Wide\n\tnarrowed(try wide as Small otherwise panic(\"narrow\"))\n\treturn wide\nend 'considered'\n\nfunction main() returns ExitCode\n\treturn 0 if considered(Input) == Input else 1\nend 'main'\n"
+
+let LintFixCanFailAbortHead = "typealias Wide = int(0 to 1000)\n\ntypealias Small = int(0 to 10)\n\nlet Input = 4\n\nfunction narrowed(wide Wide) returns Wide\n\t"
+
+let LintFixCanFailAbortValue = " = try wide as Small otherwise panic(\"narrow\")\n"
+
+let LintFixCanFailAbortIdle = "\tlet idle = 0 as Wide\n"
+
+let LintFixCanFailAbortTail = "\treturn wide\nend 'narrowed'\n\nfunction main() returns ExitCode\n\treturn 0 if narrowed(Input) == Input else 1\nend 'main'\n"
+
+let LintFixCanFailQuotientHead = "typealias Negative = int(i64.min to -1)\n\nfunction divided(a Negative, d Negative) returns Negative\n\t"
+
+let LintFixCanFailQuotientTail = " = try a / d otherwise panic(\"overflow\")\n\treturn a\nend 'divided'\n\nfunction main() returns ExitCode\n\treturn 0 if divided(-8, d: -2) == -8 else 1\nend 'main'\n"
+
+test 'lint --fix leaves a discarded call of a pure function that can panic, whose deletion would take the abort away, and reports it'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixCanFailPanics)]
+	let treeCase = harness.TreeCase.staged(LintFixCanFailPanicsCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: "error E3064: app/main.maxon:15:2: result of pure function 'checked' must be used\n", left: files, what: "`maxon lint --fix app` of a program that drops the result of a pure function that can panic")
+	treeCase.discard()
+end 'lint --fix leaves a discarded call of a pure function that can panic, whose deletion would take the abort away, and reports it'
+
+test 'lint --fix leaves a discarded pure call whose argument is a narrowing that can abort, and reports it'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixCanFailNarrows)]
+	let treeCase = harness.TreeCase.staged(LintFixCanFailNarrowsCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: "error E3064: app/main.maxon:12:2: result of pure function 'narrowed' must be used\n", left: files, what: "`maxon lint --fix app` of a program that drops a pure result of a narrowed argument")
+	treeCase.discard()
+end 'lint --fix leaves a discarded pure call whose argument is a narrowing that can abort, and reports it'
+
+test 'lint --fix discards the value of an unread local that can abort and deletes one bound to a constant'
+	let files = [harness.TreeFile.make("app/main.maxon", content: "{LintFixCanFailAbortHead}let small{LintFixCanFailAbortValue}{LintFixCanFailAbortIdle}{LintFixCanFailAbortTail}")]
+	let treeCase = harness.TreeCase.staged(LintFixCanFailAbortCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: "{LintFixCanFailAbortHead}_{LintFixCanFailAbortValue}{LintFixCanFailAbortTail}")]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 2 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app` of a function with an unread narrowing and an unread constant cast")
+	treeCase.discard()
+end 'lint --fix discards the value of an unread local that can abort and deletes one bound to a constant'
+
+test 'lint --fix discards the value of an unread quotient that can overflow'
+	let files = [harness.TreeFile.make("app/main.maxon", content: "{LintFixCanFailQuotientHead}let q{LintFixCanFailQuotientTail}")]
+	let treeCase = harness.TreeCase.staged(LintFixCanFailQuotientCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: "{LintFixCanFailQuotientHead}_{LintFixCanFailQuotientTail}")]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app` of a function with an unread quotient of two negative-only values")
+	treeCase.discard()
+end 'lint --fix discards the value of an unread quotient that can overflow'

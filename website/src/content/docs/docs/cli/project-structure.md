@@ -31,8 +31,8 @@ Each kind of file has its own extension, and each command reads its own kinds:
 |------|---------|
 | `*.maxon` | every build, `maxon check`, `maxon test` and `maxon execute` |
 | `*.maxtest` | `maxon test`, beside the project's `.maxon` sources, or alone when named |
-| `<name>.maxproj` | `maxon build` with no path or with a target word; `maxon check` when named; `maxon lsp`, which runs its targets to learn the project's sources |
-| `<name>.maxtasks` | `maxon run` |
+| `<name>.maxproj` | `maxon build` with no path or with a target word; `maxon check`, `maxon lint` and `maxon fix` when named; `maxon lsp`, which runs its targets to learn the project's sources |
+| `<name>.maxtasks` | `maxon run`; `maxon check`, `maxon lint` and `maxon fix` when named |
 
 A directory holds one `.maxproj` file and one `.maxtasks` file at most; two of one kind in one directory
 are refused, naming both. A file named `project.maxon` or `tasks.maxon` is an ordinary source file.

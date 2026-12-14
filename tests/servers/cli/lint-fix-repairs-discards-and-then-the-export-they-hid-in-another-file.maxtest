@@ -1,0 +1,23 @@
+let LintFixHiddenExportCaseDirName = "cli-lint-fix-repairs-discards-and-then-the-export-they-hid-in-another-file"
+
+let LintFixHiddenExportHead = "typealias Tally = int(0 to 1000)\n\nlet ReportedInput = 4\n\nfunction reported(n Tally) returns Tally\n\tprint(\"reporting \{n\}\\n\")\n\treturn n\nend 'reported'\n\nfunction main() returns ExitCode\n"
+
+let LintFixHiddenExportDiscards = "\treported(ReportedInput)\n\tshared(0)\n"
+
+let LintFixHiddenExportRepaired = "\t_ = reported(ReportedInput)\n"
+
+let LintFixHiddenExportTail = "\treturn shared(0)\nend 'main'\n"
+
+let LintFixHiddenExportShared = "function shared(code ExitCode) returns ExitCode\n\treturn code\nend 'shared'\n"
+
+let LintFixHiddenExportFindings = "error E3065: app/a.maxon:11:2: result of 'reported' is not used (use '_ = expr' to discard)\nerror E3064: app/a.maxon:12:2: result of pure function 'shared' must be used\n"
+
+// The E3092 of `shared` stands only once the discards are repaired: the audits judge a program with no other diagnostic.
+test 'lint --fix repairs the discards of one file and then, in a later round, the export of another file that they hid'
+	let files = [harness.TreeFile.make("app/a.maxon", content: "{LintFixHiddenExportHead}{LintFixHiddenExportDiscards}{LintFixHiddenExportTail}"), harness.TreeFile.make("app/b.maxon", content: "export {LintFixHiddenExportShared}")]
+	let treeCase = harness.TreeCase.staged(LintFixHiddenExportCaseDirName, files: files)
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: LintFixHiddenExportFindings, left: files, what: "`maxon lint app`, whose discards hide the export nothing outside the directory names")
+	let repaired = [harness.TreeFile.make("app/a.maxon", content: "{LintFixHiddenExportHead}{LintFixHiddenExportRepaired}{LintFixHiddenExportTail}"), harness.TreeFile.make("app/b.maxon", content: LintFixHiddenExportShared)]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 2 finding(s) in app/a.maxon\nFixed 1 finding(s) in app/b.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app`")
+	treeCase.discard()
+end 'lint --fix repairs the discards of one file and then, in a later round, the export of another file that they hid'

@@ -823,7 +823,7 @@ Stack trace:
   in mrt_start
 ```
 
-### A RAW newline in the body — legal here, and ONLY here
+### A RAW newline in the body — legal in Maxon, E1002 here
 
 A byte string is byte-exact, so a literal newline written inside `b"…"` **is** the byte it spells: the
 literal spans source lines and holds `0x0A` at that position. `Runtime/GtRuntime.maxon:568` is the
@@ -844,6 +844,7 @@ them against token lines. Counting happens in the one mover every scan funnels t
 second case below is what stands between this feature and that defect.
 
 <!-- test: byte-string-literal.raw-newline-spans-source-lines -->
+<!-- skip: language difference: a raw newline in a byte string ends it unterminated (E1002), as in a string (docs/DIFFERENCES.md: byte strings) -->
 The literal below is written across three source lines and holds exactly the five bytes `a \n b \n c`.
 ```maxon
 let Spanning = b"a
@@ -866,6 +867,7 @@ count=5 first=97 nl=10 last=99
 ```
 
 <!-- test: byte-string-literal.raw-newline-of-its-own -->
+<!-- skip: language difference: a raw newline in a byte string ends it unterminated (E1002), as in a string (docs/DIFFERENCES.md: byte strings) -->
 A byte string whose whole body is one raw newline — the `GtRuntime.maxon:568` shape, verbatim.
 ```maxon
 let GtTraceNewlineText = b"
@@ -885,6 +887,7 @@ count=1 byte=10
 ```
 
 <!-- test: error.raw-newline-keeps-diagnostic-lines-honest -->
+<!-- skip: language difference: a raw newline in a byte string ends it unterminated (E1002), as in a string (docs/DIFFERENCES.md: byte strings) -->
 ⭐⭐ **THE DRIFT GUARD, AND IT IS THE ONLY OBSERVABLE THERE IS.** The literal above the error swallows
 TWO newlines, so a lexer that consumes them without counting reports this call two lines too early —
 at line 6 with the counting removed, against the line 8 it is written on. Nothing else in the

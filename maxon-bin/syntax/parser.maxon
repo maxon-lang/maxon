@@ -198,12 +198,16 @@ type Parser
 	// layoutRefusals are the indexes in errors of the refusals of a layout rule, which are consequences in a file whose source
 	// the grammar refused too (layoutAsConsequences).
 	var layoutRefusals as Offsets
+	// everyBranch is whether the tokens hold every branch of the directives, so that a gap with a directive line holds nothing
+	// but blank lines, comments and directive lines, which only directiveGap can judge: a parser of the tokens that a target
+	// keeps leaves those gaps to the one that holds every branch (layoutRefusalsOf).
+	var everyBranch as bool
 
 	static function new(consumes src Source, consumes toks Tokens, module diag.ModuleID) returns Parser
 		let text = src.text.clone()
 		var prevEnd = 0 as Count
 		if src.files.count() > 0 then prevEnd = src.files.get(0).start as Count
-		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: ast.StringList.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), unionNames: ast.StringList.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), recovers: false, layoutRefusals: Offsets.create(0)}
+		return Parser{src: src, toks: toks, tree: ast.Tree.new(module, text: text), lists: ListStacks.new(), pos: 0 as Count, fileIndex: 0 as Count, errors: diag.ErrorList.create(0), prevEnd: prevEnd, prevKind: TokenKind.fileEnd, joinNext: false, blanks: BlankRule.firstInFile, format: Formatter.new(), formatting: false, layoutOnly: false, directives: ast.StringList.create(0), directiveNext: 0 as Count, libraryTier: false, minted: ast.StringList.create(0), initializer: "", nameWords: NameWords.create(0), nameUses: ast.NameUses.create(0), unionNames: ast.StringList.create(0), bodies: Offsets.create(0), passing: Offsets.create(0), members: Offsets.create(0), passingMembers: MemberSpans.create(0), keptMembers: ast.NodeIDList.create(0), recovers: false, layoutRefusals: Offsets.create(0), everyBranch: false}
 	end 'new'
 
 	function fileNumber() returns Count
@@ -738,7 +742,7 @@ type Parser
 			rule = BlankRule.afterClauses
 		end 'clauses'
 		if self.gapHoldsDirective(lineStart) 'directives'
-			if formatting then try self.formatDirectiveGap(rule, lineStart: lineStart)
+			if everyBranch then try self.directiveGap(rule, lineStart: lineStart)
 			return
 		end 'directives'
 		var depth = 0 as Count
@@ -752,31 +756,27 @@ type Parser
 				stop = stop + 1
 			end 'scan'
 			if stop == lineStart then break 'lines'
-			let blank = isBlankLine(src.text, from: at, until: stop)
-			let fault = lineFault(rule, kept: kept, blank: blank, lastBlank: lastBlank)
-			if fault.kind != BlankFault.noFault 'refused'
-				if not formatting then throw self.refuseLayout(fault.message.clone(), at: at)
-				if fault.kind == BlankFault.extraBlank 'extra'
-					at = table.successor(stop)
-					continue 'lines'
-				end 'extra'
-				format.blankLine()
-				kept = table.successor(kept)
-			end 'refused'
-			if formatting then format.gapLine(src.text, begin: at, until: stop, blank: blank, tabs: depth)
-			kept = table.successor(kept)
-			lastBlank = blank
+			try self.keepGapLine(rule, kept: kept, lastBlank: lastBlank, blank: isBlankLine(src.text, from: at, until: stop), begin: at, stop: stop, tabs: depth)
 			at = table.successor(stop)
 		end 'lines'
-		let fault = endFault(rule, kept: kept, lastBlank: lastBlank, atFileEnd: self.at(TokenKind.fileEnd))
-		if fault.kind == BlankFault.extraBlank 'extra'
-			if not formatting then throw self.refuseLayout(fault.message.clone(), at: table.predecessor(at))
-			format.dropBlankLine()
-		end 'extra' else if fault.kind == BlankFault.missingBlank 'missing'
-			if not formatting then throw self.refuseLayout(fault.message.clone(), at: at)
-			format.blankLine()
-		end 'missing'
+		try self.endSegment(rule, kept: kept, lastBlank: lastBlank, atFileEnd: self.at(TokenKind.fileEnd), at: at)
 	end 'blankLines'
+
+	// keepGapLine is the line of a gap, between begin and stop, that follows kept lines under rule, the last one blank or not as
+	// lastBlank says, and moves the two on past it. A checking parser refuses the line that breaks the rule; a formatting one
+	// writes the blank line it lacks, and takes back the one it has too many, and writes the line at tabs.
+	function keepGapLine(mutates self, rule BlankRule, mutates kept Count, mutates lastBlank bool, blank bool, begin Count, stop Count, tabs Count) throws SyntaxError
+		let fault = lineFault(rule, kept: kept, blank: blank, lastBlank: lastBlank)
+		if fault.kind != BlankFault.noFault and not formatting then throw self.refuseLayout(fault.message.clone(), at: begin)
+		if fault.kind == BlankFault.extraBlank then return
+		if fault.kind == BlankFault.missingBlank 'missing'
+			format.blankLine()
+			kept = table.successor(kept)
+		end 'missing'
+		if formatting then format.gapLine(src.text, begin: begin, until: stop, blank: blank, tabs: tabs)
+		kept = table.successor(kept)
+		lastBlank = blank
+	end 'keepGapLine'
 
 	// lineEndWithin is where the line that starts at begin ends, or lineStart when the gap ends before the line does.
 	function lineEndWithin(begin Count, lineStart Count) returns Count
@@ -826,11 +826,12 @@ type Parser
 		return stop <= until and src.text.sliceBytes(at, endPos: stop) == word
 	end 'startsWithWord'
 
-	// formatDirectiveGap writes a gap that holds directive lines. A directive line stands at the indentation of the code
-	// around the `#if`, its branch one tab deeper; no blank line comes before an `#else` or an `#endif` or after an `#if` or an
-	// `#else`, and the blank lines before an `#if` and after an `#endif` are those the line the `#if` stands for would have,
-	// which is the line the gap ends with: its rule.
-	function formatDirectiveGap(mutates self, rule BlankRule, lineStart Count) throws SyntaxError
+	// directiveGap judges a gap that holds directive lines, and a formatting parser writes it. A directive line stands at the
+	// indentation of the code around the `#if`, its branch one tab deeper; no blank line comes before an `#else` or an `#endif`
+	// or after an `#if` or an `#else`, and the blank lines before an `#if` and after an `#endif` are those the line the `#if`
+	// stands for would have, which is the line the gap ends with: its rule. A checking parser refuses the first line that
+	// breaks one of these, as blankLines refuses a gap with no directive.
+	function directiveGap(mutates self, rule BlankRule, lineStart Count) throws SyntaxError
 		var begins = Offsets.create(0)
 		var stops = Offsets.create(0)
 		var kinds = GapLines.create(0)
@@ -843,6 +844,43 @@ type Parser
 			kinds.push(self.directiveKindAt(at, stop: stop))
 			at = table.successor(stop)
 		end 'gather'
+		var tabs = Offsets.create(0)
+		if formatting then tabs = self.directiveTabs(kinds)
+		var segment = rule
+		if kinds.count() > 0 and (try kinds.get(firstDirective(kinds)) otherwise panic("kinds: index out of range")) != GapLine.opens then segment = BlankRule.noBlanks
+		var kept = 0 as Count
+		var lastBlank = false
+		for j in 0 upto kinds.count() 'lines'
+			let kind = kinds.get(j)
+			let begin = try begins.get(j) otherwise panic("begins: index out of range")
+			var lineTabs = 0 as Count
+			if formatting then lineTabs = try tabs.get(j) otherwise panic("tabs: index out of range")
+			if kind == GapLine.blank or kind == GapLine.comment 'plain'
+				try self.keepGapLine(segment, kept: kept, lastBlank: lastBlank, blank: kind == GapLine.blank, begin: begin, stop: try stops.get(j) otherwise panic("stops: index out of range"), tabs: lineTabs)
+				continue 'lines'
+			end 'plain'
+			try self.endSegment(segment, kept: kept, lastBlank: lastBlank, atFileEnd: false, at: begin)
+			if formatting 'writes'
+				format.indent(lineTabs)
+				let text = (try directives.get(directiveNext) otherwise panic("directives: index out of range")).clone()
+				format.out.append(text.toByteArray())
+				format.out.push(ast.byteNewline)
+				directiveNext = table.successor(directiveNext)
+			end 'writes'
+			if kind == GapLine.closes and (nextDirectiveOpens(kinds, line: j) or not hasDirectiveAfter(kinds, line: j)) 'afterClose'
+				segment = rule
+			end 'afterClose' else 'branch'
+				segment = BlankRule.noBlanks
+			end 'branch'
+			kept = 0 as Count
+			lastBlank = false
+		end 'lines'
+		try self.endSegment(segment, kept: kept, lastBlank: lastBlank, atFileEnd: self.at(TokenKind.fileEnd), at: at)
+	end 'directiveGap'
+
+	// directiveTabs is the indentation of each line of a gap of the kinds, and moves the regions that the formatter is in to the
+	// ones that stand after the gap. A comment line stands at the indentation of the directive or the code that follows it.
+	function directiveTabs(mutates self, kinds GapLines) returns Offsets
 		let base = format.depth
 		var regions = format.regions
 		var tabs = Offsets.create(0)
@@ -861,8 +899,7 @@ type Parser
 			end 'closes'
 			tabs.push(lineTabs)
 		end 'tabs'
-		var following = 0 as Count
-		following = try self.logicalDepthAfterIndentTokens() + regions otherwise panic("the indentation overflows")
+		var following = try self.logicalDepthAfterIndentTokens() + regions otherwise panic("the indentation overflows")
 		var back = kinds.count()
 		while back > 0 'comments'
 			back = back - 1
@@ -872,52 +909,19 @@ type Parser
 				following = try tabs.get(back) otherwise panic("tabs: index out of range")
 			end 'directive'
 		end 'comments'
-		var segment = rule
-		if kinds.count() > 0 and (try kinds.get(firstDirective(kinds)) otherwise panic("kinds: index out of range")) != GapLine.opens then segment = BlankRule.noBlanks
-		var kept = 0 as Count
-		var lastBlank = false
-		for j in 0 upto kinds.count() 'lines'
-			let kind = kinds.get(j)
-			if kind == GapLine.blank or kind == GapLine.comment 'plain'
-				let blank = kind == GapLine.blank
-				let fault = lineFault(segment, kept: kept, blank: blank, lastBlank: lastBlank)
-				if fault.kind == BlankFault.extraBlank then continue 'lines'
-				if fault.kind == BlankFault.missingBlank 'missing'
-					format.blankLine()
-					kept = table.successor(kept)
-				end 'missing'
-				format.gapLine(src.text, begin: try begins.get(j) otherwise panic("begins: index out of range"), until: try stops.get(j) otherwise panic("stops: index out of range"), blank: blank, tabs: try tabs.get(j) otherwise panic("tabs: index out of range"))
-				kept = table.successor(kept)
-				lastBlank = blank
-				continue 'lines'
-			end 'plain'
-			self.endSegment(segment, kept: kept, lastBlank: lastBlank, atFileEnd: false)
-			format.indent(try tabs.get(j) otherwise panic("tabs: index out of range"))
-			let text = (try directives.get(directiveNext) otherwise panic("directives: index out of range")).clone()
-			format.out.append(text.toByteArray())
-			format.out.push(ast.byteNewline)
-			directiveNext = table.successor(directiveNext)
-			if kind == GapLine.closes and nextDirectiveOpens(kinds, line: j) 'afterClose'
-				segment = rule
-			end 'afterClose' else if kind == GapLine.closes and not hasDirectiveAfter(kinds, line: j) 'last'
-				segment = rule
-			end 'last' else 'branch'
-				segment = BlankRule.noBlanks
-			end 'branch'
-			kept = 0 as Count
-			lastBlank = false
-		end 'lines'
 		format.regions = regions
-		self.endSegment(segment, kept: kept, lastBlank: lastBlank, atFileEnd: self.at(TokenKind.fileEnd))
-	end 'formatDirectiveGap'
+		return tabs
+	end 'directiveTabs'
 
-	// endSegment writes the blank line that the end of a run of gap lines under rule lacks, or takes back the one it has too
-	// many.
-	function endSegment(mutates self, rule BlankRule, kept Count, lastBlank bool, atFileEnd bool)
+	// endSegment ends a run of gap lines under rule that the line at at follows: a checking parser refuses the blank line it lacks
+	// or has too many, and a formatting one writes the one it lacks or takes back the one it has too many.
+	function endSegment(mutates self, rule BlankRule, kept Count, lastBlank bool, atFileEnd bool, at Count) throws SyntaxError
 		let fault = endFault(rule, kept: kept, lastBlank: lastBlank, atFileEnd: atFileEnd)
 		if fault.kind == BlankFault.extraBlank 'extra'
+			if not formatting then throw self.refuseLayout(fault.message.clone(), at: table.predecessor(at))
 			format.dropBlankLine()
 		end 'extra' else if fault.kind == BlankFault.missingBlank 'missing'
+			if not formatting then throw self.refuseLayout(fault.message.clone(), at: at)
 			format.blankLine()
 		end 'missing'
 	end 'endSegment'
@@ -1656,6 +1660,35 @@ function layoutAsConsequences(mutates p Parser)
 	end 'layout'
 end 'layoutAsConsequences'
 
+// addLayoutRefusals adds to the errors of p the refusals of a layout rule that a parse of its source with every branch of the
+// directives makes, which the parse of the tokens a target keeps cannot: it never reads a branch that the target leaves out, and
+// a gap with a directive line may hold code of one. Layout is a property of the text, so every target gets one verdict. A
+// refusal that the parse of p made too is not added again.
+function addLayoutRefusals(mutates p Parser, conditions BuildConditions, order ast.SourceOrder)
+	var scratch = diag.ErrorList.create(0)
+	var resolved = try buildTokens(p.src, conditions: conditions, everyBranch: true, errs: scratch) otherwise return
+	var q = Parser.new(p.src.clone(), toks: exchange(resolved.toks, value: Tokens.create(0)), module: 0 as diag.ModuleID)
+	q.layoutOnly = true
+	q.everyBranch = true
+	_ = parseProgram(q, order: order)
+	for at in q.layoutRefusals 'refusals'
+		let found = try q.errors.get(at) otherwise panic("a layout refusal past the parser's errors")
+		if not holdsError(p.errors, found: found) 'new'
+			p.layoutRefusals.push(p.errors.count())
+			p.errors.push(found.clone())
+		end 'new'
+	end 'refusals'
+end 'addLayoutRefusals'
+
+// holdsError is whether errors has the error found, by its place and its message.
+function holdsError(errors diag.ErrorList, found diag.CompileError) returns bool
+	for i in 0 upto errors.count() 'each'
+		let e = errors.get(i)
+		if e.file == found.file and e.line == found.line and e.col == found.col and e.message == found.message then return true
+	end 'each'
+	return false
+end 'holdsError'
+
 // parsesDeclaration parses the declaration at the parser's place and the end of its line into decls, and is whether no syntax
 // error refused it.
 function parsesDeclaration(mutates p Parser, mutates decls ast.DeclList) returns bool
@@ -2091,8 +2124,10 @@ function parseSourceInto(module diag.ModuleID, consumes path String, consumes sr
 	p.libraryTier = libraryTier
 	p.minted = minted.clone()
 	p.recovers = recovers
+	p.everyBranch = everyBranch
 	p.unionNames = unionNamesOf(p)
 	let decls = parseProgram(p, order: order)
+	if resolved.holdsDirectives and not everyBranch then addLayoutRefusals(p, conditions: conditions, order: order)
 	layoutAsConsequences(p)
 	addNameUses(p.nameUses, toks: p.toks, keywords: p.nameWords, from: 0)
 	if p.errors.count() > 0 and not p.recovers 'syntaxErrors'

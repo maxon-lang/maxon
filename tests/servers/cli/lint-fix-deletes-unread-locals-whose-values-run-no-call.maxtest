@@ -1,0 +1,46 @@
+let LintFixCallFreeLocalsCaseDirName = "cli-lint-fix-deletes-unread-locals-whose-values-run-no-call"
+
+let LintFixCallFreeLocalsHead = "typealias Tally = int(0 to 1000)\n\ntypealias Small = int(0 to 300)\n\nlet Base = 3\n\nfunction weighed(first Small, second Small, flag bool) returns Tally\n"
+
+let LintFixCallFreeLocalsBody = "\tlet spare = 42\n\tlet kept = first + 1\n\tlet label = \"unused\"\n\tlet weights = [first, second]\n\tlet total = kept + second\n\tlet ordered = first < second\n"
+
+let LintFixCallFreeLocalsKept = "\tlet kept = first + 1\n\tlet total = kept + second\n"
+
+let LintFixCallFreeLocalsTail = "\tif flag 'flagged'\n\t\tlet lonely = 7\n\tend 'flagged'\n\treturn total\nend 'weighed'\n\nfunction main() returns ExitCode\n\treturn 0 if weighed(Base, second: Base, flag: false) > Base else 1\nend 'main'\n"
+
+let LintFixCallFreeLocalsLonely = "error E3219: app/main.maxon:11:7: unused local: 'lonely' is bound and nothing reads it; delete it, or discard its value with '_ = '\n"
+
+test 'lint --fix deletes each unread local whose value runs no call, keeps the read locals between them, and reports the one that is all of its block'
+	let files = [harness.TreeFile.make("app/main.maxon", content: "{LintFixCallFreeLocalsHead}{LintFixCallFreeLocalsBody}{LintFixCallFreeLocalsTail}")]
+	let treeCase = harness.TreeCase.staged(LintFixCallFreeLocalsCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: "{LintFixCallFreeLocalsHead}{LintFixCallFreeLocalsKept}{LintFixCallFreeLocalsTail}")]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "Fixed 4 finding(s) in app/main.maxon\n", stderr: LintFixCallFreeLocalsLonely, left: repaired, what: "`maxon lint --fix app` of a function with four unread locals bound to values that run no call and one alone in an if")
+	treeCase.discard()
+end 'lint --fix deletes each unread local whose value runs no call, keeps the read locals between them, and reports the one that is all of its block'
+
+let LintFixVarsCaseDirName = "cli-lint-fix-deletes-unread-vars-whose-values-run-no-call"
+
+let LintFixVarsHead = "typealias Tally = int(0 to 1000)\n\nfunction same(n Tally) returns Tally\n\treturn n\nend 'same'\n\nfunction main() returns ExitCode\n"
+
+let LintFixVarsBody = "\tvar number = 3 as Tally\n\tvar pure = same(4)\n\tvar text = \"unused\"\n"
+
+let LintFixVarsTail = "\treturn 0 if same(1) == 1 else 1\nend 'main'\n"
+
+test 'lint --fix deletes an unread var whose value is a number, a string or a pure call, as it deletes a let'
+	let files = [harness.TreeFile.make("app/main.maxon", content: "{LintFixVarsHead}{LintFixVarsBody}{LintFixVarsTail}")]
+	let treeCase = harness.TreeCase.staged(LintFixVarsCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: "{LintFixVarsHead}{LintFixVarsTail}")]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 3 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app` of a program with three unread vars bound to values that run no call")
+	treeCase.discard()
+end 'lint --fix deletes an unread var whose value is a number, a string or a pure call, as it deletes a let'
+
+let LintFixVarNoValueCaseDirName = "cli-lint-fix-reports-an-unread-var-with-no-value-and-leaves-it"
+
+let LintFixVarNoValue = "typealias Tally = int(0 to 1000)\n\nfunction main() returns ExitCode\n\tvar pending as Tally\n\treturn 0\nend 'main'\n"
+
+test 'lint --fix reports an unread var that binds no value and leaves it'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixVarNoValue)]
+	let treeCase = harness.TreeCase.staged(LintFixVarNoValueCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: "error E3219: app/main.maxon:4:6: unused local: 'pending' is bound and nothing reads it; delete it, or discard its value with '_ = '\n", left: files, what: "`maxon lint --fix app` of a program with an unread var declared with a type and no value")
+	treeCase.discard()
+end 'lint --fix reports an unread var that binds no value and leaves it'

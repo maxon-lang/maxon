@@ -68,7 +68,7 @@ end 'UnreadLocal'
 
 export typealias UnreadLocalList = Array with UnreadLocal
 
-// UnreadValue is the verdict on the value that an unread local's `let` binds (opt.judgeDiscards), as E3064 and E3067 judge it
+// UnreadValue is the verdict on the value that an unread local's `let` or `var` binds (opt.judgeDiscards), as E3064 and E3067 judge it
 // discarded: erased where running it has no effect and its statement may go, kept where it has none but the statement may not
 // go (its lowering may fail), which leaves the local with no repair, and discarded where it may have one, which `_ = `
 // keeps running.
@@ -78,7 +78,7 @@ export enum UnreadValue
 	discarded
 end 'UnreadValue'
 
-// UnreadVerdict is the verdict on the value that the `let` statement of module binds to a local nothing reads.
+// UnreadVerdict is the verdict on the value that the `let` or `var` statement of module binds to a local nothing reads.
 export type UnreadVerdict
 	export var module as diag.ModuleID
 	export var statement as ast.NodeID
@@ -117,6 +117,8 @@ export typealias ModuleReferencesList = Array with frozen with ModuleReferences
 let exportWord = "export"
 
 let commentStart = "//"
+
+let directiveStart = "#"
 
 let endWord = "end "
 
@@ -362,12 +364,42 @@ function readLocals(typing ast.Typing) returns table.IntMap with bool
 	return read
 end 'readLocals'
 
-// isUnread is whether local is one that a `let` or a `var` of t binds and that nothing reads (read, by local).
+// isUnread is whether local is one that a `let` or a `var` of t binds and that nothing reads (read, by local) and no name in a
+// branch of `#if` that the target leaves out spells where it is in scope (namedInInactive).
 function isUnread(t ast.Tree, local ast.LocalEntry, read table.IntMap with bool) returns bool
 	if local.isParam or local.isSelf or local.isCapture or local.name == discardName then return false
 	if local.definedAt == 0 as ast.NodeID or t.kindOf(local.definedAt) != ast.NodeKind.letStmt then return false
-	return not read.has(local.id as Count)
+	return not read.has(local.id as Count) and not namedInInactive(t, local: local)
 end 'isUnread'
+
+// namedInInactive is whether a name that a branch of `#if` the target leaves out writes, which no stage resolved, spells local
+// bare and stands in its scope: after its statement, on lines that the layout indents as far as that statement, which are the
+// rest of the block that binds it. A name in another block or function that spells it the same credits nothing, and a name
+// after a dot is a member's.
+function namedInInactive(t ast.Tree, local ast.LocalEntry) returns bool
+	let bound = t.startOf(local.definedAt) as Count
+	let depth = indentWidth(t.text, begin: ast.lineBegin(t.text, at: bound))
+	for name in t.inactiveNames 'names'
+		let at = name.start as Count
+		if at <= bound or t.text.sliceBytes(at, endPos: name.endOffset()) != local.name or t.text.byteAt(table.predecessor(at)) == dotByte then continue 'names'
+		if blockReaches(t.text, depth: depth, from: bound, until: at) then return true
+	end 'names'
+	return false
+end 'namedInInactive'
+
+// blockReaches is whether every line after the one that holds from, up to the one that holds until, is indented at least depth
+// tabs, where the lines that hold no code, blank, a comment or a directive, are not judged.
+function blockReaches(text String, depth Count, from Count, until Count) returns bool
+	var line = ast.lineAfter(text, at: from)
+	while line <= until 'lines'
+		let width = indentWidth(text, begin: line)
+		let first = offsetPast(line, by: width)
+		let holdsCode = first < text.byteLength() and text.byteAt(first) != newlineByte and not startsWith(text, at: first, word: commentStart) and not startsWith(text, at: first, word: directiveStart)
+		if holdsCode and width < depth then return false
+		line = ast.lineAfter(text, at: line)
+	end 'lines'
+	return true
+end 'blockReaches'
 
 // pruneReadBindings drops from typing's discards the sites that bind (ast.bindsLocal) the locals of t that something reads.
 // It runs once the module's check has recorded every read, and before its lower, which records the lowering of each statement
@@ -814,7 +846,7 @@ function deletedFix(module diag.ModuleID, consumes kind String, begin diag.U32, 
 	return fixOf(kind, edits: edits)
 end 'deletedFix'
 
-// unreadFix is the repair of local of module that the verdict on its value chooses, as maxon's repair does: an erased value's
+// unreadFix is the repair of local, a `let` or a `var`, of module that the verdict on its value chooses, as maxon's repair does: an erased value's
 // statement is deleted where it stands alone on its lines, since `_ = ` of it is itself refused (E3064, E3067); a discarded
 // one is bound to `_`, the one change keeping the program's meaning where dropping it at once releases nothing, and one the
 // author chooses otherwise. A kept value, or a local with no verdict, gets none.

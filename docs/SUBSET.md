@@ -3708,6 +3708,9 @@ The formatter lays out every branch, as it only moves whitespace: a branch that 
 for `fmt`, and `fmt --check` over a program says the same on every target. A branch holds whole declarations, members or
 statements, never part of one.
 
+`check` and `build` refuse the blank lines that break these rules (`E2010`) in every branch, the ones the target leaves
+out as well, so a program has the same layout verdict on every target.
+
 A `test 'prose name'` declaration (`end 'prose name'` repeats the name) is a function that no program calls, in a file of
 tests, whose name ends in `.maxtest`; anywhere else it is `E2058`, and an empty name is `E2059`. `test` is a word of the
 language only at the start of a declaration and before a quoted name. A test takes no parameters and returns nothing (the

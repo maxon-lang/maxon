@@ -23,6 +23,9 @@ release's version as its heading when the release is cut.
   two threads fail at once only the first writes, and a `main` that returns while another thread fails waits for its exit.
   Fix: a caller or a test that checks for exit code 1, 70, 92, 116 or 123 from a failed program checks for 2, and one that
   matches the deadlock's text matches the new line.
+- A raw newline inside a byte string `b"..."` ends it unterminated (`E1002`), as in a string, where it was a byte of the
+  literal and the literal spanned source lines.
+  Fix: write `\n` where the literal held a line break, and join the literal's lines into one.
 - `sendable` and `isolated` after `implements` in a `where` clause are region bounds, whatever the program declares: an
   interface named `sendable` or `isolated` no longer bounds a type parameter. `where T implements sendable` judges each
   argument by what may cross between threads (`E3215`), so a type that implements the interface is refused where it is
@@ -294,6 +297,10 @@ release's version as its heading when the release is cut.
   `MxCollectedOutput.create` takes a seventh argument, `exitTreeEnd`.
   Fix: run the program with `Configuration.endsTreeAtExit` set and read `exitTreeEnd` from its result, or have the program call
   `Process.endDescendantsForExit()` before `main` returns; pass `exitTreeEnd: ExitTreeEnd.notAsked` to `MxCollectedOutput.create`.
+- A blank line beside a conditional-compilation directive where the layout allows none is `E2010`: after an `#if` or an
+  `#else`, before an `#else` or an `#endif`, and before an `#if` or after an `#endif` where the line the `#if` stands for takes
+  none (inside a function body, among the fields of a type). 0.6.0 read any blank line there.
+  Fix: delete the blank line, or run `maxon fmt` over the project, which does.
 
 ### Fixed
 

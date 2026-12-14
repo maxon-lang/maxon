@@ -1,7 +1,7 @@
 // Where an expression lies in its module's text, from its first byte to past its last. A node records where it starts, which
 // for an operator is the operator, so the extent is found from the nodes at its two ends and the tokens that close them.
 // Only a fix of a diagnostic asks, so the text is scanned when it does, and an expression whose end this does not know
-// (a match, or a try that leaves with a statement) has no extent.
+// (exprEnd) has no extent.
 
 // Extent is the bytes of a module's text from begin until until.
 export type Extent
@@ -62,6 +62,12 @@ function isSpaceByte(c Byte) returns bool
 	return isLineBlank(c) or c == newlineByte
 end 'isSpaceByte'
 
+// endsQuotedLiteral says whether the byte ends an unclosed quoted literal. No quoted literal, whatever its kind (string, byte
+// string, character, label), spans lines: a raw newline ends it unterminated.
+export function endsQuotedLiteral(c Byte) returns bool
+	return c == newlineByte
+end 'endsQuotedLiteral'
+
 // isLineBlank is whether c is a blank inside a line: what a line's ends may hold that the formatter removes, and what an indent
 // and the space between words are made of.
 export function isLineBlank(c Byte) returns bool
@@ -113,20 +119,21 @@ function floatEnd(text String, at Count) returns Count
 	return i
 end 'floatEnd'
 
-// quotedEnd is past the literal whose text starts at from and that the byte close ends. A string's (interpolates) holds
-// interpolations and ends unclosed at a newline; a byte string's and a character's hold neither, and a newline is part of them.
+// quotedEnd is past the literal whose text starts at from and that the byte close ends, or at the newline that leaves it
+// unclosed. A string's (interpolates) holds interpolations; a byte string's and a character's do not.
 function quotedEnd(text String, from Count, close Byte, interpolates bool) returns Count
 	var i = from
 	let n = text.byteLength()
 	while i < n 'chars'
 		let c = text.byteAt(i)
 		if c == backslashByte 'escape'
-			i = table.successor(table.successor(i))
+			i = table.successor(i)
+			if i < n and not endsQuotedLiteral(text.byteAt(i)) then i = table.successor(i)
 		end 'escape' else if c == close 'close'
 			return table.successor(i)
 		end 'close' else if interpolates and c == openBraceByte 'interpolation'
 			i = bracketEnd(text, at: i, finish: n, closes: true)
-		end 'interpolation' else if interpolates and c == newlineByte 'unclosed'
+		end 'interpolation' else if endsQuotedLiteral(c) 'unclosed'
 			return i
 		end 'unclosed' else 'plain'
 			i = i + 1
@@ -282,61 +289,135 @@ export function exprStart(t Tree, e NodeID) returns Count
 	return start
 end 'exprStart'
 
-// exprEnd is past the expression's last token, or nothing for an expression whose end it does not know, such as the read of
-// an element that a destructuring makes up, which no text holds.
+// exprEnd is past the expression's last token, or nothing for an expression whose end it does not know: the read of an
+// element that a destructuring makes up, which no text holds, a try that handles its failure with a block, or a match written
+// without a label on its `end`.
 export function exprEnd(t Tree, e NodeID) returns Option with Count
 	let k = t.kindOf(e)
 	let start = t.startOf(e) as Count
-	if k == NodeKind.binaryExpr then return exprEnd(t, e: binaryExprR(t, id: e))
-	if k == NodeKind.unaryExpr then return exprEnd(t, e: unaryExprE(t, id: e))
-	if k == NodeKind.asyncExpr then return exprEnd(t, e: asyncExprCall(t, id: e))
-	if k == NodeKind.spawnExpr then return exprEnd(t, e: spawnExprCall(t, id: e))
-	if k == NodeKind.awaitExpr then return exprEnd(t, e: awaitExprE(t, id: e))
-	if k == NodeKind.condExpr then return exprEnd(t, e: condExprElse(t, id: e))
-	if k == NodeKind.fromExpr then return exprEnd(t, e: fromExprValue(t, id: e))
-	if k == NodeKind.rangeExpr then return exprEnd(t, e: rangeExprHigh(t, id: e))
-	if k == NodeKind.castExpr then return Option.some(typeEnd(t.text, at: wordEnd(t.text, at: start)))
-	if k == NodeKind.memberExpr and t.text.byteAt(start) != dotByte then return Option.none
-	if k == NodeKind.memberExpr then return Option.some(wordEnd(t.text, at: skipSpace(t.text, at: table.successor(start))))
-	if k == NodeKind.callExpr or k == NodeKind.collectionLitExpr or k == NodeKind.tupleExpr 'bracketed'
-		return Option.some(closingEnd(t.text, at: start))
-	end 'bracketed'
-	if k == NodeKind.floatLit 'float'
-		var at = start
-		if t.text.byteAt(at) == minusByte then at = skipSpace(t.text, at: table.successor(at))
-		return Option.some(floatEnd(t.text, at: at))
-	end 'float'
-	if k == NodeKind.intLit and t.text.byteAt(start) == minusByte 'negative'
-		return Option.some(dottedEnd(t.text, at: skipSpace(t.text, at: table.successor(start))))
-	end 'negative'
-	// A name ends where its word does, unless it is a qualified one, which starts at its module's name and is the member's
-	// (Tree.becomeName): a local's name before a member or a method (`words.filter(...)`) is the name alone.
-	if k == NodeKind.nameExpr and t.text.sliceBytes(start, endPos: wordEnd(t.text, at: start)) == nameExprName(t, id: e) 'plain'
-		return Option.some(wordEnd(t.text, at: start))
-	end 'plain'
-	if k == NodeKind.nameExpr or k == NodeKind.selfExpr or k == NodeKind.boolLit or k == NodeKind.intLit 'word'
-		return Option.some(dottedEnd(t.text, at: start))
-	end 'word'
-	if k == NodeKind.strLit or k == NodeKind.byteStrLit then return Option.some(tokenEnd(t.text, at: start))
-	if k == NodeKind.charLit then return Option.some(quotedEnd(t.text, from: start, close: apostropheByte, interpolates: false))
-	if k == NodeKind.panicExpr or k == NodeKind.structLitExpr or k == NodeKind.typeQueryExpr 'opened'
-		return Option.some(closingEnd(t.text, at: openingAfter(t.text, at: start)))
-	end 'opened'
-	if k == NodeKind.tryExpr 'try'
-		return match tryFailure(t, e: e) 'failure'
-			passes gives exprEnd(t, e: tryExprE(t, id: e))
-			value(fallback) gives exprEnd(t, e: fallback)
-			panics(call) gives exprEnd(t, e: call)
-			returns(ret) gives exprEnd(t, e: returnStmtValue(t, id: ret)) if returnStmtValue(t, id: ret) != 0 else Option.some(jumpEnd(t, s: ret))
-			breaks(brk) gives Option.some(jumpEnd(t, s: brk))
-			continues(cont) gives Option.some(jumpEnd(t, s: cont))
-			throws(thr) gives exprEnd(t, e: throwStmtValue(t, id: thr))
-			ignores or
-			handler gives Option.none
-		end 'failure'
-	end 'try'
-	return Option.none
+	return match k 'kind'
+		binaryExpr gives exprEnd(t, e: binaryExprR(t, id: e))
+		unaryExpr gives exprEnd(t, e: unaryExprE(t, id: e))
+		asyncExpr gives exprEnd(t, e: asyncExprCall(t, id: e))
+		spawnExpr gives exprEnd(t, e: spawnExprCall(t, id: e))
+		awaitExpr gives exprEnd(t, e: awaitExprE(t, id: e))
+		condExpr gives exprEnd(t, e: condExprElse(t, id: e))
+		fromExpr gives exprEnd(t, e: fromExprValue(t, id: e))
+		rangeExpr gives exprEnd(t, e: rangeExprHigh(t, id: e))
+		castExpr gives Option.some(typeEnd(t.text, at: wordEnd(t.text, at: start)))
+		memberExpr gives Option.none if t.text.byteAt(start) != dotByte else Option.some(wordEnd(t.text, at: skipSpace(t.text, at: table.successor(start))))
+		callExpr or
+		collectionLitExpr or
+		tupleExpr gives Option.some(closingEnd(t.text, at: start))
+		floatLit gives Option.some(floatLiteralEnd(t.text, at: start))
+		intLit gives Option.some(intLiteralEnd(t.text, at: start))
+		// A name ends where its word does, unless it is a qualified one, which starts at its module's name and is the member's
+		// (Tree.becomeName): a local's name before a member or a method (`words.filter(...)`) is the name alone.
+		nameExpr gives Option.some(wordEnd(t.text, at: start) if t.text.sliceBytes(start, endPos: wordEnd(t.text, at: start)) == nameExprName(t, id: e) else dottedEnd(t.text, at: start))
+		selfExpr or
+		boolLit gives Option.some(dottedEnd(t.text, at: start))
+		strLit or
+		byteStrLit gives Option.some(tokenEnd(t.text, at: start))
+		charLit gives Option.some(quotedEnd(t.text, from: start, close: apostropheByte, interpolates: false))
+		panicExpr or
+		structLitExpr or
+		typeQueryExpr gives Option.some(closingEnd(t.text, at: openingAfter(t.text, at: start)))
+		matchExpr gives matchEnd(t, core: matchExprMatch(t, id: e))
+		closureExpr gives closureEnd(t, e: e)
+		tryExpr gives tryEnd(t, e: e)
+		none or
+		funcDecl or
+		param or
+		constDecl or
+		typeDecl or
+		fieldDecl or
+		extensionDecl or
+		enumDecl or
+		enumCaseDecl or
+		unionDecl or
+		unionCaseDecl or
+		aliasDecl or
+		funcType or
+		funcTypeParam or
+		bound or
+		typeRef or
+		typeCount or
+		typeParam or
+		constraint or
+		interfaceDecl or
+		funcSig or
+		endLabel or
+		letStmt or
+		destructStmt or
+		bindName or
+		tupleAssignStmt or
+		assignTarget or
+		discardStmt or
+		assignStmt or
+		exprStmt or
+		ifStmt or
+		ifTryStmt or
+		requiresStmt or
+		whileStmt or
+		forStmt or
+		loopSetting or
+		tryStmt or
+		handlerBlock or
+		throwStmt or
+		returnStmt or
+		breakStmt or
+		continueStmt or
+		matchStmt or
+		matchCore or
+		matchArm or
+		pattern or
+		structField or
+		arg or
+		closureParam panic("exprEnd: the node {e} is a {k.name}, which is no expression")
+	end 'kind'
 end 'exprEnd'
+
+// floatLiteralEnd is past the float literal that starts at at, which a minus may open.
+function floatLiteralEnd(text String, at Count) returns Count
+	if text.byteAt(at) == minusByte then return floatEnd(text, at: skipSpace(text, at: table.successor(at)))
+	return floatEnd(text, at: at)
+end 'floatLiteralEnd'
+
+// intLiteralEnd is past the integer literal that starts at at, which a minus may open.
+function intLiteralEnd(text String, at Count) returns Count
+	if text.byteAt(at) == minusByte then return dottedEnd(text, at: skipSpace(text, at: table.successor(at)))
+	return dottedEnd(text, at: at)
+end 'intLiteralEnd'
+
+// matchEnd is past the label of the `end` that closes the match whose core is core, or nothing where the `end` has none, which
+// the tree holds no node of.
+function matchEnd(t Tree, core NodeID) returns Option with Count
+	let label = matchCoreEnd(t, id: core)
+	if label == 0 as NodeID then return Option.none
+	return Option.some(labelEnd(t.text, at: table.predecessor(t.startOf(label) as Count)))
+end 'matchEnd'
+
+// closureEnd is past the value of the closure e, the one statement that its body makes.
+function closureEnd(t Tree, e NodeID) returns Option with Count
+	let body = closureExprBodyRef(t, id: e)
+	if t.listLen(body) == 0 then return Option.none
+	return exprEnd(t, e: returnStmtValue(t, id: t.listAt(body, index: 0 as Count) as NodeID))
+end 'closureEnd'
+
+// tryEnd is past the try e: what it covers where it passes its failure on, or what it takes the failure to.
+function tryEnd(t Tree, e NodeID) returns Option with Count
+	return match tryFailure(t, e: e) 'failure'
+		passes gives exprEnd(t, e: tryExprE(t, id: e))
+		value(fallback) gives exprEnd(t, e: fallback)
+		panics(call) gives exprEnd(t, e: call)
+		returns(ret) gives exprEnd(t, e: returnStmtValue(t, id: ret)) if returnStmtValue(t, id: ret) != 0 else Option.some(jumpEnd(t, s: ret))
+		breaks(brk) gives Option.some(jumpEnd(t, s: brk))
+		continues(cont) gives Option.some(jumpEnd(t, s: cont))
+		throws(thr) gives exprEnd(t, e: throwStmtValue(t, id: thr))
+		ignores or
+		handler gives Option.none
+	end 'failure'
+end 'tryEnd'
 
 // openingAfter is the first opening bracket at or after at, which starts the arguments of a panic or the fields of a struct
 // literal.

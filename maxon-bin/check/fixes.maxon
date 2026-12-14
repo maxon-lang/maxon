@@ -609,7 +609,7 @@ function untryExprFix(t ast.Tree, site ast.NodeID) returns diag.Fix
 	let covered = wrappedEnd(t, begin: afterTry, e: ast.tryExprE(t, id: site))
 	if not covered.isSome() then return diag.Fix.none()
 	let coveredEnd = covered.unwrap()
-	let finish = tryEnd(t, failure: failure, covered: coveredEnd)
+	let finish = tryEnd(t, failure: failure, afterOtherwise: ast.wordEnd(t.text, at: ast.skipSpace(t.text, at: coveredEnd)))
 	if not finish.isSome() then return diag.Fix.none()
 	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(coveredEnd), until: ast.textOffset(finish.unwrap()), text: ""))
 	return fixOf(fixKindUntry, edits: edits)
@@ -640,10 +640,14 @@ end 'wrappedEnd'
 // tab of each line of the body, which it keeps. The handler never runs, so what it holds is dropped with it. A block whose
 // 'try' or 'end' shares its line with other code has no fix.
 function untryBlockFix(t ast.Tree, site ast.NodeID) returns diag.Fix
-	var last = ast.tryStmtEnd(t, id: site)
-	let bodyEnd = last
-	if ast.tryStmtHasOtherwise(t, id: site) then last = ast.tryStmtHandlerEnd(t, id: site)
-	if bodyEnd == 0 or last == 0 then return diag.Fix.none()
+	let bodyEnd = ast.tryStmtEnd(t, id: site)
+	if bodyEnd == 0 then return diag.Fix.none()
+	var finish = endLabelPast(t, label: bodyEnd)
+	if ast.tryStmtHasOtherwise(t, id: site) 'handled'
+		let handlerFinish = handlerEnd(t, site: site)
+		if not handlerFinish.isSome() then return diag.Fix.none()
+		finish = handlerFinish.unwrap()
+	end 'handled'
 	let opened = ast.labelEnd(t.text, at: t.labelStart(ast.tryStmtLabelRef(t, id: site)) as Count)
 	let headerBegin = ast.lineBegin(t.text, at: t.startOf(site) as Count)
 	let tailAt = t.leadStart(bodyEnd, lead: ast.LeadToken.endKeyword) as Count
@@ -660,9 +664,30 @@ function untryBlockFix(t ast.Tree, site ast.NodeID) returns diag.Fix
 		end 'indented'
 		line = ast.lineAfter(t.text, at: line)
 	end 'body'
-	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(tailBegin), until: ast.textOffset(ast.lineAfter(t.text, at: endLabelPast(t, label: last))), text: ""))
+	edits.push(diag.FixEdit.make(t.module, begin: ast.textOffset(tailBegin), until: ast.textOffset(ast.lineAfter(t.text, at: finish)), text: ""))
 	return fixOf(fixKindUntry, edits: edits)
 end 'untryBlockFix'
+
+// handlerEnd is past the handler of the try block site, which has an 'otherwise': the 'end' of the block it is, or the one
+// statement it is, which ends as the handler of a try expression of the same form does.
+function handlerEnd(t ast.Tree, site ast.NodeID) returns Option with Count
+	if ast.tryStmtHandlerLabelRef(t, id: site) != 0 'block'
+		let label = ast.tryStmtHandlerEnd(t, id: site)
+		if label == 0 then return Option.none
+		return Option.some(endLabelPast(t, label: label))
+	end 'block'
+	let stmt = t.listAt(ast.tryStmtHandlerRef(t, id: site), index: 0) as ast.NodeID
+	return tryEnd(t, failure: lineHandlerFailure(t, stmt: stmt), afterOtherwise: t.startOf(stmt) as Count)
+end 'handlerEnd'
+
+// lineHandlerFailure is the failure that the one statement stmt of a try block's handler writes, which the grammar limits to
+// a panic and a throws.
+function lineHandlerFailure(t ast.Tree, stmt ast.NodeID) returns ast.TryFailure
+	let kind = t.kindOf(stmt)
+	if kind == ast.NodeKind.exprStmt then return ast.TryFailure.panics(ast.exprStmtE(t, id: stmt))
+	if kind == ast.NodeKind.throwStmt then return ast.TryFailure.throws(stmt)
+	panic("fixes: the one-line handler of a try block is a {kind.name}")
+end 'lineHandlerFailure'
 
 // endLabelPast is past the label that closes a block, whose label node is label: the node starts at the name, after the
 // apostrophe that opens the label.
@@ -670,10 +695,10 @@ function endLabelPast(t ast.Tree, label ast.NodeID) returns Count
 	return ast.labelEnd(t.text, at: try (t.startOf(label) as Count) - apostropheBeforeName otherwise panic("fixes: an end label starts before its apostrophe"))
 end 'endLabelPast'
 
-// tryEnd is where a try expression ends, whose covered expression ends at covered and whose failure is failure: after its
-// fallback, the value of its return or throw, the statement or the block its handler is, or the word ignore.
-function tryEnd(t ast.Tree, failure ast.TryFailure, covered Count) returns Option with Count
-	let afterOtherwise = ast.wordEnd(t.text, at: ast.skipSpace(t.text, at: covered))
+// tryEnd is where a try ends whose failure is failure and whose handler is written from afterOtherwise, past its 'otherwise'
+// and the name it binds: after its fallback, the value of its return or throw, the statement or the block its handler is, or
+// the word ignore.
+function tryEnd(t ast.Tree, failure ast.TryFailure, afterOtherwise Count) returns Option with Count
 	return match failure 'failure'
 		passes panic("fixes: a try that passes its failure on has no handler to end")
 		returns(ret) gives leavingEnd(t, s: ret, value: ast.returnStmtValue(t, id: ret))

@@ -598,7 +598,7 @@ end 'textRunEnd'
 // end of its line, with an escape passing over the byte after it.
 function quotedEnd(text String, from Count, limit Count) returns Count
 	var at = from
-	while at < limit and text.byteAt(at) != byteQuote and text.byteAt(at) != ast.byteNewline 'text'
+	while at < limit and not ast.endsQuotedLiteral(text.byteAt(at)) and text.byteAt(at) != byteQuote 'text'
 		let escapes = text.byteAt(at) == byteBackslash
 		at = at + 1
 		if escapes and at < limit then at = at + 1
@@ -785,7 +785,7 @@ type StringReader
 		if bytes then return try self.readBytes(src, errs: errs)
 		run = pos
 		var added = false
-		while pos < limit and src.text.byteAt(pos) != ast.byteNewline 'chars'
+		while pos < limit and not ast.endsQuotedLiteral(src.text.byteAt(pos)) 'chars'
 			let c = src.text.byteAt(pos)
 			if c == byteQuote 'close'
 				let after = pos + 1
@@ -817,15 +817,11 @@ type StringReader
 	end 'read'
 
 	// readBytes reads a byte string, returning its end. Its bytes are kept in buf as they are read, since a character that
-	// is more than one byte of the source is one byte of the string. As in maxon, a byte string may span lines: a raw newline
-	// in it is the byte 10, where a String literal ends at its line.
+	// is more than one byte of the source is one byte of the string.
 	function readBytes(mutates self, src Source, mutates errs diag.ErrorList) returns Count throws SyntaxError
-		while pos < limit 'chars'
+		while pos < limit and not ast.endsQuotedLiteral(src.text.byteAt(pos)) 'chars'
 			let c = src.text.byteAt(pos)
-			if c == ast.byteNewline 'newline'
-				if collect then buf.push(c)
-				pos = pos + 1
-			end 'newline' else if c == byteQuote 'close'
+			if c == byteQuote 'close'
 				if collect then parts.push(StrPart.text(String.from(buf), begin: run, raw: false))
 				pos = pos + 1
 				return pos
@@ -882,7 +878,7 @@ type StringReader
 		escaped = true
 		pos = table.successor(pos)
 		let at = pos
-		if pos >= limit or src.text.byteAt(pos) == ast.byteNewline then throw self.unterminated(src, errs: errs)
+		if pos >= limit or ast.endsQuotedLiteral(src.text.byteAt(pos)) then throw self.unterminated(src, errs: errs)
 		let e = src.text.byteAt(pos)
 		pos = table.successor(pos)
 		var ch = 0 as Count
@@ -973,7 +969,7 @@ type StringReader
 		let backslash = table.predecessor(table.predecessor(pos))
 		var shownEnd = pos
 		var shown = 0 as Count
-		while shownEnd < limit and shown < digits and src.text.byteAt(shownEnd) != byteQuote and src.text.byteAt(shownEnd) != ast.byteNewline 'text'
+		while shownEnd < limit and not ast.endsQuotedLiteral(src.text.byteAt(shownEnd)) and shown < digits and src.text.byteAt(shownEnd) != byteQuote 'text'
 			shownEnd = shownEnd + 1
 			shown = shown + 1
 		end 'text'

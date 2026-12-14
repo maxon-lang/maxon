@@ -1,0 +1,28 @@
+let LintFixExcludedAcrossCaseDirName = "cli-lint-fix-credits-a-function-named-only-in-another-file-s-excluded-branch"
+
+let LintFixExcludedBelowCaseDirName = "cli-lint-fix-deletes-an-unused-function-below-a-conditional-group"
+
+let LintFixExcludedHelper = "function helper() returns ExitCode\n\treturn 0\nend 'helper'\n"
+
+let LintFixExcludedAcrossMain = "function main() returns ExitCode\n\t#if os(wasi)\n\t\treturn helper()\n\t#else\n\t\treturn 0\n\t#endif\nend 'main'\n"
+
+let LintFixExcludedPlatformNames = "#if os(wasi)\n\tfunction platformName() returns String\n\t\treturn \"wasi\"\n\tend 'platformName'\n#else\n\tfunction platformName() returns String\n\t\treturn \"other\"\n\tend 'platformName'\n#endif\n\n"
+
+let LintFixExcludedSpare = "function spare() returns ExitCode\n\treturn 1\nend 'spare'\n\n"
+
+let LintFixExcludedBelowMain = "function main() returns ExitCode\n\tprint(\"\{platformName()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'lint --fix credits an unexported function that another file names only in a branch no target compiles'
+	let files = [harness.TreeFile.make("app/helper.maxon", content: LintFixExcludedHelper), harness.TreeFile.make("app/main.maxon", content: LintFixExcludedAcrossMain)]
+	let treeCase = harness.TreeCase.staged(LintFixExcludedAcrossCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "`maxon lint --fix app` of a program whose helper only an `#if os(wasi)` branch calls")
+	treeCase.discard()
+end 'lint --fix credits an unexported function that another file names only in a branch no target compiles'
+
+test 'lint --fix deletes an unused function directly below a conditional group, with the blank line after it'
+	let files = [harness.TreeFile.make("app/main.maxon", content: "{LintFixExcludedPlatformNames}{LintFixExcludedSpare}{LintFixExcludedBelowMain}")]
+	let treeCase = harness.TreeCase.staged(LintFixExcludedBelowCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: "{LintFixExcludedPlatformNames}{LintFixExcludedBelowMain}")]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app` of a program whose unused function follows an `#endif`")
+	treeCase.discard()
+end 'lint --fix deletes an unused function directly below a conditional group, with the blank line after it'

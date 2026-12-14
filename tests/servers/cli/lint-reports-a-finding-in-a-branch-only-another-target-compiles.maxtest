@@ -1,0 +1,16 @@
+let LintOtherTargetFindingCaseDirName = "cli-lint-reports-a-finding-in-a-branch-only-another-target-compiles"
+
+let LintOtherTargetFindingBefore = "typealias Tally = int(0 to 1000)\n\ntypealias Small = int(0 to 500)\n\nlet DoubledInput = 4\n\nfunction doubled(n Small) returns Tally\n\treturn n * 2\nend 'doubled'\n\nfunction main() returns ExitCode\n\t#if os(Windows)\n\t\tdoubled(DoubledInput)\n\t#endif\n\treturn 0\nend 'main'\n"
+
+let LintOtherTargetFindingAfter = "typealias Tally = int(0 to 1000)\n\ntypealias Small = int(0 to 500)\n\nfunction main() returns ExitCode\n\t#if os(Windows)\n\t#endif\n\treturn 0\nend 'main'\n"
+
+let LintOtherTargetFindingReport = "error E3064: app/main.maxon:13:3: result of pure function 'doubled' must be used\n"
+
+test 'lint reports a finding in a branch that only another target compiles, and lint --fix repairs it, on every host'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintOtherTargetFindingBefore)]
+	let treeCase = harness.TreeCase.staged(LintOtherTargetFindingCaseDirName, files: files)
+	treeCase.expectRun(["lint", "app"], exitCode: 1, stdout: "", stderr: LintOtherTargetFindingReport, left: files, what: "`maxon lint app` of a program that drops a pure result only under `#if os(Windows)`")
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: LintOtherTargetFindingAfter)]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 3 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app`, whose deletion of the call leaves `doubled` and its input unused in the next rounds")
+	treeCase.discard()
+end 'lint reports a finding in a branch that only another target compiles, and lint --fix repairs it, on every host'

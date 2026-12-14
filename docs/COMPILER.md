@@ -933,10 +933,10 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   tests alone. A directory or a `.maxtest` file named as the path is compiled from the first source root, among those the
   targets of the outermost project file above it describe in their order, that holds it (the project file's directory where it
   declares no target, and the directories above it that hold source where there is no project file); a path that no root
-  holds is refused with `E1905`, which names them, and a project file that fails refuses the run with its own error. `check <file>.maxproj` checks the project file as a build of its first target compiles it (that target
-  the entry, every other exported function held to the shape of one: `projectfile.checkedEntryOf`), so a project file that
-  compiles as a build runs reports no `E3001` for want of a `main`; one that declares no target is checked with `main` as
-  its entry. The language server reads the same roster, runs the targets of a trusted workspace's project file
+  holds is refused with `E1905`, which names them, and a project file that fails refuses the run with its own error. `check <file>.maxproj` checks the project file as a build of its first target compiles it, and `check <file>.maxtasks` checks
+  a file of tasks as a run of its first task compiles it (that target or task the entry, every other exported function held to
+  the shape of one: `projectfile.checkedEntryOf`), so a file that compiles as a build or a run reports no `E3001` for want of a
+  `main`; one that declares none is checked with `main` as its entry. `lint` and `fix` read such a path the same way. The language server reads the same roster, runs the targets of a trusted workspace's project file
   and takes the sources each describes (see "The language server"). The corpus holds the project-manifest, `run`, and `test` cases that apply as
   `tests/modules` cases whose files say `// build: [words]`, `// run: [words]` or `// test: [words]` (see "Tests").
 - **Another module's names are always qualified**, by the module's path read from the root: `geometry.area()`,
@@ -2006,11 +2006,12 @@ names are read, and its modules name each other qualified, as any two modules do
 credits what it names, a qualified name and one inside a string's interpolation included, so that every target gives one verdict, and
 `maxon lint` checks the program for every target that `fix` checks and reports what any of them finds. The language server publishes
 E3092 and E3219 from its check of the project, which reads every file; it checks no file alone. The repair of an unread local is chosen
-by the verdict on its value as a discard of it is judged: the check records the value a `let` binds as a site of the effect facts
+by the verdict on its value as a discard of it is judged: the check records the value a `let` or a `var` binds as a site of the effect facts
 (`ast.DiscardDoor.bound`), keeps those of the locals nothing reads, and `opt.judgeDiscards` gives each its verdict before the audits run.
 A value that runs no call (E3067 refuses `_ = ` of it) or a call free of effects (E3064) has its statement's lines deleted, where the
 statement stands alone on them and its lowering may go; a pure call whose lowering may fail gets no repair; any other value gets `_ = `
-in place of its binding, as maxon's repair (`unusedLocalFixOf`) does.
+in place of its binding, as maxon's repair (`unusedLocalFixOf`) does. An assignment names its local, as a `mutates` argument and a
+capture do, so a `var` that anything writes is read; an unread `var` is never named after its statement, and its repair is a `let`'s.
 
 The lower runs past a failure of the check only in such a compile, for the facts of what is sound to lower and nothing more (`ir.lowerModule`'s
 `soundOnly`): each body the check found clean (`ir.hasSoundBody`, `ast.Typing.unsoundBodies`, whichever module declares it), and the

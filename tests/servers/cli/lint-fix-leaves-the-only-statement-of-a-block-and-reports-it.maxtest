@@ -1,0 +1,78 @@
+let LintFixSoleCallsCaseDirName = "cli-lint-fix-leaves-a-discarded-pure-call-that-is-the-only-statement-of-its-block"
+
+let LintFixSoleCommentCaseDirName = "cli-lint-fix-leaves-a-discarded-pure-call-whose-block-holds-only-a-comment-beside-it"
+
+let LintFixSoleInterpolatedCaseDirName = "cli-lint-fix-leaves-a-discarded-pure-call-alone-in-a-block-whose-head-interpolates"
+
+let LintFixSolePairCaseDirName = "cli-lint-fix-deletes-one-of-two-discarded-pure-calls-that-are-all-of-their-block"
+
+let LintFixSoleLocalsCaseDirName = "cli-lint-fix-deletes-one-of-two-unread-locals-that-are-all-of-their-block"
+
+let LintFixSoleDoubled = "typealias Tally = int(0 to 1000)\n\ntypealias Small = int(0 to 500)\n\nlet Input = 4\n\nfunction doubled(n Small) returns Tally\n\treturn n * 2\nend 'doubled'\n\n"
+
+let LintFixSoleCalls = "typealias Tally = int(0 to 1000)\n\ntypealias Small = int(0 to 500)\n\nlet ConsideredInput = 0\n\nfunction doubled(n Small) returns Tally\n\treturn n * 2\nend 'doubled'\n\nfunction considered(n Small, flag bool) returns Tally\n\tif flag 'flagged'\n\t\tdoubled(n)\n\tend 'flagged' else 'unflagged'\n\t\tdoubled(n)\n\tend 'unflagged'\n\twhile flag 'spinning'\n\t\tdoubled(n)\n\tend 'spinning'\n\tfor i in 0 upto n 'eachTally'\n\t\tdoubled(i)\n\tend 'eachTally'\n\treturn n\nend 'considered'\n\nfunction main() returns ExitCode\n\treturn considered(ConsideredInput, flag: false) as ExitCode\nend 'main'\n"
+
+let LintFixSoleCallsFindings = "error E3064: app/main.maxon:13:3: result of pure function 'doubled' must be used\nerror E3064: app/main.maxon:15:3: result of pure function 'doubled' must be used\nerror E3064: app/main.maxon:18:3: result of pure function 'doubled' must be used\nerror E3064: app/main.maxon:21:3: result of pure function 'doubled' must be used\n"
+
+let LintFixSoleComment = "function considered(n Small, flag bool) returns Tally\n\tif flag 'chosen'\n\t\t// note\n\t\tdoubled(n)\n\tend 'chosen'\n\treturn n\nend 'considered'\n\nfunction main() returns ExitCode\n\treturn 0 if considered(Input, flag: false) == Input else 1\nend 'main'\n"
+
+let LintFixSoleCommentFinding = "error E3064: app/main.maxon:14:3: result of pure function 'doubled' must be used\n"
+
+let LintFixSoleInterpolated = "typealias Tally = int(0 to 1000)\n\ntypealias Small = int(0 to 500)\n\nfunction doubled(n Small) returns Tally\n\treturn n * 2\nend 'doubled'\n\nfunction considered(name String, n Small) returns Tally\n\tif name == \"\{n\}\" 'same'\n\t\t// note\n\t\tdoubled(n)\n\tend 'same'\n\treturn n\nend 'considered'\n\nfunction main() returns ExitCode\n\treturn considered(\"4\", n: 4) as ExitCode\nend 'main'\n"
+
+let LintFixSoleInterpolatedFinding = "error E3064: app/main.maxon:12:3: result of pure function 'doubled' must be used\n"
+
+let LintFixSolePairHead = "function spun(n Small, flag bool) returns Tally\n\twhile flag 'spinning'\n"
+
+let LintFixSolePairCall = "\t\tdoubled(n)\n"
+
+let LintFixSolePairTail = "\tend 'spinning'\n\treturn n\nend 'spun'\n\nfunction main() returns ExitCode\n\treturn 0 if spun(Input, flag: false) == Input else 1\nend 'main'\n"
+
+let LintFixSolePairFinding = "error E3064: app/main.maxon:13:3: result of pure function 'doubled' must be used\n"
+
+let LintFixSoleLocalsHead = "typealias Tally = int(0 to 1000)\n\ntypealias Small = int(0 to 500)\n\nlet Input = 4\n\nfunction flagged(n Small, flag bool) returns Tally\n\tif flag 'chosen'\n"
+
+let LintFixSoleLocalsFirst = "\t\tlet first = 1\n"
+
+let LintFixSoleLocalsTail = "\t\tlet second = 2\n\tend 'chosen'\n\treturn n\nend 'flagged'\n\nfunction main() returns ExitCode\n\treturn 0 if flagged(Input, flag: false) == Input else 1\nend 'main'\n"
+
+let LintFixSoleLocalsFinding = "error E3219: app/main.maxon:9:7: unused local: 'second' is bound and nothing reads it; delete it, or discard its value with '_ = '\n"
+
+// A deletion that would leave a block empty (E3082, a comment beside the call being no statement) is no repair that keeps the
+// program's meaning, so each of these findings stands.
+test 'lint --fix leaves a discarded pure call that is the only statement of an if, an else, a while or a for, and reports it'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixSoleCalls)]
+	let treeCase = harness.TreeCase.staged(LintFixSoleCallsCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: LintFixSoleCallsFindings, left: files, what: "`maxon lint --fix app` of a program whose four blocks each hold only a discarded pure call")
+	treeCase.discard()
+end 'lint --fix leaves a discarded pure call that is the only statement of an if, an else, a while or a for, and reports it'
+
+test 'lint --fix leaves a discarded pure call whose block holds only a comment beside it, and reports it'
+	let files = [harness.TreeFile.make("app/main.maxon", content: "{LintFixSoleDoubled}{LintFixSoleComment}")]
+	let treeCase = harness.TreeCase.staged(LintFixSoleCommentCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: LintFixSoleCommentFinding, left: files, what: "`maxon lint --fix app` of a program whose if block holds a comment and a discarded pure call")
+	treeCase.discard()
+end 'lint --fix leaves a discarded pure call whose block holds only a comment beside it, and reports it'
+
+test 'lint --fix leaves a discarded pure call alone in a block whose head interpolates, and reports it'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixSoleInterpolated)]
+	let treeCase = harness.TreeCase.staged(LintFixSoleInterpolatedCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: LintFixSoleInterpolatedFinding, left: files, what: "`maxon lint --fix app` of a program whose if head interpolates and whose block holds a comment and a discarded pure call")
+	treeCase.discard()
+end 'lint --fix leaves a discarded pure call alone in a block whose head interpolates, and reports it'
+
+test 'lint --fix deletes one of two discarded pure calls that are all of their block and reports the other'
+	let files = [harness.TreeFile.make("app/main.maxon", content: "{LintFixSoleDoubled}{LintFixSolePairHead}{LintFixSolePairCall}{LintFixSolePairCall}{LintFixSolePairTail}")]
+	let treeCase = harness.TreeCase.staged(LintFixSolePairCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: "{LintFixSoleDoubled}{LintFixSolePairHead}{LintFixSolePairCall}{LintFixSolePairTail}")]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "Fixed 1 finding(s) in app/main.maxon\n", stderr: LintFixSolePairFinding, left: repaired, what: "`maxon lint --fix app` of a program whose while block holds two discarded pure calls")
+	treeCase.discard()
+end 'lint --fix deletes one of two discarded pure calls that are all of their block and reports the other'
+
+test 'lint --fix deletes the first of two unread locals that are all of their block and reports the other'
+	let files = [harness.TreeFile.make("app/main.maxon", content: "{LintFixSoleLocalsHead}{LintFixSoleLocalsFirst}{LintFixSoleLocalsTail}")]
+	let treeCase = harness.TreeCase.staged(LintFixSoleLocalsCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: "{LintFixSoleLocalsHead}{LintFixSoleLocalsTail}")]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "Fixed 1 finding(s) in app/main.maxon\n", stderr: LintFixSoleLocalsFinding, left: repaired, what: "`maxon lint --fix app` of a program whose if block holds two unread locals")
+	treeCase.discard()
+end 'lint --fix deletes the first of two unread locals that are all of their block and reports the other'

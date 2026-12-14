@@ -307,7 +307,7 @@ end 'a source file names the library types beside the built-ins when another fil
 
 test 'a string that holds Maxon source is converted as a program, and a piece joined to another keeps its ends'
 	let res = sourceConverted("function doc() returns String\n\treturn String.from(b\"function main() returns ExitCode\n    return 0\nend 'main'\")\nend 'doc'\n")
-	expectHolds(res.text, part: "b\"function main() returns ExitCode\n\treturn 0\nend 'main'\\n\")", what: "the converted document")
+	expectHolds(res.text, part: "b\"function main() returns ExitCode\\n\\treturn 0\\nend 'main'\\n\")", what: "the converted document")
 	expectHolds(res.text, part: "// TODO: the Maxon source in this string was converted and the indent of its lines 2 (counted from 1) is a tab a level where it was 4 spaces", what: "the moved columns")
 	let joined = sourceConverted("function doc(x String) returns String\n\tlet head = \"function main() returns ExitCode\\n    return 0\\nend 'main'\"\n\treturn \"\{head\}\{x\}\"\nend 'doc'\n")
 	expectHolds(joined.text, part: "let head = \"function main() returns ExitCode\\n\\treturn 0\\nend 'main'\"\n", what: "the piece without a final line break")
@@ -354,8 +354,16 @@ end 'the toString of an operand that spans words keeps the spaces between them'
 
 test 'a block if of one statement keeps its block in the Maxon source of a string that spans lines'
 	let doc = "function doc() returns String\n\treturn String.from(b\"function main() returns ExitCode\n\tif true 'always'\n\t\treturn 1\n\tend 'always'\n\treturn 0\nend 'main'\\n\")\nend 'doc'\n"
-	expectText(sourceConverted(doc).text, want: doc, what: "the block if of the document")
+	let written = "function doc() returns String\n\treturn String.from(b\"function main() returns ExitCode\\n\\tif true 'always'\\n\\t\\treturn 1\\n\\tend 'always'\\n\\treturn 0\\nend 'main'\\n\")\nend 'doc'\n"
+	expectText(sourceConverted(doc).text, want: written, what: "the block if of the document")
 end 'a block if of one statement keeps its block in the Maxon source of a string that spans lines'
+
+test 'a raw line break inside a byte string is written as an escape, and the lines of the code around it are laid out as any'
+	let src = "function table() returns ByteArray\n    let rows = b\"one\n  two\n\tthree\"\n    return rows\nend 'table'\n"
+	expectText(programConverted(src).text, want: "function table() returns ByteArray\n\tlet rows = b\"one\\n  two\\n\tthree\"\n\treturn rows\nend 'table'\n", what: "the byte string on one line")
+	let escaped = "function table() returns ByteArray\n\treturn b\"one\\ntwo\"\nend 'table'\n"
+	expectText(programConverted(escaped).text, want: escaped, what: "the byte string that already has its escape")
+end 'a raw line break inside a byte string is written as an escape, and the lines of the code around it are laid out as any'
 
 test 'the Maxon source of a string that holds a carriage return is left as written, with the reason'
 	let crlf = "b\"typealias Few = int(0 to 3)\\r\\n\\r\\nfunction main() returns ExitCode\\r\\n    return 0\\r\\nend 'main'\""
@@ -365,9 +373,9 @@ test 'the Maxon source of a string that holds a carriage return is left as writt
 end 'the Maxon source of a string that holds a carriage return is left as written, with the reason'
 
 // documentReturn is the line that returns a byte string holding doc, Maxon source in the current layout that ends in a line
-// break, as the conversion writes such a string.
+// break, as the conversion writes such a string: on one line, its line breaks and tabs escaped.
 function documentReturn(doc String) returns String
-	let body = doc.sliceBytes(0, endPos: try doc.byteLength() - 1 otherwise panic("an empty document")).replace("\\", with: "\\\\").replace("\"", with: "\\\"")
+	let body = doc.sliceBytes(0, endPos: try doc.byteLength() - 1 otherwise panic("an empty document")).replace("\\", with: "\\\\").replace("\"", with: "\\\"").replace("\n", with: "\\n").replace("\t", with: "\\t")
 	return "\treturn String.from(b\"{body}\\n\")\n"
 end 'documentReturn'
 
@@ -394,7 +402,7 @@ end 'the Maxon source of a string keeps each form that some program reads as wri
 
 test 'the Maxon source of a string drops the capacity of a spawn'
 	let res = sourceConverted(sourceDocument("function main() returns ExitCode\n\tlet h = spawn(capacity: 4) Store.create()\n\treturn 0\nend 'main'\n"))
-	expectHolds(res.text, part: "\tlet h = spawn Store.create()\n", what: "the spawn without its capacity")
+	expectHolds(res.text, part: "\\n\\tlet h = spawn Store.create()\\n", what: "the spawn without its capacity")
 end 'the Maxon source of a string drops the capacity of a spawn'
 
 function expectStableProgram(src String, want String, what String)

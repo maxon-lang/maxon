@@ -1,0 +1,21 @@
+let LintFixTestsSupportCaseDirName = "cli-lint-fix-with-tests-repairs-a-test-file-and-its-support-code-in-path-order"
+
+let LintFixTestsSupportKept = "typealias Tally = int(0 to 1000)\n\nlet SupportAnswer = 42\n\nfunction supportAnswer() returns Tally\n\treturn SupportAnswer\nend 'supportAnswer'\n\nfunction announced(n Tally) returns Tally\n\tprint(\"announcing \{n\}\\n\")\n\treturn n\nend 'announced'\n"
+
+let LintFixTestsSupportLeftover = "\nfunction leftover() returns Tally\n\treturn 1\nend 'leftover'\n"
+
+let LintFixTestsSupportUseHead = "let ExpectedSupportAnswer = 42\n\ntest 'the support answer is reached past an announcement'\n\t"
+
+let LintFixTestsSupportUseTail = "announced(ExpectedSupportAnswer)\n\tExpect.equal(supportAnswer(), expected: ExpectedSupportAnswer)\nend 'the support answer is reached past an announcement'\n"
+
+let LintFixTestsSupportDropped = "error E3065: app/use.maxtest:4:2: result of 'announced' is not used (use '_ = expr' to discard)\n"
+
+test 'lint --tests --fix repairs a test file and its support code, naming them in path order, and without --tests finds no entry'
+	let files = [harness.TreeFile.make("app/support.maxon", content: "{LintFixTestsSupportKept}{LintFixTestsSupportLeftover}"), harness.TreeFile.make("app/use.maxtest", content: "{LintFixTestsSupportUseHead}{LintFixTestsSupportUseTail}")]
+	let treeCase = harness.TreeCase.staged(LintFixTestsSupportCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: "error E3001: No 'main' function found\n", left: files, what: "`maxon lint --fix app`, which reads no file of tests and so has no entry")
+	treeCase.expectRun(["lint", "--tests", "app"], exitCode: 1, stdout: "", stderr: LintFixTestsSupportDropped, left: files, what: "`maxon lint --tests app`, whose dropped result hides the unused helper")
+	let repaired = [harness.TreeFile.make("app/support.maxon", content: LintFixTestsSupportKept), harness.TreeFile.make("app/use.maxtest", content: "{LintFixTestsSupportUseHead}_ = {LintFixTestsSupportUseTail}")]
+	treeCase.expectRun(["lint", "--tests", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/support.maxon\nFixed 1 finding(s) in app/use.maxtest\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --tests --fix app`")
+	treeCase.discard()
+end 'lint --tests --fix repairs a test file and its support code, naming them in path order, and without --tests finds no entry'

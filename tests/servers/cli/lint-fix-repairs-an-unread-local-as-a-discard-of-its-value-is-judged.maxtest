@@ -11,3 +11,40 @@ test 'lint --fix deletes an unread local bound to a string or a pure call and di
 	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 3 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app` of a program with unread locals bound to a string, a pure call and an effectful call")
 	treeCase.discard()
 end 'lint --fix deletes an unread local bound to a string or a pure call and discards one bound to an effectful call'
+
+let LintFixUnreadVarEffectfulCaseDirName = "cli-lint-fix-discards-an-unread-var-bound-to-an-effectful-call"
+
+let LintFixUnreadVarEffectful = "typealias Tally = int(0 to 1000)\n\nfunction announced(n Tally) returns Tally\n\tprint(\"announcing \{n\}\\n\")\n\treturn n\nend 'announced'\n\nfunction main() returns ExitCode\n\tvar shown = announced(4)\n\treturn 0\nend 'main'\n"
+
+let LintFixUnreadVarEffectfulAfter = "typealias Tally = int(0 to 1000)\n\nfunction announced(n Tally) returns Tally\n\tprint(\"announcing \{n\}\\n\")\n\treturn n\nend 'announced'\n\nfunction main() returns ExitCode\n\t_ = announced(4)\n\treturn 0\nend 'main'\n"
+
+test 'lint --fix discards the value of an unread var bound to an effectful call'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixUnreadVarEffectful)]
+	let treeCase = harness.TreeCase.staged(LintFixUnreadVarEffectfulCaseDirName, files: files)
+	let repaired = [harness.TreeFile.make("app/main.maxon", content: LintFixUnreadVarEffectfulAfter)]
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Fixed 1 finding(s) in app/main.maxon\nLinted app\n", stderr: "", left: repaired, what: "`maxon lint --fix app` of a program with an unread var bound to an effectful call")
+	treeCase.discard()
+end 'lint --fix discards the value of an unread var bound to an effectful call'
+
+let LintFixUnreadVarCanPanicCaseDirName = "cli-lint-fix-leaves-an-unread-var-bound-to-a-pure-call-that-can-panic"
+
+let LintFixUnreadVarCanPanic = "typealias Wide = int(0 to 1000)\n\nlet Limit = 100\n\nlet Input = 4\n\nfunction checked(n Wide) returns Wide\n\tif n > Limit 'tooLarge'\n\t\tpanic(\"too large\")\n\tend 'tooLarge'\n\treturn n\nend 'checked'\n\nfunction main() returns ExitCode\n\tvar result = checked(Input)\n\treturn 0\nend 'main'\n"
+
+test 'lint --fix leaves an unread var bound to a pure call that can panic, whose deletion would take the abort away, and reports it'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixUnreadVarCanPanic)]
+	let treeCase = harness.TreeCase.staged(LintFixUnreadVarCanPanicCaseDirName, files: files)
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 1, stdout: "", stderr: "error E3219: app/main.maxon:15:6: unused local: 'result' is bound and nothing reads it; delete it, or discard its value with '_ = '\n", left: files, what: "`maxon lint --fix app` of a program with an unread var bound to a pure call that can panic")
+	treeCase.discard()
+end 'lint --fix leaves an unread var bound to a pure call that can panic, whose deletion would take the abort away, and reports it'
+
+let LintFixWrittenVarsCaseDirName = "cli-lint-reports-no-var-that-is-written-after-it-binds"
+
+let LintFixWrittenVars = "typealias Tally = int(0 to 1000)\n\nfunction same(n Tally) returns Tally\n\treturn n\nend 'same'\n\nfunction bump(mutates n Tally)\n\tn = 1\nend 'bump'\n\nfunction main() returns ExitCode\n\tvar assigned = same(1)\n\tassigned = same(2)\n\tvar counted = 0 as Tally\n\tcounted = counted + 1\n\tvar handed = 0 as Tally\n\tbump(handed)\n\treturn 0\nend 'main'\n"
+
+test 'lint reports no var that an assignment or a mutates argument names after it binds, and lint --fix writes nothing'
+	let files = [harness.TreeFile.make("app/main.maxon", content: LintFixWrittenVars)]
+	let treeCase = harness.TreeCase.staged(LintFixWrittenVarsCaseDirName, files: files)
+	treeCase.expectRun(["lint", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "`maxon lint app` of a program whose vars are assigned or passed as mutates arguments")
+	treeCase.expectRun(["lint", "--fix", "app"], exitCode: 0, stdout: "Linted app\n", stderr: "", left: files, what: "`maxon lint --fix app` of a program whose vars are assigned or passed as mutates arguments")
+	treeCase.discard()
+end 'lint reports no var that an assignment or a mutates argument names after it binds, and lint --fix writes nothing'

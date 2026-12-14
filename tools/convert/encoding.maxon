@@ -120,15 +120,17 @@ end 'mapRefused'
 // escapeRefusedCharacters writes each refused character of a string literal as its escape and, in a byte string, a character
 // that is one byte as that byte's escape. A comment, which has no escapes, names the character by its code point, and its
 // malformed UTF-8, which maxon reads past, becomes U+FFFD. Code keeps what it holds: maxon refuses such a character there
-// too. A string literal's `}` that closes no interpolation is written `\}`. The source has LF line endings.
+// too. A string literal's `}` that closes no interpolation is written `\}`. A raw line break inside a byte string, which maxon
+// keeps as a byte of it and the current lexer ends the literal at, is written `\n`; this is the one place where the lexer reads
+// a byte string across lines, since it reads maxon's source. The source has LF line endings.
 function escapeRefusedCharacters(src String) returns String
-	if not hasRefusedText(src) and not src.contains("\}") then return src.clone()
+	if not hasRefusedText(src) and not src.contains("\}") and not src.contains(byteStringOpen) then return src.clone()
 	var out = ""
 	for t in lex(src) 'tokens'
 		if t.kind == TokKind.string 'string'
 			out = "{out}{escapeBareCloseBraces(mapRefused(t.text, kind: EscapeKind.stringEscape, validated: false))}"
 		end 'string' else if t.kind == TokKind.byteString 'bytes'
-			out = "{out}{mapRefused(t.text, kind: EscapeKind.byteEscape, validated: false)}"
+			out = "{out}{mapRefused(t.text, kind: EscapeKind.byteEscape, validated: false).replace("\n", with: "\\n")}"
 		end 'bytes' else if t.kind == TokKind.lineComment or t.kind == TokKind.blockComment 'comment'
 			out = "{out}{mapRefused(t.text, kind: EscapeKind.commentName, validated: true)}"
 		end 'comment' else 'code'

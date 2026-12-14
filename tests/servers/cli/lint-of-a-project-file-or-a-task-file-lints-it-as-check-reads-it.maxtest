@@ -1,0 +1,48 @@
+let LintDriverFileCaseDirName = "cli-lint-of-a-project-file-or-a-task-file-lints-it-as-check-reads-it"
+
+let LintDriverFileMain = "function main() returns ExitCode\n\treturn 0\nend 'main'\n"
+
+let LintDriverFileCleanProject = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'build'\n"
+
+let LintDriverFileDroppingProject = "typealias Tally = int(0 to 1000)\n\ntypealias Small = int(0 to 500)\n\nlet DoubledInput = 4\n\nfunction doubled(n Small) returns Tally\n\treturn n * 2\nend 'doubled'\n\nexport function build() returns ExitCode\n\tdoubled(DoubledInput)\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'build'\n"
+
+let LintDriverFileUnusedProject = "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'build'\n\nfunction leftover() returns ExitCode\n\treturn 1\nend 'leftover'\n"
+
+let LintDriverFileUntargetedProject = "public let Greeting = \"hi\"\n"
+
+let LintDriverFileUnusedTasks = "let GreetedExit = 7\n\nexport function greet() returns ExitCode\n\tprint(\"greeted\\n\")\n\treturn GreetedExit\nend 'greet'\n\nfunction leftover() returns ExitCode\n\treturn 1\nend 'leftover'\n"
+
+let LintDriverFileCleanTasks = "let GreetedExit = 7\n\nexport function greet() returns ExitCode\n\tprint(\"greeted\\n\")\n\treturn GreetedExit\nend 'greet'\n"
+
+let LintDriverFileShapeTasks = "export function greet() returns ExitCode\n\treturn 0\nend 'greet'\n\nexport function helper(word String) returns ExitCode\n\treturn 0\nend 'helper'\n"
+
+let LintDriverFileDroppingFinding = "error E3064: dropping/app.maxproj:12:2: result of pure function 'doubled' must be used\n"
+
+let LintDriverFileUnusedProjectFinding = "error E3219: unused/app.maxproj:6:10: unused function: 'leftover' is not exported and nothing live in its directory names it; delete it\n"
+
+let LintDriverFileUnusedTasksFinding = "error E3219: tasks/dev.maxtasks:8:10: unused function: 'leftover' is not exported and nothing live in its directory names it; delete it\n"
+
+let LintDriverFileNoMainFinding = "error E3001: No 'main' function found\n"
+
+let LintDriverFileShapeFinding = "error E3225: shape/dev.maxtasks:5:17: Function 'helper' must take no parameters; every exported function of this file is a target or task, so give it no parameters, or remove `export` if it is a helper\n"
+
+function lintDriverFiles(unusedProject String, unusedTasks String) returns harness.TreeFileArray
+	return [harness.TreeFile.make("clean/app.maxproj", content: LintDriverFileCleanProject), harness.TreeFile.make("clean/src/main.maxon", content: LintDriverFileMain), harness.TreeFile.make("dropping/app.maxproj", content: LintDriverFileDroppingProject), harness.TreeFile.make("dropping/src/main.maxon", content: LintDriverFileMain), harness.TreeFile.make("unused/app.maxproj", content: unusedProject), harness.TreeFile.make("unused/src/main.maxon", content: LintDriverFileMain), harness.TreeFile.make("empty/app.maxproj", content: ""), harness.TreeFile.make("untargeted/app.maxproj", content: LintDriverFileUntargetedProject), harness.TreeFile.make("tasks/dev.maxtasks", content: unusedTasks), harness.TreeFile.make("shape/dev.maxtasks", content: LintDriverFileShapeTasks)]
+end 'lintDriverFiles'
+
+test 'lint of a project file or a file of tasks starts it where check does, in its first target or task'
+	let files = lintDriverFiles(LintDriverFileUnusedProject, unusedTasks: LintDriverFileUnusedTasks)
+	let treeCase = harness.TreeCase.staged(LintDriverFileCaseDirName, files: files)
+	treeCase.expectRun(["lint", "clean/app.maxproj"], exitCode: 0, stdout: "Linted clean/app.maxproj\n", stderr: "", left: files, what: "`maxon lint clean/app.maxproj`, a project file whose one target builds a clean program and which declares no main")
+	treeCase.expectRun(["lint", "--tests", "clean/app.maxproj"], exitCode: 0, stdout: "Linted clean/app.maxproj\n", stderr: "", left: files, what: "`maxon lint --tests clean/app.maxproj`, to which --tests adds no file")
+	treeCase.expectRun(["lint", "dropping/app.maxproj"], exitCode: 1, stdout: "", stderr: LintDriverFileDroppingFinding, left: files, what: "`maxon lint dropping/app.maxproj`, a project file whose target drops a pure result")
+	treeCase.expectRun(["lint", "unused/app.maxproj"], exitCode: 1, stdout: "", stderr: LintDriverFileUnusedProjectFinding, left: files, what: "`maxon lint unused/app.maxproj`, a project file with an unexported function nothing names")
+	treeCase.expectRun(["lint", "empty/app.maxproj"], exitCode: 1, stdout: "", stderr: LintDriverFileNoMainFinding, left: files, what: "`maxon lint empty/app.maxproj`, an empty project file, which declares no target and is linted with main as its entry")
+	treeCase.expectRun(["lint", "untargeted/app.maxproj"], exitCode: 1, stdout: "", stderr: LintDriverFileNoMainFinding, left: files, what: "`maxon lint untargeted/app.maxproj`, a project file that declares something but no target")
+	treeCase.expectRun(["lint", "tasks/dev.maxtasks"], exitCode: 1, stdout: "", stderr: LintDriverFileUnusedTasksFinding, left: files, what: "`maxon lint tasks/dev.maxtasks`, a file of tasks with an unexported function nothing names, which declares no main")
+	treeCase.expectRun(["lint", "shape/dev.maxtasks"], exitCode: 1, stdout: "", stderr: LintDriverFileShapeFinding, left: files, what: "`maxon lint shape/dev.maxtasks`, a file of tasks with an exported function that is no task")
+	let repaired = lintDriverFiles(LintDriverFileCleanProject, unusedTasks: LintDriverFileCleanTasks)
+	treeCase.expectRun(["lint", "--fix", "unused/app.maxproj"], exitCode: 0, stdout: "Fixed 1 finding(s) in unused/app.maxproj\nLinted unused/app.maxproj\n", stderr: "", left: lintDriverFiles(LintDriverFileCleanProject, unusedTasks: LintDriverFileUnusedTasks), what: "`maxon lint --fix unused/app.maxproj`, which deletes the unexported function")
+	treeCase.expectRun(["lint", "--fix", "tasks/dev.maxtasks"], exitCode: 0, stdout: "Fixed 1 finding(s) in tasks/dev.maxtasks\nLinted tasks/dev.maxtasks\n", stderr: "", left: repaired, what: "`maxon lint --fix tasks/dev.maxtasks`, which deletes the unexported function")
+	treeCase.discard()
+end 'lint of a project file or a file of tasks starts it where check does, in its first target or task'
