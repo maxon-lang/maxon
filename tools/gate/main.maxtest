@@ -21,15 +21,15 @@ end 'launchCommands'
 // noSeedAnswer is what tools/gate.sh says to every command but `suites` on a host with no seed (arm64 Linux).
 let noSeedAnswer = "has no seed to build tools/gate/ with"
 
-// launched runs the command with args after its words and gives how it ended.
-function launched(command StringArray, args StringArray) returns sys.Ran
+// launched runs the command in the directory ("" for the gate's own) with args after its words and gives how it ended.
+function launched(dir String, command StringArray, args StringArray) returns sys.Ran
 	var all = StringArray.create(0)
 	for (i, word) in command.enumerated() 'words'
 		if i > 0 then all.push(word.clone())
 	end 'words'
 	all.append(args.clone())
 	let program = try command.get(0) otherwise panic("a command of no program")
-	return try sys.ran("", env: sys.noEnvironment(), name: program, args: all) otherwise (error) 'unstarted'
+	return try sys.ran(dir, env: sys.noEnvironment(), name: program, args: all) otherwise (error) 'unstarted'
 		panic("{error.text()}")
 	end 'unstarted'
 end 'launched'
@@ -42,7 +42,7 @@ test 'a path in a flag that the gate resolves reaches it whole through every lau
 	end 'unread'
 	if not table.hasSeed(hosts.target()) 'unseeded'
 		for command in launchCommands() 'commands'
-			let out = launched(command, args: args)
+			let out = launched("", command: command, args: args)
 			if out.succeeded or not out.output.contains(noSeedAnswer) then panic("{command.joined(separator: " ")} selfargs on {hosts.target()}, which has no seed: {out.ending}\n{out.output}")
 		end 'commands'
 		return
@@ -57,7 +57,7 @@ test 'a path in a flag that the gate resolves reaches it whole through every lau
 		wanted.push(word.clone())
 	end 'flags'
 	for command in launchCommands() 'commands'
-		let out = launched(command, args: args)
+		let out = launched("", command: command, args: args)
 		if not out.succeeded then panic("{command.joined(separator: " ")} {args.joined(separator: " ")}: {out.ending}\n{out.output}")
 		let printed = out.standardOutput.lines()
 		for word in wanted 'wanted'
@@ -65,3 +65,66 @@ test 'a path in a flag that the gate resolves reaches it whole through every lau
 		end 'wanted'
 	end 'commands'
 end 'a path in a flag that the gate resolves reaches it whole through every launcher'
+
+// junkSource is what every source of the runtime/ and stdlib/ of a tree that a launcher builds a gate in holds: no Maxon, so a gate
+// built against that tree's library, rather than the one of the seed's release, fails to compile.
+let junkSource = "this is not Maxon\n"
+
+// stagedGateOutput is what the gate of that tree prints.
+let stagedGateOutput = "the gate of the staged tree ran"
+
+// renewalAnswer is what a launcher says when the pinned seed's release staged no library.
+let renewalAnswer = "renew the seed"
+
+// launchTree is a tree with the launchers, tools/scripts/, the host's seed and the library of its release staged as the repository's are,
+// junk in its own runtime/ and stdlib/, and a gate that prints stagedGateOutput.
+function launchTree(tree String, seed String, staged String) throws sys.Failure
+	try sys.copyTree("tools/scripts", to: FilePath.joinedSpelling(tree, name: "tools/scripts"))
+	for launcher in ["tools/gate.ps1", "tools/gate.sh"] 'launchers'
+		try sys.copyFile(launcher, to: FilePath.joinedSpelling(tree, name: launcher))
+	end 'launchers'
+	try sys.makeDirectories(FilePath.joinedSpelling(tree, name: try sys.directoryOf(seed)))
+	try sys.copyFile(seed, to: FilePath.joinedSpelling(tree, name: seed))
+	let record = "{seed}{compilers.seedRecordSuffix}"
+	try sys.copyFile(record, to: FilePath.joinedSpelling(tree, name: record))
+	let staging = try sys.directoryOf(staged)
+	try sys.copyTree(staging, to: FilePath.joinedSpelling(tree, name: staging))
+	try sys.copyFile(staged, to: FilePath.joinedSpelling(tree, name: staged))
+	for dir in ["runtime", "stdlib"] 'junk'
+		let at = FilePath.joinedSpelling(tree, name: dir)
+		try sys.makeDirectories(at)
+		try sys.writeText(FilePath.joinedSpelling(at, name: "junk.maxon"), text: junkSource)
+	end 'junk'
+	let gate = FilePath.joinedSpelling(tree, name: "tools/gate")
+	try sys.makeDirectories(gate)
+	try sys.writeText(FilePath.joinedSpelling(gate, name: "main.maxon"), text: "function main() returns ExitCode\n\tprint(\"{stagedGateOutput}\\n\")\n\treturn 0 as ExitCode\nend 'main'\n")
+end 'launchTree'
+
+test 'a launcher builds the gate against the library of the seed release and refuses a release that staged none'
+	let table = try hosts.Targets.read() otherwise (error) 'unread'
+		panic("{error.text()}")
+	end 'unread'
+	// A host with no seed builds no gate: the case above holds what its launcher says.
+	if not table.hasSeed(hosts.target()) then return
+	let pin = (try sys.readText(compilers.seedPinFile) otherwise panic("no {compilers.seedPinFile}")).trim().clone()
+	let seed = try table.seedPath(hosts.target()) otherwise panic("{hosts.target()} has a seed and no path of it")
+	let staged = try table.librarySeedPath(hosts.target(), release: pin) otherwise panic("{hosts.target()} has a seed and no staging of its library")
+	let tree = try sys.temporaryDirectory("maxon-launchlibrary-") otherwise panic("no directory")
+	try launchTree(tree, seed: seed, staged: staged) otherwise (error) 'unmade'
+		sys.removeTree(tree)
+		panic("{error.text()}")
+	end 'unmade'
+	var gateWords = StringArray.create(0)
+	gateWords.push("run")
+	let commands = launchCommands()
+	let command = try commands.get(0) otherwise panic("no launcher for {hosts.target()}")
+	let built = launched(tree, command: command, args: gateWords)
+	if not built.succeeded or not built.standardOutput.contains(stagedGateOutput) 'unbuilt'
+		sys.removeTree(tree)
+		panic("{command.joined(separator: " ")} in a tree whose runtime/ and stdlib/ are junk: {built.ending}\n{built.output}")
+	end 'unbuilt'
+	sys.remove(FilePath.joinedSpelling(tree, name: staged))
+	let refused = launched(tree, command: command, args: gateWords)
+	sys.removeTree(tree)
+	if refused.succeeded or not refused.output.contains(renewalAnswer) then panic("{command.joined(separator: " ")} with a staging of only its record: {refused.ending}\n{refused.output}")
+end 'a launcher builds the gate against the library of the seed release and refuses a release that staged none'

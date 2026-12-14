@@ -71,9 +71,9 @@ The compiler is `maxon-bin/`, written in Maxon, and nothing else in the reposito
 the seed, `.bootstrap\maxon.exe` (`.bootstrap/maxon` on Linux and macOS): a compiler built from `maxon-bin/` and published
 as the `seed-*` pre-release that `tools/scripts/seed-tag` pins, which `tools/gate.ps1` and `tools/gate.sh` fetch (`tools/scripts/fetch-seed.sh`,
 with an authenticated `gh`) whenever it is absent or its `<seed>.tag` record does not match the pin and host target, staging the
-`runtime/` and `stdlib/` its archive carries in `.bootstrap/lib-<tag>/` with a second copy of the seed, and the gate
+`runtime/` and `stdlib/` its archive carries in `.bootstrap/lib-<tag>-<target>/` with a second copy of the seed, and the gate
 again before each run of it (`compilers.hostSeed`), since a rebase can move the pin under a running gate. No binary is committed. The gate itself
-(`tools/gate/`) is a Maxon program that `.\tools\gate.ps1` (`./tools/gate.sh` on Linux and macOS) builds with the seed and runs: every command
+(`tools/gate/`) is a Maxon program that `.\tools\gate.ps1` (`./tools/gate.sh` on Linux and macOS) builds with that second copy of the seed, against the library of the seed's release and never the tree's (as `gate generate` builds `tools/gen/`: docs/COMPILER.md, "Use"), and runs: every command
 of the repository is `.\tools\gate.ps1 <command>`. Nothing in the gate needs Go; Go 1.27 (at `C:\Program Files\Go\bin`, which may
 not be on `PATH` in a fresh shell) builds only the Go side of the benchmarks' comparisons.
 
@@ -119,7 +119,7 @@ seed to reproducing itself (seed builds C1, C1 builds C2, C2 builds a C3 identic
   change's own cases (the tests and spec files it adds or changes, by path); a change to the compiler, its runtime or its library is
   held by the build and the chain, and one to the compiler by its tests (`selftest`) as well, and the full gate
   (`.\tools\gate.ps1 check`, `./tools/gate.sh check`) is CI's, whose red is fixed forward. Nothing else is required: no test written first, no test per change, no timing.
-- **A new seed is published only when `maxon-bin/`, `runtime/` or `tools/gate/` is to use a language feature, a built-in or a
+- **A new seed is published only when `maxon-bin/`, `runtime/`, `tools/gate/` or `tools/gen/` is to use a language feature, a built-in, a library API (for `tools/gate/` and `tools/gen/`) or a
   macOS libSystem import the pinned seed does not have.** Land the feature written without using it, run `.\tools\seed.ps1` (`./tools/seed.sh`) on
   the pushed commit, and commit the new pin (`tools/scripts/seed-tag`) on its own; then use the feature.
 - **Add a test only when** a bug would otherwise come back, or nothing in the corpus covers a feature. A test of a part

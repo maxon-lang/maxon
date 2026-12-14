@@ -21,9 +21,10 @@ The seed is the compiler built from `maxon-bin/` and published as the `seed-*` p
 x64 Windows, x64 Linux and arm64 macOS (and arm64 Linux, which the gate does not use). Each seed archive holds the compiler with
 the `runtime/` and `stdlib/` of the commit it was frozen from beside it. `tools/scripts/fetch-seed.sh` puts the binary alone into the
 seed's slot and records `<tag> <target>` beside it in `<seed>.tag` (refusing a non-host target without `--output=PATH`); it stages the
-archive's `runtime/` and `stdlib/` in `lib-<tag>/` beside the slot, with a second copy of the binary that finds them by walking up
-from itself, and with that copy's own record, which alone says that the staging is complete (a seed whose archive carries no library
-stages only the record), and replaces any other seed's staging beside the slot.
+archive's `runtime/` and `stdlib/` in `lib-<tag>-<target>/` beside the slot, with a second copy of the binary that finds them by walking
+up from itself, and with that copy's own record, which alone says that the staging is complete (a seed whose archive carries no library
+stages only the record), and replaces any other seed's staging for the same target beside the slot, leaving another target's (a WSL
+fetch beside a Windows one).
 `tools/scripts/fetch-seed.sh --print-record` prints the binary's record (or `none`) without fetching. Fetches into one slot at once are safe:
 each stages its own copy beside the seed and installs it under the slot's lock (`<seed>.lock`), keeping a slot that already holds the
 release, so no caller sees a partial seed or a missing record; a lock whose process ended without releasing it is refused, naming the
@@ -49,6 +50,8 @@ seed, and `.\tools\gate.ps1 compiler` builds it from the seed unless it is alrea
 and the seed as they are (`maxon-bin\.maxon\maxon.stamp` records what it was built from), which the recording of the spec tests (`gate specs --record`) and
 the regeneration (`gate stdlib`) do first, so that nothing is recorded or regenerated with a compiler of other code; `tools/gate.ps1 build` does nothing when it is
 already that build through C1. It finds `runtime/` by walking up from its own executable, so it stays in the tree.
+
+The gate and the generators are built against the seed's release, not the tree: `tools/gate.ps1` and `tools/gate.sh` build `tools/gate/`, and `gate generate` builds `tools/gen/`, with the copy of the seed staged in `.bootstrap/lib-<tag>-<target>/`, which finds the `runtime/` and `stdlib/` of that release beside it (`compilers.librarySeed`; a program's stamp holds the library its compiler finds, `programs.key`). So a table can gain a row that the tree's `runtime/` reads in the same commit as the row, since the generators that write the row's generated file never compile that `runtime/`, and `tools/gate/` and `tools/gen/` may use only what the seed's library has: a new library API reaches them at the next seed renewal, and the build's own error names what is missing. A seed whose release staged no library (its staging is its record alone) makes them fail, naming the renewal, `.\tools\seed.ps1` (`./tools/seed.sh`); nothing falls back to the tree's library. C1 and every other build of `maxon-bin/` with the seed compile against the tree's `runtime/` and `stdlib/`, and arm64 Linux, which has no seed, builds the gate with the compiler that `gate suites` is given, against the tree's library.
 
 Every build the gate runs with the seed (`gen/`, the compiler from the seed, C1, the proof that the seed reproduces itself, `selfab`'s C1), and every build of the scripts with it (`tools/gate.ps1`'s and `tools/gate.sh`'s build of `tools/gate/`, `tools/scripts/build-from-seed.sh`, `tools/scripts/cross-target-gate.sh` where it has no compiler of its own), has the build cache off (`MAXON_RUN_CACHE_ROOT=off`, see "Build cache"); a compiler built from the tree keeps it. A tree other than the repository the gate runs in (`selfab`'s worktree of the base revision, `selftime --tree`) is built by the seed in that tree's own `.bootstrap/`, because a seed finds `runtime/`, `stdlib/` and `maxon-bin/` by walking up from its own executable: `tools/gate/compilers`' `seedFor` copies the repository's seed and its record there when the tree's `tools/scripts/seed-tag` pins the same release, and otherwise fetches the release the tree pins into it with the tree's own `tools/scripts/fetch-seed.sh`, so a base from before a seed bump is built by its own seed and never against the repository's library.
 
@@ -1367,7 +1370,7 @@ Code that only restates a fact is generated from the one place that fact is writ
 written wrong. Each generator reads its table and writes Maxon files that are checked in and carry a `DO NOT EDIT` header.
 The generators were ported from Go to Maxon, so that no Go is left at the cutover: each is a module of `tools/gen/`, one Maxon program
 (`tools/gen/README.md` has its layout and the pattern of a port). `.\tools\gate.ps1 generate` runs them: `gen`, built by
-the seed, so that it uses only what the seed compiles. `maxon-bin/.maxon/maxon` is built from the generated files the generators write
+the copy of the seed staged beside its release's library, so that it uses only what the seed and its library have (see "Use"). `maxon-bin/.maxon/maxon` is built from the generated files the generators write
 again, so it cannot build them: a rebase that kept main's copy of a generated file in conflict leaves `maxon-bin/` naming what only
 the merged tables give. The gate's step `generators` hashes every `*_gen.*` file, and the generated files whose readers name them without the marker (`sys.unmarkedGeneratedFiles`: the editor's grammar),
 before and after the generators run and fails when one changed. A port is proved byte for byte against its Go generator before

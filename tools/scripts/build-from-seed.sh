@@ -22,12 +22,18 @@ maxon_require_long_paths build-from-seed.sh || exit 1
 seed="$(maxon_downloaded_path)"
 built="$(maxon_compiler_path)"
 seed_require_current build-from-seed.sh "$seed" || exit 1
+# The gate is built by the copy of the seed beside its release's own runtime/ and stdlib/, as tools/gate.sh builds it.
+tag="$(seed_pinned_tag build-from-seed.sh)"
+target="$(maxon_host_target)"
+seed_library_is_current "$seed" "$tag" "$target" || { echo "build-from-seed.sh: $(seed_library_directory "$seed" "$tag" "$target") records no staging of $tag $target — run tools/scripts/fetch-seed.sh" >&2; exit 1; }
+library_seed="$(seed_library_seed "$seed" "$tag" "$target")"
+[ -x "$library_seed" ] || { echo "build-from-seed.sh: $tag carries no runtime/ and stdlib/, and tools/gate/ is built against no other library: renew the seed, ./tools/seed.sh (tools/seed.ps1 on Windows)" >&2; exit 1; }
 
 mkdir -p bin "$(dirname "$built")"
 # The seed runs with the build cache off: a frozen compiler never reads or writes one (docs/COMPILER.md, "Build cache").
 gate="bin/gate-from-seed$MAXON_EXE_EXT"
 c1="bin/c1$MAXON_EXE_EXT"
-MAXON_RUN_CACHE_ROOT=off "$seed" build tools/gate --no-debug-info --output="$gate"
+MAXON_RUN_CACHE_ROOT=off "$library_seed" build tools/gate --no-debug-info --output="$gate"
 
 build_with() {
 	local compiler="$1" output="$2"

@@ -13,7 +13,7 @@ of the documentation is for the person who uses it, and [Contributing](/docs/con
 
 The seed is a `seed-*` pre-release named by `tools/scripts/seed-tag`. `tools/scripts/fetch-seed.sh` downloads the one for the host, checks the
 archive against the release's `SHA256SUMS`, places the binary alone at `.bootstrap/maxon` (`maxon.exe` on Windows) alongside
-`<seed>.tag` holding `<tag> <target>`, stages the `runtime/` and `stdlib/` the archive carries in `.bootstrap/lib-<tag>/` with a
+`<seed>.tag` holding `<tag> <target>`, stages the `runtime/` and `stdlib/` the archive carries in `.bootstrap/lib-<tag>-<target>/` with a
 second copy of the binary, and refuses a non-host target without `--output=PATH`; `tools/scripts/fetch-seed.sh --print-record`
 prints the slot's recorded `<tag> <target>` (or `none`) without fetching. `tools/gate.ps1` and `tools/gate.sh` run
 `tools/scripts/fetch-seed.sh --if-stale` on every start so absent or stale seeds are replaced, and when building `tools/gate/` fails report
@@ -22,7 +22,7 @@ prints the slot's recorded `<tag> <target>` (or `none`) without fetching. `tools
 or `none`, and `tools/scripts/fetch-seed.sh`. Fetching needs the [GitHub CLI](https://cli.github.com/), signed in. Only the binary and its
 `.tag` record are placed in `.bootstrap/`: the compiler finds `stdlib/` and `runtime/` by walking up from its own executable, and a
 released library left beside the seed would be compiled in place of the checkout's own. The seed's own library sits one directory
-lower, in `.bootstrap/lib-<tag>/`, where only the copy of the seed there finds it.
+lower, in `.bootstrap/lib-<tag>-<target>/`, where only the copy of the seed there finds it, and that copy builds `tools/gate/` and `tools/gen/`, so they compile against the seed's library and never the tree's; a seed whose release staged no library makes the gate fail, naming the renewal.
 
 **The seed is frozen, not rolling.** A release does not change it. It changes when a commit moves `tools/scripts/seed-tag`, so a commit and
 the compiler that builds it travel together, and a published release can be deleted or superseded without breaking the build of any

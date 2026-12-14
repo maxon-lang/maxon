@@ -75,19 +75,33 @@ type Staged
 	end 'remove'
 end 'Staged'
 
+// LibraryStaging is what a stand-in fetch stages of the library of the release that the tree pins.
+enum LibraryStaging
+	// none is no staging at all.
+	none
+	// recordOnly is the record of the staging of a release that carries no library.
+	recordOnly
+	// carried is the staged copy of the seed with its record, as for a release that carries a library.
+	carried
+end 'LibraryStaging'
+
 // StagedFetch stands for tools/scripts/fetch-seed.sh in a staged tree: it writes a seed of the release that the tree pins, with its
-// record, and counts its fetches.
+// record, and what library says of the staging of its library, and counts its fetches.
 type StagedFetch implements SeedFetcher
+	var library as LibraryStaging
 	var fetches as Count
 
-	static function make() returns StagedFetch
-		return StagedFetch{fetches: 0}
+	static function make(library LibraryStaging) returns StagedFetch
+		return StagedFetch{library: library, fetches: 0}
 	end 'make'
 
 	function fetch(mutates self, tree String) throws sys.Failure
 		fetches = try fetches + 1 otherwise panic("the fetches overflow their count")
 		let pin = (try sys.readText(FilePath.joinedSpelling(tree, name: seedPinFile))).trim().clone()
 		_ = try seedWithRecord(FilePath.joinedSpelling(tree, name: try targetsTable().seedPath(stagedTarget)), record: recordOf(pin))
+		if library == LibraryStaging.none then return
+		let staged = try seedWithRecord(FilePath.joinedSpelling(tree, name: try targetsTable().librarySeedPath(stagedTarget, release: pin)), record: recordOf(pin))
+		if library == LibraryStaging.recordOnly then sys.remove(staged)
 	end 'fetch'
 end 'StagedFetch'
 
@@ -108,7 +122,7 @@ end 'UnpublishedFetch'
 // has the record, which it must refuse, and gives the tree no seed.
 function refusalFor(pinFile String, rootRecord String, target String) returns String
 	let staged = Staged.make(pinFile, rootRecord: rootRecord, ownRecord: "")
-	var fetcher = StagedFetch.make()
+	var fetcher = StagedFetch.make(LibraryStaging.none)
 	_ = try treeSeed(staged.tree, target: target, table: targetsTable(), rootSeed: staged.rootSeed, fetcher: fetcher) otherwise (error) 'refused'
 		let seeded = File.exists(try sys.pathOf(FilePath.joinedSpelling(staged.tree, name: ".bootstrap")) otherwise panic("no path"))
 		staged.remove()
@@ -134,7 +148,7 @@ end 'seedOf'
 // seedsPinned has the tree of staged take its seed after the number of fetches, and fails unless its seed's record then
 // names the pinned release.
 function seedsPinned(staged Staged, fetches Count)
-	var fetcher = StagedFetch.make()
+	var fetcher = StagedFetch.make(LibraryStaging.none)
 	seedOf(staged, fetcher: fetcher, fetches: fetches)
 	let record = try sys.readText("{staged.own}{seedRecordSuffix}") otherwise panic("the seed's record was not written")
 	if record == recordOf(pinnedRelease) then return
@@ -183,13 +197,13 @@ test 'a copy of the repository seed into a tree goes through the slot lock, and 
 	let lock = "{staged.own}{slotLockSuffix}"
 	try sys.makeDirectories(lock) otherwise panic("the lock was not staged")
 	try sys.writeText(FilePath.joinedSpelling(lock, name: slotLockOwnerFile), text: "{endedProcess()}\n") otherwise panic("the lock's owner was not written")
-	var fetcher = StagedFetch.make()
+	var fetcher = StagedFetch.make(LibraryStaging.none)
 	refusedSeed(staged, fetcher: fetcher, cause: "which has ended")
 end 'a copy of the repository seed into a tree goes through the slot lock, and is refused one whose owner has ended'
 
 test 'a tree whose own seed is of the pinned release keeps it'
 	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: recordOf(pinnedRelease))
-	var fetcher = StagedFetch.make()
+	var fetcher = StagedFetch.make(LibraryStaging.none)
 	seedOf(staged, fetcher: fetcher, fetches: 0)
 	staged.remove()
 end 'a tree whose own seed is of the pinned release keeps it'
@@ -202,7 +216,7 @@ end 'a tree that pins another seed than the repository one is fetched its own'
 
 test 'a repository seed of the pinned release for another target is not the tree seed'
 	let staged = Staged.make(seedPinFile, rootRecord: "{pinnedRelease} no-such-target\n", ownRecord: "")
-	var fetcher = StagedFetch.make()
+	var fetcher = StagedFetch.make(LibraryStaging.none)
 	seedOf(staged, fetcher: fetcher, fetches: 1)
 	staged.remove()
 end 'a repository seed of the pinned release for another target is not the tree seed'
@@ -220,7 +234,7 @@ end 'a tree with no pin at the path of tools is refused'
 
 // pinnedSeedOf is the staged tree's seed, which must be its own, after the fetches the fetcher counts; it leaves the tree for the test.
 function pinnedSeedOf(staged Staged, mutates fetcher StagedFetch, fetches Count)
-	let given = try pinnedSeed(staged.tree, target: stagedTarget, table: targetsTable(), fetcher: fetcher) otherwise (error) 'refused'
+	let given = try pinnedSeed(staged.tree, target: stagedTarget, table: targetsTable(), fetcher: fetcher, parts: SeedParts.binary) otherwise (error) 'refused'
 		staged.remove()
 		panic("the tree was refused: {error.text()}")
 	end 'refused'
@@ -232,30 +246,30 @@ function pinnedSeedOf(staged Staged, mutates fetcher StagedFetch, fetches Count)
 	panic("the seed is {given} after {fetcher.fetches} fetches, recorded as {record}; want {want} after {fetches}, recorded as {recordOf(pin)}")
 end 'pinnedSeedOf'
 
-test 'a seed of another release than the pin names is fetched before it is given'
-	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: recordOf("seed-old"))
-	var fetcher = StagedFetch.make()
-	pinnedSeedOf(staged, fetcher: fetcher, fetches: 1)
+// pinnedSeedAfter stages a tree whose repository seed and own seed have the records, and requires its own seed of the pinned release
+// to be given after the fetches.
+function pinnedSeedAfter(rootRecord String, ownRecord String, fetches Count)
+	let staged = Staged.make(seedPinFile, rootRecord: rootRecord, ownRecord: ownRecord)
+	var fetcher = StagedFetch.make(LibraryStaging.none)
+	pinnedSeedOf(staged, fetcher: fetcher, fetches: fetches)
 	staged.remove()
+end 'pinnedSeedAfter'
+
+test 'a seed of another release than the pin names is fetched before it is given'
+	pinnedSeedAfter(recordOf(pinnedRelease), ownRecord: recordOf("seed-old"), fetches: 1)
 end 'a seed of another release than the pin names is fetched before it is given'
 
 test 'a missing seed is fetched before it is given'
-	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: "")
-	var fetcher = StagedFetch.make()
-	pinnedSeedOf(staged, fetcher: fetcher, fetches: 1)
-	staged.remove()
+	pinnedSeedAfter(recordOf(pinnedRelease), ownRecord: "", fetches: 1)
 end 'a missing seed is fetched before it is given'
 
 test 'a seed of the pinned release is given without a fetch'
-	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: recordOf(pinnedRelease))
-	var fetcher = StagedFetch.make()
-	pinnedSeedOf(staged, fetcher: fetcher, fetches: 0)
-	staged.remove()
+	pinnedSeedAfter(recordOf("seed-b"), ownRecord: recordOf(pinnedRelease), fetches: 0)
 end 'a seed of the pinned release is given without a fetch'
 
 test 'a pin moved after the seed was given, as by a rebase, is read again and its release fetched'
 	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: recordOf(pinnedRelease))
-	var fetcher = StagedFetch.make()
+	var fetcher = StagedFetch.make(LibraryStaging.none)
 	pinnedSeedOf(staged, fetcher: fetcher, fetches: 0)
 	try sys.writeText(FilePath.joinedSpelling(staged.tree, name: seedPinFile), text: "seed-b\n") otherwise panic("the pin was not moved")
 	pinnedSeedOf(staged, fetcher: fetcher, fetches: 1)
@@ -309,3 +323,37 @@ test 'a target with no seed is refused, and no tree is given one for it'
 	let told = refusalFor(seedPinFile, rootRecord: recordOf(pinnedRelease), target: unseeded)
 	if told != said then panic("the tree was refused with {told}")
 end 'a target with no seed is refused, and no tree is given one for it'
+
+// stagedSeedOf has the staged tree's copy of its seed beside its release's library given after the fetches the fetcher counts; it
+// leaves the tree for the test.
+function stagedSeedOf(staged Staged, mutates fetcher StagedFetch, fetches Count)
+	let given = try stagedSeed(staged.tree, target: stagedTarget, table: targetsTable(), fetcher: fetcher) otherwise (error) 'refused'
+		staged.remove()
+		panic("the tree was refused: {error.text()}")
+	end 'refused'
+	let library = try targetsTable().librarySeedPath(stagedTarget, release: pinnedRelease) otherwise panic("{stagedTarget} has no staging")
+	let want = try sys.absolute(FilePath.joinedSpelling(staged.tree, name: library)) otherwise panic("no absolute path")
+	if given == want and fetcher.fetches == fetches then return
+	staged.remove()
+	panic("the staged seed is {given} after {fetcher.fetches} fetches, want {want} after {fetches}")
+end 'stagedSeedOf'
+
+test 'a seed whose library staging is not recorded is fetched, then its staged copy is given without a fetch'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: recordOf(pinnedRelease))
+	var fetcher = StagedFetch.make(LibraryStaging.carried)
+	stagedSeedOf(staged, fetcher: fetcher, fetches: 1)
+	stagedSeedOf(staged, fetcher: fetcher, fetches: 1)
+	staged.remove()
+end 'a seed whose library staging is not recorded is fetched, then its staged copy is given without a fetch'
+
+test 'a seed whose release staged no library is refused, naming the renewal'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: recordOf(pinnedRelease))
+	var fetcher = StagedFetch.make(LibraryStaging.recordOnly)
+	_ = try stagedSeed(staged.tree, target: stagedTarget, table: targetsTable(), fetcher: fetcher) otherwise (error) 'refused'
+		staged.remove()
+		if fetcher.fetches != 1 or not error.text().contains(seedRenewal) then panic("refused after {fetcher.fetches} fetches with: {error.text()}")
+		return
+	end 'refused'
+	staged.remove()
+	panic("a seed whose release staged no library was given")
+end 'a seed whose release staged no library is refused, naming the renewal'

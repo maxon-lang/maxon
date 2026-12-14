@@ -178,20 +178,21 @@ seed_install_copy() {
 	[ -f "$source" ] && record="$(seed_read_record "$source")" && [ "$record" = "$tag $target" ] || return "$SeedExitNotCurrent"
 	seed_install_from "$source" "$seed" "$tag" "$target" || return 1
 	seed_library_is_current "$source" "$tag" "$target" || return 0
-	seed_install_library "$(seed_library_directory "$source" "$tag")" "$seed" "$tag" "$target"
+	seed_install_library "$(seed_library_directory "$source" "$tag" "$target")" "$seed" "$tag" "$target"
 }
 
-# ⭐ A SEED'S OWN LIBRARY IS STAGED IN `lib-<tag>/` BESIDE ITS SLOT: a second copy of the seed with the `runtime/` and
+# ⭐ A SEED'S OWN LIBRARY IS STAGED IN `lib-<tag>-<target>/` BESIDE ITS SLOT: a second copy of the seed with the `runtime/` and
 # `stdlib/` its archive carries beside it, where that copy finds them by walking up from itself, as the seed in the
 # slot finds the tree's. It is a directory below the slot's, never the slot's own directory: a `stdlib/` beside the
 # slot would be the one the seed in it compiles against. The copy's record says that the staging of the tag and
-# target is complete; a release whose archive carries no library leaves that record alone, without the copy.
+# target is complete; a release whose archive carries no library leaves that record alone, without the copy. Each target
+# has its own: Windows and WSL share one checkout's slot directory, and neither may replace the other's staging.
 seed_library_directory() {
-	printf '%s/%s%s' "$(dirname "$1")" "$SeedLibraryPrefix" "$2"
+	printf '%s/%s%s-%s' "$(dirname "$1")" "$SeedLibraryPrefix" "$2" "$3"
 }
 
 seed_library_seed() {
-	printf '%s/maxon%s' "$(seed_library_directory "$1" "$2")" "$(maxon_target_exe_ext "$3")"
+	printf '%s/maxon%s' "$(seed_library_directory "$1" "$2" "$3")" "$(maxon_target_exe_ext "$3")"
 }
 
 seed_library_is_current() {
@@ -206,7 +207,7 @@ seed_library_is_current() {
 seed_install_library() {
 	local source="$1" seed="$2" tag="$3" target="$4" library name staged directory held="" missing=""
 
-	library="$(seed_library_directory "$seed" "$tag")"
+	library="$(seed_library_directory "$seed" "$tag" "$target")"
 	name="$(basename "$(seed_library_seed "$seed" "$tag" "$target")")"
 
 	for directory in $MaxonLibraryDirectories; do
@@ -238,11 +239,11 @@ seed_install_library() {
 	seed_under_lock "$library$SeedLockSuffix" seed_replace_library "$staged" "$seed" "$tag" "$target"
 }
 
-# Replaces the staging of the tag with staged, under its lock, and removes every other seed's staging beside the slot.
+# Replaces the staging of the tag with staged, under its lock, and removes every other staging of the target beside the slot.
 seed_replace_library() {
-	local staged="$1" seed="$2" tag="$3" target="$4" library name other
+	local staged="$1" seed="$2" tag="$3" target="$4" library name other record
 
-	library="$(seed_library_directory "$seed" "$tag")"
+	library="$(seed_library_directory "$seed" "$tag" "$target")"
 	name="$(basename "$(seed_library_seed "$seed" "$tag" "$target")")"
 
 	if seed_library_is_current "$seed" "$tag" "$target"; then
@@ -260,7 +261,8 @@ seed_replace_library() {
 			"$library" | *"$SeedStageSuffix".* | *"$SeedLockSuffix") continue ;;
 		esac
 
-		seed_read_record "$other/$name" >/dev/null || continue
+		record="$(seed_read_record "$other/$name")" || continue
+		[ "${record##* }" = "$target" ] || continue
 		rm -rf "$other" || echo "$(basename "$0"): cannot remove $other, the library of another seed — remove it once nothing runs from it" >&2
 	done
 }

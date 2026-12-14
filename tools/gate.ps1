@@ -1,6 +1,7 @@
 # The gate, tools/gate/ (tools/gate/README.md), started on Windows: every command of it, `.\tools\gate.ps1 <command> [arguments]`, as tools/gate.sh starts
-# it on Linux and macOS. It builds tools/gate/ with the host's seed into bin\gate.exe when the content of what that build reads (the files
-# of tools/gate/, runtime/ and stdlib/, and the seed) is not what bin\gate.exe.fingerprint says it was, unless bin\gate.exe runs above
+# it on Linux and macOS. It builds tools/gate/ with the host's seed, against the runtime/ and stdlib/ that the seed's release carries, into
+# bin\gate.exe when the content of what that build reads (the files of tools/gate/, that runtime/ and stdlib/, and the seed) is not what
+# bin\gate.exe.fingerprint says it was, unless bin\gate.exe runs above
 # it (MINIMAXON_RUNNING_GATE, the list of gates that every gate gives what it starts), then runs it in the repository's root with the arguments, a path in
 # them taken from where it was started (MINIMAXON_LAUNCH_DIR). It holds no step of the gate: those are tools/gate/'s.
 $ErrorActionPreference = 'Stop'
@@ -11,21 +12,21 @@ try {
 	exit 1
 }
 $root = Split-Path $PSScriptRoot
-$seed = '.\.bootstrap\maxon.exe'
 $gate = '.\bin\gate.exe'
 $stamp = '.\bin\gate.exe.fingerprint'
 
 # Get-GateInputs are the names, from the root and with forward slashes, of what a build of tools/gate/ reads: the seed and the files of
-# tools/gate/, runtime/ and stdlib/ but those below a directory whose name starts with a dot, which holds no module (`maxon test` stages
-# a copy of the sources it tests in `.maxon\`). They are in the order of their names: Windows PowerShell and PowerShell 7 enumerate a
-# directory in different orders, and each host would otherwise see the other's fingerprint as a change.
+# tools/gate/ and of the seed's runtime/ and stdlib/ but those below a directory whose name starts with a dot, which holds no module
+# (`maxon test` stages a copy of the sources it tests in `.maxon\`). They are in the order of their names: Windows PowerShell and
+# PowerShell 7 enumerate a directory in different orders, and each host would otherwise see the other's fingerprint as a change.
 function Get-GateInputs {
 	$names = [Collections.Generic.List[string]]::new()
-	$names.Add(($seed.Substring(2)).Replace('\', '/'))
-	foreach ($dir in 'tools\gate', 'runtime', 'stdlib') {
-		foreach ($file in [IO.Directory]::EnumerateFiles((Join-Path $root $dir), '*', 'AllDirectories')) {
-			$name = $file.Substring($root.Length + 1)
-			if ($name -notmatch '(^|\\)\.') { $names.Add($name.Replace('\', '/')) }
+	$names.Add($seed.Replace('\', '/'))
+	foreach ($dir in 'tools\gate', "$library\runtime", "$library\stdlib") {
+		$base = Join-Path $root $dir
+		foreach ($file in [IO.Directory]::EnumerateFiles($base, '*', 'AllDirectories')) {
+			$below = $file.Substring($base.Length + 1)
+			if ($below -notmatch '(^|\\)\.') { $names.Add("$dir\$below".Replace('\', '/')) }
 		}
 	}
 	$names.Sort([StringComparer]::Ordinal)
@@ -91,6 +92,14 @@ function Get-LaunchWords($bound) {
 Push-Location $root
 try { $fetch = Invoke-Native $gitBash @('tools/scripts/fetch-seed.sh', '--if-stale') } finally { Pop-Location }
 if ($fetch.ExitCode -ne 0) { "tools/gate.ps1: tools/scripts/fetch-seed.sh failed (exit $($fetch.ExitCode))"; exit 1 }
+# The copy of the seed that tools/scripts/fetch-seed.sh stages beside its release's library builds the gate, never the slot's seed, which
+# compiles against the tree's: the generators must write the tree's generated files from its tables whatever the tree's runtime reads.
+$library = ".bootstrap\lib-$(([IO.File]::ReadAllText((Join-Path $root 'tools\scripts\seed-tag'))).Trim())-x64-windows"
+$seed = "$library\maxon.exe"
+if (-not (Test-Path -LiteralPath (Join-Path $root $seed))) {
+	"tools/gate.ps1: the pinned seed carries no runtime/ and stdlib/ ($library holds only its record), and tools/gate/ is built against no other library: renew the seed, .\tools\seed.ps1 (./tools/seed.sh on Linux and macOS)"
+	exit 1
+}
 $env:MINIMAXON_LAUNCH_DIR = (Get-Location).ProviderPath
 Push-Location $root
 $gatePath = [IO.Path]::GetFullPath((Join-Path $root $gate))
@@ -112,10 +121,10 @@ try {
 				# The seed runs with the build cache off, for this run alone: a frozen compiler never reads or writes one (docs/COMPILER.md, "Build cache").
 				$cacheRoot = $env:MAXON_RUN_CACHE_ROOT
 				$env:MAXON_RUN_CACHE_ROOT = 'off'
-				try { $build = Invoke-Native $seed @('build', 'tools/gate', '--no-debug-info', "--output=$gate") -Capture } finally { $env:MAXON_RUN_CACHE_ROOT = $cacheRoot }
+				try { $build = Invoke-Native (Join-Path $root $seed) @('build', 'tools/gate', '--no-debug-info', "--output=$gate") -Capture } finally { $env:MAXON_RUN_CACHE_ROOT = $cacheRoot }
 				if ($build.ExitCode -ne 0) {
 					foreach ($line in $build.Output) { "$line" }
-					$rec = Invoke-Native $gitBash @('tools/scripts/fetch-seed.sh', '--print-record') -Capture
+					$rec = Invoke-Native $gitBash @('tools/scripts/fetch-seed.sh', '--print-record', "--output=$($seed.Replace('\', '/'))") -Capture
 					$seedTag = if ($rec.ExitCode -eq 0 -and $rec.Output.Count -gt 0) { ("$($rec.Output[0])").Trim() } else { 'none' }
 					if (-not $seedTag) { $seedTag = 'none' }
 					"tools/gate.ps1: $seed build tools/gate failed (exit $($build.ExitCode), seed $seedTag)"

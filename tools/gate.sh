@@ -1,7 +1,8 @@
 #!/bin/sh
 # The gate, tools/gate/ (tools/gate/README.md), started on Linux and macOS: every command of it, `./tools/gate.sh <command> [arguments]`, as
-# tools/gate.ps1 starts it on Windows. It builds tools/gate/ with the host's seed into bin/gate when the content of what that build reads (the
-# files of tools/gate/, runtime/ and stdlib/, and the seed) is not what bin/gate.fingerprint says it was, unless bin/gate runs above it
+# tools/gate.ps1 starts it on Windows. It builds tools/gate/ with the host's seed, against the runtime/ and stdlib/ that the seed's release
+# carries, into bin/gate when the content of what that build reads (the files of tools/gate/, that runtime/ and stdlib/, and the seed) is not
+# what bin/gate.fingerprint says it was, unless bin/gate runs above it
 # (MINIMAXON_RUNNING_GATE, the list of gates that every gate gives what it starts). Then it runs it in the repository's root with the arguments, a path in
 # them taken from where it was started (MINIMAXON_LAUNCH_DIR). arm64 Linux has no seed: there tools/gate/ is built by the compiler that `./tools/gate.sh suites <compiler>` names,
 # as CI's arm64 job runs it. It holds no step of the gate: those are tools/gate/'s.
@@ -11,14 +12,29 @@ export MINIMAXON_LAUNCH_DIR
 cd "$(dirname "$0")/.."
 
 exe=
+builder=
 builder_env=
+seed_target=
+# library holds the runtime/ and stdlib/ that the builder compiles against; empty, it is the tree.
+library=
 case "$(uname -s)/$(uname -m)" in
-	Linux/x86_64) builder=.bootstrap/maxon ;;
-	Darwin/arm64) builder=.bootstrap/maxon ;;
-	MINGW*|MSYS*) builder=.bootstrap/maxon.exe exe=.exe ;;
-	*) builder= ;;
+	Linux/x86_64) seed_target=x64-linux ;;
+	Darwin/arm64) seed_target=arm64-macos ;;
+	MINGW*|MSYS*) seed_target=x64-windows exe=.exe ;;
 esac
-if [ -z "$builder" ] && [ "${1:-}" = suites ]; then
+if [ -n "$seed_target" ]; then
+	bash tools/scripts/fetch-seed.sh --if-stale || { echo "tools/gate.sh: tools/scripts/fetch-seed.sh failed (exit $?)" >&2; exit 1; }
+	# The copy of the seed that tools/scripts/fetch-seed.sh stages beside its release's library builds the gate, never the slot's seed, which
+	# compiles against the tree's: the generators must write the tree's generated files from its tables whatever the tree's runtime reads.
+	library=.bootstrap/lib-$(tr -d '[:space:]' < tools/scripts/seed-tag)-$seed_target
+	builder=$library/maxon$exe
+	if [ ! -f "$builder" ]; then
+		printf '%s\n' "tools/gate.sh: the pinned seed carries no runtime/ and stdlib/ ($library holds only its record), and tools/gate/ is built against no other library: renew the seed, ./tools/seed.sh (.\\tools\\seed.ps1 on Windows)" >&2
+		exit 1
+	fi
+	# The seed runs with the build cache off: a frozen compiler never reads or writes one (docs/COMPILER.md, "Build cache").
+	builder_env=MAXON_RUN_CACHE_ROOT=off
+elif [ "${1:-}" = suites ]; then
 	for arg in "$@"; do
 		case "$arg" in
 			suites|--*) ;;
@@ -26,12 +42,6 @@ if [ -z "$builder" ] && [ "${1:-}" = suites ]; then
 		esac
 	done
 fi
-case "$builder" in
-	.bootstrap/*)
-		bash tools/scripts/fetch-seed.sh --if-stale || { echo "tools/gate.sh: tools/scripts/fetch-seed.sh failed (exit $?)" >&2; exit 1; }
-		# The seed runs with the build cache off: a frozen compiler never reads or writes one (docs/COMPILER.md, "Build cache").
-		builder_env=MAXON_RUN_CACHE_ROOT=off ;;
-esac
 if [ -z "$builder" ] || [ ! -f "$builder" ]; then
 	echo "tools/gate.sh: $(uname -s) $(uname -m) has no seed to build tools/gate/ with ('$builder'); it runs the lanes of a compiler that another host built: ./tools/gate.sh suites <compiler>" >&2
 	exit 1
@@ -58,7 +68,7 @@ esac
 # inputs lists what a build of tools/gate/ reads, but a directory whose name starts with a dot, which holds no module (`maxon test`
 # stages a copy of the sources it tests in `.maxon/`).
 inputs() {
-	find "$builder" tools/gate runtime stdlib -name '.?*' -prune -o -type f "$@" -print
+	find "$builder" tools/gate "${library:+$library/}runtime" "${library:+$library/}stdlib" -name '.?*' -prune -o -type f "$@" -print
 }
 
 . tools/scripts/lib/checksums.sh

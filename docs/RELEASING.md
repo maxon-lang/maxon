@@ -14,7 +14,7 @@ the one it takes is **the seed: the `seed-*` pre-release named by [`tools/script
 for its own target. `tools/scripts/fetch-seed.sh` downloads it, checks the archive against the release's
 `SHA256SUMS`, unpacks it with no tool a host may lack (on Windows, Windows' own `tar.exe`; see "Platform-specific
 facts that have bitten"), places the binary alone at `.bootstrap/maxon` with `<seed>.tag` recording `<tag> <target>`,
-stages the `runtime/` and `stdlib/` the archive carries in `.bootstrap/lib-<tag>/` with a second copy of the binary,
+stages the `runtime/` and `stdlib/` the archive carries in `.bootstrap/lib-<tag>-<target>/` with a second copy of the binary,
 and refuses a non-host target without `--output=PATH`. Each seed archive holds, for one target, the compiler and, beside it,
 the `runtime/` and `stdlib/` of the commit `tools/scripts/freeze-seed.sh` froze, laid out as a release archive is. `tools/gate.ps1` and `tools/gate.sh` call
 `tools/scripts/fetch-seed.sh --if-stale` unconditionally so absent or stale seeds are replaced; build-only scripts

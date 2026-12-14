@@ -27,20 +27,36 @@ export function binaryName(source String) returns String
 end 'binaryName'
 
 // inputs are what a build of the program of the source directory below root ("" for the gate's own) by the compiler reads: the
-// compiler, the program's own source, and the runtime and the library that every program is compiled with.
-function inputs(root String, compiler String, source String) returns StringArray
+// compiler, the program's own source, and the runtime and the library that the compiler compiles every program with.
+function inputs(root String, compiler String, source String) returns StringArray throws sys.Failure
 	var all = StringArray.create(0)
 	all.push(compiler.clone())
-	for dir in [source.clone(), "runtime", "stdlib"] 'dirs'
-		all.push(FilePath.joinedSpelling(root, name: dir))
-	end 'dirs'
+	all.push(FilePath.joinedSpelling(root, name: source))
+	for dir in ["runtime", "stdlib"] 'library'
+		all.push(try libraryOf(compiler, name: dir))
+	end 'library'
 	return all
 end 'inputs'
+
+// libraryOf is the directory called name nearest the compiler's own, from its directory upward, as the compiler finds its runtime
+// and library (maxon-bin's project.homeFrom): the tree's for a compiler built in it, the release's for the seed staged beside one.
+function libraryOf(compiler String, name String) returns String throws sys.Failure
+	let missing = "gate: no directory above {compiler} holds a {name}/ to compile with"
+	var dir = try sys.directoryOf(try sys.absolute(compiler))
+	while true 'up'
+		let candidate = FilePath.joinedSpelling(dir, name: name)
+		if Directory.isDirectory(try sys.pathOf(candidate)) then return candidate
+		let parent = try sys.directoryOf(dir) otherwise throw sys.fail(missing)
+		if parent == dir then throw sys.fail(missing)
+		dir = parent.clone()
+	end 'up'
+	panic("libraryOf: the walk up ends only by returning or throwing")
+end 'libraryOf'
 
 // key is what a built program of the source directory below root stands for: the compiler and the source by name, and the
 // content of every input of the build.
 export function key(root String, compiler String, source String) returns String throws sys.Failure
-	let digest = try stamp.pathsDigest(inputs(root, compiler: compiler, source: source), omit: stamp.Omitted.none())
+	let digest = try stamp.pathsDigest(try inputs(root, compiler: compiler, source: source), omit: stamp.Omitted.none())
 	return "{compiler}\n{source}\n{digest}"
 end 'key'
 
@@ -64,12 +80,13 @@ export function program(compiler String, source String, env EnvMap) returns Stri
 	return exe
 end 'program'
 
-// generate runs the generators, which write the generated files again from their inputs: those of tools/gen/, built by the seed. The
+// generate runs the generators, which write the generated files again from their inputs: those of tools/gen/, built by the seed against
+// its release's own runtime/ and stdlib/ (compilers.librarySeed). The
 // compiler of the sources as they are is built from maxon-bin/'s generated files, which are what is written again: after a rebase
 // that kept main's copy of one, maxon-bin/ names what only the merged tables give, and no compiler of the sources can be built until
 // the generators ran.
 export function generate() throws sys.Failure
-	let seed = try compilers.hostSeed()
+	let seed = try compilers.librarySeed()
 	let gen = try program(seed, source: generatorsSource, env: compilers.cacheOffEnvironment())
 	let out = try sys.ran("", env: sys.noEnvironment(), name: gen, args: StringArray.create(0))
 	if not out.succeeded then throw sys.fail("{out.output}{gen}: {out.ending}")
