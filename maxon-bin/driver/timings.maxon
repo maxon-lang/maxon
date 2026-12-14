@@ -24,6 +24,12 @@ let shareColumnWidth = 8 as Count
 
 let nameIndent = "  "
 
+let byteSpace = 32 as Byte
+
+let byteTab = 9 as Byte
+
+let byteReturn = 13 as Byte
+
 // heapLinePrefix starts the line of what the process allocated, which gate scale reads.
 export let heapLinePrefix = "heap:"
 
@@ -62,6 +68,9 @@ export type Timings
 	// modulesLowered is how many modules a lower task lowered the functions of. It, not the stage's time, says whether a compile
 	// lowered any: the lower tasks of modules whose units the cache holds run nothing, and their wall time is charged all the same.
 	export var modulesLowered as Count
+	// linesCompiled are the lines that are not blank of the modules lowered (sourceLines): the input that a compile's time is per
+	// line of, which gate selftime divides by.
+	export var linesCompiled as Count
 	// ranges is the time of the verify stage that the range analysis took, which the stage's own time holds.
 	export var ranges as table.PhaseClock
 	// copies are the instance copies that the program's link dropped, which the report's first line gives.
@@ -70,7 +79,7 @@ export type Timings
 	var started as MetricsMark
 
 	export static function off() returns Timings
-		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.none()}
+		return Timings{enabled: false, stageNames: TimingNames.create(0), stageNanos: TimeTotals.create(0), moduleNanos: TimeTotals.create(0), lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlinedCalls: 0, ranges: table.PhaseClock.off(), modulesLowered: 0, linesCompiled: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.none()}
 	end 'off'
 
 	// start is a table for the stages named, in order, and for modules modules.
@@ -83,7 +92,7 @@ export type Timings
 		for _ in 0 upto modules 'modules'
 			moduleNanos.push(0)
 		end 'modules'
-		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.now()}
+		return Timings{enabled: true, stageNames: stageNames, stageNanos: stageNanos, moduleNanos: moduleNanos, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlinedCalls: 0, ranges: table.PhaseClock.start(check.rangesPhases), modulesLowered: 0, linesCompiled: 0, copies: backend.InstanceCopies.make(false), started: MetricsMark.now()}
 	end 'start'
 
 	// addProject charges a task of a stage of the project as a whole.
@@ -100,14 +109,17 @@ export type Timings
 	end 'addModule'
 
 	// addTask charges what one task timed besides its wall time: the phases of a lower and of an emit, the calls an inline
-	// replaced, the range analysis of a verify, and whether it lowered its module.
-	export function addTask(mutates self, lowered table.PhaseClock, emitted backend.EmitClock, inlined Count, ranged table.PhaseClock, lowersModule bool)
+	// replaced, the range analysis of a verify, and whether it lowered its module, whose lines are lines.
+	export function addTask(mutates self, lowered table.PhaseClock, emitted backend.EmitClock, inlined Count, ranged table.PhaseClock, lowersModule bool, lines Count)
 		lower.add(lowered)
 		ranges.add(ranged)
 		emit.phases.add(emitted.phases)
 		emit.spilledLoops = try emit.spilledLoops + emitted.spilledLoops otherwise panic("driver: more functions spilled than memory")
 		inlinedCalls = try inlinedCalls + inlined otherwise panic("driver: more calls inlined than memory")
-		if lowersModule then modulesLowered = try modulesLowered + 1 otherwise panic("driver: more modules lowered than memory")
+		if lowersModule 'lowered'
+			modulesLowered = try modulesLowered + 1 otherwise panic("driver: more modules lowered than memory")
+			linesCompiled = try linesCompiled + lines otherwise panic("driver: more lines compiled than memory")
+		end 'lowered'
 	end 'addTask'
 
 	// addLink takes what the program's link found of the instance copies it dropped.
@@ -137,7 +149,7 @@ export type Timings
 		text = "{text}{rangesReport(ranges.total(), whole: whole)}"
 		text = "{text}{phasesReport("lower phases", clock: lower, names: opt.OptPhase.allCaseNames)}"
 		text = "{text}{phasesReport("emit phases", clock: emit.phases, names: backend.EmitPhase.allCaseNames)}"
-		text = "{text}\nmodules lowered: {modulesLowered}\n"
+		text = "{text}\nmodules lowered: {modulesLowered}\nlines compiled: {linesCompiled}\n"
 		if inlinedCalls > 0 or emit.spilledLoops > 0 'inlined'
 			text = "{text}calls inlined: {inlinedCalls}\nfunctions with hot loops spilled: {emit.spilledLoops}\n"
 		end 'inlined'
@@ -188,12 +200,30 @@ export type Timings
 			if compiled.compiles(m) then rows.push(metricsRow(metricsModuleRow, columns: [(try names.get(m) otherwise panic("names: index out of range")).clone(), "{moduleNanos.get(m)}"]))
 		end 'modules'
 		rows.push(metricsRow(metricsCountRow, columns: ["modulesLowered", "{modulesLowered}"]))
+		rows.push(metricsRow(metricsCountRow, columns: ["linesCompiled", "{linesCompiled}"]))
 		rows.push(metricsRow(metricsCountRow, columns: ["inlinedCalls", "{inlinedCalls}"]))
 		rows.push(metricsRow(metricsCountRow, columns: ["spilledLoops", "{emit.spilledLoops}"]))
 		rows.push("")
 		return rows.joined(separator: "\n")
 	end 'metrics'
 end 'Timings'
+
+// sourceLines are the lines of a module's text that hold more than blanks.
+export function sourceLines(text String) returns Count
+	var lines = 0 as Count
+	var blank = true
+	for i in 0 upto text.byteLength() 'bytes'
+		let b = text.byteAt(i)
+		if b == ast.byteNewline 'ended'
+			if not blank then lines = try lines + 1 otherwise panic("driver: more lines than memory")
+			blank = true
+		end 'ended' else if b != byteSpace and b != byteTab and b != byteReturn 'marked'
+			blank = false
+		end 'marked'
+	end 'bytes'
+	if not blank then lines = try lines + 1 otherwise panic("driver: more lines than memory")
+	return lines
+end 'sourceLines'
 
 // MetricsMark is the clock and the process's heap activity at one moment, the start or the end of a compile's stages.
 type MetricsMark

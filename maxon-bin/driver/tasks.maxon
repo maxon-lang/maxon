@@ -155,10 +155,12 @@ type ModuleWork
 	var claims as DefineClaims
 	// order are the module's order inputs, which its keys hold.
 	var order as OrderInputs
+	// lines are the lines of the module's source that are not blank, counted by its parse for a compile that is measured.
+	var lines as Count
 
 	static function make(consumes home ast.ModuleHome) returns ModuleWork
 		let module = home.module
-		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none()}
+		return ModuleWork{home: home, checkState: check.ModuleState.make(check.Checker.make(module, typing: ast.Typing.new(module)), entryRole: check.EntryRole.none), checked: check.ModuleChecked.none(), checkEnded: false, lowered: ir.IrFunctionList.create(0), kept: ir.IrFunctionList.create(0), copies: ir.IrFunctionList.create(0), code: freeze(ir.IrFunctionList.create(0)), leaves: freeze(opt.Leaves.empty()), verdicts: freeze(opt.InlineVerdicts.of(false)), effects: freeze(opt.ModuleEffects.empty(module)), references: freeze(check.ModuleReferences.empty(module)), unit: backend.CodeUnit.new(), reach: Reach.whole, digests: ModuleDigests.none(), key: table.Digest.none(), found: FoundEntry.none, speculated: false, mispredicted: false, checkedState: ByteArray.create(0), checkedKey: table.Digest.none(), checkedFound: FoundChecked.none, restored: Restored.none(module), basis: table.Digest.none(), named: project.CountList.create(0), namesRead: false, words: ast.StringList.create(0), qualifiers: ast.StringList.create(0), statics: ast.StringList.create(0), texts: project.SourceFileList.create(0), earlySites: ast.U32List.create(0), claims: DefineClaims.create(0), order: OrderInputs.none(), lines: 0}
 	end 'make'
 
 	// startCheck starts the module's check as the order decided it (start).
@@ -551,15 +553,17 @@ type TaskTiming
 	var emit as backend.EmitClock
 	var inlined as Count
 	var ranges as table.PhaseClock
-	// lowered is whether the task lowered its module's functions: a lower task that runs nothing still has a wall time.
+	// lowered is whether the task lowered its module's functions: a lower task that runs nothing still has a wall time. lines
+	// are that module's lines that are not blank.
 	var lowered as bool
+	var lines as Count
 
 	static function of(options Options) returns TaskTiming
 		let walled = options.timesTasks()
 		if options.measuresCompile() 'on'
-			return TaskTiming{walled: walled, started: 0, nanos: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false}
+			return TaskTiming{walled: walled, started: 0, nanos: 0, lower: table.PhaseClock.start(opt.OptPhase.allCaseNames.count()), emit: backend.EmitClock.start(), inlined: 0, ranges: table.PhaseClock.start(check.rangesPhases), lowered: false, lines: 0}
 		end 'on'
-		return TaskTiming{walled: walled, started: 0, nanos: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false}
+		return TaskTiming{walled: walled, started: 0, nanos: 0, lower: table.PhaseClock.off(), emit: backend.EmitClock.off(), inlined: 0, ranges: table.PhaseClock.off(), lowered: false, lines: 0}
 	end 'of'
 
 	// startClock reads the clock as the task starts, where its wall time is timed.
@@ -677,6 +681,7 @@ function parseTask(c Compile, mutates work ModuleWork, known Known, reader Strin
 		fileDigests = project.parseModule(ms, p: view, memory: memory, digests: c.cache.enabled(), errs: errs)
 	end 'files'
 	noteEarlySites(work, errs: errs)
+	if c.options.measuresCompile() then work.lines = sourceLines(ms.parsed.tree.text)
 	let ofProgram = not view.moduleAt(m).tier.isLibrary and not view.moduleAt(m).tier.isRuntime
 	if ofProgram and not c.options.defines.isEmpty() then work.claims = bindDefines(c.options.defines, parsed: ms.parsed, path: ms.source.path)
 	if not ofLibrary and c.hasLibrary() 'program'
@@ -1086,6 +1091,7 @@ function lowerModule(c Compile, mutates work ModuleWork, known Known, reader Str
 	let lints = c.options.checksTier(diag.CodeTier.lint)
 	var calls = ir.CallRecord.new()
 	timing.lowered = true
+	timing.lines = work.lines
 	var lowered = ir.lowerModule(view, ms: ms, functions: work.checked.functions, callers: work.checked.callers, soundOnly: failedBefore, recordsCalls: lints, calls: calls, copies: copies, errs: found)
 	// The facts are of the functions as lowered, before any expansion or pass changed them.
 	if lints and found.count() == 0 'facts'

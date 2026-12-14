@@ -8,7 +8,7 @@
 export let tablePath = "docs/self-compile-times.md"
 
 // buildsHeader is the header of the table of the builds, and the line that finds it. The separator row below it is not matched.
-let buildsHeader = "| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms |"
+let buildsHeader = "| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines |"
 
 // Kind is a table of the file that rows go in: each is found by its header, and the rows of one are read by its own cells.
 enum Kind
@@ -78,6 +78,8 @@ let cellWatch = 11
 
 let cellCached = 12
 
+let cellLibrary = 13
+
 let bytesPerMegabyte = 1048576
 
 // busyCell is the Watch cell of a row measured on a machine that stayed busy through the attempts of a build (quiet.maxon): its figures
@@ -97,8 +99,10 @@ export type Record
 	export var note as String
 	// host is the Host cell: the machine's name and its target (hostCell).
 	export var host as String
-	// lines are the lines of maxon-bin/ that are not blank.
+	// lines are the lines of maxon-bin/ that are not blank, and library the lines that its build compiled besides them (`lines compiled`
+	// of --timings, less lines): the runtime and the library modules that maxon-bin/ reaches, each whole.
 	export var lines as Count
+	export var library as Count
 	// seed, c1 and c2 are the wall time of the seed, of C1 and of C2 (the median of its runs) building maxon-bin/.
 	export var seed as sys.Nanos
 	export var c1 as sys.Nanos
@@ -128,13 +132,13 @@ export type Record
 	export var growth as GrowthOutcome
 
 	export static function empty() returns Record
-		return Record{date: "", commit: "", note: "", host: "", lines: 0, seed: 0, c1: 0, c2: 0, textBytes: 0, peakResident: 0, peakCommit: 0, watch: "", cached: 0, c2Spread: 0.0, cachedSpread: 0.0, peakSpread: 0.0, busy: "", settled: 0, unsettled: "", growth: GrowthOutcome.unmeasured}
+		return Record{date: "", commit: "", note: "", host: "", lines: 0, library: 0, seed: 0, c1: 0, c2: 0, textBytes: 0, peakResident: 0, peakCommit: 0, watch: "", cached: 0, c2Spread: 0.0, cachedSpread: 0.0, peakSpread: 0.0, busy: "", settled: 0, unsettled: "", growth: GrowthOutcome.unmeasured}
 	end 'empty'
 
 	// row is the line of the table that holds the record.
 	export function row() returns String
 		var cells = StringArray.create(0)
-		cells.append([date.clone(), commit.clone(), plainCell(note), "{lines}", millisCell(seed), millisCell(c1), millisCell(c2), countCell(textBytes), megabytesCell(peakResident), megabytesCell(peakCommit), host.clone(), plainCell(watch), millisCell(cached)])
+		cells.append([date.clone(), commit.clone(), plainCell(note), "{lines}", millisCell(seed), millisCell(c1), millisCell(c2), countCell(textBytes), megabytesCell(peakResident), megabytesCell(peakCommit), host.clone(), plainCell(watch), millisCell(cached), countCell(library)])
 		return "{cellSeparator} {cells.joined(separator: " {cellSeparator} ")} {cellSeparator}"
 	end 'row'
 
@@ -143,10 +147,11 @@ export type Record
 		return sys.milliseconds(c2)
 	end 'millis'
 
-	// millisPerThousandLines is C2's time for each thousand lines of maxon-bin/, 0 for a record without lines.
+	// millisPerThousandLines is C2's time for each thousand lines compiled, 0 for a record without them.
 	export function millisPerThousandLines() returns FullRangeFloat
-		if lines == 0 then return 0.0
-		return self.millis() / ((lines as FullRangeFloat) / linesPerThousand)
+		let compiled = compiledLines(lines, library: library)
+		if compiled == 0 then return 0.0
+		return self.millis() / ((compiled as FullRangeFloat) / linesPerThousand)
 	end 'millisPerThousandLines'
 end 'Record'
 
@@ -222,6 +227,8 @@ export type Row
 	// host is the whole Host cell, machine and target (readHostCell).
 	export var host as String
 	export var lines as Count
+	// library is the Library lines cell, 0 for a row without it, whose figures are per line of maxon-bin/ alone.
+	export var library as Count
 	// c2 is C2's build time in milliseconds, 0 for a row of a build that did not happen.
 	export var c2 as FullRangeFloat
 	// cached is C2's cached rebuild after a touch in milliseconds, 0 for a row without the column or without the rebuild.
@@ -232,8 +239,8 @@ export type Row
 	// watch leaves out.
 	export var perturbed as bool
 
-	static function make(consumes text String, consumes date String, consumes commit String, consumes host String, lines Count, c2 FullRangeFloat, cached FullRangeFloat, peak FullRangeFloat, perturbed bool) returns Row
-		return Row{text: text, date: date, commit: commit, host: host, lines: lines, c2: c2, cached: cached, peak: peak, perturbed: perturbed}
+	static function make(consumes text String, consumes date String, consumes commit String, consumes host String, lines Count, library Count, c2 FullRangeFloat, cached FullRangeFloat, peak FullRangeFloat, perturbed bool) returns Row
+		return Row{text: text, date: date, commit: commit, host: host, lines: lines, library: library, c2: c2, cached: cached, peak: peak, perturbed: perturbed}
 	end 'make'
 
 	// sameMeasurement is whether two rows are of one commit measured on one machine (the whole Host cell).
@@ -250,6 +257,11 @@ function sameCommit(a String, b String) returns bool
 	return a != "" and b != "" and (a.startsWith(b) or b.startsWith(a))
 end 'sameCommit'
 
+// compiledLines are the lines that a build of maxon-bin/ compiled: its own and those of the library and the runtime.
+export function compiledLines(lines Count, library Count) returns Count
+	return try lines + library otherwise panic("selftime: lines past the count")
+end 'compiledLines'
+
 // figure is the number of a cell, 0 for one that is no number (an absent value).
 function figure(cell String) returns FullRangeFloat
 	return try FullRangeFloat.fromString(cell) otherwise 0.0
@@ -260,6 +272,12 @@ function figureAt(cells StringArray, at Count) returns FullRangeFloat
 	if cells.count() <= at then return 0.0
 	return figure(cells.get(at))
 end 'figureAt'
+
+// countAt is the count of the row's cell at the place, 0 for a row that ends before it or a cell that is no count.
+function countAt(cells StringArray, at Count) returns Count
+	if cells.count() <= at then return 0
+	return try Count.fromString(cells.get(at)) otherwise 0
+end 'countAt'
 
 // cellsOf are the trimmed cells of a line that is a row of a table, no cells for any other line.
 function cellsOf(line String) returns StringArray
@@ -273,8 +291,8 @@ function cellsOf(line String) returns StringArray
 end 'cellsOf'
 
 // parseRow reads a line of the table. A row that was written before the Host column has no such cell, and a row of an earlier Host
-// column has a target alone: both are the coordinator's (readHostCell); the first rows have no cell after the C2's either. It is
-// none for a line that is no row.
+// column has a target alone: both are the coordinator's (readHostCell); the first rows have no cell after the C2's either, and the
+// rows before the Library lines column none from it on. It is none for a line that is no row.
 export function parseRow(line String) returns Option with Row
 	let cells = cellsOf(line)
 	if cells.count() <= cellC2 then return Option.none
@@ -284,8 +302,7 @@ export function parseRow(line String) returns Option with Row
 	let peak = figureAt(cells, at: cellPeak)
 	let watch = cells.get(cellWatch).clone() if cells.count() > cellWatch else ""
 	let perturbed = watch == busyCell or watch.startsWith(unsettledCell)
-	let lines = try Count.fromString(cells.get(cellLines)) otherwise 0
-	let row = Row.make(line.clone(), date: cells.get(cellDate).clone(), commit: cells.get(cellCommit).clone(), host: readHostCell(hostText), lines: lines, c2: figure(cells.get(cellC2)), cached: cached, peak: peak, perturbed: perturbed)
+	let row = Row.make(line.clone(), date: cells.get(cellDate).clone(), commit: cells.get(cellCommit).clone(), host: readHostCell(hostText), lines: countAt(cells, at: cellLines), library: countAt(cells, at: cellLibrary), c2: figure(cells.get(cellC2)), cached: cached, peak: peak, perturbed: perturbed)
 	if row.date == "" or row.commit == "" then return Option.none
 	return Option.some(row)
 end 'parseRow'
@@ -295,7 +312,7 @@ end 'parseRow'
 function parseGrowthRow(line String) returns Option with Row
 	let cells = cellsOf(line)
 	if cells.count() <= growthCellHost then return Option.none
-	let row = Row.make(line.clone(), date: cells.get(growthCellDate).clone(), commit: cells.get(growthCellCommit).clone(), host: cells.get(growthCellHost).clone(), lines: 0, c2: 0.0, cached: 0.0, peak: 0.0, perturbed: false)
+	let row = Row.make(line.clone(), date: cells.get(growthCellDate).clone(), commit: cells.get(growthCellCommit).clone(), host: cells.get(growthCellHost).clone(), lines: 0, library: 0, c2: 0.0, cached: 0.0, peak: 0.0, perturbed: false)
 	if row.date == "" or row.commit == "" then return Option.none
 	return Option.some(row)
 end 'parseGrowthRow'

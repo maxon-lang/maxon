@@ -48,14 +48,16 @@ a row is one build each for the seed and C1; C2's time and Peak MB are each the 
 `git log --format=%cs` gives it; the day of the measurement in the older rows), Commit its first eight digits, and Stage that commit's subject; the rows are in the order
 of the dates, a commit measured again on a host replaces its row, and a conflict between two landings' rows is resolved by
 tool to the union of the rows in that order, with one row for each commit and machine. `maxon-bin/` lines are the lines that are not
-blank. `.text` bytes is the size of C2's code (the virtual size of its `.text` section on Windows, its `__text` section on
+blank, and Library lines the lines that the build compiled besides them: those of the runtime and of each library module that
+`maxon-bin/` reaches, all compiled whole (`lines compiled` of C1's build with `--timings`, less `maxon-bin/` lines); rows before
+2026-12-14 have none. A build that starts to compile more of the library grows this column, not the cost of a line. `.text` bytes is the size of C2's code (the virtual size of its `.text` section on Windows, its `__text` section on
 macOS, its first segment after the headers on Linux); rows before Phase 3 have none. Peak MB is the most physical memory C2's
 build held at once (its peak working set on Windows, its maximum resident set on Linux and macOS) and Commit MB the most it
 had committed, which only Windows tells: `—` on the other hosts, and on rows before 2026-11-22. The numbers of one host are
 not those of another, even of one target: Host is the machine's name and its target (`eric-pc x64-windows`, `coordinator
 x64-windows`, `cloud x64-linux`), the name being the lowercased hostname or the value of `MAXON_SELFTIME_MACHINE` when that is
 set, and the watch compares a row only with the last five rows of its own Host cell. Watch is empty, or says which of C2's time,
-Cached ms and Peak MB rose, per thousand lines of `maxon-bin/`, over the median of that machine's last five rows that have it (with
+Cached ms and Peak MB rose, per thousand lines compiled (`maxon-bin/` lines and Library lines), over the median of that machine's last five rows that have it and Library lines (with
 at least three) by more than the wider of those rows' spread (least to most, in percent of their median) and the spread of the row's
 own five runs (`gate land` says it in words on its `Landed:` line); rows before 2026-12-13 were marked over a fixed 3%. Before each of C2's timed builds and rebuilds `gate selftime` waits,
 in windows of a second and for at most 30 s, until the other processes' use of the machine's processors is back to this machine's
@@ -68,8 +70,8 @@ taken on `eric-pc` and whose cell was corrected. Cached ms is C2 rebuilding `max
 line is added to a source file of `check`, a module in the middle of the graph (the median of five, each after a touch of its own, in a copy
 of the tree with a cache of its own): what a change of one module costs; rows before 2026-11-29 have none.
 
-| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|
+| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|
 | 2026-11-21 | 750979c | cutover: seed, Go compiler removed | 49378 | 7723 | 7850 | 7355 | — |
 | 2026-11-21 | 8cbb12d | fix command; specs at 2,251 | 50660 | 7972 | 7113 | 7132 | — |
 | 2026-11-21 | c840d38 | formatter selftests | 50743 | 7810 | 7145 | 7422 | — |

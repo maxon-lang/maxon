@@ -92,7 +92,7 @@ naming the step. It prints a `Landing:` line when it takes the lock, and at the 
 session:
 
 ```
-Landed: <subject> at <sha> (gate <total>, slowest <two steps>; tier <x>; self compile C2 <ms> ms on <machine> <target> (<ms> ms per 1000 lines of maxon-bin/); its row is on main)
+Landed: <subject> at <sha> (gate <total>, slowest <two steps>; tier <x>; self compile C2 <ms> ms on <machine> <target> (<ms> ms per 1000 lines compiled); its row is on main)
 ```
 
 (`tier <x>` is `none` or `rebased`, the highest of any round.) The push is made when `Landing time:` is printed; the `Landed:` line follows the timing
@@ -107,7 +107,7 @@ and says so after `tier <x>` in the `Landed:` line. Never run `.\tools\gate.ps1 
 own commit, and do not gate a row. The row's Host cell is this machine's name and its target (`workstation x64-windows`): the
 lowercased hostname, or `MAXON_SELFTIME_MACHINE` when set (the cloud container sets it to `cloud`), and rows with no machine are the
 coordinator's. A landing of other changes has no such part. **Read the line for `WATCH:`**: it means a watched figure — C2's
-build time, C2's cached rebuild after a touch (the Cached column) or the peak of C2's memory (Peak MB) — per 1000 lines of `maxon-bin/`
+build time, C2's cached rebuild after a touch (the Cached column) or the peak of C2's memory (Peak MB) — per 1000 lines compiled
 rose over the median of this machine's last five rows that have it (at least three) by more than the wider of those rows' own spread
 (least to most, in percent of their median) and the spread of the landing's five runs of it. No figure is compared in absolute terms,
 so a larger `maxon-bin/` alone marks nothing; the words say which figure rose and both spreads;

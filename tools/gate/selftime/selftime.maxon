@@ -123,7 +123,7 @@ end 'runCommand'
 
 // landingWords are what the line of a landing says of the timing.
 export function landingWords(record Record, watch Watch) returns String
-	var words = "; self compile C2 {record.c2 / sys.millisecond} ms on {record.host} ({record.millisPerThousandLines():.1} ms per 1000 lines of maxon-bin/)"
+	var words = "; self compile C2 {record.c2 / sys.millisecond} ms on {record.host} ({record.millisPerThousandLines():.1} ms per 1000 lines compiled)"
 	if record.settled > 0 then words = "{words}; settled {(record.settled as FullRangeFloat) / quiet.secondNanos:.1} s"
 	if watch.text() != "" then words = "{words}; {watch.text()}"
 	let growth = record.growth.words()
@@ -211,7 +211,8 @@ end 'measure'
 // where the system does not say, the processor time its compiler used, what the machine did beside it (busyVerdict), "" on a quiet
 // machine, and the waits for the machine to settle before it: their time past the windows that every wait takes, and the words of
 // one that did not settle. A watched build (medianOf) is the median of its runs, each figure on its own, and has the spread of the
-// runs' wall times and of their peaks of resident memory (spreadPercent), which a single build has as 0.
+// runs' wall times and of their peaks of resident memory (spreadPercent), which a single build has as 0. compiled are the lines the build
+// compiled where it counted them (countedBuild).
 type Build
 	var elapsed as sys.Nanos
 	var peakResident as Count
@@ -222,14 +223,15 @@ type Build
 	var unsettled as String
 	var elapsedSpread as FullRangeFloat
 	var residentSpread as FullRangeFloat
+	var compiled as Count
 
 	static function none() returns Build
-		return Build{elapsed: 0, peakResident: 0, peakCommit: 0, cpu: 0, busy: "", waited: 0, unsettled: "", elapsedSpread: 0.0, residentSpread: 0.0}
+		return Build{elapsed: 0, peakResident: 0, peakCommit: 0, cpu: 0, busy: "", waited: 0, unsettled: "", elapsedSpread: 0.0, residentSpread: 0.0, compiled: 0}
 	end 'none'
 
 	// measured is a build whose memory and processor time are what the system measured of its compiler.
 	static function measured(elapsed sys.Nanos, usage ProcessUse) returns Build throws sys.Failure
-		return Build{elapsed: elapsed, peakResident: sys.bytesOf(usage.peakResident), peakCommit: sys.bytesOf(usage.peakCommit), cpu: try quiet.childCpu(usage), busy: "", waited: 0, unsettled: "", elapsedSpread: 0.0, residentSpread: 0.0}
+		return Build{elapsed: elapsed, peakResident: sys.bytesOf(usage.peakResident), peakCommit: sys.bytesOf(usage.peakCommit), cpu: try quiet.childCpu(usage), busy: "", waited: 0, unsettled: "", elapsedSpread: 0.0, residentSpread: 0.0, compiled: 0}
 	end 'measured'
 end 'Build'
 
@@ -275,11 +277,13 @@ type Timing implements sys.DirectoryWork
 		end 'seed'
 		record.seed = bySeed.elapsed
 		quiet.say(log, line: "the seed builds maxon-bin/ in {bySeed.elapsed / sys.millisecond} ms")
-		let byC1 = try build(tree, compiler: c1, output: c2) otherwise (error) 'c1'
+		let byC1 = try countedBuild(tree, compiler: c1, output: c2) otherwise (error) 'c1'
 			quiet.say(log, line: "selftime: C1 does not build maxon-bin/: {error.text()}")
 			return
 		end 'c1'
 		record.c1 = byC1.elapsed
+		if byC1.compiled < record.lines then throw sys.fail("selftime: C1's build of maxon-bin/ compiled {byC1.compiled} lines, fewer than maxon-bin/'s {record.lines}")
+		record.library = byC1.compiled - record.lines
 		quiet.say(log, line: "C1 builds maxon-bin/ in {byC1.elapsed / sys.millisecond} ms")
 		var uncached = UncachedRun.make(tree, compiler: c2, output: c3)
 		let byC2 = try medianOf(uncached, what: "the build of maxon-bin/ by {c2}", done: "C2 builds maxon-bin/", baseline: baseline, log: log) otherwise (error) 'c2'
@@ -333,12 +337,30 @@ end 'measureGrowth'
 // build runs the compiler on maxon-bin/ of the tree, uncached, writes the executable to output, and gives its wall time, the peak of
 // its memory and its processor time.
 function build(tree String, compiler String, output String) returns Build throws sys.Failure
-	let args = try compilers.Builder.make().selfBuildArgs(compiler, path: output, extra: StringArray.create(0))
+	let timed = try selfBuild(tree, compiler: compiler, output: output, extra: StringArray.create(0))
+	return try Build.measured(timed.elapsed, usage: timed.out.usage)
+end 'build'
+
+// countedBuild is build with --timings, with the lines that the build compiled (timings.Report.linesCompiled). It is C1's build, whose
+// time no watch reads: the clock that --timings reads around each task is no part of C2's figures.
+function countedBuild(tree String, compiler String, output String) returns Build throws sys.Failure
+	let timed = try selfBuild(tree, compiler: compiler, output: output, extra: [timingsFlag])
+	var built = try Build.measured(timed.elapsed, usage: timed.out.usage)
+	built.compiled = try (try timings.read(timed.out.output)).linesCompiled() otherwise (error) 'uncounted'
+		throw sys.fail("{compiler} build maxon-bin {timingsFlag}: {error.text()}")
+	end 'uncounted'
+	return built
+end 'countedBuild'
+
+let timingsFlag = "--timings"
+
+function selfBuild(tree String, compiler String, output String, extra StringArray) returns selftouch.Timed throws sys.Failure
+	let args = try compilers.Builder.make().selfBuildArgs(compiler, path: output, extra: extra)
 	let timed = try selftouch.timedBuild(tree, env: compilers.cacheOffEnvironment(), compiler: compiler, args: args)
 	if not timed.out.succeeded then throw sys.fail("{compiler} build maxon-bin: {timed.out.ending}\n{timed.out.output}")
 	if not File.exists(try sys.pathOf(output)) then throw sys.fail("{compiler} build maxon-bin wrote no {output}")
-	return try Build.measured(timed.elapsed, usage: timed.out.usage)
-end 'build'
+	return timed
+end 'selfBuild'
 
 // TimedRun is one run of a watched figure, which watchedRun waits for a settled machine before and judges after.
 interface TimedRun

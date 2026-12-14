@@ -1,6 +1,6 @@
 typealias Records = Array with Record
 
-let tableHead = "# Self compile times\n\n| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|\n"
+let tableHead = "# Self compile times\n\n| Date | Commit | Stage | `maxon-bin/` lines | Seed ms | C1 ms | C2 ms | `.text` bytes | Peak MB | Commit MB | Host | Watch | Cached ms | Library lines |\n|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---:|\n"
 
 // growthHead is what the growth table of a file begins with, up to its first row.
 function growthHead() returns String
@@ -21,13 +21,17 @@ function mebibytes(megabytes Count) returns Count
 	return try megabytes * bytesPerMegabyte otherwise panic("too large")
 end 'mebibytes'
 
+// testLibraryLines are the lines of the library and the runtime of every record, which recordOf's lines, those compiled, hold.
+let testLibraryLines = 40000
+
 function recordOf(host String, date String, commit String, lines Count, c2 Count, cached Count) returns Record
 	var r = Record.empty()
 	r.date = date.clone()
 	r.commit = commit.clone()
 	r.note = "note {commit}"
 	r.host = host.clone()
-	r.lines = lines
+	r.lines = try lines - testLibraryLines otherwise panic("fewer lines than the library's")
+	r.library = testLibraryLines
 	r.seed = 1000 * millis
 	r.c1 = 1500 * millis
 	r.c2 = nanos(c2)
@@ -75,7 +79,7 @@ test 'a row has every cell, the host and the watch among them, and a dash for wh
 	var r = recordOf(pc, date: "2026-12-01", commit: "abcdef12", lines: 190000, c2: 2500, cached: 600)
 	r.peakCommit = 0
 	r.watch = "C2 +4.0%"
-	let want = "| 2026-12-01 | abcdef12 | note abcdef12 | 190000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | — | eric-pc x64-windows | C2 +4.0% | 600 |"
+	let want = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | — | eric-pc x64-windows | C2 +4.0% | 600 | 40000 |"
 	if r.row() != want then panic("the row is\n{r.row()}\nwant\n{want}")
 end 'a row has every cell, the host and the watch among them, and a dash for what was not measured'
 
@@ -83,11 +87,11 @@ test 'the Peak MB and Commit MB cells are what the system measured of the build,
 	let windows = ProcessUse.create(Reading.value(CpuTime.create(2000000000, system: 300000000)), peakResident: Reading.value(524288000), peakCommit: Reading.value(734003200))
 	var r = recordOf(pc, date: "2026-12-01", commit: "abcdef12", lines: 190000, c2: 2500, cached: 600)
 	noteMemory(r, build: try Build.measured(nanos(2500), usage: windows) otherwise panic("the build's processor time is given"))
-	let measured = "| 2026-12-01 | abcdef12 | note abcdef12 | 190000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | 700.0 | eric-pc x64-windows |  | 600 |"
+	let measured = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | 700.0 | eric-pc x64-windows |  | 600 | 40000 |"
 	if r.row() != measured then panic("the row is\n{r.row()}\nwant\n{measured}")
 	let elsewhere = ProcessUse.create(Reading.value(CpuTime.create(2000000000, system: 300000000)), peakResident: Reading.value(524288000), peakCommit: Reading.unsupported)
 	noteMemory(r, build: try Build.measured(nanos(2500), usage: elsewhere) otherwise panic("the build's processor time is given"))
-	let unmeasured = "| 2026-12-01 | abcdef12 | note abcdef12 | 190000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |"
+	let unmeasured = "| 2026-12-01 | abcdef12 | note abcdef12 | 150000 | 1000 | 1500 | 2500 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 | 40000 |"
 	if r.row() != unmeasured then panic("the row is\n{r.row()}\nwant\n{unmeasured}")
 end 'the Peak MB and Commit MB cells are what the system measured of the build, and a dash where it gives no figure'
 
@@ -111,6 +115,22 @@ test 'old rows are read as the coordinator machines'
 	expectRow(targetOnly, host: "coordinator x64-linux", c2: 1800.0)
 	if parseRow("| Date | Commit |").isSome() then panic("a row with no C2 cell is read")
 end 'old rows are read as the coordinator machines'
+
+test 'a row before the Library lines column is read with none, and is compared with nothing'
+	let before = "| 2026-12-01 | abc1236 | old | 190000 | 900 | 1200 | 2000 | 4000000 | 500.0 | — | eric-pc x64-windows |  | 600 |"
+	let read = parseRow(before).unwrap()
+	if read.lines != 190000 or read.library != 0 then panic("{before} is read with {read.lines} and {read.library} lines")
+	let written = recordOf(pc, date: "2026-12-02", commit: "abc1237", lines: 190000, c2: 2000, cached: 600)
+	let back = parseRow(written.row()).unwrap()
+	if back.lines != 150000 or back.library != testLibraryLines then panic("{written.row()} is read with {back.lines} and {back.library} lines")
+	var text = tableHead.clone()
+	for i in 0 upto 5 'old'
+		text = "{text}{before.replace("abc1236", with: "abc{i}")}\n"
+	end 'old'
+	let rows = try readRows("{text}{tableTail()}") otherwise panic("the table is not read")
+	let w = watchRecord(rows, record: recordOf(pc, date: "2026-12-02", commit: "abc1237", lines: 190000, c2: 4000, cached: 600))
+	if w.marked() then panic("a row is compared with rows per line of maxon-bin/ alone: {w.words}")
+end 'a row before the Library lines column is read with none, and is compared with nothing'
 
 test 'a row goes in the order of the dates and replaces the row of its commit and machine'
 	var later = flat(2000)
@@ -163,13 +183,13 @@ function spread(c2 Count) returns Records
 	return out
 end 'spread'
 
-test 'a figure is marked when it rises past the spread of the rows it is compared with, per thousand lines of maxon-bin/'
+test 'a figure is marked when it rises past the spread of the rows it is compared with, per thousand lines compiled'
 	let over = watched(flat(2100), history: spread(2000))
 	if over.cell != "C2 +5.0%" then panic("the cell is \"{over.cell}\"")
-	if over.words != "WATCH: C2's build took 11.05 ms per 1000 lines, 5.0% over the median 10.53 of 5 rows, whose spread is 4.0% (its runs' 0.0%) (per 1000 lines of maxon-bin/ against the last rows of coordinator x64-windows; a figure is marked past the wider of their spread and its own runs')" then panic("the words are {over.words}")
+	if over.words != "WATCH: C2's build took 11.05 ms per 1000 lines, 5.0% over the median 10.53 of 5 rows, whose spread is 4.0% (its runs' 0.0%) (per 1000 lines compiled against the last rows of coordinator x64-windows; a figure is marked past the wider of their spread and its own runs')" then panic("the words are {over.words}")
 	let within = watched(flat(2070), history: spread(2000))
 	if within.marked() or within.text() != "" then panic("3.5% over rows 4% apart is marked: {within.words}")
-end 'a figure is marked when it rises past the spread of the rows it is compared with, per thousand lines of maxon-bin/'
+end 'a figure is marked when it rises past the spread of the rows it is compared with, per thousand lines compiled'
 
 test 'the spread of the record own runs is the line when it is the wider'
 	var noisy = flat(2100)
@@ -183,7 +203,7 @@ test 'a tree that grew is compared per line, never in milliseconds'
 	var smaller = Records.create(0)
 	for r in spread(1600) 'rows'
 		var each = r.clone()
-		each.lines = 152000
+		each.lines = 152000 - testLibraryLines
 		smaller.push(each)
 	end 'rows'
 	let grown = watched(flat(2000), history: smaller)

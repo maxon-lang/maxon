@@ -1,5 +1,5 @@
 // The report of a compile with --timings (maxon-bin/driver/timings.maxon), as every command of the gate reads it: the last one it
-// prints, the program's, which follows the runtime's.
+// prints, the program's, which follows the runtime's, and the lines that all of them compiled.
 
 // reportStart starts the first line of a report, headerStage names the header row of its table of stages, and totalStage the row
 // that totals and ends the table. A stage's row is its name, its milliseconds and its share of the total.
@@ -22,6 +22,10 @@ let heapColumns = 7
 let heapAllocationsAt = 1
 
 let heapBytesAt = 4
+
+// linesPrefix starts the line of the lines a compile compiled, `lines compiled: <n>`, which a build prints once for each of its
+// compiles: the runtime's, when it is not cached, and the program's.
+let linesPrefix = "lines compiled:"
 
 // Stage is a row of the table of stages.
 export type Stage
@@ -46,14 +50,16 @@ export type Heap
 end 'Heap'
 
 // Report is a report's table of stages and its total in milliseconds, and the line of the heap, which a compiler built before the
-// line existed does not print.
+// line existed does not print. lines is the sum of every report's line of the lines compiled, which a compiler built before that
+// line existed does not print either.
 export type Report
 	export var stages as Stages
 	export var total as FullRangeFloat
 	export var heap as Option with Heap
+	export var lines as Option with Count
 
 	static function empty() returns Report
-		return Report{stages: Stages.create(0), total: 0.0, heap: Option.none}
+		return Report{stages: Stages.create(0), total: 0.0, heap: Option.none, lines: Option.none}
 	end 'empty'
 
 	// millisOf is the milliseconds of the stage.
@@ -71,6 +77,15 @@ export type Report
 			none then throw sys.fail("--timings: the report has no line \"{heapPrefix} ...\" of what the compiler allocated")
 		end 'heap'
 	end 'heapUse'
+
+	// linesCompiled are the lines that are not blank of every module that the build's compiles compiled, the runtime's among them
+	// when the build compiled it.
+	export function linesCompiled() returns Count throws sys.Failure
+		match lines 'lines'
+			some(n) then return n
+			none then throw sys.fail("--timings: the output has no line \"{linesPrefix} <n>\"")
+		end 'lines'
+	end 'linesCompiled'
 end 'Report'
 
 // read is the last report of the text that a compile with --timings wrote.
@@ -78,6 +93,8 @@ export function read(text String) returns Report throws sys.Failure
 	var report = Report.empty()
 	var inTable = false
 	var ended = false
+	var lines = 0 as Count
+	var linesRead = false
 	for line in text.lines() 'lines'
 		if line.startsWith(reportStart) 'start'
 			report = Report.empty()
@@ -85,6 +102,12 @@ export function read(text String) returns Report throws sys.Failure
 			ended = false
 			continue 'lines'
 		end 'start'
+		if line.startsWith(linesPrefix) 'compiled'
+			let counted = try countOf((try line.cutPrefix(linesPrefix) otherwise panic("timings: the line starts with linesPrefix")).trim(), line: line)
+			lines = try lines + counted otherwise panic("timings: lines past the count")
+			linesRead = true
+			continue 'lines'
+		end 'compiled'
 		let fields = line.splitOn()
 		if ended and fields.count() == heapColumns and fields.get(0) == heapPrefix 'heap'
 			report.heap = Option.some(Heap.make(try countIn(fields, at: heapAllocationsAt, line: line), bytes: try countIn(fields, at: heapBytesAt, line: line)))
@@ -104,10 +127,14 @@ export function read(text String) returns Report throws sys.Failure
 		end 'stage'
 	end 'lines'
 	if not ended then throw sys.fail("--timings: no table of stages ended by a \"{totalStage}\" row in\n{text}")
+	if linesRead then report.lines = Option.some(lines)
 	return report
 end 'read'
 
 function countIn(fields StringArray, at Count, line String) returns Count throws sys.Failure
-	let field = try fields.get(at) otherwise panic("timings: a heap line has heapColumns fields")
-	return try Count.fromString(field) otherwise throw sys.fail("--timings: the count \"{field}\" in \"{line}\" is not a number")
+	return try countOf(try fields.get(at) otherwise panic("timings: a heap line has heapColumns fields"), line: line)
 end 'countIn'
+
+function countOf(field String, line String) returns Count throws sys.Failure
+	return try Count.fromString(field) otherwise throw sys.fail("--timings: the count \"{field}\" in \"{line}\" is not a number")
+end 'countOf'
