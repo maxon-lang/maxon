@@ -7,6 +7,9 @@ export const LIMIT_PERCENT = 99;
 // The orchestrator's own session spends from the account it runs on, so its workers keep below this there.
 export const ORCHESTRATOR_LIMIT_PERCENT = 95;
 export const LIVE_HEARTBEAT_MINUTES = 30;
+// A worker on an open task heartbeats at its steps, and a step (a gate, a long build) can outlast LIVE_HEARTBEAT_MINUTES; it is
+// silent, and pinged, only past this.
+export const SILENT_HEARTBEAT_MINUTES = 60;
 export const MIN_RATE_SPAN_MINUTES = 20;
 export const HISTORY_HOURS = 12;
 export const HISTORY_SPACING_SECONDS = 240;
@@ -144,6 +147,8 @@ export function budgetInput({ pick, names, openTasks, now }) {
 export function planBudget({ heartbeats, histories, usages, names, now, holds, clouds, starts, localOnly }) {
   const ageMinutes = at => (now - at) / SECONDS_PER_MINUTE;
   const live = heartbeats.filter(row => ageMinutes(row.at) < LIVE_HEARTBEAT_MINUTES);
+  // A worker on an open task counts until it is silent: counting it out at a long step would start a second session beside it.
+  const counted = heartbeats.filter(row => ageMinutes(row.at) < (row.state === STATE.working && row.task != null ? SILENT_HEARTBEAT_MINUTES : LIVE_HEARTBEAT_MINUTES));
   const heard = heartbeats.flatMap(row => row.usage ? [row.account, usageAccount(row)] : [row.account]);
   const orchestratorAccount = heartbeats.filter(row => row.id === ORCHESTRATOR_ID && row.account).sort((a, b) => b.at - a.at)[0]?.account ?? null;
   const accounts = [...new Set([...heard, ...usages.map(entry => entry.key), ...histories.map(entry => entry.key), ...names.keys()])].sort();
@@ -152,7 +157,7 @@ export function planBudget({ heartbeats, histories, usages, names, now, holds, c
 
   for (const acct of accounts) {
     const limit = acct === orchestratorAccount ? ORCHESTRATOR_LIMIT_PERCENT : LIMIT_PERCENT;
-    const workers = live.filter(row => row.account === acct && row.id !== ORCHESTRATOR_ID);
+    const workers = counted.filter(row => row.account === acct && row.id !== ORCHESTRATOR_ID);
     const working = workers.filter(row => row.state === STATE.working).length;
     const available = workers.length;
     const polled = usages.find(entry => entry.key === acct)?.data;

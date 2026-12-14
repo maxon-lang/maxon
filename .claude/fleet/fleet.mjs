@@ -7,7 +7,7 @@ import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STATUS, claimedIssues, assignableIssues, isClassWork, roadmapIssue, unprioritizedIssues } from '../roadmap/items.mjs';
 import { REPEAT, GhError, gh, api, runGh, ghOutcome, sleep } from '../lib/gh.mjs';
-import { LIVE_HEARTBEAT_MINUTES, SCOPE_SEPARATOR, PAUSE_ACTION, STOP_ACTION, HELD_ACTION, ORCHESTRATOR_ID, PACE, STATE, POLL_INTERVAL_MINUTES, RECORD_KIND, PROVIDER, ACCOUNT_LABEL_LENGTH, accountLabel, budgetInput, planBudget } from './budget.mjs';
+import { LIVE_HEARTBEAT_MINUTES, SILENT_HEARTBEAT_MINUTES, SCOPE_SEPARATOR, PAUSE_ACTION, STOP_ACTION, HELD_ACTION, ORCHESTRATOR_ID, PACE, STATE, POLL_INTERVAL_MINUTES, RECORD_KIND, PROVIDER, ACCOUNT_LABEL_LENGTH, accountLabel, budgetInput, planBudget } from './budget.mjs';
 import { endFailuresWithTheirMessage } from '../lib/failure.mjs';
 
 endFailuresWithTheirMessage(import.meta.url);
@@ -15,7 +15,6 @@ endFailuresWithTheirMessage(import.meta.url);
 const SESSION_KEY = 'session';
 const STATUS_LINE_LIMIT_KINDS = { five_hour: SESSION_KEY, seven_day: 'weekly_all' };
 const USAGE_COMMAND = '/usage';
-const SILENT_HEARTBEAT_MINUTES = 60;
 const DEFAULT_POLL_SECONDS = 30;
 const WAITING_HEARTBEAT_SECONDS = 600;
 const WAIT_TIMEOUT_EXIT = 3;
