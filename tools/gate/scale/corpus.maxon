@@ -2421,8 +2421,18 @@ function nsHelperValue(m KnobIndex, argument TrackedValue) returns TrackedValue
 	return ScaleDomain.checked.compute(ScaleDomain.checked.compute(argument, op: TrackedOp.add, y: nsHiddenIncrement(m)), op: TrackedOp.add, y: argument and NsAliasMask)
 end 'nsHelperValue'
 
+function nsSharedValue(m KnobIndex, argument TrackedValue) returns TrackedValue
+	return ScaleDomain.checked.compute(argument, op: TrackedOp.add, y: nsSharedIncrement(m))
+end 'nsSharedValue'
+
+function nsGroupContribution(m KnobIndex) returns TrackedValue
+	let seed = corpusSeedValue()
+	let calls = ScaleDomain.checked.compute(nsHelperValue(m, argument: seed), op: TrackedOp.add, y: nsSharedValue(m, argument: seed))
+	return ScaleDomain.checked.compute(calls, op: TrackedOp.add, y: seed and NsAliasMask)
+end 'nsGroupContribution'
+
 function nsDeepValue(m KnobIndex, argument TrackedValue) returns TrackedValue
-	var value = ScaleDomain.checked.compute(argument, op: TrackedOp.add, y: nsSharedIncrement(m))
+	var value = nsSharedValue(m, argument: argument)
 	if m > 0 then value = ScaleDomain.checked.compute(value, op: TrackedOp.add, y: nsHelperValue(m - 1, argument: value))
 	return value
 end 'nsDeepValue'
@@ -2450,7 +2460,7 @@ function qualifiedReferenceGroup(m KnobIndex) returns String
 	var out = ""
 	out = "{out}\tlet ns{m}a = (a and {NsAliasMask}) as {moduleNs}{NsQualifierSeparator}{NsSharedAliasName}\n"
 	out = "{out}\tlet ns{m}b = (a and {NsAliasMask}) as {innerNs}{NsQualifierSeparator}{NsDeepAliasName}\n"
-	out = "{out}\tacc = acc + {asScaleInt("{moduleNs}{NsQualifierSeparator}{NsHelperPrefix}{m}({nsIntOf(m, expr: "a")})")} + {asScaleInt("ns{m}a")}{neutralizeText(ScaleDomain.checked.compute(nsHelperValue(m, argument: corpusSeedValue()), op: TrackedOp.add, y: corpusSeedValue() and NsAliasMask))}\n"
+	out = "{out}\tacc = acc + {asScaleInt("{moduleNs}{NsQualifierSeparator}{NsHelperPrefix}{m}({nsIntOf(m, expr: "a")})")} + {asScaleInt("{moduleNs}{NsQualifierSeparator}{NsSharedPrefix}{m}({nsIntOf(m, expr: "a")})")} + {asScaleInt("ns{m}a")}{neutralizeText(nsGroupContribution(m))}\n"
 	out = "{out}{accProbe("\t")}"
 	out = "{out}\tacc = acc + {asScaleInt("{innerNs}{NsQualifierSeparator}{NsDeepFuncPrefix}{m}({nsIntOf(m, expr: "a")})")} + {asScaleInt("ns{m}b")}{neutralizeText(ScaleDomain.checked.compute(nsDeepValue(m, argument: corpusSeedValue()), op: TrackedOp.add, y: corpusSeedValue() and NsAliasMask))}\n"
 	out = "{out}{accProbe("\t")}"
