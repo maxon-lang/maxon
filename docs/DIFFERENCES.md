@@ -297,9 +297,10 @@
   taken from a String or written as a literal allocates. Here it is two words, laid out as a String is: a cluster of at most
   15 bytes, which is nearly every one, is held in the words themselves and owns nothing, as a String of so few bytes is, and a
   longer one is a String of its bytes (see "Text" in SUBSET.md). What a program sees is maxon's: the same equality, order, copies and drops.
-- **More commands run at background priority.** Maxon lowers only `spec-test`, which puts itself at background priority
+- **No command lowers its own priority.** Maxon's `spec-test` puts itself at background priority
   (`Process.enterBackgroundPriority()`) once its worker branch is past, so its workers and test binaries inherit it.
-  minimaxon does so for `test`, `selftest`, `fuzz`, `build` and `check` as well, and its gate lowers itself the same way.
+  minimaxon's commands run at the priority they were started with, `spec-test` included, and so do the compilers and
+  executables they start; its gate lowers itself, so everything the gate starts runs at background priority.
 - **`MAXON_HASH_SEED` and `MAXON_HASH_TIER` are a testing switch.** maxon's runtime reads both in every program; here a
   program reads them only when it was built with `--hash-env`, a flag of `build`, `execute` and `interp` that usage does not
   list, and which the runners imply for every program they build or interpret (`corpus`, `spec-test`, `test`, `selftest`,

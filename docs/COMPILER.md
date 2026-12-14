@@ -71,11 +71,9 @@ the executable that runs; a path given to `--tree=`,
 such no-op: with its build cache it still takes a quarter of a second and writes the executable again, which Windows refuses
 while another command of the checkout runs it.
 
-The commands that keep every core busy, `test`, `selftest`, `fuzz`, `build` and `check`, put the compiler's own process at
-background priority first (`Process.enterBackgroundPriority()`), so a foreground job preempts them and the compilers and
-executables they start inherit it; a lowered process still gets every idle core, so the runtime goes on using all of them.
-`execute` keeps the priority it was started with, and so does the program it starts. The gate does the same for its own process
-(below-normal class on Windows, nice 10 on Linux and macOS), so everything it starts runs at background priority.
+Every command of the compiler runs at the priority it was started with, and so do the compilers and executables it starts. The
+gate lowers its own process (below-normal class on Windows, nice 10 on Linux and macOS), so everything the gate starts runs at
+background priority.
 
 The runners, `test`, `selftest` and `fuzz`, also put the processes they start under their own end (`__Builtins.endChildrenWithProcess()`,
 "The OS"): on Windows the runner joins a job that kills what is in it when the runner dies however it dies, so a test program
