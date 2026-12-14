@@ -13,10 +13,21 @@ let zeroInlineSlots = 6
 let paramBase = 16
 
 extension Selector
-	// threadContext is how a thread of the system compiled for reads its context.
-	function threadContext() returns X64ThreadContext
-		return x64ThreadContext(system)
-	end 'threadContext'
+	// x64ContextInto reads the running thread's context into dst: on Linux the word at fs:0, and on Windows the slot of the TEB,
+	// which gs points at, at the offset in rt.tlsOffset, as TlsGetValue reads a slot below 64, which the entry made sure the
+	// runtime's is.
+	function x64ContextInto(mutates self, dst MReg)
+		match x64ThreadContext(system) 'context'
+			fsWord then self.target(X64Form.loadRegFsBaseDisp, a: dst, b: self.constant(0), c: noMReg, aux: 0, imm: 0)
+			tlsSlot then self.x64TebContextInto(dst)
+		end 'context'
+	end 'x64ContextInto'
+
+	function x64TebContextInto(mutates self, dst MReg)
+		let offset = self.newTemp()
+		self.referring(X64Form.loadRegRip, a: offset, refers: self.symbolRef(ir.rtSymbol(ir.Rt.rtTlsOffset)))
+		self.target(X64Form.loadRegGsBaseDisp, a: dst, b: offset, c: noMReg, aux: imm32Of(target.tebTlsSlotsOffset), imm: 0)
+	end 'x64TebContextInto'
 
 	function target(mutates self, form X64Form, a MReg, b MReg, c MReg, aux Imm32, imm FullRangeInt)
 		mir.emit(newX64Target(form, a: a, b: b, c: c, aux: aux, imm: imm))
@@ -402,11 +413,13 @@ function emitCallHost(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 end 'emitCallHost'
 
 // emitHostCall calls by the host convention, Win64, with the count words of the pool from start: through the import slot
-// or the register that form, code, ref and aux name.
+// or the register that form, code, ref and aux name, with the system record written around the call (enterSystem), in
+// room of the frame past the arguments for a thread with no context.
 function emitHostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, start Count, count Count, form X64Form, code MReg, ref MRef, aux Imm32)
 	let inRegisters = argsInRegisters(sel.arch, kind: ConventionKind.host, system: sel.system, count: count)
 	let stackWords = try count - inRegisters otherwise panic("backend: more arguments in registers than a call has")
-	let frame = target.alignUp(try x64HostShadowBytes(sel.system) + stackWords * wordBytes otherwise panic("backend: more arguments than memory"), alignment: x64StackAlignment)
+	let argumentBytes = try x64HostShadowBytes(sel.system) + stackWords * wordBytes otherwise panic("backend: more arguments than memory")
+	let frame = target.alignUp(try argumentBytes + systemRecordBytes otherwise panic("backend: more arguments than memory"), alignment: x64StackAlignment)
 	let sp = x64PhysReg(rsp)
 	let saved = sel.define(X64Form.movRegReg, b: sp, c: noMReg, aux: 0, imm: 0)
 	sel.target(chooseAndRegImm(-x64StackAlignment), a: sp, b: sp, c: noMReg, aux: 0, imm: -x64StackAlignment)
@@ -417,12 +430,15 @@ function emitHostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, star
 		let at = try x64HostShadowBytes(sel.system) + (i - inRegisters) * wordBytes otherwise panic("backend: more arguments than memory")
 		sel.store(sp, disp: imm32Of(at), src: argAt(fn, start: start, index: i))
 	end 'stack'
+	let scratch = sel.offset(sp, disp: imm32Of(argumentBytes))
+	let entry = enterSystem(sel, scratch: scratch)
 	for i in 0 upto inRegisters 'registers'
 		sel.copy(x64PhysReg(x64HostArg(sel.system, index: i)), src: argAt(fn, start: start, index: i))
 	end 'registers'
 	sel.emit(newCall(form, a: code, ref: ref, aux: aux, argRegs: wordArgRegs(sel.arch, kind: ConventionKind.host, system: sel.system, count: inRegisters)))
-	sel.target(X64Form.movRegReg, a: sp, b: saved, c: noMReg, aux: 0, imm: 0)
 	sel.takeFrom(ins.dst, r: x64HostResult(sel.system))
+	leaveSystem(sel, entry: entry)
+	sel.target(X64Form.movRegReg, a: sp, b: saved, c: noMReg, aux: 0, imm: 0)
 end 'emitHostCall'
 
 // emitBounds goes to the failure block of a bounds check where the index is not below the length. The branch ends the

@@ -6,10 +6,31 @@
 // checked division, a shift by a count, compare-exchange and a bounds check.
 
 extension Selector
-	// arm64ContextRead is how a thread of the system compiled for reads its context.
-	function arm64ContextRead() returns Arm64ThreadContext
-		return arm64ThreadContext(system)
-	end 'arm64ContextRead'
+	// arm64ContextInto reads the running thread's context into dst: tpidr_el0, or the slot of the thread's TSD array, which
+	// tpidrro_el0 points at, that the key in rt.tlsOffset names.
+	function arm64ContextInto(mutates self, dst MReg)
+		match arm64ThreadContext(system) 'context'
+			threadRegister then self.arm64Instr(Arm64Form.mrsTpidr, a: dst, b: noMReg, c: noMReg, aux: 0, imm: 0)
+			tlsSlot then self.arm64TsdContextInto(dst)
+		end 'context'
+	end 'arm64ContextInto'
+
+	function arm64TsdContextInto(mutates self, dst MReg)
+		let pointer = self.arm64Define(Arm64Form.mrsTpidrro, b: noMReg, c: noMReg, aux: 0, imm: 0)
+		let tsd = self.arm64Define(Arm64Form.andRegMask, b: pointer, c: noMReg, aux: 0, imm: arm64TsdMask as FullRangeInt)
+		let refers = self.symbolRef(ir.rtSymbol(ir.Rt.rtTlsOffset))
+		let page = self.newTemp()
+		self.arm64Refer(Arm64Form.adrp, a: page, b: noMReg, refers: refers)
+		let key = self.newTemp()
+		self.arm64Refer(Arm64Form.ldr64PageOff, a: key, b: page, refers: refers)
+		self.arm64Instr(Arm64Form.ldr64Idx, a: dst, b: tsd, c: key, aux: 0, imm: 0)
+	end 'arm64TsdContextInto'
+
+	// arm64StackPointer is a register that holds the stack pointer: an operand of 31 names the zero register outside an address
+	// and an add.
+	function arm64StackPointer(mutates self) returns MReg
+		return self.arm64Define(Arm64Form.addRegImm, b: arm64PhysReg(target.Arm64Register.sp), c: noMReg, aux: 0, imm: 0)
+	end 'arm64StackPointer'
 
 	function arm64Instr(mutates self, form Arm64Form, a MReg, b MReg, c MReg, aux Imm32, imm FullRangeInt)
 		mir.emit(newArm64Target(form, a: a, b: b, c: c, aux: aux, imm: imm))
@@ -701,9 +722,10 @@ end 'arm64FixedWords'
 // emitArm64HostCall calls the code a register holds by the host convention with the count words from start of the call's
 // arguments: the first fixed of them, as far as the convention has registers, in their registers, and every later word,
 // the variadic words of a convention that passes them on the stack and the words past its last register, stored a word each
-// in order from the stack pointer, in the room the frame keeps for the most any call of the function passes there. arm64's
-// host conventions keep the registers the internal one keeps, so the call is one of the internal convention as the
-// allocator sees it.
+// in order from the stack pointer, in the room the frame keeps for the most any call of the function passes there, past
+// which is the room of the system record written around the call (enterSystem) for a thread with no context. arm64's host
+// conventions keep the registers the internal one keeps, so the call is one of the internal convention as the allocator
+// sees it.
 function emitArm64HostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr, start Count, count Count, fixed Count, code MReg)
 	if conventionKeptBy(sel.arch, kind: ConventionKind.host, system: sel.system) != conventionKeptBy(sel.arch, kind: ConventionKind.internal, system: sel.system) 'kept'
 		panic("backend: an arm64 host convention keeps other registers than the internal one, so a host call is not one of the internal convention")
@@ -715,12 +737,15 @@ function emitArm64HostCall(mutates sel Selector, fn ir.IrFunction, ins ir.Instr,
 		sel.arm64Store(sp, disp: arm64Disp(at), src: argAt(fn, start: start, index: i), float: false)
 	end 'stacked'
 	let room = try (count - inRegisters) * wordBytes otherwise panic("backend: more arguments than memory")
-	sel.mir.outgoingBytes = maxOf(sel.mir.outgoingBytes, b: room)
+	sel.mir.outgoingBytes = maxOf(sel.mir.outgoingBytes, b: try room + systemRecordBytes otherwise panic("backend: more arguments than memory"))
+	let scratch = sel.offset(sp, disp: imm32Of(room))
+	let entry = enterSystem(sel, scratch: scratch)
 	for i in 0 upto inRegisters 'registers'
 		sel.copy(arm64PhysReg(arm64HostArg(sel.system, index: i)), src: argAt(fn, start: start, index: i))
 	end 'registers'
 	sel.emit(newArm64Call(Arm64Form.blr, a: code, ref: MRef.none, aux: 0, argRegs: wordArgRegs(sel.arch, kind: ConventionKind.host, system: sel.system, count: fixed)))
 	sel.arm64TakeFrom(ins.dst, r: arm64HostResult(sel.system))
+	leaveSystem(sel, entry: entry)
 end 'emitArm64HostCall'
 
 // emitArm64Bounds goes to the failure block of a bounds check where the index is not below the length, unsigned. The

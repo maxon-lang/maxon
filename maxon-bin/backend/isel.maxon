@@ -784,6 +784,33 @@ export type Selector
 		end 'arch'
 	end 'address'
 
+	// contextInto reads the running thread's context into dst.
+	function contextInto(mutates self, dst MReg)
+		match arch 'arch'
+			x64 then self.x64ContextInto(dst)
+			arm64 then self.arm64ContextInto(dst)
+		end 'arch'
+	end 'contextInto'
+
+	// stackPointer is a register that holds the stack pointer.
+	function stackPointer(mutates self) returns MReg
+		return match arch 'arch'
+			x64 gives x64PhysReg(rsp)
+			arm64 gives self.arm64StackPointer()
+		end 'arch'
+	end 'stackPointer'
+
+	// callReturnAddress is a register that holds the address the next call of the block returns to (MRef.callReturn).
+	function callReturnAddress(mutates self) returns MReg
+		let d = self.newTemp()
+		let refers = Referent.make(MRef.callReturn, aux: 0)
+		match arch 'arch'
+			x64 then self.referring(X64Form.leaRegRip, a: d, refers: refers)
+			arm64 then self.arm64Refer(Arm64Form.adr, a: d, b: noMReg, refers: refers)
+		end 'arch'
+		return d
+	end 'callReturnAddress'
+
 	// constantArg is the word that the constant argument index of a call, its arguments from start, is.
 	function constantArg(f ir.IrFunction, start Count, index Count) returns Count
 		let r = f.argAt(try start + index otherwise panic("backend: an argument past the pool"))
@@ -1147,6 +1174,56 @@ function emitTally(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
 	let symbol = sel.mir.addSymbol(ir.tallyCounter(fn, x: ins), addend: addend)
 	sel.mir.emit(newCounter(symbol))
 end 'emitTally'
+
+// emitThreadContext reads the running thread's context, as __Raw.threadContext does.
+function emitThreadContext(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)
+	let result = sel.resultOf(ins.dst)
+	sel.contextInto(result)
+end 'emitThreadContext'
+
+// SystemEntry is where a call into the system's code wrote its system record, and the words the record held before, which
+// leaveSystem puts back.
+type SystemEntry
+	var record as MReg
+	var sp as MReg
+	var fp as MReg
+	var pc as MReg
+
+	static function make(record MReg, sp MReg, fp MReg, pc MReg) returns SystemEntry
+		return SystemEntry{record: record, sp: sp, fp: fp, pc: pc}
+	end 'make'
+end 'SystemEntry'
+
+// enterSystem writes the system record of a call into the system's code: in the running thread's context, or in the call's own
+// scratch, a system record's room of its frame, on a thread with no context, which nothing reads. A debugger walks a thread
+// that is in the system's code from it, Go's m.libcallsp, so the record holds the stack pointer the call is made with: no
+// instruction between this and the call may move the stack pointer or make a call, whose return address the record would take.
+function enterSystem(mutates sel Selector, scratch MReg) returns SystemEntry
+	let context = sel.newTemp()
+	sel.contextInto(context)
+	let own = sel.offset(context, disp: imm32Of(contextSystemRecordOffset))
+	sel.compareWith(context, value: 0)
+	let record = sel.newTemp()
+	sel.selectInto(record, cond: MCond.equal, chosen: scratch, other: own)
+	let sp = sel.load(record, disp: imm32Of(systemRecordSpOffset))
+	let fp = sel.load(record, disp: imm32Of(systemRecordFpOffset))
+	let pc = sel.load(record, disp: imm32Of(systemRecordPcOffset))
+	let stack = sel.stackPointer()
+	sel.store(record, disp: imm32Of(systemRecordSpOffset), src: stack)
+	let frame = sel.frameBase()
+	sel.store(record, disp: imm32Of(systemRecordFpOffset), src: frame)
+	let returnAddress = sel.callReturnAddress()
+	sel.store(record, disp: imm32Of(systemRecordPcOffset), src: returnAddress)
+	return SystemEntry.make(record, sp: sp, fp: fp, pc: pc)
+end 'enterSystem'
+
+// leaveSystem puts the system record back as it was before the call, so a call made in a callback from the system leaves the
+// record of the call the system is still in.
+function leaveSystem(mutates sel Selector, entry SystemEntry)
+	sel.store(entry.record, disp: imm32Of(systemRecordSpOffset), src: entry.sp)
+	sel.store(entry.record, disp: imm32Of(systemRecordFpOffset), src: entry.fp)
+	sel.store(entry.record, disp: imm32Of(systemRecordPcOffset), src: entry.pc)
+end 'leaveSystem'
 
 // emitCallImport calls the library function that the runtime names, with its words.
 function emitCallImport(mutates sel Selector, fn ir.IrFunction, ins ir.Instr)

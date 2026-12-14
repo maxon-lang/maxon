@@ -1494,7 +1494,7 @@ runtime, the backend and the lowering cannot disagree. Each row is a name, its v
 | `maxon-bin/ir/layout_gen.maxon` | `wordBytes` and `tagOffset`, which lowering sizes records and unions with |
 | `maxon-bin/backend/layout_gen.maxon` | `wordBytes`, the string length offset and the array box, which the drop and copy routines read |
 | `stdlib/system/sampler/layout_gen.maxon` | the record the library's Sampler hands the runtime's macOS sample routine (the thread's registers and the spans of the signal trampoline after them), THREAD_BASIC_INFO, and the prologue and the size of `rt.sigreturn`, which the Sampler spans the trampoline by |
-| `maxon-bin/mxdbg/contract_gen.maxon` | the figures of the runtime's records that a debugger reads (the green threads' list, ids, statuses and holds, the context's and the switch record's words), each a constant of its name and a figure `contractFigures` gives, which the backend writes into every sidecar |
+| `maxon-bin/mxdbg/contract_gen.maxon` | the figures of the runtime's records that a debugger reads (the green threads' list, ids, statuses and holds, the context's, the system record's and the switch record's words), each a constant of its name and a figure `contractFigures` gives, which the backend writes into every sidecar |
 
 A byte array's box is an array's box (length, capacity, buffer address), so one set of offsets serves both.
 
@@ -4482,7 +4482,7 @@ the value comes back into its own register, which the instructions between were 
 and `frameTeardown`. A form's register operands are in one order: the register it defines, then the one a two-address form
 reads and writes (which the definition must be given the register of: `reuses`), then the ones it reads. `aux` is a
 memory operand's displacement, or what the reference of a form's last 32-bit field names (`MRef`: an edge, a symbol of the
-function's `symbols`, a data offset, an import), which the encoder turns into the same label uses and fixups as the rest
+function's `symbols`, a data offset, an import, the address the block's next call returns to), which the encoder turns into the same label uses and fixups as the rest
 of the backend. `machine.maxon` holds the constraints the allocator reads, never the encodings, over the tables of every
 form by FormID and of every architecture (`machine_gen.maxon`): `operandCount`,
 `defines`, `reuses`, `implicitUses` (a form's fixed uses, and the result registers at a return) and `implicitDefs` (fixed
@@ -4915,9 +4915,10 @@ offset (a plain `mov` on x64, whose loads are acquires and stores releases, and 
 are sequentially consistent between themselves, as Go's `atomic.Load` and `Store` are, though a plain load after a
 `stlr` may be done before it); `atomicadd`, `atomicxchg` and `cmpxchg` at the address plus
 the offset (`lock xadd`, `xchg`, `lock cmpxchg`; LSE's `ldaddal`, `swpal` and `casal` on arm64); `spinpause`; `threadcontext`, which on Windows reads the slot straight from the
-TEB (`mov rax, gs:[rcx + 0x1480]`, `rcx` the slot's offset in `g.tlsOffset`) and on Linux the word that `fs` points at
-(`mov rax, fs:[0]`), maxon's thread pointer; `callcode`, an indirect call; `callhost`, an indirect call by the host convention, which
-`emitHostCall` sets up as it does an import's; and `copyBytes`, a call of the entry `rt.copyBytes`. Each
+TEB (`mov rax, gs:[rcx + 0x1480]`, `rcx` the slot's offset in `g.tlsOffset`), on macOS the thread's slot of the TSD
+array that `tpidrro_el0` points at, and on Linux the word that `fs` points at
+(`mov rax, fs:[0]`, `tpidr_el0` on arm64), maxon's thread pointer; `callcode`, an indirect call; `callhost`, an indirect call by the host convention, which
+`emitHostCall` (`emitArm64HostCall` on arm64) sets up as it does an import's; and `copyBytes`, a call of the entry `rt.copyBytes`. Each
 ordered access, atomic operation and `spinpause` reads and writes memory, so no pass moves a load or a store across one;
 a plain `loadraw` or `storeraw` is ordered on x64 alone, so on arm64 a word that threads hand over without a lock
 needs an ordered access. The interpreter never runs the
@@ -4929,6 +4930,13 @@ seed compiles `runtime/` with its own layout when it builds C1): each lowers to 
 from `strword`, room an `rt.alloc` that `strmake` makes an owner of, `stringSize` two words). `maxon-bin/backend` writes them
 (`visitLoadRaw`, `visitStoreRaw`, `visitGlobalAddr`, `emitSyscall`, and `emitCallImport`, which aligns the stack itself, since a Maxon
 function's frame is not aligned, and keeps `rsp` in a value that allocation puts in a register Win64 keeps).
+An import's call and a `callhost` write the thread's system record around the call (`enterSystem` and `leaveSystem`,
+Go's `m.libcallsp` and `m.libcallpc`): before it, in the context's words at `contextSystemRecordOffset`, the stack pointer
+the call is made with, the frame pointer and the address the call returns to (`MRef.callReturn`, a `lea` of `rip` on x64
+and an `adr` on arm64), and after it the three words the record held before, so a call made from a callback of the system
+leaves its caller's record in place. A debugger walks a thread that is in the system's code from that record. A thread with
+no context (a thread of the system's that runs the runtime's code) writes the record to room of the call's own frame, chosen
+by a conditional move, so the call takes no branch.
 
 **From an entry to a function.** The runtime entries the compiler calls are the `entry` rows of `maxon-bin/ir/runtime_entries.tsv`
 (`ir.Rt`), and its `function` rows name the function of `runtime/` that defines each one with its signature
@@ -4992,8 +5000,9 @@ switch record of its scheduler, Go's g0, the room its clock and its take of even
 waiters it is among and its park note, Go's m.park), its idle flag, the pair of switch records a switch is given, whether it is in a blocking call, whether it spins, whether it is the main thread's drain, the pending
 preemption, what stops the thread (a handle on Windows, the thread id on Linux), the code `rt.asyncPreempt` and the
 preemption signal call, the processor it is handed, the idle list's link, and the code a thread the runtime starts runs
-(`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set).
-`contextBytes` is 24 words, which the entry reserves for the main thread, so the stub of the compiler that built a
+(`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set), and its
+system record (`contextSystemRecordOffset`, which an import's call and a `callhost` write).
+`contextBytes` is 27 words, which the entry reserves for the main thread, so the stub of the compiler that built a
 program fixes it and the offsets the stub reads. The entry stub of either system has three routines for them, each a section that the
 link keeps only when the runtime's code names it (`maxon-bin/backend/green.maxon`):
 

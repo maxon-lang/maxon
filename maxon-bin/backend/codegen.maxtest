@@ -659,8 +659,8 @@ function vexPrefixes(code ByteArray) returns VexPrefixList
 	let last = code.count() - (vexWindow - 1)
 	for at in 0 upto last 'scan'
 		let first = codeByte(code, at: at)
-		let second = codeByte(code, at: at + 1)
-		let third = codeByte(code, at: at + 2)
+		let second = codeByte(code, at: target.sum(at, b: 1))
+		let third = codeByte(code, at: target.sum(at, b: 2))
 		if first == vexTwoByte then found.push(VexPrefix.make(false, map: 1, pp: second and 3, long: (second and 4) != 0, opcode: third))
 		if first == vexThreeByte then found.push(VexPrefix.make(true, map: second and 0x1F, pp: third and 3, long: (third and 4) != 0, opcode: codeByte(code, at: at + 3)))
 	end 'scan'
@@ -851,3 +851,234 @@ test 'a String copy and drop test the word before the routine call'
 	expectStringTests(ast.Target.linuxX64())
 	expectStringTests(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux))
 end 'a String copy and drop test the word before the routine call'
+
+// The forms the system record's case reads. x64: lea of a rip-relative address (a REX.W prefix, 8D, a ModRM of mod 0 and rm
+// 5, then the 32-bit displacement), call of a register (FF, a ModRM of mod 3 and reg 2, after a REX.B prefix for r8 to r15) and
+// mov between a register and memory (89 stores, 8B loads); arm64: adr, whose 21-bit offset is immlo at bit 29 and immhi at bit
+// 5, blr, and str and stp of words at an unsigned or a signed offset, whose base is bits 5 to 9.
+let x64LeaOpcode = 0x8D as Count
+
+let x64LeaRipBytes = 7 as Count
+
+let x64Disp32Bytes = 4 as Count
+
+let x64Disp32Sign = 0x80000000 as Count
+
+let x64RipModRm = 0x05 as Count
+
+let x64ModRmModeAndRm = 0xC7 as Count
+
+let x64RexW = 0x48 as Count
+
+let x64RexWR = 0x4C as Count
+
+let x64RexFirst = 0x40 as Count
+
+let x64RexLast = 0x4F as Count
+
+let x64Group5 = 0xFF as Count
+
+let x64CallRegisterFirst = 0xD0 as Count
+
+let x64CallRegisterLast = 0xD7 as Count
+
+let x64StoreOpcode = 0x89 as Count
+
+let x64LoadOpcode = 0x8B as Count
+
+let x64RegisterMode = 3 as Count
+
+let x64Disp8Mode = 1 as Count
+
+let x64Disp32Mode = 2 as Count
+
+let x64SibRm = 4 as Count
+
+let x64ModeShift = 6 as Count
+
+let x64RmField = 7 as Count
+
+let x64RexB = 1 as Count
+
+let x64NoDispMode = 0 as Count
+
+let x64FrameRm = 5 as Count
+
+let arm64AdrBits = 0x10000000 as Count
+
+let arm64AdrMask = 0x9F000000 as Count
+
+let arm64BlrBits = 0xD63F0000 as Count
+
+let arm64BlrMask = 0xFFFFFC1F as Count
+
+let arm64StrWordBits = 0xF9000000 as Count
+
+let arm64StpWordBits = 0xA9000000 as Count
+
+let arm64StoreFormMask = 0xFFC00000 as Count
+
+let arm64RegisterNumberField = 31 as Count
+
+let arm64BaseShift = 5 as Count
+
+let arm64Imm12Field = 0xFFF as Count
+
+let arm64Imm12Shift = 10 as Count
+
+let arm64Imm7Field = 0x7F as Count
+
+let arm64Imm7Sign = 0x40 as Count
+
+let arm64Imm7Shift = 15 as Count
+
+let arm64AdrHighField = 0x7FFFF as Count
+
+let arm64AdrLowField = 3 as Count
+
+let arm64AdrLowShift = 29 as Count
+
+let arm64AdrLowBits = 2 as Count
+
+// systemRecordCall is the code of a function that calls the code at an address, as a call of a library function does, on a target
+// whose system its programs reach through its libraries.
+function systemRecordCall(machine ast.Target) returns ByteArray
+	var p = ir.irProject()
+	p.target = machine.clone()
+	let id = addFunction(p, name: "host", errTy: ast.noType)
+	return unitOf(p, f: hostCallOf(id, words: 1)).asm.code.clone()
+end 'systemRecordCall'
+
+// requireRecordWords requires the offsets a code stored at, of a base other than the stack and the frame, to be the system
+// record's words, each once.
+function requireRecordWords(stored project.CountList, where String)
+	let words = [systemRecordSpOffset, systemRecordFpOffset, systemRecordPcOffset] as project.CountList
+	for word in words 'words'
+		var times = 0 as Count
+		for offset in stored 'stored'
+			if offset == word then times = target.sum(times, b: 1)
+		end 'stored'
+		if times != 1 then panic("the code {where} stores the system record's word at {word} {times} times, not once")
+	end 'words'
+	if stored.count() != words.count() then panic("the code {where} stores {stored.count()} words, not the system record's {words.count()}")
+end 'requireRecordWords'
+
+// x64CallReturnTaken is where the one call of a register that a rip-relative lea of the code takes the return address of
+// ends: the lea's target is the end of the call.
+function x64CallReturnTaken(code ByteArray) returns Count
+	var found = Option.none as Option with Count
+	for at in 0 upto code.count() 'bytes'
+		if target.sum(at, b: x64LeaRipBytes) > code.count() then break 'bytes'
+		let rex = codeByte(code, at: at)
+		if (rex != x64RexW and rex != x64RexWR) or codeByte(code, at: at + 1) != x64LeaOpcode or (codeByte(code, at: at + 2) and x64ModRmModeAndRm) != x64RipModRm then continue 'bytes'
+		let disp = target.readLittle(code, at: target.sum(at, b: 3), width: x64Disp32Bytes)
+		if disp >= x64Disp32Sign then continue 'bytes'
+		let returnAt = target.sum(at, b: target.sum(x64LeaRipBytes, b: disp))
+		if returnAt < 2 or returnAt > code.count() then continue 'bytes'
+		let modrm = codeByte(code, at: returnAt - 1)
+		if codeByte(code, at: returnAt - 2) != x64Group5 or modrm < x64CallRegisterFirst or modrm > x64CallRegisterLast then continue 'bytes'
+		if found.isSome() then panic("two leas of the code take the return address of a call")
+		found = Option.some(returnAt)
+	end 'bytes'
+	if not found.isSome() then panic("no lea of the x64 code takes the address its call of the system returns to")
+	return found.unwrap()
+end 'x64CallReturnTaken'
+
+// x64StoredAfter is the offsets the moves between registers and memory from at on store at, of a base other than rsp and
+// rbp, up to the first instruction that is no such move.
+function x64StoredAfter(code ByteArray, at Count) returns project.CountList
+	var stored = project.CountList.create(0)
+	var pos = at
+	while pos < code.count() 'moves'
+		var rex = 0 as Count
+		if codeByte(code, at: pos) >= x64RexFirst and codeByte(code, at: pos) <= x64RexLast 'rex'
+			rex = codeByte(code, at: pos)
+			pos = target.sum(pos, b: 1)
+		end 'rex'
+		let opcode = codeByte(code, at: pos)
+		if opcode != x64StoreOpcode and opcode != x64LoadOpcode then break 'moves'
+		let modrm = codeByte(code, at: target.sum(pos, b: 1))
+		pos = target.sum(pos, b: 2)
+		let mode = modrm shr x64ModeShift
+		if mode == x64RegisterMode then continue 'moves'
+		var base = modrm and x64RmField
+		if base == x64SibRm 'sib'
+			base = codeByte(code, at: pos) and x64RmField
+			pos = target.sum(pos, b: 1)
+		end 'sib'
+		var disp = 0 as Count
+		if mode == x64Disp8Mode 'disp8'
+			disp = codeByte(code, at: pos)
+			pos = target.sum(pos, b: 1)
+		end 'disp8' else if mode == x64Disp32Mode 'disp32'
+			disp = target.readLittle(code, at: pos, width: x64Disp32Bytes)
+			pos = target.sum(pos, b: x64Disp32Bytes)
+		end 'disp32'
+		if mode == x64NoDispMode and (modrm and x64RmField) == x64FrameRm then panic("a move of the code after the call reads a rip-relative address, which no restore of the system record makes")
+		let extended = (rex and x64RexB) != 0
+		if opcode == x64StoreOpcode and (extended or (base != x64SibRm and base != x64FrameRm)) then stored.push(disp)
+	end 'moves'
+	return stored
+end 'x64StoredAfter'
+
+// arm64StoredWords is the offsets the str and stp of words in the instructions from first up to stop store at through base.
+function arm64StoredWords(code ByteArray, first Count, stop Count, base Count) returns project.CountList
+	var stored = project.CountList.create(0)
+	for i in first upto stop 'words'
+		let word = arm64WordAt(code, i: i)
+		if ((word shr arm64BaseShift) and arm64RegisterNumberField) != base then continue 'words'
+		if (word and arm64StoreFormMask) == arm64StrWordBits then stored.push(target.product((word shr arm64Imm12Shift) and arm64Imm12Field, b: wordBytes))
+		let pairOffset = (word shr arm64Imm7Shift) and arm64Imm7Field
+		if (word and arm64StoreFormMask) == arm64StpWordBits and pairOffset < arm64Imm7Sign 'pair'
+			let first = target.product(pairOffset, b: wordBytes)
+			stored.push(first)
+			stored.push(target.sum(first, b: wordBytes))
+		end 'pair'
+	end 'words'
+	return stored
+end 'arm64StoredWords'
+
+// arm64FirstStoreBase is the base of the first str or stp of words from the instruction first on.
+function arm64FirstStoreBase(code ByteArray, first Count) returns Count
+	for i in first upto code.count() / arm64InstrBytes 'words'
+		let form = arm64WordAt(code, i: i) and arm64StoreFormMask
+		if form == arm64StrWordBits or form == arm64StpWordBits then return (arm64WordAt(code, i: i) shr arm64BaseShift) and arm64RegisterNumberField
+	end 'words'
+	panic("no store of a word after the arm64 call of the system")
+end 'arm64FirstStoreBase'
+
+function arm64WordAt(code ByteArray, i Count) returns Count
+	return target.readLittle(code, at: target.product(i, b: arm64InstrBytes), width: arm64InstrBytes)
+end 'arm64WordAt'
+
+// arm64CallReturnTaken is the instruction a blr returns to whose address the one adr of the code takes.
+function arm64CallReturnTaken(code ByteArray) returns Count
+	var found = Option.none as Option with Count
+	let count = code.count() / arm64InstrBytes
+	for i in 0 upto count 'words'
+		let word = arm64WordAt(code, i: i)
+		if (word and arm64AdrMask) != arm64AdrBits then continue 'words'
+		let bytes = (((word shr arm64BaseShift) and arm64AdrHighField) shl arm64AdrLowBits) or ((word shr arm64AdrLowShift) and arm64AdrLowField)
+		if bytes mod arm64InstrBytes != 0 then panic("an adr of the code takes an address inside an instruction")
+		let returnAt = target.sum(i, b: bytes / arm64InstrBytes)
+		if returnAt == 0 or returnAt > count then continue 'words'
+		let call = arm64WordAt(code, i: returnAt - 1)
+		if (call and arm64BlrMask) != arm64BlrBits then continue 'words'
+		if found.isSome() then panic("two adrs of the code take the return address of a call")
+		found = Option.some(returnAt)
+	end 'words'
+	if not found.isSome() then panic("no adr of the arm64 code takes the address its call of the system returns to")
+	return found.unwrap()
+end 'arm64CallReturnTaken'
+
+// A call into the system's code writes the thread's system record before it, the address it returns to among its words, and
+// puts the record's three words back after it, on both targets whose programs reach the system through its libraries.
+test 'a call into the system writes the system record before it and puts it back after it'
+	let x64 = systemRecordCall(ast.Target.make(ast.TargetArch.x64, system: ast.TargetSystem.windows))
+	requireRecordWords(x64StoredAfter(x64, at: x64CallReturnTaken(x64)), where: "after an x64 call of the system")
+	let arm64 = systemRecordCall(ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.macos))
+	let returnAt = arm64CallReturnTaken(arm64)
+	let record = arm64FirstStoreBase(arm64, first: returnAt)
+	requireRecordWords(arm64StoredWords(arm64, first: 0, stop: returnAt - 1, base: record), where: "before an arm64 call of the system")
+	requireRecordWords(arm64StoredWords(arm64, first: returnAt, stop: arm64.count() / arm64InstrBytes, base: record), where: "after an arm64 call of the system")
+end 'a call into the system writes the system record before it and puts it back after it'
