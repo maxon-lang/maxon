@@ -16,6 +16,14 @@ type Splicer
 	var keepsSpans as bool
 	var headSpans as ir.SpanList
 	var tailSpans as ir.SpanList
+	// moves carries the anchors of the function's own blocks (ir.AnchorMoves): owning is whether the instructions pushed are
+	// the own block ownBlock's, the next at ownOffset, until its last block ends, and copying whether a copy is being made,
+	// from open to startResume, whose instructions are not.
+	var moves as ir.AnchorMoves
+	var owning as bool
+	var copying as bool
+	var ownBlock as Count
+	var ownOffset as Count
 	var edge as ir.RegList
 	// The copy being made (open, enterCopy): where its origins start among the function's and its inline site, the call's
 	// result and error registers, the zeros its throws and returns pass for the one of them that is not there, and the block
@@ -28,7 +36,7 @@ type Splicer
 	var resume as Count
 
 	static function new() returns Splicer
-		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), dst: ir.noReg, err: ir.noReg, noValue: ir.noReg, noError: ir.noReg, resume: 0}
+		return Splicer{head: ir.InstrList.create(0), tail: ir.InstrList.create(0), added: ir.BlockList.create(0), writingAdded: false, writing: 0, writingFirst: 0, ownBlocks: 0, keepsSpans: false, headSpans: ir.SpanList.create(0), tailSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), owning: false, copying: false, ownBlock: 0, ownOffset: 0, edge: ir.RegList.create(0), copy: ir.InlineCopy.make(0, site: ir.ownBody), dst: ir.noReg, err: ir.noReg, noValue: ir.noReg, noError: ir.noReg, resume: 0}
 	end 'new'
 
 	// begin starts laying out f, which finish ends.
@@ -40,6 +48,9 @@ type Splicer
 		keepsSpans = f.keepsSpans
 		headSpans.clear()
 		tailSpans.clear()
+		owning = false
+		copying = false
+		if keepsSpans then moves.begin(f)
 	end 'begin'
 
 	// startOwn makes the own block b the block being written.
@@ -47,10 +58,14 @@ type Splicer
 		writingAdded = false
 		writing = b
 		writingFirst = head.count()
+		owning = true
+		ownBlock = b
+		ownOffset = 0
 	end 'startOwn'
 
 	// push puts an instruction, whose span is span, at the end of the block being written.
 	function push(mutates self, consumes x ir.Instr, span ir.Word)
+		if owning and not copying then self.skipOwn()
 		if writingAdded 'added'
 			tail.push(x)
 			if keepsSpans then tailSpans.push(span)
@@ -62,13 +77,17 @@ type Splicer
 
 	// endBlock ends the block being written with the terminator t.
 	function endBlock(mutates self, mutates f ir.IrFunction, consumes t ir.Term)
+		if owning and not copying 'closes'
+			if keepsSpans then moves.close(ownBlock, block: self.writingBlock(), to: self.writingOffset())
+			owning = false
+		end 'closes'
 		if writingAdded 'added'
 			(try added.get(writing) otherwise panic("added: index out of range")).endAt = tail.count()
 			(try added.get(writing) otherwise panic("added: index out of range")).term = t
 		end 'added' else 'own'
 			f.blockAt(writing).first = writingFirst
 			f.blockAt(writing).endAt = head.count()
-			f.blockAt(writing).term = t
+			ir.replaceTerm(f, b: writing, t: t, edges: ir.TermEdges.sameSlots, keepSpan: false)
 		end 'own'
 	end 'endBlock'
 
@@ -83,6 +102,24 @@ type Splicer
 		writing = index
 	end 'startAdded'
 
+	// skipOwn passes the next instruction of the own block being laid out, which the instructions pushed from here on stand
+	// for: what an anchor before it is before.
+	function skipOwn(mutates self)
+		if keepsSpans then moves.reach(ownBlock, offset: ownOffset, block: self.writingBlock(), to: self.writingOffset())
+		ownOffset = table.successor(ownOffset)
+	end 'skipOwn'
+
+	// writingBlock is the number in f of the block being written.
+	function writingBlock() returns Count
+		return (try ownBlocks + writing otherwise panic("opt: a function with more blocks than memory")) if writingAdded else writing
+	end 'writingBlock'
+
+	// writingOffset is how many instructions the block being written has.
+	function writingOffset() returns Count
+		if writingAdded then return try tail.count() - (try added.get(writing) otherwise panic("added: index out of range")).first otherwise panic("opt: a block that ends before it starts")
+		return try head.count() - writingFirst otherwise panic("opt: a block that ends before it starts")
+	end 'writingOffset'
+
 	// nextBlock is the number in f of the next block to be added.
 	function nextBlock() returns Count
 		return try ownBlocks + added.count() otherwise panic("opt: a function with more blocks than memory")
@@ -91,6 +128,8 @@ type Splicer
 	// open starts the copy of callee in place of call, whose span is span, and gives the names in f of the registers of
 	// callee that read its parameters (paramNames).
 	function open(mutates self, mutates f ir.IrFunction, call ir.Instr, callee ir.IrFunction, span ir.Word) returns ir.RegList
+		self.skipOwn()
+		copying = true
 		dst = call.dst
 		copy = ir.InlineCopy.make(0, site: ir.ownBody)
 		if keepsSpans then copy = ir.inlineInto(f, callee: callee, call: span)
@@ -188,6 +227,7 @@ type Splicer
 
 	// startResume makes the block after the copy, which takes the call's result and error, the block being written.
 	function startResume(mutates self, mutates f ir.IrFunction)
+		copying = false
 		let params = f.blockParams.count()
 		if dst != ir.noReg then f.blockParams.push(dst)
 		if err != ir.noReg then f.blockParams.push(err)
@@ -204,6 +244,7 @@ type Splicer
 		f.instrs = exchange(head, value: ir.InstrList.create(0))
 		f.instrs.append(tail.clone())
 		f.blocks.append(added.clone())
+		if keepsSpans then moves.apply(f)
 		if keepsSpans 'spans'
 			f.spans = exchange(headSpans, value: ir.SpanList.create(0))
 			f.spans.append(tailSpans.clone())

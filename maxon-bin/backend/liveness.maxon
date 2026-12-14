@@ -376,6 +376,10 @@ function entryFirst(mutates fn MirFunction)
 	for i in 0 upto fn.order.count() 'order'
 		fn.order.set(i, value: swappedBlock(fn.order.get(i), entry: entry))
 	end 'order'
+	for i in 0 upto fn.anchorBlock.count() 'anchors'
+		let b = table.itemAt(fn.anchorBlock, at: i)
+		if b != ir.noAnchor then table.setItemAt(fn.anchorBlock, at: i, value: swappedBlock(blockIdOf(b), entry: entry) as Count)
+	end 'anchors'
 end 'entryFirst'
 
 // swappedBlock is the number of block b once block 0 and block entry have swapped numbers.
@@ -387,11 +391,12 @@ end 'swappedBlock'
 
 // prepareBlocks gives fn the shape spilling and colouring need, finds its graph in g, and makes the reverse postorder
 // its layout and the loops' depths its blocks'.
-function prepareBlocks(mutates fn MirFunction, mutates g MirGraph)
+function prepareBlocks(mutates fn MirFunction, mutates g MirGraph, mutates moves MirMoves)
 	fn.endBlock()
 	entryFirst(fn)
 	g.build(fn)
 	if splitEdges(fn, g: g) then g.build(fn)
+	placeEdgeAnchors(fn, g: g)
 	if addPreheaders(fn, g: g) then g.build(fn)
 	fn.order.clear()
 	for i in 0 upto g.graph.order.count() 'order'
@@ -400,25 +405,26 @@ function prepareBlocks(mutates fn MirFunction, mutates g MirGraph)
 	for b in 0 upto fn.blocks.count() 'depth'
 		fn.blocks.get(b).loopDepth = g.loops.depthAt(b)
 	end 'depth'
-	writeLayout(fn)
+	writeLayout(fn, moves: moves)
 	g.locate(fn)
 end 'prepareBlocks'
 
 // writeLayout writes the instructions of fn in the order of its layout, so that an instruction's index orders it as the layout
 // does, which the spiller's walks along a block and its use lists read. A block the layout leaves out is left empty.
-function writeLayout(mutates fn MirFunction)
+function writeLayout(mutates fn MirFunction, mutates moves MirMoves)
 	if inLayout(fn) then return
 	var order = project.CountList.create(0)
 	var spans = ir.SpanList.create(0)
 	// flags drops no instruction, and then is the room of arrange's flags, by instruction.
 	var flags = BoolList.create(fn.instrs.count(), zeroed: true)
-	listLayout(fn, dropped: flags, order: order, spans: spans)
-	arrangeLayout(fn, order: order, spans: spans, flags: flags)
+	listLayout(fn, dropped: flags, order: order, spans: spans, moves: moves)
+	arrangeLayout(fn, order: order, spans: spans, flags: flags, moves: moves)
 end 'writeLayout'
 
 // listLayout lists in order the instructions of fn that dropped does not flag, block by block in the order of its layout,
 // with their spans, and gives those blocks their new ranges; arrangeLayout then moves them there.
-function listLayout(mutates fn MirFunction, dropped BoolList, mutates order project.CountList, mutates spans ir.SpanList)
+function listLayout(mutates fn MirFunction, dropped BoolList, mutates order project.CountList, mutates spans ir.SpanList, mutates moves MirMoves)
+	moves.begin(fn)
 	order.clear()
 	order.reserve(fn.instrs.count())
 	spans.clear()
@@ -427,6 +433,7 @@ function listLayout(mutates fn MirFunction, dropped BoolList, mutates order proj
 		let first = order.count()
 		for k in fn.blockAt(b).first upto fn.blockAt(b).endAt 'instrs'
 			if (try dropped.get(k) otherwise panic("dropped: index out of range")) then continue 'instrs'
+			moves.reach(k, to: order.count())
 			order.push(k)
 			keepSpan(spans, fn: fn, k: k)
 		end 'instrs'
@@ -439,17 +446,14 @@ end 'listLayout'
 // layout, with their spans beside them, and gave those blocks their new ranges: a block the layout leaves out is left
 // empty, the instructions move to their places and the spans become fn's. flags is room it reuses, by block and then by
 // instruction, and spans is left holding what it can reuse.
-function arrangeLayout(mutates fn MirFunction, mutates order project.CountList, mutates spans ir.SpanList, mutates flags BoolList)
+function arrangeLayout(mutates fn MirFunction, mutates order project.CountList, mutates spans ir.SpanList, mutates flags BoolList, mutates moves MirMoves)
 	ir.resetFlags(flags, n: fn.blocks.count())
 	for o in 0 upto fn.order.count() 'placed'
 		try flags.set(fn.order.get(o) as Count, value: true) otherwise panic("flags: index out of range")
 	end 'placed'
 	emptyUnplaced(fn, placed: flags, at: order.count())
 	table.arrange(fn.instrs, source: order, taken: flags)
-	if fn.keepsSpans 'spans'
-		let kept = exchange(spans, value: ir.SpanList.create(0))
-		spans = exchange(fn.spans, value: kept)
-	end 'spans'
+	moves.apply(fn, spans: spans)
 end 'arrangeLayout'
 
 // emptyUnplaced gives every block that placed does not mark the empty range at at, the end of the laid-out instructions.
@@ -493,6 +497,23 @@ function splitEdges(mutates fn MirFunction, g MirGraph) returns bool
 	end 'blocks'
 	return any
 end 'splitEdges'
+
+// placeEdgeAnchors gives each anchor that happens on one edge alone the place where only that edge's paths run, now that
+// every edge out of a block with two successors into one with two predecessors has a block of its own: the end of the
+// edge's block when it is the edge's only one, and otherwise the start of the block the edge enters, which it alone enters.
+function placeEdgeAnchors(mutates fn MirFunction, g MirGraph)
+	for i in 0 upto fn.anchorEdge.count() 'anchors'
+		let edge = table.itemAt(fn.anchorEdge, at: i)
+		if edge == ir.noAnchor then continue 'anchors'
+		table.setItemAt(fn.anchorEdge, at: i, value: ir.noAnchor)
+		let b = table.itemAt(fn.anchorBlock, at: i)
+		if b == ir.noAnchor or not g.graph.reachedAt(b) or g.graph.succ.rowLength(b) == 1 then continue 'anchors'
+		let target = fn.edgeAt(edge).target as Count
+		if g.graph.pred.rowLength(target) != 1 then panic("backend: an anchor on an edge from block {b} into block {target}, which other edges enter")
+		table.setItemAt(fn.anchorBlock, at: i, value: target)
+		table.setItemAt(fn.anchorOffset, at: i, value: 0)
+	end 'anchors'
+end 'placeEdgeAnchors'
 
 // addPreheaders gives each loop that has none a preheader: its edges in from outside the loop go to a new block, which
 // passes its own parameters on to the header. The entry is never a loop's header, since it sets up the frame.

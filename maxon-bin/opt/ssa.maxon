@@ -84,12 +84,17 @@ export type Ssa
 	// names is, when the function keeps spans, the binding of the source that each slot holds (ir.slotNames), which renaming
 	// gives each register a promoted slot becomes and compaction each slot that stays.
 	var names as ir.SlotNames
+	// keptNames is the binding each slot that stays holds, by its number once compaction keeps it; moves carries the anchors
+	// of the function's bindings through compaction.
+	var keptNames as ir.SlotNames
+	var moves as ir.AnchorMoves
+	var definitions as ir.Definitions
 	// Never prepared: no instruction that names a slot calls anything.
 	var calls as ir.CallUses
 	var reads as ir.RegList
 
 	export static function new() returns Ssa
-		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: ir.Csr.new(), defSegs: ir.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: ir.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeroScalar: ir.noReg, zeroManaged: ir.noReg, zeroString: ir.noReg, retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), calls: ir.CallUses.new(), reads: ir.RegList.create(0)}
+		return Ssa{analysis: Analysis.new(), promoted: 0, kept: 0, params: 0, dropsRemoved: 0, promotable: Array.create(0), newSlot: Array.create(0), defMark: Array.create(0), useMark: Array.create(0), useFrom: Array.create(0), useTo: Array.create(0), defFrom: Array.create(0), defTo: Array.create(0), useSegs: ir.Csr.new(), defSegs: ir.Csr.new(), liveMark: Array.create(0), defHere: Array.create(0), placed: Array.create(0), queued: Array.create(0), work: Array.create(0), paramBlock: Array.create(0), paramSlot: Array.create(0), paramReg: ir.RegList.create(0), paramsByBlock: ir.Csr.new(), cur: ir.RegList.create(0), undoSlot: Array.create(0), undoValue: ir.RegList.create(0), repl: ir.RegList.create(0), keep: Array.create(0), stack: Array.create(0), cursor: Array.create(0), heights: Array.create(0), zeroScalar: ir.noReg, zeroManaged: ir.noReg, zeroString: ir.noReg, retargetFrom: ir.noBlock, retargetTo: ir.noBlock, extending: false, edgeStart: 0 as ir.Index, edgeCount: 0 as ir.Index, successors: ir.SuccessorVisitor.new(), order: Array.create(0), listed: Array.create(0), spans: ir.SpanList.create(0), blockParams: ir.RegList.create(0), names: ir.SlotNames.create(0), keptNames: ir.SlotNames.create(0), moves: ir.AnchorMoves.new(), definitions: ir.Definitions.new(), calls: ir.CallUses.new(), reads: ir.RegList.create(0)}
 	end 'new'
 
 	// construct puts the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures in
@@ -100,7 +105,11 @@ export type Ssa
 			self.construct(f.bodies.get(i))
 		end 'bodies'
 		if f.keepsSpans then ir.slotNames(f, names: names)
-		if f.blocks.count() == 0 or not self.classify(f) then return
+		if f.blocks.count() == 0 then return
+		if not self.classify(f) 'allStay'
+			if f.keepsSpans then self.nameValues(f, promotes: false)
+			return
+		end 'allStay'
 		analysis.dominance(f)
 		if analysis.flow.graph.pred.rowLength(0) > 0 'entryEntered'
 			self.splitEntry(f)
@@ -113,22 +122,42 @@ export type Ssa
 		end 'reached'
 		self.collect(f)
 		self.place(f)
+		// Renaming gives the definitions it finds here their values, so they are indexed before it.
+		if f.keepsSpans then definitions.begin(f)
 		self.rename(f)
-		if f.keepsSpans then self.nameValues(f)
+		if f.keepsSpans then self.nameValues(f, promotes: true)
 		self.compact(f)
 	end 'construct'
 
 	// nameValues gives each binding of the source its values, once renaming has read every store through the values it
 	// stores: the value each store to its promoted slot stores (the stores renaming removed, which keep the slot's first
-	// number) and each parameter placed for the slot, or the slot it stays in.
-	function nameValues(mutates self, mutates f ir.IrFunction)
-		for k in 0 upto f.instrs.count() 'stores'
-			if f.instrAt(k).op == ir.Opcode.opStoreSlot and not (try keep.get(k) otherwise panic("keep: index out of range")) 'promoted'
-				ir.holdIn(f, binding: try names.get(ir.storeSlotSlot(f.instrAt(k))) otherwise panic("names: index out of range"), r: ir.storeSlotSrc(f.instrAt(k)))
-			end 'promoted'
-		end 'stores'
+	// number) and each parameter placed for the slot, or the slot it stays in. Where no slot is promoted (promotes is false)
+	// renaming has not run and every store stays: a binding with no definition would be shown over the whole function.
+	function nameValues(mutates self, mutates f ir.IrFunction, promotes bool)
+		if not promotes then definitions.begin(f)
+		keptNames.clear()
+		for v in 0 upto f.slots.count() 'kept'
+			if table.itemAt(promotable, at: v) then continue 'kept'
+			while keptNames.count() <= table.itemAt(newSlot, at: v) 'grow'
+				keptNames.push(ir.noBinding)
+			end 'grow'
+			table.setItemAt(keptNames, at: table.itemAt(newSlot, at: v), value: table.itemAt(names, at: v))
+		end 'kept'
+		for b in 0 upto f.blocks.count() 'blocks'
+			let first = f.blockAt(b).first
+			for k in first upto f.blockAt(b).endAt 'stores'
+				if f.instrAt(k).op != ir.Opcode.opStoreSlot then continue 'stores'
+				let slot = ir.storeSlotSlot(f.instrAt(k))
+				if not promotes or table.itemAt(keep, at: k) 'stays'
+					definitions.hold(f, binding: table.itemAt(keptNames, at: slot), r: ir.noReg, block: b, offset: k - first)
+				end 'stays' else 'promoted'
+					definitions.hold(f, binding: table.itemAt(names, at: slot), r: ir.storeSlotSrc(f.instrAt(k)), block: b, offset: k - first)
+				end 'promoted'
+			end 'stores'
+		end 'blocks'
+		if not promotes then return
 		for k in 0 upto paramReg.count() 'params'
-			ir.holdIn(f, binding: try names.get(try paramSlot.get(k) otherwise panic("paramSlot: index out of range")) otherwise panic("names: index out of range"), r: paramReg.get(k))
+			definitions.hold(f, binding: try names.get(try paramSlot.get(k) otherwise panic("paramSlot: index out of range")) otherwise panic("names: index out of range"), r: paramReg.get(k), block: table.itemAt(paramBlock, at: k), offset: 0)
 		end 'params'
 		ir.reslot(f, promoted: promotable, kept: newSlot)
 	end 'nameValues'
@@ -185,6 +214,7 @@ export type Ssa
 		let first = f.blockAt(0).first
 		let old = exchange(f.blockAt(0), value: ir.Block.make(first, endAt: first, params: 0, paramCount: 0, term: ir.newJump(moved)))
 		f.blocks.push(old)
+		ir.moveAnchors(f, from: 0, to: ir.blockIndex(moved))
 		retargetFrom = 0 as ir.BlockID
 		retargetTo = moved
 		extending = false
@@ -383,14 +413,32 @@ export type Ssa
 				self.set(v, r: r)
 			end 'params'
 		end 'first'
+		let first = f.blockAt(b).first
 		for k in analysis.flow.segFirstAt(s) upto analysis.flow.segEndAt(s) 'instrs'
+			if f.keepsSpans then self.slotValues(f, b: b, offset: try k - first otherwise panic("opt: an instruction before its block"))
 			self.instr(f, k: k)
 		end 'instrs'
+		if f.keepsSpans and analysis.flow.segEndAt(s) == f.blockAt(b).endAt then self.slotValues(f, b: b, offset: try f.blockAt(b).endAt - first otherwise panic("opt: a block that ends before it starts"))
 		if not analysis.flow.endsInFailure(s) 'term'
 			ir.renameTermReads((try f.blocks.get(b) otherwise panic("IrFunction.blocks: an index past the end")).term, args: f.args, cases: f.cases, names: repl)
 			if self.passesToParams(f, b: b) then self.rebuildTerm(f, b: b)
 		end 'term'
 	end 'enter'
+
+	// slotValues gives each definition before instruction offset of block b whose value is the slot of its binding, where
+	// that slot is promoted, the register that holds the slot's value there: a declaration with no value of its own holds
+	// the declared initial value, which valueOf gives.
+	function slotValues(mutates self, mutates f ir.IrFunction, b Count, offset Count)
+		var i = definitions.firstAt(b, offset: offset)
+		while i != ir.noDefinition 'chain'
+			let slot = f.debugAt(f.debugAt(i).binding).slot
+			if f.debugAt(i).reg == ir.noReg and slot != ir.noBinding and table.itemAt(promotable, at: slot) 'promoted'
+				let value = self.valueOf(f, v: slot)
+				(try f.debug.get(i) otherwise panic("opt: a definition past the debug list")).reg = value
+			end 'promoted'
+			i = definitions.nextAt(i)
+		end 'chain'
+	end 'slotValues'
 
 	function set(mutates self, v Count, r ir.Reg)
 		undoSlot.push(v)
@@ -595,7 +643,7 @@ export type Ssa
 		if kind == ir.TermKind.termJump 'jump'
 			let target = self.targetOf(ir.jumpTarget(f.blockAt(b).term))
 			self.edge(f, start: ir.jumpArgsStart(f.blockAt(b).term), count: ir.jumpArgsCount(f.blockAt(b).term), target: target)
-			f.blockAt(b).term = ir.withSpan(ir.newJumpWith(target, argsStart: edgeStart, argsCount: edgeCount), span: f.blockAt(b).term.span)
+			ir.replaceTerm(f, b: b, t: ir.newJumpWith(target, argsStart: edgeStart, argsCount: edgeCount), edges: ir.TermEdges.sameSlots, keepSpan: true)
 		end 'jump' else if kind == ir.TermKind.termBranch 'branch'
 			let cond = ir.branchCond(f.blockAt(b).term)
 			let yes = self.targetOf(ir.branchIfTrue(f.blockAt(b).term))
@@ -607,7 +655,7 @@ export type Ssa
 			let trueStart = edgeStart
 			let trueCount = edgeCount
 			self.edgeAlways(f, start: falseStart, count: falseCount, target: no)
-			f.blockAt(b).term = ir.withSpan(ir.newBranchWith(cond, ifTrue: yes, trueArgsStart: trueStart, trueArgsCount: trueCount, ifFalse: no, falseArgsCount: edgeCount), span: f.blockAt(b).term.span)
+			ir.replaceTerm(f, b: b, t: ir.newBranchWith(cond, ifTrue: yes, trueArgsStart: trueStart, trueArgsCount: trueCount, ifFalse: no, falseArgsCount: edgeCount), edges: ir.TermEdges.sameSlots, keepSpan: true)
 		end 'branch' else if kind == ir.TermKind.termSwitch 'switch'
 			let value = ir.switchValue(f.blockAt(b).term)
 			let first = ir.switchCasesStart(f.blockAt(b).term)
@@ -624,7 +672,7 @@ export type Ssa
 				f.cases.push(ir.SwitchCase.make(caseValue, target: target, args: edgeStart, argCount: edgeCount))
 			end 'cases'
 			self.edge(f, start: fallbackStart, count: fallbackCount, target: fallback)
-			f.blockAt(b).term = ir.withSpan(ir.newSwitchWith(ir.switchIndexed(f.blockAt(b).term), value: value, casesFirst: ir.indexOf(cases), casesCount: ir.indexOf(count), fallback: fallback, fallbackArgsStart: edgeStart, fallbackArgsCount: edgeCount), span: f.blockAt(b).term.span)
+			ir.replaceTerm(f, b: b, t: ir.newSwitchWith(ir.switchIndexed(f.blockAt(b).term), value: value, casesFirst: ir.indexOf(cases), casesCount: ir.indexOf(count), fallback: fallback, fallbackArgsStart: edgeStart, fallbackArgsCount: edgeCount), edges: ir.TermEdges.sameSlots, keepSpan: true)
 		end 'switch' else if kind == ir.TermKind.termRet or kind == ir.TermKind.termTrap or kind == ir.TermKind.termThrow 'exits'
 			return
 		end 'exits' else 'none'
@@ -676,6 +724,7 @@ export type Ssa
 		order.reserve(count)
 		spans.clear()
 		blockParams.clear()
+		if f.keepsSpans then moves.begin(f)
 		for b in 0 upto f.blocks.count() 'blocks'
 			let first = order.count()
 			if b == 0 'entry'
@@ -684,10 +733,8 @@ export type Ssa
 				if zeroString != ir.noReg then placeZero(order, spans: spans, f: f, r: zeroString)
 			end 'entry'
 			for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-				if (try keep.get(k) otherwise panic("keep: index out of range")) 'kept'
-					order.push(k)
-					ir.keepSpan(spans, f: f, k: k)
-				end 'kept'
+				let keeps = try keep.get(k) otherwise panic("keep: index out of range")
+				moves.layOld(order, spans: spans, f: f, b: b, k: k, block: b, first: first, kept: keeps)
 			end 'instrs'
 			let firstParam = blockParams.count()
 			for i in 0 upto f.blockAt(b).paramCount 'old'
@@ -700,9 +747,11 @@ export type Ssa
 			f.blockAt(b).endAt = order.count()
 			f.blockAt(b).params = firstParam
 			f.blockAt(b).paramCount = blockParams.count() - firstParam
+			if f.keepsSpans then moves.close(b, block: b, to: try order.count() - first otherwise panic("opt: a block that ends before it starts"))
 		end 'blocks'
 		table.arrange(f.instrs, source: order, taken: listed)
 		if f.keepsSpans 'spans'
+			moves.apply(f)
 			let oldSpans = exchange(f.spans, value: exchange(spans, value: ir.SpanList.create(0)))
 			spans = oldSpans
 		end 'spans'

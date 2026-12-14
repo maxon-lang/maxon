@@ -102,9 +102,11 @@ export type Scope
 	// drains is whether the scope is a walk of a drain (pushDrainScope), which walk is then.
 	export var drains as bool
 	export var walk as DrainWalk
+	// declared is how many of the debug info's locals were declared in it (declareLocal), which leaving it ends.
+	export var declared as Count
 
 	export static function make(block bool) returns Scope
-		return Scope{block: block, drops: PendingList.create(0), drains: false, walk: DrainWalk.make(ArrayBox.make(diag.Site.make(diag.stdlibID, offset: 0), ty: ast.noType), slot: 0 as Count, drop: ElementDrop.make(Holding.heldWord, walks: false, drops: false, ty: ast.noType))}
+		return Scope{block: block, drops: PendingList.create(0), declared: 0, drains: false, walk: DrainWalk.make(ArrayBox.make(diag.Site.make(diag.stdlibID, offset: 0), ty: ast.noType), slot: 0 as Count, drop: ElementDrop.make(Holding.heldWord, walks: false, drops: false, ty: ast.noType))}
 	end 'make'
 
 	function dropAt(at Count) returns borrowed PendingDrop
@@ -223,16 +225,18 @@ export typealias SlotLoopList = Array with SlotLoop
 // ChunkState is what the lowering of a parallel loop's chunk keeps (parallel.maxon): whether the function being lowered is a
 // chunk; for each parameter of the function around the loop that the body reads, the chunk's slot that holds it, or noSlot;
 // and the slot that holds the error a failure in the body gives, with the type that drops it (noType for a word) and its
-// bias, or noSlot while nothing in the body can fail.
+// bias, or noSlot while nothing in the body can fail. outerParams are, when it keeps spans, the debug entries of the outer
+// function's parameters, which name the slots that hold them in the chunk.
 export type ChunkState
 	export var active as bool
 	export var paramSlots as Array with Index
+	export var outerParams as DebugList
 	export var errorSlot as Index
 	export var errorDrop as ast.TypeID
 	export var errorBias as Word
 
 	export static function none() returns ChunkState
-		return ChunkState{active: false, paramSlots: Array.create(0), errorSlot: noSlot, errorDrop: ast.noType, errorBias: 0}
+		return ChunkState{active: false, paramSlots: Array.create(0), outerParams: DebugList.create(0), errorSlot: noSlot, errorDrop: ast.noType, errorBias: 0}
 	end 'none'
 
 	function paramSlotAt(at Count) returns borrowed Index
@@ -297,6 +301,8 @@ export type Lowerer
 	// slotScopes records the declaring block-scope index for each local slot so rebinding a projected var promotes
 	// temporaries into the var's own block scope rather than an inner block.
 	export var slotScopes as Array with Count
+	// slotBindings are, when the function keeps spans, the binding of the debug info each slot holds (slotNames).
+	export var slotBindings as SlotNames
 	// resultWords is how many words the result of the function takes where it writes it to the area its caller passes as its
 	// last parameter, and 0 otherwise (resultWords).
 	export var resultWords as Count
@@ -320,7 +326,7 @@ export type Lowerer
 	export var numbers as RegList
 
 	export static function new(consumes instances InstanceSet) returns Lowerer
-		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), parallelSlots: SlotLoopList.create(0), slotWords: Array.create(0), slotAreas: Array.create(0), slotScopes: Array.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), mergeConds: Array.create(0), failing: noFailure, thrownTy: ast.noType, thrownAt: 0 as ast.NodeID, numbers: RegList.create(0)}
+		return Lowerer{module: 0 as diag.ModuleID, mi: 0 as Count, fnModule: 0 as diag.ModuleID, fn: ast.noFunc, origin: ast.noFunc, b: Builder.new(), instances: instances, bindParams: ast.TypeIDList.create(0), bindArgs: ast.TypeIDList.create(0), bindWitnesses: ast.WitnessList.create(0), jumps: JumpFrameList.create(0), cur: 0 as BlockID, scopes: ScopeList.create(0), ownerSlots: OwnerSlotList.create(0), selfOwner: noSlot, lentElements: 0, args: RegList.create(0), handlers: HandlerList.create(0), pending: PendingList.create(0), operators: OperatorFrameList.create(0), writeBacks: WriteBackList.create(0), parallelSlots: SlotLoopList.create(0), slotWords: Array.create(0), slotAreas: Array.create(0), slotScopes: Array.create(0), slotBindings: SlotNames.create(0), resultWords: 0, chunk: ChunkState.none(), wipes: WipeList.create(0), mergeConds: Array.create(0), failing: noFailure, thrownTy: ast.noType, thrownAt: 0 as ast.NodeID, numbers: RegList.create(0)}
 	end 'new'
 
 	function handlerAt(at Count) returns borrowed TryHandler

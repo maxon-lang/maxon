@@ -62,6 +62,7 @@ export type Editor
 	// beside the instructions, of a function that keeps spans; one put in place of another has that one's.
 	var extraSpans as ir.SpanList
 	var laidSpans as ir.SpanList
+	var moves as ir.AnchorMoves
 	// By block: the first and last instruction appended to it, and the first block added before it; by added block, the
 	// next one added before the same block.
 	var extraHead as Array with Count
@@ -88,7 +89,7 @@ export type Editor
 	var blocks as ir.BlockList
 
 	export static function new() returns Editor
-		return Editor{removed: Array.create(0), insteadHead: Array.create(0), insteadTail: Array.create(0), extras: ir.InstrList.create(0), extraNext: Array.create(0), extraSpans: ir.SpanList.create(0), laidSpans: ir.SpanList.create(0), extraHead: Array.create(0), extraTail: Array.create(0), addedHead: Array.create(0), addedNext: Array.create(0), original: 0, edges: ir.SuccessorVisitor.new(), changed: false, lostEdge: false, reached: Array.create(0), work: Array.create(0), layout: Array.create(0), newID: ir.BlockIDList.create(0), order: Array.create(0), placeOf: Array.create(0), held: Array.create(0), blockParams: ir.RegList.create(0), blocks: ir.BlockList.create(0)}
+		return Editor{removed: Array.create(0), insteadHead: Array.create(0), insteadTail: Array.create(0), extras: ir.InstrList.create(0), extraNext: Array.create(0), extraSpans: ir.SpanList.create(0), laidSpans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), extraHead: Array.create(0), extraTail: Array.create(0), addedHead: Array.create(0), addedNext: Array.create(0), original: 0, edges: ir.SuccessorVisitor.new(), changed: false, lostEdge: false, reached: Array.create(0), work: Array.create(0), layout: Array.create(0), newID: ir.BlockIDList.create(0), order: Array.create(0), placeOf: Array.create(0), held: Array.create(0), blockParams: ir.RegList.create(0), blocks: ir.BlockList.create(0)}
 	end 'new'
 
 	// begin starts the edits of f.
@@ -110,7 +111,7 @@ export type Editor
 
 	// retarget puts t, which goes to fewer blocks, in place of the terminator of block b.
 	export function retarget(mutates self, mutates f ir.IrFunction, b Count, consumes t ir.Term)
-		f.blockAt(b).term = ir.withSpan(t, span: f.blockAt(b).term.span)
+		ir.replaceTerm(f, b: b, t: t, edges: ir.TermEdges.byTarget, keepSpan: true)
 		changed = true
 		lostEdge = true
 	end 'retarget'
@@ -271,7 +272,7 @@ export type Editor
 	export function storeEdges(mutates self, mutates f ir.IrFunction, b Count)
 		let kind = f.blockAt(b).term.kind
 		if kind == ir.TermKind.termJump 'jump'
-			f.blockAt(b).term = ir.withSpan(ir.newJumpWith(edges.outAt(0), argsStart: ir.indexOf(edges.argsStartAt(0)), argsCount: ir.indexOf(edges.argsCountAt(0))), span: f.blockAt(b).term.span)
+			ir.replaceTerm(f, b: b, t: ir.newJumpWith(edges.outAt(0), argsStart: ir.indexOf(edges.argsStartAt(0)), argsCount: ir.indexOf(edges.argsCountAt(0))), edges: ir.TermEdges.sameSlots, keepSpan: true)
 		end 'jump' else if kind == ir.TermKind.termBranch 'branch'
 			// The false edge's arguments come right after the true edge's, so both are copied.
 			let start = f.args.count()
@@ -279,7 +280,7 @@ export type Editor
 			let middle = f.args.count()
 			self.copyArgs(f, i: 1)
 			let falseCount = try f.args.count() - middle otherwise panic("opt: arguments out of order")
-			f.blockAt(b).term = ir.withSpan(ir.newBranchWith(ir.branchCond(f.blockAt(b).term), ifTrue: edges.outAt(0), trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(try middle - start otherwise panic("opt: arguments out of order")), ifFalse: edges.outAt(1), falseArgsCount: ir.indexOf(falseCount)), span: f.blockAt(b).term.span)
+			ir.replaceTerm(f, b: b, t: ir.newBranchWith(ir.branchCond(f.blockAt(b).term), ifTrue: edges.outAt(0), trueArgsStart: ir.indexOf(start), trueArgsCount: ir.indexOf(try middle - start otherwise panic("opt: arguments out of order")), ifFalse: edges.outAt(1), falseArgsCount: ir.indexOf(falseCount)), edges: ir.TermEdges.sameSlots, keepSpan: true)
 		end 'branch' else if kind == ir.TermKind.termSwitch 'switch'
 			let first = ir.switchCasesStart(f.blockAt(b).term)
 			let count = ir.switchCasesCount(f.blockAt(b).term)
@@ -289,7 +290,7 @@ export type Editor
 				f.caseAt(at).args = ir.indexOf(edges.argsStartAt(i))
 				f.caseAt(at).argCount = ir.indexOf(edges.argsCountAt(i))
 			end 'cases'
-			f.blockAt(b).term = ir.withSpan(ir.newSwitchWith(ir.switchIndexed(f.blockAt(b).term), value: ir.switchValue(f.blockAt(b).term), casesFirst: ir.indexOf(first), casesCount: ir.indexOf(count), fallback: edges.outAt(count), fallbackArgsStart: ir.indexOf(edges.argsStartAt(count)), fallbackArgsCount: ir.indexOf(edges.argsCountAt(count))), span: f.blockAt(b).term.span)
+			ir.replaceTerm(f, b: b, t: ir.newSwitchWith(ir.switchIndexed(f.blockAt(b).term), value: ir.switchValue(f.blockAt(b).term), casesFirst: ir.indexOf(first), casesCount: ir.indexOf(count), fallback: edges.outAt(count), fallbackArgsStart: ir.indexOf(edges.argsStartAt(count)), fallbackArgsCount: ir.indexOf(edges.argsCountAt(count))), edges: ir.TermEdges.sameSlots, keepSpan: true)
 		end 'switch' else if kind == ir.TermKind.termRet or kind == ir.TermKind.termTrap or kind == ir.TermKind.termThrow 'exits'
 			return
 		end 'exits' else 'none'
@@ -367,11 +368,13 @@ export type Editor
 			end 'each'
 			f.spans.truncate(kept)
 		end 'spans'
+		if f.keepsSpans then moves.begin(f)
 		var spare = ir.Instr.make(ir.Opcode.opNone)
 		var next = 0 as Count
 		for b in 0 upto f.blocks.count() 'blocks'
 			let first = next
 			for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+				if f.keepsSpans then moves.reachAt(b, k: k, block: b, to: try next - first otherwise panic("opt: an instruction before its block"))
 				if not (try removed.get(k) otherwise panic("removed: index out of range")) 'kept'
 					if next != k 'move'
 						let moved = exchange(f.instrAt(k), value: spare)
@@ -380,9 +383,11 @@ export type Editor
 					next = table.successor(next)
 				end 'kept'
 			end 'instrs'
+			if f.keepsSpans then moves.close(b, block: b, to: try next - first otherwise panic("opt: a block that ends before it starts"))
 			f.blocks.get(b).first = first
 			f.blocks.get(b).endAt = next
 		end 'blocks'
+		if f.keepsSpans then moves.apply(f)
 		f.instrs.truncate(next)
 	end 'compact'
 
@@ -460,6 +465,7 @@ export type Editor
 	// they name numbered again. The instructions are moved, not copied: those added go after the function's own, the order
 	// each one takes is worked out, and the list is put in that order by exchanging its elements in place.
 	function write(mutates self, mutates f ir.IrFunction)
+		if f.keepsSpans then moves.begin(f)
 		let own = f.instrs.count()
 		for e in 0 upto extras.count() 'extras'
 			f.instrs.push(extras.get(e).clone())
@@ -473,14 +479,14 @@ export type Editor
 			let first = order.count()
 			if b < original 'own'
 				for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
-					if not (try removed.get(k) otherwise panic("removed: index out of range")) 'kept'
-						order.push(k)
-						ir.keepSpan(laidSpans, f: f, k: k)
-					end 'kept'
+					let kept = not (try removed.get(k) otherwise panic("removed: index out of range"))
+					moves.layOld(order, spans: laidSpans, f: f, b: b, k: k, block: i, first: first, kept: kept)
 					let instead = try insteadHead.get(k) otherwise panic("insteadHead: index out of range")
 					self.orderChain(f, head: instead, own: own, replaces: true, k: k)
 				end 'instrs'
 			end 'own'
+			if f.keepsSpans and b < original then moves.close(b, block: i, to: try order.count() - first otherwise panic("opt: a block that ends before it starts"))
+			if f.keepsSpans and b >= original then moves.lay(b, block: i)
 			let appended = try extraHead.get(b) otherwise panic("extraHead: index out of range")
 			self.orderChain(f, head: appended, own: own, replaces: false, k: 0)
 			let firstParam = blockParams.count()
@@ -492,6 +498,7 @@ export type Editor
 		end 'blocks'
 		self.permute(f)
 		ir.takeSpans(f, laid: laidSpans)
+		if f.keepsSpans then moves.apply(f)
 		for k in 0 upto f.instrs.count() 'fails'
 			self.renumberFail(f.instrs.get(k))
 		end 'fails'

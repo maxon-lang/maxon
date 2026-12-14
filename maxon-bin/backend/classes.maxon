@@ -314,8 +314,9 @@ end 'conversion'
 // into a new register before an instruction that reads it, and out of one after an instruction that writes it; a copy
 // between the classes becomes the move, through a new register where one side is fixed; and an edge's argument of the
 // other class than its parameter is moved before the branch, which movq leaves the flags of.
-function legalizeClasses(mutates fn MirFunction)
+function legalizeClasses(mutates fn MirFunction, mutates moves MirMoves)
 	if not mixesClasses(fn) then return
+	moves.begin(fn)
 	let old = exchange(fn.instrs, value: MInstrList.create(0))
 	var oldSpans = ir.SpanList.create(0)
 	if fn.keepsSpans then oldSpans = exchange(fn.spans, value: ir.SpanList.create(0))
@@ -326,11 +327,14 @@ function legalizeClasses(mutates fn MirFunction)
 		fn.blockAt(b).first = fn.instrs.count()
 		for k in first upto endAt 'instrs'
 			if fn.keepsSpans then fn.pos = try oldSpans.get(k) otherwise panic("oldSpans: index out of range")
+			moves.reach(k, to: fn.instrs.count())
 			legalizeInstr(fn, x: (try old.get(k) otherwise panic("old: index out of range")).clone())
 		end 'instrs'
 		fn.blockAt(b).endAt = fn.instrs.count()
 	end 'blocks'
 	fn.pos = ir.noSpan
+	var laid = exchange(fn.spans, value: oldSpans)
+	moves.apply(fn, spans: laid)
 end 'legalizeClasses'
 
 // mixesClasses is whether some operand of fn has a register of another class than it names.

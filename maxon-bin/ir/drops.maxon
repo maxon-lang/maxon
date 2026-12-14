@@ -23,9 +23,62 @@ export function unwind(mutates l Lowerer, p ast.Project, ms ast.ModuleState, dep
 			shrinkWith(l, p: p, ms: ms, box: walk.box, arr: arr, keep: none, drop: walk.drop)
 		end 'drain'
 	end 'scopes'
+	endBindings(l, depth: depth)
 	// Leaving the function takes the frame buffers that were to be wiped, after everything that read them.
 	if depth == 0 and l.wipes.count() > 0 then emitWipes(l)
 end 'unwind'
+
+// endBindings ends, for the debug info, the bindings declared in the scopes from depth inwards, where the code being
+// lowered leaves them: one entry, whatever the number of bindings, so that a function's exits cost what they are.
+function endBindings(mutates l Lowerer, depth Count)
+	if not l.b.keepsSpans then return
+	let from = declaredBelow(l, scope: depth)
+	if declaredBelow(l, scope: l.scopes.count()) == from then return
+	l.b.f.debug.push(DebugEntry.scopesEnd(from, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+end 'endBindings'
+
+// declaredBelow is how many debug info locals the scopes below scope declared.
+function declaredBelow(l Lowerer, scope Count) returns Count
+	var count = 0 as Count
+	for i in 0 upto scope 'scopes'
+		count = try count + l.scopeAt(i).declared otherwise panic("ir: more locals than a count holds")
+	end 'scopes'
+	return count
+end 'declaredBelow'
+
+// DeclaredIn is the scope whose end ends a local's binding in the debug info: the innermost block, which owns a let's
+// local, or the innermost scope, which a for or a match arm opened for its own variables.
+export enum DeclaredIn
+	block
+	own
+end 'DeclaredIn'
+
+// declareLocal opens, for the debug info, the scope of the local that slot holds, in the scope `in` names.
+export function declareLocal(mutates l Lowerer, slot Count, in DeclaredIn)
+	let binding = slotBinding(l, slot: slot)
+	if binding == noBinding then return
+	var scope = table.predecessor(l.scopes.count())
+	if in == DeclaredIn.block then scope = enclosingBlockScope(l, below: l.scopes.count())
+	var entry = (try l.b.f.debug.get(binding) otherwise panic("ir: a binding past the debug list")).clone()
+	entry.depth = declaredBelow(l, scope: table.successor(scope))
+	try l.b.f.debug.set(binding, value: entry) otherwise panic("ir: a binding past the debug list")
+	l.scopeAt(scope).declared = table.successor(l.scopeAt(scope).declared)
+end 'declareLocal'
+
+// defineDeclared defines, for the debug info, the local that slot holds where it is declared with no value of its own: its
+// slot holds the declared initial value there, which a write through its address may change.
+export function defineDeclared(mutates l Lowerer, slot Count)
+	let binding = slotBinding(l, slot: slot)
+	if binding == noBinding then return
+	l.b.f.debug.push(DebugEntry.value(binding, reg: noReg, block: blockIndex(l.cur), offset: l.b.sizeOf(l.cur)))
+end 'defineDeclared'
+
+// slotBinding is the binding of the debug info that slot holds, or noBinding where the function keeps no spans or the slot
+// holds none.
+function slotBinding(l Lowerer, slot Count) returns Count
+	if not l.b.keepsSpans or slot >= l.slotBindings.count() then return noBinding
+	return table.itemAt(l.slotBindings, at: slot)
+end 'slotBinding'
 
 // pushDrainScope opens the scope of a walk of a drain over the array that slot holds: leaving it, however the walk ends,
 // drops the elements the walk has not moved out, skipping the empty slots of those it has, and leaves the array at count

@@ -55,6 +55,12 @@ let minTableRuns = 6 as Count
 // maxTableSpan is the most entries of a table.
 let maxTableSpan = 65536 as Count
 
+// trueSlot is the slot of a branch's true edge among its terminator's edges (ir.visitTerm, DebugEntry.edge).
+let trueSlot = 0 as Count
+
+// falseSlot is the slot of a branch's false edge.
+let falseSlot = 1 as Count
+
 // minValueRuns is the fewest runs of a switch whose arms only give constants that are computed, or read from a table, and not
 // tested. Measured, a progression of 3 values costs 10.7 ns a call on values that no pattern predicts and 7.2 on a cycle, where
 // the tests cost 15.2 and 8.1; 16 values read from a table 9.3 and 7.3, where an indexed jump costs 18.4 and 7.7.
@@ -91,6 +97,30 @@ type SwitchEdge
 end 'SwitchEdge'
 
 typealias SwitchEdges = Array with SwitchEdge
+
+// SwitchOutKind is which outcomes of a switch, its cases and the fallback, take a place where the lowered code decides one:
+// one arm's cases, the fallback's with the cases that go where it goes, every outcome (the end of a block every value
+// reaches), or every case the fallback does not take.
+enum SwitchOutKind
+	armOut
+	fallbackOut
+	everyOut
+	casesOut
+end 'SwitchOutKind'
+
+// SwitchOut is a place where the lowered code decides an outcome: the end of block, on the edge in slot of its terminator
+// alone or, for ir.noAnchor, on every path through it; the outcomes that take it are kind's, of the arm numbered arm minus 1
+// for armOut.
+type SwitchOut
+	export var block as Count
+	export var slot as Count
+	export var kind as SwitchOutKind
+	export var arm as Count
+
+	static function make(block Count, slot Count, kind SwitchOutKind, arm Count) returns SwitchOut
+		return SwitchOut{block: block, slot: slot, kind: kind, arm: arm}
+	end 'make'
+end 'SwitchOut'
 
 // SwitchTest is what a block that ends in a branch on the equality of a register and a constant tests, and where it goes.
 type SwitchTest
@@ -161,9 +191,25 @@ export type Switches
 	var counters as Array with Count
 	var countedEdges as SwitchEdges
 	var countedBlocks as Array with Count
+	// chain is the blocks whose tests collect read, in its order; anchors is f's anchored debug entries by block.
+	var chain as Array with Count
+	var anchors as ir.PastAnchors
+	// The entries of the head's debug list on one edge of its terminator alone, and those slots, held on every path through
+	// it while the lowering replaces the terminator (holdEdges); the places the lowered code decides outcomes (SwitchOut); the
+	// block that computes what a yielding switch's cases give, or ir.noBlock; by outcome (the cases, then the fallback), the
+	// arm it takes as its number plus 1, or 0 for the fallback's, and by arm so numbered, how many outcomes take it and how
+	// many of them an entry's path ran.
+	var heldEntry as Array with Count
+	var heldSlot as Array with Count
+	var outs as Array with SwitchOut
+	var yieldBody as ir.BlockID
+	var outcomeArm as Array with Count
+	var armOutcomes as Array with Count
+	var armRan as Array with Count
+	var listed as Array with Count
 
 	export static function new() returns Switches
-		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), pure: Array.create(0), inner: Array.create(0), testsReg: Array.create(0), value: ir.noReg, arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, counters: Array.create(0), countedEdges: SwitchEdges.create(0), countedBlocks: Array.create(0)}
+		return Switches{editor: Editor.new(), reads: Array.create(0), definedAt: Array.create(0), isConst: Array.create(0), constant: ir.WordList.create(0), entries: Array.create(0), pure: Array.create(0), inner: Array.create(0), testsReg: Array.create(0), value: ir.noReg, arms: SwitchEdges.create(0), pool: ir.RegList.create(0), fallback: SwitchEdge.make(ir.noBlock, start: 0, count: 0), caseValue: ir.WordList.create(0), caseArm: Array.create(0), order: Array.create(0), scratch: Array.create(0), runs: SwitchRuns.create(0), regs: ir.RegList.create(0), none: ir.RegList.create(0), before: 0, counters: Array.create(0), countedEdges: SwitchEdges.create(0), countedBlocks: Array.create(0), chain: Array.create(0), anchors: ir.PastAnchors.new(), heldEntry: Array.create(0), heldSlot: Array.create(0), outs: Array.create(0), yieldBody: ir.noBlock, outcomeArm: Array.create(0), armOutcomes: Array.create(0), armRan: Array.create(0), listed: Array.create(0)}
 	end 'new'
 
 	// lower lowers the chains and the switches of f. f is in SSA form, and is left as the edit makes it, with no fold after:
@@ -173,6 +219,7 @@ export type Switches
 		if f.refusals.count() > 0 or f.blocks.count() == 0 or not mayHoldSwitch(f) then return
 		self.facts(f)
 		editor.begin(f)
+		if f.keepsSpans then anchors.begin(f)
 		let original = f.blocks.count()
 		for b in 0 upto original 'blocks'
 			if table.itemAt(inner, at: b) then continue 'blocks'
@@ -180,7 +227,13 @@ export type Switches
 			self.before = b
 			if table.successor(b) < original then self.before = table.successor(b)
 			let tested = self.testOf(f, head: b)
-			if self.lowerCases(f, head: b) and tested != ir.noReg then self.dropTest(f, cond: tested)
+			if f.keepsSpans then self.holdEdges(f, head: b)
+			if self.lowerCases(f, head: b) 'lowered'
+				if tested != ir.noReg then self.dropTest(f, cond: tested)
+				if f.keepsSpans then self.carryChain(f, head: b)
+			end 'lowered' else if f.keepsSpans 'kept'
+				self.releaseEdges(f)
+			end 'kept'
 		end 'blocks'
 		editor.finish(f)
 	end 'lower'
@@ -362,6 +415,9 @@ export type Switches
 		counters.clear()
 		countedEdges.clear()
 		countedBlocks.clear()
+		chain.clear()
+		outs.clear()
+		yieldBody = ir.noBlock
 		if f.blockAt(head).term.kind == ir.TermKind.termSwitch then return self.collectSwitch(f, head: head)
 		var cur = head
 		var t = self.parseTest(f, b: cur)
@@ -369,6 +425,7 @@ export type Switches
 		value = t.value
 		while t.valid and t.value == value and not self.hasCase(t.constant) 'chain'
 			caseValue.push(t.constant)
+			chain.push(cur)
 			let arm = self.armOf(f, e: t.yes, counted: counters.count())
 			caseArm.push(arm)
 			let kept = self.intern(f, e: t.no, counted: counters.count())
@@ -380,6 +437,153 @@ export type Switches
 		end 'chain'
 		return caseValue.count() >= minChainTests
 	end 'collect'
+
+	// holdEdges holds the entries of head's debug list on one edge of its terminator alone on every path through head while
+	// the lowering replaces the terminator, which would otherwise take them to the edges into the block the chain goes on to
+	// as edges no path takes (ir.replaceTerm): carryChain puts them on the lowered edges.
+	function holdEdges(mutates self, mutates f ir.IrFunction, head Count)
+		heldEntry.clear()
+		heldSlot.clear()
+		anchors.entriesIn(head, out: listed)
+		for i in listed 'entries'
+			if f.debugAt(i).edge != ir.noAnchor 'onEdge'
+				heldEntry.push(i)
+				heldSlot.push(f.debugAt(i).edge)
+				if i >= f.debug.count() then panic("opt: an anchored entry past the debug list")
+				f.debug.get(i).edge = ir.noAnchor
+			end 'onEdge'
+		end 'entries'
+	end 'holdEdges'
+
+	// releaseEdges puts the entries holdEdges held back on their edges, for a chain the pass leaves as it is.
+	function releaseEdges(mutates self, mutates f ir.IrFunction)
+		for h in 0 upto heldEntry.count() 'held'
+			let i = table.itemAt(heldEntry, at: h)
+			if i >= f.debug.count() then panic("opt: an anchored entry past the debug list")
+			f.debug.get(i).edge = table.itemAt(heldSlot, at: h)
+		end 'held'
+	end 'releaseEdges'
+
+	// carryChain puts what the paths through the chain past head defined and ended, and what head's terminator did on one of
+	// its edges alone, on the places where the lowered code decides the outcomes that ran it (outs), in the order the paths
+	// ran them: no path of the lowered code runs the chain. A place that only outcomes that ran an entry take gets it as it
+	// is, one that some of them take gets the end of the binding's value it defined, and the paths of a yielding switch's
+	// cases end the values the arms they no longer run defined.
+	function carryChain(mutates self, mutates f ir.IrFunction, head Count)
+		self.countOutcomes()
+		let endOffset = try f.blockAt(head).endAt - f.blockAt(head).first otherwise panic("opt: a block that ends before it starts")
+		for h in 0 upto heldEntry.count() 'held'
+			let i = table.itemAt(heldEntry, at: h)
+			let slot = table.itemAt(heldSlot, at: h)
+			if chain.count() == 0 'switch'
+				self.carryOut(f, i: i, head: head, endOffset: endOffset, lo: slot, hi: slot)
+			end 'switch' else 'branch'
+				self.carryFromChain(f, i: i, head: head, endOffset: endOffset, k: 0, slot: slot)
+			end 'branch'
+			if i >= f.debug.count() then panic("opt: an anchored entry past the debug list")
+			f.debug.get(i).block = ir.noAnchor
+		end 'held'
+		for k in 1 upto chain.count() 'chain'
+			anchors.entriesIn(table.itemAt(chain, at: k), out: listed)
+			for j in 0 upto listed.count() 'entries'
+				let i = table.itemAt(listed, at: j)
+				self.carryFromChain(f, i: i, head: head, endOffset: endOffset, k: k, slot: f.debugAt(i).edge)
+			end 'entries'
+		end 'chain'
+		if yieldBody == ir.noBlock then return
+		for arm in self.armsOfRuns() 'arms'
+			anchors.entriesIn(ir.blockIndex(table.itemAt(arms, at: table.predecessor(arm)).target), out: listed)
+			for j in 0 upto listed.count() 'entries'
+				let i = table.itemAt(listed, at: j)
+				anchors.carry(f, i: i, block: ir.blockIndex(yieldBody), offset: 0, edge: ir.noAnchor, exact: false, reg: f.debugAt(i).reg)
+			end 'entries'
+		end 'arms'
+	end 'carryChain'
+
+	// carryFromChain carries entry i, anchored in the chain's block k on the edge in slot of its branch (the true one is case
+	// k's) or on every path through it, to the outs.
+	function carryFromChain(mutates self, mutates f ir.IrFunction, i Count, head Count, endOffset Count, k Count, slot Count)
+		let n = caseValue.count()
+		if slot == ir.noAnchor 'block'
+			self.carryOut(f, i: i, head: head, endOffset: endOffset, lo: k, hi: n)
+		end 'block' else if slot == trueSlot 'yes'
+			self.carryOut(f, i: i, head: head, endOffset: endOffset, lo: k, hi: k)
+		end 'yes' else 'no'
+			self.carryOut(f, i: i, head: head, endOffset: endOffset, lo: table.successor(k), hi: n)
+		end 'no'
+	end 'carryFromChain'
+
+	// countOutcomes finds the arm each outcome takes and how many outcomes take each arm: a case whose arm goes where the
+	// fallback does is the fallback's.
+	function countOutcomes(mutates self)
+		outcomeArm.clear()
+		ir.resetCounts(armOutcomes, n: table.successor(arms.count()))
+		for o in 0 upto caseValue.count() 'cases'
+			let arm = table.itemAt(caseArm, at: o)
+			outcomeArm.push(0 if self.sameEdge(table.itemAt(arms, at: table.predecessor(arm)), other: fallback) else arm)
+		end 'cases'
+		outcomeArm.push(0)
+		for arm in outcomeArm 'outcomes'
+			table.setItemAt(armOutcomes, at: arm, value: table.successor(table.itemAt(armOutcomes, at: arm)))
+		end 'outcomes'
+	end 'countOutcomes'
+
+	// carryOut carries entry i, which the outcomes from lo to hi ran (the cases by their place, the fallback after them), to
+	// each of the outs some of them take: at the end of head, or the start of a block the lowering added.
+	function carryOut(mutates self, mutates f ir.IrFunction, i Count, head Count, endOffset Count, lo Count, hi Count)
+		ir.resetCounts(armRan, n: armOutcomes.count())
+		for o in lo upto table.successor(hi) 'ran'
+			let arm = table.itemAt(outcomeArm, at: o)
+			table.setItemAt(armRan, at: arm, value: table.successor(table.itemAt(armRan, at: arm)))
+		end 'ran'
+		let lost = self.lost(f, r: f.debugAt(i).reg)
+		for out in outs 'outs'
+			let ran = self.takers(armRan, out: out)
+			if ran == 0 then continue 'outs'
+			let exact = ran == self.takers(armOutcomes, out: out) and not lost
+			anchors.carry(f, i: i, block: out.block, offset: endOffset if out.block == head else 0, edge: out.slot, exact: exact, reg: f.debugAt(i).reg)
+		end 'outs'
+	end 'carryOut'
+
+	// takers is how many outcomes that byArm counts by arm take out.
+	function takers(byArm Array with Count, out SwitchOut) returns Count
+		return match out.kind 'kind'
+			armOut gives table.itemAt(byArm, at: out.arm)
+			fallbackOut gives table.itemAt(byArm, at: 0)
+			everyOut gives totalFrom(byArm, first: 0)
+			casesOut gives totalFrom(byArm, first: 1)
+		end 'kind'
+	end 'takers'
+
+	// lost is whether the instruction that defines r is one the lowered code no longer has: in a block of the chain past its
+	// first, or the test the lowering removed.
+	function lost(f ir.IrFunction, r ir.Reg) returns bool
+		if r == ir.noReg then return false
+		let defined = table.itemAt(definedAt, at: ir.regIndex(r))
+		if defined == 0 then return false
+		let k = table.predecessor(defined)
+		if editor.isRemoved(k) then return true
+		for c in 1 upto chain.count() 'chain'
+			let block = f.blockAt(table.itemAt(chain, at: c))
+			if k >= block.first and k < block.endAt then return true
+		end 'chain'
+		return false
+	end 'lost'
+
+	// noteOut notes the place where the lowered code decides the outcomes that take edge e: the end of block, on the edge in
+	// slot. An edge into a block the lowering added decides none.
+	function noteOut(mutates self, block Count, slot Count, e SwitchEdge)
+		if self.sameEdge(e, other: fallback) 'fallback'
+			outs.push(SwitchOut.make(block, slot: slot, kind: SwitchOutKind.fallbackOut, arm: 0))
+			return
+		end 'fallback'
+		for a in 0 upto arms.count() 'arms'
+			if self.sameEdge(arms.get(a), other: e) 'arm'
+				outs.push(SwitchOut.make(block, slot: slot, kind: SwitchOutKind.armOut, arm: table.successor(a)))
+				return
+			end 'arm'
+		end 'arms'
+	end 'noteOut'
 
 	function hasCase(v ir.Word) returns bool
 		for c in caseValue 'cases'
@@ -510,6 +714,8 @@ export type Switches
 		end 'table'
 		self.yieldTo(f, block: body, v: result, yield: fallbackYield)
 		self.branchTo(f, block: block, cond: inside, yes: plainEdge(body), no: fb)
+		yieldBody = ir.blockOf(body)
+		outs.push(SwitchOut.make(body, slot: ir.noAnchor, kind: SwitchOutKind.casesOut, arm: 0))
 		return true
 	end 'emitYielding'
 
@@ -742,6 +948,8 @@ export type Switches
 		let start = self.pushArgs(f, e: out)
 		let t = ir.newSwitchWith(true, value: tested, casesFirst: ir.indexOf(first), casesCount: ir.indexOf(try f.cases.count() - first otherwise panic("opt: cases out of order")), fallback: out.target, fallbackArgsStart: start, fallbackArgsCount: ir.indexOf(out.count))
 		editor.retarget(f, b: block, t: t)
+		// Machine code may take one edge for the entries of an arm, which no entry can be on alone: the table's block decides.
+		outs.push(SwitchOut.make(block, slot: ir.noAnchor, kind: SwitchOutKind.everyOut, arm: 0))
 	end 'emitTable'
 
 	function pushCase(mutates self, mutates f ir.IrFunction, v ir.Word, e SwitchEdge)
@@ -783,6 +991,8 @@ export type Switches
 		let start = self.pushArgs(f, e: taken)
 		_ = self.pushArgs(f, e: other)
 		editor.retarget(f, b: block, t: ir.newBranchWith(cond, ifTrue: taken.target, trueArgsStart: start, trueArgsCount: ir.indexOf(taken.count), ifFalse: other.target, falseArgsCount: ir.indexOf(other.count)))
+		self.noteOut(block, slot: trueSlot, e: yes)
+		self.noteOut(block, slot: falseSlot, e: no)
 	end 'branchTo'
 
 	// jumpTo ends block `block` with a jump along an edge.
@@ -790,6 +1000,7 @@ export type Switches
 		let out = self.emitted(f, e: e)
 		let start = self.pushArgs(f, e: out)
 		editor.retarget(f, b: block, t: ir.newJumpWith(out.target, argsStart: start, argsCount: ir.indexOf(out.count)))
+		self.noteOut(block, slot: ir.noAnchor, e: e)
 	end 'jumpTo'
 
 	// newBlock adds a block, laid out before the one the lowering is for, which the caller ends.
@@ -877,3 +1088,12 @@ end 'minOf'
 function kindOf(f ir.IrFunction, r ir.Reg) returns ir.IrKind
 	return try f.regs.get(ir.regIndex(r)) otherwise panic("opt: a register past the function's")
 end 'kindOf'
+
+// totalFrom is the sum of the counts from first on.
+function totalFrom(counts Array with Count, first Count) returns Count
+	var n = 0 as Count
+	for i in first upto counts.count() 'counts'
+		n = sum(n, b: table.itemAt(counts, at: i))
+	end 'counts'
+	return n
+end 'totalFrom'

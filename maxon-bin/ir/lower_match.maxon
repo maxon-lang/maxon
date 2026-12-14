@@ -49,8 +49,9 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 			goTo(l, target: entry)
 		end 'counted'
 		l.cur = entry
+		// The arm's scope holds the variables it binds, which end with it.
+		pushScope(l, block: takesApart)
 		if takesApart 'takeApart'
-			pushScope(l, block: true)
 			takeApart(l, p: p, ms: ms, arm: arm, subject: subject, st: st)
 			if fallen 'join'
 				goTo(l, target: body)
@@ -73,7 +74,7 @@ function lowerMatch(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState
 		end 'panics' else 'other'
 			panic("lower: unhandled match arm kind")
 		end 'other'
-		if takesApart then popScope(l, p: p, ms: ms)
+		popScope(l, p: p, ms: ms)
 		if ast.matchArmFalls(p.moduleAt(l.mi).tree, id: arm) and a + 1 < p.moduleAt(l.mi).tree.listLen(armsRef) 'falls'
 			carried = l.b.newBlock()
 			goTo(l, target: carried)
@@ -102,6 +103,12 @@ function payloadAt(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 	return payloadOffset(ms.types, reads: p.types, owner: applied, caseIndex: caseIndex, index: index)
 end 'payloadAt'
 
+// declarePayload declares local, which a pattern binds a payload to, in the arm's scope, and is the kind of its value.
+function declarePayload(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, local ast.LocalEntry) returns IrKind
+	declareLocal(l, slot: slotOf(local), in: DeclaredIn.own)
+	return kindOf(l, p: p, ms: ms, t: local.ty)
+end 'declarePayload'
+
 // borrowPayloads binds the payload an arm names to a borrow of the subject's box.
 function borrowPayloads(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState, arm ast.NodeID, subject Reg, st ast.TypeID)
 	let patternsRef = ast.matchArmPatternsRef(p.moduleAt(l.mi).tree, id: arm)
@@ -111,7 +118,7 @@ function borrowPayloads(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleS
 		for j in 0 upto info.bindings.count() 'bindings'
 			if info.bindings.get(j) != ast.noLocal 'named'
 				let local = localEntry(p, module: l.fnModule, id: info.bindings.get(j))
-				let kind = kindOf(l, p: p, ms: ms, t: local.ty)
+				let kind = declarePayload(l, p: p, ms: ms, local: local)
 				let d = unionPayload(l, p: p, ms: ms, t: st, v: subject, caseIndex: info.caseIdx, index: j, kind: kind)
 				// A payload held in place may be the managed word of its box, which the binding borrows as any managed payload.
 				emit(l, i: newStoreSlot(slotOf(local), src: d, borrow: owning(regKind(l, v: d))))
@@ -133,7 +140,7 @@ function takeApart(mutates l Lowerer, p ast.Project, mutates ms ast.ModuleState,
 		for j in 0 upto info.bindings.count() 'bindings'
 			if info.bindings.get(j) != ast.noLocal 'named'
 				let local = localEntry(p, module: l.fnModule, id: info.bindings.get(j))
-				let kind = kindOf(l, p: p, ms: ms, t: local.ty)
+				let kind = declarePayload(l, p: p, ms: ms, local: local)
 				let applied = applyType(l, p: p, ms: ms, t: st)
 				if ast.heldAsPayload(ms.types, reads: p.types, t: applied) 'whole'
 					emit(l, i: newStoreSlot(slotOf(local), src: subject, borrow: false))

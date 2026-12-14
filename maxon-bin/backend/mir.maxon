@@ -398,6 +398,16 @@ export type MirFunction
 	export var keepsSpans as bool
 	export var pos as ir.Word
 	export var spans as ir.SpanList
+	// anchorBlock and anchorOffset are, when it keeps spans, by entry of its IR function's debug list, the block and how many
+	// of its instructions come before the place where that entry's anchor is (ir.DebugEntry), and ir.noAnchor for an entry
+	// that has none or whose definition never happens. A pass that lays the instructions out again carries them (MirMoves),
+	// and the one that renumbers blocks (entryFirst) renumbers them, up to the input of colouring, where the harvest reads them.
+	export var anchorBlock as project.CountList
+	export var anchorOffset as project.CountList
+	// anchorEdge is, by entry, the edge its anchor happens on alone (ir.DebugEntry's edge), whose block's end is the anchor's
+	// place, or ir.noAnchor for one that happens on every path through its place. prepareBlocks moves each to the start of
+	// the block the edge enters once the edge is the only way into it (placeEdgeAnchors).
+	export var anchorEdge as project.CountList
 	// lengthened is, by virtual register, whether the optimizer made the value live where the program as written did not
 	// hold it (ir.IrFunction.lengthened), which spilling may reload in a loop with no room for it before it refuses the
 	// loop. A register past its end, which selection made, was not.
@@ -410,7 +420,7 @@ export type MirFunction
 	export var holdsWide as bool
 
 	export static function new(symbol String, canThrow bool, arch ast.TargetArch) returns MirFunction
-		return MirFunction{symbol: symbol.clone(), arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false}
+		return MirFunction{symbol: symbol.clone(), arch: arch, instrs: MInstrList.create(0), blocks: MBlockList.create(0), order: MBlockIDList.create(0), blockParams: MRegList.create(0), edges: MEdgeList.create(0), edgeArgs: MRegList.create(0), copies: MCopyList.create(0), symbols: NameList.create(0), symbolAddends: project.CountList.create(0), classes: RegClassList.create(0), fixedSlots: 0, spillSlots: 0, savedRegs: 0, canThrow: canThrow, floatResult: false, stringResult: false, level: ast.CpuLevel.baseline, outgoingBytes: 0, incomingStack: false, belowFrame: 0, keepsSpans: false, pos: ir.noSpan, spans: ir.SpanList.create(0), anchorBlock: project.CountList.create(0), anchorOffset: project.CountList.create(0), anchorEdge: project.CountList.create(0), lengthened: Array.create(0), wide: Array.create(0), holdsWide: false}
 	end 'new'
 
 	// noteBelowFrame says that the function's code takes bytes of the stack below its frame for a call.
@@ -664,6 +674,248 @@ end 'copyCount'
 function keepSpan(mutates out ir.SpanList, fn MirFunction, k Count)
 	if fn.keepsSpans then out.push(fn.spanAt(k))
 end 'keepSpan'
+
+// MirMoves carries fn's anchors and spans through a pass that lays its instructions out again: begin before the pass changes
+// a block's range, reach for each old instruction with where what the pass lays for it starts, apply once the blocks have
+// their new ranges, with the spans of the new instructions, which it installs. An anchor at an instruction the pass drops
+// goes to the next one of its block that it lays, or to the block's end. Every pass of a module shares the one the Spiller
+// keeps: each begin starts a new round of the stamps, so what a round costs beyond the pass's own walk is its blocks and
+// its anchors, and the blocks of the anchors whose instruction it dropped.
+export type MirMoves
+	var active as bool
+	var round as Count
+	var firsts as project.CountList
+	var ends as project.CountList
+	var starts as project.CountList
+	var startRound as project.CountList
+	var filledRound as project.CountList
+
+	export static function new() returns MirMoves
+		return MirMoves{active: false, round: 0, firsts: project.CountList.create(0), ends: project.CountList.create(0), starts: project.CountList.create(0), startRound: project.CountList.create(0), filledRound: project.CountList.create(0)}
+	end 'new'
+
+	export function begin(mutates self, fn MirFunction)
+		active = fn.keepsSpans
+		if not active then return
+		round = table.successor(round)
+		firsts.clear()
+		ends.clear()
+		var most = 0 as Count
+		for b in 0 upto fn.blocks.count() 'blocks'
+			firsts.push(fn.blockAt(b).first)
+			ends.push(fn.blockAt(b).endAt)
+			if fn.blockAt(b).endAt > most then most = fn.blockAt(b).endAt
+		end 'blocks'
+		// A start is read only where its round is this one, so room is zeroed in one step, never filled.
+		if starts.count() < most 'grow'
+			starts.resize(most)
+			startRound.resize(most)
+		end 'grow'
+		if filledRound.count() < fn.blocks.count() then filledRound.resize(fn.blocks.count())
+	end 'begin'
+
+	export function reach(mutates self, k Count, to Count)
+		if active and not self.reached(k) 'first'
+			table.setItemAt(starts, at: k, value: to)
+			table.setItemAt(startRound, at: k, value: round)
+		end 'first'
+	end 'reach'
+
+	function reached(k Count) returns bool
+		return table.itemAt(startRound, at: k) == round
+	end 'reached'
+
+	// fill gives each instruction of block b the pass did not reach the start of the next one of the block it did, or none.
+	function fill(mutates self, b Count)
+		if table.itemAt(filledRound, at: b) == round then return
+		table.setItemAt(filledRound, at: b, value: round)
+		var next = ir.noAnchor
+		var k = table.itemAt(ends, at: b)
+		while k > table.itemAt(firsts, at: b) 'back'
+			k = table.predecessor(k)
+			if self.reached(k) 'reached'
+				next = table.itemAt(starts, at: k)
+			end 'reached' else 'unreached'
+				table.setItemAt(starts, at: k, value: next)
+			end 'unreached'
+		end 'back'
+	end 'fill'
+
+	// apply leaves spans holding fn's old spans, room a pass may reuse.
+	export function apply(mutates self, mutates fn MirFunction, mutates spans ir.SpanList)
+		if not active then return
+		if spans.count() != fn.instrs.count() then panic("backend: a pass laid out {fn.instrs.count()} instructions with {spans.count()} spans")
+		let laid = exchange(spans, value: ir.SpanList.create(0))
+		spans = exchange(fn.spans, value: laid)
+		for i in 0 upto fn.anchorBlock.count() 'anchors'
+			let b = table.itemAt(fn.anchorBlock, at: i)
+			if b == ir.noAnchor then continue 'anchors'
+			let k = try table.itemAt(firsts, at: b) + table.itemAt(fn.anchorOffset, at: i) otherwise panic("backend: an anchor past memory")
+			if k > table.itemAt(ends, at: b) then panic("backend: anchor {i} lies past the end of block {b}, whose range a pass before changed without MirMoves: offset {table.itemAt(fn.anchorOffset, at: i)}, block {table.itemAt(firsts, at: b)} to {table.itemAt(ends, at: b)}, {firsts.count()} blocks, now {fn.blocks.count()}")
+			let first = fn.blockAt(b).first
+			let endAt = fn.blockAt(b).endAt
+			if k < table.itemAt(ends, at: b) and not self.reached(k) then self.fill(b)
+			let to = table.itemAt(starts, at: k) if k < table.itemAt(ends, at: b) else ir.noAnchor
+			// What a pass lays before a block's first instruction it keeps can sit at the end of the block before it.
+			let at = endAt if to == ir.noAnchor or to > endAt else (first if to < first else to)
+			table.setItemAt(fn.anchorOffset, at: i, value: try at - first otherwise panic("backend: an anchor before its block"))
+		end 'anchors'
+	end 'apply'
+end 'MirMoves'
+
+// noMachineEdge is a slot of an IR terminator that selection wrote no machine edge for.
+let noMachineEdge = 4294967295 as Count
+
+// twoMachineEdges is one of two slots whose edges are alike in their target and arguments, which selection cannot tell apart.
+let twoMachineEdges = 4294967294 as Count
+
+// MirPlaces are, while selection writes a function that keeps spans, the place in its machine code where the code of each IR
+// instruction starts, and where each IR block's code ends before its terminator's: what the IR anchors become; and, by IR
+// block, the machine edge that each slot of its terminator's edges (ir.DebugEntry.edge) became, with the place of the
+// instruction that takes it.
+export type MirPlaces
+	var active as bool
+	var slots as ir.SuccessorVisitor
+	var termBlock as Count
+	var termSwitch as bool
+	var slotFirst as project.CountList
+	var slotEdge as project.CountList
+	var slotBlock as project.CountList
+	var slotOffset as project.CountList
+	var startBlock as project.CountList
+	var startOffset as project.CountList
+	var endBlock as project.CountList
+	var endOffset as project.CountList
+
+	export static function new() returns MirPlaces
+		return MirPlaces{active: false, slots: ir.SuccessorVisitor.new(), termBlock: ir.noAnchor, termSwitch: false, slotFirst: project.CountList.create(0), slotEdge: project.CountList.create(0), slotBlock: project.CountList.create(0), slotOffset: project.CountList.create(0), startBlock: project.CountList.create(0), startOffset: project.CountList.create(0), endBlock: project.CountList.create(0), endOffset: project.CountList.create(0)}
+	end 'new'
+
+	export function begin(mutates self, f ir.IrFunction)
+		active = f.keepsSpans
+		if not active then return
+		ir.resetCounts(startBlock, n: f.instrs.count())
+		ir.resetCounts(startOffset, n: f.instrs.count())
+		ir.resetCounts(endBlock, n: f.blocks.count())
+		ir.resetCounts(endOffset, n: f.blocks.count())
+		ir.resetCounts(slotFirst, n: f.blocks.count())
+		slotEdge.clear()
+		slotBlock.clear()
+		slotOffset.clear()
+		termBlock = ir.noAnchor
+	end 'begin'
+
+	// note says that the code of IR instruction at starts where fn is being written.
+	export function note(mutates self, fn MirFunction, at Count)
+		if not active or at >= startBlock.count() then return
+		table.setItemAt(startBlock, at: at, value: fn.writing())
+		table.setItemAt(startOffset, at: at, value: writingOffset(fn))
+	end 'note'
+
+	// noteEnd says that the code of IR block block ends, before its terminator's, where fn is being written.
+	export function noteEnd(mutates self, fn MirFunction, block Count)
+		if not active then return
+		table.setItemAt(endBlock, at: block, value: fn.writing())
+		table.setItemAt(endOffset, at: block, value: writingOffset(fn))
+	end 'noteEnd'
+
+	// writingOffset is how many instructions of the block fn is writing come before the next one it writes.
+	function writingOffset(fn MirFunction) returns Count
+		return try fn.instrs.count() - fn.blockAt(fn.writing()).first otherwise panic("backend: a block written past its instructions")
+	end 'writingOffset'
+
+	// openTerm says that selection writes the terminator of IR block b next: the edges it makes are that terminator's.
+	export function openTerm(mutates self, f ir.IrFunction, b Count)
+		if not active then return
+		ir.visitBlock(slots, f: f, b: b)
+		table.setItemAt(slotFirst, at: b, value: slotEdge.count())
+		for _ in 0 upto slots.out.count() 'slots'
+			slotEdge.push(noMachineEdge)
+			slotBlock.push(0)
+			slotOffset.push(0)
+		end 'slots'
+		termBlock = b
+		termSwitch = f.blockAt(b).term.kind == ir.TermKind.termSwitch
+	end 'openTerm'
+
+	export function closeTerm(mutates self)
+		termBlock = ir.noAnchor
+	end 'closeTerm'
+
+	// edgeMade says that selection made machine edge edge to target with the arguments from start on, count of them, about to
+	// be taken where fn is being written. A switch's lowering names the slot itself (claim): its fallback's edge comes first.
+	export function edgeMade(mutates self, fn MirFunction, target ir.BlockID, start Count, count Count, edge Imm32)
+		if not active or termBlock == ir.noAnchor or termSwitch then return
+		var found = noMachineEdge
+		for s in 0 upto slots.out.count() 'slots'
+			if slots.outAt(s) != target or slots.argsStartAt(s) != start or slots.argsCountAt(s) != count then continue 'slots'
+			if table.itemAt(slotEdge, at: try table.itemAt(slotFirst, at: termBlock) + s otherwise panic("backend: a slot past memory")) != noMachineEdge then continue 'slots'
+			if found != noMachineEdge 'alike'
+				self.record(fn, slot: found, value: twoMachineEdges)
+				self.record(fn, slot: s, value: twoMachineEdges)
+				return
+			end 'alike'
+			found = s
+		end 'slots'
+		if found != noMachineEdge then self.claim(fn, slot: found, edge: edge)
+	end 'edgeMade'
+
+	// claim says that slot slot of the terminator being written became machine edge edge, taken where fn is being written.
+	export function claim(mutates self, fn MirFunction, slot Count, edge Imm32)
+		self.record(fn, slot: slot, value: try edge as Count otherwise panic("backend: an edge before the first"))
+	end 'claim'
+
+	function record(mutates self, fn MirFunction, slot Count, value Count)
+		if not active or termBlock == ir.noAnchor then return
+		let at = try table.itemAt(slotFirst, at: termBlock) + slot otherwise panic("backend: a slot past memory")
+		let b = fn.writing()
+		table.setItemAt(slotEdge, at: at, value: value)
+		table.setItemAt(slotBlock, at: at, value: b)
+		table.setItemAt(slotOffset, at: at, value: try fn.instrs.count() - fn.blockAt(b).first otherwise panic("backend: a block written past its instructions"))
+	end 'record'
+
+	// anchor gives fn the place of the anchor of each entry of f's debug list: for one that happens on one edge alone, the place
+	// of the instruction that takes the machine edge its slot became, which prepareBlocks moves into the edge's own block.
+	export function anchor(f ir.IrFunction, mutates fn MirFunction)
+		if not active then return
+		fn.anchorBlock.clear()
+		fn.anchorOffset.clear()
+		fn.anchorEdge.clear()
+		fn.anchorBlock.reserve(f.debug.count())
+		fn.anchorOffset.reserve(f.debug.count())
+		fn.anchorEdge.reserve(f.debug.count())
+		for i in 0 upto f.debug.count() 'entries'
+			let b = f.debugAt(i).block
+			let placed = f.debugAt(i).anchored() and b != ir.noAnchor
+			var edge = ir.noAnchor
+			var at = 0 as Count
+			if placed and f.debugAt(i).edge != ir.noAnchor 'onEdge'
+				at = try table.itemAt(slotFirst, at: b) + f.debugAt(i).edge otherwise panic("backend: a slot past memory")
+				edge = table.itemAt(slotEdge, at: at)
+				if edge == twoMachineEdges then panic("backend: entry {i} of {f.name} happens on one of two edges of b{b} that selection cannot tell apart")
+			end 'onEdge'
+			// Selection writes no edge for a slot that its terminator never takes.
+			if not placed or (f.debugAt(i).edge != ir.noAnchor and edge == noMachineEdge) 'none'
+				fn.anchorBlock.push(ir.noAnchor)
+				fn.anchorOffset.push(0)
+				fn.anchorEdge.push(ir.noAnchor)
+				continue 'entries'
+			end 'none'
+			fn.anchorEdge.push(edge)
+			let k = try f.blockAt(b).first + f.debugAt(i).offset otherwise panic("backend: an anchor past memory")
+			if edge != ir.noAnchor 'edge'
+				fn.anchorBlock.push(table.itemAt(slotBlock, at: at))
+				fn.anchorOffset.push(table.itemAt(slotOffset, at: at))
+			end 'edge' else if k >= f.blockAt(b).endAt 'end'
+				fn.anchorBlock.push(table.itemAt(endBlock, at: b))
+				fn.anchorOffset.push(table.itemAt(endOffset, at: b))
+			end 'end' else 'start'
+				fn.anchorBlock.push(table.itemAt(startBlock, at: k))
+				fn.anchorOffset.push(table.itemAt(startOffset, at: k))
+			end 'start'
+		end 'entries'
+	end 'anchor'
+end 'MirPlaces'
 
 // padSpans gives the instructions a pass has added since the last whose span it kept, up to count of them, no span, when
 // fn keeps spans: what allocation adds is the code of the statement whose code it is among.

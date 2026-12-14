@@ -1036,8 +1036,9 @@ export type Colourer
 	// rewrite writes the coloured function over physical registers: the copies colouring inserted, each instruction with
 	// its operands' registers, a copy whose source and target got one register left out, and each edge's arguments as
 	// a parallel copy before its jump.
-	function rewrite(mutates self, mutates fn MirFunction, lv Liveness)
+	function rewrite(mutates self, mutates fn MirFunction, lv Liveness, mutates moves MirMoves)
 		let n = fn.instrs.count()
+		moves.begin(fn)
 		var emitted = exchange(origInstrs, value: exchange(fn.instrs, value: MInstrList.create(0)))
 		origBlocks = fn.blocks.clone()
 		origEdges = fn.edges.clone()
@@ -1055,6 +1056,7 @@ export type Colourer
 			let first = emitted.count()
 			for k in (try origBlocks.get(b) otherwise panic("origBlocks: index out of range")).first upto (try origBlocks.get(b) otherwise panic("origBlocks: index out of range")).endAt 'instrs'
 				try outStart.set(k, value: emitted.count()) otherwise panic("outStart: index out of range")
+				moves.reach(k, to: emitted.count())
 				for e in inserted.rowStart(k) upto inserted.rowEnd(k) 'inserted'
 					emitted.push(try insInstr.takeSlot(inserted.entryAt(e)) otherwise panic("backend: an inserted copy taken twice"))
 				end 'inserted'
@@ -1070,14 +1072,15 @@ export type Colourer
 		for e in 0 upto fn.edges.count() 'edges'
 			fn.edges.get(e).argCount = 0
 		end 'edges'
+		var spans = ir.SpanList.create(0)
 		if fn.keepsSpans 'spans'
-			var spans = ir.SpanList.filled(emitted.count(), value: ir.noSpan)
+			spans = ir.SpanList.filled(emitted.count(), value: ir.noSpan)
 			for k in 0 upto n 'kept'
 				if (try outSelf.get(k) otherwise panic("outSelf: index out of range")) != noDef then try spans.set(countOfIndex(try outSelf.get(k) otherwise panic("outSelf: index out of range")), value: fn.spanAt(k)) otherwise panic("spans: index out of range")
 			end 'kept'
-			fn.spans = spans
 		end 'spans'
 		fn.instrs = emitted
+		moves.apply(fn, spans: spans)
 		fn.savedRegs = self.savedRegisters(fn)
 	end 'rewrite'
 
@@ -1310,7 +1313,7 @@ export function colourFunction(mutates fn MirFunction, mutates s Spiller, mutate
 		c.sweepBlock(fn, lv: s.lv, b: b)
 	end 'blocks'
 	s.clock.lap(EmitPhase.colouring)
-	c.rewrite(fn, lv: s.lv)
+	c.rewrite(fn, lv: s.lv, moves: s.moves)
 	s.clock.lap(EmitPhase.rewrite)
 	return exchange(c.result, value: ColourResult.new())
 end 'colourFunction'

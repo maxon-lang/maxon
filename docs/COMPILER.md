@@ -2522,25 +2522,36 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   fold, CSE and copy elision rename those registers with the instructions that read them. A register of a value that a
   pass removes names nothing. Selection makes the registers the virtual registers (a String's two, a parameter's the copy
   its prologue takes or its place on the stack), and the dead code removal follows the copies it propagates.
-- **Locals** (`maxon-bin/backend/locals.maxon`) are read after allocation from what it decided, and change nothing of it: a
+- **Locals** (`maxon-bin/backend/locals.maxon`) are read after allocation from what it decided, and change nothing of it.
+  A local holds a value only where one of its definitions reaches: a definition (its declaration, an assignment, a
+  parameter's entry) is anchored where the source puts it, as a place among its block's instructions that no pass moves
+  with an instruction (`ir.AnchorMoves`), or on one edge of the block's terminator alone, named by its slot among the
+  terminator's edges, which `ir.replaceTerm` renames whenever a pass rewrites a terminator and `--verify-ir` holds to an
+  edge the terminator has. A lowered switch puts what its chain of tests defined on each lowered edge, exactly where only
+  the paths that ran it take that edge and as an end of the value where some others do; a jump table's block takes it on
+  every path. A definition holds up to the next one, an end of the value, or the end of its scope (`debugEnd`: where its
+  block closes and where a `break`, `continue` or `return` leaves it). Where definitions that give different values meet,
+  the local is optimized out rather than shown with an older value, and a value live before its local's definition, or
+  after its scope ends, names no local there. Within that reach a
   value is in the register colouring gave it (or a window's) wherever it is live, from its definition to its last use or
   over a block it is live through, and in its spill slot where no register holds it and a reload or a restore of it is
   still ahead; a reload is the value it reloads, and a bracket has the value out of its register. A copy of a value into
   another virtual register of its class is the value too, wherever the copy is live, and so is the parameter of a block
   that one edge alone enters, which that edge passes the value to: each is defined once. A value whose last use
   is a copy into a fixed register is in that register after it, up to the last instruction that reads the register before
-  one writes it: a call that takes it as an argument, or a return that gives it back, reads it at its own address. A word
-  of a parameter that the function never reads, whose copy out of its argument register is gone, is in that register from
-  the prologue's start, through each block that one jump alone enters after it, up to the code that writes the register.
+  one writes it: a call that takes it as an argument, or a return that gives it back, reads it at its own address. A
+  parameter is defined at the function's entry: each word passed in a register is in that register from the prologue's
+  start, through each block that one jump alone enters after it, up to the code that writes the register, or, where the
+  function reads the word, past the prologue's copy of it out of that register, after which the copy's register holds it.
   Every word of a parameter is optimized out wherever no record of its name holds it: one whose value the prologue's jump
   passes to a block that other edges enter, in the register that block's parameter takes, is not its own at that block's
   start. A spill slot that more than one value is spilled to
-  holds, at each reload, the value that the spills reaching it store. Where two values of one name are live, the name is
-  the one defined last in the layout, which is the order of dominance. A slot that stays in the frame, and on x64 a
-  parameter on the stack, hold their local from the frame setup's end to the function's; arm64 loads a parameter on the
+  holds, at each reload, the value that the spills reaching it store. Where two values of one local are live, it is the
+  one defined last. A slot that stays in the frame holds its local over the reach of its definitions, and on x64 a
+  parameter on the stack holds it from the frame setup's end to the function's; arm64 loads a parameter on the
   stack in its prologue. A local that is nowhere is optimized out over the whole function. A local that holds one register,
-  which a `Const` or a `Datum` makes (`foldsOf`), is that constant wherever it has a record, and over the whole function
-  where it has none and no other local has its name: a `constant`, its value in the record's figure where it fits it and
+  which a `Const` or a `Datum` makes (`foldsOf`), is that constant wherever it has a record, and over the reach of its
+  definitions where it has none and no other local has its name: a `constant`, its value in the record's figure where it fits it and
   else in two constant words, or a `folded aggregate`, the words of the datum's box, only where every word is a plain value
   (`plainBits`: no box's address and no String's bytes, which are where the link puts them). The constant words are the
   unit's (`CodeUnit.debugConstWords`), which the link copies to the executable's and the locals' figures with them
@@ -2551,9 +2562,11 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   instruction's code starts, and where two instructions are written as one (an `ldp` or `stp`, a `lea`, a branch over a
   jump) puts the second where that one ends, so a record that starts or stops between them does so there. The link
   places each unit's records with its live sections (`describeLines`), with each function's frame: its size below the
-  caller's stack pointer, its parameters, and where its prologue ends: past the copies of its parameters out of their
-  argument registers, after which each parameter's record has begun (`prologueEndOf`), at the jump to the body, or where the
-  layout leaves that jump out, at the body's first instruction, past the padding before a loop's head. Where the jump left
+  caller's stack pointer, its parameters, and where its prologue ends (`prologueEndOf`): at the end of its frame setup, before
+  the copies of its parameters out of their argument registers, where each parameter is still where its caller passed it,
+  since a copy may write over the register of a parameter the function never reads; where the frame setup is the entry's
+  last code, at the jump to the body, or where the layout leaves that jump out, at the body's first instruction, past the
+  padding before a loop's head. Where the jump left
   out writes no code and the entry would fall into a block that another branch enters too, such as a loop's head, a nop
   ends the entry (`BlockLayout.entryMark`) and the prologue ends at it, so the address is one only a call runs, once per
   call, on every target. A breakpoint on the function, which stands there, finds every parameter described, and the debug

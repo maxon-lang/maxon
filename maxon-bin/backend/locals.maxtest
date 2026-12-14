@@ -3,44 +3,92 @@ typealias SharedNames = int(0 to 1000)
 
 let sharedNames = 64 as SharedNames
 
-// sharedValueFunction is a function whose bindings all name the value of its parameter, which is live through a chain of
-// diamonds of blocks up to its return, as where value numbering merges the values of several bindings into one.
-function sharedValueFunction(decl ast.FuncID, bindings SharedNames, diamonds SharedNames) returns ir.IrFunction
-	var b = ir.FnBuilder.new(decl, name: "shared", paramCount: 1)
+// harvested is the selector after it selected f, which it must not refuse, with the harvest of f's bindings.
+function harvested(mutates p ast.Project, f ir.IrFunction, symbol String) returns Selector
+	var ms = ast.lendProject(p)
+	var sel = Selector.new(true, target: p.target)
+	let refusals = selectFunction(sel, p: p, ms: ms, f: f, symbol: symbol, instance: false, closure: false, rule: HotLoops.refuse)
+	ast.giveBack(p, ms: ms)
+	if refusals.count() > 0 then panic("the function of the case is refused")
+	return sel
+end 'harvested'
+
+// spannedReturn ends the block being built with a return of r, and gives each instruction span.
+function spannedReturn(mutates b ir.FnBuilder, r ir.Reg, span ir.Word)
+	b.finish(ir.withSpan(ir.newRet(r), span: span))
+	ir.spanEach(b.f, span: span)
+end 'spannedReturn'
+
+// paramFunction is a builder of the function name of p, of one parameter that it loads into param, that keeps spans: span
+// is the place each of its instructions is given.
+function paramFunction(mutates p ast.Project, name String, sets span ir.Word, sets param ir.Reg) returns ir.FnBuilder
+	let decl = addFunction(p, name: name, errTy: ast.noType)
+	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: 1)
 	b.f.keepsSpans = true
-	let span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: 0)
-	let v = b.reg()
-	b.emit(ir.newLoadParam(v, param: 0))
+	span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: 0)
+	param = b.reg()
+	b.emit(ir.newLoadParam(param, param: 0))
+	return b
+end 'paramFunction'
+
+// diamondBranch ends the block being built, the first of a diamond at index, with a branch on v <= bound to the block after
+// it when true and to the block after that one when false.
+function diamondBranch(mutates b ir.FnBuilder, v ir.Reg, bound ir.Word, index SharedNames, span ir.Word)
+	let first = index * 2
+	let limit = b.constant(bound)
+	let low = b.cmp(ir.CmpOp.cmpLe, left: v, right: limit, unsigned: false)
+	b.finish(ir.withSpan(ir.newBranch(low, ifTrue: ir.block(first + 1), ifFalse: ir.block(first + 2)), span: span))
+end 'diamondBranch'
+
+// diamond is diamondBranch with the true block jumping to where the false side goes.
+function diamond(mutates b ir.FnBuilder, v ir.Reg, bound ir.Word, index SharedNames, span ir.Word)
+	diamondBranch(b, v: v, bound: bound, index: index, span: span)
+	b.finish(ir.withSpan(ir.newJump(ir.block(index * 2 + 2)), span: span))
+end 'diamond'
+
+// DiamondValue is the value the bindings of diamondHarvest name: its parameter, or a constant made after it.
+enum DiamondValue
+	parameter
+	constant
+end 'DiamondValue'
+
+// diamondHarvest is the selector after it selected the function name whose bindings all name one value, which is live
+// through a chain of diamonds of blocks up to its return, as where value numbering merges the values of several bindings
+// into one.
+function diamondHarvest(name String, value DiamondValue, bindings SharedNames, diamonds SharedNames) returns Selector
+	var p = ir.irProject()
+	var span as ir.Word
+	var v as ir.Reg
+	var b = paramFunction(p, name: name, span: span, param: v)
+	var held = v
+	match value 'value'
+		parameter then held = v
+		constant then held = b.constant(7)
+	end 'value'
 	for i in 0 upto bindings as Count 'bindings'
-		let binding = b.f.debug.count()
-		b.f.debug.push(ir.DebugEntry.local("d{i}", ty: ast.noType, param: ir.noBinding, slot: ir.noBinding, byRef: false, body: ir.ownBody))
-		ir.holdIn(b.f, binding: binding, r: v)
+		let binding = ir.declaredLocal(b.f, name: "d{i}", slot: ir.noBinding)
+		ir.holdIn(b.f, binding: binding, r: held, block: 0, offset: heldFrom(value))
 	end 'bindings'
 	for d in 0 upto diamonds as Count 'diamonds'
-		let bound = b.constant(d as ir.Word)
-		let low = b.cmp(ir.CmpOp.cmpLe, left: v, right: bound, unsigned: false)
-		let first = d * 2
-		b.finish(ir.withSpan(ir.newBranch(low, ifTrue: ir.block(first + 1), ifFalse: ir.block(first + 2)), span: span))
-		b.finish(ir.withSpan(ir.newJump(ir.block(first + 2)), span: span))
+		diamond(b, v: v, bound: d as ir.Word, index: d as SharedNames, span: span)
 	end 'diamonds'
-	b.finish(ir.withSpan(ir.newRet(v), span: span))
-	while b.f.spans.count() < b.f.instrs.count() 'spans'
-		b.f.spans.push(span)
-	end 'spans'
-	return b.f
-end 'sharedValueFunction'
+	spannedReturn(b, r: held, span: span)
+	return harvested(p, f: b.f, symbol: name)
+end 'diamondHarvest'
+
+// heldFrom is the place in diamondHarvest's first block from which its bindings name the value: after the instruction
+// that makes it.
+function heldFrom(value DiamondValue) returns Count
+	match value 'value'
+		parameter then return 1
+		constant then return 2
+	end 'value'
+end 'heldFrom'
 
 // The harvest describes a value once however many bindings name it: the records it makes are about one per block of the
 // value, not one per block for each binding, and each binding is placed where the value is.
 test 'the harvest describes a value that several bindings name once'
-	var p = ir.irProject()
-	let decl = addFunction(p, name: "shared", errTy: ast.noType)
-	let f = sharedValueFunction(decl, bindings: sharedNames, diamonds: sharedNames)
-	var ms = ast.lendProject(p)
-	var sel = Selector.new(true, target: p.target)
-	let refusals = selectFunction(sel, p: p, ms: ms, f: f, symbol: "shared", instance: false, closure: false, rule: HotLoops.refuse)
-	ast.giveBack(p, ms: ms)
-	if refusals.count() > 0 then panic("the function of the case is refused")
+	let sel = diamondHarvest("shared", value: DiamondValue.parameter, bindings: sharedNames, diamonds: sharedNames)
 	let names = sharedNames as Count
 	let blocks = names * 2 + 1
 	let bound = (names + blocks) * 2
@@ -64,3 +112,288 @@ test 'the harvest describes a value that several bindings name once'
 		end 'each'
 	end 'names'
 end 'the harvest describes a value that several bindings name once'
+
+// oneDefinitionStretches is the most stretches the reach of a binding defined once keeps: its definition's block, and the
+// subtree of the dominator tree that definition dominates.
+let oneDefinitionStretches = 2 as Count
+
+// A constant is located everywhere, so the binding it is given holds it in every block its one definition dominates: the
+// reach keeps that as one stretch of the dominator tree, whatever the number of blocks, and expands it where it is used.
+test 'the reach of a binding given a constant once does not grow with the blocks it covers'
+	let sel = diamondHarvest("constant", value: DiamondValue.constant, bindings: 1, diamonds: sharedNames)
+	let stretches = sel.harvest.reachBinding.count()
+	if stretches == 0 or stretches > oneDefinitionStretches then panic("the reach of d0, defined once over {sharedNames * 2 + 1} blocks, keeps {stretches} stretches, not 1 to {oneDefinitionStretches}")
+	if sel.harvest.reachKey.count() == 0 then panic("d0's reach places no code")
+end 'the reach of a binding given a constant once does not grow with the blocks it covers'
+
+// recordsOf is each record of the name of the kind in the unit, in the unit's order.
+function recordsOf(sel Selector, name String, kind mxdbg.MxdbgLocKind) returns DebugLocalList
+	var found = DebugLocalList.create(0)
+	for r in 0 upto sel.u.debugLocals.count() 'records'
+		let record = sel.u.debugLocals.get(r)
+		if record.name == name and record.kind == kind then found.push(record.clone())
+	end 'records'
+	return found
+end 'recordsOf'
+
+// CodeRange is where a stretch of a unit's code starts and stops.
+type CodeRange
+	export var start as Count
+	export var stop as Count
+
+	export static function of(start Count, stop Count) returns CodeRange
+		return CodeRange{start: start, stop: stop}
+	end 'of'
+end 'CodeRange'
+
+// rangeOf is where the records start and stop; absent is what a case fails with when there is none.
+function rangeOf(records DebugLocalList, absent String) returns CodeRange
+	if records.count() == 0 then panic("{absent}")
+	var range = CodeRange.of(records.get(0).start, stop: records.get(0).stop)
+	for r in 1 upto records.count() 'records'
+		if records.get(r).start < range.start then range.start = records.get(r).start
+		if records.get(r).stop > range.stop then range.stop = records.get(r).stop
+	end 'records'
+	return range
+end 'rangeOf'
+
+// spanOf is where the records of the name of the kind in the unit start and stop; absent is what a case fails with when
+// there is none.
+function spanOf(sel Selector, name String, kind mxdbg.MxdbgLocKind, absent String) returns CodeRange
+	return rangeOf(recordsOf(sel, name: name, kind: kind), absent: absent)
+end 'spanOf'
+
+// HeldCase is a function of one parameter v being built, whose binding first and binding whole are given v at its load.
+type HeldCase
+	export var p as ast.Project
+	export var b as ir.FnBuilder
+	export var span as ir.Word
+	export var v as ir.Reg
+	export var first as Count
+
+	export static function start(name String, first String) returns HeldCase
+		var p = ir.irProject()
+		var span as ir.Word
+		var v as ir.Reg
+		var b = paramFunction(p, name: name, span: span, param: v)
+		let binding = ir.declaredLocal(b.f, name: first, slot: ir.noBinding)
+		let whole = ir.declaredLocal(b.f, name: "whole", slot: ir.noBinding)
+		ir.holdIn(b.f, binding: binding, r: v, block: 0, offset: 1)
+		ir.holdIn(b.f, binding: whole, r: v, block: 0, offset: 1)
+		return HeldCase{p: p, b: b, span: span, v: v, first: binding}
+	end 'start'
+
+	// returned ends the block being built with a return of v, and is the selector after it selected the function, named
+	// symbol, with where whole's records stop.
+	export function returned(mutates self, symbol String, sets wholeStop Count) returns Selector
+		spannedReturn(b, r: v, span: span)
+		let sel = harvested(p, f: b.f, symbol: symbol)
+		wholeStop = spanOf(sel, name: "whole", kind: mxdbg.MxdbgLocKind.register, absent: "whole, which names the parameter up to the return, has no record").stop
+		return sel
+	end 'returned'
+end 'HeldCase'
+
+// After a definition gives a binding a value that has no place, the earlier value is not its value, however long its register
+// holds it: early names the parameter and then a constant nothing reads, while whole names the parameter up to the return.
+// The constant is early's value from its definition to the return, where the parameter's record of early ends.
+test 'a value given later ends the records of the one before it'
+	var c = HeldCase.start("later", first: "early")
+	let unread = c.b.constant(5 as ir.Word)
+	ir.holdIn(c.b.f, binding: c.first, r: unread, block: 0, offset: 2)
+	diamond(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
+	var returnAt as Count
+	let sel = c.returned("later", wholeStop: returnAt)
+	let constants = recordsOf(sel, name: "early", kind: mxdbg.MxdbgLocKind.constant)
+	let given = rangeOf(constants, absent: "early is not shown with the constant it was given")
+	if given.stop != returnAt then panic("early is shown with the constant it was given up to {given.stop}, not up to the return at {returnAt}")
+	let registers = recordsOf(sel, name: "early", kind: mxdbg.MxdbgLocKind.register)
+	if registers.count() > 0 'parameter'
+		let parameterStop = rangeOf(registers, absent: "early has no record of the parameter").stop
+		if parameterStop != given.start then panic("early is shown with the parameter's value up to {parameterStop}, not up to the constant it was given at {given.start}")
+	end 'parameter'
+	for r in 0 upto constants.count() 'given'
+		if constants.get(r).value != 5 then panic("early is shown with the constant {constants.get(r).value}, not the 5 it was given")
+	end 'given'
+end 'a value given later ends the records of the one before it'
+
+// The debugger shows one record of a name at a place, so an inner x is shown in its own block only and hides the outer x
+// there, which is shown again in the block after it.
+test 'a binding that shadows another of its name is shown in its own block, and the one it shadows around it'
+	var c = HeldCase.start("shadowed", first: "x")
+	diamondBranch(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: c.span)
+	let inner = ir.declaredLocal(c.b.f, name: "x", slot: ir.noBinding)
+	let seven = c.b.constant(7 as ir.Word)
+	ir.holdIn(c.b.f, binding: inner, r: seven, block: 1, offset: 1)
+	c.b.finish(ir.withSpan(ir.newRet(seven), span: c.span))
+	var returnAt as Count
+	let sel = c.returned("shadowed", wholeStop: returnAt)
+	let innerRange = spanOf(sel, name: "x", kind: mxdbg.MxdbgLocKind.constant, absent: "the inner x is not shown with the constant it was given")
+	if innerRange.stop >= returnAt then panic("the inner x is shown up to {innerRange.stop}, past its block into the block after it, which returns at {returnAt}")
+	let shown = recordsOf(sel, name: "x", kind: mxdbg.MxdbgLocKind.register)
+	let outerStop = rangeOf(shown, absent: "the outer x has no record").stop
+	if outerStop != returnAt then panic("the outer x is shown up to {outerStop}, not again after the inner one up to the return at {returnAt}")
+	for r in 0 upto shown.count() 'outer'
+		let record = shown.get(r)
+		if record.start < innerRange.stop and innerRange.start < record.stop then panic("the outer x is shown over [{record.start}, {record.stop}), where the inner x is")
+	end 'outer'
+end 'a binding that shadows another of its name is shown in its own block, and the one it shadows around it'
+
+// codeOf is where the code of the line table's rows of the span at offset starts and stops; the table must have one.
+function codeOf(sel Selector, offset diag.U32) returns CodeRange
+	var found = false
+	var range = CodeRange.of(0, stop: 0)
+	for row in 0 upto sel.u.lineSpans.count() 'rows'
+		if ir.spanOffset(sel.u.lineSpans.get(row)) != offset then continue 'rows'
+		if not found then range.start = try sel.u.lineOffsets.get(row) otherwise panic("the line table's row {row} has no offset")
+		range.stop = sel.u.lineOffsets.get(row + 1) if row + 1 < sel.u.lineOffsets.count() else sel.u.asm.pos()
+		found = true
+	end 'rows'
+	if not found then panic("the line table has no row of the span at {offset}")
+	return range
+end 'codeOf'
+
+// branchSpanOffset marks the span of the branch of a case, so that the line table gives the code it lowers to.
+let branchSpanOffset = 9 as diag.U32
+
+// A name is not shown before its declaration, even where the value it is given is in a register already: early is given the
+// parameter at its load, and late the same value in the block after a branch on it, so late is shown from the end of the
+// branch's code on, and early before it.
+test 'a binding is not shown before its declaration where the value it is given is already live'
+	var c = HeldCase.start("declared", first: "early")
+	let late = ir.declaredLocal(c.b.f, name: "late", slot: ir.noBinding)
+	let branchSpan = ir.ownSpan(c.b.f.origins, module: 0 as diag.ModuleID, offset: branchSpanOffset)
+	diamond(c.b, v: c.v, bound: 3 as ir.Word, index: 0, span: branchSpan)
+	ir.holdIn(c.b.f, binding: late, r: c.v, block: 2, offset: 0)
+	var returnAt as Count
+	let sel = c.returned("declared", wholeStop: returnAt)
+	let branchStop = codeOf(sel, offset: branchSpanOffset).stop
+	let earlyStart = spanOf(sel, name: "early", kind: mxdbg.MxdbgLocKind.register, absent: "early, given the parameter at its load, has no record").start
+	if earlyStart >= branchStop then panic("early is shown from {earlyStart}, not before the branch's code ends at {branchStop}: the parameter is not in a register there")
+	let lateStart = spanOf(sel, name: "late", kind: mxdbg.MxdbgLocKind.register, absent: "late is not shown in the block after the branch, where it is declared").start
+	if lateStart < branchStop then panic("late is shown from {lateStart}, before the branch's code ends at {branchStop}, which comes before its declaration")
+end 'a binding is not shown before its declaration where the value it is given is already live'
+
+// addedSpanOffset marks the span of the checked add of a case, so that the line table gives the code it lowers to.
+let addedSpanOffset = 7 as diag.U32
+
+// A value given in a loop is the binding's from its definition on: capacity doubles in a loop, and its doubled value is
+// not shown at the add, before the overflow check that the definition comes after, even where the register the add
+// writes is the one the value then stays in.
+test 'a value given in a loop is shown from its definition, not from the instruction that computes it'
+	var p = ir.irProject()
+	let decl = addFunction(p, name: "grown", errTy: ast.noType)
+	var b = ir.Builder.new()
+	b.keepsSpans = true
+	b.start(decl, name: "grown", paramCount: 2)
+	let span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: 0)
+	let addSpan = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: addedSpanOffset)
+	b.pos = span
+	let entry = b.newBlock()
+	let head = b.newBlock()
+	let body = b.newBlock()
+	let overflow = b.newBlock()
+	let done = b.newBlock()
+	var bp = ir.BpFn.of(b, decl: decl)
+	let capacity = ir.declaredLocal(bp.b.f, name: "capacity", slot: ir.noBinding)
+	let start = bp.loadedParam(entry, param: 0)
+	let need = bp.loadedParam(entry, param: 1)
+	ir.holdIn(bp.b.f, binding: capacity, r: start, block: ir.blockIndex(entry), offset: 2)
+	bp.jumpTo(entry, target: head, args: ir.regs1(start))
+	let current = bp.param(head)
+	ir.holdIn(bp.b.f, binding: capacity, r: current, block: ir.blockIndex(head), offset: 0)
+	bp.branchOn(head, op: ir.CmpOp.cmpLt, left: current, right: need, ifTrue: body, ifFalse: done)
+	bp.b.pos = addSpan
+	let doubled = bp.bin(body, op: ir.BinOp.binAdd, left: current, right: current, fail: overflow)
+	bp.b.pos = span
+	ir.holdIn(bp.b.f, binding: capacity, r: doubled, block: ir.blockIndex(body), offset: 1)
+	bp.jumpTo(body, target: head, args: ir.regs1(doubled))
+	bp.b.terminate(overflow, t: ir.newTrap())
+	bp.b.terminate(done, t: ir.newRet(current))
+	let f = bp.b.finish()
+	let sel = harvested(p, f: f, symbol: "grown")
+	let addCode = codeOf(sel, offset: addedSpanOffset)
+	let addStart = addCode.start
+	let addStop = addCode.stop
+	var shownAfter = false
+	for r in 0 upto sel.u.debugLocals.count() 'records'
+		let record = sel.u.debugLocals.get(r)
+		if record.name != "capacity" then continue 'records'
+		if record.start >= addStart and record.start < addStop then panic("capacity is shown from {record.start}, inside the add's code [{addStart}, {addStop}), before the overflow check its definition follows")
+		if record.start >= addStop and record.start < record.stop then shownAfter = true
+	end 'records'
+	if not shownAfter then panic("capacity is not shown with its doubled value after the add's code at {addStop}")
+end 'a value given in a loop is shown from its definition, not from the instruction that computes it'
+
+// A binding's value is the one whose definition reaches the code, not the one defined last among those live there: x is
+// given later, then earlier, then the value defined first, while the one defined later stays live, so x's records go on with
+// no gap from its first definition to the return, as where value numbering gives an inlined body's binding the value its
+// caller's binding names, which a later value of the body stays live over.
+test 'a value a binding is given stands for it where a value defined later is live but no longer its'
+	var p = ir.irProject()
+	var span as ir.Word
+	var v as ir.Reg
+	var b = paramFunction(p, name: "given", span: span, param: v)
+	let first = b.cmp(ir.CmpOp.cmpLe, left: v, right: v, unsigned: false)
+	let second = b.cmp(ir.CmpOp.cmpLt, left: v, right: v, unsigned: false)
+	let x = ir.declaredLocal(b.f, name: "x", slot: ir.noBinding)
+	ir.holdIn(b.f, binding: x, r: second, block: 0, offset: 3)
+	let mid = b.cmp(ir.CmpOp.cmpEq, left: first, right: second, unsigned: false)
+	ir.holdIn(b.f, binding: x, r: first, block: 0, offset: 4)
+	let last = b.cmp(ir.CmpOp.cmpNe, left: mid, right: second, unsigned: false)
+	let result = b.cmp(ir.CmpOp.cmpEq, left: last, right: first, unsigned: false)
+	spannedReturn(b, r: result, span: span)
+	let sel = harvested(p, f: b.f, symbol: "given")
+	var starts = project.CountList.create(0)
+	var stops = project.CountList.create(0)
+	for r in 0 upto sel.u.debugLocals.count() 'records'
+		let record = sel.u.debugLocals.get(r)
+		if record.name != "x" or record.kind == mxdbg.MxdbgLocKind.optimizedOut then continue 'records'
+		starts.push(record.start)
+		stops.push(record.stop)
+	end 'records'
+	if starts.count() == 0 then panic("x has no record")
+	for r in 1 upto starts.count() 'gaps'
+		if starts.get(r) != stops.get(r - 1) then panic("x has no record from {stops.get(r - 1)} to {starts.get(r)}, where the value it was given last is in a register")
+	end 'gaps'
+end 'a value a binding is given stands for it where a value defined later is live but no longer its'
+
+// passedOnFunction is a function of two parameters, unread, which it never reads, and passed, which it passes on as the first
+// argument of a call, so that the prologue copies passed into unread's argument register.
+function passedOnFunction(mutates p ast.Project, name String) returns ir.IrFunction
+	let decl = addFunction(p, name: name, errTy: ast.noType)
+	let callee = addFunction(p, name: "{name}Callee", errTy: ast.noType)
+	var b = ir.FnBuilder.new(decl, name: name.clone(), paramCount: 2)
+	b.f.keepsSpans = true
+	let span = ir.ownSpan(b.f.origins, module: 0 as diag.ModuleID, offset: 0)
+	let unread = b.reg()
+	b.emit(ir.newLoadParam(unread, param: 0))
+	let passed = b.reg()
+	b.emit(ir.newLoadParam(passed, param: 1))
+	for (place, name) in ["unread", "passed"].enumerated() 'params'
+		b.f.debug.push(ir.DebugEntry.local(name.clone(), ty: ast.noType, param: place as Count, slot: ir.noBinding, byRef: false, body: ir.ownBody))
+	end 'params'
+	let result = b.call(callee, args: ir.regs1(passed), errReg: ir.noReg)
+	spannedReturn(b, r: result, span: span)
+	return b.f
+end 'passedOnFunction'
+
+// A parameter is defined at the function's entry, so a breakpoint on the function, which stands where its prologue ends, finds
+// every parameter in a register there on each target: unread, which the function never reads, before the prologue's copy of
+// passed writes over its argument register, and passed in its own argument register before that copy.
+test 'a breakpoint on a function finds each parameter where its caller passed it, before the prologue copies one over another'
+	for target in [ast.Target.linuxX64(), ast.Target.make(ast.TargetArch.arm64, system: ast.TargetSystem.linux)] 'targets'
+		var p = ir.irProject()
+		p.target = target.clone()
+		let f = passedOnFunction(p, name: "passOn")
+		let sel = harvested(p, f: f, symbol: "passOn")
+		let frame = try sel.u.debugFrames.get(0) otherwise panic("passOn has no frame")
+		let breakpoint = frame.start + frame.prologue
+		for name in ["unread", "passed"] 'params'
+			var held = false
+			for r in recordsOf(sel, name: name, kind: mxdbg.MxdbgLocKind.register) 'records'
+				if r.start <= breakpoint and breakpoint < r.stop then held = true
+			end 'records'
+			if not held then panic("on {target.arch}, {name} is in no register at the breakpoint on passOn, {breakpoint}")
+		end 'params'
+	end 'targets'
+end 'a breakpoint on a function finds each parameter where its caller passed it, before the prologue copies one over another'

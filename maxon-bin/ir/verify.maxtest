@@ -131,6 +131,33 @@ test 'a block whose one edge in is another block s jump is refused in optimized 
 	bpRefused("lone", p: p, f: f, fragment: "b1 has one edge in, the jump of b0")
 end 'a block whose one edge in is another block s jump is refused in optimized IR'
 
+function pushOnEdge(mutates f IrFunction, reg Reg, block Count, offset Count, edge Count)
+	var entry = DebugEntry.value(0, reg: reg, block: block, offset: offset)
+	entry.edge = edge
+	f.debug.push(entry)
+end 'pushOnEdge'
+
+// A pass that writes a terminator without replaceTerm leaves the entries on its edges naming the old terminator's slots.
+test 'a debug entry on an edge its block s terminator does not have is refused'
+	var p = irProject()
+	var b = BpFn.new(p)
+	let entry = b.block()
+	let left = b.block()
+	let right = b.block()
+	let yes = b.konst(entry, value: 1)
+	b.b.terminate(entry, t: newBranch(yes, ifTrue: left, ifFalse: right))
+	b.b.terminate(left, t: newRet(yes))
+	b.b.terminate(right, t: newJump(left))
+	var f = b.b.finish()
+	pushOnEdge(f, reg: yes, block: 0, offset: 1, edge: 1)
+	expectVerified("false edge", p: p, f: f, optimized: false)
+	pushOnEdge(f, reg: yes, block: 0, offset: 1, edge: 2)
+	bpRefused("third", p: p, f: f, fragment: "debug entry 1 happens on the edge in slot 2 of b0, whose terminator has 2 edges")
+	f.debug.clear()
+	pushOnEdge(f, reg: yes, block: 2, offset: 0, edge: 0)
+	bpRefused("jump", p: p, f: f, fragment: "debug entry 0 happens on the edge in slot 0 of b2, whose terminator has 1 edges")
+end 'a debug entry on an edge its block s terminator does not have is refused'
+
 // A function that lends a byte by address once returned the slot of its frame that held a copy of it (775bad53).
 test 'a returned address of a slot of the frame is refused'
 	var p = irProject()

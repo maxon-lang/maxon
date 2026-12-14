@@ -46,6 +46,19 @@ union Expect
 	placedGlobal(name String)
 	// pausedIn is a pause's stop whose first frame in the file is the owner's, or one that stood in no program code.
 	pausedIn(owner String, file String)
+	// endsBefore is that, among the locals of export::owner, the local name has records and every one of them ends where or
+	// before the first record of the local later starts.
+	endsBefore(owner String, name String, later String)
+	// heldAt is that, among the locals of export::owner, a record of the local name holds where the first record of the local
+	// later starts.
+	heldAt(owner String, name String, later String)
+	// placedIn is that, among the locals of export::owner, the local name has a record with a place; absentFrom that the
+	// local name has no record there at all.
+	placedIn(owner String, name String)
+	absentFrom(owner String, name String)
+	// oneValueEach is that no local of a function has two records of one word, in one inlined body, that overlap: a local is
+	// shown with one value at a time.
+	oneValueEach
 
 	// holds is whether the output holds what is expected.
 	function holds(text String) returns bool
@@ -61,6 +74,11 @@ union Expect
 			placedGlobal or
 			pausedIn gives anyLine(all, expect: self)
 			block(header, following) gives blockHeld(all, header: header, following: following)
+			endsBefore(owner, name, later) gives endsBeforeIn(all, owner: owner, name: name, later: later)
+			heldAt(owner, name, later) gives heldAtIn(all, owner: owner, name: name, later: later)
+			placedIn(owner, name) gives localLines(all, owner: owner, name: name, placed: true).count() > 0
+			absentFrom(owner, name) gives localLines(all, owner: owner, name: name, placed: false).count() == 0
+			oneValueEach gives noRecordsOverlap(all)
 		end 'expect'
 	end 'holds'
 
@@ -72,7 +90,12 @@ union Expect
 			lineEnds(suffix) gives text.endsWith(suffix)
 			line(parts, ends) gives partsMatch(text, parts: parts, ends: ends)
 			lineThen(parts, choices) gives anyChoiceMatches(text, parts: parts, choices: choices)
-			block gives false
+			block or
+			endsBefore or
+			heldAt or
+			placedIn or
+			absentFrom or
+			oneValueEach gives false
 			inRegister(name) gives inRegisterLine(text, name: name)
 			inSlot(names) gives inSlotLine(text, names: names)
 			placedGlobal(name) gives placedGlobalLine(text, name: name)
@@ -93,6 +116,11 @@ union Expect
 			inSlot(names) gives "one of the locals {names} in a frame slot"
 			placedGlobal(name) gives "the global {name} at an image offset that is not 0, with its bytes"
 			pausedIn(owner, file) gives "a pause whose first frame in {file} is export::{owner}'s, or {pausedOutside}"
+			endsBefore(owner, name, later) gives "the records of {name} in export::{owner}, each ending before {later}'s first starts"
+			heldAt(owner, name, later) gives "a record of {name} in export::{owner} that holds where {later}'s first starts"
+			placedIn(owner, name) gives "a record of {name} in export::{owner} with a place"
+			absentFrom(owner, name) gives "no record of {name} in export::{owner}"
+			oneValueEach gives "no local of a function with two records of one word, in one inlined body, that overlap"
 		end 'expect'
 	end 'text'
 end 'Expect'
@@ -241,6 +269,125 @@ function inSlotLine(text String, names String) returns bool
 	return false
 end 'inSlotLine'
 
+// localLines is the local lines `        <name>  [...` of the function whose line starts `    export::<owner>  [`; with
+// placed, only those that give the local a place.
+function localLines(all StringArray, owner String, name String, placed bool) returns StringArray
+	let header = "    export::{owner}  ["
+	let start = "        {name}  ["
+	var lines = StringArray.create(0)
+	var inside = false
+	for line in all 'lines'
+		if line.startsWith(header) 'enter'
+			inside = true
+			continue 'lines'
+		end 'enter'
+		if not inside then continue 'lines'
+		if not line.startsWith("        ") then break 'lines'
+		if line.startsWith(start) and not (placed and line.contains(")  optimized-out  :")) then lines.push(line.clone())
+	end 'lines'
+	return lines
+end 'localLines'
+
+// rangesIn is the ranges of the local lines `        <name>  [0x<start>, 0x<stop>)  ...` of export::owner.
+function rangesIn(all StringArray, owner String, name String) returns LocalRanges
+	var ranges = LocalRanges.create(0)
+	for line in localLines(all, owner: owner, name: name, placed: false) 'lines'
+		let range = localRange(line, name: name)
+		if range.isSome() then ranges.push(range.unwrap())
+	end 'lines'
+	return ranges
+end 'rangesIn'
+
+// firstStart is where the first of ranges starts.
+function firstStart(ranges LocalRanges) returns Option with Count
+	if ranges.count() == 0 then return Option.none
+	var least = ranges.get(0).start
+	for r in ranges 'ranges'
+		if r.start < least then least = r.start
+	end 'ranges'
+	return Option.some(least)
+end 'firstStart'
+
+function endsBeforeIn(all StringArray, owner String, name String, later String) returns bool
+	let held = rangesIn(all, owner: owner, name: name)
+	let laterStart = firstStart(rangesIn(all, owner: owner, name: later))
+	if held.count() == 0 or not laterStart.isSome() then return false
+	let start = laterStart.unwrap()
+	for r in held 'held'
+		if r.stop > start then return false
+	end 'held'
+	return true
+end 'endsBeforeIn'
+
+function heldAtIn(all StringArray, owner String, name String, later String) returns bool
+	let laterStart = firstStart(rangesIn(all, owner: owner, name: later))
+	if not laterStart.isSome() then return false
+	let start = laterStart.unwrap()
+	for r in rangesIn(all, owner: owner, name: name) 'held'
+		if r.start <= start and start < r.stop then return true
+	end 'held'
+	return false
+end 'heldAtIn'
+
+// noRecordsOverlap is whether, in every function of the dump, no two located records of a local of one word and one inlined
+// body overlap.
+function noRecordsOverlap(all StringArray) returns bool
+	var keys = StringArray.create(0)
+	var ranges = LocalRanges.create(0)
+	for line in all 'lines'
+		if not line.startsWith("        ") 'function'
+			keys = StringArray.create(0)
+			ranges = LocalRanges.create(0)
+			continue 'lines'
+		end 'function'
+		if line.contains("optimized-out") then continue 'lines'
+		let gap = indexFrom(line, needle: "  [0x", from: 8)
+		if not gap.isSome() then continue 'lines'
+		let local = line.sliceBytes(8, endPos: gap.unwrap()).clone()
+		let range = localRange(line, name: local)
+		if not range.isSome() then continue 'lines'
+		let body = indexFrom(line, needle: "  in [", from: 0)
+		let bodyText = line.sliceBytes(body.unwrap(), endPos: line.byteLength()).clone() if body.isSome() else ""
+		let key = "{local} {line.contains("(second word)")} {bodyText}"
+		let r = range.unwrap()
+		for (i, k) in keys.enumerated() 'earlier'
+			if k != key then continue 'earlier'
+			let other = try ranges.get(i) otherwise panic("debug info: a key without its range")
+			if r.start < other.stop and other.start < r.stop then return false
+		end 'earlier'
+		keys.push(key)
+		ranges.push(r)
+	end 'lines'
+	return true
+end 'noRecordsOverlap'
+
+// LocalRange is the code a local's line of the dump holds it over.
+type LocalRange
+	var start as Count
+	var stop as Count
+
+	static function make(start Count, stop Count) returns LocalRange
+		return LocalRange{start: start, stop: stop}
+	end 'make'
+end 'LocalRange'
+
+typealias LocalRanges = Array with LocalRange
+
+// localRange is the range of a line `        <name>  [0x<start>, 0x<stop>)  `, or nothing for another line.
+function localRange(text String, name String) returns Option with LocalRange
+	let start = "        {name}  [0x"
+	if not text.startsWith(start) then return Option.none
+	let comma = indexFrom(text, needle: ", 0x", from: start.byteLength())
+	if not comma.isSome() then return Option.none
+	let commaAt = comma.unwrap()
+	let close = indexFrom(text, needle: ")  ", from: commaAt)
+	if not close.isSome() then return Option.none
+	let from = hexValue(text, from: start.byteLength(), to: commaAt)
+	let to = hexValue(text, from: try commaAt + 4 otherwise text.byteLength(), to: close.unwrap())
+	if not from.isSome() or not to.isSome() then return Option.none
+	return Option.some(LocalRange.make(from.unwrap(), stop: to.unwrap()))
+end 'localRange'
+
 // blockHeld is whether a line is `    [<number>] <header>` and the lines after it are the following.
 function blockHeld(all StringArray, header String, following StringArray) returns bool
 	for (i, line) in all.enumerated() 'lines'
@@ -296,13 +443,33 @@ function wholeLine(text Array with String) returns Expect
 end 'wholeLine'
 
 // localsExpected is what the dump of the locals program must show: a local of across in a register and one in a frame slot,
-// the second word of a String, and the fields of Pair.
+// the second word of a String, the fields of Pair, and in reassigned neither held's first value after held is given a value
+// that has no place nor step after its loop, in matched neither inner after its arm nor after before its declaration, and in
+// scanned begin where gap starts, past the loop that a break and its condition both leave, and in searched high where middle
+// starts, in the body of a rotated loop, and in staged mode where after starts, where it holds its first value, a constant;
+// in summed neither the loop variable nor the element of its parallel loop, which only its chunk holds, while the chunk
+// names both the loop variable and summed's parameter scale and not total, which it neither reads nor stores;
+// and no local of any function, the runtime's among them, with two values at one place. That last fails when a definition's
+// record is not cut to the code that definition reaches: runtime::newHeapRecord's slotBoxBytes is then shown with the
+// register's next value inside the stretch of its constant.
 function localsExpected() returns Expects
 	var all = Expects.create(0)
 	all.push(Expect.inRegister("a"))
 	all.push(Expect.inSlot("abcdefghijklmno"))
 	all.push(startsLine(["        greeting  ", " (second word)  : String"]))
 	all.push(Expect.lineStarts("        +0x0008  name : String"))
+	all.push(Expect.endsBefore("reassigned", name: "held", later: "later"))
+	all.push(Expect.endsBefore("reassigned", name: "step", later: "later"))
+	all.push(Expect.endsBefore("matched", name: "inner", later: "after"))
+	all.push(Expect.heldAt("scanned", name: "begin", later: "gap"))
+	all.push(Expect.heldAt("searched", name: "high", later: "middle"))
+	all.push(Expect.heldAt("staged", name: "mode", later: "after"))
+	all.push(Expect.absentFrom("summed", name: "i"))
+	all.push(Expect.absentFrom("summed", name: "out"))
+	all.push(Expect.placedIn("summed$fn0", name: "scale"))
+	all.push(Expect.placedIn("summed$fn0", name: "i"))
+	all.push(Expect.absentFrom("summed$fn0", name: "total"))
+	all.push(Expect.oneValueEach)
 	return all
 end 'localsExpected'
 

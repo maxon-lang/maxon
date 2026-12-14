@@ -361,6 +361,15 @@ function expectCompare(f ir.IrFunction, op ir.CmpOp, label String)
 	end 'instrs'
 end 'expectCompare'
 
+// slotLocalFunction is a function that keeps spans, whose first binding is the local x, held in its first slot: slot.
+function slotLocalFunction(name String, paramCount Count, sets slot Count) returns ir.IrFunction
+	var f = ir.IrFunction.new(0 as ast.FuncID, name: name.clone(), paramCount: paramCount)
+	f.keepsSpans = true
+	slot = f.newSlot(ir.IrKind.kindScalar)
+	_ = ir.declaredLocal(f, name: "x", slot: slot)
+	return f
+end 'slotLocalFunction'
+
 // addressedSlotFunction is a function of one parameter whose one slot of kind has its address taken, the parameter written
 // through that address and a register of the slot's kind read back through it, which lowering never makes of an owning value.
 function addressedSlotFunction(name String, kind ir.IrKind) returns ir.IrFunction
@@ -415,6 +424,40 @@ test 'a scalar slot written from or read into a register of another kind stays i
 	expectOps(f, op: ir.Opcode.opStoreSlot, count: 1, label: "the slots after construction")
 	expectOps(f, op: ir.Opcode.opLoadSlot, count: 1, label: "the slots after construction")
 end 'a scalar slot written from or read into a register of another kind stays in the frame'
+
+// Where no slot is promoted, renaming does not run, and the store of a slot that stays is still its binding's definition:
+// a binding without one would be shown over the whole function, before its declaration as well.
+test 'a slot that stays is defined at its store where no slot is promoted'
+	var slot as Count
+	var f = slotLocalFunction("stays", paramCount: 1, slot: slot)
+	let text = loadedParam(f, param: 0, kind: ir.IrKind.kindString)
+	let store = emitTo(f, x: ir.newStoreSlot(slot, src: text, borrow: false))
+	endInOneBlock(f, ret: text)
+	var ssa = Ssa.new()
+	ssa.construct(f)
+	if ssa.promoted != 0 then panic("{ssa.promoted} slots promoted, not 0")
+	for i in 0 upto f.debug.count() 'entries'
+		let entry = f.debugAt(i)
+		if entry.kind == ir.DebugKind.debugValue and entry.binding == 0 and entry.reg == ir.noReg and entry.block == 0 and entry.offset == store then return
+	end 'entries'
+	panic("the slot x stays in has no definition at its store")
+end 'a slot that stays is defined at its store where no slot is promoted'
+
+test 'a promoted slot declared with no value holds its initial value from its declaration'
+	var slot as Count
+	var f = slotLocalFunction("declared", paramCount: 0, slot: slot)
+	// Lowering defines a local declared with no value at its declaration, to its slot.
+	f.debug.push(ir.DebugEntry.value(0, reg: ir.noReg, block: 0, offset: 0))
+	let read = loadedSlot(f, slot: slot, kind: ir.IrKind.kindScalar)
+	endInOneBlock(f, ret: read)
+	var ssa = Ssa.new()
+	ssa.construct(f)
+	if ssa.promoted != 1 then panic("{ssa.promoted} slots promoted, not 1")
+	let returned = ir.retValue(f.blockAt(0).term)
+	let declared = f.debugAt(1)
+	if declared.kind != ir.DebugKind.debugValue or declared.binding != 0 then panic("the declaration's definition moved")
+	if declared.reg != returned then panic("x is defined at its declaration to {declared.reg}, not to its initial value {returned}")
+end 'a promoted slot declared with no value holds its initial value from its declaration'
 
 // nonzeroIn is whether x is other than 0, compared in block.
 function nonzeroIn(mutates b ir.BpFn, block ir.BlockID, x ir.Reg) returns ir.Reg
@@ -656,15 +699,18 @@ function joinTesting(mutates p ast.Project, before ir.CmpOp, after ir.CmpOp, lef
 	return j.b.b.finish()
 end 'joinTesting'
 
-// ThreadedJoin is a Join whose true side passes 5 and whose join tests its parameter against 5, threaded, with its blocks.
+// ThreadedJoin is a Join whose true side passes 5 and whose join tests its parameter against 5, threaded, with its blocks;
+// held is how many debug entries the function had before it was threaded.
 type ThreadedJoin
 	var f as ir.IrFunction
 	var j as Join
 	var yes as ir.BlockID
 	var moved as bool
+	var held as Count
 
-	// make is that function, with a counter in each block where counts: the sides, the join and the join's sides.
-	static function make(mutates p ast.Project, counts bool) returns ThreadedJoin
+	// make is that function, with a counter in each block where counts: the sides, the join and the join's sides; where
+	// anchored, the join defines the local x, its only binding, to its parameter.
+	static function make(mutates p ast.Project, counts bool, anchored bool) returns ThreadedJoin
 		var j = Join.make(p, op: ir.CmpOp.cmpNe, againstZero: true)
 		if counts 'all'
 			countSides(j)
@@ -675,8 +721,14 @@ type ThreadedJoin
 		let five = j.b.konst(j.join, value: 5)
 		let yes = testsAndReturns(j.b, block: j.join, op: ir.CmpOp.cmpEq, left: j.param, right: five)
 		var f = j.b.b.finish()
+		if anchored 'x'
+			f.keepsSpans = true
+			let x = ir.declaredLocal(f, name: "x", slot: ir.noBinding)
+			ir.holdIn(f, binding: x, r: j.param, block: ir.blockIndex(j.join), offset: 0)
+		end 'x'
+		let held = f.debug.count()
 		let moved = threaded(f)
-		return ThreadedJoin{f: f, j: j, yes: yes, moved: moved}
+		return ThreadedJoin{f: f, j: j, yes: yes, moved: moved, held: held}
 	end 'make'
 end 'ThreadedJoin'
 
@@ -734,12 +786,93 @@ end 'an edge leaving a branch on the negated or the swapped comparison goes past
 // the edge that passes what the entry tested, of which its branch says nothing that decides the test, is kept.
 test 'an edge passing a constant through a block of a compare and a branch is threaded'
 	var p = ir.irProject()
-	var t = ThreadedJoin.make(p, counts: false)
+	var t = ThreadedJoin.make(p, counts: false, anchored: false)
 	if not t.moved then panic("constant: nothing was threaded")
 	if not goesTo(t.f, from: t.j.onTrue, to: t.yes) then panic("constant: the edge that passes 5 does not go to the side 5 takes")
 	if not goesTo(t.f, from: t.j.onFalse, to: t.j.join) then panic("constant: the edge that passes x does not enter the join")
 	foldedChecked(p, f: t.f, label: "constant")
 end 'an edge passing a constant through a block of a compare and a branch is threaded'
+
+// The join defines the local x to its parameter, which the true side passes 5: the edge threaded past the join from the
+// true side defines x to 5 at that side's end, the edge's own place. The true side, then a block of a constant nothing reads,
+// is threaded past by the entry's true edge, and the entry branches, so that definition happens on that edge alone: the
+// entry's false edge never ran it.
+test 'an edge threaded past a block takes the definitions anchored in it'
+	var p = ir.irProject()
+	let t = ThreadedJoin.make(p, counts: false, anchored: true)
+	let f = t.f
+	let j = t.j
+	let held = t.held
+	if not t.moved then panic("anchors: nothing was threaded")
+	if f.debug.count() != held + 2 then panic("anchors: the threaded edges took {f.debug.count() - held} entries, not 2")
+	let side = ir.blockIndex(j.onTrue)
+	let defined = f.debugAt(held).clone()
+	if defined.kind != ir.DebugKind.debugValue or defined.binding != 0 then panic("anchors: the edge past the join took no definition of x")
+	if defined.reg == j.param or defined.reg == ir.noReg then panic("anchors: x is not what the edge passed for the join's parameter")
+	if defined.block != side or defined.offset != f.blockAt(side).endAt - f.blockAt(side).first then panic("anchors: the definition is not at the end of the true side")
+	let carried = f.debugAt(held + 1).clone()
+	let entry = ir.blockIndex(j.entry)
+	if carried.kind != ir.DebugKind.debugValue or carried.binding != 0 or carried.reg != defined.reg then panic("anchors: the entry's edge past the true side does not define x as the true side did")
+	if carried.block != entry or carried.edge != 0 then panic("anchors: x's definition is not on the entry's true edge alone")
+end 'an edge threaded past a block takes the definitions anchored in it'
+
+// A chain of x == 1 and x == 2 to one arm and x == 3 to another, else a fallback, where the second test's block defines v as
+// w: the lowered code tests 1 to 2 and then 3, so the paths of 3 and of the fallback all ran the definition and take it on
+// their edges, and the arm of 1 and 2, which the path of 1 takes without it, ends v's value there.
+test 'a definition in a chain the switch pass lowers is on each lowered edge that only its paths take'
+	var p = ir.irProject()
+	var b = ir.BpFn.new(p)
+	let head = b.block()
+	let second = b.block()
+	let third = b.block()
+	let lowArm = b.block()
+	let highArm = b.block()
+	let fallback = b.block()
+	let xw = twoParams(b, block: head)
+	let x = table.itemAt(xw, at: 0)
+	let w = table.itemAt(xw, at: 1)
+	let headValue = b.konst(head, value: 1)
+	b.branchOn(head, op: ir.CmpOp.cmpEq, left: x, right: headValue, ifTrue: lowArm, ifFalse: second)
+	let secondValue = b.konst(second, value: 2)
+	b.branchOn(second, op: ir.CmpOp.cmpEq, left: x, right: secondValue, ifTrue: lowArm, ifFalse: third)
+	let thirdValue = b.konst(third, value: 3)
+	b.branchOn(third, op: ir.CmpOp.cmpEq, left: x, right: thirdValue, ifTrue: highArm, ifFalse: fallback)
+	b.b.terminate(lowArm, t: ir.newRet(x))
+	b.b.terminate(highArm, t: ir.newRet(w))
+	b.returnsConstant(fallback, value: 0)
+	var f = b.b.finish()
+	f.keepsSpans = true
+	ir.spanEach(f, span: ir.noSpan)
+	_ = ir.declaredLocal(f, name: "v", slot: ir.noBinding)
+	ir.holdIn(f, binding: 0, r: w, block: ir.blockIndex(second), offset: 0)
+	var switches = Switches.new()
+	switches.lower(f)
+	var low = 0 as Count
+	var high = 0 as Count
+	var other = 0 as Count
+	for i in 0 upto f.debug.count() 'entries'
+		let entry = f.debugAt(i).clone()
+		if not entry.anchored() or entry.block == ir.noAnchor then continue 'entries'
+		if entry.edge == ir.noAnchor then panic("chain: v's entry {i} is on every path through b{entry.block}")
+		var edges = ir.SuccessorVisitor.new()
+		ir.visitBlock(edges, f: f, b: entry.block)
+		let into = f.blockAt(ir.blockIndex(edges.outAt(entry.edge))).term.clone()
+		if into.kind != ir.TermKind.termRet then panic("chain: v's entry {i} is on an edge into no arm")
+		let given = ir.retValue(into)
+		if given == x 'low'
+			if entry.kind != ir.DebugKind.debugEnd then panic("chain: the arm of 1 and 2 takes v's definition, which the path of 1 never ran")
+			low = low + 1
+		end 'low' else 'ran'
+			if entry.kind != ir.DebugKind.debugValue or entry.reg != w then panic("chain: an edge only paths that ran v's definition take does not define v as w")
+			if given == w 'high'
+				high = high + 1
+			end 'high' else 'fallback'
+				other = other + 1
+			end 'fallback'
+		end 'ran'
+	end 'entries'
+	if low != 1 or high != 1 or other != 1 then panic("chain: v's entries are {low} on the edge to the arm of 1 and 2, {high} to that of 3 and {other} to the fallback, not 1 each")
+end 'a definition in a chain the switch pass lowers is on each lowered edge that only its paths take'
 
 // The sides pass x on to the join, so both are the entry's edges. The true side of the join is passed what the join
 // computes, which an edge that goes past the join does not compute, so the edge that would go there is kept, and the one
@@ -898,3 +1031,62 @@ test 'a read of a byte of a literal whose value nothing reads folds away'
 	let f = foldedLiteralReads(p, at: 1, unread: true, label: "unread")
 	expectOps(f, op: ir.Opcode.opCallRuntime, count: 0, label: "unread")
 end 'a read of a byte of a literal whose value nothing reads folds away'
+
+// loopsFound finishes b's function, analyzes it and finds its loops.
+function loopsFound(mutates b ir.BpFn, sets analysis Analysis, sets facts LoopFacts) returns ir.IrFunction
+	var f = b.b.finish()
+	analysis = Analysis.new()
+	analysis.analyze(f)
+	facts = LoopFacts.new()
+	facts.find(f, flow: analysis.flow)
+	return f
+end 'loopsFound'
+
+// unrolledTrips is how many times the loop of the unroll case runs, which the unroller copies whole.
+let unrolledTrips = 2 as ir.Word
+
+// A loop that runs twice, its test at its end, defines v to x, a value from before the loop, before it counts: each copy the
+// unroller makes of the body takes the definition at the place in that copy of the instruction it comes before, so v is x
+// in every copy, not in the first alone.
+test 'each copy of an unrolled body takes the definitions anchored in the body, at their places in the copy'
+	var b = ir.Builder.new()
+	b.keepsSpans = true
+	b.start(0 as ast.FuncID, name: "unrolled", paramCount: 1)
+	let entry = b.newBlock()
+	let body = b.newBlock()
+	let exit = b.newBlock()
+	var bp = ir.BpFn.of(b, decl: 0 as ast.FuncID)
+	let x = bp.loadedParam(entry, param: 0)
+	let zero = bp.konst(entry, value: 0)
+	let trips = bp.konst(entry, value: unrolledTrips)
+	let one = bp.konst(entry, value: 1)
+	bp.jumpTo(entry, target: body, args: ir.regs1(zero))
+	let i = bp.param(body)
+	let next = bp.bin(body, op: ir.BinOp.binAdd, left: i, right: one, fail: ir.noBlock)
+	let more = bp.cmp(body, op: ir.CmpOp.cmpLt, left: next, right: trips)
+	bp.branchWith(body, cond: more, ifTrue: body, trueArgs: ir.regs1(next), ifFalse: exit, falseArgs: ir.RegList.create(0))
+	bp.b.terminate(exit, t: ir.newRet(x))
+	let v = ir.declaredLocal(bp.b.f, name: "v", slot: ir.noBinding)
+	ir.holdIn(bp.b.f, binding: v, r: x, block: ir.blockIndex(body), offset: 0)
+	var analysis as Analysis
+	var facts as LoopFacts
+	var f = loopsFound(bp, analysis: analysis, facts: facts)
+	var unroller = Unroller.new()
+	unroller.beginFunction()
+	if not unroller.unroll(f, analysis: analysis, facts: facts) then panic("unroll: the loop of two trips was not unrolled")
+	var copies = 0 as Count
+	for k in 0 upto f.instrs.count() 'instrs'
+		if f.instrAt(k).op == ir.Opcode.opBin then copies = copies + 1
+	end 'instrs'
+	if copies < 2 then panic("unroll: {copies} copies of the body's add, not one for each trip")
+	var defined = 0 as Count
+	for d in 0 upto f.debug.count() 'entries'
+		let entry = f.debugAt(d)
+		if entry.kind != ir.DebugKind.debugValue or entry.binding != 0 or entry.block == ir.noAnchor then continue 'entries'
+		if entry.reg != x then panic("unroll: v is defined to register {entry.reg}, not to x")
+		let at = f.blockAt(entry.block).first + entry.offset
+		if at >= f.blockAt(entry.block).endAt or f.instrAt(at).op != ir.Opcode.opBin then panic("unroll: v's definition in block {entry.block} is not before the copy of the add it comes before in the body")
+		defined = defined + 1
+	end 'entries'
+	if defined != copies then panic("unroll: v is defined in {defined} of the {copies} copies of the body")
+end 'each copy of an unrolled body takes the definitions anchored in the body, at their places in the copy'

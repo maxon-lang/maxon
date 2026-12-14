@@ -61,7 +61,14 @@ function visitParallelFor(mutates l Lowerer, p ast.Project, mutates ms ast.Modul
 	chunk.cur = exit
 	let none = konst(chunk, value: 0 as Word)
 	chunk.b.terminate(chunk.cur, t: newRet(none))
-	let captures = capturedSlots(chunk.b.instrs, outerSlots: outerSlots)
+	var read as Array with bool
+	var stored as Array with bool
+	slotUse(chunk.b.instrs, outerSlots: outerSlots, read: read, stored: stored)
+	let captures = capturedSlots(read, stored: stored)
+	if l.b.keepsSpans 'names'
+		holdElsewhere(l.b.f, elsewhere: stored)
+		holdElsewhere(chunk.b.f, elsewhere: untouched(read, stored: stored))
+	end 'names'
 	let params = chunk.chunk.paramSlots.clone()
 	var paramKinds = IrKindList.create(0)
 	for k in 0 upto params.count() 'kinds'
@@ -182,6 +189,7 @@ function lowerIterations(mutates l Lowerer, p ast.Project, mutates ms ast.Module
 	let cont = l.b.newBlock()
 	let variable = slotOf(localEntry(p, module: l.fnModule, id: localOfNode(p, module: l.module, node: s)))
 	pushScope(l, block: true)
+	declareLocal(l, slot: variable, in: DeclaredIn.own)
 	match walk 'walk'
 		range(first) then startValue(l, first: first, index: index, slot: variable)
 		array(held, box) then startElement(l, p: p, ms: ms, s: s, held: held, box: box, index: index)
@@ -258,10 +266,41 @@ function chunkLowerer(mutates l Lowerer, p ast.Project, ms ast.ModuleState, oute
 	c.mergeConds = l.mergeConds.clone()
 	c.selfOwner = l.selfOwner
 	c.chunk.active = true
+	if c.b.keepsSpans then declareChunkBindings(l.b.f, chunk: c, outerSlots: outerSlots)
 	pushScope(c, block: true)
 	c.cur = c.b.newBlock()
 	return c
 end 'chunkLowerer'
+
+// declareChunkBindings names in a chunk the locals of the function around it that the chunk holds in the same slots, and
+// keeps its parameters' entries for the slots that chunkParam makes.
+function declareChunkBindings(outer IrFunction, mutates chunk Lowerer, outerSlots Count)
+	for i in 0 upto outer.debug.count() 'entries'
+		let entry = outer.debug.get(i)
+		if entry.kind != DebugKind.debugLocal then continue 'entries'
+		if entry.param != noBinding 'param'
+			chunk.chunk.outerParams.push(entry.clone())
+		end 'param' else if entry.slot != noBinding and entry.slot < outerSlots 'slotted'
+			pushDebug(chunk.b.f, entry: entry.clone())
+		end 'slotted'
+	end 'entries'
+	slotNames(chunk.b.f, names: chunk.slotBindings)
+end 'declareChunkBindings'
+
+// nameChunkParam names, in a chunk, the parameter index of the function around it by the slot that holds it there.
+function nameChunkParam(mutates l Lowerer, index Count, slot Count)
+	for i in 0 upto l.chunk.outerParams.count() 'params'
+		let entry = l.chunk.outerParams.get(i)
+		if entry.param != index then continue 'params'
+		let binding = l.b.f.debug.count()
+		l.b.f.debug.push(DebugEntry.local(entry.name.clone(), ty: entry.ty, param: noBinding, slot: slot, byRef: entry.byRef, body: entry.body))
+		while l.slotBindings.count() <= slot 'grow'
+			l.slotBindings.push(noBinding)
+		end 'grow'
+		table.setItemAt(l.slotBindings, at: slot, value: binding)
+		return
+	end 'params'
+end 'nameChunkParam'
 
 // finishChunk ends the lowering of a chunk and gives its body, handing back the instances its code asked for.
 function finishChunk(mutates l Lowerer, mutates chunk Lowerer) returns IrFunction
@@ -276,7 +315,10 @@ function chunkParam(mutates l Lowerer, index Count, kind IrKind) returns Reg
 	while l.chunk.paramSlots.count() <= index 'grow'
 		l.chunk.paramSlots.push(noSlot)
 	end 'grow'
-	if l.chunk.paramSlots.get(index) == noSlot then l.chunk.paramSlots.set(index, value: indexOf(l.b.f.newSlot(kind)))
+	if l.chunk.paramSlots.get(index) == noSlot 'first'
+		l.chunk.paramSlots.set(index, value: indexOf(l.b.f.newSlot(kind)))
+		if l.b.keepsSpans then nameChunkParam(l, index: index, slot: slotIndex(l.chunk.paramSlotAt(index)))
+	end 'first'
 	let d = newReg(l, kind: kind)
 	emit(l, i: newLoadSlot(d, slot: slotIndex(l.chunk.paramSlotAt(index))))
 	return d
@@ -292,12 +334,10 @@ function keepChunkError(mutates l Lowerer, error Reg, errDrop ast.TypeID, bias W
 	emit(l, i: newStoreSlot(slotIndex(l.chunk.errorSlot), src: error, borrow: false))
 end 'keepChunkError'
 
-// capturedSlots are the slots of the function around a loop, those below outerSlots, that its chunk reads and never stores:
-// what the body reads of the function. A slot of the body's own variables is stored before it is read.
-function capturedSlots(instrs InstrList, outerSlots Count) returns Array with Count
-	var read as Array with bool
+// slotUse is which slots of the function around a loop, those below outerSlots, its chunk reads and which it stores. A slot
+// of the loop's own variables is stored before it is read; one of the function, the body only reads.
+function slotUse(instrs InstrList, outerSlots Count, sets read Array with bool, sets stored Array with bool)
 	read = Array.create(outerSlots)
-	var stored as Array with bool
 	stored = Array.create(outerSlots)
 	for k in 0 upto instrs.count() 'instrs'
 		if not instrNamesSlot(instrs.get(k)) then continue 'instrs'
@@ -309,12 +349,37 @@ function capturedSlots(instrs InstrList, outerSlots Count) returns Array with Co
 			try read.set(slot, value: true) otherwise panic("read: index out of range")
 		end 'read'
 	end 'instrs'
+end 'slotUse'
+
+// capturedSlots are the slots the chunk reads and never stores (slotUse): what the body reads of the function.
+function capturedSlots(read Array with bool, stored Array with bool) returns Array with Count
 	var captured = Array.create(0) as Array with Count
-	for k in 0 upto outerSlots 'slots'
-		if (try read.get(k) otherwise panic("read: index out of range")) and not (try stored.get(k) otherwise panic("stored: index out of range")) then captured.push(k)
+	for k in 0 upto read.count() 'slots'
+		if read.get(k) and not (try stored.get(k) otherwise panic("stored: index out of range")) then captured.push(k)
 	end 'slots'
 	return captured
 end 'capturedSlots'
+
+// holdElsewhere makes each local of f in a slot that elsewhere marks one another function holds: f never defines it, so
+// it has no place in f to show.
+function holdElsewhere(mutates f IrFunction, elsewhere Array with bool)
+	for i in 0 upto f.debug.count() 'entries'
+		var entry = f.debug.get(i).clone()
+		if entry.kind != DebugKind.debugLocal or entry.slot == noBinding or entry.slot >= elsewhere.count() then continue 'entries'
+		if not elsewhere.get(entry.slot) then continue 'entries'
+		entry.kind = DebugKind.debugHeldElsewhere
+		f.debug.set(i, value: entry)
+	end 'entries'
+end 'holdElsewhere'
+
+// untouched marks the slots of the function around a chunk that the chunk neither reads nor stores.
+function untouched(read Array with bool, stored Array with bool) returns Array with bool
+	var marks = Array.create(read.count()) as Array with bool
+	for k in 0 upto read.count() 'slots'
+		try marks.set(k, value: not read.get(k) and not (try stored.get(k) otherwise panic("stored: index out of range"))) otherwise panic("marks: index out of range")
+	end 'slots'
+	return marks
+end 'untouched'
 
 // copyIn gives the chunk's slot the word of the environment at the offset at, a borrow of what the caller holds there.
 function copyIn(mutates l Lowerer, env Reg, at Count, slot Count)

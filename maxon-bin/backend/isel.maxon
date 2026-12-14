@@ -62,6 +62,8 @@ end 'blockOf'
 export type Selector
 	var u as CodeUnit
 	var mir as MirFunction
+	// anchors is where the IR anchors of the function being selected go in its machine code.
+	var anchors as MirPlaces
 	// defs is the instruction that defines each register of the function being selected.
 	var defs as DefAtList
 	// second is the virtual register of the second word of each String register of the function being selected, its word,
@@ -136,6 +138,8 @@ export type Selector
 	var level as ast.CpuLevel
 	// harvest describes the locals of a function that keeps spans (locals.maxon).
 	var harvest as LocalHarvest
+	// harvestInstrs is how many instructions the largest function the harvest described had.
+	var harvestInstrs as Count
 	// sharedWords are the words that no one move sets which the function being selected makes once, on arm64.
 	var sharedWords as WordSharing
 	// spareInstrs is the buffer of the machine instructions of the function selected last, which the next one writes into
@@ -148,7 +152,7 @@ export type Selector
 	var zeroing as SlotZeroing
 
 	static function new(verifies bool, target ast.Target) returns Selector
-		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: TableSet.new(), due: ir.WitnessTableList.create(0), thunks: TableSet.new(), dueThunks: ast.FuncIDList.create(0), asyncWords: CoroutineWordCounts.new(), typeNames: TableSet.new(), typeSymbols: CalleeSymbols.new(), datums: TableSet.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(), sharedWords: WordSharing.new(), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new()}
+		return Selector{u: CodeUnit.new(), mir: MirFunction.new("", canThrow: false, arch: target.arch), anchors: MirPlaces.new(), defs: DefAtList.create(0), second: MRegList.create(0), stringPlaces: project.CountList.create(0), args: MRegList.create(0), callArgs: MRegList.create(0), callFloats: Array.create(0), places: project.CountList.create(0), params: MRegList.create(0), paramPlaces: project.CountList.create(0), paramFloats: Array.create(0), paramWordAt: project.CountList.create(0), wordPositions: project.CountList.create(0), closureBody: false, calleeSymbols: CalleeSymbols.new(), canThrow: false, floatResult: false, fnSymbol: "", tables: TableSet.new(), due: ir.WitnessTableList.create(0), thunks: TableSet.new(), dueThunks: ast.FuncIDList.create(0), asyncWords: CoroutineWordCounts.new(), typeNames: TableSet.new(), typeSymbols: CalleeSymbols.new(), datums: TableSet.new(), readCount: project.CountList.create(0), reads: ir.RegList.create(0), irBlock: 0, irAt: 0, dead: DeadCode.new(), layout: BlockLayout.new(), allocator: Allocator.new(verifies, target: target), classes: ClassChoice.new(), arch: target.arch, system: target.system, level: ast.CpuLevel.baseline, harvest: LocalHarvest.new(false), harvestInstrs: 0, sharedWords: WordSharing.new(), spareInstrs: MInstrList.create(0), functionStart: functionAlignment, zeroing: SlotZeroing.new()}
 	end 'new'
 
 	// prepare names what the function's instructions ask for by handle: the symbols of its callees, and the drop and copy
@@ -404,7 +408,9 @@ export type Selector
 			let word = try second.get(ir.regIndex(r)) otherwise panic("second: index out of range")
 			if word != noMReg then args.push(word)
 		end 'args'
-		return Referent.make(MRef.edge, aux: mir.addEdge(blockOf(target), args: args))
+		let edge = mir.addEdge(blockOf(target), args: args)
+		anchors.edgeMade(mir, target: target, start: start, count: count, edge: edge)
+		return Referent.make(MRef.edge, aux: edge)
 	end 'edgeTo'
 
 	function symbolRef(mutates self, name String) returns Referent
@@ -1326,6 +1332,9 @@ function sameWord(f ir.IrFunction, defs DefAtList, a ir.Reg, b ir.Reg) returns b
 	return f.instrAt(x).op == ir.Opcode.opConst and f.instrAt(y).op == ir.Opcode.opConst and ir.constValue(f.instrAt(x)) == ir.constValue(f.instrAt(y))
 end 'sameWord'
 
+// harvestKeptInstrs is about the most instructions of a function whose harvest's room is kept for any function after it.
+let harvestKeptInstrs = 4096 as Count
+
 // noInstrBefore is an instruction that no instruction of the block comes before with only constants between.
 let noInstrBefore = 4294967295 as Count
 
@@ -1877,15 +1886,34 @@ function emitSwitch(mutates sel Selector, fn ir.IrFunction, ins ir.Term)
 	for i in 0 upto ir.switchCasesCount(ins) 'cases'
 		let at = try start + i otherwise panic("backend: a case past the pool")
 		sel.compareWith(value, value: fn.caseAt(at).value)
-		let edge = sel.edgeTo(fn, target: fn.caseAt(at).target, start: fn.caseAt(at).argsStart(), count: fn.caseAt(at).argsCount())
-		sel.branchAlong(MCond.equal, refers: edge)
-		let next = sel.mir.addBlock()
-		sel.jumpBare(next)
-		sel.mir.writeBlock(next)
+		branchToSlot(sel, fn: fn, ins: ins, slot: i, cond: MCond.equal)
 	end 'cases'
-	let fallback = sel.edgeTo(fn, target: ir.switchFallback(ins), start: ir.switchFallbackArgsStart(ins), count: ir.switchFallbackArgsCount(ins))
+	let fallback = switchEdge(sel, fn: fn, ins: ins, slot: ir.switchCasesCount(ins))
 	sel.jumpAlong(fallback)
 end 'emitSwitch'
+
+// switchEdge is the edge of the switch ins for its case at slot, or for its fallback where slot is the count of its cases,
+// claimed as that slot's edge.
+function switchEdge(mutates sel Selector, fn ir.IrFunction, ins ir.Term, slot Count) returns Referent
+	var edge as Referent
+	if slot == ir.switchCasesCount(ins) 'fallback'
+		edge = sel.edgeTo(fn, target: ir.switchFallback(ins), start: ir.switchFallbackArgsStart(ins), count: ir.switchFallbackArgsCount(ins))
+	end 'fallback' else 'case'
+		let arm = fn.caseAt(try ir.switchCasesStart(ins) + slot otherwise panic("backend: a case past the pool"))
+		edge = sel.edgeTo(fn, target: arm.target, start: arm.argsStart(), count: arm.argsCount())
+	end 'case'
+	sel.anchors.claim(sel.mir, slot: slot, edge: edge.aux)
+	return edge
+end 'switchEdge'
+
+// branchToSlot branches along the edge of the switch ins at slot where cond holds, and goes on in a new block.
+function branchToSlot(mutates sel Selector, fn ir.IrFunction, ins ir.Term, slot Count, cond MCond)
+	let edge = switchEdge(sel, fn: fn, ins: ins, slot: slot)
+	sel.branchAlong(cond, refers: edge)
+	let next = sel.mir.addBlock()
+	sel.jumpBare(next)
+	sel.mir.writeBlock(next)
+end 'branchToSlot'
 
 // emitIndexedSwitch is the indexed jump of a switch whose cases are consecutive values: the value less the first, a branch to
 // the fallback where that is past the last case as an unsigned number, and otherwise a jump through a table of the cases'
@@ -1896,17 +1924,11 @@ function emitIndexedSwitch(mutates sel Selector, fn ir.IrFunction, ins ir.Term)
 	let first = fn.caseAt(start).value
 	let index = sel.subtractWord(vregOf(ir.switchValue(ins)), value: first)
 	sel.compareWith(index, value: try (count - 1) as ir.Word otherwise panic("backend: an indexed switch with no case"))
-	let fallback = sel.edgeTo(fn, target: ir.switchFallback(ins), start: ir.switchFallbackArgsStart(ins), count: ir.switchFallbackArgsCount(ins))
-	sel.branchAlong(MCond.above, refers: fallback)
-	let table = sel.mir.addBlock()
-	sel.jumpBare(table)
-	sel.mir.writeBlock(table)
+	branchToSlot(sel, fn: fn, ins: ins, slot: count, cond: MCond.above)
 	let base = sel.tableBase()
 	let target = sel.tableTarget(base, index: index)
 	for i in 0 upto count 'cases'
-		let at = try start + i otherwise panic("backend: a case past the pool")
-		let arm = fn.caseAt(at)
-		let edge = sel.edgeTo(fn, target: arm.target, start: arm.argsStart(), count: arm.argsCount())
+		let edge = switchEdge(sel, fn: fn, ins: ins, slot: i)
 		sel.tableEntry(edge)
 	end 'cases'
 	sel.tableJump(target)
@@ -1980,37 +2002,53 @@ function selectFunction(mutates sel Selector, p ast.Project, mutates ms ast.Modu
 	sel.zeroing.place(f)
 	sel.zeroManagedSlots(f)
 	sel.jumpBare(0)
+	sel.anchors.begin(f)
 	for i in 0 upto f.blocks.count() 'blocks'
 		sel.mir.writeBlock(try i as MBlockID otherwise panic("backend: more blocks than a branch names"))
 		for k in 0 upto f.blocks.get(i).paramCount 'params'
 			sel.addParamOf(f.blockParam(i, i: k))
 		end 'params'
+		sel.anchors.note(sel.mir, at: f.blocks.get(i).first)
 		sel.zeroPlacedSlots(f, b: i)
 		sel.irBlock = i
 		for k in f.blocks.get(i).first upto f.blocks.get(i).endAt 'instrs'
 			sel.irAt = k
+			if k > f.blocks.get(i).first then sel.anchors.note(sel.mir, at: k)
 			sel.mir.pos = ir.spanAt(f, k: k)
 			sel.makeDueWords(i, at: k)
 			selectInstruction(sel, fn: f, ins: f.instrAt(k))
 		end 'instrs'
 		sel.irAt = f.blocks.get(i).endAt
+		sel.anchors.noteEnd(sel.mir, block: i)
 		sel.mir.pos = ir.termSpanAt(f, b: i)
 		sel.makeDueWords(i, at: f.blocks.get(i).endAt)
+		sel.anchors.openTerm(f, b: i)
 		selectTerminator(sel, fn: f, ins: f.blocks.get(i).term)
+		sel.anchors.closeTerm()
 		if f.blocks.get(i).term.kind == ir.TermKind.termTrap then sel.mir.blockAt(i).likelihood = Likelihood.cold
 	end 'blocks'
 	// The passes after selection emit code no statement wrote (an edge's block, a preheader) at whatever span is current:
 	// the last terminator's, left here, would give that jump the line of the function's last block.
 	sel.mir.pos = ir.noSpan
 	sel.mir.endBlock()
+	sel.anchors.anchor(f, fn: sel.mir)
 	var mir = exchange(sel.mir, value: MirFunction.new("", canThrow: false, arch: sel.arch))
 	if f.keepsSpans 'named'
 		let named = namedValues(sel, f: f)
+		// The harvest keeps its lists' room from one function to the next, so that they grow once. Room for more than
+		// harvestKeptInstrs instructions is released at a function of less than half of it, or the largest function's room
+		// would stay live through the rest of the module's emit, adding to its high-water.
+		let instrs = mir.instrs.count()
+		if sel.harvestInstrs > harvestKeptInstrs and instrs < sel.harvestInstrs / 2 'release'
+			sel.harvest = LocalHarvest.new(sel.harvest.reportsReach)
+			sel.harvestInstrs = 0
+		end 'release'
+		sel.harvestInstrs = max(sel.harvestInstrs, instrs)
 		sel.harvest.named = named
 	end 'named'
-	legalizeClasses(mir)
+	legalizeClasses(mir, moves: sel.allocator.spiller.moves)
 	if sel.avx2() then vexify(mir)
-	sel.dead.remove(mir)
+	sel.dead.remove(mir, moves: sel.allocator.spiller.moves)
 	if f.keepsSpans then followCopies(sel.harvest.named, dead: sel.dead)
 	sel.allocator.spiller.clock.lap(EmitPhase.selection)
 	let refusals = sel.allocator.allocate(mir, rule: rule)
@@ -2284,6 +2322,7 @@ export function emitModule(p ast.Project, mutates ms ast.ModuleState, fns ir.IrF
 	sel.allocator.spiller.clock = exchange(clock, value: EmitClock.off())
 	sel.allocator.spiller.clock.restart()
 	sel.functionStart = functionStartOf(p, module: ms.module)
+	sel.harvest = LocalHarvest.new(p.reportsReach)
 	var path = project.CountList.create(0)
 	var source = Source.new()
 	for i in 0 upto fns.count() 'each'

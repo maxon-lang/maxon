@@ -184,9 +184,11 @@ export type Builder
 	export var keepsSpans as bool
 	export var pos as Word
 	var spans as SpanList
+	// blockSizes are, when it keeps spans, how many instructions each block has so far: the offset of an anchor made now.
+	var blockSizes as Array with Count
 
 	export static function new() returns Builder
-		return Builder{f: IrFunction.new(ast.noFunc, name: "", paramCount: 0 as Count), instrs: InstrList.create(0), instrBlock: BlockIDList.create(0), terms: TermList.create(0), paramRegs: RegList.create(0), paramBlock: BlockIDList.create(0), keepsSpans: false, pos: noSpan, spans: SpanList.create(0)}
+		return Builder{f: IrFunction.new(ast.noFunc, name: "", paramCount: 0 as Count), instrs: InstrList.create(0), instrBlock: BlockIDList.create(0), terms: TermList.create(0), paramRegs: RegList.create(0), paramBlock: BlockIDList.create(0), keepsSpans: false, pos: noSpan, spans: SpanList.create(0), blockSizes: Array.create(0)}
 	end 'new'
 
 	// start begins a function, forgetting the one before it.
@@ -200,6 +202,7 @@ export type Builder
 		f.keepsSpans = keepsSpans
 		pos = noSpan
 		if keepsSpans then spans = SpanList.create(0)
+		blockSizes.clear()
 	end 'start'
 
 	// blockParam adds a parameter to the end of a block's parameters, a register that each edge into the block sets.
@@ -214,14 +217,25 @@ export type Builder
 	export function newBlock(mutates self) returns BlockID
 		let n = terms.count()
 		terms.push(Term.make(TermKind.termNone))
+		if keepsSpans then blockSizes.push(0)
 		return blockOf(n)
 	end 'newBlock'
+
+	// sizeOf is how many instructions block has so far, which only a builder that keeps spans counts.
+	export function sizeOf(block BlockID) returns Count
+		if not keepsSpans then panic("ir: the size of a block of a builder that keeps no spans")
+		return table.itemAt(blockSizes, at: blockIndex(block))
+	end 'sizeOf'
 
 	// emit adds an instruction to the end of a block.
 	export function emit(mutates self, block BlockID, consumes i Instr)
 		instrs.push(i)
 		instrBlock.push(block)
-		if keepsSpans then spans.push(pos)
+		if keepsSpans 'spans'
+			spans.push(pos)
+			let b = blockIndex(block)
+			table.setItemAt(blockSizes, at: b, value: table.successor(table.itemAt(blockSizes, at: b)))
+		end 'spans'
 	end 'emit'
 
 	// terminate ends a block with t, code of what is being lowered.
@@ -674,6 +688,7 @@ export type Builder
 		done.blocks = blocks
 		done.blockParams = blockParams
 		renumberCases(done, newID: newID)
+		if keepsSpans then renumberAnchors(done, newID: newID)
 		for r in 0 upto done.lazyRegions.count() 'regions'
 			var region = done.lazyRegions.get(r).clone()
 			region.entry = try newID.get(blockIndex(region.entry)) otherwise panic("newID: index out of range")
@@ -685,6 +700,16 @@ export type Builder
 		return done
 	end 'finish'
 end 'Builder'
+
+// renumberAnchors gives the anchors of f's debug entries the numbers newID gives their blocks, and noAnchor in a block no
+// path reaches. A block keeps its instructions in the order they were emitted, so an offset stays.
+function renumberAnchors(mutates f IrFunction, newID BlockIDList)
+	for i in 0 upto f.debug.count() 'entries'
+		if not f.debugAt(i).anchored() or f.debugAt(i).block == noAnchor then continue 'entries'
+		let id = try newID.get(f.debugAt(i).block) otherwise panic("newID: index out of range")
+		f.debug.get(i).block = noAnchor if id == noBlock else blockIndex(id)
+	end 'entries'
+end 'renumberAnchors'
 
 // keptNumbers numbers the reached blocks from 0 in their order, and gives the others noBlock.
 function keptNumbers(reached Array with bool) returns BlockIDList
@@ -727,19 +752,24 @@ export function dropUnreached(mutates f IrFunction)
 	var instrs = InstrList.create(0)
 	var spans = SpanList.create(0)
 	var blocks = BlockList.create(0)
+	var moves = AnchorMoves.new()
+	if f.keepsSpans then moves.begin(f)
 	for b in 0 upto n 'blocks'
 		if not (try reached.get(b) otherwise panic("reached: index out of range")) then continue 'blocks'
 		let first = instrs.count()
 		for k in f.blocks.get(b).first upto f.blocks.get(b).endAt 'instrs'
+			if f.keepsSpans then moves.reachAt(b, k: k, block: blocks.count(), to: instrs.count() - first)
 			var x = f.instrAt(k).clone()
 			let target = failTarget(x)
 			if target != noBlock then setFail(x, fail: try newID.get(blockIndex(target)) otherwise panic("newID: index out of range"))
 			instrs.push(x)
 			if f.keepsSpans then spans.push(f.spanAt(k))
 		end 'instrs'
+		if f.keepsSpans then moves.close(b, block: blocks.count(), to: instrs.count() - first)
 		let term = renumberedTerm(renumber, f: f, t: f.blocks.get(b).term)
 		blocks.push(Block.make(first, endAt: instrs.count(), params: f.blocks.get(b).params, paramCount: f.blocks.get(b).paramCount, term: term))
 	end 'blocks'
+	if f.keepsSpans then moves.apply(f)
 	f.instrs = instrs
 	if f.keepsSpans then f.spans = spans
 	f.blocks = blocks

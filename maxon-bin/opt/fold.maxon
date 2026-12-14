@@ -111,13 +111,14 @@ export type Fold
 	var blocks as Count
 	// spans are the spans compact lays out beside the instructions, of a function that keeps them.
 	var spans as ir.SpanList
+	var moves as ir.AnchorMoves
 	// raising is whether the function being folded is past its source form, where the rules of pressure.rules apply too.
 	var raising as bool
 	// condition is the condition of the branch visitTerm decides.
 	var condition as Condition
 
 	export static function new() returns Fold
-		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: ir.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), raising: false, condition: Condition.new()}
+		return Fold{instrsBefore: 0, instrsAfter: 0, branchesFolded: 0, paramsRemoved: 0, checksDecided: 0, defs: ir.Defs.new(), repl: ir.RegList.create(0), known: Array.create(0), value: ir.WordList.create(0), useHead: Array.create(0), useTail: Array.create(0), useItem: Array.create(0), useNext: Array.create(0), regLive: Array.create(0), paramOf: Array.create(0), dead: Array.create(0), instrBlock: Array.create(0), queuedInstr: Array.create(0), liveInstr: Array.create(0), chainFirst: Array.create(0), chainLast: Array.create(0), chainNext: Array.create(0), blockDead: Array.create(0), livePreds: Array.create(0), queuedTerm: Array.create(0), preds: ir.Csr.new(), newID: ir.BlockIDList.create(0), reached: Array.create(0), absorbed: Array.create(0), paramBlock: Array.create(0), paramGone: Array.create(0), queuedParam: Array.create(0), queue: Array.create(0), head: 0, tail: 0, dying: Array.create(0), dyingTop: 0, walk: Array.create(0), walkTop: 0, into: Array.create(0), marks: Array.create(0), marksTop: 0, order: Array.create(0), source: Array.create(0), taken: Array.create(0), orderCount: 0, useCount: 0, regCount: 0, pairFrom: Array.create(0), pairTo: Array.create(0), regs: ir.RegList.create(0), successors: ir.SuccessorVisitor.new(), lowParams: Array.create(0), rewrite: Rewrite.new(), blocks: 0, spans: ir.SpanList.create(0), moves: ir.AnchorMoves.new(), raising: false, condition: Condition.new()}
 	end 'new'
 
 	// foldFunction folds the function f, which keeps the verifier's rules, and the bodies of its behaviours and closures;
@@ -146,7 +147,7 @@ export type Fold
 	// renameBound makes each register that holds a value of the source's locals the one it is read as now.
 	function renameBound(mutates self, mutates f ir.IrFunction)
 		for i in 0 upto f.debug.count() 'entries'
-			if f.debug.get(i).kind == ir.DebugKind.debugValue 'value'
+			if f.debug.get(i).holdsRegister() 'value'
 				let r = f.debug.get(i).reg
 				f.debug.get(i).reg = self.find(r)
 			end 'value'
@@ -305,7 +306,7 @@ export type Fold
 			table.countUp(livePreds, at: target)
 		end 'add'
 		self.dropTermEdges(f, b: b)
-		f.blockAt(b).term = ir.withSpan(t, span: f.blockAt(b).term.span)
+		ir.replaceTerm(f, b: b, t: t, edges: ir.TermEdges.byTarget, keepSpan: true)
 	end 'replaceTerm'
 
 	function push(mutates self, it Count)
@@ -1161,15 +1162,21 @@ export type Fold
 	end 'joinsNext'
 
 	// layInstrs appends to source the instructions of block b that stay, in their order, and their spans.
-	function layInstrs(mutates self, f ir.IrFunction, b Count)
+	function layInstrs(mutates self, f ir.IrFunction, b Count, block Count, first Count)
 		self.blockOrder(f, b: b)
+		// start is where what is laid for the next instruction of b starts: the instructions a rule put before it, then it.
+		var start = source.count()
 		for i in 0 upto orderCount 'instrs'
 			let k = try order.get(i) otherwise panic("order: index out of range")
+			let own = k >= f.blockAt(b).first and k < f.blockAt(b).endAt
+			if f.keepsSpans and own then moves.reachAt(b, k: k, block: block, to: try start - first otherwise panic("opt: an instruction before its block"))
 			if (try liveInstr.get(k) otherwise panic("liveInstr: index out of range")) and not (try dead.get(k) otherwise panic("dead: index out of range")) 'kept'
 				source.push(k)
 				ir.keepSpan(spans, f: f, k: k)
 			end 'kept'
+			if own then start = source.count()
 		end 'instrs'
+		if f.keepsSpans then moves.close(b, block: block, to: try source.count() - first otherwise panic("opt: a block that ends before it starts"))
 	end 'layInstrs'
 
 	// renumbered is the new number of the block target that an edge which stays goes to. One that is gone or absorbed has
@@ -1198,6 +1205,7 @@ export type Fold
 		source.clear()
 		source.reserve(f.instrs.count())
 		spans.clear()
+		if f.keepsSpans then moves.begin(f)
 		var blockList = ir.BlockList.create(0)
 		var blockParams = ir.RegList.create(0)
 		var absorbedLaid = 0 as Count
@@ -1209,11 +1217,11 @@ export type Fold
 				let e = sum(f.blockAt(b).params, b: i)
 				if self.keeps(f, e: e) then blockParams.push(f.blockParamAt(e))
 			end 'params'
-			self.layInstrs(f, b: b)
+			self.layInstrs(f, b: b, block: blockList.count(), first: first)
 			var last = b
 			var next as Count
 			while self.joinsNext(f, b: last, next: next) 'run'
-				self.layInstrs(f, b: next)
+				self.layInstrs(f, b: next, block: blockList.count(), first: first)
 				absorbedLaid = table.successor(absorbedLaid)
 				last = next
 			end 'run'
@@ -1230,6 +1238,7 @@ export type Fold
 			if fail != ir.noBlock then ir.setFail(x, fail: self.renumbered(f, target: fail))
 			spare = exchange(f.instrAt(k), value: x)
 		end 'renumber'
+		if f.keepsSpans then moves.apply(f)
 		ir.takeSpans(f, laid: spans)
 		f.blocks = blockList
 		f.blockParams = blockParams

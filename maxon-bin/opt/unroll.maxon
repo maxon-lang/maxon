@@ -71,6 +71,9 @@ export type Unroller
 	var inLoop as Array with bool
 	var inRegion as Array with bool
 	var regionBlocks as Array with Count
+	// anchors is the entries of f's debug list anchored in each block, which each copy of the block carries into the copy.
+	var anchors as ir.PastAnchors
+	var anchored as Array with Count
 	var loopSpan as Count
 	var head as Count
 	var latch as Count
@@ -116,7 +119,7 @@ export type Unroller
 	var planOutside as ir.RegList
 
 	export static function new() returns Unroller
-		return Unroller{unrolled: 0, fullRoom: 0, room: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), passedAtLoop: PassedSums.new(), copies: 0, chained: false, definedIn: Array.create(0), slotOf: Array.create(0), outside: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), datums: Array.create(0), tables: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
+		return Unroller{unrolled: 0, fullRoom: 0, room: 0, whole: false, grown: 0, editor: Editor.new(), inLoop: Array.create(0), inRegion: Array.create(0), regionBlocks: Array.create(0), anchors: ir.PastAnchors.new(), anchored: Array.create(0), loopSpan: 0, head: 0, latch: 0, entering: 0, backOnTrue: false, trips: 0, counter: TripCounter.new(), nothingKnown: KnownWords.new(), passedAtLoop: PassedSums.new(), copies: 0, chained: false, definedIn: Array.create(0), slotOf: Array.create(0), outside: ir.RegList.create(0), reads: ir.RegList.create(0), names: ir.RegList.create(0), params: ir.RegList.create(0), opened: Array.create(0), taken: Array.create(0), datums: Array.create(0), tables: Array.create(0), fits: Array.create(0), roundBlocks: 0, claimedInstrs: Array.create(0), claimedTerms: Array.create(0), editedInstrs: Array.create(0), editedTerms: Array.create(0), plans: Array.create(0), planBlocks: Array.create(0), planOutside: ir.RegList.create(0)}
 	end 'new'
 
 	// unroll is one round of unrolling f, and gives whether it copied a loop. Every innermost loop is decided against
@@ -573,7 +576,7 @@ export type Unroller
 			if regionBlocks.get(j) == head then headAt = j
 		end 'head'
 		if headAt == perCopy then panic("opt: an unrolled loop whose header is not among its blocks")
-		let debugCount = f.debug.count()
+		if f.keepsSpans then anchors.begin(f)
 		for c in 0 upto copies 'copies'
 			names.clear()
 			for r in 0 upto regs 'names'
@@ -600,15 +603,6 @@ export type Unroller
 				let b = table.itemAt(regionBlocks, at: j)
 				self.copyBlock(f, b: b, before: head if j < loopSpan else b, at: at, defs: defs, latchTo: self.latchCopy(last))
 			end 'copy'
-			if f.keepsSpans 'bound'
-				for i in 0 upto debugCount 'values'
-					if f.debugAt(i).kind == ir.DebugKind.debugValue and ir.regIndex(f.debugAt(i).reg) < regs and (try definedIn.get(ir.regIndex(f.debugAt(i).reg)) otherwise panic("definedIn: index out of range")) 'copied'
-						let binding = f.debugAt(i).binding
-						let r = try names.get(ir.regIndex(f.debugAt(i).reg)) otherwise panic("names: index out of range")
-						ir.holdIn(f, binding: binding, r: r)
-					end 'copied'
-				end 'values'
-			end 'bound'
 		end 'copies'
 		self.carryOutside(f, regs: regs, defs: defs)
 		let first = ir.blockOf(sum(original, b: headAt))
@@ -639,36 +633,59 @@ export type Unroller
 			params.push(ir.renamedReg(at.names, r: f.blockParam(b, i: i)))
 		end 'params'
 		let nb = editor.addBlock(f, before: before, params: params, start: 0, count: params.count(), t: ir.newTrap())
+		var laid = 0 as Count
 		for i in 0 upto f.blockAt(b).paramCount 'paramStores'
 			let r = f.blockParam(b, i: i)
 			if (try slotOf.get(ir.regIndex(r)) otherwise panic("slotOf: index out of range")) != noUnrollSlot 'carried'
 				storeCarried(editor, slotOf: slotOf, nb: nb, r: r, at: at)
+				laid = table.successor(laid)
 			end 'carried'
 		end 'paramStores'
+		if f.keepsSpans then anchors.entriesIn(b, out: anchored)
+		var offset = 0 as Count
 		for k in f.blockAt(b).first upto f.blockAt(b).endAt 'instrs'
+			self.carryAnchors(f, nb: nb, offset: offset, laid: laid, at: at)
 			var x = f.instrAt(k).clone()
 			ir.relocateInstr(x, at: at)
 			self.copyPool(f, x: x, at: at)
 			editor.append(nb, x: x, span: ir.spanAt(f, k: k))
+			laid = table.successor(laid)
+			offset = table.successor(offset)
 			for i in 0 upto outside.count() 'stores'
 				let r = outside.get(i)
 				if defs.instrAt(ir.regIndex(r)) == ir.indexOf(k) 'here'
 					storeCarried(editor, slotOf: slotOf, nb: nb, r: r, at: at)
+					laid = table.successor(laid)
 				end 'here'
 			end 'stores'
 		end 'instrs'
+		self.carryAnchors(f, nb: nb, offset: offset, laid: laid, at: at)
 		var t = f.blockAt(b).term.clone()
 		ir.relocateTerm(t, at: at)
 		self.copyEdgeArgs(f, t: t, at: at)
+		// The copied anchors on one edge alone name it by its slot in b's terminator, so the copy takes that terminator before
+		// the latch's is made from it, which renames them as it does its own.
+		ir.replaceTerm(f, b: nb, t: t, edges: ir.TermEdges.sameSlots, keepSpan: false)
 		if b == latch 'latch'
+			let copied = f.blockAt(nb).term.clone()
 			match latchTo 'does'
 				tests then break
-				onward then t = sideJump(t, holds: backOnTrue, target: latchTarget(t, onTrue: backOnTrue))
-				leaves then t = sideJump(t, holds: not backOnTrue, target: latchTarget(t, onTrue: not backOnTrue))
+				onward then ir.replaceTerm(f, b: nb, t: sideJump(copied, holds: backOnTrue, target: latchTarget(copied, onTrue: backOnTrue)), edges: ir.TermEdges.byTarget, keepSpan: false)
+				leaves then ir.replaceTerm(f, b: nb, t: sideJump(copied, holds: not backOnTrue, target: latchTarget(copied, onTrue: not backOnTrue)), edges: ir.TermEdges.byTarget, keepSpan: false)
 			end 'does'
 		end 'latch'
-		f.blockAt(nb).term = t
 	end 'copyBlock'
+
+	// carryAnchors anchors in nb, at laid, a copy of each of the copied block's entries (anchored) at offset, in their order,
+	// with the copy's registers.
+	function carryAnchors(mutates self, mutates f ir.IrFunction, nb Count, offset Count, laid Count, at ir.Relocation)
+		for e in 0 upto anchored.count() 'entries'
+			let i = table.itemAt(anchored, at: e)
+			if f.debugAt(i).offset != offset then continue 'entries'
+			let r = f.debugAt(i).reg
+			anchors.carry(f, i: i, block: nb, offset: laid, edge: f.debugAt(i).edge, exact: true, reg: r if r == ir.noReg else ir.renamedReg(at.names, r: r))
+		end 'entries'
+	end 'carryAnchors'
 
 	// copyPool gives x, a copy of an instruction of the loop that reads its registers from args (ir.instrPool), a range of
 	// its own, with the registers of the copy and the float signature of the call, so that the copies hold only what they
@@ -760,7 +777,7 @@ export type Unroller
 			if self.loadCarried(f, b: b, k: noInstr) 'carriedTerm'
 				var t = f.blockAt(b).term.clone()
 				ir.renameTermReads(t, args: f.args, cases: f.cases, names: names)
-				f.blockAt(b).term = t
+				ir.replaceTerm(f, b: b, t: t, edges: ir.TermEdges.sameSlots, keepSpan: false)
 				self.forget()
 			end 'carriedTerm'
 		end 'blocks'

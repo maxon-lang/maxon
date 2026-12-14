@@ -110,9 +110,13 @@ type CallExpander
 	function setTerm(mutates self, mutates f ir.IrFunction, b ir.BlockID, consumes t ir.Term)
 		let home = try termHome.get(ir.blockIndex(b)) otherwise panic("termHome: index out of range")
 		if home == noPlace 'own'
-			f.blockAt(ir.blockIndex(b)).term = ir.withSpan(t, span: f.blockAt(ir.blockIndex(b)).term.span)
+			ir.replaceTerm(f, b: ir.blockIndex(b), t: t, edges: ir.TermEdges.byTarget, keepSpan: true)
 		end 'own' else 'added'
-			(try splicer.added.get(home - 1) otherwise panic("added: index out of range")).term = ir.withSpan(t, span: (try splicer.added.get(home - 1) otherwise panic("added: index out of range")).term.span)
+			// The entries on one edge of b's terminator are anchored in b until the splicer finishes, and name the slots of the
+			// terminator its home holds.
+			let old = (try splicer.added.get(home - 1) otherwise panic("added: index out of range")).term.clone()
+			ir.remapEdges(f, b: ir.blockIndex(b), old: old, new: t)
+			(try splicer.added.get(home - 1) otherwise panic("added: index out of range")).term = ir.withSpan(t, span: old.span)
 		end 'added'
 	end 'setTerm'
 
@@ -145,7 +149,9 @@ type CallExpander
 					self.splice(f, call: f.instrAt(k).clone(), callee: try copies.get(callee - 1) otherwise panic("copies: index out of range"), span: ir.spanAt(f, k: k))
 				end 'copied' else if f.instrAt(k).op != ir.Opcode.opLazyArg 'kept'
 					splicer.push(f.instrAt(k).clone(), span: ir.spanAt(f, k: k))
-				end 'kept'
+				end 'kept' else 'arg'
+					splicer.skipOwn()
+				end 'arg'
 			end 'instrs'
 			if splicer.writingAdded then try termHome.set(b, value: table.successor(splicer.writing)) otherwise panic("termHome: index out of range")
 			splicer.endBlock(f, t: term)

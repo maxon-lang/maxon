@@ -1,7 +1,9 @@
 // The verifier: the rules that the IR of every function keeps, which a pass that changes it must keep too. Each register is
 // defined once, by an instruction or as a block parameter; every definition dominates its uses; an edge passes as many
 // arguments, of the kinds, as its target has parameters, and the entry has none; and an edge that leaves its block before
-// its end (an instruction's `else`) passes none and is the only edge into the block it goes to. In IR that the fold ran on,
+// its end (an instruction's `else`) passes none and is the only edge into the block it goes to. A debug entry that happens
+// on one edge alone names a slot of its block's terminator, which has two or more: a pass that writes a terminator
+// without replaceTerm or remapEdges and leaves an entry naming the old one's slots fails here. In IR that the fold ran on,
 // no block but the entry has, as its one edge in, another block's jump.
 //
 // Dominance is over the segments of Flow (flow.maxon), the blocks cut after each instruction that can fail.
@@ -236,6 +238,24 @@ type Verifier
 		if f.keepsSpans and f.spans.count() != f.instrs.count() 'spans'
 			self.problem("the function keeps {f.spans.count()} spans for {f.instrs.count()} instructions")
 		end 'spans'
+		var slots = SuccessorVisitor.new()
+		for i in 0 upto f.debug.count() 'anchors'
+			if not f.debugAt(i).anchored() or f.debugAt(i).block == noAnchor then continue 'anchors'
+			let b = f.debugAt(i).block
+			let length = (try f.blockAt(b).endAt - f.blockAt(b).first otherwise panic("ir: a block that ends before it starts")) if b < f.blocks.count() else 0
+			if b >= f.blocks.count() 'block'
+				self.problem("debug entry {i} is anchored in block b{b} of {f.blocks.count()}")
+			end 'block' else if f.debugAt(i).offset > length 'offset'
+				self.problem("debug entry {i} is anchored at {f.debugAt(i).offset} in block b{b} of {length} instructions")
+			end 'offset' else if f.debugAt(i).edge != noAnchor 'edge'
+				slots.clear()
+				visitTerm(slots, f: f, t: f.blockAt(b).term)
+				let edges = slots.out.count()
+				if edges < 2 or f.debugAt(i).edge >= edges 'slot'
+					self.problem("debug entry {i} happens on the edge in slot {f.debugAt(i).edge} of b{b}, whose terminator has {edges} edges")
+				end 'slot'
+			end 'edge'
+		end 'anchors'
 		for k in 0 upto f.spans.count() 'origins'
 			let s = f.spans.get(k)
 			if s != noSpan and spanOrigin(s) >= f.origins.count() 'unheld'

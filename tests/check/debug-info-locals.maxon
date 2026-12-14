@@ -1,5 +1,12 @@
 // The program whose locals the debug info step reads: across holds more values over a call than the callee-saved
-// registers, so some are in registers and some in frame slots; named holds a record, lent to below, and a String.
+// registers, so some are in registers and some in frame slots; named holds a record, lent to below, and a String; reassigned
+// gives held a value no instruction keeps while kept still holds its first one, and ends step's loop before later; matched
+// binds inner in one arm of a match and declares after once the match ends; scanned breaks out of its loop past the
+// definition of begin that threading carries onto the loop's other exit, where begin keeps its value up to gap; searched
+// rotates its loop, whose body is entered by the parameters rotation gives it, where high holds its value at middle; staged
+// gives mode the constants 0 and then 2, and mode shows 0 where after starts, which no register holds.
+typealias Sorted = Array with Count
+
 type Pair
 	export var left as Count
 	export var name as String
@@ -34,8 +41,93 @@ function named(text String, count Count) returns String
 	return greeting
 end 'named'
 
+function reassigned(seed Count, depth Count) returns Count
+	var held = seed xor 3
+	let kept = held
+	print("{held}\n")
+	held = seed xor 7
+	var total = 0 as Count
+	for step in 0 upto depth 'walk'
+		total = (total mod 1000) + (step mod 1000)
+	end 'walk'
+	let later = total xor 5
+	print("{later}\n")
+	if depth == 0 then return kept
+	return try reassigned(kept, depth: depth - 1) + 1 otherwise 0
+end 'reassigned'
+
+function chosen(seed Count) returns Option with Count
+	if seed mod 2 == 0 then return Option.none
+	return Option.some(seed xor 11)
+end 'chosen'
+
+function matched(seed Count, depth Count) returns Count
+	var total = seed
+	match chosen(seed) 'pick'
+		some(inner) then total = try total + (inner mod 1000) otherwise 0
+		none then total = total xor 1
+	end 'pick'
+	let after = total xor depth
+	print("{after}\n")
+	if depth == 0 then return after
+	return try matched(after mod 1000, depth: depth - 1) + 1 otherwise 0
+end 'matched'
+
+function isWordByte(b Count) returns bool
+	return (b >= 97 and b <= 122) or b == 95
+end 'isWordByte'
+
+function scanned(text String, at Count) returns Count
+	var begin = at
+	while begin > 0 and text.byteAt(begin - 1) == 46 'words'
+		var word = begin - 1
+		while word > 0 and isWordByte(text.byteAt(word - 1) as Count) 'bytes'
+			word = word - 1
+		end 'bytes'
+		if word == begin - 1 then break 'words'
+		begin = word
+	end 'words'
+	let gap = try at - begin otherwise 0
+	print("{gap}\n")
+	if gap == 0 then return 0
+	return try begin * 3 + gap otherwise 0
+end 'scanned'
+
+function searched(xs Sorted, at Count, depth Count) returns Count
+	var low = 0 as Count
+	var high = xs.count()
+	while low < high 'probe'
+		let middle = low + (high - low) / 2
+		if (try xs.get(middle) otherwise 0) < at 'before'
+			low = middle + 1
+		end 'before' else 'atOrAfter'
+			high = middle
+		end 'atOrAfter'
+	end 'probe'
+	print("{low}\n")
+	if depth == 0 then return low
+	return try searched(xs, at: at + 1, depth: depth - 1) + 1 otherwise 0
+end 'searched'
+
+function staged(seed Count, depth Count) returns Count
+	var mode = 0 as Count
+	let first = seed xor 9
+	print("{first} {mode}\n")
+	let after = seed xor 5
+	print("{after}\n")
+	mode = 2
+	let second = first xor mode
+	print("{second}\n")
+	if depth == 0 then return mode
+	return try staged(second, depth: depth - 1) + mode otherwise 0
+end 'staged'
+
 function main() returns ExitCode
-	print("{across(5)} {named("x", count: 4)}\n")
+	var sorted = Sorted.create(0)
+	for i in 0 upto 40 'fill'
+		sorted.push(i * 3)
+	end 'fill'
+	print("{across(5)} {named("x", count: 4)} {reassigned(9, depth: 3)} {matched(7, depth: 2)} {scanned("ab.cd.", at: 6)} {searched(sorted, at: 50, depth: 2)} {staged(4, depth: 3)} {summed(3, rows: sorted)}\n")
 	return 0
 end 'main'
 
@@ -45,3 +137,17 @@ function below(pair Pair, depth Count) returns Count
 	end 'last'
 	return try below(pair, depth: depth - 1) + 1 otherwise 0
 end 'below'
+
+// summed's parallel loop is a chunk of its own, which holds the loop variable and out and reads the parameter scale. The
+// chunk prints nothing: chunks run in any order, and a session's steps compare the program's output.
+function summed(scale Count, rows Sorted) returns Count
+	var outs = Sorted.filled(rows.count(), value: 0)
+	parallel (i, out) in outs.enumerated() 'rows'
+		out = try (try rows.get(i) otherwise 0) * scale otherwise 0
+	end 'rows'
+	var total = 0 as Count
+	for each in outs 'add'
+		total = try total + each otherwise 0
+	end 'add'
+	return total
+end 'summed'
