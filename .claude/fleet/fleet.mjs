@@ -1394,8 +1394,14 @@ function commandWaiting() {
 
 const METRICS_FILE = 'docs/self-compile-times.md';
 const METRICS_TABLE_HEAD = '| Date |';
-const METRICS_HOST_HEADING = 'Host';
-const METRICS_CELLS_AFTER_STAGE = 10;
+const METRICS_COLUMNS = {
+  commit: 'Commit',
+  compilerLines: '`maxon-bin/` lines',
+  libraryLines: 'Library lines',
+  c2: 'C2 ms',
+  peak: 'Peak MB',
+  host: 'Host',
+};
 const METRICS_COORDINATOR_HOST = 'coordinator';
 const METRICS_DEFAULT_TARGET = 'x64-windows';
 const LINES_PER_THOUSAND = 1000;
@@ -1433,29 +1439,49 @@ function metricsHost(cell) {
   return cell.includes(' ') ? cell : `${METRICS_COORDINATOR_HOST} ${cell}`;
 }
 
+// A table is read only when it holds every column but the library's, so a table of another kind that shares a heading
+// (the growth table's Host) is never read as self-compile rows.
+function selfCompileColumns(headings) {
+  const column = {};
+  for (const [name, heading] of Object.entries(METRICS_COLUMNS)) {
+    const at = headings.indexOf(heading);
+    if (at >= 0) column[name] = at;
+  }
+  const required = Object.keys(METRICS_COLUMNS).filter(name => name !== 'libraryLines');
+  return required.every(name => column[name] !== undefined) ? column : undefined;
+}
+
 function selfCompileRows() {
   const file = get(`repos/${PUBLIC_REPO}/contents/${METRICS_FILE}?ref=${MAIN_BRANCH}`).data;
   const lines = Buffer.from(file.content, file.encoding).toString('utf8').split(/\r?\n/);
   const hosts = new Map();
-  let hasHost = false;
+  let column;
 
   for (const line of lines) {
     if (!line.startsWith('|')) {
-      hasHost = false;
+      column = undefined;
       continue;
     }
     const cells = line.split('|').slice(1, -1).map(cell => cell.trim());
     if (line.startsWith(METRICS_TABLE_HEAD)) {
-      hasHost = cells.includes(METRICS_HOST_HEADING);
+      column = selfCompileColumns(cells);
       continue;
     }
-    if (!hasHost || cells.length < METRICS_CELLS_AFTER_STAGE + 3) continue;
+    if (column === undefined) continue;
 
-    const [sourceLines, , , c2, , peak, , host] = cells.slice(-METRICS_CELLS_AFTER_STAGE);
-    const row = { commit: cells[1], lines: Number(sourceLines), c2: Number(c2), peak: Number(peak) };
-    if (!Number.isFinite(row.lines) || !Number.isFinite(row.c2)) continue;
+    const cell = name => (column[name] === undefined ? '' : cells[column[name]] ?? '');
+    const number = name => (cell(name) === '' ? NaN : Number(cell(name)));
+    // Lines compiled count the library: a row from before the library had a column gives no per-line figure, rather
+    // than one on a smaller base that would read as a regression against every row after it.
+    const row = {
+      commit: cell('commit'),
+      lines: number('compilerLines') + number('libraryLines'),
+      c2: number('c2'),
+      peak: number('peak'),
+    };
+    if (!Number.isFinite(row.c2)) continue;
 
-    const key = metricsHost(host);
+    const key = metricsHost(cell('host'));
     hosts.set(key, [...(hosts.get(key) ?? []), row]);
   }
 
