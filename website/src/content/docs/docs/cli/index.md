@@ -187,7 +187,7 @@ as the stub's `rt.reportBoundsAtExit` does where the link settles `Process.exit`
 and the flag is part of the cache's key. `--fast-preemption` (a debugging aid that usage does not list, on `build`, `execute`,
 `run`, `corpus` and `spec-test`, the last two building every program with it) builds an executable whose monitor stops a green
 thread after 100 µs rather than Go's 10 ms (`runtime/monitor.maxon`): its lowering calls `rt.preemptSliceFast` wherever the
-monitor calls `rt.preemptSlice` (`ir.fastPreemptionSwaps`, `ir.settledTarget`), and every other build copies `rt.preemptSlice`
+monitor calls `rt.preemptSlice` (`ir.fastPreemptionSwaps`, through the lowering's one table of runtime switches, `ir.settledSwaps`), and every other build copies `rt.preemptSlice`
 into the monitor as the constant it is, so a build without the flag is byte for byte what it was before the aid. The flag is
 part of the cache's key. A value that a stop between two instructions breaks (a lent place in a frame that has ended, which
 `rt.asyncPreempt`'s saving of the registers below the stack pointer overwrites) then shows in minutes rather than in hundreds of

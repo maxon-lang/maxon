@@ -2240,8 +2240,12 @@ working directory finds the files the earlier one read. Every field of the drive
 `maxon-bin/driver/cache.tsv` that says whether it is a key input, a link input, changes neither the output nor which files the
 build reads, or changes nothing of the output while it asks for what only the compile produces, a report, a file or a check (`observe`: `--emit-ir`, `--emit-ir-function=`,
 `--explain-inline`, `--timings`, `--metrics=`, `--trace=`, `--verify-cache`, `--verify-reads`, `--reverse-modules`), and `tools/gen/cache` fails on
-a field with none. From the `observe` rows it generates `observesCompile`, which tests a `bool` field set, a `String` field or an
-`Array with` alias not empty, and fails on a field of any other type. A build whose record still holds, every file and listing by
+a field with none. A `key` row also says its scope, which compiles are made with the option: `runtime`, the runtime's own compile
+and every program's, or `program`, the program's alone (`--coverage`, which counts only the program's modules, and the lint tier,
+a check of the program's source); every other row says `-` there, and the generator fails, naming the row, on a key row with no
+scope, a scope on a row of another class, or any other word. From the `observe` rows it generates `observesCompile`, which tests a
+`bool` field set, a `String` field or an `Array with` alias not empty, and fails on a field of any other type; from the `runtime`
+rows, `carryRuntimeKeys`, which copies each of their fields into the options of the runtime's compile (`runtimeOptionsOf`). A build whose record still holds, every file and listing by
 content and never by time, prints `Up to date -> <path>` and compiles nothing; any other prints `Compiled -> <path>` once it has
 written the output and the new record. `--rebuild`, and then an option `observesCompile` finds set, compiles whatever the record
 says, and keeps a record where the cache allows one, since what a compile reports beside its output leaves its record as true. The
@@ -2340,6 +2344,15 @@ the same words.
   again (its IR, every error or every finding of the owner analysis) uses none. A module whose key found an entry
   and that reports an error sited in itself stops the compile with an internal error naming the module and the code: no
   compile that finds an error keeps an entry, so its key leaves out something its check reads.
+- **The runtime is compiled and keyed with every key option that `cache.tsv` scopes to it.** Its compile's options are the
+  program's `runtime` rows (`carryRuntimeKeys`), so its code and its key follow the target, the switches, the source order its
+  parse reads (`MAXON_SOURCE_ORDER`), the counted builds' checks, the debug stream, the spans and the check of its IR, and a runtime
+  cached for one build is never linked into a build that differs in any of them. An option of a build that changes what the
+  runtime does (`--fast-preemption`) is a field of one record, `ast.RuntimeSwitches`, which `driver.Options`, `CompileKeyInputs` and
+  `ast.Project` each hold whole, and the lowering settles every switch through one table, `ir.settledSwaps`: the runtime functions
+  each set switch replaces at every call, so a build without a switch has no code, branch or call of it. A program compiled on a
+  runtime that a run prepared once (`SharedRuntime`) has that runtime's switches, and one with others stops the compile with an
+  internal error naming both (`projectForProgram`).
 - **The runtime is not compiled where the cache holds its code.** Before any stage of the runtime's compile, `prepareRuntime`
   (`loadedRuntime`) reads the files of the runtime's directory, makes the digest of their source (`project.sourceDigest`, the one
   the parse makes) and looks for the entry under the key the runtime's own compile finds its unit under (`unitKeyHasher` of the

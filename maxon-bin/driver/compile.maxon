@@ -387,9 +387,12 @@ type SharedRuntime
 		return SharedRuntime{p: freeze(held), ready: share(ready), cacheDir: cacheDir.clone(), compiler: compiler.clone(), library: LibraryBuild.none(home), staged: LibraryBuilds.create(0), sharesLibrary: false, keepsLibraryFunctions: false, verifiesIr: verifiesIr, scratches: scratches.clone()}
 	end 'atHome'
 
-	// blankOptions are the options of a compile at this runtime's home in the process that prepared it (Options.blank).
+	// blankOptions are the options of a compile at this runtime's home in the process that prepared it (Options.blank), in the
+	// source order the runtime's project parses every program in (projectForProgram), which every key of the compile holds.
 	function blankOptions() returns Options
-		return Options.new(p.home.clone(), scratches: scratches)
+		var options = Options.new(p.home.clone(), scratches: scratches)
+		options.sourceOrder = p.sourceOrder
+		return options
 	end 'blankOptions'
 
 	// compilesOnLibrary is whether a program compiled with options can be compiled on the shared library: one that is not staged
@@ -415,6 +418,9 @@ type SharedRuntime
 	// library's where the program's options ask for the library (Options.sharesLibrary). The shared project was made for no build
 	// in particular: a program's own flags that the lowering reads are its.
 	function projectForProgram(options Options) returns ast.Project
+		if not sameSwitches(options.runtimeSwitches, other: p.switches) 'switches'
+			panic("compile: a program with {options.runtimeSwitches.text()} is compiled on a runtime prepared with {p.switches.text()}")
+		end 'switches'
 		var program as ast.Project
 		if options.sharesLibrary 'library'
 			program = copyOfProject(libraryFor(options).p)
@@ -574,13 +580,23 @@ function projectFor(options Options) returns ast.Project
 	p.coverage = options.coverage
 	p.minted = options.minted.clone()
 	p.stagedFrom = options.stagedFrom.clone()
-	p.preemptsFast = options.preemptsFast
+	p.switches = options.runtimeSwitches.clone()
 	p.debugStream = options.debugStream
 	p.sourceOrder = options.sourceOrder
 	p.keepsSpans = options.debugInfo
 	p.reportsReach = options.emitsReach
 	return p
 end 'projectFor'
+
+// sameSwitches is whether switches and other are the same runtime switches, by the digest every compile's key holds of them,
+// which writes every field.
+function sameSwitches(switches ast.RuntimeSwitches, other ast.RuntimeSwitches) returns bool
+	var first = table.Hasher.new()
+	ast.digestRuntimeSwitches(first, v: switches)
+	var second = table.Hasher.new()
+	ast.digestRuntimeSwitches(second, v: other)
+	return first.digest().equals(second.digest())
+end 'sameSwitches'
 
 // copyOfProject is a copy of p, which a frozen project's contents are copied by.
 function copyOfProject(p ast.Project) returns ast.Project
@@ -722,21 +738,15 @@ function loadedRuntime(mutates p ast.Project, runtimeOptions Options) returns Op
 	return Option.some(ready)
 end 'loadedRuntime'
 
-// runtimeOptionsOf are the options of the compile of the runtime that options ask for the program's compile: those that the
-// runtime's own code depends on.
+// runtimeOptionsOf are the options of the compile of the runtime that options ask for the program's compile: the key options
+// that cache.tsv scopes to the runtime, which its code depends on (carryRuntimeKeys), and where the compile reports and caches.
 function runtimeOptionsOf(options Options) returns Options
 	var runtimeOptions = options.blank()
+	carryRuntimeKeys(runtimeOptions, from: options)
 	runtimeOptions.timings = options.timings
 	runtimeOptions.metrics = options.metrics.clone()
 	runtimeOptions.cacheDir = options.cacheDir.clone()
-	runtimeOptions.compiler = options.compiler.clone()
 	runtimeOptions.verifiesCache = options.verifiesCache
-	runtimeOptions.target = options.target.clone()
-	runtimeOptions.countAllocations = options.countAllocations
-	runtimeOptions.countsBoundsTests = options.countsBoundsTests
-	runtimeOptions.debugStream = options.debugStream
-	runtimeOptions.debugInfo = options.debugInfo
-	runtimeOptions.verifyIr = options.verifyIr
 	carryFreshReports(runtimeOptions, from: options)
 	return runtimeOptions
 end 'runtimeOptionsOf'

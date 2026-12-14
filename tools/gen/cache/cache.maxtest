@@ -184,10 +184,11 @@ test 'a row of no kind of the table is refused at its line'
 end 'a row of no kind of the table is refused at its line'
 
 // optionsRun is the file of driver that the option rows of table generate over options whose fields are those of fields, beside
-// a record a link row feeds and an alias of an array, or the generator's refusal.
+// the records key and link rows feed, an enum and an alias of an array, or the generator's refusal.
 function optionsRun(fields String, table String) returns String throws CacheError
 	var w = World.new()
-	try readFile(w, module: "driver", file: "maxon-bin/driver/test.maxon", lines: "typealias Names = Array with String\n\ntype Options\n{fields}end 'Options'\n\ntype BuildKeyInputs\n\tvar emitsIr as bool\nend 'BuildKeyInputs'\n".lines()) otherwise panic("the options are refused")
+	let records = "type CompileKeyInputs\n\tvar verifyIr as bool\n\tvar coverage as bool\n\tvar cacheName as String\n\tvar order as Order\nend 'CompileKeyInputs'\n\ntype BuildKeyInputs\n\tvar emitsIr as bool\nend 'BuildKeyInputs'\n"
+	try readFile(w, module: "driver", file: "maxon-bin/driver/test.maxon", lines: "typealias Names = Array with String\n\nenum Order\n\tforward\n\treversed\nend 'Order'\n\ntype Options\n{fields}end 'Options'\n\n{records}".lines()) otherwise panic("the options are refused")
 	return try generatedLayer(w, rows: table, module: "driver")
 end 'optionsRun'
 
@@ -201,34 +202,65 @@ end 'optionsRefusal'
 
 test 'every field of the options is classified once, and a row feeds a field of its class record'
 	let fields = "\tvar emitIr as bool\n\tvar trace as String\n"
-	let unclassified = optionsRefusal(fields, table: "option\temitIr\tlink\temitsIr\n")
+	let unclassified = optionsRefusal(fields, table: "option\temitIr\tlink\temitsIr\t-\n")
 	if not unclassified.contains("the field driver.Options.trace has no option row") then panic("an unclassified option is refused with {output.quoted(unclassified)}")
-	let unknown = optionsRefusal(fields, table: "option\temitIr\tlink\temitsIr\noption\ttrace\tnone\t-\noption\tgone\tnone\t-\n")
+	let unknown = optionsRefusal(fields, table: "option\temitIr\tlink\temitsIr\t-\noption\ttrace\tnone\t-\t-\noption\tgone\tnone\t-\t-\n")
 	if not unknown.contains("gone is no field of driver.Options") then panic("a row naming no option is refused with {output.quoted(unknown)}")
-	let missing = optionsRefusal(fields, table: "option\temitIr\tlink\temitsMap\noption\ttrace\tnone\t-\n")
+	let missing = optionsRefusal(fields, table: "option\temitIr\tlink\temitsMap\t-\noption\ttrace\tnone\t-\t-\n")
 	if not missing.contains("feeds driver.BuildKeyInputs.emitsMap, which is no field") then panic("a row feeding no field is refused with {output.quoted(missing)}")
-	let targetless = optionsRefusal(fields, table: "option\temitIr\tlink\t-\noption\ttrace\tnone\t-\n")
+	let targetless = optionsRefusal(fields, table: "option\temitIr\tlink\t-\t-\noption\ttrace\tnone\t-\t-\n")
 	if not targetless.contains("a key or link row names the field it feeds") then panic("a link row with no target is refused with {output.quoted(targetless)}")
 	if not unclassified.contains("observe, with -") then panic("the refusal of an unclassified option does not name the observe class: {output.quoted(unclassified)}")
 	if not unclassified.contains("neither the output nor which files the build reads (none, with -)") then panic("the refusal of an unclassified option does not say that a none option changes neither the output nor which files the build reads: {output.quoted(unclassified)}")
-	let observeTarget = optionsRefusal(fields, table: "option\temitIr\tobserve\temitsIr\noption\ttrace\tnone\t-\n")
+	let observeTarget = optionsRefusal(fields, table: "option\temitIr\tobserve\temitsIr\t-\noption\ttrace\tnone\t-\t-\n")
 	if not observeTarget.contains("a none or observe row names none (-)") then panic("an observe row with a target is refused with {output.quoted(observeTarget)}")
 end 'every field of the options is classified once, and a row feeds a field of its class record'
 
 test 'an observe row admits a bool, a String or an Array with alias, which observesCompile tests, and refuses a field of any other type by name'
 	let fields = "\tvar emitIr as bool\n\tvar trace as String\n\tvar names as Names\n\tvar depth as Count\n\tvar root as Option with String\n"
-	let rows = "option\temitIr\tobserve\t-\noption\ttrace\tobserve\t-\noption\tnames\tobserve\t-\noption\tdepth\tnone\t-\noption\troot\tnone\t-\n"
+	let rows = "option\temitIr\tobserve\t-\t-\noption\ttrace\tobserve\t-\t-\noption\tnames\tobserve\t-\t-\noption\tdepth\tnone\t-\t-\noption\troot\tnone\t-\t-\n"
 	let got = try optionsRun(fields, table: rows) otherwise (error) 'refused'
 		panic("observe rows of a bool, a String and an alias of an array are refused: {error.text()}")
 	end 'refused'
 	Expect.contains(got, needle: "function observesCompile(options Options) returns bool\n\treturn options.emitIr or options.trace != \"\" or not options.names.isEmpty()\nend 'observesCompile'")
-	let none = try optionsRun(fields, table: "option\temitIr\tnone\t-\noption\ttrace\tnone\t-\noption\tnames\tnone\t-\noption\tdepth\tnone\t-\noption\troot\tnone\t-\n") otherwise (error) 'unobserved'
+	let none = try optionsRun(fields, table: "option\temitIr\tnone\t-\t-\noption\ttrace\tnone\t-\t-\noption\tnames\tnone\t-\t-\noption\tdepth\tnone\t-\t-\noption\troot\tnone\t-\t-\n") otherwise (error) 'unobserved'
 		panic("options with no observe row are refused: {error.text()}")
 	end 'unobserved'
 	Expect.contains(none, needle: "function observesCompile(options Options) returns bool\n\treturn false\nend 'observesCompile'")
 	let kinds = "an observe row names a field of bool (set), String (not empty) or an `Array with` alias (not empty)"
-	let counted = optionsRefusal(fields, table: "option\temitIr\tnone\t-\noption\ttrace\tnone\t-\noption\tnames\tnone\t-\noption\tdepth\tobserve\t-\noption\troot\tnone\t-\n")
+	let counted = optionsRefusal(fields, table: "option\temitIr\tnone\t-\t-\noption\ttrace\tnone\t-\t-\noption\tnames\tnone\t-\t-\noption\tdepth\tobserve\t-\t-\noption\troot\tnone\t-\t-\n")
 	Expect.contains(counted, needle: "maxon-bin/driver/cache.tsv:4: the option depth is of class observe, and its type Count is none that observesCompile tests: {kinds}")
-	let optional = optionsRefusal(fields, table: "option\temitIr\tnone\t-\noption\ttrace\tnone\t-\noption\tnames\tnone\t-\noption\tdepth\tnone\t-\noption\troot\tobserve\t-\n")
+	let optional = optionsRefusal(fields, table: "option\temitIr\tnone\t-\t-\noption\ttrace\tnone\t-\t-\noption\tnames\tnone\t-\t-\noption\tdepth\tnone\t-\t-\noption\troot\tobserve\t-\t-\n")
 	Expect.contains(optional, needle: "maxon-bin/driver/cache.tsv:5: the option root is of class observe, and its type Option with String is none that observesCompile tests: {kinds}")
 end 'an observe row admits a bool, a String or an Array with alias, which observesCompile tests, and refuses a field of any other type by name'
+
+// keyFields are options whose fields a key row each feeds, beside one that a link row feeds.
+let keyFields = "\tvar verifyIr as bool\n\tvar coverage as bool\n\tvar cacheName as String\n\tvar order as Order\n\tvar emitIr as bool\n"
+
+// keyRows classify keyFields, the scope of verifyIr's row being scope.
+function keyRows(scope String) returns String
+	return "option\tverifyIr\tkey\tverifyIr\t{scope}\noption\tcoverage\tkey\tcoverage\tprogram\noption\tcacheName\tkey\tcacheName\truntime\noption\torder\tkey\torder\truntime\noption\temitIr\tlink\temitsIr\t-\n"
+end 'keyRows'
+
+test 'a key row says whether the runtime is compiled with it, and no row of another class has a scope'
+	let words = "write runtime, where the runtime's own compile is made with the option, or program, where only the program's is"
+	Expect.contains(optionsRefusal(keyFields, table: keyRows("-")), needle: "maxon-bin/driver/cache.tsv:1: the key option verifyIr has no scope: {words}")
+	Expect.contains(optionsRefusal(keyFields, table: keyRows("both")), needle: "maxon-bin/driver/cache.tsv:1: \"both\" is none of its column's words: write runtime or program")
+	let others = "only a key row has a scope (runtime or program): write -"
+	for class in ["link\temitsIr", "none\t-", "observe\t-"] 'classes'
+		let rows = "option\tverifyIr\tkey\tverifyIr\truntime\noption\tcoverage\tkey\tcoverage\tprogram\noption\tcacheName\tkey\tcacheName\truntime\noption\torder\tkey\torder\truntime\noption\temitIr\t{class}\truntime\n"
+		let named = class.split("\t").get(0).clone()
+		Expect.contains(optionsRefusal(keyFields, table: rows), needle: "maxon-bin/driver/cache.tsv:5: the option emitIr is of class {named}: {others}")
+	end 'classes'
+end 'a key row says whether the runtime is compiled with it, and no row of another class has a scope'
+
+test 'the runtime options carry exactly the options of the runtime rows'
+	let got = try optionsRun(keyFields, table: keyRows("runtime")) otherwise (error) 'refused'
+		panic("key rows of both scopes are refused: {error.text()}")
+	end 'refused'
+	Expect.contains(got, needle: "function carryRuntimeKeys(mutates runtime Options, from Options)\n\truntime.verifyIr = from.verifyIr\n\truntime.cacheName = from.cacheName.clone()\n\truntime.order = from.order\nend 'carryRuntimeKeys'")
+	let program = try optionsRun(keyFields, table: keyRows("program")) otherwise (error) 'programRefused'
+		panic("key rows of both scopes are refused: {error.text()}")
+	end 'programRefused'
+	Expect.contains(program, needle: "function carryRuntimeKeys(mutates runtime Options, from Options)\n\truntime.cacheName = from.cacheName.clone()\n\truntime.order = from.order\nend 'carryRuntimeKeys'")
+end 'the runtime options carry exactly the options of the runtime rows'

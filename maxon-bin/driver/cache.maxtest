@@ -155,6 +155,30 @@ test 'two compiles that differ only in whether they keep spans have two keys for
 	process.ended()
 end 'two compiles that differ only in whether they keep spans have two keys for every module'
 
+// runtimeKeyOf is what every key of the runtime's own compile holds, made with the options runtimeUnits compiles the runtime
+// with and loadedRuntime finds it under.
+function runtimeKeyOf(options Options) returns table.Digest
+	return compileBaseOf(runtimeOptionsOf(options))
+end 'runtimeKeyOf'
+
+test 'the runtime is keyed apart by what cache.tsv scopes to the runtime and alike across what it scopes to the program'
+	var process = TestProcess.start()
+	let plain = process.options(ast.Home.none())
+	var fast = plain.clone()
+	fast.runtimeSwitches.preemptsFast = true
+	if runtimeKeyOf(plain).equals(runtimeKeyOf(fast)) then panic("the runtime of a build given --fast-preemption is keyed as that of a build without it")
+	var reversed = plain.clone()
+	reversed.sourceOrder = ast.SourceOrder.reversed
+	if runtimeKeyOf(plain).equals(runtimeKeyOf(reversed)) then panic("the runtime parsed in reversed source order is keyed as one parsed forward")
+	var covered = plain.clone()
+	covered.coverage = true
+	if not runtimeKeyOf(plain).equals(runtimeKeyOf(covered)) then panic("the runtime of a build given --coverage, which counts only the program's modules, is keyed apart")
+	var linted = plain.clone()
+	linted.checkedTier = diag.CodeTier.lint
+	if not runtimeKeyOf(plain).equals(runtimeKeyOf(linted)) then panic("the runtime of a build that checks the lint tier, which is the program's, is keyed apart")
+	process.ended()
+end 'the runtime is keyed apart by what cache.tsv scopes to the runtime and alike across what it scopes to the program'
+
 // libraryTierSource is a program that reads standard input through a built-in of the library tiers, which a module compiled in
 // the program's tier may not name (E3185).
 let libraryTierSource = "function main() returns ExitCode\n\tlet arrived = ByteArray.init(__Builtins.readStdin(16))\n\tif arrived.count() > 0 then return 1\n\treturn 0\nend 'main'"
@@ -164,13 +188,13 @@ let libraryTierRefusal = "E3185"
 test 'two spec cases of one source in two tiers do not share an entry of the build cache of their run'
 	var made = TestDirectory.make("cache-tiers", of: "spec")
 	let cacheDir = made.madeBelow("cache")
-	let shared = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), given: made.process.options(project.findHome()))
+	let shared = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: made.process.options(project.findHome()))
 	var staged = SpecTest.make("tiers")
 	staged.directives.push("{project.tierDirective}: {project.libraryTier}")
 	var errs = diag.ErrorList.create(0)
-	_ = compileSpecSource(shared, exe: FilePath.joinedSpelling(made.path, name: "staged{executableExtension(hostTarget())}"), test: staged, source: libraryTierSource, sections: SourceSections.create(0), verifies: false, preemptsFast: false, keepsLowered: false, errs: errs)
+	_ = compileSpecSource(shared, exe: FilePath.joinedSpelling(made.path, name: "staged{executableExtension(hostTarget())}"), test: staged, source: libraryTierSource, sections: SourceSections.create(0), verifies: false, switches: ast.RuntimeSwitches.none(), keepsLowered: false, errs: errs)
 	if errs.count() > 0 then panic("the case staged in the library tier is refused: {joinErrors(errs)}")
-	_ = compileSpecSource(shared, exe: FilePath.joinedSpelling(made.path, name: "program{executableExtension(hostTarget())}"), test: SpecTest.make("tiers"), source: libraryTierSource, sections: SourceSections.create(0), verifies: false, preemptsFast: false, keepsLowered: false, errs: errs)
+	_ = compileSpecSource(shared, exe: FilePath.joinedSpelling(made.path, name: "program{executableExtension(hostTarget())}"), test: SpecTest.make("tiers"), source: libraryTierSource, sections: SourceSections.create(0), verifies: false, switches: ast.RuntimeSwitches.none(), keepsLowered: false, errs: errs)
 	made.ended()
 	if errs.count() != 1 or errs.get(0).code != libraryTierRefusal 'refused'
 		panic("the case of the program's tier, compiled after the same source in the library tier, reports {joinErrors(errs)}, not {libraryTierRefusal} alone")

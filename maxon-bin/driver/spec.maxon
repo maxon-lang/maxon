@@ -1586,11 +1586,11 @@ function runSpecs(path String, options SpecOptions, compiling CorpusOptions, wid
 	let cacheDir = specCacheDirectory(runScratch)
 	var host = SharedRuntime.none(corpus.base.scratches)
 	if corpus.target.name() != hostTarget().name() 'foreign'
-		host = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), given: corpus.base)
+		host = prepareCachedRuntime(hostTarget(), cacheDir: cacheDir, sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: corpus.runtimeSwitches, given: corpus.base)
 	end 'foreign'
 	let target = corpus.target.clone()
 	let sharesLibrary = options.sharesLibraryFor(jobs.count())
-	let shared = prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, keepsLowered: corpus.interprets, verifies: corpus.verifiesIr, tier: diag.CodeTier.lint, staging: stagedModulesOf(jobs), given: corpus.base)
+	let shared = prepareCachedRuntime(target, cacheDir: cacheDir, sharesLibrary: sharesLibrary, keepsLowered: corpus.interprets, verifies: corpus.verifiesIr, tier: diag.CodeTier.lint, staging: stagedModulesOf(jobs), switches: corpus.runtimeSwitches, given: corpus.base)
 	corpus.honours = probedHonours(compiling, jobs: jobs, shared: shared)
 	tally.honours = corpus.honours.clone()
 	return runJobs(shared, host: host, jobs: jobs, files: files, corpus: corpus, verbose: options.verbose, scratch: runScratch, width: width, tally: Tally.spec(tally))
@@ -2002,7 +2002,7 @@ function stageSpecTest(shared SharedRuntime, host SharedRuntime, job SpecJob, fi
 	let sections = splitSections(source)
 	var errs = diag.ErrorList.create(0)
 	let interprets = options.interprets and interpretsAsWritten(job.test)
-	let compiled = compileSpecSource(shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, preemptsFast: options.preemptsFast, keepsLowered: interprets, errs: errs)
+	let compiled = compileSpecSource(shared, exe: exe, test: job.test, source: source, sections: sections, verifies: options.verifiesIr, switches: options.runtimeSwitches, keepsLowered: interprets, errs: errs)
 	let checked = checkSpecTest(job.test, text: file.text, stem: file.stem, errs: errs, sections: sections)
 	if options.compilesOnly 'compiledOnly'
 		if buildsDebugInfo(job.test) and errs.count() == 0 then discardSidecar(exe)
@@ -2040,7 +2040,7 @@ function compiledOnlyFailure(host SharedRuntime, test SpecTest, file SpecFile, e
 		return doneBuilt(TestResult.unsupported(hostFailsReason), exe: exe, built: built)
 	end 'host'
 	var errs = diag.ErrorList.create(0)
-	_ = compileSpecSource(host, exe: exe, test: test, source: source, sections: sections, verifies: false, preemptsFast: false, keepsLowered: false, errs: errs)
+	_ = compileSpecSource(host, exe: exe, test: test, source: source, sections: sections, verifies: false, switches: options.runtimeSwitches, keepsLowered: false, errs: errs)
 	let hostBuilt = errs.count() == 0
 	if buildsDebugInfo(test) and hostBuilt then discardSidecar(exe)
 	let checked = checkSpecTest(test, text: file.text, stem: file.stem, errs: errs, sections: sections)
@@ -2057,24 +2057,24 @@ let hostFailsReason = "does not compile as its blocks say for the host either"
 // header line, or the files of a multi-file block. An executable is made at exe when there is no error; verifies checks
 // the IR and the allocation of every function (--verify-ir). A block with library or runtime sections is compiled against a
 // library or runtime of its own, staged beside exe for the length of the compile (StagedTiers).
-function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, preemptsFast bool, keepsLowered bool, mutates errs diag.ErrorList) returns CompiledProgram
+function compileSpecSource(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, switches ast.RuntimeSwitches, keepsLowered bool, mutates errs diag.ErrorList) returns CompiledProgram
 	let staged = stagedSections(source)
-	if staged.count() == 0 then return compileOnRuntime(shared, exe: exe, test: test, source: source, sections: sections, verifies: verifies, preemptsFast: preemptsFast, keepsLowered: keepsLowered, errs: errs)
+	if staged.count() == 0 then return compileOnRuntime(shared, exe: exe, test: test, source: source, sections: sections, verifies: verifies, switches: switches, keepsLowered: keepsLowered, errs: errs)
 	let tiers = StagedTiers.stage(shared.scratches, home: shared.p.home, sections: staged, root: tiersRootOf(exe))
 	let onTiers = tiers.runtimeFrom(shared, errs: errs)
 	var compiled = CompiledProgram.nothing()
-	if errs.count() == 0 then compiled = compileOnRuntime(onTiers, exe: exe, test: test, source: source, sections: sections, verifies: verifies, preemptsFast: preemptsFast, keepsLowered: keepsLowered, errs: errs)
+	if errs.count() == 0 then compiled = compileOnRuntime(onTiers, exe: exe, test: test, source: source, sections: sections, verifies: verifies, switches: switches, keepsLowered: keepsLowered, errs: errs)
 	tiers.relocateErrors(errs)
 	tiers.remove()
 	return compiled
 end 'compileSpecSource'
 
 // compileOnRuntime is compileSpecSource's compile of the program on the runtime and library of shared.
-function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, preemptsFast bool, keepsLowered bool, mutates errs diag.ErrorList) returns CompiledProgram
+function compileOnRuntime(shared SharedRuntime, exe String, test SpecTest, source String, sections SourceSections, verifies bool, switches ast.RuntimeSwitches, keepsLowered bool, mutates errs diag.ErrorList) returns CompiledProgram
 	var options = testOptions(shared.blankOptions())
 	options.checkedTier = diag.CodeTier.lint
 	options.verifyIr = verifies
-	options.preemptsFast = preemptsFast
+	options.runtimeSwitches = switches.clone()
 	options.stagesInLibrary = stagedInLibrary(test)
 	options.stagedModule = stagedModule(test)
 	options.debugInfo = buildsDebugInfo(test)

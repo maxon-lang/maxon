@@ -579,8 +579,8 @@ type CorpusOptions
 	var runner as TargetRunner
 	// verifiesIr compiles every program with --verify-ir.
 	var verifiesIr as bool
-	// preemptsFast builds every program with --fast-preemption.
-	var preemptsFast as bool
+	// runtimeSwitches are the runtime switches of every program, and of the runtime they are compiled on (--fast-preemption).
+	var runtimeSwitches as ast.RuntimeSwitches
 	// compilesOnly makes every program one that is only compiled.
 	var compilesOnly as bool
 	// interprets has each spec test that passes run under the interpreter too, as the corpus's programs always are.
@@ -603,7 +603,7 @@ type CorpusOptions
 	var base as Options
 
 	static function new(consumes base Options) returns CorpusOptions
-		return CorpusOptions{base: base, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, preemptsFast: false, compilesOnly: false, interprets: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, interpretingDirectory: inheritedDirectory, honours: RunHonours.nothing()}
+		return CorpusOptions{base: base, verbose: false, updatePositions: false, behavioursOnly: false, includesManual: false, slowest: 0, repeats: behaviourRuns, copies: 1, target: hostTarget(), runner: TargetRunner.native, verifiesIr: false, runtimeSwitches: ast.RuntimeSwitches.none(), compilesOnly: false, interprets: false, workerCounts: project.CountList.create(0), pins: HashPins.forRun(), workingDirectory: inheritedDirectory, interpretingDirectory: inheritedDirectory, honours: RunHonours.nothing()}
 	end 'new'
 end 'CorpusOptions'
 
@@ -797,7 +797,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 		end 'compileOnlyInterpret'
 		corpus.target = given.target.clone()
 		corpus.verifiesIr = given.verifyIr
-		corpus.preemptsFast = given.preemptsFast
+		corpus.runtimeSwitches = given.runtimeSwitches.clone()
 		return runSpecs(try paths.get(0) otherwise panic("spec-test: a run has the one path it was given or found"), options: options, compiling: corpus, width: width)
 	end 'specs'
 	if corpus.interprets 'interpretCorpus'
@@ -807,7 +807,7 @@ function testCommand(rest StringArray, given Options, mode TestMode) returns Exi
 	corpus.verbose = options.verbose
 	corpus.target = given.target.clone()
 	corpus.verifiesIr = given.verifyIr
-	corpus.preemptsFast = given.preemptsFast
+	corpus.runtimeSwitches = given.runtimeSwitches.clone()
 	if paths.count() == 0 'nearest'
 		let nearest = given.home.tests.clone()
 		if not nearest.isSome() 'none'
@@ -1015,7 +1015,7 @@ function runTests(paths ast.StringList, options CorpusOptions, width RunWidth) r
 		end 'copies'
 	end 'tests'
 	let tests = jobs.count()
-	let shared = prepareCachedRuntime(options.target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: options.verifiesIr, tier: diag.CodeTier.build, staging: ast.StringList.create(0), given: options.base)
+	let shared = prepareCachedRuntime(options.target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: options.verifiesIr, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: options.runtimeSwitches, given: options.base)
 	var corpus = options.clone()
 	corpus.honours = probedHonours(options, jobs: jobs, shared: shared)
 	let tally = CorpusTally.make(tests, slowest: options.slowest, copies: options.copies, honours: corpus.honours.clone(), pins: options.pins.clone())
@@ -1035,7 +1035,7 @@ end 'tierPrefix'
 // prepareSharedRuntime is the runtime of the target that every compile of a run of tests links with, checked and compiled
 // once. It panics when the runtime does not compile, since no test could then say anything about the program it compiles.
 function prepareSharedRuntime(target ast.Target, given Options) returns SharedRuntime
-	return prepareCachedRuntime(target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), given: given)
+	return prepareCachedRuntime(target, cacheDir: "", sharesLibrary: false, keepsLowered: false, verifies: false, tier: diag.CodeTier.build, staging: ast.StringList.create(0), switches: ast.RuntimeSwitches.none(), given: given)
 end 'prepareSharedRuntime'
 
 // prepareCachedRuntime is prepareSharedRuntime for programs compiled with the build cache at cacheDir, or with none when it is
@@ -1044,10 +1044,11 @@ end 'prepareSharedRuntime'
 // With verifies the runtime's and the library's functions are verified as they are compiled (--verify-ir). The library is
 // compiled for the programs checked to tier, whose lint reads its effect facts, and again for each module of staging that has
 // files of tests, for the programs staged there (SharedRuntime.staged).
-function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary bool, keepsLowered bool, verifies bool, tier diag.CodeTier, staging ast.StringList, given Options) returns SharedRuntime
+function prepareCachedRuntime(target ast.Target, cacheDir String, sharesLibrary bool, keepsLowered bool, verifies bool, tier diag.CodeTier, staging ast.StringList, switches ast.RuntimeSwitches, given Options) returns SharedRuntime
 	var errs = diag.ErrorList.create(0)
 	var options = testOptions(given)
 	options.target = target.clone()
+	options.runtimeSwitches = switches.clone()
 	options.sharesLibrary = sharesLibrary
 	options.keepsLowered = keepsLowered
 	options.verifyIr = verifies
@@ -1077,10 +1078,10 @@ end 'interpretedTestOptions'
 // compileForTest makes the executable of file at output, as the driver does for every test, so that a test that expects
 // an error the generate stage raises gets it. What it lowered is kept for the interpreter, which runs it as the executable
 // is made from it.
-function compileForTest(shared SharedRuntime, file String, output String, verifies bool, preemptsFast bool, keepsIr bool, mutates errs diag.ErrorList) returns CompiledProgram
+function compileForTest(shared SharedRuntime, file String, output String, verifies bool, switches ast.RuntimeSwitches, keepsIr bool, mutates errs diag.ErrorList) returns CompiledProgram
 	var options = interpretedTestOptions(shared.blankOptions())
 	options.verifyIr = verifies
-	options.preemptsFast = preemptsFast
+	options.runtimeSwitches = switches.clone()
 	options.keepsIrText = keepsIr
 	let compiled = compileProjectWith(shared, path: file, output: output, options: options, errs: errs)
 	diag.sortErrors(errs)
@@ -1131,11 +1132,12 @@ function stageProgram(shared SharedRuntime, job CorpusJob, index Count, exe Stri
 		var runtimeOptions = interpretedTestOptions(shared.blankOptions())
 		runtimeOptions.target = options.target.clone()
 		runtimeOptions.verifyIr = options.verifiesIr
+		runtimeOptions.runtimeSwitches = options.runtimeSwitches.clone()
 		runtimeOptions.keepsIrText = holdsIrClaims(job.expect, target: options.target)
 		compiled = compileRuntimeTest(job.file, output: exe, options: runtimeOptions, errs: errs)
 		diag.sortErrors(errs)
 	end 'runtimeTier' else 'program'
-		compiled = compileForTest(shared, file: job.file, output: exe, verifies: options.verifiesIr, preemptsFast: options.preemptsFast, keepsIr: job.expect.irTier or holdsIrClaims(job.expect, target: options.target), errs: errs)
+		compiled = compileForTest(shared, file: job.file, output: exe, verifies: options.verifiesIr, switches: options.runtimeSwitches, keepsIr: job.expect.irTier or holdsIrClaims(job.expect, target: options.target), errs: errs)
 	end 'program'
 	return checkTest(job.expect, file: job.file, compiled: compiled, errs: errs, index: index, exe: exe, options: options)
 end 'stageProgram'
@@ -1332,7 +1334,7 @@ end 'compileSource'
 function compileFile(shared SharedRuntime, file String, dir String, name String, target ast.Target, what String) returns String
 	let exe = FilePath.joinedSpelling(dir, name: "{name}{executableExtension(target)}")
 	var errs = diag.ErrorList.create(0)
-	_ = compileForTest(shared, file: file, output: exe, verifies: false, preemptsFast: false, keepsIr: false, errs: errs)
+	_ = compileForTest(shared, file: file, output: exe, verifies: false, switches: shared.p.switches, keepsIr: false, errs: errs)
 	if errs.count() > 0 then panic("test: {what} does not compile: {joinErrors(errs)}")
 	return exe
 end 'compileFile'
