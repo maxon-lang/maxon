@@ -913,6 +913,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-14 | ad28627f | The page heap's out-of-memory case does no heap work between the address-space limit and its run | 260965 | 4644 | 5633 | 4706 | 11801764 | 1081.4 | 1125.6 | eric-pc x64-windows | C2 +2.5% | 2979 | 75864 |
 | 2026-12-14 | e6b4d5db | The scriptlib tier returns for single-file programs, with maxon check scriptlib | 261186 | 3938 | 3970 | 4058 | 11806820 | 1092.6 | 1137.5 | desky x64-windows | busy machine | 2356 | 75864 |
 | 2026-12-14 | 03fc807c | Every name the compiler makes from its process id has one length, so two builds of one program allocate alike | 261194 | 5029 | 5054 | 4696 | 11807204 | 1077.5 | 1121.2 | eric-pc x64-windows | busy machine | 2955 | 75864 |
+| 2026-12-14 | 246bc68a | Every signal Go's sigtable throws or panics on and every Windows exception no handler takes ends through the fatal door, from one signal table in the ABI table | 261884 | 4564 | 4672 | 4692 | 11833764 | 1083.8 | 1127.7 | eric-pc x64-windows |  | 2953 | 76021 |
 
 ## Growth with the size of a program
 
@@ -981,6 +982,7 @@ time and memory are recorded for the reader.
 | 2026-12-14 | ad28627f | eric-pc x64-windows | 6 | 61657470 | 10203.1 | 10343 | 1082.5 | 1.999 | 2.13 | 1.85 | NONDETERMINISTIC: rung 0 is nondeterministic: its two builds made 9893766 and 9893766 allocations of 1124755560 and 1124755570 bytes |
 | 2026-12-14 | e6b4d5db | desky x64-windows | 6 | 61699177 | 10204.3 | 8187 | 1084.1 | 1.999 | 2.01 | 1.83 | NONDETERMINISTIC: rung 1 is nondeterministic: its two builds made 11592669 and 11592669 allocations of 1407366181 and 1407366161 bytes |
 | 2026-12-14 | 03fc807c | eric-pc x64-windows | 6 | 61703832 | 10205.3 | 10296 | 1082.6 | 1.999 | 2.35 | 1.86 | — |
+| 2026-12-14 | 246bc68a | eric-pc x64-windows | 6 | 61747664 | 10206.7 | 10156 | 1082.9 | 1.999 | 2.05 | 1.82 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
 
