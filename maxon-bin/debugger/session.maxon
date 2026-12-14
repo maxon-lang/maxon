@@ -1,5 +1,5 @@
 // A session of the debugger, maxon's DebugBatch and DebugRepl over one driver: the program is started under the debugger,
-// parked at the loader's stop before any of its code runs, and a front end's commands are answered in order until they end
+// parked at its entry before any of its code runs, and a front end's commands are answered in order until they end
 // or the reader quits. A batch writes each answer as one JSON object per line and a ready line after the launch and after
 // each command, and ends the program with the session; a conversation writes text after a prompt and lets the program finish.
 
@@ -13,10 +13,10 @@ export let commandsFromInput = "-"
 // defaultStopTimeoutMs is how long a session waits for a stop when its front end names no bound, maxon's 10 seconds.
 export let defaultStopTimeoutMs = 10000 as Count
 
-// sessionEventWaitMs bounds the waits of the session's own steps, which no stop timeout bounds: the program's creation and its
-// loader's breakpoint at the launch, and its exit once the session ends it. The stop timeout bounds the wait for a resumed program
-// to stop, and a short one (a client's that expects the program to run on) must not fail a start, or leave the program ending, on
-// a machine whose load makes those steps late.
+// sessionEventWaitMs bounds the waits of the session's own steps, which no stop timeout bounds: the program's creation, its
+// loader's stop and the breakpoint at its entry at the launch, and its exit once the session ends it. The stop timeout bounds
+// the wait for a resumed program to stop, and a short one (a client's that expects the program to run on) must not fail a
+// start, or leave the program ending, on a machine whose load makes those steps late.
 let sessionEventWaitMs = 10000 as Count
 
 let millisPerSecond = 1000 as Count
@@ -308,7 +308,7 @@ export union SessionFront
 	end 'output'
 end 'SessionFront'
 
-// refusedSession is the end of a session whose program was not launched, or never reached the loader's stop: a local front end
+// refusedSession is the end of a session whose program was not launched, or was not parked at its entry: a local front end
 // prints why, and a client is told why and its conversation goes on without a program.
 function refusedSession(consumes front SessionFront, reason String) returns ExitCode
 	return match consumes front 'front'
@@ -340,17 +340,24 @@ function drive(consumes launch HostLaunch with H, executable String, consumes re
 		launched(host) then engine = DebugEngine.make(host, reader: reader, textRva: textRva, budgetMs: budgetMs)
 		refused(reason) then return refusedSession(front, reason: "{executable}: {reason}")
 	end 'launched'
-	if not engine.waitLoader() 'neverStopped'
-		let ended = engine.state == ProgramState.ended
-		engine.terminate()
-		if ended then return refusedSession(front, reason: "the program ended before the debugger could stop it")
-		return refusedSession(front, reason: "the program did not reach the loader's breakpoint within {sessionEventWaitMs / millisPerSecond} seconds")
-	end 'neverStopped'
+	let entry = codeEntryOf(executable, textRva: textRva)
+	if not entry.isSome() then return unparked(engine, front: front, reason: "{executable}: its headers place no entry in its code, where the debugger parks the program")
+	match consumes engine.waitLoader(entry.unwrap()) 'park'
+		parked then break
+		refused(reason) then return unparked(engine, front: front, reason: reason)
+	end 'park'
 	return match consumes front 'front'
 		local(face) gives answerLocally(DebugSession.make(engine), front: face)
 		client(c) gives serveClient(DebugSession.make(engine), client: c)
 	end 'front'
 end 'drive'
+
+// unparked ends a launched program that the launch could not park at its entry, and refuses the session with why.
+function unparked(consumes engine DebugEngine with H, consumes front SessionFront, reason String) uses H returns ExitCode where H implements DebugHost
+	var e = engine
+	e.terminate()
+	return refusedSession(front, reason: reason)
+end 'unparked'
 
 // serveClient answers a client until it ends the session: each message it sends, with the work it asks, and between messages
 // the program's output and the pending motion's settlement as they come. The program is ended with the session unless the

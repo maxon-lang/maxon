@@ -35,8 +35,8 @@ sections, and `debug --symbolize <exe> <offset>...` names the function, file, li
 
 ## The session
 
-The session starts the program as the debugger's child under the debug port, parked at the loader's stop before any of its
-code runs, and answers the commands in order: a batch writes one JSON object per line and a `ready` line after the launch
+The session starts the program as the debugger's child under the debug port, parked at its image's entry before any of its
+code runs (`DebugEngine.waitLoader` plants a trap there at the loader's stop, runs the program to it and lifts it), and answers the commands in order: a batch writes one JSON object per line and a `ready` line after the launch
 and after each command; a conversation writes text after a prompt. The thread that waits for the debug events is the one
 that started the program, so the session pins its green thread to its machine before the launch.
 

@@ -244,12 +244,23 @@ export function writeText(path String, text String) throws Failure
 	try File.writeText(filePath, content: text) otherwise throw fail("cannot write {path}")
 end 'writeText'
 
-// copyFile writes the content of from to to, executable.
+// copyFile writes the content of from to to, executable, as a file of its own beside to that it renames over to, for the reason
+// the compiler's ast.replaceWhole does. A refused write or rename deletes that file and leaves to as it was.
 export function copyFile(from String, to String) throws Failure
 	let data = try readBytes(from)
 	let filePath = try pathOf(to)
-	try File.writeBinary(filePath, content: data, mode: FilePermission.executable) otherwise throw fail("cannot write {to}")
+	let beside = try pathOf("{to}.{Process.id()}-{Clock.nowNanos()}{copyExtension}")
+	try File.writeBinary(beside.clone(), content: data, mode: FilePermission.executable) otherwise 'unwritten'
+		try File.delete(beside) otherwise ignore
+		throw fail("cannot write {to}")
+	end 'unwritten'
+	try File.rename(beside.clone(), to: filePath) otherwise 'unrenamed'
+		try File.delete(beside) otherwise ignore
+		throw fail("cannot rename a copy over {to}")
+	end 'unrenamed'
 end 'copyFile'
+
+let copyExtension = ".tmp"
 
 // copyTree copies every file below from to the same place below to, as Go's os.CopyFS does.
 export function copyTree(from String, to String) throws Failure

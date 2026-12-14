@@ -12,10 +12,12 @@ export enum StopReason
 	pause
 end 'StopReason'
 
-// TrapPurpose is what a motion holds a trap for: the return point a step runs to, or a place `until` runs to.
+// TrapPurpose is what a motion holds a trap for: the return point a step runs to, a place `until` runs to, or the program's
+// entry, which the launch runs to from the loader's stop.
 export enum TrapPurpose
 	returnPoint
 	runTarget
+	entry
 end 'TrapPurpose'
 
 // BreakOwner is who sets a breakpoint: the console's `break` (batch, the conversation and MCP), or an editor, through DAP. Each
@@ -149,6 +151,12 @@ export enum ProgramState
 	detachFailed
 	ended
 end 'ProgramState'
+
+// EntryPark is how the launch's run to the program's entry ended: parked there, or refused with why.
+export union EntryPark
+	parked
+	refused(reason String)
+end 'EntryPark'
 
 // Outcome is how a run or a step of the program ended: a stop of a thread at an address for a reason, the arrival at
 // the return point of a step, the stop of a pause's break-in, a lifted trap that a thread took before its byte
@@ -338,32 +346,61 @@ export type DebugEngine uses H where H implements DebugHost
 		return Self{host: host, reader: reader, arch: target.arch, system: target.system, sources: sources, textBase: base, traps: Array.create(0), state: ProgramState.parked, thread: 0, reason: Option.none, faultClass: Option.none, passFault: false, budgetMs: budgetMs, failedSession: false, pending: Option.none, inFlight: Option.none, breakInPending: false, lifted: project.CountList.create(0), fired: FiredHolds.create(0), holdsPlaced: false, hidden: 0}
 	end 'make'
 
-	// waitLoader takes the loader's breakpoint, before any of the program's code runs, where the session parks it.
-	export function waitLoader(mutates self) returns bool
+	// waitLoader runs the launched program to its entry, the offset of its code where its image enters it, and parks it there,
+	// on the first instruction of its own. A host's loader stop is wherever its system first stops a debuggee (macOS's before
+	// its loader has run, Windows's after it), so the trap planted at the entry at that stop is what parks every host's program
+	// at the same place.
+	export function waitLoader(mutates self, entry Count) returns EntryPark
 		while true 'events'
-			match consumes host.wait(sessionEventWaitMs) 'event'
-				loader(t, address) then return self.parkAt(t)
-				exited(code) then return self.endWith(code)
-				timedOut then return false
-				breakpoint or
-				singleStep or
-				paused then break
-				fault(t, kind, address) then host.handOn()
+			let settled = match consumes host.wait(sessionEventWaitMs) 'event'
+				loader gives self.plantedEntry(entry)
+				breakpoint(t, address) gives Option.some(self.enteredAt(t, address: address, entry: entry))
+				exited gives Option.some(self.endedBeforeEntry())
+				timedOut gives Option.some(EntryPark.refused(self.unreached(entry)))
+				singleStep(t, address) gives Option.some(EntryPark.refused("the program stopped at {hexWord(address)} after one step, which the debugger never asked of it, before it reached its entry"))
+				paused gives Option.some(EntryPark.refused("the program reported a pause, which the debugger never asked of it, before it reached its entry"))
+				fault gives self.handedOn()
 			end 'event'
+			if settled.isSome() then return settled.unwrap()
 		end 'events'
-		return false
+		panic("debugger: the wait for the program's entry ended")
 	end 'waitLoader'
 
-	function parkAt(mutates self, t Count) returns bool
+	// plantedEntry plants the trap at the program's entry, and gives why the launch cannot go on where it cannot be written.
+	function plantedEntry(mutates self, entry Count) returns Option with EntryPark
+		if self.plant(entry, purpose: TrapPurpose.entry) then return Option.none
+		return Option.some(EntryPark.refused("the program's entry, at {hexWord(entry)} of its code, cannot be written, so the debugger cannot park the program there"))
+	end 'plantedEntry'
+
+	// handedOn has the program take a fault of its loading, which its own handlers answer, and the launch goes on.
+	function handedOn(mutates self) returns Option with EntryPark
+		host.handOn()
+		return Option.none
+	end 'handedOn'
+
+	// unreached is why a launch whose wait passed its bound has no program parked: the loader's stop or the entry's trap
+	// planted there did not come.
+	function unreached(entry Count) returns String
+		let seconds = sessionEventWaitMs / millisPerSecond
+		if self.trapAt(entry).isSome() then return "the program did not reach the breakpoint at its entry, {hexWord(entry)} of its code, within {seconds} seconds"
+		return "the program did not reach the loader's breakpoint within {seconds} seconds"
+	end 'unreached'
+
+	// enteredAt parks the program at its entry, whose trap a thread took, putting the thread back on the instruction it covers
+	// and lifting the trap; a trap anywhere else is no stop the launch asked for.
+	function enteredAt(mutates self, t Count, address Count, entry Count) returns EntryPark
+		if minus(address, by: textBase) != entry then return EntryPark.refused("the program trapped at {hexWord(address)} before it reached its entry, {hexWord(entry)} of its code")
+		if not host.setProgramCounter(t, address: address) then return EntryPark.refused("the thread that reached the program's entry cannot be put back on it")
+		self.lift(entry, purpose: TrapPurpose.entry)
 		thread = t
 		state = ProgramState.parked
-		return true
-	end 'parkAt'
+		return EntryPark.parked
+	end 'enteredAt'
 
-	function endWith(mutates self, code Count) returns bool
+	function endedBeforeEntry(mutates self) returns EntryPark
 		state = ProgramState.ended
-		return false
-	end 'endWith'
+		return EntryPark.refused("the program ended before the debugger could stop it")
+	end 'endedBeforeEntry'
 
 	// trapAt is the index of the trap at an offset, or none.
 	function trapAt(offset Count) returns Option with Count

@@ -2197,12 +2197,16 @@ the IR (`--emit-ir`) and in a message is its plain symbol (`ir.funcSymbol`).
 `build` also keeps a **build record** of each output it delivers, `<root>/builds/<hex>.mxbr` beside the output's lock
 `<hex>.lock`, the hexadecimal digits being of the output's physical identity, as a project's record of the compiler release is
 named (`maxon-bin/driver/buildrecord.maxon`). The record holds the digest of the build's options (`BuildKeyInputs`: the inputs of every
-module's key and the options that change the link or what is written beside the output), the compiler's identity, each file the
+module's key, the options that change the link or what is written beside the output, and the roots of what the build reads: the
+absolute path of the program it compiles, and the absolute path of the compiler's runtime directory and of its library directory,
+`KeyedHome`, built by `keyedPlace`, so that the same compiler in another place, or another program built to the same output,
+finds a key that differs), the compiler's identity, each file the
 build read (the runtime's, the program's and the library modules' it parsed) with the digest of the bytes it read, each directory
 its discovery listed with the digest of the entries it admitted, and the digest of each file it wrote (the executable, and its
-sidecar and map where it writes them). Every field of the driver's `Options` has an `option` row in
-`maxon-bin/driver/cache.tsv` that says whether it is a key input, a link input, changes nothing of the output, or changes nothing
-of the output while it asks for what only the compile produces, a report, a file or a check (`observe`: `--emit-ir`, `--emit-ir-function=`,
+sidecar and map where it writes them). Every path the record holds is absolute (`writeRecordedPath`), so a build from another
+working directory finds the files the earlier one read. Every field of the driver's `Options` has an `option` row in
+`maxon-bin/driver/cache.tsv` that says whether it is a key input, a link input, changes neither the output nor which files the
+build reads, or changes nothing of the output while it asks for what only the compile produces, a report, a file or a check (`observe`: `--emit-ir`, `--emit-ir-function=`,
 `--explain-inline`, `--timings`, `--metrics=`, `--trace=`, `--verify-cache`, `--verify-reads`, `--reverse-modules`), and `tools/gen/cache` fails on
 a field with none. From the `observe` rows it generates `observesCompile`, which tests a `bool` field set, a `String` field or an
 `Array with` alias not empty, and fails on a field of any other type. A build whose record still holds, every file and listing by
@@ -2215,6 +2219,13 @@ decision until the record is written: a build that finds it held says `waiting f
 and waits. Only `build`'s own output has a record and a lock, never a project file's runner, `run`, `test` or `check`; with the cache
 off, or with an option that observes what a cached module does not make again (`usesBuildCache`), `build` always compiles and keeps
 no record. The records' directory keeps about 4,096 files, the least recently written going first, and `maxon cache clear` deletes them.
+
+**A file the compiler delivers or keeps is replaced whole.** A build's outputs (the executable, the debug-info sidecar and the symbol
+map), the build records and the compiler's cache files are each written to a file of its own beside the name (the name and
+`temporarySuffix`) and renamed over it (`ast.replaceWhole`); a refused write or rename deletes that file and leaves the old one. They are not
+rewritten in place because macOS kills (SIGKILL) a signed Mach-O whose bytes were rewritten in place at its next exec, and Linux
+refuses to rewrite an executable that is running (`text file busy`), and a reader never meets half of a file. A command's edit of a user's file (`fmt`, `fix`, `rename`, `rewrite`) is made in place, which keeps the
+file's mode, owner and hard links.
 
 `build` and `test <module dir>` keep each module's code unit on disk under a key that holds everything the unit is made from
 (`maxon-bin/driver/cache.maxon`), so that a module whose key did not change is linked from what an earlier compile made. The cache is
@@ -2323,7 +2334,7 @@ the same words.
   first and then deletes every entry, checked state, summary, names index and temporary file unused for five days (`trimWhenDue`; the periods are named
   constants of `cache.maxon`). Every time is the file system's own: a compile reads "now" as the time of a file it writes
   and deletes, so no clock of the machine is held against a file's. Several compilers at once are safe, as the Go command's are:
-  a file is replaced only by the write that sets its time (`rewriteWhole`), every read goes through `readCacheFile`, which reads
+  a file is replaced only by the write that sets its time (`ast.replaceWhole`), every read goes through `readCacheFile`, which reads
   again for up to two seconds a file that Windows refuses for a moment (busy or denied: a rename replacing it, as robustio
   does), a delete that meets a file another process holds open, or one that is gone, is left, and a checked state that cannot be
   read, or is no whole one of its key, is a miss whose module runs its own stages (`moduleTask`); at worst a compile misses an
@@ -2649,9 +2660,10 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   for each, `0x1290  main.maxon:6:2  (in export::down)`, and under it each inlined call the code is in, innermost first,
   `  inlined export::square called at main.maxon:12:3`.
 - **The debugger** (`maxon-bin/debugger`) drives an executable that a build without `--no-debug-info` made
-  from outside it, on x64 Windows: `debug --batch --commands=<cmd;cmd;...|@file|-> [--stop-timeout=<seconds>] [--env=NAME=VALUE]... [--cwd=<dir>] <exe> [-- <args>...]`
-  launches the program under the debug port (`Debuggee`) from a green thread pinned to its machine, parks it at the loader's
-  stop before any of its code runs, answers the commands in order with one JSON object per line, maxon's events
+  from outside it, on x64 Windows and arm64 macOS: `debug --batch --commands=<cmd;cmd;...|@file|-> [--stop-timeout=<seconds>] [--env=NAME=VALUE]... [--cwd=<dir>] <exe> [-- <args>...]`
+  launches the program under the debug port (`Debuggee`) from a green thread pinned to its machine, parks it at its image's
+  entry, the first instruction of its own, before any of its code runs (at the loader's stop, wherever the system makes it, the
+  engine plants a trap at the entry, runs the program to it and lifts it), answers the commands in order with one JSON object per line, maxon's events
   (`breakpoint`, `stop`, `backtrace`, `locals`, `value`, `exit`, `crash`, `timeout`, `error`, with maxon's keys and their order,
   and `help`, `{"event":"help","commands":[...]}`), and ends the program with the session. The program starts as a
   `ProgramLaunch` says (`launch.maxon`): the debugger's environment with the `--env=` additions on top, where `environmentOf` is
@@ -2687,7 +2699,7 @@ table owns them; `debugger` never names `backend`, which keeps its inline off th
   when it completed, the program's exit code being data of its `exit` event, and 1 when it ended with a motion pending (a
   motion that waits past `--stop-timeout`, 10 seconds by default, leaves it pending, and its settlement, a `pause`'s among
   them, clears that), saw a crash, failed to detach, outlived a detached program's bound, or could
-  not start: its own steps, the program's creation and its loader's breakpoint at the launch and its exit at the end, wait up to 10 seconds whatever the stop timeout. A session runs on the hosts `debugger.hostChoice` serves, and it refuses every session on a compiler that
+  not start: its own steps, the program's creation, its loader's stop and the breakpoint at its entry at the launch and its exit at the end, wait up to 10 seconds whatever the stop timeout. A session runs on the hosts `debugger.hostChoice` serves, and it refuses every session on a compiler that
   runs on no host it serves (`debug: a debug session runs on x64-windows and arm64-macos, and this compiler runs on <host target>`,
   exit 1), before the sidecar is read and after the arguments are checked; a file of tests (`.maxtest`) given as the executable
   is refused naming `maxon test <path>`, as `build` refuses one as the path to build.

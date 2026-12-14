@@ -1,0 +1,94 @@
+function replaceScratch(test String) returns FilePath
+	let dir = try FilePath.from(temporaryPath("ast-replace-{Process.id()}-{test}")) otherwise panic("the scratch path of {test} is not a path")
+	_ = Directory.removeTree(dir.clone())
+	try Directory.createAll(dir.clone()) otherwise panic("the scratch directory of {test} cannot be made")
+	return dir
+end 'replaceScratch'
+
+function written(path FilePath, text String, mode FilePermission)
+	try File.writeBinary(path, content: text.toByteArray(), mode: mode) otherwise panic("{path} cannot be written")
+end 'written'
+
+function replaced(path FilePath, text String, mode FilePermission)
+	try replaceWhole(path, bytes: text.toByteArray(), mode: mode) otherwise (e) 'refused'
+		panic("the replace of {path} is refused: {replaceRefusal(e)}")
+	end 'refused'
+end 'replaced'
+
+function expectOwnerExecutes(mode FileMode, bits PermissionBits)
+	if not mode.isExecutableByOwner() then panic("a file replaced with an executable is not executable: its permission bits are {bits}")
+end 'expectOwnerExecutes'
+
+function expectFileText(path FilePath, expected String)
+	let text = try File.readText(path.clone()) otherwise panic("{path} cannot be read")
+	if text != expected then panic("{path} holds \"{text}\", not \"{expected}\"")
+end 'expectFileText'
+
+// expectOnlyEntry holds dir to its one entry, name: the file replaceWhole writes beside its target is gone.
+function expectOnlyEntry(dir FilePath, name String)
+	let entries = try Directory.list(dir.clone()) otherwise panic("{dir} cannot be listed")
+	if entries.count() != 1 then panic("{dir} holds {entries.count()} entries, not {name} alone")
+	let found = entries.get(0).filename()
+	if found != name then panic("{dir} holds {found}, not {name}")
+end 'expectOnlyEntry'
+
+test 'a file replaced whole holds the new bytes, made with the mode given, and nothing is left beside it'
+	let dir = replaceScratch("mode")
+	let path = dir.join("output")
+	written(path.clone(), text: "old", mode: FilePermission.normal)
+	replaced(path, text: "new", mode: FilePermission.executable)
+	expectFileText(path, expected: "new")
+	let mode = try File.mode(path.clone()) otherwise panic("the mode of {path} cannot be read")
+	match mode.permissions 'permissions'
+		bits(value) then expectOwnerExecutes(mode, bits: value)
+		notReported then break
+	end 'permissions'
+	expectOnlyEntry(dir, name: "output")
+	_ = Directory.removeTree(dir)
+end 'a file replaced whole holds the new bytes, made with the mode given, and nothing is left beside it'
+
+// Windows refuses a rename over a file that a handle holds open, so there a reader of the old file is a refusal of the replace.
+#if os(Linux) or os(macOS)
+	test 'a reader that holds a file replaced whole reads the old file to its end, a new reader the new one'
+		let dir = replaceScratch("identity")
+		let path = dir.join("output")
+		written(path.clone(), text: "old", mode: FilePermission.normal)
+		var held = try File.openRead(path.clone()) otherwise panic("{path} cannot be opened")
+		replaced(path, text: "new", mode: FilePermission.normal)
+		let old = try held.readToEnd() otherwise panic("the held file cannot be read")
+		try held.source.close() otherwise panic("the held file cannot be closed")
+		if old != "old".toByteArray() then panic("the reader of the old file reads what replaced it: the file was rewritten in place")
+		expectFileText(path, expected: "new")
+		_ = Directory.removeTree(dir)
+	end 'a reader that holds a file replaced whole reads the old file to its end, a new reader the new one'
+#endif
+
+test 'a refused rename or write leaves what was at the path and no file beside it'
+	let dir = replaceScratch("refused")
+	let target = dir.join("output")
+	try Directory.createAll(target.clone()) otherwise panic("{target} cannot be made")
+	let inner = target.join("kept")
+	written(inner.clone(), text: "old", mode: FilePermission.normal)
+	if try replaceWhole(target.clone(), bytes: "new".toByteArray(), mode: FilePermission.normal) 'replaced'
+		panic("a file replaced the directory {target}")
+	end 'replaced' else (e) 'refused'
+		match e 'error'
+			unrenamed(_) then break
+			unwritten(refusal) then panic("the write beside {target} is refused, not the rename over it: {writeRefusal(refusal)}")
+		end 'error'
+	end 'refused'
+	if not Directory.isDirectory(target.clone()) then panic("a refused rename took the directory at {target}")
+	expectFileText(inner, expected: "old")
+	expectOnlyEntry(dir.clone(), name: "output")
+	let unmade = dir.join("missing").join("output")
+	if try replaceWhole(unmade, bytes: "new".toByteArray(), mode: FilePermission.normal) 'made'
+		panic("a file was made in a missing directory")
+	end 'made' else (e) 'unmade'
+		match e 'error'
+			unwritten(refusal) then expectWords(writeRefusal(refusal), expected: writeRefusal(FileWriteError.notFound))
+			unrenamed(refusal) then panic("a file was written into a missing directory and its rename refused: {renameRefusal(refusal)}")
+		end 'error'
+	end 'unmade'
+	expectOnlyEntry(dir.clone(), name: "output")
+	_ = Directory.removeTree(dir)
+end 'a refused rename or write leaves what was at the path and no file beside it'

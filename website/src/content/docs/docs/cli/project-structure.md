@@ -344,5 +344,5 @@ to choose the location.
 
 The old compiler's tree lock (the `.maxon-tree.lock` file, `E6002` and exit code 2 when held), the staging directory
 `.staging-<hex>/` that a build's output is renamed out of, the renaming aside of a running compiler's image to
-`maxon.previous`, and the MCP server's rebuild tool return in a later release. Until then `build` writes its output in place,
-under the output's lock alone.
+`maxon.previous`, and the MCP server's rebuild tool return in a later release. Until then `build` writes its output beside its name and
+renames it over (see "Build cache" in COMPILER.md), under the output's lock alone.

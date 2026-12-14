@@ -1,0 +1,28 @@
+let RelativeProgramCaseDirName = "cli-build-of-a-program-named-relatively"
+
+let ElsewhereDirName = "elsewhere"
+
+let SourceChangedReason = "sourceChanged"
+
+// relativePath is the path slashed, spelled relative to the working directory of the build that is given it.
+function relativePath(slashed String) returns FilePath
+	return try FilePath.from(FilePath.fromSlash(slashed)) otherwise panic("the gate could not run — '{slashed}' is not a spellable path")
+end 'relativePath'
+
+test 'a build that names its program relatively, and a build of the same program from another directory where those relative paths name unchanged copies, compiles an edit of it'
+	let program = BuildCase.stagedIn(RelativeProgramCaseDirName)
+	let named = program.programDir.filename()
+	let first = harness.spawnCompiler(harness.buildArguments(relativePath(named), output: program.output, extraArguments: StringArray.create(0)), staged: program.caseDir, what: "the build of {named} in {program.caseDir}", environment: program.environment())
+	try program.expectReport(first, prefix: harness.CompiledReportPrefix, what: "the build of {named} in {program.caseDir}")
+	let elsewhere = harness.stagingDir("{program.caseDir.join(ElsewhereDirName)}")
+	let copy = harness.stagingDir("{elsewhere.join(named)}")
+	harness.writeStagedFile(copy.join(harness.StagedProgramFileName), content: harness.greetingSource(FirstGreeting))
+	program.writeGreeting(SecondGreeting)
+	let again = relativePath("../{named}")
+	let second = harness.spawnCompiler(harness.buildArguments(again, output: program.output, extraArguments: [BuildInfoLogFlag]), staged: elsewhere, what: "the build of {again} in {elsewhere}", environment: program.environment())
+	try program.expectReport(second, prefix: harness.CompiledReportPrefix, what: "the build of {again} in {elsewhere}, which holds an unchanged copy of the program at {named}, after an edit of {program.sourceFile()}")
+	try Expect.isTrue(harness.withoutCarriageReturns(second.stderr).contains("{ReasonAttribute}{SourceChangedReason}"), message: "the build of {again} in {elsewhere} did not log that a source changed. It wrote to stderr: {second.stderr}")
+	let ran = harness.spawnIn(MxExecutable.path(program.output.clone()), arguments: StringArray.create(0), staged: program.caseDir, what: "the program {program.output}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "{SecondGreeting}{harness.LineFeed}", message: "the program {program.output}, built after the edit, did not print the edited greeting `{SecondGreeting}`. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+	program.discard()
+end 'a build that names its program relatively, and a build of the same program from another directory where those relative paths name unchanged copies, compiles an edit of it'

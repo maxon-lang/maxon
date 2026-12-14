@@ -63,16 +63,37 @@ end 'KeyedDefine'
 
 typealias KeyedDefines = Array with KeyedDefine
 
-// KeyedRoot is what a build's key holds of the root of the project its files of tests are read in (Options.testsRoot).
-union KeyedRoot
+// KeyedPlace is what a build's key holds of a directory the build may have found: the root of the project its files of tests are
+// read in (Options.testsRoot), and each directory of its home. A place is held absolute: a build from another working directory
+// that names the same place has the same key.
+union KeyedPlace
 	undecided
 	decided(root String)
-end 'KeyedRoot'
+end 'KeyedPlace'
+
+function keyedPlace(place Option with String) returns KeyedPlace
+	return match place 'place'
+		some(found) gives KeyedPlace.decided(project.absolutePath(found))
+		none gives KeyedPlace.undecided
+	end 'place'
+end 'keyedPlace'
+
+// KeyedHome is what a build's key holds of the compiler's home (Options.home): where it reads the runtime and the library from,
+// which the compiler's place decides and its identity does not, so that the same compiler elsewhere builds the output anew.
+type KeyedHome
+	var runtime as KeyedPlace
+	var library as KeyedPlace
+
+	static function of(home ast.Home) returns KeyedHome
+		return KeyedHome{runtime: keyedPlace(home.runtime), library: keyedPlace(home.library)}
+	end 'of'
+end 'KeyedHome'
 
 // BuildKeyInputs are what a build's record holds of the options of the build that wrote the output: the inputs of every key of
-// its compile, and the options that change its link or what it writes beside the output. The `option` rows of cache.tsv
-// classify every field of Options as a key input (a field of CompileKeyInputs), a link input (a field of these), no effect
-// on the output, or an observer of the compile (observesCompile), which no key holds either, and digestBuildKeyInputs, generated from this declaration, writes every field.
+// its compile, and the options that change its link, what it writes beside the output or which files it reads. The `option` rows
+// of cache.tsv classify every field of Options as a key input (a field of CompileKeyInputs), a link input (a field of these),
+// none, which changes neither the output nor which files the build reads, or an observer of the compile (observesCompile),
+// which no key holds either, and digestBuildKeyInputs, generated from this declaration, writes every field.
 export type BuildKeyInputs
 	var compile as CompileKeyInputs
 	var emitsMap as bool
@@ -87,14 +108,18 @@ export type BuildKeyInputs
 	var includesManual as bool
 	var minted as ast.StringList
 	var stagedFrom as String
-	var testsRoot as KeyedRoot
+	var testsRoot as KeyedPlace
 	var stagesInLibrary as bool
 	var stagedModule as String
 	var sharesLibrary as bool
+	var home as KeyedHome
+	// program is the absolute path of what the build compiles: the record holds the files the build read, which another program
+	// to the same output would not read.
+	var program as String
 
-	// of is the inputs of a build with options by the compiler of the digest compiler. Its key holds the runtime as compiled: the
-	// record holds the runtime's files with the rest of what the build read.
-	static function of(options Options, compiler table.Digest) returns BuildKeyInputs
+	// of is the inputs of a build of program with options by the compiler of the digest compiler. Its key holds the runtime as
+	// compiled: the record holds the runtime's files with the rest of what the build read.
+	static function of(options Options, compiler table.Digest, program String) returns BuildKeyInputs
 		var compile = CompileKeyInputs.make(options, target: options.target, runtime: KeyedRuntime.compiled)
 		compile.compiler = compiler.clone()
 		var version = VersionParts.create(0)
@@ -105,20 +130,16 @@ export type BuildKeyInputs
 		for define in options.defines 'defines'
 			defines.push(KeyedDefine.make(define.name.clone(), value: define.value.clone()))
 		end 'defines'
-		let root = match options.testsRoot 'root'
-			some(found) gives KeyedRoot.decided(found.clone())
-			none gives KeyedRoot.undecided
-		end 'root'
-		return BuildKeyInputs{compile: compile, emitsMap: options.emitMap, honoursHashEnvironment: options.honoursHashEnvironment, attachable: options.attachable, productVersion: version, defines: defines, entry: options.entry.clone(), runsTests: options.runsTests, testsUnder: options.testsUnder.clone(), compilesTestsOnly: options.compilesTestsOnly, includesManual: options.includesManual, minted: options.minted.clone(), stagedFrom: options.stagedFrom.clone(), testsRoot: root, stagesInLibrary: options.stagesInLibrary, stagedModule: options.stagedModule.clone(), sharesLibrary: options.sharesLibrary}
+		return BuildKeyInputs{compile: compile, emitsMap: options.emitMap, honoursHashEnvironment: options.honoursHashEnvironment, attachable: options.attachable, productVersion: version, defines: defines, entry: options.entry.clone(), runsTests: options.runsTests, testsUnder: options.testsUnder.clone(), compilesTestsOnly: options.compilesTestsOnly, includesManual: options.includesManual, minted: options.minted.clone(), stagedFrom: options.stagedFrom.clone(), testsRoot: keyedPlace(options.testsRoot), stagesInLibrary: options.stagesInLibrary, stagedModule: options.stagedModule.clone(), sharesLibrary: options.sharesLibrary, home: KeyedHome.of(options.home), program: project.absolutePath(program)}
 	end 'of'
 end 'BuildKeyInputs'
 
-// buildKeyOf is the digest of the inputs of a build with options by the compiler of the digest compiler.
-function buildKeyOf(options Options, compiler table.Digest) returns table.Digest
+// buildKeyOf is the digest of the inputs of a build of program with options by the compiler of the digest compiler.
+function buildKeyOf(options Options, compiler table.Digest, program String) returns table.Digest
 	var h = table.Hasher.new()
 	h.addText(buildRecordMagic)
 	h.addCount(buildRecordFormat)
-	digestBuildKeyInputs(h, v: BuildKeyInputs.of(options, compiler: compiler))
+	digestBuildKeyInputs(h, v: BuildKeyInputs.of(options, compiler: compiler, program: program))
 	return h.digest()
 end 'buildKeyOf'
 
@@ -189,7 +210,7 @@ function deliveredBuild(path String, output String, options Options) returns Exi
 		unopened(why) then return unrecordedBuild(path, output: output, options: options, reason: CompileReason.lockUnopened(why))
 	end 'lock'
 	let record = "{place}{buildRecordExtension}"
-	let key = buildKeyOf(options, compiler: cached.compiler)
+	let key = buildKeyOf(options, compiler: cached.compiler, program: path)
 	var reason as CompileReason
 	match consumes decision(record, key: key, compiler: cached.compiler, options: options) 'decided'
 		stale(why) then reason = why
@@ -367,7 +388,7 @@ function writtenFiles(output String, options Options) returns ast.StringList
 	return files
 end 'writtenFiles'
 
-// keepBuildRecord writes the record of plan, of a build that read read and wrote written, whole (rewriteWhole), and keeps the
+// keepBuildRecord writes the record of plan, of a build that read read and wrote written, whole (ast.replaceWhole), and keeps the
 // records' directory bounded; a written file that cannot be read back keeps no record.
 function keepBuildRecord(plan BuildPlan, written ast.StringList, read SourceReads)
 	var outputs = SourceReads.create(0)
@@ -385,22 +406,29 @@ function keepBuildRecord(plan BuildPlan, written ast.StringList, read SourceRead
 	writeReads(w, reads: read)
 	w.count(plan.listings.count())
 	for listing in plan.listings 'listings'
-		w.text(listing.path)
+		writeRecordedPath(w, path: listing.path)
 		writeEntryNames(w, names: listing.names)
 		w.digest(listing.digest)
 	end 'listings'
 	writeReads(w, reads: outputs)
-	rewriteWhole(plan.record, bytes: w.bytes)
+	let at = try FilePath.from(plan.record) otherwise return
+	try ast.replaceWhole(at, bytes: w.bytes, mode: FilePermission.normal) otherwise ignore
 	boundRecords(project.parentDir(plan.record))
 end 'keepBuildRecord'
 
 function writeReads(mutates w table.ByteWriter, reads SourceReads)
 	w.count(reads.count())
 	for read in reads 'reads'
-		w.text(read.path)
+		writeRecordedPath(w, path: read.path)
 		w.digest(read.digest)
 	end 'reads'
 end 'writeReads'
+
+// writeRecordedPath writes a path a record holds absolute: the record is read by a build from any working directory, where a
+// relative path names another file, and a build that names its program or output relatively records the paths as named.
+function writeRecordedPath(mutates w table.ByteWriter, path String)
+	w.text(project.absolutePath(path))
+end 'writeRecordedPath'
 
 function writeEntryNames(mutates w table.ByteWriter, names project.EntryNames)
 	let (tag, suffix) = match names 'names'

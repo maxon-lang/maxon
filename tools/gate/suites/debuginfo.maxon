@@ -2036,7 +2036,7 @@ end 'MotionRun'
 // motionSessions hold until, pause and detach on the motion program: until runs a loop out, or to a line or a function,
 // and a breakpoint it meets on the way, or where it runs to, answers it; pause stops a program that spins in its own code
 // there, and one that sleeps in no code of its own with no frame to step from, and clears the failure of the timeout before
-// it; an `until` in a loop that never ends waits past the timeout with the step pending, refuses `continue` meanwhile, and
+// it; a pause at once after the launch's run stops the program with its frames under it, as the launch parks it at its entry; an `until` in a loop that never ends waits past the timeout with the step pending, refuses `continue` meanwhile, and
 // settles at `pause` at the stepping thread's place; a session that ends with a motion pending fails; a detached program refuses every command that inspects or moves
 // it, and the session's end waits for the program's own.
 function motionSessions(suite Suite, root String) throws sys.Failure
@@ -2076,6 +2076,10 @@ function motionSessions(suite Suite, root String) throws sys.Failure
 	sleeping.push(SessionStep.make("pause", event: Expect.lineStarts(pausedOutside)))
 	sleeping.push(refusedWith("next", message: "'next' is refused: paused-in-no-program-code"))
 	_ = try motionSession(suite, exe: exe, steps: sleeping, run: MotionRun.timed(lines(["sleep", "long"]), succeeds: true))
+	var atOnce = SessionSteps.create(0)
+	atOnce.push(SessionStep.make("run", event: timedOutFor("a stop")))
+	atOnce.push(SessionStep.make("pause", event: Expect.line(["\{\"event\":\"stop\",\"reason\":\"pause\",\"function\":", "\"backtrace\":[\{\"frame\":0,"], ends: false)))
+	_ = try motionSession(suite, exe: exe, steps: atOnce, run: MotionRun.make(lines([fewestStops]), programArgs: lines(["spin"]), succeeds: true))
 	var overSpin = spunBy(turn, command: "until", waitingFor: "a step")
 	overSpin.push(refusedWith("continue", message: runningMessage))
 	overSpin.push(pausedInSpin(motionFile))
@@ -2107,6 +2111,9 @@ end 'preemptedPauses'
 
 // oneSecondStops is the stop budget of a session that waits for a program that does not stop.
 let oneSecondStops = "--stop-timeout=1"
+
+// fewestStops is the least stop budget, under which a pause comes as soon after the launch's run as a front end can send one.
+let fewestStops = "--stop-timeout=0.001"
 
 let runningMessage = "the program is running: it must stop first, at a stop of its own or at `pause`"
 

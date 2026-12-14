@@ -17,7 +17,7 @@ later release, and a command or option that is not here is refused, never ignore
 | Profiling command | `maxon profile run <exe>` | the compiler repository's `tools/sampler/` over the library's `Sampler` |
 | Sanitizer | a sanitizing build | none |
 | Diagnostic and measurement options of `build` | `--async-trace`, `--poison-freed`, `--census-by-tag`, `--allocations-by-tag` | `--timings`, `--metrics=<file>`, `--trace=<file>`, `--emit-ir`, `--emit-ir-function=<symbol>`, `--log=` |
-| The up-to-date build's staging and tree lock | the output renamed out of `.staging-<hex>/`, `maxon.previous`, the tree lock (`E6002`) and the MCP rebuild tool | `Up to date -> <path>`, `--rebuild` and the output's lock, the output written in place |
+| The up-to-date build's staging and tree lock | the output renamed out of `.staging-<hex>/`, `maxon.previous`, the tree lock (`E6002`) and the MCP rebuild tool | `Up to date -> <path>`, `--rebuild` and the output's lock, the output, its sidecar and its map replaced whole (written beside and renamed over) |
 
 [Breaking Changes in v0.6.0](/docs/release-notes/) lists every difference from the previous compiler, and
 [the CLI reference](/docs/cli/) lists what this compiler has.

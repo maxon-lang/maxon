@@ -31,6 +31,59 @@ export function writeRefusal(e FileWriteError) returns String
 	end 'kind'
 end 'writeRefusal'
 
+// ReplaceError is why replaceWhole left a file as it was: the write of the new file beside it, or the rename of that over it,
+// was refused.
+export union ReplaceError implements Error
+	unwritten(refusal FileWriteError)
+	unrenamed(refusal FileRenameError)
+end 'ReplaceError'
+
+// replaceRefusal is the reason the system gave for refusing to replace a file, in words.
+export function replaceRefusal(e ReplaceError) returns String
+	return match e 'error'
+		unwritten(refusal) gives writeRefusal(refusal)
+		unrenamed(refusal) gives renameRefusal(refusal)
+	end 'error'
+end 'replaceRefusal'
+
+function renameRefusal(e FileRenameError) returns String
+	match e 'kind'
+		failed then return "the system refused to rename the new file over it"
+		notFound then return "a directory of the path does not exist"
+		accessDenied then return "permission denied"
+		busy then return "the file is in use"
+		alreadyExists then return "something that a file cannot replace is there"
+	end 'kind'
+end 'renameRefusal'
+
+// temporaryExtension ends the name of every file that temporarySuffix names, by which a trim of the cache knows one that a
+// stopped compile left.
+export let temporaryExtension = ".tmp"
+
+// temporarySuffix ends the name of a file that one write makes and renames or deletes: the process's id and the clock's
+// nanoseconds, so that two writes share one only when they are of one process and start within one tick of its clock, as two
+// compiles of one process at once, the workers of a run of tests, otherwise would every time. A write that met another in its
+// tick could only lose its entry, which a read refuses when it is not whole and of its key.
+export function temporarySuffix() returns String
+	return ".{Process.id()}-{Clock.nowNanos()}{temporaryExtension}"
+end 'temporarySuffix'
+
+// replaceWhole replaces the file at path with bytes, made with mode, by writing them to a file of its own beside path and
+// renaming that over it, never by writing path in place: a signed Mach-O rewritten in place is SIGKILLed at its next exec, and
+// on Linux a running executable cannot be rewritten in place ("text file busy"). A reader meets the old file or the new one
+// whole. A refused write or rename deletes the file it made and leaves the one at path as it was.
+export function replaceWhole(path FilePath, bytes ByteArray, mode FilePermission) throws ReplaceError
+	let beside = try FilePath.from("{path.toString()}{temporarySuffix()}") otherwise panic("ast: {path.toString()} names a file and refuses a suffix")
+	try File.writeBinary(beside.clone(), content: bytes, mode: mode) otherwise (e) 'unwritten'
+		try File.delete(beside) otherwise ignore
+		throw ReplaceError.unwritten(e)
+	end 'unwritten'
+	try File.rename(beside.clone(), to: path.clone()) otherwise (e) 'unrenamed'
+		try File.delete(beside) otherwise ignore
+		throw ReplaceError.unrenamed(e)
+	end 'unrenamed'
+end 'replaceWhole'
+
 // deleteRefusal is the reason the system gave for refusing to delete a file, in words.
 export function deleteRefusal(e FileAccessError) returns String
 	match e 'kind'
