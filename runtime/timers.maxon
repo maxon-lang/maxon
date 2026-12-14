@@ -290,12 +290,19 @@ end 'expireSleep'
 // past when, and when none waits a thread is woken for an idle processor, which waits for the timer in its turn.
 function wakeEventQueue(scheduler Count, at Count)
 	if __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 'waiting'
-		let until = __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset)
-		if until == noTimer or until > at then breakEventWait(scheduler)
+		breakLateWait(scheduler, at: at)
 		return
 	end 'waiting'
 	wakeProc(scheduler)
 end 'wakeEventQueue'
+
+// breakLateWait is the test of sched.pollUntil that proc.go's wakeNetPoller and findRunnable make before netpollBreak: the wait of
+// the thread in the event queue is broken when it waits past at, or for no timer. A break of a thread that has not stored its
+// until yet only makes its take return at once.
+function breakLateWait(scheduler Count, at Count)
+	let until = __Raw.loadAcquire(scheduler, offset: schedTakeUntilOffset)
+	if until == noTimer or until > at then breakEventWait(scheduler)
+end 'breakLateWait'
 
 // timersWake is when a processor's heap must next be looked at, Go's wakeTime: the earlier of its top slot's when and its
 // earliest modified when, or noTimer for neither. The modified when is read first, so that a 0 there, which timersAdjust
@@ -436,17 +443,21 @@ end 'runTimersAt'
 
 // timersAdjust is Go's adjust, under a processor's timers' lock: when the heap's earliest modified when is due, or when
 // forced, every entry is looked at, the dead taken off and the moved given their true whens in their slots, and the heap
-// is made a heap again. The next timer is first lowered to the modified when, which is then exchanged for 0, so that the
-// heap's wake (timersWake) is never later than it should be while the scan runs and no modification made meanwhile is
-// lost: one whose lowering came before the exchange is read by the scan after it, and one after finds 0 and lowers it again.
-// It gives the list of the timers let go of last, linked through their index, which freed begins.
+// is made a heap again. The next timer is first lowered to the modified when, which is then exchanged for 0, so that no
+// modification made meanwhile is lost: one whose lowering came before the exchange is read by the scan after it, and one after
+// finds 0 and lowers it again. A lowering between the two stores is in neither word until the scan ends, so the heap's wake
+// (timersWake) is late meanwhile, as in Go: a thread that reads it then may wait in the event queue past the moved entry, and the
+// thread that adjusts breaks that wait as it idles without the event queue (findRunnable). It gives the list of the timers let
+// go of last, linked through their index, which freed begins.
 function timersAdjust(proc Count, now Count, force bool, freed Count) returns Count
 	if not force 'unforced'
 		let first = __Raw.loadAcquire(proc, offset: procTimerModifiedOffset)
 		if first == noTimer or first > now then return freed
 	end 'unforced'
 	__Raw.storeRelease(proc, offset: procTimerNextOffset, value: timersWake(proc))
+	if force then adjustHold(testAdjustHeld)
 	_ = __Raw.atomicExchange(proc, offset: procTimerModifiedOffset, value: noTimer)
+	if force then adjustHold(testAdjustScanning)
 	var list = freed
 	var changed = false
 	var i = 0 as Count
@@ -491,6 +502,50 @@ function timersAdjust(proc Count, now Count, force bool, freed Count) returns Co
 	__Raw.storeRelease(proc, offset: procTimerNextOffset, value: next)
 	return list
 end 'timersAdjust'
+
+// The adjust hold: bits of schedTestHoldsOffset that a test of the runtime sets (testHoldAdjust) to hold a forced timersAdjust at both
+// ends of the span in which a lowering of the heap's modified when made between the lock-in of its wake and the clear is in neither
+// word, so that timersWake gives the heap's wake late until the scan has put the moved entries in their places, which no timing reaches
+// otherwise. A forced adjust alone has the span: an unforced one locks in a wake that is due already.
+let testHoldAdjust = 134217728 as Count
+
+// testAdjustHeld is set by the adjusting thread once it has locked the heap's wake in, and cleared by the test, which lowers the
+// modified when meanwhile.
+let testAdjustHeld = 268435456 as Count
+
+// testAdjustScanning is set by the adjusting thread once it has cleared the modified when. It goes on once a thread waits in the event
+// queue past the wake it read in the span (testWaitPastScan) and every other thread has stopped, and the hold ends.
+let testAdjustScanning = 536870912 as Count
+
+// testWaitPastScan is set by the thread that waits in the event queue once it has stored the until it read while testAdjustScanning was
+// set (waitInEventQueue).
+let testWaitPastScan = 1073741824 as Count
+
+// adjustScanThreads is how many threads run once the held scan may go on: the adjusting one and the one in the event queue.
+let adjustScanThreads = 2 as Count
+
+// adjustPollMicros is how long the adjusting thread sleeps between two looks at the count of the threads that run.
+let adjustPollMicros = 100 as Count
+
+// adjustHold marks a stage of the adjust hold reached, testAdjustHeld or testAdjustScanning, and waits there where a test holds it; one
+// load of the word otherwise. The count of the threads that run is read without the scheduler's lock, which no thread takes under a
+// timers' lock, so it is looked at until it has settled.
+function adjustHold(stage Count)
+	let context = __Raw.threadContext()
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testHoldAdjust) == 0 then return
+	testHoldsChange(scheduler, clear: 0, add: stage)
+	if stage == testAdjustHeld 'held'
+		holdUntil(scheduler, bits: testAdjustHeld, value: 0)
+		return
+	end 'held'
+	if stage != testAdjustScanning then panic("the adjust hold has no stage {stage}")
+	holdUntil(scheduler, bits: testWaitPastScan, value: testWaitPastScan)
+	while threadsRunning(scheduler) != adjustScanThreads 'others'
+		sleepMicros(context, micros: adjustPollMicros)
+	end 'others'
+	testHoldsChange(scheduler, clear: testHoldAdjust or testAdjustScanning or testWaitPastScan, add: 0)
+end 'adjustHold'
 
 // entryLetGo is what an entry's coming off a heap does, under its lock: a timer lets go of the hold of its slot, and one let
 // go of last joins the list to free, linked through its index, which it gives.

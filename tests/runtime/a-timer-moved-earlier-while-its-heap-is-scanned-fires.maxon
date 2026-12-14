@@ -1,0 +1,98 @@
+// A timer moved earlier while its heap's owner scans the heap fires when it is due. The move's lowering of the heap's modified when
+// comes between the scan's lock-in of the heap's wake and its clear of the modified when (timersAdjust), so the heap's wake is late
+// until the scan ends, and the thread that waits in the event queue reads it there and waits past the timer. The thread that scans
+// then idles, fails to claim the event queue and must break that wait (findRunnable, as Go's findRunnable does before its stopm),
+// since nobody else looks again. The adjust hold (testHoldAdjust) puts each party at its point:
+// - the mover, a green thread put on the global queue for a thread of its own, waits on the hold;
+// - main arms, on its own processor's heap, the sleep of a sleeper that has not started an hour away and a dead entry below it,
+//   which crowds the heap, then awaits the sleeper, so its thread's next search for work scans the heap, forced, and is held;
+// - the mover, once every other thread has idled, moves the sleep to now inside the span, lets the scan clear the modified when,
+//   and then wakes the event queue for the move, the two halves of expireSleep;
+// - a thread then waits in the event queue past the late wake, and the scan goes on once every other thread has stopped.
+// A lost break leaves the sleep to its hour, past the runner's deadline. One processor cannot hold the case: the scan holds it.
+//> a timer moved earlier while its heap was scanned fired
+
+let hourNanos = 3600000000000 as Count
+
+let pollMicros = 100 as Count
+
+// The record the mover shares with main: whether it has started, and the sleeper it moves.
+let moverStartedOffset = 0 as Count
+
+let moverSleeperOffset = 8 as Count
+
+let moverRecordBytes = 16 as Count
+
+function main() returns ExitCode
+	let context = __Raw.threadContext()
+	let scheduler = schedulerOf(context)
+	if procCount(scheduler) >= 2 'held'
+		testHoldsChange(scheduler, clear: everyHold, add: testHoldAdjust or testHoldNoPreempt)
+		let sleeper = greenSpawn(__Raw.codeAddress("doNothing"))
+		let dead = greenSpawn(__Raw.codeAddress("doNothing"))
+		let record = alloc(moverRecordBytes)
+		__Raw.storeWord(record, offset: moverStartedOffset, value: unset)
+		__Raw.storeWord(record, offset: moverSleeperOffset, value: sleeper)
+		let mover = greenSpawn(__Raw.codeAddress("mover"))
+		greenSetArgument(mover, index: 0, value: record)
+		// The mover goes to the global queue with a thread started for it on an idle processor (injectglist), so it runs beside main.
+		if not markReady(mover) then panic("the mover was not new")
+		setEntryLink(mover, next: noGreen)
+		lock(scheduler, offset: schedLockOffset)
+		injectGreenList(scheduler, proc: noProc, list: mover)
+		while __Raw.loadAcquire(record, offset: moverStartedOffset) == unset 'starting'
+			sleepMicros(context, micros: pollMicros)
+		end 'starting'
+		let now = nanotime(context)
+		if not greenTimerArm(context, g: sleeper, due: __Raw.wrappingAdd(now, right: hourNanos), checkCancel: false) then panic("the sleep was not armed")
+		if not greenTimerArm(context, g: dead, due: __Raw.wrappingAdd(now, right: hourNanos + hourNanos), checkCancel: false) then panic("the dead entry was not armed")
+		greenTimerClear(dead)
+		_ = greenAwait(sleeper)
+		testHoldsChange(scheduler, clear: everyHold, add: 0)
+		lockEntry(dead)
+		let heap = entryHeap(dead)
+		unlockEntry(dead)
+		if heap != noProc then panic("the scan left the dead entry on its heap")
+		greenReady(dead)
+		_ = greenAwait(dead)
+		_ = greenAwait(mover)
+		free(record)
+	end 'held'
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: "a timer moved earlier while its heap was scanned fired\n")
+	return 0
+end 'main'
+
+function doNothing(g Count) returns Count
+	return 0
+end 'doNothing'
+
+// mover moves the sleep of main's sleeper to now inside the held scan's span, with no wake until the scan has cleared the modified
+// when. It waits on its thread, never yielding, so that no search for work of its thread reads the heap meanwhile.
+function mover(g Count) returns Count
+	let context = __Raw.threadContext()
+	let scheduler = schedulerOf(context)
+	let record = greenArgument(g, index: 0)
+	let sleeper = __Raw.loadWord(record, offset: moverSleeperOffset)
+	__Raw.storeRelease(record, offset: moverStartedOffset, value: set)
+	holdUntil(scheduler, bits: testAdjustHeld, value: testAdjustHeld)
+	while not othersIdle(scheduler) 'settling'
+		sleepMicros(context, micros: pollMicros)
+	end 'settling'
+	let now = nanotime(context)
+	lockEntry(sleeper)
+	let lowered = modifyEntry(sleeper, due: now)
+	unlockEntry(sleeper)
+	if not lowered then panic("the move did not lower the heap's modified when")
+	testHoldsChange(scheduler, clear: testAdjustHeld, add: 0)
+	holdUntil(scheduler, bits: testAdjustScanning, value: testAdjustScanning)
+	wakeEventQueue(scheduler, at: now)
+	return 0
+end 'mover'
+
+// othersIdle is whether every thread but the scan's and the mover's has idled, and none spins: with more than two processors the
+// last to idle waits in the event queue for the sleep, which the monitor's start of a thread for a due timer then leaves alone.
+function othersIdle(scheduler Count) returns bool
+	if __Raw.loadAcquire(scheduler, offset: schedSpinningOffset) != 0 then return false
+	if procCount(scheduler) == 2 then return threadsRunning(scheduler) == 2
+	return __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0 and threadsRunning(scheduler) == 3
+end 'othersIdle'

@@ -345,7 +345,8 @@ end 'startPinned'
 // findRunnable is Go's: the next green thread for the thread's processor, from its timers and the other processors' timers
 // that are due (stealTimers, before any queue), its run queue, the global run queue, the event queue and the other
 // processors' queues, or else the processor goes idle and the thread waits, in the event queue
-// when something is pending there, until it is handed a processor. Once main has returned in an executable that counts its
+// when something is pending there and no other thread waits in it (one that does is woken when it waits past the earliest
+// timer), until it is handed a processor. Once main has returned in an executable that counts its
 // allocations it takes nothing (idleAfterMain). It gives noGreen only on the main thread's drain, once that has ended.
 // procInheritOffset of the processor it gave it for says whether it came from runnext (runqGet).
 function findRunnable(context Count) returns Count
@@ -399,9 +400,18 @@ function findRunnable(context Count) returns Count
 			return late
 		end 'late'
 		if idleProc(context, scheduler: scheduler) and takeProcForQueued(context, scheduler: scheduler) then continue 'top'
-		if eventsPending(scheduler) and __Raw.atomicExchange(scheduler, offset: schedLastTakeOffset, value: 0) != 0 'wait'
-			if waitInEventQueue(context, scheduler: scheduler) then continue 'top'
-		end 'wait'
+		if eventsPending(scheduler) 'pending'
+			if __Raw.atomicExchange(scheduler, offset: schedLastTakeOffset, value: 0) != 0 'wait'
+				if waitInEventQueue(context, scheduler: scheduler) then continue 'top'
+			end 'wait' else 'claimed'
+				// Go's findRunnable before its stopm: the thread in the event queue read the timers before this thread's last change
+				// of them, which may have moved one earlier unseen by any wake (timersAdjust), and nobody else looks again. Go breaks for
+				// pollUntil, the earliest timer this thread looked at; timersNext is read after the failed claim, over the processors
+				// that checkTimersNoP reads.
+				let next = timersNext(scheduler)
+				if next != noTimer then breakLateWait(scheduler, at: next)
+			end 'claimed'
+		end 'pending'
 		if not stopThread(context) then return noGreen
 	end 'top'
 	panic("the scheduler's search for work ended")
@@ -492,7 +502,7 @@ let testParkHeld = 16777216 as Count
 // testHoldNoPreempt is the bit of schedTestHoldsOffset that a test of the runtime sets to keep every green thread from being
 // preempted, as Go's debug.asyncpreemptoff keeps preemptone from signalling. The stopped thread reads it (stopFinding), so a green
 // thread that set it and has not left its thread since is never stopped after.
-let testHoldNoPreempt = 33554432 as Count
+let testHoldNoPreempt = 67108864 as Count
 
 // parkHold marks testParkHeld and sleeps until the test clears it, where a test holds the park (testHoldPark); one load of the word
 // otherwise.
@@ -681,6 +691,8 @@ function waitInEventQueue(context Count, scheduler Count) returns bool
 		return false
 	end 'nothing'
 	endHold(false, hold: testHoldEventWait)
+	// Read before the timers, so that a wait the adjust hold is told of read them inside its span.
+	let pastScan = (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testAdjustScanning) != 0
 	let next = timersNext(scheduler)
 	var delay = takeEventsForever
 	if next != noTimer 'timer'
@@ -688,6 +700,7 @@ function waitInEventQueue(context Count, scheduler Count) returns bool
 		delay = __Raw.wrappingSub(next, right: now) if next > now else takeEventsNoWait
 	end 'timer'
 	__Raw.storeRelease(scheduler, offset: schedTakeUntilOffset, value: next)
+	if pastScan then testHoldsChange(scheduler, clear: 0, add: testWaitPastScan)
 	let list = takeEvents(context, delay: delay)
 	countParkWake(scheduler)
 	__Raw.storeRelease(scheduler, offset: schedTakeUntilOffset, value: noTimer)
@@ -982,6 +995,9 @@ end 'startSpinning'
 // handOffProc is Go's handoffp, for a processor the monitor took from a thread in a blocking call: a thread runs it when
 // it has work or work waits globally, or when no thread spins and none is idle; otherwise it goes idle, but the last one
 // to go idle while a timer or an event entry is pending and no thread waits in the event queue gets a thread to wait there.
+// One that goes idle with a timer of its own wakes the event queue for it (wakeEventQueue), as handoffp calls wakeNetPoller
+// with its wakeTime: an idle processor's timers are the event queue's to wait for, and its waiter may have read them before they
+// last changed.
 function handOffProc(scheduler Count, proc Count)
 	if not runqEmpty(proc) or globalQueued(scheduler) 'work'
 		startThreadFor(scheduler, proc: proc, spinning: false)
@@ -1001,8 +1017,10 @@ function handOffProc(scheduler Count, proc Count)
 		startThreadFor(scheduler, proc: proc, spinning: false)
 		return
 	end 'eventQueue'
+	let when = timersWake(proc)
 	idleProcPut(scheduler, proc: proc)
 	unlockForDrain(scheduler)
+	if when != noTimer then wakeEventQueue(scheduler, at: when)
 end 'handOffProc'
 
 // acquireProc is Go's acquirep: the thread holds the processor and runs its queues.
