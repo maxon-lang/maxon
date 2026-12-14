@@ -36,9 +36,13 @@
 #                                                # freeze-seed.sh writes them to temp/seed/dist,
 #                                                # before TAG is published, as land.yml's
 #                                                # proofs do
+#   tools/scripts/fetch-seed.sh TAG --copy-from=SEED   # the seed at SEED, whose `.tag` record must name TAG and the
+#                                                # target, instead of a release's (exit 10
+#                                                # when it names another); how the gate gives another tree
+#                                                # the repository's seed
 #
 # A missing or empty `tools/scripts/seed-tag` is always a failure. Needs an authenticated `gh`, except
-# with `--from`.
+# with `--from` or `--copy-from`.
 
 set -euo pipefail
 
@@ -54,6 +58,7 @@ if_stale=0
 print_record=0
 output=""
 from=""
+copy_from=""
 
 caller_path() {
 	case "$1" in
@@ -73,6 +78,7 @@ for argument in "$@"; do
 		--if-stale)                                 if_stale=1 ;;
 		--print-record)                             print_record=1 ;;
 		--from=?*)                                  from="$(caller_path "${argument#--from=}")" ;;
+		--copy-from=?*)                             copy_from="$(caller_path "${argument#--copy-from=}")" ;;
 		--output=?*)                                output="$(caller_path "${argument#--output=}")" ;;
 		v[0-9]*|seed-?*)                            tag="$argument" ;;
 		*) echo "fetch-seed.sh: unknown argument: $argument" >&2; exit 2 ;;
@@ -83,7 +89,7 @@ seed="$(maxon_downloaded_path)"
 [ -z "$output" ] || seed="$output"
 
 if [ "$print_record" = 1 ]; then
-	[ -z "$from" ] && [ "$allow_none" = 0 ] && [ "$if_stale" = 0 ] && [ -z "$tag" ] && [ -z "$target" ] \
+	[ -z "$from" ] && [ -z "$copy_from" ] && [ "$allow_none" = 0 ] && [ "$if_stale" = 0 ] && [ -z "$tag" ] && [ -z "$target" ] \
 		|| { echo "fetch-seed.sh: --print-record accepts only --output=PATH" >&2; exit 2; }
 
 	if record="$(seed_read_record "$seed")"; then
@@ -98,6 +104,7 @@ fi
 host_target="$(maxon_host_target)"
 [ -n "$target" ] || target="$host_target"
 [ -z "$from" ] || [ "$allow_none" = 0 ] || { echo "fetch-seed.sh: --from and --allow-none cannot be combined — a local directory either holds the seed or does not" >&2; exit 2; }
+[ -z "$copy_from" ] || { [ -z "$from" ] && [ "$allow_none" = 0 ]; } || { echo "fetch-seed.sh: --copy-from takes a seed, not a release, so it cannot be combined with --from or --allow-none" >&2; exit 2; }
 [ -z "$from" ] || [ -n "$tag" ] || { echo "fetch-seed.sh: --from needs the tag its archives were frozen as" >&2; exit 2; }
 [ "$target" = "$host_target" ] || [ -n "$output" ] || { echo "fetch-seed.sh: target $target is not this host ($host_target) — pass --output=PATH so the host's seed slot is not overwritten" >&2; exit 2; }
 
@@ -109,8 +116,16 @@ if [ "$if_stale" = 1 ] && seed_is_current "$seed" "$tag" "$target"; then
 	exit 0
 fi
 
+if [ -n "$copy_from" ]; then
+	copied=0
+	seed_install_copy "$copy_from" "$seed" "$tag" "$target" || copied=$?
+	[ "$copied" != "$SeedExitNotCurrent" ] || echo "fetch-seed.sh: $copy_from is $(seed_read_record "$copy_from" || echo unrecorded), not $tag $target" >&2
+	[ "$copied" = 0 ] || exit "$copied"
+	echo "fetch-seed.sh: $seed is $tag ($target), copied from $copy_from"
+	exit 0
+fi
+
 . tools/scripts/lib/archive.sh
-. tools/scripts/lib/system-temp.sh
 
 download_release() {
 	if ! seed_release_published "$tag"; then
@@ -165,11 +180,6 @@ binary_name="maxon$exe_ext"
 found="$(find "$work/unpacked" -type f -name "$binary_name" | head -n1)"
 [ -n "$found" ] || { echo "fetch-seed.sh: no maxon binary in $tag's $target archive" >&2; exit 1; }
 
-# Replaced by rename, so a failed copy never leaves a truncated seed where a working one stood.
-mkdir -p "$(dirname "$seed")"
-temp_register "$seed.partial"
-cp "$found" "$seed.partial"
-chmod +x "$seed.partial"
-seed_install_binary "$seed.partial" "$seed" "$tag" "$target"
+seed_install_from "$found" "$seed" "$tag" "$target"
 
 echo "fetch-seed.sh: $seed is $tag ($target)"

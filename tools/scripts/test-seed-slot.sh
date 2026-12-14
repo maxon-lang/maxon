@@ -36,6 +36,31 @@ assert_file_contains() {
 	assert_contains "$(cat "$path")" "$needle" "$label"
 }
 
+stages_of() {
+	find "$(dirname "$1")" -maxdepth 1 -name "$(basename "$1")$SeedStageSuffix*" | wc -l | tr -d ' '
+}
+
+assert_no_stage() {
+	local slot="$1" label="$2"
+	assert_eq "$(stages_of "$slot")" 0 "$label left a staged seed beside $slot"
+	[ ! -e "$slot$SeedLockSuffix" ] || fail "$label left $slot$SeedLockSuffix behind"
+}
+
+# Polls for a condition that a held fetch reaches; a fetch with no hold point never does, and the case fails.
+WaitPolls=300
+WaitPollSeconds="0.1"
+
+wait_until() {
+	local label="$1" polls=0
+	shift
+
+	until "$@"; do
+		polls=$((polls + 1))
+		[ "$polls" -lt "$WaitPolls" ] || fail "$label never happened"
+		sleep "$WaitPollSeconds"
+	done
+}
+
 temp_make dir test-seed-slot
 work="$TempMade"
 
@@ -133,14 +158,14 @@ if bash tools/scripts/fetch-seed.sh "$tag_b" --from="$work/dist-bad-sum" --outpu
 fi
 assert_file_contains "$slot" "seed-a" "bad checksum kept old binary"
 assert_eq "$(tr -d '\r\n' < "$record")" "$tag_a $host_target" "bad checksum kept old record"
-[ ! -e "$slot.partial" ] || fail "bad checksum left $slot.partial behind"
+assert_no_stage "$slot" "bad checksum"
 
 if bash tools/scripts/fetch-seed.sh "$tag_b" --from="$work/dist-no-bin" --output="$slot" --if-stale 2>/dev/null; then
 	fail "missing binary fetch must fail"
 fi
 assert_file_contains "$slot" "seed-a" "missing binary kept old binary"
 assert_eq "$(tr -d '\r\n' < "$record")" "$tag_a $host_target" "missing binary kept old record"
-[ ! -e "$slot.partial" ] || fail "missing binary left $slot.partial behind"
+assert_no_stage "$slot" "missing binary"
 
 # A failing rename after record deletion proves the write order leaves no stale record behind.
 if (seed_install_binary "$work/no-such-staged" "$slot" "$tag_b" "$host_target") 2>/dev/null; then
@@ -158,6 +183,55 @@ printf '%s %s extra\n' "$tag_a" "$host_target" > "$record"
 assert_eq "$(bash tools/scripts/fetch-seed.sh --print-record --output="$slot")" "none" "print-record malformed extra"
 printf '%s %s\nsecond-line\n' "$tag_a" "$host_target" > "$record"
 assert_eq "$(bash tools/scripts/fetch-seed.sh --print-record --output="$slot")" "none" "print-record malformed multiline"
+
+# Two fetches into one empty slot, as a launcher and the gate's hostSeed make on a fresh tree: the first is held inside the
+# install's lock while the second stages its own copy and waits for it. Neither renames, chmods or removes the other's staged
+# file, and the second finds the slot holding the release and keeps it.
+race_slot="$work/race/maxon$exe_ext"
+race_hold="$work/race-hold"
+MAXON_SEED_INSTALL_HOLD="$race_hold" bash tools/scripts/fetch-seed.sh "$tag_a" --from="$work/dist-a" --output="$race_slot" > "$work/race-first.log" 2>&1 &
+race_first=$!
+trap ': > "$race_hold"; temp_remove_all' EXIT
+wait_until "the first fetch holding the slot's lock" test -e "$race_hold$SeedHeldSuffix"
+bash tools/scripts/fetch-seed.sh "$tag_a" --from="$work/dist-a" --output="$race_slot" > "$work/race-second.log" 2>&1 &
+race_second=$!
+two_stages() { [ "$(stages_of "$race_slot")" = 2 ]; }
+wait_until "the second fetch staging a copy of its own" two_stages
+kill -0 "$race_second" 2>/dev/null || fail "the second fetch did not wait for the first's lock: $(cat "$work/race-second.log")"
+[ ! -e "$race_slot" ] || fail "a seed was installed while the first fetch held the lock"
+: > "$race_hold"
+wait "$race_first" || fail "the held fetch failed: $(cat "$work/race-first.log")"
+wait "$race_second" || fail "the waiting fetch failed: $(cat "$work/race-second.log")"
+temp_install_traps
+assert_file_contains "$race_slot" "seed-a" "concurrent fetches binary"
+assert_eq "$(tr -d '\r\n' < "$race_slot$SeedRecordSuffix")" "$tag_a $host_target" "concurrent fetches record"
+assert_no_stage "$race_slot" "concurrent fetches"
+
+# A copy of another slot's seed, as the gate gives a tree the repository's, installs the same way, and only a seed of the release.
+copy_slot="$work/copy/maxon$exe_ext"
+copy_rc=0
+bash tools/scripts/fetch-seed.sh "$tag_b" --copy-from="$race_slot" --output="$copy_slot" > "$work/copy-other.log" 2>&1 || copy_rc=$?
+assert_eq "$copy_rc" "$SeedExitNotCurrent" "a copy of a seed of another release"
+assert_file_contains "$work/copy-other.log" "not $tag_b $host_target" "a copy of a seed of another release names it"
+[ ! -e "$copy_slot" ] || fail "a seed of another release was copied"
+bash tools/scripts/fetch-seed.sh "$tag_a" --copy-from="$race_slot" --output="$copy_slot" > "$work/copy.log" 2>&1 || fail "the copy failed: $(cat "$work/copy.log")"
+assert_file_contains "$copy_slot" "seed-a" "copied binary"
+assert_eq "$(tr -d '\r\n' < "$copy_slot$SeedRecordSuffix")" "$tag_a $host_target" "copied record"
+assert_no_stage "$copy_slot" "a copy"
+
+# A lock left by a process that ended without releasing it is refused with the fix, not waited on forever or taken.
+rm -rf "$race_slot" "$race_slot$SeedRecordSuffix"
+true &
+ended=$!
+wait "$ended"
+mkdir "$race_slot$SeedLockSuffix"
+printf '%s\n' "$ended" > "$race_slot$SeedLockSuffix/$SeedLockOwnerFile"
+stale_rc=0
+stale_err="$(bash tools/scripts/fetch-seed.sh "$tag_a" --from="$work/dist-a" --output="$race_slot" 2>&1)" || stale_rc=$?
+[ "$stale_rc" -ne 0 ] || fail "a fetch into a slot whose lock outlived its owner must fail"
+assert_contains "$stale_err" "remove $race_slot$SeedLockSuffix" "an ended owner's lock names the fix"
+[ ! -e "$race_slot" ] || fail "a fetch past an ended owner's lock installed a seed"
+rm -rf "$race_slot$SeedLockSuffix"
 
 other_rc=0
 other_err="$(bash tools/scripts/fetch-seed.sh "$tag_a" "$other_target" --from="$work/dist-other" 2>&1)" || other_rc=$?

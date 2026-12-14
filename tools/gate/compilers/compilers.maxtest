@@ -143,6 +143,43 @@ test 'a tree that pins the repository seed is given a copy of it and its record,
 	if copy != standInContent then panic("the copy holds {copy}")
 end 'a tree that pins the repository seed is given a copy of it and its record, not a fetch'
 
+// refusedSeed has the staged tree take its seed through the fetcher, which must be refused with the cause and leave the tree no
+// seed; it removes the tree.
+function refusedSeed(staged Staged, mutates fetcher F, cause String) uses F where F implements SeedFetcher
+	let said = try treeSeed(staged.tree, target: stagedTarget, rootSeed: staged.rootSeed, fetcher: fetcher) otherwise (error) 'refused'
+		let seeded = File.exists(try sys.pathOf(staged.own) otherwise panic("no path"))
+		staged.remove()
+		if seeded then panic("a tree whose seed was refused was given one")
+		if not error.text().contains(cause) then panic("the refusal does not name the cause: {error.text()}")
+		return
+	end 'refused'
+	staged.remove()
+	panic("a tree whose seed must be refused was given {said}")
+end 'refusedSeed'
+
+// The lock of a seed slot and the file in it that names its owner, as tools/scripts/lib/seed.sh names them.
+let slotLockSuffix = ".lock"
+
+let slotLockOwnerFile = "owner"
+
+// endedProcess is the id of a process that has ended.
+function endedProcess() returns String
+	var args = StringArray.create(0)
+	args.push("-c")
+	args.push("echo $$")
+	let bash = try hosts.bashProgram() otherwise panic("no bash")
+	return (try sys.capture(".", env: sys.noEnvironment(), name: bash, args: args) otherwise panic("bash did not run")).trim().clone()
+end 'endedProcess'
+
+test 'a copy of the repository seed into a tree goes through the slot lock, and is refused one whose owner has ended'
+	let staged = Staged.make(seedPinFile, rootRecord: recordOf(pinnedRelease), ownRecord: "")
+	let lock = "{staged.own}{slotLockSuffix}"
+	try sys.makeDirectories(lock) otherwise panic("the lock was not staged")
+	try sys.writeText(FilePath.joinedSpelling(lock, name: slotLockOwnerFile), text: "{endedProcess()}\n") otherwise panic("the lock's owner was not written")
+	var fetcher = StagedFetch.make()
+	refusedSeed(staged, fetcher: fetcher, cause: "which has ended")
+end 'a copy of the repository seed into a tree goes through the slot lock, and is refused one whose owner has ended'
+
 test 'a tree whose own seed is of the pinned release keeps it'
 	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: recordOf(pinnedRelease))
 	var fetcher = StagedFetch.make()
@@ -166,15 +203,7 @@ end 'a repository seed of the pinned release for another target is not the tree 
 test 'a seed that cannot be fetched is refused with the cause, and the tree is given none'
 	let staged = Staged.make(seedPinFile, rootRecord: recordOf("seed-b"), ownRecord: "")
 	var fetcher = UnpublishedFetch.make()
-	let said = try treeSeed(staged.tree, target: stagedTarget, rootSeed: staged.rootSeed, fetcher: fetcher) otherwise (error) 'refused'
-		let seeded = File.exists(try sys.pathOf(staged.own) otherwise panic("no path"))
-		staged.remove()
-		if seeded then panic("a tree whose seed could not be fetched was given one")
-		if not error.text().contains(unpublishedCause) then panic("the refusal does not name the cause: {error.text()}")
-		return
-	end 'refused'
-	staged.remove()
-	panic("a tree whose seed could not be fetched was given {said}")
+	refusedSeed(staged, fetcher: fetcher, cause: unpublishedCause)
 end 'a seed that cannot be fetched is refused with the cause, and the tree is given none'
 
 test 'a tree with no pin at the path of tools is refused'

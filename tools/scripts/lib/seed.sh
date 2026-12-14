@@ -1,14 +1,21 @@
 # WHAT A BOOTSTRAP SEED IS CALLED AND WHERE ITS PIECES LIVE — written ONCE, for every script that
 # freezes, proves, publishes, pins or fetches one, so no two of them disagree about a tag or a path.
 
-# Sourced here, not left to the caller: `mac-host.sh` sources this file alone.
+# Sourced here, not left to the caller: `mac-host.sh` and `bench_common.py` source this file alone.
 . tools/scripts/lib/host-binaries.sh
 . tools/scripts/lib/checksums.sh
+. tools/scripts/lib/system-temp.sh
 
 SeedTagPrefix="seed"
 SeedPinFile="tools/scripts/seed-tag"
 SeedRecordSuffix=".tag"
 SeedExitNotCurrent=10
+SeedStageSuffix=".partial"
+SeedLockSuffix=".lock"
+SeedLockOwnerFile="owner"
+SeedLockPollSeconds="0.1"
+SeedLockUnownedPolls=100
+SeedHeldSuffix=".held"
 SeedCommitAbbreviation=12
 SeedDateFormat="%Y-%m-%d"
 SeedDatePattern="[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
@@ -64,25 +71,110 @@ seed_is_current() {
 	[ "$record" = "$expected_tag $expected_target" ]
 }
 
-# Delete the record before renaming the binary and write it after, so a crash leaves no record
-# and the slot reads as stale.
-seed_install_binary() {
-	local staged="$1" seed="$2" tag="$3" target="$4" record
+# Waits while another process holds the lock. A lock whose owner has ended (killed outright, so its
+# trap never ran) is refused with the fix rather than taken: two waiters that both took it would race.
+seed_lock_acquire() {
+	local lock="$1" owner unowned_polls=0
 
-	record="$(seed_record_path "$seed")"
-	mkdir -p "$(dirname "$seed")" || return 1
-	rm -f "$record" || return 1
+	until mkdir "$lock" 2>/dev/null; do
+		owner="$(cat "$lock/$SeedLockOwnerFile" 2>/dev/null)" || owner=""
 
-	if ! mv -f "$staged" "$seed"; then
-		if [ "$MAXON_HOST_IS_WINDOWS" = 1 ] && [ -f "$staged" ] && [ -e "$seed" ]; then
-			echo "$(basename "$0"): cannot replace $seed — on Windows a likely cause is that the seed binary is in use (for example by another build or an editor's language server); stop it and retry" >&2
+		if [ -z "$owner" ]; then
+			unowned_polls=$((unowned_polls + 1))
+			[ "$unowned_polls" -lt "$SeedLockUnownedPolls" ] \
+				|| { echo "$(basename "$0"): $lock names no owner process — remove $lock and retry" >&2; return 1; }
+		elif ! kill -0 "$owner" 2>/dev/null; then
+			echo "$(basename "$0"): $lock is held by process $owner, which has ended — remove $lock and retry" >&2
+			return 1
 		fi
 
-		return 1
-	fi
+		sleep "$SeedLockPollSeconds"
+	done
 
-	printf '%s %s\n' "$tag" "$target" > "$record.partial" || { rm -f "$record.partial"; return 1; }
-	mv -f "$record.partial" "$record" || { rm -f "$record.partial"; return 1; }
+	printf '%s\n' "$$" > "$lock/$SeedLockOwnerFile"
+}
+
+# test-seed-slot.sh holds an install here, inside the lock, to order a concurrent fetch against it.
+seed_install_hold() {
+	[ -n "${MAXON_SEED_INSTALL_HOLD:-}" ] || return 0
+	: > "$MAXON_SEED_INSTALL_HOLD$SeedHeldSuffix"
+
+	until [ -e "$MAXON_SEED_INSTALL_HOLD" ]; do
+		sleep "$SeedLockPollSeconds"
+	done
+}
+
+# Installs under the slot's lock, so that callers fetching into one slot at once (a launcher and the
+# gate's `hostSeed` on a fresh tree) never interleave. A slot already holding the release is kept:
+# its bytes are that release's, and replacing them would open a window with no record, in which a
+# concurrent reader sees the slot as stale (and on Windows the rename fails while the seed runs).
+# Otherwise the record is deleted before the rename and written after, so a crash leaves no record
+# and the slot reads as stale. The staged file is consumed either way.
+seed_install_binary() {
+	local staged="$1" seed="$2" tag="$3" target="$4" lock record
+
+	lock="$seed$SeedLockSuffix"
+	record="$(seed_record_path "$seed")"
+	mkdir -p "$(dirname "$seed")" || return 1
+
+	(
+		held=0
+		trap '[ "$held" = 0 ] || rm -rf "$lock"' EXIT
+		trap 'exit 129' HUP
+		trap 'exit 130' INT
+		trap 'exit 143' TERM
+		seed_lock_acquire "$lock" || exit 1
+		held=1
+		seed_install_hold
+
+		if seed_is_current "$seed" "$tag" "$target"; then
+			rm -f "$staged"
+			exit 0
+		fi
+
+		rm -f "$record" || exit 1
+
+		if ! mv -f "$staged" "$seed"; then
+			if [ "$MAXON_HOST_IS_WINDOWS" = 1 ] && [ -f "$staged" ] && [ -e "$seed" ]; then
+				echo "$(basename "$0"): cannot replace $seed — on Windows a likely cause is that the seed binary is in use (for example by another build or an editor's language server); stop it and retry" >&2
+			fi
+
+			exit 1
+		fi
+
+		printf '%s %s\n' "$tag" "$target" > "$record.partial" || { rm -f "$record.partial"; exit 1; }
+		mv -f "$record.partial" "$record" || { rm -f "$record.partial"; exit 1; }
+	)
+}
+
+# Each call stages its own copy beside the seed (a rename crosses no file system), so concurrent
+# callers never write, rename or clean up each other's.
+seed_install_from() {
+	local source="$1" seed="$2" tag="$3" target="$4" staged
+
+	mkdir -p "$(dirname "$seed")" || return 1
+	staged="$(mktemp "$seed$SeedStageSuffix.XXXXXX")" || return 1
+	temp_register "$staged"
+	cp "$source" "$staged" && chmod +x "$staged" && seed_install_binary "$staged" "$seed" "$tag" "$target"
+}
+
+# Installs another slot's seed, which its record must say is the release, into the seed's slot.
+seed_install_copy() {
+	local source="$1" seed="$2" tag="$3" target="$4" record
+
+	[ -f "$source" ] && record="$(seed_read_record "$source")" && [ "$record" = "$tag $target" ] || return "$SeedExitNotCurrent"
+	seed_install_from "$source" "$seed" "$tag" "$target"
+}
+
+# What another shell needs to run seed_install_binary: `mac-host.sh` sends it to the Mac.
+seed_install_definitions() {
+	local name
+
+	for name in SeedRecordSuffix SeedLockSuffix SeedLockOwnerFile SeedLockPollSeconds SeedLockUnownedPolls SeedHeldSuffix; do
+		printf 'readonly %s=%q\n' "$name" "${!name}"
+	done
+
+	declare -f seed_record_path seed_read_record seed_is_current seed_lock_acquire seed_install_hold seed_install_binary
 }
 
 seed_require_current() {
@@ -115,13 +207,8 @@ seed_copy_if_current() {
 	dest_tag="$(seed_pinned_tag seed_copy_if_current "$dest_root/$SeedPinFile")" || return 1
 	host_target="$(maxon_host_target)" || return 1
 	source_seed="$(maxon_downloaded_path "$source_root")"
-	seed_is_current "$source_seed" "$dest_tag" "$host_target" || return "$SeedExitNotCurrent"
-
 	dest_seed="$(maxon_downloaded_path "$dest_root")"
-	mkdir -p "$(dirname "$dest_seed")" || return 1
-	cp "$source_seed" "$dest_seed.partial" || { rm -f "$dest_seed.partial"; return 1; }
-	chmod +x "$dest_seed.partial" || { rm -f "$dest_seed.partial"; return 1; }
-	seed_install_binary "$dest_seed.partial" "$dest_seed" "$dest_tag" "$host_target" || { rm -f "$dest_seed.partial"; return 1; }
+	seed_install_copy "$source_seed" "$dest_seed" "$dest_tag" "$host_target" || return
 	echo "$dest_seed is $dest_tag ($host_target), copied from $source_seed"
 }
 

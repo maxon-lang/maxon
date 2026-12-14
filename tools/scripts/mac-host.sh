@@ -1073,8 +1073,8 @@ remote_script() {
 	(
 		cd "$repo_root"
 		. tools/scripts/lib/seed.sh
-		printf 'readonly SeedRecordSuffix=%q\n' "$SeedRecordSuffix"
-		declare -f seed_record_path seed_install_binary
+		printf 'readonly MAXON_HOST_IS_WINDOWS=0\n'
+		seed_install_definitions
 	)
 	r_program "$@"
 }

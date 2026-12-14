@@ -20,7 +20,11 @@ nothing but a benchmark run builds.
 The seed is the compiler built from `maxon-bin/` and published as the `seed-*` pre-release that `tools/scripts/seed-tag` pins, for
 x64 Windows, x64 Linux and arm64 macOS (and arm64 Linux, which the gate does not use). `tools/scripts/fetch-seed.sh` records
 `<tag> <target>` beside the binary in `<seed>.tag` (refusing a non-host target without `--output=PATH`), and
-`tools/scripts/fetch-seed.sh --print-record` prints that record (or `none`) without fetching. `tools/gate.ps1` and `tools/gate.sh` run
+`tools/scripts/fetch-seed.sh --print-record` prints that record (or `none`) without fetching. Fetches into one slot at once are safe:
+each stages its own copy beside the seed and installs it under the slot's lock (`<seed>.lock`), keeping a slot that already holds the
+release, so no caller sees a partial seed or a missing record; a lock whose process ended without releasing it is refused, naming the
+lock to remove. `tools/scripts/fetch-seed.sh TAG --copy-from=SEED` installs the seed at SEED the same way, when its record names TAG
+and the target (else it exits 10): the gate gives another tree the repository's seed with it. `tools/gate.ps1` and `tools/gate.sh` run
 `tools/scripts/fetch-seed.sh --if-stale` (with an authenticated `gh`) on every start so absent or stale seeds are replaced, and on
 a failed build of `tools/gate/` report `build tools/gate failed (exit N, seed TAG TARGET)` (or `seed none`). The gate checks the
 record again against the pin as it is before each run of the seed, and runs `tools/scripts/fetch-seed.sh` when they differ, so a
