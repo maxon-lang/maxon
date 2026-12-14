@@ -1,0 +1,43 @@
+let JsonFaceCaseDirName = "cli-test-json-spells-the-passed-and-the-failed-result-of-a-run-in-one-document"
+
+let ParityTests = "typealias Tally = int(0 to 1000)\n\nfunction halve(n Tally) returns Tally\n\treturn n / 2\nend 'halve'\n\ntest 'halving four gives two'\n\tExpect.equal(halve(4), expected: 2)\nend 'halving four gives two'\n\ntest 'halving five gives three'\n\tExpect.equal(halve(5), expected: 3)\nend 'halving five gives three'\n"
+
+let PinnedReport = "\{\"root\":\"<TREE>\",\"total\":2,\"passed\":1,\"failed\":1,\"files\":1,\"results\":[\{\"file\":\"parity.maxtest\",\"name\":\"halving four gives two\",\"symbol\":\"__test_halving_four_gives_two\",\"line\":7,\"state\":\"passed\"\},\{\"file\":\"parity.maxtest\",\"name\":\"halving five gives three\",\"symbol\":\"__test_halving_five_gives_three\",\"line\":11,\"state\":\"failed\",\"failedAt\":\{\"file\":\"parity.maxtest\",\"line\":12\},\"output\":\"FAIL parity.maxtest:12: Expect.equal\\n  expected: 3\\n  received: 2\",\"hashSeed\":\"0123456789abcdef\",\"hashTier\":\"software\"\}]\}\n"
+
+let HashSeedKey = "hashSeed"
+
+let HashTierKey = "hashTier"
+
+let HashSeedDigitCount = 16
+
+let FailedResultPosition = 1
+
+function parityCase() returns harness.CommandCase
+	return harness.CommandCase.stagedIn(JsonFaceCaseDirName, files: [harness.TreeFile.make("parity.maxtest", content: ParityTests)])
+end 'parityCase'
+
+test 'test --json prints the passed and the failed result of a run as one document, the failed one with its output and the seed and tier it ran under'
+	let staged = parityCase()
+	let ran = staged.runWithEnvironment(testRunArguments([JsonFlag]), overrides: harness.pinnedHashOverrides())
+	harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: PinnedReport, stderr: "", tree: treeAfterTestRun(staged.files, root: ""), what: "`maxon test --json`")
+	try staged.expectTemporaryAreaEmpty("`maxon test --json`")
+	staged.discard()
+end 'test --json prints the passed and the failed result of a run as one document, the failed one with its output and the seed and tier it ran under'
+
+test 'test --json of a run that pins neither names a seed of 16 hexadecimal digits and a tier the failed result ran under, and none for the passed one'
+	let staged = parityCase()
+	let ran = staged.runWithEnvironment(testRunArguments([JsonFlag]), overrides: harness.unpinnedHashOverrides())
+	let doc = try Json.parse(ran.stdout) otherwise panic("the run wrote no JSON document: {ran.stdout}{ran.stderr}")
+	let results = try doc.getChild(doc.root, key: "results") otherwise panic("the report has no `results`")
+	let passed = try doc.arrayAt(results, index: 0) otherwise panic("the report has no first result")
+	let failed = try doc.arrayAt(results, index: FailedResultPosition) otherwise panic("the report has no second result")
+	staged.discard()
+	try Expect.equal(ran.exitCode(), expected: 1, message: "a run with a failing test exits 1: {ran.stdout}{ran.stderr}")
+	try Expect.isFalse(doc.hasChild(passed, key: HashSeedKey), message: "the passed result names no seed: {ran.stdout}")
+	try Expect.isFalse(doc.hasChild(passed, key: HashTierKey), message: "the passed result names no tier: {ran.stdout}")
+	let seed = try doc.getString(failed, key: HashSeedKey) otherwise panic("the failed result names no seed: {ran.stdout}")
+	let tier = try doc.getString(failed, key: HashTierKey) otherwise panic("the failed result names no tier: {ran.stdout}")
+	try Expect.equal(seed.byteLength(), expected: HashSeedDigitCount, message: "the seed `{seed}` is not {HashSeedDigitCount} digits")
+	try Expect.equal(Hex.encode(try Hex.decode(seed) otherwise panic("the seed `{seed}` is not hexadecimal")), expected: seed, message: "the seed `{seed}` is not lowercase hexadecimal")
+	try Expect.isTrue(tier == "aes" or tier == "software", message: "the tier `{tier}` is neither aes nor software")
+end 'test --json of a run that pins neither names a seed of 16 hexadecimal digits and a tier the failed result ran under, and none for the passed one'

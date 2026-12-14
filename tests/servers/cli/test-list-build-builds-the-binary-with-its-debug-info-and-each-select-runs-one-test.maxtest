@@ -1,0 +1,77 @@
+let ListBuildCaseDirName = "cli-test-list-build-builds-the-binary-with-its-debug-info"
+
+let LedgerTests = "typealias Balance = int(0 to i64.max)\n\nfunction deposit(balance Balance, amount Balance) returns Balance\n\treturn try balance + amount otherwise balance\nend 'deposit'\n\ntest 'a deposit adds to the balance'\n\tprint(\"ran: a deposit adds to the balance\\n\")\n\tExpect.equal(deposit(10, amount: 5), expected: 15)\nend 'a deposit adds to the balance'\n\ntest 'a deposit is counted twice'\n\tprint(\"ran: a deposit is counted twice\\n\")\n\tExpect.equal(deposit(10, amount: 5), expected: 20)\nend 'a deposit is counted twice'\n"
+
+let PassingTestName = "a deposit adds to the balance"
+
+let FailingTestName = "a deposit is counted twice"
+
+let LedgerFileName = "ledger.maxtest"
+
+let StagedBuildDir = ".maxon/test/"
+
+let SelectKey = "select"
+
+let RanMarker = "ran: "
+
+let BinaryPassedExit = 0
+
+let BinaryFailedExit = 3
+
+function ranLines(output String) returns StringArray
+	var ran = StringArray.create(0)
+	for line in harness.outputLines(output) 'eachLine'
+		if line.startsWith(RanMarker) then ran.push(line.clone())
+	end 'eachLine'
+	return ran
+end 'ranLines'
+
+function fileRowsNaming(dump String, file String) returns StringArray
+	var rows = StringArray.create(0)
+	for line in harness.outputLines(dump) 'eachLine'
+		if line.trim().endsWith(file) then rows.push(line.trim().clone())
+	end 'eachLine'
+	return rows
+end 'fileRowsNaming'
+
+test 'test --list --build builds the executable with its debug info, and each select of the listing runs one test'
+	let files = [harness.TreeFile.make(LedgerFileName, content: LedgerTests)]
+	let staged = harness.CommandCase.stagedIn(ListBuildCaseDirName, files: files)
+	let listing = listedBuild(staged, extra: StringArray.create(0))
+	let binary = builtTestBinary(listing)
+	try Expect.isTrue(File.exists(debugInfoBeside(binary)), message: "a test executable is built with its debug-info sidecar beside it, which a debugger needs to launch one test; there is none beside {binary}")
+	let dumped = harness.spawnCompiler(["debug", "--dump-info", "{binary}", "files"], staged: staged.tree)
+	try Expect.equal(dumped.exitCode(), expected: 0, message: "`maxon debug --dump-info` reads the sidecar. It said: {dumped.stdout}{dumped.stderr}")
+	let rows = fileRowsNaming(dumped.stdout, file: LedgerFileName)
+	try Expect.equal(rows.count(), expected: 1, message: "the sidecar names `{LedgerFileName}` once in its file table. It said: {dumped.stdout}")
+	for row in rows 'eachRow'
+		try Expect.isFalse(row.replace("\\", with: "/").contains(StagedBuildDir), message: "the sidecar names the project's own file, not the copy staged under `{StagedBuildDir}` that the next run deletes: {row}")
+	end 'eachRow'
+	let tests = try listing.getChild(listing.root, key: "tests") otherwise panic("the listing has no `tests`")
+	let count = try listing.arrayLength(tests) otherwise panic("the listing's `tests` is no array")
+	try Expect.equal(count, expected: 2, message: "the file holds two tests")
+	for index in 0 upto count 'eachTest'
+		let entry = try listing.arrayAt(tests, index: index) otherwise panic("a test of the listing below its length is missing")
+		let name = try listing.getString(entry, key: "name") otherwise panic("a listed test has no `name`")
+		let selection = try listing.getString(entry, key: SelectKey) otherwise panic("a listed test has no `{SelectKey}`: it cannot be run alone")
+		let ran = harness.spawnIn(MxExecutable.path(binary.clone()), arguments: ["--select={selection}"], staged: staged.tree, what: "the executable of tests with --select={selection}")
+		try Expect.equal(ranLines(ran.stdout).count(), expected: 1, message: "`--select={selection}` runs exactly `{name}`. It wrote {ran.stdout}")
+		try Expect.contains(ran.stdout, needle: "{RanMarker}{name}\n", message: "`--select={selection}` runs `{name}`. It wrote {ran.stdout}")
+		let expectedExit = BinaryFailedExit if name == FailingTestName else BinaryPassedExit
+		try Expect.equal(ran.exitCode(), expected: expectedExit, message: "the executable exits {BinaryPassedExit} when every selected test passed and {BinaryFailedExit} when one failed; `{name}` alone exited {ran.exitCode()}")
+	end 'eachTest'
+	let everything = harness.spawnIn(MxExecutable.path(binary.clone()), arguments: StringArray.create(0), staged: staged.tree, what: "the executable of tests with no selection")
+	try Expect.equal(ranLines(everything.stdout).count(), expected: 2, message: "with no selection the executable runs both tests. It wrote {everything.stdout}")
+	try Expect.equal(everything.exitCode(), expected: BinaryFailedExit, message: "with no selection the executable runs the failing test too, and exits {BinaryFailedExit}")
+	staged.discard()
+end 'test --list --build builds the executable with its debug info, and each select of the listing runs one test'
+
+test 'test of the tests a listing built reports the failing one as any run does'
+	let files = [harness.TreeFile.make(LedgerFileName, content: LedgerTests)]
+	let staged = harness.CommandCase.stagedIn(ListBuildCaseDirName, files: files)
+	let ran = staged.runWithEnvironment(testRunArguments(StringArray.create(0)), overrides: harness.pinnedHashOverrides())
+	let report = "ledger.maxtest:\n  ✓ a deposit adds to the balance\n  ✗ a deposit is counted twice\n\nFAIL  ledger.maxtest > a deposit is counted twice\n  FAIL ledger.maxtest:14: Expect.equal\n    expected: 20\n    received: 15\n  MAXON_HASH_SEED=0123456789abcdef MAXON_HASH_TIER=software\n\n 1 pass\n 1 fail\n\n 2 tests across 1 file.\n"
+	harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: report, stderr: "", tree: treeAfterTestRun(files, root: ""), what: "`maxon test`")
+	staged.expectTemporaryAreaEmpty("`maxon test`")
+	staged.discard()
+end 'test of the tests a listing built reports the failing one as any run does'

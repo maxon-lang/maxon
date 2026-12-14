@@ -1,0 +1,21 @@
+let NoDebugInfoCaseDirName = "cli-test-list-build-with-no-debug-info"
+
+let PricingTests = "typealias Cents = int(0 to i64.max)\n\nfunction totalCost(unitPrice Cents, quantity Cents) returns Cents\n\tlet gross = try unitPrice * quantity otherwise 0\n\tif quantity < 10 'noDiscount'\n\t\treturn gross\n\tend 'noDiscount'\n\treturn try gross - gross / 10 otherwise 0\nend 'totalCost'\n\ntest 'a small order pays full price'\n\tExpect.equal(totalCost(250, quantity: 4), expected: 1000)\nend 'a small order pays full price'\n\ntest 'ten items take the bulk discount'\n\tExpect.equal(totalCost(250, quantity: 10), expected: 2250)\nend 'ten items take the bulk discount'\n"
+
+test 'test --list --build --no-debug-info builds the executable of tests and writes no sidecar'
+	let files = [harness.TreeFile.make("pricing.maxtest", content: PricingTests)]
+	let staged = harness.CommandCase.stagedIn(NoDebugInfoCaseDirName, files: files)
+	let listing = listedBuild(staged, extra: ["--no-debug-info"])
+	let binary = builtTestBinary(listing)
+	try Expect.isFalse(File.exists(debugInfoBeside(binary)), message: "`--no-debug-info` builds the executable of tests with no sidecar, and there is one beside {binary}")
+	staged.discard()
+end 'test --list --build --no-debug-info builds the executable of tests and writes no sidecar'
+
+test 'test --no-debug-info runs and reports the tests as a run with debug info does'
+	let files = [harness.TreeFile.make("pricing.maxtest", content: PricingTests)]
+	let staged = harness.CommandCase.stagedIn(NoDebugInfoCaseDirName, files: files)
+	let ran = staged.runWithEnvironment(testRunArguments(["--no-debug-info"]), overrides: harness.pinnedHashOverrides())
+	harness.expectRun(ran, staged: staged.tree, exitCode: 0, stdout: passingRunOutput("pricing.maxtest", names: ["a small order pays full price", "ten items take the bulk discount"]), stderr: "", tree: treeAfterTestRun(files, root: ""), what: "`maxon test --no-debug-info`")
+	staged.expectTemporaryAreaEmpty("`maxon test --no-debug-info`")
+	staged.discard()
+end 'test --no-debug-info runs and reports the tests as a run with debug info does'

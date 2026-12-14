@@ -1,0 +1,38 @@
+let KeepsPinsCaseDirName = "cli-spec-test-keeps-the-hash-pins-a-case-sets-and-hands-it-the-rest"
+
+let UnpinnedCaseName = "unpinned"
+
+let PinnedBothCaseName = "pinned-both"
+
+let PinnedSeedCaseName = "pinned-seed"
+
+let PinnedTierCaseName = "pinned-tier"
+
+let BothPinnedSeed = "fedcba9876543210"
+
+let SeedOnlyPinnedSeed = "0123456789abcdef"
+
+test 'a case that pins a hash seed or tier reports its own, and a case that pins neither is handed the run draw'
+	let seedLine = "env: {harness.HashSeedVariable}={BothPinnedSeed}"
+	let cases = [harness.hashReportCase(UnpinnedCaseName, directives: StringArray.create(0)), harness.hashReportCase(PinnedBothCaseName, directives: [seedLine, "env: {harness.HashTierVariable}={harness.PinnedHashTier}"]), harness.hashReportCase(PinnedSeedCaseName, directives: ["env: {harness.HashSeedVariable}={SeedOnlyPinnedSeed}"]), harness.hashReportCase(PinnedTierCaseName, directives: ["env: {harness.HashTierVariable}={harness.PinnedHashTier}"])]
+	let staged = harness.StagedSpecs.stage(KeepsPinsCaseDirName, files: harness.hashReportSpecFiles(cases))
+	let said = try harness.failedHashedSpecRun(staged, overrides: harness.unpinnedHashOverrides(), what: "the spec-test run")
+	let unpinned = try harness.hashedCaseFailure(said, caseName: UnpinnedCaseName)
+	let both = try harness.hashedCaseFailure(said, caseName: PinnedBothCaseName)
+	let seedOnly = try harness.hashedCaseFailure(said, caseName: PinnedSeedCaseName)
+	let tierOnly = try harness.hashedCaseFailure(said, caseName: PinnedTierCaseName)
+	try Expect.equal(both.pair.seed, expected: BothPinnedSeed, message: "`{PinnedBothCaseName}` pins {harness.HashSeedVariable}={BothPinnedSeed} and its failure names the seed {both.pair.seed}")
+	try Expect.equal(both.pair.tier, expected: harness.PinnedHashTier, message: "`{PinnedBothCaseName}` pins {harness.HashTierVariable}={harness.PinnedHashTier} and its failure names the tier {both.pair.tier}")
+	try Expect.equal(seedOnly.pair.seed, expected: SeedOnlyPinnedSeed, message: "`{PinnedSeedCaseName}` pins {harness.HashSeedVariable}={SeedOnlyPinnedSeed} and its failure names the seed {seedOnly.pair.seed}")
+	try Expect.equal(seedOnly.pair.tier, expected: unpinned.pair.tier, message: "`{PinnedSeedCaseName}` pins a seed and no tier, so it is handed the run's tier {unpinned.pair.tier}, and its failure names the tier {seedOnly.pair.tier}")
+	try Expect.equal(tierOnly.pair.tier, expected: harness.PinnedHashTier, message: "`{PinnedTierCaseName}` pins {harness.HashTierVariable}={harness.PinnedHashTier} and its failure names the tier {tierOnly.pair.tier}")
+	try Expect.equal(tierOnly.pair.seed, expected: unpinned.pair.seed, message: "`{PinnedTierCaseName}` pins a tier and no seed, so it is handed the run's seed {unpinned.pair.seed}, and its failure names the seed {tierOnly.pair.seed}")
+	try Expect.notEqual(unpinned.pair.seed, expected: BothPinnedSeed, message: "the run's drawn seed is a case's own pin, so a pin cannot be told from a draw")
+	try Expect.notEqual(unpinned.pair.seed, expected: SeedOnlyPinnedSeed, message: "the run's drawn seed is a case's own pin, so a pin cannot be told from a draw")
+	let program = harness.builtHashReportProgram(staged)
+	try harness.requireReproduced(program, staged: staged, failure: unpinned, what: "the failure of `{UnpinnedCaseName}`")
+	try harness.requireReproduced(program, staged: staged, failure: both, what: "the failure of `{PinnedBothCaseName}`")
+	try harness.requireReproduced(program, staged: staged, failure: seedOnly, what: "the failure of `{PinnedSeedCaseName}`")
+	try harness.requireReproduced(program, staged: staged, failure: tierOnly, what: "the failure of `{PinnedTierCaseName}`")
+	staged.discard()
+end 'a case that pins a hash seed or tier reports its own, and a case that pins neither is handed the run draw'

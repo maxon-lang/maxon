@@ -197,13 +197,14 @@ type OptionEntry
 	var commands as Words
 	var listed as bool
 	var emptyValue as EmptyValue
+	var separated as bool
 
 	static function make(spelling String, value String, description String, commands Words) returns OptionEntry
-		return OptionEntry{spelling: spelling.clone(), value: value.clone(), description: description.clone(), commands: commands.clone(), listed: true, emptyValue: EmptyValue.refused}
+		return OptionEntry{spelling: spelling.clone(), value: value.clone(), description: description.clone(), commands: commands.clone(), listed: true, emptyValue: EmptyValue.refused, separated: false}
 	end 'make'
 
 	static function unlisted(spelling String, commands Words) returns OptionEntry
-		return OptionEntry{spelling: spelling.clone(), value: "", description: "", commands: commands.clone(), listed: false, emptyValue: EmptyValue.refused}
+		return OptionEntry{spelling: spelling.clone(), value: "", description: "", commands: commands.clone(), listed: false, emptyValue: EmptyValue.refused, separated: false}
 	end 'unlisted'
 
 	function label() returns String
@@ -225,6 +226,23 @@ type OptionEntry
 		entry.emptyValue = EmptyValue.read
 		return entry
 	end 'readingEmpty'
+
+	// commaSeparated is the entry whose value is a comma-separated list of patterns, which names nothing when every part is blank.
+	function commaSeparated() returns OptionEntry
+		var entry = self.clone()
+		entry.separated = true
+		return entry
+	end 'commaSeparated'
+
+	// givenEmpty is whether the argument gives this option a value that names nothing: no text, or for a list only blank parts.
+	function givenEmpty(arg String) returns bool
+		let given = try arg.cutPrefix(spelling) otherwise panic("givenEmpty: the argument begins with the option's spelling")
+		if not separated then return given == ""
+		for part in given.split(",") 'parts'
+			if part.trim() != "" then return false
+		end 'parts'
+		return true
+	end 'givenEmpty'
 end 'OptionEntry'
 
 // EmptyValue is who refuses an option that takes a value and is given none: the command line, before any command runs, or the
@@ -267,7 +285,7 @@ function optionEntries(targets String) returns OptionEntries
 	entries.push(OptionEntry.make(logFlag, value: "[<category>:]<level>", description: "Write the compiler's log lines of the category, or of every category, from the level up, on stderr; repeatable, a later one winning where they meet. The levels are trace, debug, info, warn and error, and the one category is build, whose info line names why a build compiles. Every category is at warn by default.", commands: [buildCommandName]))
 	entries.push(OptionEntry.make(coverageFlag, value: "", description: "Build an executable that counts the statements and branch arms of the program's own modules it runs, and writes the counts to <output>.mxcov when it exits. It needs the debug-info sidecar.", commands: [buildCommandName]))
 	entries.push(OptionEntry.make(jsonFlag, value: "", description: "Print the coverage report as one JSON document on stdout.", commands: [coverageCommandName]))
-	entries.push(OptionEntry.make(testTimeoutFlagPrefix, value: "<ms>", description: "With `run`, end the program and refuse once it runs longer than <ms> milliseconds (default 120000).", commands: [coverageCommandName]))
+	entries.push(OptionEntry.make(testTimeoutFlagPrefix, value: "<ms>", description: "With `run`, end the program and refuse once it runs longer than <ms> milliseconds (default {defaultTestTimeoutMs}).", commands: [coverageCommandName]))
 	entries.push(OptionEntry.make(coverageDataFlagPrefix, value: "<file>", description: "With `report`, read the counters from <file> in place of <exe>.mxcov.", commands: [coverageCommandName]))
 	entries.push(OptionEntry.make(verifyIrFlag, value: "", description: "Check the IR of every function against the verifier's rules before code is made, and its register allocation against its invariants, and stop at the first function that breaks one (development only).", commands: verified))
 	entries.push(OptionEntry.make(timingsFlag, value: "", description: "Print the time of each stage of the compile and of the slowest modules on stderr.", commands: [buildCommandName, checkCommandName, executeCommandName, runCommandName, lintCommandName]))
@@ -297,7 +315,7 @@ function optionEntries(targets String) returns OptionEntries
 	entries.push(OptionEntry.make(networkFlag, value: "", description: "Also run the cases marked `<!-- network: live -->`, which open a socket to a REAL EXTERNAL HOST.", commands: specs))
 	entries.push(OptionEntry.make(filterFlag, value: "<pattern>", description: "Run only tests whose `<spec>/<test>` label contains <pattern> (case-sensitive). Repeatable: the run takes every test any pattern selects, and a pattern that selects nothing refuses the run.", commands: specs))
 	entries.push(OptionEntry.make(filterFlag, value: "log", description: "Print the events of one family of the debug stream: log, mm, sched or all (only log is decoded).", commands: [monitorCommandName]))
-	entries.push(OptionEntry.make(filterFlag, value: "P", description: "Run only tests whose NAME or FILE contains P (case-insensitive). Repeatable, and each value may hold comma-separated patterns: the run takes every test any pattern selects, and a pattern that selects nothing refuses the run.", commands: [testCommandName]))
+	entries.push(OptionEntry.make(filterFlag, value: "P", description: "Run only tests whose NAME or FILE contains P (case-insensitive). Repeatable, and each value may hold comma-separated patterns: the run takes every test any pattern selects, and a pattern that selects nothing refuses the run.", commands: [testCommandName]).commaSeparated())
 	entries.push(OptionEntry.make(testListFlag, value: "", description: "Print the tests that would run, and compile nothing unless {testBuildFlag} is given.", commands: [testCommandName]))
 	entries.push(OptionEntry.make(testBuildFlag, value: "", description: "With {testListFlag}, also build the test binary, and run nothing: the test binary gets its debug-info sidecar too, unless {noDebugInfoFlag} is given.", commands: [testCommandName]))
 	entries.push(OptionEntry.make(sinceFlag, value: "X.Y.Z", description: "List the changes since this release, reading no project's record.", commands: [breakingChangesCommandName]))
@@ -312,7 +330,7 @@ function optionEntries(targets String) returns OptionEntries
 	entries.push(OptionEntry.make(testIsolateFlag, value: "", description: "Run every test in a process of its own, rather than one process for each file.", commands: [testCommandName]))
 	entries.push(OptionEntry.make(testBailFlag, value: "", description: "Stop claiming new work after the first failure.", commands: [testCommandName]))
 	entries.push(OptionEntry.make(testBailFlagPrefix, value: "<n>", description: "Stop claiming new work after <n> failures.", commands: [testCommandName]))
-	entries.push(OptionEntry.make(testTimeoutFlagPrefix, value: "<ms>", description: "Kill a test process that runs longer than <ms> milliseconds (default 120000).", commands: [testCommandName]))
+	entries.push(OptionEntry.make(testTimeoutFlagPrefix, value: "<ms>", description: "Kill a test process that runs longer than <ms> milliseconds (default {defaultTestTimeoutMs}).", commands: [testCommandName]))
 	entries.push(OptionEntry.make(testColorFlagPrefix, value: "<auto|always|never>", description: "Color the report: auto colors it when stdout is a terminal.", commands: [testCommandName]))
 	entries.push(OptionEntry.make(shardFlag, value: "<k>/<n>", description: "Run only the k-th of n shards of the suite. A spec file belongs to the shard (H mod n) + 1, where H is the first 64 bits of the SHA-256 digest of the spec's name, so every host computes the same one.", commands: specs).readingEmpty())
 	entries.push(OptionEntry.make(interpretFlag, value: "", description: "Run each spec test that passes under the tracking interpreter too, as the corpus's programs always are.", commands: specs))
@@ -404,11 +422,14 @@ export function takersOf(arg String) returns Array with String
 	return takers
 end 'takersOf'
 
-// hasEmptyValue is whether the option takes a value and is given none where the command line refuses that (EmptyValue): an
-// option that takes a value takes one that is not empty, as maxon's.
-function hasEmptyValue(arg String) returns bool
+// hasEmptyValue is whether the option takes a value and is given one that names nothing where the command line refuses that
+// (EmptyValue): an option that takes a value takes one that is not empty, as maxon's, and a list of patterns one that names a
+// pattern. Only the entries the command takes judge it, since one spelling is a different option under another command.
+function hasEmptyValue(arg String, command String) returns bool
 	for entry in optionEntries("") 'entries'
-		if entry.takesValue() and entry.emptyValue == EmptyValue.refused and arg == entry.spelling then return true
+		if not entry.takesValue() or entry.emptyValue != EmptyValue.refused or not arg.startsWith(entry.spelling) then continue 'entries'
+		if command != "" and not entry.commands.contains(command) then continue 'entries'
+		if entry.givenEmpty(arg) then return true
 	end 'entries'
 	return false
 end 'hasEmptyValue'
@@ -462,7 +483,7 @@ export function refusalOfCommandLine(command String, options Array with String, 
 			printCommandList()
 			return refused
 		end 'unknownOption'
-		if hasEmptyValue(option) 'empty'
+		if hasEmptyValue(option, command: command) 'empty'
 			printError("error: invalid option value: {option}\n")
 			return refused
 		end 'empty'

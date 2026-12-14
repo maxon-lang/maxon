@@ -1,0 +1,82 @@
+let HashSeedDigitCount = 16
+
+let HashTierAes = "aes"
+
+let HashTierSoftware = "software"
+
+// HashPair is the seed and the tier that a failure names as the ones its program ran under.
+public type HashPair
+	public let seed as String
+	public let tier as String
+
+	public static function make(seed String, tier String) returns HashPair
+		return Self{seed: seed.clone(), tier: tier.clone()}
+	end 'make'
+
+	public function spelling() returns String
+		return "{HashSeedVariable}={self.seed} {HashTierVariable}={self.tier}"
+	end 'spelling'
+
+	public function overrides() returns EnvMap
+		var named = EnvMap.create()
+		named.upsert(HashSeedVariable, value: self.seed.clone())
+		named.upsert(HashTierVariable, value: self.tier.clone())
+		return named
+	end 'overrides'
+end 'HashPair'
+
+// unpinnedHashOverrides leaves a run with neither variable: an empty value is no pin to the runners, which then draw a seed and
+// take the host's best tier, and it replaces the pair the gate's own environment may name.
+public function unpinnedHashOverrides() returns EnvMap
+	var named = EnvMap.create()
+	named.upsert(HashSeedVariable, value: "")
+	named.upsert(HashTierVariable, value: "")
+	return named
+end 'unpinnedHashOverrides'
+
+// seedOnlyOverrides and tierOnlyOverrides pin one variable and leave the other to the run.
+public function seedOnlyOverrides(seed String) returns EnvMap
+	var named = unpinnedHashOverrides()
+	named.upsert(HashSeedVariable, value: seed.clone())
+	return named
+end 'seedOnlyOverrides'
+
+public function tierOnlyOverrides(tier String) returns EnvMap
+	var named = unpinnedHashOverrides()
+	named.upsert(HashTierVariable, value: tier.clone())
+	return named
+end 'tierOnlyOverrides'
+
+function isLowercaseHex(text String) returns bool
+	let decoded = try Hex.decode(text) otherwise return false
+	return Hex.encode(decoded) == text
+end 'isLowercaseHex'
+
+// hashPairEndingText is the pair that a line ends with, `MAXON_HASH_SEED=<16 lowercase hex digits> MAXON_HASH_TIER=<aes|software>`,
+// and fails where the line does not end with one of that shape.
+public function hashPairEndingText(line String, what String) returns HashPair throws TestFailure
+	var seedWord = ""
+	var tierWord = ""
+	for word in whitespaceTokens(line) 'eachWord'
+		seedWord = tierWord.clone()
+		tierWord = word.clone()
+	end 'eachWord'
+	try Expect.startsWith(seedWord, needle: "{HashSeedVariable}=", message: "{what} does not end with {HashSeedVariable}=<seed> {HashTierVariable}=<tier>: {line}")
+	try Expect.startsWith(tierWord, needle: "{HashTierVariable}=", message: "{what} does not end with {HashSeedVariable}=<seed> {HashTierVariable}=<tier>: {line}")
+	let seed = seedWord.replaceFirst("{HashSeedVariable}=", with: "")
+	let tier = tierWord.replaceFirst("{HashTierVariable}=", with: "")
+	try Expect.equal(seed.byteLength(), expected: HashSeedDigitCount, message: "{what} names the seed `{seed}`, which is not {HashSeedDigitCount} digits")
+	try Expect.isTrue(isLowercaseHex(seed), message: "{what} names the seed `{seed}`, which is not lowercase hexadecimal")
+	try Expect.isTrue(tier == HashTierAes or tier == HashTierSoftware, message: "{what} names the tier `{tier}`, which is neither {HashTierAes} nor {HashTierSoftware}")
+	return HashPair.make(seed, tier: tier)
+end 'hashPairEndingText'
+
+// lineWithPrefix is the one line of the text that starts with the prefix, and fails where the text holds none or several.
+public function lineWithPrefix(text String, prefix String, what String) returns String throws TestFailure
+	var found = StringArray.create(0)
+	for line in outputLines(text) 'eachLine'
+		if line.startsWith(prefix) then found.push(line.clone())
+	end 'eachLine'
+	try Expect.equal(found.count(), expected: 1, message: "{what} holds {found.count()} lines that start with `{prefix}`, where one is owed: {text}")
+	return (try found.get(0) otherwise panic("one line was found")).clone()
+end 'lineWithPrefix'

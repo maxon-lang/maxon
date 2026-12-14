@@ -13,12 +13,35 @@ end 'TreeFile'
 
 public typealias TreeFileArray = Array with TreeFile
 
-// An expectation is written once for every host: a path of the output reads with `/`, and the staged directory, which
-// differs from run to run, reads `<TREE>`.
+// An expectation is written once for every host: the staged directory, which differs from run to run, reads `<TREE>`, and the path
+// that continues it reads with `/`. Every other backslash of an output stays: it is an escape of the text, not a separator.
 public function normalizedOutput(raw String, staged FilePath) returns String
-	let named = withoutCarriageReturns(raw).replace("{staged}", with: TreePlaceholder)
-	return named.replace(WindowsPathSeparator, with: PortablePathSeparator)
+	let plain = withoutCarriageReturns(raw)
+	let spelled = "{staged}"
+	let jsonEscaped = spelled.replace(WindowsPathSeparator, with: "{WindowsPathSeparator}{WindowsPathSeparator}")
+	let named = plain.replace(jsonEscaped, with: TreePlaceholder).replace(spelled, with: TreePlaceholder)
+	var portable = ""
+	var first = true
+	for piece in named.split(TreePlaceholder) 'eachPiece'
+		portable = piece.clone() if first else "{portable}{TreePlaceholder}{portablePathRun(piece)}"
+		first = false
+	end 'eachPiece'
+	return portable
 end 'normalizedOutput'
+
+// portablePathRun spells the leading run of text that continues a path, up to the first byte that cannot be part of one, with `/`.
+function portablePathRun(text String) returns String
+	var runEnd = 0 as Count
+	while runEnd < text.byteLength() and not endsPathRun(text.byteAt(runEnd)) 'eachByte'
+		runEnd = runEnd + 1
+	end 'eachByte'
+	let run = text.sliceBytes(0, endPos: runEnd).replace(WindowsPathSeparator, with: PortablePathSeparator)
+	return "{run}{text.sliceBytes(runEnd, endPos: text.byteLength())}"
+end 'portablePathRun'
+
+function endsPathRun(byte Byte) returns bool
+	return byte == ' ' or byte == '\t' or byte == '\n' or byte == '"' or byte == '\'' or byte == '<' or byte == '>' or byte == '|' or byte == '*' or byte == '?'
+end 'endsPathRun'
 
 function treeHolds(tree TreeFileArray, path String) returns bool
 	for file in tree 'eachFile'

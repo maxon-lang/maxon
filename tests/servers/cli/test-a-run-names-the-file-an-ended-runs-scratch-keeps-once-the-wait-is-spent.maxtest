@@ -1,0 +1,31 @@
+#if os(Windows)
+	let WaitSpentCaseDirName = "cli-test-a-run-names-the-file-an-ended-runs-scratch-keeps-once-the-wait-is-spent"
+
+	let WaitSpentTestName = "the test that runs after the sweep gives up on a held file"
+
+	let WaitSpentHeldName = "held.txt"
+
+	let WaitSpentMarkerName = "first-pass.txt"
+
+	// The held file stays held until the test releases it after the run, which outlasts the sweep's wait for it: the sweep removes
+	// what it can, names the file in one line on standard error, and the run's verdict and exit code stand.
+	test 'a run names the file of an ended run scratch that stays held past the sweeps wait and its own verdict stands'
+		let pid = harness.endedProcessId()
+		let scratch = ".maxon/test/scratch-{harness.processTag(pid)}"
+		let project = [harness.TreeFile.make("main.maxon", content: harness.WellFormedMainSource), harness.TreeFile.make("one.maxtest", content: "test '{WaitSpentTestName}'\n\tExpect.equal(1 + 1, expected: 2)\nend '{WaitSpentTestName}'\n")]
+		let held = harness.TreeFile.make("{scratch}/{WaitSpentHeldName}", content: "a process holds this file without delete sharing for the whole run\n")
+		let marker = harness.TreeFile.make("{scratch}/{WaitSpentMarkerName}", content: "nothing holds this file\n")
+		var files = project.clone()
+		files.push(held.clone())
+		files.push(marker.clone())
+		let treeCase = harness.TreeCase.staged(WaitSpentCaseDirName, files: files)
+		var holder = harness.fileHeldUntilReleased(treeCase.tree.join(FilePath.fromSlash(held.path)))
+		let ran = harness.spawnCompiler(testRunArguments(["."]), staged: treeCase.tree)
+		harness.releasedFile(holder)
+		let named = "test: could not remove {harness.TreePlaceholder}/{scratch}/{WaitSpentHeldName}, which a process that has ended left in its scratch directory\n"
+		var kept = treeAfterTestRun(project, root: "")
+		kept.push(held.clone())
+		harness.expectRun(ran, staged: treeCase.tree, exitCode: 0, stdout: passingRunOutput("one.maxtest", names: [WaitSpentTestName]), stderr: named, tree: kept, what: "`maxon test .` over the scratch of an ended run, one file of which is held for the whole run")
+		treeCase.discard()
+	end 'a run names the file of an ended run scratch that stays held past the sweeps wait and its own verdict stands'
+#endif

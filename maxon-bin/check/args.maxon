@@ -152,15 +152,20 @@ function orderArgs(c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID
 end 'orderArgs'
 
 // checkedArgs orders a call's arguments and types them, before the parameters' types are known: a generic callee's type
-// arguments come from them.
+// arguments come from them. An argument with no type and no error of its own, a call of a function whose declaration was
+// refused, leaves the call unjudged: its type arguments cannot be told from what is unknown, and the refusal is reported where
+// the function was declared.
 function checkedArgs(mutates c Checker, p ast.Project, mutates ms ast.ModuleState, call ast.NodeID, callee String, fn ast.FuncID, specs ast.ParamSpecList, receivers Count, sets ordered ast.NodeIDList, mutates errs diag.ErrorList) returns bool
 	let mark = errs.count()
 	if not orderWithDefaults(c, p: p, ms: ms, call: call, callee: callee, fn: fn, specs: specs, receivers: receivers, ordered: ordered, errs: errs) then return false
+	var untyped = false
 	for i in 0 upto ordered.count() 'each'
 		if ordered.get(i) == 0 then continue 'each'
-		if checkExpr(c, p: p, ms: ms, e: ordered.get(i), errs: errs) == ast.noType then break 'each'
+		if checkExpr(c, p: p, ms: ms, e: ordered.get(i), errs: errs) != ast.noType then continue 'each'
+		if failedSince(errs, mark: mark) then break 'each'
+		untyped = true
 	end 'each'
-	return not failedSince(errs, mark: mark)
+	return not untyped and not failedSince(errs, mark: mark)
 end 'checkedArgs'
 
 // bindArgs orders a call's arguments and checks each against its parameter, typing it first unless it was typed already.

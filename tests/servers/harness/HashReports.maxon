@@ -1,0 +1,136 @@
+public let HashReportTestFile = "hashed.maxtest"
+
+public let HashReportTestName = "the hash of abc is not zero"
+
+let HashReportTestFailureHeading = "FAIL  hashed.maxtest > the hash of abc is not zero"
+
+let TestPairLinePrefix = "  MAXON_HASH_SEED="
+
+let TestReceivedLinePrefix = "    received: "
+
+let TestMessageLinePrefix = "    message: "
+
+let TestFailureExitCode = 1
+
+// hashReportTestSource is a file of tests whose one test fails and reports, in its message, the pair its own process holds and
+// the pair a child it starts holds.
+function hashReportTestSource() returns String
+	let lines = ["function seenByAChild() returns String", "\t#if os(Windows)", "\t\tlet run = try Subprocess.run(Executable.name(\"powershell\"), arguments: [\"-NoProfile\", \"-Command\", \"Write-Output (\\\"{HashSeedVariable}=\\\" + $env:{HashSeedVariable} + \\\" {HashTierVariable}=\\\" + $env:{HashTierVariable})\"]) otherwise panic(\"powershell could not be spawned\")", "\t#else", "\t\tlet run = try Subprocess.run(Executable.name(\"sh\"), arguments: [\"-c\", \"printf '{HashSeedVariable}=%s {HashTierVariable}=%s' \\\"${HashSeedVariable}\\\" \\\"${HashTierVariable}\\\"\"]) otherwise panic(\"sh could not be spawned\")", "\t#endif", "\treturn run.stdout.trim().clone()", "end 'seenByAChild'", "", "function seenByThisProcess() returns String", "\tlet seed = try Process.environmentVariable(\"{HashSeedVariable}\") otherwise \"unset\"", "\tlet tier = try Process.environmentVariable(\"{HashTierVariable}\") otherwise \"unset\"", "\treturn \"{HashSeedVariable}=\{seed\} {HashTierVariable}=\{tier\}\"", "end 'seenByThisProcess'", "", "test '{HashReportTestName}'", "\tExpect.equal(\"abc\".hash(), expected: 0, message: \"this process: \{seenByThisProcess()\}; a child: \{seenByAChild()\}\")", "end '{HashReportTestName}'", ""]
+	return joined(lines, separator: LineFeed)
+end 'hashReportTestSource'
+
+public function hashReportTestFiles() returns TreeFileArray
+	return [TreeFile.make(HashReportTestFile, content: hashReportTestSource())]
+end 'hashReportTestFiles'
+
+// HashedTestFailure is what a failed run of the file of hashReportTestFiles names: the pair its failure ends with, the hash the
+// test received and the message that holds the pairs its process and its child saw.
+public type HashedTestFailure
+	public let pair as HashPair
+	public let received as String
+	public let message as String
+
+	public static function make(pair HashPair, received String, message String) returns HashedTestFailure
+		return Self{pair: pair.clone(), received: received.clone(), message: message.clone()}
+	end 'make'
+end 'HashedTestFailure'
+
+// failedHashedTestRun runs `maxon test` over the file of hashReportTestFiles in the staged case, under the overrides of its
+// environment, holds it to failing its one test with nothing on standard error, and is the failure it reports; the pair that the
+// test and the child it started saw is held to the pair that the failure names.
+public function failedHashedTestRun(staged CommandCase, overrides EnvMap, what String) returns HashedTestFailure throws TestFailure
+	let ran = staged.runWithEnvironment(["test", HashReportTestFile, "--no-timing", "--color=never"], overrides: overrides)
+	try Expect.equal(ran.exitCode(), expected: TestFailureExitCode, message: "{what} fails its one test: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(ran.stderr.isEmpty(), message: "{what} says nothing on standard error: {ran.stderr}")
+	let stdout = withoutCarriageReturns(ran.stdout)
+	try Expect.contains(stdout, needle: HashReportTestFailureHeading, message: "{what} names the failure of the test: {stdout}")
+	let pair = try hashPairEndingText(lineWithPrefix(stdout, prefix: TestPairLinePrefix, what: what), what: what)
+	let received = try lineWithPrefix(stdout, prefix: TestReceivedLinePrefix, what: what).replaceFirst(TestReceivedLinePrefix, with: "")
+	let message = try lineWithPrefix(stdout, prefix: TestMessageLinePrefix, what: what).replaceFirst(TestMessageLinePrefix, with: "")
+	try Expect.equal(message, expected: "this process: {pair.spelling()}; a child: {pair.spelling()}", message: "{what}: the test and the process it started ran under another pair than the failure names, {pair.spelling()}")
+	return HashedTestFailure.make(pair, received: received, message: message)
+end 'failedHashedTestRun'
+
+public let HashReportSpecName = "hash-report"
+
+public let HashReportNeverPrinted = "never printed"
+
+let HashReportPrintedPrefix = "env: "
+
+let HashReportPrintedHashLabel = " hash="
+
+let HashReportGotMark = "got `"
+
+let HashReportGotEnd = "`; "
+
+function hashReportProgram() returns String
+	let statements = ["let seed = try Process.environmentVariable(\"{HashSeedVariable}\") otherwise \"unset\"", "let tier = try Process.environmentVariable(\"{HashTierVariable}\") otherwise \"unset\"", "print(\"{HashReportPrintedPrefix}{HashSeedVariable}=\{seed\} {HashTierVariable}=\{tier\}{HashReportPrintedHashLabel}\{\"abc\".hash()\}\\n\")", "return 0"]
+	return mainSource(statements)
+end 'hashReportProgram'
+
+// hashReportCase is a case whose program prints the pair of its environment and the hash of `abc`, and which pins the exit code
+// and a standard output that program never prints, so that it fails once it has run.
+public function hashReportCase(name String, directives StringArray) returns String
+	return specCase(name, directives: directives, source: hashReportProgram(), blocks: [exitCodeBlock(0), stdoutBlock(HashReportNeverPrinted)])
+end 'hashReportCase'
+
+public function hashReportSpecFiles(cases StringArray) returns TreeFileArray
+	return [specFile(HashReportSpecName, cases: cases)]
+end 'hashReportSpecFiles'
+
+// HashedCaseFailure is what the FAIL line of a case of hashReportCase names: the pair it ends with and the line the program
+// printed, which holds the pair the program saw.
+public type HashedCaseFailure
+	public let pair as HashPair
+	public let printed as String
+
+	public static function make(pair HashPair, printed String) returns HashedCaseFailure
+		return Self{pair: pair.clone(), printed: printed.clone()}
+	end 'make'
+end 'HashedCaseFailure'
+
+// hashedCaseFailure is the failure of the case in the output of a run, whose program must have printed the pair its line ends with.
+public function hashedCaseFailure(stdout String, caseName String) returns HashedCaseFailure throws TestFailure
+	let what = "the failure of `{HashReportSpecName}/{caseName}`"
+	let line = try lineWithPrefix(stdout, prefix: "FAIL {HashReportSpecName}{SpecFileExtension}: {caseName}: ", what: what)
+	let pair = try hashPairEndingText(line, what: what)
+	let afterGot = line.split(HashReportGotMark)
+	try Expect.equal(afterGot.count(), expected: 2, message: "{what} quotes the output the program wrote once: {line}")
+	let printed = (try afterGot.get(1) otherwise panic("a list of two parts has a second")).split(HashReportGotEnd)
+	let quoted = (try printed.get(0) otherwise panic("a split holds a first part")).clone()
+	try Expect.startsWith(quoted, needle: "{HashReportPrintedPrefix}{pair.spelling()}{HashReportPrintedHashLabel}", message: "{what} names {pair.spelling()}, which is not the pair the program printed: {quoted}")
+	return HashedCaseFailure.make(pair, printed: quoted)
+end 'hashedCaseFailure'
+
+let SpecFailureExitCode = 1
+
+let HashReportProgramDirName = "app"
+
+let HashReportProgramFile = "main.maxon"
+
+let HashReportExecutableStem = "hash-report-program"
+
+// builtHashReportProgram builds the program of hashReportCase beside the staged specs and is its executable.
+public function builtHashReportProgram(staged StagedSpecs) returns FilePath
+	let source = stagingDir("{staged.dir.join(HashReportProgramDirName)}").join(HashReportProgramFile)
+	writeStagedFile(source, content: "{hashReportProgram()}\n")
+	let output = staged.dir.join(HashReportExecutableStem)
+	requireBuiltOrPanic(spawnBuild(source, staged: staged.dir, output: output, label: "hash report program", extraArguments: [HashEnvFlag]), output: executableIn(staged.dir, stem: HashReportExecutableStem), what: "the build of the hash report program")
+	return executableIn(staged.dir, stem: HashReportExecutableStem)
+end 'builtHashReportProgram'
+
+// requireReproduced holds the program, started by hand under the pair a failure names, to printing the line the failing case
+// printed.
+public function requireReproduced(program FilePath, staged StagedSpecs, failure HashedCaseFailure, what String) throws TestFailure
+	let ran = spawnIn(MxExecutable.path(program.clone()), arguments: StringArray.create(0), staged: staged.dir, what: "the hash report program under `{failure.pair.spelling()}`", environment: Environment.inheritUpdating(failure.pair.overrides()))
+	try Expect.equal(withoutCarriageReturns(ran.stdout).trim().clone(), expected: failure.printed, message: "{what} named `{failure.pair.spelling()}`, and the same program run under those values printed another line than the failing case did, so the report does not reproduce its failure")
+end 'requireReproduced'
+
+// failedHashedSpecRun runs `spec-test` over the staged specs under the overrides of its environment, holds it to failing and to
+// saying nothing on standard error, and is its standard output.
+public function failedHashedSpecRun(staged StagedSpecs, overrides EnvMap, what String) returns String throws TestFailure
+	let ran = ranSpecTest(staged, arguments: StringArray.create(0), environment: Environment.inheritUpdating(overrides.clone()))
+	try Expect.equal(ran.exitCode(), expected: SpecFailureExitCode, message: "{what} fails its cases: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(ran.stderr.isEmpty(), message: "{what} says nothing on standard error: {ran.stderr}")
+	return withoutCarriageReturns(ran.stdout)
+end 'failedHashedSpecRun'

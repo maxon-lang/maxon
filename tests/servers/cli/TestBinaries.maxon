@@ -1,0 +1,31 @@
+let ListBuildArguments = ["--list", "--build", "--json"]
+
+let BinaryKey = "binary"
+
+let DebugInfoSuffix = ".mxdbg"
+
+// builtTestBinary is the executable of tests that the JSON listing of `maxon test --list --build` names, which the listing
+// holds absolute and which exists.
+function builtTestBinary(listing JsonDoc) returns FilePath throws TestFailure
+	let spelled = try listing.getString(listing.root, key: BinaryKey) otherwise panic("the listing names no `{BinaryKey}`")
+	let binary = try FilePath.from(spelled) otherwise panic("the listing's `{BinaryKey}` is no path: {spelled}")
+	try Expect.isTrue(binary.isAbsolute(), message: "the listing's `{BinaryKey}` is absolute, so that a launcher in another directory finds it: {spelled}")
+	try Expect.isTrue(File.exists(binary), message: "the listing's `{BinaryKey}` names the executable the build made, and there is none at {spelled}")
+	return binary
+end 'builtTestBinary'
+
+// debugInfoBeside is the sidecar an executable that was built with debug info has beside it.
+function debugInfoBeside(binary FilePath) returns FilePath
+	return try FilePath.from("{binary}{DebugInfoSuffix}") otherwise panic("{binary}{DebugInfoSuffix} is no path")
+end 'debugInfoBeside'
+
+// listedBuild runs `maxon test --list --build --json` with the extra arguments in the staged tree, which it holds to a listing
+// that exits 0 and writes no error, and is the JSON document it wrote.
+function listedBuild(staged harness.CommandCase, extra StringArray) returns JsonDoc throws TestFailure
+	var arguments = ListBuildArguments.clone()
+	arguments.append(extra.clone())
+	let ran = staged.runWithEnvironment(testRunArguments(arguments), overrides: harness.pinnedHashOverrides())
+	try Expect.equal(ran.exitCode(), expected: 0, message: "`maxon test --list --build --json` builds and lists. It said: {ran.stdout}{ran.stderr}")
+	try Expect.equal(ran.stderr, expected: "", message: "a listing that builds writes nothing on standard error")
+	return try Json.parse(ran.stdout) otherwise panic("`maxon test --list --build --json` wrote no JSON document: {ran.stdout}")
+end 'listedBuild'

@@ -1,0 +1,24 @@
+let SameFilesCaseDirName = "cli-test-a-test-and-a-build-of-one-project-compile-the-same-files"
+
+let SameFilesTestName = "the listed source is compiled"
+
+let SameFilesProgramName = "program"
+
+let SameFilesStrayName = "undefinedStrayValue"
+
+let SameFilesFiles = [harness.TreeFile.make("proj.maxproj", content: "export function build() returns ExitCode\n\tBuild.build(\"src\", output: \"program\")\n\treturn 0\nend 'build'\n"), harness.TreeFile.make("src/answer.maxon", content: "function answer() returns ExitCode\n\treturn 42\nend 'answer'\n"), harness.TreeFile.make("src/main.maxon", content: "function main() returns ExitCode\n\tif answer() != 42 then return 1\n\treturn 0\nend 'main'\n"), harness.TreeFile.make("src/main.maxtest", content: "test '{SameFilesTestName}'\n\tExpect.equal(answer(), expected: 42)\n\tExpect.equal(main(), expected: 0)\nend '{SameFilesTestName}'\n"), harness.TreeFile.make("stray/broken.maxon", content: "function main() returns ExitCode\n\treturn {SameFilesStrayName}\nend 'main'\n")]
+
+test 'a test and a build of one project compile the same files'
+	let sameFiles = harness.CommandCase.stagedIn(SameFilesCaseDirName, files: SameFilesFiles)
+	let tested = sameFiles.run(testRunArguments(StringArray.create(0)))
+	harness.expectRun(tested, staged: sameFiles.tree, exitCode: 0, stdout: passingRunOutput("src/main.maxtest", names: [SameFilesTestName]), stderr: "", tree: treeAfterTestRun(SameFilesFiles, root: "src"), what: "`maxon test` of the project")
+	try sameFiles.expectTemporaryAreaEmpty("`maxon test` of the project")
+	let built = sameFiles.run(["build"])
+	let output = sameFiles.tree.join(SameFilesProgramName)
+	try Expect.equal(built.exitCode(), expected: 0, message: "`maxon build` of the project compiles only the source its project file names, which leaves out `stray/`. It printed: {built.stdout}{built.stderr}")
+	try Expect.isTrue(File.exists(output), message: "`maxon build` of the project writes {output}")
+	let strayBuilt = sameFiles.run(["build", "stray", "--output={sameFiles.root.join("stray-program")}"])
+	try Expect.notEqual(strayBuilt.exitCode(), expected: 0, message: "the control: `stray/` does not compile on its own, so a run that compiled it could not have passed. It printed: {strayBuilt.stdout}{strayBuilt.stderr}")
+	try Expect.contains(strayBuilt.stderr, needle: SameFilesStrayName, message: "the control: `stray/` fails for the name it holds. It printed: {strayBuilt.stdout}{strayBuilt.stderr}")
+	sameFiles.discard()
+end 'a test and a build of one project compile the same files'

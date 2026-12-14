@@ -1,0 +1,52 @@
+let TestLeakCaseDirName = "cli-test-fails-a-passing-test-that-leaves-a-process-running-naming-it-and-ends-it"
+
+let LeakerTestName = "a test that passes but leaves a detached sleeper running"
+
+let SiblingTestName = "a sibling test that leaves nothing running"
+
+let SleeperLine = "sleeper="
+
+let LeakedMessage = "the test left 1 process running: "
+
+let LeakFile = "leak.maxtest"
+
+// leakTests is a file of two tests: one starts the sleeper, which lives for far longer than a run, names its id on standard error and
+// passes without waiting for it, and the other leaves nothing.
+function leakTests() returns String
+	let started = harness.startedSleeperStatements(harness.SleeperLife.lasting)
+	var body = "test '{LeakerTestName}'\n"
+	for statement in started 'eachStatement'
+		if statement.startsWith("let pid") then continue 'eachStatement'
+		body = "{body}\t{statement}\n"
+	end 'eachStatement'
+	body = "{body}\tlet pid = try config.runDetached() otherwise panic(\"the sleeper did not start\")\n"
+	body = "{body}\tprintError(\"{SleeperLine}\{pid\}\\n\")\n"
+	body = "{body}\tExpect.isTrue(Process.isAlive(pid))\n"
+	body = "{body}end '{LeakerTestName}'\n\n"
+	return "{body}test '{SiblingTestName}'\n\tExpect.equal(1 + 1, expected: 2)\nend '{SiblingTestName}'\n"
+end 'leakTests'
+
+// leakedPid is the id the leaking test printed.
+function leakedPid(ran MxCollectedOutput) returns Pid
+	for line in harness.outputLines(ran.stdout) 'eachLine'
+		let trimmed = line.trim()
+		if trimmed.startsWith(SleeperLine) then return try Pid.fromString(trimmed.replaceFirst(SleeperLine, with: "")) otherwise panic("the sleeper's line names no process id: {trimmed}")
+	end 'eachLine'
+	panic("the leaking test printed no `{SleeperLine}` line: {ran.stdout}{ran.stderr}")
+end 'leakedPid'
+
+function leakReport(pid Pid) returns String
+	let report = "{LeakFile}:\n  ✗ {LeakerTestName}\n  ✓ {SiblingTestName}\n\nFAIL  {LeakFile} > {LeakerTestName}\n"
+	let block = "  {SleeperLine}{pid}\n  {LeakedMessage}{pid} {harness.SleeperImageName}; {harness.LeftRunningAdvice}\n  MAXON_HASH_SEED={harness.PinnedHashSeed} MAXON_HASH_TIER={harness.PinnedHashTier}\n"
+	return "{report}{block}\n 1 pass\n 1 fail\n\n 2 tests across 1 file.\n"
+end 'leakReport'
+
+test 'test fails a passing test that leaves a process running, naming it, passes the test beside it and ends the process'
+	let staged = harness.CommandCase.stagedIn(TestLeakCaseDirName, files: [harness.TreeFile.make(LeakFile, content: leakTests())])
+	let ran = staged.runWithEnvironment(testRunArguments(StringArray.create(0)), overrides: harness.pinnedHashOverrides())
+	let pid = leakedPid(ran)
+	harness.expectRun(ran, staged: staged.tree, exitCode: 1, stdout: leakReport(pid), stderr: "", tree: treeAfterTestRun(staged.files, root: ""), what: "`maxon test`")
+	try staged.expectTemporaryAreaEmpty("`maxon test`")
+	harness.requireEnded(pid, what: "the run of a test that left a process running", ran: ran)
+	staged.discard()
+end 'test fails a passing test that leaves a process running, naming it, passes the test beside it and ends the process'

@@ -85,9 +85,6 @@ export function testVerdictOf(exitCode Count) returns TestVerdict
 	return TestVerdict.errored
 end 'testVerdictOf'
 
-// defaultTestTimeoutMs is how long one process of tests may run when --timeout= says nothing, maxon's DefaultTestTimeoutMs.
-let defaultTestTimeoutMs = 120000 as Count
-
 let killedByDeadlineText = "still running when the process hit its deadline, and was killed"
 
 let nothingStartedText = "the process died before this test began, and re-running the remainder made no progress"
@@ -168,7 +165,7 @@ export type TestFlags
 	export var command as String
 
 	export static function new(consumes command String) returns TestFlags
-		return TestFlags{filters: ast.StringList.create(0), listOnly: false, build: false, json: false, isolate: false, bails: false, bailAfter: 0, timeoutMs: defaultTestTimeoutMs, showTiming: true, color: 0, compilesOnly: false, includesManual: false, recordedProject: ProjectRecord.unkept, command: command}
+		return TestFlags{filters: ast.StringList.create(0), listOnly: false, build: false, json: false, isolate: false, bails: false, bailAfter: 0, timeoutMs: commandline.defaultTestTimeoutMs, showTiming: true, color: 0, compilesOnly: false, includesManual: false, recordedProject: ProjectRecord.unkept, command: command}
 	end 'new'
 end 'TestFlags'
 
@@ -505,14 +502,11 @@ function runSubject(subject TestSubject, options Options, flags TestFlags) retur
 	end 'foreign'
 	var patterns = ast.StringList.create(0)
 	for value in flags.filters 'values'
-		var named = false
 		for part in value.split(",") 'parts'
 			let trimmed = part.trim()
 			if trimmed == "" then continue 'parts'
 			patterns.push(trimmed.clone())
-			named = true
 		end 'parts'
-		if not named then return refuseTestRun("`--filter={value}` names no pattern", command: flags.command)
 	end 'values'
 	var walkErrs = diag.ErrorList.create(0)
 	let walked = subject.testFiles(flags.includesManual or flags.compilesOnly, errs: walkErrs)
@@ -1020,7 +1014,7 @@ function buildTestBinary(subject TestSubject, groups TestGroups, options Options
 		return false
 	end 'refused'
 	let root = subject.root.clone()
-	var under = stagedAt(staged, relative: relativeUnder(project.absolutePath(subjectBase(subject)), root: root))
+	var under = pathAt(staged, relative: relativeUnder(project.absolutePath(subjectBase(subject)), root: root))
 	if subject.isFile() then under = FilePath.joinedSpelling(under, name: ast.lastComponent(subject.file))
 	var tests = options.clone()
 	tests.runsTests = true
@@ -1050,11 +1044,11 @@ function mintedNames(groups TestGroups) returns ast.StringList
 	return names
 end 'mintedNames'
 
-// stagedAt is the path in the staged tree at staged of what is at relative from the project's root.
-function stagedAt(staged String, relative String) returns String
-	if relative == "" then return staged.clone()
-	return FilePath.joinedSpelling(staged, name: relative)
-end 'stagedAt'
+// pathAt is the path below the directory dir of what is at relative from a project's root.
+function pathAt(dir String, relative String) returns String
+	if relative == "" then return dir.clone()
+	return FilePath.joinedSpelling(dir, name: relative)
+end 'pathAt'
 
 // relativeUnder is the path from root to what is at path below it, its names apart by '/' on every host, as modulePathOf
 // reads them; a path that is not below root is itself.
@@ -1112,7 +1106,7 @@ function stageTests(subject TestSubject, groups TestGroups, staged String, flags
 		if problem.isSome() then return problem
 	end 'tests'
 	let entryAt = entryBase(base, groups: groups, inLibrary: inLibrary)
-	let entryDir = stagedAt(staged, relative: relativeUnder(project.absolutePath(entryAt), root: root))
+	let entryDir = pathAt(staged, relative: relativeUnder(project.absolutePath(entryAt), root: root))
 	let entryModule = modulePathOf(relativeUnder(project.absolutePath(entryAt), root: root))
 	let entry = FilePath.joinedSpelling(entryDir, name: maxonTestEntryFileName)
 	if not writeStagedFile(entry, text: entrySource(groups, root: root, entryModule: entryModule)) then return Option.some("could not write {entry}")
@@ -1129,7 +1123,7 @@ end 'entryBase'
 function stageFile(source String, root String, staged String, appended String) returns Option with String
 	let at = try FilePath.from(source) otherwise return Option.some("could not read {source}")
 	let text = try File.readText(at) otherwise return Option.some("could not read {source}")
-	let target = stagedAt(staged, relative: relativeUnder(source, root: root))
+	let target = pathAt(staged, relative: relativeUnder(source, root: root))
 	if not writeStagedFile(target, text: "{text}{appended}") then return Option.some("could not write {target}")
 	return Option.none
 end 'stageFile'

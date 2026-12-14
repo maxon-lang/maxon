@@ -745,7 +745,7 @@ end 'runtimeOptionsOf'
 // with its products where the options ask for the reports of every function.
 function runtimeUnits(mutates p ast.Project, first Count, options Options, mutates errs diag.ErrorList) returns Ready
 	var run = runStages(p, from: Stage.parse, memory: project.SourceFiles.disk(), compiled: ast.CompiledSet.from(first, count: p.moduleCount()), goal: Goal.units, makesProgram: false, output: "", options: runtimeOptionsOf(options), ready: Ready.none(), errs: errs)
-	if errs.count() > 0 then ast.locateAllErrors(p, errs: errs)
+	if errs.count() > 0 then locateAuthoredErrors(p, errs: errs)
 	var ready = Ready.make(freeze(exchange(run.made, value: backend.UnitList.create(0))), reported: exchange(run.reported, value: KnownProducts.create(0)))
 	ready.timed = exchange(run.timed, value: TimingReports.create(0))
 	for work in run.work 'modules'
@@ -821,7 +821,7 @@ function compileFrom(mutates p ast.Project, from Stage, memory project.SourceFil
 	end 'again'
 	let generated = run.generated()
 	if errs.count() > 0 then hiddenInLibrary(p, errs: errs)
-	ast.locateAllErrors(p, errs: errs)
+	locateAuthoredErrors(p, errs: errs)
 	return generated
 end 'compileFrom'
 
@@ -871,6 +871,18 @@ function undeclaredNames(p ast.Project, errs diag.ErrorList, mutates unmarked Wo
 		if not p.moduleAt(ast.modIndex(from)).tier.stagedInLibrary and not exports.has(e.unqualified) then exports.insert(e.unqualified.clone(), value: 1)
 	end 'names'
 end 'undeclaredNames'
+
+// locateAuthoredErrors places each error of errs in its file (ast.locateAllErrors), naming a file of a staged copy of the project
+// (Project.stagedFrom) by the file it was copied from: the copy is deleted when the run ends, and the author wrote the original.
+function locateAuthoredErrors(p ast.Project, mutates errs diag.ErrorList)
+	ast.locateAllErrors(p, errs: errs)
+	if p.stagedFrom == "" then return
+	for i in 0 upto errs.count() 'each'
+		if errs.get(i).file == "" then continue 'each'
+		let below = project.pathBelow(errs.get(i).file, dir: p.root)
+		if below.isSome() then errs.get(i).file = pathAt(p.stagedFrom, relative: FilePath.toSlash(below.unwrap()))
+	end 'each'
+end 'locateAuthoredErrors'
 
 // hiddenInLibrary makes each error of a program's module that a bare name is undeclared the error that maxon gives, that it
 // is hidden (E3008), where a module of the library declares the name with no visibility mark, or exports it to the library
