@@ -1190,13 +1190,13 @@ The compiler reports it as:
 
 ### E3185 — `rawSurfaceOutsideLibraryTier`
 
-A source file outside the library tiers names a part of the raw surface or of the library tiers' machinery: a \_\_Builtins call, a .managed read, or a \_\_ManagedMemory type or a method of one.
+A source file outside the library tiers names a part of the raw surface or of the library tiers' machinery: a \_\_Builtins call, a .managed read, or a \_\_ManagedMemory type or a method of one. A copy of the compiler's source is built as a library tier only by a compiler built inside that copy.
 
 The compiler reports it as:
 
-- `call to '{callee}' from outside the library tiers: '{owner}' names a raw runtime intrinsic, callable only from a source file under stdlib/ or runtime/ — {replacement}`
-- `'.{member}' read from outside the library tiers: {what} only from a source file under stdlib/ or runtime/ — {instead}`
-- `'{typeName}' named outside the library tiers: {what} only from a source file under stdlib/ or runtime/ — {instead}`
+- `call to '{callee}' from outside the library tiers: '{owner}' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — {replacement}`
+- `'.{member}' read from outside the library tiers: {what} only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — {instead}`
+- `'{typeName}' named outside the library tiers: {what} only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — {instead}`
 
 ### E3186 — `argumentOverlapsWrittenParameter`
 

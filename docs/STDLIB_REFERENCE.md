@@ -171,8 +171,8 @@ reference goes out of scope. Programs use them through the library types (`File`
 
 ### The library tier
 
-The raw surface the library is written against belongs to the library tier: a source file under `stdlib/` or
-`runtime/`. Anywhere else each of these is
+The raw surface the library is written against belongs to the library tier: a source file in the `stdlib/`, `runtime/` or `maxon-bin/` found
+above the running compiler. Anywhere else each of these is
 E3185 (see
 [Raw Memory and the Library Tier](LANGUAGE_REFERENCE.md#raw-memory-and-the-library-tier)):
 

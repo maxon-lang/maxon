@@ -147,7 +147,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:3:26: call to '__Builtins.cpuHasAes' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file under stdlib/ or runtime/ — it has no public replacement
+error E3185: <fragment>:3:26: call to '__Builtins.cpuHasAes' from outside the library tiers: '__Builtins' names a raw runtime intrinsic, callable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — it has no public replacement
 ```
 
 <!-- test: builtins-cpu-features.error.rejected-on-wasm -->

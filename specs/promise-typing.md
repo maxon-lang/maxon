@@ -396,7 +396,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```maxoncstderr
-error E3185: <fragment>:19:16: '.inner' read from outside the library tiers: a promise's raw green-thread handle is reachable only from a source file under stdlib/ or runtime/ — use 'isComplete()' or 'await'
+error E3185: <fragment>:19:16: '.inner' read from outside the library tiers: a promise's raw green-thread handle is reachable only from a source file in the stdlib/, runtime/ or maxon-bin/ found above the running compiler — use 'isComplete()' or 'await'
 ```
 
 <!-- test: promise-typing.a-promise-array-element-may-be-spelled-inline -->

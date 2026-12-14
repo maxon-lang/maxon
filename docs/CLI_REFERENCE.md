@@ -228,9 +228,10 @@ of its file, so a name that only an unsaved buffer declares is seen by every oth
 **A document's project.** The server holds one project for each root its open documents lie in, and checks it as a whole, once
 for all of its open documents.
 
-- A document is rooted at the nearest directory above it, stopping at the workspace folder that holds it, that is a library tier
-  (the `runtime/` or `stdlib/` of a checkout of the compiler, which are read as `maxon check` reads them) or that holds a `.maxproj`
-  file. A client that names no folder gets the climb to the volume root; a folder added or removed with
+- A document is rooted first at the nearest library tier above it (the `runtime/` or `stdlib/` of a checkout of the compiler, which
+  are read as `maxon check` reads them), and where it lies in none, at the outermost directory above it that holds a `.maxproj`
+  file, as the command line takes it (see [Which project a path is in](#which-project-a-path-is-in)), stopping at the workspace
+  folder that holds it. A client that names no folder gets the climb to the volume root; a folder added or removed with
   `workspace/didChangeWorkspaceFolders` changes where the climb stops, and the projects held are checked again. The climb reads the
   directories through the session's record of the disk (below), once in each change or request for every open document, so a
   `.maxproj` made or removed above an open document places it again at the next change or request.
@@ -1001,14 +1002,22 @@ them. The compiler finds the root the same way for each of them:
   error E1905: /home/me/app/app.maxproj:1:1: 'tools' lies in no source root of app.maxproj, whose targets build '/home/me/app/src': name a path below one of them, or make a target build a root that holds it
   ```
 
-- A path in the standard library, the compiler's own `stdlib/` or a copy staged in its place, is rooted at the library, so
-  `maxon test stdlib/net/tls` compiles that module's tests with every library module, and they may name a sibling module
-  (`net.NoDeadlineMs`) as the library's own code does.
-- With no project file above the path, the root is the highest directory of an unbroken run of directories, from the path's
-  upward, that hold source.
+- A path in a tier of the compiler's home, the `stdlib/`, `runtime/`, `scriptlib/` and `maxon-bin/` found above the running
+  compiler's executable (the standard library's may be a copy staged in its place), is rooted at the library, the runtime or
+  `maxon-bin/` as a whole; a path below `scriptlib/` is rooted at its package directory, `scriptlib/<package>`, and the
+  `scriptlib/` directory itself at the scriptlib. So `maxon test stdlib/net/tls` compiles that module's tests with every
+  library module, and they may name a sibling module (`net.NoDeadlineMs`) as the library's own code does. This is decided
+  before any project file is looked for.
+- With no project file above the path, the root is the path given, and for a file of tests the directory that holds it, as
+  `build` and `check` of a directory take it. A program of several modules that runs the tests of one of them states its root
+  with a `.maxproj` file in the directory meant as the root; one that declares no target roots the project at its own directory.
+- The files of tests below a directory given to `maxon test` belong to the project of the path given, except those that a
+  `.maxproj` file or a tier of the compiler's home below it states: a directory that holds a `.maxproj` file, or lies in such
+  a tier, is another project's, and its files of tests are compiled from its own root, never from the path given.
 
 So in a project whose `app.maxproj` builds `src`, `maxon test src/lib` is compiled from the root `src`, where its directory is
-the module `lib`, and `maxon test tools` is refused. `maxon test <target>` tests the root that its target describes, and `build`, `check`,
+the module `lib`, and `maxon test tools` is refused. With no `.maxproj` above it, `maxon test src/lib` compiles `src/lib` as the
+whole program, and `maxon check src/lib/x.maxtest` the same. `maxon test <target>` tests the root that its target describes, and `build`, `check`,
 `execute`, `fix` and `qualify` of a directory compile the directory as the root.
 
 The root is decided from the path, never from how it is spelled: a relative path, the same path from the root of the drive, `.`

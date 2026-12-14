@@ -886,8 +886,9 @@ the library's would make a program that holds no test one that does.
 - **The path given to `build`, `execute` or `check` is the project's root**, as maxon's: only what lies beneath it is compiled, and
   no project file above it changes that. A file of tests is the exception: given to `test`, `check`, `fix`, `qualify` or `rename`,
   it is read from the root of the project it is in, as a directory given to `test` is (`driver.projectOfPath`; see "Which project
-  a path is in" in CLI_REFERENCE.md). A path in the library is rooted at the library (`project.libraryHolding`), which `test`
-  stages whole with the entry in the module's directory, so a module's tests see its sibling modules. A `.maxproj` file marks a project and is a program of its own, which `build` with no
+  a path is in" in CLI_REFERENCE.md). A path in the library, the runtime or the compiler's `maxon-bin/` is rooted at that tier,
+  and a path below `scriptlib/` at its package, `scriptlib/<package>` (`project.tierHolding`); `test` stages the library whole
+  with the entry in the module's directory, so a module's tests see its sibling modules. A `.maxproj` file marks a project and is a program of its own, which `build` with no
   path runs (see "Project files"). A directory of the walk,
   the root included, that holds a `.maxproj` file is `E2074` when the directory above it, or one higher, holds another
   `.maxproj` file, whichever of the two projects is built; it is reported at the nested file with maxon's message. A directory
@@ -951,7 +952,8 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   is neither a directory nor a `.maxtest` file, and a third word are refused with exit 2, and a `.maxtest` file runs its own
   tests alone. A directory or a `.maxtest` file named as the path is compiled from the first source root, among those the
   targets of the outermost project file above it describe in their order, that holds it (the project file's directory where it
-  declares no target, and the directories above it that hold source where there is no project file); a path that no root
+  declares no target; where there is no project file, a path in a tier of the compiler's home is rooted at the tier and any
+  other is its own root, a file of tests being rooted at the directory that holds it); a path that no root
   holds is refused with `E1905`, which names them, and a project file that fails refuses the run with its own error. `check <file>.maxproj` checks the project file as a build of its first target compiles it, and `check <file>.maxtasks` checks
   a file of tasks as a run of its first task compiles it (that target or task the entry, every other exported function held to
   the shape of one: `projectfile.checkedEntryOf`), so a file that compiles as a build or a run reports no `E3001` for want of a
@@ -1253,8 +1255,8 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   compile of `stdlib/` compiles every module of it, which is how the gate checks the library.
 - **The raw surface is the library tiers'.** Maxon's library is written on a raw surface that reads and writes memory past the
   ownership model's bookkeeping: the static functions of `__Builtins`, the type `__ManagedMemory` and its methods, an
-  array's `.managed` (see "Primitives" in SUBSET.md) and a promise's `.inner` (see "Coroutines: async and await" in SUBSET.md). Only a module of the runtime or of the library, a program the spec runner stages
-  in the library, or the compiler's own source, may go through one of these doors (the compiler reads its standard input with
+  array's `.managed` (see "Primitives" in SUBSET.md) and a promise's `.inner` (see "Coroutines: async and await" in SUBSET.md). Only a module of the runtime, of the library or of the compiler's own `maxon-bin/` that the running compiler
+  finds above its executable, or a program the spec runner stages in the library, may go through one of these doors (the compiler reads its standard input with
   `__Builtins.readStdin`); anywhere else each is `E3185` at the door, in maxon's words, with
   what a program uses instead (`Process.id()` for `__Builtins.currentProcessId()`, the `Array` methods for `.managed`),
   as a table of the built-ins says. An array's `.managed` and a promise's `.inner` are rows of that table's `view` kind

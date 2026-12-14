@@ -4896,8 +4896,9 @@ declares is reported as `stdlib.ParseError.invalidFormat`.
 its `.maxproj` target lists, as `maxon build` compiles them — runs them and exits `0` when all pass,
 `1` when any fails (or there are none), and `2` when the tests do not compile. `--list` prints the tests
 without running them. A test binary's heap is checked for leaks like any program's, and a leaking test is
-reported as such. `maxon test <file>.maxtest` runs that one file's tests, compiled with the library tiers
-alone. See the [CLI reference](CLI_REFERENCE.md#commands) for its flags.
+reported as such. `maxon test <file>.maxtest` runs that one file's tests, compiled with the source of the
+project it is in and no other file of tests: its directory's source where no `.maxproj` file or tier of the compiler's home
+states another root (see [which project a path is in](CLI_REFERENCE.md#which-project-a-path-is-in)). See the [CLI reference](CLI_REFERENCE.md#commands) for its flags.
 
 A test inside an [`#if`](#conditional-compilation) branch that the target does not build is left out: it is
 never compiled or run, `--list` marks it `left out by #if`, and the count line counts it:
@@ -6630,7 +6631,8 @@ value has one owner, so no cycle of owners can be built and every value is freed
 ### Raw Memory and the Library Tier
 
 Raw memory is reached only through `__Builtins` and the raw buffer types (`__ManagedMemory`, its cursor, and the raw
-handle types such as `__ManagedFile`), which only source files under `stdlib/` and `runtime/` may name. Anywhere else
+handle types such as `__ManagedFile`), which only source files in the `stdlib/`, `runtime/` or `maxon-bin/` found above the
+running compiler may name. Anywhere else, a copy of those directories compiled by another compiler included,
 they are **E3185**, and the message names the safe API that replaces the member, where there is one (`Process.id()` for
 `__Builtins.currentProcessId`). `__Raw`, the runtime's machine-level floor, is reachable only from `runtime/`
 (**E3152**).

@@ -80,7 +80,8 @@ value has one owner, so no cycle of owners can be built and every value is freed
 ### Raw Memory and the Library Tier
 
 Raw memory is reached only through `__Builtins` and the raw buffer types (`__ManagedMemory`, its cursor, and the raw
-handle types such as `__ManagedFile`), which only source files under `stdlib/` and `runtime/` may name. Anywhere else
+handle types such as `__ManagedFile`), which only source files in the `stdlib/`, `runtime/` or `maxon-bin/` found above the
+running compiler may name. Anywhere else, a copy of those directories compiled by another compiler included,
 they are **E3185**, and the message names the safe API that replaces the member, where there is one (`Process.id()` for
 `__Builtins.currentProcessId`). `__Raw`, the runtime's machine-level floor, is reachable only from `runtime/`
 (**E3152**).

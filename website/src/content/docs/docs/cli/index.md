@@ -233,9 +233,10 @@ of its file, so a name that only an unsaved buffer declares is seen by every oth
 **A document's project.** The server holds one project for each root its open documents lie in, and checks it as a whole, once
 for all of its open documents.
 
-- A document is rooted at the nearest directory above it, stopping at the workspace folder that holds it, that is a library tier
-  (the `runtime/` or `stdlib/` of a checkout of the compiler, which are read as `maxon check` reads them) or that holds a `.maxproj`
-  file. A client that names no folder gets the climb to the volume root; a folder added or removed with
+- A document is rooted first at the nearest library tier above it (the `runtime/` or `stdlib/` of a checkout of the compiler, which
+  are read as `maxon check` reads them), and where it lies in none, at the outermost directory above it that holds a `.maxproj`
+  file, as the command line takes it (see [Which project a path is in](/docs/cli/project-structure/#which-project-a-path-is-in)), stopping at the workspace
+  folder that holds it. A client that names no folder gets the climb to the volume root; a folder added or removed with
   `workspace/didChangeWorkspaceFolders` changes where the climb stops, and the projects held are checked again. The climb reads the
   directories through the session's record of the disk (below), once in each change or request for every open document, so a
   `.maxproj` made or removed above an open document places it again at the next change or request.

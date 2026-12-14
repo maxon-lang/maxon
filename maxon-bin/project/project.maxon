@@ -216,19 +216,40 @@ export function isScriptlibDirectory(home ast.Home, path String) returns bool
 	return isHomeDirectory(path, found: home.scriptlib)
 end 'isScriptlibDirectory'
 
-// libraryHolding is the standard library's source of home where path is it or below it. The library is one project: a module
-// of it is checked and tested inside the whole library, as Go builds a package's tests against its imports.
-export function libraryHolding(home ast.Home, path String) returns Option with String
-	return match home.library 'found'
-		some(dir) gives holdingDir(dir, path: path)
+// tierHolding is the root of the tier of home that path is or lies below: the standard library's, the compiler's or the
+// runtime's source, each one project, so that a module of it is checked and tested inside the whole tier, as Go builds a
+// package's tests against its imports; and below the scriptlib, the package that holds path, each package being
+// `scriptlib.<package>` of its own, or the scriptlib itself.
+export function tierHolding(home ast.Home, path String) returns Option with String
+	if holdsBelow(home.library, path: path) then return home.library.clone()
+	if holdsBelow(home.compiler, path: path) then return home.compiler.clone()
+	if holdsBelow(home.runtime, path: path) then return home.runtime.clone()
+	return match home.scriptlib 'scriptlib'
+		some(root) gives scriptlibPackageHolding(root, path: path)
 		none gives Option.none
-	end 'found'
-end 'libraryHolding'
+	end 'scriptlib'
+end 'tierHolding'
 
-function holdingDir(dir String, path String) returns Option with String
-	if not pathBelow(path, dir: dir).isSome() then return Option.none
-	return Option.some(dir.clone())
-end 'holdingDir'
+// holdsBelow is whether the directory found, where one was, is path or lies above it.
+function holdsBelow(found Option with String, path String) returns bool
+	return match found 'found'
+		some(dir) gives pathBelow(path, dir: dir).isSome()
+		none gives false
+	end 'found'
+end 'holdsBelow'
+
+// scriptlibPackageHolding is the directory of the scriptlib at root whose package holds path, or root where path is root.
+function scriptlibPackageHolding(root String, path String) returns Option with String
+	var rest as String
+	match consumes pathBelow(path, dir: root) 'below'
+		some(held) then rest = held
+		none then return Option.none
+	end 'below'
+	if rest.isEmpty() then return Option.some(root.clone())
+	let names = FilePath.toSlash(rest).split("/")
+	let package = try names.first() otherwise panic("tierHolding: a path below the scriptlib names no package")
+	return Option.some(FilePath.joinedSpelling(root, name: package))
+end 'scriptlibPackageHolding'
 
 // isCompilerDirectory is whether a project's directory is the compiler's own source of home: a library tier that is compiled
 // with the standard library, as any program is, of which a compile parses only the modules it reaches, so a library module that
@@ -1439,23 +1460,35 @@ export function nearestProjectFile(dir String, mutates walk Walk) returns Option
 	return Option.none
 end 'nearestProjectFile'
 
-// governingProjectFile is the project file of the outermost directory, from the absolute path dir upward, that holds one: projects
-// do not nest, so a project file below another is no project's, and a path below both is part of the outer project.
-export function governingProjectFile(dir String, mutates walk Walk) returns Option with String
+// directoryAt is the absolute path full where it is a directory, and the directory that holds it otherwise: the root of the
+// program at a path that neither a tier nor a project file states, as a file of tests is read with its directory's source.
+export function directoryAt(full String) returns String
+	return full.clone() if isDirectoryPath(full) else parentDir(full)
+end 'directoryAt'
+
+// governingProjectFile is the project file of the outermost directory, from the absolute path dir upward to the directory
+// ceiling where one is given, that holds one: projects do not nest, so a project file below another is no project's, and a path
+// below both is part of the outer project.
+export function governingProjectFile(dir String, ceiling Option with String, mutates walk Walk) returns Option with String
 	var at = dir.clone()
-	var governing = ""
+	var governing as Option with String
+	governing = Option.none
 	while true 'outward'
-		match consumes nearestProjectFile(at, walk: walk) 'here'
-			some(file) then governing = file
-			none then break 'outward'
+		match consumes projectFileIn(at, walk: walk) 'here'
+			some(file) then governing = Option.some(file)
+			none then break
 		end 'here'
-		match consumes enclosingDirectory(parentDir(governing)) 'above'
+		let atCeiling = match ceiling 'ceiling'
+			some(top) gives walk.places.samePlace(at, b: top)
+			none gives false
+		end 'ceiling'
+		if atCeiling then break 'outward'
+		match consumes enclosingDirectory(at) 'above'
 			some(parent) then at = parent
 			none then break 'outward'
 		end 'above'
 	end 'outward'
-	if governing == "" then return Option.none
-	return Option.some(governing)
+	return governing
 end 'governingProjectFile'
 
 // governsDirectory is whether the project file that governs dir (governingProjectFile) is the one dir holds, so that dir is that
@@ -1464,7 +1497,7 @@ end 'governingProjectFile'
 export function governsDirectory(dir String) returns bool
 	let full = absolutePath(dir)
 	var walk = Walk.new()
-	return match consumes governingProjectFile(full, walk: walk) 'governing'
+	return match consumes governingProjectFile(full, ceiling: Option.none, walk: walk) 'governing'
 		some(file) gives samePlace(parentDir(file), b: full)
 		none gives false
 	end 'governing'
@@ -2181,28 +2214,6 @@ function addFilesUnder(dir String, given String, tests bool, includesManual bool
 		end 'sources'
 	end 'listed'
 end 'addFilesUnder'
-
-// sourceRootOf is the root of the project that the module at dir is part of where no project file names it: the directory
-// above which no directory holds source or tests, as the modules of a project are the directories under its root that do, or
-// the directory that holds a project file, so that the source beside a project is never part of it.
-export function sourceRootOf(dir String, mutates walk Walk) returns String
-	var root = dir.clone()
-	var above = parentDir(root)
-	while above != root and above != "." and projectFilesIn(root, walk: walk).count() == 0 and holdsModuleFilesAbove(above, walk: walk) 'up'
-		root = above
-		above = parentDir(root)
-	end 'up'
-	return root
-end 'sourceRootOf'
-
-// holdsModuleFilesAbove is whether the directory above, which sourceRootOf's search upward reaches, holds source or tests: like
-// the search for an enclosing project file (filesEndingIn), it reads one that cannot be listed as holding none.
-function holdsModuleFilesAbove(above String, mutates walk Walk) returns bool
-	return match DirectoryListing.of(above, walk: walk) 'listed'
-		listed(listing) gives listing.holdsModuleFiles()
-		unlistable gives false
-	end 'listed'
-end 'holdsModuleFilesAbove'
 
 // TestFileProject is the project that a file of tests is read in, as `test` compiles it: the source files under the root its
 // caller decided, and the file itself, whose tests may name those modules. No other file of tests is part of it.

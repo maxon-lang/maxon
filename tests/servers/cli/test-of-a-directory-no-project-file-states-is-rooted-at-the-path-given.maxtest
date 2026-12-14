@@ -1,0 +1,111 @@
+let StrayCaseDirName = "cli-test-of-a-copy-below-stray-source-runs-its-own-tests"
+
+let NoSiblingCaseDirName = "cli-test-of-a-module-no-project-file-states-sees-no-sibling"
+
+let OwnSourceCaseDirName = "cli-check-of-a-file-of-tests-no-project-file-states-reads-its-directory"
+
+let CopyDirName = "copy"
+
+let HyphenDirName = "some-tool"
+
+let ModuleDirName = "lib"
+
+let HelperDirName = "helper"
+
+let SubDirName = "sub"
+
+let LibSource = "export function answer() returns bool\n\treturn true\nend 'answer'\n"
+
+let LibTestsSource = "test 'the answer is known'\n\tif not answer() then panic(\"the answer moved\")\nend 'the answer is known'\n"
+
+let CopyTestsSource = "test 'the copy sees its module'\n\tif not lib.answer() then panic(\"the copy lost its module\")\nend 'the copy sees its module'\n"
+
+let HelperSource = "export function help() returns bool\n\treturn true\nend 'help'\n"
+
+let SiblingTestsSource = "test 'a sibling module helps'\n\tif not helper.help() then panic(\"no help\")\nend 'a sibling module helps'\n"
+
+let OwnSource = "export function own() returns bool\n\treturn true\nend 'own'\n"
+
+let OwnTestsSource = "test 'the own source of the directory is read'\n\tif not own() then panic(\"not own\")\nend 'the own source of the directory is read'\n"
+
+// stagedCopyBelowStraySource stages a program, `copy`, whose module `lib` holds a file of tests, in a directory that also holds a
+// stray source file and a directory of source whose name is no module's, and is that directory and the copy.
+function stagedCopyBelowStraySource() returns (FilePath, FilePath)
+	let dir = harness.freshOutsideCheckoutDir(StrayCaseDirName)
+	harness.writeStagedFile(dir.join("x.maxon"), content: harness.WellFormedMainSource)
+	harness.writeStagedFile(harness.stagingDir("{dir.join(HyphenDirName)}").join("tool.maxon"), content: harness.WellFormedMainSource)
+	let copy = harness.stagingDir("{dir.join(CopyDirName)}")
+	harness.writeStagedFile(copy.join(harness.StagedProgramFileName), content: harness.WellFormedMainSource)
+	harness.writeStagedFile(copy.join("copy.maxtest"), content: CopyTestsSource)
+	let module = harness.stagingDir("{copy.join(ModuleDirName)}")
+	harness.writeStagedFile(module.join("lib.maxon"), content: LibSource)
+	harness.writeStagedFile(module.join("lib.maxtest"), content: LibTestsSource)
+	return (dir, copy)
+end 'stagedCopyBelowStraySource'
+
+test 'test of a program below a stray source file runs the program own tests, rooted at the path given'
+	let (dir, copy) = stagedCopyBelowStraySource()
+	let report = jsonReport([TestCommandName, "{copy}", JsonFlag], dir: copy)
+	harness.discardStagedDir(dir)
+	try Expect.equal(reportedRoot(report), expected: "{copy}", message: "the run of {copy} is rooted at the path given, not at the directory above that holds a stray source file")
+	try Expect.equal(passedCount(report), expected: 2, message: "the run of {copy} ran the tests of the copy and of its module")
+end 'test of a program below a stray source file runs the program own tests, rooted at the path given'
+
+// stagedSiblings stages a directory that holds a program, a module `helper` and a directory `sub` whose file of tests names it, with a
+// project file that declares no target where projectFile, and is the directory.
+function stagedSiblings(projectFile bool) returns FilePath
+	let dir = harness.freshOutsideCheckoutDir(NoSiblingCaseDirName)
+	harness.writeStagedFile(dir.join(harness.StagedProgramFileName), content: harness.WellFormedMainSource)
+	harness.writeStagedFile(harness.stagingDir("{dir.join(HelperDirName)}").join("helper.maxon"), content: HelperSource)
+	harness.writeStagedFile(harness.stagingDir("{dir.join(SubDirName)}").join("sub.maxtest"), content: SiblingTestsSource)
+	if projectFile then harness.writeStagedFile(dir.join("siblings.maxproj"), content: "")
+	return dir
+end 'stagedSiblings'
+
+test 'test of a directory no project file states is rooted at it, so a sibling module is no name of its program'
+	let dir = stagedSiblings(false)
+	let sub = dir.join(SubDirName)
+	let ran = harness.spawnCompiler([TestCommandName, "{sub}"], staged: dir)
+	harness.discardStagedDir(dir)
+	try Expect.isTrue(ran.exitCode() != 0, message: "the run of {sub}, rooted at {sub}, compiled a name of the sibling module `{HelperDirName}`: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(ran.stderr.contains(HelperDirName), message: "the refusal of the run of {sub} names `{HelperDirName}`, which its program does not hold: {ran.stderr}")
+end 'test of a directory no project file states is rooted at it, so a sibling module is no name of its program'
+
+test 'test of a directory below a project file that declares no target is rooted at the project file directory'
+	let dir = stagedSiblings(true)
+	let sub = dir.join(SubDirName)
+	let report = jsonReport([TestCommandName, "{sub}", JsonFlag], dir: dir)
+	harness.discardStagedDir(dir)
+	try Expect.equal(reportedRoot(report), expected: "{dir}", message: "the run of {sub} is rooted at the directory of the project file above it")
+	try Expect.equal(passedCount(report), expected: 1, message: "the run of {sub} compiled its test with the sibling module `{HelperDirName}`")
+end 'test of a directory below a project file that declares no target is rooted at the project file directory'
+
+// stagedOwnSource stages a directory that holds a program, a module `helper`, a directory whose name is no module's where
+// strayTool, and a directory `sub` that holds source and a file of tests of its own, and is the directory.
+function stagedOwnSource(tests String, strayTool bool) returns FilePath
+	let dir = harness.freshOutsideCheckoutDir(OwnSourceCaseDirName)
+	harness.writeStagedFile(dir.join(harness.StagedProgramFileName), content: harness.WellFormedMainSource)
+	harness.writeStagedFile(harness.stagingDir("{dir.join(HelperDirName)}").join("helper.maxon"), content: HelperSource)
+	if strayTool then harness.writeStagedFile(harness.stagingDir("{dir.join(HyphenDirName)}").join("tool.maxon"), content: harness.WellFormedMainSource)
+	let sub = harness.stagingDir("{dir.join(SubDirName)}")
+	harness.writeStagedFile(sub.join("own.maxon"), content: OwnSource)
+	harness.writeStagedFile(sub.join("sub.maxtest"), content: tests)
+	return dir
+end 'stagedOwnSource'
+
+test 'check of a file of tests no project file states compiles it with its own directory source'
+	let dir = stagedOwnSource(OwnTestsSource, strayTool: true)
+	let file = dir.join(SubDirName).join("sub.maxtest")
+	let ran = harness.spawnCompiler(["check", "{file}"], staged: dir)
+	harness.discardStagedDir(dir)
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the check of {file} did not read the source beside it: {ran.stdout}{ran.stderr}")
+end 'check of a file of tests no project file states compiles it with its own directory source'
+
+test 'check of a file of tests no project file states reads no source of the directory above'
+	let dir = stagedOwnSource(SiblingTestsSource, strayTool: false)
+	let file = dir.join(SubDirName).join("sub.maxtest")
+	let ran = harness.spawnCompiler(["check", "{file}"], staged: dir)
+	harness.discardStagedDir(dir)
+	try Expect.isTrue(ran.exitCode() != 0, message: "the check of {file} compiled a name of `{HelperDirName}`, a module of the directory above: {ran.stdout}{ran.stderr}")
+	try Expect.isTrue(ran.stderr.contains(HelperDirName), message: "the refusal of the check of {file} names `{HelperDirName}`: {ran.stderr}")
+end 'check of a file of tests no project file states reads no source of the directory above'

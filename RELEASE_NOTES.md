@@ -100,6 +100,14 @@ release's version as its heading when the release is cut.
   (exit 2), naming those projects' roots.
   Fix: qualify names from the root the target builds, and run `maxon test` on each root the refusal names
   (`maxon test <dir> --list --json` lists them as `roots`).
+- With no `.maxproj` file above it, a directory given to `maxon test`, and a `.maxtest` file given to `test`, `check`, `fix`,
+  `qualify` or `rename`, is its own root (for a file, the directory that holds it), as `build` and `check` of a directory take
+  it. 0.6.0 climbed through the directories above that hold source and compiled from the highest of them: `maxon test src/lib`
+  and `maxon check src/lib/x.maxtest` with no project file compiled from the highest ancestor of `src/lib` that holds source,
+  where `lib` was a module of that root; they now compile from `src/lib`. A path in the `stdlib/` or `runtime/` found above
+  the running compiler is rooted at that tier.
+  Fix: put a `.maxproj` file in the directory meant as the root; one that declares no target roots the project at its own
+  directory.
 - `SampleTimer.wait()` parks the calling green thread until its deadline, as `sleep` does, where it blocked the thread, so
   the other coroutines of its strand run between the samples (a drain of the sampled child's output started with `async`,
   which a child that writes more than a pipe holds needs to end). Its deadlines are on the clock of `Clock.nowNanos()` on

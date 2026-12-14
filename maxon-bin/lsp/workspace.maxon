@@ -179,8 +179,9 @@ function askerRootOf(full String, consumes rest Option with String) returns Opti
 	end 'rest'
 end 'askerRootOf'
 
-// Climb is where the search for a document's project ends: the nearest directory, from the document's own upward and stopping
-// at the workspace folder that holds it, that is a library tier of a checkout, a scriptlib, or holds a project file, or
+// Climb is where the search for a document's project ends, from the document's own directory upward and stopping at the
+// workspace folder that holds it: the nearest directory that is a library tier of a checkout or a scriptlib, below the project
+// file that governs the document (project.governingProjectFile, the outermost as for the command line); that project file; or
 // neither.
 export union Climb
 	tier(dir String)
@@ -194,10 +195,14 @@ export function climbOf(path String, folders Folders, mutates walk project.Walk)
 	if project.isProjectFilePath(path) then return projectFileClimbOf(path, walk: walk)
 	let ceiling = ceilingOf(path, folders: folders, places: walk.places)
 	var dir = project.parentDir(path)
+	let governing = project.governingProjectFile(dir, ceiling: ceiling, walk: walk)
 	while true 'climb'
 		if isLibraryTier(dir, walk: walk) or isScriptlibTier(dir, walk: walk) then return Climb.tier(dir)
-		let found = project.projectFilesIn(dir, walk: walk)
-		if found.count() > 0 then return Climb.projectFile(dir, path: found.get(0).clone())
+		let governs = match governing 'governing'
+			some(file) gives walk.places.samePlace(project.parentDir(file), b: dir)
+			none gives false
+		end 'governing'
+		if governs then return Climb.projectFile(dir, path: governing.unwrap())
 		let atCeiling = match ceiling 'ceiling'
 			some(top) gives walk.places.samePlace(dir, b: top)
 			none gives false

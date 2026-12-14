@@ -52,20 +52,17 @@ type RootDecisions
 		return RootDecisions{options: options.clone(), decided: ProjectRootsList.create(0), byDir: table.StringMap.new()}
 	end 'make'
 
-	// projectOf is the one decision of the project a path is part of. Below the outermost directory at or above it that holds a
-	// project file (project.governingProjectFile), it is the first source root, in the order the targets are declared, that
-	// holds the path, or that directory where the project file declares no target; with no project file above, it is the
-	// directories above the path that hold source (project.sourceRootOf). A path of the library is part of the whole library.
+	// projectOf is the one decision of the project a path is part of (statementOf). In a tier of the home it is the tier's root.
+	// Below a project file it is the first source root, in the order the targets are declared, that holds the path, or the
+	// project file's directory where it declares no target. With neither it is the path itself, or the directory of a file of
+	// tests: nothing above the path that is not a project file takes part.
 	function projectOf(mutates self, path String) returns PathProject
 		let full = project.absolutePath(path)
-		let library = project.libraryHolding(options.home, path: full)
-		if library.isSome() then return PathProject.rooted(library.unwrap())
-		let start = full.clone() if project.isDirectoryPath(full) else project.parentDir(full)
-		var walk = project.Walk.new()
-		return match consumes project.governingProjectFile(start, walk: walk) 'marked'
-			some(file) gives self.placedBelow(path, dir: project.parentDir(file))
-			none gives PathProject.rooted(project.sourceRootOf(start, walk: walk))
-		end 'marked'
+		return match consumes statementOf(options.home, full: full) 'stated'
+			tier(root) gives PathProject.rooted(root)
+			projectFile(file) gives self.placedBelow(path, dir: project.parentDir(file))
+			unstated gives PathProject.rooted(project.directoryAt(full))
+		end 'stated'
 	end 'projectOf'
 
 	function placedBelow(mutates self, path String, dir String) returns PathProject
@@ -80,6 +77,36 @@ type RootDecisions
 		return rootOfPath(path, roots: try decided.get(index) otherwise panic("projectOfPath: a decision past the list"), dir: dir)
 	end 'placedBelow'
 end 'RootDecisions'
+
+// Statement is what states the project of a path: the tier of the home that holds it, at the tier's root (project.tierHolding),
+// before any project file; the project file that governs it (project.governingProjectFile); or neither.
+union Statement
+	tier(root String)
+	projectFile(file String)
+	unstated
+
+	// place is the directory that states the project: the tier's root or the project file's directory.
+	function place() returns Option with String
+		return match self 'stated'
+			tier(root) gives Option.some(root.clone())
+			projectFile(file) gives Option.some(project.parentDir(file))
+			unstated gives Option.none
+		end 'stated'
+	end 'place'
+end 'Statement'
+
+// statementOf is what states the project of the absolute path full.
+function statementOf(home ast.Home, full String) returns Statement
+	match consumes project.tierHolding(home, path: full) 'tier'
+		some(root) then return Statement.tier(root)
+		none then break
+	end 'tier'
+	var walk = project.Walk.new()
+	return match consumes project.governingProjectFile(project.directoryAt(full), ceiling: Option.none, walk: walk) 'governing'
+		some(file) gives Statement.projectFile(file)
+		none gives Statement.unstated
+	end 'governing'
+end 'statementOf'
 
 // projectOfPath is the project of one path (RootDecisions.projectOf).
 function projectOfPath(path String, options Options) returns PathProject
@@ -133,21 +160,6 @@ union ProjectTests
 	rooted(root String, files ast.StringList)
 	refused(dir String, refusal projectfile.Refusal)
 
-	function isRootedAt(at String) returns bool
-		return match self 'tests'
-			rooted(root, _) gives project.samePlace(root, b: at)
-			refused(_, _) gives false
-		end 'tests'
-	end 'isRootedAt'
-
-	// rootedFiles are the files of a root's tests; a refusal holds none.
-	function rootedFiles() returns ast.StringList
-		return match self 'tests'
-			rooted(_, files) gives files.clone()
-			refused(dir, _) panic("test: the project file of {dir} refused its tests, which no root holds")
-		end 'tests'
-	end 'rootedFiles'
-
 	// place is the root of the tests, or the directory of the project file that refused them.
 	function place() returns String
 		return match self 'tests'
@@ -162,6 +174,40 @@ typealias ProjectTestsList = Array with ProjectTests
 typealias PathProjects = Array with PathProject
 
 typealias GroupOfDir = table.StringMap with Count
+
+// testsOfNamed are the files of tests below the directory named that are part of its project, in their order: every file but
+// those whose project a tier or a project file below named states, which go to stated. The named directory's project is
+// decided once, for every directory below it, so that a directory below it is never a project of its own.
+function testsOfNamed(files ast.StringList, named String, home ast.Home, mutates stated ast.StringList) returns ast.StringList
+	var own = ast.StringList.create(0)
+	var belowOfDir as table.StringMap with bool
+	belowOfDir = table.StringMap.new()
+	for file in files 'files'
+		let dir = project.parentDir(file)
+		var below as bool
+		var slot as Count
+		if belowOfDir.find(dir, slot: slot) 'known'
+			below = belowOfDir.valueAt(slot)
+		end 'known' else 'decided'
+			below = isStatedBelow(statementOf(home, full: dir).place(), named: named)
+			belowOfDir.insert(dir.clone(), value: below)
+		end 'decided'
+		if below 'stated'
+			stated.push(file.clone())
+		end 'stated' else 'own'
+			own.push(file.clone())
+		end 'own'
+	end 'files'
+	return own
+end 'testsOfNamed'
+
+// isStatedBelow is whether place, the directory that states a project, lies below the directory named and is not it.
+function isStatedBelow(place Option with String, named String) returns bool
+	return match place 'place'
+		some(dir) gives not project.samePlace(dir, b: named) and project.pathBelow(dir, dir: named).isSome()
+		none gives false
+	end 'place'
+end 'isStatedBelow'
 
 // testsByProject are the files of tests grouped by the project each is part of (RootDecisions.projectOf of its directory), in
 // the order the files first meet each project, and each project's files in their order.
@@ -223,10 +269,10 @@ function testsRootOfPath(path String, options Options) returns TestsRootOfPath
 end 'testsRootOfPath'
 
 // testsRootOf is the root that a file of tests named as path is read in by a compile and by the language server's store: the
-// one its command decided (decided, from testsRootOfPath), and where none did, as for the language server's file of tests
-// outside any project file, the directories above it that hold source (project.sourceRootOf). It is none for any other path.
-// A command that reads a program from a path it was given decides the root with testsRootOfPath, never here.
-function testsRootOf(path String, decided Option with String, mutates walk project.Walk) returns Option with String
+// one its command decided (decided, from testsRootOfPath), and where none did, as for the language server's file of tests that
+// it placed in no project, its own directory (project.directoryAt), as projectOf roots a path nothing states. It is none for
+// any other path. A command that reads a program from a path it was given decides the root with testsRootOfPath, never here.
+function testsRootOf(path String, decided Option with String) returns Option with String
 	if decided.isSome() or not project.endsWithMaxtest(path) then return decided.clone()
-	return Option.some(project.sourceRootOf(project.parentDir(project.absolutePath(path)), walk: walk))
+	return Option.some(project.directoryAt(project.absolutePath(path)))
 end 'testsRootOf'

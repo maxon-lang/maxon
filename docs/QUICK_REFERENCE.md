@@ -10,7 +10,7 @@
 | `character literal` | Grapheme cluster | `'A'`, `'é'` |
 | `string literal` | UTF-8 string | `"hello"` |
 | `byte string literal` | ByteArray from string | `b"hello"` |
-| `cstring` | NUL-terminated UTF-8 pointer, nameable only in `stdlib/` and `runtime/` sources (E3185 elsewhere) | `s.cstr()` |
+| `cstring` | NUL-terminated UTF-8 pointer, nameable only in sources of the `stdlib/`, `runtime/` and `maxon-bin/` found above the running compiler (E3185 elsewhere) | `s.cstr()` |
 
 ## Ranged Type Aliases
 
