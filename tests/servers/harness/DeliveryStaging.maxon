@@ -1,0 +1,34 @@
+public let DebugInfoSuffix = ".mxdbg"
+
+public let StagingDirectoryPrefix = ".staging-"
+
+let StagingDigestDigits = 12 as Count
+
+let StagingEntryPrefix = "process-"
+
+// A build of an output stages its files in a directory beside it that its file name alone fixes, so that every build of one output
+// meets in one directory (ast.stagingOf), and each process has its own entry of it (ast.Delivery.entry).
+
+// stagingDirectoryOf is the staging directory beside output: the leading hexadecimal digits of the SHA-256 of its file name.
+public function stagingDirectoryOf(output FilePath) returns FilePath
+	let digits = Hex.encode(sha256(output.filename().toByteArray()))
+	let parent = try output.parent() otherwise panic("the gate could not run — the output {output} has no directory.")
+	return parent.join("{StagingDirectoryPrefix}{digits.sliceBytes(0, endPos: StagingDigestDigits)}")
+end 'stagingDirectoryOf'
+
+// stagingEntryOf is the entry of the staging directory beside output that a build of the process with id pid makes.
+public function stagingEntryOf(output FilePath, pid Pid) returns FilePath
+	return stagingDirectoryOf(output).join("{StagingEntryPrefix}{processTag(pid)}")
+end 'stagingEntryOf'
+
+// stagingLeftoversOf are the entries a build of output leaves in its staging directory, none where the directory is gone.
+public function stagingLeftoversOf(output FilePath) returns FilePathArray
+	let staging = stagingDirectoryOf(output)
+	if not Directory.isDirectory(staging) then return FilePathArray.create(0)
+	return listing(staging)
+end 'stagingLeftoversOf'
+
+// debugInfoBeside is the sidecar an executable that was built with debug info has beside it.
+public function debugInfoBeside(binary FilePath) returns FilePath
+	return try FilePath.from("{binary}{DebugInfoSuffix}") otherwise panic("{binary}{DebugInfoSuffix} is no path")
+end 'debugInfoBeside'
