@@ -1,0 +1,53 @@
+let AffinityCaseDirName = "cli-a-program-under-maxon-affinity-runs-on-the-one-processor-it-names"
+
+let AffinityVariable = "MAXON_AFFINITY"
+
+let AffinityMaxProcsVariable = "MAXON_MAX_PROCS"
+
+// AffinityProcessorsSource prints the processors its scheduler runs on. Its async call makes it a program that runs the
+// scheduler, the programs that read the variable.
+let AffinityProcessorsSource = "function processors() returns String\n\treturn \"\{Scheduler.processorCount()\}\\n\"\nend 'processors'\n\nfunction main() returns ExitCode\n\tlet counted = async processors()\n\tprint(await counted)\n\treturn 0\nend 'main'\n"
+
+let AffinityRefusedExitCode = 1
+
+#if os(macOS)
+	let AffinityRefusalTail = " cannot be kept: macOS lets no process choose the processors it runs on; unset it\n"
+#else
+	let AffinityRefusalTail = " is not a processor this process may run on: expected the index of one, in decimal from 0\n"
+#endif
+
+// runUnderAffinity builds the program in a directory of the value's and runs it with MAXON_AFFINITY set to the value, and
+// MAXON_MAX_PROCS, which the runner passes on, emptied, so that the count is the processors the process may run on.
+function runUnderAffinity(value String) returns MxCollectedOutput
+	let caseDirName = "{AffinityCaseDirName}-{value}"
+	let executable = harness.debuggeeIn(caseDirName, source: AffinityProcessorsSource)
+	let caseDir = harness.testScratchDir().join(caseDirName)
+	let environment = Environment.inheritUpdating([AffinityVariable: value.clone(), AffinityMaxProcsVariable: ""])
+	let ran = harness.spawnIn(MxExecutable.path(executable), arguments: StringArray.create(0), staged: caseDir, what: "the program under {AffinityVariable}={value}", environment: environment)
+	harness.discardStagedDir(caseDir)
+	return ran
+end 'runUnderAffinity'
+
+#if os(Windows) or os(Linux)
+	test 'a program under MAXON_AFFINITY runs its scheduler on the one processor the variable names'
+		let ran = runUnderAffinity("0")
+		try Expect.equal(ran.exitCode(), expected: 0, message: "the program ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+		try Expect.equal(ran.stdout, expected: "1\n", message: "a process pinned to one processor runs its scheduler on one: {ran.stderr}")
+	end 'a program under MAXON_AFFINITY runs its scheduler on the one processor the variable names'
+#endif
+
+#if os(macOS)
+	test 'a program under MAXON_AFFINITY is refused before main on macOS, which lets no process choose its processors'
+		let ran = runUnderAffinity("0")
+		try Expect.equal(ran.exitCode(), expected: AffinityRefusedExitCode, message: "the program ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+		try Expect.equal(ran.stderr, expected: "{AffinityVariable}=0{AffinityRefusalTail}", message: "the refusal names the variable and its value: {ran.stdout}")
+		try Expect.equal(ran.stdout, expected: "", message: "main never runs")
+	end 'a program under MAXON_AFFINITY is refused before main on macOS, which lets no process choose its processors'
+#endif
+
+test 'a MAXON_AFFINITY that names no processor is refused before main'
+	let ran = runUnderAffinity("first")
+	try Expect.equal(ran.exitCode(), expected: AffinityRefusedExitCode, message: "the program ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	try Expect.equal(ran.stderr, expected: "{AffinityVariable}=first{AffinityRefusalTail}", message: "the refusal names the variable and its value: {ran.stdout}")
+	try Expect.equal(ran.stdout, expected: "", message: "main never runs")
+end 'a MAXON_AFFINITY that names no processor is refused before main'

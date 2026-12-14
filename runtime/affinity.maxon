@@ -1,0 +1,55 @@
+// MAXON_AFFINITY, a testing aid as MAXON_PREEMPT is, runs the whole process on the one logical processor it names, so that a
+// load pinned there holds the program's threads behind it. It is read before the scheduler makes its record or any thread
+// (affinityAtStart): a Linux thread takes the mask of the thread that made it, and the monitor's first turn is among what such
+// a load delays. Go has no such switch. macOS lets no process choose its processors, so it refuses any value.
+let affinityVariable = "MAXON_AFFINITY"
+
+let affinityRefusalPrefix = "MAXON_AFFINITY="
+
+#if os(macOS)
+	let affinityRefusalTail = " cannot be kept: macOS lets no process choose the processors it runs on; unset it\n"
+#else
+	let affinityRefusalTail = " is not a processor this process may run on: expected the index of one, in decimal from 0\n"
+#endif
+
+// affinityAtStart pins the process to the processor MAXON_AFFINITY names, or refuses its value.
+function affinityAtStart()
+	var unset = 0 as Count
+	let text = osEnvironmentVariable(affinityVariable, errorAddress: __Raw.addressOf(unset))
+	if unset != 0 or text == "" then return
+	let bytes = __Raw.stringBytes(text)
+	let length = __Raw.stringLength(text)
+	#if os(Windows) or os(Linux)
+		var processor as Count
+		if decimalNumber(bytes, from: 0, until: length, value: processor) and pinProcess(processor) then return
+	#endif
+	refuseVariable(affinityRefusalPrefix, value: bytes, length: length, tail: affinityRefusalTail)
+end 'affinityAtStart'
+
+#if os(Windows)
+	// processorMaskBits is how many processors a process's affinity mask names, a bit each: those of its processor group.
+	let processorMaskBits = 64 as Count
+
+	// pinProcess sets the process's affinity mask to one processor, and says whether Windows took it: it refuses a processor
+	// outside the mask the system gives the process.
+	function pinProcess(processor Count) returns bool
+		if processor >= processorMaskBits then return false
+		return dword(__Raw.callImport2("SetProcessAffinityMask", arg1: __Raw.callImport0("GetCurrentProcess"), arg2: lowBit shl processor)) != 0
+	end 'pinProcess'
+#endif
+
+#if os(Linux)
+	// bitOfByteMask takes the place of a processor's bit in its byte of an affinity mask.
+	let bitOfByteMask = 7 as Count
+
+	// pinProcess sets the calling thread's affinity mask to one processor, and says whether the kernel took it: it refuses a
+	// processor past the mask's room and one the process may not run on.
+	function pinProcess(processor Count) returns bool
+		let byte = processor shr bitsPerByteShift
+		if byte >= affinityMaskBytes then return false
+		let mask = __Raw.frameBuffer(affinityMaskBytes)
+		fillBytes(mask, count: affinityMaskBytes, value: 0)
+		__Raw.storeByte(mask, offset: byte, value: (lowBit shl (processor and bitOfByteMask)) as Byte)
+		return not failed(__Raw.syscall3(linuxSysSchedSetaffinity, arg1: 0, arg2: affinityMaskBytes, arg3: mask))
+	end 'pinProcess'
+#endif

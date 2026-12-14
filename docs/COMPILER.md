@@ -5025,7 +5025,10 @@ the process may use (`availableProcessors`, as Go's default GOMAXPROCS counts th
 a job object's own affinity is in, and on Linux no more than its cgroup's CPU quota, read only for a mask of more than one
 processor; macOS's online processors) or as `MAXON_MAX_PROCS` asks (a decimal count from 1
 to 2^31 - 1 with an optional `+`, as maxon reads it; any other value is ignored); `Scheduler.processorCount()` is that count
-(`osProcessorCount`), the same before the first behaviour as after it. A processor's record (2 KB, most of it its run queue)
+(`osProcessorCount`), the same before the first behaviour as after it. `MAXON_AFFINITY`, a testing aid, pins the process
+to the one logical processor it names before the scheduler makes a thread (`affinityAtStart`, `runtime/affinity.maxon`: the
+process's mask on Windows, the main thread's on Linux, which every later thread inherits), and is refused on macOS, which
+has no affinity. A processor's record (2 KB, most of it its run queue)
 is made when a thread first takes it (`makeProc`), so a program that keeps one busy holds one; those not yet made count as
 idle. The main thread is thread 0 with processor 0 from `mainRun` on, which also starts the monitor; other threads are
 started by work, each with the main thread's 256 MB stack reserve. A behaviour is a green thread:
