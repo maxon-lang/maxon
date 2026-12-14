@@ -1,0 +1,33 @@
+let UnnamedRootCaseDirName = "cli-cache-with-no-root-named-is-refused"
+
+let CacheOffRefusalCaseDirName = "cli-cache-with-the-cache-off-is-refused"
+
+let CacheOffWord = "off"
+
+// cacheRuns are the command lines of `maxon cache`, with no verb and with each.
+function cacheRuns() returns Array with StringArray
+	return [[CacheCommandName], [CacheCommandName, TrimVerb], [CacheCommandName, ClearVerb]]
+end 'cacheRuns'
+
+test 'a cache, a trim and a clear where no variable of this host names a root are refused, naming every variable in the order the compiler reads them'
+	let staged = stagedCacheCase(UnnamedRootCaseDirName, files: harness.TreeFileArray.create(0))
+	let named = harness.joined(harness.cacheRootVariables(), separator: ", ")
+	let refusal = "{NoCacheRefusal}none of {named} is set{RootCure}\n"
+	for arguments in cacheRuns() 'runs'
+		let ran = staged.runWithEnvironment(arguments, overrides: harness.unnamedCacheRootOverrides())
+		try staged.expectRun(ran, exitCode: 1, stdout: "", stderr: refusal, what: "`maxon {harness.joined(arguments, separator: harness.Space)}` with no root named")
+	end 'runs'
+	staged.discard()
+end 'a cache, a trim and a clear where no variable of this host names a root are refused, naming every variable in the order the compiler reads them'
+
+test 'a cache, a trim and a clear with the cache off are refused, and touch the root of the next variable not at all'
+	let staged = stagedCacheCase(CacheOffRefusalCaseDirName, files: [cacheFile("modules/a.entry", content: "entry")])
+	let refusal = "{NoCacheRefusal}{harness.CacheRootVariable} is {CacheOffWord}\n"
+	for arguments in cacheRuns() 'runs'
+		let overrides = harness.onlyCacheRootOverrides(harness.CacheRootVariable, value: CacheOffWord, others: "{staged.cacheRoot}")
+		let ran = staged.runWithEnvironment(arguments, overrides: overrides)
+		try staged.expectRun(ran, exitCode: 1, stdout: "", stderr: refusal, what: "`maxon {harness.joined(arguments, separator: harness.Space)}` with the cache off")
+	end 'runs'
+	harness.expectTree(staged.cacheRoot, tree: [cacheFile("modules/a.entry", content: "entry")], what: "`maxon {CacheCommandName}` with the cache off")
+	staged.discard()
+end 'a cache, a trim and a clear with the cache off are refused, and touch the root of the next variable not at all'

@@ -64,6 +64,11 @@ release's version as its heading when the release is cut.
   signalled. On Linux a process whose main thread has left while another of its threads runs answers `true`, where it answered
   `false`, and `Process.endDescendants` ends and answers it, where it left it running.
   Fix: a program that read a process's figures after `isAlive` answered `false` opens it first (`Process.open`) and waits for its end with `waitExit`.
+- `Process.namespace()` on Linux names the machine as well as the pid space, so that equal answers mean two processes may
+  probe each other's ids. It answers the machine's identity (`/etc/machine-id`, else `/var/lib/dbus/machine-id`, else the
+  kernel's boot id), `/` and the `/proc/self/ns/pid` link target, such as `73a649d35a3e0963c06ad1c963dca5c5/pid:[4026531836]`,
+  where it answered the link alone, which is the same on every machine's initial namespace.
+  Fix: a program that wants the pid namespace's link reads `/proc/self/ns/pid` itself.
 - A project's walk claims each directory and file once, by its physical path through every symbolic link and junction. A
   link inside the project to a directory the walk reaches anyway (a sibling, or a directory above the link) is refused with
   `E1907` at the link, where its modules compiled twice or, for a link above it, the walk did not end. A directory that cannot

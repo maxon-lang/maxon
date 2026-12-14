@@ -1,0 +1,39 @@
+let UpgradeVariablesCaseDirName = "cli-upgrade-dry-run-names-the-variables-the-run-sets"
+
+let UpgradeCallersModulePathName = "PSModulePath"
+
+let UpgradeAssignmentMark = "="
+
+// upgradeVariableNamesIn are the names of the words of a command that assign a variable, in order: a word that holds `=` after a name.
+function upgradeVariableNamesIn(command String) returns StringArray
+	var names = StringArray.create(0)
+	for word in command.split(harness.Space) 'eachWord'
+		if word.startsWith(UpgradeAssignmentMark) or not word.contains(UpgradeAssignmentMark) then continue
+		let markAt = try word.findFirst(UpgradeAssignmentMark) otherwise panic("the gate could not run — '{word}' holds `{UpgradeAssignmentMark}` and yet does not contain it.")
+		names.push(word.slice(word.startIndex(), endIndex: markAt).clone())
+	end 'eachWord'
+	return names
+end 'upgradeVariableNamesIn'
+
+function upgradeExpectedVariableNames() returns StringArray
+	#if os(Windows)
+		return [UpgradeInstallRootVariable, UpgradeCallersModulePathName]
+	#else
+		return [UpgradeInstallRootVariable]
+	#endif
+end 'upgradeExpectedVariableNames'
+
+test 'an upgrade dry run names the variables its run sets, whatever the caller set of them'
+	let install = harness.InstalledCompiler.staged(UpgradeVariablesCaseDirName, layout: harness.InstallLayout.scriptInstall)
+	var overrides = upgradeEnvironment(install)
+	overrides.upsert(UpgradeCallersModulePathName, value: "{install.commands.root.join(UpgradeDecoyInstallDirName)}")
+	let ran = install.run([UpgradeCommandName, UpgradeDryRunFlag], overrides: overrides)
+	try install.expectRun(ran, exitCode: 0, stdout: upgradeDryRunPlan(), stderr: "", what: "`maxon {UpgradeCommandName} {UpgradeDryRunFlag}` with {UpgradeInstallRootVariable} and {UpgradeCallersModulePathName} set by the caller")
+	var commandLine = ""
+	for line in harness.outputLines(ran.stdout) 'eachLine'
+		if line.startsWith("command: ") then commandLine = line.clone()
+	end 'eachLine'
+	let named = upgradeVariableNamesIn(commandLine)
+	try Expect.equal(harness.joined(named, separator: harness.Space), expected: harness.joined(upgradeExpectedVariableNames(), separator: harness.Space), message: "the dry run's command assigns other variables than the run sets: {commandLine}")
+	install.discard()
+end 'an upgrade dry run names the variables its run sets, whatever the caller set of them'

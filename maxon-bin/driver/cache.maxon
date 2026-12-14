@@ -156,18 +156,8 @@ end 'warnOfUnmadeCache'
 
 // recordsFolder is the directory of the projects' records of the compiler release (projectRecordsFolder).
 function recordsFolder(mode CacheRootMode) returns CacheFolder
-	return cacheFolder(FilePath.joinedSpelling(projectRecordsFolder, name: recordFormatFolder), mode: mode)
+	return cacheFolder(recordsFolderRow().name, mode: mode)
 end 'recordsFolder'
-
-// filesOfFolder are the files of the records' directory folder with their times, none where no root holds it.
-function filesOfFolder(consumes folder CacheFolder) returns CacheFiles
-	return match consumes folder 'folder'
-		at(dir) gives cacheFiles(dir)
-		off or
-		absent or
-		unmade gives CacheFiles.create(0)
-	end 'folder'
-end 'filesOfFolder'
 
 // cacheIsOff is whether cacheRootVariable turns the build cache off.
 function cacheIsOff() returns bool
@@ -1282,19 +1272,122 @@ end 'CacheFile'
 
 typealias CacheFiles = Array with CacheFile
 
-// isCacheFile is whether a file of a directory of the cache is one the cache wrote and a trim or a clear may delete: an entry, a
-// checked state, a summary, the library's names index, a project's record or a temporary file, never the stamp of the trims nor
-// anything else that is there.
-function isCacheFile(path String) returns bool
-	return path.endsWith(entryExtension) or path.endsWith(checkedExtension) or path.endsWith(speculationExtension) or path.endsWith(indexExtension) or path.endsWith(recordExtension) or path.endsWith(buildRecordExtension) or path.endsWith(ast.temporaryExtension)
+// CacheFileName is how the files of one kind the cache writes are named: every name with an ending, or one whole name.
+union CacheFileName
+	ending(text String)
+	whole(name String)
+end 'CacheFileName'
+
+// FileTrim is what a trim does to a kind of file of the cache: deletes a file of it unused for trimLimitSeconds, or keeps it.
+enum FileTrim
+	deletesStale
+	keeps
+end 'FileTrim'
+
+// CacheFileKind is a kind of file the cache writes in one of its directories, and what a trim does to it.
+type CacheFileKind
+	let naming as CacheFileName
+	let trim as FileTrim
+
+	static function make(consumes naming CacheFileName, trim FileTrim) returns CacheFileKind
+		return CacheFileKind{naming: naming, trim: trim}
+	end 'make'
+
+	function names(path String) returns bool
+		return match self.naming 'naming'
+			ending(text) gives path.endsWith(text)
+			whole(name) gives isNamed(path, name: name)
+		end 'naming'
+	end 'names'
+end 'CacheFileKind'
+
+// isNamed is whether the last name of path is name.
+function isNamed(path String, name String) returns bool
+	if not path.endsWith(name) then return false
+	if path.byteLength() == name.byteLength() then return true
+	let separator = try path.byteLength() - name.byteLength() - 1 otherwise panic("cache: {path} ends with {name} and is longer")
+	return FilePath.isSeparator(path.byteAt(separator))
+end 'isNamed'
+
+typealias CacheFileKinds = Array with CacheFileKind
+
+// CacheFolderRow is a directory of the cache root, by its path in the root, and the kinds of file the cache writes there. A clear
+// deletes every file of every kind and keeps the directories, which a compile makes once as it starts and then writes into.
+// No lock lives in the cache: a build's lock is in its output's staging directory (ast.outputLockOf), so no trim, clear or
+// bound of the records deletes one.
+type CacheFolderRow
+	export let name as String
+	export let kinds as CacheFileKinds
+
+	static function make(consumes name String, consumes kinds CacheFileKinds) returns CacheFolderRow
+		return CacheFolderRow{name: name, kinds: kinds}
+	end 'make'
+
+	// wrote is whether the file at path of this directory is one of the kinds the cache writes there.
+	function wrote(path String) returns bool
+		for kind in self.kinds 'kinds'
+			if kind.names(path) then return true
+		end 'kinds'
+		return false
+	end 'wrote'
+
+	// trims is whether a trim deletes the file at path of this directory once it is stale.
+	function trims(path String) returns bool
+		for kind in self.kinds 'kinds'
+			if kind.names(path) then return kind.trim == FileTrim.deletesStale
+		end 'kinds'
+		return false
+	end 'trims'
+end 'CacheFolderRow'
+
+typealias CacheFolderRows = Array with CacheFolderRow
+
+// The cache's directories: the build cache's, which a trim keeps to the files used in the last trimLimitSeconds, the projects'
+// records of the compiler release, which a project keeps however long it goes unbuilt (releases.maxon bounds their count), and
+// the outputs' build records (buildrecord.maxon). Every directory may hold a temporary file that a stopped write left.
+function modulesFolderRow() returns CacheFolderRow
+	var kinds = endingKinds([entryExtension, checkedExtension, speculationExtension, indexExtension, ast.temporaryExtension], trim: FileTrim.deletesStale)
+	kinds.push(CacheFileKind.make(CacheFileName.whole(trimStampName.clone()), trim: FileTrim.keeps))
+	return CacheFolderRow.make(moduleCacheFolder.clone(), kinds: kinds)
+end 'modulesFolderRow'
+
+function recordsFolderRow() returns CacheFolderRow
+	return CacheFolderRow.make(FilePath.joinedSpelling(projectRecordsFolder, name: recordFormatFolder), kinds: endingKinds([recordExtension, ast.temporaryExtension], trim: FileTrim.keeps))
+end 'recordsFolderRow'
+
+function buildsFolderRow() returns CacheFolderRow
+	return CacheFolderRow.make(buildRecordsFolder.clone(), kinds: endingKinds([buildRecordExtension, ast.temporaryExtension], trim: FileTrim.keeps))
+end 'buildsFolderRow'
+
+function endingKinds(endings ast.StringList, trim FileTrim) returns CacheFileKinds
+	var kinds = CacheFileKinds.create(0)
+	for ending in endings 'endings'
+		kinds.push(CacheFileKind.make(CacheFileName.ending(ending.clone()), trim: trim))
+	end 'endings'
+	return kinds
+end 'endingKinds'
+
+function cacheFolderRows() returns CacheFolderRows
+	return [modulesFolderRow(), recordsFolderRow(), buildsFolderRow()]
+end 'cacheFolderRows'
+
+// isCacheFile is whether a file of a directory of the cache is of a kind the cache writes in one of its directories
+// (cacheFolderRows), which a clear deletes; anything else that is there is kept.
+function isCacheFile(path String, rows CacheFolderRows) returns bool
+	for row in rows 'rows'
+		if row.wrote(path) then return true
+	end 'rows'
+	return false
 end 'isCacheFile'
 
-// staleFiles are the paths of the files of the cache among files that were last written longer than limit seconds before now.
+// staleFiles are the paths of the files of the build cache's directory among files that a trim deletes (modulesFolderRow) and
+// that were last written longer than limit seconds before now.
 function staleFiles(files CacheFiles, now Count, limit Count) returns ast.StringList
+	let modules = modulesFolderRow()
 	var stale = ast.StringList.create(0)
 	for i in 0 upto files.count() 'files'
 		let written = files.get(i).written
-		if isCacheFile(files.get(i).path) and now > written and now - written > limit then stale.push(files.get(i).path.clone())
+		if modules.trims(files.get(i).path) and now > written and now - written > limit then stale.push(files.get(i).path.clone())
 	end 'files'
 	return stale
 end 'staleFiles'
@@ -1304,9 +1397,10 @@ function cacheFiles(dir String) returns CacheFiles
 	var files = CacheFiles.create(0)
 	let at = try FilePath.from(dir) otherwise return files
 	let listed = try Directory.list(at) otherwise return files
+	let rows = cacheFolderRows()
 	for i in 0 upto listed.count() 'each'
 		let path = listed.get(i).toString()
-		if isCacheFile(path) 'cache'
+		if isCacheFile(path, rows: rows) 'cache'
 			match fileTime(path) 'time'
 				some(t) then files.push(CacheFile.make(path, written: t))
 				none then continue 'each'
@@ -1316,21 +1410,71 @@ function cacheFiles(dir String) returns CacheFiles
 	return files
 end 'cacheFiles'
 
-// deleteAll deletes the files at paths, and gives how many it deleted. A file that another compile has open is left, and so
-// is one another compile deleted first: a compile that looks for a deleted entry misses it and makes it again.
-function deleteAll(paths ast.StringList) returns Count
-	var deleted = 0 as Count
-	for i in 0 upto paths.count() 'each'
-		let at = try FilePath.from(paths.get(i)) otherwise continue 'each'
-		try 'delete'
-			File.delete(at)
-			deleted = table.successor(deleted)
-		end 'delete' otherwise 'kept'
-			continue 'each'
-		end 'kept'
+// KeptFile is a file that a deletion left, and why.
+type KeptFile
+	export let path as String
+	export let reason as String
+
+	static function make(consumes path String, consumes reason String) returns KeptFile
+		return KeptFile{path: path, reason: reason}
+	end 'make'
+end 'KeptFile'
+
+typealias KeptFiles = Array with KeptFile
+
+// Deletion is what deleteAll did: how many files it deleted, and each it kept.
+type Deletion
+	export var deleted as Count
+	export var kept as KeptFiles
+
+	static function empty() returns Deletion
+		return Deletion{deleted: 0, kept: KeptFiles.create(0)}
+	end 'empty'
+end 'Deletion'
+
+// EntryRemoval is what a delete of one entry did: removed it, found it gone, or was refused, for a reason.
+union EntryRemoval
+	removed
+	gone
+	kept(reason String)
+end 'EntryRemoval'
+
+let notAPathReason = "it is not a path the system can name"
+
+let filledDirectoryReason = "it is a directory that holds entries"
+
+// deleteAll deletes the files at paths, and is how many it deleted and each it kept. A file that another compile has open is
+// kept, and one that another compile deleted first is neither: a compile that looks for a deleted entry misses it and makes it
+// again.
+function deleteAll(paths ast.StringList) returns Deletion
+	var done = Deletion.empty()
+	for path in paths 'each'
+		match consumes removalOf(path) 'removal'
+			removed then done.deleted = table.successor(done.deleted)
+			gone then continue 'each'
+			kept(reason) then done.kept.push(KeptFile.make(path.clone(), reason: reason))
+		end 'removal'
 	end 'each'
-	return deleted
+	return done
 end 'deleteAll'
+
+// removalOf deletes the entry at path as a file and, where the system refuses that, as an empty directory, as Go's os.Remove
+// does: a link to a directory, which Windows deletes only as a directory, goes as one entry, and what it names stays.
+function removalOf(path String) returns EntryRemoval
+	let at = try FilePath.from(path) otherwise return EntryRemoval.kept(notAPathReason)
+	try File.delete(at.clone()) otherwise (asFile) 'notAFile'
+		if asFile == FileAccessError.notFound then return EntryRemoval.gone
+		try Directory.delete(at) otherwise (asDirectory) 'notADirectory'
+			return match asDirectory 'why'
+				notFound gives EntryRemoval.gone
+				notEmpty gives EntryRemoval.kept(filledDirectoryReason)
+				busy or
+				deleteFailed gives EntryRemoval.kept(ast.deleteRefusal(asFile))
+			end 'why'
+		end 'notADirectory'
+	end 'notAFile'
+	return EntryRemoval.removed
+end 'removalOf'
 
 // trimWhenDue trims the cache at the end of a compile that used it, where the last trim is a day old: the stamp is written
 // first, so that the compiles that end meanwhile find the trim done.
@@ -1347,58 +1491,119 @@ function trimWhenDue(setup CacheSetup)
 	_ = deleteAll(staleFiles(cacheFiles(setup.dir), now: now, limit: trimLimitSeconds))
 end 'trimWhenDue'
 
-let cacheTrimVerb = "trim"
-
-let cacheClearVerb = "clear"
-
-// cacheCommand is `cache`: with no verb it says where the cache is and what it holds, `cache trim` deletes what a trim would
-// whether one is due or not, and `cache clear` deletes every file the cache wrote, the projects' records of the compiler
-// release included.
+// cacheCommand is `cache`: with no verb it says where the cache is and what it holds over every directory of cacheFolderRows,
+// `cache trim` deletes what a trim would whether one is due or not, and `cache clear` deletes every file the cache wrote. None
+// of them makes a directory: one that is not there holds nothing. The command line has refused every other verb.
 function cacheCommand(rest StringArray) returns ExitCode
-	var dir = ""
-	match cacheFolder(moduleCacheFolder, mode: CacheRootMode.make) 'folder'
-		at(made) then dir = made.clone()
+	var root = ""
+	match consumes foundCacheRoot() 'root'
+		at(dir) then root = dir
 		off then return failCacheCommand("cache: there is no build cache: {cacheRootVariable} is {cacheOff}")
 		absent then return failCacheCommand("cache: there is no build cache: none of {cacheRootVariables()} is set; {cacheRootCure()}")
 		unmade(failure) then return failCacheCommand("cache: there is no build cache: {failure.text()}; {cacheRootCure()}")
-	end 'folder'
-	let files = cacheFiles(dir)
-	if rest.count() == 1 'report'
-		var bytes = 0 as Count
-		for i in 0 upto files.count() 'files'
-			let at = try FilePath.from(files.get(i).path) otherwise continue 'files'
-			let info = try File.info(at) otherwise continue 'files'
-			bytes = try bytes + (info.size as Count) otherwise panic("cache: more bytes than memory")
-		end 'files'
-		print("{dir}: {counted(files.count(), one: "file", many: "files")}, {counted(bytes, one: "byte", many: "bytes")}\n")
-		return 0
-	end 'report'
-	if rest.count() == 2 and rest.get(1) == cacheTrimVerb 'trim'
-		var now = 0 as Count
-		match fileSystemNow(dir) 'n'
-			some(t) then now = t
-			none then return failCacheCommand("cache: the file system's time cannot be read in {dir}")
-		end 'n'
-		print("{deleteAll(staleFiles(files, now: now, limit: trimLimitSeconds))} files deleted\n")
-		return 0
-	end 'trim'
-	if rest.count() == 2 and rest.get(1) == cacheClearVerb 'clear'
-		var paths = ast.StringList.create(0)
-		for i in 0 upto files.count() 'files'
-			paths.push(files.get(i).path.clone())
-		end 'files'
-		for record in filesOfFolder(recordsFolder(CacheRootMode.find)) 'records'
-			paths.push(record.path.clone())
-		end 'records'
-		for record in filesOfFolder(cacheFolder(buildRecordsFolder, mode: CacheRootMode.find)) 'builds'
-			paths.push(record.path.clone())
-		end 'builds'
-		print("{counted(deleteAll(paths), one: "file", many: "files")} deleted\n")
-		return 0
-	end 'clear'
-	printError(commandline.usageBlock(commandline.cacheCommandName))
-	return commandline.refusedExitCodeOf(commandline.cacheCommandName)
+	end 'root'
+	if rest.count() == 1 then return reportCache(root)
+	let verb = try rest.get(1) otherwise panic("cache: the command line gave no words")
+	if verb == commandline.cacheTrimVerb then return trimCache(root)
+	if verb == commandline.cacheClearVerb then return clearCache(root)
+	panic("cache: the command line let the verb {verb} through")
 end 'cacheCommand'
+
+// foundCacheRoot is the cache root as a command that makes nothing finds it: unmade where a file is at the root or a directory
+// above it, so that no write could make it, and otherwise the root, whether a write has made it yet or not.
+function foundCacheRoot() returns CacheFolder
+	return match consumes cacheRoot() 'root'
+		at(dir, variable) gives rootUnlessBlocked(dir, variable: variable)
+		off gives CacheFolder.off
+		unnamed gives CacheFolder.absent
+	end 'root'
+end 'foundCacheRoot'
+
+function rootUnlessBlocked(consumes dir String, consumes variable String) returns CacheFolder
+	match consumes fileInTheWay(dir) 'blocked'
+		some(at) then return CacheFolder.unmade(UnmadeFolder.make(dir, variable: variable, reason: project.UnmadeDirectory.notADirectory(at).reason()))
+		none then return CacheFolder.at(dir)
+	end 'blocked'
+end 'rootUnlessBlocked'
+
+// fileInTheWay is the nearest path at or above dir that is there and is not a directory, where there is one.
+function fileInTheWay(dir String) returns Option with String
+	var at = dir.clone()
+	while true 'up'
+		if project.isDirectoryPath(at) then return Option.none
+		if project.isOnDisk(at) then return Option.some(at.clone())
+		let parent = project.parentDir(at)
+		if parent == at then return Option.none
+		at = parent
+	end 'up'
+	panic("cache: the walk up from {dir} ends at a directory, a file or a root")
+end 'fileInTheWay'
+
+function reportCache(root String) returns ExitCode
+	var files = 0 as Count
+	var bytes = 0 as Count
+	for row in cacheFolderRows() 'rows'
+		for file in folderFiles(root, row: row) 'files'
+			files = table.successor(files)
+			bytes = try bytes + ownBytes(file.path) otherwise panic("cache: more bytes than memory")
+		end 'files'
+	end 'rows'
+	print("{root}: {counted(files, one: "file", many: "files")}, {counted(bytes, one: "byte", many: "bytes")}\n")
+	return 0
+end 'reportCache'
+
+// ownBytes is the size of the file at path, and none for a link, which the report counts as one entry and never as what it names.
+function ownBytes(path String) returns Count
+	let at = try FilePath.from(path) otherwise return 0
+	let mode = try File.linkMode(at.clone()) otherwise return 0
+	if mode.kind != FileKind.regular then return 0
+	let info = try File.info(at) otherwise return 0
+	return info.size as Count
+end 'ownBytes'
+
+// folderFiles are the files the cache wrote in row's directory of root, none where the directory is not there.
+function folderFiles(root String, row CacheFolderRow) returns CacheFiles
+	var files = CacheFiles.create(0)
+	for file in cacheFiles(FilePath.joinedSpelling(root, name: row.name)) 'files'
+		if row.wrote(file.path) then files.push(CacheFile.make(file.path.clone(), written: file.written))
+	end 'files'
+	return files
+end 'folderFiles'
+
+function trimCache(root String) returns ExitCode
+	let modules = modulesFolderRow()
+	let files = folderFiles(root, row: modules)
+	// The file system's time is read by writing a file in the directory, which an empty trim, of one perhaps not there, never needs.
+	if files.isEmpty() then return reportDeletion(Deletion.empty())
+	let dir = FilePath.joinedSpelling(root, name: modules.name)
+	var now = 0 as Count
+	match fileSystemNow(dir) 'n'
+		some(t) then now = t
+		none then return failCacheCommand("cache: the file system's time cannot be read in {dir}")
+	end 'n'
+	return reportDeletion(deleteAll(staleFiles(files, now: now, limit: trimLimitSeconds)))
+end 'trimCache'
+
+function clearCache(root String) returns ExitCode
+	var paths = ast.StringList.create(0)
+	for row in cacheFolderRows() 'rows'
+		for file in folderFiles(root, row: row) 'files'
+			paths.push(file.path.clone())
+		end 'files'
+	end 'rows'
+	return reportDeletion(deleteAll(paths))
+end 'clearCache'
+
+// reportDeletion says how many files a trim or a clear deleted, and names on standard error each it kept, which fails the
+// command, as Go's `clean -cache` does.
+function reportDeletion(done Deletion) returns ExitCode
+	print("{counted(done.deleted, one: "file", many: "files")} deleted\n")
+	if done.kept.isEmpty() then return 0
+	for file in done.kept 'kept'
+		printError("cache: cannot delete {file.path}: {file.reason}\n")
+	end 'kept'
+	return diagnosticsExitCode
+end 'reportDeletion'
 
 function failCacheCommand(message String) returns ExitCode
 	printError("{message}\n")

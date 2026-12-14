@@ -1,0 +1,48 @@
+// A program whose path is longer than Windows' MAX_PATH (260) runs as a shorter one does: Win32 reads such a path only in its
+// extended form, which the runtime gives every path it hands to Win32, the program that a spawn starts and the lookup that
+// finds it included. The program copies itself to such a path and runs the copy.
+// native-only
+let childExitCode = 7
+
+let nestedNames = 3
+
+let nestedNameBytes = 100
+
+function nestedName(index Count) returns String
+	var name = "{index}"
+	while name.byteLength() < nestedNameBytes 'pad'
+		name = "{name}n"
+	end 'pad'
+	return name
+end 'nestedName'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 'child'
+		print("the copy ran\n")
+		return childExitCode
+	end 'child'
+	let own = try Process.executablePath() otherwise return 2
+	let root = try Directory.createTemporary("maxon-long-program-*") otherwise return 3
+	var directory = root.clone()
+	for i in 0 upto nestedNames 'nest'
+		directory = directory.join(nestedName(i))
+	end 'nest'
+	try Directory.createAll(directory) otherwise return 4
+	let copy = directory.join("copy{own.fileExtension()}")
+	let bytes = try File.readBinary(own) otherwise return 5
+	try File.writeBinary(copy, content: bytes, mode: FilePermission.executable) otherwise return 6
+	print("past MAX_PATH: {copy.toString().byteLength() > 260}\n")
+	var argv = StringArray.create(0)
+	argv.push("child")
+	let out = try MxSubprocess.run(MxExecutable.path(copy.clone()), arguments: argv, deadline: MxWaitDeadline.within(60000)) otherwise (e) 'unrun'
+		print("unrun: {e}\n")
+		_ = Directory.removeTree(root, waitForBusy: WaitDeadline.within(10000))
+		return 7
+	end 'unrun'
+	print("{out.exitCode()} {out.stdout}")
+	if Directory.removeTree(root, waitForBusy: WaitDeadline.within(10000)).count() != 0 then return 8
+	return 0
+end 'main'
+
+//> past MAX_PATH: true
+//> 7 the copy ran

@@ -1,0 +1,42 @@
+let sweptPrefix = "scratch-"
+
+// endedPid is an id that no process has: past every Linux and macOS pid_max, and no multiple of four, as every Windows id is.
+let endedPid = 2147483647 as Pid
+
+// foreignNamespace is a Process.namespace that no host answers.
+let foreignNamespace = "no host's pid space"
+
+function expectJudged(space PidSpace, name String, ended bool, what String)
+	if space.ownerEnded(name, prefix: sweptPrefix) != ended then panic("{name}, {what}, is judged {"ended" if not ended else "running"}")
+end 'expectJudged'
+
+test 'an entry of this pid space is swept once its process has ended, and kept while it runs'
+	let space = PidSpace.own()
+	expectJudged(space, name: space.entryName(sweptPrefix), ended: false, what: "the entry of this process, which runs")
+	expectJudged(space, name: space.entryNameOf(sweptPrefix, pid: endedPid), ended: true, what: "the entry of an id no process has")
+end 'an entry of this pid space is swept once its process has ended, and kept while it runs'
+
+test 'an entry of another pid space is kept whatever its id'
+	let space = PidSpace.own()
+	let other = PidSpace.named(foreignNamespace)
+	expectJudged(space, name: other.entryNameOf(sweptPrefix, pid: endedPid), ended: false, what: "the entry of another space with an id no process of this one has")
+	expectJudged(space, name: other.entryNameOf(sweptPrefix, pid: Process.id()), ended: false, what: "the entry of another space with this process's id")
+	expectJudged(space, name: "{sweptPrefix}{pidTag(endedPid)}", ended: false, what: "an entry that names no space")
+	expectJudged(other, name: space.entryNameOf(sweptPrefix, pid: endedPid), ended: false, what: "this space's entry, judged from another space")
+end 'an entry of another pid space is kept whatever its id'
+
+test 'a process whose host names no pid space judges no entry, not even one of its own tag'
+	let unnamed = PidSpace.named("")
+	expectJudged(unnamed, name: unnamed.entryNameOf(sweptPrefix, pid: endedPid), ended: false, what: "an entry of an unnamed space with an id no process has")
+	let space = PidSpace.own()
+	expectJudged(unnamed, name: space.entryNameOf(sweptPrefix, pid: endedPid), ended: false, what: "an entry of a named space, judged from an unnamed one")
+end 'a process whose host names no pid space judges no entry, not even one of its own tag'
+
+test 'a pid space keeps one tag, the same length for every space'
+	let first = PidSpace.own()
+	let second = PidSpace.own()
+	if first.tag != second.tag then panic("two reads of this process's pid space tag it {first.tag} and {second.tag}")
+	if first.tag.byteLength() != spaceTagDigits then panic("the tag {first.tag} is not {spaceTagDigits} digits long")
+	let unnamed = PidSpace.named("")
+	if unnamed.tag.byteLength() != spaceTagDigits then panic("the tag {unnamed.tag} of an unnamed space is not {spaceTagDigits} digits long")
+end 'a pid space keeps one tag, the same length for every space'

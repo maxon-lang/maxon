@@ -1350,13 +1350,18 @@ end 'osRunCommandLine'
 		return commandLineOfBlob(blob, argc: wordAt(request, offset: requestArgcOffset))
 	end 'commandLineOfRequest'
 
-	// commandLineOf is the command line of an executable and the arguments of an array of strings.
-	function commandLineOf(executable String, arguments Count) returns Count
-		let blob = argvBlob(executable, arguments: arguments)
-		let line = commandLineOfBlob(blob, argc: __Raw.wrappingAdd(wordAt(arguments, offset: arrayLengthOffset), right: 1))
-		freeUncounted(blob)
-		return line
-	end 'commandLineOf'
+	// applicationOfBlob is the program that the first token of a blob names, found as resolveProgram finds it, as a new
+	// zero-terminated UTF-16 path in the form Win32 takes (widePathOfBytes), which the caller frees with freeUncounted; 0 when the
+	// lookup finds none. CreateProcessW is handed it as its application, as Go's syscall.StartProcess hands argv0 as
+	// lpApplicationName: CreateProcessW reads the program of a command line into a buffer of MAX_PATH units, so a program whose
+	// path is longer starts only from the extended form of its application.
+	function applicationOfBlob(blob Count) returns Count
+		let found = resolveProgram(blob, length: tokenLengthAt(blob, offset: 0))
+		if found == 0 then return 0
+		let application = widePathOfBytes(found, length: terminatedLength(found))
+		freeUncounted(found)
+		return application
+	end 'applicationOfBlob'
 
 	function inheritedBytes(count Count) returns Count
 		return try count * wordBytes otherwise panic("the handles the child inherits are past a word")
@@ -1392,14 +1397,15 @@ end 'osRunCommandLine'
 		return win32Error()
 	end 'unopenedCode'
 
-	// createChild creates the child that command and the three standard handles that the caller put in the run's startup record
+	// createChild creates the child of the program that application names (applicationOfBlob), or that the first word of command
+	// names for noApplication, that command and the three standard handles that the caller put in the run's startup record
 	// describe, inheriting those handles and no others, with the creation flags given, in the directory that the zero-terminated
 	// UTF-16 path names, or in the caller's working directory for noCurrentDirectory, with the environment that the zero-terminated
 	// block of UTF-16 names, or the caller's own for noEnvironment, and gives the Win32 error of the step that failed, or 0 when the
 	// child was created, its handles in the run's process record. The child shares this program's console, unless the flags ask for
 	// a hidden one of its own or this program has none, which every child the runtime creates is held to here: a child given no
 	// console has the system open a window for it, and for each console program it starts.
-	function createChild(command Count, run Count, flags Count, directory Count, environment Count) returns Count
+	function createChild(application Count, command Count, run Count, flags Count, directory Count, environment Count) returns Count
 		// GetConsoleCP is read at each start, as a program may free or attach a console at any time; the console's window says
 		// nothing, since a process that CREATE_NO_WINDOW made has a console and no window.
 		var creation = flags
@@ -1434,7 +1440,7 @@ end 'osRunCommandLine'
 			if not traced then enterBlocking()
 			let guard = wordAt(run, offset: runGuardOffset)
 			if guard != 0 then startsEntered()
-			let created = __Raw.callImport10("CreateProcessW", arg1: noApplication, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: inheritHandles, arg6: creation, arg7: environment, arg8: directory, arg9: startup, arg10: fieldAt(run, offset: runProcessOffset))
+			let created = __Raw.callImport10("CreateProcessW", arg1: application, arg2: command, arg3: noSecurity, arg4: noThreadSecurity, arg5: inheritHandles, arg6: creation, arg7: environment, arg8: directory, arg9: startup, arg10: fieldAt(run, offset: runProcessOffset))
 			if dword(created) == 0 'uncreated'
 				failure = win32Error()
 			end 'uncreated' else 'guard'
@@ -1785,6 +1791,18 @@ end 'osRunCommandLine'
 		return wide
 	end 'wideEnvironmentOf'
 
+	// directoryLimitRefused is whether CreateProcessW's failure, win32, is its refusal of a working directory that exists: the
+	// system answers ERROR_DIRECTORY for a directory of MAX_PATH characters or more, in its plain and in its extended form, and for
+	// one that is not there, so the length is never judged here, only that the directory is.
+	function directoryLimitRefused(win32 Count, request Count) returns bool
+		let length = wordAt(request, offset: requestDirectoryLengthOffset)
+		if win32 != codeInvalidDirectory or length == 0 then return false
+		let wide = widePathOfBytes(wordAt(request, offset: requestDirectoryOffset), length: length)
+		let exists = directoryAt(wide)
+		freeUncounted(wide)
+		return exists
+	end 'directoryLimitRefused'
+
 	// startChild starts the child that a request describes in the run, and gives 0, or the failure of the step that failed, with
 	// every pipe and handle it made closed. The child is created suspended in its guard (guardJoined), watched (eventChildNew) and then
 	// resumed, so that its exit is not missed, or, detached, put in the job that marks it the leader of a tree (leadOwnTree) and
@@ -1793,14 +1811,26 @@ end 'osRunCommandLine'
 	// child runs: a child that this process's end overtakes before then ends with it. A traced child is created as the debuggee of
 	// the calling thread (DEBUG_ONLY_THIS_PROCESS), whose debug events only that thread's machine can wait for; its standard handles
 	// are the ends of the run's pipes, the null device, a file, or the caller's own; the zero-terminated UTF-16 copies it makes of the
-	// command line, the directory and the environment are freed before it returns.
+	// program's path, the command line, the directory and the environment are freed before it returns. A program that the lookup
+	// does not find fails as the system's start of it would, before anything is opened, as on the other systems.
 	function startChild(request Count, run Count) returns Count
-		let opened = openRunStreams(request, run: run)
-		if opened != 0 then return opened
-		let detached = isDetached(request)
 		let flags = wordAt(request, offset: requestFlagsOffset)
+		// A raw line is CreateProcessW's to split as it stands (osRunCommandLine), so its program is the line's first word as
+		// CreateProcessW reads it.
+		var application = noApplication as Count
+		if (flags and spawnFlagRawLine) == 0 'program'
+			application = applicationOfBlob(wordAt(request, offset: requestArgvOffset))
+			if application == 0 then return systemFailure(failureStepProgram, code: codeFileNotFound)
+		end 'program'
+		let opened = openRunStreams(request, run: run)
+		if opened != 0 'unopened'
+			if application != noApplication then freeUncounted(application)
+			return opened
+		end 'unopened'
+		let detached = isDetached(request)
 		let held = not detached or (flags and spawnFlagDetachInTree) == 0
 		if held and not guardMade(run, detached: detached) 'unguarded'
+			if application != noApplication then freeUncounted(application)
 			closeOurEnds(waitOf(run))
 			return setupFailure()
 		end 'unguarded'
@@ -1824,7 +1854,9 @@ end 'osRunCommandLine'
 			wideEnvironment = wideEnvironmentOf(wordAt(request, offset: requestEnvironmentOffset), length: wordAt(request, offset: requestEnvironmentLengthOffset))
 			creation = creation or createUnicodeEnvironment
 		end 'environment'
-		let win32 = createChild(command, run: run, flags: creation, directory: wideDirectory, environment: wideEnvironment)
+		let win32 = createChild(application, command: command, run: run, flags: creation, directory: wideDirectory, environment: wideEnvironment)
+		let refusedDirectory = directoryLimitRefused(win32, request: request)
+		if application != noApplication then freeUncounted(application)
 		if wideEnvironment != noEnvironment then freeUncounted(wideEnvironment)
 		if wideDirectory != noCurrentDirectory then freeUncounted(wideDirectory)
 		closeChildStreams(run, request: request)
@@ -1840,6 +1872,7 @@ end 'osRunCommandLine'
 			if detached and win32 == codeAccessDenied and jobForbidsBreakaway() 'refused'
 				return failureWord(failureClassBreakaway, step: failureStepProgram, code: win32)
 			end 'refused'
+			if refusedDirectory then return systemFailure(failureStepDirectory, code: win32)
 			return systemFailure(failureStepProgram, code: win32)
 		end 'spawn'
 		let child = wordAt(process, offset: processHandleOffset)
@@ -1936,8 +1969,10 @@ end 'osRunCommandLine'
 	end 'fullPathOf'
 
 	// programIn is the file that a directory holds under a name and an extension (the working directory for no directory, no
-	// extension for none), as a new zero-terminated full path, or 0 when it holds none: a directory of the name is no program.
-	function programIn(directory Count, directoryLength Count, name Count, nameLength Count, extension Count, extensionLength Count) returns Count
+	// extension for none), as a new zero-terminated full path, or 0 when it holds none: a directory of the name is no program,
+	// unless wantDirectory asks for the directory itself: a name that carries its path and names one is found, as POSIX's
+	// execve is handed it, so that the system refuses to start it (access denied) and the start is not "not found".
+	function programIn(directory Count, directoryLength Count, name Count, nameLength Count, extension Count, extensionLength Count, wantDirectory bool) returns Count
 		var total = __Raw.wrappingAdd(nameLength, right: extensionLength)
 		if directoryLength != 0 'separated'
 			total = __Raw.wrappingAdd(total, right: __Raw.wrappingAdd(directoryLength, right: 1))
@@ -1956,14 +1991,18 @@ end 'osRunCommandLine'
 		if extensionLength != 0 'extension'
 			copyBytes(extension, target: __Raw.wrappingAdd(text, right: at), count: extensionLength)
 		end 'extension'
-		let wide = wideOfBytes(text, length: total)
-		freeUncounted(text)
-		let attributes = dword(__Raw.callImport1("GetFileAttributesW", arg1: wide))
+		let probe = widePathOfBytes(text, length: total)
+		let attributes = dword(__Raw.callImport1("GetFileAttributesW", arg1: probe))
+		freeUncounted(probe)
 		var found = 0 as Count
-		if attributes != invalidFileAttributes and (attributes and fileAttributeDirectory) == 0 'file'
+		if attributes != invalidFileAttributes and ((attributes and fileAttributeDirectory) != 0) == wantDirectory 'file'
+			// The full path is read from the name as given, so that it is spelled without the extended prefix that the probe's
+			// form may carry: it becomes the child's argv[0].
+			let wide = wideOfBytes(text, length: total)
 			found = fullPathOf(wide)
+			freeUncounted(wide)
 		end 'file'
-		freeUncounted(wide)
+		freeUncounted(text)
 		return found
 	end 'programIn'
 
@@ -1972,13 +2011,13 @@ end 'osRunCommandLine'
 	// or 0.
 	function foundIn(directory Count, directoryLength Count, name Count, nameLength Count, asGiven bool, extensions Count, extensionsLength Count) returns Count
 		if asGiven 'given'
-			return programIn(directory, directoryLength: directoryLength, name: name, nameLength: nameLength, extension: 0, extensionLength: 0)
+			return programIn(directory, directoryLength: directoryLength, name: name, nameLength: nameLength, extension: 0, extensionLength: 0, wantDirectory: false)
 		end 'given'
 		var start = 0 as Count
 		while start <= extensionsLength 'extensions'
 			let stop = bytesStop(extensions, from: start, limit: extensionsLength, sought: listSeparatorByte)
 			if stop != start 'present'
-				let found = programIn(directory, directoryLength: directoryLength, name: name, nameLength: nameLength, extension: __Raw.wrappingAdd(extensions, right: start), extensionLength: __Raw.wrappingSub(stop, right: start))
+				let found = programIn(directory, directoryLength: directoryLength, name: name, nameLength: nameLength, extension: __Raw.wrappingAdd(extensions, right: start), extensionLength: __Raw.wrappingSub(stop, right: start), wantDirectory: false)
 				if found != 0 then return found
 			end 'present'
 			start = __Raw.wrappingAdd(stop, right: 1)
@@ -2043,7 +2082,8 @@ end 'osRunCommandLine'
 	// drive's colon after one letter) is tried in that one place; any other is looked for in the directory of this program, the
 	// working directory unless NoDefaultCurrentDirectoryInExePath is set, the system directory, the System directory of the
 	// Windows directory, the Windows directory and the directories of PATH. A name whose last component has an extension is tried
-	// as given, and one without with each extension of PATHEXT.
+	// as given, and one without with each extension of PATHEXT; a name that carries a path and finds no file is the directory it
+	// names, if it names one.
 	function resolveProgram(name Count, length Count) returns Count
 		var asGiven = false
 		var carriesPath = false
@@ -2065,7 +2105,9 @@ end 'osRunCommandLine'
 			extensionsLength = __Raw.stringLength(defaultExtensions)
 		end 'defaulted'
 		if carriesPath 'carried'
-			return foundIn(0, directoryLength: 0, name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
+			let found = foundIn(0, directoryLength: 0, name: name, nameLength: length, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
+			if found != 0 then return found
+			return programIn(0, directoryLength: 0, name: name, nameLength: length, extension: 0, extensionLength: 0, wantDirectory: true)
 		end 'carried'
 		var executableUnset = 0 as Count
 		let executable = osExecutablePath(__Raw.addressOf(executableUnset))

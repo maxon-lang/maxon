@@ -1,0 +1,65 @@
+let ClearCaseDirName = "cli-cache-clear-deletes-every-file-the-cache-wrote"
+
+let ClearAfterBuildCaseDirName = "cli-cache-clear-after-a-build"
+
+let OtherRootDirName = "other"
+
+let ClearedFiles = 9 as Count
+
+// foreignFiles are files of the cache root that the cache did not write, in each of its directories and beside them.
+function foreignFiles() returns harness.TreeFileArray
+	var files = harness.TreeFileArray.create(0)
+	files.push(cacheFile("modules/notes.md", content: "not the cache's"))
+	files.push(cacheFile("modules/entry", content: "no ending of the cache's"))
+	files.push(cacheFile("projects/v1/notes.md", content: "not the cache's"))
+	files.push(cacheFile("builds/lock", content: "not the cache's"))
+	files.push(cacheFile("readme.md", content: "not the cache's"))
+	files.push(harness.TreeFile.make("callers.txt", content: "the caller's own root"))
+	return files
+end 'foreignFiles'
+
+// clearedTree is foreignFiles with ClearedFiles files of every kind the cache writes in each of its directories.
+function clearedTree() returns harness.TreeFileArray
+	var files = foreignFiles()
+	files.push(cacheFile("modules/a.entry", content: "entry"))
+	files.push(cacheFile("modules/a.checked", content: "checked"))
+	files.push(cacheFile("modules/a.summary", content: "summary"))
+	files.push(cacheFile("modules/a.names", content: "names"))
+	files.push(cacheFile("modules/clock.0000000001-00000000000000000001.tmp", content: ""))
+	files.push(cacheFile("modules/{TrimStampName}", content: ""))
+	files.push(cacheFile("projects/v1/a.mxpv", content: "v1.0"))
+	files.push(cacheFile("projects/v1/a.mxpv.0000000001-00000000000000000002.tmp", content: "v1.0"))
+	files.push(cacheFile("builds/a.mxbr", content: "record"))
+	return files
+end 'clearedTree'
+
+test 'a clear deletes every file the cache wrote in each of its directories, keeps the directories and every file it did not write, and touches no other root'
+	let staged = stagedCacheCase(ClearCaseDirName, files: clearedTree())
+	let otherRoot = harness.stagingDir("{staged.root.join(OtherRootDirName)}")
+	harness.stageTree(otherRoot, files: [cacheFile("modules/a.entry", content: "entry")])
+	let overrides = harness.onlyCacheRootOverrides(harness.CacheRootVariable, value: "{staged.cacheRoot}", others: "{otherRoot}")
+	let what = "`maxon {CacheCommandName} {ClearVerb}`"
+	try staged.expectRun(staged.runWithEnvironment([CacheCommandName, ClearVerb], overrides: overrides), exitCode: 0, stdout: deletedLine(ClearedFiles), stderr: "", what: what)
+	harness.expectTree(staged.cacheRoot, tree: foreignFiles(), what: what)
+	try expectFoldersStay(staged.cacheRoot, what: what)
+	harness.expectTree(otherRoot, tree: [cacheFile("modules/a.entry", content: "entry")], what: "{what}, in the root of a later variable")
+	staged.discard()
+end 'a clear deletes every file the cache wrote in each of its directories, keeps the directories and every file it did not write, and touches no other root'
+
+test 'a clear after a build leaves no file in the cache root and keeps its directories'
+	let caseDir = harness.freshOutsideCheckoutDir(ClearAfterBuildCaseDirName)
+	let project = harness.RecordedProject.stagedIn(caseDir)
+	_ = try project.recordAfterBuild()
+	let root = compilersDirIn(project.cacheRoot)
+	let written = harness.filesUnder(root)
+	let cleared = project.run([CacheCommandName, ClearVerb])
+	let said = "It wrote to stdout: {cleared.stdout} and to stderr: {cleared.stderr}"
+	let what = "`maxon {CacheCommandName} {ClearVerb}` after a build"
+	try Expect.equal(cleared.exitCode(), expected: 0, message: "{what} exited {cleared.exitCode()}. {said}")
+	try Expect.equal(harness.withoutCarriageReturns(cleared.stdout), expected: deletedLine(written.count()), message: "{what} did not say it deleted the {written.count()} files the build left: {harness.spacedPaths(written)}. {said}")
+	try Expect.equal(cleared.stderr, expected: "", message: "{what} wrote on standard error. {said}")
+	let left = harness.filesUnder(root)
+	try Expect.equal(left.count(), expected: 0, message: "{what} left files in the cache root: {harness.spacedPaths(left)}")
+	try expectFoldersStay(project.cacheRoot, what: what)
+	harness.discardStagedDir(caseDir)
+end 'a clear after a build leaves no file in the cache root and keeps its directories'

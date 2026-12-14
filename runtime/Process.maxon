@@ -119,8 +119,6 @@ let descendantPauseMicros = 1000 as Count
 // written as nameReplacement, so that a name is one line.
 let reportSpace = 0x20 as Byte
 
-let reportNewline = 0x0A as Byte
-
 let nameFirstPrintable = 0x20 as Byte
 
 let nameLastPrintable = 0x7E as Byte
@@ -1408,7 +1406,7 @@ function foundReport(found Count, report Count, capacity Count) returns Count
 			writeDecimal(line, n: pid, unsigned: true, length: digits)
 			__Raw.storeByte(line, offset: digits, value: reportSpace)
 			copyBytes(__Raw.wrappingAdd(entry, right: foundNameOffset), target: __Raw.wrappingAdd(line, right: nameAt), count: nameLength)
-			__Raw.storeByte(line, offset: __Raw.wrappingSub(length, right: 1), value: reportNewline)
+			__Raw.storeByte(line, offset: __Raw.wrappingSub(length, right: 1), value: lineFeedByte)
 		end 'fits'
 		needed = stop
 	end 'entries'
@@ -1423,7 +1421,7 @@ function writeFramedLines(handle Count, report Count, length Count, token Count,
 	let separatorLength = __Raw.stringLength(frameTokenSeparator)
 	var lineStart = 0 as Count
 	for at in 0 upto length 'bytes'
-		if __Raw.loadByte(report, offset: at) == reportNewline 'line'
+		if __Raw.loadByte(report, offset: at) == lineFeedByte 'line'
 			let lineLength = __Raw.wrappingSub(at, right: lineStart)
 			let separatorAt = __Raw.wrappingAdd(prefixLength, right: lineLength)
 			let tokenAt = __Raw.wrappingAdd(separatorAt, right: separatorLength)
@@ -1433,7 +1431,7 @@ function writeFramedLines(handle Count, report Count, length Count, token Count,
 			copyBytes(__Raw.wrappingAdd(report, right: lineStart), target: __Raw.wrappingAdd(frame, right: prefixLength), count: lineLength)
 			copyBytes(__Raw.stringBytes(frameTokenSeparator), target: __Raw.wrappingAdd(frame, right: separatorAt), count: separatorLength)
 			copyBytes(token, target: __Raw.wrappingAdd(frame, right: tokenAt), count: tokenLength)
-			__Raw.storeByte(frame, offset: __Raw.wrappingSub(frameLength, right: 1), value: reportNewline)
+			__Raw.storeByte(frame, offset: __Raw.wrappingSub(frameLength, right: 1), value: lineFeedByte)
 			writeHandleBytes(handle, data: frame, length: frameLength)
 			freeUncounted(frame)
 			lineStart = __Raw.wrappingAdd(at, right: 1)
@@ -2231,8 +2229,6 @@ end 'writeFramedLines'
 
 	let machineStatIowaitField = 4 as Count
 
-	let newlineByte = 0x0A as Byte
-
 	// readSmallFile reads the first room bytes of a file into a buffer and gives the bytes read, or -errno.
 	function readSmallFile(path String, buffer Count, room Count) returns Count
 		let cPath = cStringOf(path)
@@ -2261,7 +2257,7 @@ end 'writeFramedLines'
 				at = at + 1
 			end 'gap'
 			var tokenEnd = at
-			while tokenEnd < length and __Raw.loadByte(buffer, offset: tokenEnd) != spaceByte and __Raw.loadByte(buffer, offset: tokenEnd) != newlineByte 'token'
+			while tokenEnd < length and __Raw.loadByte(buffer, offset: tokenEnd) != spaceByte and __Raw.loadByte(buffer, offset: tokenEnd) != lineFeedByte 'token'
 				tokenEnd = tokenEnd + 1
 			end 'token'
 			if not digitsValue(buffer, from: at, to: tokenEnd, valueAddress: value) then return false
@@ -3254,7 +3250,7 @@ end 'writeFramedLines'
 		let keyBytes = __Raw.stringBytes(key)
 		var line = 0 as Count
 		while line < length 'lines'
-			let stop = bytesStop(status, from: line, limit: length, sought: hostnameLineFeed)
+			let stop = bytesStop(status, from: line, limit: length, sought: lineFeedByte)
 			if __Raw.wrappingSub(stop, right: line) > keyLength and bytesEqual(fieldAt(status, offset: line), other: keyBytes, count: keyLength) 'matched'
 				var at = __Raw.wrappingAdd(line, right: keyLength)
 				while at < stop and (__Raw.loadByte(status, offset: at) == spaceByte or __Raw.loadByte(status, offset: at) == tabByte) 'blanks'
@@ -3365,24 +3361,65 @@ end 'writeFramedLines'
 
 	let pidNamespaceLink = "/proc/self/ns/pid"
 
-	// osProcessNamespace is the target of the link /proc/self/ns/pid, as pid:[4026531836], which names the pid namespace.
+	let machineIdFile = "/etc/machine-id"
+
+	let dbusMachineIdFile = "/var/lib/dbus/machine-id"
+
+	let bootIdFile = "/proc/sys/kernel/random/boot_id"
+
+	// machineIdentityRoomBytes holds a machine-id's 32 hexadecimal digits or a boot id's 36-byte UUID, and its line feed.
+	let machineIdentityRoomBytes = 64 as Count
+
+	let machineNamespaceJoin = "/"
+
+	let identityDash = 0x2D as Byte
+
+	// osProcessNamespace is the machine's identity, then the target of the link /proc/self/ns/pid, as
+	// 73a649d35a3e0963c06ad1c963dca5c5/pid:[4026531836], and empty when either cannot be read. Every kernel's initial pid
+	// namespace has the same link, so the link alone would make two machines that share a directory probe each other's ids. The
+	// identity is the machine-id, which a reboot keeps, so that an entry of an earlier boot is judged as any other; a host with
+	// none (a minimal container, WSL without systemd) gives the kernel's boot id, which is as distinct but new each boot.
 	function osProcessNamespace() returns Count
 		let bytes = bytesNew()
 		let link = cStringOf(pidNamespaceLink)
 		let buffer = allocUncounted(linuxPathBytes)
 		let length = __Raw.syscall4(linuxSysReadlinkat, arg1: atCwd(), arg2: link, arg3: buffer, arg4: linuxPathBytes)
 		freeUncounted(link)
-		if not failed(length) and length < linuxPathBytes then appendBytesOf(bytes, address: buffer, length: length)
+		if not failed(length) and length < linuxPathBytes and appendMachineIdentity(bytes) 'named'
+			bytesAppendStr(bytes, text: machineNamespaceJoin)
+			appendBytesOf(bytes, address: buffer, length: length)
+		end 'named'
 		freeUncounted(buffer)
 		return bytes
 	end 'osProcessNamespace'
+
+	// appendMachineIdentity adds the identity in the first of machineIdFile, dbusMachineIdFile and bootIdFile that holds one, and
+	// is whether one did.
+	function appendMachineIdentity(bytes Count) returns bool
+		return appendIdentityLine(bytes, path: machineIdFile) or appendIdentityLine(bytes, path: dbusMachineIdFile) or appendIdentityLine(bytes, path: bootIdFile)
+	end 'appendMachineIdentity'
+
+	// appendIdentityLine adds the first line of a file where it is an identity, hexadecimal digits and dashes as a machine-id and a
+	// boot id are, and is whether it was: a machine-id that systemd has not yet set at a first boot reads "uninitialized", which
+	// every such machine would share.
+	function appendIdentityLine(bytes Count, path String) returns bool
+		let room = __Raw.frameBuffer(machineIdentityRoomBytes)
+		let got = readSmallFile(path, buffer: room, room: machineIdentityRoomBytes)
+		if failed(got) then return false
+		let length = bytesStop(room, from: 0, limit: got, sought: lineFeedByte)
+		if length == 0 or length == machineIdentityRoomBytes then return false
+		for i in 0 upto length 'digits'
+			let byte = __Raw.loadByte(room, offset: i)
+			if byte != identityDash and hexValue(byte as Count) >= fmtHexDigitSpan then return false
+		end 'digits'
+		appendBytesOf(bytes, address: room, length: length)
+		return true
+	end 'appendIdentityLine'
 
 	let hostnameFile = "/proc/sys/kernel/hostname"
 
 	// hostnameRoomBytes is the room Go's os.Hostname reads a name into, enough for a DNS name and for a struct new_utsname.
 	let hostnameRoomBytes = 512 as Count
-
-	let hostnameLineFeed = 0x0A as Byte
 
 	// osHostname is the machine's name as Go's os.Hostname (os/sys_linux.go) finds it: the nodename uname gives, when it is not
 	// empty and short enough to be whole, and else the first read of /proc/sys/kernel/hostname with its line feed dropped.
@@ -3400,7 +3437,7 @@ end 'writeFramedLines'
 		let got = readSmallFile(hostnameFile, buffer: room, room: hostnameRoomBytes)
 		if not failed(got) and got != 0 'read'
 			let last = got - 1
-			let length = last if __Raw.loadByte(room, offset: last) == hostnameLineFeed else got
+			let length = last if __Raw.loadByte(room, offset: last) == lineFeedByte else got
 			appendBytesOf(bytes, address: room, length: length)
 		end 'read'
 		freeUncounted(room)

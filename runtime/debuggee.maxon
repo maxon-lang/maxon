@@ -49,14 +49,23 @@ let debuggeeOutOfBounds = 2
 	// its standard input is the caller's, and its output and error the caller's own or, with outputToError, both the
 	// caller's error. It gives the child's process id; its handles come with its first debug event.
 	function debugLaunch(executable String, arguments Count, outputToError bool, errorAddress Count) returns Count
+		let blob = argvBlob(executable, arguments: arguments)
+		let application = applicationOfBlob(blob)
+		if application == 0 'unfound'
+			freeUncounted(blob)
+			endWithError(errorAddress, osError: codeFileNotFound, table: spawnFailures())
+			return 0
+		end 'unfound'
+		let command = commandLineOfBlob(blob, argc: __Raw.wrappingAdd(wordAt(arguments, offset: arrayLengthOffset), right: 1))
+		freeUncounted(blob)
 		let run = allocUncounted(runRecordBytes)
-		let command = commandLineOf(executable, arguments: arguments)
 		let startup = fieldAt(run, offset: runStartupOffset)
 		let errors = inheritedHandle(errorStream)
 		__Raw.storeWord(startup, offset: startupInputOffset, value: inheritedHandle(inputStream))
 		__Raw.storeWord(startup, offset: startupOutputOffset, value: errors if outputToError else inheritedHandle(outputStream))
 		__Raw.storeWord(startup, offset: startupErrorOffset, value: errors)
-		let win32 = createChild(command, run: run, flags: extendedStartupInfoPresent or debugOnlyThisProcess, directory: noCurrentDirectory, environment: noEnvironment)
+		let win32 = createChild(application, command: command, run: run, flags: extendedStartupInfoPresent or debugOnlyThisProcess, directory: noCurrentDirectory, environment: noEnvironment)
+		freeUncounted(application)
 		freeUncounted(command)
 		if win32 != 0 'spawn'
 			freeUncounted(run)

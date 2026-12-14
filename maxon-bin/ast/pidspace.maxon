@@ -1,0 +1,54 @@
+// An id names a process only in the pid space that gave it, and processes of several spaces can share a directory: Windows and
+// WSL in one checkout, containers on one mount. So a name that a process makes where another may meet it (a scratch directory, an
+// entry of a staging directory, a temporary file) carries the tag of the process's pid space beside its id, and a process judges
+// the owner of such a name by its id only when the name's space is its own.
+
+// spaceTagDigits is how many leading hexadecimal digits of the SHA-256 of a pid space's name tag the space.
+let spaceTagDigits = 12 as Count
+
+// spaceNameSeparator joins the host's system and Process.namespace in the text a space's tag is the digest of.
+let spaceNameSeparator = "\n"
+
+// ownerSeparator stands between the tag of a name's space and the id of its process.
+let ownerSeparator = "-"
+
+// PidSpace is the pid space of this process, by its tag: the leading digits of the SHA-256 of the host's system and
+// Process.namespace, which tells apart two spaces that run at once on one kernel or one machine. A host that names no space
+// gives its process a tag that every such host of its system shares, so that process judges no entry, as its id would say
+// nothing of the entry's owner.
+export type PidSpace
+	var tag as String
+	var judges as bool
+
+	export static function own() returns PidSpace
+		return named(Process.namespace())
+	end 'own'
+
+	static function named(namespace String) returns PidSpace
+		let digits = Hex.encode(sha256("{Target.host().os()}{spaceNameSeparator}{namespace}".toByteArray()))
+		return PidSpace{tag: digits.sliceBytes(0, endPos: spaceTagDigits).clone(), judges: not namespace.isEmpty()}
+	end 'named'
+
+	// entryName is the name of this process's entry of prefix, the one name every maker of such an entry gives it.
+	export function entryName(prefix String) returns String
+		return self.entryNameOf(prefix, pid: Process.id())
+	end 'entryName'
+
+	// entryNameOf is the name of the entry of prefix of the process of this space whose id is pid.
+	export function entryNameOf(prefix String, pid Pid) returns String
+		return "{prefix}{tag}{ownerSeparator}{pidTag(pid)}"
+	end 'entryNameOf'
+
+	// ownerEnded is whether name, an entry of prefix, is of a process of this space that has ended: the one judgement of every
+	// sweep. An entry of another space, or one named otherwise, is never judged ended here, as its id says nothing in this space:
+	// the sweeps of its own space judge it.
+	export function ownerEnded(name String, prefix String) returns bool
+		if not judges then return false
+		let rest = try name.cutPrefix(prefix) otherwise return false
+		let owned = "{tag}{ownerSeparator}"
+		let digits = try rest.cutPrefix(owned) otherwise return false
+		let owner = try int.fromString(digits) otherwise return false
+		if owner < 1 or owner > i32.max then return false
+		return not Process.isAlive(owner as Pid)
+	end 'ownerEnded'
+end 'PidSpace'

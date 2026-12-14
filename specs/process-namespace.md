@@ -1,7 +1,7 @@
 ---
 feature: process-namespace
 status: stable
-keywords: [process, Process.namespace, processNamespace, pid namespace, boot session, introspection]
+keywords: [process, Process.namespace, processNamespace, pid namespace, machine identity, introspection]
 category: system
 ---
 
@@ -13,11 +13,18 @@ category: system
 |---|---|
 | `Process.namespace() returns String` | the name of the pid space this process belongs to; empty when the host cannot say |
 
-Two processes may probe each other's ids only when they share a pid space. What names one differs per
-host:
+Two processes may probe each other's ids only when they share a pid space. Equal answers mean that both draw
+their ids from one space on one machine; on Linux and Windows a reboot keeps the name, so an id read from
+elsewhere may name a later process that reused it, after a reboot as within one boot. An empty answer means
+the process may judge no id it read from elsewhere. What names a space differs per host:
 
-- **Linux**: the target of the `/proc/self/ns/pid` link, such as `pid:[4026531836]`. Two containers, or two
-  WSL distributions, on one kernel have different ones.
+- **Linux**: the machine's identity and the target of the `/proc/self/ns/pid` link, joined by `/`, such as
+  `4c4c4544004a3110804bb4c04f4e3332/pid:[4026531836]`. The machine's identity is the first line of
+  `/etc/machine-id`, else of `/var/lib/dbus/machine-id`, else of the kernel's boot id
+  (`/proc/sys/kernel/random/boot_id`), which alone a reboot changes: the first whose line is hexadecimal digits
+  and dashes, which a machine-id systemd has not yet set (`uninitialized`) is not. The answer is empty when the
+  link or every one of the three is unreadable. Two machines, two containers or two WSL distributions on one kernel have
+  different ones.
 - **macOS**: the boot-session UUID (`kern.bootsessionuuid`), such as `C5F6D0B2-6A3E-4F0C-9D1B-2E7A8B4C1D3F`.
   A Mac has one pid space per boot, and the UUID names both the machine and the boot.
 - **Windows**: the machine's `MachineGuid` (`HKLM\SOFTWARE\Microsoft\Cryptography`), such as
@@ -46,15 +53,15 @@ end 'main'
 ```
 
 <!-- test: process-namespace.names-the-host-specific-identity -->
-On Linux the answer is the pid-namespace link target, `pid:[<inode>]`; on macOS and Windows it is a UUID: 36
-bytes in five groups joined by `-`.
+On Linux the answer is the machine's identity, then `/` and the pid-namespace link target, `pid:[<inode>]`; on
+macOS and Windows it is a UUID: 36 bytes in five groups joined by `-`.
 ```maxon
 function main() returns ExitCode
 	let name = Process.namespace()
 	#if os(Linux)
-		if name.startsWith("pid:[") and name.endsWith("]") 'aPidNamespaceLink'
+		if name.contains("/pid:[") and name.endsWith("]") 'aMachineAndPidNamespaceLink'
 			return 3
-		end 'aPidNamespaceLink'
+		end 'aMachineAndPidNamespaceLink'
 	#endif
 	#if os(Macos) or os(Windows)
 		if name.byteLength() == 36 and name.split("-").count() == 5 'aUuid'

@@ -1,0 +1,43 @@
+let ReportCaseDirName = "cli-cache-reports-the-root-and-what-every-folder-holds"
+
+let EmptyRootCaseDirName = "cli-cache-over-a-root-not-yet-made-holds-nothing-and-makes-nothing"
+
+let ReportedFiles = 5 as Count
+
+let ReportedBytes = 14 as Count
+
+// reportedTree is a cache root with files the cache wrote in each of its directories, ReportedFiles of ReportedBytes in all, and
+// files it did not write there and beside them, which no report counts.
+function reportedTree() returns harness.TreeFileArray
+	var files = harness.TreeFileArray.create(0)
+	files.push(cacheFile("modules/a.entry", content: "entry"))
+	files.push(cacheFile("modules/b.checked", content: "chk"))
+	files.push(cacheFile("modules/{TrimStampName}", content: ""))
+	files.push(cacheFile("modules/notes.md", content: "not the cache's"))
+	files.push(cacheFile("projects/v1/c.mxpv", content: "v1.0"))
+	files.push(cacheFile("projects/v1/notes.md", content: "not the cache's"))
+	files.push(cacheFile("builds/d.mxbr", content: "br"))
+	files.push(cacheFile("builds/lock", content: "not the cache's"))
+	files.push(cacheFile("readme.md", content: "not the cache's"))
+	files.push(harness.TreeFile.make("callers.txt", content: "the caller's own root"))
+	return files
+end 'reportedTree'
+
+test 'a bare cache names its root and counts the files and bytes the cache wrote in every directory of it, and nothing else'
+	let staged = stagedCacheCase(ReportCaseDirName, files: reportedTree())
+	let what = "`maxon {CacheCommandName}` over a root that holds files of every directory"
+	try staged.expectRun(staged.run([CacheCommandName]), exitCode: 0, stdout: reportLine(staged.cacheRoot, files: ReportedFiles, bytes: ReportedBytes), stderr: "", what: what)
+	harness.expectTree(staged.cacheRoot, tree: reportedTree(), what: what)
+	staged.discard()
+end 'a bare cache names its root and counts the files and bytes the cache wrote in every directory of it, and nothing else'
+
+test 'a cache, a trim and a clear over a root that is not there yet say it holds nothing and make nothing'
+	let staged = stagedCacheCase(EmptyRootCaseDirName, files: harness.TreeFileArray.create(0))
+	let root = compilersDirIn(staged.cacheRoot)
+	try staged.expectRun(staged.run([CacheCommandName]), exitCode: 0, stdout: reportLine(staged.cacheRoot, files: 0, bytes: 0), stderr: "", what: "`maxon {CacheCommandName}` over a root not yet made")
+	for verb in [TrimVerb, ClearVerb] 'verbs'
+		try staged.expectRun(staged.run([CacheCommandName, verb.clone()]), exitCode: 0, stdout: deletedLine(0), stderr: "", what: "`maxon {CacheCommandName} {verb}` over a root not yet made")
+	end 'verbs'
+	try Expect.isFalse(File.exists(root), message: "a report, a trim and a clear made the cache root {root}, which none of them writes.")
+	staged.discard()
+end 'a cache, a trim and a clear over a root that is not there yet say it holds nothing and make nothing'

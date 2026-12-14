@@ -1,0 +1,24 @@
+let UnmakeableRootExecuteCaseDirName = "cli-execute-over-a-cache-root-that-cannot-be-made"
+
+let HomesDirName = "homes"
+
+let PrintingExitingProgram = "function main() returns ExitCode\n\tprint(\"ran\\n\")\n\treturn 5\nend 'main'\n"
+
+let PrintedLine = "ran\n"
+
+let ProgramExitCode = 5 as Count
+
+test 'execute where the cache root cannot be made runs the program with its output and exit code, says nothing of its own and makes no root'
+	let staged = harness.CommandCase.stagedProgram(UnmakeableRootExecuteCaseDirName, program: PrintingExitingProgram)
+	let (root, plain) = unmakeableRootIn(staged.root)
+	let homes = harness.stagingDir("{staged.root.join(HomesDirName)}")
+	var overrides = EnvMap.create()
+	overrides.upsert(harness.CacheRootVariable, value: "{root}")
+	overrides.upsert(harness.HomeVariable, value: "{homes}")
+	let ran = staged.runWithEnvironment([harness.ExecuteCommandName, harness.StagedProgramFileName], overrides: overrides)
+	try staged.expectRun(ran, exitCode: ProgramExitCode, stdout: PrintedLine, stderr: "", what: "`maxon {harness.ExecuteCommandName} {harness.StagedProgramFileName}` with {harness.CacheRootVariable} below the file {plain}")
+	try Expect.equal(harness.fileText(plain), expected: "", message: "execute changed the file {plain} that keeps its cache root from being made.")
+	let madeInHome = harness.listing(homes)
+	try Expect.equal(madeInHome.count(), expected: 0, message: "execute, which takes no build cache, made {harness.spacedPaths(madeInHome)} in the home directory {homes}, the root of the next variable.")
+	staged.discard()
+end 'execute where the cache root cannot be made runs the program with its output and exit code, says nothing of its own and makes no root'

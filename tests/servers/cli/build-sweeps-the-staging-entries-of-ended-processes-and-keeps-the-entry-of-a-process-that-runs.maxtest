@@ -1,30 +1,47 @@
 let SweptStagingCaseDirName = "cli-build-sweeps-the-staging-entries-of-ended-processes"
 
+let ForeignStagingCaseDirName = "cli-build-keeps-the-staging-entry-of-another-pid-space"
+
 let EarlierFileName = "earlier"
 
 let EarlierFileContent = "left by a build of a process"
 
 let NestedDirName = "aside"
 
-// plantedStagingEntry makes the entry of the staging directory beside output that a build of the process with id pid makes, holding
-// a file of its own and one in a directory below it, and is the entry.
-function plantedStagingEntry(output FilePath, pid Pid) returns FilePath
-	let entry = harness.stagingEntryOf(output, pid: pid)
+// plantedStagingEntry makes entry, an entry of the staging directory beside an output, holding a file of its own and one in a
+// directory below it, and is the entry.
+function plantedStagingEntry(entry FilePath) returns FilePath
 	let nested = harness.stagingDir("{entry.join(NestedDirName).path}")
 	harness.writeStagedFile(entry.join(EarlierFileName), content: EarlierFileContent)
 	harness.writeStagedFile(nested.join(EarlierFileName), content: EarlierFileContent)
-	return entry
+	return entry.clone()
 end 'plantedStagingEntry'
+
+// expectKept holds what plantedStagingEntry put in entry to being there as it was.
+function expectKept(entry FilePath, what String) throws TestFailure
+	try Expect.equal(harness.fileText(entry.join(EarlierFileName)), expected: EarlierFileContent, message: "the build removed or changed a file of {entry.path}, {what}.")
+	try Expect.equal(harness.fileText(entry.join(NestedDirName).join(EarlierFileName)), expected: EarlierFileContent, message: "the build removed or changed a file below {entry.path}, {what}.")
+end 'expectKept'
 
 test 'a build removes the staging entries of processes that have ended and keeps the entry of a process that runs'
 	let program = BuildCase.stagedIn(SweptStagingCaseDirName)
-	let gone = plantedStagingEntry(program.output, pid: harness.EndedProcessId)
-	let running = plantedStagingEntry(program.output, pid: Process.id())
+	let gone = plantedStagingEntry(harness.stagingEntryOf(program.output, pid: harness.EndedProcessId))
+	let running = plantedStagingEntry(harness.stagingEntryOf(program.output, pid: Process.id()))
 	let built = program.build()
 	try program.expectReport(built, prefix: harness.CompiledReportPrefix, what: "the build of {program.programDir.path} beside the staging entries of two processes")
 	try Expect.isFalse(File.exists(gone), message: "the build left {gone.path}, the staging entry of a process that has ended.")
-	try Expect.equal(harness.fileText(running.join(EarlierFileName)), expected: EarlierFileContent, message: "the build removed or changed a file of {running.path}, the staging entry of a process that runs.")
-	try Expect.equal(harness.fileText(running.join(NestedDirName).join(EarlierFileName)), expected: EarlierFileContent, message: "the build removed or changed a file below {running.path}, the staging entry of a process that runs.")
+	try expectKept(running, what: "the staging entry of a process that runs")
 	try expectGreeting(ranOutput(program, what: "the program {program.output.path} of the build"), greeting: FirstGreeting, what: "the program {program.output.path} of the build")
 	program.discard()
 end 'a build removes the staging entries of processes that have ended and keeps the entry of a process that runs'
+
+// A process id says nothing outside the pid space that gave it, so a build never judges the entry of another space's process,
+// which a build under WSL in the same checkout makes.
+test 'a build keeps the staging entry of a process of another pid space whatever its id'
+	let program = BuildCase.stagedIn(ForeignStagingCaseDirName)
+	let foreign = plantedStagingEntry(harness.foreignStagingEntryOf(program.output, pid: harness.EndedProcessId))
+	let built = program.build()
+	try program.expectReport(built, prefix: harness.CompiledReportPrefix, what: "the build of {program.programDir.path} beside the staging entry of another pid space")
+	try expectKept(foreign, what: "the staging entry of a process of another pid space")
+	program.discard()
+end 'a build keeps the staging entry of a process of another pid space whatever its id'

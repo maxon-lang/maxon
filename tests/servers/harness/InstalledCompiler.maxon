@@ -1,0 +1,97 @@
+let CellarDirName = "Cellar"
+
+let FormulaDirName = "maxon"
+
+let KegVersionDirName = "1.2.3"
+
+let InstallDirName = "install"
+
+let FlatDirName = "flat"
+
+let InstalledBinDirName = "bin"
+
+let InstalledStem = "maxon"
+
+// InstallLayout is where an installed compiler sits. `scriptInstall` is `bin/maxon` beside `stdlib/`, `homebrewKeg` the same
+// below `Cellar/maxon/<version>/`, `flat` the executable beside `stdlib/` itself, `flatWithoutLibrary` the executable alone and
+// `checkout` the slot of a checkout's own build.
+public enum InstallLayout
+	scriptInstall
+	homebrewKeg
+	flat
+	flatWithoutLibrary
+	checkout
+end 'InstallLayout'
+
+// InstalledCompiler is a copy of the compiler under test in the layout of an install, in a case directory outside every
+// checkout, with an empty `stdlib/` where the layout has one: a command that reads where the compiler sits is answered for that
+// place, and the case holds the place unchanged. In its expectations the install's root reads `<TREE>`.
+public type InstalledCompiler
+	public let root as FilePath
+	public let executable as FilePath
+	public let commands as CommandCase
+	public let filesBefore as String
+
+	public static function staged(caseDirName String, layout InstallLayout) returns InstalledCompiler
+		let commands = CommandCase.stagedIn(caseDirName, files: TreeFileArray.create(0))
+		let root = installRootIn(commands.root, layout: layout)
+		let executable = stagedInstall(commands.root, root: root, layout: layout)
+		return Self{root: root.clone(), executable: executable.clone(), commands: commands.clone(), filesBefore: spacedPaths(filesUnder(root))}
+	end 'staged'
+
+	public function run(arguments StringArray, overrides EnvMap = EnvMap.create()) returns MxCollectedOutput
+		return self.commands.runWithEnvironment(arguments, overrides: overrides, binary: self.executable)
+	end 'run'
+
+	// expectRun holds the run to the exit code and the two streams, the install to the files it was staged with, and the
+	// directory the command ran in and the temporary area to what they were before.
+	public function expectRun(ran MxCollectedOutput, exitCode Count, stdout String, stderr String, what String) throws TestFailure
+		try Expect.equal("{ran.exitCode()}", expected: "{exitCode}", message: "{what} exited {ran.exitCode()}. It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}")
+		try Expect.equal(normalizedOutput(ran.stdout, staged: self.root), expected: stdout, message: "{what} wrote another standard output.")
+		try Expect.equal(normalizedOutput(ran.stderr, staged: self.root), expected: stderr, message: "{what} wrote another standard error.")
+		try Expect.equal(spacedPaths(filesUnder(self.root)), expected: self.filesBefore, message: "{what} changed the files of the install at {self.root}.")
+		expectTree(self.commands.tree, tree: self.commands.files, what: what)
+		try self.commands.expectTemporaryAreaEmpty(what)
+	end 'expectRun'
+
+	public function discard()
+		self.commands.discard()
+	end 'discard'
+end 'InstalledCompiler'
+
+function installRootIn(caseRoot FilePath, layout InstallLayout) returns FilePath
+	return match layout 'layout'
+		scriptInstall gives caseRoot.join(InstallDirName)
+		homebrewKeg gives caseRoot.join(CellarDirName).join(FormulaDirName).join(KegVersionDirName)
+		flat or
+		flatWithoutLibrary gives caseRoot.join(FlatDirName)
+		checkout gives checkoutIn(caseRoot)
+	end 'layout'
+end 'installRootIn'
+
+// stagedInstall writes the layout's directories and the tested compiler into them, and is the executable.
+function stagedInstall(caseRoot FilePath, root FilePath, layout InstallLayout) returns FilePath
+	match layout 'layout'
+		scriptInstall or
+		homebrewKeg then return copiedBesideLibrary(root, executableDir: root.join(InstalledBinDirName))
+		flat then return copiedBesideLibrary(root, executableDir: root)
+		flatWithoutLibrary then return copiedCompiler(root)
+		checkout then return installTestedCompiler(stagedCheckoutIn(caseRoot))
+	end 'layout'
+end 'stagedInstall'
+
+function copiedBesideLibrary(root FilePath, executableDir FilePath) returns FilePath
+	_ = stagingDir("{root.join(CheckoutStdlibDirName)}")
+	return copiedCompiler(executableDir)
+end 'copiedBesideLibrary'
+
+// installedExecutableName is the file name of the executable of every layout but the checkout's.
+public function installedExecutableName() returns String
+	return "{InstalledStem}{executableSuffix()}"
+end 'installedExecutableName'
+
+function copiedCompiler(dir FilePath) returns FilePath
+	let executable = executableIn(stagingDir("{dir}"), stem: InstalledStem)
+	copyTestedCompilerTo(executable)
+	return executable
+end 'copiedCompiler'

@@ -1,0 +1,96 @@
+public let UpgradeCommandName = "upgrade"
+
+public let UpgradeDryRunFlag = "--dry-run"
+
+public let UpgradeInstallRootVariable = "MAXON_INSTALL"
+
+public let UpgradeImageVariable = "MAXON_IMAGE"
+
+public let UpgradeInstallRootPlaceholder = "<TREE>"
+
+let UpgradeInstallPagePath = "website/src/install.ts"
+
+public let UpgradeInstallScriptConstant = "INSTALL_SCRIPT"
+
+public let UpgradeInstallPowerShellConstant = "INSTALL_POWERSHELL"
+
+let UpgradeScriptUrlStart = "https://"
+
+let UpgradeQuoteCharacter = "'"
+
+let UpgradeDecoyInstallDirName = "decoy-install"
+
+let UpgradeUnrunnableProgramsDirName = "no-programs"
+
+#if os(Windows)
+	let UpgradeSystemRootVariable = "SystemRoot"
+#else
+	let UpgradeProgramSearchVariable = "PATH"
+#endif
+
+// upgradeInstallPageCommand is the command the install page shows for a host, read from the page's source in the checkout.
+function upgradeInstallPageCommand(constant String) returns String
+	let marker = "export const {constant} = {UpgradeQuoteCharacter}"
+	for line in harness.checkoutDocumentText(UpgradeInstallPagePath).split(harness.LineFeed) 'eachLine'
+		if not line.startsWith(marker) then continue
+		for part in line.replaceFirst(marker, with: "").split(UpgradeQuoteCharacter) 'eachPart'
+			return part.clone()
+		end 'eachPart'
+	end 'eachLine'
+	panic("the gate could not run — {UpgradeInstallPagePath} holds no line `{marker}...`")
+end 'upgradeInstallPageCommand'
+
+// upgradeHostInstallCommand is the one-liner of the install page for this host.
+function upgradeHostInstallCommand() returns String
+	#if os(Windows)
+		return upgradeInstallPageCommand(UpgradeInstallPowerShellConstant)
+	#else
+		return upgradeInstallPageCommand(UpgradeInstallScriptConstant)
+	#endif
+end 'upgradeHostInstallCommand'
+
+// upgradeInstallScriptUrl is the address of the script that an install command runs.
+function upgradeInstallScriptUrl(command String) returns String
+	for word in command.split(harness.Space) 'eachWord'
+		if word.startsWith(UpgradeScriptUrlStart) then return word.clone()
+	end 'eachWord'
+	panic("the gate could not run — the install command `{command}` names no script")
+end 'upgradeInstallScriptUrl'
+
+// upgradeEnvironment is the caller's environment of an upgrade: no container image, an install root that is not the compiler's,
+// and a host where the installer cannot start, so that a command that starts it fails where it would otherwise fetch.
+function upgradeEnvironment(install harness.InstalledCompiler) returns EnvMap
+	var overrides = EnvMap.create()
+	overrides.upsert(UpgradeImageVariable, value: "")
+	overrides.upsert(UpgradeInstallRootVariable, value: "{install.commands.root.join(UpgradeDecoyInstallDirName)}")
+	#if os(Windows)
+		overrides.upsert(UpgradeSystemRootVariable, value: "{install.root.join(UpgradeUnrunnableProgramsDirName)}")
+	#else
+		overrides.upsert(UpgradeProgramSearchVariable, value: "{install.root.join(UpgradeUnrunnableProgramsDirName)}")
+	#endif
+	return overrides
+end 'upgradeEnvironment'
+
+// upgradeDryRunPlan is what `upgrade --dry-run` prints for an install in upgradeEnvironment's host: the root, then the variables the
+// installer is given, the program and its arguments.
+function upgradeDryRunPlan() returns String
+	let url = upgradeInstallScriptUrl(upgradeHostInstallCommand())
+	#if os(Windows)
+		let windows = "{UpgradeInstallRootPlaceholder}/{UpgradeUnrunnableProgramsDirName}"
+		return "install root: {UpgradeInstallRootPlaceholder}\ncommand: {UpgradeInstallRootVariable}={UpgradeInstallRootPlaceholder} PSModulePath={windows}/System32/WindowsPowerShell/v1.0/Modules {windows}/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"$LASTEXITCODE = 1; & ([scriptblock]::Create((irm {url}))) -NoPathUpdate; exit $LASTEXITCODE\"\n"
+	#else
+		return "install root: {UpgradeInstallRootPlaceholder}\ncommand: curl --proto =https --tlsv1.2 -fsSL {url} | {UpgradeInstallRootVariable}={UpgradeInstallRootPlaceholder} /bin/sh -s -- --no-modify-path\n"
+	#endif
+end 'upgradeDryRunPlan'
+
+// refusal is the standard error of an upgrade that refuses for reason.
+function upgradeRefusal(reason String) returns String
+	return "maxon upgrade: {reason}\n"
+end 'upgradeRefusal'
+
+// expectRefusedWithAndWithoutDryRun holds an upgrade of install to a refusal that writes nothing to standard output and exits 1,
+// as a dry run does too: a refusal never yields to it.
+function expectRefusedWithAndWithoutDryRun(install harness.InstalledCompiler, overrides EnvMap, stderr String, what String) throws TestFailure
+	try install.expectRun(install.run([UpgradeCommandName], overrides: overrides), exitCode: 1, stdout: "", stderr: stderr, what: "{what}: `maxon {UpgradeCommandName}`")
+	try install.expectRun(install.run([UpgradeCommandName, UpgradeDryRunFlag], overrides: overrides), exitCode: 1, stdout: "", stderr: stderr, what: "{what}: `maxon {UpgradeCommandName} {UpgradeDryRunFlag}`")
+end 'expectRefusedWithAndWithoutDryRun'

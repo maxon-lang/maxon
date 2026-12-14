@@ -1482,7 +1482,7 @@ each as `\`. Construction accepts `file://` URLs, which are converted to paths w
 (`file:///tmp/a%20b` is `/tmp/a b`, and `%5C` is a `\`). It implements `Equatable`, `Hashable`,
 `Stringable` and `InitableFromStringLiteral`. Equality and hashing follow the host filesystem:
 case-insensitive on Windows, byte-exact elsewhere. A path of any length is a valid `FilePath`, and on
-Windows every `File` and `Directory` method takes it: the runtime resolves a relative path, or one of 248
+Windows every `File` and `Directory` method takes it, and so does a `Subprocess` start of the program it names: the runtime resolves a relative path, or one of 248
 units or more, with the operating system and hands it the extended form (`\\?\`, or `\\?\UNC\` for a
 network path), so `.`, `..`, `/` and repeated separators name the same entry at every length. A path
 already spelled `\\?\` or `\\.\` is passed as written.
@@ -2005,7 +2005,7 @@ and WASI, matching what each platform can report.
 |--------|---------|--------|-------------|
 | `Process.executablePath()` | `FilePath` | `ProcessIntrospectionError.pathUnavailable` | Absolute path of the running executable. |
 | `Process.id()` | `Pid` | — | This process's id. |
-| `Process.namespace()` | `String` | — | The pid space this process belongs to: the `/proc/self/ns/pid` link target on Linux, the boot-session UUID on macOS, the machine's `MachineGuid` on Windows; `""` when the host withholds it. Two processes may probe each other's ids when their namespaces are equal. |
+| `Process.namespace()` | `String` | — | The pid space this process belongs to: on Linux the machine's identity (`/etc/machine-id`, else `/var/lib/dbus/machine-id`, else the kernel's boot id, the one part a reboot changes), `/` and the `/proc/self/ns/pid` link target; the boot session's UUID (`kern.bootsessionuuid`) on macOS; the machine's `MachineGuid` on Windows. Two processes may probe each other's ids when their namespaces are equal: both draw ids from one space on one machine, and on Linux and Windows, where a reboot keeps the name, an id may name a later process that reused it, after a reboot as within one boot. `""` when the host withholds it: the process may then judge no id it read from elsewhere. |
 | `Process.isAlive(pid Pid)` | `bool` | — | True while the process with id `pid` is running; `false` once its exit has begun or it has ended, whether or not its parent has reaped it, and for an id no host hands out (0, or one past 32 bits). |
 | `Process.endDescendants()` | `DescendantProcessArray` | `DescendantsEndError.unlisted`, `.survived(pid)` | End every process descended from this one that is still running, detached ones included, wait until each has ended, and answer them; a descendant that has already ended is left out, and so is a Linux run's reaper: that of a run of this program is left, and any other is ended with the rest. On Windows the system's console host (`conhost.exe`) of a descendant's console is ended with it and not answered: no process started it. On macOS, which keeps no record of a process's descendants past its parent's end, a descendant is a live member of a process group this process holds (each child it starts leads a group of its own, held while the child is unreaped or an anchor of this process is in the group, [MxSubprocessError](#mxsubprocesserror)), so a process this one started is found, and so is what a child starts in its group whatever became of its parent; a process that leaves its group (a detach, or the child of another Maxon program's run, which leads a group of its own) is found while this process is its parent, and not once its parent has ended. Throws `unlisted` when the host cannot list every descendant, and `survived` with the id of the first that has not ended five seconds after its kill; either way it has ended every other descendant it found. Panics when the answer needs more than 64 KiB, which it reports after ending them all. An end takes its last look only when no start of this process is on its way, so the child of a start that has begun is ended too. `maxon test` and `spec-test` call it at the end of each test and case (see [Processes a test leaves](CLI_REFERENCE.md#commands)). A program that calls it tracks its descendants from startup, so the first call also finds the processes started before it. |
 | `Process.endDescendantsForExit()` | `DescendantProcessArray` | `DescendantsEndError.unlisted`, `.survived(pid)` | The end of the descendants that a process makes as it is about to exit, which answers and throws as `Process.endDescendants()` does: it first closes the process to new starts, so that every start after it waits until the process exits and never begins, then waits until no start is on its way, so that every child already started is found, and ends them all within the one bound of five seconds. A `maxon` command given `--exit-on-stdin-eof` makes it when its standard input ends (see [CLI_REFERENCE](CLI_REFERENCE.md#commands)). |
@@ -2528,7 +2528,10 @@ end 'WorkingDirectory'
 
 Where the child starts. `inherit` is the parent's working directory; `at(path)` is `path`, and a relative
 `path` is relative to the parent's working directory. `at` with the empty path fails the spawn with
-`SubprocessError.spawnFailed`, whose reason names `WorkingDirectory.inherit`.
+`SubprocessError.spawnFailed`, whose reason names `WorkingDirectory.inherit`. On Windows a child's working directory is held
+to 260 characters, even where long paths are enabled; a start in an existing directory of that length or more throws
+`spawnFailed` whose reason is `os error 267` followed by that limit and the fix, to start the child from a shorter directory.
+A program's own path has no such limit.
 
 ### Configuration
 

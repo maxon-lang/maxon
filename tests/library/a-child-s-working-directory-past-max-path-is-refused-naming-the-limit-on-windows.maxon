@@ -1,0 +1,64 @@
+// Windows refuses a child's working directory of 260 characters or more with ERROR_DIRECTORY, in its plain and in its extended
+// form alike, even where long paths are enabled. The refusal says so, and the fix, where it would otherwise be a bare os error;
+// every other host starts the child there. The directory exists and is past 260 characters, and the program is this one run again.
+// native-only
+let childExitCode = 7
+
+let nestedNames = 3
+
+let nestedNameBytes = 100
+
+#if os(Windows)
+	let hostRunsTheChild = false
+#else
+	let hostRunsTheChild = true
+#endif
+
+function nestedName(index Count) returns String
+	var name = "{index}"
+	while name.byteLength() < nestedNameBytes 'pad'
+		name = "{name}n"
+	end 'pad'
+	return name
+end 'nestedName'
+
+function refusalNamesTheLimit(error MxSubprocessError) returns bool
+	return match error 'error'
+		spawnFailed(reason) gives reason.contains("260 characters") and reason.contains("shorter directory")
+		executableNotFound or
+		busy or
+		ioFailed or
+		timeout or
+		treeNotEnded or
+		detachRefused or
+		inputTooLarge or
+		statusLost gives false
+	end 'error'
+end 'refusalNamesTheLimit'
+
+function main() returns ExitCode
+	if CommandLine.args().count() > 1 then return childExitCode
+	let own = try Process.executablePath() otherwise return 2
+	let root = try Directory.createTemporary("maxon-long-directory-*") otherwise return 3
+	var directory = root.clone()
+	for i in 0 upto nestedNames 'nest'
+		directory = directory.join(nestedName(i))
+	end 'nest'
+	try Directory.createAll(directory) otherwise return 4
+	print("past MAX_PATH: {directory.toString().byteLength() > 260}\n")
+	var argv = StringArray.create(0)
+	argv.push("child")
+	let out = try MxSubprocess.run(MxExecutable.path(own.clone()), arguments: argv, workingDirectory: WorkingDirectory.at(directory.clone()), deadline: MxWaitDeadline.within(60000)) otherwise (e) 'unrun'
+		let named = refusalNamesTheLimit(e)
+		if hostRunsTheChild or not named then print("unexpected: {e.displayReason()}\n")
+		print("as expected: {named and not hostRunsTheChild}\n")
+		_ = Directory.removeTree(root, waitForBusy: WaitDeadline.within(10000))
+		return 0
+	end 'unrun'
+	print("as expected: {hostRunsTheChild and out.exitCode() == childExitCode}\n")
+	if Directory.removeTree(root, waitForBusy: WaitDeadline.within(10000)).count() != 0 then return 8
+	return 0
+end 'main'
+
+//> past MAX_PATH: true
+//> as expected: true

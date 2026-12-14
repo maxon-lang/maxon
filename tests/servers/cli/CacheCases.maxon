@@ -1,0 +1,70 @@
+let CacheCommandName = "cache"
+
+let TrimVerb = "trim"
+
+let ClearVerb = "clear"
+
+let ModulesDirName = "modules"
+
+let ProjectRecordsDirName = "projects/v1"
+
+let TrimStampName = "trim.txt"
+
+let NoCacheRefusal = "cache: there is no build cache: "
+
+let RootCure = "; set MAXON_RUN_CACHE_ROOT to a writable directory"
+
+let KeptFilePrefix = "cache: cannot delete "
+
+// cacheFile is a file at path below the compiler's own directory of a cache root (harness.CacheVendorDirName).
+function cacheFile(path String, content String) returns harness.TreeFile
+	return harness.TreeFile.make("{harness.CacheVendorDirName}/{path}", content: content)
+end 'cacheFile'
+
+// stagedCacheCase is a case of the cache command over an empty tree whose cache root holds files.
+function stagedCacheCase(caseDirName String, files harness.TreeFileArray) returns harness.CommandCase
+	let staged = harness.CommandCase.stagedIn(caseDirName, files: harness.TreeFileArray.create(0))
+	harness.stageTree(staged.cacheRoot, files: files)
+	return staged
+end 'stagedCacheCase'
+
+// compilersDirIn is the compiler's own directory of the cache root root, the root `maxon cache` names.
+function compilersDirIn(root FilePath) returns FilePath
+	return root.join(harness.CacheVendorDirName)
+end 'compilersDirIn'
+
+// countedWords is count with what it counts, as every summary of the compiler counts: one when count is 1, many otherwise.
+function countedWords(count Count, one String, many String) returns String
+	return "{count} {one}" if count == 1 else "{count} {many}"
+end 'countedWords'
+
+// reportLine is the one line bare `maxon cache` prints of the root root, as a case's expectation reads paths, with `/`.
+function reportLine(root FilePath, files Count, bytes Count) returns String
+	return "{FilePath.toSlash("{compilersDirIn(root)}")}: {countedWords(files, one: "file", many: "files")}, {countedWords(bytes, one: "byte", many: "bytes")}\n"
+end 'reportLine'
+
+// deletedLine is the line `maxon cache trim` and `maxon cache clear` print of how many files they deleted.
+function deletedLine(count Count) returns String
+	return "{countedWords(count, one: "file", many: "files")} deleted\n"
+end 'deletedLine'
+
+// expectFoldersStay holds every directory of the cache below root to being there still: a clear deletes files and keeps them.
+function expectFoldersStay(root FilePath, what String) throws TestFailure
+	for name in [ModulesDirName, ProjectRecordsDirName, BuildRecordsDirName] 'folders'
+		let folder = compilersDirIn(root).join(FilePath.fromSlash(name))
+		try Expect.isTrue(Directory.isDirectory(folder), message: "{what} did not keep the directory {folder}.")
+	end 'folders'
+end 'expectFoldersStay'
+
+// unmakeableRootIn is a cache root below a file of caseDir, which no write can make, with the file that keeps it from being made.
+function unmakeableRootIn(caseDir FilePath) returns (FilePath, FilePath)
+	let plain = caseDir.join("plain")
+	harness.writeStagedFile(plain, content: "")
+	return (plain.join("below"), plain)
+end 'unmakeableRootIn'
+
+// unmakeableRootRefusal is what `maxon cache` says, whatever its verb, of the root that root names below the file plain.
+function unmakeableRootRefusal(root FilePath, plain FilePath) returns String
+	let slashed = FilePath.toSlash("{compilersDirIn(root)}")
+	return "{NoCacheRefusal}cannot make {slashed} (from {harness.CacheRootVariable}): {FilePath.toSlash("{plain}")} is there and is not a directory{RootCure}\n"
+end 'unmakeableRootRefusal'

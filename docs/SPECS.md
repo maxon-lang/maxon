@@ -489,15 +489,16 @@ prefix of each file ahead of the name (`app/specs/arrays/push.maxon:10:13`).
 
 ### What a case leaves behind
 
-A case's program runs with its working directory in `.spec-run-<pid>/`, a directory of the run's own
+A case's program runs with its working directory in `.spec-run-<space>-<pid>/`, a directory of the run's own
 beside the specs directory (the checkout's root, for `specs/`), so a relative path resolves the same way on every lane:
-`../bin` names the checkout's `bin/`. Each run names its directory by its own process id, so a `spec-test` that a
-case starts has one of its own. A run removes the directories that runs whose process has ended left, and starts
+`../bin` names the checkout's `bin/`. Each run names its directory by the tag of its pid space and its own process id,
+so a `spec-test` that a case starts has one of its own. A run removes the directories that runs of its pid space whose
+process has ended left, and never those of another space (a run under WSL beside one on Windows), and starts
 from an empty one of its own. The directory holds what the cases make and nothing else: the run's executables,
-tier copies and build cache are in `minimaxon-spec-<pid>` of the compiler's directory of the temporary directory, which
+tier copies and build cache are in `minimaxon-spec-<space>-<pid>` of the compiler's directory of the temporary directory, which
 a run removes at its end and, for runs that have ended, at its start. Every entry still in the run's directory when the run ends is
 reported after the summary as `left .spec-run/<name>`, and the run exits 1, as it does when the run cannot remove
-one of its own directories. Under `--interpret` the interpreter runs each case again in `.spec-interpreted-<pid>/`,
+one of its own directories. Under `--interpret` the interpreter runs each case again in `.spec-interpreted-<space>-<pid>/`,
 beside it at the same depth: the interpreter ends a run at what it does not model, before the case removes what it made,
 so that directory is removed at the run's end without naming its entries, and only an entry it cannot remove fails the run.
 What it cannot remove of an ended run's is one line on stderr, and changes no exit

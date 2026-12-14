@@ -161,6 +161,11 @@ let codeTooManyOpenFiles = 4 as Count
 
 let codeSharingViolation = 32 as Count
 
+// ERROR_DIRECTORY, which CreateProcessW answers for a working directory of MAX_PATH characters or more as it does for one that
+// is not there; a start that fails with it for a directory that exists records it in the step of the directory
+// (directoryLimitRefused).
+let codeInvalidDirectory = 267 as Count
+
 function failureWord(failureClass Count, step Count, code Count) returns Count
 	return __Raw.wrappingAdd(__Raw.wrappingAdd(try failureClass shl failureClassShift otherwise panic("a failure class past a word"), right: try step shl failureStepShift otherwise panic("a failure step past a word")), right: code)
 end 'failureWord'
@@ -1122,8 +1127,12 @@ end 'subprocessLastErrorCode'
 // The text of subprocessLastErrorMessage: the prefix, then the code in decimal.
 let errorMessagePrefix = "os error "
 
+// What follows the code of a start that Windows refused for the directory it was to run in, which exists: the limit and the fix.
+let directoryLimitMessage = ": Windows limits a child's working directory to 260 characters, even where long paths are enabled; start the child from a shorter directory"
+
 // subprocessLastErrorMessage is a new byte array of `os error N` for the code of the last failure, after `/proc/self/exe: ` for a
-// failure of a Linux run's reaper, empty when nothing has failed.
+// failure of a Linux run's reaper and followed by the limit it names for a directory that Windows refused, empty when nothing has
+// failed.
 function subprocessLastErrorMessage() returns Count
 	let bytes = bytesNew()
 	let word = subprocessLastErrorCode()
@@ -1136,6 +1145,9 @@ function subprocessLastErrorMessage() returns Count
 	let digits = itoa(code, unsigned: true)
 	appendBytesOf(bytes, address: __Raw.stringBytes(errorMessagePrefix), length: __Raw.stringLength(errorMessagePrefix))
 	appendBytesOf(bytes, address: __Raw.stringBytes(digits), length: __Raw.stringLength(digits))
+	if failureStepOf(word) == failureStepDirectory and code == codeInvalidDirectory 'limit'
+		appendBytesOf(bytes, address: __Raw.stringBytes(directoryLimitMessage), length: __Raw.stringLength(directoryLimitMessage))
+	end 'limit'
 	return bytes
 end 'subprocessLastErrorMessage'
 

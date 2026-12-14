@@ -1,0 +1,50 @@
+let CacheOffValue = "off"
+
+let UnsetValue = ""
+
+#if os(Windows)
+	let LocalDataVariable = "LOCALAPPDATA"
+#endif
+
+// cacheRootVariables are the variables this host's compiler reads for the root of its cache, in the order it takes them: the first
+// that is set and not empty names the root (docs/CLI_REFERENCE.md, the environment's table; driver cacheRootRows).
+public function cacheRootVariables() returns StringArray
+	var variables = [CacheRootVariable, HomeVariable]
+	#if os(Windows)
+		variables.push(LocalDataVariable)
+		variables.push(TemporaryAreaVariable)
+		variables.push(FallbackTemporaryAreaVariable)
+	#else
+		variables.push(TemporaryAreaVariable)
+	#endif
+	return variables
+end 'cacheRootVariables'
+
+// unnamedCacheRootOverrides are the overrides of a server's environment that name no root of the cache: every variable of
+// cacheRootVariables is empty, which the compiler takes as unset, since an inherited variable cannot be taken away.
+public function unnamedCacheRootOverrides() returns EnvMap
+	return cacheRootVariablesNaming(UnsetValue)
+end 'unnamedCacheRootOverrides'
+
+// onlyCacheRootOverrides are the overrides of a server's environment under which variable, one of cacheRootVariables, is value
+// and every other is others: with others empty, variable alone names the root of the cache.
+public function onlyCacheRootOverrides(variable String, value String, others String = UnsetValue) returns EnvMap
+	if not cacheRootVariables().contains(variable) then panic("the gate could not run — {variable} is no variable of this host's cache root")
+	var overrides = cacheRootVariablesNaming(others)
+	overrides.upsert(variable.clone(), value: value.clone())
+	return overrides
+end 'onlyCacheRootOverrides'
+
+function cacheRootVariablesNaming(value String) returns EnvMap
+	var overrides = EnvMap.create()
+	for variable in cacheRootVariables() 'variables'
+		overrides.upsert(variable.clone(), value: value.clone())
+	end 'variables'
+	return overrides
+end 'cacheRootVariablesNaming'
+
+// cacheOffEnvironment turns the build cache off and names every other root a cache could be made under, home and local data
+// and temporary areas, as rootsDir, so that what a run writes there is the run's alone.
+public function cacheOffEnvironment(rootsDir FilePath) returns Environment
+	return Environment.inheritUpdating(onlyCacheRootOverrides(CacheRootVariable, value: CacheOffValue, others: rootsDir.path))
+end 'cacheOffEnvironment'

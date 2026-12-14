@@ -338,9 +338,11 @@ read by none of them, and they read a file or a directory they are given whateve
 
 - `maxon test` stages its build in `<project>/.maxon/test/`, and a test file's run alone in
   `<its directory>/.maxon/test/<file name>/`, under a `.maxonignore` in `.maxon/test/`: each run in a directory
-  of its own there, `scratch-<pid>`, which it removes as it ends, so two runs of one directory can run at once; a
-  later run removes the one a killed run left. `--list --build` writes the binary it reports as
-  `maxon-test` in that directory, where it outlives the run.
+  of its own there, `scratch-<space>-<pid>`, which it removes as it ends, so two runs of one directory can run at once; a
+  later run removes the one a killed run left. `<space>` names the run's pid space (twelve hexadecimal digits of the SHA-256 of
+  the system's name and `Process.namespace()`), and a run judges only the directories of its own space, so a run under WSL and
+  one on Windows in the same checkout never remove each other's; a run on a host that names no pid space removes none.
+  `--list --build` writes the binary it reports as `maxon-test` in that directory, where it outlives the run.
 - A project target's build that states no output is written there, as `.maxon/<name>` for the project
   file `<name>.maxproj`, and the compiler creates the output directory if it is missing.
 
@@ -372,7 +374,8 @@ removes the entries of processes that have ended, judged by whether the process 
 their own process and take no lock.
 
 A build whose set cannot be placed fails with `E6002`, exit 1, and one line on standard error that names the output, the
-step the system refused and its reason:
+step the system refused and its reason. `E6002` covers every step of the placement under an output directory that is there; a
+directory missing from the output's path is the user's path, not a placement, and is refused without a code (below):
 
 ```
 error E6002: could not replace the build output at <output>: <step> was refused (<reason>), so the output and the files beside it are as they were
