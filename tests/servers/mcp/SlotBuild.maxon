@@ -1,0 +1,81 @@
+// SlotBuild is a case in which a server runs from the slot of a staged checkout and a `build` call writes its output over that very
+// slot: the build's child runs the slot's image and replaces it, while the server holds it as its own.
+
+let ProgramDirName = "prog"
+
+let StagingDirPrefix = ".staging-"
+
+let StagingDigestDigits = 12 as Count
+
+let DebugInfoSuffix = ".mxdbg"
+
+public let ErrorCodeAsked = "E3014"
+
+public let SlotBuildFailureExit = 1
+
+public type SlotBuild
+	public let caseDir as FilePath
+	public let slot as FilePath
+	public let cacheRoot as FilePath
+	public let programDir as FilePath
+
+	public static function stagedIn(caseDirName String) returns SlotBuild
+		let caseDir = harness.freshOutsideCheckoutDir(caseDirName)
+		harness.clearStagedTree(caseDir)
+		let slot = harness.stagedScriptlibInstall(caseDir, packages: harness.TreeFileArray.create(0))
+		let cacheRoot = harness.stagingDir("{caseDir.join(harness.CaseCacheDirName)}")
+		let programDir = harness.stagingDir("{caseDir.join(ProgramDirName)}")
+		return Self{caseDir: caseDir.clone(), slot: slot.clone(), cacheRoot: cacheRoot.clone(), programDir: programDir.clone()}
+	end 'stagedIn'
+
+	public function sourceFile(fileName String = harness.StagedProgramFileName) returns FilePath
+		return self.programDir.join(fileName)
+	end 'sourceFile'
+
+	public function slotName() returns String
+		return self.slot.filename()
+	end 'slotName'
+
+	// serve starts a server from the slot; a call on a path outside every checkout is answered by the server's own compiler, which
+	// is the slot.
+	public function serve() returns McpSession
+		var session = McpSession.start(binary: self.slot, environment: harness.cacheRootEnvironment(self.cacheRoot))
+		session.handshake()
+		return session
+	end 'serve'
+
+	// buildOverSlot is the `build` tool's answer to a build of the program file onto the slot.
+	public function buildOverSlot(mutates session McpSession, id RequestId, file FilePath) returns JsonDoc
+		return session.call(id, tool: BuildTool, argumentsJson: argumentsOf([pathMember(file), outputMember(self.slot)]))
+	end 'buildOverSlot'
+
+	// stagingDirectory is the directory beside the slot where its builds stage the files they place.
+	public function stagingDirectory() returns FilePath
+		let digits = Hex.encode(sha256(self.slot.filename().toByteArray()))
+		return self.slotDirectory().join("{StagingDirPrefix}{digits.sliceBytes(0, endPos: StagingDigestDigits)}")
+	end 'stagingDirectory'
+
+	public function slotDirectory() returns FilePath
+		return harness.checkoutSlotDirectory(harness.checkoutIn(self.caseDir))
+	end 'slotDirectory'
+
+	// reinstall puts the tested compiler in the slot again, once no process runs what a build left there.
+	public function reinstall()
+		_ = harness.installTestedCompiler(harness.checkoutIn(self.caseDir))
+	end 'reinstall'
+
+	// leftoversBesideSlot are the names, each after a space, of the entries of the slot's directory that are neither the slot nor its
+	// debug info.
+	public function leftoversBesideSlot() returns String
+		var leftovers = ""
+		for entry in harness.listing(self.slotDirectory()) 'entries'
+			let name = entry.filename()
+			if name != self.slotName() and name != "{self.slotName()}{DebugInfoSuffix}" then leftovers = "{leftovers} {name}"
+		end 'entries'
+		return leftovers
+	end 'leftoversBesideSlot'
+
+	public function discard()
+		harness.discardStagedDir(self.caseDir)
+	end 'discard'
+end 'SlotBuild'

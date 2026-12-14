@@ -1,0 +1,35 @@
+// A `build` of a program that does not compile, onto the slot a server was started from, leaves that slot as it was: a compile that
+// fails places nothing, so the server's image is still the compiler, which builds the fix.
+
+let FailedCompileCaseDirName = "mcp-build-that-fails-to-compile-onto-the-image-a-server-runs"
+
+let FailedCompileBrokenFileName = "broken.maxon"
+
+let FailedCompileBrokenSource = "function main() returns ExitCode\n\treturn undeclaredName\nend 'main'\n"
+
+let FailedCompileUndefinedCode = "E2004"
+
+let FailedCompileFixedLine = "built after a failed compile"
+
+test 'a build that fails to compile onto the image a running server was started from leaves the slot as it was, and the next build writes it'
+	let staged = SlotBuild.stagedIn(FailedCompileCaseDirName)
+	let broken = staged.sourceFile(FailedCompileBrokenFileName)
+	harness.writeStagedFile(broken, content: FailedCompileBrokenSource)
+	let before = harness.fileBytes(staged.slot)
+	var session = staged.serve()
+	let failed = staged.buildOverSlot(session, id: 2, file: broken)
+	let kept = harness.fileBytes(staged.slot)
+	let leftovers = staged.leftoversBesideSlot()
+	harness.writeStagedFile(staged.sourceFile(), content: harness.greetingSource(FailedCompileFixedLine))
+	let fixed = staged.buildOverSlot(session, id: 3, file: staged.sourceFile())
+	let code = session.close()
+	let built = harness.spawnIn(MxExecutable.path(staged.slot.clone()), arguments: StringArray.create(0), staged: staged.caseDir, what: "the slot {staged.slot} after the fixed program was built onto it")
+	staged.discard()
+	try Expect.isTrue(toolCallIsError(failed), message: "`{BuildTool}` of a program that names an undeclared value was answered as a success: {toolCallText(failed)}")
+	try Expect.contains(toolCallText(failed), needle: FailedCompileUndefinedCode, message: "the refusal must carry {FailedCompileUndefinedCode}: {toolCallText(failed)}")
+	try Expect.isTrue(kept.equals(before), message: "the slot must still be the image the server runs ({before.count()} bytes) after a build that failed to compile; it holds {kept.count()} bytes that differ.")
+	try Expect.isEmpty(leftovers, message: "a build that failed to compile left in the slot's directory:{leftovers}")
+	try Expect.isFalse(toolCallIsError(fixed), message: "the server whose slot a failed build left could not build the fix onto it: {toolCallText(fixed)}")
+	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
+	try Expect.equal(harness.withoutCarriageReturns(built.stdout), expected: "{FailedCompileFixedLine}{harness.LineFeed}", message: "the slot is not the program the second build wrote. It wrote to stdout: {built.stdout} and to stderr: {built.stderr}")
+end 'a build that fails to compile onto the image a running server was started from leaves the slot as it was, and the next build writes it'

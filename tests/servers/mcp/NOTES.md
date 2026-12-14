@@ -6,17 +6,17 @@ convert is REMOVED below with the issue that brings its subject back, or is COVE
 
 ## REMOVED
 
-Counts per issue: #414: 1, #415: 5, #419: 8, #407's ruling: 5.
+Counts per issue: #414: 1, #415: 5, #407's ruling: 5.
 
 - `check-reports-a-discarded-pure-result`: the lint rules are not checked (#414); no diagnostic refuses a discarded pure result.
 - `run-scale-test-*` (4 cases: `answers-its-document-and-leaves-none`, `answers-the-corpus-and-tree-digests-and-whether-the-last-row-was-comparable`,
   `check-row-answers-the-verdict-and-runs-no-ladder`, `measures-the-lint-checks`) and `scale-defaults-agree-with-help`: `run_scale_test`
   waits for #415.
-- `rebuild*` (5 cases: `rebuild`, `rebuild-over-a-running-previous`, `rebuild-sweeps-retired-images`,
-  `rebuild-that-cannot-stage-its-image-leaves-the-slot-untouched`, `rebuild-with-a-compile-error`), `build-rebuild-compiles-an-up-to-date-output`,
-  and the two cases of the sweep of retired images beside a build's output (`a-build-into-an-output-with-no-previous-image-sweeps-nothing-beside-it`,
-  `a-build-of-another-compiler-sweeps-the-retired-images-beside-its-output`): the `rebuild` tool, `--rebuild` and the staged
-  output with its retired images are #419.
+- `rebuild-sweeps-retired-images` and the two cases of the sweep of retired images beside a build's output
+  (`a-build-into-an-output-with-no-previous-image-sweeps-nothing-beside-it`,
+  `a-build-of-another-compiler-sweeps-the-retired-images-beside-its-output`): a build keeps no `.previous` image and no retired
+  image beside its output, so there is none to sweep. What a build leaves beside its output is its staging directory, and a later
+  build removes the entries of ended processes from it.
 - `dev`: `--dev` and `repoRoot` are dropped. The compiler is chosen by the call's path (#407's ruling), and the cases of a path
   inside and outside a checkout cover it.
 - `run-spec-test-bounds-a-failure-message`, `run-spec-test-cuts-a-failure-message-on-a-character` and
@@ -53,6 +53,15 @@ Forms the server answers another way:
   with `<file>.md` in `spec`, lowercase `status` (`passed`, `failed`, `skipped`, `manual`), and uncut `failures`.
 - `an-empty-string-argument-is-refused-by-name` and `a-fractional-whole-number-argument-is-refused-by-name`: they ask `check`'s
   `path` and `version`'s `timeoutSeconds`, in place of the `debug_*` tools' arguments the old cases used.
+- `rebuild`, `rebuild-over-a-running-previous`, `rebuild-with-a-compile-error` and
+  `rebuild-that-cannot-stage-its-image-leaves-the-slot-untouched`: there is no `rebuild` tool, and a build places its output over the image it
+  runs. They are `build-over-the-image-a-running-server-was-started-from-replaces-it` (the
+  server keeps answering while a `build` onto its own slot replaces its image, and the next build leaves only the slot and its
+  debug info in the slot's directory), `build-that-fails-to-compile-leaves-the-image-a-running-server-runs` and
+  `build-that-cannot-stage-its-files-leaves-the-slot-untouched` (E6002, the slot and its debug info as they were), each over a
+  server started from the staged checkout's slot.
+- `build-rebuild-compiles-an-up-to-date-output` is `build-with-rebuild-compiles-an-up-to-date-output`: the `build` tool's boolean
+  `rebuild` passes `--rebuild`, and a `rebuild` of false is no flag.
 - `check-reports-a-type-error-and-writes-nothing`: a child answers it, and names its compiler (`compiler`) in place of `executable`
   and `stdlibRoot`.
 - `reference-documents-every-tool`: it reads `### The MCP server`, under Commands.

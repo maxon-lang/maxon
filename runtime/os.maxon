@@ -1530,12 +1530,33 @@ end 'osReadBinary'
 		return bytes
 	end 'directoryResolve'
 
+	// removeEntry deletes the file, or with directory the empty directory, that a wide path names, and gives the Win32 error or 0.
+	// DeleteFileW and RemoveDirectoryW refuse an entry with FILE_ATTRIBUTE_READONLY as ERROR_ACCESS_DENIED; Go's os.Remove
+	// (file_windows.go, Remove) clears the attribute with SetFileAttributes and deletes again, once, and so does this: the
+	// refusal of that second delete is the answer, and the attribute is not put back. Every deleter of this runtime goes through
+	// it. Go tries DeleteFile and then RemoveDirectory on a path whose kind it does not know; a caller here knows it.
+	function removeEntry(widePath Count, directory bool) returns Count
+		let refused = removeOnce(widePath, directory: directory)
+		if refused != win32AccessDenied then return refused
+		let attributes = dword(__Raw.callImport1("GetFileAttributesW", arg1: widePath))
+		if attributes == invalidFileAttributes or (attributes and fileAttributeReadOnly) == 0 then return refused
+		var cleared = __Raw.wrappingSub(attributes, right: fileAttributeReadOnly)
+		if cleared == 0 then cleared = fileAttributeNormal
+		if dword(__Raw.callImport2("SetFileAttributesW", arg1: widePath, arg2: cleared)) == 0 then return refused
+		return removeOnce(widePath, directory: directory)
+	end 'removeEntry'
+
+	function removeOnce(widePath Count, directory bool) returns Count
+		if directory then return win32ErrorUnless(__Raw.callImport1("RemoveDirectoryW", arg1: widePath))
+		return win32ErrorUnless(__Raw.callImport1("DeleteFileW", arg1: widePath))
+	end 'removeOnce'
+
 	// osDelete deletes a file, which a directory is not: DeleteFileW refuses it. A file that a process maps as its image is
 	// refused as busy (imageMapped).
 	function osDelete(path String, errorAddress Count)
 		let widePath = widePathOf(path)
 		enterBlocking()
-		var win32 = win32ErrorUnless(__Raw.callImport1("DeleteFileW", arg1: widePath))
+		var win32 = removeEntry(widePath, directory: false)
 		if win32 == win32AccessDenied and imageMapped(widePath) then win32 = win32SharingViolation
 		exitBlocking()
 		freeUncounted(widePath)
@@ -1560,7 +1581,7 @@ end 'osReadBinary'
 	function osDeleteDirectory(path String, errorAddress Count)
 		let widePath = widePathOf(path)
 		enterBlocking()
-		let win32 = win32ErrorUnless(__Raw.callImport1("RemoveDirectoryW", arg1: widePath))
+		let win32 = removeEntry(widePath, directory: true)
 		exitBlocking()
 		freeUncounted(widePath)
 		endWithError(errorAddress, osError: win32, table: directoryDeleteFailures())
