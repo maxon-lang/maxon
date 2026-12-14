@@ -83,6 +83,28 @@ function checkRawCodeAddressArgs(mutates c Checker, p ast.Project, ms ast.Module
 	_ = refusesExpandedUse(c, p: p, ms: ms, node: name, fid: fid, use: ExpandedUse.codeAddress, errs: errs)
 end 'checkRawCodeAddressArgs'
 
+// checkConstantOperand refuses the argument at index of a call of a __Raw intrinsic unless it is a constant inside bounds: what
+// the constant evaluator of a module's let folds to one value (a literal, the name of a constant, arithmetic over them), with no
+// local or parameter in it, as the machine takes the operand as an immediate and the frame as a size. It records the value for
+// the lowering. A fold that fails is left to the range analysis of the body, which reports the failure of the same expression.
+function checkConstantOperand(mutates c Checker, p ast.Project, ms ast.ModuleState, call ast.NodeID, target ast.FuncID, ordered ast.NodeIDList, index Count, bounds ast.ConstantBounds, mutates errs diag.ErrorList)
+	let operand = try ordered.get(index) otherwise panic("ordered: index out of range")
+	var reads = ConstReads.create()
+	constRefs(p, ms: ms, tree: ms.tree(), res: ast.resolutionOf(p, ms: ms), e: operand, out: reads)
+	if not reads.locals and not reads.runs 'closed'
+		var folded = diag.ErrorList.create(0)
+		let span = rangeConstant(c, p: p, ms: ms, value: operand, errs: folded)
+		if folded.count() > 0 then return
+		if isOneValue(span) and span.lo.fitsU64() and not span.lo.isNeg() and bounds.holds(span.lo.magnitude()) 'inside'
+			c.typing.operands.insert(operand as Count, value: span.lo.magnitude())
+			return
+		end 'inside'
+	end 'closed'
+	let entry = ast.funcEntry(ms.funcs, funcReads: p.funcs, f: target)
+	let name = try entry.params.get(index) otherwise panic("params: index out of range")
+	failAt(c, p: p, ms: ms, node: operand, code: diag.errConstantOperand, msg: "the argument '{name.name}' of '__Raw.{entry.name}' must be {bounds.text()}: it is fixed when the code is made, so write a literal, the name of a constant or arithmetic over them (a parameter or a local is no constant, even where it holds one value)", errs: errs)
+end 'checkConstantOperand'
+
 // isPlainStringLiteral is whether the node is a string literal with no interpolation, whose text is known to the compile.
 function isPlainStringLiteral(c Checker, p ast.Project, ms ast.ModuleState, node ast.NodeID) returns bool
 	return ms.tree().kindOf(node) == ast.NodeKind.strLit and ms.tree().strIsPlain(ast.strLitPartsRef(ms.tree(), id: node))

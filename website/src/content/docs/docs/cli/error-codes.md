@@ -1625,6 +1625,10 @@ The compiler reports it as:
 
 - `{first} and {second}, but a 'try' handles one error type: pass one on with 'let v = try f()' and then 'try v as T otherwise ...', or handle it on its own with 'try (try f() otherwise ...) as T otherwise ...'{drop}`
 
+### E3992 — `constantOperand`
+
+An operand of a \_\_Raw intrinsic that the machine takes as an immediate, or the frame as a size, is not a constant inside the bounds of its intrinsic: a lane, a shift, an order, a mask, a selection, a register of cpuid, or the bytes of \_\_Raw.frameBuffer. It must be a literal, the name of a constant, or arithmetic over them, folded as a module's let is: a parameter or a local is no constant, even where it holds one value, and a constant past a bound or outside the values listed is refused. The message names the bounds; write the value as a constant inside them.
+
 ## IR (E4xxx)
 
 ### E4006 — `invalidFieldAccess`

@@ -1,9 +1,10 @@
-// A lane, a shift, an order or a selection of a vector intrinsic may be the name of a constant as well as a literal: the
-// lowering reads the value the checker found for it.
+// A lane, a shift, an order or a selection of a vector intrinsic may be the name of a constant as well as a literal, or arithmetic
+// over constants as a module's let folds it (as may the bytes of a frame buffer): the lowering reads the value the checker found.
 //> lane ok
 //> shift ok
 //> order ok
 //> align ok
+//> fold ok
 
 let testHighLane = 1 as Count
 
@@ -12,6 +13,8 @@ let testShiftBytes = 4 as Count
 let testSwapHalves = 0x4E as Count
 
 let testAlignBytes = 8 as Count
+
+let testFrameWords = 4 as Count
 
 function main() returns ExitCode
 	let v = __Raw.vectorOfWords(0x1111111111111111, high: 0x2222222222222222)
@@ -22,10 +25,18 @@ function main() returns ExitCode
 	let swappedLow = __Raw.vectorWord(swapped, lane: 0)
 	let aligned = __Raw.vectorAlignBytes(v, low: v, bytes: testAlignBytes)
 	let alignedLow = __Raw.vectorWord(aligned, lane: 0)
+	// A vector shifted up by the sum of two constants and down by their product, through a lane that is their difference, and a
+	// word written in a frame buffer whose size is a product.
+	let up = __Raw.vectorShiftBytesUp(v, bytes: testShiftBytes + testShiftBytes)
+	let back = __Raw.vectorShiftBytesDown(up, bytes: testShiftBytes * 2)
+	let buffer = __Raw.frameBuffer(testFrameWords * 8)
+	__Raw.storeWord(buffer, offset: 8, value: __Raw.vectorWord(back, lane: testHighLane - 1))
+	let foldedLow = __Raw.loadWord(buffer, offset: 8)
 	report("lane", ok: high == 0x2222222222222222)
 	report("shift", ok: shiftedLow == 0x1111111100000000)
 	report("order", ok: swappedLow == 0x2222222222222222)
 	report("align", ok: alignedLow == 0x2222222222222222)
+	report("fold", ok: foldedLow == 0x1111111111111111)
 	return 0
 end 'main'
 

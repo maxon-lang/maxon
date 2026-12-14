@@ -184,6 +184,7 @@ export type Intrinsic
 	export var changesSelf as bool
 	export var spans as Option with String
 	export var lowering as Lowering
+	export var constant as Option with ConstantOperand
 	export var familyFacts as StringArray
 
 	// ofRows is the intrinsic of its first row, with what all its rows say.
@@ -192,11 +193,11 @@ export type Intrinsic
 		let count = try said.countEffect(f.intrinsic)
 		var width = defaultWidth
 		if said.width.isSome() then width = said.width.clone().unwrap()
-		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, requirement: textOr(said.requirement, fallback: requiresNone), count: count, measure: textOr(said.measure, fallback: measureNone), width: width, changesSelf: said.changesSelf, spans: said.spans.clone(), lowering: Lowering.of(first, args: lowerArgs), familyFacts: sortedFacts(f)}
+		return Intrinsic{name: f.intrinsic.clone(), checked: f.checked, ownsOperands: f.ownsOperands, runtimeOnly: f.runtimeOnly, mayOverlap: f.mayOverlap, needsAvx2: f.needsAvx2, requirement: textOr(said.requirement, fallback: requiresNone), count: count, measure: textOr(said.measure, fallback: measureNone), width: width, changesSelf: said.changesSelf, spans: said.spans.clone(), lowering: Lowering.of(first, args: lowerArgs), constant: f.constant.clone(), familyFacts: sortedFacts(f)}
 	end 'ofRows'
 
 	static function synthesized(consumes name String) returns Intrinsic
-		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, spans: Option.none, lowering: Lowering.handler, familyFacts: StringArray.create(0)}
+		return Intrinsic{name: name, checked: false, ownsOperands: false, runtimeOnly: false, mayOverlap: false, needsAvx2: false, requirement: requiresNone.clone(), count: countKeep.clone(), measure: measureNone.clone(), width: defaultWidth, changesSelf: false, spans: Option.none, lowering: Lowering.handler, constant: Option.none, familyFacts: StringArray.create(0)}
 	end 'synthesized'
 end 'Intrinsic'
 
@@ -209,6 +210,14 @@ function textOr(o Option with String, fallback String) returns String
 		none gives fallback.clone()
 	end 'o'
 end 'textOr'
+
+// constantText is the constant fact of a row as written, none where the row says none.
+function constantText(f FunctionRow) returns Option with String
+	return match f.constant 'constant'
+		some(operand) gives Option.some(operand.text.clone())
+		none gives Option.none
+	end 'constant'
+end 'constantText'
 
 // sameLowering is whether two rows of an intrinsic say alike how it is checked or lowered, and where it may be called. One
 // lowering calls an entry for every row, so the rows of one call it alike.
@@ -227,15 +236,17 @@ type Said
 	var measure as Option with String
 	var width as Option with FullRangeInt
 	var spans as Option with String
+	var constant as Option with String
 	var changesSelf as bool
 
 	static function ofRow(f FunctionRow) returns Said
-		return Said{requirement: f.requirement.clone(), count: f.count.clone(), measure: f.measure.clone(), width: f.width.clone(), spans: f.spans.clone(), changesSelf: f.changesSelf()}
+		return Said{requirement: f.requirement.clone(), count: f.count.clone(), measure: f.measure.clone(), width: f.width.clone(), spans: f.spans.clone(), constant: constantText(f), changesSelf: f.changesSelf()}
 	end 'ofRow'
 
 	// merge adds what one more row of the intrinsic says: the rows that say a column say the same.
 	function merge(mutates self, f FunctionRow) throws FnError
 		spans = try mergeColumn(f.intrinsic, column: "Spans", have: spans, row: f.spans)
+		constant = try mergeColumn(f.intrinsic, column: "Constant", have: constant, row: constantText(f))
 		requirement = try mergeColumn(f.intrinsic, column: "Requires", have: requirement, row: f.requirement)
 		count = try mergeColumn(f.intrinsic, column: "Count", have: count, row: f.count)
 		measure = try mergeColumn(f.intrinsic, column: "Measure", have: measure, row: f.measure)
@@ -311,6 +322,8 @@ export union FnError implements Error
 	spansNoEntry(key String, spans String)
 	spansFewWords(key String, spans String, reads Count)
 	spansNoFunction(key String, spans String)
+	constantParam(key String, index Count)
+	constantChecked(key String)
 	entryLowering(key String)
 	entrySpans(key String, entry String, spans String)
 	entryReceiver(key String, receiver String)
@@ -363,6 +376,8 @@ export union FnError implements Error
 			spansNoEntry(key, spans) gives "{key}: Spans names {spans}, which is no entry the IR calls"
 			spansFewWords(key, spans, reads) gives "{key}: the span entry {spans} takes fewer words than three for each of the row's {reads} let array parameters"
 			spansNoFunction(key, spans) gives "{key}: Spans names {spans}, which no function of the runtime defines"
+			constantParam(key, index) gives "{key}: the constant operand is argument {index}, which is no Count parameter of the row"
+			constantChecked(key) gives "{key}: a row with a constant operand is not also checked, whose own check would refuse its arguments"
 			entryLowering(key) gives "{key}: Entry is a call of the entry with the arguments the lowering is given, and the row owns its operands"
 			entrySpans(key, entry, spans) gives "{key}: Entry names {entry} and Spans {spans}; a row that is one call of its span entry names it in both"
 			entryReceiver(key, receiver) gives "{key}: Entry gives the entry the receiver as a word, which a row that takes it {receiver} does not have"
@@ -641,7 +656,19 @@ function checkColumns(types Types, f Fn, runtime RuntimeTable) throws FnError
 	if row.proven.isSome() and not row.thrown.isSome() then throw FnError.provenThrows(key)
 	try checkSpans(f, key: key, runtime: runtime)
 	try checkEntry(f, key: key, runtime: runtime)
+	try checkConstant(f, key: key)
 end 'checkColumns'
+
+// checkConstant holds a row's constant operand to a Count parameter of the row, and to a row whose arguments the checker does not
+// refuse in a way of its own (checked).
+function checkConstant(f Fn, key String) throws FnError
+	let row = f.row.clone()
+	if not row.constant.isSome() then return
+	let operand = row.constant.clone().unwrap()
+	let param = try f.params.get(operand.index) otherwise throw FnError.constantParam(key.clone(), index: operand.index)
+	if param.ty.name != countName then throw FnError.constantParam(key.clone(), index: operand.index)
+	if row.checked then throw FnError.constantChecked(key.clone())
+end 'checkConstant'
 
 // checkColumnValue refuses a value of a column that is none of the column's values.
 function checkColumnValue(key String, column String, value Option with String, values StringArray) throws FnError

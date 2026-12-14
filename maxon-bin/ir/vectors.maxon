@@ -1,56 +1,15 @@
 // The __Raw vector intrinsics of the runtime's source: each is one vector operation of the IR on registers of kind
 // kindVector, which the back ends keep in xmm and q registers.
 
-// Where a vector intrinsic's constant may be: a lane, a shift by bytes and a shift of a 64-bit or a 32-bit lane by bits.
-let vectorLanes = 2 as Count
-
-let vectorShiftBytesLimit = 16 as Count
-
-let vectorShiftBitsLimit = 64 as Count
-
-let vectorShift32BitsLimit = 32 as Count
-
 function vectorReg(mutates l Lowerer) returns Reg
 	return newReg(l, kind: IrKind.kindVector)
 end 'vectorReg'
 
-// vectorConstant is the constant the argument at index of the call writes, which is at least least and below limit: the
-// runtime's source writes a lane, a shift or a selection as a literal or a named constant, so any other is a compiler fault.
-function vectorConstant(p ast.Project, ms ast.ModuleState, l Lowerer, c CallSite, index Count, least Count, limit Count) returns Count
-	let v = vectorConstantValue(p, ms: ms, l: l, node: c.orderedAt(index))
-	if v < least or v >= limit 'outside'
-		panic("lower: a lane, a shift or a selection of a vector intrinsic past what it may be")
-	end 'outside'
-	return v
-end 'vectorConstant'
-
-// vectorConstantValue is the value of a literal, or of the name of a constant whose one value the checker found.
-function vectorConstantValue(p ast.Project, ms ast.ModuleState, l Lowerer, node ast.NodeID) returns Count
-	let t = exprType(p, module: l.module, node: node)
-	if ast.typeKind(ms.types, reads: p.types, t: t) == ast.TypeKind.constInt 'literal'
-		return try constBits(p, ms: ms, t: t) as Count otherwise panic("lower: a lane, a shift or a selection of a vector intrinsic below 0")
-	end 'literal'
-	let through = ast.through(p.moduleAt(l.mi).tree, e: node)
-	if p.moduleAt(l.mi).tree.kindOf(through) != ast.NodeKind.nameExpr 'notName'
-		panic("lower: a lane, a shift or a selection of a vector intrinsic that is not a constant")
-	end 'notName'
-	let name = nameInfoAt(p, module: l.module, node: through)
-	if name.kind != ast.NameKind.nameConst 'notConstant'
-		panic("lower: a lane, a shift or a selection of a vector intrinsic that is not a constant")
-	end 'notConstant'
-	return match consumes ast.declConst(p, ms: ms, ref: name.decl) 'value'
-		some(value) gives constantWord(value)
-		none panic("lower: a constant named as a lane, a shift or a selection of a vector intrinsic has no value")
-	end 'value'
-end 'vectorConstantValue'
-
-// constantWord is the one value the range analysis gave an integer constant, which a lane, a shift or a selection must have.
-function constantWord(value ast.ConstValue) returns Count
-	if not value.low.eq(value.high) or value.low.isNeg() or not value.low.fitsU64() 'notOne'
-		panic("lower: a constant named as a lane, a shift or a selection of a vector intrinsic has no one value in a word")
-	end 'notOne'
-	return value.low.magnitude()
-end 'constantWord'
+// operandValue is the constant operand at index of the call, which the checker found one value for inside the bounds of the
+// row (Typing.operands): a call that reaches the lowering with none is a compiler fault.
+function operandValue(p ast.Project, l Lowerer, c CallSite, index Count) returns Count
+	return p.typingAt(l.mi).operands.expect(c.orderedAt(index) as Count, what: "constant operand of a __Raw intrinsic")
+end 'operandValue'
 
 function lowerRawVectorZero(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let d = vectorReg(l)
@@ -66,7 +25,7 @@ end 'lowerRawVectorOfWords'
 
 function lowerRawVectorWord(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newVecWord(d, src: argAt(args, index: 0), lane: vectorConstant(p, ms: ms, l: l, c: c, index: 1, least: 0, limit: vectorLanes)))
+	emit(l, i: newVecWord(d, src: argAt(args, index: 0), lane: operandValue(p, l: l, c: c, index: 1)))
 	return d
 end 'lowerRawVectorWord'
 
@@ -93,20 +52,9 @@ function lowerRawVectorMatchStride(mutates l Lowerer, p ast.Project, ms ast.Modu
 	return konst(l, value: try matchStride(p) as Word otherwise panic("lower: a stride past a word"))
 end 'lowerRawVectorMatchStride'
 
-// Where the constants of the shuffles, the carry-less product and cpuid may be: an order of 32-bit lanes and a mask of
-// 16-bit ones are a byte, pclmulqdq's lanes are the low bit of each of its two digits, and cpuid names one of four
-// registers.
-let vectorByteLimit = 256 as Count
-
-let clmulHighLeft = 0x01 as Count
-
-let clmulHighRight = 0x10 as Count
-
-let cpuidRegisters = 4 as Count
-
 function lowerRawVectorBlendWords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let d = vectorReg(l)
-	emit(l, i: newVecBlendWords(d, left: argAt(args, index: 0), right: argAt(args, index: 1), mask: vectorConstant(p, ms: ms, l: l, c: c, index: 2, least: 0, limit: vectorByteLimit)))
+	emit(l, i: newVecBlendWords(d, left: argAt(args, index: 0), right: argAt(args, index: 1), mask: operandValue(p, l: l, c: c, index: 2)))
 	return d
 end 'lowerRawVectorBlendWords'
 
@@ -136,29 +84,21 @@ function lowerRawVectorAesmc(mutates l Lowerer, p ast.Project, ms ast.ModuleStat
 	return d
 end 'lowerRawVectorAesmc'
 
-// lowerRawVectorClmul takes only the four selections of pclmulqdq's immediate that pick a lane of each operand.
 function lowerRawVectorClmul(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
-	let select = vectorConstant(p, ms: ms, l: l, c: c, index: 2, least: 0, limit: vectorByteLimit)
-	if (select and not (clmulHighLeft or clmulHighRight)) != 0 'lanes'
-		panic("lower: a carry-less product's selection that is not 0x00, 0x01, 0x10 or 0x11")
-	end 'lanes'
 	let d = vectorReg(l)
-	emit(l, i: newVecClmul(d, left: argAt(args, index: 0), right: argAt(args, index: 1), select: select))
+	emit(l, i: newVecClmul(d, left: argAt(args, index: 0), right: argAt(args, index: 1), select: operandValue(p, l: l, c: c, index: 2)))
 	return d
 end 'lowerRawVectorClmul'
 
-// The round functions that sha1rnds4's immediate picks: choose, parity, majority and parity again, a constant below four.
-let sha1Logics = 4 as Count
-
 function lowerRawVectorSha1Rounds4(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let d = vectorReg(l)
-	emit(l, i: newVecSha1Rounds4(d, state: argAt(args, index: 0), words: argAt(args, index: 1), logic: vectorConstant(p, ms: ms, l: l, c: c, index: 2, least: 0, limit: sha1Logics)))
+	emit(l, i: newVecSha1Rounds4(d, state: argAt(args, index: 0), words: argAt(args, index: 1), logic: operandValue(p, l: l, c: c, index: 2)))
 	return d
 end 'lowerRawVectorSha1Rounds4'
 
 function lowerRawCpuid(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList) returns Reg
 	let d = newReg(l, kind: IrKind.kindScalar)
-	emit(l, i: newCpuid(d, leaf: argAt(args, index: 0), subleaf: argAt(args, index: 1), register: vectorConstant(p, ms: ms, l: l, c: c, index: 2, least: 0, limit: cpuidRegisters)))
+	emit(l, i: newCpuid(d, leaf: argAt(args, index: 0), subleaf: argAt(args, index: 1), register: operandValue(p, l: l, c: c, index: 2)))
 	return d
 end 'lowerRawCpuid'
 
@@ -179,19 +119,11 @@ function lowerVectorBin(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c 
 	return d
 end 'lowerVectorBin'
 
-// lowerVectorShift is the family of the rows lower=VectorShift: a vector of the kind shifted by op, by a constant amount below
-// the limit of the op, bytes or the bits of a lane.
+// lowerVectorShift is the family of the rows lower=VectorShift: a vector of the kind shifted by op, by a constant amount, bytes or
+// the bits of a lane.
 function lowerVectorShift(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList, kind IrKind, op VecShiftOp) returns Reg
-	let limit = match op 'op'
-		vecShiftBytesUp or
-		vecShiftBytesDown gives vectorShiftBytesLimit
-		vecShiftLanesLeft or
-		vecShiftLanesRight gives vectorShiftBitsLimit
-		vecShiftLanes32Left or
-		vecShiftLanes32Right gives vectorShift32BitsLimit
-	end 'op'
 	let d = newReg(l, kind: kind)
-	emit(l, i: newVecShift(d, op: op, src: argAt(args, index: 0), amount: vectorConstant(p, ms: ms, l: l, c: c, index: 1, least: 1, limit: limit)))
+	emit(l, i: newVecShift(d, op: op, src: argAt(args, index: 0), amount: operandValue(p, l: l, c: c, index: 1)))
 	return d
 end 'lowerVectorShift'
 
@@ -214,7 +146,7 @@ end 'lowerVectorStore'
 // constant order.
 function lowerVectorShuffleDwords(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList, kind IrKind) returns Reg
 	let d = newReg(l, kind: kind)
-	emit(l, i: newVecShuffleDwords(d, src: argAt(args, index: 0), order: vectorConstant(p, ms: ms, l: l, c: c, index: 1, least: 0, limit: vectorByteLimit)))
+	emit(l, i: newVecShuffleDwords(d, src: argAt(args, index: 0), order: operandValue(p, l: l, c: c, index: 1)))
 	return d
 end 'lowerVectorShuffleDwords'
 
@@ -222,7 +154,7 @@ end 'lowerVectorShuffleDwords'
 // down by a constant amount.
 function lowerVectorAlignBytes(mutates l Lowerer, p ast.Project, ms ast.ModuleState, c CallSite, recv Reg, args RegList, kind IrKind) returns Reg
 	let d = newReg(l, kind: kind)
-	emit(l, i: newVecAlignBytes(d, high: argAt(args, index: 0), low: argAt(args, index: 1), amount: vectorConstant(p, ms: ms, l: l, c: c, index: 2, least: 1, limit: vectorShiftBytesLimit)))
+	emit(l, i: newVecAlignBytes(d, high: argAt(args, index: 0), low: argAt(args, index: 1), amount: operandValue(p, l: l, c: c, index: 2)))
 	return d
 end 'lowerVectorAlignBytes'
 

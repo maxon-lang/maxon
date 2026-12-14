@@ -618,6 +618,19 @@ test 'a function row is read with its facts and its raw row'
 	expectParseRefused([["function\tA\tb\t-\t-\t-\t-\tX\tfield\t-\n", "t.tsv:1: \"field\" is no fact of a function row"]])
 end 'a function row is read with its facts and its raw row'
 
+test 'a constant operand of a row is a Count parameter of it, and the checker dispatches the call to the bounds'
+	let b = Tables.read().loaded()
+	let clmul = intrinsicNamed(b, name: "RawVectorClmul")
+	if not clmul.constant.isSome() or clmul.constant.clone().unwrap().index != 2 or clmul.constant.clone().unwrap().bounds != "ast.ConstantBounds.among(ast.OperandValues from [0, 1, 16, 17])" then panic("the selection of a carry-less product")
+	let frame = intrinsicNamed(b, name: "RawFrameBuffer")
+	if not frame.constant.isSome() or frame.constant.clone().unwrap().index != 0 or frame.constant.clone().unwrap().bounds != "ast.ConstantBounds.range(1, last: 4096)" then panic("the size of a frame buffer")
+	let dispatch = checkText(b)
+	if not dispatch.contains("\t\tcheckConstantOperand(c, p: p, ms: ms, call: call, target: target, ordered: ordered, index: 0, bounds: ast.ConstantBounds.range(1, last: 4096), errs: errs)\n") then panic("the check of a frame buffer's size")
+	changed("Raw", name: "frameBuffer", column: "params", value: "bytes String").expectRefused("the constant operand is argument 0, which is no Count parameter of the row")
+	changed("Raw", name: "vectorWord", column: "params", value: "value Count").expectRefused("the constant operand is argument 1, which is no Count parameter of the row")
+	expectParseRefused([["function\tRaw\tx\tstatic\tvalue Count\tCount\t-\tX\tconstant=0:3..1\t-\n", "t.tsv:1: \"constant=0:3..1\" is no fact of a function row"], ["function\tRaw\tx\tstatic\tvalue Count\tCount\t-\tX\tconstant=0\t-\n", "t.tsv:1: \"constant=0\" is no fact of a function row"]])
+end 'a constant operand of a row is a Count parameter of it, and the checker dispatches the call to the bounds'
+
 // coroutineOf is the function an async call of the built-in that has the key starts, as the core's file writes it.
 function coroutineOf(tables Tables, b Built, key String) returns String
 	for f in b.fns 'fns'
