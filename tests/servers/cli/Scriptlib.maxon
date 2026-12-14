@@ -1,0 +1,107 @@
+public let ScriptlibScriptFileName = "script.maxon"
+
+public let ScriptlibGreetingPackageName = "greeting"
+
+public let ScriptlibGreetingFileName = "Greeting.maxon"
+
+public let ScriptlibGreeting = "hello from scriptlib"
+
+public let ScriptlibProbePackageName = "pkg"
+
+public let ScriptlibProbeFileName = "Pkg.maxon"
+
+public let ScriptlibGreetingFunctionName = "greeting"
+
+public let ScriptlibShadowedClockTypeName = "Clock"
+
+let ScriptlibShebangLine = "#!/usr/bin/env maxon"
+
+// scriptlibPackageFile is a file of a package, the path below `scriptlib/` that `harness.stagedScriptlibInstall` stages.
+public function scriptlibPackageFile(package String, fileName String, content String) returns harness.TreeFile
+	return harness.TreeFile.make("{package}/{fileName}", content: content)
+end 'scriptlibPackageFile'
+
+public function scriptlibGreetingPackageSource(answer String) returns String
+	return "public function greeting() returns String\n\treturn \"{answer}\"\nend 'greeting'\n"
+end 'scriptlibGreetingPackageSource'
+
+public function scriptlibGreetingPackage(answer String) returns harness.TreeFile
+	return scriptlibPackageFile(ScriptlibGreetingPackageName, fileName: ScriptlibGreetingFileName, content: scriptlibGreetingPackageSource(answer))
+end 'scriptlibGreetingPackage'
+
+function scriptlibMainSource(packageFunction String, opening String, result String) returns String
+	return "function main() returns ExitCode\n{opening}\tprint(\"\{{packageFunction}()\}\\n\")\n\treturn {result}\nend 'main'\n"
+end 'scriptlibMainSource'
+
+// scriptlibPrintingMainSource is a `main` that prints what the package function answers.
+public function scriptlibPrintingMainSource(packageFunction String) returns String
+	return scriptlibMainSource(packageFunction, opening: "", result: "0")
+end 'scriptlibPrintingMainSource'
+
+public function scriptlibGreetingScriptSource() returns String
+	return "{ScriptlibShebangLine}\n\n{scriptlibPrintingMainSource(ScriptlibGreetingFunctionName)}"
+end 'scriptlibGreetingScriptSource'
+
+// scriptlibShadowingScriptSource declares a type of the name shadowedType, which moves the library's type of that name aside
+// for the script, and prints what the package function answers.
+public function scriptlibShadowingScriptSource(shadowedType String, packageFunction String) returns String
+	let usingTheShadow = "\tlet own = {shadowedType}.zero()\n"
+	let exitingFromTheShadow = "0 if own == 0 else 1"
+	return "type {shadowedType}\n\tstatic function zero() returns Count\n\t\treturn 0\n\tend 'zero'\nend '{shadowedType}'\n\n{scriptlibMainSource(packageFunction, opening: usingTheShadow, result: exitingFromTheShadow)}"
+end 'scriptlibShadowingScriptSource'
+
+public function scriptlibScriptFile(content String) returns harness.TreeFile
+	return harness.TreeFile.make(ScriptlibScriptFileName, content: content)
+end 'scriptlibScriptFile'
+
+// ScriptlibCase is a program staged in a command case, and a checkout beside it whose slot holds the tested compiler and
+// whose `scriptlib/` holds the packages: every run of the case is made by that compiler.
+public type ScriptlibCase
+	public let commands as harness.CommandCase
+	public let slot as FilePath
+	public let scriptlib as FilePath
+
+	public static function staged(caseDirName String, program harness.TreeFileArray, packages harness.TreeFileArray) returns ScriptlibCase
+		let commands = harness.CommandCase.stagedIn(caseDirName, files: program)
+		let slot = harness.stagedScriptlibInstall(commands.root, packages: packages)
+		let scriptlib = harness.scriptlibTierIn(harness.checkoutIn(commands.root))
+		return Self{commands: commands, slot: slot.clone(), scriptlib: scriptlib.clone()}
+	end 'staged'
+
+	public function run(arguments StringArray) returns MxCollectedOutput
+		return self.commands.run(arguments, binary: self.slot.clone())
+	end 'run'
+
+	public function execute(program String) returns MxCollectedOutput
+		return self.run([harness.ExecuteCommandName, program.clone()])
+	end 'execute'
+
+	// checkScriptlib runs `maxon check scriptlib` in the staged checkout, where the path names the scriptlib beside the compiler's
+	// library, as `check runtime` and `check stdlib` are run in a checkout.
+	public function checkScriptlib() returns MxCollectedOutput
+		let arguments = ["check", harness.CheckoutScriptlibDirName]
+		return harness.spawnCompiler(arguments, staged: harness.checkoutIn(self.commands.root), what: "`maxon check scriptlib`", binary: self.slot.clone(), environment: self.commands.environment())
+	end 'checkScriptlib'
+
+	public function writePackage(file harness.TreeFile)
+		harness.stageTree(self.scriptlib, files: [file.clone()])
+	end 'writePackage'
+
+	// expectAnswer holds ran to a clean run of the program that printed stdout, and the tree to the files it was staged with.
+	public function expectAnswer(ran MxCollectedOutput, stdout String, what String) throws TestFailure
+		try self.commands.expectRun(ran, exitCode: 0, stdout: stdout, stderr: "", what: what)
+	end 'expectAnswer'
+
+	// expectRefused holds ran to a refusal: an exit code other than 0, and the code and the text said on standard error.
+	public function expectRefused(ran MxCollectedOutput, code String, mentioning String, what String) throws TestFailure
+		let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+		let refusal = harness.normalizedOutput(ran.stderr, staged: self.commands.tree)
+		try Expect.notEqual(ran.exitCode(), expected: 0, message: "{what} ran. {said}")
+		try Expect.contains(refusal, needle: code, message: "{what} was refused, but not with {code}. {said}")
+		try Expect.contains(refusal, needle: mentioning, message: "{what} was refused with {code}, but the refusal does not name `{mentioning}`. {said}")
+	end 'expectRefused'
+
+	public function discard()
+		self.commands.discard()
+	end 'discard'
+end 'ScriptlibCase'

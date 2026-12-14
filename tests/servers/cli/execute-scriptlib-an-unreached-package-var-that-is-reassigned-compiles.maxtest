@@ -1,0 +1,11 @@
+let UnreachedVarCaseDirName = "cli-execute-scriptlib-unreached-var"
+
+let UnreachedCursorSource = "\ntype Cursor\n\tvar bytes as ByteArray\n\tvar position as Count\n\n\tstatic function create(bytes ByteArray) returns Cursor\n\t\treturn Cursor\{bytes: bytes.clone(), position: 0\}\n\tend 'create'\n\n\tfunction enter(mutates self) returns Cursor\n\t\tposition = try position + 1 otherwise panic(\"the position overflowed\")\n\t\treturn Cursor\{bytes: bytes.clone(), position: position\}\n\tend 'enter'\n\n\tfunction skip(mutates self)\n\t\tposition = try position + 1 otherwise panic(\"the position overflowed\")\n\tend 'skip'\nend 'Cursor'\n\nfunction innerCursor(encoding ByteArray) returns Cursor\n\tvar outer = Cursor.create(encoding)\n\tvar inner = outer.enter()\n\touter.skip()\n\tinner = outer.enter()\n\treturn inner\nend 'innerCursor'\n"
+
+test 'a var in a package function the script never reaches is judged as it would be if the function were reached'
+	let file = scriptlibPackageFile(ScriptlibGreetingPackageName, fileName: ScriptlibGreetingFileName, content: "{scriptlibGreetingPackageSource(ScriptlibGreeting)}{UnreachedCursorSource}")
+	let staged = ScriptlibCase.staged(UnreachedVarCaseDirName, program: [scriptlibScriptFile(scriptlibGreetingScriptSource())], packages: [file])
+	let ran = staged.execute(ScriptlibScriptFileName)
+	try staged.expectAnswer(ran, stdout: "{ScriptlibGreeting}\n", what: "a script calling `greeting()`, in a file that also declares `innerCursor`, which nothing calls and whose `var inner` is reassigned")
+	staged.discard()
+end 'a var in a package function the script never reaches is judged as it would be if the function were reached'

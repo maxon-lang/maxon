@@ -16,6 +16,7 @@ export type ProjectNames
 	// built is whether of made this: a read of an index never made is a fault of the compile's order (Project.names).
 	var built as bool
 	var library as DeclRefsByName
+	var scriptlib as DeclRefsByName
 	var program as DeclRefsByName
 	var libraryAliases as NameSet
 	var extensionHosts as HostsByName
@@ -25,11 +26,12 @@ export type ProjectNames
 	var noHosts as ModuleIDList
 
 	export static function unbuilt() returns ProjectNames
-		return ProjectNames{built: false, library: DeclRefsByName.new(), program: DeclRefsByName.new(), libraryAliases: NameSet.new(), extensionHosts: HostsByName.new(), libraryModules: table.StringMap.new(), members: LibraryMembers.new(), noRefs: DeclRefList.create(0), noHosts: ModuleIDList.create(0)}
+		return ProjectNames{built: false, library: DeclRefsByName.new(), scriptlib: DeclRefsByName.new(), program: DeclRefsByName.new(), libraryAliases: NameSet.new(), extensionHosts: HostsByName.new(), libraryModules: table.StringMap.new(), members: LibraryMembers.new(), noRefs: DeclRefList.create(0), noHosts: ModuleIDList.create(0)}
 	end 'unbuilt'
 
 	// of is the index of what the modules of p declare. The typealiases of the library are indexed before its members, which
-	// file a static member of a type that one of them names as a method too.
+	// file a static member of a type that one of them names as a method too. The members of the scriptlib's packages are filed
+	// with the library's: a program reaches both by writing them (resolve.noteLibraryMember).
 	export static function of(p Project) returns ProjectNames
 		var names = ProjectNames.unbuilt()
 		names.built = true
@@ -38,7 +40,7 @@ export type ProjectNames
 		end 'declared'
 		for m in 0 upto p.moduleCount() 'members'
 			let module = p.moduleAt(m)
-			if module.tier.isLibrary then addLibraryMembers(names.members, p: p, aliases: names.libraryAliases, module: module, m: m)
+			if module.tier.isLibrary or module.tier.isScriptlib then addLibraryMembers(names.members, p: p, aliases: names.libraryAliases, module: module, m: m)
 		end 'members'
 		return names
 	end 'of'
@@ -52,7 +54,9 @@ export type ProjectNames
 			if ofLibrary 'library'
 				fileUnder(library, name: name, item: DeclRef.make(module.id, ordinal: ordinal))
 				if module.declAt(ordinal as Count).kind() == DeclKind.aliasDecl then libraryAliases.insert(name.clone(), value: true)
-			end 'library' else 'program'
+			end 'library' else if module.tier.isScriptlib 'scriptlib'
+				fileUnder(scriptlib, name: name, item: DeclRef.make(module.id, ordinal: ordinal))
+			end 'scriptlib' else 'program'
 				fileUnder(program, name: name, item: DeclRef.make(module.id, ordinal: ordinal))
 			end 'program'
 		end 'names'
@@ -74,6 +78,11 @@ export type ProjectNames
 	export function libraryDeclarations(name String) returns borrowed DeclRefList
 		return library.getOr(name, fallback: noRefs)
 	end 'libraryDeclarations'
+
+	// scriptlibDeclarations are the declarations of name in the scriptlib's packages, in the modules' order.
+	export function scriptlibDeclarations(name String) returns borrowed DeclRefList
+		return scriptlib.getOr(name, fallback: noRefs)
+	end 'scriptlibDeclarations'
 
 	// programDeclarations are the declarations of name in the modules of the program, in the modules' order.
 	export function programDeclarations(name String) returns borrowed DeclRefList

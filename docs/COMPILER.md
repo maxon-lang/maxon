@@ -1286,6 +1286,16 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   where the last module of the cycle names the first, the one that closes it, as maxon reports a cycle of constants. A module that the root names therefore cannot name `export.X`.
 - A directory whose name is not an identifier, or a top-level one named `export`, `stdlib`, `runtime` or
   `scriptlib`, is `E3182`.
+- **The scriptlib tier:** `ast.Home.scriptlib` is the `scriptlib/` place beside the library, whether or not a directory is there.
+  `project.seesScriptlib` is the one decision of whether a compile sees it: yes for a program that is one source file on disk (a
+  `build`, `run`, `execute`, `check` or `lint` of a file, and the language server on one) that is no test of the runtime or the library and
+  no file of the scriptlib; no for a directory or a project, and for a program held in memory (a spec case). Each subdirectory of it
+  is a package, the module path `scriptlib.<package>` (`ast.scriptlibQualifier`), added after the library and marked
+  `ModuleTier.isScriptlib`; a `.maxon` file directly in it belongs to no package and is never read. A package's module sees the
+  library and the other packages; the program's layer (`ModuleTier.sharesLayer`) is the one that `lint`, `rename`, `rewrite` and
+  `qualify` edit. The presence of the directory is read from a listing of its parent, so the build record, which holds listings,
+  recompiles a program once a scriptlib appears, and every file a build read, a package's included, is in it.
+  `check scriptlib` (`project.isScriptlibDirectory`) checks every package as one project, whether a program reaches it or not.
 
 A module is named by a handle, `diag.ModuleID`, its index in `ast.Project.modules`: the root, then each module's children in
 name order, depth first (`project.loadProjectInto`; a directory with no source and no module below it is no module). A single

@@ -495,17 +495,9 @@ function noteSpawn(mutates found ServiceRewrite, p ast.Project, m ast.Module, in
 	end 'modules'
 end 'noteSpawn'
 
-// isLibraryProgram is whether the root module of p is the library's: the program is the library itself.
-function isLibraryProgram(p ast.Project) returns bool
-	for modulePlace in 0 upto p.moduleCount() 'modules'
-		let m = p.moduleAt(modulePlace)
-		if m.id == p.rootModule then return m.tier.isLibrary
-	end 'modules'
-	return false
-end 'isLibraryProgram'
-
 // collectSpawns checks the program at path, a file or a project's directory, as far as the checker goes, and adds the type of
-// each spawn in its modules to found. The library's modules belong to the program that is the library itself. A file of tests
+// each spawn in the modules of its root's layer to found (ast.ModuleTier.sharesLayer): the library's modules belong to the
+// program that is the library itself, and the scriptlib's packages to the scriptlib. A file of tests
 // is read in the project it is part of (testsRootOfPath).
 function collectSpawns(mutates found ServiceRewrite, path String, given Options)
 	match consumes testsRootOfPath(path, options: given) 'tests'
@@ -523,13 +515,13 @@ function collectSpawnsIn(mutates found ServiceRewrite, path String, testsRoot Op
 	end 'unloaded'
 	_ = frontEnd(p, makesProgram: false, options: given, errs: errs)
 	found.programs = table.successor(found.programs)
-	let ofLibrary = isLibraryProgram(p)
+	let rootIdx = ast.modIndex(p.rootModule)
 	var index = 0 as Count
 	for modulePlace in 0 upto p.moduleCount() 'modules'
 		let m = p.moduleAt(modulePlace)
 		let current = index
 		index = table.successor(index)
-		if m.tier.isLibrary and not ofLibrary then continue 'modules'
+		if not m.tier.sharesLayer(p.moduleAt(rootIdx).tier) then continue 'modules'
 		for n in 1 upto m.tree.records.count() 'nodes'
 			let id = ast.nodeOf(n)
 			if m.tree.kindOf(id) == ast.NodeKind.spawnExpr then noteSpawn(found, p: p, m: m, index: current, id: id)

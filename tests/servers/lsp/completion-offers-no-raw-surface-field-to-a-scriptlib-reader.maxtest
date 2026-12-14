@@ -1,0 +1,32 @@
+let ScriptlibReaderCaseDirName = "completion-scriptlib-reader"
+
+let ScriptlibReaderPackageName = "probe"
+
+let ScriptlibReaderPackageFileName = "Probe.maxon"
+
+let ScriptlibReaderPackageSource = "public function probe() returns ExitCode\n\treturn 0\nend 'probe'\n"
+
+// The cursor follows `arr.` on the third line of the reader, past the tab that indents it.
+let ScriptlibReaderLine = 2
+
+let ScriptlibReaderCharacter = 5
+
+test 'completion in a scriptlib package file offers no raw surface field'
+	let caseDir = harness.freshOutsideCheckoutDir(ScriptlibReaderCaseDirName)
+	let package = harness.TreeFile.make("{ScriptlibReaderPackageName}/{ScriptlibReaderPackageFileName}", content: ScriptlibReaderPackageSource)
+	let slot = harness.stagedScriptlibInstall(caseDir, packages: [package])
+	let file = harness.scriptlibTierIn(harness.checkoutIn(caseDir)).join(ScriptlibReaderPackageName).join(ScriptlibReaderPackageFileName)
+	var client = LspClient.start(binary: slot)
+	if let labels = try completionLabelsAfterDot(client, uri: fileUriOf(file), source: scriptlibReaderFixture(), line: ScriptlibReaderLine, character: ScriptlibReaderCharacter) 'answered'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.isTrue(completionOffersLabel(labels, label: "push"), message: "completion after `arr.` in a scriptlib package file did not offer `push`, so the negative below is passing on an empty list rather than on a filter.")
+		try Expect.isFalse(completionOffersLabel(labels, label: "managed"), message: "completion after `arr.` in a scriptlib package file offered `managed`. Only `stdlib/` and `runtime/` read the raw surface; a scriptlib package is refused it (E3185), as any program is.")
+	end 'answered' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: "completion never answered for the scriptlib package file")
+	end 'failed'
+end 'completion in a scriptlib package file offers no raw surface field'
+
+function scriptlibReaderFixture() returns String
+	return "function main() returns ExitCode\n\tvar arr = [1 as Count, 2, 3]\n\tarr.push(4)\n\treturn 0\nend 'main'\n"
+end 'scriptlibReaderFixture'

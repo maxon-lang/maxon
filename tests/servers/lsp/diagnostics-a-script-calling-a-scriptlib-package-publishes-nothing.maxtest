@@ -1,0 +1,45 @@
+let ScriptlibCaseDirName = "diagnostics-script-scriptlib"
+
+let ScriptlibScriptDirName = "script"
+
+let ScriptlibScriptFileName = "script.maxon"
+
+let ScriptlibGreetingPackageName = "greeting"
+
+let ScriptlibGreetingPackageFileName = "Greeting.maxon"
+
+let ScriptlibGreetingPackageSource = "public function greeting() returns String\n\treturn \"hello from scriptlib\"\nend 'greeting'\n"
+
+let ScriptlibScriptSource = "#!/usr/bin/env maxon\n\nfunction main() returns ExitCode\n\tprint(\"\{greeting()\}\\n\")\n\treturn 0\nend 'main'\n"
+
+test 'a script calling a scriptlib package function publishes no diagnostics'
+	let caseDir = harness.freshOutsideCheckoutDir(ScriptlibCaseDirName)
+	let package = harness.TreeFile.make("{ScriptlibGreetingPackageName}/{ScriptlibGreetingPackageFileName}", content: ScriptlibGreetingPackageSource)
+	let slot = harness.stagedScriptlibInstall(caseDir, packages: [package])
+	let scriptDir = harness.stagingDir("{caseDir.join(ScriptlibScriptDirName)}")
+	harness.writeCorpusFile(scriptDir, fileName: ScriptlibScriptFileName, content: ScriptlibScriptSource)
+	let uri = fileUriOf(scriptDir.join(ScriptlibScriptFileName))
+	var client = LspClient.start(binary: slot)
+	if let items = try scriptDiagnostics(client, uri: uri) 'answered'
+		client.release()
+		harness.discardStagedDir(caseDir)
+		try Expect.equal(items.count(), expected: 0, message: "a script calling `greeting()`, which `scriptlib/{ScriptlibGreetingPackageName}/{ScriptlibGreetingPackageFileName}` beside the server's library declares `public`, published {items.count()} diagnostic(s):{describedScriptlibDiagnostics(items)}. An open script is checked with the scriptlib packages, as `maxon execute` of it compiles them.")
+	end 'answered' else (e) 'failed'
+		try abandonedStagedSession(client, staged: caseDir, failure: e, doing: "the script was never published for")
+	end 'failed'
+end 'a script calling a scriptlib package function publishes no diagnostics'
+
+function scriptDiagnostics(mutates client LspClient, uri String) returns PublishedDiagnosticArray throws LspClientError
+	_ = try client.initialize()
+	try client.initialized()
+	let published = try client.publishedOnOpen(uri, content: ScriptlibScriptSource)
+	return published.items.clone()
+end 'scriptDiagnostics'
+
+function describedScriptlibDiagnostics(items PublishedDiagnosticArray) returns String
+	var described = ""
+	for item in items 'eachItem'
+		described = "{described} {item.code.describe()} {item.message};"
+	end 'eachItem'
+	return described
+end 'describedScriptlibDiagnostics'

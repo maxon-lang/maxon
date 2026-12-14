@@ -1016,16 +1016,19 @@ end 'ProgramEntry'
 export type Home
 	export var runtime as Option with String
 	export var library as Option with String
+	// scriptlib is where the scriptlib packages are, beside the library: a place, whether or not a directory is there, so that
+	// a compile that looks for one finds the one made after it.
+	export var scriptlib as Option with String
 	export var compiler as Option with String
 	export var specs as Option with String
 	export var tests as Option with String
 
 	export static function none() returns Home
-		return Home{runtime: Option.none, library: Option.none, compiler: Option.none, specs: Option.none, tests: Option.none}
+		return Home{runtime: Option.none, library: Option.none, scriptlib: Option.none, compiler: Option.none, specs: Option.none, tests: Option.none}
 	end 'none'
 
-	export static function make(consumes runtime Option with String, consumes library Option with String, consumes compiler Option with String, consumes specs Option with String, consumes tests Option with String) returns Home
-		return Home{runtime: runtime, library: library, compiler: compiler, specs: specs, tests: tests}
+	export static function make(consumes runtime Option with String, consumes library Option with String, consumes scriptlib Option with String, consumes compiler Option with String, consumes specs Option with String, consumes tests Option with String) returns Home
+		return Home{runtime: runtime, library: library, scriptlib: scriptlib, compiler: compiler, specs: specs, tests: tests}
 	end 'make'
 end 'Home'
 
@@ -1068,6 +1071,9 @@ export type Project
 	// library is the root module of the standard library's source when the project holds it (see "Modules" in docs/COMPILER.md). It
 	// holds no file: the library's declarations are in the modules below it.
 	export var library as Option with diag.ModuleID
+	// scriptlib is the root module of the scriptlib packages when the project holds them (project.seesScriptlib). It holds no
+	// file: each package is a module below it.
+	export var scriptlib as Option with diag.ModuleID
 	var modules as ModuleList
 	export var stdlib as Module
 	export var types as TypeTable
@@ -1093,7 +1099,7 @@ export type Project
 		std.takeParsed(built)
 		returnTypeSlot(tt, held: shared)
 		returnFuncSlot(ft, held: sharedFuncs)
-		var p = Project{root: root, home: home, minted: StringList.create(0), stagedFrom: "", target: Target.host(), entry: ProgramEntry.main(), checksStrings: false, countsBoundsTests: false, coverage: false, preemptsFast: false, debugStream: false, sourceOrder: SourceOrder.forward, keepsSpans: false, reportsReach: false, rootModule: 0 as diag.ModuleID, library: Option.none, modules: ModuleList.create(0), stdlib: std, types: tt, funcs: ft, builtins: freeze(bs), resolutions: Array.create(0), typings: Array.create(0), views: TaskViews.create(0), ownedNames: freeze(ProjectNames.unbuilt())}
+		var p = Project{root: root, home: home, minted: StringList.create(0), stagedFrom: "", target: Target.host(), entry: ProgramEntry.main(), checksStrings: false, countsBoundsTests: false, coverage: false, preemptsFast: false, debugStream: false, sourceOrder: SourceOrder.forward, keepsSpans: false, reportsReach: false, rootModule: 0 as diag.ModuleID, library: Option.none, scriptlib: Option.none, modules: ModuleList.create(0), stdlib: std, types: tt, funcs: ft, builtins: freeze(bs), resolutions: Array.create(0), typings: Array.create(0), views: TaskViews.create(0), ownedNames: freeze(ProjectNames.unbuilt())}
 		for i in 0 upto p.stdlib.decls.count() 'stdReg'
 			let ord = try i as DeclOrdinal otherwise 0 as DeclOrdinal
 			let name = p.stdlib.decls.get(i).name()
@@ -1111,8 +1117,8 @@ export type Project
 		return p
 	end 'new'
 
-	static function view(consumes root String, consumes home Home, consumes minted StringList, consumes stagedFrom String, consumes target Target, consumes entry ProgramEntry, checksStrings bool, countsBoundsTests bool, coverage bool, preemptsFast bool, debugStream bool, sourceOrder SourceOrder, keepsSpans bool, reportsReach bool, rootModule diag.ModuleID, consumes library Option with diag.ModuleID, consumes stdlib Module, consumes types TypeTable, consumes funcs FuncTable, consumes builtins frozen with Builtins, consumes views TaskViews) returns Project
-		return Project{root: root, home: home, minted: minted, stagedFrom: stagedFrom, target: target, entry: entry, checksStrings: checksStrings, countsBoundsTests: countsBoundsTests, coverage: coverage, preemptsFast: preemptsFast, debugStream: debugStream, sourceOrder: sourceOrder, keepsSpans: keepsSpans, reportsReach: reportsReach, rootModule: rootModule, library: library, modules: ModuleList.create(0), stdlib: stdlib, types: types, funcs: funcs, builtins: builtins, resolutions: Array.create(0), typings: Array.create(0), views: views, ownedNames: freeze(ProjectNames.unbuilt())}
+	static function view(consumes root String, consumes home Home, consumes minted StringList, consumes stagedFrom String, consumes target Target, consumes entry ProgramEntry, checksStrings bool, countsBoundsTests bool, coverage bool, preemptsFast bool, debugStream bool, sourceOrder SourceOrder, keepsSpans bool, reportsReach bool, rootModule diag.ModuleID, consumes library Option with diag.ModuleID, consumes scriptlib Option with diag.ModuleID, consumes stdlib Module, consumes types TypeTable, consumes funcs FuncTable, consumes builtins frozen with Builtins, consumes views TaskViews) returns Project
+		return Project{root: root, home: home, minted: minted, stagedFrom: stagedFrom, target: target, entry: entry, checksStrings: checksStrings, countsBoundsTests: countsBoundsTests, coverage: coverage, preemptsFast: preemptsFast, debugStream: debugStream, sourceOrder: sourceOrder, keepsSpans: keepsSpans, reportsReach: reportsReach, rootModule: rootModule, library: library, scriptlib: scriptlib, modules: ModuleList.create(0), stdlib: stdlib, types: types, funcs: funcs, builtins: builtins, resolutions: Array.create(0), typings: Array.create(0), views: views, ownedNames: freeze(ProjectNames.unbuilt())}
 	end 'view'
 
 	export function moduleAt(at Count) returns borrowed Module
@@ -1185,7 +1191,7 @@ export function baseOf(p Project, compiled CompiledSet) returns Project
 			typings.push(share(p.typingAt(a)))
 		end 'read'
 	end 'kept'
-	var base = Project.view(p.root.clone(), home: p.home.clone(), minted: p.minted.clone(), stagedFrom: p.stagedFrom.clone(), target: p.target.clone(), entry: p.entry.clone(), checksStrings: p.checksStrings, countsBoundsTests: p.countsBoundsTests, coverage: p.coverage, preemptsFast: p.preemptsFast, debugStream: p.debugStream, sourceOrder: p.sourceOrder, keepsSpans: p.keepsSpans, reportsReach: p.reportsReach, rootModule: p.rootModule, library: p.library.clone(), stdlib: stdlib, types: baseTypes(p.types, compiled: compiled), funcs: baseFuncs(p.funcs, compiled: compiled), builtins: share(p.builtins), views: TaskViews.create(0))
+	var base = Project.view(p.root.clone(), home: p.home.clone(), minted: p.minted.clone(), stagedFrom: p.stagedFrom.clone(), target: p.target.clone(), entry: p.entry.clone(), checksStrings: p.checksStrings, countsBoundsTests: p.countsBoundsTests, coverage: p.coverage, preemptsFast: p.preemptsFast, debugStream: p.debugStream, sourceOrder: p.sourceOrder, keepsSpans: p.keepsSpans, reportsReach: p.reportsReach, rootModule: p.rootModule, library: p.library.clone(), scriptlib: p.scriptlib.clone(), stdlib: stdlib, types: baseTypes(p.types, compiled: compiled), funcs: baseFuncs(p.funcs, compiled: compiled), builtins: share(p.builtins), views: TaskViews.create(0))
 	base.modules = modules
 	base.resolutions = resolutions
 	base.typings = typings
@@ -1228,11 +1234,13 @@ export function dropBody(mutates p Project, module diag.ModuleID)
 	try p.typings.set(m, value: freeze(Typing.new(module))) otherwise panic("Project.typings: an index past the end")
 end 'dropBody'
 
-// rootQualifier and stdlibQualifier start a qualified name of the root module's and of the standard library's
-// declarations; every other module is qualified by its path.
+// rootQualifier, stdlibQualifier and scriptlibQualifier start a qualified name of the root module's, of the standard
+// library's and of a scriptlib package's declarations; every other module is qualified by its path.
 export let rootQualifier = "export"
 
 export let stdlibQualifier = "stdlib"
+
+export let scriptlibQualifier = "scriptlib"
 
 // runtimeQualifier names the runtime module wherever it is compiled, so that its functions have the symbols the compiler
 // calls them by (ir.rtSymbol).
@@ -1663,7 +1671,8 @@ function stagedModuleOf(p Project, module diag.ModuleID) returns String
 end 'stagedModuleOf'
 
 // qualifierRoot is the module that a qualified name written in module starts from: the library's root for a module of the
-// standard library, the project's root for every other.
+// standard library, the scriptlib's for a scriptlib package, so that a package names no module of the program, and the
+// project's root for every other.
 export function qualifierRoot(p Project, module diag.ModuleID) returns diag.ModuleID
 	if module != diag.stdlibID and p.moduleAt(modIndex(module)).tier.isLibrary 'library'
 		return match p.library 'root'
@@ -1671,8 +1680,22 @@ export function qualifierRoot(p Project, module diag.ModuleID) returns diag.Modu
 			none gives panic("a module of the standard library in a project that holds no library")
 		end 'root'
 	end 'library'
+	if module != diag.stdlibID and p.moduleAt(modIndex(module)).tier.isScriptlib 'scriptlib'
+		return match p.scriptlib 'root'
+			some(root) gives root
+			none gives panic("a scriptlib package in a project that holds no scriptlib")
+		end 'root'
+	end 'scriptlib'
 	return p.rootModule
 end 'qualifierRoot'
+
+// scriptlibRootFor is the scriptlib's root, which a qualified name written in module may start from by its qualifier
+// (scriptlibQualifier): from a package or a module of the program of a project that holds the scriptlib, and never from the
+// library, which no layer above it reaches.
+export function scriptlibRootFor(p Project, module diag.ModuleID) returns Option with diag.ModuleID
+	if module == diag.stdlibID or p.moduleAt(modIndex(module)).tier.isLibrary then return Option.none
+	return p.scriptlib.clone()
+end 'scriptlibRootFor'
 
 // A QualifiedHead is what the first name of a qualified name stands for: no module, one module (a group directory of the
 // library among them), or, in the library, a last name that more than one module has.

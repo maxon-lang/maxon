@@ -442,6 +442,14 @@ export type LibraryLeaves
 	end 'clashes'
 end 'LibraryLeaves'
 
+// ModuleLayer is the layer a module's source belongs to (ModuleTier.layer).
+export enum ModuleLayer
+	runtime
+	library
+	scriptlib
+	program
+end 'ModuleLayer'
+
 // ModuleTier is the tier a module is compiled in, which the parse and the check read. The flags combine: the compiler's own
 // build marks the runtime isCompiler too, so a tier is a record, not one of a set.
 export type ModuleTier
@@ -450,6 +458,10 @@ export type ModuleTier
 	// isLibrary is whether the module is part of the standard library, whose qualified names start from the library's root and
 	// whose declarations short of public no program module sees.
 	export var isLibrary as bool
+	// isScriptlib is whether the module is part of the scriptlib packages that a program of one file is compiled with (the
+	// layer between the library and the program): it sees the library as a program does and no declaration of the program,
+	// and a program sees its public declarations bare.
+	export var isScriptlib as bool
 	// isCompiler is whether the module is the compiler's own source, which reads its input through the library tiers' built-in
 	// __Builtins.readStdin and so goes through the doors they do.
 	export var isCompiler as bool
@@ -470,7 +482,7 @@ export type ModuleTier
 	export var addsUsesOnly as bool
 
 	export static function new() returns ModuleTier
-		return ModuleTier{isRuntime: false, isLibrary: false, isCompiler: false, stagedInLibrary: false, stagedModule: "", counted: false, addsUsesOnly: false}
+		return ModuleTier{isRuntime: false, isLibrary: false, isScriptlib: false, isCompiler: false, stagedInLibrary: false, stagedModule: "", counted: false, addsUsesOnly: false}
 	end 'new'
 
 	// stageInLibrary puts a module of the program in the library tier, in the library module at the path module or in the
@@ -488,10 +500,35 @@ export type ModuleTier
 		return counted and isAuthored()
 	end 'isCounted'
 
-	// isAuthored is whether the module is the program's own, neither the runtime's nor the library's.
+	// layer is the layer whose source the module is: the one answer to which tier a module's files are in, for every reader
+	// that names a file by it (the debug info's origins and paths). A module the program stages in the library tier or the
+	// compiler marks is still the program's file.
+	export function layer() returns ModuleLayer
+		if isRuntime then return ModuleLayer.runtime
+		if isLibrary then return ModuleLayer.library
+		if isScriptlib then return ModuleLayer.scriptlib
+		return ModuleLayer.program
+	end 'layer'
+
+	// isAuthored is whether the module is the program's own, neither the runtime's, the library's nor a scriptlib package.
 	export function isAuthored() returns bool
-		return not isRuntime and not isLibrary and not stagedInLibrary
+		return layer() == ModuleLayer.program and not stagedInLibrary
 	end 'isAuthored'
+
+	// sharesLayer is whether the module is of the layer of a module whose tier is other: the library, the scriptlib packages or
+	// the program. A command that judges or changes the files of a program reads only those of its root's layer.
+	export function sharesLayer(other ModuleTier) returns bool
+		return isLibrary == other.isLibrary and isScriptlib == other.isScriptlib
+	end 'sharesLayer'
+
+	// isAbove is whether the module is of a layer above that of a module whose tier is lower: the layers rise from the library
+	// through the scriptlib packages to the program, and a declaration shadows a name of the same spelling in every layer
+	// below its own.
+	export function isAbove(lower ModuleTier) returns bool
+		if lower.isLibrary then return not isLibrary
+		if lower.isScriptlib then return isAuthored()
+		return false
+	end 'isAbove'
 
 	// inLibraryTier is whether the module may name maxon's raw surface (E3185).
 	export function inLibraryTier() returns bool
@@ -540,9 +577,10 @@ export type Module
 	end 'display'
 
 	// isQualifierRoot is whether the module is the root that its qualified names start from, which `export` names: the
-	// project's root, or the library's, which holds no file.
+	// project's root, or the library's or the scriptlib's, which hold no file.
 	export function isQualifierRoot() returns bool
 		if tier.isLibrary then return path == stdlibQualifier
+		if tier.isScriptlib then return path == scriptlibQualifier
 		return path == ""
 	end 'isQualifierRoot'
 

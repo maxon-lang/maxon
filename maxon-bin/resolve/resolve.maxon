@@ -236,18 +236,47 @@ function bareLookup(r Resolver, p ast.Project, name String) returns LookupResult
 	var stdSlot as Count
 	if p.stdlib.names.find(name, slot: stdSlot) 'std'
 		if not p.moduleAt(ownIdx).tier.isLibrary and programDeclares(r, p: p, name: name) then return LookupResult.miss()
+		let packaged = scriptlibLookup(r, p: p, name: name)
+		if packaged.found then return packaged
 		return LookupResult.hit(ast.DeclRef.make(diag.stdlibID, ordinal: p.stdlib.names.valueAt(stdSlot)))
 	end 'std'
 	if r.extended != "" 'extension'
-		match consumes hiddenInProgram(r, p: p, name: ast.nestedAliasName(r.extended, name: name)) 'hidden'
+		let memberName = ast.nestedAliasName(r.extended, name: name)
+		match consumes hiddenInProgram(r, p: p, name: memberName) 'hidden'
 			some(ref) then return LookupResult.hidden(ref.clone(), msg: ast.notVisible(p, name: name, v: ast.declLevel(p, ref: ref), owner: ref.module, from: r.modID))
 			none then break
 		end 'hidden'
-		let member = libraryLookup(r, p: p, name: ast.nestedAliasName(r.extended, name: name))
+		let packagedMember = scriptlibLookup(r, p: p, name: memberName)
+		if packagedMember.found then return packagedMember
+		let member = libraryLookup(r, p: p, name: memberName)
 		if member.found then return member
 	end 'extension'
+	let packaged = scriptlibLookup(r, p: p, name: name)
+	if packaged.found then return packaged
 	return libraryLookup(r, p: p, name: name)
 end 'bareLookup'
+
+// inProgramLayer is whether the resolver's module is one of the program's, above the library and the scriptlib packages: the
+// one layer that sees the declarations of the program's other modules and the packages' public ones bare.
+function inProgramLayer(r Resolver, p ast.Project) returns bool
+	let own = ast.modIndex(r.modID)
+	return not p.moduleAt(own).tier.isLibrary and not p.moduleAt(own).tier.isScriptlib
+end 'inProgramLayer'
+
+// scriptlibLookup is the public declaration named name of a scriptlib package, for a module of the program, which sees the
+// packages' public names bare as it sees the library's, and before them: the packages are the layer between the two. A name
+// that another module of the program declares where the module sees it is that declaration's, as with the library's.
+// The packages name one another qualified, as the library's modules do.
+function scriptlibLookup(r Resolver, p ast.Project, name String) returns LookupResult
+	if not inProgramLayer(r, p: p) then return LookupResult.miss()
+	for ref in p.names().scriptlibDeclarations(name) 'declarations'
+		if isDeclVisible(r, p: p, ref: ref) 'visible'
+			if programDeclares(r, p: p, name: name) then return LookupResult.miss()
+			return LookupResult.hit(ref.clone())
+		end 'visible'
+	end 'declarations'
+	return LookupResult.miss()
+end 'scriptlibLookup'
 
 // declaredBare is the declaration that a name written bare in module finds among the module's own: a top-level one, or a
 // typealias that the body of a type declares for the module's files (ast.indexFileScopeMembers).
@@ -294,8 +323,9 @@ function hiddenLibraryDecl(r Resolver, p ast.Project, ref ast.DeclRef) returns L
 end 'hiddenLibraryDecl'
 
 // programDeclares is whether a module of the program other than the resolver's declares name where the resolver's module
-// sees it.
+// sees it. A module of a layer below the program's sees none of its declarations.
 function programDeclares(r Resolver, p ast.Project, name String) returns bool
+	if not inProgramLayer(r, p: p) then return false
 	for ref in p.names().programDeclarations(name) 'declarations'
 		if ref.module != r.modID and isDeclVisible(r, p: p, ref: ref) then return true
 	end 'declarations'
@@ -306,7 +336,7 @@ end 'programDeclares'
 // module does not see it, when none makes one that it sees: a typealias that an extension of another directory declares
 // without exporting it hides the library's of that name, as maxon refuses it (E3008) rather than reading the library's.
 function hiddenInProgram(r Resolver, p ast.Project, name String) returns Option with ast.DeclRef
-	if programDeclares(r, p: p, name: name) then return Option.none
+	if not inProgramLayer(r, p: p) or programDeclares(r, p: p, name: name) then return Option.none
 	for ref in p.names().programDeclarations(name) 'declarations'
 		if ref.module != r.modID then return Option.some(ref.clone())
 	end 'declarations'
@@ -343,10 +373,12 @@ function recordUnbound(mutates r Resolver, name String, off diag.U32)
 	r.res.unbound.push(ast.UnboundName.make(name.clone(), offset: off, enclosing: enclosing))
 end 'recordUnbound'
 
-// isModuleRoot is whether name may start a qualified name written in module: `export`, `stdlib`, a child of the root that its
-// qualified names start from, or in the library the last name of a module's path (ast.startsQualifiedName).
+// isModuleRoot is whether name may start a qualified name written in module: `export`, `stdlib`, `scriptlib` where the module
+// reaches the scriptlib (ast.scriptlibRootFor), a child of the root that its qualified names start from, or in the library the
+// last name of a module's path (ast.startsQualifiedName).
 function isModuleRoot(p ast.Project, module diag.ModuleID, name String) returns bool
 	if name == ast.rootQualifier or name == ast.stdlibQualifier then return true
+	if name == ast.scriptlibQualifier and ast.scriptlibRootFor(p, module: module).isSome() then return true
 	return ast.startsQualifiedName(p, module: module, name: name)
 end 'isModuleRoot'
 
@@ -1931,10 +1963,10 @@ function refuseIfSibling(mutates r Resolver, p ast.Project, tr ast.NodeID, ref a
 	end 'siblings'
 end 'refuseIfSibling'
 
-// refuseLibraryCollisions refuses a public declaration of the library module that an earlier module of the library declares
-// publicly too: a program sees every library module's public names bare (libraryLookup), so one name may be public in one of
-// them only.
-function refuseLibraryCollisions(mutates r Resolver, p ast.Project, mutates errs diag.ErrorList)
+// refuseLayerCollisions refuses a public declaration of the module, of the library or of a scriptlib package, that an earlier
+// module of its layer declares publicly too: a program sees every public name of the library's modules and of the packages
+// bare (libraryLookup, scriptlibLookup), so one name may be public in one module of a layer only.
+function refuseLayerCollisions(mutates r Resolver, p ast.Project, layer String, mutates errs diag.ErrorList)
 	let own = ast.modIndex(r.modID)
 	for i in 0 upto p.moduleAt(own).decls.count() 'decls'
 		if p.moduleAt(own).declAt(i).isExtension() then continue 'decls'
@@ -1942,20 +1974,25 @@ function refuseLibraryCollisions(mutates r Resolver, p ast.Project, mutates errs
 		if ast.declLevel(p, ref: ref) != ast.Visibility.everyone then continue 'decls'
 		let name = ast.declName(p, ref: ref)
 		for m in 0 upto own 'earlier'
-			if not p.moduleAt(m).tier.isLibrary then continue 'earlier'
+			if not p.moduleAt(m).tier.sharesLayer(p.moduleAt(own).tier) then continue 'earlier'
 			var declaredSlot as Count
 			if p.moduleAt(m).names.find(name, slot: declaredSlot) 'foundDeclared'
 				let ord = p.moduleAt(m).names.valueAt(declaredSlot)
-				refuseCollision(r, p: p, ref: ref, other: ast.DeclRef.make(p.moduleAt(m).id, ordinal: ord), errs: errs)
+				refuseCollision(r, p: p, ref: ref, other: ast.DeclRef.make(p.moduleAt(m).id, ordinal: ord), layer: layer, errs: errs)
 			end 'foundDeclared'
 		end 'earlier'
 	end 'decls'
-end 'refuseLibraryCollisions'
+end 'refuseLayerCollisions'
 
-function refuseCollision(mutates r Resolver, p ast.Project, ref ast.DeclRef, other ast.DeclRef, mutates errs diag.ErrorList)
+// libraryLayerWord and scriptlibLayerWord name the layers whose public names a program sees bare, in refuseLayerCollisions.
+let libraryLayerWord = "the standard library"
+
+let scriptlibLayerWord = "the scriptlib packages"
+
+function refuseCollision(mutates r Resolver, p ast.Project, ref ast.DeclRef, other ast.DeclRef, layer String, mutates errs diag.ErrorList)
 	if ast.declLevel(p, ref: other) != ast.Visibility.everyone then return
 	let name = ast.declName(p, ref: ref)
-	pushErr(errs, modID: r.modID, off: r.tree.startOf(ast.declNodeID(p, ref: ref)), code: diag.errDuplicateDefinition, msg: "'{name}' is public in {ast.describeModule(p, modID: other.module)} too, and a program names every public declaration of the standard library bare; rename one of them or make it 'export'")
+	pushErr(errs, modID: r.modID, off: r.tree.startOf(ast.declNodeID(p, ref: ref)), code: diag.errDuplicateDefinition, msg: "'{name}' is public in {ast.describeModule(p, modID: other.module)} too, and a program names every public declaration of {layer} bare; rename one of them or make it 'export'")
 end 'refuseCollision'
 
 // noteLibraryMember makes a module of the program depend on each module of the library that may declare the member of the
@@ -2241,7 +2278,8 @@ function scopeAliasStep(r Resolver, p ast.Project, module diag.ModuleID, consume
 	var found = declaredBare(p, module: module, name: spelling)
 	if not found.isSome() then found = declRefIn(diag.stdlibID, ordinal: ast.declaredIn(p, module: diag.stdlibID, name: spelling))
 	if not found.isSome() and not p.moduleAt(ast.modIndex(module)).tier.isLibrary 'library'
-		let hit = libraryLookup(r, p: p, name: spelling)
+		var hit = scriptlibLookup(r, p: p, name: spelling)
+		if not hit.found then hit = libraryLookup(r, p: p, name: spelling)
 		if hit.found then found = Option.some(hit.decl.clone())
 	end 'library'
 	return stepTo(spelling, found: found)
@@ -2256,8 +2294,12 @@ function stepTo(consumes spelling String, consumes found Option with ast.DeclRef
 end 'stepTo'
 
 function addModuleDeps(mutates r Resolver, p ast.Project, modules ast.ModuleIndexes)
+	let reachesPackages = inProgramLayer(r, p: p)
 	for i in 0 upto modules.count() 'modules'
-		r.res.addDep(p.moduleAt(modules.get(i)).id, offset: 0)
+		let target = modules.get(i)
+		// A package's members are the program's to reach: the library sees no layer above it, and the packages name one another.
+		if p.moduleAt(target).tier.isScriptlib and not reachesPackages then continue 'modules'
+		r.res.addDep(p.moduleAt(target).id, offset: 0)
 	end 'modules'
 end 'addModuleDeps'
 
@@ -2382,7 +2424,8 @@ export function resolveModule(mutates ms ast.ModuleState, p ast.Project, mutates
 		noteReadByOthers(r, p: p, d: d, ordinal: try i as ast.DeclOrdinal otherwise panic("too many decls"))
 	end 'eachD'
 	walkAliases(r, p: p, errs: errs)
-	if p.moduleAt(modIdx).tier.isLibrary then refuseLibraryCollisions(r, p: p, errs: errs)
+	if p.moduleAt(modIdx).tier.isLibrary then refuseLayerCollisions(r, p: p, layer: libraryLayerWord, errs: errs)
+	if p.moduleAt(modIdx).tier.isScriptlib then refuseLayerCollisions(r, p: p, layer: scriptlibLayerWord, errs: errs)
 	noteCoreDependency(r, p: p)
 	noteTestingDependency(r, p: p)
 	noteStagedDependency(r, p: p)

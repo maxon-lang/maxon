@@ -180,7 +180,8 @@ function askerRootOf(full String, consumes rest Option with String) returns Opti
 end 'askerRootOf'
 
 // Climb is where the search for a document's project ends: the nearest directory, from the document's own upward and stopping
-// at the workspace folder that holds it, that is a library tier of a checkout or holds a project file, or neither.
+// at the workspace folder that holds it, that is a library tier of a checkout, a scriptlib, or holds a project file, or
+// neither.
 export union Climb
 	tier(dir String)
 	projectFile(dir String, path String)
@@ -194,7 +195,7 @@ export function climbOf(path String, folders Folders, mutates walk project.Walk)
 	let ceiling = ceilingOf(path, folders: folders, places: walk.places)
 	var dir = project.parentDir(path)
 	while true 'climb'
-		if isLibraryTier(dir, walk: walk) then return Climb.tier(dir)
+		if isLibraryTier(dir, walk: walk) or isScriptlibTier(dir, walk: walk) then return Climb.tier(dir)
 		let found = project.projectFilesIn(dir, walk: walk)
 		if found.count() > 0 then return Climb.projectFile(dir, path: found.get(0).clone())
 		let atCeiling = match ceiling 'ceiling'
@@ -592,6 +593,13 @@ function isLibraryTier(dir String, mutates walk project.Walk) returns bool
 	if name != project.runtimeDirName and name != project.libraryDirName then return false
 	return project.isCheckoutDirectory(project.parentDir(dir), walk: walk)
 end 'isLibraryTier'
+
+// isScriptlibTier is whether dir is a scriptlib beside a library, whose packages `maxon check scriptlib` reads whole as the tier:
+// a file of a package is checked with the others. Its files are parsed as a program's are (parsedInLibraryTier).
+function isScriptlibTier(dir String, mutates walk project.Walk) returns bool
+	if ast.lastComponent(dir) != ast.scriptlibQualifier then return false
+	return walk.isDirectory(FilePath.joinedSpelling(project.parentDir(dir), name: project.libraryDirName))
+end 'isScriptlibTier'
 
 // parsedInLibraryTier is whether the file at path is a file of a checkout's runtime, standard library or compiler, or a test of
 // the runtime or the library (project.isRuntimeTest, project.isLibraryTest), which its project parses in the library tier, where

@@ -213,8 +213,13 @@ The rules for the runtime files themselves are in [The Runtime Tier](LANGUAGE_RE
 
 ### The scriptlib tier
 
-The `scriptlib/` directory of packages shared by scripts, and `check-scriptlib`, return in a later release; a top-level
-directory named `scriptlib` is refused (E3182).
+The `scriptlib/` directory of packages shared by scripts sits beside the compiler's `stdlib/`, in the directory where
+`stdlib/` is found. Each subdirectory is a package, `scriptlib.<package>`, whose `public` declarations a program that is
+one source file names as it names the library's (see [Namespaces](LANGUAGE_REFERENCE.md#namespaces)). A directory
+program, a project and a spec case see no scriptlib, a `.maxon` file directly in `scriptlib/` is never loaded, and a
+top-level directory named `scriptlib` in a project is refused (E3182). `maxon check scriptlib` checks every package,
+whether a program reaches it or not, and `maxon check --codegen scriptlib` carries every function of them through code
+generation.
 
 ## Core Functions
 

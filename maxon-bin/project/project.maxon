@@ -100,7 +100,7 @@ function isQualifier(name String) returns bool
 end 'isQualifier'
 
 function isReservedTopLevel(name String) returns bool
-	return name == ast.rootQualifier or name == ast.stdlibQualifier or name == ast.runtimeQualifier or name == "scriptlib"
+	return name == ast.rootQualifier or name == ast.stdlibQualifier or name == ast.runtimeQualifier or name == ast.scriptlibQualifier
 end 'isReservedTopLevel'
 
 // projectFileExtension ends the name of the file that marks the root of a project, as maxon's does.
@@ -152,8 +152,19 @@ end 'findHome'
 // upward. It is the one discovery of a home: an executable of tests that compiles as the build does finds the checkout's from the
 // working directory, which its paths are named from.
 export function homeFrom(start String) returns ast.Home
-	return ast.Home.make(nearestDirectory(start, name: runtimeDirName), library: nearestDirectory(start, name: libraryDirName), compiler: nearestDirectory(start, name: compilerDirName), specs: nearestDirectory(start, name: specsDirName), tests: nearestDirectory(start, name: testsDirName))
+	let library = nearestDirectory(start, name: libraryDirName)
+	let scriptlib = scriptlibBeside(library)
+	return ast.Home.make(nearestDirectory(start, name: runtimeDirName), library: library, scriptlib: scriptlib, compiler: nearestDirectory(start, name: compilerDirName), specs: nearestDirectory(start, name: specsDirName), tests: nearestDirectory(start, name: testsDirName))
 end 'homeFrom'
+
+// scriptlibBeside is where the scriptlib packages are for the library found at library: the directory of that name beside it,
+// whether or not one is there (ast.Home.scriptlib).
+function scriptlibBeside(library Option with String) returns Option with String
+	return match library 'found'
+		some(dir) gives Option.some(FilePath.joinedSpelling(parentDir(dir), name: ast.scriptlibQualifier))
+		none gives Option.none
+	end 'found'
+end 'scriptlibBeside'
 
 // nearestDirectory is the directory called name of the nearest directory, from start upward, that has one.
 function nearestDirectory(start String, name String) returns Option with String
@@ -199,6 +210,12 @@ export function isLibraryDirectory(home ast.Home, path String) returns bool
 	return isHomeDirectory(path, found: home.library)
 end 'isLibraryDirectory'
 
+// isScriptlibDirectory is whether a project's directory is the scriptlib of home, which is then checked as the packages
+// alone, every one of them (`maxon check scriptlib`), rather than as a program.
+export function isScriptlibDirectory(home ast.Home, path String) returns bool
+	return isHomeDirectory(path, found: home.scriptlib)
+end 'isScriptlibDirectory'
+
 // libraryHolding is the standard library's source of home where path is it or below it. The library is one project: a module
 // of it is checked and tested inside the whole library, as Go builds a package's tests against its imports.
 export function libraryHolding(home ast.Home, path String) returns Option with String
@@ -236,7 +253,7 @@ end 'markCompiler'
 function addLibrary(mutates p ast.Project, rootPath String, mutates walk Walk, mutates errs diag.ErrorList)
 	if p.library.isSome() or not getsLibrary(p.home, rootPath: rootPath) then return
 	match consumes p.home.library.clone() 'found'
-		some(dir) then _ = addLibraryAt(p, dir: dir, memory: SourceFiles.disk(), walk: walk, errs: errs)
+		some(dir) then _ = addTierAt(p, dir: dir, tier: SourceTier.library, memory: SourceFiles.disk(), walk: walk, errs: errs)
 		none then return
 	end 'found'
 end 'addLibrary'
@@ -254,7 +271,7 @@ end 'addLibraryFrom'
 export function addLibraryFiles(mutates p ast.Project, dir String, files SourceFiles, mutates errs diag.ErrorList)
 	if p.library.isSome() or not getsLibrary(p.home, rootPath: p.root) then return
 	var walk = Walk.new()
-	_ = addLibraryAt(p, dir: dir, memory: files, walk: walk, errs: errs)
+	_ = addTierAt(p, dir: dir, tier: SourceTier.library, memory: files, walk: walk, errs: errs)
 end 'addLibraryFiles'
 
 // getsLibrary is whether the program at rootPath is compiled with the standard library: any but the runtime's source and the
@@ -263,33 +280,110 @@ export function getsLibrary(home ast.Home, rootPath String) returns bool
 	return not (compilesAsRuntime(home, path: rootPath) or isLibraryDirectory(home, path: rootPath))
 end 'getsLibrary'
 
-// addLibraryAt adds the modules of the library's source at dir to p and gives its root, or none when dir holds no module. Its
-// files are the ones in memory when there are any, as a project's are.
-function addLibraryAt(mutates p ast.Project, dir String, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns Option with diag.ModuleID
+// seesScriptlib is whether the program at rootPath is compiled with the scriptlib packages of home: a program that is one
+// source file on disk, as build, run, check and lint of a file and the language server on one compile it, and that is no
+// test of the runtime or of the library and no file of the scriptlib itself. A directory or a project sees none, and nor
+// does a program held only in memory, a spec case or a generated one, whose root names no file. It is the one decision of
+// it, which every discovery of a program asks (discoverSingleFile).
+export function seesScriptlib(home ast.Home, rootPath String, mutates walk Walk) returns bool
+	if not endsWithMaxon(rootPath) or not getsLibrary(home, rootPath: rootPath) or isLibraryTest(rootPath) then return false
+	return match home.scriptlib 'tier'
+		some(dir) gives not pathBelow(rootPath, dir: dir).isSome() and walk.isFile(rootPath)
+		none gives false
+	end 'tier'
+end 'seesScriptlib'
+
+// addScriptlib adds the scriptlib's packages of p's home to p, after the library, where the program at rootPath sees them
+// (seesScriptlib).
+function addScriptlib(mutates p ast.Project, rootPath String, mutates walk Walk, mutates errs diag.ErrorList)
+	if p.scriptlib.isSome() or not seesScriptlib(p.home, rootPath: rootPath, walk: walk) then return
+	var dir as String
+	match consumes p.home.scriptlib.clone() 'found'
+		some(found) then dir = found
+		none then return
+	end 'found'
+	if not isListedDirectory(dir, walk: walk, errs: errs) then return
+	_ = addTierAt(p, dir: dir, tier: SourceTier.scriptlib, memory: SourceFiles.disk(), walk: walk, errs: errs)
+end 'addScriptlib'
+
+// isListedDirectory is whether the directory dir is there, read from a listing of the directory that holds it and not from dir:
+// a build's record holds listings alone, so a program compiled while dir was missing compiles again once it is made.
+function isListedDirectory(dir String, mutates walk Walk, mutates errs diag.ErrorList) returns bool
+	let holder = parentDir(dir)
+	let name = ast.lastComponent(dir).clone()
+	let key = walk.placeKey(holder)
+	var entries = Entries.create(0)
+	match consumes walk.view.entries(holder, identity: key, names: EntryNames.endingIn(name.clone())) 'listed'
+		listed(found) then entries = found
+		unlistable(refusal) then refusal.push(errs)
+	end 'listed'
+	for entry in entries 'entries'
+		if entry.name == name and entry.isDirectory() then return true
+	end 'entries'
+	return false
+end 'isListedDirectory'
+
+// SourceTier is a tier whose source is a directory of modules that a project adds under a qualifier of its own.
+enum SourceTier
+	library
+	scriptlib
+end 'SourceTier'
+
+// addTierAt adds the modules of the tier whose source is at dir to p and gives its root, or none where dir holds no module. Its
+// files are the ones in memory when there are any, as a project's are. The library's modules are the standard library's, which
+// holds modules only; each directory of the scriptlib is the package `scriptlib.<directory>`, and a file directly in it belongs
+// to no package and is never read.
+function addTierAt(mutates p ast.Project, dir String, tier SourceTier, memory SourceFiles, mutates walk Walk, mutates errs diag.ErrorList) returns Option with diag.ModuleID
 	var nodes = DiscDirList.create(0)
-	if not scanRoot(nodes, dir: dir, modPath: ast.stdlibQualifier, memory: memory, walk: walk, errs: errs) then return Option.none
-	refuseLibraryGroupFiles(nodes, errs: errs)
+	var moduleTier = ast.ModuleTier.new()
+	let qualifier = match tier 'qualifier'
+		library gives ast.stdlibQualifier
+		scriptlib gives ast.scriptlibQualifier
+	end 'qualifier'
+	match tier 'flag'
+		library then moduleTier.isLibrary = true
+		scriptlib then moduleTier.isScriptlib = true
+	end 'flag'
+	if not scanRoot(nodes, dir: dir, modPath: qualifier, memory: memory, walk: walk, errs: errs) then return Option.none
 	let first = p.moduleCount()
 	let root = collectModuleTree(nodes, nodeIdx: 0 as Count, p: p)
 	for m in first upto p.moduleCount() 'modules'
-		p.moduleToChange(m).tier.isLibrary = true
+		p.moduleToChange(m).tier = moduleTier.clone()
 	end 'modules'
+	match tier 'record'
+		library then recordLibrary(p, root: root, first: first, errs: errs)
+		scriptlib then recordScriptlib(p, root: root)
+	end 'record'
+	return Option.some(root)
+end 'addTierAt'
+
+// recordLibrary makes root, the library's root among the modules of p from first on, the project's library, and refuses what
+// a directory of it holds besides modules.
+function recordLibrary(mutates p ast.Project, root diag.ModuleID, first Count, mutates errs diag.ErrorList)
+	refuseLibraryGroupFiles(p, first: first, errs: errs)
 	p.moduleToChange(ast.modIndex(root)).leaves = libraryLeavesOf(p, first: first)
 	p.library = Option.some(root)
-	return Option.some(root)
-end 'addLibraryAt'
+end 'recordLibrary'
 
-// refuseLibraryGroupFiles reports each source file in a directory of the library that holds modules below it, the root or a
-// group: such a directory holds modules only, so that what the library has is listed by its directories, and a file there
-// belongs to no module that is named (docs/COMPILER.md, "Modules").
-function refuseLibraryGroupFiles(nodes DiscDirList, mutates errs diag.ErrorList)
-	for node in nodes 'nodes'
-		let isRoot = node.modPath == ast.stdlibQualifier
-		if not isRoot and node.children.count() == 0 then continue 'nodes'
+// recordScriptlib makes root the project's scriptlib. The root holds no source of its own: a file directly in the scriptlib's
+// directory belongs to no package.
+function recordScriptlib(mutates p ast.Project, root diag.ModuleID)
+	p.moduleToChange(ast.modIndex(root)).filePaths = ast.StringList.create(0)
+	p.scriptlib = Option.some(root)
+end 'recordScriptlib'
+
+// refuseLibraryGroupFiles reports each source file in a directory of the library, the modules of p from first on, that holds
+// modules below it, the root or a group: such a directory holds modules only, so that what the library has is listed by its
+// directories, and a file there belongs to no module that is named (docs/COMPILER.md, "Modules").
+function refuseLibraryGroupFiles(p ast.Project, first Count, mutates errs diag.ErrorList)
+	for m in first upto p.moduleCount() 'modules'
+		let node = p.moduleAt(m)
+		let isRoot = node.path == ast.stdlibQualifier
+		if not isRoot and node.childNames.count() == 0 then continue 'modules'
 		for file in node.filePaths 'files'
-			diag.pushLocatedError(errs, code: diag.errLibraryRootFile, message: groupFileMessage(ast.lastComponent(file), group: node.modPath, isRoot: isRoot), file: file.clone(), line: 1 as Count, col: 1 as Count)
+			diag.pushLocatedError(errs, code: diag.errLibraryRootFile, message: groupFileMessage(ast.lastComponent(file), group: node.path, isRoot: isRoot), file: file.clone(), line: 1 as Count, col: 1 as Count)
 		end 'files'
-	end 'nodes'
+	end 'modules'
 end 'refuseLibraryGroupFiles'
 
 // groupFileMessage is the refusal of the file name in the directory of the library whose module path is group.
@@ -1814,12 +1908,20 @@ function discoverDirectory(mutates p ast.Project, rootPath String, memory Source
 	// A run of tests of the library compiles a staged copy of the whole library, which is then the library itself: a second
 	// copy beside it would declare every module twice.
 	if isLibraryDirectory(p.home, path: rootPath) or (p.stagedFrom != "" and isLibraryDirectory(p.home, path: p.stagedFrom)) 'library'
-		match addLibraryAt(p, dir: rootPath, memory: memory, walk: walk, errs: errs) 'root'
+		match addTierAt(p, dir: rootPath, tier: SourceTier.library, memory: memory, walk: walk, errs: errs) 'root'
 			some(root) then p.rootModule = root
 			none then return false
 		end 'root'
 		return true
 	end 'library'
+	if isScriptlibDirectory(p.home, path: rootPath) 'scriptlib'
+		match addTierAt(p, dir: rootPath, tier: SourceTier.scriptlib, memory: memory, walk: walk, errs: errs) 'root'
+			some(root) then p.rootModule = root
+			none then return false
+		end 'root'
+		addLibrary(p, rootPath: rootPath, walk: walk, errs: errs)
+		return true
+	end 'scriptlib'
 	var nodes = DiscDirList.create(0)
 	if not scanRoot(nodes, dir: rootPath, modPath: "", memory: memory, walk: walk, errs: errs) then return false
 	match memory.mode 'mode'
@@ -1849,8 +1951,8 @@ export function discoverSourceInto(mutates p ast.Project, path String, text Stri
 	return discoverSingleFile(p, path: path, text: text, walk: walk, errs: errs)
 end 'discoverSourceInto'
 
-// discoverSingleFile adds a module that is the one file at path, whose text is given, makes it the root, adds the library,
-// and gives the file. A test of the runtime is the runtime's module instead, and a test of the library is staged in it, so that
+// discoverSingleFile adds a module that is the one file at path, whose text is given, makes it the root, adds the library and
+// the scriptlib's packages where it sees them (seesScriptlib), and gives the file. A test of the runtime is the runtime's module instead, and a test of the library is staged in it, so that
 // the tier of a file is decided here alone, by its path and its text, for every command.
 function discoverSingleFile(mutates p ast.Project, path String, text String, mutates walk Walk, mutates errs diag.ErrorList) returns SourceFiles
 	var held = SourceFileList.create(0)
@@ -1866,6 +1968,7 @@ function discoverSingleFile(mutates p ast.Project, path String, text String, mut
 	let rootMid = ast.addModule(p, m: m)
 	p.rootModule = rootMid
 	addLibrary(p, rootPath: path, walk: walk, errs: errs)
+	addScriptlib(p, rootPath: path, walk: walk, errs: errs)
 	if isLibraryTest(path) then stageLibraryTest(p, first: ast.modIndex(rootMid), path: path, text: text, memory: files, walk: walk, errs: errs)
 	return files
 end 'discoverSingleFile'

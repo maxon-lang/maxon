@@ -105,12 +105,16 @@ function isPlaced(kind mxdbg.MxdbgLocKind) returns bool
 	end 'kind'
 end 'isPlaced'
 
-// recordedPath is how the sidecar names a file of module m, as maxon's does: one of the runtime or of the standard library by
-// its tier, runtime/<file> or the module's path and the file (stdlib/...), and one of the program relative to its root, which
-// the header names, when it is under it.
+// recordedPath is how the sidecar names a file of module m, as maxon's does: one of the runtime, of the standard library or of
+// a scriptlib package by its tier, runtime/<file> or the module's path and the file (stdlib/...), and one of the program
+// relative to its root, which the header names, when it is under it.
 function recordedPath(p ast.Project, m Count, path String) returns String
-	if p.moduleAt(m).tier.isRuntime then return "{ast.runtimeQualifier}{portableSeparator}{ast.lastComponent(path)}"
-	if p.moduleAt(m).tier.isLibrary then return "{p.moduleAt(m).path}{portableSeparator}{ast.lastComponent(path)}"
+	match p.moduleAt(m).tier.layer() 'layer'
+		runtime then return "{ast.runtimeQualifier}{portableSeparator}{ast.lastComponent(path)}"
+		library or
+		scriptlib then return "{p.moduleAt(m).path}{portableSeparator}{ast.lastComponent(path)}"
+		program then break
+	end 'layer'
 	return match project.pathBelow(path, dir: p.root) 'root'
 		some(rest) gives path.clone() if rest.isEmpty() else rest.clone()
 		none gives path.clone()
@@ -360,13 +364,16 @@ function noteSiteModule(mutates modules Array with diag.ModuleID, origins ir.Spa
 	end 'first'
 end 'noteSiteModule'
 
-// originOf is the origin of code of a module: the runtime's, the standard library's or the program's own.
+// originOf is the origin of code of a module: the runtime's, the standard library's (a scriptlib package's too) or the
+// program's own.
 function originOf(p ast.Project, module diag.ModuleID) returns mxdbg.MxdbgOrigin
 	if module < 0 or ast.modIndex(module) >= p.moduleCount() then return mxdbg.MxdbgOrigin.synthesized
-	let m = ast.modIndex(module)
-	if p.moduleAt(m).tier.isRuntime then return mxdbg.MxdbgOrigin.runtime
-	if p.moduleAt(m).tier.isLibrary then return mxdbg.MxdbgOrigin.library
-	return mxdbg.MxdbgOrigin.authored
+	return match p.moduleAt(ast.modIndex(module)).tier.layer() 'layer'
+		runtime gives mxdbg.MxdbgOrigin.runtime
+		library or
+		scriptlib gives mxdbg.MxdbgOrigin.library
+		program gives mxdbg.MxdbgOrigin.authored
+	end 'layer'
 end 'originOf'
 
 let spanKeyModuleShift = 32 as Count

@@ -7,7 +7,7 @@ sidebar:
 
 A Maxon program is every `.maxon` file in a project directory, compiled together. There are no import
 statements: a file sees its own declarations, the declarations other files make visible, and the standard
-library. Maxon's scriptlib packages return in a later release.
+library. A program that is one source file also sees the scriptlib packages.
 
 ## Automatic Derivation
 
@@ -23,6 +23,14 @@ Every file in one directory shares that directory's namespace.
 
 A scriptlib package's namespace is `scriptlib.<package>`: `scriptlib/text/Lines.maxon` is in
 `scriptlib.text`, and its subdirectories extend it the same way.
+
+The scriptlib is the `scriptlib/` directory beside the compiler's library, in the directory where `stdlib/` is
+found. A program that is one source file on disk sees every package in it, whether the compile is a `build`, a
+`run`, an `execute`, a `check` or a `lint` of the file or the language server's check of it: it names a
+package's `public` declarations bare, as it names the library's, or by `scriptlib.<package>.X`, which is also how a
+package names another package's. A directory program, a project and a spec case see none. A `.maxon`
+file directly in `scriptlib/`, belonging to no package, is never loaded. `maxon check scriptlib` checks every
+package, whether a program reaches it or not.
 
 ## Visibility
 
@@ -250,7 +258,7 @@ the file's own, else the one project alias it sees, else the library's; a `type 
 library's, and an ambiguous bare `Byte` refuses the literal with an error.
 
 Source comes in three layers, lowest first: the standard library with the
-runtime tier, the scriptlib packages (a later release), and the program. A file
+runtime tier, the scriptlib packages (seen by a program that is one source file), and the program. A file
 sees the members its own layer and the layers below it declare. A method, a static method or a nested
 typealias that a program's `extension` adds to a library type is therefore the program's alone: a library
 file that spells the same name, as a bare call to one of its own functions or as a member, keeps the

@@ -18,9 +18,6 @@ let TabByte = 9 as Byte
 
 let SlashByte = 47 as Byte
 
-// StdlibQualifier names a type of the library where a declaration of the project has its name.
-let StdlibQualifier = "stdlib."
-
 let SelfWord = "self"
 
 function answerHover(mutates session Session, call jsonrpc.Call) returns jsonrpc.Reply
@@ -177,41 +174,49 @@ function roleOf(p ast.Project, referent Referent) returns String
 	end 'referent'
 end 'roleOf'
 
-// typeNameOf names the type t as the project's code writes it: a type of the library that a declaration of the project
-// shadows only by its qualified name.
+// typeNameOf names the type t as the project's code writes it: a type of the library or of a scriptlib package that a
+// declaration of a higher layer shadows only by its qualified name.
 function typeNameOf(p ast.Project, t ast.TypeID) returns String
 	let entry = typeEntryOf(p, t: t)
-	return qualifiedName(p, name: ast.typeName(ast.TypeSlot.none(), reads: p.types, t: t), ofLibrary: not entry.hasDecl or declaredByLibrary(p, module: entry.decl.module))
+	let declaredIn = diag.stdlibID if not entry.hasDecl else entry.decl.module
+	return qualifiedName(p, name: ast.typeName(ast.TypeSlot.none(), reads: p.types, t: t), declaredIn: declaredIn)
 end 'typeNameOf'
 
-// declaredByLibrary is whether the module is the compiler's own or one of the standard library's sources.
-function declaredByLibrary(p ast.Project, module diag.ModuleID) returns bool
-	return module == diag.stdlibID or moduleOf(p, id: module).tier.isLibrary
-end 'declaredByLibrary'
+// declarerTier is the tier of the module, the library's for the compiler's own declarations, which no module of the project holds.
+function declarerTier(p ast.Project, module diag.ModuleID) returns ast.ModuleTier
+	if module != diag.stdlibID then return moduleOf(p, id: module).tier.clone()
+	var tier = ast.ModuleTier.new()
+	tier.isLibrary = true
+	return tier
+end 'declarerTier'
 
 // brandedName names a value of type t that carries the brand as a message does: by the typealias of its brand. A tuple's
 // and a view's brands name no typealias of their own.
 function brandedName(p ast.Project, t ast.TypeID, brand ast.Brand) returns String
 	if brand == ast.noBrand or ast.isTupleBrand(brand) or ast.isViewBrand(brand) then return typeNameOf(p, t: t)
 	let alias = ast.brandDecl(brand)
-	return qualifiedName(p, name: ast.nestedAliasMember(ast.declName(p, ref: alias)).clone(), ofLibrary: declaredByLibrary(p, module: alias.module))
+	return qualifiedName(p, name: ast.nestedAliasMember(ast.declName(p, ref: alias)).clone(), declaredIn: alias.module)
 end 'brandedName'
 
-function qualifiedName(p ast.Project, name String, ofLibrary bool) returns String
-	if ofLibrary and projectDeclares(p, name: name) then return "{StdlibQualifier}{name}"
-	return name.clone()
+// qualifiedName writes a name declared in the module as the code does: bare, or by its layer's qualifier, `stdlib` or the
+// path of its scriptlib package, where a declaration of a higher layer has the name and so shadows it.
+function qualifiedName(p ast.Project, name String, declaredIn diag.ModuleID) returns String
+	let tier = declarerTier(p, module: declaredIn)
+	if not declaredAbove(p, name: name, tier: tier) then return name.clone()
+	if tier.isLibrary then return "{ast.stdlibQualifier}.{name}"
+	return "{moduleOf(p, id: declaredIn).path}.{name}"
 end 'qualifiedName'
 
-function projectDeclares(p ast.Project, name String) returns bool
+function declaredAbove(p ast.Project, name String, tier ast.ModuleTier) returns bool
 	for modulePlace in 0 upto p.moduleCount() 'modules'
 		let m = p.moduleAt(modulePlace)
-		if m.tier.isLibrary then continue 'modules'
+		if not m.tier.isAbove(tier) then continue 'modules'
 		for decl in m.decls 'decls'
 			if decl.name() == name then return true
 		end 'decls'
 	end 'modules'
 	return false
-end 'projectDeclares'
+end 'declaredAbove'
 
 // localRole names the function whose parameter a local is, and the type of any other local.
 function localRole(p ast.Project, module diag.ModuleID, local ast.LocalID) returns String

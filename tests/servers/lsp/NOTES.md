@@ -10,8 +10,6 @@ cases below that name it).
 
 ## REMOVED
 
-- `completion-offers-no-raw-surface-field-to-a-scriptlib-reader`: a scriptlib package is refused (E3182, #423).
-- `diagnostics-a-script-calling-a-scriptlib-package-publishes-nothing`: a scriptlib package is refused (E3182, #423).
 - `quick-fix-an-unneeded-cast-and-a-var-never-reassigned-have-quick-fixes`: the style rules E3010 and E3077 are not checked.
 - `diagnostics-project-an-extension-edited-to-stop-storing-a-binding-clears-the-conformer-in-another-file`: no diagnostic refuses an extension that stores an associated type.
 - `diagnostics-project-an-extension-edited-to-store-a-binding-reports-at-the-conformer-in-another-file`: no diagnostic refuses an extension that stores an associated type.
