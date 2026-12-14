@@ -13088,7 +13088,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-70
+2
 ```
 ```stdout
 reading=1

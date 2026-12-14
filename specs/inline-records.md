@@ -700,7 +700,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at inline-records.runtime-field-range-check.test:9: Range check failed: value outside typealias 'Nib'
@@ -731,7 +731,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at inline-records.runtime-first-field-range-check.test:9: Range check failed: value outside typealias 'Nib'

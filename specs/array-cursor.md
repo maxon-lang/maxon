@@ -465,7 +465,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 ```

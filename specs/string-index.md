@@ -380,7 +380,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at String.maxon:350: String.sliceBytes: caller guarantees 0 <= start <= end <= byteLength()
@@ -408,7 +408,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at String.maxon:350: String.sliceBytes: caller guarantees 0 <= start <= end <= byteLength()

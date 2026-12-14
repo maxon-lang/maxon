@@ -748,7 +748,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at try-block.multi-union-assoc-default.test:36: unhandled error variant

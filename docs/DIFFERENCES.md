@@ -533,7 +533,7 @@
   answers one active worker and 0 for the rest. maxon's `parallelBoundary` and `currentStackBytes` are dropped (above).
   `quiesce()` is maxon's: the calling green thread waits until nothing else can run and answers how many green threads and
   behaviours are left live (`GreenThreadCount` there, a `Count` here), and one green thread waits at a time: a second ends the
-  program with maxon's runtime abort 123 (`schedulerQuiesceWaiterTaken`, exit 123). The thread that is counted idle when no
+  program with maxon's runtime abort 123 (`schedulerQuiesceWaiterTaken`, exit 2). The thread that is counted idle when no
   thread runs and nothing is pending (`checkDead`, below) claims the waiter under the scheduler's lock (`claimQuiescer`,
   `runtime/quiesce.maxon`), and puts it on the global queue with the count; a wait is never cut short, so a thread inside a
   blocking call, which runs, holds the answer back until it returns. A

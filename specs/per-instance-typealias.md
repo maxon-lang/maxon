@@ -2705,7 +2705,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-cast-to-a-nested-ranged-alias-is-range-checked.test:14: Range check failed: value outside typealias 'Small'

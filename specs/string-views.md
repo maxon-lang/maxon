@@ -306,7 +306,7 @@ error E2015: <fragment>:2:6: Unsupported: a declaration of the type name 'Codepo
 
 ⚠ **THE RANGE-GUARD CASE `codepoint-range-panic-names-the-alias` BELOW RUNS ON EVERY TARGET AND PINS BOTH
 HALVES OF THE ANSWER.** A range
-violation EXITS 1 on every target — that is the guard FIRING — and every target has a panic runtime that
+violation EXITS 2 on every target — that is the guard FIRING — and every target has a panic runtime that
 prints the message and the backtrace. wasm32-wasi has no saved-frame-pointer chain, so every function
 that can reach a panic records itself on a frame stack in linear memory, and its panic runtime writes the message, walks that
 stack for the frames and exits with the panic exit code (`StdToWasm.appendPanicRuntime`). `7` is what an
@@ -354,7 +354,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at utf16.maxon:50: Range check failed: value outside typealias 'Codepoint'
@@ -429,7 +429,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at utf16.maxon:69: utf16DecodeSurrogates: 0 and 0 are not a lead surrogate followed by a trail surrogate
@@ -452,7 +452,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at utf16.maxon:69: utf16DecodeSurrogates: 55296 and 55296 are not a lead surrogate followed by a trail surrogate
@@ -474,7 +474,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at utf16.maxon:69: utf16DecodeSurrogates: 55296 and 46080 are not a lead surrogate followed by a trail surrogate
@@ -496,7 +496,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at utf16.maxon:69: utf16DecodeSurrogates: 56320 and 55296 are not a lead surrogate followed by a trail surrogate

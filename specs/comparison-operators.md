@@ -452,7 +452,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-value-outside-a-narrowed-alias-never-reaches-a-comparison.test:10: Range check failed: value outside typealias 'ElementIndex'

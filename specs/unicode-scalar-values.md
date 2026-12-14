@@ -220,7 +220,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at utf8.maxon:226: utf8AppendCodepoint: a surrogate (U+D800 to U+DFFF) is not a Unicode scalar value

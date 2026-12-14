@@ -79,7 +79,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at out-of-range-write-through-a-byref-param-still-panics.test:5: Range check failed: value outside typealias 'Small'

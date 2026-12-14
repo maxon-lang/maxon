@@ -1469,7 +1469,7 @@ end 'main'
 the same bytes are in place
 ```
 ```exitcode
-70
+2
 ```
 ```stderr
 fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size

@@ -10,7 +10,7 @@ category: runtime
 
 When a Maxon program triggers a CPU fault — a nil pointer dereference — the runtime catches it
 through the platform's fault-handler mechanism, prints a clean diagnostic to stderr, and exits with
-status 1. Every native lane installs one: a vectored exception handler on **x64-Windows**, and a
+status 2. Every native lane installs one: a vectored exception handler on **x64-Windows**, and a
 `SIGSEGV`/`SIGBUS`/`SIGFPE` handler running on an alternate signal stack on **x64-Linux**,
 **arm64-macOS** and **arm64-Linux**.
 
@@ -791,7 +791,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-the-callee-entry.test:9: Range check failed: value outside typealias 'NonZero'
@@ -831,7 +831,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at mod-overflow-premise-enforced-at-the-callers-cast.test:15: Range check failed: value outside typealias 'BelowMinusOne'
@@ -864,7 +864,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at mod-overflow-premise-enforced-at-the-callee-entry.test:9: Range check failed: value outside typealias 'BelowMinusOne'
@@ -910,7 +910,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at array-element-premise-enforced-at-the-store.test:12: Range check failed: value outside typealias 'NonZero'
@@ -982,7 +982,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at negative-range-cast-guard-fires-before-the-divide.test:11: Range check failed: value outside typealias 'NegativeOnly'
@@ -1017,7 +1017,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at negative-range-cast-guard-fires-before-the-remainder.test:11: Range check failed: value outside typealias 'BelowMinusOne'
@@ -1053,7 +1053,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic: integer overflow
@@ -1093,7 +1093,7 @@ end 'main'
 before
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic: integer overflow
@@ -1130,7 +1130,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-a-loop-carried-divisor-panics-at-the-rebind.test:12: Range check failed: value outside typealias 'NonZero'
@@ -1159,7 +1159,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic: stack overflow
@@ -1292,7 +1292,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic: stack overflow
@@ -1409,7 +1409,7 @@ Stack trace:
 no suite could exercise: green everywhere, and unmeasured. The intrinsic lowers to
 `maxon_force_segfault`, whose body is Maxon source the compiler reads out of `runtime/FaultProbe.maxon`
 (`specs/runtime-source-tier.md`): a `__Raw.storeWord` through address 0, which the handler's
-EXCEPTION_ACCESS_VIOLATION arm turns into this line, this backtrace and exit 1.
+EXCEPTION_ACCESS_VIOLATION arm turns into this line, this backtrace and exit 2.
 
 `__Builtins` is callable only from a source file under `stdlib/` or `runtime/` (E3185), and the intrinsic has
 no public replacement, so this case and the three below that call it compile as library-tier source.
@@ -1460,7 +1460,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic: nil pointer or invalid memory access
@@ -1509,7 +1509,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic: nil pointer or invalid memory access
@@ -1639,7 +1639,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-the-map-value-store.test:13: Range check failed: value outside typealias 'NonZero'
@@ -1669,7 +1669,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-the-var-assignment.test:12: Range check failed: value outside typealias 'NonZero'
@@ -1707,7 +1707,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-the-field-store.test:20: Range check failed: value outside typealias 'NonZero'
@@ -1741,7 +1741,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-the-array-set.test:14: Range check failed: value outside typealias 'NonZero'
@@ -1775,7 +1775,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-the-array-insert.test:14: Range check failed: value outside typealias 'NonZero'
@@ -1808,7 +1808,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-the-array-grow-filled.test:13: Range check failed: value outside typealias 'NonZero'
@@ -1842,7 +1842,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-the-array-refill.test:14: Range check failed: value outside typealias 'NonZero'
@@ -1877,7 +1877,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-a-union-payload.test:15: Range check failed: value outside typealias 'NonZero'
@@ -1914,7 +1914,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-the-struct-literal.test:8: Range check failed: value outside typealias 'NonZero'
@@ -1954,7 +1954,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-a-generic-payload.test:21: Range check failed: value outside typealias 'NonZero'
@@ -1986,7 +1986,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-the-map-key-store.test:13: Range check failed: value outside typealias 'NonZero'
@@ -2018,7 +2018,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-the-set-insert.test:13: Range check failed: value outside typealias 'NonZero'
@@ -2050,7 +2050,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at divide-by-zero-premise-enforced-at-the-list-append.test:13: Range check failed: value outside typealias 'NonZero'
@@ -2079,7 +2079,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 before
@@ -2127,7 +2127,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 before

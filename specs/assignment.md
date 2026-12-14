@@ -426,7 +426,7 @@ end 'main'
 ```stdout
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-rebind-out-of-range-panics-at-the-rebind.test:7: Range check failed: value outside typealias 'Score'
@@ -456,7 +456,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-rebind-of-a-ranged-var-is-checked.test:11: Range check failed: value outside typealias 'Bits'

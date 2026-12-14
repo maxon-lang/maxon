@@ -1413,7 +1413,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-laundered-negative-index-into-a-managed-array-panics.test:12: Range check failed: value outside typealias 'ElementIndex'

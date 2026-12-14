@@ -999,7 +999,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-77
+2
 ```
 ```stderr
 fatal error: runtime abort 77 (managedListNodeNotInThisChain)
@@ -1171,7 +1171,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-81
+2
 ```
 ```stderr
 fatal error: runtime abort 81 (managedListNodeElementMovedOut)
@@ -1209,7 +1209,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-81
+2
 ```
 ```stderr
 fatal error: runtime abort 81 (managedListNodeElementMovedOut)

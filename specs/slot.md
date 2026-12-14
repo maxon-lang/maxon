@@ -160,7 +160,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at Slot.maxon:28: Slot 'totals' is already full
@@ -185,7 +185,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at Slot.maxon:52: Slot 'totals' is empty
@@ -210,7 +210,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at Slot.maxon:47: Slot 'totals' is empty

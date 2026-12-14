@@ -879,7 +879,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at get-laundered-negative-index-panics-at-the-door.test:10: Range check failed: value outside typealias 'ElementIndex'
@@ -904,7 +904,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at set-laundered-negative-index-panics-at-the-door.test:10: Range check failed: value outside typealias 'ElementIndex'
@@ -930,7 +930,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at insert-laundered-negative-index-panics-at-the-door.test:10: Range check failed: value outside typealias 'ElementIndex'
@@ -3441,7 +3441,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-118
+2
 ```
 ```stderr
 fatal error: runtime abort 118 (promiseSlotConsumedTwice)
@@ -3481,7 +3481,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-118
+2
 ```
 ```stderr
 fatal error: runtime abort 118 (promiseSlotConsumedTwice)
@@ -3514,7 +3514,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-118
+2
 ```
 ```stderr
 fatal error: runtime abort 118 (promiseSlotConsumedTwice)
@@ -3810,7 +3810,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at Array.maxon:319: Array.reserve: the requested capacity exceeds what the buffer can hold
@@ -3831,7 +3831,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at Array.maxon:319: Array.reserve: the requested capacity exceeds what the buffer can hold
@@ -3852,7 +3852,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at Array.maxon:319: Array.reserve: the requested capacity exceeds what the buffer can hold

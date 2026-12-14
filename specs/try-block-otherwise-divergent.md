@@ -95,7 +95,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at otherwise-panic.hit.test:21: call failed

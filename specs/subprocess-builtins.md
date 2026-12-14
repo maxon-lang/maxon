@@ -1323,7 +1323,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-117
+2
 ```
 ```stderr
 fatal error: runtime abort 117 (subpCollectSlotReleased)
@@ -1416,7 +1416,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-117
+2
 ```
 ```stderr
 fatal error: runtime abort 117 (subpCollectSlotReleased)

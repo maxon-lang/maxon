@@ -305,7 +305,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at float-runtime-range-panic.test:11: Range check failed: value outside typealias 'Pct'
@@ -332,7 +332,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at float-runtime-negative-bound-panic.test:11: Range check failed: value outside typealias 'Neg'
@@ -382,7 +382,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at float-narrow-f64-to-f32.test:6: Range check failed: value outside typealias 'Narrow'
@@ -558,7 +558,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at runtime-check-fail.test:6: Range check failed: value outside typealias 'Age'
@@ -1110,7 +1110,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at return-runtime-check-fail.test:5: Range check failed: value outside typealias 'Score'
@@ -1948,7 +1948,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 9223372036854775808
@@ -2018,7 +2018,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 start
@@ -2054,7 +2054,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at negative-upper-bound-return-is-checked.test:10: Range check failed: value outside typealias 'BelowMinusOne'
@@ -2289,7 +2289,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at field-store-runtime-panic.test:19: Range check failed: value outside typealias 'Percent'
@@ -2327,7 +2327,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at array-element-runtime-panic.test:12: Range check failed: value outside typealias 'Percent'
@@ -2356,7 +2356,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at array-element-cast-runtime-panic.test:12: Range check failed: value outside typealias 'Percent'
@@ -2418,7 +2418,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at array-set-runtime-panic.test:13: Range check failed: value outside typealias 'Percent'
@@ -2450,7 +2450,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at array-set-cast-runtime-panic.test:13: Range check failed: value outside typealias 'Percent'
@@ -2508,7 +2508,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at array-insert-runtime-panic.test:13: Range check failed: value outside typealias 'Percent'
@@ -2538,7 +2538,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at array-insert-unnamed-runtime-panic.test:13: Range check failed: value outside typealias 'Percent'
@@ -2659,7 +2659,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at type-parameter-argument-runtime-panic.test:25: Range check failed: value outside typealias 'Percent'
@@ -3051,7 +3051,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at guards-run-in-source-order.test:12: Range check failed: value outside typealias 'Small'
@@ -3063,7 +3063,7 @@ Stack trace:
 ### A guard fires AT ITS SITE, so nothing after the site runs
 
 The four cases below pin the one thing an exit code cannot see: WHERE in the body the guard runs. A
-guard anchored at the END of its block still exits 1, so an exit-code-only case passes either way —
+guard anchored at the END of its block still exits 2, so an exit-code-only case passes either way —
 what separates them is the output the program produced before dying, and the fault that killed it.
 
 The first three each print through `unpinned` stdout or a pinned one, and every line of that output is
@@ -3108,7 +3108,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at store-guard-fires-before-the-store.test:20: Range check failed: value outside typealias 'Percent'
@@ -3143,7 +3143,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at cast-guard-fires-before-the-division.test:11: Range check failed: value outside typealias 'NonZero'
@@ -3186,7 +3186,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 start
@@ -3526,7 +3526,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at closure-body-out-of-range-cast-panics-in-the-closure.test:11: Range check failed: value outside typealias 'Small'
@@ -3544,7 +3544,7 @@ holds at ONE: a ranged return type is declared once and a body may `return` thro
 places as it has branches, so N sites in one function each owe a guard in front of THEIR OWN `ret`.
 
 ⭐ **The two out-of-range cases below are what an exit code cannot see.** A guard attached to the wrong
-`ret` still exits 1 — it panics on a path the site is not on, or checks a value that block does not
+`ret` still exits 2 — it panics on a path the site is not on, or checks a value that block does not
 return, and leaves the site it was for UNGUARDED. What separates those from a correct emission is WHICH
 LINE the panic names and WHICH values the program had already produced, so each pins both.
 
@@ -3632,7 +3632,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 a=1
@@ -3684,7 +3684,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 low=7
@@ -3727,7 +3727,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at last-repeated-return-site-fires-with-its-own-line.test:14: Range check failed: value outside typealias 'Narrow'
@@ -3781,7 +3781,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 small=7
@@ -3828,7 +3828,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 low=7

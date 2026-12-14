@@ -227,7 +227,7 @@ These are free functions and compiler builtins available everywhere.
 | `print(value String)` | Write `value` to standard output. No newline is added. |
 | `printError(value String)` | Write `value` to standard error. |
 | `sleep(milliseconds int(0 to u64.max))` | Suspend the current green thread; other green threads run meanwhile. On `wasm32-wasi` the whole program waits. |
-| `panic(message String)` | Stop the program: prints `panic at <file>:<line>: <message>` to stderr, exits with code 1. |
+| `panic(message String)` | Stop the program: prints `panic at <file>:<line>: <message>` to stderr, exits with code 2. |
 
 To print something that is not a `String`, interpolate it: `print("{count}\n")`.
 
@@ -4934,7 +4934,7 @@ Every `KeyedHasher` fold starts from a `HashSeed`.
 
 | Member | Returns | Throws | Description |
 |--------|---------|--------|-------------|
-| `HashSeed.random()` | `HashSeed` | — | With `MAXON_HASH_SEED` unset or empty, or in a program built without `--hash-env`, 64 bits of fresh entropy from the operating system; when the operating system refuses it, the program ends with exit code 70 and `fatal error: the operating system refused to supply the entropy for a hash seed` on stderr. Under a pin, the next seed of the sequence the pin fixes: the n-th draw of a process, whichever thread makes it, is the same seed on every run and on every hash tier, each draw differs from the pinned seed, and two pins draw two different sequences. Every call is a draw that advances the sequence, a call whose result is discarded included. |
+| `HashSeed.random()` | `HashSeed` | — | With `MAXON_HASH_SEED` unset or empty, or in a program built without `--hash-env`, 64 bits of fresh entropy from the operating system; when the operating system refuses it, the program ends with exit code 2 and `fatal error: the operating system refused to supply the entropy for a hash seed` on stderr. Under a pin, the next seed of the sequence the pin fixes: the n-th draw of a process, whichever thread makes it, is the same seed on every run and on every hash tier, each draw differs from the pinned seed, and two pins draw two different sequences. Every call is a draw that advances the sequence, a call whose result is discarded included. |
 | `toBytes()` | `ByteArray` | — | The seed as exactly 8 bytes. |
 | `HashSeed.fromBytes(bytes ByteArray)` | `HashSeed` | `HashSeedError` | The seed 8 bytes spell; any other count throws `HashSeedError.wrongByteCount`. |
 

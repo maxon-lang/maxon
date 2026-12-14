@@ -304,7 +304,7 @@ Stack trace:
   in mrt_start
 ```
 ```exitcode
-1
+2
 ```
 
 <!-- test: a-division-by-a-constant-zero-is-not-folded -->
@@ -881,7 +881,7 @@ end 'main'
 before
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-folded-value-still-meets-its-range-check.test:11: Range check failed: value outside typealias 'Small'

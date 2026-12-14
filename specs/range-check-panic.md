@@ -211,7 +211,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.upper-bound.test:5: Range check failed: value outside typealias 'Percent'
@@ -245,7 +245,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.lower-bound.test:5: Range check failed: value outside typealias 'Natural'
@@ -297,7 +297,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.nested-call.test:4: Range check failed: value outside typealias 'Score'
@@ -609,7 +609,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at z.maxon:4: Range check failed: value outside typealias 'Level'
@@ -655,7 +655,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at main.maxon:9: Range check failed: value outside typealias 'Score'
@@ -690,7 +690,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at main.maxon:9: Range check failed: value outside typealias 'stdlib.ElementIndex'
@@ -716,7 +716,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-hash-result-into-a-same-named-alias-is-guarded.test:6: Range check failed: value outside typealias 'HashValue'
@@ -910,7 +910,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.inner-alias-cast-guard.test:20: Range check failed: value outside typealias 'Level'
@@ -997,7 +997,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.runtime-argument.test:9: Range check failed: value outside typealias 'NonZero'
@@ -1078,7 +1078,7 @@ end 'main'
 typealias Real = float(f64.min to f64.max)
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.float-argument-unproven.test:4: Range check failed: value outside typealias 'Ratio'
@@ -1142,7 +1142,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.entry-guard-on-a-parameter-no-body-reads.test:9: Range check failed: value outside typealias 'NonZero'
@@ -1187,7 +1187,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.argument-through-a-function-value-is-guarded.test:10: Range check failed: value outside typealias 'NonZero'
@@ -1226,7 +1226,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.return-of-a-reassigned-shadow-is-still-guarded.test:11: Range check failed: value outside typealias 'SmallInt'
@@ -1256,7 +1256,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.return-through-a-narrower-alias-is-still-guarded.test:6: Range check failed: value outside typealias 'Narrow'
@@ -1284,7 +1284,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.return-of-a-computed-value-is-still-guarded.test:5: Range check failed: value outside typealias 'SmallInt'
@@ -1345,7 +1345,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.entry-guard-covers-a-return-inside-a-branch.test:9: Range check failed: value outside typealias 'SmallInt'
@@ -1435,7 +1435,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.an-uncontained-return-is-still-guarded.test:15: Range check failed: value outside typealias 'Narrow'
@@ -1469,7 +1469,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.the-source-alias-keeps-its-own-guard.test:10: Range check failed: value outside typealias 'Byte'
@@ -1561,7 +1561,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.an-uncontained-field-store-is-still-guarded.test:24: Range check failed: value outside typealias 'Wide'
@@ -1603,7 +1603,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.an-uncontained-element-store-is-still-guarded.test:17: Range check failed: value outside typealias 'Wide'
@@ -1752,7 +1752,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-runtime-loop-bound-proves-nothing.test:12: Range check failed: value outside typealias 'RegNum'
@@ -1858,7 +1858,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-runtime-limit-proves-no-ceiling.test:13: Range check failed: value outside typealias 'Small'
@@ -1891,7 +1891,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-runtime-start-proves-no-floor.test:12: Range check failed: value outside typealias 'NonNeg'
@@ -2022,7 +2022,7 @@ end 'main'
 cap=-1
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-capacity-is-not-a-count.test:13: Range check failed: value outside typealias 'NonNeg'
@@ -2187,7 +2187,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-wider-parameter-does-not-prove-a-narrower-one.test:11: Range check failed: value outside typealias 'RegNum'
@@ -2232,7 +2232,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.an-inclusive-counted-loop-past-the-unsigned-top-still-panics.test:10: Range check failed: value outside typealias 'Neg'
@@ -2327,7 +2327,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-guarded-float-cast-that-fails-still-panics.test:7: Range check failed: value outside typealias 'Positive'
@@ -2417,7 +2417,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-guard-in-the-selected-ternary-arm-still-fires.test:10: Range check failed: value outside typealias 'Small'
@@ -2485,7 +2485,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-computed-value-in-the-selected-ternary-arm-still-panics.test:10: Range check failed: value outside typealias 'Small'
@@ -2523,7 +2523,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 n=3
@@ -2573,7 +2573,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 4
@@ -2820,7 +2820,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-negative-difference-into-a-generic-cell-panics-at-the-subtraction.test:24: Range check failed: value outside typealias 'Count'
@@ -2852,7 +2852,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-negative-difference-sent-to-a-service-handler-panics-at-the-send.test:16: Range check failed: value outside typealias 'Count'
@@ -2872,7 +2872,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-negative-difference-through-a-closure-panics-at-the-call.test:4: Range check failed: value outside typealias 'Count'
@@ -2904,7 +2904,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-sum-past-a-callees-parameter-still-panics.test:5: Range check failed: value outside typealias 'RegNum'
@@ -2941,7 +2941,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-user-pop-over-a-literal-array-proves-nothing-about-its-result.test:13: Range check failed: value outside typealias 'Small'
@@ -2978,7 +2978,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-user-get-over-a-literal-array-proves-nothing-about-its-result.test:13: Range check failed: value outside typealias 'Small'
@@ -3001,7 +3001,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-count-subtraction-that-borrows-panics-in-a-let.test:5: Range check failed: value outside typealias 'Count'
@@ -3027,7 +3027,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-count-subtraction-that-borrows-panics-in-a-for-bound.test:5: Range check failed: value outside typealias 'Count'
@@ -3052,7 +3052,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.an-addition-past-the-unsigned-top-panics.test:5: Range check failed: value outside typealias 'Slot'
@@ -3078,7 +3078,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-multiplication-past-the-unsigned-top-panics.test:5: Range check failed: value outside typealias 'Slot'
@@ -3104,7 +3104,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-subtraction-that-borrows-panics-in-a-full-unsigned-function.test:5: Range check failed: value outside typealias 'Slot'
@@ -3166,7 +3166,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-merged-operand-plus-a-value-wraps-and-panics.test:6: Range check failed: value outside typealias 'Slot'
@@ -3215,7 +3215,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-merged-operand-times-a-constant-wraps-and-panics.test:6: Range check failed: value outside typealias 'Slot'
@@ -3241,7 +3241,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 18446744073709551615
@@ -3324,7 +3324,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-carry-out-of-bit-63-panics-on-the-runtime-path.test:5: Range check failed: value outside typealias 'Slot'
@@ -3366,7 +3366,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-borrow-across-the-signed-midpoint-panics-on-the-runtime-path.test:5: Range check failed: value outside typealias 'Slot'
@@ -3409,7 +3409,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.zero-minus-the-top-panics.test:5: Range check failed: value outside typealias 'Slot'
@@ -3478,7 +3478,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-constant-right-factor-past-its-limit-panics.test:5: Range check failed: value outside typealias 'Slot'
@@ -3504,7 +3504,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-constant-left-factor-past-its-limit-panics.test:5: Range check failed: value outside typealias 'Slot'
@@ -3530,7 +3530,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-negative-pattern-factor-admits-only-zero-and-one.test:5: Range check failed: value outside typealias 'Slot'
@@ -3556,7 +3556,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-two-to-the-32-factor-past-its-limit-panics.test:5: Range check failed: value outside typealias 'Slot'
@@ -3582,7 +3582,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-product-of-two-runtime-words-over-the-top-panics.test:5: Range check failed: value outside typealias 'Slot'
@@ -3608,7 +3608,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-product-with-the-top-bit-set-panics.test:5: Range check failed: value outside typealias 'Slot'
@@ -3634,7 +3634,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.the-product-of-the-top-with-itself-panics.test:5: Range check failed: value outside typealias 'Slot'
@@ -3676,7 +3676,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-var-doubled-past-the-top-panics.test:7: Range check failed: value outside typealias 'Slot'
@@ -3923,7 +3923,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-difference-under-the-opposite-order-still-panics.test:6: Range check failed: value outside typealias 'Slot'
@@ -3954,7 +3954,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-reassigned-operand-after-its-order-still-panics.test:9: Range check failed: value outside typealias 'Slot'
@@ -3983,7 +3983,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-sum-under-a-non-strict-bound-still-panics.test:6: Range check failed: value outside typealias 'Slot'
@@ -4014,7 +4014,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 4
@@ -4085,7 +4085,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-difference-under-its-order-too-wide-for-a-narrow-alias-still-panics.test:10: Range check failed: value outside typealias 'Small'
@@ -4117,7 +4117,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-loop-condition-does-not-outlive-a-rewritten-bound.test:10: Range check failed: value outside typealias 'Slot'
@@ -4152,7 +4152,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-callee-that-rewrites-a-by-reference-operand-voids-its-order.test:13: Range check failed: value outside typealias 'Slot'
@@ -4191,7 +4191,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-field-rewritten-after-its-order-keeps-the-check.test:22: Range check failed: value outside typealias 'Slot'
@@ -4219,7 +4219,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-disjunction-establishes-no-order-for-its-arm.test:6: Range check failed: value outside typealias 'Slot'
@@ -4250,7 +4250,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 short
@@ -4284,7 +4284,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-then-arm-that-leaves-only-conditionally-establishes-no-order.test:11: Range check failed: value outside typealias 'Slot'
@@ -4313,7 +4313,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-sum-of-two-under-a-strict-bound-still-panics.test:6: Range check failed: value outside typealias 'Slot'
@@ -4342,7 +4342,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at range-check-panic.a-nonzero-leaves-room-for-one-not-two.test:9: Range check failed: value outside typealias 'Slot'
@@ -4438,7 +4438,7 @@ end 'main'
 3.0
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at an-integer-cast-to-a-float-alias-outside-its-range-panics-at-run-time.test:12: Range check failed: value outside typealias 'Real'

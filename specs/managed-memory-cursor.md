@@ -439,7 +439,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 ```
@@ -530,7 +530,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 alpha heap string long enough to require an allocation

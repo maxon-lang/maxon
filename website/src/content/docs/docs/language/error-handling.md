@@ -78,7 +78,7 @@ requirement keeps the clause the requirement fixes (**E3016**).
 ## Panic
 
 `panic("message")` stops the program. The message may be interpolated. The program writes the message with
-its source location to stderr and exits with code **1**:
+its source location to stderr and exits with code **2**:
 
 ```maxon
 typealias Amount = int(i64.min to i64.max)

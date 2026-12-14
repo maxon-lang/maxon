@@ -660,7 +660,7 @@ end 'main'
 0
 ```
 ```stdout
-panicking: exit=1 framed=1 named=true ended=true
+panicking: exit=2 framed=1 named=true ended=true
 exiting: exit=3 framed=1 named=true ended=true
 ```
 

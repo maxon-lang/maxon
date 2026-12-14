@@ -1171,7 +1171,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-contested-alias-panics-under-the-name-source-spells.test:7: Range check failed: value outside typealias 'Byte'

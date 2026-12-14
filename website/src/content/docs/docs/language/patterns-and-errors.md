@@ -260,13 +260,13 @@ Nothing in Maxon is undefined behaviour. An operation that can fail is covered b
 
 | Event | Behavior |
 |-------|----------|
-| `panic("…")` | the program prints `panic at <file>:<line>: <message>` to stderr and exits with code **1** |
+| `panic("…")` | the program prints `panic at <file>:<line>: <message>` to stderr and exits with code **2** |
 | a green-thread stack past 1 GiB, or a recursion that overflows an OS stack | a panic: `stack overflow` |
 | an index that may be past the end of a collection | `get`/`set` throw `ArrayError.indexOutOfBounds`, handled with `try`; an index the compiler proves inside needs no `try` |
 | division or `mod` by zero, an integer result outside its range | throws `ArithmeticError`, handled with `try` |
-| a second green thread calling `Scheduler.quiesce()` while another is waiting in it | exit code **123** |
-| a broken runtime invariant — a bug in the compiler or its runtime | the program prints `fatal error: <reason>` to stderr and exits with code **70** |
-| deadlock | exit code **92** |
+| a second green thread calling `Scheduler.quiesce()` while another is waiting in it | `fatal error: runtime abort 123 (schedulerQuiesceWaiterTaken)` and exit code **2** |
+| a broken runtime invariant — a bug in the compiler or its runtime | the program prints `fatal error: <reason>` to stderr and exits with code **2** |
+| deadlock | `fatal error: all green threads are asleep - deadlock!` and exit code **2** |
 
 `maxon execute` and `maxon test` report these exit codes; see the [CLI reference](/docs/cli/).
 

@@ -276,7 +276,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at laundered-negative-index-panics-at-the-door.test:13: Range check failed: value outside typealias 'ElementIndex'
@@ -378,7 +378,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 5
@@ -432,7 +432,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at for-over-an-empty-slot-in-a-generic-body-panics.test:20: empty slot: element 0 of the array was never filled

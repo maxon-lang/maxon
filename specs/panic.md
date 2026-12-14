@@ -17,7 +17,7 @@ The `panic` statement immediately terminates the program with an error message a
 panic("error message")
 ```
 
-The argument can be a string literal or an interpolated string (see `panic-interpolation` spec). The program prints a panic message to stderr including the source file and line number, followed by a stack trace, then exits with code 1.
+The argument can be a string literal or an interpolated string (see `panic-interpolation` spec). The program prints a panic message to stderr including the source file and line number, followed by a stack trace, then exits with code 2.
 
 ### Example
 
@@ -130,7 +130,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at panic.after-condition.test:6: negative value
@@ -166,7 +166,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at panic.two-distinct-messages.test:13: message B
@@ -220,7 +220,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 9493
@@ -264,7 +264,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 9493

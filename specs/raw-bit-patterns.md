@@ -159,7 +159,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-signed-negative-into-an-unsigned-quantity-panics.test:10: Range check failed: value outside typealias 'Count'
@@ -216,7 +216,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-whole-word-pattern-narrowed-to-32-bits-panics.test:12: Range check failed: value outside typealias 'Half'
@@ -246,7 +246,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-signed-negative-into-a-narrow-pattern-panics.test:10: Range check failed: value outside typealias 'Half'
@@ -278,7 +278,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-whole-word-pattern-into-a-signed-nonnegative-alias-panics.test:12: Range check failed: value outside typealias 'Small'
@@ -805,7 +805,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-shift-past-a-narrower-unsigned-ceiling-is-still-refused.test:5: Range check failed: value outside typealias 'Mask'
@@ -841,7 +841,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-loop-carried-signed-accumulator-is-still-refused-at-an-unsigned-quantity-return.test:13: Range check failed: value outside typealias 'Word'
@@ -916,7 +916,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-count-difference-through-a-function-value-panics-at-the-call.test:11: Range check failed: value outside typealias 'Count'
@@ -965,7 +965,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-narrower-unsigned-topped-parameter-keeps-its-entry-guard.test:4: Range check failed: value outside typealias 'AboveTen'
@@ -997,7 +997,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-subtraction-on-an-unsigned-quantity-argument-panics-at-the-call.test:9: Range check failed: value outside typealias 'Count'
@@ -1081,7 +1081,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-count-difference-through-an-interface-panics-at-the-call.test:24: Range check failed: value outside typealias 'Count'
@@ -1152,7 +1152,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-signed-counter-through-an-associated-type-to-an-unsigned-quantity-parameter-panics.test:15: Range check failed: value outside typealias 'Count'
@@ -1181,7 +1181,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-folded-negative-argument-to-an-unsigned-quantity-parameter-panics-at-the-call.test:9: Range check failed: value outside typealias 'Count'
@@ -1207,7 +1207,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-folded-negative-from-a-local-to-an-unsigned-quantity-parameter-panics-at-the-call.test:10: Range check failed: value outside typealias 'Count'
@@ -1233,7 +1233,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-folded-negative-returned-as-an-unsigned-quantity-panics.test:6: Range check failed: value outside typealias 'Count'
@@ -1264,7 +1264,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-folded-negative-stored-as-an-unsigned-quantity-panics.test:9: Range check failed: value outside typealias 'Count'
@@ -1294,7 +1294,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-folded-negative-into-an-async-unsigned-quantity-parameter-panics-at-the-call.test:11: Range check failed: value outside typealias 'Count'
@@ -1541,7 +1541,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-signed-overflow-fold-is-refused-at-an-unsigned-quantity-parameter.test:9: Range check failed: value outside typealias 'Count'
@@ -1631,7 +1631,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at an-unsigned-subtraction-that-borrows-is-refused-at-a-return.test:5: Range check failed: value outside typealias 'Count'
@@ -1663,7 +1663,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at an-unsigned-subtraction-that-borrows-is-refused-at-a-store.test:9: Range check failed: value outside typealias 'Count'
@@ -1738,7 +1738,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at an-unsigned-difference-that-borrows-is-refused-at-run-time.test:9: Range check failed: value outside typealias 'Count'

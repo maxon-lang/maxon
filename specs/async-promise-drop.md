@@ -2621,7 +2621,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-118
+2
 ```
 ```stderr
 fatal error: runtime abort 118 (promiseSlotConsumedTwice)
@@ -2653,7 +2653,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-118
+2
 ```
 ```stderr
 fatal error: runtime abort 118 (promiseSlotConsumedTwice)
@@ -2689,7 +2689,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-118
+2
 ```
 ```stderr
 fatal error: runtime abort 118 (promiseSlotConsumedTwice)
@@ -2726,7 +2726,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-118
+2
 ```
 ```stderr
 fatal error: runtime abort 118 (promiseSlotConsumedTwice)
@@ -2761,7 +2761,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-118
+2
 ```
 ```stderr
 fatal error: runtime abort 118 (promiseSlotConsumedTwice)
@@ -3233,7 +3233,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-118
+2
 ```
 ```stderr
 fatal error: runtime abort 118 (promiseSlotConsumedTwice)
@@ -3268,7 +3268,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-118
+2
 ```
 ```stderr
 fatal error: runtime abort 118 (promiseSlotConsumedTwice)
@@ -3308,7 +3308,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-118
+2
 ```
 ```stderr
 fatal error: runtime abort 118 (promiseSlotConsumedTwice)
@@ -3349,7 +3349,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-118
+2
 ```
 ```stderr
 fatal error: runtime abort 118 (promiseSlotConsumedTwice)
@@ -4140,7 +4140,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-118
+2
 ```
 ```stderr
 fatal error: runtime abort 118 (promiseSlotConsumedTwice)

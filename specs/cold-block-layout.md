@@ -162,7 +162,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-sunk-range-check-still-fires.test:9: Range check failed: value outside typealias 'ElementIndex'
@@ -197,7 +197,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-sunk-panic-handler-still-fires.test:8: total: index 5 is past the end

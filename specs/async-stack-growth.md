@@ -1487,7 +1487,7 @@ Stack trace:
   in __gt_trampoline
 ```
 ```exitcode
-1
+2
 ```
 
 <!-- test: async-stack-growth.a-trace-deeper-than-the-cap-ends-with-an-elision-line -->
@@ -1624,7 +1624,7 @@ Stack trace:
   ...additional frames elided...
 ```
 ```exitcode
-1
+2
 ```
 
 <!-- test: async-stack-growth.the-starting-stack-comes-back-down-when-threads-need-less -->

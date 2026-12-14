@@ -19,7 +19,7 @@ panic("value was {x}, expected {y}")
 panic("index {i} out of bounds for length {len}")
 ```
 
-The argument can be a plain string literal or an interpolated string. The program prints a panic message to stderr including the source file and line number, followed by a stack trace, then exits with code 1.
+The argument can be a plain string literal or an interpolated string. The program prints a panic message to stderr including the source file and line number, followed by a stack trace, then exits with code 2.
 
 ### Example
 

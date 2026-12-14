@@ -185,7 +185,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at the-inlined-guard-still-panics-with-the-callees-frame.test:4: Range check failed: value outside typealias 'Percent'
@@ -229,7 +229,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-leaf-relying-on-declined-cascades-keeps-them-at-an-unproven-site.test:5: Range check failed: value outside typealias 'Stride'
@@ -638,7 +638,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at the-panic-rule-holds-when-the-argument-is-an-inlined-element.test:4: Range check failed: value outside typealias 'Percent'
@@ -674,7 +674,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-panic-inside-a-body-spliced-twice-names-every-frame.test:4: Range check failed: value outside typealias 'Percent'

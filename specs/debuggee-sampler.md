@@ -183,7 +183,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-gpr-index-past-the-last-register-panics-at-the-cast.test:6: Range check failed: value outside typealias 'Win64GprIndex'
@@ -351,7 +351,7 @@ end 'main'
 last true
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-census-bucket-past-the-last-panics-at-the-cast.test:6: Range check failed: value outside typealias 'HeapBucketIndex'

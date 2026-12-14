@@ -1036,7 +1036,7 @@ preempted=true ran=true sum=9999900000
 ```
 
 <!-- test: sched-preempt.a-switch-value-that-is-neither-off-nor-on-is-refused-at-start -->
-**A VALUE THAT IS NEITHER `off` NOR `on` ABORTS THE PROGRAM AT START WITH `RuntimeAbort.schedulerPreemptSwitchUnreadable`, EXIT 116.**
+**A VALUE THAT IS NEITHER `off` NOR `on` ABORTS THE PROGRAM AT START WITH `RuntimeAbort.schedulerPreemptSwitchUnreadable`, THROUGH THE FATAL DOOR, EXIT 2.**
 `MAXON_MAX_PROCS` has a numeric floor to fall under and falls through to the machine's count; this switch
 has none, and a value silently read as its default would run a program pinned to preemption-off under
 preemption-on, so the scheduler refuses it before `main`. The marker cannot express it — the harness admits
@@ -1089,7 +1089,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```stdout
-child exit=116
+child exit=2
 ```
 ```exitcode
 0

@@ -971,7 +971,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at stdlib-user-shadows.a-moved-library-frame-is-named-as-written-in-a-backtrace.test:18: Range check failed: value outside typealias 'Small'
@@ -1518,7 +1518,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at stdlib-user-shadows.a-field-declared-as-the-librarys-byte-keeps-the-librarys-range.test:20: Range check failed: value outside typealias 'stdlib.Byte'

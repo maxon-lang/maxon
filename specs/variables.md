@@ -325,7 +325,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-var-born-from-an-unproven-sum-is-a-runtime-door.test:7: Range check failed: value outside typealias 'Small'

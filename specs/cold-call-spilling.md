@@ -642,7 +642,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-cold-arm-that-divides-reads-its-live-values-after-the-divide.test:11: ratio 1 remainder 2 sum 25 multiplier 908 index 5
@@ -684,7 +684,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-cold-arm-that-divides-by-a-constant-reads-its-live-values-after-the-divide.test:10: ratio 31 remainder 3 sum 25 multiplier 908 index 5

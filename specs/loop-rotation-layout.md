@@ -332,7 +332,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-range-check-fires-inside-a-rotated-loop.test:9: Range check failed: value outside typealias 'ElementIndex'

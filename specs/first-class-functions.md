@@ -6940,7 +6940,7 @@ end 'main'
 5
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-closure-literal-result-is-range-checked-against-its-function-types-ranged-return.test:11: Range check failed: value outside typealias 'Small'

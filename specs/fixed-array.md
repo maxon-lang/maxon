@@ -5254,7 +5254,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-negative-runtime-length-panics-at-the-range-check.test:10: Range check failed: value outside typealias 'ElementIndex'

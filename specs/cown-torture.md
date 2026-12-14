@@ -100,7 +100,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-98
+2
 ```
 ```stderr
 fatal error: runtime abort 98 (serviceSendProtocolBroken)

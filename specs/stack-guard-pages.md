@@ -11,7 +11,7 @@ category: runtime
 
 **A GREEN THREAD'S STACK HAS NO GUARD PAGE; ITS FRAMES ARE CHECKED INSTEAD.** Every function a program writes
 opens with a prologue guard that grows the green thread's stack before a frame could reach the bottom. Growth
-stops at 1 GiB, and a recursion that needs more stops with `panic: stack overflow`, the backtrace and exit 1
+stops at 1 GiB, and a recursion that needs more stops with `panic: stack overflow`, the backtrace and exit 2
 (`specs/safety.md`). Green-thread stacks are carved from a pooled region rather than mapped one by one, so a
 no-access page under each would cost the process a mapping per green thread.
 
@@ -2981,7 +2981,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic: stack overflow
@@ -3172,7 +3172,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic: stack overflow

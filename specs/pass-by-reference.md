@@ -1232,7 +1232,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at pass-by-reference.a-ranged-var-handed-to-a-function-value-keeps-its-range-guard.test:15: Range check failed: value outside typealias 'Num'

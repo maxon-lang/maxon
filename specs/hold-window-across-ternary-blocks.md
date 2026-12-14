@@ -156,7 +156,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at the-range-check-in-a-short-circuit-arm-still-fires.test:14: Range check failed: value outside typealias 'Octet'

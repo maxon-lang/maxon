@@ -233,7 +233,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-counter-walked-below-zero-still-panics.test:13: Range check failed: value outside typealias 'ElementIndex'
@@ -266,7 +266,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at an-increment-that-wraps-still-panics.test:13: Range check failed: value outside typealias 'ElementIndex'
@@ -298,7 +298,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-refinement-stays-on-its-own-edge.test:13: Range check failed: value outside typealias 'ElementIndex'
@@ -335,7 +335,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-two-sided-alias-keeps-its-upper-check-under-a-runtime-bound.test:16: Range check failed: value outside typealias 'Small'

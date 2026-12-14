@@ -646,7 +646,7 @@ another OS thread between that call and the report.
 - **Preemption.** A green thread that has run for 10 ms is stopped and moved behind the other runnable work, so a
   CPU-bound loop cannot starve the rest of the program. It can be stopped at any instruction of user and library code;
   the runtime's own code always runs uninterrupted. `MAXON_PREEMPT=off` disables preemption; `on`, or unset, is the
-  default, and any other value makes the program exit at start-up with code 116.
+  default, and any other value makes the program exit at start-up with `fatal error: runtime abort 116 (schedulerPreemptSwitchUnreadable)` and code 2.
 - **Coroutines of one green thread switch only where they wait**: at `await`, `sleep`, `Scheduler.yield()`, I/O, and a
   send slowed by backpressure.
 
@@ -654,7 +654,7 @@ The [CLI reference](/docs/cli/) lists the environment variables a compiled progr
 
 ## Exit Codes
 
-Each of these aborts writes `fatal error: runtime abort N (name)` to stderr, then exits with code `N`.
+Each of these aborts writes `fatal error: runtime abort N (name)` to stderr, then exits with code 2, as every fatal ending of the runtime does.
 
 | Exit code | Cause |
 |-----------|-------|

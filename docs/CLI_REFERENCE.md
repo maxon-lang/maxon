@@ -628,9 +628,8 @@ A compiled program ends with its own `main`'s code, or with one of the runtime's
 
 | Code | Meaning |
 |------|---------|
-| `1` | A panic, and a bad `MAXON_HASH_SEED` or `MAXON_HASH_TIER` (below) |
-| `2` | The dump of the runtime's state (below), asked of a program that runs the scheduler by SIGQUIT on Linux and macOS and by its event `Local\maxon-dump-<pid>` on Windows, which it writes to standard error first |
-| `70` | A fatal error of the runtime: `fatal error: <reason>` on standard error |
+| `1` | A bad `MAXON_HASH_SEED` or `MAXON_HASH_TIER` (below) |
+| `2` | A panic, a fault (a nil read, a stack overflow, a divide fault), a fatal error (`fatal error: <reason>`), a runtime abort (`fatal error: runtime abort <N> (<name>)`) and a deadlock (`fatal error: all green threads are asleep - deadlock!`), as a Go program ends: the message on standard error, then the stack of every green thread. Also the dump of the runtime's state (below), asked of a program that runs the scheduler by SIGQUIT on Linux and macOS and by its event `Local\maxon-dump-<pid>` on Windows, which it writes to standard error first |
 | `99` | The leak check: a program built with `--count-allocations` (as `maxon test` and `maxon corpus` build every program) returned from `main` with a box, a behaviour or a green thread still live. `maxon test` reports it as `LEAKED` |
 | `141` | On Linux and macOS, a write to a standard stream whose reader has gone, where SIGPIPE did not already end the process |
 

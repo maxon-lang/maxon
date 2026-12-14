@@ -2172,7 +2172,7 @@ through `__mm_own` exactly as a `Self{…}` field is — whichever door minted t
 the literal itself, and the declaration sweep, which mints the type from any signature in the program
 spelling it (`returns (A, B)`) before any body is parsed, with elements still bare `named`s that the real
 parse re-tags at every read. The cases below cover both, and every one returns 42 with the exit code as the
-pin, because the wrong answer here is a range panic (exit 1) or a leak (exit 101), never a quiet number.
+pin, because the wrong answer here is a range panic (exit 2) or a leak (exit 101), never a quiet number.
 
 ⛔⛔ **A SWEEP-MINTED TUPLE'S RECORD ELEMENT IS A RECORD.** `parseTupleLiteral` and `fieldTypeOf` must agree
 on what each element of the layout denotes; a record element is then moved in through `__mm_own`, so the
@@ -4687,7 +4687,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-tuple-cast-panics-on-an-element-outside-its-target-at-run-time.test:11: Range check failed: value outside typealias 'MyWord'
@@ -4718,7 +4718,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-nested-tuple-cast-panics-on-an-inner-element-outside-its-target.test:12: Range check failed: value outside typealias 'MyWord'
@@ -4754,7 +4754,7 @@ end 'main'
 3
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-call-result-cast-to-a-narrower-tuple-alias-panics-on-an-element-outside-it.test:14: Range check failed: value outside typealias 'MyWord'
@@ -4983,7 +4983,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-try-call-result-cast-to-a-narrower-tuple-alias-panics-on-an-element-outside-it.test:20: Range check failed: value outside typealias 'MyWord'

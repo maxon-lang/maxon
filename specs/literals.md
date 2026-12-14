@@ -880,7 +880,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-negative-difference-through-a-function-value-panics-at-the-call.test:10: Range check failed: value outside typealias 'Count'

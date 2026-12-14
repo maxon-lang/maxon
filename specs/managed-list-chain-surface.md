@@ -117,7 +117,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-77
+2
 ```
 ```stderr
 fatal error: runtime abort 77 (managedListNodeNotInThisChain)
@@ -146,7 +146,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-77
+2
 ```
 ```stderr
 fatal error: runtime abort 77 (managedListNodeNotInThisChain)

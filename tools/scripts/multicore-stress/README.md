@@ -182,7 +182,7 @@ COVERS A CROSS-P FREE**, and none should be read as doing so.
   would reach twice that bound. A row that prints no `leaked=` is a failure, not a pass.
 - **`drop-sleeping-torture.maxon`** — promises dropped while their coroutines sleep or wait on a socket
   read, each drop swept across the moment the deadline fires or the readiness lands, so the drop and the
-  waker race to ready one parked thread. A second ready exits 70 (`fatal error: bad green-thread status
+  waker race to ready one parked thread. A second ready exits 2 (`fatal error: bad green-thread status
   in ready`). `leaked=` is its assertion, read as `drop-running-torture`'s is.
 - **`refcount-torture.maxon`** — twelve tasks all churning owners of the SAME frozen box, each pushing
   `share`d owners into a local container in a loop: one round is N steps up and N steps down of the

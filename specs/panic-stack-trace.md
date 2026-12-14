@@ -30,7 +30,7 @@ function main() returns ExitCode
 end
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at simple-panic.test:6: Range check failed: value outside typealias 'Byte'
@@ -66,7 +66,7 @@ function main() returns ExitCode
 end
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at nested-calls.test:6: Range check failed: value outside typealias 'SmallInt'
@@ -97,7 +97,7 @@ function main() returns ExitCode
 end
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at panic-in-main.test:10: Range check failed: value outside typealias 'Bounded'
@@ -132,7 +132,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at caller-with-a-stack-argument.test:6: Range check failed: value outside typealias 'SmallInt'
@@ -161,7 +161,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-deep-panic-trace-is-complete-on-every-target.test:6: at the bottom
@@ -219,7 +219,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-panic-trace-past-the-cap-ends-with-an-elision-line.test:6: at the bottom

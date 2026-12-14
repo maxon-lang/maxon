@@ -166,7 +166,7 @@ let c = a shl SHIFT // E2054 — a named constant is a constant
 ```
 
 A negative count that only appears at run time panics — `panic at <file>:<line>: negative shift count`,
-then the stack trace, exit 1 (`panic.md`), with the line of the shift.
+then the stack trace, exit 2 (`panic.md`), with the line of the shift.
 
 The check is `count < 0` and nothing wider: a count of 64 or more is legal and saturates, as below.
 
@@ -574,7 +574,7 @@ Stack trace:
   in mrt_start
 ```
 ```exitcode
-1
+2
 ```
 
 <!-- test: shift-vs-comparison -->
@@ -1266,7 +1266,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at an-and-does-not-launder-an-unproven-merge-into-a-proof.test:9: Range check failed: value outside typealias 'Bits'
@@ -1573,7 +1573,7 @@ Stack trace:
   in mrt_start
 ```
 ```exitcode
-1
+2
 ```
 
 <!-- test: a-rebound-count-is-proven-around-a-loop -->
@@ -1616,7 +1616,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-rebound-count-is-proven-around-a-loop.test:10: Range check failed: value outside typealias 'Bits'
@@ -2115,7 +2115,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at bitwise-operators.a-closure-capturing-a-difference-still-meets-the-parameter-door.test:4: Range check failed: value outside typealias 'Small'

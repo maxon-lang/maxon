@@ -199,7 +199,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-panic-inside-a-spliced-body-names-the-callee.test:8: flipOnce: temp is shorter than n
@@ -246,7 +246,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-panic-in-the-innermost-of-a-chain-names-every-level.test:9: inner: a is shorter than n
@@ -290,7 +290,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-panic-in-a-loop-the-unswitcher-versioned-names-the-callee.test:9: scale: a is shorter than n
@@ -328,7 +328,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-range-check-inside-a-spliced-body-names-the-callee.test:11: Range check failed: value outside typealias 'NonZero'
@@ -377,7 +377,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic: integer overflow
@@ -441,7 +441,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-recursive-called-once-function-stays-a-call.test:6: depth: reached the bottom
@@ -650,7 +650,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-splice-keeps-a-deep-trace-under-the-frame-cap.test:6: innermost: reached with a positive n
@@ -791,7 +791,7 @@ check 1
 check 3
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-call-out-of-a-spliced-body-names-the-callee-under-it.test:8: check: n is past two
@@ -834,7 +834,7 @@ check 1
 check 4
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at a-call-from-the-callers-own-text-after-a-splice-names-only-the-caller.test:8: check: n is past two

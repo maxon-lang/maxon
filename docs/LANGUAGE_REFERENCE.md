@@ -4424,7 +4424,7 @@ requirement keeps the clause the requirement fixes (**E3016**).
 ### Panic
 
 `panic("message")` stops the program. The message may be interpolated. The program writes the message with
-its source location to stderr and exits with code **1**:
+its source location to stderr and exits with code **2**:
 
 ```maxon
 typealias Amount = int(i64.min to i64.max)
@@ -5854,7 +5854,7 @@ another OS thread between that call and the report.
 - **Preemption.** A green thread that has run for 10 ms is stopped and moved behind the other runnable work, so a
   CPU-bound loop cannot starve the rest of the program. It can be stopped at any instruction of user and library code;
   the runtime's own code always runs uninterrupted. `MAXON_PREEMPT=off` disables preemption; `on`, or unset, is the
-  default, and any other value makes the program exit at start-up with code 116.
+  default, and any other value makes the program exit at start-up with `fatal error: runtime abort 116 (schedulerPreemptSwitchUnreadable)` and code 2.
 - **Coroutines of one green thread switch only where they wait**: at `await`, `sleep`, `Scheduler.yield()`, I/O, and a
   send slowed by backpressure.
 
@@ -5862,7 +5862,7 @@ The [CLI reference](CLI_REFERENCE.md) lists the environment variables a compiled
 
 ### Exit Codes
 
-Each of these aborts writes `fatal error: runtime abort N (name)` to stderr, then exits with code `N`.
+Each of these aborts writes `fatal error: runtime abort N (name)` to stderr, then exits with code 2, as every fatal ending of the runtime does.
 
 | Exit code | Cause |
 |-----------|-------|
@@ -6969,13 +6969,13 @@ Nothing in Maxon is undefined behaviour. An operation that can fail is covered b
 
 | Event | Behavior |
 |-------|----------|
-| `panic("…")` | the program prints `panic at <file>:<line>: <message>` to stderr and exits with code **1** |
+| `panic("…")` | the program prints `panic at <file>:<line>: <message>` to stderr and exits with code **2** |
 | a green-thread stack past 1 GiB, or a recursion that overflows an OS stack | a panic: `stack overflow` |
 | an index that may be past the end of a collection | `get`/`set` throw `ArrayError.indexOutOfBounds`, handled with `try`; an index the compiler proves inside needs no `try` |
 | division or `mod` by zero, an integer result outside its range | throws `ArithmeticError`, handled with `try` |
-| a second green thread calling `Scheduler.quiesce()` while another is waiting in it | exit code **123** |
-| a broken runtime invariant — a bug in the compiler or its runtime | the program prints `fatal error: <reason>` to stderr and exits with code **70** |
-| deadlock | exit code **92** |
+| a second green thread calling `Scheduler.quiesce()` while another is waiting in it | `fatal error: runtime abort 123 (schedulerQuiesceWaiterTaken)` and exit code **2** |
+| a broken runtime invariant — a bug in the compiler or its runtime | the program prints `fatal error: <reason>` to stderr and exits with code **2** |
+| deadlock | `fatal error: all green threads are asleep - deadlock!` and exit code **2** |
 
 `maxon execute` and `maxon test` report these exit codes; see the [CLI reference](CLI_REFERENCE.md).
 
