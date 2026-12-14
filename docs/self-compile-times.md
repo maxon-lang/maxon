@@ -890,6 +890,7 @@ of the tree with a cache of its own): what a change of one module costs; rows be
 | 2026-12-13 | 33d4f683 | A service's queue takes a finished message off its front in constant time, so a backlog of n messages costs O(n) in all | 256159 | 8565 | 7975 | 7566 | 11615100 | 1022.8 | — | vm x64-linux | busy machine | 3303 |
 | 2026-12-13 | 38452acc | macOS imports pthread_cond_timedwait_relative_np, for the timed sema that Go's os_darwin.go semasleep uses | 256160 | 10652 | 9454 | 5147 | 11612836 | 1071.9 | 1116.3 | eric-pc x64-windows | busy machine | 2996 |
 | 2026-12-13 | c2accfd8 | target: the facts both the code generator and the debugger read, so that debugger never names backend | 256337 | 2654 | 2529 | 2454 | 11416108 | 1062.9 | — | joyces-macbook-pro.local arm64-macos | busy machine | 1494 | 74233 |
+| 2026-12-13 | 78dd4a94 | debugstream's comments state the attach as a once under the stream's lock, and the busy-delete case names why its copy's run failed | 256192 | 4603 | 4641 | 4633 | 11614116 | 1074.2 | 1116.0 | eric-pc x64-windows |  | 2900 | 74233 |
 | 2026-12-14 | 7b3c3f98 | Self compile times are per line compiled, with the library's lines a column of their own | 256192 | 6217 | 6447 | 6076 | 11626300 | 1012.4 | — | vm x64-linux |  | 3154 | 74162 |
 
 ## Growth with the size of a program
@@ -936,6 +937,7 @@ time and memory are recorded for the reader.
 | 2026-12-13 | 33d4f683 | vm x64-linux | 6 | 59849647 | 8791.2 | 11167 | 1047.8 | 2.014 | 2.05 | 1.87 | — |
 | 2026-12-13 | 38452acc | eric-pc x64-windows | 6 | 59935275 | 8805.6 | 15125 | 1051.5 | 2.014 | 4.73 | 2.94 | WATCH: the processor time grew 2.94x at the top rung, over 2.30x |
 | 2026-12-13 | c2accfd8 | joyces-macbook-pro.local arm64-macos | 6 | 59597304 | 8659.2 | 4774 | 1030.8 | 2.014 | 2.23 | 1.93 | — |
+| 2026-12-13 | 78dd4a94 | eric-pc x64-windows | 6 | 59945177 | 8806.0 | 9421 | 1047.0 | 2.014 | 2.11 | 1.88 | — |
 | 2026-12-14 | 7b3c3f98 | vm x64-linux | 6 | 59931955 | 8798.1 | 11044 | 1043.9 | 2.014 | 2.02 | 1.88 | — |
 
 ## Self-build A/B and the run-time checks in the compiler
