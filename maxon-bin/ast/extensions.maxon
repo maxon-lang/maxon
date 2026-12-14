@@ -1230,15 +1230,14 @@ typealias ExtSites = Array with ExtSite
 typealias BucketPlaces = Array with Count
 
 // ExtBuckets are the sites of the entries of one kind, each filed under a bucket. close lays them out by bucket: the entries of
-// the bucket b are the sites at order[starts[b]] upto order[starts[b + 1]], in the order they were filed.
+// the bucket b are siteAt(j) for j from startOf(b) upto endOf(b), in the order they were filed.
 type ExtBuckets
 	var sites as ExtSites
 	var filed as BucketPlaces
-	var starts as BucketPlaces
-	var order as BucketPlaces
+	var rows as table.Csr
 
 	static function new() returns ExtBuckets
-		return ExtBuckets{sites: ExtSites.create(0), filed: BucketPlaces.create(0), starts: BucketPlaces.create(0), order: BucketPlaces.create(0)}
+		return ExtBuckets{sites: ExtSites.create(0), filed: BucketPlaces.create(0), rows: table.Csr.new()}
 	end 'new'
 
 	function file(mutates self, bucket Count, module diag.ModuleID, part Count, at Count)
@@ -1247,37 +1246,19 @@ type ExtBuckets
 	end 'file'
 
 	function close(mutates self, buckets Count)
-		starts = BucketPlaces.filled(table.successor(buckets), value: 0)
-		for b in filed 'count'
-			let after = table.successor(b)
-			try starts.set(after, value: table.successor(starts.get(after))) otherwise panic("ExtBuckets.starts: a bucket past the count")
-		end 'count'
-		for b in 0 upto buckets 'sum'
-			let after = table.successor(b)
-			let begin = try starts.get(b) otherwise panic("ExtBuckets.starts: a bucket past the count")
-			let count = try starts.get(after) otherwise panic("ExtBuckets.starts: a bucket past the count")
-			try starts.set(after, value: try begin + count otherwise panic("ExtBuckets: more entries than a count holds")) otherwise panic("ExtBuckets.starts: a bucket past the count")
-		end 'sum'
-		var next = starts.clone()
-		order = BucketPlaces.filled(filed.count(), value: 0)
-		for i in 0 upto filed.count() 'place'
-			let b = filed.get(i)
-			let at = try next.get(b) otherwise panic("ExtBuckets: a bucket past the count")
-			try order.set(at, value: i) otherwise panic("ExtBuckets.order: a place past the entries")
-			try next.set(b, value: table.successor(at)) otherwise panic("ExtBuckets: a bucket past the count")
-		end 'place'
+		rows.buildIndexes(filed, nodes: buckets)
 	end 'close'
 
 	function startOf(b Count) returns Count
-		return try starts.get(b) otherwise panic("ExtBuckets: a bucket past the count")
+		return rows.rowStart(b)
 	end 'startOf'
 
 	function endOf(b Count) returns Count
-		return try starts.get(table.successor(b)) otherwise panic("ExtBuckets: a bucket past the count")
+		return rows.rowEnd(b)
 	end 'endOf'
 
 	function siteAt(j Count) returns borrowed ExtSite
-		return try sites.get(try order.get(j) otherwise panic("ExtBuckets.order: a place past the entries")) otherwise panic("ExtBuckets.sites: a place past the entries")
+		return try sites.get(rows.entryAt(j)) otherwise panic("ExtBuckets.sites: a place past the entries")
 	end 'siteAt'
 end 'ExtBuckets'
 

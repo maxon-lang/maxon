@@ -37,7 +37,7 @@ Instructions (`ir.Instr`) and terminators (`ir.Term`) are flat fixed-field `type
 `maxon-bin/ir/ir_gen.maxon` from `maxon-bin/ir/ops.tsv`, discriminated by `Opcode` and `TermKind` enums.
 
 Per-register and per-block optimizer and backend facts (`Fold`, `Ssa`, `Licm`, `Liveness`, `Spiller`,
-`Colourer`) are stored in dense `Array`s indexed by `Reg` or `BlockID` and compressed sparse graphs (`ir.Csr`). `Cse` (`maxon-bin/opt/cse.maxon`)
+`Colourer`) are stored in dense `Array`s indexed by `Reg` or `BlockID` and compressed sparse graphs (`table.Csr`). `Cse` (`maxon-bin/opt/cse.maxon`)
 uses a function-stamped open-addressed FNV table for expression lookup, and `ir.CallUses`
 (`maxon-bin/ir/uses.maxon`) uses `table.IntMap`.
 
