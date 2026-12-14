@@ -208,8 +208,8 @@ export type EffectJoin
 
 	// freeSite is whether the call at site has no effect: a built-in's by what its lowering emitted at the call (freeBuiltin),
 	// and any other by its callees' own summaries (siteSummary).
-	function freeSite(facts ModuleEffects, site DiscardFact) returns bool
-		let builtin = builtinAt(facts, call: site.call)
+	function freeSite(facts ModuleEffects, builtins BuiltinPlaces, site DiscardFact) returns bool
+		let builtin = builtinAt(facts, builtins: builtins, call: site.call)
 		if builtin.isSome() then return self.freeBuiltin(facts, call: builtin.unwrap())
 		return self.siteSummary(facts, site: site).free()
 	end 'freeSite'
@@ -303,21 +303,69 @@ export type EffectJoin
 		return try self.nodeAt(node).calls.get(call) otherwise panic("opt: a call past the node's")
 	end 'callAt'
 
-	// settle sweeps the nodes until no summary grows; a summary only grows, so the sweeps end.
+	// settle sweeps the nodes by the components of what their sweeps read (readEdges), each component after every one it
+	// reads, so that a node is swept with what it reads outside its component settled; within one, a node is swept again each
+	// time a summary it reads grows, until none does. A summary only grows, so the sweeps end.
 	function settle(mutates self)
-		var grew = true
-		while grew 'sweeps'
-			grew = false
-			for n in 0 upto nodes.count() 'nodes'
+		var readerNodes = table.Places.create(0)
+		var readNodes = table.Places.create(0)
+		self.readEdges(readerNodes, read: readNodes)
+		var reads = table.Csr.new()
+		reads.buildAscending(readerNodes, targets: readNodes, nodes: own)
+		var readers = table.Csr.new()
+		readers.build(readNodes, targets: readerNodes, nodes: own)
+		let components = reads.components()
+		var componentOf = table.Places.create(0)
+		table.resetCounts(componentOf, n: own)
+		var queued = Marks.create(0)
+		for c in 0 upto components.rowCount() 'numbered'
+			for e in components.rowStart(c) upto components.rowEnd(c) 'members'
+				table.setItemAt(componentOf, at: components.entryAt(e), value: c)
+				queued.push(false)
+			end 'members'
+		end 'numbered'
+		var pending = table.Places.create(0)
+		for c in 0 upto components.rowCount() 'components'
+			for e in components.rowStart(c) upto components.rowEnd(c) 'members'
+				pending.push(components.entryAt(e))
+				table.setItemAt(queued, at: components.entryAt(e), value: true)
+			end 'members'
+			while not pending.isEmpty() 'sweeps'
+				let n = pending.pop()
+				table.setItemAt(queued, at: n, value: false)
 				let before = self.summaryAt(n)
 				let after = self.swept(n, from: before)
-				if after.grew(before) 'grown'
-					try summaries.set(n, value: after) otherwise panic("opt: a node past the join's")
-					grew = true
-				end 'grown'
-			end 'nodes'
-		end 'sweeps'
+				if not after.grew(before) then continue 'sweeps'
+				table.setItemAt(summaries, at: n, value: after)
+				for e in readers.rowStart(n) upto readers.rowEnd(n) 'readers'
+					let reader = readers.entryAt(e)
+					if table.itemAt(componentOf, at: reader) != c or table.itemAt(queued, at: reader) then continue 'readers'
+					table.setItemAt(queued, at: reader, value: true)
+					pending.push(reader)
+				end 'readers'
+			end 'sweeps'
+		end 'components'
 	end 'settle'
+
+	// readEdges adds to readers and read, in the order of the readers, each node whose sweep (swept) reads the summary of one
+	// of the join's own nodes, with that node: the callee of each of its calls, and a function or a closure's body it hands
+	// one as an argument. A node of the base never grows, and is read by none.
+	function readEdges(mutates readers table.Places, mutates read table.Places)
+		for (n, node) in nodes.enumerated() 'nodes'
+			for call in node.calls 'calls'
+				if call.callee.isSome() and call.callee.clone().unwrap() < own 'callee'
+					readers.push(n as Count)
+					read.push(call.callee.clone().unwrap())
+				end 'callee'
+				for arg in call.args 'args'
+					if (arg.kind == ArgKind.closure or arg.kind == ArgKind.function) and arg.at < own 'bound'
+						readers.push(n as Count)
+						read.push(arg.at)
+					end 'bound'
+				end 'args'
+			end 'calls'
+		end 'nodes'
+	end 'readEdges'
 
 	// swept is the summary of node n that its own facts and its calls give, from what the summaries say now.
 	function swept(n Count, from Summary) returns Summary
@@ -453,12 +501,13 @@ export function judgeDiscards(program ModuleEffectsList, earlier ModuleEffectsLi
 	end 'earlier'
 	let join = EffectJoin.of(all, base: share(library))
 	for facts in program 'modules'
+		let builtins = builtinPlaces(facts)
 		for site in facts.discards 'sites'
 			match site.door 'door'
 				bound or
-				boundValue then unread.push(check.UnreadVerdict.make(facts.module, statement: site.statement, value: unreadValue(join, facts: facts, site: site)))
+				boundValue then unread.push(check.UnreadVerdict.make(facts.module, statement: site.statement, value: unreadValue(join, facts: facts, builtins: builtins, site: site)))
 				statement or
-				explicit then judgeDiscard(join, facts: facts, site: site, errs: errs)
+				explicit then judgeDiscard(join, facts: facts, builtins: builtins, site: site, errs: errs)
 			end 'door'
 		end 'sites'
 	end 'modules'
@@ -466,10 +515,10 @@ end 'judgeDiscards'
 
 // judgeDiscard reports site, of a statement or a '_ =', where its call is free (E3064) or, a statement's that calls no built-in,
 // where it has an effect (E3065).
-function judgeDiscard(join EffectJoin, facts ModuleEffects, site DiscardFact, mutates errs diag.ErrorList)
-	if join.freeSite(facts, site: site) 'pure'
+function judgeDiscard(join EffectJoin, facts ModuleEffects, builtins BuiltinPlaces, site DiscardFact, mutates errs diag.ErrorList)
+	if join.freeSite(facts, builtins: builtins, site: site) 'pure'
 		reportDiscard(join, facts: facts, site: site, pure: true, errs: errs)
-	end 'pure' else if site.door == ast.DiscardDoor.statement and not builtinAt(facts, call: site.call).isSome() and join.siteSummary(facts, site: site).impure() 'impure'
+	end 'pure' else if site.door == ast.DiscardDoor.statement and not builtinAt(facts, builtins: builtins, call: site.call).isSome() and join.siteSummary(facts, site: site).impure() 'impure'
 		reportDiscard(join, facts: facts, site: site, pure: false, errs: errs)
 	end 'impure'
 end 'judgeDiscard'
@@ -479,20 +528,30 @@ end 'judgeDiscard'
 // refuses, is erased where the statement's lowering may go (EffectJoin.erasable) and kept where it may not; any other call
 // is discarded. A value that calls but is no call of a named function, which neither refuses, is erased where its lowering
 // may go and discarded otherwise.
-function unreadValue(join EffectJoin, facts ModuleEffects, site DiscardFact) returns check.UnreadValue
+function unreadValue(join EffectJoin, facts ModuleEffects, builtins BuiltinPlaces, site DiscardFact) returns check.UnreadValue
 	if not site.acts then return check.UnreadValue.erased
 	if site.door == ast.DiscardDoor.boundValue then return check.UnreadValue.erased if join.erasable(facts, site: site) else check.UnreadValue.discarded
-	if not join.freeSite(facts, site: site) then return check.UnreadValue.discarded
+	if not join.freeSite(facts, builtins: builtins, site: site) then return check.UnreadValue.discarded
 	return check.UnreadValue.erased if join.erasable(facts, site: site) else check.UnreadValue.kept
 end 'unreadValue'
 
-// builtinAt is the record of the lowering of the call of a built-in at the node call of facts' module, if the call is one.
-function builtinAt(facts ModuleEffects, call ast.NodeID) returns Option with LoweredEffects
-	for builtin in facts.builtins 'builtins'
-		if builtin.node == call then return Option.some(builtin.copy())
-	end 'builtins'
-	return Option.none
+// builtinAt is the record of the lowering of the call of a built-in at the node call of facts' module, if the call is one, by
+// builtins, the place of facts' first record of each node (builtinPlaces).
+function builtinAt(facts ModuleEffects, builtins BuiltinPlaces, call ast.NodeID) returns Option with LoweredEffects
+	var slot as Count
+	if not builtins.find(call as Count, slot: slot) then return Option.none
+	return Option.some(table.itemAt(facts.builtins, at: builtins.valueAt(slot)).copy())
 end 'builtinAt'
+
+typealias BuiltinPlaces = table.IntMap with Count
+
+function builtinPlaces(facts ModuleEffects) returns BuiltinPlaces
+	var places = BuiltinPlaces.new()
+	for (k, builtin) in facts.builtins.enumerated() 'builtins'
+		if not places.has(builtin.node as Count) then places.insert(builtin.node as Count, value: k as Count)
+	end 'builtins'
+	return places
+end 'builtinPlaces'
 
 // reportDiscard reports site: E3064 where its call has no effect (pure), whose fix deletes the statement's lines where it may be
 // deleted (EffectJoin.deletes), and else E3065, whose fix writes '_ = ' before the statement. A site is a statement, never a

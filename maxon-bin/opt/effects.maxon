@@ -139,15 +139,17 @@ export type DiscardFact
 	export var ops as LoweredEffectsList
 	export var acts as bool
 
-	static function of(site ast.DiscardSite, calls ir.CallRecord, consumes ops LoweredEffectsList, mutates refs EffectRefs) returns DiscardFact
+	static function of(site ast.DiscardSite, calls ir.CallRecord, places RecordPlaces, consumes ops LoweredEffectsList, mutates refs EffectRefs) returns DiscardFact
 		let named = site.door != ast.DiscardDoor.boundValue
 		var callees = FuncRefs.create(0)
-		for at in calls.called 'called'
-			if not named or at.node != site.call then continue 'called'
-			let ref = refs.funcRef(at.callee)
-			if not callees.contains(ref) then callees.push(ref)
+		var slot as Count
+		if places.called.find(site.call as Count, slot: slot) and named 'called'
+			for at in places.called.valueAt(slot) 'calls'
+				let ref = refs.funcRef(table.itemAt(calls.called, at: at).callee)
+				if not callees.contains(ref) then callees.push(ref)
+			end 'calls'
 		end 'called'
-		let witnessed = named and calls.witnessed.contains(site.call)
+		let witnessed = named and places.witnessed.has(site.call as Count)
 		if named and callees.isEmpty() and not witnessed then callees.push(refs.funcRef(site.callee))
 		return DiscardFact{statement: site.statement, call: site.call, callees: callees, witnessed: witnessed, door: site.door, offset: site.offset, subject: site.subject.clone(), start: site.start, linesBegin: site.linesBegin, linesUntil: site.linesUntil, alone: site.alone, ops: ops, acts: site.acts}
 	end 'of'
@@ -244,13 +246,17 @@ export function moduleEffects(p ast.Project, mutates ms ast.ModuleState, fns ir.
 		builtinFacts.push(LoweredEffects.of(p, ms: ms, call: call, refs: refs))
 	end 'builtins'
 	var discardFacts = DiscardFacts.create(0)
+	let places = RecordPlaces.of(calls)
 	for site in discards 'discards'
 		if onErrorLine(p.moduleAt(ast.modIndex(ms.module)).tree, errorSites: errorSites, at: site.offset) then continue 'discards'
 		var ops = LoweredEffectsList.create(0)
-		for record in calls.statements 'statements'
-			if record.node == site.statement then ops.push(LoweredEffects.of(p, ms: ms, call: record, refs: refs))
+		var slot as Count
+		if places.statements.find(site.statement as Count, slot: slot) 'statements'
+			for at in places.statements.valueAt(slot) 'records'
+				ops.push(LoweredEffects.of(p, ms: ms, call: table.itemAt(calls.statements, at: at), refs: refs))
+			end 'records'
 		end 'statements'
-		discardFacts.push(DiscardFact.of(site, calls: calls, ops: ops, refs: refs))
+		discardFacts.push(DiscardFact.of(site, calls: calls, places: places, ops: ops, refs: refs))
 	end 'discards'
 	var funcNames = ast.StringList.create(0)
 	for fid in refs.funcs 'funcNames'
@@ -262,6 +268,29 @@ export function moduleEffects(p ast.Project, mutates ms ast.ModuleState, fns ir.
 	end 'typeNames'
 	return ModuleEffects.make(ms.module, funcNames: funcNames, typeNames: typeNames, functions: functions, builtins: builtinFacts, discards: discardFacts)
 end 'moduleEffects'
+
+// RecordPlaces are the places of the records of a module's lowering (ir.CallRecord) by the node each records: of the
+// statements that take none of a call's result and of the calls of declared functions, and the calls made through an
+// interface value's table.
+type RecordPlaces
+	var statements as table.IntMap with table.Places
+	var called as table.IntMap with table.Places
+	var witnessed as table.IntMap with bool
+
+	static function of(calls ir.CallRecord) returns RecordPlaces
+		var places = RecordPlaces{statements: table.IntMap.new(), called: table.IntMap.new(), witnessed: table.IntMap.new()}
+		for (k, record) in calls.statements.enumerated() 'statements'
+			table.pushPlace(places.statements, key: record.node as Count, place: k as Count)
+		end 'statements'
+		for (k, at) in calls.called.enumerated() 'called'
+			table.pushPlace(places.called, key: at.node as Count, place: k as Count)
+		end 'called'
+		for node in calls.witnessed 'witnessed'
+			if not places.witnessed.has(node as Count) then places.witnessed.insert(node as Count, value: true)
+		end 'witnessed'
+		return places
+	end 'of'
+end 'RecordPlaces'
 
 // releasingOf are those of types whose drop may do more than give memory back (ast.releasesOnDrop).
 function releasingOf(p ast.Project, mutates ms ast.ModuleState, types ast.TypeIDList) returns ast.TypeIDList
