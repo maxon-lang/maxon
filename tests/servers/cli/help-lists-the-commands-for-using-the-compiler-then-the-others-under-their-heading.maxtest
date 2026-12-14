@@ -1,0 +1,67 @@
+let HelpOrderCaseDirName = "cli-help-lists-the-commands-for-using-the-compiler-then-the-others-under-their-heading"
+
+let CompilerWorkHeading = "Commands for working on the compiler itself:"
+
+let CommandsHeading = "Commands:"
+
+let ShortListEntryPrefix = "  "
+
+let ContinuedLinePrefix = "   "
+
+let UsagePrefix = "Usage:"
+
+// listedCommandsIn are the words of the commands the short list names, in its order: the first word of each line under its
+// heading that starts an entry, up to the blank line that ends the list.
+function listedCommandsIn(overview String) returns StringArray
+	var words = StringArray.create(0)
+	var listing = false
+	for line in harness.outputLines(overview) 'eachLine'
+		if line == CommandsHeading 'heading'
+			listing = true
+		end 'heading' else if listing and line == "" 'end'
+			break 'eachLine'
+		end 'end' else if listing and line.startsWith(ShortListEntryPrefix) and not line.startsWith(ContinuedLinePrefix) 'entry'
+			words.push(firstWordOf(line))
+		end 'entry'
+	end 'eachLine'
+	return words
+end 'listedCommandsIn'
+
+function firstWordOf(line String) returns String
+	return (try harness.whitespaceTokens(line).get(0) otherwise panic("the gate could not run — a line that starts an entry holds a word")).clone()
+end 'firstWordOf'
+
+function expectSorted(words StringArray, what String) throws TestFailure
+	var sorted = words.clone()
+	sorted.sort()
+	try Expect.equal(harness.joined(words, separator: harness.Space), expected: harness.joined(sorted, separator: harness.Space), message: "`maxon help` lists {what} out of the order of their words")
+end 'expectSorted'
+
+test 'help lists the commands the short list names, in its order, then the others under their heading, each run sorted'
+	let staged = harness.CommandCase.stagedIn(HelpOrderCaseDirName, files: harness.TreeFileArray.create(0))
+	let overview = staged.run(StringArray.create(0))
+	let reference = staged.run(["help"])
+	try Expect.equal(reference.exitCode(), expected: 0, message: "`maxon help` exited {reference.exitCode()}. It wrote to stderr: {reference.stderr}")
+	let listed = listedCommandsIn(overview.stdout)
+	try Expect.isTrue(listed.count() > 0, message: "`maxon` listed no command. It wrote: {overview.stdout}")
+	var forUse = StringArray.create(0)
+	var forTheCompiler = StringArray.create(0)
+	var pastHeading = false
+	for line in harness.outputLines(reference.stdout) 'eachLine'
+		if line == CompilerWorkHeading 'heading'
+			pastHeading = true
+		end 'heading' else if line != "" and not line.startsWith(" ") and not line.startsWith(UsagePrefix) 'section'
+			if pastHeading 'compiler'
+				forTheCompiler.push(firstWordOf(line))
+			end 'compiler' else 'use'
+				forUse.push(firstWordOf(line))
+			end 'use'
+		end 'section'
+	end 'eachLine'
+	try Expect.equal(harness.joined(forUse, separator: harness.Space), expected: harness.joined(listed, separator: harness.Space), message: "`maxon help`'s sections before `{CompilerWorkHeading}` are not the short list's commands in its order")
+	try Expect.isTrue(pastHeading, message: "`maxon help` has no heading `{CompilerWorkHeading}`. It wrote: {reference.stdout}")
+	try Expect.isTrue(forTheCompiler.count() > 0, message: "`maxon help` lists no command under `{CompilerWorkHeading}`")
+	try expectSorted(forUse, what: "the commands for using the compiler")
+	try expectSorted(forTheCompiler, what: "the commands for working on the compiler")
+	staged.discard()
+end 'help lists the commands the short list names, in its order, then the others under their heading, each run sorted'

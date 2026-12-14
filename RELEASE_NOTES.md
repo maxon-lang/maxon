@@ -266,6 +266,12 @@ release's version as its heading when the release is cut.
   its working directory or an open handle that does not share deletion; on Linux and macOS, `EBUSY`) throws it where it threw
   `deleteFailed`. A `match` over `DirectoryDeleteError` that lists every case, with no `default`, no longer compiles (E2026).
   Fix: add a `busy` arm, which may wait and ask again, as `Directory.removeTree(path, waitForBusy:)` does.
+- The targets of a `.maxproj` file and the tasks of a `.maxtasks` file are those its own compile for this host declares: an
+  exported function in a branch of an `#if` that the compile keeps is a target or a task, and `maxon build`, `maxon run` and
+  `maxon test` offer it beside the others, so a bare `maxon build` of a project file with one such target beside another lists
+  both and is refused where it built the other. A file whose directives do not resolve is refused with the directive's
+  diagnostic before anything is listed.
+  Fix: name the target (`maxon build <target>`), or remove `export` from a function in a kept branch that is no target.
 
 ### Fixed
 

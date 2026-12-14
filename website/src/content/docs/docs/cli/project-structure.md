@@ -58,7 +58,7 @@ the chosen target, and performs the build that target describes.
 **A project file is a program.** It is ordinary Maxon with the whole standard library available, so a
 build can compute what it compiles (read a directory, choose by host, derive a version from git) as well
 as list it. **Its targets are its exported functions of no parameters returning
-`ExitCode`**, declared at the left margin. A non-zero return or a crash fails the build and nothing is
+`ExitCode`**, declared at the top level, outside any `#if` or in a branch of one that the project file's own compile, for this host, keeps. A non-zero return or a crash fails the build and nothing is
 compiled. Every exported function of the file is a target, and every build checks all of
 them when the project file compiles, before anything runs: one that declares a parameter is `E3225` and one that does
 not return `ExitCode` is `E3002`. So `maxon build app` is refused when another export `helper` has the wrong shape; a helper
@@ -79,9 +79,8 @@ once it has run, and every build compiles it again: there is no cache of the run
 
 ```text
 Compiled the build runner (myapp.maxproj)
-Compiled -> C:\work\myapp\.maxon\myapp.exe
+Compiled -> .maxon\myapp.exe
 ```
-
 A project file that fails to compile prints its diagnostics and `error: <file> could not be built — the reason is above`.
 
 ### Describing a build
@@ -163,7 +162,9 @@ kinds of file have separate jobs:
   holding one stays a directory of scripts.
 
 Both stand apart from the program (see [Which files a build includes](#which-files-a-build-includes)). A task is an exported
-function of no parameters returning `ExitCode`, asked for by its name with each `_` written `-`; the words after it are its
+function of no parameters returning `ExitCode`, asked for by its name with each `_` written `-`, but a leading `_`, which stays
+`_` because a word that starts with `-` would read as an option (`_warm_up` is asked for as `_warm-up`); a name that starts
+with `__` is reserved for the library tier and is never listed. The words after it are its
 command line, and with no task named `maxon run` lists them. A task that describes no build ends the command with its exit
 code; one that describes a build has it built with the options of `build`.
 
@@ -188,7 +189,9 @@ maxon build app        # builds the target `app`, into .maxon/myapp.exe
 maxon build gen-tool   # builds the target `gen_tool`
 ```
 
-The listing spells each target as `maxon build` takes it, with each `_` written `-`. A target name
+The listing spells each target as `maxon build` takes it, with each `_` written `-` but a leading one, which stays `_` since
+a word that starts with `-` would read as an option (`_warm_up` is built as `maxon build _warm-up`); a name that starts with `__` is
+reserved for the library tier and is never listed. A target name
 **outranks a path of the same spelling**: `maxon build app` builds the target even if a directory `app/`
 exists. A word no target declares is a path, so `maxon build some/file.maxon` builds that file in any
 project. Two or more positionals are refused.

@@ -1,0 +1,35 @@
+// The CLI reference holds every command that `maxon help` has a section for as a row of its commands table, and spells every
+// option that a section lists.
+//
+// The roster is read off `maxon help`: a line at the margin is a command's section, and a line that starts `  --` is an option of
+// the section above it. A command is documented when a first cell of the commands table starts `maxon <command>`; an option is
+// documented when the reference spells its name anywhere, since the options that many commands share are described once.
+
+let RosterReferenceCaseDirName = "cli-reference-documents-every-command-and-option-help-lists"
+
+test 'the CLI reference has a row for every command and spells every option that help lists'
+	let staged = harness.CommandCase.stagedIn(RosterReferenceCaseDirName, files: harness.TreeFileArray.create(0))
+	let ran = staged.run(["help"])
+	try Expect.equal(ran.exitCode(), expected: 0, message: "`maxon help` exited {ran.exitCode()}. It wrote to stderr: {ran.stderr}")
+	staged.discard()
+	let sections = harness.commandOptionsIn(ran.stdout)
+	if sections.isEmpty() then panic("the gate could not run — `maxon help` has no command section, so the roster would be empty.")
+	var documentedCommands = StringArray.create(0)
+	for cell in harness.tableFirstCells(harness.CommandsHeading) 'eachCell'
+		let word = harness.commandWordOf(cell)
+		if not word.isEmpty() then documentedCommands.push(word.clone())
+	end 'eachCell'
+	if documentedCommands.isEmpty() then panic("the gate could not run — {harness.CliReferencePath} has no row under `{harness.CommandsHeading}` that starts `{harness.CompilerCommandCellPrefix}`.")
+	let spelledOptions = harness.optionNamesSpelledIn(harness.checkoutDocumentText(harness.CliReferencePath))
+	var findings = StringArray.create(0)
+	var reportedOptions = StringArray.create(0)
+	for section in sections 'eachSection'
+		if not documentedCommands.contains(section.command) then findings.push("`maxon {section.command}` has no row that starts `maxon {section.command}` under `{harness.CommandsHeading}`")
+		for name in section.optionNames 'eachOption'
+			if spelledOptions.contains(name) or reportedOptions.contains(name) then continue
+			reportedOptions.push(name.clone())
+			findings.push("`{name}`, listed by `maxon help {section.command}`, is spelled nowhere")
+		end 'eachOption'
+	end 'eachSection'
+	try Expect.isTrue(findings.isEmpty(), message: "{harness.CliReferencePath} does not document what `maxon help` lists:{harness.listedLines(findings)}")
+end 'the CLI reference has a row for every command and spells every option that help lists'

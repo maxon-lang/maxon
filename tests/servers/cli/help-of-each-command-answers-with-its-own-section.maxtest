@@ -1,0 +1,66 @@
+let SectionsCaseDirName = "cli-help-of-each-command-answers-with-its-own-section"
+
+let HelpUsageLine = "Usage: maxon <command> [options]"
+
+let CompilerCommandsHeading = "Commands for working on the compiler itself:"
+
+let ForTheCompilerCommand = "qualify"
+
+let ForUsingTheCompilerCommand = "build"
+
+type HelpSection
+	let command as String
+	let text as String
+
+	static function make(command String, text String) returns HelpSection
+		return Self{command: command.clone(), text: text.clone()}
+	end 'make'
+end 'HelpSection'
+
+typealias HelpSections = Array with HelpSection
+
+// helpSections are the command sections of the reference that `maxon help` prints, in its order: a section is a line that starts at
+// the margin, and the indented lines below it, up to a blank line.
+function helpSections(help String) returns HelpSections
+	var sections = HelpSections.create(0)
+	var command = ""
+	var text = ""
+	for line in harness.outputLines(help) 'eachLine'
+		if line.isEmpty() 'endsASection'
+			if not command.isEmpty() then sections.push(HelpSection.make(command, text: text))
+			command = ""
+			text = ""
+			continue
+		end 'endsASection'
+		if line.startsWith(harness.Space) 'continuesASection'
+			text = "{text}{line}{harness.LineFeed}"
+			continue
+		end 'continuesASection'
+		if line == HelpUsageLine or line == CompilerCommandsHeading then continue
+		command = (try harness.whitespaceTokens(line).get(0) otherwise panic("the gate could not run — a line that starts a section holds a word")).clone()
+		text = "{line}{harness.LineFeed}"
+	end 'eachLine'
+	return sections
+end 'helpSections'
+
+function commandsOf(sections HelpSections) returns StringArray
+	var commands = StringArray.create(0)
+	for section in sections 'eachSection'
+		commands.push(section.command.clone())
+	end 'eachSection'
+	return commands
+end 'commandsOf'
+
+test 'help of a command answers with that command section of the reference, for the commands for using the compiler and for working on it'
+	let staged = harness.CommandCase.stagedIn(SectionsCaseDirName, files: harness.TreeFileArray.create(0))
+	let reference = staged.run(["help"])
+	try Expect.equal(reference.exitCode(), expected: 0, message: "`maxon help` exited {reference.exitCode()}. It wrote to stderr: {reference.stderr}")
+	let sections = helpSections(harness.withoutCarriageReturns(reference.stdout))
+	let commands = commandsOf(sections)
+	try Expect.isTrue(commands.contains(ForUsingTheCompilerCommand) and commands.contains(ForTheCompilerCommand), message: "the reference that `maxon help` prints has no section for `{ForUsingTheCompilerCommand}` or `{ForTheCompilerCommand}`. It sectioned: {harness.joined(commands, separator: harness.Space)}")
+	for section in sections 'eachSection'
+		let ran = staged.run(["help", section.command.clone()])
+		try staged.expectRun(ran, exitCode: 0, stdout: section.text, stderr: "", what: "`maxon help {section.command}`")
+	end 'eachSection'
+	staged.discard()
+end 'help of a command answers with that command section of the reference, for the commands for using the compiler and for working on it'

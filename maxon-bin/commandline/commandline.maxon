@@ -4,11 +4,19 @@
 // programName is how the compiler names itself in its usage lines.
 export let programName = "maxon"
 
-// The exit codes of a command line that is refused before its command runs: that of test and breaking-changes, whose exit codes
-// are three answers, which says that nothing ran, as maxon's test documents 0, 1 and 2, and every other command's.
+// The exit codes of a command line that is refused before its command runs: that of the commands whose exit codes are three
+// answers, which says that nothing ran, as maxon's test documents 0, 1 and 2, and every other command's.
 let answeringRefusedExitCode = 2 as ExitCode
 
 export let refusedExitCode = 1 as ExitCode
+
+// usageExitCode is the exit code of a command given fewer words than it needs, or words it cannot act on, which its usage
+// block follows.
+export let usageExitCode = 2 as ExitCode
+
+// oneSourceRootWords is how many paths a command that compiles one program reads: a program is one source root
+// (docs/DIFFERENCES.md, "Where it differs from Maxon").
+let oneSourceRootWords = 1 as Count
 
 // optionMark starts an option, and programArgumentsMark ends the options: what follows it is a program's.
 let optionMarkByte = 45 as Byte
@@ -82,7 +90,8 @@ export let testCommandName = "test"
 
 // CommandEntry is a command of the reference: its word, the arguments its usage line names, its summary, which the short list
 // prints, the detail that `help` prints after it, its paragraphs parted by paragraphSeparator, whether it is for working on
-// the compiler itself, which the short list leaves out, and whether the programs it builds take the build cache.
+// the compiler itself, which the short list leaves out, whether the programs it builds take the build cache, the least and the
+// most words it reads after its word, and the exit code of its command line refused before it runs.
 type CommandEntry
 	var word as String
 	var arguments as String
@@ -90,9 +99,12 @@ type CommandEntry
 	var detail as String
 	var forTheCompiler as bool
 	var buildCache as BuildCache
+	var least as Count
+	var most as MostWords
+	var refused as ExitCode
 
-	static function make(word String, arguments String, summary String, detail String, forTheCompiler bool, buildCache BuildCache) returns CommandEntry
-		return CommandEntry{word: word.clone(), arguments: arguments.clone(), summary: summary.clone(), detail: detail.clone(), forTheCompiler: forTheCompiler, buildCache: buildCache}
+	static function make(word String, arguments String, summary String, detail String, forTheCompiler bool, buildCache BuildCache, least Count, most MostWords, refused ExitCode) returns CommandEntry
+		return CommandEntry{word: word.clone(), arguments: arguments.clone(), summary: summary.clone(), detail: detail.clone(), forTheCompiler: forTheCompiler, buildCache: buildCache, least: least, most: most.clone(), refused: refused}
 	end 'make'
 
 	function label() returns String
@@ -112,6 +124,34 @@ enum BuildCache
 	untaken
 end 'BuildCache'
 
+// MostWords is the most words a command reads after its word: a count, the one path of a program, past which a word is a second
+// source root, or no limit, for a command whose words after the first are a program's.
+union MostWords
+	atMost(count Count)
+	oneSourceRoot
+	unlimited
+
+	// firstPast is the first of the words past the most, or none where they reach no further.
+	function firstPast(words Array with String) returns Option with String
+		let most = match self 'most'
+			atMost(count) gives count
+			oneSourceRoot gives oneSourceRootWords
+			unlimited gives words.count()
+		end 'most'
+		if words.count() <= most then return Option.none
+		return Option.some(words.get(most).clone())
+	end 'firstPast'
+
+	// reasonOf is what a refusal of a word past the most says of the command after naming the word, with its line end.
+	function reasonOf(command String) returns String
+		return match self 'most'
+			atMost gives ""
+			unlimited gives ""
+			oneSourceRoot gives "A program is compiled from one path, the directory that holds its source, or its one file: name the directory that holds every file of the program, or {command} each program on its own.\n"
+		end 'most'
+	end 'reasonOf'
+end 'MostWords'
+
 typealias CommandEntries = Array with CommandEntry
 
 // commandEntries is the one roster of the commands, in the order of their words: the dispatch tells a command word by it and
@@ -119,36 +159,36 @@ typealias CommandEntries = Array with CommandEntry
 function commandEntries() returns CommandEntries
 	let p = paragraphSeparator
 	var entries = CommandEntries.create(0)
-	entries.push(CommandEntry.make(breakingChangesCommandName, arguments: "[<path>] [{sinceFlag}X.Y.Z] [{jsonFlag}]", summary: "List the breaking changes since the release that last built a project, as `build` reports them.", detail: "The project is the one whose `.maxproj` file governs the path (the working directory when none is named), and its record of the compiler release that last built it is read, never written; with `{sinceFlag}` no record is read and no project is needed. It prints the report `build` prints on stderr, on stdout, and nothing where there is no change; with `{jsonFlag}` one JSON document, `recordedVersion` (where a release is recorded or named), `compilerVersion` and `changes`, each a `version`, `change` and `fix`, newest first.{p}Exit 0 it answered; 1 the path is in no project, its record cannot be read or names no release, or `{sinceFlag}` names no release; 2 the command line is refused.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(buildCommandName, arguments: "<file|directory>", summary: "Compile a Maxon program to an executable.", detail: "The path is the program's one source root: a directory and every module under it, or one file.{p}With no path it builds a target of the `.maxproj` file in the working directory: its only target, or the one a single word names, each `_` in the target's name written `-` (`{programName} build my-app` builds the exported function `my_app`). With several targets and no word, the targets are listed. A word naming no target is a path. A target that states no output builds `.maxon/<name>`, `<name>` being the `.maxproj` file's.", forTheCompiler: false, buildCache: BuildCache.taken))
-	entries.push(CommandEntry.make(cacheCommandName, arguments: "[trim|clear]", summary: "Report what the build cache holds, or trim or clear it.", detail: "With no verb it says where the build cache is and how many files and bytes it holds. `trim` deletes the files unused for five days, whether a trim is due or not, and `clear` every file the cache wrote.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(checkCommandName, arguments: "<file|directory>", summary: "Report a program's diagnostics and compile no executable.", detail: "Exit 0 the program is clean; 1 a diagnostic stands. A `.maxtest` file is checked as `test` compiles it, with the source of the project it is in, and with no other file of tests. A `.maxproj` file is checked alone, as a program whose entry is its first target. `check runtime` checks the runtime's source and holds it to the functions the compiler calls.", forTheCompiler: false, buildCache: BuildCache.taken))
-	entries.push(CommandEntry.make(corpusCommandName, arguments: "[<directory|file.maxon>...]", summary: "Run the compiler's corpus of tests (default: the nearest tests directory).", detail: "Each program is compiled for the target and run through its runner, and under the tracking interpreter. Several paths run the programs and projects of all of them in one run, each once. A program's own path runs it, even one that is run by hand.", forTheCompiler: true, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(coverageCommandName, arguments: "<run|report> <exe> [-- <args>...]", summary: "Run a program built with `{coverageFlag}` and report the lines and branch arms it ran, or report from a run that already happened.", detail: "`run <exe> [<args>...]` deletes `<exe>.mxcov`, runs the program with its arguments, the words after the executable (after `--` where one starts with `-`), and its standard output and standard error on this command's standard error, then reports; `report <exe>` reports from the counters an earlier run wrote. Standard output is the report alone: each line of each source file with the times it ran, `#####` for a line with code that never ran (a function never called included), `-----` for one whose code the optimizer removed, and a blank for one with no coverage point, then each branch's arms; with `{jsonFlag}` one JSON document. A run's report names the program's exit code; a program that died before its exit door, by a panic or a fault, wrote counts that stop there, and the report is marked PARTIAL.{p}The executable's sidecar, its coverage points and the counters must all be of one build: a sidecar missing or of another build, an executable built without `{coverageFlag}`, no counters, a counter file that is unreadable, of another build or of another count of points are each refused.{p}Exit 0 the report is of a run that completed; 1 the run did not complete, or the report is refused; 2 the command line is refused.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(debugCommandName, arguments: "[<subcommand>] <exe>", summary: "Debug a program interactively, or read back its `.mxdbg` sidecar.", detail: "`{programName} debug <exe> [-- <args>...]` opens a command prompt, `(maxon debug) `, over the running program, on x64 Windows, where `help` lists its commands. `{batchFlag} {commandsPrefix}<cmd;cmd;...>` runs a script instead and writes one JSON object per line on stdout.{p}`{dumpInfoFlag} <exe>` prints the sidecar; `{symbolizeFlag} <exe> <offset>...` resolves code offsets to file:line:col; `{completePrefix}<partial line> <exe>` prints the completions of a command line. The executable is one that a build without `{noDebugInfoFlag}` made.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(dupescanCommandName, arguments: "<file|directory>...", summary: "Report duplicated and near-duplicated Maxon code, for a person or an agent to fold into one.", detail: "A directory is walked for `.maxon` and `.maxtest` files; a file a generator writes, `*_gen.*`, is left out. A place is whole statements of the body of one function, method or test (a callable), a run of consecutive whole callables of one file or type, or a whole callable of a family. Two tokens are alike when they are of one kind and, at a called name or a label, written alike, so renamed values, changed literals and inserted, deleted or changed statements still match, and other calls or labels do not. A copy is found where two statements' first 12 tokens are alike within their block; its size counts the statements that start alike, those between them, and edge statements alike to their end, a repeating stretch of statements or of callables counted one period unless a copy outside it writes it word for word. A group is a maximal set of callables every two of which a copy joins, whose copies in each share at least `--min-tokens` tokens; its place there is the first such stretch. Small whole callables written alike token for token are one family. A group is reported when its saving, its size times one less than the count of its places, reaches `--min-tokens`, and groups are ranked by saving. Places that differ in which functions they call are not copies. Each group of copies names its places, the callable each is in, how alike each is to the first, the lines of each that the first has no counterpart of, and the names and literals the copies write differently: the parameters of the function that would replace them.{p}Exit 0 when the scan ran, whatever it found; 1 a path cannot be read, or a file named on the command line does not lex; 2 the command line is wrong.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(executeCommandName, arguments: "<file|directory> [args...]", summary: "Compile a program and run it.", detail: "Everything after the path is the PROGRAM's command line and reaches it untouched; its stdin, stdout, stderr and exit code are this command's own, and the build itself says nothing.{p}A first argument ending in `.maxon` selects this command with no word at all, which is what a kernel hands the interpreter for a file whose first line is `#!/usr/bin/env maxon`.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(fixCommandName, arguments: "<path>...", summary: "Apply the fix that each diagnostic names, to a fixpoint.", detail: "It fixes a `.maxon` file, a `.maxtest` file of tests (checked with the source of the project it is in, and the only file changed), a project, or the maxon blocks of the tests of spec files.", forTheCompiler: true, buildCache: BuildCache.taken))
-	entries.push(CommandEntry.make(fmtCommandName, arguments: "<file|directory>...", summary: "Re-print Maxon sources in canonical layout, IN PLACE.", detail: "A DIRECTORY is walked for `.maxon` and `.maxtest` files, and the Maxon code of `.md` files is laid out too, but for the blocks of a spec case, which are left as written. A file named that is none of those is refused.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(fuzzCommandName, arguments: "", summary: "Write random programs, check them and run them under the interpreter.", detail: "A program is a pure function of its seed, so a failure is reproduced by its seed alone.", forTheCompiler: true, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(helpCommandName, arguments: "[<command>]", summary: "Print this reference: every command's options, or one command's.", detail: "`{programName}` with no arguments prints the short list instead.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(initCommandName, arguments: "[<directory>]", summary: "Scaffold a new project: `<directory>.maxproj` and `main.maxon`.", detail: "With no directory it initializes the working directory, and with one it creates that directory. The project is named after the directory: its `.maxproj` file takes that name, and its one target builds `.maxon/<name>`.{p}It never overwrites: if the directory already holds a `.maxproj` file or a `main.maxon`, NOTHING is written and the existing path is named.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(monitorCommandName, arguments: "[--filter=log] <exe> [args...]", summary: "Run a program built with --debugstream and print the events it writes to the debug stream.", detail: "It publishes the shared segment, starts the program with MAXON_DEBUGSTREAM naming it and its standard streams the monitor's own, prints each event of the log family as `[+SSSS.mmm] <event>` on stdout, a summary on stderr once the program has ended, and exits with the program's code.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(interpCommandName, arguments: "<file|directory>", summary: "Run a program under the tracking interpreter.", detail: "It runs frozen values, services and their messages, and reports a violation of the memory model.", forTheCompiler: true, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(ircountCommandName, arguments: "<file.ir> (op=NAME|call=SYMBOL)...", summary: "Count the lines of an IR file that are an operation, or call a symbol.", detail: "The file is one that `build {emitIrFlag}` wrote.", forTheCompiler: true, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(lintCommandName, arguments: "[{testsFlag}] [{fixFlag}] [<file|directory>]", summary: "Report a program's diagnostics with the lint rules too, and compile no executable.", detail: "The path is read as `{checkCommandName}` reads it, and is the working directory when none is named; a second path is refused. The lint rules are the checks that only a compile with the lint tier makes, which `{buildCommandName}`, `{checkCommandName}` and `{fixCommandName}` leave out; `{specTestCommandName}` and the language server check them too. It writes no build cache.{p}Exit 0 the program is clean, and stdout says `Linted <path>`, the path as typed, or the working directory; 1 a diagnostic stands, printed on stderr as `{checkCommandName}` prints it.{p}With `{fixFlag}` it first rewrites the program's own files with the repair of every finding that is the one change keeping the program's meaning, as `{fixCommandName}` makes them, round by round, and names each file it rewrote, `Fixed <n> finding(s) in <path>`, in path order; then it lints what is left.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(lspCommandName, arguments: "", summary: "Serve the Language Server Protocol to an editor on stdin and stdout.", detail: "JSON-RPC bodies under Content-Length framing, the initialize / shutdown / exit lifecycle, and full text-document synchronisation. Diagnostics are what `{programName} {checkCommandName}` reports for the open documents' texts, each document checked in its project: the nearest directory above it, within its workspace folder, that holds a `.maxproj` file, or the file alone. In a trusted workspace that is a checkout of the compiler, the session is relayed to the compiler the checkout builds.{p}Exit 0 after `shutdown` then `exit`; 1 for `exit` without `shutdown`, the end of stdin, or a broken frame.", forTheCompiler: false, buildCache: BuildCache.taken))
-	entries.push(CommandEntry.make(mcpCommandName, arguments: "[{mcpHttpFlag}[=<port>]]", summary: "Serve the Model Context Protocol to an agent over stdin and stdout, or over HTTP on the loopback.", detail: "Protocol revision 2025-11-25, with the tools `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `lookup_error_code`, `version` and `breaking_changes`. By default it serves one JSON-RPC message per line on stdin and stdout; with `{mcpHttpFlag}` it serves MCP Streamable HTTP on `127.0.0.1` at `/mcp` and prints one flushed endpoint line `\{\"endpoint\":\"http://127.0.0.1:<port>/mcp\"\}` on stdout. Each tool call but `lookup_error_code`, which the server answers from the table of codes compiled into it, runs a child `{programName} <command>`: inside a checkout of the compiler, the compiler built into that checkout; elsewhere, the server's own. Calls run at once; a call's deadline or `notifications/cancelled` ends the child's whole process tree.{p}Exit 0 on interrupt, terminate, or the end of stdin (on stdio, or on HTTP with `{exitOnStdinEofFlag}`), after ending every running call's process tree and removing the scratch directory; 1 when the command line is refused, binding the HTTP port fails, or a read of stdin fails.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(dapCommandName, arguments: "", summary: "Serve the Debug Adapter Protocol to an editor on stdin and stdout.", detail: "Messages under Content-Length framing, served by the debugger's one session (`{programName} {debugCommandName}`). `launch` takes `program` (an executable, a `.maxon` file or a project directory, which is built with debug info into the adapter's scratch directory), `args`, `env`, `cwd`, `maxProcs`, `stopOnEntry`, `trace` and `stopTimeoutSeconds`; a host that serves no debug session refuses the launch and the adapter stays up. It serves `initialize`, `launch`, `setBreakpoints`, `setFunctionBreakpoints` (with conditions), `configurationDone`, `threads`, `stackTrace`, `scopes`, `variables`, `evaluate` (`repl` runs a debugger command line), `completions`, `continue`, `next`, `stepIn`, `stepOut`, `pause`, `terminate` and `disconnect`, and refuses any other request by name.{p}Exit 0 after `disconnect` or the end of stdin; 1 for a broken frame or a failed read of the program's output.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(qualifyCommandName, arguments: "<directory>...", summary: "Write the module before each name of another module's declaration.", detail: "", forTheCompiler: true, buildCache: BuildCache.taken))
-	entries.push(CommandEntry.make(renameCommandName, arguments: "<rule>... <program>...", summary: "Rename built-in types and method calls by what the checker resolved.", detail: "A rule is `Type=New`, `Type.method=new` or the rewrite of a whole call, never a rewrite of text.", forTheCompiler: true, buildCache: BuildCache.taken))
-	entries.push(CommandEntry.make(rewriteCommandName, arguments: "<path>...", summary: "Rewrite the programs under the paths: a keyword, services, owners, attributes or single-line ifs.", detail: "", forTheCompiler: true, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(runCommandName, arguments: "[<task> [args...]]", summary: "Run a task declared in the `.maxtasks` file in the working directory.", detail: "A task is an exported function of no parameters returning `ExitCode`, asked for by its name with each `_` written `-` (`{programName} run build-ext` runs `build_ext`). With no task named, the tasks are listed. Everything after the task name reaches it as its own command line, after a `--` where a word starts with `-`, and its stdin, stdout, stderr and exit code are this command's own.{p}A task that describes a build has that build performed once it exits 0, and the options listed below apply to it exactly as they do to `build`.", forTheCompiler: false, buildCache: BuildCache.taken))
-	entries.push(CommandEntry.make(selftestCommandName, arguments: "", summary: "Run the compiler's own tests: test self.", detail: "A file of tests named `*.manual.maxtest` is left out and named.", forTheCompiler: true, buildCache: BuildCache.taken))
-	entries.push(CommandEntry.make(specTestCommandName, arguments: "[<directory|file.md>]", summary: "Run maxon's spec tests (default: the nearest specs directory).", detail: "", forTheCompiler: true, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(testCommandName, arguments: "[<target>] [<directory|file.maxtest>]", summary: "Run a PROJECT's own `test` declarations (default: the working dir), or one `.maxtest` file alone.", detail: "A project whose `.maxproj` file declares targets is the sources its target lists, chosen as `build` chooses one: its only target, or the one a word names, each `_` written `-`; with several and no word, the targets are listed. A lone word that names a target of the working directory's project is that target, and any other word is a path.{p}Every test found is compiled into ONE binary with a generated entry point and run. A `.maxtest` file named instead of a directory is compiled alone. A directory or a `.maxtest` file is compiled from the root of the project it is in: the first source root that a target of the nearest `.maxproj` file above it describes and that holds it. NOT specs: that is `spec-test`.{p}Exit 0 every test passed; 1 a test failed, or NO TESTS WERE FOUND, which is never reported as success; 2 the run could not happen.", forTheCompiler: false, buildCache: BuildCache.taken))
-	entries.push(CommandEntry.make(upgradeCommandName, arguments: "[{dryRunFlag}]", summary: "Update this compiler's install to the newest release.", detail: "It runs the published install script again, against the install this binary sits in, whatever {installRootVariable} says. A Homebrew keg, a container image and a source checkout are refused, each naming the command that does update it.", forTheCompiler: false, buildCache: BuildCache.untaken))
-	entries.push(CommandEntry.make(versionCommandName, arguments: "", summary: "Print the version, the commit it was built from and the host target.", detail: "It runs nothing, and goes to stdout, where a pipe can reach it.", forTheCompiler: false, buildCache: BuildCache.untaken))
+	entries.push(CommandEntry.make(breakingChangesCommandName, arguments: "[<path>] [{sinceFlag}X.Y.Z] [{jsonFlag}]", summary: "List the breaking changes since the release that last built a project, as `build` reports them.", detail: "The project is the one whose `.maxproj` file governs the path (the working directory when none is named), and its record of the compiler release that last built it is read, never written; with `{sinceFlag}` no record is read and no project is needed. It prints the report `build` prints on stderr, on stdout, and nothing where there is no change; with `{jsonFlag}` one JSON document, `recordedVersion` (where a release is recorded or named), `compilerVersion` and `changes`, each a `version`, `change` and `fix`, newest first.{p}Exit 0 it answered; 1 the path is in no project, its record cannot be read or names no release, or `{sinceFlag}` names no release; 2 the command line is refused.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(1), refused: answeringRefusedExitCode))
+	entries.push(CommandEntry.make(buildCommandName, arguments: "[<file|directory|target>]", summary: "Compile a Maxon program to an executable.", detail: "The path is the program's one source root: a directory and every module under it, or one file.{p}With no path it builds a target of the `.maxproj` file in the working directory: its only target, or the one a single word names, each `_` in the target's name written `-` (`{programName} build my-app` builds the exported function `my_app`). With several targets and no word, the targets are listed. A word naming no target is a path. A target that states no output builds `.maxon/<name>`, `<name>` being the `.maxproj` file's.", forTheCompiler: false, buildCache: BuildCache.taken, least: 0, most: MostWords.oneSourceRoot, refused: refusedExitCode))
+	entries.push(CommandEntry.make(cacheCommandName, arguments: "[trim|clear]", summary: "Report what the build cache holds, or trim or clear it.", detail: "With no verb it says where the build cache is and how many files and bytes it holds. `trim` deletes the files unused for five days, whether a trim is due or not, and `clear` every file the cache wrote.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(1), refused: refusedExitCode))
+	entries.push(CommandEntry.make(checkCommandName, arguments: "<file|directory>", summary: "Report a program's diagnostics and compile no executable.", detail: "Exit 0 the program is clean; 1 a diagnostic stands. A `.maxtest` file is checked as `test` compiles it, with the source of the project it is in, and with no other file of tests. A `.maxproj` file is checked alone, as a program whose entry is its first target. `check runtime` checks the runtime's source and holds it to the functions the compiler calls.", forTheCompiler: false, buildCache: BuildCache.taken, least: 1, most: MostWords.oneSourceRoot, refused: refusedExitCode))
+	entries.push(CommandEntry.make(corpusCommandName, arguments: "[<directory|file.maxon>...]", summary: "Run the compiler's corpus of tests (default: the nearest tests directory).", detail: "Each program is compiled for the target and run through its runner, and under the tracking interpreter. Several paths run the programs and projects of all of them in one run, each once. A program's own path runs it, even one that is run by hand.", forTheCompiler: true, buildCache: BuildCache.untaken, least: 0, most: MostWords.unlimited, refused: refusedExitCode))
+	entries.push(CommandEntry.make(coverageCommandName, arguments: "<run|report> <exe> [-- <args>...]", summary: "Run a program built with `{coverageFlag}` and report the lines and branch arms it ran, or report from a run that already happened.", detail: "`run <exe> [<args>...]` deletes `<exe>.mxcov`, runs the program with its arguments, the words after the executable (after `--` where one starts with `-`), and its standard output and standard error on this command's standard error, then reports; `report <exe>` reports from the counters an earlier run wrote. Standard output is the report alone: each line of each source file with the times it ran, `#####` for a line with code that never ran (a function never called included), `-----` for one whose code the optimizer removed, and a blank for one with no coverage point, then each branch's arms; with `{jsonFlag}` one JSON document. A run's report names the program's exit code; a program that died before its exit door, by a panic or a fault, wrote counts that stop there, and the report is marked PARTIAL.{p}The executable's sidecar, its coverage points and the counters must all be of one build: a sidecar missing or of another build, an executable built without `{coverageFlag}`, no counters, a counter file that is unreadable, of another build or of another count of points are each refused.{p}Exit 0 the report is of a run that completed; 1 the run did not complete, or the report is refused; 2 the command line is refused.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 2, most: MostWords.unlimited, refused: answeringRefusedExitCode))
+	entries.push(CommandEntry.make(dapCommandName, arguments: "", summary: "Serve the Debug Adapter Protocol to an editor on stdin and stdout.", detail: "Messages under Content-Length framing, served by the debugger's one session (`{programName} {debugCommandName}`). `launch` takes `program` (an executable, a `.maxon` file or a project directory, which is built with debug info into the adapter's scratch directory), `args`, `env`, `cwd`, `maxProcs`, `stopOnEntry`, `trace` and `stopTimeoutSeconds`; a host that serves no debug session refuses the launch and the adapter stays up. It serves `initialize`, `launch`, `setBreakpoints`, `setFunctionBreakpoints` (with conditions), `configurationDone`, `threads`, `stackTrace`, `scopes`, `variables`, `evaluate` (`repl` runs a debugger command line), `completions`, `continue`, `next`, `stepIn`, `stepOut`, `pause`, `terminate` and `disconnect`, and refuses any other request by name.{p}Exit 0 after `disconnect` or the end of stdin; 1 for a broken frame or a failed read of the program's output.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(0), refused: refusedExitCode))
+	entries.push(CommandEntry.make(debugCommandName, arguments: "[<subcommand>] <exe>", summary: "Debug a program interactively, or read back its `.mxdbg` sidecar.", detail: "`{programName} debug <exe> [-- <args>...]` opens a command prompt, `(maxon debug) `, over the running program, on x64 Windows, where `help` lists its commands. `{batchFlag} {commandsPrefix}<cmd;cmd;...>` runs a script instead and writes one JSON object per line on stdout.{p}`{dumpInfoFlag} <exe>` prints the sidecar; `{symbolizeFlag} <exe> <offset>...` resolves code offsets to file:line:col; `{completePrefix}<partial line> <exe>` prints the completions of a command line. The executable is one that a build without `{noDebugInfoFlag}` made.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 1, most: MostWords.unlimited, refused: refusedExitCode))
+	entries.push(CommandEntry.make(dupescanCommandName, arguments: "<file|directory>...", summary: "Report duplicated and near-duplicated Maxon code, for a person or an agent to fold into one.", detail: "A directory is walked for `.maxon` and `.maxtest` files; a file a generator writes, `*_gen.*`, is left out. A place is whole statements of the body of one function, method or test (a callable), a run of consecutive whole callables of one file or type, or a whole callable of a family. Two tokens are alike when they are of one kind and, at a called name or a label, written alike, so renamed values, changed literals and inserted, deleted or changed statements still match, and other calls or labels do not. A copy is found where two statements' first 12 tokens are alike within their block; its size counts the statements that start alike, those between them, and edge statements alike to their end, a repeating stretch of statements or of callables counted one period unless a copy outside it writes it word for word. A group is a maximal set of callables every two of which a copy joins, whose copies in each share at least `--min-tokens` tokens; its place there is the first such stretch. Small whole callables written alike token for token are one family. A group is reported when its saving, its size times one less than the count of its places, reaches `--min-tokens`, and groups are ranked by saving. Places that differ in which functions they call are not copies. Each group of copies names its places, the callable each is in, how alike each is to the first, the lines of each that the first has no counterpart of, and the names and literals the copies write differently: the parameters of the function that would replace them.{p}Exit 0 when the scan ran, whatever it found; 1 a path cannot be read, or a file named on the command line does not lex; 2 the command line is wrong.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 1, most: MostWords.unlimited, refused: answeringRefusedExitCode))
+	entries.push(CommandEntry.make(executeCommandName, arguments: "<file|directory> [args...]", summary: "Compile a program and run it.", detail: "Everything after the path is the PROGRAM's command line and reaches it untouched; its stdin, stdout, stderr and exit code are this command's own, and the build itself says nothing.{p}A first argument ending in `.maxon` selects this command with no word at all, which is what a kernel hands the interpreter for a file whose first line is `#!/usr/bin/env maxon`.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 1, most: MostWords.unlimited, refused: refusedExitCode))
+	entries.push(CommandEntry.make(fixCommandName, arguments: "<path>...", summary: "Apply the fix that each diagnostic names, to a fixpoint.", detail: "It fixes a `.maxon` file, a `.maxtest` file of tests (checked with the source of the project it is in, and the only file changed), a project, or the maxon blocks of the tests of spec files.", forTheCompiler: true, buildCache: BuildCache.taken, least: 1, most: MostWords.unlimited, refused: refusedExitCode))
+	entries.push(CommandEntry.make(fmtCommandName, arguments: "<file|directory>...", summary: "Re-print Maxon sources in canonical layout, IN PLACE.", detail: "A DIRECTORY is walked for `.maxon` and `.maxtest` files, and the Maxon code of `.md` files is laid out too, but for the blocks of a spec case, which are left as written. A file named that is none of those is refused.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 1, most: MostWords.unlimited, refused: refusedExitCode))
+	entries.push(CommandEntry.make(fuzzCommandName, arguments: "", summary: "Write random programs, check them and run them under the interpreter.", detail: "A program is a pure function of its seed, so a failure is reproduced by its seed alone.", forTheCompiler: true, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(0), refused: refusedExitCode))
+	entries.push(CommandEntry.make(helpCommandName, arguments: "[<command>]", summary: "Print this reference: every command's options, or one command's.", detail: "`{programName}` with no arguments prints the short list instead.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(1), refused: refusedExitCode))
+	entries.push(CommandEntry.make(initCommandName, arguments: "[<directory>]", summary: "Scaffold a new project: `<directory>.maxproj` and `main.maxon`.", detail: "With no directory it initializes the working directory, and with one it creates that directory. The project is named after the directory: its `.maxproj` file takes that name, and its one target builds `.maxon/<name>`.{p}It never overwrites: if the directory already holds a `.maxproj` file or a `main.maxon`, NOTHING is written and the existing path is named.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(1), refused: refusedExitCode))
+	entries.push(CommandEntry.make(interpCommandName, arguments: "<file|directory>", summary: "Run a program under the tracking interpreter.", detail: "It runs frozen values, services and their messages, and reports a violation of the memory model.", forTheCompiler: true, buildCache: BuildCache.untaken, least: 1, most: MostWords.atMost(1), refused: refusedExitCode))
+	entries.push(CommandEntry.make(ircountCommandName, arguments: "<file.ir> (op=NAME|call=SYMBOL)...", summary: "Count the lines of an IR file that are an operation, or call a symbol.", detail: "The file is one that `build {emitIrFlag}` wrote.", forTheCompiler: true, buildCache: BuildCache.untaken, least: 2, most: MostWords.unlimited, refused: refusedExitCode))
+	entries.push(CommandEntry.make(lintCommandName, arguments: "[{testsFlag}] [{fixFlag}] [<file|directory>]", summary: "Report a program's diagnostics with the lint rules too, and compile no executable.", detail: "The path is read as `{checkCommandName}` reads it, and is the working directory when none is named; a second path is refused. The lint rules are the checks that only a compile with the lint tier makes, which `{buildCommandName}`, `{checkCommandName}` and `{fixCommandName}` leave out; `{specTestCommandName}` and the language server check them too. It writes no build cache.{p}Exit 0 the program is clean, and stdout says `Linted <path>`, the path as typed, or the working directory; 1 a diagnostic stands, printed on stderr as `{checkCommandName}` prints it.{p}With `{fixFlag}` it first rewrites the program's own files with the repair of every finding that is the one change keeping the program's meaning, as `{fixCommandName}` makes them, round by round, and names each file it rewrote, `Fixed <n> finding(s) in <path>`, in path order; then it lints what is left.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.oneSourceRoot, refused: refusedExitCode))
+	entries.push(CommandEntry.make(lspCommandName, arguments: "", summary: "Serve the Language Server Protocol to an editor on stdin and stdout.", detail: "JSON-RPC bodies under Content-Length framing, the initialize / shutdown / exit lifecycle, and full text-document synchronisation. Diagnostics are what `{programName} {checkCommandName}` reports for the open documents' texts, each document checked in its project: the nearest directory above it, within its workspace folder, that holds a `.maxproj` file, or the file alone. In a trusted workspace that is a checkout of the compiler, the session is relayed to the compiler the checkout builds.{p}Exit 0 after `shutdown` then `exit`; 1 for `exit` without `shutdown`, the end of stdin, or a broken frame.", forTheCompiler: false, buildCache: BuildCache.taken, least: 0, most: MostWords.atMost(0), refused: refusedExitCode))
+	entries.push(CommandEntry.make(mcpCommandName, arguments: "[{mcpHttpFlag}[=<port>]]", summary: "Serve the Model Context Protocol to an agent over stdin and stdout, or over HTTP on the loopback.", detail: "Protocol revision 2025-11-25, with the tools `build`, `execute`, `test`, `spec_test`, `fmt`, `check`, `dump_ir`, `lookup_error_code`, `version` and `breaking_changes`. By default it serves one JSON-RPC message per line on stdin and stdout; with `{mcpHttpFlag}` it serves MCP Streamable HTTP on `127.0.0.1` at `/mcp` and prints one flushed endpoint line `\{\"endpoint\":\"http://127.0.0.1:<port>/mcp\"\}` on stdout. Each tool call but `lookup_error_code`, which the server answers from the table of codes compiled into it, runs a child `{programName} <command>`: inside a checkout of the compiler, the compiler built into that checkout; elsewhere, the server's own. Calls run at once; a call's deadline or `notifications/cancelled` ends the child's whole process tree.{p}Exit 0 on interrupt, terminate, or the end of stdin (on stdio, or on HTTP with `{exitOnStdinEofFlag}`), after ending every running call's process tree and removing the scratch directory; 1 when the command line is refused, binding the HTTP port fails, or a read of stdin fails.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(0), refused: refusedExitCode))
+	entries.push(CommandEntry.make(monitorCommandName, arguments: "[--filter=log] <exe> [args...]", summary: "Run a program built with --debugstream and print the events it writes to the debug stream.", detail: "It publishes the shared segment, starts the program with MAXON_DEBUGSTREAM naming it and its standard streams the monitor's own, prints each event of the log family as `[+SSSS.mmm] <event>` on stdout, a summary on stderr once the program has ended, and exits with the program's code.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 1, most: MostWords.unlimited, refused: refusedExitCode))
+	entries.push(CommandEntry.make(qualifyCommandName, arguments: "<directory>...", summary: "Write the module before each name of another module's declaration.", detail: "", forTheCompiler: true, buildCache: BuildCache.taken, least: 1, most: MostWords.unlimited, refused: refusedExitCode))
+	entries.push(CommandEntry.make(renameCommandName, arguments: "<rule>... <program>...", summary: "Rename built-in types and method calls by what the checker resolved.", detail: "A rule is `Type=New`, `Type.method=new` or the rewrite of a whole call, never a rewrite of text.", forTheCompiler: true, buildCache: BuildCache.taken, least: 1, most: MostWords.unlimited, refused: refusedExitCode))
+	entries.push(CommandEntry.make(rewriteCommandName, arguments: "<path>...", summary: "Rewrite the programs under the paths: a keyword, services, owners, attributes or single-line ifs.", detail: "", forTheCompiler: true, buildCache: BuildCache.untaken, least: 1, most: MostWords.unlimited, refused: refusedExitCode))
+	entries.push(CommandEntry.make(runCommandName, arguments: "[<task> [args...]]", summary: "Run a task declared in the `.maxtasks` file in the working directory.", detail: "A task is an exported function of no parameters returning `ExitCode`, asked for by its name with each `_` written `-` (`{programName} run build-ext` runs `build_ext`). With no task named, the tasks are listed. Everything after the task name reaches it as its own command line, after a `--` where a word starts with `-`, and its stdin, stdout, stderr and exit code are this command's own.{p}A task that describes a build has that build performed once it exits 0, and the options listed below apply to it exactly as they do to `build`.", forTheCompiler: false, buildCache: BuildCache.taken, least: 0, most: MostWords.unlimited, refused: refusedExitCode))
+	entries.push(CommandEntry.make(selftestCommandName, arguments: "", summary: "Run the compiler's own tests: test self.", detail: "A file of tests named `*.manual.maxtest` is left out and named.", forTheCompiler: true, buildCache: BuildCache.taken, least: 0, most: MostWords.atMost(0), refused: refusedExitCode))
+	entries.push(CommandEntry.make(specTestCommandName, arguments: "[<directory|file.md>]", summary: "Run maxon's spec tests (default: the nearest specs directory).", detail: "", forTheCompiler: true, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(1), refused: refusedExitCode))
+	entries.push(CommandEntry.make(testCommandName, arguments: "[<target>] [<directory|file.maxtest>]", summary: "Run a PROJECT's own `test` declarations (default: the working dir), or one `.maxtest` file alone.", detail: "A project whose `.maxproj` file declares targets is the sources its target lists, chosen as `build` chooses one: its only target, or the one a word names, each `_` written `-`; with several and no word, the targets are listed. A lone word that names a target of the working directory's project is that target, and any other word is a path.{p}Every test found is compiled into ONE binary with a generated entry point and run. A `.maxtest` file named instead of a directory is compiled alone. A directory or a `.maxtest` file is compiled from the root of the project it is in: the first source root that a target of the nearest `.maxproj` file above it describes and that holds it. NOT specs: that is `spec-test`.{p}Exit 0 every test passed; 1 a test failed, or NO TESTS WERE FOUND, which is never reported as success; 2 the run could not happen.", forTheCompiler: false, buildCache: BuildCache.taken, least: 0, most: MostWords.atMost(2), refused: answeringRefusedExitCode))
+	entries.push(CommandEntry.make(upgradeCommandName, arguments: "[{dryRunFlag}]", summary: "Update this compiler's install to the newest release.", detail: "It runs the published install script again, against the install this binary sits in, whatever {installRootVariable} says. A Homebrew keg, a container image and a source checkout are refused, each naming the command that does update it.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(0), refused: refusedExitCode))
+	entries.push(CommandEntry.make(versionCommandName, arguments: "", summary: "Print the version, the commit it was built from and the host target.", detail: "It runs nothing, and goes to stdout, where a pipe can reach it.", forTheCompiler: false, buildCache: BuildCache.untaken, least: 0, most: MostWords.atMost(0), refused: refusedExitCode))
 	return entries
 end 'commandEntries'
 
@@ -341,14 +381,14 @@ end 'isOption'
 // takersOf are the words of the commands that take the option, in the order of the roster, and none for an option no command
 // takes.
 export function takersOf(arg String) returns Array with String
-	var takers = Words.create(0)
+	var admitting = Words.create(0)
 	for entry in optionEntries("") 'entries'
-		if entry.admits(arg) 'admitted'
-			for command in entry.commands 'commands'
-				if not takers.contains(command) then takers.push(command.clone())
-			end 'commands'
-		end 'admitted'
+		if entry.admits(arg) then admitting.append(entry.commands.clone())
 	end 'entries'
+	var takers = Words.create(0)
+	for entry in commandEntries() 'commands'
+		if admitting.contains(entry.word) then takers.push(entry.word.clone())
+	end 'commands'
 	return takers
 end 'takersOf'
 
@@ -363,8 +403,8 @@ end 'hasEmptyValue'
 
 // refusedExitCodeOf is the exit code of a command line of the command that is refused before it runs.
 export function refusedExitCodeOf(command String) returns ExitCode
-	if command == testCommandName or command == breakingChangesCommandName then return answeringRefusedExitCode
-	return refusedExitCode
+	if command == "" then return refusedExitCode
+	return entryOf(command).refused
 end 'refusedExitCodeOf'
 
 // readsEveryWord is whether every word after the command is the command's, where for the others the words after the first
@@ -391,37 +431,48 @@ function refusesTakenElsewhere(option String, takers Array with String, command 
 	return true
 end 'refusesTakenElsewhere'
 
-// refusesCommandLine says, in maxon's words, why the command line of the command is refused before the command runs, and is
-// whether it is: an option that only other commands take, or programArgumentsMark given to a command that runs no program, then
-// the first option that no command takes or that is given an empty value, then an empty word. options are the options of the
-// line in their order and words the words after the command's.
-export function refusesCommandLine(command String, options Array with String, words Array with String) returns bool
+// refusalOfCommandLine says, in maxon's words, why the command line of the command is refused before the command runs, and is the
+// exit code it is refused with, or none: an option that only other commands take, or programArgumentsMark given to a command
+// that runs no program, then the first option that no command takes or that is given an empty value, then an empty word, then
+// fewer or more words than the command reads. options are the options of the line in their order and words the words after the
+// command's.
+export function refusalOfCommandLine(command String, options Array with String, words Array with String) returns Option with ExitCode
+	let refused = Option.some(refusedExitCodeOf(command))
 	if command != "" 'command'
 		for option in options 'takenElsewhere'
-			if refusesTakenElsewhere(option, takers: takersOf(option), command: command) then return true
+			if refusesTakenElsewhere(option, takers: takersOf(option), command: command) then return refused
 		end 'takenElsewhere'
-		if words.contains(programArgumentsMark) and refusesTakenElsewhere(programArgumentsMark, takers: programRunners(), command: command) then return true
+		if words.contains(programArgumentsMark) and refusesTakenElsewhere(programArgumentsMark, takers: programRunners(), command: command) then return refused
 	end 'command'
 	for option in options 'unknown'
 		if takersOf(option).count() == 0 'unknownOption'
 			printError("error: unknown option: {option}\n")
 			printCommandList()
-			return true
+			return refused
 		end 'unknownOption'
 		if hasEmptyValue(option) 'empty'
 			printError("error: invalid option value: {option}\n")
-			return true
+			return refused
 		end 'empty'
 	end 'unknown'
 	let read = words.count() if readsEveryWord(command) else (1 if words.count() > 0 else 0)
 	for i in 0 upto read 'words'
 		if (try words.get(i) otherwise panic("words: index out of range")) == "" 'empty'
 			printError("error: invalid argument: an empty word names nothing\n")
-			return true
+			return refused
 		end 'empty'
 	end 'words'
-	return false
-end 'refusesCommandLine'
+	if command == "" then return Option.none
+	let entry = entryOf(command)
+	if words.count() < entry.least 'tooFew'
+		printError(usageBlock(command))
+		return Option.some(usageExitCode)
+	end 'tooFew'
+	let past = entry.most.firstPast(words)
+	if not past.isSome() then return Option.none
+	printError("error: unexpected extra argument: {past.unwrap()}\n{entry.most.reasonOf(command)}{usageBlock(command)}")
+	return refused
+end 'refusalOfCommandLine'
 
 // refuseUnknownCommand refuses a word that names no command where the command stands.
 export function refuseUnknownCommand(word String) returns ExitCode
@@ -437,15 +488,15 @@ export function refuseOptionWithoutCommand(option String) returns ExitCode
 	return refusedExitCode
 end 'refuseOptionWithoutCommand'
 
-// usageOf is the usage line of the command.
-export function usageOf(command String) returns String
-	return "Usage: {invocationOf(command)}"
+// usageOf is the usage line of the command: the program's name, the command's word and its arguments.
+function usageOf(command String) returns String
+	return "Usage: {programName} {entryOf(command).label()}"
 end 'usageOf'
 
-// invocationOf is the command as its usage line writes it: the program's name, the command's word and its arguments.
-export function invocationOf(command String) returns String
-	return "{programName} {entryOf(command).label()}"
-end 'invocationOf'
+// usageBlock is what a refusal of a command's words prints after its reason: its usage line and where its options are listed.
+export function usageBlock(command String) returns String
+	return "{usageOf(command)}\nRun `{programName} {helpCommandName} {command}` for its options.\n"
+end 'usageBlock'
 
 // takesBuildCache is whether the programs the command builds take the build cache, which its row of the roster states: the
 // driver gives a compile the cache only where this holds, and warns where its directory cannot be made.

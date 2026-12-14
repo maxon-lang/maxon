@@ -1,0 +1,78 @@
+let OptionLinePrefix = "  --"
+
+let HelpUsagePrefix = "Usage: "
+
+let CompilerCommandsHeading = "Commands for working on the compiler itself:"
+
+let OptionValueMark = "="
+
+// optionLabelsIn are the labels of the options that the help text lists, in its order: the first word of each line that starts an
+// option's entry.
+public function optionLabelsIn(help String) returns StringArray
+	var labels = StringArray.create(0)
+	for line in outputLines(help) 'eachLine'
+		if line.startsWith(OptionLinePrefix) 'startsAnEntry'
+			labels.push((try whitespaceTokens(line).get(0) otherwise panic("the gate could not run — a line that starts an option's entry holds a word")).clone())
+		end 'startsAnEntry'
+	end 'eachLine'
+	return labels
+end 'optionLabelsIn'
+
+// optionNameOf is an option's name without its value: `--since` of `--since=X.Y.Z`.
+public function optionNameOf(label String) returns String
+	return (try label.split(OptionValueMark).get(0) otherwise panic("the gate could not run — '{label}' splits into no word")).clone()
+end 'optionNameOf'
+
+// CommandOptions are one command's section of the help text: its word and the names of the options its section lists, once each.
+public type CommandOptions
+	public let command as String
+	public let optionNames as StringArray
+
+	public static function make(command String, optionNames StringArray) returns CommandOptions
+		return Self{command: command.clone(), optionNames: optionNames.clone()}
+	end 'make'
+end 'CommandOptions'
+
+public typealias CommandOptionsArray = Array with CommandOptions
+
+public function listsCommand(sections CommandOptionsArray, command String) returns bool
+	for section in sections 'eachSection'
+		if section.command == command then return true
+	end 'eachSection'
+	return false
+end 'listsCommand'
+
+// optionNamesOf are the options that the section of `command` lists; the help must have a section for it, which `listsCommand` says.
+public function optionNamesOf(sections CommandOptionsArray, command String) returns StringArray
+	for section in sections 'eachSection'
+		if section.command == command then return section.optionNames.clone()
+	end 'eachSection'
+	panic("the gate could not run — the help has no section for `{command}`.")
+end 'optionNamesOf'
+
+// commandOptionsIn are the sections of the help text, in its order: a section is a line that starts at the margin (but the usage
+// line and the heading of the compiler's own commands), and the lines below it up to a blank line.
+public function commandOptionsIn(help String) returns CommandOptionsArray
+	var sections = CommandOptionsArray.create(0)
+	var command = ""
+	var names = StringArray.create(0)
+	for line in outputLines(help) 'eachLine'
+		if line.isEmpty() 'endsASection'
+			if not command.isEmpty() then sections.push(CommandOptions.make(command, optionNames: names))
+			command = ""
+			names = StringArray.create(0)
+			continue
+		end 'endsASection'
+		if line.startsWith(Space) 'continuesASection'
+			if line.startsWith(OptionLinePrefix) 'anOption'
+				let name = optionNameOf((try whitespaceTokens(line).get(0) otherwise panic("the gate could not run — a line that starts an option's entry holds a word")).clone())
+				if not names.contains(name) then names.push(name.clone())
+			end 'anOption'
+			continue
+		end 'continuesASection'
+		if line.startsWith(HelpUsagePrefix) or line == CompilerCommandsHeading then continue
+		command = (try whitespaceTokens(line).get(0) otherwise panic("the gate could not run — a line that starts a section holds a word")).clone()
+	end 'eachLine'
+	if not command.isEmpty() then sections.push(CommandOptions.make(command, optionNames: names))
+	return sections
+end 'commandOptionsIn'

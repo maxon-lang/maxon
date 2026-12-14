@@ -1,0 +1,45 @@
+// The CLI reference shows no option that the command it shows it for does not take.
+//
+// The options a row shows are the `--` words of its first cell, and a row of the commands table is a command's when its first
+// cell starts `maxon <command>`; the first cells of the MCP server's option table are `maxon mcp`'s. What the command takes is
+// what its section of `maxon help` lists.
+
+let OptionsReferenceCaseDirName = "cli-reference-shows-only-options-the-compiler-takes"
+
+let McpCommand = "mcp"
+
+test 'the CLI reference shows only options that the compiler takes'
+	let staged = harness.CommandCase.stagedIn(OptionsReferenceCaseDirName, files: harness.TreeFileArray.create(0))
+	let ran = staged.run(["help"])
+	try Expect.equal(ran.exitCode(), expected: 0, message: "`maxon help` exited {ran.exitCode()}. It wrote to stderr: {ran.stderr}")
+	staged.discard()
+	let sections = harness.commandOptionsIn(ran.stdout)
+	if sections.isEmpty() then panic("the gate could not run — `maxon help` has no command section, so the roster would be empty.")
+	if not harness.listsCommand(sections, command: McpCommand) then panic("the gate could not run — `maxon help` has no section for `maxon {McpCommand}`.")
+	var shown = 0 as Count
+	var findings = StringArray.create(0)
+	for cell in harness.tableFirstCells(harness.CommandsHeading) 'eachRow'
+		let word = harness.commandWordOf(cell)
+		let spelled = harness.optionNamesSpelledIn(cell)
+		if word.isEmpty() or spelled.isEmpty() then continue
+		shown = shown + spelled.count()
+		if not harness.listsCommand(sections, command: word) 'noSection'
+			findings.push("`{cell}` shows options, but `maxon help` has no section for `maxon {word}`")
+			continue
+		end 'noSection'
+		let taken = harness.optionNamesOf(sections, command: word)
+		for name in spelled 'eachOption'
+			if not taken.contains(name) then findings.push("`{cell}` shows `{name}`, which `maxon {word}` does not take")
+		end 'eachOption'
+	end 'eachRow'
+	let mcpTaken = harness.optionNamesOf(sections, command: McpCommand)
+	for cell in harness.tableFirstCells(harness.McpServerHeading) 'eachMcpRow'
+		let spelled = harness.optionNamesSpelledIn(cell)
+		shown = shown + spelled.count()
+		for name in spelled 'eachMcpOption'
+			if not mcpTaken.contains(name) then findings.push("`{cell}`, in the table under `{harness.McpServerHeading}`, shows `{name}`, which `maxon {McpCommand}` does not take")
+		end 'eachMcpOption'
+	end 'eachMcpRow'
+	if shown == 0 then panic("the gate could not run — {harness.CliReferencePath} shows no option in a first cell, so the search would miss every one.")
+	try Expect.isTrue(findings.isEmpty(), message: "{harness.CliReferencePath} shows options that the compiler does not take:{harness.listedLines(findings)}")
+end 'the CLI reference shows only options that the compiler takes'

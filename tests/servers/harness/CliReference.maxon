@@ -1,0 +1,60 @@
+public let CliReferencePath = "docs/CLI_REFERENCE.md"
+
+public let CommandsHeading = "## Commands"
+
+public let McpServerHeading = "### The MCP server"
+
+public let CompilerCommandCellPrefix = "maxon "
+
+let RowPrefix = "| `"
+
+let RowMark = "|"
+
+let FirstCellEnd = "` | "
+
+let OptionPrefix = "--"
+
+// SpellingDelimiters end an option's spelling where the reference writes it: in a code span, a bracket, a list, a sentence or a
+// cell of a table. The `=` stays, since it starts the option's value.
+let SpellingDelimiters = ["`", "[", "]", "(", ")", "<", ">", ",", ";", ":", "|", "\\", "'", "\"", "*", "\{", "\}", ".", "!", "?", "/"]
+
+// tableFirstCells are the first cells of the rows of the table under `heading` of the CLI reference, each between its code span's
+// backquotes, in the reference's order. A table's rows are the lines that start `| ` and a backquote.
+public function tableFirstCells(heading String) returns StringArray
+	var cells = StringArray.create(0)
+	var inSection = false
+	var inTable = false
+	for line in checkoutDocumentText(CliReferencePath).split(LineFeed) 'eachLine'
+		if line == heading then inSection = true
+		if not inSection then continue
+		if line.startsWith(RowPrefix) 'aRow'
+			inTable = true
+			let afterPrefix = try line.cutPrefix(RowPrefix) otherwise panic("the gate could not run — a row starts with its prefix")
+			cells.push((try afterPrefix.split(FirstCellEnd).get(0) otherwise panic("the gate could not run — a row of the table holds a first cell")).clone())
+		end 'aRow'
+		if inTable and not line.startsWith(RowMark) then break
+	end 'eachLine'
+	return cells
+end 'tableFirstCells'
+
+// commandWordOf is the command that a first cell of the commands table is a command line of, and empty for a cell that is not one.
+public function commandWordOf(cell String) returns String
+	if not cell.startsWith(CompilerCommandCellPrefix) then return ""
+	return (try whitespaceTokens(cell).get(1) otherwise panic("the gate could not run — a cell that starts `{CompilerCommandCellPrefix}` holds a second word")).clone()
+end 'commandWordOf'
+
+// optionNamesSpelledIn are the options that `text` spells, by name and once each, in the order it first spells them.
+public function optionNamesSpelledIn(text String) returns StringArray
+	var spaced = text.replace(LineFeed, with: Space)
+	for delimiter in SpellingDelimiters 'eachDelimiter'
+		spaced = spaced.replace(delimiter, with: Space)
+	end 'eachDelimiter'
+	var names = StringArray.create(0)
+	for token in whitespaceTokens(spaced) 'eachToken'
+		if not token.startsWith(OptionPrefix) then continue
+		let name = optionNameOf(token)
+		if name.replace("-", with: "").isEmpty() then continue
+		if not names.contains(name) then names.push(name.clone())
+	end 'eachToken'
+	return names
+end 'optionNamesSpelledIn'

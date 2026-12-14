@@ -1,0 +1,56 @@
+let ExcludedExportCaseDirName = "cli-run-a-task-beside-an-export-a-directive-excludes-runs"
+
+let ExcludedExportSource = "export function report() returns ExitCode\n\treturn 0\nend 'report'\n\n#if testing(true)\n\texport function helper(code ExitCode) returns ExitCode\n\t\treturn code\n\tend 'helper'\n#endif\n"
+
+let ExcludedTargetTaskCaseDirName = "cli-run-a-task-beside-a-task-a-target-directive-excludes-runs"
+
+// No host the gate runs on is a WASI one, so the branch is left out of every build of the file.
+let ExcludedTargetTaskSource = "export function report() returns ExitCode\n\treturn 0\nend 'report'\n\n#if os(wasi)\n\texport function helper() returns ExitCode\n\t\treturn 3\n\tend 'helper'\n#endif\n"
+
+let KeptBranchTaskCaseDirName = "cli-run-a-task-in-a-branch-the-build-keeps-runs"
+
+let KeptBranchTaskSource = "export function report() returns ExitCode\n\treturn 0\nend 'report'\n\n#if os(wasi)\n\texport function helper() returns ExitCode\n\t\treturn 3\n\tend 'helper'\n#else\n\texport function deployed() returns ExitCode\n\t\treturn 4\n\tend 'deployed'\n#endif\n"
+
+let KeptBranchTaskExitCode = 4
+
+let UnresolvedDirectiveCaseDirName = "cli-run-beside-a-task-file-whose-directive-does-not-resolve-reports-it"
+
+let UnresolvedDirectiveSource = "export function report() returns ExitCode\n\treturn 0\nend 'report'\n\n#if bogus(true)\n\texport function helper() returns ExitCode\n\t\treturn 3\n\tend 'helper'\n#endif\n"
+
+let UnresolvedDirectiveRefusal = "error E2064: <TREE>/tasks.maxtasks:5:5: Unknown conditional compilation function 'bogus'. Expected 'os', 'arch', 'testing', 'rcSanitize', 'leakReport', or 'debugstream'.\n"
+
+test 'a task runs and is the only one listed beside an export that an inactive directive excludes from the build'
+	let staged = harness.stagedTasks(ExcludedExportCaseDirName, source: ExcludedExportSource)
+	let ran = staged.run([harness.RunCommandName, "report"])
+	try staged.expectRun(ran, exitCode: 0, stdout: "", stderr: "", what: "`maxon run report`")
+	let listed = staged.run([harness.RunCommandName])
+	try staged.expectRun(listed, exitCode: 0, stdout: "report\n", stderr: "", what: "`maxon run`")
+	staged.discard()
+end 'a task runs and is the only one listed beside an export that an inactive directive excludes from the build'
+
+test 'a task that a target directive leaves out of the build is neither listed nor run'
+	let staged = harness.stagedTasks(ExcludedTargetTaskCaseDirName, source: ExcludedTargetTaskSource)
+	let listed = staged.run([harness.RunCommandName])
+	try staged.expectRun(listed, exitCode: 0, stdout: "report\n", stderr: "", what: "`maxon run`")
+	var rows = harness.CommandRows.create(0)
+	rows.push(harness.CommandRow.refused([harness.RunCommandName, "helper"], stderr: "error: {harness.TasksFileName} declares no task `helper`.\n", stdout: "report\n"))
+	try harness.expectRows(staged, rows: rows)
+	staged.discard()
+end 'a task that a target directive leaves out of the build is neither listed nor run'
+
+test 'a task in a branch of a directive that the build keeps is listed and run'
+	let staged = harness.stagedTasks(KeptBranchTaskCaseDirName, source: KeptBranchTaskSource)
+	let listed = staged.run([harness.RunCommandName])
+	try staged.expectRun(listed, exitCode: 0, stdout: "report\ndeployed\n", stderr: "", what: "`maxon run`")
+	let ran = staged.run([harness.RunCommandName, "deployed"])
+	try staged.expectRun(ran, exitCode: KeptBranchTaskExitCode, stdout: "", stderr: "", what: "`maxon run deployed`")
+	staged.discard()
+end 'a task in a branch of a directive that the build keeps is listed and run'
+
+test 'a task file whose directive does not resolve is refused with the compile own diagnostic and lists nothing'
+	let staged = harness.stagedTasks(UnresolvedDirectiveCaseDirName, source: UnresolvedDirectiveSource)
+	var rows = harness.CommandRows.create(0)
+	rows.push(harness.CommandRow.refused([harness.RunCommandName], stderr: UnresolvedDirectiveRefusal))
+	try harness.expectRows(staged, rows: rows)
+	staged.discard()
+end 'a task file whose directive does not resolve is refused with the compile own diagnostic and lists nothing'

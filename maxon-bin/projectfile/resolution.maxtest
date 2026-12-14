@@ -197,7 +197,7 @@ end 'a captured run whose stop is asked for ends its program rather than waiting
 test 'a project file that cannot be read is refused as a source that cannot be read'
 	let path = FilePath.joinedSpelling("maxon-bin/projectfile", name: "no-such.maxproj")
 	var walk = project.Walk.new()
-	let refusal = rosterRefusal(rosterOf(path, held: Option.none, walk: walk))
+	let refusal = rosterRefusal(rosterOf(path, held: Option.none, walk: walk, conditions: runnerConditions()))
 	requireOneDiagnostic(refusal, code: diag.errSourceUnreadable, file: path, line: 1)
 	table.assertEqStr(refusal.diagnostics.get(0).message, expected: diag.sourceUnreadable(path), label: "E1904's message")
 end 'a project file that cannot be read is refused as a source that cannot be read'
@@ -207,11 +207,11 @@ test 'a project file that does not lex is refused with the lexer own diagnostic'
 	var errs = diag.ErrorList.create(0)
 	_ = try syntax.lexSource(syntax.sourceOf(text.clone(), path: "broken.maxproj"), errs: errs, lenient: false) otherwise syntax.Tokens.create(0)
 	let lexed = try errs.pop() otherwise panic("the lexer refused nothing")
-	requireOneDiagnostic(rosterRefusal(rosterOfText(text.clone(), path: "broken.maxproj")), code: lexed.code, file: "broken.maxproj", line: 2)
+	requireOneDiagnostic(rosterRefusal(rosterOfText(text.clone(), path: "broken.maxproj", conditions: runnerConditions())), code: lexed.code, file: "broken.maxproj", line: 2)
 end 'a project file that does not lex is refused with the lexer own diagnostic'
 
 test 'a bare build of a project file of two targets is refused listing their words'
-	let targets = rosterTargets(rosterOfText(twoTargets.clone(), path: "app.maxproj"))
+	let targets = rosterTargets(rosterOfText(twoTargets.clone(), path: "app.maxproj", conditions: runnerConditions()))
 	let refusal = choiceRefusal(soleTargetOf("app.maxproj", targets: targets))
 	table.assertEqStr(refusal.text, expected: "error: app.maxproj declares 2 targets. Name one:\n", label: "the refusal's sentences")
 	table.assertEqStr(refusal.listed.joined(separator: listSeparator), expected: "first-target|second-target", label: "the listed words")
@@ -219,8 +219,23 @@ test 'a bare build of a project file of two targets is refused listing their wor
 	requireNoDiagnostics(refusal)
 end 'a bare build of a project file of two targets is refused listing their words'
 
+// A target that every build declares, one only a build for Windows does, one only a build for Linux does and one only a build
+// given --debugstream does, each in a branch indented as the layout has it.
+let conditionalTargets = "export function always() returns ExitCode\n\treturn 0\nend 'always'\n\n#if os(windows)\n\texport function on_windows() returns ExitCode\n\t\treturn 0\n\tend 'on_windows'\n#else\n\texport function elsewhere() returns ExitCode\n\t\treturn 0\n\tend 'elsewhere'\n#endif\n\n#if debugstream(true)\n\texport function traced() returns ExitCode\n\t\treturn 0\n\tend 'traced'\n#endif\n"
+
+function rosterWords(target ast.Target, debugStream bool) returns String
+	let targets = rosterTargets(rosterOfText(conditionalTargets.clone(), path: "app.maxproj", conditions: syntax.BuildConditions.make(target, debugStream: debugStream)))
+	return entryWordsOf(targets).joined(separator: listSeparator)
+end 'rosterWords'
+
+test 'the roster is the targets of the branches that the build it is read for keeps'
+	table.assertEqStr(rosterWords(ast.Target.windowsX64(), debugStream: false), expected: "always|on-windows", label: "the targets of a build for Windows")
+	table.assertEqStr(rosterWords(ast.Target.linuxX64(), debugStream: false), expected: "always|elsewhere", label: "the targets of a build for Linux")
+	table.assertEqStr(rosterWords(ast.Target.linuxX64(), debugStream: true), expected: "always|elsewhere|traced", label: "the targets of a build given --debugstream")
+end 'the roster is the targets of the branches that the build it is read for keeps'
+
 test 'the roster holds the byte offset of each target name'
-	let targets = rosterTargets(rosterOfText(twoTargets.clone(), path: "app.maxproj"))
+	let targets = rosterTargets(rosterOfText(twoTargets.clone(), path: "app.maxproj", conditions: runnerConditions()))
 	if targets.count() != 2 then panic("the roster holds {targets.count()} targets, not two")
 	for target in targets 'targets'
 		table.assertEqStr(twoTargets.sliceBytes(target.offset, endPos: target.offset + target.name.byteLength()), expected: target.name, label: "the text at the offset of {target.name}")

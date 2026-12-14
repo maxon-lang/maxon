@@ -2083,23 +2083,9 @@ let reservedPrefix = "__"
 // parseSourceInto parses the module of the handle from its source; a module of the library tier may declare its reserved
 // names. Where it recovers, a syntax error abandons only what it is in (Parser.recovers). With everyBranch it reads every
 // branch of a directive, as the formatter does, and the target chooses none.
-function parseSourceInto(module diag.ModuleID, consumes path String, consumes src Source, target ast.Target, debugStream bool, order ast.SourceOrder, libraryTier bool, recovers bool, minted ast.StringList, everyBranch bool) returns ParseResult
+function parseSourceInto(module diag.ModuleID, consumes path String, consumes src Source, conditions BuildConditions, order ast.SourceOrder, libraryTier bool, recovers bool, minted ast.StringList, everyBranch bool) returns ParseResult
 	var errs = diag.ErrorList.create(0)
-	var toks = Tokens.create(0)
-	var failed = false
-	try 'lex'
-		toks = lexSource(src, errs: errs, lenient: false)
-	end 'lex' otherwise 'refused'
-		failed = true
-	end 'refused'
-	if failed then return ParseResult.err(src.unparsed(module), errors: errs)
-	var resolved = Resolved.make(Tokens.create(0), lines: ast.StringList.create(0))
-	try 'directives'
-		resolved = resolveBuildDirectives(src, toks: toks, target: target, debugStream: debugStream, formatting: everyBranch, errs: errs)
-	end 'directives' otherwise 'unresolved'
-		failed = true
-	end 'unresolved'
-	if failed then return ParseResult.err(src.unparsed(module), errors: errs)
+	var resolved = try buildTokens(src, conditions: conditions, everyBranch: everyBranch, errs: errs) otherwise return ParseResult.err(src.unparsed(module), errors: errs)
 	let files = src.files.clone()
 	var p = Parser.new(src, toks: exchange(resolved.toks, value: Tokens.create(0)), module: module)
 	p.libraryTier = libraryTier
@@ -2126,12 +2112,12 @@ end 'parseSourceInto'
 export function parseModuleFiles(module diag.ModuleID, consumes path String, consumes filePaths ast.StringList, consumes fileTexts ast.StringList, target ast.Target, debugStream bool, order ast.SourceOrder, libraryTier bool, recovers bool, minted ast.StringList) returns ParseResult
 	var joined = ast.JoinedFiles.of(filePaths, texts: fileTexts, order: order)
 	let text = exchange(joined.text, value: "")
-	return parseSourceInto(module, path: path, src: Source.make(text, files: exchange(joined.files, value: ast.FileSpanList.create(0))), target: target, debugStream: debugStream, order: order, libraryTier: libraryTier, recovers: recovers, minted: minted, everyBranch: false)
+	return parseSourceInto(module, path: path, src: Source.make(text, files: exchange(joined.files, value: ast.FileSpanList.create(0))), conditions: BuildConditions.make(target, debugStream: debugStream), order: order, libraryTier: libraryTier, recovers: recovers, minted: minted, everyBranch: false)
 end 'parseModuleFiles'
 
 // parseFile parses one file as a module of its own for the x64 Windows target. With everyBranch it reads every branch of its
 // directives, recovering from a syntax error, as a module of the library tier, whose reserved names it may declare: dupescan
 // and the listing of tests name the declaration a place is in whatever target builds it.
 export function parseFile(module diag.ModuleID, path String, consumes text String, everyBranch bool) returns ParseResult
-	return parseSourceInto(module, path: path.clone(), src: sourceOf(text, path: path), target: ast.Target.windowsX64(), debugStream: false, order: ast.SourceOrder.forward, libraryTier: everyBranch, recovers: everyBranch, minted: ast.StringList.create(0), everyBranch: everyBranch)
+	return parseSourceInto(module, path: path.clone(), src: sourceOf(text, path: path), conditions: BuildConditions.make(ast.Target.windowsX64(), debugStream: false), order: ast.SourceOrder.forward, libraryTier: everyBranch, recovers: everyBranch, minted: ast.StringList.create(0), everyBranch: everyBranch)
 end 'parseFile'

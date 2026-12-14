@@ -372,8 +372,27 @@ export function resolveDirectives(src Source, consumes toks Tokens, target ast.T
 	return try resolveBuildDirectives(src, toks: toks, target: target, debugStream: false, formatting: formatting, errs: errs)
 end 'resolveDirectives'
 
+// BuildConditions is what the conditions of a build's directives read: the target it compiles for, and whether it is given
+// --debugstream.
+export type BuildConditions
+	export var target as ast.Target
+	export var debugStream as bool
+
+	export static function make(target ast.Target, debugStream bool) returns BuildConditions
+		return BuildConditions{target: target.clone(), debugStream: debugStream}
+	end 'make'
+end 'BuildConditions'
+
+// buildTokens is the tokens that src holds for a build under conditions: lexed, and its directives resolved, or with
+// everyBranch every branch kept. Whatever reads the declarations of a source for a build reads them here, so that it never
+// sees one that the build leaves out or misses one that the build compiles.
+export function buildTokens(src Source, conditions BuildConditions, everyBranch bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
+	let toks = try lexSource(src, errs: errs, lenient: false)
+	return try resolveBuildDirectives(src, toks: toks, target: conditions.target, debugStream: conditions.debugStream, formatting: everyBranch, errs: errs)
+end 'buildTokens'
+
 // resolveBuildDirectives is resolveDirectives of a build that is given --debugstream or not, which debugstream(...) reads.
-export function resolveBuildDirectives(src Source, consumes toks Tokens, target ast.Target, debugStream bool, formatting bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
+function resolveBuildDirectives(src Source, consumes toks Tokens, target ast.Target, debugStream bool, formatting bool, mutates errs diag.ErrorList) returns Resolved throws SyntaxError
 	if not holdsDirective(toks) then return Resolved.make(toks, lines: ast.StringList.create(0))
 	var w = DirectiveWalker.make(src, raw: toks, target: target, formatting: formatting)
 	w.debugStream = debugStream
