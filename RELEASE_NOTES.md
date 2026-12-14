@@ -15,6 +15,14 @@ release's version as its heading when the release is cut.
 
 ### Breaking changes
 
+- A compiled program that panics, faults (a nil read, a stack overflow, a divide fault) or meets a fatal error of the runtime
+  exits with 2, as a Go program does, where a panic and a fault exited with 1 and a fatal error with 70; after its line it lists
+  the stack of every green thread. A program whose green threads can never run again before `main` returns writes
+  `fatal error: all green threads are asleep - deadlock!` and exits with 2, where it wrote `fatal error: runtime abort 92
+  (schedulerDeadlock)` and exited with 92, and the scheduler's and `Scheduler.quiesce()`'s aborts (116, 123) exit with 2. When
+  two threads fail at once only the first writes, and a `main` that returns while another thread fails waits for its exit.
+  Fix: a caller or a test that checks for exit code 1, 70, 92, 116 or 123 from a failed program checks for 2, and one that
+  matches the deadlock's text matches the new line.
 - `sendable` and `isolated` after `implements` in a `where` clause are region bounds, whatever the program declares: an
   interface named `sendable` or `isolated` no longer bounds a type parameter. `where T implements sendable` judges each
   argument by what may cross between threads (`E3215`), so a type that implements the interface is refused where it is

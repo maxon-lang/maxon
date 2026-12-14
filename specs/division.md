@@ -44,7 +44,7 @@ sequence they emit is the unguarded one.
 
 ⚠ **`/` AND `mod` PART WAYS AT `i64.min` BY `-1`.** `a mod -1` is `0` for every `a`, so `mod` guards
 its divisor against `-1` as well as `0` and answers `0`. `i64.min / -1` has no representable quotient:
-it panics `integer overflow` with the standard backtrace and exits 1, on every target. `DivisionByZero`
+it panics `integer overflow` with the standard backtrace and exits 2, on every target. `DivisionByZero`
 is about the DIVISOR and does not cover it, so a `try` around the divide does not catch it.
 `specs/safety.md` owns both rules and their cases; the `mod` guard's COST is below, and it is nothing
 at all wherever the divisor's type or value rules `-1` out.

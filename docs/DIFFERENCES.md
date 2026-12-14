@@ -545,9 +545,9 @@
   (`counters().idleProcessors`), `schedGtRecordsCarved` (`counters().threadRecordsCarved`) and `schedProcessorCount`
   (`processorCount()`, a `WorkerCount` as that is, where maxon's is a `Count`), each refusing an argument (`E3036`).
   The scheduler's deadlock is maxon's: when main has not returned and nothing can run again of itself (an `awaitAny` of an
-  empty array, a wait that nothing can end), the thread that is counted idle last ends the program under the scheduler's lock
-  with the runtime abort 92 (`schedulerDeadlock`, `fatal error: runtime abort 92 (schedulerDeadlock)` on standard error), as
-  Go's `checkdead` does (`checkDead`, `runtime/deadlock.maxon`; the quiesce waiter is answered before it). It counts threads,
+  empty array, a wait that nothing can end), the thread that is counted idle last lets the scheduler's lock go and ends
+  the program through the fatal door with Go's text in Maxon's words, `fatal error: all green threads are asleep - deadlock!`,
+  the stack of each green thread and exit code 2, as Go's `checkdead` does (`checkDead`, `runtime/deadlock.maxon`; the quiesce waiter is answered before it). It counts threads,
   as maxon and Go do, not processors: the threads that run green threads (`schedMachinesOffset`) less those on the list of
   idle threads (`schedIdleThreadCountOffset`, Go's `nmidle`) and those counted as waiting for what only another thread can give
   them (`schedLockedThreadCountOffset`, Go's `nmidlelocked`), all three changed only under the scheduler's lock, and the
@@ -1007,7 +1007,7 @@
   again, the host's event queue may hold an event of an earlier owner of the entry that the watch waits on, and so the host must be
   asked before every park and after every wake, which only a green thread does. The thread ends with the watch whichever way it
   ends (`cancel()`, the close of the handle, the end of the service), leaving no green thread or heap. A watch is an event waiter: the
-  program is no deadlock (exit 92) while it waits for nothing but a watch of a process that runs, and, as with a `Timer`, an armed
+  program is no deadlock while it waits for nothing but a watch of a process that runs, and, as with a `Timer`, an armed
   watch does not keep the program alive once `main` returns (in an executable that counts its allocations the parked thread of a
   watch that was not cancelled is a reported leak). The row's answers map as follows: a watch above 0 `ExitWatch`, -2 (the host has no
   way to be told of the end of a process that runs, or its event queue refused the watch its entry)
@@ -1077,7 +1077,7 @@
   host that refused an action, is a panic naming the host's refusal, since the library refuses every signal the host would refuse
   first. Every watch of the program shares one green thread of the runtime, the hub; a watch costs no thread of its own, and the
   handler takes no lock and allocates nothing. The hub is an event waiter, so **a watch hides a deadlock**: a program whose only wait
-  is a signal is no deadlock (no exit 92), and one that waits for what never comes while it holds a watch waits until a signal;
+  is a signal is no deadlock, and one that waits for what never comes while it holds a watch waits until a signal;
   `Scheduler.quiesce()` does not return while a watch lives, whether a signal comes or not, and returns once the watch is
   cancelled. The last cancel of a signal gives it the action its first watch found
   (the default, or the ignore of a `nohup` start), but for a signal whose default ignores it (`resume`, `windowChange`) on Linux and
@@ -1264,7 +1264,7 @@
   settle by asking the host and a record could not. The helper asks the host before every park and after every wake, so a wake never
   posts the end of a process that runs, on any host. The helper
   counts among the live green threads and its parked wait among the event waiters, which an armed timer's count does as well: a
-  program that only waits for a notify is not quiet and meets no deadlock (abort 92 is for a main that nothing can ever let return, and
+  program that only waits for a notify is not quiet and meets no deadlock (the deadlock is for a main that nothing can ever let return, and
   a process that runs can end), and, as with a timer, the process still exits when `main` returns, an armed notify cutting nothing
   short (in an executable that counts its allocations the parked helper is a live green thread, which is reported as a leak, so a
   program ends its notifies with the cancel). The cost is one parked green thread (and its stack) for each armed notify, bounded by
@@ -1403,8 +1403,8 @@
   hub's entry, and for a close, a logoff or a shutdown a park for good after it, as Go's handler does, so the program has until the
   system ends it). The hub, its entry and its wake are made once and kept for the life of the process (no box the leak check counts),
   as Go keeps its signal queue, so that a handler that runs late never writes to an fd or a key that is another's; its green thread
-  runs from the first watch to the last cancel, parked as an event waiter, so a program whose only wait is a signal is no deadlock
-  (abort 92), one that watches nothing more is held to the deadlock again, and, as with a timer, a watch keeps nothing alive past
+  runs from the first watch to the last cancel, parked as an event waiter, so a program whose only wait is a signal is no deadlock,
+  one that watches nothing more is held to the deadlock again, and, as with a timer, a watch keeps nothing alive past
   `main`'s return. On Windows the console's control handler is installed by the first watch and kept, and it answers only the events
   whose number a watch has, leaving the others to the system's default; a child started in a process group of its own has Ctrl-C
   disabled by the system, and a watch does not enable it again (the system's rule: `CREATE_NEW_PROCESS_GROUP` disables Ctrl-C for

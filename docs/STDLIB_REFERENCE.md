@@ -2267,7 +2267,7 @@ A signal that comes again before it is taken is still one pending signal, and ev
 `Timer` is: only `cancel()` ends it, forgetting it is `E3919`, and a service's state that holds one implements `Ends` and its `finish` cancels it.
 Every watch of a program shares one green thread of the runtime, so a watch costs no thread of its own.
 
-**A watch hides a deadlock.** The runtime's hub is an event waiter, so a program whose only wait is a signal is no deadlock (no exit 92), and one that
+**A watch hides a deadlock.** The runtime's hub is an event waiter, so a program whose only wait is a signal is no deadlock, and one that
 waits for something that never comes while it holds a watch waits until a signal instead. `Scheduler.quiesce()` does not return while a watch
 lives.
 

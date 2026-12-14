@@ -67,6 +67,12 @@ let backtraceHeader = "Stack trace:"
 
 let backtraceFrame = "  in "
 
+// listingHeader and listingFrame open and continue the stack of one green thread that the runtime lists after a fatal line,
+// which a fence never pins: a fence pins the program's words, and the addresses differ on every run.
+let listingHeader = "green thread "
+
+let listingFrame = "  "
+
 let fileSectionPrefix = "// --- file:"
 
 let overlaySectionPrefix = "// --- stdlib-overlay:"
@@ -2286,15 +2292,16 @@ function checkSpecOutput(test SpecTest, text String, out ProgramOutput, target a
 end 'checkSpecOutput'
 
 // checkStderr is checkStream for standard error, whose block maxon wrote with its runner's name for the file of a fragment,
-// which is `<fragment>` here, and with the backtrace that maxon's panic prints and minimaxon's does not.
+// which is `<fragment>` here, and with the backtrace that maxon's panic prints and minimaxon's does not; the run's listing of
+// green threads is left out of what it is held to.
 function checkStderr(test SpecTest, text String, target ast.Target, actual String) returns TestResult
 	let block = fenceText(test, text: text, base: stderrFence, target: target)
 	let own = programFileNames(test, text: text)
 	var wanted = ""
 	if block.isSome() 'pinned'
-		wanted = withoutLibraryPanicLines(trimSpace(withoutBacktrace(replaceText(block.unwrap(), needle: "{test.name}{fragmentExtension}:", replacement: "{fragmentToken}:"))), own: own)
+		wanted = withoutLibraryPanicLines(trimSpace(withoutTraces(replaceText(block.unwrap(), needle: "{test.name}{fragmentExtension}:", replacement: "{fragmentToken}:"))), own: own)
 	end 'pinned'
-	return compareStream(stderrFence, wanted: wanted, actual: withoutLibraryPanicLines(withoutFaultAddress(actual), own: own))
+	return compareStream(stderrFence, wanted: wanted, actual: withoutLibraryPanicLines(withoutTraces(withoutFaultAddress(actual)), own: own))
 end 'checkStderr'
 
 // panicAtPrefix starts the line of a panic that names its place, `panic at File.maxon:12: message`.
@@ -2395,10 +2402,12 @@ function withoutFaultAddress(text String) returns String
 	return String.from(out)
 end 'withoutFaultAddress'
 
-// withoutBacktrace is text without the lines of a backtrace: a `Stack trace:` line and the `  in` lines after it.
-function withoutBacktrace(text String) returns String
+// withoutTraces is text without the lines of a backtrace, a `Stack trace:` line and the `  in` lines after it, and of a listing
+// of green threads, each `green thread` line and the indented lines after it.
+function withoutTraces(text String) returns String
 	var out = ByteArray.create(0)
-	var inTrace = false
+	var inBacktrace = false
+	var inListing = false
 	var at = 0 as Count
 	let n = text.byteLength()
 	while at < n 'lines'
@@ -2407,16 +2416,21 @@ function withoutBacktrace(text String) returns String
 			lineEnd = offsetBy(lineEnd, by: 1)
 		end 'scan'
 		let next = minCount(offsetBy(lineEnd, by: 1), b: n)
-		if matchesAt(text, at: at, needle: backtraceHeader) 'header'
-			inTrace = true
-		end 'header' else if not (inTrace and matchesAt(text, at: at, needle: backtraceFrame)) 'kept'
-			inTrace = false
+		if matchesAt(text, at: at, needle: backtraceHeader) 'backtrace'
+			inBacktrace = true
+			inListing = false
+		end 'backtrace' else if matchesAt(text, at: at, needle: listingHeader) 'listing'
+			inListing = true
+			inBacktrace = false
+		end 'listing' else if not (inBacktrace and matchesAt(text, at: at, needle: backtraceFrame) or inListing and matchesAt(text, at: at, needle: listingFrame)) 'kept'
+			inBacktrace = false
+			inListing = false
 			out.append(text.sliceBytes(at, endPos: next).toByteArray())
 		end 'kept'
 		at = next
 	end 'lines'
 	return String.from(out)
-end 'withoutBacktrace'
+end 'withoutTraces'
 
 // checkStream is whether the output of a run is the text of the block with that name, trimmed on both sides, or empty when
 // the test has no such block.

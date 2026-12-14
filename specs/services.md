@@ -4666,7 +4666,7 @@ SECOND `get` sends into freed memory.
 
 ⚠ **ONE SEND IS CLEAN EVEN UNDER THAT DEFECT.** The first message is already queued when the mailbox dies,
 so it is still handled and still answered; the loop only stops afterwards. **At `MAXON_MAX_PROCS` 1 and 16
-alike, two sends are exit 92 (`RuntimeAbort.schedulerDeadlock`) and a `.clone()` of the element read is
+alike, two sends are the deadlock (exit 2) and a `.clone()` of the element read is
 exit 89 (`slabFreeOfParkedSpan`)** — a heap corruption, not a diagnostic. This case
 therefore sends THREE times through three separate reads, and its answer is the accumulated total.
 ```maxon
@@ -11254,14 +11254,13 @@ error E3221: <fragment>:28:18: the message 'work' may wait (it awaits a reply fr
 <!-- procs: 4 -->
 ⛔⛔ **THE HALF OF THE DEADLOCK RULE THAT IS A RUNTIME PROPERTY.** No message of a service waits, so the only
 parked green thread a program can end up with is `main` or a coroutine of it, and a wait that nothing can end
-is the scheduler's `checkdead` (Go's, at `mput`): `RuntimeAbort.schedulerDeadlock`, **exit 92**, silent on both
-streams. The answer is a diagnosis rather than a hang: a wedged process tells you nothing and costs a 120 s
+is the scheduler's `checkdead` (Go's, at `mput`): the deadlock's fatal error on stderr and **exit 2**. The answer is a diagnosis rather than a hang: a wedged process tells you nothing and costs a 120 s
 harness timeout; a 92 names the condition.
 
 ⭐⭐ **THE DETECTOR DECIDES UNDER `__sched_lock`, SO THE ANSWER IS THE SAME AT EVERY PROCESSOR COUNT.** `main`
 parks on a select over nothing while four idle services keep every other processor free to go idle. The last
 machine to join the idle list runs `checkdead` in the same hold of the lock: no machine running, no timer,
-child or read pending, and `main` not finished is exit 92 at once. `procs: 4` is what makes this case take that
+child or read pending, and `main` not finished is the deadlock, exit 2, at once. `procs: 4` is what makes this case take that
 decision on the fourth idle machine rather than the only one.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -11298,10 +11297,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-92
+2
 ```
 ```stderr
-fatal error: runtime abort 92 (schedulerDeadlock)
+fatal error: all green threads are asleep - deadlock!
 ```
 
 <!-- test: deep-chain-of-continuations-runs -->
@@ -13305,7 +13304,7 @@ runs on its own stack, switched in from a machine's scheduler context — never 
 only after `main` has woken on seeing `Slow` begin, so no clock decides whether `main` woke while the coroutines
 were parked. An await that ran whatever it took off a run queue on the awaiter's own stack would run `main` on top
 of the coroutine, and `main`'s `await r1` — a reply only that coroutine can finish — would wait on the frame it
-stands on: such a runtime exits **92** (`schedulerDeadlock`) on one processor. Here both replies arrive.
+stands on: such a runtime is the deadlock (exit 2) on one processor. Here both replies arrive.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

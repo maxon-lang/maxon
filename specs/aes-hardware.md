@@ -367,7 +367,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-70
+2
 ```
 ```stderr
 fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size
@@ -389,7 +389,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-70
+2
 ```
 ```stderr
 fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size
@@ -419,7 +419,7 @@ end 'main'
 the last block fits
 ```
 ```exitcode
-70
+2
 ```
 ```stderr
 fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size
@@ -872,7 +872,7 @@ end 'main'
 two blocks fit
 ```
 ```exitcode
-70
+2
 ```
 ```stderr
 fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size
@@ -903,7 +903,7 @@ end 'main'
 the last group fits
 ```
 ```exitcode
-70
+2
 ```
 ```stderr
 fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size
@@ -928,7 +928,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-70
+2
 ```
 ```stderr
 fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size
@@ -1358,7 +1358,7 @@ end 'main'
 12 bytes fit
 ```
 ```exitcode
-70
+2
 ```
 ```stderr
 fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size
@@ -1396,7 +1396,7 @@ end 'main'
 an empty cipher text has a tag
 ```
 ```exitcode
-70
+2
 ```
 ```stderr
 fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size
@@ -1433,7 +1433,7 @@ end 'main'
 the last span fits
 ```
 ```exitcode
-70
+2
 ```
 ```stderr
 fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size
@@ -1535,7 +1535,7 @@ end 'main'
 the right size fits
 ```
 ```exitcode
-70
+2
 ```
 ```stderr
 fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size
@@ -1555,7 +1555,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-70
+2
 ```
 ```stderr
 fatal error: a hardware crypto routine was handed a buffer or schedule of the wrong size

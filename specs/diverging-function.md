@@ -398,7 +398,7 @@ end 'main'
 typealias Integer = int(i64.min to i64.max)
 ```
 ```exitcode
-1
+2
 ```
 ```stdout
 descending

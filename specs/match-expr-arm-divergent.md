@@ -57,7 +57,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at arm-panic.expression-hit.test:5: got the bad one
@@ -184,7 +184,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at arm-panic.interpolated-message.test:5: got value 7

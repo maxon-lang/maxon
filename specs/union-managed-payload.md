@@ -1711,7 +1711,7 @@ error E2015: <fragment>:11:3: Unsupported: `and fallthrough` into the payload-bi
 The same refusal on a BORROWED scrutinee, where the payload is retained rather
 than moved so the slot is intact — which makes the failure a silent TYPE CONFUSION instead of
 a crash: `b(n)`'s `Code` binding would read the `String` POINTER arm `a` matched. Unrefused it
-exits 1 (the pointer failing `Code`'s range check).
+exits 2 (the pointer failing `Code`'s range check).
 ```maxon
 typealias Code = int(0 to 255)
 

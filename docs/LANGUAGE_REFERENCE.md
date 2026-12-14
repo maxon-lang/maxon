@@ -4447,7 +4447,7 @@ panic at main.maxon:5: processValue: negative input, got -3
 ```
 
 The line is all the program prints: there is no trace of the calls. A recursion that outgrows its thread's stack stops
-with `panic: stack overflow at rip=0x<address> diag_base=0x<address>` and exit code 1 on every native target: `diag_base` is
+with `panic: stack overflow at rip=0x<address> diag_base=0x<address>`, the stack of every green thread and exit code 2 on every native target: `diag_base` is
 where the program's code starts in memory, against which `maxon debug --symbolize` maps `rip` to its line. A range failure, a negative shift count and
 `i64.min / -1` are not panics: they are `ArithmeticError` failures covered by `try` (see [Range Checks](#range-checks)).
 
@@ -5871,7 +5871,7 @@ Each of these aborts writes `fatal error: runtime abort N (name)` to stderr, the
 | 123 | a second green thread waits in `Scheduler.quiesce()` while one already does |
 
 A program built with `--count-allocations` exits with 99 when `main` left a service's message or a green thread live,
-as it does for a leak. Exit code 70 with `fatal error: <reason>` on stderr is a broken runtime invariant: a bug in the
+as it does for a leak. Exit code 2 with `fatal error: <reason>` on stderr is a broken runtime invariant: a bug in the
 compiler or its runtime, worth reporting with the program that produced it. Exit code 2 with
 `fatal error: cannot open standard fds` is the start-up check described under [Entry Point](#entry-point). On Linux and
 macOS, SIGQUIT ends a program that runs the scheduler with exit code 2, after the dump of its runtime's state on stderr,

@@ -77,9 +77,9 @@ end 'testReady'
 
 // runtimeUnit is the entries of the runtime that the test programs and the entry stub call, for the target the programs
 // run on, written in assembly by the internal convention: alloc, free, write, a stand-in for itoa, checkLeaks, which
-// exits with the runtime's leak code and writes no report, panic, which exits with the panic code and writes nothing,
-// reaperAtStart, hashAtStart and cpuAtStart, which return, and stubExit, which exits with its code. A test program uses no
-// scheduler, so its entry calls main itself (start.maxon) and needs nothing of the scheduler's.
+// exits with the runtime's leak code and writes no report, panic and the fatal door's end (fatalEnd), which exit with the panic
+// code and write nothing, reaperAtStart, hashAtStart, cpuAtStart and exitClaim, which return, and stubExit, which exits with its
+// code. A test program uses no scheduler, so its entry calls main itself (start.maxon) and needs nothing of the scheduler's.
 export function runtimeUnit(target ast.Target, count bool) returns CodeUnit
 	var u = match target.arch 'arch'
 		x64 gives x64RuntimeUnit(target.system, count: count)
@@ -94,6 +94,9 @@ export function runtimeUnit(target ast.Target, count bool) returns CodeUnit
 	rRet(u, a: target.arch)
 	// Nor does a test program read the processor's features, which the single-thread entry has the runtime store first.
 	u.defineCode(ir.rtSymbol(ir.Rt.rtCpuAtStart))
+	rRet(u, a: target.arch)
+	// Nor does a test program have a second thread to contend for the exit claim, which the fault handler takes first.
+	u.defineCode(ir.rtSymbol(ir.Rt.rtExitClaim))
 	rRet(u, a: target.arch)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtStubExit))
 	match target.arch 'door'
@@ -195,6 +198,7 @@ function windowsRuntimeUnit(count bool) returns CodeUnit
 	u.asm.bind(clean)
 	asmEpilogue(u)
 	u.defineCode(ir.rtSymbol(ir.Rt.rtPanic))
+	u.defineCode(ir.rtSymbol(ir.Rt.rtFatalEnd))
 	asmPrologue(u)
 	u.asm.movImm(rcx, imm: testPanicExitCode)
 	emitExit(u, system: ast.TargetSystem.windows)
@@ -238,6 +242,7 @@ function linuxRuntimeUnit(count bool) returns CodeUnit
 	u.asm.bind(clean)
 	u.asm.ret()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtPanic))
+	u.defineCode(ir.rtSymbol(ir.Rt.rtFatalEnd))
 	u.asm.movImm(rdi, imm: testPanicExitCode)
 	emitExit(u, system: ast.TargetSystem.linux)
 	return u
@@ -298,6 +303,7 @@ function arm64RuntimeUnit(system ast.TargetSystem, count bool) returns CodeUnit
 	u.asm.bind(clean)
 	u.asm.arm64Ret()
 	u.defineCode(ir.rtSymbol(ir.Rt.rtPanic))
+	u.defineCode(ir.rtSymbol(ir.Rt.rtFatalEnd))
 	u.asm.arm64MovImm(arm64StubArg(0), value: testPanicExitCode)
 	emitArm64Exit(u, system: system)
 	return u
@@ -363,7 +369,7 @@ let testLeakExitCode = 99
 let testLiveSymbol = "test.live"
 
 // testPanicExitCode is the runtime's exit code for a panic, which a fault ends as.
-let testPanicExitCode = 1
+let testPanicExitCode = 2
 
 // codeByte is the byte of code at an offset.
 export function codeByte(code ByteArray, at Count) returns Count

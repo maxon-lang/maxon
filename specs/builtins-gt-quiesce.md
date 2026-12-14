@@ -153,7 +153,7 @@ end 'main'
 fatal error: runtime abort 123 (schedulerQuiesceWaiterTaken)
 ```
 ```exitcode
-123
+2
 ```
 
 <!-- test: builtins-gt-quiesce.races-coroutine-completion-across-many-rounds -->

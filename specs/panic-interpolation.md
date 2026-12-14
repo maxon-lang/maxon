@@ -54,7 +54,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at panic-interpolation.basic-int.test:5: value is 42
@@ -75,7 +75,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at panic-interpolation.multiple-values.test:6: 10 != 20
@@ -96,7 +96,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at panic-interpolation.expression.test:6: result: 7
@@ -116,7 +116,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at panic-interpolation.format-spec.test:5: hex: 2a
@@ -141,7 +141,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at panic-interpolation.in-function.test:6: check failed: -5 is negative
@@ -161,7 +161,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at panic-interpolation.plain-string-unchanged.test:4: simple message

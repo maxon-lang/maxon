@@ -653,7 +653,7 @@ end 'main'
 fatal error: a machine pin was released by a green thread that holds none
 ```
 ```exitcode
-70
+2
 ```
 
 <!-- test: builtins-cpu-parallel.a-pinned-service-outlives-main-and-resumes-on-its-machine -->

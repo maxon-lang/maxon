@@ -90,7 +90,7 @@ function monitorMain(context Count)
 			idle = 0
 			delay = monitorFirstMicros
 		end 'woken'
-		if isFrozen(scheduler) 'frozen'
+		if dumpAsked(scheduler) 'frozen'
 			#if os(Windows)
 				dumpAndExit(scheduler, writer: context, signalContext: noSignalContext)
 			#else
@@ -323,8 +323,10 @@ end 'takeExitClaim'
 		end 'pending'
 		let monitor = __Raw.loadWord(scheduler, offset: schedMonitorOffset)
 		// Go's preemptM takes suspendLock with a blocking lock. This tries the lock's door alone: an exit holds the claim for good
-		// and its hooks still need the monitor, which a blocking lock would put to sleep for good.
-		if __Raw.compareExchange(scheduler, offset: schedExitClaimOffset, expected: 0, desired: mutexLocked) != 0 then return
+		// and its hooks still need the monitor, which a blocking lock would put to sleep for good. The thread that holds the claim
+		// for good, the fatal door's as it freezes the world, suspends under it, since it alone ends the process.
+		let claimed = __Raw.loadAcquire(scheduler, offset: schedExitingOffset) == __Raw.threadContext()
+		if not claimed and __Raw.compareExchange(scheduler, offset: schedExitClaimOffset, expected: 0, desired: mutexLocked) != 0 then return
 		let counted = preemptCounts(scheduler) != 0
 		var start = 0 as Count
 		if counted then start = nanotime(monitor)
@@ -351,7 +353,7 @@ end 'takeExitClaim'
 			_ = __Raw.callImport1("ResumeThread", arg1: handle)
 			if counted then countStop(scheduler, finding: finding, start: start, now: nanotime(monitor))
 		end 'suspended'
-		unlock(scheduler, offset: schedExitClaimOffset)
+		if not claimed then unlock(scheduler, offset: schedExitClaimOffset)
 	end 'preemptThread'
 
 	// writableByOthers is whether a thread other than the stack's own may write the word at an address: its page is

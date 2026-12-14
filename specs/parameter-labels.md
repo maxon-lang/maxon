@@ -994,7 +994,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at multi-line-call-panic.test:4: stopped

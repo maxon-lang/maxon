@@ -230,23 +230,12 @@ function emitRunMainAndExit(mutates u CodeUnit, count bool)
 	u.asm.callSymbol(runMainSymbol)
 	if count then callRuntime(u, entry: ir.Rt.rtCheckLeaks, arg: resultWord())
 	u.asm.mov(argWord(), src: resultWord())
-	emitStubExit(u, faulted: false)
+	u.asm.movImm(x64InternalArg(1), imm: stubExitReturned)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtStubExit))
 end 'emitRunMainAndExit'
 
-// The second word of rt.stubExit: whether the program ends after a fault's panic line, or after main returned.
-let stubExitFaulted = 1
-
+// stubExitReturned is the second word of rt.stubExit, which says main returned: a fault ends through rt.fatalEnd.
 let stubExitReturned = 0
-
-function stubExitWord(faulted bool) returns FullRangeInt
-	return stubExitFaulted if faulted else stubExitReturned
-end 'stubExitWord'
-
-// emitStubExit ends the program through the exit door (rt.stubExit) with the exit code in the convention's first word.
-function emitStubExit(mutates u CodeUnit, faulted bool)
-	u.asm.movImm(x64InternalArg(1), imm: stubExitWord(faulted))
-	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtStubExit))
-end 'emitStubExit'
 
 // x64SystemArg is the register of a word of a call of the system that the stub makes: a DLL function's on Windows, a
 // system call's on Linux.
@@ -387,8 +376,9 @@ end 'emitThreadStart'
 // without it a stack overflow or an access violation ends the process with no word of what happened.
 let faultSymbol = "rt.fault"
 
-// faultExitCode is what a fault exits with: the runtime's panic code, since a fault ends the program as a panic does.
-let faultExitCode = 1
+// faultExitCode is what the stub ends the process with at a fault and at a panic of its own: the runtime's fatal door's code, Go's
+// exit(2), since a fault ends the program as a panic does.
+let faultExitCode = 2
 
 // faultStackGuarantee is the stack Windows keeps past the guard page for the handler (SetThreadStackGuarantee), since a
 // stack overflow runs the handler on the stack it has spent. Maxon keeps the same.
@@ -408,6 +398,9 @@ let exceptionCodeOffset = 0
 
 let exceptionAddressOffset = 16
 
+// exceptionContextOffset is where an EXCEPTION_POINTERS holds its CONTEXT, the registers of the faulting code.
+let exceptionContextOffset = 8
+
 // faultLineOpening is a fault's panic line up to the faulting address.
 function faultLineOpening(fault target.Fault) returns String
 	return "panic: {fault.words()} at {faultRipKey}0x"
@@ -419,7 +412,8 @@ function runtimeStackGuardPaths() returns target.GuardPaths
 end 'runtimeStackGuardPaths'
 
 // The handler's frame below the shadow space: WriteFile's fifth argument, the count it writes back, the fault line's tail
-// from faultDigitsSlot (FaultTail), the faulting address and the code's start. faultFrameSize keeps rsp 16-byte aligned at
+// from faultDigitsSlot (FaultTail), the faulting address, the code's start, the fault's registers, the panic line's opening and
+// the thread's context, which the calls into the runtime do not keep in a register. faultFrameSize keeps rsp 16-byte aligned at
 // each call, since the handler is entered 8 bytes off.
 let faultFifthArgSlot = 32
 
@@ -433,7 +427,13 @@ let faultAddressSlot = 96
 
 let faultBaseSlot = 104
 
-let faultFrameSize = 120
+let faultRegistersSlot = 112
+
+let faultOpeningSlot = 120
+
+let faultContextSlot = 128
+
+let faultFrameSize = 136
 
 // faultRipKey and faultBaseKey name the fault line's two addresses, which `debug --symbolize` takes as they are printed: it maps
 // the first against the second alone, since macOS and a DYNAMIC_BASE PE load the image anywhere.
@@ -502,12 +502,15 @@ function emitStackGuarantee(mutates u CodeUnit)
 end 'emitStackGuarantee'
 
 // emitFaultHandler writes the vectored exception handler (Win64 ABI: the EXCEPTION_POINTERS in rcx, the answer in rax).
-// For a fault it converts it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>` to standard error and exits, as maxon's does; up to
-// the exit door it calls nothing but kernel32 and allocates nothing, so the line is written when the heap or the stack is what
-// failed. Every other exception goes on to the system.
+// For a fault it converts it writes `panic: <what> at rip=0x<address> diag_base=0x<code start>` to standard error and ends the
+// program through the fatal door (emitFaultExit), as maxon's does; up to the end of the line it calls nothing but the exit claim
+// and kernel32 and allocates nothing, so the line is written when the heap or the stack is what failed. Every other exception
+// goes on to the system.
 function emitFaultHandler(mutates u CodeUnit)
 	let report = u.asm.newLabel()
 	u.asm.subImm(rsp, imm: faultFrameSize)
+	u.asm.load(r11, base: rcx, disp: exceptionContextOffset)
+	u.asm.store(rsp, disp: faultRegistersSlot, src: r11)
 	u.asm.load(rax, base: rcx, disp: exceptionRecordOffset)
 	u.asm.loadWord32(rdx, base: rax, disp: exceptionCodeOffset)
 	u.asm.load(r11, base: rax, disp: exceptionAddressOffset)
@@ -522,16 +525,26 @@ function emitFaultHandler(mutates u CodeUnit)
 	emitFaultExit(u, system: ast.TargetSystem.windows)
 end 'emitFaultHandler'
 
-// emitFaultExit writes the panic line whose opening rax holds and the faulting address, and ends the program with
-// faultExitCode through the exit door, which takes the exit claim first. A thread with no context yet has no runtime to run
-// the door's code, nor a monitor to wait out, and ends the process at once.
+// emitFaultExit is the fault's way through the runtime's fatal door, as Go's sighandler goes through startpanic_m: the exit claim
+// first (rt.exitClaim), so that no other failure's line and no exit of main's comes between, then the panic line whose opening rax
+// holds and the faulting address, then the listing of the green threads from the fault's registers and the end (rt.fatalEnd). A
+// thread with no context yet has no runtime to run the door's code, nor a monitor to wait out: it writes the line and ends the
+// process at once with the door's code.
 function emitFaultExit(mutates u CodeUnit, system ast.TargetSystem)
-	emitFaultReport(u, system: system)
+	let unclaimed = u.asm.newLabel()
 	let alone = u.asm.newLabel()
-	emitLoadContext(u, system: system, dst: rdx)
-	u.asm.jumpIfZero(rdx, label: alone)
-	u.asm.movImm(argWord(), imm: faultExitCode)
-	emitStubExit(u, faulted: true)
+	u.asm.store(rsp, disp: faultOpeningSlot, src: rax)
+	emitLoadContext(u, system: system, dst: argWord())
+	u.asm.store(rsp, disp: faultContextSlot, src: argWord())
+	u.asm.jumpIfZero(argWord(), label: unclaimed)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtExitClaim))
+	u.asm.bind(unclaimed)
+	u.asm.load(rax, base: rsp, disp: faultOpeningSlot)
+	emitFaultReport(u, system: system)
+	u.asm.load(r11, base: rsp, disp: faultContextSlot)
+	u.asm.jumpIfZero(r11, label: alone)
+	u.asm.load(argWord(), base: rsp, disp: faultRegistersSlot)
+	u.asm.callSymbol(ir.rtSymbol(ir.Rt.rtFatalEnd))
 	u.asm.bind(alone)
 	u.asm.movImm(x64SystemArg(system, index: 0), imm: faultExitCode)
 	emitExit(u, system: system)

@@ -119,7 +119,7 @@ into a recycled struct, not only a wrong read.
 Awaiting any of zero promises can never complete. The scan finds nothing, the registration has no slot to
 register on, and the caller parks with nothing that can ever ready it. Once every machine is idle, the last
 one to join the idle list runs the deadlock check (`__sched_checkdead`, Go's `checkdead` at `mput`): no
-machine running, no timer, child or read pending, and `main` not finished — **exit 92**, the same answer a
+machine running, no timer, child or read pending, and `main` not finished — the deadlock, **exit 2**, the same answer a
 plain `await` of a thread nobody can run gets. Go's `select {}` reaches its own deadlock detector for
 exactly this reason. `an-empty-array-is-a-scheduler-deadlock` pins it.
 
@@ -499,10 +499,10 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-92
+2
 ```
 ```stderr
-fatal error: runtime abort 92 (schedulerDeadlock)
+fatal error: all green threads are asleep - deadlock!
 ```
 
 <!-- test: await-any.the-losers-are-dropped-when-the-array-dies -->

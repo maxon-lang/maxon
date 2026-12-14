@@ -101,7 +101,7 @@ panic at main.maxon:5: processValue: negative input, got -3
 ```
 
 The line is all the program prints: there is no trace of the calls. A recursion that outgrows its thread's stack stops
-with `panic: stack overflow at rip=0x<address> diag_base=0x<address>` and exit code 1 on every native target: `diag_base` is
+with `panic: stack overflow at rip=0x<address> diag_base=0x<address>`, the stack of every green thread and exit code 2 on every native target: `diag_base` is
 where the program's code starts in memory, against which `maxon debug --symbolize` maps `rip` to its line. A range failure, a negative shift count and
 `i64.min / -1` are not panics: they are `ArithmeticError` failures covered by `try` (see [Range Checks](/docs/language/ranged-typealiases/#range-checks)).
 

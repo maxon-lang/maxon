@@ -15,7 +15,7 @@ status 1. Every native lane installs one: a vectored exception handler on **x64-
 **arm64-macOS** and **arm64-Linux**.
 
 **A STACK OVERFLOW IS A PANIC.** A recursion that outgrows its thread's stack prints
-`panic: stack overflow`, the standard backtrace, and exits 1 on every native lane. On `wasm32-wasi` the
+`panic: stack overflow`, the standard backtrace, and exits 2 on every native lane. On `wasm32-wasi` the
 engine owns the stack, so running out of it is wasmtime's own trap, like every other wasm fault. The
 handler needs stack of its own once the thread's is spent: Windows reserves it with
 `SetThreadStackGuarantee`, and a POSIX lane runs the handler on the thread's alternate signal stack. A
@@ -64,7 +64,7 @@ is still produced silently. Float `mod` does not exist (`mod` is integer-only).
 **`i64.min / -1` PANICS `integer overflow`, ON EVERY TARGET.** `DivisionByZero` is about the
 DIVISOR being zero and says nothing about a quotient that does not fit: `i64.min / -1` is
 `i64.max + 1`, so `/` has no value to return and the program stops. It prints
-**`panic: integer overflow`**, the standard backtrace, and exits 1 — identically on x64-windows,
+**`panic: integer overflow`**, the standard backtrace, and exits 2 — identically on x64-windows,
 x64-linux, arm64-macos, arm64-linux and wasm32-wasi. A `try (a / b) otherwise …` does not catch it:
 the `try` handles the zero divisor, and an overflow is not that error.
 
@@ -1143,7 +1143,7 @@ Stack trace:
 <!-- skip: language difference: arithmetic that can fail needs a proof or a try, so maxon's run-time trap is a compile error here (docs/DIFFERENCES.md: Arithmetic that can fail needs a proof or a `try`) -->
 ### Unbounded recursion panics `stack overflow`
 A recursion with no base case outgrows its thread's stack. The program stops with the standard fault
-shape — the panic line, the innermost 100 frames and the elision line — and exits 1. `wasm32-wasi` is
+shape — the panic line, the innermost 100 frames and the elision line — and exits 2. `wasm32-wasi` is
 excluded because the engine owns that stack: running out of it is wasmtime's own trap.
 ```maxon
 typealias Depth = int(0 to i64.max)
@@ -1426,7 +1426,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic: nil pointer or invalid memory access

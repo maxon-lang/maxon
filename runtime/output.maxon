@@ -2,8 +2,9 @@
 // built to count its allocations. A panic and a leak write a few strings and exit, allocating nothing but the count's
 // digits, so they work when the heap is the thing that failed.
 
-// panicExitCode is what a panic exits with.
-let panicExitCode = 1 as Count
+// fatalExitCode is what a panic, a fatal error, a runtime abort and a fault end the process with, Go's exit(2) at the end of
+// fatalpanic and fatalthrow.
+let fatalExitCode = 2 as Count
 
 let panicPrefix = "panic: "
 
@@ -89,42 +90,92 @@ function osWriteStandard(stream Count, bytes Count)
 	_ = writeFileHandle(standardHandle(stream), buffer: collectionData(bytes), length: collectionLength(bytes))
 end 'osWriteStandard'
 
-// panicWith is what a panic runs: it writes the message to standard error and exits.
+// The fatal door, Go's fatalpanic and fatalthrow, which a panic, a fatal error, a runtime abort and a fault all go through: the
+// exit claim is taken before a byte is written (Go's startpanic_m, whose lock of paniclk is held here for good), then the
+// message is written, then the stack of every green thread, and the process ends with fatalExitCode (fatalEnd, Go's dopanic_m).
+// A second thread that fails meanwhile waits on the claim for good, as Go's second panicking M sleeps, and so does main's end
+// (endProcess), as Go's main parks while panicking: the first failure's message is the one written, whole.
+
+// panicWith is what a panic runs: it writes the message to standard error and ends the process through the fatal door.
 function panicWith(message String)
+	fatalClaim()
 	let handle = standardError()
 	writeHandle(handle, text: panicPrefix)
 	writeHandle(handle, text: message)
 	writeHandle(handle, text: panicEnd)
-	exitProgram(panicExitCode, ending: ProgramEnd.aborted)
+	fatalEnd(noRegisters)
 end 'panicWith'
 
 // panicAt is what the program's own panic runs: the message after the file and line of the call.
 function panicAt(location String, message String)
-	let handle = standardError()
-	writeHandle(handle, text: panicAtPrefix)
-	writeHandle(handle, text: location)
-	writeHandle(handle, text: panicAtSeparator)
-	writeHandle(handle, text: message)
-	writeHandle(handle, text: panicEnd)
-	exitProgram(panicExitCode, ending: ProgramEnd.aborted)
+	fatalClaim()
+	writePanicSite(location)
+	writeHandle(standardError(), text: message)
+	writeHandle(standardError(), text: panicEnd)
+	fatalEnd(noRegisters)
 end 'panicAt'
 
 // panicEmptySlot is the panic of a lent read of an empty slot of an array: the code of each such read calls it, rather
 // than format the message itself, since the read is common and its panic cold.
 function panicEmptySlot(location String, index Count)
+	fatalClaim()
+	writePanicSite(location)
 	let handle = standardError()
-	writeHandle(handle, text: panicAtPrefix)
-	writeHandle(handle, text: location)
-	writeHandle(handle, text: panicAtSeparator)
 	writeHandle(handle, text: emptySlotPrefix)
 	writeHandle(handle, text: itoa(index, unsigned: true))
 	writeHandle(handle, text: emptySlotSuffix)
 	writeHandle(handle, text: panicEnd)
-	exitProgram(panicExitCode, ending: ProgramEnd.aborted)
+	fatalEnd(noRegisters)
 end 'panicEmptySlot'
 
+// testHoldDoorClaimed is the bit of schedTestHoldsOffset that a test of the runtime sets to hold the fatal door once it has the exit
+// claim, before it writes (endHold): a second failure, or main's end, then certainly comes while the first holds the door.
+let testHoldDoorClaimed = 4294967296 as Count
+
+// fatalClaim is the fatal door's first act, Go's startpanic_m: the exit claim, before a byte is written.
+function fatalClaim()
+	let context = __Raw.threadContext()
+	takeExitClaim(context)
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	// The hold is called through its address (schedFatalHoldCodeOffset), as the listing is: its lock and its blocking call reach
+	// the door again, a cycle the link refuses a stack depth through.
+	if scheduler == noScheduler then return
+	let hold = __Raw.loadWord(scheduler, offset: schedFatalHoldCodeOffset)
+	if hold != 0 then _ = __Raw.callCode1(hold, arg1: context)
+end 'fatalClaim'
+
+// fatalHold is the fatal door's test hold (testHoldDoorClaimed) of the thread whose context it is given, which holds the door.
+function fatalHold(context Count) returns Count
+	endHold(__Raw.loadWord(context, offset: contextGreenOffset) != noGreen, hold: testHoldDoorClaimed)
+	return 0
+end 'fatalHold'
+
+// writePanicSite writes the opening of a panic at a location, up to its message.
+function writePanicSite(location String)
+	let handle = standardError()
+	writeHandle(handle, text: panicAtPrefix)
+	writeHandle(handle, text: location)
+	writeHandle(handle, text: panicAtSeparator)
+end 'writePanicSite'
+
+// fatalEnd is the rest of the fatal door once the message is written, Go's dopanic_m and exit(2): the stack of every green thread,
+// the failing one's from registers (fatalTraceback), and the end of the process. The entry stub calls it at a fault on a thread
+// that has a context, once it has taken the exit claim and written the panic line, with the fault's registers: a signal's context
+// on Linux and macOS, the CONTEXT the vectored handler was given on Windows.
+function fatalEnd(registers Count)
+	let scheduler = schedulerOfThread()
+	// The listing is called through its address (schedFatalCodeOffset), as descendantsGateAtExit calls the gate: code under a wipe
+	// of the stack reaches the door, and the link refuses a stack depth through the listing's stack switch and its cycle back to
+	// the door (wipeStack's). A program without the scheduler has no green thread to list.
+	if scheduler != noScheduler 'listed'
+		let listing = __Raw.loadWord(scheduler, offset: schedFatalCodeOffset)
+		if listing != 0 then _ = __Raw.callCode1(listing, arg1: registers)
+	end 'listed'
+	exitProgram(fatalExitCode, ending: ProgramEnd.aborted)
+end 'fatalEnd'
+
 // The runtime's aborts, maxon's (its RuntimeAbort): each writes `fatal error: runtime abort N (name)` to standard error and
-// exits with N.
+// goes through the fatal door.
 let abortPrefix = "fatal error: runtime abort "
 
 let abortNameStart = " ("
@@ -132,21 +183,20 @@ let abortNameStart = " ("
 let abortNameEnd = ")\n"
 
 // A fatal error, maxon's RuntimeFatal: a program's misuse of the runtime that no handler can catch, which writes `fatal error:
-// <reason>` to standard error and exits with fatalExitCode.
+// <reason>` to standard error and goes through the fatal door.
 let fatalPrefix = "fatal error: "
 
-let fatalEnd = "\n"
+let fatalLineEnd = "\n"
 
-let fatalExitCode = 70 as Count
-
-// runtimeFatal writes the fatal error of a reason and exits with fatalExitCode.
+// runtimeFatal is Go's fatal and throw: the fatal error of a reason, through the fatal door.
 function runtimeFatal(reason String)
+	fatalClaim()
 	writeFatal(reason)
-	exitProgram(fatalExitCode, ending: ProgramEnd.aborted)
+	fatalEnd(noRegisters)
 end 'runtimeFatal'
 
-// lockFatal is Go's throw from a runtime lock, sleep or note: runtimeFatal without the exit claim, which is a runtime lock
-// itself, so that a broken lock ends the process without a wait on one.
+// lockFatal is Go's throw from a runtime lock, sleep or note: runtimeFatal without the exit claim and the listing, since the claim is a
+// runtime lock itself, so that a broken lock ends the process without a wait on one.
 function lockFatal(reason String)
 	writeFatal(reason)
 	__Raw.exitProcess(fatalExitCode)
@@ -157,18 +207,19 @@ function writeFatal(reason String)
 	let handle = standardError()
 	writeHandle(handle, text: fatalPrefix)
 	writeHandle(handle, text: reason)
-	writeHandle(handle, text: fatalEnd)
+	writeHandle(handle, text: fatalLineEnd)
 end 'writeFatal'
 
-// runtimeAbort writes the abort of a code and its name and exits with the code.
+// runtimeAbort writes the abort of a code and its name, through the fatal door.
 function runtimeAbort(code Count, name String)
+	fatalClaim()
 	let handle = standardError()
 	writeHandle(handle, text: abortPrefix)
 	writeHandle(handle, text: itoa(code, unsigned: true))
 	writeHandle(handle, text: abortNameStart)
 	writeHandle(handle, text: name)
 	writeHandle(handle, text: abortNameEnd)
-	exitProgram(code, ending: ProgramEnd.aborted)
+	fatalEnd(noRegisters)
 end 'runtimeAbort'
 
 // panicIndex is the panic of the array entries when an index is past the end.
@@ -235,9 +286,11 @@ function exitProgram(code Count, ending ProgramEnd)
 	exitProcess(last)
 end 'exitProgram'
 
-// stubExit is the entry stub's end of the program: after main returned, or after a fault's panic line.
+// stubExit is the entry stub's end of the program after main returned, or after a fault's panic line from a stub that gives the
+// runtime no registers of the fault, which ends through the fatal door from the handler's own frame.
 function stubExit(code Count, faulted bool)
-	exitProgram(code, ending: ProgramEnd.aborted if faulted else ProgramEnd.returned)
+	if faulted then fatalEnd(noRegisters)
+	exitProgram(code, ending: ProgramEnd.returned)
 end 'stubExit'
 
 // boundsTestsAtExit is what Process.exit calls before it ends the process: it does nothing, and a build given

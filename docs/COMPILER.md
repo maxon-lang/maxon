@@ -802,7 +802,7 @@ Directives in comments say what the program must do:
 | Directive | Meaning |
 |---|---|
 | `//> text` | one expected line of stdout, in order (none means stdout must be empty) |
-| `// expect-exit: N` | expected exit code (default 0; a panic exits 1) |
+| `// expect-exit: N` | expected exit code (default 0; a panic exits 2) |
 | `// expect-stderr: text` | the native run's standard error must hold the text (a part of it, as a command case's); the interpreter's run is not held to it |
 | `// expect-error: E3102` | compiling must fail with this code; `E3102 at 7:5` also pins the line and column. A program may have several, and each is satisfied by an error of its own: an error satisfies one directive, so two directives need two errors. A directive with a position takes an error of its code there, and one without takes any error of its code that no directive has taken, the positioned ones first. An error that no directive names does not fail the program |
 | `// expect-free: label` | the interpreter must free the program's values in the order of these lines, one value each, as `maxon interp --frees` prints them (`string "a1"`, a string named by its text as `Strconv.quote` writes it, `array`, `record`, `slot map`) |
@@ -4224,8 +4224,8 @@ output and exit code are its own, a violation exits with 4 and a program that ou
   and has not started. Timers due at once fire in the order they are due, then in the order they were armed. Members of one
   strand reach each other's data, and a coroutine reaches the state its root's message holds.
   When no thread can run and no timer is set while main has not returned and a thread waits or a behaviour is queued, the run
-  is a **deadlock**: it ends as the runtime's does (`runtime/deadlock.maxon`), with `fatal error: runtime abort 92
-  (schedulerDeadlock)` on standard error and exit code 92, a quiesce waiter answered first, so that a program that deadlocks gives
+  is a **deadlock**: it ends as the runtime's does (`runtime/deadlock.maxon`), with `fatal error: all green threads are
+  asleep - deadlock!` on standard error and exit code 2, a quiesce waiter answered first, so that a program that deadlocks gives
   the same under `--interpret` as compiled. The fuzz lanes fail a generated program that ends so. The tests are in
   `strands.maxtest`.
 - **Who owns what.** A value belongs to the thread whose frame holds it, to the service whose state it is part of, or to a
@@ -5108,7 +5108,7 @@ and `rt.processRecordsOfSame`) stand in their single-thread forms until live cod
 stub's mapping of that size on Linux (see "Faults and the stack"), and a green thread's is a reserve of the same size. A
 test of the corpus says which it expects with `// expect-scheduler: used` or `none`, which the runner holds to the link's
 answer, and runs the programs the link gave the scheduler several times, and again under one and two workers. A panic or a
-trap on any thread writes its line and exits with 1 at once.
+trap on any thread writes its line, the stack of every green thread and exits with 2 at once.
 
 - **Strands.** The coroutines that `async` starts run in strands, as maxon's do (`runtime/strand.maxon`): a strand is a
   green thread that started a coroutine, its root, and the coroutines it and they start, and only the member that holds the
@@ -5209,7 +5209,7 @@ stack starts with one page and its guard. Before `main` the stub keeps 32 KB
 past the stack's guard page (`SetThreadStackGuarantee`) and registers a vectored exception handler (`rt.fault`), as
 maxon's runtime does: a stack overflow, an access violation or an integer divide fault writes `panic: stack overflow at
 rip=0x<address> diag_base=0x<address>` (or `nil pointer or invalid memory access`, `integer divide by zero`, `integer overflow`) to standard
-error and exits with 1, the panic code, so a program, the compiler among them, never dies without a word. On Linux the entry
+error and exits with 2, the panic code, so a program, the compiler among them, never dies without a word. On Linux the entry
 makes the handler (`rt.fault` of `entry_linux.maxon`) the action of `SIGSEGV`, `SIGBUS` and `SIGFPE` (`rt_sigaction`, with`SA_ONSTACK` and the
 restorer `rt.sigreturn` that x86-64 requires), and each thread maps a signal stack of the same 32 KB (`sigaltstack`); a
 `SIGSEGV` or `SIGBUS` within 64 KB of the faulting `rsp` is a stack overflow (maxon's `StackFaultReachBytes`) when that `rsp` is

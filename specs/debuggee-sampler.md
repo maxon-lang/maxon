@@ -253,7 +253,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at Debuggee.maxon:94: ScratchPages: offset 744 was asked of pages that are not held — a caller used them before reserving them or after releasing them
@@ -310,7 +310,7 @@ ready false
 
 <!-- test: a-debug-port-with-no-debuggee-times-out -->
 <!-- unsupported-targets: x64-linux, arm64-macos, arm64-linux -->
-On wasm32-wasi the debug-port call panics (windowsDebugCall asks a host with no Win32 debug port), so the run exits 1 where the case pins 0.
+On wasm32-wasi the debug-port call panics (windowsDebugCall asks a host with no Win32 debug port), so the run exits 2 where the case pins 0.
 
 On Windows a port with nothing attached has no event to wait for.
 `DebugPort` drives the Win32 debug API, which only Windows provides, so the other lanes do not run the program.
@@ -448,7 +448,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at Sampler.maxon:1760: SampleTimer.wait: the timer was closed
@@ -953,7 +953,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic: nil pointer or invalid memory access

@@ -41,7 +41,7 @@ search finds it at position 0 and the backward search at the end of the string, 
 occurs at every position.
 
 A `slice` whose byte range is not a range of the receiver — inverted, negative, or past its byte length —
-ABORTS the process with exit code 1, through a `panic` in `String.sliceBytes`. It is reachable from
+ABORTS the process with exit code 2, through a `panic` in `String.sliceBytes`. It is reachable from
 source: an index taken from a LONGER string is a perfectly good index of that string.
 
 ## Tests

@@ -663,7 +663,7 @@ Each of these aborts writes `fatal error: runtime abort N (name)` to stderr, the
 | 123 | a second green thread waits in `Scheduler.quiesce()` while one already does |
 
 A program built with `--count-allocations` exits with 99 when `main` left a service's message or a green thread live,
-as it does for a leak. Exit code 70 with `fatal error: <reason>` on stderr is a broken runtime invariant: a bug in the
+as it does for a leak. Exit code 2 with `fatal error: <reason>` on stderr is a broken runtime invariant: a bug in the
 compiler or its runtime, worth reporting with the program that produced it. Exit code 2 with
 `fatal error: cannot open standard fds` is the start-up check described under [Entry Point](/docs/language/overview/#entry-point). On Linux and
 macOS, SIGQUIT ends a program that runs the scheduler with exit code 2, after the dump of its runtime's state on stderr,

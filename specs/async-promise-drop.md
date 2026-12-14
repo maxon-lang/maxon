@@ -1159,7 +1159,7 @@ what makes that position safe.
 `h.p.isComplete()` answers for the wrong reason. The spawn is a statement-scoped pending temporary, so storing it
 into a field without MOVING it would leave the drain to cancel the thread at the end of that statement; the
 field would then hold a dead handle, and a peek reads a thread that is already gone. `await h.p`
-is what tells the two apart: against a cancelled thread it aborts (**exit 92**), and only a field that
+is what tells the two apart: against a cancelled thread it is the deadlock (**exit 2**), and only a field that
 really owns a live promise answers 7.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
@@ -3451,7 +3451,7 @@ end 'main'
 the callee's pending temporary until the `return` moves it out, exactly as a returned heap value leaves the
 frame's drop sets; the caller adopts the call's result as the thread's one owner. Without the move the callee
 would cancel the thread it was handing back, and the caller's `await` would wait on a thread that never runs:
-**exit 92**, `RuntimeAbort.schedulerDeadlock`, with nothing printed.
+**exit 2**, the deadlock's fatal error and the stack of each green thread.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3591,7 +3591,7 @@ end 'main'
 back as the call's result.** A `return` is a consume door exactly as `await` and `cancel` are: the frame that
 hands the thread on must be the frame that owns it. Left borrowed, the caller kept its own spawn pending AND
 adopted the result — two owners of one thread — and the drain at the end of the call's statement cancelled
-the thread the caller then awaited: **exit 92**.
+the thread the caller then awaited: the deadlock, **exit 2**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3726,7 +3726,7 @@ end 'main'
 ⭐⭐ **A `return` IS A CONSUME DOOR, SO IT ASKS THE OWNERSHIP QUESTION EVERY OTHER DOOR ASKS.** A ternary over
 two promises is a merge, and a merge has no owner — `await` and `cancel` refuse the same value with this same
 E3141. Handed back, the caller would adopt a thread its own spawn still owned: the statement's drain would
-cancel it and the caller's `await` would never return, **exit 92**.
+cancel it and the caller's `await` would never return, the deadlock, **exit 2**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3755,7 +3755,7 @@ error E3141: <fragment>:11:2: a promise cannot be borrowed through 'return': it 
 <!-- positions: moved -->
 The same merge over two spawns this frame owns: each binding keeps its own drop, so the merged value has no
 owner to hand back. Returned, the frame's exit would drop both spawns — the returned one included — and the
-caller would await a cancelled thread, **exit 92**.
+caller would await a cancelled thread, the deadlock, **exit 2**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 
@@ -3787,7 +3787,7 @@ error E3141: <fragment>:13:2: a promise cannot be borrowed through 'return': it 
 A `let` alias of a promise parameter names the parameter's thread without owning it, and the declaration sweep
 reads a hand-back only off the parameter's own name — the rule `await` follows too. So returning the alias
 is refused: handed back, the caller would adopt a second owner of the thread its own spawn still owns, and
-its `await` would never return, **exit 92**.
+its `await` would never return, the deadlock, **exit 2**.
 ```maxon
 typealias Integer = int(i64.min to i64.max)
 

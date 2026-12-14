@@ -60,7 +60,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at panic-interpolation-in-a-block.test:5: value is 42
@@ -117,7 +117,7 @@ function main() returns ExitCode
 end 'main'
 ```
 ```exitcode
-1
+2
 ```
 ```stderr
 panic at owned-temporary-in-the-message.test:11: missing item3

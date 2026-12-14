@@ -34,8 +34,8 @@
 //   maxon: SIGQUIT: end of runtime state
 // with a line of each made processor, of each thread that runs green threads, newest first, and of each event entry in use,
 // each page's newest first, and under an entry the line of each mode that holds an armed record and of the service that record
-// posts to; then each green thread that has not finished, newest first, with a line of each frame of its stack, innermost first,
-// at most tracebackMostFrames. A processor that no thread has taken yet is not made and counts as idle (idleProcPop). A state is a
+// posts to; then each green thread that has not finished, the one the signal stopped first and the rest newest first, with a line
+// of each frame of its stack, innermost first, at most tracebackMostFrames. A processor that no thread has taken yet is not made and counts as idle (idleProcPop). A state is a
 // name, a green thread, an armed record or an illegal word (entryStateOf); a green thread is none or its address and status
 // (greenStateOf); a flag is no, yes or an illegal word; a gate is its counts and the names of its flags, or an illegal word
 // (dumpGate).
@@ -59,10 +59,83 @@ let tracebackMostFrames = 100 as Count
 // noSignalContext is the signal's context of a dump that no signal asked for, the monitor's on Windows.
 let noSignalContext = 0 as Count
 
-// isFrozen is whether the dump is under way (schedDumpOffset), which every schedule point reads (Go's freezing).
+// schedDumpOffset holds unset, set while the dump is under way, or the context of the thread that lists the stacks of the fatal door
+// (fatalTraceback): either freezes the world.
+
+// isFrozen is whether the dump or the fatal door's listing is under way (schedDumpOffset), Go's freezing.
 function isFrozen(scheduler Count) returns bool
 	return __Raw.loadAcquire(scheduler, offset: schedDumpOffset) != unset
 end 'isFrozen'
+
+// stopsAtFreeze is whether a thread stops for good at a schedule point (freezeStop): the world is frozen, and not by the thread's
+// own listing of the fatal door, whose exit hooks may still make a blocking call.
+function stopsAtFreeze(scheduler Count, context Count) returns bool
+	let word = __Raw.loadAcquire(scheduler, offset: schedDumpOffset)
+	return word != unset and word != context
+end 'stopsAtFreeze'
+
+// dumpAsked is whether the dump is under way, which on Windows the monitor writes.
+function dumpAsked(scheduler Count) returns bool
+	return __Raw.loadAcquire(scheduler, offset: schedDumpOffset) == set
+end 'dumpAsked'
+
+// noRegisters is fatalTraceback's registers of a failure that is no fault: the failing green thread's stack is listed from the
+// caller's own frame.
+let noRegisters = 0 as Count
+
+// fatalTraceback is Go's tracebackothers in dopanic_m, on the thread that holds the exit claim: it freezes the world as the dump
+// does (freezeWorld, Go's freezetheworld in startpanic_m) and writes the stack of each green thread that has not finished, the failing
+// thread's own first, from the fault's registers or else from its own frame. A failure once the listing has begun on this thread, in
+// the listing or in an exit hook after it, writes no second one, as Go's startpanic_m lists none at a panic during a panic; a dump
+// under way ends the process itself, so the thread waits for that end. The door calls it through its address (fatalEnd), with the
+// word callCode1 passes, and takes no word back.
+function fatalTraceback(registers Count) returns Count
+	let context = __Raw.threadContext()
+	let scheduler = __Raw.loadWord(context, offset: contextSchedulerOffset)
+	let held = __Raw.compareExchange(scheduler, offset: schedDumpOffset, expected: unset, desired: context)
+	if held == context then return 0
+	if held != unset 'dumping'
+		while true 'ending'
+			freezeWait()
+		end 'ending'
+	end 'dumping'
+	let g = __Raw.loadWord(context, offset: contextGreenOffset)
+	var pc = 0 as Count
+	var fp = 0 as Count
+	if g != noGreen 'own'
+		// The switch onto the record it saves into is Go's gosave: the caller's own frame, and on Windows the TEB's bounds of the
+		// stack, which the listing reads its lowest address from.
+		let record = __Raw.wrappingAdd(g, right: greenSwitchOffset)
+		switchStacks(context, from: record, onto: record)
+		pc = __Raw.loadWord(__Raw.loadWord(record, offset: switchSpOffset), offset: 0)
+		fp = __Raw.loadWord(record, offset: switchRbpOffset)
+		if registers != noRegisters 'fault'
+			pc = faultPc(registers)
+			fp = faultFp(registers)
+		end 'fault'
+	end 'own'
+	freezeWorld(scheduler, writer: context)
+	dumpStacks(__Raw.frameBuffer(dumpLineBytes), scheduler: scheduler, here: g, pc: pc, fp: fp)
+	return 0
+end 'fatalTraceback'
+
+// faultPc and faultFp are the instruction and the frame pointer of the code a fault or a signal stopped: on Linux and macOS from the
+// signal's context, on Windows from the CONTEXT the vectored handler was given.
+function faultPc(registers Count) returns Count
+	#if os(Windows)
+		return __Raw.loadWord(registers, offset: windowsContextRipOffset)
+	#else
+		return __Raw.loadWord(signalRegisterAddress(registers, register: SignalRegister.pc), offset: 0)
+	#endif
+end 'faultPc'
+
+function faultFp(registers Count) returns Count
+	#if os(Windows)
+		return __Raw.loadWord(registers, offset: windowsContextRbpOffset)
+	#else
+		return __Raw.loadWord(signalRegisterAddress(registers, register: SignalRegister.fp), offset: 0)
+	#endif
+end 'faultFp'
 
 // freezeStop is the stop of a thread at a freeze, Go's gcstopm while freezetheworld's stopwait is set, which never ends: the thread
 // parks on its note for good, holding what it holds, so the world the dump reads no longer moves. Nothing wakes the note of a thread
@@ -269,27 +342,35 @@ function dumpAndExit(scheduler Count, writer Count, signalContext Count)
 		thread = __Raw.loadWord(thread, offset: contextAllNextOffset)
 	end 'threads'
 	dumpEntries(line, scheduler: scheduler)
-	dumpStacks(line, scheduler: scheduler, writer: writer, signalContext: signalContext)
+	var here = noGreen
+	var pc = 0 as Count
+	var fp = 0 as Count
+	if writer != noThread and signalContext != noSignalContext 'interrupted'
+		here = __Raw.loadAcquire(writer, offset: contextGreenOffset)
+		pc = faultPc(signalContext)
+		fp = faultFp(signalContext)
+	end 'interrupted'
+	dumpStacks(line, scheduler: scheduler, here: here, pc: pc, fp: fp)
 	dumpLine(line, length: dumpText(line, at: 0, text: dumpFooter))
 	exitProcess(dumpExitCode)
 end 'dumpAndExit'
 
-// dumpStacks writes the stack of each green thread that has not finished, from the list of every record carved, newest first (Go's
-// tracebackothers, which reads allgs without its lock while the world is frozen): one that runs on the writer's thread from the
-// signal's context, one that runs on another thread as running, as Go's does, and one that does not run from its switch record.
-function dumpStacks(line Count, scheduler Count, writer Count, signalContext Count)
-	var interrupted = noGreen
-	if writer != noThread and signalContext != noSignalContext then interrupted = __Raw.loadAcquire(writer, offset: contextGreenOffset)
+// dumpStacks writes the stack of each green thread that has not finished (Go's tracebackothers, which reads allgs without its lock
+// while the world is frozen): first here, the green thread of the writer's thread, from pc and fp, where it has one, then each other
+// one from the list of every record carved, newest first, one that runs on another thread as running, as Go's does, and one that does
+// not run from its switch record.
+function dumpStacks(line Count, scheduler Count, here Count, pc Count, fp Count)
+	if here != noGreen then dumpGreenStack(line, g: here, here: true, pc: pc, fp: fp)
 	var g = __Raw.loadAcquire(scheduler, offset: schedAllGreensOffset)
 	while g != noGreen 'greens'
 		let status = __Raw.loadAcquire(g, offset: greenStatusOffset)
-		if status != greenIdle and status != greenDead then dumpGreenStack(line, g: g, interrupted: interrupted, signalContext: signalContext)
+		if g != here and status != greenIdle and status != greenDead then dumpGreenStack(line, g: g, here: false, pc: 0, fp: 0)
 		g = __Raw.loadWord(g, offset: greenAllNextOffset)
 	end 'greens'
 end 'dumpStacks'
 
-// dumpGreenStack writes a green thread's line and the frames of its stack.
-function dumpGreenStack(line Count, g Count, interrupted Count, signalContext Count)
+// dumpGreenStack writes a green thread's line and the frames of its stack: from pc and fp where it is the writer's own (here).
+function dumpGreenStack(line Count, g Count, here bool, pc Count, fp Count)
 	let named = dumpGreen(line, at: dumpText(line, at: 0, text: "green thread "), g: g)
 	dumpLine(line, length: dumpText(line, at: dumpDecimal(line, at: dumpText(line, at: named, text: ", id "), n: __Raw.loadWord(g, offset: greenIdOffset)), text: ":"))
 	let stack = __Raw.loadAcquire(g, offset: greenStackOffset)
@@ -299,13 +380,10 @@ function dumpGreenStack(line Count, g Count, interrupted Count, signalContext Co
 	end 'unstarted'
 	let low = stackReadLow(g, stack: stack)
 	let high = __Raw.loadWord(stack, offset: pooledStackHighOffset)
-	#if os(Linux) or os(macOS)
-		if g == interrupted 'here'
-			let pc = __Raw.loadWord(signalRegisterAddress(signalContext, register: SignalRegister.pc), offset: 0)
-			dumpFrames(line, low: low, high: high, pc: pc, fp: __Raw.loadWord(signalRegisterAddress(signalContext, register: SignalRegister.fp), offset: 0))
-			return
-		end 'here'
-	#endif
+	if here 'own'
+		dumpFrames(line, low: low, high: high, pc: pc, fp: fp)
+		return
+	end 'own'
 	if __Raw.loadAcquire(g, offset: greenStatusOffset) == greenRunning 'elsewhere'
 		dumpLine(line, length: dumpText(line, at: 0, text: "  running on another thread, its stack unavailable"))
 		return

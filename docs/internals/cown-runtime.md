@@ -159,7 +159,7 @@ or green thread still live then (queued, parked or sleeping) is reported with ho
 leak check counts the boxes left (docs/COMPILER.md, "Counting allocations").
 
 Green threads that can never run again before `main` returns, with no timer or wait on an event pending, are the scheduler's
-deadlock, exit 92 (`runtime/deadlock.maxon`, Go's `checkdead`); the same finding with a green thread in
+deadlock, Go's fatal error and exit code 2 (`runtime/deadlock.maxon`, Go's `checkdead`); the same finding with a green thread in
 `Scheduler.quiesce` answers it with the count of what is live.
 
 ## Where to look when it breaks
