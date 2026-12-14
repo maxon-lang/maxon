@@ -1,0 +1,139 @@
+// A read of an open process, its details or its exit status, holds the process's record until it has returned, so that a close of
+// the word from another green thread, which takes the word out of the table at once, frees the record and closes the host's
+// handle only after the last read has given its hold back. The test opens this program's own process and holds each read, on a
+// green thread of its own, after it has found the record (testHoldProcessUse); main closes the word there, takes the blocks of the
+// record's size that the allocator has (the one that a freed record would be among), fills them, and lets the read go. A record that
+// the close freed under the read is one of those blocks then, whose words are not the record's, so that the read would see a process
+// that is not this one: the details answer other than they did before the close, and the record's kind and id are gone.
+//> the details held across the close read the record whole: true
+//> they gave what they gave before the close: true
+//> the exit status held across the close read the record whole: true
+//> the word names no process after the close: true
+
+let holdLookNanos = 200000 as Count
+
+// How many blocks of the record's size main takes while a read is held, to take the one a freed record is in.
+let squatterCount = 64 as Count
+
+let squatterFill = 0xFFFFFFFFFFFFFFFF as Count
+
+let detailsBufferBytes = 8192 as Count
+
+// The mode of a read: which entry the green thread calls.
+let readDetails = 0 as Count
+
+let readExitStatus = 1 as Count
+
+// The record that the read's green thread shares with main: the word of the open process, the mode, whether the read has returned,
+// what it answered, and its buffer.
+let sharedOpenOffset = 0 as Count
+
+let sharedModeOffset = 8 as Count
+
+let sharedDoneOffset = 16 as Count
+
+let sharedAnswerOffset = 24 as Count
+
+let sharedBufferOffset = 32 as Count
+
+let sharedBytes = 40 as Count
+
+// What main saw of the process's record while the read was held and after the close: whether its words were still the record's.
+function recordWhole(record Count) returns bool
+	return __Raw.loadWord(record, offset: childKindOffset) == processKind and __Raw.loadWord(record, offset: openPidOffset) == osProcessId()
+end 'recordWhole'
+
+// detailsOf is what the details of the open process say of it that does not change between two reads: the bytes they need, what they
+// know of it and whether it has ended.
+function detailsOf(shared Count) returns String
+	let data = collectionData(__Raw.loadWord(shared, offset: sharedBufferOffset))
+	return "{__Raw.loadWord(shared, offset: sharedAnswerOffset)} {__Raw.loadWord(data, offset: processDetailsKnownOffset)} {__Raw.loadWord(data, offset: processDetailsEndedOffset)}"
+end 'detailsOf'
+
+// heldRead runs one read of the open process held at testHoldProcessUse while main closes its word, and says whether the process's
+// record was whole at the hold after the close.
+function heldRead(mode Count, open Count, shared Count) returns bool
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let record = handleFindHolding(open, kind: processKind, remove: false, hold: holdNothing)
+	if record == 0 then panic("the open process has no record")
+	__Raw.storeWord(shared, offset: sharedOpenOffset, value: open)
+	__Raw.storeWord(shared, offset: sharedModeOffset, value: mode)
+	__Raw.storeWord(shared, offset: sharedDoneOffset, value: unset)
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldProcessUse)
+	let reader = greenSpawn(__Raw.codeAddress("readRunner"))
+	greenSetArgument(reader, index: 0, value: shared)
+	greenReady(reader)
+	var whole = false
+	var held = false
+	let squatters = alloc(wordBytes * squatterCount)
+	while __Raw.loadAcquire(shared, offset: sharedDoneOffset) == unset 'holds'
+		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
+			greenSleep(holdLookNanos)
+			continue 'holds'
+		end 'running'
+		if not held 'first'
+			held = true
+			osProcessClose(open)
+			for at in 0 upto squatterCount 'squat'
+				let block = alloc(openBytes)
+				for word in 0 upto openBytes / wordBytes 'fill'
+					__Raw.storeWord(block, offset: word * wordBytes, value: squatterFill)
+				end 'fill'
+				__Raw.storeWord(squatters, offset: at * wordBytes, value: block)
+			end 'squat'
+			whole = recordWhole(record)
+		end 'first'
+		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
+	end 'holds'
+	_ = greenAwait(reader)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	for at in 0 upto squatterCount 'release'
+		free(__Raw.loadWord(squatters, offset: at * wordBytes))
+	end 'release'
+	free(squatters)
+	return held and whole
+end 'heldRead'
+
+function main() returns ExitCode
+	let shared = alloc(sharedBytes)
+	let buffer = bytesNew()
+	bytesFill(buffer, count: detailsBufferBytes, value: 0)
+	__Raw.storeWord(shared, offset: sharedBufferOffset, value: buffer)
+	let first = osProcessOpen(osProcessId(), start: 0, check: 0)
+	if failed(first) then panic("this program's process did not open")
+	__Raw.storeWord(shared, offset: sharedAnswerOffset, value: osProcessDetails(first, buffer: buffer, capacity: detailsBufferBytes))
+	let before = detailsOf(shared)
+	let detailsWhole = heldRead(readDetails, open: first, shared: shared)
+	let after = detailsOf(shared)
+	print("the details held across the close read the record whole: {detailsWhole}\n")
+	print("they gave what they gave before the close: {before == after}\n")
+	let second = osProcessOpen(osProcessId(), start: 0, check: 0)
+	if failed(second) then panic("this program's process did not open")
+	let statusWhole = heldRead(readExitStatus, open: second, shared: shared)
+	print("the exit status held across the close read the record whole: {statusWhole}\n")
+	let stale = osProcessDetails(second, buffer: buffer, capacity: detailsBufferBytes) == processDetailsNoProcess and osProcessExitStatus(first) == processExitUnknown
+	print("the word names no process after the close: {stale}\n")
+	dropBytes(buffer)
+	free(shared)
+	return 0
+end 'main'
+
+// readRunner makes the read that the record's mode names on its own green thread and says in the record what it answered.
+function readRunner(g Count) returns Count
+	let shared = greenArgument(g, index: 0)
+	let open = __Raw.loadWord(shared, offset: sharedOpenOffset)
+	if __Raw.loadWord(shared, offset: sharedModeOffset) == readDetails 'details'
+		let buffer = __Raw.loadWord(shared, offset: sharedBufferOffset)
+		__Raw.storeWord(shared, offset: sharedAnswerOffset, value: osProcessDetails(open, buffer: buffer, capacity: detailsBufferBytes))
+	end 'details' else 'status'
+		__Raw.storeWord(shared, offset: sharedAnswerOffset, value: osProcessExitStatus(open))
+	end 'status'
+	__Raw.storeRelease(shared, offset: sharedDoneOffset, value: set)
+	return 0
+end 'readRunner'
+
+function dropBytes(array Count)
+	let data = __Raw.loadWord(array, offset: arrayDataOffset)
+	if data != 0 then free(data)
+	free(array)
+end 'dropBytes'

@@ -360,7 +360,10 @@ let resultErrorLengthOffset = 64 as Count
 // The result also holds the usage that its run's wait measured of the child (a usage of subprocess.maxon), whole.
 let resultUsageOffset = 72 as Count
 
-let resultBytes = resultUsageOffset + usageBytes
+// The calls that hold the result, and the table's own hold, which the release gives up (resultDrop): the last hold given back frees it.
+let resultUsersOffset = resultUsageOffset + usageBytes
+
+let resultBytes = resultUsersOffset + wordBytes
 
 // The handle table: one per process, its record made with the first spawn and hung on the scheduler's, and kept for good. It holds
 // its lock, the slots (kept, and moved to a larger run when they are full), how many slots have been taken, the first free slot
@@ -467,12 +470,12 @@ function handleInsert(record Count) returns Count
 	return wordOf(slot, generation: generation)
 end 'handleInsert'
 
-// handleFind is the record of a kind that a word names, or 0 when it names none that is live, and takes it out of the table where
-// remove is set, which makes every word of it stale. The lock is held for the lookup alone: a record is the caller's to use until
-// it takes it out.
-function handleFind(word Count, kind Count, remove bool) returns Count
-	return handleFindHolding(word, kind: kind, remove: remove, hold: holdNothing)
-end 'handleFind'
+// handleTake is the record of a kind that a word names, or 0 when it names none that is live, which it takes out of the table: every
+// word of it is stale from then on, so that no call finds it to use. A call that uses a record finds it holding it
+// (handleFindHolding), never without: a record that the table gives up is freed under whoever does not hold it.
+function handleTake(word Count, kind Count) returns Count
+	return handleFindHolding(word, kind: kind, remove: true, hold: holdNothing)
+end 'handleTake'
 
 // holdNothing is the hold of a lookup that keeps its record in no count of users.
 let holdNothing = 0xFFFFFFFFFFFFFFFF as Count
@@ -487,6 +490,22 @@ end 'childHold'
 function childDrop(child Count)
 	_ = __Raw.atomicAdd(child, offset: childUsersOffset, value: stepDown)
 end 'childDrop'
+
+// resultHold is the record of a result that a word names, or 0, with one more hold on it, which the caller gives back (resultDrop).
+function resultHold(word Count) returns Count
+	return handleFindHolding(word, kind: resultKind, remove: false, hold: resultUsersOffset)
+end 'resultHold'
+
+// resultDrop gives back a hold on a result, and frees it where that was the last: the release gives up the table's hold once the word
+// is out of the table, so that the last call to hold the result frees it and no release waits for one. This is Go's
+// processHandle.release (os/exec.go), which the last of the references to a handle closes it on; it differs in that a hold is taken
+// under the handle table's lock, which is what refuses a word that was released, where Go's acquire refuses a count of 0.
+function resultDrop(result Count)
+	if __Raw.atomicAdd(result, offset: resultUsersOffset, value: stepDown) != 1 then return
+	__Raw.freeStringRoom(wordAt(result, offset: resultOutputOffset))
+	__Raw.freeStringRoom(wordAt(result, offset: resultErrorOffset))
+	free(result)
+end 'resultDrop'
 
 // awaitNoUsers waits until no call holds a child that a release has taken out of the table (childHold), so that none uses what the
 // release frees.
@@ -810,9 +829,11 @@ end 'subprocessSpawnStreaming'
 
 // subprocessGetPid is the process id that the spawn recorded for a child.
 function subprocessGetPid(handle Count) returns Count
-	let child = handleFind(handle, kind: childKind, remove: false)
+	let child = childHold(handle)
 	if child == 0 then return noHandle
-	return wordAt(waitOf(wordAt(child, offset: childRunOffset)), offset: waitPidOffset)
+	let pid = wordAt(waitOf(wordAt(child, offset: childRunOffset)), offset: waitPidOffset)
+	childDrop(child)
+	return pid
 end 'subprocessGetPid'
 
 // subprocessWaitCollect parks until the child has exited and its output has ended, or until ms milliseconds (0 for none) have
@@ -821,15 +842,16 @@ end 'subprocessGetPid'
 // kill; the code is the child's own, which is the kill's for a child that it ended. A word that names no child that no wait has taken
 // is -1, with ERROR_INVALID_HANDLE recorded.
 function subprocessWaitCollect(handle Count, ms Count) returns Count
-	let child = handleFind(handle, kind: childKind, remove: false)
-	if child == 0 or wordAt(child, offset: childModeOffset) != childAttached 'none'
+	let child = childHold(handle)
+	if child == 0 'none'
 		setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
 		return noHandle
 	end 'none'
-	if __Raw.compareExchange(child, offset: childStateOffset, expected: childIdle, desired: childCollecting) != childIdle 'taken'
+	if wordAt(child, offset: childModeOffset) != childAttached or __Raw.compareExchange(child, offset: childStateOffset, expected: childIdle, desired: childCollecting) != childIdle 'refused'
+		childDrop(child)
 		setLastError(systemFailure(failureStepProgram, code: codeInvalidHandle))
 		return noHandle
-	end 'taken'
+	end 'refused'
 	let run = wordAt(child, offset: childRunOffset)
 	let wait = waitOf(run)
 	let expired = awaitChild(wait, deadlineMs: ms)
@@ -838,6 +860,7 @@ function subprocessWaitCollect(handle Count, ms Count) returns Count
 	let status = wordAt(wait, offset: waitStatusOffset)
 	let result = alloc(resultBytes)
 	__Raw.storeWord(result, offset: resultKindOffset, value: resultKind)
+	__Raw.storeWord(result, offset: resultUsersOffset, value: 1)
 	let runEnded = __Raw.loadAcquire(wait, offset: waitRunEndedOffset)
 	if expired or runEnded != unset 'late'
 		var lateKind = resultTimedOut
@@ -858,6 +881,7 @@ function subprocessWaitCollect(handle Count, ms Count) returns Count
 	takeStream(result, offset: resultOutputOffset, stream: fieldAt(wait, offset: waitOutputOffset))
 	takeStream(result, offset: resultErrorOffset, stream: fieldAt(wait, offset: waitErrorOffset))
 	__Raw.storeWord(child, offset: childStateOffset, value: childCollected)
+	childDrop(child)
 	return handleInsert(result)
 end 'subprocessWaitCollect'
 
@@ -869,9 +893,11 @@ end 'takeStream'
 
 // resultWord is the word of a result at an offset, or 0 for a word that names none.
 function resultWord(result Count, offset Count) returns Count
-	let record = handleFind(result, kind: resultKind, remove: false)
+	let record = resultHold(result)
 	if record == 0 then return 0
-	return wordAt(record, offset: offset)
+	let word = wordAt(record, offset: offset)
+	resultDrop(record)
+	return word
 end 'resultWord'
 
 function subprocessResultStatusKind(result Count) returns Count
@@ -889,17 +915,20 @@ end 'subprocessResultDurationMs'
 // subprocessResultUsage is a figure of the usage that the reap of a result's child measured (usageFigure); 0 for a word that names no
 // result.
 function subprocessResultUsage(result Count, figure Count) returns Count
-	let record = handleFind(result, kind: resultKind, remove: false)
+	let record = resultHold(result)
 	if record == 0 then return 0
-	return usageFigure(fieldAt(record, offset: resultUsageOffset), figure: figure)
+	let answer = usageFigure(fieldAt(record, offset: resultUsageOffset), figure: figure)
+	resultDrop(record)
+	return answer
 end 'subprocessResultUsage'
 
 // resultText is a new byte array of the text a result holds at an offset, which is empty for a word that names no result.
 function resultText(result Count, offset Count) returns Count
 	let bytes = bytesNew()
-	let record = handleFind(result, kind: resultKind, remove: false)
+	let record = resultHold(result)
 	if record == 0 then return bytes
 	appendBytesOf(bytes, address: wordAt(record, offset: offset), length: wordAt(record, offset: __Raw.wrappingAdd(offset, right: wordBytes)))
+	resultDrop(record)
 	return bytes
 end 'resultText'
 
@@ -911,22 +940,22 @@ function subprocessResultStderr(result Count) returns Count
 	return resultText(result, offset: resultErrorOffset)
 end 'subprocessResultStderr'
 
-// subprocessResultRelease gives back a result and the text it owns; a word that names no result is skipped.
+// subprocessResultRelease gives back a result and the text it owns, once the calls that hold it have returned (resultDrop); a word
+// that names no result is skipped.
 function subprocessResultRelease(result Count)
-	let record = handleFind(result, kind: resultKind, remove: true)
+	let record = handleTake(result, kind: resultKind)
 	if record == 0 then return
-	__Raw.freeStringRoom(wordAt(record, offset: resultOutputOffset))
-	__Raw.freeStringRoom(wordAt(record, offset: resultErrorOffset))
-	free(record)
+	resultDrop(record)
 end 'subprocessResultRelease'
 
 // subprocessDumpGrace gives a child a dump grace of ms milliseconds, 0 for none: the deadline of a wait for it, and an end of its
 // tree, ask it for the dump of its runtime's state first and give it that long to exit (askedForDump). A word that names no live
 // child is skipped.
 function subprocessDumpGrace(handle Count, ms Count)
-	let child = handleFind(handle, kind: childKind, remove: false)
+	let child = childHold(handle)
 	if child == 0 then return
 	__Raw.storeWord(waitOf(wordAt(child, offset: childRunOffset)), offset: waitDumpGraceOffset, value: ms)
+	childDrop(child)
 end 'subprocessDumpGrace'
 
 // The word that subprocessEndTree answers for a tree that is still running after the kill, -3.
@@ -1047,18 +1076,16 @@ end 'subprocessLeftRunning'
 // error, which stops the program as it does in maxon; a streaming child's is given back once the calls that use it have returned
 // (releaseStreaming).
 function subprocessReleaseHandle(handle Count)
-	let child = handleFind(handle, kind: childKind, remove: false)
+	let child = handleTake(handle, kind: childKind)
 	if child == 0 then return
 	if wordAt(child, offset: childModeOffset) == childStreaming 'streaming'
-		releaseStreaming(handle, child: child)
+		releaseStreaming(child)
 		return
 	end 'streaming'
-	let state = wordAt(child, offset: childStateOffset)
-	if state == childCollecting then panic("subprocessReleaseHandle: the handle is released while a wait is parked on it")
-	if handleFind(handle, kind: childKind, remove: true) == 0 then return
+	if wordAt(child, offset: childStateOffset) == childCollecting then panic("subprocessReleaseHandle: the handle is released while a wait is parked on it")
 	awaitNoUsers(child)
 	let run = wordAt(child, offset: childRunOffset)
-	if state == childIdle then renounceRun(run)
+	if wordAt(child, offset: childStateOffset) == childIdle then renounceRun(run)
 	freeLeft(waitOf(run))
 	free(run)
 	if wordAt(child, offset: childInputOffset) != 0 then free(wordAt(child, offset: childInputOffset))

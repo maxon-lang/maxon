@@ -96,7 +96,8 @@ let trackRecordBytes = 112 as Count
 // rounds until the test has started what the next round is to find (testHoldEndRound), and after each of its kills and its wait for
 // them (testHoldEndKilled), to hold a start once it is on its way (testHoldStartOnWay), and to have an end of the descendants send
 // its members no kill and give them testOutliveBoundMs, so that each outlives it as a descendant that does not end does
-// (testMembersOutlive); and the bit that a point held by endHold sets while it waits, which the test clears to let it go (testEndHeld).
+// (testMembersOutlive), and to hold a call that uses an open process's record once it holds it (testHoldProcessUse); and the bit that
+// a point held by endHold sets while it waits, which the test clears to let it go (testEndHeld).
 let testHoldEndRound = 4 as Count
 
 let testEndHeld = 8 as Count
@@ -104,6 +105,8 @@ let testEndHeld = 8 as Count
 let testHoldStartOnWay = 8192 as Count
 
 let testMembersOutlive = 16384 as Count
+
+let testHoldProcessUse = 536870912 as Count
 
 let testHoldEndKilled = 32768 as Count
 
@@ -601,7 +604,7 @@ end 'storeMachineCpu'
 // kernel has none), and what the host opened (a Windows process handle, a Linux pidfd, 0 on macOS). Open keeps the identity, and
 // every read of the details compares what the host says now with it, so a process whose id another process has taken is the
 // ended one, never the new one. The record holds also what the waits for the process's end share (osProcessWait): how many calls hold
-// it (the users, which a close waits to be none), whether it was closed, the first of the event entries that the waits have and its
+// it (the users, and the table's own hold, which a close gives up: the last hold given back frees the record), whether it was closed,the first of the event entries that the waits have and its
 // lock, and whether the process has been seen to have ended, which it never stops having; and whether an end stopped the process
 // through the record (endStop), which the record's close undoes.
 let openPidOffset = 8 as Count
@@ -649,6 +652,7 @@ function osProcessOpen(pid Count, start Count, check Count) returns Count
 	let record = alloc(openBytes)
 	__Raw.storeWord(record, offset: childKindOffset, value: processKind)
 	__Raw.storeWord(record, offset: openPidOffset, value: pid)
+	__Raw.storeWord(record, offset: openUsersOffset, value: 1)
 	__Raw.storeWord(record, offset: openStoppedOffset, value: unset)
 	let failure = hostOpen(record, start: start, check: check != 0)
 	if failure != 0 'refused'
@@ -662,15 +666,35 @@ function osProcessOpen(pid Count, start Count, check Count) returns Count
 	return word
 end 'osProcessOpen'
 
-// osProcessClose takes an open process's record out of the table, so that no word of it names anything, ends the waits that are
-// parked on it (they answer that it was closed) and waits for the calls that hold it to have returned, closes what the host opened
-// and frees the record.
-function osProcessClose(handle Count)
-	let record = handleFind(handle, kind: processKind, remove: true)
-	if record == 0 then return
-	endWaits(record)
+// processHold is the record of the open process that a word names, or 0, with one more hold on it, which the caller gives back
+// (processDrop) when it has done: the one door every call that uses the record goes through, so that no call reads it after the
+// close has freed it. The test hold (testHoldProcessUse) parks the call here, with the record held.
+function processHold(handle Count) returns Count
+	let record = handleFindHolding(handle, kind: processKind, remove: false, hold: openUsersOffset)
+	if record != 0 then endHold(__Raw.loadWord(__Raw.threadContext(), offset: contextGreenOffset) != noGreen, hold: testHoldProcessUse)
+	return record
+end 'processHold'
+
+// processDrop gives back a hold on an open process's record, and closes what the host opened and frees the record where that was the
+// last: the close gives up the table's hold once the word is out of the table, so that the last call to hold the record ends it and no
+// close waits for one. This is Go's processHandle.release (os/exec.go) with its closeHandle (exec_linux.go, exec_windows.go), which the
+// last of the references to a handle closes it on, and Process.handleTransientRelease, which every use of the handle pairs with its
+// handleTransientAcquire; it differs in that a hold is taken under the handle table's lock, which is what refuses a word that was
+// closed, where Go's acquire refuses a count of 0, and there is no os.Process to carry a status beside the count.
+function processDrop(record Count)
+	if __Raw.atomicAdd(record, offset: openUsersOffset, value: stepDown) != 1 then return
 	hostCloseOpen(record)
 	free(record)
+end 'processDrop'
+
+// osProcessClose takes an open process's record out of the table, so that no word of it names anything, ends the waits that are
+// parked on it (they answer that it was closed) and gives up the table's hold: what the host opened is closed and the record freed by
+// the last call that holds it (processDrop), which is this one when none does.
+function osProcessClose(handle Count)
+	let record = handleTake(handle, kind: processKind)
+	if record == 0 then return
+	endWaits(record)
+	processDrop(record)
 end 'osProcessClose'
 
 // What a wait for an open process's end answers (osProcessWait): that the process has ended, that the deadline passed first, that the
@@ -691,8 +715,8 @@ let processWaitNoProcess = 0xFFFFFFFFFFFFFFFF as Count
 // What the exit status of an open process answers where the host gives none.
 let processExitUnknown = 0xFFFFFFFFFFFFFFFF as Count
 
-// endWaits says that a record has been closed, ends the waits that its entries are of, and waits until no call holds the record: a
-// wait that has not made its entry yet finds the record closed when it lists it (waiterAdd).
+// endWaits says that a record has been closed and ends the waits that its entries are of: a wait that has not made its entry yet
+// finds the record closed when it lists it (waiterAdd).
 function endWaits(record Count)
 	__Raw.storeRelease(record, offset: openClosingOffset, value: set)
 	lock(record, offset: openLockOffset)
@@ -702,9 +726,6 @@ function endWaits(record Count)
 		entry = __Raw.loadWord(entry, offset: entryLinkOffset)
 	end 'waits'
 	unlock(record, offset: openLockOffset)
-	while __Raw.atomicAdd(record, offset: openUsersOffset, value: 0) != 0 'users'
-		greenYield()
-	end 'users'
 end 'endWaits'
 
 // waiterAdd lists the event entry of a wait among the record's, which a close ends, and says whether it did: not once the record is
@@ -833,19 +854,21 @@ end 'waitForEnd'
 // that has ended already answers at once, even where the host cannot park a wait. It gives processWaitNoProcess for a word that names
 // no open process.
 function osProcessWait(handle Count, ms Count) returns Count
-	let record = handleFindHolding(handle, kind: processKind, remove: false, hold: openUsersOffset)
+	let record = processHold(handle)
 	if record == 0 then return processWaitNoProcess
 	let answer = waitForEnd(record, deadline: runDeadline(ms))
-	_ = __Raw.atomicAdd(record, offset: openUsersOffset, value: stepDown)
+	processDrop(record)
 	return answer
 end 'osProcessWait'
 
 // osProcessExitStatus gives the exit status of the open process that a word names where it has ended and the host gives it for any
 // process, and processExitUnknown otherwise.
 function osProcessExitStatus(handle Count) returns Count
-	let record = handleFind(handle, kind: processKind, remove: false)
+	let record = processHold(handle)
 	if record == 0 then return processExitUnknown
-	return hostExitStatus(record)
+	let status = hostExitStatus(record)
+	processDrop(record)
+	return status
 end 'osProcessExitStatus'
 
 // What a signal to an open process and the end of its tree answer where they do not deliver or end it all: the word of -1 for a word
@@ -872,10 +895,10 @@ let processEndTreeSurvived = 0xFFFFFFFFFFFFFFFD as Count
 // which a wait for its end confirms. A process that has been seen to have ended is never signalled, and the call that finds it so says
 // it so. (osProcessSignal is the sampler's: a signal to an id, from the profiler.)
 function osProcessSignalOpen(handle Count, number Count) returns Count
-	let record = handleFindHolding(handle, kind: processKind, remove: false, hold: openUsersOffset)
+	let record = processHold(handle)
 	if record == 0 then return processSignalNotFound
 	let answer = signalOpen(record, number: number)
-	_ = __Raw.atomicAdd(record, offset: openUsersOffset, value: stepDown)
+	processDrop(record)
 	return answer
 end 'osProcessSignalOpen'
 
@@ -895,10 +918,10 @@ end 'signalOpen'
 // still ran after treeEndBoundMs. It gives -1 for a word that names no open process, and where the host cannot tie the tree to
 // the root's identity any more: a root that has ended (Linux and macOS), or whose id another process has taken.
 function osProcessEndTree(handle Count) returns Count
-	let record = handleFindHolding(handle, kind: processKind, remove: false, hold: openUsersOffset)
+	let record = processHold(handle)
 	if record == 0 then return processEndTreeNotFound
 	let answer = hostEndOpenTree(record)
-	_ = __Raw.atomicAdd(record, offset: openUsersOffset, value: stepDown)
+	processDrop(record)
 	return answer
 end 'osProcessEndTree'
 
@@ -909,10 +932,10 @@ end 'osProcessEndTree'
 // of production paths as the debug rows are: reachable from __Builtins alone, and no library function calls it (builtins_library.tsv
 // names none).
 function osDebugProcessRetarget(handle Count, pid Count) returns Count
-	let record = handleFindHolding(handle, kind: processKind, remove: false, hold: openUsersOffset)
+	let record = processHold(handle)
 	if record == 0 then return processOpenNotFound
 	__Raw.storeWord(record, offset: openPidOffset, value: pid)
-	_ = __Raw.atomicAdd(record, offset: openUsersOffset, value: stepDown)
+	processDrop(record)
 	return 0
 end 'osDebugProcessRetarget'
 
@@ -1019,7 +1042,7 @@ end 'notifyPostedNow'
 // exit's entry of the host that a wait for the process has (hostWatch), one for each notify, so that any number may be armed on a
 // process and each ends with a wait's own end; closing the word, the end of the service and a cancel end the notify without a post.
 function osProcessNotify(handle Count, record Count) returns Count
-	let open = handleFindHolding(handle, kind: processKind, remove: false, hold: openUsersOffset)
+	let open = processHold(handle)
 	if open == 0 'none'
 		servicePostedCancel(record)
 		return processNotifyNoProcess
@@ -1032,17 +1055,17 @@ function osProcessNotify(handle Count, record Count) returns Count
 	end 'watching'
 	if ended 'now'
 		processMarkEnded(open, own: 0)
-		_ = __Raw.atomicAdd(open, offset: openUsersOffset, value: stepDown)
+		processDrop(open)
 		return notifyPostedNow(record)
 	end 'now'
 	if entry == noEntry 'unsupported'
-		_ = __Raw.atomicAdd(open, offset: openUsersOffset, value: stepDown)
+		processDrop(open)
 		servicePostedCancel(record)
 		return processNotifyUnsupported
 	end 'unsupported'
 	if not waiterAdd(open, entry: entry) 'closed'
 		eventExitFree(entry)
-		_ = __Raw.atomicAdd(open, offset: openUsersOffset, value: stepDown)
+		processDrop(open)
 		servicePostedCancel(record)
 		return processNotifyNoProcess
 	end 'closed'
@@ -1059,7 +1082,7 @@ function osProcessNotify(handle Count, record Count) returns Count
 		__Raw.storeWord(record, offset: postedProcessOffset(), value: 0)
 		waiterRemove(open, entry: entry)
 		eventExitFree(entry)
-		_ = __Raw.atomicAdd(open, offset: openUsersOffset, value: stepDown)
+		processDrop(open)
 		__Raw.storeWord(watch, offset: notifyStateOffset, value: notifyDropped)
 		__Raw.storeWord(watch, offset: notifyRefsOffset, value: 1)
 		postedQueue(record)
@@ -1088,7 +1111,7 @@ function notifyMain(g Count) returns Count
 	unlock(watch, offset: notifyLockOffset)
 	waiterRemove(open, entry: entry)
 	eventExitFree(entry)
-	_ = __Raw.atomicAdd(open, offset: openUsersOffset, value: stepDown)
+	processDrop(open)
 	let record = __Raw.loadWord(watch, offset: notifyRecordOffset)
 	if not posting then setPostedMark(record, bit: postedCancelled)
 	postedQueue(record)
@@ -1174,11 +1197,12 @@ end 'detailsOwnerAt'
 // writes the record into a work block, the path and the owner's name after its words, and the bytes are given to the buffer where
 // they fit, so that the buffer is never written half.
 function osProcessDetails(handle Count, buffer Count, capacity Count) returns Count
-	let record = handleFind(handle, kind: processKind, remove: false)
+	let record = processHold(handle)
 	if record == 0 then return processDetailsNoProcess
 	let work = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(processDetailsFixedBytes, right: detailsPathRoomBytes), right: detailsOwnerRoomBytes))
 	hostDetails(record, work: work)
 	if __Raw.loadAcquire(record, offset: openEndedOffset) != unset then detailsEnd(work)
+	processDrop(record)
 	let pathLength = wordAt(work, offset: processDetailsPathLengthOffset)
 	let ownerLength = wordAt(work, offset: processDetailsOwnerLengthOffset)
 	let pathPadded = wordPadded(pathLength)
