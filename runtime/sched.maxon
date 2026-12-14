@@ -85,6 +85,8 @@ let firstCarveBlockBytes = 4096 as Count
 
 	let stackSizeIsReservation = 0x10000
 
+	let threadPriorityHighest = 2
+
 	let noThreadAttributes = 0
 
 	let noThreadId = 0
@@ -1999,10 +2001,29 @@ end 'carveLocked'
 	// commits when told so. The thread's handle is closed: a thread that the monitor may stop makes a handle of its own
 	// (setThreadIdentity).
 	function startThread(context Count)
-		let thread = __Raw.callImport6("CreateThread", arg1: noThreadAttributes, arg2: stackReserveBytes, arg3: __Raw.threadStartAddress(), arg4: context, arg5: stackSizeIsReservation, arg6: noThreadId)
-		if thread == 0 then panic("cannot start a thread")
-		closeHandle(thread)
+		closeHandle(createThread(context, flags: stackSizeIsReservation))
 	end 'startThread'
+
+	// startRaisedThread starts a thread as startThread does, at THREAD_PRIORITY_HIGHEST, above every other thread of the program,
+	// as Go's profileLoop raises the thread that suspends and samples the others (os_windows.go). The monitor's thread is the one
+	// started so. Go leaves sysmon at the normal level, since a prologue's stack check stops a spinner without it; here only the
+	// monitor's stop does, and a thread of the normal level that turns ready behind threads that spin at that level waits a quantum
+	// or more for its turn, and under a debugger loses it at each debug event, which freezes the process: a monitor starved so never
+	// stops the spinner. The thread is made suspended and raised before its first run, since a new thread that waits for its first
+	// turn is the one a loaded machine starves.
+	function startRaisedThread(context Count)
+		let thread = createThread(context, flags: stackSizeIsReservation or createSuspended)
+		if dword(__Raw.callImport2("SetThreadPriority", arg1: thread, arg2: threadPriorityHighest)) == 0 then panic("cannot raise a thread's priority")
+		if dword(__Raw.callImport1("ResumeThread", arg1: thread)) == resumeFailed then panic("cannot resume a thread made suspended")
+		closeHandle(thread)
+	end 'startRaisedThread'
+
+	// createThread makes a thread with the main thread's stack reserve and the creation flags given, and is its handle.
+	function createThread(context Count, flags Count) returns Count
+		let thread = __Raw.callImport6("CreateThread", arg1: noThreadAttributes, arg2: stackReserveBytes, arg3: __Raw.threadStartAddress(), arg4: context, arg5: flags, arg6: noThreadId)
+		if thread == 0 then panic("cannot start a thread")
+		return thread
+	end 'createThread'
 
 	// newEvent is a thread's event: auto-reset, so that a wait consumes the wake that ended it, and unset.
 	function newEvent() returns Count

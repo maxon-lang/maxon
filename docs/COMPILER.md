@@ -5052,7 +5052,10 @@ so the code at `run` must have released and freed what the behaviour holds by th
   blocking call, or to finish, which its thread's scheduler then does on its own stack.
 - **The monitor** (Go's sysmon) is a thread of its own that holds no processor and allocates nothing. It wakes every 20 µs
   to 10 ms, the sleep short again only after it took a processor (Go's sysmon), and on Windows sleeps on a high-resolution
-  waitable timer as Go's does, since `Sleep` counts in the system's 15.6 ms ticks. While every processor is idle it sleeps on
+  waitable timer as Go's does, since `Sleep` counts in the system's 15.6 ms ticks. On Windows its thread runs at
+  `THREAD_PRIORITY_HIGHEST`, the level of Go's profileLoop, set while the thread is made suspended, before its first run
+  (`startRaisedThread`): only the monitor stops a spinner, and a thread of the normal level waits behind threads that spin
+  at that level for a quantum or more, and under a debugger loses its turn at each debug event. While every processor is idle it sleeps on
   a note instead (Go's `sysmonwait` and `sysmonnote`), until the page heap's next release pass and, unless the thread that waits
   in the event queue already waits for it, the earliest timer, and the first thread to take an idle processor wakes it, which
   starts its sleeps short again; an idle program wakes it about once a second. It asks a green thread that has run 10 ms on
