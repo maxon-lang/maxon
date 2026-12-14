@@ -23,7 +23,8 @@ status `ci/main-verdict` of main's commits, which a commit with an undecided ver
 
 **The orchestrator asks only the worker whose landing is a suspect**, known by that worker's own `Landed:` line
 or `DONE` naming the sha. No other worker is asked, so report every landing with its sha. The `PING ci-red`
-names the run and your landing.
+names the run and your landing. A landing on a main that is already red is not asked when the next red verdict
+fails only lanes that the previous one failed, while that red's `ci-red` issue is open: its owner has it.
 
 **A worker asked that answers it.** Read the failing job. If your landing broke it, say so: the orchestrator
 assigns you the issue, and you fix the red before your next push, ahead of the rest of your task. If it did not,

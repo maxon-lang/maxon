@@ -1591,11 +1591,38 @@ function redMain() {
   if (red < 0 || verdict(commits[red]) !== VERDICT_RED) return [];
 
   const previous = commits.findIndex((commit, index) => index > red && VERDICTS_DECIDED.includes(verdict(commit)));
-  const suspects = commits.slice(red, previous < 0 ? commits.length : previous)
+  const afterRed = previous >= 0 && verdict(commits[previous]) === VERDICT_RED;
+  const url = commits[red].status.context.targetUrl;
+  const sameRed = afterRed && redStillOwned(url, commits[previous].status.context.targetUrl);
+  const suspects = sameRed ? [] : commits.slice(red, previous < 0 ? commits.length : previous)
     .filter(commit => !METRICS_ROW_HEADLINE.test(commit.messageHeadline))
     .map(commit => ({ sha: commit.oid.slice(0, SHORT_SHA_LENGTH), at: commit.committedDate }));
-  const afterRed = previous >= 0 && verdict(commits[previous]) === VERDICT_RED;
-  return [{ headSha: commits[red].oid, url: commits[red].status.context.targetUrl, suspects, afterRed }];
+  return [{ headSha: commits[red].oid, url, suspects, afterRed }];
+}
+
+const CI_RED_LABEL = 'ci-red';
+const RUN_ID_IN_URL = /\/actions\/runs\/(\d+)/;
+
+function failedLanes(runUrl) {
+  const id = runUrl?.match(RUN_ID_IN_URL)?.[1];
+  if (id === undefined) return null;
+  const names = gh(['api', '--paginate', `repos/${PUBLIC_REPO}/actions/runs/${id}/jobs?per_page=100`,
+    '-q', '.jobs[] | select(.conclusion == "failure") | .name'], { repeat: REPEAT.safe });
+  return new Set(names.split('\n').map(name => name.trim()).filter(Boolean));
+}
+
+// While main stays red, every landing lands on a red main, and the next red verdict would name it a suspect of a red it
+// did not cause. A red whose failing lanes all failed in the previous red verdict, while a ci-red issue is open, is that
+// red: its owner has it, and no new landing is asked. A lane failing anew, or a red with no open ci-red issue, asks.
+function redStillOwned(runUrl, previousRunUrl) {
+  const now = failedLanes(runUrl);
+  const before = failedLanes(previousRunUrl);
+  if (now === null || before === null || now.size === 0) return false;
+  if (![...now].every(lane => before.has(lane))) return false;
+
+  const open = JSON.parse(gh(['issue', 'list', '-R', PUBLIC_REPO, '--label', CI_RED_LABEL, '--state', 'open', '--json', 'number'],
+    { repeat: REPEAT.safe }));
+  return open.length > 0;
 }
 
 // A worker reports each landing to the orchestrator: a `Landed: … at <sha> (gate …` line, or `DONE <task> <sha>`. That report,
@@ -1669,7 +1696,7 @@ function askAboutRed(context, run) {
   const red = `${CI_WORKFLOW} is red on ${MAIN_BRANCH} at ${run.headSha}: ${run.url}`;
   if (run.suspects.length === 0) {
     return run.afterRed
-      ? `${red}; no code commit is new since the previous red verdict: the same red, whose owner already has it`
+      ? `${red}; the same red as the previous verdict (no new code commit, or the same lanes failing while a ci-red issue is open), whose owner already has it`
       : `${red}; no code commit is new since the last green verdict, so a case failed by chance: read the failing job, and assign the flaky case as a ci-red`;
   }
 

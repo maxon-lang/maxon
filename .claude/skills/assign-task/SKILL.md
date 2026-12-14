@@ -69,8 +69,8 @@ Write it in your scratchpad. It starts after the `Owner:` line, which `fleet.mjs
 
 1. the goal, one line;
 2. the process: `/land <goal>`, or `/plan-and-land <problem>` when the approach still needs the worker's
-   survey. Where the issue already carries a plan, name it and say there is no approval halt. For a task
-   that is a series, say how few landings it should take;
+   survey. Where the issue already carries a plan, name it and say there is no approval halt. A task
+   lands once (the `fleet-worker` skill): work too large for one landing is split into tasks here;
 3. **the area**: the passes, directories or files it will change, as tightly as you can state them;
 4. every Roadmap ruling it touches, quoted with its issue number;
 5. what it must not touch, naming the tasks that own neighbouring areas;

@@ -80,12 +80,15 @@ skill and never this one.
   (a converter fix, a fix the orchestrator says cannot wait), commit the work in progress to a `wip/<task>` branch,
   make the landing from `main`, then rebase the branch over it and carry on. No second worktree: a
   session may be refused one, and a second tree needs its own build of the compiler.
-- **Split your task, and pick each piece's model.** Break the `/land` into implementer pieces, and
-  dispatch each on the model it needs, in place of the implementer's default:
+- **Subagents do the work, on Sonnet where they can.** You plan, brief, judge and land. The code,
+  the reading, the surveys, the reproductions and the runs go to subagents: a fresh one per narrow
+  piece, whose brief names its paths, and which returns a short report. Pieces that do not depend on each
+  other run in parallel. Set the model on every dispatch:
+  - `sonnet` is the default: the implementer's own model, for every piece whose approach is settled,
+    and for reading, surveys and reproductions;
   - `haiku` for an extremely simple, mechanical job, such as a comment, a rename or a doc line;
-  - `sonnet` for a simple, clear piece whose approach is settled and whose change is contained;
-  - `opus` for a harder piece, such as one that is cross-pass, soundness-sensitive, involves
-    performance or concurrency, or leaves design choices open.
+  - `opus` only where Sonnet is clearly not enough: a design choice still open, soundness, concurrency,
+    or a failure whose cause a Sonnet piece could not find. Say which in the brief.
 - **Message the orchestrator only when it has something to do.** Every message wakes it, and each
   wake is a turn over its whole context. A message goes for: a `QUESTION`, `FOUND` or `BLOCKED`; a
   landing inside your task (a `PROGRESS` with the `Landed:` line); a `PAUSE` handover; a `PING`; the
@@ -109,10 +112,17 @@ skill and never this one.
   - **Send a `QUESTION` and wait only for what a planner cannot give:** whether work is inside your
     scope or another task's area, a ruling that would contradict a recorded one, or an action a rule
     reserves for the user. A worker that cannot dispatch a planner sends a `QUESTION`.
-- **Land as few times as the task allows.** Until a landing, run only the cases your change wrote or
-  touched, `--filter`ed; the focused gate runs once per landing, over those cases alone (the `land` skill), so a compiler change that
-  fixes spec tests in files it did not touch records them itself (`gate specs --record <file.md>`). A task that is a series batches its
-  work into a few large landings, each still one coherent change that its self-compile row can name.
+- **A task lands once.** Every fix it makes, the defects it finds included, waits for that one gate and one landing at
+  its end: a gate costs the same for one fix as for ten. Until then, run only the cases your change wrote or
+  touched, `--filter`ed; the focused gate runs over those cases alone (the `land` skill), so a compiler change that
+  fixes spec tests in files it did not touch records them itself (`gate specs --record <file.md>`). Only two
+  things land early, each on its own: the fix of a red your landing caused (`ci-red.md`), and a piece that another
+  task is waiting on, named in its `PROGRESS`.
+- **Test the least that proves the change.** While you work, run the cases your change wrote or touched,
+  and nothing wider. Never run the full gate, a whole suite, or a gate on a tree you have not changed since the last one.
+  A repeat count is for a flake whose mechanism is still unknown; once a test fails before the fix and passes after
+  it, a modest repeat is enough. A timing claim takes the fewest paired runs that separate it from noise
+  (about 1% is noise). Everything wider is CI's.
 - **You do not edit the boards — a `design` issue, a project item, a milestone — or another design's
   wiki page (`/plan-and-land` §4: yours is yours), and you do not file, claim or close a known issue.**
   A defect whose fix another open task's files hold is a `FOUND` carrying the issue's fields
