@@ -280,7 +280,7 @@ function readFleet() {
   const names = new Map(pick(ACCOUNT_NAME_KIND).map(entry => [entry.key, entry.data.name]));
   const retired = new Set(pick(RETIRED_KIND).map(entry => entry.key));
   const beats = pick('heartbeat');
-  return { issue, finished: pick(FINISHED_KIND), retired, heartbeats: beats.filter(entry => !retired.has(entry.key)), retiredBeats: beats.filter(entry => retired.has(entry.key)), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), usages: pick(USAGE_KIND), holds: pick(HOLD_KIND), clouds: pick(CLOUD_KIND), starts: pick(START_KIND), notices: pick(NOTICE_KIND), names };
+  return { issue, finished: pick(FINISHED_KIND), retired, heartbeats: beats.filter(entry => !retired.has(entry.key)), retiredBeats: beats.filter(entry => retired.has(entry.key)), histories: pick('history'), baselines: pick(BASELINE_KIND), gates: pick(GATE_KIND), usages: pick(USAGE_KIND), holds: pick(HOLD_KIND), clouds: pick(CLOUD_KIND).filter(entry => !entry.data.assignedAt), cloudRequests: pick(CLOUD_KIND), starts: pick(START_KIND), notices: pick(NOTICE_KIND), names };
 }
 
 function configDir() {
@@ -853,16 +853,22 @@ function commandSend(options) {
 
   if (assigning) {
     const fleet = readFleet();
-    recordAssignStart(fleet, to, recipient(to, options, fleet));
+    recordAssignStart(fleet, to, recipient(to, options, fleet), Number(task));
   }
 }
 
 // Every ASSIGN starts a worker on its account, whichever command sends it; a requested cloud worker's start was recorded when
-// it was requested.
-function recordAssignStart(fleet, to, acct) {
+// it was requested. Its request stays, marked assigned, for the panel's activity log to show; the budget counts only the
+// unassigned ones.
+function recordAssignStart(fleet, to, acct, task) {
+  const now = Math.round(nowSeconds());
   const request = fleet.clouds.find(entry => entry.key === to);
-  if (request) api('DELETE', `repos/${repo()}/issues/comments/${request.comment.id}`, { repeat: REPEAT.safe });
+  if (request) upsertComment(fleet.issue, request.comment, CLOUD_KIND, to, { ...request.data, task, assignedAt: now });
   else recordStart(fleet, acct);
+
+  for (const old of fleet.cloudRequests.filter(entry => entry.data.assignedAt && entry.data.assignedAt < now - CLOUD_REQUEST_KEEP_HOURS * SECONDS_PER_HOUR)) {
+    api('DELETE', `repos/${repo()}/issues/comments/${old.comment.id}`, { repeat: REPEAT.safe });
+  }
 }
 
 const HOLD_RELEASE_OPTION = 'release';
@@ -996,7 +1002,7 @@ function commandAssign(options) {
   const trailer = readFileSync(ASSIGN_TRAILER, 'utf8').trim().replaceAll('{task}', String(task.number));
   const message = `${ASSIGN_KIND} ${task.number} /${process} maxon-lang/maxon#${numbers[0]} — ${goal}\n\n${taskBody}\n\n${trailer}`;
   const sent = postMessage(ORCHESTRATOR_ID, to, message);
-  recordAssignStart(fleet, to, acct);
+  recordAssignStart(fleet, to, acct, task.number);
   console.log(`task ${task.number} opened for ${to}: ${task.html_url}; ${references} claimed; ASSIGN ${sent.id} sent`);
 }
 
@@ -1200,6 +1206,9 @@ const RETIRED_KIND = 'retired';
 const HOLD_KIND = 'hold';
 // A cloud worker requested and not yet heard from, with the account it will bill.
 const CLOUD_KIND = 'cloud';
+// The fleet-panel's activity log covers 48 hours; an assigned request is kept as long, so it shows there for its whole window.
+const CLOUD_REQUEST_KEEP_HOURS = 48;
+const SECONDS_PER_HOUR = 3600;
 // The last session started on an account: `budget` allows no further start there until it has a burn rate measured since.
 const START_KIND = 'start';
 // What the wake has already done once about a finding (a PING, a PAUSE, a question about a red main), keyed by what it
@@ -1926,7 +1935,13 @@ async function commandWake(options) {
   printFailing(memory.failing);
 }
 
-// A cloud session ends by itself, so nothing is left for the user to reap from the panel.
+// A worker's start, which its heartbeat holds until retire deletes it; the finished and retired records keep it, so the
+// panel's activity log still shows when and where the worker started.
+function startOf(beat) {
+  return beat ? { at: Math.round(Date.parse(beat.comment.created_at) / 1000), machine: beat.data.machine ?? null, account: beat.data.account ?? null } : null;
+}
+
+// A cloud worker is reaped here, so the panel offers it no reap; its session stays in the cloud until the user archives it.
 function commandRetire(options) {
   const id = required(options, 'id');
   const archived = options.archived === 'yes';
@@ -1941,8 +1956,10 @@ function commandRetire(options) {
     for (const stale of retiredBeats.filter(entry => entry.key === id)) {
       api('DELETE', `repos/${repo()}/issues/comments/${stale.comment.id}`, { repeat: REPEAT.safe });
     }
+    const marker = finished.find(entry => entry.key === id);
     if (!retired.has(id)) {
-      api('POST', `repos/${repo()}/issues/${issue.number}/comments`, { repeat: REPEAT.once, body: { body: jsonBody(RETIRED_KIND, id, { id, at: Math.round(nowSeconds()) }) } });
+      const data = { id, at: Math.round(nowSeconds()), started: startOf(beat) ?? marker?.data.started ?? null, finishedAt: marker?.data.at ?? null };
+      api('POST', `repos/${repo()}/issues/${issue.number}/comments`, { repeat: REPEAT.once, body: { body: jsonBody(RETIRED_KIND, id, data) } });
     }
   } else if (!archived) {
     const data = {
@@ -1951,6 +1968,7 @@ function commandRetire(options) {
       task: options.task ?? beat?.data.task ?? null,
       place: beat?.data.machine ?? options.place ?? null,
       at: Math.round(nowSeconds()),
+      started: startOf(beat),
     };
     api('POST', `repos/${repo()}/issues/${issue.number}/comments`, { repeat: REPEAT.once, body: { body: jsonBody(FINISHED_KIND, id, data) } });
   }
