@@ -1,0 +1,267 @@
+// One compile of a rung of the ladder, the build or the lint, and how it runs: quietly and in a fresh copy of the compiler when the
+// ladder is recorded (gate scale, gate selftime), directly when only its allocations are judged (the suites' step).
+
+// A rung's compile runs on one worker and is never preempted, so that its allocations are the program's alone and the same in
+// every compile of it, whatever else the machine runs.
+let maxProcsVariable = "MAXON_MAX_PROCS"
+
+let oneWorker = "1"
+
+let preemptVariable = "MAXON_PREEMPT"
+
+let preemptOff = "off"
+
+let timingsFlag = "--timings"
+
+// lintedPrefix begins the line that a lint with no finding writes on standard output, followed by the path as it was typed.
+let lintedPrefix = "Linted "
+
+// workPrefix names the directory of a ladder in bin/, which bindir owns.
+export let workPrefix = "scale-"
+
+function buildEnvironment() returns EnvMap
+	var env = compilers.cacheOffEnvironment()
+	env.upsert(maxProcsVariable.clone(), value: oneWorker.clone())
+	env.upsert(preemptVariable.clone(), value: preemptOff.clone())
+	return env
+end 'buildEnvironment'
+
+// Attempt numbers the two compiles of a series of a rung. The number spells the output path, whose length reaches the bytes that a
+// build allocates, which the two builds of a rung must agree on, so both numbers are one digit.
+typealias Attempt = int(1 to 2)
+
+let firstAttempt = 1 as Attempt
+
+let secondAttempt = 2 as Attempt
+
+// Job is one compile of the ladder: the attempt of the series at the rung.
+type Job
+	var rung as RungIndex
+	var series as Series
+	var attempt as Attempt
+
+	static function make(rung RungIndex, series Series, attempt Attempt) returns Job
+		return Job{rung: rung, series: series, attempt: attempt}
+	end 'make'
+
+	function same(other Job) returns bool
+		return rung == other.rung and series == other.series and attempt == other.attempt
+	end 'same'
+
+	// words name the compile in a failure.
+	function words() returns String
+		return "the {series.command()} of rung {rung}, attempt {attempt}"
+	end 'words'
+
+	// ofRung are the compiles of a rung, in the order a serial ladder runs them.
+	static function ofRung(rung RungIndex) returns Jobs
+		var jobs = Jobs.create(0)
+		for series in Series.allCases 'series'
+			for attempt in firstAttempt as Count upto (secondAttempt as Count) + 1 'attempt'
+				jobs.push(Job.make(rung, series: series, attempt: attempt as Attempt))
+			end 'attempt'
+		end 'series'
+		return jobs
+	end 'ofRung'
+end 'Job'
+
+typealias Jobs = Array with Job
+
+// WrittenRung is a rung as the generator wrote it under work: the witness its program must print and where its compiles read it and
+// put their programs.
+type WrittenRung
+	var rung as RungIndex
+	var work as String
+	var dir as String
+	var witness as String
+
+	static function write(work String, growth Growth, rung RungIndex) returns WrittenRung throws sys.Failure
+		let dir = rungSourceDir(work, rung: rung)
+		let witness = try writeRung(dir, shape: RungShape.make(growth, rung: rung))
+		return WrittenRung{rung: rung, work: work.clone(), dir: dir, witness: witness}
+	end 'write'
+
+	// program is where the build of the attempt puts its program, which each attempt has apart so that builds at once never write one
+	// file, and which is not named as the source directory, which it would collide with where executables have no suffix.
+	function program(attempt Attempt) returns String
+		return FilePath.joinedSpelling(work, name: "rung{rung}-program-{attempt}{hosts.executableSuffix()}")
+	end 'program'
+
+	// args are the compiler's arguments for the job, which is of this rung.
+	function args(job Job) returns StringArray
+		var args = StringArray.create(0)
+		args.append([job.series.command(), dir.clone(), timingsFlag])
+		let output = match job.series 'series'
+			build gives hosts.outputArgs(hosts.OutputSpelling.flag, path: self.program(job.attempt))
+			lint gives StringArray.create(0)
+		end 'series'
+		args.append(output)
+		return args
+	end 'args'
+end 'WrittenRung'
+
+typealias WrittenRungs = Array with WrittenRung
+
+function rungSourceDir(work String, rung RungIndex) returns String
+	return FilePath.joinedSpelling(work, name: "rung{rung}")
+end 'rungSourceDir'
+
+// Built is one compile of a rung: what its compiler allocated, its processor time and peak resident memory, its report's stages and
+// the words of a busy machine, "" on a quiet one.
+type Built
+	var heap as timings.Heap
+	var cpu as sys.Nanos
+	var peak as Count
+	var stages as timings.Stages
+	var busy as String
+
+	static function make(heap timings.Heap, cpu sys.Nanos, peak Count, stages timings.Stages, busy String) returns Built
+		return Built{heap: timings.Heap.make(heap.allocations, bytes: heap.bytes), cpu: cpu, peak: peak, stages: stages.clone(), busy: busy.clone()}
+	end 'make'
+
+	function copied() returns Built
+		return Built.make(heap, cpu: cpu, peak: peak, stages: stages, busy: busy)
+	end 'copied'
+end 'Built'
+
+// Ended is a compile that has ended, as its running gave it.
+type Ended
+	var out as sys.Ran
+	var cpu as sys.Nanos
+	var peak as Count
+	var busy as String
+
+	static function make(consumes out sys.Ran, cpu sys.Nanos, peak Count, busy String) returns Ended
+		return Ended{out: out, cpu: cpu, peak: peak, busy: busy.clone()}
+	end 'make'
+end 'Ended'
+
+// Running is how a ladder's compiles run.
+union Running
+	// recorded waits for the machine to settle before a build, has a fresh copy of the compiler run it, and says whether the machine
+	// stayed quiet through it: the build's processor time is a figure of the row.
+	recorded(baseline quiet.Baseline, log quiet.Log)
+	// direct has the compiler itself run the compile at once, beside others if the caller's are.
+	direct
+
+	function ran(compiler String, job Job, args StringArray) returns Ended throws sys.Failure
+		match self 'running'
+			recorded(baseline, log) then return try recordedCompile(compiler, job: job, args: args, baseline: baseline, log: log)
+			direct then return try directCompile(compiler, args: args)
+		end 'running'
+	end 'ran'
+end 'Running'
+
+// waitsForQuiet is whether a recorded ladder waits for a quiet machine before the series' compile: a build's processor time is a
+// figure of the row, and a lint is judged by its allocations alone, which nothing beside it changes.
+function waitsForQuiet(series Series) returns bool
+	return match series 'series'
+		build gives true
+		lint gives false
+	end 'series'
+end 'waitsForQuiet'
+
+function recordedCompile(compiler String, job Job, args StringArray, baseline quiet.Baseline, log quiet.Log) returns Ended throws sys.Failure
+	if not waitsForQuiet(job.series) then return try directCompile(compiler, args: args)
+	let what = job.words()
+	_ = try quiet.settle(what, baseline: baseline, log: log)
+	let bracket = try quiet.Bracket.open()
+	let timed = try selftouch.timedBuild("", env: buildEnvironment(), compiler: compiler, args: args)
+	let cpu = try quiet.childCpu(timed.out.usage)
+	let busy = try bracket.verdict(cpu, baseline: baseline, what: what, log: log)
+	return Ended.make(timed.out.clone(), cpu: cpu, peak: sys.bytesOf(timed.out.usage.peakResident), busy: busy)
+end 'recordedCompile'
+
+function directCompile(compiler String, args StringArray) returns Ended throws sys.Failure
+	let out = try sys.ran("", env: buildEnvironment(), name: compiler, args: args)
+	let cpu = try quiet.childCpu(out.usage)
+	return Ended.make(out.clone(), cpu: cpu, peak: sys.bytesOf(out.usage.peakResident), busy: "")
+end 'directCompile'
+
+// compiledOnce runs the job's compile, uncached, on one worker and unpreempted, and reads its --timings report. A build's program
+// must print the rung's witness, and a lint must find nothing.
+function compiledOnce(running Running, compiler String, written WrittenRung, job Job) returns Built throws sys.Failure
+	let ended = try running.ran(compiler, job: job, args: written.args(job))
+	let out = ended.out
+	if not out.succeeded then throw sys.fail("{job.words()}: {out.ending}\n{out.output}")
+	match job.series 'series'
+		build then try checkWitness(written.program(job.attempt), witness: written.witness)
+		lint then try checkLintClean(out, job: job, dir: written.dir)
+	end 'series'
+	let report = try timings.read(out.output)
+	return Built.make(try report.heapUse(), cpu: ended.cpu, peak: ended.peak, stages: report.stages, busy: ended.busy)
+end 'compiledOnce'
+
+// checkLintClean fails a lint that exited 0 and said anything but that it linted the rung: the ladder's programs are written to
+// lint clean.
+function checkLintClean(out sys.Ran, job Job, dir String) throws sys.Failure
+	if out.standardOutput != "{lintedPrefix}{dir}\n" then throw sys.fail("{job.words()} reports findings, where every rung lints clean:\n{out.output}")
+end 'checkLintClean'
+
+// checkWitness runs a rung's program, which must print the witness that the generator computed for it. A driver may print a
+// line of its own before main's witness (the coverage driver does), so the witness is the last line.
+function checkWitness(program String, witness String) throws sys.Failure
+	let out = try sys.ran("", env: sys.noEnvironment(), name: program, args: StringArray.create(0))
+	let expected = "{witness}\n"
+	if not out.succeeded or (out.standardOutput != expected and not out.standardOutput.endsWith("\n{expected}")) then throw sys.fail("{program} printed \"{out.standardOutput}\" and {out.endText()}, where the generator computed \"{witness}\"")
+end 'checkWitness'
+
+// Done is a compile that has run.
+type Done
+	var job as Job
+	var built as Built
+
+	static function make(job Job, consumes built Built) returns Done
+		return Done{job: job.clone(), built: built}
+	end 'make'
+end 'Done'
+
+typealias Dones = Array with Done
+
+// Twice is the two compiles of one series of a rung.
+type Twice
+	var first as Built
+	var second as Built
+
+	static function make(consumes first Built, consumes second Built) returns Twice
+		return Twice{first: first, second: second}
+	end 'make'
+
+	// faster is the compile that used the less processor time.
+	function faster() returns Built
+		return first.copied() if first.cpu <= second.cpu else second.copied()
+	end 'faster'
+
+	function repeat(rung RungIndex, series Series) returns Repeat
+		return Repeat.make(rung, series: series, first: first.heap, second: second.heap)
+	end 'repeat'
+end 'Twice'
+
+// RungRuns is every compile of a rung: its two builds and its two lints.
+type RungRuns
+	var builds as Twice
+	var lints as Twice
+
+	// collect is the compiles of the rung among the ones that ran.
+	static function collect(done Dones, rung RungIndex) returns RungRuns throws sys.Failure
+		return RungRuns{builds: try twiceOf(done, rung: rung, series: Series.build), lints: try twiceOf(done, rung: rung, series: Series.lint)}
+	end 'collect'
+
+	function of(series Series) returns Twice
+		return match series 'series'
+			build gives builds.clone()
+			lint gives lints.clone()
+		end 'series'
+	end 'of'
+end 'RungRuns'
+
+function twiceOf(done Dones, rung RungIndex, series Series) returns Twice throws sys.Failure
+	return Twice.make(try builtBy(done, job: Job.make(rung, series: series, attempt: firstAttempt)), second: try builtBy(done, job: Job.make(rung, series: series, attempt: secondAttempt)))
+end 'twiceOf'
+
+function builtBy(done Dones, job Job) returns Built throws sys.Failure
+	for each in done 'done'
+		if each.job.same(job) then return each.built.copied()
+	end 'done'
+	throw sys.fail("scale: {job.words()} did not run")
+end 'builtBy'

@@ -186,7 +186,7 @@ tests compile with, is named and runs none); `docs/`, `website/`, `maxon-bin/`, 
 repository path the documents cite: regenerate with `node website/scripts/sync-docs.mjs` and commit the pages; it needs `node` on `PATH`
 and `npm ci` run in `website/`); `vscode-extension/` adds `extension types` (`node node_modules/typescript/bin/tsc --noEmit` in
 `vscode-extension/`, what `npx tsc --noEmit` and its `npm run check-types` run: it fails on any type error of the extension's
-TypeScript, its tests' included, and needs `node` on `PATH` and `npm ci` run in `vscode-extension/`); `examples/` or `bench/` adds
+TypeScript, its tests' included, and needs `node` on `PATH` and `npm ci` run in `vscode-extension/`); a path under `maxon-bin/`, `runtime/`, `stdlib/` or `tools/gate/scale/` adds `compile grows linearly` (the ladder of `gate scale`, its builds and lints judged by their allocations alone); `examples/` or `bench/` adds
 `examples`; a changed `docs/*.md` adds `samples`, of the changed documents alone. A step that needs `node` fails, naming what is missing
 and the command that installs it, on a host without it: it never passes there; and it fails, naming the package and `npm ci`, when its
 directory's `node_modules/` holds another version of a package than `package-lock.json` locks (an install from before a pull that moved

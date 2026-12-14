@@ -351,6 +351,16 @@ test 'a figure of a busy machine is timed once more, and no further'
 	if quiet.busyAttempts != 2 then panic("a busy figure is timed {quiet.busyAttempts} times")
 end 'a figure of a busy machine is timed once more, and no further'
 
+// readingOf is the reading of a rung whose builds and lints allocate alike, at the processor time in milliseconds.
+function readingOf(allocations Count, cpu Count) returns scale.RungReading
+	return scale.RungReading.make(allocations, bytes: allocations, lint: timings.Heap.make(allocations, bytes: allocations), cpu: nanos(cpu), peakBytes: 0, stages: timings.Stages.create(0))
+end 'readingOf'
+
+// repeatOf is a rung's two compiles of a series, of which the first made 5 allocations and the second made as many as it is given.
+function repeatOf(rung scale.RungIndex, series scale.Series, second Count) returns scale.Repeat
+	return scale.Repeat.make(rung, series: series, first: timings.Heap.make(5, bytes: 50), second: timings.Heap.make(second, bytes: 50))
+end 'repeatOf'
+
 // ladderOf is the ladder that `gate scale` makes of three rungs whose allocations grow by a thousand and then by next, over a constant
 // cost, and whose processor time is 100, 200 and then lastCpu milliseconds, its builds agreeing unless disagreeing says they do not.
 function ladderOf(next Count, lastCpu Count, disagreeing bool) returns scale.Ladder
@@ -358,12 +368,14 @@ function ladderOf(next Count, lastCpu Count, disagreeing bool) returns scale.Lad
 	let middle = bottom + 1000
 	let top = try middle + next otherwise panic("too many")
 	var readings = scale.RungReadings.create(0)
-	readings.push(scale.RungReading.make(bottom, bytes: bottom, cpu: nanos(100), peakBytes: 0, stages: timings.Stages.create(0)))
-	readings.push(scale.RungReading.make(middle, bytes: middle, cpu: nanos(200), peakBytes: 0, stages: timings.Stages.create(0)))
-	readings.push(scale.RungReading.make(top, bytes: top, cpu: nanos(lastCpu), peakBytes: 0, stages: timings.Stages.create(0)))
+	readings.push(readingOf(bottom, cpu: 100))
+	readings.push(readingOf(middle, cpu: 200))
+	readings.push(readingOf(top, cpu: lastCpu))
 	var repeats = scale.Repeats.create(0)
-	repeats.push(scale.Repeat.make(0, first: timings.Heap.make(5, bytes: 50), second: timings.Heap.make(5, bytes: 50)))
-	if disagreeing then repeats.push(scale.Repeat.make(1, first: timings.Heap.make(7, bytes: 70), second: timings.Heap.make(8, bytes: 70)))
+	for series in scale.Series.allCases 'series'
+		repeats.push(repeatOf(0, series: series, second: 5))
+	end 'series'
+	if disagreeing then repeats.push(repeatOf(1, series: scale.Series.build, second: 8))
 	let verdict = try scale.verdictOf(readings, repeats: repeats) otherwise panic("judged")
 	let watch = try scale.cpuWatch(readings) otherwise panic("watched")
 	return scale.Ladder.make(readings, verdict: verdict, watch: watch)
@@ -482,7 +494,7 @@ function expectGrowthWords(record Record, words String)
 end 'expectGrowthWords'
 
 test 'a landing says the growth in words, whatever the verdict: linear, bent, nondeterministic, watched, failed or none'
-	let within = "growth linear: g of the allocations made at the top rungs is 2.000, within 2.05"
+	let within = "growth linear: g of the allocations made at the top rungs is 2.000, within 2.05; growth lint linear: g of the lint allocations made at the top rungs is 2.000, within 2.05"
 	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "line0000", ladder: linearLadder()), words: within)
 	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "bent0000", ladder: bentLadder()), words: "growth BENT: g of the allocations made at the top rungs is 2.300, over 2.05: a stage grows faster than the program")
 	expectGrowthWords(laddered(coordinator, date: "2026-11-02", commit: "nond0000", ladder: ladderOf(2000, lastCpu: 400, disagreeing: true)), words: "growth NONDETERMINISTIC: rung 1 is nondeterministic")

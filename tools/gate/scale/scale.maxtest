@@ -1,27 +1,44 @@
-function reading(allocations Count, cpuMillis sys.Nanos) returns RungReading
+function reading(allocations Count, lint Count, cpuMillis sys.Nanos) returns RungReading
 	let cpu = try cpuMillis * sys.millisecond otherwise panic("a time past i64.max")
-	return RungReading.make(allocations, bytes: allocations, cpu: cpu, peakBytes: 0, stages: timings.Stages.create(0))
+	return RungReading.make(allocations, bytes: allocations, lint: timings.Heap.make(lint, bytes: lint), cpu: cpu, peakBytes: 0, stages: timings.Stages.create(0))
 end 'reading'
 
-// ladder is three rungs whose allocations grow by steps and then by next over a constant cost, at the processor times given.
-function ladder(constant Count, steps Count, next Count, cpu Times) returns RungReadings
+// ladder is three rungs whose allocations grow by steps and then by next over a constant cost, at the processor times given, and
+// whose lint's allocations grow by the same steps and then by lintNext.
+function ladder(constant Count, steps Count, next Count, lintNext Count, cpu Times) returns RungReadings
 	var readings = RungReadings.create(0)
 	var allocations = constant
+	var lint = constant
 	for (i, millis) in cpu.enumerated() 'rungs'
-		if i == 1 then allocations = try allocations + steps otherwise panic("too many")
-		if i == 2 then allocations = try allocations + next otherwise panic("too many")
-		readings.push(reading(allocations, cpuMillis: millis))
+		if i == 1 'second'
+			allocations = try allocations + steps otherwise panic("too many")
+			lint = try lint + steps otherwise panic("too many")
+		end 'second'
+		if i == 2 'third'
+			allocations = try allocations + next otherwise panic("too many")
+			lint = try lint + lintNext otherwise panic("too many")
+		end 'third'
+		readings.push(reading(allocations, lint: lint, cpuMillis: millis))
 	end 'rungs'
 	return readings
 end 'ladder'
 
 typealias Times = Array with sys.Nanos
 
+// agreeing is the repeats of a ladder whose compiles of both series agree.
 function agreeing() returns Repeats
 	var repeats = Repeats.create(0)
-	repeats.push(Repeat.make(0, first: timings.Heap.make(5, bytes: 50), second: timings.Heap.make(5, bytes: 50)))
+	for series in Series.allCases 'series'
+		repeats.push(Repeat.make(0, series: series, first: timings.Heap.make(5, bytes: 50), second: timings.Heap.make(5, bytes: 50)))
+	end 'series'
 	return repeats
 end 'agreeing'
+
+// linearNext is the growth of allocations at the top pair of rungs that doubles the one below it.
+let linearNext = 2000
+
+// bentNext is a growth of n log n at the top pair, over linearBound.
+let bentNext = 2150
 
 test 'every knob doubles at each rung, and one named alone leaves the others at their base'
 	let base = Growth.every.sizesAt(0)
@@ -48,18 +65,41 @@ test 'the difference ratio cancels the constant cost'
 	panic("a figure that did not grow has no ratio")
 end 'the difference ratio cancels the constant cost'
 
-test 'a linear ladder passes, a bend fails, and two builds that disagree fail'
-	let linear = try verdictOf(ladder(100000, steps: 1000, next: 2000, cpu: [100, 200, 400]), repeats: agreeing()) otherwise panic("judged")
-	if not linear.passes() then panic("linear: {linear.words()}")
-	let atBound = try verdictOf(ladder(100000, steps: 1000, next: 2050, cpu: [100, 200, 400]), repeats: agreeing()) otherwise panic("judged")
-	if not atBound.passes() then panic("at the bound: {atBound.words()}")
-	let bent = try verdictOf(ladder(100000, steps: 1000, next: 2150, cpu: [100, 200, 400]), repeats: agreeing()) otherwise panic("judged")
-	if bent.passes() then panic("n log n passed: {bent.words()}")
+// verdictWith is the verdict on a ladder whose builds grow by build at the top pair of rungs and whose lints grow by lint.
+function verdictWith(build Count, lint Count, repeats Repeats) returns Verdict
+	return try verdictOf(ladder(100000, steps: 1000, next: build, lintNext: lint, cpu: [100, 200, 400]), repeats: repeats) otherwise panic("judged")
+end 'verdictWith'
+
+// disagreeing is the repeats of a ladder whose two compiles of the series differ at rung 1 and whose other compiles agree.
+function disagreeing(series Series) returns Repeats
 	var repeats = agreeing()
-	repeats.push(Repeat.make(1, first: timings.Heap.make(7, bytes: 70), second: timings.Heap.make(8, bytes: 70)))
-	let unrepeated = try verdictOf(ladder(100000, steps: 1000, next: 2000, cpu: [100, 200, 400]), repeats: repeats) otherwise panic("judged")
-	if unrepeated.passes() or not unrepeated.words().contains("rung 1 is nondeterministic") then panic("two builds that disagree: {unrepeated.words()}")
+	repeats.push(Repeat.make(1, series: series, first: timings.Heap.make(7, bytes: 70), second: timings.Heap.make(8, bytes: 70)))
+	return repeats
+end 'disagreeing'
+
+// expectOnlyFailure checks that the verdict fails in one series alone, whose words begin with start.
+function expectOnlyFailure(verdict Verdict, start String)
+	let failures = verdict.failures()
+	if verdict.passes() or failures.count() != 1 or not failures.get(0).startsWith(start) then panic("the verdict is not one failure that begins \"{start}\": {verdict.words()}")
+end 'expectOnlyFailure'
+
+test 'a linear ladder passes, a bend fails, and two builds that disagree fail'
+	let linear = verdictWith(linearNext, lint: linearNext, repeats: agreeing())
+	if not linear.passes() then panic("linear: {linear.words()}")
+	let atBound = verdictWith(2050, lint: 2050, repeats: agreeing())
+	if not atBound.passes() then panic("at the bound: {atBound.words()}")
+	expectOnlyFailure(verdictWith(bentNext, lint: linearNext, repeats: agreeing()), start: "BENT: g of the allocations made at the top rungs is 2.150, over 2.05")
+	expectOnlyFailure(verdictWith(linearNext, lint: linearNext, repeats: disagreeing(Series.build)), start: "NONDETERMINISTIC: rung 1 is nondeterministic: its two builds made 7 and 8")
 end 'a linear ladder passes, a bend fails, and two builds that disagree fail'
+
+test 'the lint series is judged as the builds are: a bend of it fails as lint BENT, and two lints that disagree as lint NONDETERMINISTIC'
+	expectOnlyFailure(verdictWith(linearNext, lint: bentNext, repeats: agreeing()), start: "lint BENT: g of the lint allocations made at the top rungs is 2.150, over 2.05")
+	let atBound = verdictWith(linearNext, lint: 2050, repeats: agreeing())
+	if not atBound.passes() then panic("a lint at the bound: {atBound.words()}")
+	expectOnlyFailure(verdictWith(linearNext, lint: linearNext, repeats: disagreeing(Series.lint)), start: "lint NONDETERMINISTIC: rung 1 is nondeterministic: its two lints made 7 and 8")
+	let both = verdictWith(bentNext, lint: bentNext, repeats: agreeing())
+	if both.failures().count() != 2 then panic("a bend of each series: {both.words()}")
+end 'the lint series is judged as the builds are: a bend of it fails as lint BENT, and two lints that disagree as lint NONDETERMINISTIC'
 
 // judged is the ladder that measureLadder makes of readings whose repeats agree.
 function judged(consumes readings RungReadings) returns Ladder
@@ -69,32 +109,126 @@ function judged(consumes readings RungReadings) returns Ladder
 end 'judged'
 
 test 'the row of a ladder, its verdict that is not linear and its watch on the processor time'
-	let quiet = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1048576, next: 2097152, cpu: [100, 200, 400]))) otherwise panic("a row")
-	let want = "| 2026-12-12 | abc1234 | cloud x64-linux | 3 | 3245728 | 3.1 | 400 | — | 2.000 | 2.00 | 2.00 | — |"
+	let quiet = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1048576, next: 2097152, lintNext: 2097152, cpu: [100, 200, 400]))) otherwise panic("a row")
+	let want = "| 2026-12-12 | abc1234 | cloud x64-linux | 3 | 3245728 | 3.1 | 400 | — | 2.000 | 2.00 | 2.00 | — | 3245728 | 2.000 |"
 	if quiet != want then panic("the row is\n{quiet}\nwhen it should be\n{want}")
-	let watched = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: 2000, cpu: [100, 200, 500]))) otherwise panic("a row")
-	if not watched.endsWith("| 3.00 | 2.50 | WATCH: the processor time grew 2.50x at the top rung, over 2.30x |") then panic("the watched row is\n{watched}")
-	let bent = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: 2150, cpu: [100, 200, 400]))) otherwise panic("a row")
-	if not bent.endsWith("| 2.00 | 2.00 | BENT: g of the allocations made at the top rungs is 2.150, over 2.05: a stage grows faster than the program |") then panic("the bent row is\n{bent}")
-	let both = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: 2150, cpu: [100, 200, 500]))) otherwise panic("a row")
-	if not both.contains("| BENT: g of") or not both.endsWith("a stage grows faster than the program; WATCH: the processor time grew 2.50x at the top rung, over 2.30x |") then panic("the row of a bent ladder that is watched is\n{both}")
+	let watched = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: linearNext, lintNext: linearNext, cpu: [100, 200, 500]))) otherwise panic("a row")
+	if not watched.endsWith("| 3.00 | 2.50 | WATCH: the processor time grew 2.50x at the top rung, over 2.30x | 103000 | 2.000 |") then panic("the watched row is\n{watched}")
+	let bent = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: bentNext, lintNext: linearNext, cpu: [100, 200, 400]))) otherwise panic("a row")
+	if not bent.endsWith("| 2.00 | 2.00 | BENT: g of the allocations made at the top rungs is 2.150, over 2.05: a stage grows faster than the program | 103000 | 2.000 |") then panic("the bent row is\n{bent}")
+	let lintBent = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: linearNext, lintNext: bentNext, cpu: [100, 200, 400]))) otherwise panic("a row")
+	if not lintBent.endsWith("| 2.00 | 2.00 | lint BENT: g of the lint allocations made at the top rungs is 2.150, over 2.05: a stage grows faster than the program | 103150 | 2.150 |") then panic("the row of a bent lint is\n{lintBent}")
+	let both = try growthRow("2026-12-12", commit: "abc1234", host: "cloud x64-linux", ladder: judged(ladder(100000, steps: 1000, next: bentNext, lintNext: bentNext, cpu: [100, 200, 500]))) otherwise panic("a row")
+	if not both.contains("| BENT: g of the allocations") or not both.contains("program; lint BENT: g of the lint allocations") or not both.endsWith("a stage grows faster than the program; WATCH: the processor time grew 2.50x at the top rung, over 2.30x | 103150 | 2.150 |") then panic("the row of a ladder that bends in both series and is watched is\n{both}")
 end 'the row of a ladder, its verdict that is not linear and its watch on the processor time'
 
+// RungZero is rung 0 as the generator wrote it, and the compile of it that a test asks for with the compiler that runs the test.
+type RungZero
+	var work as String
+	var rung as WrittenRung
+	var out as sys.Ran
+
+	// compile writes rung 0 and has the test's compiler make the series' compile of it, in the environment of the ladder's compiles.
+	static function compile(series Series) returns RungZero
+		let work = try sys.temporaryDirectoryIn(compilers.binDirectory, prefix: workPrefix) otherwise panic("a directory in bin/")
+		let rung = try WrittenRung.write(work, growth: Growth.every, rung: 0) otherwise panic("rung 0 is written")
+		let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
+		let job = Job.make(0, series: series, attempt: firstAttempt)
+		let out = try sys.ran("", env: buildEnvironment(), name: compiler.toString(), args: rung.args(job)) otherwise panic("the compiler runs")
+		if not out.succeeded 'refused'
+			sys.removeTree(work)
+			panic("rung 0 does not {series.command()}:\n{out.output}")
+		end 'refused'
+		return RungZero{work: work, rung: rung, out: out}
+	end 'compile'
+end 'RungZero'
+
 test 'the program of rung 0 compiles and prints the witness that the generator computed'
-	let work = try sys.temporaryDirectoryIn(compilers.binDirectory, prefix: workPrefix) otherwise panic("a directory in bin/")
-	let rung = try WrittenRung.write(work, growth: Growth.every, rung: 0) otherwise panic("rung 0 is written")
-	let compiler = try TestCompiler.path() otherwise panic("the test runs under no maxon test")
-	let out = try sys.ran("", env: compilers.cacheOffEnvironment(), name: compiler.toString(), args: rung.args) otherwise panic("the compiler runs")
-	if not out.succeeded 'refused'
-		sys.removeTree(work)
-		panic("rung 0 does not compile:\n{out.output}")
-	end 'refused'
-	try checkWitness(rung.program, witness: rung.witness) otherwise (error) 'wrong'
-		sys.removeTree(work)
+	let zero = RungZero.compile(Series.build)
+	try checkWitness(zero.rung.program(firstAttempt), witness: zero.rung.witness) otherwise (error) 'wrong'
+		sys.removeTree(zero.work)
 		panic("{error.text()}")
 	end 'wrong'
-	sys.removeTree(work)
+	sys.removeTree(zero.work)
 end 'the program of rung 0 compiles and prints the witness that the generator computed'
+
+test 'the lint of rung 0 is clean and its report has a heap: line of a nonzero count'
+	let zero = RungZero.compile(Series.lint)
+	sys.removeTree(zero.work)
+	if zero.out.standardOutput != "{lintedPrefix}{zero.rung.dir}\n" then panic("rung 0 does not lint clean:\n{zero.out.output}")
+	let heap = try (try timings.read(zero.out.output)).heapUse() otherwise panic("the lint's report has no heap: line:\n{zero.out.output}")
+	if heap.allocations == 0 or heap.bytes == 0 then panic("the lint's heap: line says {heap.allocations} allocations of {heap.bytes} bytes")
+end 'the lint of rung 0 is clean and its report has a heap: line of a nonzero count'
+
+test 'the sources of a rung are byte-identical wherever they are written'
+	let work = try sys.temporaryDirectoryIn(compilers.binDirectory, prefix: workPrefix) otherwise panic("a directory in bin/")
+	let shape = RungShape.make(Growth.every, rung: 1)
+	let here = "{work}/here"
+	let there = "{work}/somewhere/deeper/there"
+	let witness = try writeRung(here, shape: shape) otherwise panic("rung 1 is written")
+	let elsewhere = try writeRung(there, shape: shape) otherwise panic("rung 1 is written again")
+	if witness != elsewhere then panic("the witness of the rung depends on where it is written: {witness} and {elsewhere}")
+	let names = try filesBelow(here, prefix: "") otherwise panic("a rung's files are listed")
+	let others = try filesBelow(there, prefix: "") otherwise panic("a rung's files are listed")
+	if names.joined(separator: "\n") != others.joined(separator: "\n") then panic("the two places hold different files")
+	if names.count() == 0 then panic("the rung wrote no file")
+	for name in names 'names'
+		let a = try sys.readText("{here}/{name}") otherwise panic("{name} is read")
+		let b = try sys.readText("{there}/{name}") otherwise panic("{name} is read")
+		if a != b then panic("{name} is not the same text in the two places")
+	end 'names'
+	sys.removeTree(work)
+end 'the sources of a rung are byte-identical wherever they are written'
+
+// filesBelow are the files below dir, as paths from it, in the order of their names.
+function filesBelow(dir String, prefix String) returns StringArray throws sys.Failure
+	var files = StringArray.create(0)
+	for name in try sys.sortedNames(dir) 'names'
+		let path = FilePath.joinedSpelling(dir, name: name)
+		if Directory.isDirectory(try sys.pathOf(path)) 'directory'
+			files.append(try filesBelow(path, prefix: "{prefix}{name}/"))
+			continue 'names'
+		end 'directory'
+		files.push("{prefix}{name}")
+	end 'names'
+	return files
+end 'filesBelow'
+
+test 'the jobs are on lanes with the top rung on two of them, the largest rung first, each once'
+	for count in [3, 6, 10] 'ladders'
+		let rungs = count as RungCount
+		let top = (rungs as Count) - 1
+		let lanes = partition(rungs)
+		if lanes.count() != laneCount then panic("{lanes.count()} lanes, not {laneCount}")
+		var topLanes = 0 as Count
+		var placed = 0 as Count
+		for lane in lanes 'lanes'
+			var previous = top
+			var holdsTop = false
+			for job in lane.jobs 'jobs'
+				let rung = job.rung as Count
+				if rung > previous then panic("a lane runs rung {rung} after rung {previous}")
+				previous = rung
+				if rung == top then holdsTop = true
+				placed = placed + 1
+			end 'jobs'
+			if holdsTop then topLanes = topLanes + 1
+		end 'lanes'
+		if topLanes > topRungLanes then panic("the top rung of {count} rungs is on {topLanes} lanes, where {topRungLanes} compiles of it run at once at most")
+		if placed != count * Series.allCases.count() * (secondAttempt as Count) then panic("{placed} jobs are placed for {count} rungs")
+		for r in 0 upto rungs as Count 'rungs'
+			for job in Job.ofRung(r as RungIndex) 'each'
+				var times = 0 as Count
+				for lane in lanes 'lanes'
+					for placedJob in lane.jobs 'jobs'
+						if placedJob.same(job) then times = times + 1
+					end 'jobs'
+				end 'lanes'
+				if times != 1 then panic("{job.words()} is on {times} lanes")
+			end 'each'
+		end 'rungs'
+	end 'ladders'
+end 'the jobs are on lanes with the top rung on two of them, the largest rung first, each once'
 
 test 'a wrapping value wraps modulo 2^64 and compares as a word'
 	let wrapped = ScaleDomain.wrapping.compute(i64.max, op: TrackedOp.add, y: 1)

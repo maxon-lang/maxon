@@ -1,0 +1,73 @@
+// The verdict-only run of a ladder: its compiles run at once, each lane of a fixed number running its jobs one after another.
+// A lane is one iteration of a parallel loop, which writes only its own element, so the lanes share nothing. No primitive limits
+// how many compiles of one size run together, so the jobs are placed on the lanes beforehand: the compiles of the top rung, each of
+// which peaks over a gigabyte, go only to the first topRungLanes lanes, so that no more than that many run at once.
+
+// laneCount is how many compiles run at once at most.
+let laneCount = 4
+
+// topRungLanes is how many lanes the top rung's jobs are placed on, which bounds the memory that the ladder's largest compiles hold.
+let topRungLanes = 2
+
+// Lane is the jobs one worker of the run does, largest rung first, what it did, and the failure that stopped it, if any.
+type Lane
+	var jobs as Jobs
+	var done as Dones
+	var failure as Option with String
+
+	static function empty() returns Lane
+		return Lane{jobs: Jobs.create(0), done: Dones.create(0), failure: Option.none}
+	end 'empty'
+
+	// work runs the lane's jobs in order, and stops at the first that fails.
+	function work(mutates self, compiler String, rungs WrittenRungs)
+		for job in jobs 'jobs'
+			let written = try rungs.get(job.rung as Count) otherwise panic("scale: a job of a rung that was not written")
+			let built = try compiledOnce(Running.direct, compiler: compiler, written: written, job: job) otherwise (error) 'failed'
+				failure = Option.some(error.text())
+				return
+			end 'failed'
+			done.push(Done.make(job, built: built))
+		end 'jobs'
+	end 'work'
+end 'Lane'
+
+typealias Lanes = Array with Lane
+
+typealias Loads = Array with Count
+
+// partition places every compile of a ladder of the rungs on a lane: the jobs largest rung first, each on the lane with the least
+// work so far among those it may go to (the first of them on a tie), where a rung costs twice the rung below it.
+function partition(rungs RungCount) returns Lanes
+	var jobs = Jobs.create(0)
+	var assigned = Loads.create(0)
+	var loads = Loads.filled(laneCount, value: 0)
+	let top = (rungs as Count) - 1
+	for r in 0 upto rungs as Count 'rungs'
+		let rung = try top - r otherwise panic("scale: a rung past the top")
+		let reach = topRungLanes if rung == top else laneCount
+		for job in Job.ofRung(rung as RungIndex) 'jobs'
+			var chosen = 0 as Count
+			for lane in 1 upto reach 'lanes'
+				if countAt(loads, at: lane) < countAt(loads, at: chosen) then chosen = lane
+			end 'lanes'
+			let load = try countAt(loads, at: chosen) + (doubled(1, times: job.rung) as Count) otherwise panic("scale: a load past the count")
+			try loads.set(chosen, value: load) otherwise panic("scale: a lane past the lanes")
+			jobs.push(job.clone())
+			assigned.push(chosen)
+		end 'jobs'
+	end 'rungs'
+	var lanes = Lanes.create(0)
+	for lane in 0 upto laneCount 'lanes'
+		var placed = Lane.empty()
+		for (i, job) in jobs.enumerated() 'jobs'
+			if countAt(assigned, at: i as Count) == lane then placed.jobs.push(job.clone())
+		end 'jobs'
+		lanes.push(placed)
+	end 'lanes'
+	return lanes
+end 'partition'
+
+function countAt(counts Loads, at Count) returns Count
+	return try counts.get(at) otherwise panic("scale: a place past the lanes")
+end 'countAt'
