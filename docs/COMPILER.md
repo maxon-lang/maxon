@@ -5081,7 +5081,11 @@ processor or stop one, `Process.setExitCode`, which keeps its code in the stub's
 rather than in the scheduler's record, and the pins (`rt.pinAlone`, `rt.unpinAlone`, `rt.pinDepthAlone`), which count the
 one thread's pins in the stub's `g.pinDepth`, an unpin with none being the fatal error the scheduler's is; `exitBlocking` may switch to the scheduler, so without its substitute every program
 that prints would reach the witness. The link chooses the routine rather than the runtime testing a mode on each call: the
-bracket costs a call to a `ret` around a write, and the scheduler's code is not in the executable at all. The entry calls
+bracket costs a call to a `ret` around a write, and the scheduler's code is not in the executable at all. WSL's launcher is in every Linux
+image and ends its program's tree there by the walk of a tree's end, which waits on its own thread and keeps no record in the handle table:
+the walk's parked forms (`rt.descendantGreenPause`, `rt.rootParked`, the waiters' wake `rt.kickWaiters`, and the handle table's `rt.setLastError`
+and `rt.processRecordsOfSame`) stand in their single-thread forms until live code reaches `rt.greenWalk`, `rt.waiterAdd` or `rt.handleTable`
+(`ir.linkOptions`), so that the launcher does not give a program that has no other need of the scheduler one. The entry calls
 `rt.runMain` either way:
 
 - **Without the scheduler** it is `rt.mainAlone`, which calls `main` (or each test of an executable of tests) by

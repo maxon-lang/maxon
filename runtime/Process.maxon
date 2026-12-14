@@ -442,7 +442,7 @@ function descendantsEnded(tracking Count, buffer Count, capacity Count) returns 
 	if room < wordBytes then panic("an end of the descendants is given no room for the id of a descendant that outlived it")
 	let report = collectionData(buffer)
 	var unended = 0 as Count
-	let needed = hostEndDescendants(tracking, report: report, capacity: room, greenThread: true, unendedAddress: __Raw.addressOf(unended))
+	let needed = hostEndDescendants(tracking, report: report, capacity: room, greenThread: greenWalk(), unendedAddress: __Raw.addressOf(unended))
 	if needed != endFailed then return needed
 	if unended == 0 then return descendantsEndUnlisted
 	__Raw.storeWord(report, offset: descendantsSurvivorOffset, value: unended)
@@ -716,6 +716,12 @@ function waiterAdd(record Count, entry Count) returns bool
 	unlock(record, offset: openLockOffset)
 	return open
 end 'waiterAdd'
+
+// processRecordsNone is processRecordsOfSame of a program with no handle table, where no other record of a process exists: the link
+// puts it in its place where nothing reaches handleTable.
+function processRecordsNone(record Count, mark bool) returns bool
+	return false
+end 'processRecordsNone'
 
 // waiterRemove takes the event entry of a wait out of the record's list, which waiterAdd put it in: once it is out no close touches it.
 function waiterRemove(record Count, entry Count)
@@ -1194,15 +1200,43 @@ function osProcessDetails(handle Count, buffer Count, capacity Count) returns Co
 	return needed
 end 'osProcessDetails'
 
-// descendantPause waits a while between two looks at a process: a green thread sleeps as a program's sleep does, and the gate,
-// which runs on no green thread, by the thread's own sleep.
+// descendantPause waits a while between two looks at a process: a green thread sleeps as a program's sleep does (Go's timeSleep),
+// and the gate, which runs on no green thread, and WSL's launcher, in an image with no scheduler, by the thread's own sleep.
 function descendantPause(greenThread bool)
 	if greenThread 'green'
-		greenSleep(descendantPauseMicros * nanosPerMicro)
+		descendantGreenPause()
 	end 'green' else 'thread'
-		sleepMicros(__Raw.threadContext(), micros: descendantPauseMicros)
+		descendantThreadPause()
 	end 'thread'
 end 'descendantPause'
+
+// descendantGreenPause is the green thread's wait, which parks it and so reaches the scheduler. The link puts descendantThreadPause
+// in its place where nothing reaches greenWalk: every Linux image holds WSL's launcher, whose end of its program's tree waits on its
+// own thread, and that must not give a program with no other need of the scheduler one.
+function descendantGreenPause()
+	greenSleep(descendantPauseMicros * nanosPerMicro)
+end 'descendantGreenPause'
+
+function descendantThreadPause()
+	sleepMicros(__Raw.threadContext(), micros: descendantPauseMicros)
+end 'descendantThreadPause'
+
+// rootParked waits, parked on the event queue, for the end of the root of an end of a tree, until the deadline; where nothing reaches
+// greenWalk the link puts rootLooked in its place, which waits for nothing and lets the end's looks (descendantPause) see the root's
+// end. It is the second wait of the end that reaches the scheduler, and an end that runs on a thread of its own has no event queue.
+function rootParked(record Count, deadline Count) returns Count
+	return waitForEnd(record, deadline: eventDeadline(__Raw.wrappingSub(deadline, right: monotonicNanos())))
+end 'rootParked'
+
+function rootLooked(record Count, deadline Count) returns Count
+	return processWaitEnded
+end 'rootLooked'
+
+// greenWalk is the greenThread of every end of a tree or a walk of children that runs on a green thread: true, so that the code
+// that waits on one reaches it, which links descendantGreenPause.
+function greenWalk() returns bool
+	return true
+end 'greenWalk'
 
 // entriesBytes is the bytes of a number of entries of a size.
 function entriesBytes(count Count, each Count) returns Count
@@ -1973,7 +2007,7 @@ end 'writeFramedLines'
 		var found = foundNew(osProcessId(), record: own)
 		var unlisted = 0 as Count
 		var moved = 0 as Count
-		found = adoptChild(found, pid: pid, parent: own, passed: reaperLive(tracking, pid: pid), name: 0, nameLength: 0, greenThread: true, unlistedAddress: __Raw.addressOf(unlisted), movedAddress: __Raw.addressOf(moved))
+		found = adoptChild(found, pid: pid, parent: own, passed: reaperLive(tracking, pid: pid), name: 0, nameLength: 0, greenThread: greenWalk(), unlistedAddress: __Raw.addressOf(unlisted), movedAddress: __Raw.addressOf(moved))
 		let adopted = foundCount(found) > 1
 		foundRelease(found)
 		memberRelease(own)
@@ -2004,7 +2038,7 @@ end 'writeFramedLines'
 	function rootEnded(record Count, deadline Count, greenThread bool) returns bool
 		if hostEnded(record) then return true
 		if monotonicNanos() > deadline then return false
-		if waitForEnd(record, deadline: eventDeadline(__Raw.wrappingSub(deadline, right: monotonicNanos()))) != processWaitEnded then return false
+		if rootParked(record, deadline: deadline) != processWaitEnded then return false
 		return memberEnded(record, deadline: deadline, greenThread: greenThread)
 	end 'rootEnded'
 
@@ -2025,11 +2059,11 @@ end 'writeFramedLines'
 		if root != osProcessId() 'stopping'
 			let stopped = endStop(record)
 			if stopped != 0 then return stopped
-			_ = confirmStopped(record, greenThread: true)
+			_ = confirmStopped(record, greenThread: greenWalk())
 		end 'stopping'
 		var complete = 0 as Count
 		var unended = 0 as Count
-		foundRelease(endBelow(record, leavers: true, killRoot: true, leads: leadsGroup(record), greenThread: true, deadline: deadline, completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended)))
+		foundRelease(endBelow(record, leavers: true, killRoot: true, leads: leadsGroup(record), greenThread: greenWalk(), deadline: deadline, completeAddress: __Raw.addressOf(complete), unendedAddress: __Raw.addressOf(unended)))
 		if complete != 0 then return 0
 		setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
 		return processEndTreeSurvived
@@ -5153,7 +5187,7 @@ end 'writeFramedLines'
 		for i in from upto sweepCount(members) 'members'
 			let member = sweepAt(members, index: i)
 			if __Raw.loadWord(member, offset: memberStateOffset) == memberHeld 'held'
-				let ended = endedByDeadline(__Raw.loadWord(member, offset: memberHandleOffset), deadline: deadline, greenThread: true)
+				let ended = endedByDeadline(__Raw.loadWord(member, offset: memberHandleOffset), deadline: deadline, greenThread: greenWalk())
 				__Raw.storeWord(member, offset: memberStateOffset, value: memberEnded if ended else memberRunning)
 			end 'held'
 		end 'members'
