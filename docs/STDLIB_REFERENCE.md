@@ -2556,7 +2556,7 @@ process group of its own.
 `spawn RunEnd.create()` gives its owner, the cancel, which the scope that holds it ends (`shutdown()` then `wait()`), and its
 `handle`, which a `Configuration` holds in `runEnd`, a `StreamingSubprocess` takes with `setRunEnd`, and `runChildFedAfterLine`
 takes as `runEnd`. `end()`, sent from any green thread, ends the child of every run that holds the handle as its deadline would:
-the child is asked for its dump where it has a `dumpGrace`, its whole process tree is ended, the run's own ends of the child's pipes are closed (so a process outside the tree that holds them, on macOS one the child started, which leads a group of its own, does not hold the run), and `run()` throws `timeout` or
+the child is asked for its dump where it has a `dumpGrace`, its whole process tree is ended, the run's own ends of the child's pipes are closed once the run has read every byte they held at the end (so a process outside the tree that holds them, on macOS one the child started, which leads a group of its own, does not hold the run, and nothing the child wrote before the end is lost), and `run()` throws `timeout` or
 `treeNotEnded` carrying what the child had written (a `StreamingSubprocess`'s `wait` throws them too, and a fed child run reports
 `ChildEnd.deadline`). The error carries the time the run took: `run()`'s duration, and for a `wait` the time that wait took,
 where a `wait` deadline's carries its bound. It replies once the trees of the runs that took the handle before it are ended. A run

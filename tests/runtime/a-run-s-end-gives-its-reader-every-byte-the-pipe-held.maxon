@@ -1,0 +1,109 @@
+// A run's end that comes between the child's write and its reader's read gives the reader every byte the pipe held at the end, and
+// then the reader closes the run's end of the pipe, whether the child's end is still open (held by a process outside the run's tree)
+// or closed (the child exited), for a collected run's reader (streamReaderMain) and a streaming child's reads (readStream). The reader
+// is held before its read (testHoldRunRead) until the child has written and the end has evicted the run's end of the pipe
+// (closeRunEnds); every wait here yields, so it runs at one processor as at four. The bytes are more than one read takes, so the
+// reader drains in several reads.
+//> collected, held open: the reader took 9900 of 9900 bytes, as written true, its end closed true
+//> collected, closed: the reader took 9900 of 9900 bytes, as written true, its end closed true
+//> streamed, held open: the reader took 9900 of 9900 bytes, as written true, its end closed true
+//> streamed, closed: the reader took 9900 of 9900 bytes, as written true, its end closed true
+
+let payloadLine = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz\n"
+
+let payloadLines = 100 as Count
+
+function main() returns ExitCode
+	say("collected, held open: {heldRead(false, streamed: false)}\n")
+	say("collected, closed: {heldRead(true, streamed: false)}\n")
+	say("streamed, held open: {heldRead(false, streamed: true)}\n")
+	say("streamed, closed: {heldRead(true, streamed: true)}\n")
+	return 0
+end 'main'
+
+// heldRead runs a reader of a run's pipe that the child writes, ends the run while the reader is held before its first read, and
+// says what the reader took.
+function heldRead(writerCloses bool, streamed bool) returns String
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let wait = allocUncounted(waitBytes)
+	__Raw.storeWord(wait, offset: waitDeadlineOffset, value: eventNoDeadline)
+	__Raw.storeWord(wait, offset: waitDumpGraceOffset, value: noDumpGrace)
+	__Raw.storeWord(fieldAt(wait, offset: waitErrorOffset), offset: endKeyOffset, value: noEntry)
+	__Raw.storeWord(fieldAt(wait, offset: waitInputOffset), offset: endKeyOffset, value: noEntry)
+	let output = fieldAt(wait, offset: waitOutputOffset)
+	let ends = allocUncounted(pipeEndBytes)
+	if eventChildPipe(ends, childWrites: true) != 0 then panic("cannot make a pipe")
+	let entry = eventRegister(endOf(ends, writeEnd: false))
+	if entry == noEntry then panic("cannot register a pipe")
+	storeEntryKey(output, offset: endKeyOffset, entry: entry)
+	startStream(output, wait: wait)
+	__Raw.storeWord(output, offset: streamLimitOffset, value: noLimit)
+	let collected = bytesNew()
+	testHoldsChange(scheduler, clear: everyHold, add: testHoldRunRead)
+	var reader = noGreen
+	if streamed 'streaming'
+		reader = greenSpawn(__Raw.codeAddress("streamingReaderMain"))
+		greenSetArgument(reader, index: 0, value: output)
+		greenSetArgument(reader, index: 1, value: collected)
+		greenReady(reader)
+	end 'streaming' else 'collecting'
+		reader = startHelper(__Raw.codeAddress("streamReaderMain"), argument: output)
+	end 'collecting'
+	while (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'held'
+		greenYield()
+	end 'held'
+	let writer = endOf(ends, writeEnd: true)
+	for _ in 0 upto payloadLines 'lines'
+		write(writer, text: payloadLine)
+	end 'lines'
+	if writerCloses then closeSystemHandle(writer)
+	closeRunEnds(wait)
+	testHoldsChange(scheduler, clear: everyHold, add: 0)
+	_ = greenAwait(reader)
+	if not writerCloses then closeSystemHandle(writer)
+	if not streamed then appendBytesOf(collected, address: wordAt(output, offset: streamTextOffset), length: wordAt(output, offset: streamLengthOffset))
+	let expected = try __Raw.stringLength(payloadLine) * payloadLines otherwise panic("a payload past memory")
+	let took = bytesLength(collected)
+	let asWritten = took == expected and holdsPayload(collectionData(collected))
+	let closed = endKeyOf(wait, stream: waitOutputOffset) == noEntry
+	bytesDropped(collected)
+	freeStream(output)
+	freeUncounted(ends)
+	freeUncounted(wait)
+	return "the reader took {took} of {expected} bytes, as written {asWritten}, its end closed {closed}"
+end 'heldRead'
+
+// streamingReaderMain reads the stream that is its first argument as a streaming child's caller does (readStream), into the byte array
+// that is its second, until a read gives nothing and the stream's state says it ended.
+function streamingReaderMain(g Count) returns Count
+	let stream = greenArgument(g, index: 0)
+	let collected = greenArgument(g, index: 1)
+	while true 'read'
+		let got = readStream(stream, most: readMostBytes)
+		let count = bytesLength(got)
+		bytesAppend(collected, other: got)
+		bytesDropped(got)
+		if count == 0 and wordAt(stream, offset: streamStateOffset) != streamOpen then break 'read'
+	end 'read'
+	return 0
+end 'streamingReaderMain'
+
+// bytesDropped frees a byte array that the runtime made (bytesNew) and its buffer, where the buffer is apart from the box.
+function bytesDropped(array Count)
+	let data = collectionData(array)
+	if data != noBox and not heldInBox(array, buffer: data) then free(data)
+	free(array)
+end 'bytesDropped'
+
+// holdsPayload is whether the text at an address is payloadLine payloadLines times.
+function holdsPayload(text Count) returns bool
+	let lineBytes = __Raw.stringLength(payloadLine)
+	for line in 0 upto payloadLines 'lines'
+		if not bytesEqual(__Raw.wrappingAdd(text, right: try line * lineBytes otherwise panic("a payload past memory")), other: __Raw.stringBytes(payloadLine), count: lineBytes) then return false
+	end 'lines'
+	return true
+end 'holdsPayload'
+
+function say(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'say'

@@ -2,7 +2,8 @@
 // thread while the handle is not ready, and eventPipe makes a pipe whose two ends the event queue takes. A transfer gives the
 // count it moved, 0 for a read at the end of the data, or what ended its wait (transferExpired, transferClosed,
 // transferCancelled), or transferFailed when the system refused the call; a transfer of an evicted entry starts
-// nothing and gives transferClosed. A write may move less than it was given, as the system's does, and its caller writes
+// nothing and gives transferClosed, where transferThrough still makes its call, so that a read takes what the handle holds and only
+// its wait ends with transferClosed. A write may move less than it was given, as the system's does, and its caller writes
 // the rest. A write to a pipe whose reader has closed it fails (transferFailed), since the runtime ignores SIGPIPE, unless the
 // pipe is standard output or error, whose broken pipe ends the program (endOnBrokenStandardStream).
 //
@@ -54,11 +55,17 @@ end 'writeAllThrough'
 // pipeEndBytes is the room of eventPipe's two ends, a word each: the read end, then the write end.
 let pipeEndBytes = 16 as Count
 
+// eventTransfer is transferThrough of an entry that is not evicted: Go's fd.Read and fd.Write, which a closing fd refuses before
+// any call (fdMutex's rwlock).
+function eventTransfer(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
+	if evicted(entry) then return transferClosed
+	return transferThrough(entry, mode: mode, buffer: buffer, length: length, deadline: deadline)
+end 'eventTransfer'
+
 #if os(Linux) or os(macOS)
-	// eventTransfer reads up to length bytes of a handle into buffer, or writes them from it, for a mode, waiting for the
+	// transferThrough reads up to length bytes of a handle into buffer, or writes them from it, for a mode, waiting for the
 	// handle, until a deadline (eventNoDeadline for none), as long as the call would wait (EAGAIN).
-	function eventTransfer(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
-		if evicted(entry) then return transferClosed
+	function transferThrough(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
 		let fd = __Raw.loadWord(entry, offset: entryHandleOffset)
 		while true 'attempt'
 			let result = transferCall(fd, mode: mode, buffer: buffer, length: length)
@@ -72,8 +79,8 @@ let pipeEndBytes = 16 as Count
 			let status = eventWait(entry, mode: mode, deadline: deadline)
 			if status != eventReady then return transferOf(status)
 		end 'attempt'
-		panic("eventTransfer's loop left without a return")
-	end 'eventTransfer'
+		panic("transferThrough's loop left without a return")
+	end 'transferThrough'
 
 	// closeSystemHandle closes a handle of the system's, an fd or a HANDLE: an end of a pipe, a file or the null device, after
 	// eventForget of its entry where the event queue watches it.
@@ -88,6 +95,13 @@ let pipeEndBytes = 16 as Count
 		if mode == eventWrite then return sysWrite(fd, data: buffer, length: length)
 		return __Raw.syscall3(linuxSysRead, arg1: fd, arg2: buffer, arg3: length)
 	end 'transferCall'
+
+	// pipeHolds is how many bytes the read end of a pipe holds that no read has taken (FIONREAD).
+	function pipeHolds(fd Count) returns Count
+		var held = 0 as Count
+		if failed(__Raw.syscall3(linuxSysIoctl, arg1: fd, arg2: linuxFionread, arg3: __Raw.addressOf(held))) then panic("runtime: the system refused to say what a pipe holds")
+		return held and lowHalfMask
+	end 'pipeHolds'
 
 	// pipeCreated makes a pipe with the flags into ends, its read end and then its write end, and gives 0, or the failure that
 	// carries the errno of pipe2.
@@ -124,6 +138,17 @@ let pipeEndBytes = 16 as Count
 		if mode == eventWrite then return sysWrite(fd, data: buffer, length: length)
 		return sysRead(fd, buffer: buffer, length: length)
 	end 'transferCall'
+
+	// pipeHolds is how many bytes the read end of a pipe holds that no read has taken: the size fstat gives a pipe, its buffer's count
+	// (XNU's pipe_stat), since ioctl is no import the runtime has.
+	function pipeHolds(fd Count) returns Count
+		let stat = newStat()
+		let result = sysFstat(fd, stat: stat)
+		let held = __Raw.loadWord(stat, offset: statSizeOffset)
+		freeUncounted(stat)
+		if failed(result) then panic("runtime: the system refused to say what a pipe holds")
+		return held
+	end 'pipeHolds'
 
 	// eventPipe makes a pipe whose ends do not wait (O_NONBLOCK) and close in a child that execs, into ends; a write to it
 	// once its reader closed it fails with EPIPE, since the runtime ignores SIGPIPE (ignoreBrokenPipes).
@@ -202,12 +227,11 @@ let pipeEndBytes = 16 as Count
 
 	let fileFlagOverlapped = 0x40000000 as Count
 
-	// eventTransfer reads up to length bytes of a handle into buffer, or writes them from it, for a mode, through the
+	// transferThrough reads up to length bytes of a handle into buffer, or writes them from it, for a mode, through the
 	// entry's OVERLAPPED of the mode: an operation that completes at once gives its count, and one that is pending is
 	// waited for until a deadline (eventNoDeadline for none). A read at the end of the data or of a pipe whose writer has closed
 	// it gives 0.
-	function eventTransfer(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
-		if evicted(entry) then return transferClosed
+	function transferThrough(entry Count, mode Count, buffer Count, length Count, deadline Count) returns Count
 		let handle = __Raw.loadWord(entry, offset: entryHandleOffset)
 		let overlapped = eventOverlapped(entry, mode: mode)
 		var done = 0 as Count
@@ -230,7 +254,16 @@ let pipeEndBytes = 16 as Count
 		if result == statusSuccess then return __Raw.loadWord(overlapped, offset: wordBytes)
 		if mode == eventRead and (result == statusEndOfFile or result == statusPipeBroken) then return 0
 		return transferFailed
-	end 'eventTransfer'
+	end 'transferThrough'
+
+	// pipeHolds is how many bytes the read end of a pipe holds that no read has taken (PeekNamedPipe's total), none once every writer
+	// has closed it and its reads have taken all it held, which the system says as a broken pipe.
+	function pipeHolds(handle Count) returns Count
+		var held = 0 as Count
+		if dword(__Raw.callImport6("PeekNamedPipe", arg1: handle, arg2: 0, arg3: 0, arg4: 0, arg5: __Raw.addressOf(held), arg6: 0)) != 0 then return held and lowHalfMask
+		if dword(win32Error()) == errorBrokenPipe then return 0
+		panic("runtime: the system refused to say what a pipe holds")
+	end 'pipeHolds'
 
 	// eventPipe makes a pipe of two overlapped ends, which no child inherits, into ends: a named pipe, the one Windows pipe
 	// that overlapped I/O works on, of a name of the process's and a serial, whose server end reads and whose client end

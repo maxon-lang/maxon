@@ -2,7 +2,8 @@
 // it ran when the end listed it: a process can execute another program between the two. The test holds the end before each open of
 // a listed child (testHoldListedOpen); at the first, the open of the one child this program started, a detached shell that executes
 // sleep on a hangup, it sends the hangup and waits until the shell is sleep, then lets the end go. The end runs on a green thread of
-// its own while main answers the holds.
+// its own while main answers the holds. Each wait on the shell is for what the kernel says of it, with no bound but the runner's
+// deadline.
 // unsupported-targets: x64-windows, arm64-macos
 //> the end is complete: true
 //> the shell executed sleep at the first open: true
@@ -15,8 +16,6 @@ let executedName = "sleep"
 let holdLookNanos = 200000 as Count
 
 let settleNanos = 1000000 as Count
-
-let settleLooks = 5000 as Count
 
 let fileRoom = 4096 as Count
 
@@ -47,7 +46,6 @@ function main() returns ExitCode
 	let ender = greenSpawn(__Raw.codeAddress("endRunner"))
 	greenSetArgument(ender, index: 0, value: record)
 	greenReady(ender)
-	var executed = false
 	var held = false
 	while __Raw.loadAcquire(record, offset: endDoneOffset) == unset 'holds'
 		if (__Raw.loadAcquire(scheduler, offset: schedTestHoldsOffset) and testEndHeld) == 0 'running'
@@ -56,7 +54,7 @@ function main() returns ExitCode
 		end 'running'
 		if not held 'first'
 			_ = signalProcess(shell, signal: linuxSighup)
-			executed = awaitNamed(shell, name: executedName)
+			awaitNamed(shell, name: executedName)
 			held = true
 		end 'first'
 		testHoldsChange(scheduler, clear: testEndHeld, add: 0)
@@ -65,8 +63,10 @@ function main() returns ExitCode
 	testHoldsChange(scheduler, clear: everyHold, add: 0)
 	let needed = __Raw.loadWord(record, offset: endAnswerOffset)
 	let report = __Raw.loadWord(record, offset: endReportOffset)
+	// The shell is ended before the report whatever the end did, so a failed case leaves no process spinning.
+	if not descendantsEndComplete(needed) then _ = signalProcess(shell, signal: linuxSigkill)
 	print("the end is complete: {descendantsEndComplete(needed)}\n")
-	print("the shell executed sleep at the first open: {executed}\n")
+	print("the shell executed sleep at the first open: {held}\n")
 	if descendantsEndComplete(needed) and needed <= reportRoom then print("the end names it: {reportedName(report, length: needed, pid: shell)}\n")
 	free(report)
 	free(record)
@@ -109,18 +109,17 @@ function token(argv Count, text String)
 	bytesInsert(argv, index: bytesLength(argv), value: 0 as Byte)
 end 'token'
 
-// awaitCaughtHangup waits until the shell of an id has set its trap: a hangup sent before then would end it.
+// awaitCaughtHangup waits until the shell of an id has set its trap, which the kernel's mask of the signals it catches says: a hangup
+// sent before then would end it. The wait has no bound of its own, since a loaded machine may start the shell late; the runner's
+// deadline bounds it.
 function awaitCaughtHangup(pid Count)
 	let buffer = alloc(fileRoom)
-	for _ in 0 upto settleLooks 'looks'
+	while true 'looks'
 		let length = readSmallFile("/proc/{pid}/status", buffer: buffer, room: fileRoom)
-		if not failed(length) and catchesHangup(buffer, length: length) 'caught'
-			free(buffer)
-			return
-		end 'caught'
+		if not failed(length) and catchesHangup(buffer, length: length) then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
-	panic("the shell {pid} did not set its trap")
+	free(buffer)
 end 'awaitCaughtHangup'
 
 // catchesHangup is whether a status's mask of caught signals has SIGHUP's bit, the last of its hexadecimal digits.
@@ -151,20 +150,17 @@ function prefixedLine(buffer Count, length Count, prefix String, startAddress Co
 	return false
 end 'prefixedLine'
 
-// awaitNamed waits until the process of an id is named a name, which its comm file says, and says whether it came to.
-function awaitNamed(pid Count, name String) returns bool
+// awaitNamed waits until the process of an id is named a name, which its comm file says, with no bound of its own, as
+// awaitCaughtHangup does.
+function awaitNamed(pid Count, name String)
 	let buffer = alloc(fileRoom)
 	let nameLength = __Raw.stringLength(name)
-	for _ in 0 upto settleLooks 'looks'
+	while true 'looks'
 		let length = readSmallFile("/proc/{pid}/comm", buffer: buffer, room: fileRoom)
-		if not failed(length) and length == __Raw.wrappingAdd(nameLength, right: 1) and bytesEqual(buffer, other: __Raw.stringBytes(name), count: nameLength) 'named'
-			free(buffer)
-			return true
-		end 'named'
+		if not failed(length) and length == __Raw.wrappingAdd(nameLength, right: 1) and bytesEqual(buffer, other: __Raw.stringBytes(name), count: nameLength) then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
 	free(buffer)
-	return false
 end 'awaitNamed'
 
 // reportedName is the name the line of an id gives in an end's report, lines of an id and a name.

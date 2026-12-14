@@ -322,7 +322,13 @@ let streamStateOffset = 56
 
 let streamBusyOffset = 64
 
-let streamBytes = 72
+// A stream whose end a run's end has evicted (closeRunEnds) holds whether its reader has measured what the pipe held then
+// (drainChunk), and how many of those bytes it has yet to read.
+let streamDrainMeasuredOffset = 72
+
+let streamDrainLeftOffset = 80
+
+let streamBytes = 88
 
 let streamOpen = 0 as Count
 
@@ -362,6 +368,10 @@ let inputRecordBytes = 72
 let readChunkBytes = 4096
 
 let readMostBytes = 0x100000
+
+// The bit of schedTestHoldsOffset that holds each read of a run's stream before it reads (endHold), so that a test of the runtime puts
+// the child's write and the run's end between the reader and its read.
+let testHoldRunRead = 33554432 as Count
 
 // A run's record, one allocation on every system: the ends of the pipes of the child's standard streams as eventChildPipe makes them
 // (the read end then the write end, a word each), a pipeEndBytes each in the order of the streams' numbers; the handles that a start
@@ -602,8 +612,8 @@ end 'releaseEnd'
 
 // closeRunEnds ends every read and write that is or will be parked on the run's own ends of its pipes (eventEvict): a run's end and
 // a streaming child's release make it, since a process outside the run's tree may hold the other ends open for as long as it lives
-// (on macOS a process the child started leads a group no end holds). A read ended so ends its stream with what it has read; its
-// reader releases the end (releaseOurEnd).
+// (on macOS a process the child started leads a group no end holds). A read ended so takes what the pipe held (drainChunk) and then
+// ends its stream; its reader releases the end (releaseOurEnd).
 function closeRunEnds(wait Count)
 	eventKeyed(endKeyOf(wait, stream: waitOutputOffset), evicts: true)
 	eventKeyed(endKeyOf(wait, stream: waitErrorOffset), evicts: true)
@@ -632,6 +642,8 @@ function startStream(stream Count, wait Count)
 	__Raw.storeWord(stream, offset: streamReadOffset, value: 0)
 	__Raw.storeWord(stream, offset: streamStateOffset, value: streamOpen)
 	__Raw.storeWord(stream, offset: streamBusyOffset, value: 0)
+	__Raw.storeWord(stream, offset: streamDrainMeasuredOffset, value: unset)
+	__Raw.storeWord(stream, offset: streamDrainLeftOffset, value: 0)
 end 'startStream'
 
 // streamRoom makes room for a read past a stream's text, which grows by doubling, and gives how much there is.
@@ -820,15 +832,42 @@ end 'streamReaderMain'
 
 // readChunk reads the pipe of a stream's entry into the stream's text past its length, as much as there is room for (streamRoom) and
 // at most readMostBytes, until a deadline, and adds what the stream keeps of it (keptOf) to its length. It gives the count read, 0 at
-// the end of the pipe, or the failure word of the transfer, which is past readMostBytes.
+// the end of the pipe, or the failure word of the transfer, which is past readMostBytes. A read of an entry that a run's end has
+// evicted still takes what the pipe held (drainChunk).
 function readChunk(stream Count, entry Count, deadline Count) returns Count
+	endHold(true, hold: testHoldRunRead)
 	let room = streamRoom(stream)
 	let asked = room if room < readMostBytes else readMostBytes
 	let length = wordAt(stream, offset: streamLengthOffset)
-	let got = eventTransfer(entry, mode: eventRead, buffer: __Raw.wrappingAdd(wordAt(stream, offset: streamTextOffset), right: length), length: asked, deadline: deadline)
+	let buffer = __Raw.wrappingAdd(wordAt(stream, offset: streamTextOffset), right: length)
+	var got = eventTransfer(entry, mode: eventRead, buffer: buffer, length: asked, deadline: deadline)
+	if got == transferClosed then got = drainChunk(stream, entry: entry, buffer: buffer, asked: asked)
 	if got <= asked then __Raw.storeWord(stream, offset: streamLengthOffset, value: __Raw.wrappingAdd(length, right: keptOf(stream, length: length, got: got)))
 	return got
 end 'readChunk'
+
+// drainChunk is a read of up to asked bytes into buffer of a stream's entry that a run's end has evicted (closeRunEnds), which takes
+// the bytes the pipe held when its first such read measured it (pipeHolds) and gives transferClosed once it has taken them. Every
+// byte the child wrote before the end is among them, since only the reader takes bytes from the pipe, and no byte written after
+// that read is, so a writer outside the run's tree that writes on does not hold the end. Go's Cmd.Wait waits for its copying
+// goroutines to reach EOF (awaitGoroutines) and only after WaitDelay closes the pipes, losing what they had not read by then; a
+// run's end has no delay to give its reader, so the reader takes what the pipe held before it closes its end (releaseOurEnd).
+function drainChunk(stream Count, entry Count, buffer Count, asked Count) returns Count
+	if wordAt(stream, offset: streamDrainMeasuredOffset) == unset 'measure'
+		__Raw.storeWord(stream, offset: streamDrainLeftOffset, value: pipeHolds(__Raw.loadWord(entry, offset: entryHandleOffset)))
+		__Raw.storeWord(stream, offset: streamDrainMeasuredOffset, value: set)
+	end 'measure'
+	let left = wordAt(stream, offset: streamDrainLeftOffset)
+	if left == 0 then return transferClosed
+	let wanted = left if left < asked else asked
+	let got = transferThrough(entry, mode: eventRead, buffer: buffer, length: wanted, deadline: eventNoDeadline)
+	if got == 0 or got > wanted 'ended'
+		__Raw.storeWord(stream, offset: streamDrainLeftOffset, value: 0)
+		return got
+	end 'ended'
+	__Raw.storeWord(stream, offset: streamDrainLeftOffset, value: __Raw.wrappingSub(left, right: got))
+	return got
+end 'drainChunk'
 
 // keptOf is how many of the got bytes that a read added after a stream's length it keeps: all of them, or the ones up to the
 // stream's limit. A limit caps what is kept and never what is read, since a child that fills a pipe that nothing reads waits for ever.
