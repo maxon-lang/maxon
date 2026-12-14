@@ -1,57 +1,54 @@
-// A build writes its output beside it and renames that over it. Rewritten in place, a signed Mach-O that runs is SIGKILLed at
-// the next start of the file, and on Linux the write is refused ("text file busy"). Windows refuses to replace an executable
-// that runs either way.
-#if os(Linux) or os(macOS)
-	let RunningOutputCaseDirName = "cli-build-over-an-output-that-runs"
+// A build writes its whole set beside the output and renames it into place, moving aside a file the system will not rename over, so
+// that a program that runs the earlier output goes on, and the new output is the file at the name, on every host.
+let RunningOutputCaseDirName = "cli-build-over-an-output-that-runs"
 
-	let HeldEndBoundMs = 60000 as WaitDeadlineMs
+let HeldEndBoundMs = 60000 as WaitDeadlineMs
 
-	// waitingGreetingSource is a program that prints greeting and then waits for a line of its standard input, so that one
-	// started with its input held open runs until the input is closed.
-	function waitingGreetingSource(greeting String) returns String
-		return "let Greeting = \"{greeting}\"\n\nfunction main() returns ExitCode\n\tprint(\"\{Greeting\}\\n\")\n\tvar input = Console.stdin()\n\t_ = try input.readLine() otherwise LineOrEnd.ended\n\treturn 0\nend 'main'\n"
-	end 'waitingGreetingSource'
+// waitingGreetingSource is a program that prints greeting and then waits for a line of its standard input, so that one
+// started with its input held open runs until the input is closed.
+function waitingGreetingSource(greeting String) returns String
+	return "let Greeting = \"{greeting}\"\n\nfunction main() returns ExitCode\n\tprint(\"\{Greeting\}\\n\")\n\tvar input = Console.stdin()\n\t_ = try input.readLine() otherwise LineOrEnd.ended\n\treturn 0\nend 'main'\n"
+end 'waitingGreetingSource'
 
-	// ended closes the standard input of held, which the program waits on, and is its exit code once it has ended.
-	function ended(mutates held StreamingSubprocess, what String) returns ExitInt
-		held.closeStdin()
-		let code = try held.wait(MxWaitDeadline.within(HeldEndBoundMs)) otherwise (e) 'unended'
-			_ = held.endTree()
-			held.release()
-			panic("{what} did not end within {HeldEndBoundMs} ms of its standard input closing: {e.displayReason()}")
-		end 'unended'
+// ended closes the standard input of held, which the program waits on, and is its exit code once it has ended.
+function ended(mutates held StreamingSubprocess, what String) returns ExitInt
+	held.closeStdin()
+	let code = try held.wait(MxWaitDeadline.within(HeldEndBoundMs)) otherwise (e) 'unended'
+		_ = held.endTree()
 		held.release()
-		return code
-	end 'ended'
+		panic("{what} did not end within {HeldEndBoundMs} ms of its standard input closing: {e.displayReason()}")
+	end 'unended'
+	held.release()
+	return code
+end 'ended'
 
-	test 'a build over the output of a build that still runs replaces it, and the output it wrote runs and prints the edit'
-		let program = BuildCase.stagedIn(RunningOutputCaseDirName)
-		harness.writeStagedFile(program.sourceFile(), content: waitingGreetingSource(FirstGreeting))
-		let first = program.build()
-		try program.expectReport(first, prefix: harness.CompiledReportPrefix, what: "the first build of {program.programDir}")
-		let heldWhat = "the program {program.output} of the first build, its standard input held open"
-		var held = harness.spawnServer(program.output, arguments: StringArray.create(0), environment: Environment.inherit, what: heldWhat)
-		var heldOutput = harness.serverOutput(held, what: heldWhat)
-		let greeted = try heldOutput.readLine() otherwise (e) 'unread'
-			_ = held.endTree()
-			held.release()
-			panic("the gate could not run — could not read the standard output of {heldWhat}: {e.displayReason()}")
-		end 'unread'
-		var heldGreeting = ""
-		match consumes greeted 'greeted'
-			line(text) then heldGreeting = text
-			ended then heldGreeting = ""
-		end 'greeted'
-		harness.writeStagedFile(program.sourceFile(), content: waitingGreetingSource(SecondGreeting))
-		let second = program.build()
-		let ran = harness.spawnIn(MxExecutable.path(program.output.clone()), arguments: StringArray.create(0), staged: program.caseDir, what: "the program {program.output} of the second build")
-		let heldCode = ended(held, what: heldWhat)
-		try Expect.equal(heldGreeting, expected: FirstGreeting, message: "{heldWhat} did not print `{FirstGreeting}` before it waited.")
-		try program.expectReport(second, prefix: harness.CompiledReportPrefix, what: "the build of {program.programDir} after an edit, while the output of the first build ran")
-		let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
-		try Expect.equal(ran.exitCode(), expected: 0, message: "the program {program.output}, built while the first build's output ran, exited {ran.exitCode()}. {said}")
-		try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "{SecondGreeting}{harness.LineFeed}", message: "the program {program.output}, built after the edit, did not print the edited greeting `{SecondGreeting}`. {said}")
-		try Expect.equal(heldCode, expected: 0, message: "{heldWhat} exited {heldCode} when its input closed, after a build replaced its file.")
-		program.discard()
-	end 'a build over the output of a build that still runs replaces it, and the output it wrote runs and prints the edit'
-#endif
+test 'a build over the output of a build that still runs replaces it, and the output it wrote runs and prints the edit'
+	let program = BuildCase.stagedIn(RunningOutputCaseDirName)
+	harness.writeStagedFile(program.sourceFile(), content: waitingGreetingSource(FirstGreeting))
+	let first = program.build()
+	try program.expectReport(first, prefix: harness.CompiledReportPrefix, what: "the first build of {program.programDir}")
+	let heldWhat = "the program {program.output} of the first build, its standard input held open"
+	var held = harness.spawnServer(program.output, arguments: StringArray.create(0), environment: Environment.inherit, what: heldWhat)
+	var heldOutput = harness.serverOutput(held, what: heldWhat)
+	let greeted = try heldOutput.readLine() otherwise (e) 'unread'
+		_ = held.endTree()
+		held.release()
+		panic("the gate could not run — could not read the standard output of {heldWhat}: {e.displayReason()}")
+	end 'unread'
+	var heldGreeting = ""
+	match consumes greeted 'greeted'
+		line(text) then heldGreeting = text
+		ended then heldGreeting = ""
+	end 'greeted'
+	harness.writeStagedFile(program.sourceFile(), content: waitingGreetingSource(SecondGreeting))
+	let second = program.build()
+	let ran = harness.spawnIn(MxExecutable.path(program.output.clone()), arguments: StringArray.create(0), staged: program.caseDir, what: "the program {program.output} of the second build")
+	let heldCode = ended(held, what: heldWhat)
+	try Expect.equal(heldGreeting, expected: FirstGreeting, message: "{heldWhat} did not print `{FirstGreeting}` before it waited.")
+	try program.expectReport(second, prefix: harness.CompiledReportPrefix, what: "the build of {program.programDir} after an edit, while the output of the first build ran")
+	let said = "It wrote to stdout: {ran.stdout} and to stderr: {ran.stderr}"
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the program {program.output}, built while the first build's output ran, exited {ran.exitCode()}. {said}")
+	try Expect.equal(harness.withoutCarriageReturns(ran.stdout), expected: "{SecondGreeting}{harness.LineFeed}", message: "the program {program.output}, built after the edit, did not print the edited greeting `{SecondGreeting}`. {said}")
+	try Expect.equal(heldCode, expected: 0, message: "{heldWhat} exited {heldCode} when its input closed, after a build replaced its file.")
+	program.discard()
+end 'a build over the output of a build that still runs replaces it, and the output it wrote runs and prints the edit'

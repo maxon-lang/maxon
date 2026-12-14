@@ -1,0 +1,30 @@
+let SweptStagingCaseDirName = "cli-build-sweeps-the-staging-entries-of-ended-processes"
+
+let EarlierFileName = "earlier"
+
+let EarlierFileContent = "left by a build of a process"
+
+let NestedDirName = "aside"
+
+// plantedStagingEntry makes the entry of the staging directory beside output that a build of the process with id pid makes, holding
+// a file of its own and one in a directory below it, and is the entry.
+function plantedStagingEntry(output FilePath, pid Pid) returns FilePath
+	let entry = stagingEntryOf(output, pid: pid)
+	let nested = harness.stagingDir("{entry.join(NestedDirName)}")
+	harness.writeStagedFile(entry.join(EarlierFileName), content: EarlierFileContent)
+	harness.writeStagedFile(nested.join(EarlierFileName), content: EarlierFileContent)
+	return entry
+end 'plantedStagingEntry'
+
+test 'a build removes the staging entries of processes that have ended and keeps the entry of a process that runs'
+	let program = BuildCase.stagedIn(SweptStagingCaseDirName)
+	let gone = plantedStagingEntry(program.output, pid: EndedProcessId)
+	let running = plantedStagingEntry(program.output, pid: Process.id())
+	let built = program.build()
+	try program.expectReport(built, prefix: harness.CompiledReportPrefix, what: "the build of {program.programDir} beside the staging entries of two processes")
+	try Expect.isFalse(File.exists(gone), message: "the build left {gone}, the staging entry of a process that has ended.")
+	try Expect.equal(harness.fileText(running.join(EarlierFileName)), expected: EarlierFileContent, message: "the build removed or changed a file of {running}, the staging entry of a process that runs.")
+	try Expect.equal(harness.fileText(running.join(NestedDirName).join(EarlierFileName)), expected: EarlierFileContent, message: "the build removed or changed a file below {running}, the staging entry of a process that runs.")
+	try expectGreeting(ranOutput(program, what: "the program {program.output} of the build"), greeting: FirstGreeting, what: "the program {program.output} of the build")
+	program.discard()
+end 'a build removes the staging entries of processes that have ended and keeps the entry of a process that runs'

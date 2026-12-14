@@ -1,0 +1,38 @@
+let UnplaceableMapCaseDirName = "cli-build-whose-map-cannot-be-placed"
+
+let UnplaceableDebugInfoCaseDirName = "cli-build-whose-debug-info-cannot-be-placed"
+
+// The set is placed debug info first, then the map, the executable last: a refusal of the map finds the debug info placed, and puts
+// the earlier one back.
+test 'a build whose map cannot be placed because a directory is at its name is refused with E6002 and puts back the debug info it had placed, so the output and its debug info are the earlier ones'
+	let program = BuildCase.stagedIn(UnplaceableMapCaseDirName)
+	let first = program.build()
+	try program.expectReport(first, prefix: harness.CompiledReportPrefix, what: "the first build of {program.programDir}")
+	let earlier = FilesAsTheyWere.of([debugInfoBeside(program.output), program.output.clone()].clone())
+	let map = symbolMapBeside(program.output)
+	_ = harness.stagingDir("{map}")
+	program.writeGreeting(SecondGreeting)
+	let refused = program.build(extraArguments: [EmitMapFlag])
+	try expectNotReplaceable(refused, output: program.output, fragments: ["renaming ", " to {map} was refused"], what: "the build of {program.programDir} with {EmitMapFlag} and a directory at {map}")
+	try earlier.expectUnchanged("the build of {program.programDir} that was refused")
+	try Expect.isTrue(Directory.isDirectory(map), message: "the refused build replaced the directory at {map}.")
+	try Expect.isFalse(Directory.exists(stagingDirectoryOf(program.output)), message: "the refused build left {stagingDirectoryOf(program.output)} behind.")
+	program.discard()
+end 'a build whose map cannot be placed because a directory is at its name is refused with E6002 and puts back the debug info it had placed, so the output and its debug info are the earlier ones'
+
+test 'a build whose debug info cannot be placed because a directory is at its name is refused with E6002 and leaves the output and its map as they were'
+	let program = BuildCase.stagedIn(UnplaceableDebugInfoCaseDirName)
+	let first = program.build(extraArguments: [EmitMapFlag])
+	try program.expectReport(first, prefix: harness.CompiledReportPrefix, what: "the first build of {program.programDir} with {EmitMapFlag}")
+	let earlier = FilesAsTheyWere.of([symbolMapBeside(program.output), program.output.clone()].clone())
+	let debugInfo = debugInfoBeside(program.output)
+	try File.delete(debugInfo) otherwise panic("the gate could not run — could not remove {debugInfo}.")
+	_ = harness.stagingDir("{debugInfo}")
+	program.writeGreeting(SecondGreeting)
+	let refused = program.build(extraArguments: [EmitMapFlag])
+	try expectNotReplaceable(refused, output: program.output, fragments: ["renaming ", " to {debugInfo} was refused"], what: "the build of {program.programDir} with a directory at {debugInfo}")
+	try earlier.expectUnchanged("the build of {program.programDir} that was refused")
+	try Expect.isTrue(Directory.isDirectory(debugInfo), message: "the refused build replaced the directory at {debugInfo}.")
+	try Expect.isFalse(Directory.exists(stagingDirectoryOf(program.output)), message: "the refused build left {stagingDirectoryOf(program.output)} behind.")
+	program.discard()
+end 'a build whose debug info cannot be placed because a directory is at its name is refused with E6002 and leaves the output and its map as they were'

@@ -1,0 +1,74 @@
+#if os(Windows)
+	let ReadOnlyToolName = "attrib"
+
+	let ReadOnlySetFlag = "+R"
+
+	let ReadOnlyClearFlag = "-R"
+#else
+	let UserIdToolName = "id"
+
+	let UserIdFlag = "-u"
+
+	let SuperuserId = "0"
+
+	let PermissionToolName = "chmod"
+
+	let WriteRemovedWords = "a-w"
+
+	let WriteRestoredWords = "u+w"
+
+	#if os(macOS)
+		let FlagToolName = "chflags"
+
+		let FlagSetWord = "uchg"
+
+		let FlagClearWord = "nouchg"
+	#else
+		let FlagToolName = "chattr"
+
+		let FlagSetWord = "+i"
+
+		let FlagClearWord = "-i"
+	#endif
+#endif
+
+// RemovalHold is a file that the host refuses to remove while it is held. Where the host refuses by permission (Windows, whose
+// read-only file stays, and a user whose directory is not writable), the hold is that; a superuser ignores permission, so its
+// hold is the flag that no user may remove a file under (immutable on Linux, user-immutable on macOS).
+public type RemovalHold
+	let entry as FilePath
+
+	public static function placedOn(entry FilePath) returns Self
+		#if os(Windows)
+			_ = harness.runSystemTool(ReadOnlyToolName, arguments: [ReadOnlySetFlag, "{entry}"], what: "making {entry} read-only")
+		#else
+			if runsAsSuperuser() 'flagged'
+				_ = harness.runSystemTool(FlagToolName, arguments: [FlagSetWord, "{entry}"], what: "making {entry} unremovable")
+			end 'flagged' else 'unwritable'
+				let inside = try entry.parent() otherwise panic("the gate could not run — {entry} has no directory to make unwritable")
+				_ = harness.runSystemTool(PermissionToolName, arguments: [WriteRemovedWords, "{inside}"], what: "making {inside} unwritable")
+			end 'unwritable'
+		#endif
+		return Self{entry: entry.clone()}
+	end 'placedOn'
+
+	public function release()
+		#if os(Windows)
+			_ = harness.runSystemTool(ReadOnlyToolName, arguments: [ReadOnlyClearFlag, "{self.entry}"], what: "making {self.entry} writable")
+		#else
+			if runsAsSuperuser() 'flagged'
+				_ = harness.runSystemTool(FlagToolName, arguments: [FlagClearWord, "{self.entry}"], what: "making {self.entry} removable")
+			end 'flagged' else 'writable'
+				let inside = try self.entry.parent() otherwise panic("the gate could not run — {self.entry} has no directory to make writable")
+				_ = harness.runSystemTool(PermissionToolName, arguments: [WriteRestoredWords, "{inside}"], what: "making {inside} writable")
+			end 'writable'
+		#endif
+	end 'release'
+end 'RemovalHold'
+
+#if not os(Windows)
+	function runsAsSuperuser() returns bool
+		let asked = harness.runSystemTool(UserIdToolName, arguments: [UserIdFlag], what: "asking which user runs the gate")
+		return harness.withoutCarriageReturns(asked.stdout).trim().clone() == SuperuserId
+	end 'runsAsSuperuser'
+#endif

@@ -8,8 +8,8 @@
 # The same hazard reaches `scale-test`: a whole ladder read off the previous binary.
 #
 # The window is one keystroke wide. `build; suite` (`;`, not `&&`) runs the suite whatever the build
-# did, and a failed build LEAVES THE OLD BINARY IN PLACE — see `output-lock-gate.sh`, which gates the
-# one refusal that says so out loud. So the harness has to check for itself.
+# did, and a failed build LEAVES THE OLD BINARY IN PLACE (the refused builds of the cli tests hold that, by digest).
+# So the harness has to check for itself.
 #
 # ============================================================================================
 # WHY THIS IS A SHELL GATE AND NOT A SPEC CASE
@@ -17,8 +17,8 @@
 #
 # A spec is a Maxon program plus an expected exit code or stderr. No program can make the binary
 # compiling it older than the tree around it: the property lives in the FILESYSTEM, in mtimes the
-# harness reads before any test is selected. Same reason `output-lock-gate.sh` and
-# `worker-exe-split-gate.sh` are scripts.
+# harness reads before any test is selected. Same reason `worker-exe-split-gate.sh` is a
+# script.
 #
 # ============================================================================================
 # THE EXPERIMENT — AND WHY EACH CONTROL IS LOAD-BEARING

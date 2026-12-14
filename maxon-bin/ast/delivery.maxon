@@ -12,8 +12,8 @@ let stagingPrefix = ".staging-"
 
 let stagingDigestDigits = 12 as Count
 
-// stagingEntryPrefix starts the name of a process's entry of a staging directory, which scratch.ownName completes with the
-// process's id, by which a later build removes the entries of processes that have ended (scratch.removeEndedIn).
+// stagingEntryPrefix starts the name of a process's entry of a staging directory (Delivery.entry), which the process's id
+// completes, by which a later build removes the entries of processes that have ended (scratch.endedEntriesIn).
 export let stagingEntryPrefix = "process-"
 
 // Delivery is the set of files a build places at its output: the executable, its debug info where the build keeps it, the map of
@@ -46,6 +46,12 @@ export type Delivery
 	export function staging() returns FilePath
 		return stagingOf(deliveredPath(executable))
 	end 'staging'
+
+	// entry is this process's own entry of the staging directory, the one name the door writes in and the sweep spares while the
+	// process runs (scratch.endedEntriesIn).
+	export function entry() returns FilePath
+		return staging().join("{stagingEntryPrefix}{processTag()}")
+	end 'entry'
 end 'Delivery'
 
 // stagingOf is the staging directory of the builds of output, beside it.
@@ -147,10 +153,22 @@ type Strand
 		return Strand{earlier: earlier, fresh: fresh.clone(), reason: reason}
 	end 'make'
 
-	function earlierText() returns Option with String
+	// keptIn is the strand with each of its files that lies in a process's entry of staging moved out of it to a name of
+	// strandedPrefix, which no sweep removes; a file the system will not move stays where it is.
+	function keptIn(staging FilePath) returns Strand
+		var earlierKept = Option.none as Option with FilePath
+		match earlier 'earlier'
+			some(path) then earlierKept = Option.some(strandedOutOf(path, staging: staging))
+			none then break
+		end 'earlier'
+		return Strand.make(earlierKept, fresh: strandedOutOf(fresh, staging: staging), reason: reason.clone())
+	end 'keptIn'
+
+	// earlierText is where the earlier file is, as E6002 names it.
+	function earlierText() returns String
 		return match earlier 'earlier'
-			some(path) gives Option.some(path.toString())
-			none gives Option.none
+			some(path) gives path.toString()
+			none gives nothingEarlier.clone()
 		end 'earlier'
 	end 'earlierText'
 end 'Strand'
@@ -171,15 +189,16 @@ union Placed
 end 'Placed'
 
 // deliver places the files of delivery, whose bytes contents holds, through entry, this process's own entry of the delivery's
-// staging directory: it writes every file there, then renames each into place in the order of Delivery.files. Every file but the
-// last is moved aside before its new one is renamed in, so that a refusal later in the set can put it back; the last, the
-// executable, is renamed over its target (renameInto), so that a program started at that moment runs the earlier executable or
-// the new one. A refusal puts back what was placed and throws. Either way the files this call wrote and moved aside are removed,
-// but those a refusal names; one the system will not remove, as Windows will not an executable a program runs, stays in entry
-// for the sweep of a build after this process has ended. The counts a run of the earlier executable left are deleted once the
-// set is placed.
-export function deliver(delivery Delivery, consumes contents DeliveredBytes, entry FilePath) throws DeliveryRefusal
+// staging directory (Delivery.entry): it writes every file there, then renames each into place in the order of Delivery.files
+// (renameInto). Every file but the last keeps its earlier file aside, so that a refusal later in the set can put it back; the
+// last, the executable, is renamed over its target, so that a program started at that moment runs the earlier executable or the
+// new one. A refusal puts back what was placed and throws. Either way the files this call wrote and moved aside are removed,
+// but those a refusal names, which are moved out of the entry so that no sweep removes them (strandedPrefix); one the system will
+// not remove, as Windows will not an executable a program runs, stays in the entry for the sweep of a build after this process
+// has ended. The counts a run of the earlier executable left are deleted once the set is placed.
+export function deliver(delivery Delivery, consumes contents DeliveredBytes) throws DeliveryRefusal
 	let staging = delivery.staging()
+	let entry = delivery.entry()
 	let placings = placingsOf(delivery, contents: contents, entry: entry)
 	var asides = FilePathArray.create(0)
 	var unstaged = stageAll(placings, entry: entry, staging: staging)
@@ -207,7 +226,13 @@ end 'deliver'
 function undone(delivery Delivery, consumes failure Failure, placings Placings, earliers Earliers, asides FilePathArray, entry FilePath) returns DeliveryRefusal
 	var unplaced = failure
 	unplaced.strands.append(putBack(placings, earliers: earliers))
-	leave(placings, asides: asides, keep: strandedPaths(unplaced.strands), entry: entry, staging: delivery.staging())
+	let staging = delivery.staging()
+	var kept = Strands.create(0)
+	for strand in unplaced.strands 'strands'
+		kept.push(strand.keptIn(staging))
+	end 'strands'
+	unplaced.strands = kept
+	leave(placings, asides: asides, keep: strandedPaths(unplaced.strands), entry: entry, staging: staging)
 	return refusalOf(delivery.executable, failure: unplaced)
 end 'undone'
 
@@ -279,34 +304,31 @@ function stagingRefusal(consumes failure Failure, error ReplaceError) returns St
 	match error 'why'
 		unwritten(refusal) then return Staging.vanished(failure) if refusal == FileWriteError.notFound else Staging.refused(failure)
 		unrenamed or
+		unmovedAside or
 		stranded then panic("ast: a write was refused as a rename")
 	end 'why'
 end 'stagingRefusal'
 
-// placeOne renames placing into place, the last of a set over its target (renameInto), any other after moving its target aside;
-// each path a file was moved aside to is added to asides.
+// placeOne renames placing into place (renameInto), keeping its earlier file aside unless it is the last of its set; each path a
+// file was moved aside to is added to asides.
 function placeOne(placing Placing, last bool, entry FilePath, mutates asides FilePathArray) returns Placed
 	let target = placing.target.clone()
 	let staged = placing.staged.clone()
-	var earlier = Earlier.nothing
-	if not last and File.exists(target.clone()) and not Directory.isDirectory(target.clone()) 'aside'
-		let aside = asideIn(entry, target: target)
-		try File.rename(target.clone(), to: aside.clone()) otherwise (e) 'unmoved'
-			return Placed.refused(Failure.of("moving {target.toString()} aside to {aside.toString()}", reason: renameRefusal(e)))
-		end 'unmoved'
-		asides.push(aside.clone())
-		earlier = Earlier.movedAside(aside)
-	end 'aside'
-	let displaced = try renameInto(staged.clone(), to: target.clone(), aside: asideIn(entry, target: target)) otherwise (e) 'unplaced'
+	let displaced = try renameInto(staged.clone(), to: target.clone(), aside: asideIn(entry, target: target), keepsEarlier: not last) otherwise (e) 'unplaced'
 		return Placed.refused(placingRefusal(e, staged: staged, target: target))
 	end 'unplaced'
-	match displaced 'displaced'
-		renamedOver then break
-		movedAside(aside) then asides.push(aside.clone())
+	return match consumes displaced 'displaced'
+		nothingThere gives Placed.placed(Earlier.nothing)
+		renamedOver gives Placed.placed(Earlier.renamedOver)
+		movedAside(aside) gives Placed.placed(movedAsideFrom(aside, asides: asides))
 	end 'displaced'
-	if last then earlier = earlierOf(displaced)
-	return Placed.placed(earlier)
 end 'placeOne'
+
+// movedAsideFrom is the earlier file of a placed file, moved aside to aside, which it adds to asides.
+function movedAsideFrom(aside FilePath, mutates asides FilePathArray) returns Earlier
+	asides.push(aside.clone())
+	return Earlier.movedAside(aside.clone())
+end 'movedAsideFrom'
 
 // placingRefusal is the failure of the rename of the file staged at staged to target by error, with the earlier file it strands
 // where error moved it aside and could not move it back.
@@ -315,18 +337,11 @@ function placingRefusal(error ReplaceError, staged FilePath, target FilePath) re
 	match error 'why'
 		stranded(_, aside) then failure.strands.push(Strand.make(Option.some(aside.clone()), fresh: staged, reason: "moving {aside.toString()} back to {target.toString()} was refused"))
 		unwritten or
-		unrenamed then break
+		unrenamed or
+		unmovedAside then break
 	end 'why'
 	return failure
 end 'placingRefusal'
-
-// earlierOf is what was at the target of the file renameInto placed, which displaced says.
-function earlierOf(displaced Displaced) returns Earlier
-	return match displaced 'displaced'
-		renamedOver gives Earlier.renamedOver
-		movedAside(aside) gives Earlier.movedAside(aside.clone())
-	end 'displaced'
-end 'earlierOf'
 
 // asideIn is a path of entry, this write's own, that the file at target is moved aside to.
 function asideIn(entry FilePath, target FilePath) returns FilePath
@@ -367,7 +382,10 @@ end 'moveBack'
 function strandedPaths(strands Strands) returns StringList
 	var paths = StringList.create(0)
 	for strand in strands 'strands'
-		pushSome(paths, path: strand.earlierText())
+		match strand.earlier 'earlier'
+			some(path) then paths.push(path.toString())
+			none then break
+		end 'earlier'
 		paths.push(strand.fresh.toString())
 	end 'strands'
 	return paths
@@ -381,17 +399,20 @@ function refusalOf(output String, failure Failure) returns DeliveryRefusal
 	var fresh = StringList.create(0)
 	for strand in failure.strands 'strands'
 		putBacks.push(strand.reason.clone())
-		pushSome(earlier, path: strand.earlierText())
+		earlier.push(strand.earlierText())
 		fresh.push(strand.fresh.toString())
 	end 'strands'
-	if earlier.isEmpty() then earlier.push(nothingEarlier)
 	return DeliveryRefusal.stranded(output.clone(), step: failure.step.clone(), reason: failure.reason.clone(), putBack: putBacks.joined(separator: strandSeparator), earlier: earlier.joined(separator: strandSeparator), fresh: fresh.joined(separator: strandSeparator))
 end 'refusalOf'
 
 let strandSeparator = "; "
 
-// nothingEarlier is where the earlier files of a stranded delivery are when nothing was at the target of any.
-let nothingEarlier = "no place: nothing was there before"
+// nothingEarlier is where the earlier file of a stranded file is when nothing was at its target.
+let nothingEarlier = "nowhere, as nothing was there before"
+
+// strandedPrefix starts the name a file that E6002 names for recovery is given in the staging directory: no entry of a process,
+// so that no sweep removes the one copy of an earlier or a new file.
+let strandedPrefix = "stranded-"
 
 // leave removes the staged files of placings and the files in asides, all but those keep names, then entry and the staging
 // directory where they are empty, as another build of the output may still work in them. What the system will not remove stays
@@ -406,3 +427,14 @@ function leave(placings Placings, asides FilePathArray, keep StringList, entry F
 	try Directory.delete(entry.clone()) otherwise ignore
 	try Directory.delete(staging.clone()) otherwise ignore
 end 'leave'
+
+// strandedOutOf is path, moved out of a process's entry of staging to a name of strandedPrefix where it lies in one, or path
+// where it does not or the system will not move it.
+function strandedOutOf(path FilePath, staging FilePath) returns FilePath
+	let entry = try path.parent() otherwise return path.clone()
+	let parent = try entry.parent() otherwise return path.clone()
+	if parent.toString() != staging.toString() or not entry.filename().startsWith(stagingEntryPrefix) then return path.clone()
+	let kept = staging.join("{strandedPrefix}{path.filename()}")
+	try File.renameNew(path.clone(), to: kept.clone()) otherwise return path.clone()
+	return kept
+end 'strandedOutOf'

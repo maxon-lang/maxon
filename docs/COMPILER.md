@@ -2247,8 +2247,9 @@ deletes that file and leaves the old one. A build's outputs (the executable, the
 places (`ast.deliver`): it writes the set into the process's entry of `.staging-<hex>/` beside the output and renames each file in, the
 executable last, putting back what it placed where a later file is refused (`E6002`; CLI_REFERENCE.md, "How a build places its
 output"). Both share one write step (`writeNew`) and one rename step (`renameInto`), which moves aside a file the system will not
-rename over, as Windows will not an executable that runs. The backend makes the bytes and writes nothing; the entries that ended
-processes left are swept before a compile starts (`sweepStaging`), since the link runs in a service's message. They are not
+rename over, as Windows will not an executable that runs. The backend makes the bytes and writes nothing but through the door, and
+sweeps the entries that ended processes left before each delivery, at once and with no wait for a file a running program holds
+(`sweepEnded`, `scratch.endedEntriesIn`). They are not
 rewritten in place because macOS kills (SIGKILL) a signed Mach-O whose bytes were rewritten in place at its next exec, and Linux
 refuses to rewrite an executable that is running (`text file busy`), and a reader never meets half of a file. A command's edit of a user's file (`fmt`, `fix`, `rename`, `rewrite`) is made in place, which keeps the
 file's mode, owner and hard links.
