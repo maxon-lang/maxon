@@ -60,10 +60,12 @@ entry of the runtime's signal trampoline, `rt.sigreturn`, with the instruction i
 returns to it once the handler has run. The engine tells such a landing from a step's (`DebugEngine.stepLanding`: a step
 from outside the trampoline that lands in it), lands the step as any other, and plants a trap of the purpose `stepResume` at
 the pc of the context the signal was delivered (signals pending together are delivered one on another, each at the
-trampoline's entry in the context of the one before, and the step's context is the first outside the trampoline), keyed by the thread and that context's stack pointer; the motion runs on,
-the step owed. When that thread reaches the trap with that stack pointer, the purpose is lifted and the step begins again,
-with no stop; another thread there, or the same one at another depth, stops as at any trap. A stop that settles the motion
-lifts the trap, and the step is owed no longer. The predicate never holds on Windows, which has no such trampoline.
+trampoline's entry in the context of the one before, and the step's context is the first outside the trampoline), keyed
+by that context's stack pointer; the motion runs on, the step owed. When a thread reaches the trap with that stack
+pointer, the purpose is lifted and the step begins again on that thread, with no stop: the runtime's preemption parks the
+green thread its signal stopped, and any of the program's threads may run it again, so the frame, not the system thread,
+owes the step. A thread there at another stack pointer stops as at any trap. A stop that settles the motion lifts the
+trap, and the step is owed no longer. The predicate never holds on Windows, which has no such trampoline.
 
 **Stepping.** A line, a call or a return is walked out of the line table, the inline sites and what each instruction did to
 the stack; the lengths of the instructions between a row and an address come from `decode.maxon`, so that a trap is never

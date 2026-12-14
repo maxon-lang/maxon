@@ -435,16 +435,32 @@ test 'a step two signals divert together resumes at the context the first was de
 	if landing != "diverted to {spinPc} at sp {spinSp}" then panic("a step from spin that two signals diverted is {landing}")
 end 'a step two signals divert together resumes at the context the first was delivered, below the trampoline entry of the second'
 
-test 'the diverted thread back at its resume trap with its stack pointer begins its step again, and is no stop'
+// expectRunResumed has thread t bring the diverted frame back to its resume trap, and holds the continue to the program's
+// end with no stop there.
+function expectRunResumed(t Count)
 	var after = ScriptedEvents.create(0)
-	after.push(showing(HostEvent.breakpoint(stepper, address: spinPc), thread: stepper, pc: spinPc, sp: spinSp))
-	after.push(showing(HostEvent.singleStep(stepper, address: plus(spinPc, by: 4)), thread: stepper, pc: plus(spinPc, by: 4), sp: spinSp))
+	after.push(showing(HostEvent.breakpoint(t, address: spinPc), thread: t, pc: spinPc, sp: spinSp))
+	after.push(showing(HostEvent.singleStep(t, address: plus(spinPc, by: 4)), thread: t, pc: plus(spinPc, by: 4), sp: spinSp))
 	after.push(ScriptedEvent.make(HostEvent.exited(0), shows: Option.none))
 	var engine = divertedRun(after)
 	let line = settledLine(engine)
-	if line != replyLine(DebugReply.exited(0)) then panic("a continue whose step off a breakpoint a signal diverted answered '{line}', not the program's end")
+	if line != replyLine(DebugReply.exited(0)) then panic("a continue whose step off a breakpoint a signal diverted, resumed by thread {t}, answered '{line}', not the program's end")
 	if engine.host.stepsBegun != 2 then panic("the step off the breakpoint was begun {engine.host.stepsBegun} times, and once again at the handler's return")
+end 'expectRunResumed'
+
+test 'the diverted thread back at its resume trap with its stack pointer begins its step again, and is no stop'
+	expectRunResumed(stepper)
 end 'the diverted thread back at its resume trap with its stack pointer begins its step again, and is no stop'
+
+// The runtime's preemption parks the green thread its signal stopped, and another system thread may run it again: the frame
+// that owes the step comes back to the resume trap with its stack pointer on that thread.
+test 'the diverted frame back at its resume trap on another thread begins its step again there, and is no stop'
+	expectRunResumed(otherThread)
+	var after = ScriptedEvents.create(0)
+	scriptStepOffResume(after, t: otherThread, sp: spinSp)
+	var engine = divertedWalk(after)
+	expectWalkedPast(engine, thread: otherThread, steps: 2)
+end 'the diverted frame back at its resume trap on another thread begins its step again there, and is no stop'
 
 // expectStopAtResume has thread t reach the resume trap with a stack pointer, and holds it to a stop at the breakpoint there.
 function expectStopAtResume(t Count, sp Count)
@@ -455,10 +471,10 @@ function expectStopAtResume(t Count, sp Count)
 	if not engine.stoppedFor(StopReason.breakpoint) or engine.thread != t or engine.host.stepsBegun != 1 then panic("thread {t} at the resume trap with sp {sp} answered '{line}', and {engine.host.stepsBegun} steps were begun")
 end 'expectStopAtResume'
 
-test 'another thread at the resume trap, or the diverted one at another stack pointer, stops at the breakpoint there'
-	expectStopAtResume(otherThread, sp: spinSp)
+test 'a thread at the resume trap with another stack pointer stops at the breakpoint there'
+	expectStopAtResume(otherThread, sp: otherSp)
 	expectStopAtResume(stepper, sp: otherSp)
-end 'another thread at the resume trap, or the diverted one at another stack pointer, stops at the breakpoint there'
+end 'a thread at the resume trap with another stack pointer stops at the breakpoint there'
 
 test 'a stop that settles the motion lifts the resume trap, and the step is owed no longer'
 	var after = ScriptedEvents.create(0)
@@ -472,10 +488,10 @@ test 'a stop that settles the motion lifts the resume trap, and the step is owed
 	if engine.owed.isSome() then panic("the settled motion still owes the diverted step")
 end 'a stop that settles the motion lifts the resume trap, and the step is owed no longer'
 
-// expectWalkedPast holds a walk begun at spinPc to its end, with the steps it begun, at spinLineAfter by the stepper.
-function expectWalkedPast(mutates engine DebugEngine with CodeHost, steps Count)
+// expectWalkedPast holds a walk begun at spinPc to its end, with the steps it begun, at spinLineAfter on a thread.
+function expectWalkedPast(mutates engine DebugEngine with CodeHost, thread Count, steps Count)
 	let line = settledLine(engine)
-	if not engine.stoppedFor(StopReason.step) or engine.thread != stepper or engine.programCounter(stepper) != spinLineAfter then panic("the walk answered '{line}', and the stepper stands at {engine.programCounter(stepper)}")
+	if not engine.stoppedFor(StopReason.step) or engine.thread != thread or engine.programCounter(thread) != spinLineAfter then panic("the walk answered '{line}', and thread {thread} stands at {engine.programCounter(thread)}")
 	if engine.host.stepsBegun != steps then panic("the walk begun {engine.host.stepsBegun} steps, not {steps}")
 	if engine.trapAt(spinPc).isSome() or engine.owed.isSome() then panic("the walk's end left the resume trap or the owed step")
 end 'expectWalkedPast'
@@ -490,7 +506,7 @@ test 'a walk whose instruction step a signal diverted begins it again where the 
 	var after = ScriptedEvents.create(0)
 	scriptStepOffResume(after, t: stepper, sp: spinSp)
 	var engine = divertedWalk(after)
-	expectWalkedPast(engine, steps: 2)
+	expectWalkedPast(engine, thread: stepper, steps: 2)
 end 'a walk whose instruction step a signal diverted begins it again where the handler returns, and ends at its line, with no stop in the handler or the trampoline'
 
 test 'while a walk owes its diverted step, another thread at the resume trap is stepped off it, and its step is no end of the walk'
@@ -498,5 +514,5 @@ test 'while a walk owes its diverted step, another thread at the resume trap is 
 	scriptStepOffResume(after, t: otherThread, sp: otherSp)
 	scriptStepOffResume(after, t: stepper, sp: spinSp)
 	var engine = divertedWalk(after)
-	expectWalkedPast(engine, steps: 3)
+	expectWalkedPast(engine, thread: stepper, steps: 3)
 end 'while a walk owes its diverted step, another thread at the resume trap is stepped off it, and its step is no end of the walk'

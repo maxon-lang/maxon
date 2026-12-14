@@ -221,17 +221,6 @@ union StepLanding
 	unresumable
 end 'StepLanding'
 
-// OwedStep is a step a signal's handler diverted, which its thread owes until the handler returns: the thread, and the place and
-// stack pointer it returns to, where a trap waits for it.
-type OwedStep
-	var thread as Count
-	var resume as ReturnPoint
-
-	static function make(thread Count, consumes resume ReturnPoint) returns OwedStep
-		return OwedStep{thread: thread, resume: resume}
-	end 'make'
-end 'OwedStep'
-
 // WalkPhase is what a walk waits for: the instruction its thread steps, or the return of a call it runs over.
 union WalkPhase
 	stepping
@@ -347,8 +336,9 @@ export type DebugEngine uses H where H implements DebugHost
 	var pending as Option with PendingMotion
 	// inFlight is the one instruction a thread steps with every other thread held, which the motion's waits carry across slices.
 	var inFlight as Option with StepInFlight
-	// owed is the step of the pending motion that a signal's handler diverted, none when no step waits for its handler's return.
-	var owed as Option with OwedStep
+	// owed is where the handler of a signal that diverted the pending motion's step returns to the step's instruction, and
+	// the stack pointer it returns with, none when no step waits for its handler's return.
+	var owed as Option with ReturnPoint
 	// breakInPending is whether a pause broke in and its stop has not arrived.
 	var breakInPending as bool
 	// lifted are the offsets of traps written back since the program started: a thread may have taken one before its byte was
@@ -694,26 +684,16 @@ export type DebugEngine uses H where H implements DebugHost
 
 	// oweStep keeps a diverted step owed, the motion going on while the handler runs, with a trap where the handler returns to the
 	// instruction; a motion whose trap there cannot be written settles where the step landed.
-	function oweStep(mutates self, consumes motion Motion, t Count, consumes resume ReturnPoint, outcome Outcome) returns Turn
+	function oweStep(mutates self, consumes motion Motion, consumes resume ReturnPoint, outcome Outcome) returns Turn
 		if not self.plant(resume.offset, purpose: TrapPurpose.stepResume) then return Turn.settled(motion, outcome: outcome.clone())
-		owed = Option.some(OwedStep.make(t, resume: resume))
+		owed = Option.some(resume)
 		return Turn.goOn(motion)
 	end 'oweStep'
 
-	// resumesOwed is whether an outcome is the owing thread back at its resume trap with the stack pointer it was diverted at,
-	// which is no stop: the step it owes begins again there. Another thread there, or the owing one at another depth, stops as
-	// at any trap.
-	function resumesOwed(outcome Outcome) returns bool
-		return match owed 'owed'
-			some(o) gives outcomeThread(outcome) == o.thread and self.isReturnOf(outcome, back: Option.some(o.resume.clone()))
-			none gives false
-		end 'owed'
-	end 'resumesOwed'
-
 	// dropOwed lifts the trap of the step owed, which a motion that settles no longer owes.
 	function dropOwed(mutates self)
-		match consumes exchange(self.owed, value: Option.none as Option with OwedStep) 'owed'
-			some(o) then self.lift(o.resume.offset, purpose: TrapPurpose.stepResume)
+		match consumes exchange(self.owed, value: Option.none as Option with ReturnPoint) 'owed'
+			some(o) then self.lift(o.offset, purpose: TrapPurpose.stepResume)
 			none then return
 		end 'owed'
 	end 'dropOwed'
@@ -857,8 +837,8 @@ export type DebugEngine uses H where H implements DebugHost
 	end 'takePending'
 
 	// turned is a motion after an outcome. A step in flight waits on past the stops it holds back, and a pause's break-in cuts
-	// it off; a step a signal's handler diverted is owed, and begins again when its thread returns to it; the stop of a run settles
-	// a pause where the program stands, and a walk's at its own thread's place.
+	// it off; a step a signal's handler diverted is owed, and begins again when its frame returns to it; the stop of a run
+	// settles a pause where the program stands, and a walk's at its own thread's place.
 	function turned(mutates self, consumes motion Motion, pausing bool, outcome Outcome) returns Turn
 		var m = motion
 		if inFlight.isSome() 'step'
@@ -877,7 +857,7 @@ export type DebugEngine uses H where H implements DebugHost
 			self.landStep()
 			match consumes landing 'landing'
 				landed then break
-				diverted(resume) then return self.oweStep(m, t: stepper, resume: resume, outcome: outcome)
+				diverted(resume) then return self.oweStep(m, resume: resume, outcome: outcome)
 				unresumable then return Turn.settled(m, outcome: outcome.clone())
 			end 'landing'
 			return match consumes m 'motion'
@@ -886,9 +866,13 @@ export type DebugEngine uses H where H implements DebugHost
 				expose gives panic("debugger: a step into a hidden inlined frame met an event of the program, which it never runs")
 			end 'motion'
 		end 'step'
-		if self.resumesOwed(outcome) 'resume'
+		// The step is owed by the frame at the resume trap's stack pointer, whichever system thread brings it there: the
+		// handler of the runtime's preemption parks the green thread, and any of the program's threads may run it again.
+		// The motion's thread follows it, as a walk's does at the return of a call it runs over.
+		if self.isReturnOf(outcome, back: owed) 'resume'
 			self.dropOwed()
-			self.beginStep(outcomeThread(outcome))
+			thread = outcomeThread(outcome)
+			self.beginStep(thread)
 			return Turn.goOn(m)
 		end 'resume'
 		return match consumes m 'motion'
