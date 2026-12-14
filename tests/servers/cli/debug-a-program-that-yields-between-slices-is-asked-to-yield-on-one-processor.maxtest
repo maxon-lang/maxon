@@ -1,0 +1,37 @@
+#if os(Windows)
+	let YieldingCaseDirName = "cli-debug-a-program-that-yields-between-slices-is-asked-to-yield-on-one-processor"
+
+	// ProcessorMaskBits is how many processors a process's affinity mask names on Windows, those of its processor group.
+	let ProcessorMaskBits = 64
+
+	let RunCommands = "--commands=run"
+
+	let FastPreemptionFlag = "--fast-preemption"
+
+	// YieldingSource spins for SpinNanos with no call in its loop but the clock's, and yields every ChunkNanos, which starts a
+	// slice. A chunk is well under a quantum of Windows, two clock ticks of 15.6 ms, and far over the 100 µs slice of a build given
+	// --fast-preemption. Its async call makes it a program that runs the scheduler, which the monitor and the counts need.
+	let YieldingSource = "typealias Tick = int(0 to 1000000000)\n\nlet ChunkNanos = 20000000\n\nlet SpinNanos = 300000000\n\nfunction grind(laps Tick) returns Tick\n\tvar total = 0 as Tick\n\tvar lap = 0 as Tick\n\twhile lap < laps 'laps'\n\t\ttotal = (try total + 1 otherwise panic(\"out of range\"))\n\t\ttotal = 0 if total > 100000 else total\n\t\tlap = lap + 1\n\tend 'laps'\n\treturn total\nend 'grind'\n\nfunction lapsBetweenReads() returns Tick\n\treturn 20000\nend 'lapsBetweenReads'\n\nfunction main() returns ExitCode\n\tlet counted = async lapsBetweenReads()\n\tlet laps = await counted\n\tlet start = Clock.nowNanos()\n\tlet until = try start + SpinNanos otherwise panic(\"the clock is past its end\")\n\tvar total = 0 as Tick\n\twhile Clock.nowNanos() < until 'chunks'\n\t\tlet chunkEnd = try Clock.nowNanos() + ChunkNanos otherwise panic(\"the clock is past its end\")\n\t\twhile Clock.nowNanos() < chunkEnd 'chunk'\n\t\t\ttotal = grind(laps)\n\t\tend 'chunk'\n\t\tScheduler.yield()\n\tend 'chunks'\n\tif total > 100000 then return 1\n\treturn 0\nend 'main'\n"
+
+	// pinnedProcessor is the processor the program runs on: the machine's last, within the mask of its group.
+	function pinnedProcessor() returns Count
+		let last = try Scheduler.machineCpuCount() - 1 otherwise panic("the machine counts at least one processor")
+		if last >= ProcessorMaskBits then return ProcessorMaskBits - 1
+		return last
+	end 'pinnedProcessor'
+
+	// The program and its monitor share one processor, which Windows hands from a running thread to a ready one of its level only
+	// when the running one's quantum ends. A monitor of the normal level looks at the program only then, and the quantum the
+	// program ran in between holds a yield, so that monitor never sees one slice twice and asks nothing. One above the normal
+	// level looks each time its timer ends, sooner than the slice, so it sees a chunk's slice twice a slice apart and asks. The spin
+	// outlasts the quanta that a boost of the program's thread after a wait, the debugger's freezes among them, may lift it to the
+	// monitor's level for.
+	test 'a program that yields between slices on one processor is asked to yield under the debugger'
+		if not (try harness.sessionsRun()) then return
+		let executable = harness.debuggeeIn(YieldingCaseDirName, source: YieldingSource, extraArguments: [FastPreemptionFlag])
+		let caseDir = harness.testScratchDir().join(YieldingCaseDirName)
+		let ran = harness.spawnCompiler([harness.DebugCommandName, PreemptedBatchFlag, RunCommands, PreemptionCountsFlag, PreemptedOneProcessorFlag, "--env={AffinityVariable}={pinnedProcessor()}", "{executable}"], staged: caseDir)
+		harness.discardStagedDir(caseDir)
+		try expectAsked(ran, reason: "the monitor must ask the green thread that spins on its processor to yield, within a slice")
+	end 'a program that yields between slices on one processor is asked to yield under the debugger'
+#endif
