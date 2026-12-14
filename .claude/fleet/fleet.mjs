@@ -1580,7 +1580,7 @@ const METRICS_ROW_HEADLINE = /^Self compile time of /;
 // Main's last decided verdict (docs/COMPILER.md, "Continuous integration"): a commit whose verdict is undecided (pending or
 // error, a lane GitHub never gave a runner) is passed over, as the next decided run covers it. The suspects of a red are the
 // commits this verdict is the first decided one on, back to the previous decided verdict of either colour: a red that was
-// already red was asked about when it first was, so only the commits since can have broken it again.
+// already red was reported when it first was, so only the commits since can have broken it again.
 function redMain() {
   const [owner, name] = PUBLIC_REPO.split('/');
   const answer = JSON.parse(gh(['api', 'graphql', '-f', `query=${MAIN_VERDICTS_QUERY}`, '-f', `owner=${owner}`, '-f', `name=${name}`,
@@ -1613,7 +1613,7 @@ function failedLanes(runUrl) {
 
 // While main stays red, every landing lands on a red main, and the next red verdict would name it a suspect of a red it
 // did not cause. A red whose failing lanes all failed in the previous red verdict, while a ci-red issue is open, is that
-// red: its owner has it, and no new landing is asked. A lane failing anew, or a red with no open ci-red issue, asks.
+// red: its owner has it, and no landing is named a suspect. A lane failing anew, or a red with no open ci-red issue, names them.
 function redStillOwned(runUrl, previousRunUrl) {
   const now = failedLanes(runUrl);
   const before = failedLanes(previousRunUrl);
@@ -1691,8 +1691,8 @@ function liveWorkers(fleet) {
   return heartbeatRows(fleet).filter(row => row.id !== ORCHESTRATOR_ID && liveness(row) !== LIVENESS.silent);
 }
 
-// Only a worker whose own landing is a suspect is asked: every other worker would spend a turn answering "not mine".
-function askAboutRed(context, run) {
+// No worker is asked: the orchestrator reads the failing job and decides who fixes the red, so two workers never take one red.
+function reportRed(run) {
   const red = `${CI_WORKFLOW} is red on ${MAIN_BRANCH} at ${run.headSha}: ${run.url}`;
   if (run.suspects.length === 0) {
     return run.afterRed
@@ -1701,19 +1701,11 @@ function askAboutRed(context, run) {
   }
 
   const { byWorker, unclaimed } = landers(run.suspects);
-  const live = new Set(liveWorkers(context.fleet).map(row => row.id));
-  const asked = [...byWorker.entries()].filter(([id]) => live.has(id));
-  const absent = [...byWorker.entries()].filter(([id]) => !live.has(id));
-  const question = shas => `PING ci-red\n\n${CI_WORKFLOW} is red on ${MAIN_BRANCH} at ${run.headSha.slice(0, SHORT_SHA_LENGTH)}: ${run.url}\nThis verdict is the first on your landing ${shas.join(' ')}. Read the failing job: if your landing broke it, say so and take this red ahead of the rest of your task (the ci-red procedure); if not, say what it is.`;
-  const sent = asked.length === 0
-    ? 'asked no worker: no live worker reported landing a suspect'
-    : once(context, `red:${run.headSha}`, () => asked.forEach(([id, shas]) => postMessage(ORCHESTRATOR_ID, id, question(shas))),
-      `asked ${asked.map(([id, shas]) => `${id} (${shas.join(' ')})`).join(', ')}`);
-  const left = [
-    ...absent.map(([id, shas]) => `${shas.join(' ')} landed by ${id}, which has no live session`),
-    ...(unclaimed.length > 0 ? [`no worker reported landing ${unclaimed.join(' ')}`] : []),
+  const suspects = [
+    ...[...byWorker.entries()].map(([id, shas]) => `${shas.join(' ')} by ${id}`),
+    ...unclaimed.map(sha => `${sha} by no reporting worker`),
   ];
-  return `${red}; ${sent}${left.length > 0 ? `; ${left.join('; ')}` : ''}. Read the failing job, then file the ci-red issue (file-issue) and assign it ahead of everything to the culprit, or to the next free worker by the next wake`;
+  return `${red}; suspects ${suspects.join(', ')}. Read the failing job, decide whose it is, then file the ci-red issue (file-issue) and assign it ahead of everything, to the culprit or to the worker best placed to fix it`;
 }
 
 // A silent owner keeps its task: a session is often held by a permission dialog only the user can answer, so an unanswered
@@ -1753,7 +1745,7 @@ const WAKE_CHECKS = [
   },
   {
     name: 'main-red',
-    findings: context => redMain().map(run => ({ key: run.headSha, line: askAboutRed(context, run) })),
+    findings: context => redMain().map(run => ({ key: run.headSha, line: reportRed(run) })),
   },
   {
     name: 'silent',

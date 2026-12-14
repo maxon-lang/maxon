@@ -21,15 +21,12 @@ ahead of every other. Its **Repro** is the run URL, the lane and the failing cas
 code commits this red verdict is the first on, back to the previous decided verdict of either colour (the commit
 status `ci/main-verdict` of main's commits, which a commit with an undecided verdict does not settle).
 
-**The orchestrator asks only the worker whose landing is a suspect**, known by that worker's own `Landed:` line
-or `DONE` naming the sha. No other worker is asked, so report every landing with its sha. The `PING ci-red`
-names the run and your landing. A landing on a main that is already red is not asked when the next red verdict
-fails only lanes that the previous one failed, while that red's `ci-red` issue is open: its owner has it.
+**The orchestrator decides who fixes a red.** It reads the failing job, files the issue and assigns it, to the
+culprit or to the worker best placed to fix it; it learns whose a suspect is from the `Landed:` line or `DONE`
+naming the sha, so report every landing with its sha. No worker investigates, bisects or fixes a red on main
+unless it is assigned to it: two workers taking one red waste both.
 
-**A worker asked that answers it.** Read the failing job. If your landing broke it, say so: the orchestrator
-assigns you the issue, and you fix the red before your next push, ahead of the rest of your task. If it did not,
-say what the red is. A worker that meets a red on main without being asked sends a `FOUND` naming the run and the
-lane, and files and claims nothing.
-
-**When the answer is "not mine", or none has come by the orchestrator's next wake,** it assigns the issue to the
-next free worker, ahead of everything else.
+**A worker assigned a red** fixes it before its next push, ahead of the rest of its task, and lands that fix on its
+own. A worker that meets a red on main without being assigned it, its own gate failing on a step main fails too,
+sends a `FOUND` naming the run and the lane, files and claims nothing, and goes on with its task; it lands over a
+red that has an owner, naming it.

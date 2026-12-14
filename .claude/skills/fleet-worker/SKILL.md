@@ -116,7 +116,7 @@ skill and never this one.
   its end: a gate costs the same for one fix as for ten. Until then, run only the cases your change wrote or
   touched, `--filter`ed; the focused gate runs over those cases alone (the `land` skill), so a compiler change that
   fixes spec tests in files it did not touch records them itself (`gate specs --record <file.md>`). Only two
-  things land early, each on its own: the fix of a red your landing caused (`ci-red.md`), and a piece that another
+  things land early, each on its own: the fix of a red assigned to you (`ci-red.md`), and a piece that another
   task is waiting on, named in its `PROGRESS`.
 - **Test the least that proves the change.** While you work, run the cases your change wrote or touched,
   and nothing wider. Never run the full gate, a whole suite, or a gate on a tree you have not changed since the last one.
@@ -153,9 +153,8 @@ skill and never this one.
   - delete your `temp/<task>/` directory.
   Touch nothing another session made: a checkout may be shared, so a branch or worktree that is not
   this task's stays, whatever its age. The `DONE` says what was cleared, or what was left and why.
-- **When the orchestrator asks whether your task pushed a commit that turned CI red, answer it.** If the
-  commit is yours, say so, and fix the red before your next push, ahead of the rest of your task
-  (`ci-red.md`).
+- **A red on main is the orchestrator's to assign.** Work on one only when it is assigned to you; then fix it
+  before your next push, ahead of the rest of your task (`ci-red.md`).
 - **The rulings that touch your task are on the Roadmap's `design` issues:** read them before you
   start, as the `fleet-planner` skill says.
 - **A message is one line of kind, then the body:** `READY` · `REQUEST <goal>` ·

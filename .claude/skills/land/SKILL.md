@@ -33,8 +33,8 @@ the cloud agent) never push a tip on a main it was not checked against: see "The
    main; run it yourself only for what CI cannot see.
 5. **Push fast-forward.** A refused push means main moved: rebase, run the focused gate again, push.
 6. **Report** (below), and go on with your work: never wait for, watch or poll your commit's CI run. The coordinating
-   session watches main's CI. A red run is fixed forward at once by whoever landed it, once it names their landing a
-   suspect; when the fault is another machine's (a Windows fault found from the Mac), say so to the coordinating session at once.
+   session watches main's CI and decides who fixes a red run; whoever it assigns fixes it forward at once. When the
+   fault is another machine's (a Windows fault found from the Mac), say so to the coordinating session at once.
 
 ## The landing rounds
 
