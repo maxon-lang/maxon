@@ -20,9 +20,9 @@ want when a model is generating the code.
 typealias Port = int(0 to 65535)
 
 function main() returns ExitCode
-    let port = 8080 as Port
-    print("listening on {port}\n")
-    return 0
+	let port = 8080 as Port
+	print("listening on {port}\n")
+	return 0
 end 'main'
 ```
 
@@ -49,7 +49,7 @@ clearly — for a human or a model.
 
 ```maxon
 while iteration < 10 'iterate'
-    applyAtA(previous, inputVector: current, dimension: size)
+	applyAtA(previous, inputVector: current, dimension: size)
 end 'iterate'
 ```
 

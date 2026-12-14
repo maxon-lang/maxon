@@ -413,7 +413,7 @@ selects none. A selected unit's tier is a corpus case, the directory as a whole:
 host and compiles it for every other target, a change of `stdlib/` does the same with `tests/library`, and a change of `maxon-bin/` or of
 documents selects neither. A changed program below a selected tier is run as part of it, not again, and the tier is never moved to
 `other targets` alone: the runner skips a program that lists the host in `// unsupported-targets:` file by file. A `.maxon` file of
-`runtime/` or `stdlib/`, or one of the four documents its MCP cases read, also runs the step `server tests` (below).
+`runtime/` or `stdlib/`, or one of the documents, examples or benchmarks the server tests read, also runs the step `server tests` (below).
 
 Besides its row, too, a path of `maxon-bin/` or `runtime/` but a file of tests, or any path of `stdlib/`, whether or not it is still
 there, selects the native check of every spec file (`specInput`; the case `spec every spec file, native check`): a spec test's verdict follows the compiler, the runtime
@@ -467,9 +467,9 @@ stale generated file, and the generators' tests (which `runtime/`, `maxon-bin/ir
 its build and the chain do not test; a `.maxon` file under `stdlib/`, or a `.maxtest` file there but a manual one (a deleted one too), adds `stdlib's tests` (`maxon test stdlib`, the library's files of
 tests, in one run that a module of only helpers passes, which hold a module's own code where the cases by reach run only what programs reach); a `.maxon` file under `runtime/` or `stdlib/` adds `server tests` (`maxon test tests/servers`,
 about 40 s on Windows), whose cases open those trees' files as an editor's documents and find positions in their text, which a refactor
-that every compile accepts can move, as do `docs/CLI_REFERENCE.md`, `docs/WRITING_MAXON_CODE.md`, `RELEASE_NOTES.md` and
-`maxon-bin/diag/codes.tsv`, the documents its MCP cases read by path and hold to the tools, the agent instructions, the releases and the
-error codes; a change under
+that every compile accepts can move, as do `docs/CLI_REFERENCE.md`, `docs/WRITING_MAXON_CODE.md`, `RELEASE_NOTES.md`,
+`maxon-bin/diag/codes.tsv`, `examples/`, `bench/aes/`, `bench/hash/`, `bench/concurrency/`, `bench/common/`, `README.md`,
+`website/src/content/docs/docs/getting-started/introduction.md` and `website/src/content/docs/docs/getting-started/first-program.md`, the documents, examples and benchmarks its MCP and CLI cases read or execute by path; a change under
 `docs/` or `website/`, or of `maxon-bin/diag/codes.tsv`, `maxon-bin/diag/messages.tsv` or `RELEASE_NOTES.md` (the sources of the site's
 generated reference pages, and the pages) adds `site pages`: `node scripts/sync-docs.mjs --check` run in `website/`, which fails on a
 page that differs from what its source generates and prints the page and its source, and on a link of any page of the docs that leads

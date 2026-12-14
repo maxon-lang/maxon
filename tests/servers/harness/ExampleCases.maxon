@@ -1,0 +1,145 @@
+let LintCommandName = "lint"
+
+public let HashEnvFlag = "--hash-env"
+
+public let MaxProcsVariable = "MAXON_MAX_PROCS"
+
+public let BenchmarkHashTierVariable = "MAXON_HASH_TIER"
+
+public let BenchCompanionPath = "bench/common/BenchProgram.maxon"
+
+let BenchmarkClockPrefix = "clock "
+
+let BenchmarkRowFieldCount = 6 as Count
+
+let BenchmarkBestNanosColumn = 4 as Count
+
+public function checkoutPath(relative String) returns String
+	return "{Directory.currentPath().join(FilePath.fromSlash(relative))}"
+end 'checkoutPath'
+
+public function executeArguments(programPath String, arguments StringArray, compilerFlags StringArray = StringArray.create(0)) returns StringArray
+	var all = StringArray.create(0)
+	for flag in compilerFlags 'eachFlag'
+		all.push(flag.clone())
+	end 'eachFlag'
+	all.push(ExecuteCommandName)
+	all.push(programPath.clone())
+	for arg in arguments 'eachArg'
+		all.push(arg.clone())
+	end 'eachArg'
+	return all
+end 'executeArguments'
+
+// lintProgram runs `maxon lint` on programPath before execution and requires zero diagnostics and an untouched tree.
+public function lintProgram(staged CommandCase, programPath String, what String) throws TestFailure
+	let ran = staged.run([LintCommandName, programPath.clone()])
+	let foundStdout = normalizedOutput(ran.stdout, staged: staged.tree)
+	let foundStderr = normalizedOutput(ran.stderr, staged: staged.tree)
+	if ran.exitCode() != 0 or not foundStderr.isEmpty() 'failed'
+		panic("{what} lint failed (exit code {ran.exitCode()})\nstdout: {foundStdout}\nstderr: {foundStderr}")
+	end 'failed'
+	expectTree(staged.tree, tree: staged.files, what: "{what} lint")
+	try staged.expectTemporaryAreaEmpty("{what} lint")
+end 'lintProgram'
+
+public function expectExampleRun(staged CommandCase, programPath String, arguments StringArray, exitCode Count, stdout String, stderr String, what String, compilerFlags StringArray = StringArray.create(0), overrides EnvMap = EnvMap.create()) throws TestFailure
+	let ran = staged.runWithEnvironment(executeArguments(programPath, arguments: arguments, compilerFlags: compilerFlags), overrides: overrides)
+	try staged.expectRun(ran, exitCode: exitCode, stdout: stdout, stderr: stderr, what: what)
+end 'expectExampleRun'
+
+// runCheckedExample lints and executes a checkout program once and holds exit code, stdout, and stderr to its oracle.
+public function runCheckedExample(caseDirName String, checkoutRelative String, arguments StringArray, exitCode Count, stdout String, stderr String, what String) throws TestFailure
+	let staged = CommandCase.stagedIn(caseDirName, files: TreeFileArray.create(0))
+	let programPath = checkoutPath(checkoutRelative)
+	try lintProgram(staged, programPath: programPath, what: what)
+	try expectExampleRun(staged, programPath: programPath, arguments: arguments, exitCode: exitCode, stdout: stdout, stderr: stderr, what: what)
+	staged.discard()
+end 'runCheckedExample'
+
+// runConcurrencyBenchmark lints a concurrency benchmark and executes it under MAXON_MAX_PROCS=1 and =4.
+public function runConcurrencyBenchmark(caseDirName String, checkoutRelative String, arguments StringArray, stdout String, what String) throws TestFailure
+	let staged = CommandCase.stagedIn(caseDirName, files: TreeFileArray.create(0))
+	let programPath = checkoutPath(checkoutRelative)
+	try lintProgram(staged, programPath: programPath, what: what)
+	for procs in ["1", "4"] 'eachProcs'
+		var overrides = EnvMap.create()
+		overrides.upsert(MaxProcsVariable, value: procs.clone())
+		try expectExampleRun(staged, programPath: programPath, arguments: arguments, exitCode: 0, stdout: stdout, stderr: "", what: "{what} (MAXON_MAX_PROCS={procs})", overrides: overrides)
+	end 'eachProcs'
+	staged.discard()
+end 'runConcurrencyBenchmark'
+
+// stageWithCompanion copies a checkout benchmark and its companion module into one staged directory so execute compiles them as one project.
+public function stageWithCompanion(caseDirName String, programRelative String, companionRelative String = BenchCompanionPath) returns CommandCase
+	let programPath = Directory.currentPath().join(FilePath.fromSlash(programRelative))
+	let companionPath = Directory.currentPath().join(FilePath.fromSlash(companionRelative))
+	return CommandCase.stagedIn(caseDirName, files: [TreeFile.make(programPath.filename(), content: fileText(programPath)), TreeFile.make(companionPath.filename(), content: fileText(companionPath))])
+end 'stageWithCompanion'
+
+// withoutBestNanos strips the leading clock line and the bestNanos column (field 4) from a benchmark's stdout so only deterministic columns remain.
+public function withoutBestNanos(stdout String, what String) returns String
+	var kept = StringArray.create(0)
+	for line in outputLines(stdout) 'eachLine'
+		if line.isEmpty() or line.startsWith(BenchmarkClockPrefix) then continue 'eachLine'
+		let fields = line.split(Space)
+		if fields.count() != BenchmarkRowFieldCount 'malformed'
+			panic("{what}: expected {BenchmarkRowFieldCount} fields in benchmark row, got {fields.count()}: \"{line}\"")
+		end 'malformed'
+		var row = StringArray.create(0)
+		for i in 0 upto fields.count() 'eachField'
+			if i != BenchmarkBestNanosColumn then row.push(fields.get(i).clone())
+		end 'eachField'
+		kept.push(joined(row, separator: Space))
+	end 'eachLine'
+	return terminatedLines(kept)
+end 'withoutBestNanos'
+
+public function expectBenchmarkRun(staged CommandCase, arguments StringArray, expectedRows String, what String, compilerFlags StringArray = StringArray.create(0), overrides EnvMap = EnvMap.create()) throws TestFailure
+	let ran = staged.runWithEnvironment(executeArguments("{staged.tree}", arguments: arguments, compilerFlags: compilerFlags), overrides: overrides)
+	let foundStdout = normalizedOutput(ran.stdout, staged: staged.tree)
+	let foundStderr = normalizedOutput(ran.stderr, staged: staged.tree)
+	try Expect.equal(ran.exitCode(), expected: 0, message: "{what} exited {ran.exitCode()}\nstdout: {foundStdout}\nstderr: {foundStderr}")
+	try Expect.equal(foundStderr, expected: "", message: "{what} wrote stderr: {foundStderr}")
+	try Expect.equal(withoutBestNanos(foundStdout, what: what), expected: expectedRows, message: "{what} benchmark rows differed")
+	expectTree(staged.tree, tree: staged.files, what: what)
+	try staged.expectTemporaryAreaEmpty(what)
+end 'expectBenchmarkRun'
+
+// blockSource extracts the body of a scanned fenced block with its opening fence's indentation stripped.
+function blockSource(text String, block FencedBlock) returns String
+	let raw = text.sliceBytes(block.begin, endPos: block.until)
+	if block.indent.isEmpty() then return raw.clone()
+	var lines = StringArray.create(0)
+	for line in raw.lines() 'eachLine'
+		let trimmed = try line.cutPrefix(block.indent) otherwise line
+		lines.push(trimmed.clone())
+	end 'eachLine'
+	return terminatedLines(lines)
+end 'blockSource'
+
+// documentProgram reads a checkout Markdown document via MarkdownDocument.scan and returns the unique ```maxon block holding marker.
+public function documentProgram(documentRelative String, marker String) returns String
+	let text = checkoutDocumentText(documentRelative)
+	let scanned = MarkdownDocument.scan(text)
+	var matched = StringArray.create(0)
+	for block in scanned.blocks 'eachBlock'
+		if not block.closed then panic("{documentRelative}:{block.line}: unclosed fenced code block")
+		if block.inner.isSome() then panic("{documentRelative}:{block.line}: fenced block holds inner fence")
+		if block.tag != Markdown.maxonFenceTag() then continue 'eachBlock'
+		let source = blockSource(text, block: block)
+		if source.contains(marker) then matched.push(source)
+	end 'eachBlock'
+	if matched.isEmpty() then panic("{documentRelative}: no ```maxon block contains marker \"{marker}\"")
+	if matched.count() > 1 then panic("{documentRelative}: {matched.count()} ```maxon blocks contain marker \"{marker}\" (expected 1)")
+	return matched.get(0).clone()
+end 'documentProgram'
+
+// runDocumentProgram extracts a marked ```maxon block from a checkout document, stages it, lints it, and executes it against its oracle.
+public function runDocumentProgram(caseDirName String, documentRelative String, marker String, exitCode Count, stdout String, what String) throws TestFailure
+	let program = documentProgram(documentRelative, marker: marker)
+	let staged = CommandCase.stagedProgram(caseDirName, program: program)
+	try lintProgram(staged, programPath: ExecutedProgramName, what: what)
+	try expectExampleRun(staged, programPath: ExecutedProgramName, arguments: StringArray.create(0), exitCode: exitCode, stdout: stdout, stderr: "", what: what)
+	staged.discard()
+end 'runDocumentProgram'

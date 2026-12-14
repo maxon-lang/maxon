@@ -52,17 +52,17 @@ leaving it off is a compile error. The most common form supplies a fallback:
 
 ```maxon
 typealias Guests = Array with String
+
 typealias Seat = int(0 to 9) implements ElementIndex
 
 function guestAt(guests Guests, seat Seat) returns String
-	return try guests.get(seat) otherwise "empty"
+	return (try guests.get(seat) otherwise "empty").clone()
 end 'guestAt'
 
 function main() returns ExitCode
-	let guests = Guests.create(0)
+	var guests = Guests.create(0)
 	guests.push("Ada")
 	guests.push("Grace")
-
 	print("seat 1: {guestAt(guests, seat: 1)}\n")
 	print("seat 5: {guestAt(guests, seat: 5)}\n")
 	return 0

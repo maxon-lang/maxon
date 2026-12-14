@@ -1,0 +1,40 @@
+// Expected output matches POSIX sort and msort's documented flags and error exits.
+let MsortAnimalsContent = "zebra\nant\nMoose\nant\nbee\n"
+
+let MsortScoresContent = "10 ant\n2 zebra\n33 bee\n2 ant\n"
+
+let MsortLineCount = 256 as Count
+
+let MsortUsageBody = "usage: msort [flags] [FILE...]\nSorts the lines of every FILE together, or of standard input, and prints them in order.\n\n  -n\tcompare keys as whole numbers, not as text\n  -r\torder from the greatest key down\n  -u\tprint the first line of each run of equal keys\n  -f\tignore ASCII letter case\n  --stats\treport lines, workers and time on standard error\n  --\tend the flags, so a FILE may start with -\n  --key=N\tcompare field N, counting from 1; blanks separate fields\n  --jobs=N\tsort with N parallel workers, 1 to 256\n"
+
+function msortPaddedLine(number Count) returns String
+	if number < 10 then return "line 00{number}\n"
+	if number < 100 then return "line 0{number}\n"
+	return "line {number}\n"
+end 'msortPaddedLine'
+
+test 'execute example msort sorts lines, keys, parallel jobs and errors as msort documents'
+	var manyInput = ""
+	var manyExpected = ""
+	for number in 0 upto MsortLineCount 'eachLine'
+		let descending = (MsortLineCount - 1) - number
+		manyInput = "{manyInput}{msortPaddedLine(descending)}"
+		manyExpected = "{manyExpected}{msortPaddedLine(number)}"
+	end 'eachLine'
+	let staged = harness.CommandCase.stagedIn("cli-execute-example-msort", files: [harness.TreeFile.make("data/animals.txt", content: MsortAnimalsContent), harness.TreeFile.make("data/scores.txt", content: MsortScoresContent), harness.TreeFile.make("data/many.txt", content: manyInput)])
+	let programPath = harness.checkoutPath("examples/msort.maxon")
+	try harness.lintProgram(staged, programPath: programPath, what: "examples/msort.maxon")
+	try harness.expectExampleRun(staged, programPath: programPath, arguments: ["data/animals.txt"], exitCode: 0, stdout: "Moose\nant\nant\nbee\nzebra\n", stderr: "", what: "msort default")
+	try harness.expectExampleRun(staged, programPath: programPath, arguments: ["-f", "data/animals.txt"], exitCode: 0, stdout: "ant\nant\nbee\nMoose\nzebra\n", stderr: "", what: "msort -f")
+	try harness.expectExampleRun(staged, programPath: programPath, arguments: ["-u", "data/animals.txt"], exitCode: 0, stdout: "Moose\nant\nbee\nzebra\n", stderr: "", what: "msort -u")
+	try harness.expectExampleRun(staged, programPath: programPath, arguments: ["-r", "data/animals.txt"], exitCode: 0, stdout: "zebra\nbee\nant\nant\nMoose\n", stderr: "", what: "msort -r")
+	try harness.expectExampleRun(staged, programPath: programPath, arguments: ["-n", "data/scores.txt"], exitCode: 0, stdout: "2 zebra\n2 ant\n10 ant\n33 bee\n", stderr: "", what: "msort -n")
+	try harness.expectExampleRun(staged, programPath: programPath, arguments: ["--key=2", "data/scores.txt"], exitCode: 0, stdout: "10 ant\n2 ant\n33 bee\n2 zebra\n", stderr: "", what: "msort --key=2")
+	try harness.expectExampleRun(staged, programPath: programPath, arguments: ["--jobs=4", "data/many.txt"], exitCode: 0, stdout: manyExpected, stderr: "", what: "msort --jobs=4")
+	try harness.expectExampleRun(staged, programPath: programPath, arguments: ["--jobs=1", "data/many.txt"], exitCode: 0, stdout: manyExpected, stderr: "", what: "msort --jobs=1")
+	try harness.expectExampleRun(staged, programPath: programPath, arguments: ["data/animals.txt", "data/scores.txt"], exitCode: 0, stdout: "10 ant\n2 ant\n2 zebra\n33 bee\nMoose\nant\nant\nbee\nzebra\n", stderr: "", what: "msort two files")
+	try harness.expectExampleRun(staged, programPath: programPath, arguments: ["-z", "data/animals.txt"], exitCode: 2, stdout: "", stderr: "msort: unknown flag\n\n{MsortUsageBody}", what: "msort unknown flag")
+	try harness.expectExampleRun(staged, programPath: programPath, arguments: ["--key=0", "data/animals.txt"], exitCode: 2, stdout: "", stderr: "msort: --key=N needs a field from 1 to 1024\n\n{MsortUsageBody}", what: "msort invalid key")
+	try harness.expectExampleRun(staged, programPath: programPath, arguments: ["data/nope.txt"], exitCode: 2, stdout: "", stderr: "msort: data/nope.txt: cannot read\n", what: "msort missing file")
+	staged.discard()
+end 'execute example msort sorts lines, keys, parallel jobs and errors as msort documents'
