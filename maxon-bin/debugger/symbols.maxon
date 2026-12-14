@@ -274,7 +274,7 @@ end 'siteDepth'
 
 // PhysicalFrame is a frame of the machine's stack: where its code is (an address), its stack pointer and frame pointer, the
 // link register a top frame's registers hold, none where a call pushes its return or the frame was not read from registers,
-// and the registers of a frame read from a stopped thread's, none for any other.
+// and the registers of a frame read from a stopped thread's with the thread, none for any other.
 export type PhysicalFrame
 	export var pc as Count
 	export var sp as Count
@@ -282,9 +282,10 @@ export type PhysicalFrame
 	export var link as Option with Count
 	export var top as bool
 	export var registers as Option with RegisterFile
+	export var thread as Option with Count
 
 	static function make(pc Count, sp Count, fp Count, consumes link Option with Count, top bool) returns PhysicalFrame
-		return PhysicalFrame{pc: pc, sp: sp, fp: fp, link: link, top: top, registers: Option.none}
+		return PhysicalFrame{pc: pc, sp: sp, fp: fp, link: link, top: top, registers: Option.none, thread: Option.none}
 	end 'make'
 end 'PhysicalFrame'
 
@@ -346,9 +347,10 @@ function callerReturn(host M, fp Count, sp Count) uses M returns Option with Ret
 end 'callerReturn'
 
 // contextSeed is the frame a thread's registers stand in, where its walk starts.
-export function contextSeed(registers RegisterFile) returns PhysicalFrame
+export function contextSeed(registers RegisterFile, thread Option with Count) returns PhysicalFrame
 	var seed = PhysicalFrame.make(registers.pc, sp: registers.stackPointer(), fp: registers.framePointer(), link: registers.linkRegister(), top: true)
 	seed.registers = Option.some(registers.clone())
+	seed.thread = thread.clone()
 	return seed
 end 'contextSeed'
 
@@ -447,7 +449,7 @@ function macosSignalStopped(engine DebugEngine with H, frame PhysicalFrame) uses
 	let general = engine.host.readMemory(plus(mcontext, by: target.macosMcontextThreadStateOffset), count: savedGeneralBytes)
 	let vector = engine.host.readMemory(plus(mcontext, by: target.macosMcontextNeonStateOffset), count: savedVectorBytes)
 	if not general.isSome() or not vector.isSome() then return Option.none
-	return Option.some(contextSeed(registersOfSaved(general.unwrap(), vector: vector.unwrap())))
+	return Option.some(contextSeed(registersOfSaved(general.unwrap(), vector: vector.unwrap()), thread: frame.thread.clone()))
 end 'macosSignalStopped'
 
 // deliveredContext is the address of the ucontext a frame of the macOS trampoline was delivered, none where it cannot be read:
@@ -468,34 +470,14 @@ function deliveredContext(engine DebugEngine with H, frame PhysicalFrame) uses H
 	end 'below'
 end 'deliveredContext'
 
-// frameRecordBytes is a frame record's room: the caller's frame pointer, then the return address.
-let frameRecordBytes = 2 * wordBytes
-
-// programEntry is the frame a walk starts from: the seed where it stands in the program's code; else, on a host whose system
-// keeps frame records, the program's frame that the system's code was called from, through the link register of a leaf
-// that made no record, then each record back. A caller's stack pointer is the record's address past the record, as the
-// system's prologue places its record at the top of its frame.
+// programEntry is the frame a walk starts from: the seed where it stands in the image's code; else, for a thread of the
+// program, the frame its context's system record names, where the program entered the system.
 function programEntry(engine DebugEngine with H, seed PhysicalFrame) uses H returns Option with PhysicalFrame where H implements DebugHost
 	if inProgramCode(engine, frame: seed) then return Option.some(seed.clone())
-	if not engine.host.keepsFrameRecords() then return Option.none
-	if seed.link.isSome() 'linked'
-		let leafCaller = PhysicalFrame.make(seed.link.clone().unwrap(), sp: seed.sp, fp: seed.fp, link: Option.none, top: false)
-		if inProgramCode(engine, frame: leafCaller) then return Option.some(leafCaller)
-	end 'linked'
-	var record = seed.fp
-	for k in 0 upto mostFrames 'records'
-		if record == 0 then return Option.none
-		let read = engine.host.readWord(record)
-		let address = engine.host.readWord(plus(record, by: wordBytes))
-		if not read.isSome() or not address.isSome() then return Option.none
-		let saved = read.unwrap()
-		let caller = PhysicalFrame.make(address.unwrap(), sp: plus(record, by: frameRecordBytes), fp: saved, link: Option.none, top: false)
-		if inProgramCode(engine, frame: caller) then return Option.some(caller)
-		// A record chain only climbs the stack; one that does not is no chain.
-		if saved <= record then return Option.none
-		record = saved
-	end 'records'
-	return Option.none
+	return match consumes seed.thread.clone() 'thread'
+		some(t) gives systemEntry(engine, thread: t)
+		none gives Option.none
+	end 'thread'
 end 'programEntry'
 
 function inProgramCode(engine DebugEngine with H, frame PhysicalFrame) uses H returns bool where H implements DebugHost
