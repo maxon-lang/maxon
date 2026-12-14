@@ -690,6 +690,38 @@ union RunEndBinding
 	end 'letGo'
 end 'RunEndBinding'
 
+/// How a run reaches the program of a child whose own process is only the transport to where the program runs (`wsl.exe` for a
+/// Linux program under WSL), which the child's own id and tree reach nothing of: a command, a program and its arguments, that
+/// the run starts with the verb `dump` or `end` as one more argument when its deadline or `endTree` asks the child for its dump
+/// (within `dumpGrace`) or ends its tree. It does the verb where the program runs and exits 0 once it is done, another code where
+/// it could not: no dump is then asked and no end is complete, and the run's `endTree` is `survived`. `Wsl.maxonRun` makes the
+/// route with the arguments of its launch.
+public type LauncherRoute
+	public let executable as MxExecutable
+	public let arguments as StringArray
+
+	public static function create(executable MxExecutable, arguments StringArray) returns LauncherRoute
+		return LauncherRoute{executable: executable.clone(), arguments: arguments.clone()}
+	end 'create'
+end 'LauncherRoute'
+
+// RouteOperands is the argv blob of a launcher route and its token count, which the runtime copies.
+type RouteOperands
+	let operands as SpawnOperands
+
+	// of is the operands of the route, where there is one.
+	static function of(route core.Option with LauncherRoute) returns core.Option with RouteOperands throws MxSubprocessError
+		return match route 'route'
+			some(given) gives core.Option.some(RouteOperands{operands: try SpawnOperands.prepare(given.executable, arguments: given.arguments, workingDirectory: WorkingDirectory.inherit, environment: Environment.inherit)})
+			none gives core.Option.none
+		end 'route'
+	end 'of'
+
+	function giveTo(handle FullRangeInt)
+		__Builtins.subprocessLauncherRoute(handle, self.operands.argv.addressableBytes(), self.operands.argc)
+	end 'giveTo'
+end 'RouteOperands'
+
 /// Builder for a subprocess invocation. The fields are public mutable — set
 /// what you need with direct assignment after `Configuration.create(...)`,
 /// then call `.run()` or `.runDetached()`. There's no chained-setter form
@@ -711,6 +743,10 @@ public type Configuration
 	/// waits that long for it to exit before it ends the tree, so a Maxon program's dump is in the collected standard error.
 	/// The run is still a `timeout`. `none`, the default, asks for no dump.
 	public var dumpGrace as MxWaitDeadline
+	/// The launcher route of the run (`Wsl.maxonRun` makes it with the launch's arguments): the deadline's dump and the end of the
+	/// child's tree run it, where the child is only the transport to the program (`wsl.exe`). `none`, the default, reaches the
+	/// child's own process alone.
+	public var launcherRoute = core.Option.none as core.Option with LauncherRoute
 	/// The handle of the `RunEnd` whose end ends the run as its deadline would. `none`, the default, has none.
 	public var runEnd = core.Option.none as core.Option with RunEnd.handle
 	/// Whether the run ends its child's whole process tree the moment it sees the child exit, before the output streams end: each
@@ -768,6 +804,7 @@ public type MxSubprocess
 	public static function runConfiguration(config Configuration) returns MxCollectedOutput throws MxSubprocessError
 		try requireNulFreeStandardStreams(config.standardInput, stdout: config.standardOutput, stderr: config.standardError)
 		let operands = try SpawnOperands.prepare(config.executable, arguments: config.arguments, workingDirectory: config.workingDirectory, environment: config.environment)
+		let route = try RouteOperands.of(config.launcherRoute)
 		let stdinTriple = stdinTripleFromSource(config.standardInput)
 		let stdoutTriple = outputTripleFromDestination(config.standardOutput)
 		let stderrTriple = outputTripleFromDestination(config.standardError)
@@ -776,6 +813,10 @@ public type MxSubprocess
 		if handle == SpawnFailedAnswer or handle == StartTreeNotEndedAnswer then throw startFailure(handle, launchPath: operands.executablePath)
 		let pid = __Builtins.subprocessGetPid(handle)
 		__Builtins.subprocessDumpGrace(handle, runtimeWaitMs(config.dumpGrace))
+		match route 'route'
+			some(given) then given.giveTo(handle)
+			none then break
+		end 'route'
 		let binding = RunEndBinding.of(config.runEnd, handle: handle)
 		let result = __Builtins.subprocessWaitCollect(handle, runtimeWaitMs(config.deadline))
 		let osError = process.lastOsErrorCode()
@@ -1477,6 +1518,19 @@ public type StreamingSubprocess is noncopyable
 	public function setDumpGrace(grace MxWaitDeadline)
 		if not released then __Builtins.subprocessDumpGrace(try handle as FullRangeInt otherwise panic("out of range"), runtimeWaitMs(grace))
 	end 'setDumpGrace'
+
+	/// Give the child the launcher route of `Configuration.launcherRoute`: from then on a `wait` deadline and `endTree` reach the
+	/// child's program through it (a dump asked for within the grace, the tree below its launcher ended) before the child's own
+	/// process, which is only the transport to the program. Throws what starting the route's command would for a command that holds
+	/// a NUL or names no program. `none` leaves the child reached by its own process alone. Nothing after `release()`.
+	public function setLauncherRoute(route core.Option with LauncherRoute) throws MxSubprocessError
+		if released then return
+		let operands = try RouteOperands.of(route)
+		match operands 'operands'
+			some(given) then given.giveTo(try handle as FullRangeInt otherwise panic("out of range"))
+			none then break
+		end 'operands'
+	end 'setLauncherRoute'
 
 	/// Make the child's run one that the `RunEnd` of `runEnd`, where there is one, ends: its `end()` ends the child's tree as a
 	/// `wait` deadline would, whether or not a `wait` is parked, at once where it was asked for already, and the next `wait` that

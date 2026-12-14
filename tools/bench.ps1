@@ -9,7 +9,7 @@
 # (Copy-Fresh, made before the clock starts), with the output going to a file, and the wait for the process to end; for
 # x64-linux a shell in WSL's default distribution, which runs a copy of the program from the distribution's own /tmp, so
 # neither the start of WSL nor its view of the Windows drives is timed. There the program starts as its runtime's launcher, as
-# every Maxon program under WSL does (the library's Wsl.maxonProgram), so the launcher's own exec is in the process time, the
+# every Maxon program under WSL does (the library's Wsl.maxonRun), so the launcher's own exec is in the process time, the
 # same for every compiler compared.
 #
 #   .\tools\bench.ps1
@@ -138,7 +138,7 @@ function Invoke-LinuxRuns([string]$exe) {
 	$from = (wsl.exe --exec wslpath -a ($exe -replace '\\', '/')).Trim()
 	$dir = "/tmp/minimaxon-bench-$PID"
 	$script = 'set -e; mkdir -p "$1"; cp "$2" "$1/$3"; chmod +x "$1/$3"; cd "$1"; m=$(printf ''\001maxon-launch''); set +e; ' +
-		'for i in $(seq "$4"); do echo "@run"; s=$EPOCHREALTIME; "./$3" "$m" "./$3" > out 2>&1; c=$?; e=$EPOCHREALTIME; cat out; ' +
+		'for i in $(seq "$4"); do echo "@run"; s=$EPOCHREALTIME; "./$3" "$m" bench "./$3" > out 2>&1; c=$?; e=$EPOCHREALTIME; cat out; ' +
 		'echo "@end $c $(( ${e/[.,]/} - ${s/[.,]/} ))"; done; rm -rf "$1"'
 	$lines = @(wsl.exe --exec bash -c $script bench $dir $from $name $Runs)
 	$current = $null

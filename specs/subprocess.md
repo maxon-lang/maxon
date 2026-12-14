@@ -1657,14 +1657,14 @@ unflagged: code 0, not asked
 
 <!-- test: subprocess-wsl-s-launcher-ends-the-tree-its-program-left-and-on-a-hangup-the-whole-tree -->
 <!-- unsupported-targets: x64-windows, arm64-macos -->
-**WSL'S LAUNCHER ENDS WHAT ITS PROGRAM LEFT RUNNING WHEN `Wsl.maxonProgram` GIVES IT A TOKEN, AND ITS WHOLE TREE WHEN WSL
+**WSL'S LAUNCHER ENDS WHAT ITS PROGRAM LEFT RUNNING WHEN `Wsl.maxonRun` IS GIVEN `endsTreeAtExit`, AND ITS WHOLE TREE WHEN WSL
 HANGS UP ON IT.** A Windows program runs a Maxon program built for Linux through `wsl.exe` and the program's own runtime,
-started as its launcher (`Wsl.maxonProgram`). The Windows run's tree is `wsl.exe`'s, and the Linux processes are outside
-it, so the launcher, the subreaper of the program's tree, ends them: given `endToken`, once the program has ended, with a
+started as its launcher (`Wsl.maxonRun`). The Windows run's tree is `wsl.exe`'s, and the Linux processes are outside
+it, so the launcher, the subreaper of the program's tree, ends them: given `endsTreeAtExit`, once the program has ended, with a
 frame of each at the end of the program's standard error, which `Wsl.leftRunning` takes out; and on the hangup that WSL
 sends it once `wsl.exe` has ended, which a deadline of the Windows run does, the whole tree, the program first among them.
 
-The case runs on Linux the shell's line that `Wsl.maxonProgram` gives `wsl.exe`, with its own path in place of the
+The case runs on Linux the shell's line that `Wsl.maxonRun` gives `wsl.exe`, with its own path in place of the
 Windows one. The program starts a grandchild, which leads a group of its own, and a detached sleeper, prints their ids and
 writes a line on its standard error; then it ends, or sleeps until the hangup the case sends its launcher.
 ```maxon
@@ -1707,11 +1707,11 @@ function startLeftovers(me MxExecutable, lingers bool) returns ExitCode
 	return 0
 end 'startLeftovers'
 
-// launchArguments is what /bin/sh is given to run the line that wsl.exe runs for this program (Wsl.maxonProgram), with the
+// launchArguments is what /bin/sh is given to run the line that wsl.exe runs for this program (Wsl.maxonRun), with the
 // program's own path in place of the placeholder's.
-function launchArguments(path String, mode String, token Option with String) returns StringArray
-	let words = try Wsl.maxonProgram(placeholderPath, arguments: argumentsFor(mode), endToken: token) otherwise panic("the placeholder has a drive")
-	let line = try words.get(3) otherwise panic("wsl.exe's arguments end with the shell's line")
+function launchArguments(path String, mode String, endsTree bool) returns StringArray
+	let run = try Wsl.maxonRun(placeholderPath, arguments: argumentsFor(mode), token: endToken, endsTreeAtExit: endsTree) otherwise panic("the placeholder has a drive")
+	let line = try run.arguments.get(3) otherwise panic("wsl.exe's arguments end with the shell's line")
 	var argv = StringArray.create(0)
 	argv.push("-c")
 	argv.push(line.replace(placeholderWord, with: "'{path}'"))
@@ -1751,7 +1751,7 @@ end 'textOf'
 
 function ending(shell MxExecutable, path String) returns String
 	var config = Configuration.create(shell.clone())
-	config.arguments = launchArguments(path, mode: programMode, token: Option.some(endToken))
+	config.arguments = launchArguments(path, mode: programMode, endsTree: true)
 	let ran = try config.run() otherwise panic("the launcher's run threw")
 	let ids = ran.stdout.trim().split(" ")
 	let grandchild = idAt(ids, index: 0)
@@ -1761,7 +1761,7 @@ function ending(shell MxExecutable, path String) returns String
 end 'ending'
 
 function hangup(shell MxExecutable, path String) returns String throws MxSubprocessError
-	var launcher = try StreamingSubprocess.spawn(shell.clone(), arguments: launchArguments(path, mode: lingeringMode, token: Option.none))
+	var launcher = try StreamingSubprocess.spawn(shell.clone(), arguments: launchArguments(path, mode: lingeringMode, endsTree: false))
 	var reader = try launcher.takeStdout()
 	let ids = textOf(try reader.readLine() otherwise panic("the program's stdout is readable")).split(" ")
 	let grandchild = idAt(ids, index: 0)

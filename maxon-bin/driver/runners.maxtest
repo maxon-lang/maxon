@@ -7,7 +7,8 @@ test 'wsl runs the program through its launcher in one shell command line'
 	arguments.push("it's")
 	arguments.push("$x")
 	arguments.push("\\")
-	let got = runnerArguments(TargetRunner.wsl, exe: "C:\\Dev\\out dir\\prog.exe", arguments: arguments, endToken: "42-7")
+	let launch = runnerLaunch(TargetRunner.wsl, exe: "C:\\Dev\\out dir\\prog.exe", arguments: arguments, token: "42-7")
+	let got = launch.arguments.clone()
 	var wanted = StringArray.create(0)
 	wanted.push("--exec")
 	wanted.push("/bin/sh")
@@ -17,15 +18,20 @@ test 'wsl runs the program through its launcher in one shell command line'
 	for i in 0 upto wanted.count() 'arguments'
 		if got.get(i) != wanted.get(i) then panic("runners: argument {i} of wsl is {got.get(i)} when it should be {wanted.get(i)}")
 	end 'arguments'
+	let route = launch.route.clone().unwrap()
+	let asking = route.arguments.joined(separator: " ")
+	if asking != "--exec /bin/sh -c exec '/mnt/c/Dev/out dir/prog.exe' \"$(printf '\\001maxon-launch-ask')\" '42-7' \"$0\"" then panic("runners: the route of a wsl run asks with {asking}")
 end 'wsl runs the program through its launcher in one shell command line'
 
 test 'a native run starts the executable with its own arguments alone'
 	var arguments = StringArray.create(0)
 	arguments.push("")
 	arguments.push("a b")
-	let got = runnerArguments(TargetRunner.native, exe: "C:\\Dev\\prog.exe", arguments: arguments, endToken: "42-7")
+	let launch = runnerLaunch(TargetRunner.native, exe: "C:\\Dev\\prog.exe", arguments: arguments, token: "42-7")
+	let got = launch.arguments.clone()
 	if got.count() != 2 then panic("runners: a native run has {got.count()} arguments when it should have 2")
 	if got.get(0) != "" or got.get(1) != "a b" then panic("runners: a native run's arguments are not the program's")
+	if launch.route.isSome() then panic("runners: a native run has a launcher route")
 end 'a native run starts the executable with its own arguments alone'
 
 // A held run's program writes a marker file when it reaches its point, and the test ends the run then (RunEnd), as its deadline
@@ -59,16 +65,57 @@ function endAtMarker(runEnd RunEnd.handle, marker String)
 	_ = try await runEnd.end() otherwise false
 end 'endAtMarker'
 
-// heldRun compiles source as name in made, a temporary directory of its own, runs it natively with environment and input until its
-// program has written the marker and the run is ended then, and removes the directory.
-function heldRun(name String, source String, consumes made TestDirectory, marker String, environment StringArray, input StandardInput, what String) returns ExecutableRun
+// A program's own spelling of a path of this host: through WSL the mount of the drive in the distribution.
+function programPath(hostPath String, runner TargetRunner) returns String
+	return match runner 'runner'
+		native gives hostPath.clone()
+		wsl gives try Wsl.path(hostPath) otherwise panic("runners: {hostPath} has no drive, which WSL would find it on")
+	end 'runner'
+end 'programPath'
+
+// LinuxHost is the target x64-linux and the runner that runs its executables on this host: the host itself on Linux, WSL on Windows.
+type LinuxHost
+	var target as ast.Target
+	var runner as TargetRunner
+
+	static function make(consumes target ast.Target, consumes runner TargetRunner) returns LinuxHost
+		return LinuxHost{target: target, runner: runner}
+	end 'make'
+end 'LinuxHost'
+
+// linuxHost is where a case of x64-linux runs, or none on a host that runs no Linux executable, where the case has nothing to run.
+function linuxHost() returns Option with LinuxHost
+	let target = match consumes targetNamed("x64-linux") 'target'
+		some(t) gives t
+		none gives panic("runners: x64-linux is no target of the compiler")
+	end 'target'
+	let choice = runnerFor(target).runner()
+	if not choice.isSome() then return Option.none
+	return Option.some(LinuxHost.make(target.clone(), runner: choice.unwrap()))
+end 'linuxHost'
+
+// wslHost is linuxHost where the host runs x64 Linux executables through WSL, and none elsewhere: a case of what WSL's launcher
+// route does has nothing to run on a host that runs them itself.
+function wslHost() returns Option with LinuxHost
+	let host = linuxHost()
+	if not host.isSome() then return Option.none
+	let linux = host.unwrap()
+	return match linux.runner 'runner'
+		native gives Option.none
+		wsl gives Option.some(linux.clone())
+	end 'runner'
+end 'wslHost'
+
+// heldRun compiles source as name in made, a temporary directory of its own, for target, runs it through runner with environment
+// and input until its program has written the marker, a path of this host, and the run is ended then, and removes the directory.
+function heldRun(name String, source String, consumes made TestDirectory, marker String, environment StringArray, input StandardInput, what String, target ast.Target, runner TargetRunner) returns ExecutableRun
 	var held = made
-	let shared = prepareSharedRuntime(hostTarget(), given: held.process.options(project.findHome()))
-	let exe = compileSource(shared, dir: held.path, name: name, source: source, target: hostTarget(), what: what)
+	let shared = prepareSharedRuntime(target, given: held.process.options(project.findHome()))
+	let exe = compileSource(shared, dir: held.path, name: name, source: source, target: target, what: what)
 	let runEnd = spawn RunEnd.create()
 	let asking = runEnd.handle
 	let ending = async endAtMarker(asking, marker: marker)
-	let run = runExecutable(exe, runner: TargetRunner.native, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: input, deadlineMs: heldDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.some(runEnd.handle))
+	let run = runExecutable(exe, runner: runner, directory: inheritedDirectory, environment: environment, arguments: StringArray.create(0), input: input, deadlineMs: heldDeadlineMs, pins: HashPins.forRun(), serial: 0, runEnd: Option.some(runEnd.handle))
 	ending.cancel()
 	runEnd.handle.shutdown()
 	runEnd.wait()
@@ -101,7 +148,7 @@ end 'timedOutOf'
 test 'a program that outlives its deadline is reported with what it wrote until it was ended'
 	let made = TestDirectory.make(runnerUse, of: "stall")
 	let marker = markerIn(made.root)
-	let report = timedOutOf(heldRun("stall", source: stallSource(marker), made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the stalling program"), what: "the stalling program")
+	let report = timedOutOf(heldRun("stall", source: stallSource(marker), made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the stalling program", target: hostTarget(), runner: TargetRunner.native), what: "the stalling program")
 	for wanted in ["timed out: ", "stderr: on the error stream", "\nmaxon: SIGQUIT: runtime state\n", "\ngreen thread 0x", "maxon: SIGQUIT: end of runtime state", "stdout, its end:\nbefore the stall"] 'wanted'
 		if not findText(report, needle: wanted).isSome() then panic("runners: the report of a stalled program holds no `{wanted}`: {report}")
 	end 'wanted'
@@ -127,7 +174,7 @@ end 'requireDump'
 test 'a program parked at its deadline is reported with the dump of its runtime state'
 	let made = TestDirectory.make(runnerUse, of: "parked")
 	let marker = markerIn(made.root)
-	let report = timedOutOf(heldRun("parked", source: acceptSource(marker), made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the parked program"), what: "the parked program")
+	let report = timedOutOf(heldRun("parked", source: acceptSource(marker), made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the parked program", target: hostTarget(), runner: TargetRunner.native), what: "the parked program")
 	requireDump(report, route: "by the runner")
 end 'a program parked at its deadline is reported with the dump of its runtime state'
 
@@ -136,11 +183,36 @@ test 'a fed program parked at its deadline is reported with the dump of its runt
 	let marker = markerIn(made.root)
 	var environment = StringArray.create(0)
 	environment.push("{ir.maxProcsVariable}=2")
-	let run = heldRun("parked", source: acceptSource(marker), made: made, marker: marker, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked program")
+	let run = heldRun("parked", source: acceptSource(marker), made: made, marker: marker, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked program", target: hostTarget(), runner: TargetRunner.native)
 	let report = timedOutOf(run, what: "the fed parked program")
 	requireDump(report, route: "with a fed standard input")
 	if not findText(report, needle: "{ir.maxProcsVariable}=2").isSome() then panic("runners: the report of a fed program names no worker count of its environment: {report}")
 end 'a fed program parked at its deadline is reported with the dump of its runtime state'
+
+// Through WSL the run's own process is wsl.exe, which runs no Maxon scheduler: the deadline asks the Linux program for its dump, and
+// ends its tree, through the run's launcher route.
+test 'a Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
+	let host = wslHost()
+	if not host.isSome() then return
+	let linux = host.unwrap()
+	let made = TestDirectory.make(runnerUse, of: "wsl-parked")
+	let marker = markerIn(made.root)
+	let report = timedOutOf(heldRun("wsl-parked", source: acceptSource(programPath(marker, runner: linux.runner)), made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the parked Linux program", target: linux.target, runner: linux.runner), what: "the parked Linux program")
+	requireDump(report, route: "through WSL")
+end 'a Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
+
+test 'a fed Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
+	let host = wslHost()
+	if not host.isSome() then return
+	let linux = host.unwrap()
+	let made = TestDirectory.make(runnerUse, of: "wsl-fed-parked")
+	let marker = markerIn(made.root)
+	var environment = StringArray.create(0)
+	environment.push("{ir.maxProcsVariable}=2")
+	let run = heldRun("wsl-fed-parked", source: acceptSource(programPath(marker, runner: linux.runner)), made: made, marker: marker, environment: environment, input: StandardInput.fedAfter("never shown", fedLine: "hello"), what: "the parked Linux program", target: linux.target, runner: linux.runner)
+	let report = timedOutOf(run, what: "the fed parked Linux program")
+	requireDump(report, route: "through WSL with a fed standard input")
+end 'a fed Linux program parked at its deadline is reported through WSL with the dump of its runtime state'
 
 // mapOrderSource prints the keys of a map in its order, which the hash seed decides.
 let mapOrderSource = "typealias Counts = Map with String, Count\n\nfunction main() returns ExitCode\n\tvar counts = Counts.create()\n\tfor i in 0 upto 16 'fill'\n\t\tcounts.upsert(\"key\{i\}\", value: i)\n\tend 'fill'\n\tfor (key, value) in counts 'walk'\n\t\tprint(\"\{key\}\\n\")\n\tend 'walk'\n\treturn 0\nend 'main'\n"
@@ -289,14 +361,79 @@ end 'a program whose leftover holds its output is reported naming it before its 
 // Through WSL the Linux program's tree is its launcher's, which ends what the program left once it has ended and names each
 // in a frame; the Linux process is not one this host can ask of.
 test 'a Linux program that panics after it starts a process is reported through WSL naming it'
-	let target = match consumes targetNamed("x64-linux") 'target'
-		some(t) gives t
-		none gives panic("runners: x64-linux is no target of the compiler")
-	end 'target'
-	let choice = runnerFor(target).runner()
-	if not choice.isSome() then return
-	let runner = choice.unwrap()
+	let host = linuxHost()
+	if not host.isSome() then return
+	let linux = host.unwrap()
 	let what = "the Linux program that panics leaving a sleeper"
-	let entry = leftSleeper(runOnce("wsl-panicker", source: leaverSource(panicsEnding), deadlineMs: leaverDeadlineMs, what: what, target: target, runner: runner), what: what)
+	let entry = leftSleeper(runOnce("wsl-panicker", source: leaverSource(panicsEnding), deadlineMs: leaverDeadlineMs, what: what, target: linux.target, runner: linux.runner), what: what)
 	if not entry.endsWith(" sleep") then panic("runners: {what} is reported leaving {entry}, not its sleeper")
 end 'a Linux program that panics after it starts a process is reported through WSL naming it'
+
+// groupSleeperSource starts a sleeper detached, which leads a group of its own, writes its id to the file at pidFile and then the
+// marker, and sleeps far past heldDeadlineMs.
+function groupSleeperSource(pidFile String, marker String) returns String
+	return "function main() returns ExitCode\n{sleeperStatements}\tvar config = Configuration.create(sleeper)\n\tconfig.arguments = sleeperArguments\n\tlet sleeperId = try config.runDetached() otherwise return 1\n\ttry File.writeText(try FilePath.from(\"{pidFile}\") otherwise panic(\"no pid path\"), content: \"\{sleeperId\}\") otherwise panic(\"no pid file\")\n\t{markerWrite(marker)}\n\tsleep(60000)\n\treturn 0\nend 'main'\n"
+end 'groupSleeperSource'
+
+// groupProbeScript is a shell of the distribution that says it is ready, waits for a line and then says whether the process whose id
+// the file named by $1 holds is running, and whether the process of the id $2 is (kill -0, a signal that is sent to no process): 0
+// where it is. The second is a control, a process that is running, which shows that the probe sees the processes of the run.
+let groupProbeScript = "echo ready; read go; p=$(cat \"$1\"); [ -n \"$p\" ] || exit 3; kill -0 \"$p\" 2>/dev/null; echo $?; kill -0 \"$2\" 2>/dev/null; echo $?"
+
+// groupControlScript is a shell of the distribution that says its own id and becomes a process that runs for a long time.
+let groupControlScript = "echo $$; exec sleep 600"
+
+// distributionShell is the arguments of wsl.exe that run script in the distribution's shell with the words after it as its $0, $1...
+function distributionShell(script String, words StringArray) returns StringArray
+	var arguments = StringArray.create(0)
+	arguments.push("-c")
+	arguments.push(script.clone())
+	arguments.push("shell")
+	for word in words 'words'
+		arguments.push(word.clone())
+	end 'words'
+	return Wsl.distributionProgram("sh", arguments: arguments)
+end 'distributionShell'
+
+// lineOf is the next line that a reader gives, trimmed.
+function lineOf(mutates reader ChildOutputReader, what String) returns String
+	return match consumes (try reader.readLine() otherwise panic("runners: the {what} cannot be read")) 'line'
+		line(text) gives text.trim().clone()
+		ended gives panic("runners: the {what} ended without a line")
+	end 'line'
+end 'lineOf'
+
+// A sleeper that leads a group of its own is below the launcher, which the deadline's end reaches by the route, and by no group
+// signal or job of the Windows run: it must be gone when the run returns, with no wait before the look. The look is made by a probe
+// that was started before the run and is told to look once the run has returned, so that the time of a new wsl.exe session does not
+// stand between the end and the look; a control process of the distribution, which runs throughout, must be seen by the same look.
+test 'a Linux program that times out leaving a sleeper in its own group leaves nothing running'
+	let host = wslHost()
+	if not host.isSome() then return
+	let linux = host.unwrap()
+	let made = TestDirectory.make(runnerUse, of: "wsl-group")
+	let marker = markerIn(made.root)
+	var pids = TestDirectory.make(runnerUse, of: "wsl-group-pid")
+	let pidFile = FilePath.joinedSpelling(pids.path, name: "sleeper-pid").replace("\\", with: "/")
+	var control = try StreamingSubprocess.spawn(Wsl.executable(), arguments: distributionShell(groupControlScript, words: StringArray.create(0))) otherwise panic("runners: the control did not start")
+	var controlOutput = try control.takeStdout() otherwise panic("runners: the control's output cannot be taken")
+	let controlId = lineOf(controlOutput, what: "control's id")
+	var probeWords = StringArray.create(0)
+	probeWords.push(programPath(pidFile, runner: linux.runner))
+	probeWords.push(controlId.clone())
+	var probe = try StreamingSubprocess.spawn(Wsl.executable(), arguments: distributionShell(groupProbeScript, words: probeWords)) otherwise panic("runners: the probe did not start")
+	var answers = try probe.takeStdout() otherwise panic("runners: the probe's output cannot be taken")
+	if lineOf(answers, what: "probe") != "ready" then panic("runners: the probe did not say it is ready")
+	let source = groupSleeperSource(programPath(pidFile, runner: linux.runner), marker: programPath(marker, runner: linux.runner))
+	_ = timedOutOf(heldRun("wsl-group", source: source, made: made, marker: marker, environment: StringArray.create(0), input: StandardInput.text(""), what: "the Linux program that leaves a sleeper in its own group", target: linux.target, runner: linux.runner), what: "the Linux program that leaves a sleeper in its own group")
+	try probe.writeStdinLine("look") otherwise panic("runners: the probe cannot be told to look")
+	let sleeperAnswer = lineOf(answers, what: "probe's answer for the sleeper")
+	let controlAnswer = lineOf(answers, what: "probe's answer for the control")
+	_ = probe.endTree()
+	probe.release()
+	_ = control.endTree()
+	control.release()
+	pids.ended()
+	if controlAnswer != "0" then panic("runners: the probe does not see a process that runs in the distribution (kill -0 answered {controlAnswer}), so its look at the sleeper says nothing")
+	if sleeperAnswer != "1" then panic("runners: the sleeper of a Linux program in its own group is running (kill -0 answered {sleeperAnswer}) after the run that timed out")
+end 'a Linux program that times out leaving a sleeper in its own group leaves nothing running'

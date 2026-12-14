@@ -109,15 +109,28 @@ function runnerExecutable(runner TargetRunner, exe FilePath) returns MxExecutabl
 	end 'runner'
 end 'runnerExecutable'
 
-// runnerArguments are the arguments of what a run of the executable at exe with its own arguments starts: the one place a
-// run's whole argument vector is built, so that no caller appends to it. Through WSL the launcher ends what the program left
-// running once it has ended, and names each in a frame with endToken.
-function runnerArguments(runner TargetRunner, exe String, arguments StringArray, endToken String) returns StringArray
-	return match runner 'runner'
-		native gives arguments.clone()
-		wsl gives try Wsl.maxonProgram(exe, arguments: arguments, endToken: Option.some(endToken.clone())) otherwise panic("test: the executable {exe} has no drive, which WSL would find it on")
+// RunnerLaunch is what a run of an executable through a runner starts: its arguments, and the launcher route that reaches its
+// program for the run's deadline and end, which a run through WSL has and a native one has none of.
+type RunnerLaunch
+	var arguments as StringArray
+	var route as Option with LauncherRoute
+
+	static function make(consumes arguments StringArray, consumes route Option with LauncherRoute) returns RunnerLaunch
+		return RunnerLaunch{arguments: arguments, route: route}
+	end 'make'
+end 'RunnerLaunch'
+
+// runnerLaunch is what a run of the executable at exe with its own arguments starts: the one place a run's whole argument
+// vector and its route are built, so that no caller appends to the one or goes without the other. Through WSL the launcher ends
+// what the program left running once it has ended, and names each in a frame with token, which names the launcher to the route.
+function runnerLaunch(runner TargetRunner, exe String, arguments StringArray, token String) returns RunnerLaunch
+	match runner 'runner'
+		native then return RunnerLaunch.make(arguments.clone(), route: Option.none)
+		wsl then break
 	end 'runner'
-end 'runnerArguments'
+	let run = try Wsl.maxonRun(exe, arguments: arguments, token: token, endsTreeAtExit: true) otherwise panic("test: the executable {exe} has no drive, which WSL would find it on")
+	return RunnerLaunch.make(run.arguments.clone(), route: Option.some(run.route.clone()))
+end 'runnerLaunch'
 
 // executableExtension is what the name of an executable for the target ends with, as maxon names them: the target
 // table's suffix of its system, .exe on Windows and nothing elsewhere.

@@ -662,8 +662,10 @@ Windows has no SIGQUIT: there another process asks for the dump by setting the n
 program's process id in decimal), which the program makes as its scheduler starts and its monitor waits on in every sleep, and the
 monitor writes the dump, the same lines, as SIGQUIT's handler does on Linux and macOS. Ctrl-C and Ctrl-Break stay the console's interrupt, which a program may watch.
 `maxon test`, `maxon corpus` and `maxon spec-test` ask a program for its dump when it outlives its deadline, and its `timed out`
-report carries the dump in the program's standard error; the library's `Configuration.dumpGrace` does the same for any program
-([STDLIB_REFERENCE](STDLIB_REFERENCE.md#configuration)).
+report carries the dump in the program's standard error, and for an x64 Linux program that a Windows host runs through WSL the
+dump is asked through the program's launcher route (`Wsl.maxonRun`: a second `wsl.exe` command that sends the launcher SIGQUIT,
+which it passes to the program), since the process the Windows run holds is `wsl.exe`; the library's `Configuration.dumpGrace` does
+the same for any program ([STDLIB_REFERENCE](STDLIB_REFERENCE.md#configuration)).
 
 ### Environment Variables
 
@@ -1083,7 +1085,7 @@ system call conventions (`x64HostArg(system, index:)`), and the read of a thread
 architectures: the arm64 kernel's numbers and layouts that differ are `layout_gen.maxon`'s rows under `#if arch(arm64)`, and
 the few calls that arm64's kernel lacks (`mkdir`, `unlink`, `rename`, `epoll_wait`) are made by the one relative to a
 directory or with a signal mask in an `#if arch(arm64)` at their place. `maxon corpus --target=x64-linux` on Windows
-compiles each test for Linux and runs its executable through WSL as the library's `Wsl.maxonProgram` does (`wsl.exe --exec /bin/sh -c "exec '<path under /mnt/>' \"$(printf '\001maxon-launch')\" '<path under /mnt/>' '<argument>'..."`
+compiles each test for Linux and runs its executable through WSL as the library's `Wsl.maxonRun` does (`wsl.exe --exec /bin/sh -c "exec '<path under /mnt/>' \"$(printf '\001maxon-launch-end')\" '<token>' '<path under /mnt/>' '<argument>'..."`
 in the default distribution, each argument in POSIX single quotes so that an empty one, which `wsl.exe` refuses, reaches
 the executable, and `exec` leaving no shell in its process tree), as maxon's `targets.tsv` names a runner for each target. WSL counts as that runner only once a probe has run a program in its default distribution (`Wsl.readiness`, asked once by a run that starts executables and never by `--compile-only`): a host whose `wsl.exe` starts and runs nothing, as one with no distribution installed, has no runner for `x64-linux`, and the run is refused as for any target with no runner, naming why and the fix (`test: no runner on x64-windows starts the executables of x64-linux: WSL's default distribution did not run a program (wsl.exe exited <code>): install one (wsl --install -d Ubuntu) and start it once`). And `--target=arm64-linux` on a host that is not arm64 Linux refuses, as a target with no runner does
 (its executables run only on an arm64 Linux host). The executable starts as its runtime's launcher (`runtime/README.md`,

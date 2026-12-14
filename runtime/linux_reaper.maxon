@@ -8,15 +8,15 @@
 // and says so (a REAPED record), with whether it has a child left. It exits when the program ends, leaving the tree running, and
 // once it is let go and has no child left.
 //
-// WSL's launcher is the same image as the library's Wsl.maxonProgram starts it under WSL, with the marker's
-// second form, which starts the program named after it and serves it in place of WSL's Relay. Relay, the parent of what
+// WSL's launcher is the same image as the library's Wsl.maxonRun starts it under WSL, with the marker's
+// second form, which starts the program named after the launch's token and serves it in place of WSL's Relay. Relay, the parent of what
 // wsl.exe runs and the subreaper of its orphans, takes the launched process's exit in a reap round that another child's end
 // began without reading the output left in its pipes, and so loses the program's last writes. As Relay's one child, and the
 // subreaper of the program's tree, the launcher leaves Relay nothing to reap before the program has written and ended. It passes
 // every signal it is sent but SIGCHLD to the program, and ends once the program has, as it ended: by its exit code, or by its
 // signal. It ends the program's whole tree, the program first among them, on SIGHUP, which WSL sends it when wsl.exe has ended
 // (a deadline's end of the Windows run): the processes of the tree that lead groups of their own would get no hangup, and would
-// outlive the run. Started with the marker's third form, whose argument after it is a token, it ends its program's tree once the
+// outlive the run. Started with the marker's third form, it ends its program's tree once the
 // program has ended, as a run that ends its tree at its child's exit does (endsTreeAtExit), and writes a frame of each process it
 // ended, with the token, to the program's error stream, which it keeps for that: the library's Wsl.leftRunning takes them out. The
 // marker's fourth form is the asker of a launcher route (subprocess.maxon, routeAnswered): given a launcher's token and a verb, it
@@ -28,7 +28,7 @@
 
 #if os(Linux) or os(macOS)
 	// The marker's first byte is a control byte that no typed argument holds; the name after it is the reaper's own, the
-	// launcher's or a macOS anchor's (runtime/README.md). Wsl.maxonProgram writes the launcher's.
+	// launcher's or a macOS anchor's (runtime/README.md). Wsl.maxonRun writes the launcher's.
 	let reaperMarkByte = 0x01 as Byte
 
 	// isMarker is whether the zero-terminated argument at an address is the marker of a name.
@@ -123,13 +123,11 @@
 
 	let cmdlineSuffix = "/cmdline"
 
-	// The launcher's argument vector: its name, the marker, then the program's own vector, whose first word is the program's path; in
-	// the ending form the token comes between the marker and the program's vector.
-	let launchProgramIndex = 2 as Count
-
+	// The launcher's argument vector: its name, the marker, the token of the launch, which the asker finds the launcher by, then the
+	// program's own vector, whose first word is the program's path.
 	let launchTokenIndex = 2 as Count
 
-	let endingLaunchProgramIndex = 3 as Count
+	let launchProgramIndex = 3 as Count
 
 	// noToken is the token of a launch that reports nothing.
 	let noToken = 0 as Count
@@ -144,7 +142,7 @@
 	// The exit of a binary given a marker without what its form needs, with one fixed message: no fallback to a normal start.
 	let reaperRefusedMessage = "maxon-reaper: the reserved first argument of a Linux run's reaper was given without the run's two fds; a program is never started with it\n"
 
-	let launcherRefusedMessage = "maxon-launch: the reserved first argument of WSL's launcher was given without the program to start; a program is never started with it\n"
+	let launcherRefusedMessage = "maxon-launch: the reserved first argument of WSL's launcher was given without a token and the program to start; a program is never started with it\n"
 
 	let reaperRefusedExitCode = 127 as Count
 
@@ -206,8 +204,8 @@
 		if startWord(0) <= reaperMarkerIndex then return
 		let marker = startWord(1 + reaperMarkerIndex)
 		if isMarker(marker, name: reaperName) then serveRun()
-		if isMarker(marker, name: launcherName) then serveLaunch(launchProgramIndex)
-		if isMarker(marker, name: endingLauncherName) then serveLaunch(endingLaunchProgramIndex)
+		if isMarker(marker, name: launcherName) then serveLaunch(false)
+		if isMarker(marker, name: endingLauncherName) then serveLaunch(true)
 		if isMarker(marker, name: askLauncherName) then serveLaunchAsk()
 	end 'reaperAtStart'
 
@@ -505,22 +503,21 @@
 		return not failed(answered) and __Raw.loadWord32(info, offset: linuxSiginfoPidOffset) == child
 	end 'childEnded'
 
-	// serveLaunch is the launcher's life, its program's vector from an index of its own: it names itself, becomes the subreaper of what
+	// serveLaunch is the launcher's life, in its ending form or not: it names itself, becomes the subreaper of what
 	// it starts, makes the signalfd of every signal, takes its own streams for the program's, starts the program with every signal
 	// blocked in itself alone, gives up every fd it holds of the program's but the signalfd, and the program's error stream where the
 	// ending form keeps it, and serves the program (launchLoop). A program that did not execute ends it as a shell's exec does, with
 	// the path named on the error stream it was given.
-	function serveLaunch(programIndex Count)
-		if startWord(0) <= programIndex then refuse(launcherRefusedMessage)
-		let path = startWord(1 + programIndex)
+	function serveLaunch(ending bool)
+		if startWord(0) <= launchProgramIndex then refuse(launcherRefusedMessage)
+		let path = startWord(1 + launchProgramIndex)
 		let run = startedRecord(launcherName)
 		let signals = signalsRead(run, signals: everySignal, flags: linuxOpenCloseOnExec)
 		if failed(signals) then launchFailed(path, errno: errnoOf(signals), errors: stderrFd)
 		let untaken = takeStreams(run, given: ownStreams)
 		if failed(untaken) then launchFailed(path, errno: errnoOf(untaken), errors: stderrFd)
-		let program = startReaped(run, path: path, at: programIndex, kept: everySignal)
+		let program = startReaped(run, path: path, at: launchProgramIndex, kept: everySignal)
 		if failed(program) then launchFailed(path, errno: errnoOf(program), errors: childStream(run, stream: stderrFd))
-		let ending = programIndex == endingLaunchProgramIndex
 		let errors = childStream(run, stream: stderrFd) if ending else noFd
 		quietOwnFds(run, relay: signals, program: errors)
 		launchLoop(run, program: program, signals: signals, errors: errors, token: startWord(1 + launchTokenIndex) if ending else noToken)

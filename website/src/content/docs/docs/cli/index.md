@@ -667,8 +667,10 @@ Windows has no SIGQUIT: there another process asks for the dump by setting the n
 program's process id in decimal), which the program makes as its scheduler starts and its monitor waits on in every sleep, and the
 monitor writes the dump, the same lines, as SIGQUIT's handler does on Linux and macOS. Ctrl-C and Ctrl-Break stay the console's interrupt, which a program may watch.
 `maxon test`, `maxon corpus` and `maxon spec-test` ask a program for its dump when it outlives its deadline, and its `timed out`
-report carries the dump in the program's standard error; the library's `Configuration.dumpGrace` does the same for any program
-([STDLIB_REFERENCE](/docs/stdlib/io/#configuration)).
+report carries the dump in the program's standard error, and for an x64 Linux program that a Windows host runs through WSL the
+dump is asked through the program's launcher route (`Wsl.maxonRun`: a second `wsl.exe` command that sends the launcher SIGQUIT,
+which it passes to the program), since the process the Windows run holds is `wsl.exe`; the library's `Configuration.dumpGrace` does
+the same for any program ([STDLIB_REFERENCE](/docs/stdlib/io/#configuration)).
 
 ### Environment Variables
 

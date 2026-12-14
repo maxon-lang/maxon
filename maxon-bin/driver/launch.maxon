@@ -299,10 +299,11 @@ end 'StartedRun'
 // programOverrides of the pins, the token and the assignments, for no longer than deadlineMs. The deadline asks the program for
 // the dump of its runtime's state first (dumpGraceMs), so a program that hangs is reported with it. The program's whole tree is
 // ended once it exits: natively the moment the run sees it exit (endsTreeAtExit), and through WSL by its launcher, which names
-// each process it ended in a frame with the token (Wsl.maxonProgram's endToken).
+// each process it ended in a frame with the token (Wsl.maxonRun), whose route also carries the deadline's dump and end to the
+// Linux program and its tree, which the Windows run's own process, wsl.exe, reaches neither of.
 function startedRun(exe String, runner TargetRunner, directory String, assignments StringArray, arguments StringArray, input StandardInput, deadlineMs Count, pins HashPins, token String, runEnd Option with RunEnd.handle) returns StartedRun
 	let exePath = try FilePath.from(exe) otherwise return StartedRun.unstarted("{exe} is not a path")
-	let start = RunStart.make(runnerExecutable(runner, exe: exePath), arguments: runnerArguments(runner, exe: exe, arguments: arguments, endToken: token), directory: startDirectory(directory), environment: Environment.inheritUpdating(programOverrides(pins, token: token, assignments: assignments, runner: runner)), deadlineMs: deadlineMs, runner: runner, token: token)
+	let start = RunStart.make(runnerExecutable(runner, exe: exePath), launch: runnerLaunch(runner, exe: exe, arguments: arguments, token: token), directory: startDirectory(directory), environment: Environment.inheritUpdating(programOverrides(pins, token: token, assignments: assignments, runner: runner)), deadlineMs: deadlineMs, runner: runner, token: token)
 	return match input 'input'
 		text(bytes) gives collectedRun(start, text: bytes, runEnd: runEnd)
 		fedAfter(anchor, fedLine) gives fedRun(start, anchor: anchor, fedLine: fedLine, runEnd: runEnd)
@@ -328,22 +329,23 @@ end 'requireUnasked'
 // RunStart is what startedRun starts, whatever the program's standard input.
 type RunStart
 	var executable as MxExecutable
-	var arguments as StringArray
+	var launch as RunnerLaunch
 	var directory as WorkingDirectory
 	var environment as Environment
 	var deadlineMs as Count
 	var runner as TargetRunner
 	var token as String
 
-	static function make(consumes executable MxExecutable, consumes arguments StringArray, consumes directory WorkingDirectory, consumes environment Environment, deadlineMs Count, runner TargetRunner, token String) returns RunStart
-		return RunStart{executable: executable, arguments: arguments, directory: directory, environment: environment, deadlineMs: deadlineMs, runner: runner.clone(), token: token.clone()}
+	static function make(consumes executable MxExecutable, consumes launch RunnerLaunch, consumes directory WorkingDirectory, consumes environment Environment, deadlineMs Count, runner TargetRunner, token String) returns RunStart
+		return RunStart{executable: executable, launch: launch, directory: directory, environment: environment, deadlineMs: deadlineMs, runner: runner.clone(), token: token.clone()}
 	end 'make'
 end 'RunStart'
 
 // collectedRun runs start, given text as its standard input, and collects its output.
 function collectedRun(start RunStart, text String, runEnd Option with RunEnd.handle) returns StartedRun
 	var config = Configuration.create(start.executable.clone(), workingDirectory: start.directory.clone())
-	config.arguments = start.arguments.clone()
+	config.arguments = start.launch.arguments.clone()
+	config.launcherRoute = start.launch.route.clone()
 	config.environment = start.environment.clone()
 	config.standardInput = InputSource.none if text == "" else InputSource.bytes(text.clone())
 	config.deadline = MxWaitDeadline.within(try start.deadlineMs as WaitDeadlineMs otherwise panic("test: a deadline of no time"))
@@ -360,7 +362,7 @@ end 'collectedRun'
 // library's runChildFedAfterLine, as maxon's harness runs such a case): the end of its tree at its exit ends what held its output.
 function fedRun(start RunStart, anchor String, fedLine String, runEnd Option with RunEnd.handle) returns StartedRun
 	let dumpGrace = MxWaitDeadline.within(dumpGraceMs as WaitDeadlineMs)
-	let outcome = try runChildFedAfterLine(start.executable.clone(), argv: start.arguments, workingDirectory: start.directory.clone(), environment: start.environment.clone(), deadlineMs: start.deadlineMs as DurationMs, endsWhen: RunEndsWhen.childExits, tailSilenceMs: fedTailSilenceMs, tailCapMs: fedTailCapMs, anchor: anchor, feed: fedLine, dumpGrace: dumpGrace, runEnd: runEnd.clone(), endsTreeAtExit: endsTreeAtExit(start.runner)) otherwise (e) 'unstarted'
+	let outcome = try runChildFedAfterLine(start.executable.clone(), argv: start.launch.arguments.clone(), workingDirectory: start.directory.clone(), environment: start.environment.clone(), deadlineMs: start.deadlineMs as DurationMs, endsWhen: RunEndsWhen.childExits, tailSilenceMs: fedTailSilenceMs, tailCapMs: fedTailCapMs, anchor: anchor, feed: fedLine, dumpGrace: dumpGrace, runEnd: runEnd.clone(), endsTreeAtExit: endsTreeAtExit(start.runner), launcherRoute: start.launch.route.clone()) otherwise (e) 'unstarted'
 		return unranOf(e)
 	end 'unstarted'
 	return match consumes outcome 'outcome'
