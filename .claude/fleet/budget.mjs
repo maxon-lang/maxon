@@ -43,20 +43,26 @@ function openLimits(sample, now) {
 
 // A start adds a session and never lowers the burn, so the rate is the greater of the history's and the one measured since the
 // last start. Usage is sampled in whole percents: a since-start span of under an hour often reads no rise at all, and alone it
-// would let a start follow a start on an account already burning past its limit.
+// would let a start follow a start on an account already burning past its limit. `pending` is a start inside this window's
+// samples whose own rate is not measured yet: the rate is then a floor. A start before the window's first sample is not one.
 function burnRate(history, key, current, now, startedAt) {
-  const sinceStart = startedAt === null ? null : rateSince(history, key, current, now, startedAt);
-  const overHistory = rateSince(history, key, current, now, 0);
-  if (startedAt !== null && sinceStart === null) return null;
-  if (overHistory === null) return sinceStart;
-  return sinceStart === null ? overHistory : Math.max(sinceStart, overHistory);
+  const points = windowPoints(history, key, current, now);
+  const overHistory = rateOf(points, key);
+  if (startedAt === null || !points.some(point => point.at < startedAt)) return { rate: overHistory, pending: false };
+
+  const sinceStart = rateOf(points.filter(point => point.at >= startedAt), key);
+  if (sinceStart === null) return { rate: overHistory, pending: true };
+  return { rate: overHistory === null ? sinceStart : Math.max(sinceStart, overHistory), pending: false };
 }
 
-function rateSince(history, key, current, now, since) {
-  const points = history.filter(point =>
+function windowPoints(history, key, current, now) {
+  return history.filter(point =>
     point.limits?.[key] &&
     Math.abs(point.limits[key].resetsAt - current.resetsAt) < SAME_WINDOW_TOLERANCE_SECONDS &&
-    point.at >= Math.max(now - HISTORY_HOURS * SECONDS_PER_HOUR, since));
+    point.at >= now - HISTORY_HOURS * SECONDS_PER_HOUR);
+}
+
+function rateOf(points, key) {
   if (points.length < 2) return null;
   const first = points[0];
   const last = points[points.length - 1];
@@ -65,21 +71,23 @@ function rateSince(history, key, current, now, since) {
   return (last.limits[key].used - first.limits[key].used) / spanHours;
 }
 
-function windowPace(current, rate, now, limit, startedAt) {
+// A pending start's rate is a floor: a projection past the limit pauses at once, and one under it waits for the measured rate.
+function windowPace(current, { rate, pending }, now, limit, startedAt) {
   if (current.used >= limit) return { pace: PACE.pause, projected: current.used, why: `at ${current.used}%` };
-  if (rate === null && startedAt !== null) return { pace: PACE.wait, projected: null, why: `burn rate since the start at ${new Date(startedAt * 1000).toISOString()} not yet measured` };
-  if (rate === null) return { pace: PACE.start, projected: null, why: 'burn rate not yet measured' };
+  const unmeasured = `rate since the ${new Date(startedAt * 1000).toISOString().slice(11, 16)}Z start unmeasured`;
+  if (rate === null) return pending ? { pace: PACE.wait, projected: null, why: unmeasured } : { pace: PACE.start, projected: null, why: 'rate unmeasured' };
 
   const hoursLeft = (current.resetsAt - now) / SECONDS_PER_HOUR;
   const projected = current.used + rate * hoursLeft;
   const why = `${rate.toFixed(2)}%/h, ${hoursLeft.toFixed(1)} h left, ${Math.round(projected)}% at the reset`;
 
-  return { pace: projected > limit ? PACE.pause : PACE.start, projected, why };
+  if (projected > limit) return { pace: PACE.pause, projected, why: pending ? `at least ${why}` : why };
+  return pending ? { pace: PACE.wait, projected, why: `${why}; ${unmeasured}` } : { pace: PACE.start, projected, why };
 }
 
 function paceAction(pace, working, spent) {
   if (spent) return working > 0 ? `${STOP_ACTION} ${working}` : STOP_ACTION;
-  if (pace === PACE.wait) return `${WAIT_ACTION}: no further start until the burn rate since the last one is measured (${MIN_RATE_SPAN_MINUTES} min of samples)`;
+  if (pace === PACE.wait) return `${WAIT_ACTION}: measuring the last start`;
   return working === 0 || pace === PACE.start ? 'start 1' : `${PAUSE_ACTION} 1`;
 }
 
@@ -173,13 +181,13 @@ export function planBudget({ heartbeats, histories, usages, names, now, holds, c
 
     const startedAt = starts.find(entry => entry.key === acct)?.data.at ?? null;
     const windows = Object.entries(limits).map(([key, current]) => {
-      const rate = burnRate(history, key, current, now, startedAt);
-      const paced = windowPace(current, rate, now, limit, startedAt);
+      const burn = burnRate(history, key, current, now, startedAt);
+      const paced = windowPace(current, burn, now, limit, startedAt);
       return {
         key,
         used: current.used,
         resetsAt: new Date(current.resetsAt * 1000).toISOString(),
-        rate: rate === null ? null : Number(rate.toFixed(2)),
+        rate: burn.rate === null ? null : Number(burn.rate.toFixed(2)),
         projected: paced.projected === null ? null : Math.round(paced.projected),
         why: paced.why,
         pace: paced.pace,
