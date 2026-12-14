@@ -269,9 +269,10 @@ error: the compiler-version record <path> holds 'banana', which is not a release
 
 ## Which project a path is in
 
-A directory given to `maxon test`, and a file of tests (`.maxtest`) given to `maxon test`, `maxon check`, `maxon fix`,
-`maxon qualify` or `maxon rename`, is part of a project, and is compiled from that project's root, so its tests name the
-project's modules as the project's build names them. The compiler finds the root the same way for each of them:
+A directory given to `maxon test`, and a file of tests (`.maxtest`) given to `maxon test`, `maxon check`, `maxon lint`,
+`maxon fix`, `maxon qualify`, `maxon rename`, `maxon rewrite --owners`, `maxon rewrite --services` or `maxon interp`, is part
+of a project, and is compiled from that project's root, so its tests name the project's modules as the project's build names
+them. The compiler finds the root the same way for each of them:
 
 - It climbs from the path (from the directory that holds it, for a file) to the outermost directory that holds a `.maxproj` file.
   Projects do not nest (see "One project per tree"), so a project file below another is no project's, and a path below both is
@@ -279,7 +280,9 @@ project's modules as the project's build names them. The compiler finds the root
 - It runs that project file's targets, in the order they are declared, as far as each describes its sources, and the root is
   the first source root they describe that holds the path. A project file that declares no target has its own directory as
   the root.
-- A project file that does not compile, or a target that fails or is refused, refuses the command with its own error.
+- A project file that does not compile, or a target that fails or is refused, refuses the command with its own error. A
+  command that walks many programs (`fix`, `rewrite --owners`, `rewrite --services`) prints that error, goes on with the other
+  programs and exits 1.
 - A path below the project file that no target's root holds is refused with `E1905`, which names the roots:
 
   ```text

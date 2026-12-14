@@ -54,3 +54,94 @@ test 'the line of an offset counts the line feeds before it'
 	if lineAtOffset("a\nb\nc\n", offset: 2) != 2 then panic("rewrite: the byte after one line feed is not on line 2")
 	if lineAtOffset("a\nb\nc\n", offset: 4) != 3 then panic("rewrite: the byte after two line feeds is not on line 3")
 end 'the line of an offset counts the line feeds before it'
+
+// refusingProjectFile declares a target, so placing a file of tests below it runs the project file, which fails to compile.
+let refusingProjectFile = "export function app() returns ExitCode\n\tBuild.build(undefinedName)\n\treturn 0\nend 'app'\n"
+
+let spawningTests = "type Worker\n\tvar n as Count\n\n\tstatic function start() returns Worker\n\t\treturn Worker\{n: 0\}\n\tend 'start'\nend 'Worker'\n\ntest 'spawns'\n\tlet w = spawn Worker.start()\nend 'spawns'\n"
+
+let spawningProgram = "type Worker\n\tvar n as Count\n\n\tstatic function start() returns Worker\n\t\treturn Worker\{n: 0\}\n\tend 'start'\nend 'Worker'\n\nfunction main() returns ExitCode\n\tlet w = spawn Worker.start()\n\treturn 0\nend 'main'\n"
+
+// refusedMain is the main of the refused project's source, which an interp of a file of tests of that project runs when the
+// project file is not run: its code is not the refusal's.
+let refusedMain = "function main() returns ExitCode\n\treturn 7\nend 'main'\n"
+
+let cleanTests = "test 'one is one'\n\tif 1 != 1 then panic(\"one\")\nend 'one is one'\n"
+
+let refusedRewriteUse = "rewrite-refused"
+
+// writtenBelow writes text as the file name of dir, and gives its path.
+function writtenBelow(dir String, name String, text String) returns String
+	let path = FilePath.joinedSpelling(dir, name: name)
+	writeFixed(path, text: text)
+	return path
+end 'writtenBelow'
+
+function readWritten(path String) returns String
+	return try File.readText(try FilePath.from(path) otherwise panic("{path} is not a path")) otherwise panic("{path} cannot be read")
+end 'readWritten'
+
+// RefusedRewrite is a directory of two programs that spawn: a file of tests below a project file that fails to compile, beside
+// that project's own main, and a program of its own in a directory beside that project, which nothing refuses.
+type RefusedRewrite
+	var refused as String
+	var tests as String
+	var sibling as String
+	var siblingDir as String
+
+	static function make(made TestDirectory) returns RefusedRewrite
+		let refused = made.madeBelow("refused")
+		_ = writtenBelow(refused, name: "app.maxproj", text: refusingProjectFile)
+		_ = writtenBelow(refused, name: "main.maxon", text: refusedMain)
+		let tests = writtenBelow(refused, name: "worker.maxtest", text: spawningTests)
+		let siblingDir = made.madeBelow("sibling")
+		let sibling = writtenBelow(siblingDir, name: "worker.maxon", text: spawningProgram)
+		return RefusedRewrite{refused: refused, tests: tests, sibling: sibling, siblingDir: siblingDir}
+	end 'make'
+
+	function roots() returns ast.StringList
+		var paths = ast.StringList.create(0)
+		paths.push(tests.clone())
+		paths.push(siblingDir.clone())
+		return paths
+	end 'roots'
+
+	// requireRewritten is that the rewrite left the refused file of tests as it was and rewrote the sibling program.
+	function requireRewritten(what String)
+		if readWritten(tests) != spawningTests then panic("rewrite {what} wrote the file of tests that its project file refuses")
+		if readWritten(sibling) == spawningProgram then panic("rewrite {what} left the program beside the refused project as it was")
+	end 'requireRewritten'
+end 'RefusedRewrite'
+
+test 'rewrite --owners refuses a program its project file refuses and ends the owners of the others'
+	var made = TestDirectory.make(refusedRewriteUse, of: "owners")
+	let programs = RefusedRewrite.make(made)
+	if rewriteOwners(programs.roots(), given: made.process.options(checkoutHome())) != projectfile.refusedExitCode then panic("rewrite --owners does not fail a run with a refused program")
+	programs.requireRewritten("--owners")
+	made.ended()
+end 'rewrite --owners refuses a program its project file refuses and ends the owners of the others'
+
+test 'rewrite --services refuses a program its project file refuses and writes the services of the others'
+	var made = TestDirectory.make(refusedRewriteUse, of: "services")
+	let programs = RefusedRewrite.make(made)
+	if rewriteServices(programs.roots(), given: made.process.options(checkoutHome())) != projectfile.refusedExitCode then panic("rewrite --services does not fail a run with a refused program")
+	programs.requireRewritten("--services")
+	made.ended()
+end 'rewrite --services refuses a program its project file refuses and writes the services of the others'
+
+test 'interp of a file of tests whose project file fails to compile is refused before its program runs'
+	var made = TestDirectory.make(refusedRewriteUse, of: "interp")
+	let programs = RefusedRewrite.make(made)
+	let clean = writtenBelow(programs.refused, name: "clean.maxtest", text: cleanTests)
+	let ran = interpCommand([commandline.interpCommandName, clean], honoursHashEnvironment: false, given: made.process.options(checkoutHome()))
+	if ran != projectfile.refusedExitCode then panic("interp of a refused file of tests exits {ran}, not the refusal's {projectfile.refusedExitCode}")
+	made.ended()
+end 'interp of a file of tests whose project file fails to compile is refused before its program runs'
+
+test 'rewrite --owners of a directory ends the owners that only its files of tests spawn'
+	var made = TestDirectory.make(refusedRewriteUse, of: "directory-tests")
+	let tests = writtenBelow(made.path, name: "worker.maxtest", text: spawningTests)
+	if rewriteOwners(lineIfRootOf(made.root), given: made.process.options(checkoutHome())) != 0 then panic("rewrite --owners fails a directory that nothing refuses")
+	if readWritten(tests) == spawningTests then panic("rewrite --owners left the spawn of a directory's file of tests unended")
+	made.ended()
+end 'rewrite --owners of a directory ends the owners that only its files of tests spawn'

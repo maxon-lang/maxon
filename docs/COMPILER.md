@@ -5239,9 +5239,11 @@ differs from Maxon" in the same change. A change to the syntax touches many prog
   one root and spawned in another is found once. A type declared in a file outside the paths, and a generic one, is
   reported and not edited, and so is a `spawn` that the checker did not reach (a program that stops at an error, a test of
   a library tier, which the checker takes for a program), whose type is written by hand. It changes nothing in a type
-  that is a `service` already, so a second run is a no-op.
+  that is a `service` already, so a second run is a no-op. A file of tests named as a path is read with the source of the
+  project it is in (CLI_REFERENCE.md, "Which project a path is in"); a program that its project file refuses, or that cannot
+  be read, has its error printed, and the run goes on with the other programs and exits 1.
 - **`maxon rewrite --owners <path>...`** writes the ends of the owners of services that the programs under the paths
-  (found as `--services` finds them) leave unended. It is `fix` with the owner analysis's findings reported
+  (found as `--services` finds them, a directory's files of tests among its program's, and refused as there) leave unended. It is `fix` with the owner analysis's findings reported
   (`Options.reportsOwners`): the ownership pass holds a `T.owner` as a value that cannot be dropped (`Checker.ownersLinear`)
   and finds every exit of a scope that leaves a local holding one (a block's end, a `return`, a `break` or `continue`, a
   `throw`, a handler `otherwise return ...`), what it would decide as `E3919`, and the fix of each writes, in the reverse
