@@ -1,0 +1,78 @@
+// A debugger's release of a held green thread is a write of memory that no thread sees, and the monitor is what looks for it each
+// round (releaseHeldGreens), so while a green thread is held the monitor does not sleep deeply on its note (monitorRest) even when
+// every processor is idle: the lift is seen within the short bound of its rounds, not at the page heap's next release pass.
+// main holds a worker, readies it so that it is parked on the list of held ones, and sleeps on a timer, with nothing else to run
+// and nothing to wake the monitor; a thread that is no part of the scheduler lifts the hold as a debugger does, and the worker
+// must run within releaseNanos of it.
+//> a hold lifted while every processor was idle was seen at once
+
+// The record's words: the worker's run, written once it runs, and the time of the lift.
+let ranOffset = 0 as Count
+
+let liftedOffset = 8 as Count
+
+// The worker the lifter lifts, in the record's third word.
+let workerOffset = 16 as Count
+
+let recordBytes = 24 as Count
+
+// liftAfterMicros is how long the lifter waits before it lifts, for main to have parked and the monitor to have no round left
+// before the next release pass; mainSleepNanos is how long main sleeps, which is before that pass, and releaseNanos how soon after
+// the lift the worker must have run.
+let liftAfterMicros = 100000 as Count
+
+let mainSleepNanos = 600000000 as Count
+
+let releaseNanos = 100000000 as Count
+
+function main() returns ExitCode
+	let scheduler = schedulerOf(__Raw.threadContext())
+	let record = alloc(recordBytes)
+	__Raw.storeWord(record, offset: ranOffset, value: unset)
+	__Raw.storeWord(record, offset: liftedOffset, value: unset)
+	let worker = greenSpawn(__Raw.codeAddress("heldWorker"))
+	greenSetArgument(worker, index: 0, value: record)
+	__Raw.storeWord(record, offset: workerOffset, value: worker)
+	__Raw.storeWord(worker, offset: greenHoldOffset, value: greenHeld)
+	_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: 1)
+	greenReady(worker)
+	let context = newContext()
+	initThread(scheduler, context: context)
+	__Raw.storeWord(context, offset: contextHashOffset, value: record)
+	__Raw.storeWord(context, offset: contextStartCodeOffset, value: __Raw.codeAddress("lifter"))
+	startThread(context)
+	greenSleep(mainSleepNanos)
+	let ran = __Raw.loadAcquire(record, offset: ranOffset)
+	if ran == unset then panic("a hold lifted while every processor was idle was not seen within {mainSleepNanos} ns")
+	let delay = __Raw.wrappingSub(ran, right: __Raw.loadAcquire(record, offset: liftedOffset))
+	if delay > releaseNanos then panic("a hold lifted while every processor was idle was seen {delay} ns later, past {releaseNanos}")
+	_ = greenAwait(worker)
+	free(record)
+	lifterWrite("a hold lifted while every processor was idle was seen at once\n")
+	return 0
+end 'main'
+
+// lifter lifts the worker's hold as a debugger does, after liftAfterMicros, from a thread that holds no processor, then stops on
+// the idle list as a worker thread does, which the leak check waits for.
+function lifter(context Count) returns Count
+	setThreadIdentity(context)
+	let record = __Raw.loadWord(context, offset: contextHashOffset)
+	let scheduler = schedulerOf(context)
+	sleepMicros(context, micros: liftAfterMicros)
+	if __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) == noGreen then panic("the worker was not parked as held when its hold was lifted")
+	__Raw.storeRelease(record, offset: liftedOffset, value: nanotime(context))
+	__Raw.storeWord(__Raw.loadWord(record, offset: workerOffset), offset: greenHoldOffset, value: greenNotHeld)
+	_ = __Raw.atomicExchange(scheduler, offset: schedHoldsOffset, value: 0)
+	if stopThread(context) then scheduleLoop(context)
+	panic("the lifter was woken after the drain")
+end 'lifter'
+
+// heldWorker records when it runs.
+function heldWorker(g Count) returns Count
+	__Raw.storeRelease(greenArgument(g, index: 0), offset: ranOffset, value: nanotime(__Raw.threadContext()))
+	return 0
+end 'heldWorker'
+
+function lifterWrite(text String)
+	write(__Raw.loadWord(__Raw.stdoutAddress(), offset: 0), text: text)
+end 'lifterWrite'

@@ -1,7 +1,7 @@
 // The monitor, Go's sysmon: a thread of its own that holds no processor, runs no green thread and allocates no box (it frees
 // some, the dead timers it sweeps when it hands off a processor, so its heap is among those a sum of the boxes reads), and
 // wakes every monitorFirstMicros, sleeping longer while it finds nothing to do, up to monitorLongestMicros; while every processor
-// is idle it sleeps until the earliest timer or the page heap's next release pass, or until a thread takes a processor
+// is idle and no green thread is held it sleeps until the earliest timer or the page heap's next release pass, or until a thread takes a processor
 // (monitorRest). Each round it first stops for good once the dump of the runtime's state is under way (dump.maxon), which on
 // Windows it writes itself, then it takes events
 // when no thread has for eventsStaleNanos, readies the green threads whose debugger's hold is lifted (releaseHeldGreens), starts a
@@ -126,8 +126,17 @@ function timersOwnedByWaiter(scheduler Count) returns bool
 	return __Raw.loadAcquire(scheduler, offset: schedLastTakeOffset) == 0
 end 'timersOwnedByWaiter'
 
-// monitorRest is sysmon's deep sleep, Go's sysmonwait and sysmonnote: while every processor is idle, read again under the
-// scheduler's lock (Go's npidle == gomaxprocs), nothing runs for the monitor to watch, so it sleeps on its note (notetsleep) until
+// mayRestDeeply is whether nothing is left for the monitor to watch, so that it may sleep on its note: every processor is idle (Go's
+// npidle == gomaxprocs) and no green thread is held, since a debugger's release of a hold is a write of memory that wakes no thread
+// and only the monitor's round (releaseHeldGreens) sees it. Go's sysmon likewise sleeps deeply only when nothing it watches can need
+// it. A program with a green thread held is a debugger's session, whose rounds stay within monitorLongestMicros. Read under the
+// scheduler's lock, where heldBack lists a green thread and a processor goes idle, it is exact.
+function mayRestDeeply(scheduler Count) returns bool
+	return allProcsIdle(scheduler) and __Raw.loadAcquire(scheduler, offset: schedHeldGreensOffset) == noGreen
+end 'mayRestDeeply'
+
+// monitorRest is sysmon's deep sleep, Go's sysmonwait and sysmonnote: while nothing is left to watch (mayRestDeeply), read again under the
+// scheduler's lock, it sleeps on its note (notetsleep) until
 // the next release pass of the page heap and, unless the holder of the event queue's claim owns it (timersOwnedByWaiter), the
 // earliest timer, all read in that hold, unless that is now or past or the dump is under way. The flag of its sleep is set in the
 // hold, so the first take of an idle processor, which reads it under the same lock, wakes it (idleProcGet). It says whether that
@@ -137,14 +146,14 @@ end 'timersOwnedByWaiter'
 // wait (epoll's timeout in milliseconds, rounded up, and its slack), and taking rounds until the holder takes a processor; the
 // holder's take wakes the monitor here, where Go's sysmon has no such wake.
 function monitorRest(context Count, scheduler Count, pages Count) returns bool
-	if not allProcsIdle(scheduler) then return false
+	if not mayRestDeeply(scheduler) then return false
 	stepCount(scheduler, offset: schedMonitorIdleLapsOffset)
 	lock(scheduler, offset: schedLockOffset)
 	let now = nanotime(context)
 	var until = pagesNextPass(pages, now: now)
 	let next = timersNext(scheduler)
 	if next != noTimer and next < until and not timersOwnedByWaiter(scheduler) then until = next
-	if not allProcsIdle(scheduler) or until <= now or isFrozen(scheduler) 'awake'
+	if not mayRestDeeply(scheduler) or until <= now or isFrozen(scheduler) 'awake'
 		unlock(scheduler, offset: schedLockOffset)
 		return false
 	end 'awake'

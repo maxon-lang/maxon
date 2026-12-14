@@ -5055,7 +5055,7 @@ so the code at `run` must have released and freed what the behaviour holds by th
   runnext, a steal, a timer, a wake, a pinned green thread's hand-off), parks a held green thread on the scheduler's list of held
   ones (`schedHeldGreensOffset`, under the lock) with its status as it was, and wakes and pauses no thread for it (Go's `gopark`
   on a list that `goready` empties). A lifted hold is a write of memory that no thread sees, so the monitor looks at the list
-  each round (`releaseHeldGreens`) and puts the green threads whose hold is lifted on the global run queue, starting a thread for
+  each round (`releaseHeldGreens`), which the monitor does not sleep deeply through while one is listed (`mayRestDeeply`), and puts the green threads whose hold is lifted on the global run queue, starting a thread for
   each (`injectGreenList`); the list's length counts in `schedLockedThreadCountOffset` as parties that run, so a program whose
   threads are all idle but for held green threads is no deadlock. One held while it waits, or before its first ready, is held
   once it is readied. With no hold the check is a load of the scheduler, a load of the count and a compare. A debugger finds the context of an OS thread by the thread's TEB and `g.tlsOffset`, and the green thread it runs
