@@ -1,0 +1,36 @@
+let SignalledNextCaseDirName = "cli-debug-a-signal-pending-at-a-next-ends-the-line-once"
+
+let SignalledNextCommands = "--commands=break named;run;next"
+
+let SignalledNextSignalSent = "debug: hold: signalled at breakpoint\n"
+
+let SignalledNextStepStop = "\"reason\":\"step\""
+
+let SignalledNextEnd = "\"reason\":\"step\",\"function\":\"export::main\",\"file\":\"main.maxon\",\"line\":10,"
+
+let SignalledNextOutput = "\{\"event\":\"output\",\"text\":\"named x 4\"\}\n"
+
+// The walk of a line steps an instruction at a time, and the system answers a step with a signal pending by delivering the signal
+// first: the step lands in the handler's trampoline with the instruction unrun, and the handler returns to it. A debugger that
+// takes that landing for the instruction ends the walk in the trampoline or the handler, or at the breakpoint a second time; one
+// that resumes the step where the handler returns ends it where the line ends, in main after named's call, once.
+test 'a signal pending at the next of a line leaves it once, at the line after, and not in the handler'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(SignalledNextCaseDirName, source: SignalledStepSource)
+	let caseDir = harness.testScratchDir().join(SignalledNextCaseDirName)
+	let environment = Environment.inheritUpdating([SignalledStepHoldVariable: SignalledStepHoldSignal])
+	let ran = harness.spawnCompiler([harness.DebugCommandName, SignalledStepBatchFlag, SignalledNextCommands, "{executable}"], staged: caseDir, environment: environment)
+	harness.discardStagedDir(caseDir)
+	if harness.hostTarget() == "x64-windows" 'holdless'
+		try Expect.equal(ran.exitCode(), expected: 1, message: "a host with no hold must refuse the variable: {ran.stdout}{ran.stderr}")
+		try Expect.isTrue(ran.stderr.startsWith(SignalledStepHoldlessRefusal), message: "the refusal of the variable: {ran.stderr}")
+		return
+	end 'holdless'
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	try Expect.equal(ran.stdout.split(SignalledStepStop).count(), expected: 2, message: "the program stopped at named's breakpoint once: {ran.stdout}")
+	try Expect.equal(ran.stdout.split(SignalledNextStepStop).count(), expected: 2, message: "the next stopped once: {ran.stdout}")
+	try Expect.equal(ran.stdout.split(SignalledNextEnd).count(), expected: 2, message: "the next ended in main at the line after named's call: {ran.stdout}")
+	try Expect.equal(ran.stdout.split(SignalledNextOutput).count(), expected: 2, message: "named ran once: {ran.stdout}")
+	try Expect.equal(ran.stderr.split(SignalledNextSignalSent).count(), expected: 2, message: "the signal was sent once: {ran.stderr}")
+	try Expect.isTrue(ran.stderr.startsWith(SignalledStepHoldLines), message: "the hold's lines began as those of a step off a breakpoint that a signal diverts: {ran.stderr}")
+end 'a signal pending at the next of a line leaves it once, at the line after, and not in the handler'

@@ -4950,7 +4950,7 @@ processors by its affinity mask (`sched_getaffinity`), as maxon's does. The proc
 thread, its heap and random state it has the processor it runs (Go's P), the green thread it runs, its block (the
 switch record of its scheduler, Go's g0, the room its clock and its take of events go through, its sema, the link of the
 waiters it is among and its park note, Go's m.park), its idle flag, the pair of switch records a switch is given, whether it is in a blocking call, whether it spins, whether it is the main thread's drain, the pending
-preemption, what stops the thread (a handle on Windows, the thread id on Linux), the code `rt.asyncPreempt` and the
+preemption, on the main thread's whether a debugger holds the program (`contextDebuggerHeldOffset`), what stops the thread (a handle on Windows, the thread id on Linux), the code `rt.asyncPreempt` and the
 preemption signal call, the processor it is handed, the idle list's link, and the code a thread the runtime starts runs
 (`contextStartCodeOffset`, which `workerMain` calls with the context in place of the scheduler when it is set).
 `contextBytes` is 24 words, which the entry reserves for the main thread, so the stub of the compiler that built a
@@ -5050,7 +5050,10 @@ so the code at `run` must have released and freed what the behaviour holds by th
   processor within a few slices, a thread that takes its first ask costs one signal a slice, and one in a long call that
   no signal ends gets at most about 1,000 a second; a thread whose last ask is unanswered is not asked again (its signal
   pending, on Windows its cycle count unmoved since it was suspended, a suspension waiting for the system to run the
-  thread and spending that turn). An executable run with `MAXON_COUNT_PREEMPTS=on` writes on standard error, once
+  thread and spending that turn). While a debugger holds the program, which it tells the monitor by the word of
+  `contextDebuggerHeldOffset` in the main thread's context (set at the program's entry, cleared at a detach, read on every
+  ask), an ask is the mark the green thread's slice-ending points honour and nothing more: no signal is sent and no thread is
+  suspended, so a stop never diverts the registers of a thread the debugger stands on or steps. An executable run with `MAXON_COUNT_PREEMPTS=on` writes on standard error, once
   everything has finished, a line of the counts of preemption (`preempt: asks N, first asks N, signals N, ...`): every ask
   and the first of each slice, the signals or suspensions sent and the asks that sent none since one was unanswered, what
   each stop found (stopped, a thread not asked, in a bracketed call, in code that may not be stopped, or on Windows a resume

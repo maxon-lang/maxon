@@ -52,6 +52,9 @@ end 'HostLaunch'
 // DebugHost bounds the engine's host, which is generic over it rather than a union of the hosts or a value of this interface:
 // a match binds a union's payload read-only and most of these operations change the host, and an interface value can hold
 // no promise (the output pump's) nor meet another interface's bound (ProgramMemory's, which the values read through).
+// Every host keeps an exception it reported unanswered, with its thread still in it, until the program next runs (a wait that
+// resumes it, a detach, or the end of the program before its kill): the engine reads and writes the stopped thread's registers
+// in between, and a thread let out of its exception may take a signal or run before they are read or written.
 export interface DebugHost extends ProgramMemory, Droppable
 	function wait(mutates self, budgetMs Count) returns HostEvent
 	function handOn(mutates self)
@@ -190,15 +193,34 @@ function servedTargets() returns String
 	return text
 end 'servedTargets'
 
-// launchOn starts the launch's program under the host of that kind, with the debug stream on where a ring is given, and drives
-// the session; a program built for another target than the one the debugger runs on is refused before it starts.
-function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, scratches scratch.Registry.handle, consumes front SessionFront) returns ExitCode
+// StopHoldAsk is what MAXON_DEBUG_STOP_HOLD asks of a session, by the value it is set to: no hold, the hold at every breakpoint
+// and single-step report, or that hold with a SIGUSR1 sent to the program at its first breakpoint past the entry.
+export enum StopHoldAsk
+	off
+	on
+	signal
+end 'StopHoldAsk'
+
+// holdsStops is whether a host has the stop hold that MAXON_DEBUG_STOP_HOLD asks for: only one whose kernel could run a thread
+// it has answered while the task is held. Windows's debug event freezes the whole process until it is continued.
+export function holdsStops(kind HostKind) returns bool
+	return match kind 'kind'
+		debugPort gives false
+		machTask gives true
+	end 'kind'
+end 'holdsStops'
+
+// launchOn starts the launch's program under the host of that kind, with the debug stream on where a ring is given and the
+// stop hold where it is asked for, and drives the session; a program built for another target than the one the debugger
+// runs on is refused before it starts.
+function launchOn(kind HostKind, program ProgramLaunch, output ProgramOutput, consumes ring Option with TraceRing, consumes reader mxdbg.MxdbgReader, textRva Count, budgetMs Count, stopHold StopHoldAsk, scratches scratch.Registry.handle, consumes front SessionFront) returns ExitCode
+	if stopHold != StopHoldAsk.off and not holdsStops(kind) then panic("debugger: a stop hold asked of a host that has none")
 	let own = ast.Target.host().name()
 	if reader.target() != own then return refusedSession(front, reason: "{program.executable}: the program is built for {reader.target()}, and this debugger runs on {own}: build it for {own}")
 	return match kind 'kind'
 		debugPort gives drive(WindowsHost.launch(program, output: output, ring: ring), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
 		machTask gives match consumes StackGuards.read(reader) 'guards'
-			some(guards) gives drive(MacosHost.launch(program, output: output, ring: ring, guards: guards, scratches: scratches), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
+			some(guards) gives drive(MacosHost.launch(program, output: output, ring: ring, guards: guards, hold: stopHold, scratches: scratches), executable: program.executable, reader: reader, textRva: textRva, budgetMs: budgetMs, front: front)
 			none gives refusedSession(front, reason: "{program.executable}: the program's sidecar lacks the figures of its stacks' guards, which tell a stack overflow from another fault: build it again with this compiler")
 		end 'guards'
 	end 'kind'

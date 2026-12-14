@@ -1,0 +1,45 @@
+let SignalledStepCaseDirName = "cli-debug-a-signal-pending-at-a-step-off-stops-once"
+
+let SignalledStepBatchFlag = "--batch"
+
+let SignalledStepCommands = "--commands=break named;run;continue"
+
+let SignalledStepHoldVariable = "MAXON_DEBUG_STOP_HOLD"
+
+let SignalledStepHoldSignal = "signal"
+
+// SignalledStepHoldLines are the hold's lines, in order: at the entry; at named's breakpoint, where it sends the SIGUSR1 that
+// stays pending on the thread held there; at the step off it, which the signal's handler diverts; at the handler's return to
+// named, where the step begins again; and at that step.
+let SignalledStepHoldLines = "debug: hold: stayed at entry\ndebug: hold: signalled at breakpoint\ndebug: hold: stayed at breakpoint\ndebug: hold: stayed at step\ndebug: hold: stayed at breakpoint\ndebug: hold: stayed at step\n"
+
+let SignalledStepHoldlessRefusal = "debug: MAXON_DEBUG_STOP_HOLD runs the program at a stop with the stopped thread held, which this host, "
+
+let SignalledStepStop = "\"reason\":\"breakpoint\""
+
+let SignalledStepEnd = "\{\"event\":\"output\",\"text\":\"named x 4\"\}\n\{\"event\":\"output\",\"text\":\"signalled true\"\}\n\{\"event\":\"exit\",\"code\":0\}\n\{\"event\":\"ready\",\"state\":\"ended\"\}\n"
+
+// SignalledStepSource watches SIGUSR1 through the runtime's hub, whose handler returns through rt.sigreturn, calls named and
+// then waits for the signal.
+let SignalledStepSource = "typealias Small = int(0 to 100)\n\nfunction named(text String, count Small)\n\tprint(\"named \{text\} \{count\}\\n\")\nend 'named'\n\nfunction main() returns ExitCode\n\tlet alarm = try InterruptAlarm.start([Signal.user1]) otherwise panic(\"user1 is watched on macOS\")\n\tnamed(\"x\", count: 4)\n\tlet answer = try alarm.handle.whenSignalled() otherwise panic(\"a send to an alarm that runs\")\n\tlet got = try await answer otherwise panic(\"the alarm stopped before a signal came\")\n\tprint(\"signalled \{got == Signal.user1\}\\n\")\n\talarm.handle.shutdown()\n\talarm.wait()\n\treturn 0\nend 'main'\n"
+
+// The system answers a step with a signal pending by delivering the signal first: the step lands in the handler's trampoline
+// with the instruction unrun, and the handler returns to it, onto the breakpoint the step was taking the thread off. A debugger
+// that takes that landing for the step stops at the breakpoint a second time; one that resumes the step there stops once.
+test 'a signal pending at a step off a breakpoint stops the program at that breakpoint once'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(SignalledStepCaseDirName, source: SignalledStepSource)
+	let caseDir = harness.testScratchDir().join(SignalledStepCaseDirName)
+	let environment = Environment.inheritUpdating([SignalledStepHoldVariable: SignalledStepHoldSignal])
+	let ran = harness.spawnCompiler([harness.DebugCommandName, SignalledStepBatchFlag, SignalledStepCommands, "{executable}"], staged: caseDir, environment: environment)
+	harness.discardStagedDir(caseDir)
+	if harness.hostTarget() == "x64-windows" 'holdless'
+		try Expect.equal(ran.exitCode(), expected: 1, message: "a host with no hold must refuse the variable: {ran.stdout}{ran.stderr}")
+		try Expect.isTrue(ran.stderr.startsWith(SignalledStepHoldlessRefusal), message: "the refusal of the variable: {ran.stderr}")
+		return
+	end 'holdless'
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	try Expect.equal(ran.stdout.split(SignalledStepStop).count(), expected: 2, message: "the program stopped at named's breakpoint once: {ran.stdout}")
+	try Expect.equal(ran.stderr, expected: SignalledStepHoldLines, message: "the hold's lines: {ran.stderr}")
+	try Expect.isTrue(ran.stdout.endsWith(SignalledStepEnd), message: "the program's output and its end: {ran.stdout}")
+end 'a signal pending at a step off a breakpoint stops the program at that breakpoint once'

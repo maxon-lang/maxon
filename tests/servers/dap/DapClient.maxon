@@ -63,7 +63,7 @@ public function dapRunSession(mutates session S, completing String, file String 
 	let exit = client.release()
 	match outcome 'session'
 		completed then break
-		broke(reason) then try Expect.fail("the session did not {completing}: {reason}", file: file, line: line)
+		broke(reason) then try Expect.fail("the session did not {completing}: {reason}{client.adapterErrorsReport()}", file: file, line: line)
 	end 'session'
 	match exit 'adapter'
 		clean then break
@@ -79,15 +79,18 @@ public type DapClient
 	var reader as harness.FramedReader
 	var nextSequenceNumber as DapSequenceNumber
 	var stashed as StringArray
+	var launchRefusal as Option with String
+	var adapterErrors as String
 
 	public static function start(binary FilePath = harness.testedCompilerPath()) returns DapClient
 		let what = "`{binary} {DapCommandName}`"
 		var spawned = harness.spawnServer(binary, arguments: [DapCommandName], environment: Environment.inherit, what: what)
 		let out = harness.serverOutput(spawned, what: what)
-		return Self{process: spawned, reader: harness.FramedReader.over(out), nextSequenceNumber: FirstSequenceNumber, stashed: StringArray.create(0)}
+		return Self{process: spawned, reader: harness.FramedReader.over(out), nextSequenceNumber: FirstSequenceNumber, stashed: StringArray.create(0), launchRefusal: Option.none, adapterErrors: ""}
 	end 'start'
 
-	// release ends the adapter's input, which ends its session, and says whether it exited 0 in time.
+	// release ends the adapter's input, which ends its session, and says whether it exited 0 in time. Its standard error is
+	// read only once it has exited: a read of a live adapter's would wait for it.
 	public function release(mutates self) returns DapAdapterExit
 		self.process.closeStdin()
 		let code = try self.process.wait(MxWaitDeadline.within(AdapterExitDeadlineMs)) otherwise (failure) 'unexited'
@@ -95,6 +98,7 @@ public type DapClient
 			self.process.release()
 			return DapAdapterExit.failed("the adapter did not exit within {AdapterExitDeadlineMs} ms of its stdin closing ({failure.displayReason()}), so it was ended")
 		end 'unexited'
+		self.adapterErrors = harness.serverErrors(self.process)
 		self.process.release()
 		if code != 0 then return DapAdapterExit.failed("the adapter exited {code} when its stdin closed, where a session that ended cleanly exits 0")
 		return DapAdapterExit.clean
@@ -107,16 +111,33 @@ public type DapClient
 		try harness.writeFramed(self.process, body: body) otherwise (failure) 'unsent'
 			throw DapClientError.failed("sending `{command}` failed: {failure.explained()}")
 		end 'unsent'
-		return try self.awaitMessageMatching(function(doc) gives dapAnswersRequest(doc, seq: seq), wanted: "the response to `{command}`")
+		let response = try self.awaitMessageMatching(function(doc) gives dapAnswersRequest(doc, seq: seq), wanted: "the response to `{command}`")
+		if command == LaunchCommand and not dapSuccess(response) then self.launchRefusal = Option.some(dapRefusalText(response))
+		return response
 	end 'request'
 
 	public function awaitEvent(mutates self, kind String) returns JsonDoc throws DapClientError
+		try self.failOnRefusedLaunch("a `{kind}` event")
 		return try self.awaitMessageMatching(function(doc) gives dapIsEvent(doc, kind: kind), wanted: "a `{kind}` event")
 	end 'awaitEvent'
 
 	public function awaitOutputContaining(mutates self, needle String) returns JsonDoc throws DapClientError
+		try self.failOnRefusedLaunch("output holding `{needle}`")
 		return try self.awaitMessageMatching(function(doc) gives dapIsOutputContaining(doc, needle: needle), wanted: "output holding `{needle}`")
 	end 'awaitOutputContaining'
+
+	// adapterErrorsReport is the adapter's standard error, as the tail of a failure's message; it is empty until `release`
+	// has read it, and when the adapter wrote none.
+	public function adapterErrorsReport() returns String
+		if self.adapterErrors.isEmpty() then return ""
+		return "\nthe adapter's standard error:\n{self.adapterErrors}"
+	end 'adapterErrorsReport'
+
+	// failOnRefusedLaunch ends a wait for what only a launched program produces: a refused `launch` has none, so the wait
+	// would run to its deadline and fail with no cause.
+	function failOnRefusedLaunch(wanted String) throws DapClientError
+		if self.launchRefusal.isSome() then throw DapClientError.failed("the adapter refused `{LaunchCommand}`, so {wanted} cannot arrive: {self.launchRefusal.clone().unwrap()}")
+	end 'failOnRefusedLaunch'
 
 	// holdsEvent is whether an event of a kind has arrived and is kept unread: what the client knows of the order of a
 	// response and an event.
@@ -151,6 +172,7 @@ public type DapClient
 	// collectOutputUntil is the output that arrives before the first event of the kind until, kept or new; every other
 	// message stays kept.
 	public function collectOutputUntil(mutates self, until String) returns DapOutputPieceArray throws DapClientError
+		try self.failOnRefusedLaunch("a `{until}` event")
 		var collected = DapOutputPieceArray.create(0)
 		var kept = StringArray.create(0)
 		var arrived = false
@@ -291,6 +313,12 @@ public function dapRefusal(doc JsonDoc) returns String
 	if dapSuccess(doc) then panic("dap tests: a refusal was read off a response that succeeded: {Json.stringify(doc)}")
 	return try doc.getString(doc.root, key: MessageKey) otherwise panic("dap tests: a refused response carries no `{MessageKey}`: {Json.stringify(doc)}")
 end 'dapRefusal'
+
+// dapRefusalText is what a refused response says, or the whole response when it carries no message: a harness's failure
+// names its cause rather than panicking over a shape.
+function dapRefusalText(doc JsonDoc) returns String
+	return try doc.getString(doc.root, key: MessageKey) otherwise Json.stringify(doc)
+end 'dapRefusalText'
 
 public function dapDescribed(doc JsonDoc) returns String
 	return Json.stringify(doc)

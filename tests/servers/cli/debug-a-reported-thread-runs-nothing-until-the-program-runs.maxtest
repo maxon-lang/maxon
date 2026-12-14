@@ -1,0 +1,48 @@
+let ReportedThreadCaseDirName = "cli-debug-a-reported-thread-runs-nothing-until-the-program-runs"
+
+let ReportedThreadBatchFlag = "--batch"
+
+// ReportedThreadCommands stops at the entry park, at named and at the step off named's breakpoint that the continue makes: the
+// three reports the hold holds.
+let ReportedThreadCommands = "--commands=break named;run;locals;continue"
+
+let ReportedThreadHoldVariable = "MAXON_DEBUG_STOP_HOLD"
+
+let ReportedThreadHoldOn = "on"
+
+let ReportedThreadStayedLines = ["debug: hold: stayed at entry\n", "debug: hold: stayed at breakpoint\n", "debug: hold: stayed at step\n"]
+
+let ReportedThreadRan = "debug: hold: ran at "
+
+let ReportedThreadHoldlessRefusal = "debug: MAXON_DEBUG_STOP_HOLD runs the program at a stop with the stopped thread held, which this host, "
+
+let ReportedThreadLocals = "\{\"event\":\"locals\",\"function\":\"export::named\",\"locals\":[\{\"name\":\"text\",\"type\":\"String\",\"kind\":\"String\",\"display\":\"\\\"x\\\" (len=1)\"\},\{\"name\":\"count\",\"type\":\"Small\",\"kind\":\"IntRanged\",\"display\":\"4\"\}]\}\n"
+
+let ReportedThreadEnd = "\{\"event\":\"output\",\"text\":\"named x 4\"\}\n\{\"event\":\"output\",\"text\":\"done\"\}\n\{\"event\":\"exit\",\"code\":0\}\n\{\"event\":\"ready\",\"state\":\"ended\"\}\n"
+
+let ReportedThreadSource = "typealias Small = int(0 to 100)\n\nfunction named(text String, count Small)\n\tprint(\"named \{text\} \{count\}\\n\")\nend 'named'\n\nfunction main() returns ExitCode\n\tnamed(\"x\", count: 4)\n\tprint(\"done\\n\")\n\treturn 0\nend 'main'\n"
+
+// A host that answers a reported exception before the program runs lets its thread run while the task is held: the thread
+// takes a pending signal, or the engine's read or write of its registers waits on it and a signal to the debugger aborts that.
+// The hold runs the program for a bound at each report with the reported thread unanswered, so such a thread runs. A host whose
+// stop holds the whole program has no hold and refuses the variable.
+test 'a reported thread runs nothing until the program runs, at the entry, a breakpoint and a step'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(ReportedThreadCaseDirName, source: ReportedThreadSource)
+	let caseDir = harness.testScratchDir().join(ReportedThreadCaseDirName)
+	let environment = Environment.inheritUpdating([ReportedThreadHoldVariable: ReportedThreadHoldOn])
+	let ran = harness.spawnCompiler([harness.DebugCommandName, ReportedThreadBatchFlag, ReportedThreadCommands, "{executable}"], staged: caseDir, environment: environment)
+	harness.discardStagedDir(caseDir)
+	if harness.hostTarget() == "x64-windows" 'holdless'
+		try Expect.equal(ran.exitCode(), expected: 1, message: "a host with no hold must refuse the variable: {ran.stdout}{ran.stderr}")
+		try Expect.isTrue(ran.stderr.startsWith(ReportedThreadHoldlessRefusal), message: "the refusal of the variable: {ran.stderr}")
+		return
+	end 'holdless'
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	try Expect.isFalse(ran.stderr.contains(ReportedThreadRan), message: "a thread the host reported ran while the task was held: {ran.stderr}")
+	for line in ReportedThreadStayedLines 'stayed'
+		try Expect.contains(ran.stderr, needle: line, message: "the hold did not hold this report: {line}{ran.stderr}")
+	end 'stayed'
+	try Expect.contains(ran.stdout, needle: ReportedThreadLocals, message: "the locals at named: {ran.stdout}")
+	try Expect.isTrue(ran.stdout.endsWith(ReportedThreadEnd), message: "the program's output and its end: {ran.stdout}")
+end 'a reported thread runs nothing until the program runs, at the entry, a breakpoint and a step'

@@ -14,6 +14,15 @@ let debugFailureExit = 1 as ExitCode
 
 let debugSuccessExit = 0 as ExitCode
 
+// stopHoldVariable arms a session's stop hold, a testing aid (CLI_REFERENCE.md, "Environment"): at each breakpoint and step
+// report the program runs for a bound with the reported thread unanswered, and the host says whether that thread ran; signal
+// sends the program a SIGUSR1 at its first breakpoint as well.
+let stopHoldVariable = "MAXON_DEBUG_STOP_HOLD"
+
+let stopHoldOn = "on"
+
+let stopHoldSignal = "signal"
+
 // debugCommand runs `debug --symbolize <exe> <offset>...`, `debug --dump-info <exe> [section]...`, `debug --complete=<partial
 // line> <exe>` or a session: a batch,
 // `debug --batch --commands=<cmd;...|@file> [--stop-timeout=<seconds>] [--trace] [--env=NAME=VALUE]... [--cwd=<dir>] <exe> [-- <program args>...]`, or a conversation,
@@ -131,8 +140,20 @@ function debugSession(args StringArray, from Count, batch bool, ordered bool, sc
 		served(kind) then host = kind
 		refused(reason) then return refuseHost(reason)
 	end 'host'
+	let holdValue = try Process.environmentVariable(stopHoldVariable) otherwise ""
+	var stopHold = debugger.StopHoldAsk.off
+	if holdValue == stopHoldOn 'on'
+		stopHold = debugger.StopHoldAsk.on
+	end 'on' else if holdValue == stopHoldSignal 'signal'
+		stopHold = debugger.StopHoldAsk.signal
+	end 'signal' else if holdValue != "" 'value'
+		return refuseHost("debug: {stopHoldVariable} is '{holdValue}', and its values are '{stopHoldOn}' and '{stopHoldSignal}': unset it, or set it to one of them")
+	end 'value'
+	if stopHold != debugger.StopHoldAsk.off and not debugger.holdsStops(host) 'holdless'
+		return refuseHost("debug: {stopHoldVariable} runs the program at a stop with the stopped thread held, which this host, {ast.Target.host().name()}, cannot: its stop holds the whole program; unset it")
+	end 'holdless'
 	return match consumes loadSidecar(exe) 'loaded'
-		read(reader) gives debugger.runSession(program, host: host, reader: reader, budgetMs: budgetMs, traced: traced, scratches: scratches, front: debugger.SessionFront.local(front))
+		read(reader) gives debugger.runSession(program, host: host, reader: reader, budgetMs: budgetMs, traced: traced, stopHold: stopHold, scratches: scratches, front: debugger.SessionFront.local(front))
 		refused(reason) gives refuseDebug(exe, reason: reason)
 	end 'loaded'
 end 'debugSession'

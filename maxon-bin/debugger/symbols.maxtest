@@ -136,6 +136,8 @@ let spinPc = 0x110 as Count
 
 let trampolineStart = 0x200 as Count
 
+let trampolineEnd = 0x23C as Count
+
 // trampolineAfterSigreturn is where __sigreturn's call returns to in rt.sigreturn, the link register of a thread in __sigreturn.
 let trampolineAfterSigreturn = 0x234 as Count
 
@@ -153,11 +155,18 @@ let spinSp = 0x9000 as Count
 
 let spinFp = 0x9040 as Count
 
+// spinLineAfter is where the line after spinPc's begins.
+let spinLineAfter = 0x114 as Count
+
 // stubSidecar is the sidecar of a program of a target, spin and a stub of the runtime's over code at [codeStart, codeEnd), with
-// every figure of the contract.
+// every figure of the contract. Spin's lines are 1 from its start, 2 from spinPc and 3 from spinLineAfter.
 function stubSidecar(targetTriple String, stub String, codeStart mxdbg.MxdbgIndex, codeEnd mxdbg.MxdbgIndex, prologue mxdbg.MxdbgIndex, frameSize mxdbg.MxdbgIndex) returns mxdbg.MxdbgReader
 	var w = mxdbg.MxdbgWriter.create()
+	w.addFile("spin.maxon")
 	addFramelessFunction(w, name: "export::spin", displayName: "spin", origin: mxdbg.MxdbgOrigin.authored, codeStart: spinStart as mxdbg.MxdbgIndex, codeEnd: 0x140)
+	w.addLine(spinStart as mxdbg.MxdbgIndex, fileId: 0, line: 1, column: 1, flags: mxdbg.MxdbgLineFlagLineEntry)
+	w.addLine(spinPc as mxdbg.MxdbgIndex, fileId: 0, line: 2, column: 1, flags: mxdbg.MxdbgLineFlagLineEntry)
+	w.addLine(spinLineAfter as mxdbg.MxdbgIndex, fileId: 0, line: 3, column: 1, flags: mxdbg.MxdbgLineFlagLineEntry)
 	w.addFunction(stub, displayName: stub, origin: mxdbg.MxdbgOrigin.synthesized, codeStart: codeStart, codeEnd: codeEnd, prologueOffset: prologue, frameSize: frameSize, paramCount: 0)
 	addContractFigures(w)
 	return readSidecar(w, targetTriple: targetTriple)
@@ -165,9 +174,13 @@ end 'stubSidecar'
 
 // signalEngine debugs the program over the stack of the delivery.
 function signalEngine() returns DebugEngine with CodeHost
-	let reader = stubSidecar("arm64-macos", stub: ir.rtSymbol(ir.Rt.rtSigreturn), codeStart: trampolineStart as mxdbg.MxdbgIndex, codeEnd: 0x23C, prologue: 12, frameSize: 32)
-	return DebugEngine.make(CodeHost.over(signalStack(), framed: true), reader: reader, textRva: 0, budgetMs: 1000)
+	return DebugEngine.make(CodeHost.over(signalStack(), framed: true), reader: signalSidecar(), textRva: 0, budgetMs: 1000)
 end 'signalEngine'
+
+// signalSidecar is the sidecar of the program: spin, and rt.sigreturn's code up to trampolineEnd.
+function signalSidecar() returns mxdbg.MxdbgReader
+	return stubSidecar("arm64-macos", stub: ir.rtSymbol(ir.Rt.rtSigreturn), codeStart: trampolineStart as mxdbg.MxdbgIndex, codeEnd: trampolineEnd as mxdbg.MxdbgIndex, prologue: 12, frameSize: 32)
+end 'signalSidecar'
 
 // signalStack is the stack of the delivery: the trampoline's frame record and its slot, the ucontext and its mcontext.
 function signalStack() returns WordMemory

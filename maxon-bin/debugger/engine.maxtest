@@ -1,21 +1,47 @@
-// CodeHost is a program whose code is main's 16 bytes at address 0, which read as nops and take every write, whose other memory
-// is the words of its stack, and whose threads' registers cannot be read: every other operation of a host is one these tests
-// never ask for. framed is whether its system keeps frame records.
+// CodeHost is a program whose code is its first codeEnd bytes at address 0 (main's 16 unless a test says), which read as nops
+// and take every write, whose other memory is the words of its stack, and whose threads' registers cannot be read: every other
+// operation of a host is one these tests never ask for. framed is whether its system keeps frame records. A scripted host
+// answers the calls of a launch, a detach and a step as well, where every other panics on them: its waits give the events in
+// order, each thread showing the registers its event gives it from then on, and then time out; its threads hold, move and
+// step, counted in stepsBegun; its detach is taken, and the write of the word at wordAt is taken as take says.
 type CodeHost implements DebugHost
 	var stack as WordMemory
+	var codeEnd as Count
 	var framed as bool
+	var scripted as bool
+	var events as ScriptedEvents
+	var shown as ShownThreads
+	var take as WordTake
+	var wordAt as Count
+	var holding as bool
+	var waited as bool
+	var detached as bool
+	var stepsBegun as Count
 
 	static function new() returns CodeHost
 		return CodeHost.over(WordMemory.of(0, words: project.CountList.create(0)), framed: false)
 	end 'new'
 
 	static function over(consumes stack WordMemory, framed bool) returns CodeHost
-		return CodeHost{stack: stack, framed: framed}
+		return CodeHost{stack: stack, codeEnd: mainCodeBytes, framed: framed, scripted: false, events: ScriptedEvents.create(0), shown: ShownThreads.create(0), take: WordTake.refused, wordAt: 0, holding: false, waited: false, detached: false, stepsBegun: 0}
 	end 'over'
 
+	static function withScript(consumes events HostEvents, take WordTake, wordAt Count) returns CodeHost
+		var scripted = ScriptedEvents.create(0)
+		for event in events 'events'
+			scripted.push(ScriptedEvent.make(event.clone(), shows: Option.none))
+		end 'events'
+		return CodeHost{stack: WordMemory.of(0, words: project.CountList.create(0)), codeEnd: mainCodeBytes, framed: false, scripted: true, events: scripted, shown: ShownThreads.create(0), take: take, wordAt: wordAt, holding: false, waited: false, detached: false, stepsBegun: 0}
+	end 'withScript'
+
+	// stepping is a scripted host whose code is its first codeEnd bytes, over a stack, whose threads show the registers given.
+	static function stepping(consumes events ScriptedEvents, consumes shown ShownThreads, consumes stack WordMemory, codeEnd Count) returns CodeHost
+		return CodeHost{stack: stack, codeEnd: codeEnd, framed: true, scripted: true, events: events, shown: shown, take: WordTake.refused, wordAt: 0, holding: false, waited: false, detached: false, stepsBegun: 0}
+	end 'stepping'
+
 	function readMemory(address Count, count Count) returns Option with ByteArray
-		if address >= mainCodeBytes then return stack.readMemory(address, count: count)
-		if plus(address, by: count) > mainCodeBytes then return Option.none
+		if address >= codeEnd then return stack.readMemory(address, count: count)
+		if plus(address, by: count) > codeEnd then return Option.none
 		var code = ByteArray.create(0)
 		while code.count() < count 'bytes'
 			code.push(nop)
@@ -24,35 +50,76 @@ type CodeHost implements DebugHost
 	end 'readMemory'
 
 	function writeMemory(address Count, bytes ByteArray) returns bool
-		return plus(address, by: bytes.count()) <= mainCodeBytes
+		if scripted and address == wordAt then return self.takesWord(bytes)
+		return plus(address, by: bytes.count()) <= codeEnd
 	end 'writeMemory'
 
+	function takesWord(bytes ByteArray) returns bool
+		let value = word(bytes, at: 0, width: wordBytes)
+		if value == 1 then return take != WordTake.refused
+		if value != 0 then return false
+		return match take 'take'
+			refused or
+			set gives false
+			setAndClear gives holding and waited and not detached
+			setClearForbidden gives panic("the held word was cleared")
+		end 'take'
+	end 'takesWord'
+
 	function wait(mutates self, budgetMs Count) returns HostEvent
-		panic("the program was waited on")
+		if not scripted then panic("the program was waited on")
+		waited = true
+		if events.count() == 0 then return HostEvent.timedOut
+		var next = events.remove(0)
+		match consumes exchange(next.shows, value: Option.none as Option with ShownThread) 'shows'
+			some(s) then self.show(s)
+			none then break
+		end 'shows'
+		return next.event.clone()
 	end 'wait'
+
+	// show has a thread show registers from now on, in place of those it showed.
+	function show(mutates self, consumes s ShownThread)
+		for i in 0 upto shown.count() 'shown'
+			if shown.get(i).thread == s.thread 'same'
+				shown.set(i, value: s)
+				return
+			end 'same'
+		end 'shown'
+		shown.push(s)
+	end 'show'
 
 	function handOn(mutates self)
 		panic("a fault was handed on")
 	end 'handOn'
 
 	function registers(thread Count) returns Option with RegisterFile
+		for s in shown 'shown'
+			if s.thread == thread then return Option.some(s.registers.clone())
+		end 'shown'
 		return Option.none
 	end 'registers'
 
 	function setProgramCounter(thread Count, address Count) returns bool
-		panic("a thread was moved")
+		if not scripted then panic("a thread was moved")
+		return true
 	end 'setProgramCounter'
 
 	function setTrapFlag(thread Count, armed bool) returns bool
-		panic("a thread's trap flag was set")
+		if not scripted then panic("a thread's trap flag was set")
+		return true
 	end 'setTrapFlag'
 
+	// holdThreads holds every thread but one a step spares, which begins that step.
 	function holdThreads(mutates self, spared Option with Count)
-		panic("the threads were held")
+		if not scripted then panic("the threads were held")
+		holding = true
+		if spared.isSome() then stepsBegun = table.successor(stepsBegun)
 	end 'holdThreads'
 
 	function letHeldGo(mutates self)
-		panic("the held threads were let go")
+		if not scripted then panic("the held threads were let go")
+		holding = false
 	end 'letHeldGo'
 
 	function breakIn(mutates self) returns bool
@@ -60,7 +127,9 @@ type CodeHost implements DebugHost
 	end 'breakIn'
 
 	function detach(mutates self) returns bool
-		panic("the program was detached")
+		if not scripted then panic("the program was detached")
+		detached = true
+		return true
 	end 'detach'
 
 	function awaitOwnEnd(mutates self, boundMs Count) returns Option with Count
@@ -68,19 +137,26 @@ type CodeHost implements DebugHost
 	end 'awaitOwnEnd'
 
 	function terminate(mutates self)
-		panic("the program was ended")
+		if not scripted then panic("the program was ended")
 	end 'terminate'
 
 	function abandon(mutates self)
-		panic("the program was abandoned")
+		if not scripted then panic("the program was abandoned")
 	end 'abandon'
 
+	// threadList is the threads that show registers, none of which has a context of the runtime.
 	function threadList() returns project.CountList
-		panic("the threads were listed")
+		if not scripted then panic("the threads were listed")
+		var threads = project.CountList.create(0)
+		for s in shown 'shown'
+			threads.push(s.thread)
+		end 'shown'
+		return threads
 	end 'threadList'
 
 	function contextSlotOf(thread Count, key Count) returns Option with Count
-		panic("a thread's context slot was read")
+		if not scripted then panic("a thread's context slot was read")
+		return Option.none
 	end 'contextSlotOf'
 
 	function imageBase() returns Count
@@ -111,6 +187,121 @@ end 'CodeHost'
 let mainCodeBytes = 16 as Count
 
 let nop = 0x90 as Byte
+
+typealias HostEvents = Array with HostEvent
+
+// ShownThread is a thread of a scripted host and the registers it shows.
+type ShownThread
+	var thread as Count
+	var registers as RegisterFile
+
+	static function make(thread Count, consumes registers RegisterFile) returns ShownThread
+		return ShownThread{thread: thread, registers: registers}
+	end 'make'
+end 'ShownThread'
+
+typealias ShownThreads = Array with ShownThread
+
+// ScriptedEvent is an event a scripted host's wait gives, and the registers its thread shows from then on, none to leave them.
+type ScriptedEvent
+	var event as HostEvent
+	var shows as Option with ShownThread
+
+	static function make(consumes event HostEvent, consumes shows Option with ShownThread) returns ScriptedEvent
+		return ScriptedEvent{event: event, shows: shows}
+	end 'make'
+end 'ScriptedEvent'
+
+typealias ScriptedEvents = Array with ScriptedEvent
+
+// WordTake is how a scripted host takes the writes of the held word: none of them, the 1 of a program parked at its entry alone,
+// that and the 0 of a detach, which it takes only once the threads are held and waited on and before the detach, or that and
+// a 0 that panics.
+enum WordTake
+	refused
+	set
+	setAndClear
+	setClearForbidden
+end 'WordTake'
+
+// contextAt is where the sidecar of a launch places the main thread's context, and entryOffset the program's entry.
+let contextAt = 0x100 as mxdbg.MxdbgIndex
+
+let entryOffset = 0 as Count
+
+// launchSidecar is a sidecar of main whose contract lacks the figure named, and whose image has the main thread's context.
+function launchSidecar(leftOut String = "") returns mxdbg.MxdbgReader
+	var w = mainSidecarWriter()
+	addContractFigures(w, leftOut: leftOut)
+	w.addGlobal(mainContextGlobal, imageOffset: contextAt, slotBytes: 0)
+	return readSidecar(w)
+end 'launchSidecar'
+
+// heldWordAt is where the held word of a launch's context is.
+function heldWordAt() returns Count
+	return plus(contextAt as Count, by: launchSidecar().figureCountNamed(mxdbg.ContextDebuggerHeldOffsetFigureName).unwrap())
+end 'heldWordAt'
+
+// launchEngine is an engine over a scripted host, whose program has not yet reached its entry: its loader's stop and its entry's trap
+// are the events.
+function launchEngine(take WordTake, leftOut String = "") returns DebugEngine with CodeHost
+	var events = HostEvents.create(0)
+	events.push(HostEvent.loader(1, address: 0))
+	events.push(HostEvent.breakpoint(1, address: entryOffset))
+	return DebugEngine.make(CodeHost.withScript(events, take: take, wordAt: heldWordAt()), reader: launchSidecar(leftOut), textRva: 0, budgetMs: 1000)
+end 'launchEngine'
+
+// parkedEngine is an engine over a scripted host, parked at its entry.
+function parkedEngine(take WordTake) returns DebugEngine with CodeHost
+	var engine = launchEngine(take)
+	let why = refusalOf(engine)
+	if why != "" then panic("a scripted launch did not park: {why}")
+	return engine
+end 'parkedEngine'
+
+// refusalOf is why the launch of an engine was refused, "" for one that parked.
+function refusalOf(mutates engine DebugEngine with CodeHost) returns String
+	return match consumes engine.waitLoader(entryOffset) 'park'
+		parked gives ""
+		refused(reason) gives reason
+	end 'park'
+end 'refusalOf'
+
+test 'a program parked at its entry has its monitor told a debugger holds it, and a host that refuses the write refuses the launch'
+	var taken = launchEngine(WordTake.set)
+	let parked = refusalOf(taken)
+	if parked != "" then panic("a host that takes the held word's 1 refused the launch: {parked}")
+	var refused = launchEngine(WordTake.refused)
+	let why = refusalOf(refused)
+	if not why.contains("cannot be written") then panic("a host that refuses the held word's write parked the program or refused it as '{why}'")
+end 'a program parked at its entry has its monitor told a debugger holds it, and a host that refuses the write refuses the launch'
+
+test 'a sidecar without the figure of the held word refuses the launch, naming a build with this compiler'
+	var engine = launchEngine(WordTake.refused, leftOut: mxdbg.ContextDebuggerHeldOffsetFigureName)
+	let why = refusalOf(engine)
+	if why != unplacedHeldWordReason or not why.contains("build it again with this compiler") then panic("a sidecar without the figure refused the launch as '{why}'")
+end 'a sidecar without the figure of the held word refuses the launch, naming a build with this compiler'
+
+test 'a detach clears the held word once every thread is held and waited on, before the host detaches'
+	var engine = parkedEngine(WordTake.setAndClear)
+	let line = replyLine(engine.detach())
+	let wanted = replyLine(DebugReply.detached)
+	if line != wanted then panic("a detach whose host takes the clear of the held word after the drain answered '{line}'")
+	if not engine.host.detached or engine.state != ProgramState.detached then panic("a detach whose clear was taken did not detach the program")
+end 'a detach clears the held word once every thread is held and waited on, before the host detaches'
+
+test 'a detach whose clear of the held word fails fails, and the host is not asked to detach'
+	var engine = parkedEngine(WordTake.set)
+	let line = replyLine(engine.detach())
+	let wanted = replyLine(DebugReply.failed(detachFailedMessage))
+	if line != wanted then panic("a detach whose clear of the held word failed answered '{line}'")
+	if engine.host.detached or engine.state != ProgramState.detachFailed or not engine.failedSession then panic("a detach whose clear failed went on")
+end 'a detach whose clear of the held word fails fails, and the host is not asked to detach'
+
+test 'a terminate leaves the held word as it is'
+	var engine = parkedEngine(WordTake.setClearForbidden)
+	engine.terminate()
+end 'a terminate leaves the held word as it is'
 
 // breakpointSession is a session over main, whose locals are limit, the constant 7, and spilled, a Count in a register the
 // host cannot read.
@@ -145,7 +336,7 @@ function answered(mutates session DebugSession with CodeHost, command DebugComma
 		frameSelected or
 		help or
 		detached or
-		traced gives panic("'{spelling(command.name())}' answered '{eventLine(replies.get(0), sources: SourceFiles.make(StringArray.create(0), root: ""))}'")
+		traced gives panic("'{spelling(command.name())}' answered '{replyLine(replies.get(0))}'")
 	end 'reply'
 end 'answered'
 
@@ -255,3 +446,152 @@ test 'a stop names the breakpoints that fired, and batch says only of the consol
 	let named = session.engine.stopReport().fired.count()
 	if named != 2 then panic("the stop report names {named} breakpoints, not 2")
 end 'a stop names the breakpoints that fired, and batch says only of the console breakpoint that its condition could not be read'
+
+// The program of symbols' signal tests, stopped at a breakpoint on spinPc, whose continue's step off it a signal diverts: the
+// system delivers the signal before the step's instruction, so the step lands at divertedLanding in rt.sigreturn, on the stack
+// of the delivery, and the handler returns to spinPc with spin's stack pointer (signalStack's mcontext).
+let stepper = 1 as Count
+
+let otherThread = 2 as Count
+
+let divertedLanding = 0x204 as Count
+
+let otherSp = 0x9100 as Count
+
+let otherBreakpoint = 0x120 as Count
+
+// spinAt are a thread's registers at pc with a stack pointer, in spin's frame.
+function spinAt(pc Count, sp Count) returns RegisterFile
+	return stoppedRegisters(ast.TargetArch.arm64, pc: pc, sp: sp, fp: spinFp, link: staleLink)
+end 'spinAt'
+
+// showing is an event after which its thread stands at pc with a stack pointer.
+function showing(consumes event HostEvent, thread Count, pc Count, sp Count) returns ScriptedEvent
+	return ScriptedEvent.make(event, shows: Option.some(ShownThread.make(thread, registers: spinAt(pc, sp: sp))))
+end 'showing'
+
+// divertedEngine is an engine stopped with the stepper at spinPc, over a host whose first event is the step off spinPc, diverted,
+// and the events after it follow.
+function divertedEngine(consumes after ScriptedEvents) returns DebugEngine with CodeHost
+	var events = ScriptedEvents.create(0)
+	events.push(showing(HostEvent.singleStep(stepper, address: divertedLanding), thread: stepper, pc: divertedLanding, sp: stackBase))
+	events.append(after)
+	var shown = ShownThreads.create(0)
+	shown.push(ShownThread.make(stepper, registers: spinAt(spinPc, sp: spinSp)))
+	var engine = DebugEngine.make(CodeHost.stepping(events, shown: shown, stack: signalStack(), codeEnd: trampolineEnd), reader: signalSidecar(), textRva: 0, budgetMs: 1000)
+	engine.thread = stepper
+	engine.state = ProgramState.stopped
+	return engine
+end 'divertedEngine'
+
+// divertedRun is the program's continue from spin's breakpoint, begun.
+function divertedRun(consumes after ScriptedEvents) returns DebugEngine with CodeHost
+	var engine = divertedEngine(after)
+	if not engine.armBreakpoint(spinPc, owner: BreakOwner.console, condition: Option.none, hides: 0) then panic("spin's breakpoint cannot be written")
+	if engine.resume().isSome() then panic("the continue from spin's breakpoint answered before the program ran")
+	return engine
+end 'divertedRun'
+
+// divertedWalk is the next of the line at spinPc, begun, with no breakpoint on it.
+function divertedWalk(consumes after ScriptedEvents) returns DebugEngine with CodeHost
+	var engine = divertedEngine(after)
+	if engine.walk(WalkMode.over).isSome() then panic("the next from spin's line answered before the program ran")
+	return engine
+end 'divertedWalk'
+
+// settledLine is the answer of the motion a script settles.
+function settledLine(mutates engine DebugEngine with CodeHost) returns String
+	return match consumes engine.advance(1000) 'progress'
+		settled(reply) gives replyLine(reply)
+		running gives panic("the motion did not settle on its script")
+	end 'progress'
+end 'settledLine'
+
+function replyLine(reply DebugReply) returns String
+	return eventLine(reply, sources: SourceFiles.make(StringArray.create(0), root: ""))
+end 'replyLine'
+
+function landingText(landing StepLanding) returns String
+	return match landing 'landing'
+		landed gives "landed"
+		diverted(resume) gives "diverted to {resume.offset} at sp {resume.sp}"
+		unresumable gives "unresumable"
+	end 'landing'
+end 'landingText'
+
+test 'a step from outside rt.sigreturn that lands in it is diverted, to the pc and stack pointer of the context it was delivered'
+	let engine = DebugEngine.make(CodeHost.over(signalStack(), framed: true), reader: signalSidecar(), textRva: 0, budgetMs: 1000)
+	let fromSpin = StepInFlight.make(stepper, pc: spinPc, standing: true)
+	let diverted = landingText(engine.stepLanding(fromSpin, registers: spinAt(divertedLanding, sp: stackBase)))
+	if diverted != "diverted to {spinPc} at sp {spinSp}" then panic("a step from spin that landed in rt.sigreturn is {diverted}")
+	let past = landingText(engine.stepLanding(fromSpin, registers: spinAt(plus(spinPc, by: 4), sp: spinSp)))
+	if past != "landed" then panic("a step from spin that landed past its instruction is {past}")
+	let within = landingText(engine.stepLanding(StepInFlight.make(stepper, pc: trampolineStart, standing: false), registers: spinAt(divertedLanding, sp: stackBase)))
+	if within != "landed" then panic("a step inside rt.sigreturn is {within}")
+end 'a step from outside rt.sigreturn that lands in it is diverted, to the pc and stack pointer of the context it was delivered'
+
+test 'the diverted thread back at its resume trap with its stack pointer begins its step again, and is no stop'
+	var after = ScriptedEvents.create(0)
+	after.push(showing(HostEvent.breakpoint(stepper, address: spinPc), thread: stepper, pc: spinPc, sp: spinSp))
+	after.push(showing(HostEvent.singleStep(stepper, address: plus(spinPc, by: 4)), thread: stepper, pc: plus(spinPc, by: 4), sp: spinSp))
+	after.push(ScriptedEvent.make(HostEvent.exited(0), shows: Option.none))
+	var engine = divertedRun(after)
+	let line = settledLine(engine)
+	if line != replyLine(DebugReply.exited(0)) then panic("a continue whose step off a breakpoint a signal diverted answered '{line}', not the program's end")
+	if engine.host.stepsBegun != 2 then panic("the step off the breakpoint was begun {engine.host.stepsBegun} times, and once again at the handler's return")
+end 'the diverted thread back at its resume trap with its stack pointer begins its step again, and is no stop'
+
+// expectStopAtResume has thread t reach the resume trap with a stack pointer, and holds it to a stop at the breakpoint there.
+function expectStopAtResume(t Count, sp Count)
+	var after = ScriptedEvents.create(0)
+	after.push(showing(HostEvent.breakpoint(t, address: spinPc), thread: t, pc: spinPc, sp: sp))
+	var engine = divertedRun(after)
+	let line = settledLine(engine)
+	if not engine.stoppedFor(StopReason.breakpoint) or engine.thread != t or engine.host.stepsBegun != 1 then panic("thread {t} at the resume trap with sp {sp} answered '{line}', and {engine.host.stepsBegun} steps were begun")
+end 'expectStopAtResume'
+
+test 'another thread at the resume trap, or the diverted one at another stack pointer, stops at the breakpoint there'
+	expectStopAtResume(otherThread, sp: spinSp)
+	expectStopAtResume(stepper, sp: otherSp)
+end 'another thread at the resume trap, or the diverted one at another stack pointer, stops at the breakpoint there'
+
+test 'a stop that settles the motion lifts the resume trap, and the step is owed no longer'
+	var after = ScriptedEvents.create(0)
+	after.push(showing(HostEvent.breakpoint(otherThread, address: otherBreakpoint), thread: otherThread, pc: otherBreakpoint, sp: otherSp))
+	var engine = divertedRun(after)
+	if not engine.armBreakpoint(otherBreakpoint, owner: BreakOwner.console, condition: Option.none, hides: 0) then panic("the other breakpoint cannot be written")
+	let line = settledLine(engine)
+	if not engine.stoppedFor(StopReason.breakpoint) or engine.thread != otherThread then panic("the other thread's breakpoint answered '{line}'")
+	let held = engine.trapAt(spinPc)
+	if not held.isSome() or engine.trapServes(held.unwrap(), purpose: TrapPurpose.stepResume) then panic("the settled motion left the resume trap, or lifted spin's breakpoint with it")
+	if engine.owed.isSome() then panic("the settled motion still owes the diverted step")
+end 'a stop that settles the motion lifts the resume trap, and the step is owed no longer'
+
+// expectWalkedPast holds a walk begun at spinPc to its end, with the steps it begun, at spinLineAfter by the stepper.
+function expectWalkedPast(mutates engine DebugEngine with CodeHost, steps Count)
+	let line = settledLine(engine)
+	if not engine.stoppedFor(StopReason.step) or engine.thread != stepper or engine.programCounter(stepper) != spinLineAfter then panic("the walk answered '{line}', and the stepper stands at {engine.programCounter(stepper)}")
+	if engine.host.stepsBegun != steps then panic("the walk begun {engine.host.stepsBegun} steps, not {steps}")
+	if engine.trapAt(spinPc).isSome() or engine.owed.isSome() then panic("the walk's end left the resume trap or the owed step")
+end 'expectWalkedPast'
+
+// scriptStepOffResume scripts thread t's stop at the resume trap with a stack pointer, then its step to spin's next line.
+function scriptStepOffResume(mutates after ScriptedEvents, t Count, sp Count)
+	after.push(showing(HostEvent.breakpoint(t, address: spinPc), thread: t, pc: spinPc, sp: sp))
+	after.push(showing(HostEvent.singleStep(t, address: spinLineAfter), thread: t, pc: spinLineAfter, sp: sp))
+end 'scriptStepOffResume'
+
+test 'a walk whose instruction step a signal diverted begins it again where the handler returns, and ends at its line, with no stop in the handler or the trampoline'
+	var after = ScriptedEvents.create(0)
+	scriptStepOffResume(after, t: stepper, sp: spinSp)
+	var engine = divertedWalk(after)
+	expectWalkedPast(engine, steps: 2)
+end 'a walk whose instruction step a signal diverted begins it again where the handler returns, and ends at its line, with no stop in the handler or the trampoline'
+
+test 'while a walk owes its diverted step, another thread at the resume trap is stepped off it, and its step is no end of the walk'
+	var after = ScriptedEvents.create(0)
+	scriptStepOffResume(after, t: otherThread, sp: otherSp)
+	scriptStepOffResume(after, t: stepper, sp: spinSp)
+	var engine = divertedWalk(after)
+	expectWalkedPast(engine, steps: 3)
+end 'while a walk owes its diverted step, another thread at the resume trap is stepped off it, and its step is no end of the walk'

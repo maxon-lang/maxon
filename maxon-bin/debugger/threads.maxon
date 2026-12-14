@@ -108,7 +108,7 @@ export type StackGuards
 	// isOverflow is whether a memory fault of a thread of the stopped program, at an address with its stack pointer at
 	// stackPointer, is a stack overflow.
 	export function isOverflow(host H, thread Count, address Count, stackPointer Count) uses H returns bool where H implements DebugHost
-		let context = threadContext(host, thread: thread, key: host.knownWord(plus(host.imageBase(), by: keyOffset)))
+		let context = self.contextOf(host, thread: thread)
 		var guards = project.CountList.create(0)
 		if context != 0 'context'
 			for path in paths 'paths'
@@ -122,6 +122,11 @@ export type StackGuards
 		end 'context'
 		return target.isStackOverflow(address, stackPointer: stackPointer, guards: guards)
 	end 'isOverflow'
+
+	// contextOf is a thread's context in the runtime, 0 for a thread that has none yet.
+	export function contextOf(host H, thread Count) uses H returns Count where H implements DebugHost
+		return threadContext(host, thread: thread, key: host.knownWord(plus(host.imageBase(), by: keyOffset)))
+	end 'contextOf'
 end 'StackGuards'
 
 // GreenRecord is what a green thread's record holds of what the debugger reads: where it is, its id, status, hold and
@@ -496,6 +501,32 @@ export function liftEveryHold(engine DebugEngine with H) uses H where H implemen
 	end 'records'
 	_ = writeWord(engine, address: plus(threads.scheduler, by: layout.holds), value: 0)
 end 'liftEveryHold'
+
+// PreemptionWrite is how a write of the word that tells the program's monitor a debugger holds it ended.
+export union PreemptionWrite
+	written
+	// unplaced is a sidecar that lacks the word's figure, or an image that lacks the main thread's context.
+	unplaced
+	unwritable
+end 'PreemptionWrite'
+
+// The values of the word of contextDebuggerHeldOffset, which the runtime reads as set or unset.
+let debuggerHeldWord = 1 as Count
+
+let debuggerReleasedWord = 0 as Count
+
+// withdrawPreemption writes the word of the main thread's context by which the monitor makes no asynchronous stop of a green
+// thread (contextDebuggerHeldOffset): held while a debugger holds the program, released before the program is let go.
+export function withdrawPreemption(engine DebugEngine with H, held bool) uses H returns PreemptionWrite where H implements DebugHost
+	let value = debuggerHeldWord if held else debuggerReleasedWord
+	return match consumes engine.reader.figureCountNamed(mxdbg.ContextDebuggerHeldOffsetFigureName) 'figure'
+		none gives PreemptionWrite.unplaced
+		some(offset) gives match consumes globalAddress(engine, name: mainContextGlobal) 'context'
+			none gives PreemptionWrite.unplaced
+			some(context) gives PreemptionWrite.written if writeWord(engine, address: plus(context, by: offset), value: value) else PreemptionWrite.unwritable
+		end 'context'
+	end 'figure'
+end 'withdrawPreemption'
 
 function writeWord(engine DebugEngine with H, address Count, value Count) uses H returns bool where H implements DebugHost
 	var bytes = ByteArray.create(0)
