@@ -58,13 +58,15 @@ export type MacosHost implements DebugHost
 	var entry as Count
 	// threads are in the order the host learned of them.
 	var threads as MacThreads
-	// pending is the exception that waits for its answer, which the program's next run sends; refused hands it on.
+	// pending is the fault that waits for its answer, which the program's next run sends; refused hands it on. Breakpoints and
+	// single steps are answered at the stop while the task stays suspended.
 	var pending as Option with MachException
 	var refused as bool
 	// queued are exceptions taken behind the pending one, each of a thread the stop found already raising, reported in order.
 	var queued as MachExceptions
 	// suspended is whether the host holds the task suspended: from its creation, which leaves it so, and from each stop.
 	var suspended as bool
+	var closed as bool
 	var sawLoader as bool
 	var pausing as bool
 	// held are the threads holdThreads suspended apart from the task.
@@ -101,7 +103,7 @@ export type MacosHost implements DebugHost
 			child.abandon()
 			return refusedWithout(path, scratches: scratches, reason: taskRefusal(e))
 		end 'claim'
-		var host = MacosHost{task: task, loadedAt: 0, entryThread: 0, entry: 0, threads: MacThreads.create(0), pending: Option.none, refused: false, queued: MachExceptions.create(0), suspended: true, sawLoader: false, pausing: false, held: project.CountList.create(0), child: child, copy: Option.some(path), scratches: scratches.clone(), guards: guards}
+		var host = MacosHost{task: task, loadedAt: 0, entryThread: 0, entry: 0, threads: MacThreads.create(0), pending: Option.none, refused: false, queued: MachExceptions.create(0), suspended: true, closed: false, sawLoader: false, pausing: false, held: project.CountList.create(0), child: child, copy: Option.some(path), scratches: scratches.clone(), guards: guards}
 		host.learnThreads()
 		if not host.readEntry() 'unread'
 			host.abandon()
@@ -300,7 +302,7 @@ export type MacosHost implements DebugHost
 			return HostEvent.paused
 		end 'paused'
 		if queued.count() > 0 then return self.reported(queued.remove(0))
-		if suspended 'resume'
+		if suspended and not closed 'resume'
 			_ = task.resume()
 			suspended = false
 		end 'resume'
@@ -312,6 +314,7 @@ export type MacosHost implements DebugHost
 			let code = child.exitPolled()
 			if code.isSome() then return HostEvent.exited(code.unwrap())
 			if Clock.remainingMs(started, deadlineMs: budgetMs as DurationMs) == 0 then return HostEvent.timedOut
+			if closed then sleep(eventSliceMs as Milliseconds)
 		end 'slices'
 		panic("debugger: the sliced wait ended")
 	end 'wait'
@@ -330,8 +333,8 @@ export type MacosHost implements DebugHost
 		return self.reported(raised)
 	end 'stopped'
 
-	// reported is what an exception is to the engine, which it then waits for the answer of: a trap at its address, the end of a
-	// single step, or a fault at the thread's pc.
+	// reported is what an exception is to the engine: a trap or single step is answered as handled while the task stays
+	// suspended, and a fault waits in pending for the next run or end to answer it.
 	function reported(mutates self, consumes raised MachException) returns HostEvent
 		let id = match consumes task.identity(raised.thread) 'identity'
 			some(i) gives i.threadId as Count
@@ -339,17 +342,27 @@ export type MacosHost implements DebugHost
 		end 'identity'
 		let kind = raised.kind
 		let subcode = countOf(raised.subcode)
-		pending = Option.some(raised)
 		let registers = self.stoppedRegisters(id)
 		let pc = registers.pc
 		return match kind 'kind'
-			breakpoint gives self.breakpointOrStep(id, subcode: subcode, pc: pc)
-			badAccess gives HostEvent.fault(id, kind: self.badAccessOf(id, address: subcode, stackPointer: registers.stackPointer()), address: pc)
-			arithmetic gives HostEvent.fault(id, kind: FaultClass.named(target.Fault.divideByZero), address: pc)
+			breakpoint gives self.reportedBreakpoint(raised, id: id, subcode: subcode, pc: pc)
+			badAccess gives self.reportedFault(raised, id: id, kind: self.badAccessOf(id, address: subcode, stackPointer: registers.stackPointer()), pc: pc)
+			arithmetic gives self.reportedFault(raised, id: id, kind: FaultClass.named(target.Fault.divideByZero), pc: pc)
 			badInstruction or
-			software gives HostEvent.fault(id, kind: FaultClass.unnamed(countOf(kind.number()), host: HostKind.machTask), address: pc)
+			software gives self.reportedFault(raised, id: id, kind: FaultClass.unnamed(countOf(kind.number()), host: HostKind.machTask), pc: pc)
 		end 'kind'
 	end 'reported'
+
+	function reportedBreakpoint(mutates self, consumes raised MachException, id Count, subcode Count, pc Count) returns HostEvent
+		let event = self.breakpointOrStep(id, subcode: subcode, pc: pc)
+		_ = task.reply(raised, handled: true)
+		return event
+	end 'reportedBreakpoint'
+
+	function reportedFault(mutates self, consumes raised MachException, id Count, consumes kind FaultClass, pc Count) returns HostEvent
+		pending = Option.some(raised)
+		return HostEvent.fault(id, kind: kind, address: pc)
+	end 'reportedFault'
 
 	// breakpointOrStep is a brk the thread stands on, whose address the exception names, or the end of its single step, which
 	// names none and is disarmed.
@@ -394,8 +407,7 @@ export type MacosHost implements DebugHost
 			_ = task.resume()
 			suspended = false
 		end 'resume'
-		threads.clear()
-		task.close()
+		self.closeTask()
 		self.deleteOwnCopy()
 		return true
 	end 'detach'
@@ -404,20 +416,53 @@ export type MacosHost implements DebugHost
 		return child.awaitOwnEnd(boundMs)
 	end 'awaitOwnEnd'
 
-	// terminate ends the program's tree, whose end the next wait reports: the exceptions taken behind a stop are of threads that
-	// will never run again, and are reported no more.
+	// terminate ends the program's tree, whose end the next wait reports.
 	export function terminate(mutates self)
 		if child.ended then return
-		queued.clear()
-		pausing = false
-		child.endTree()
+		self.endDebuggee(false)
 	end 'terminate'
 
 	// abandon ends what is left of a program whose exit never arrived, releases the child exactly once, and deletes the copy.
 	export function abandon(mutates self)
-		child.abandon()
+		self.endDebuggee(true)
 		self.deleteOwnCopy()
 	end 'abandon'
+
+	// endDebuggee stops the task and answers every waiting exception as handled before SIGKILL, so the kernel never aborts an
+	// exception RPC into ux_handler and ReportCrash.
+	function endDebuggee(mutates self, releaseChild bool)
+		if not closed 'quiesce'
+			if not suspended 'suspend'
+				_ = task.suspend()
+				suspended = true
+			end 'suspend'
+			refused = false
+			self.release()
+			while queued.count() > 0 'queued'
+				_ = task.reply(queued.remove(0), handled: true)
+			end 'queued'
+			while true 'drain'
+				let behind = task.receive(0)
+				if not behind.isSome() then break 'drain'
+				_ = task.reply(behind.unwrap(), handled: true)
+			end 'drain'
+			pausing = false
+		end 'quiesce'
+		if releaseChild 'release'
+			child.abandon()
+		end 'release' else 'tree'
+			child.endTree()
+		end 'tree'
+		self.closeTask()
+	end 'endDebuggee'
+
+	function closeTask(mutates self)
+		if closed then return
+		closed = true
+		threads.clear()
+		held.clear()
+		task.close()
+	end 'closeTask'
 
 	function deleteOwnCopy(mutates self)
 		match consumes exchange(self.copy, value: Option.none as Option with FilePath) 'copy'
