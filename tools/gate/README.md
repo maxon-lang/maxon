@@ -44,9 +44,8 @@ was started in in `MINIMAXON_LAUNCH_DIR` (a path given to `--tree=`, `--table=` 
 repository (`programs/`). On arm64 Linux, which has no seed, `./tools/gate.sh suites <compiler>` builds it with the compiler of the
 suites, and every other command refuses. `tools/seed.ps1` (`tools/seed.sh`) only calls them.
 
-Every command puts itself at the background priority (`Process.setPriority`, below-normal on Windows and a nice of 10 elsewhere),
-as maxon's spec-test runs, so that what it starts inherits it and leaves the machine usable for a foreground job. Every command
-but `land`, `passedrows` and `selftime union` takes the machine's lock of the heavy commands (`sys.holdMachineLock`: the
+Every command runs at the priority it was started with, and so does what it starts: a gate started at normal priority measures
+the compiler at normal priority. Every command but `land`, `passedrows` and `selftime union` takes the machine's lock of the heavy commands (`sys.holdMachineLock`: the
 library's `FileLock` of `minimaxon-heavy.lock` in the directory of temporary files), saying `waiting for another gate/build on
 this machine` when another holds it, and names itself in `MINIMAXON_HEAVY_OWNER` to the programs it starts, which then take none;
 under it, it first cleans `bin/` of what no tool owns (`bindir/`). A landing takes the lock for each of its steps (`tools/gate/land`),

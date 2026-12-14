@@ -155,8 +155,7 @@ that answered a canonicalization failure as the empty string would produce nothi
 halves are asserted rather than only the length.
 
 ⚠ It is a SEPARATE case rather than a widened `is-absolute` because the two platforms spell "absolute"
-differently, which is the same reason `process-background-priority` carries two pairs rather than one
-widened pair. Nothing here compares the two spellings; each lane asserts its own.
+differently. Nothing here compares the two spellings; each lane asserts its own.
 ```maxon
 function main() returns ExitCode
 	let exe = try Process.executablePath() otherwise return 2

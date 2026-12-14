@@ -50,7 +50,7 @@ On x64-linux, arm64-macos and arm64-linux the command line reaches the child thr
 read completes in its caller (`GtRuntime.IoCompletionShape`): the pipe's read end is non-blocking, a read
 that cannot be served answers `EAGAIN`, and the green thread parks on the descriptor's poll record and
 re-issues the read when it is readable. The Windows cases spawn `cmd`, so each POSIX-expressible one has a
-`posix-…` sibling, following `process-background-priority.md`'s pattern.
+`posix-…` sibling, following `subprocess-builtins.md`'s pattern.
 
 ⛔ **`interleave-with-sleep` AND `drop-in-flight` HAVE NO SIBLING, AND BOTH ARE ABOUT A READ THAT IS
 IN FLIGHT.** On a POSIX lane no read is outstanding across a park, so there is no overlapped operation to

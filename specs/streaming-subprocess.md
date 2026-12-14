@@ -68,8 +68,8 @@ statement of it.** The streaming reader parks its green thread, which wasm32-was
 `TargetFacilities` answers `subprocess gives true` for arm64-macOS, so all seven bare-name `subp*`
 builtins compile and run there. The programs above cannot be widened — they spawn `cmd`, and
 `subpSpawn(cmd)` reaches `/bin/sh -c` on that lane rather than `CreateProcessW` — so each subject
-this lane can express carries a `posix-…` sibling marked `arm64-macos`, exactly as
-`process-background-priority.md` pairs its two units.
+this lane can express carries a `posix-…` sibling marked `arm64-macos`, following
+`subprocess-builtins.md`'s pattern.
 
 ⚠ **A READ PARKS HERE TOO, ON A POLL DESCRIPTOR RATHER THAN AN OVERLAPPED.** The pipe's read end is
 non-blocking and carries a poll source, so `subpReadLine` gives its machine up until the poller

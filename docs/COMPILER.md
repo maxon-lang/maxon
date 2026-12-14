@@ -71,9 +71,8 @@ the executable that runs; a path given to `--tree=`,
 such no-op: with its build cache it still takes a quarter of a second and writes the executable again, which Windows refuses
 while another command of the checkout runs it.
 
-Every command of the compiler runs at the priority it was started with, and so do the compilers and executables it starts. The
-gate lowers its own process (below-normal class on Windows, nice 10 on Linux and macOS), so everything the gate starts runs at
-background priority.
+Every command of the compiler and of the gate runs at the priority it was started with, and so do the compilers and executables
+it starts.
 
 The runners, `test`, `selftest` and `fuzz`, also put the processes they start under their own end (`__Builtins.endChildrenWithProcess()`,
 "The OS"): on Windows the runner joins a job that kills what is in it when the runner dies however it dies, so a test program
@@ -508,7 +507,7 @@ between them, a wait being the time spent waiting for another process's hold of 
 and the Landing time line, the rechecks of the round lines, the step times (`timed`), `gate time: total` and the `gate <total>` of the `Landed:` line all read it, so a landing that sat behind another gate
 on this machine reads the work it did and says apart how long it waited. The line's wall time runs from the start of the command (the branch's gate included) to the push. The machine's lock keeps a step's own time honest: every `gate`, `selftime` and `selfab` run and every heavy script takes it
 for the whole of a step, so no other gate runs beside one (a landing lets it go between its steps, where another gate may run). What it cannot keep out is a process that does not take it, a hand-run build or another
-tool, which slows a step (the gate runs at low priority and yields to it) and shows in no line. A failing step in any round pushes nothing and ends the command with the step named
+tool, which slows a step and shows in no line. A failing step in any round pushes nothing and ends the command with the step named
 (exit 1), and the rebase is aborted when it conflicts in a file that no tool merges (below), naming the files. On success it prints `Landed: <subject> at <sha>
 (gate <total>, slowest <two steps>; tier none|rebased)`, a line to paste to the coordinator, with the highest tier of any round, and, for a landing that changed the compiler, the self compile time and its watch (below).
 Each step after the push has a clause of its own on that line, which says how that step ended and nothing of another (`landedLine` in
@@ -557,7 +556,7 @@ run by hand or by a tool that does not take the machine's lock, a stuck system s
 busy machine too its figure is kept, the row's Watch cell is `busy machine`, the output and the `Landed:` line say how much other processes used and
 name the busiest (from `Process.list`), and the row is compared with nothing. Neither mark's row is counted in the medians of later rows. Rows with no Host cell (written by `gate selftime`) or with a target alone are the coordinator's machine and are read as `coordinator x64-windows`
 (or `coordinator <target>`). The watch's medians and the one row of a commit are by the whole Host cell, machine and target. The row replaces an earlier row of the same commit and host, and goes where its date puts it
-in the table. The gate lowers its own priority class, as it does for every command, and the build inherits it.
+in the table. The build runs at the gate's own priority, the one the gate was started with.
 
 **The compile grows linearly with the program.** `scale` (`.\tools\gate.ps1 scale [--rungs=<n>] [--knob=<name>] [--compiler=<path>]`, `tools/gate/scale/`) builds a ladder of generated programs
 and fails when the compile's cost grows faster than the program. The generator has one table of shapes of growth, the knobs (functions, files, long chains of `if`, call chains, loops under
@@ -1085,7 +1084,7 @@ line, so the command line's win; an entry that is not a `NAME=VALUE` pair is ref
   `file/fileStreamReader.maxon`, `subprocess/childOutputReader.maxon`) was never converted. `FileWriter`'s `close` that
   throws and its `sync` are in the file as the conversion left them. `Process.maxon` has every name of maxon's file that
   minimaxon can have, or has it built in (`ExitCode`, `ProcessIntrospectionError` and its three cases, and `Process`'s
-  `executablePath`, `id`, `enterBackgroundPriority` and `environmentVariable`, which the file leaves to the built-in record);
+  `executablePath`, `id` and `environmentVariable`, which the file leaves to the built-in record);
   it is an extension of the built-in `Process` and holds `isAlive`, `namespace`, `endDescendants` with `descendantsAnswered`,
   `descendantsIn` and `descendantOf`, `DescendantProcess`, `DescendantProcessArray` and `DescendantsEndError`, the environment walk (`currentEnvironmentEntries`,
   `envEntryName`, `envEntryValue`, `envNameKey`) and its constants. Its `endDescendants` passes its report to

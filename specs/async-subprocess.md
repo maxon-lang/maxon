@@ -77,7 +77,7 @@ marker.
 `TargetFacilities` answers `subprocess gives true` for arm64-macOS, so this builtin compiles and runs
 on that lane. The cases above cannot be widened — every one of them spawns `cmd /c …` — so the
 subjects this lane can express carry `posix-…` siblings marked `arm64-macos`, following
-`process-background-priority.md`'s pattern. The command LINE reaches `/bin/sh -c` there, which is
+`subprocess-builtins.md`'s pattern. The command LINE reaches `/bin/sh -c` there, which is
 what "run this command line" means under POSIX and the same interpreter `system()` names, so
 `"exit 3"` is the whole program where the Windows sibling writes `cmd /c exit 3`.
 

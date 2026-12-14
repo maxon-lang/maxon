@@ -140,8 +140,7 @@ be shared is the PROGRAMS: every case above spawns `cmd /c …`, which exists on
 widening their markers would test a missing executable rather than this surface.
 
 ⇒ **Each subject that this lane can express carries a SECOND case, named `posix-…`, marked
-`arm64-macos`, running an ordinary POSIX command.** That is `process-background-priority.md`'s
-pattern, for `process-background-priority.md`'s reason: the SUBJECT is shared and the PROGRAM cannot
+`arm64-macos`, running an ordinary POSIX command:** the SUBJECT is shared and the PROGRAM cannot
 be. The pairs deliberately do not agree on their numbers — `/bin/echo` ends a line with a bare LF
 where `cmd /c echo` writes CRLF, so a six is the same answer as the sibling's seven.
 

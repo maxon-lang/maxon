@@ -36,8 +36,7 @@ what it says.
 
 ### ⚠ THE ANSWER IS A PREDICATE, WHICH IS WHY IT IS A `bool` AND NOT AN `int`
 
-Its neighbours in the argumentless band — `Process.id()`, `Scheduler.machineCpuCount()`,
-`Process.enterBackgroundPriority()` — answer NUMBERS a caller reads. This one answers a QUESTION, and tagged
+Its neighbours in the argumentless band — `Process.id()`, `Scheduler.machineCpuCount()` — answer NUMBERS a caller reads. This one answers a QUESTION, and tagged
 `integer` it would need `!= 0` at every call site: the sentinel-shaped spelling the house rules
 refuse. The runtime still answers 0/1, because the Std tier has no `setcc`; the PARSER tags the intrinsic's
 result `boolean`, which is `__ManagedDirectory.exists`'s arrangement exactly.
@@ -97,8 +96,7 @@ terminal" is exactly the property a case here can assert, and it is the half tha
 half that keeps escape sequences out of expected output, transcripts and pipes.
 
 ⛔ **AND THE TRUE CASE CANNOT BE PINNED FROM HERE AT ALL.** It needs stdout attached to a character
-device, which is the one thing a runner that reads stdout cannot provide — the same structural limit
-`process-background-priority` records for its own set, one facility over. It is checked by hand on
+device, which is the one thing a runner that reads stdout cannot provide. It is checked by hand on
 every lane instead. On Windows, a program returning the predicate as its exit
 code, with stdout redirected to the NUL device (a character device that discards), answers **true**
 with `NO_COLOR` and `TERM` unset, **false** with `NO_COLOR` set to any value including a non-empty

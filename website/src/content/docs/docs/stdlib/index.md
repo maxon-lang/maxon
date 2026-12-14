@@ -194,7 +194,7 @@ A program reaches the same facilities through the library:
 |-------------------|-----|
 | The allocator's counters and scavenger | [HeapStats](/docs/stdlib/runtime/#heapstats) |
 | The machine's uptime, a thread's CPU time | `Clock.osTickMs()`, `Clock.threadCpuTicks()` |
-| This process's id, namespace and priority; another process's liveness | `Process.id()`, `Process.namespace()`, `Process.enterBackgroundPriority()`, `Process.isAlive(pid)` |
+| This process's id, namespace and priority; another process's liveness | `Process.id()`, `Process.namespace()`, `Process.setPriority(level)`, `Process.priority()`, `Process.isAlive(pid)` |
 | Logical CPUs, scheduler counters, pinning | `Scheduler.machineCpuCount()`, `Scheduler.counters()`, `Scheduler.pinToMachine()`, [`MachinePin`](/docs/stdlib/runtime/#machinepin) |
 | A float's IEEE 754 bits | `Math.bitsOf(x)`, `Math.fromBits(bits)` |
 | Terminal colour, raw standard input | `Console.stdoutWantsColor()`, `Console.stdin().readBytes(n)` |

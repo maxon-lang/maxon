@@ -300,7 +300,7 @@
 - **No command lowers its own priority.** Maxon's `spec-test` puts itself at background priority
   (`Process.enterBackgroundPriority()`) once its worker branch is past, so its workers and test binaries inherit it.
   minimaxon's commands run at the priority they were started with, `spec-test` included, and so do the compilers and
-  executables they start; its gate lowers itself, so everything the gate starts runs at background priority.
+  executables they start, and its gate does the same.
 - **`MAXON_HASH_SEED` and `MAXON_HASH_TIER` are a testing switch.** maxon's runtime reads both in every program; here a
   program reads them only when it was built with `--hash-env`, a flag of `build`, `execute` and `interp` that usage does not
   list, and which the runners imply for every program they build or interpret (`corpus`, `spec-test`, `test`, `selftest`,
@@ -327,9 +327,10 @@
   `fix` writes `.clone()` (see "Constants in the data section" in COMPILER.md). A `var` bound to it, a `consumes` argument and a box of an
   interface still take a copy, and a constant built where it is read gives a let its own value.
 - **A process sets its scheduling priority to one of four levels and reads it back** (`Process.setPriority`, `Process.priority`),
-  the owner's addition: maxon has only `enterBackgroundPriority`, which lowers it to one level. The levels mean the same on
-  every host, a level the host refuses is a typed error and never a substitute, and on Linux every thread of the process is set,
-  `enterBackgroundPriority` included, where maxon's sets the calling thread's alone.
+  the owner's addition, in place of maxon's `Process.enterBackgroundPriority`, which lowers it to one level and which minimaxon
+  does not have: `Process.setPriority(ProcessPriority.background)` is its spelling. The levels mean the same on every host, a
+  level the host refuses is a typed error and never a substitute, and on Linux every thread of the process is set, where
+  maxon's sets the calling thread's alone.
 - **A read of an element lends it.** `get`, `first` and `last` of an array, a fixed array, a slot array and a buffer, a
   `Map`'s `get`, where maxon's copies the value out, and a cursor's `peek`, lend the element where it is, which the collection still owns, as maxon's `get` reads a noncopyable
   element in place, where maxon's copy any other element out. The lend of an array's, a fixed array's, a slot array's and a
@@ -1706,7 +1707,7 @@
 - The OS functions (see "The OS" in SUBSET.md) have maxon's names, signatures and errors, but are a subset, built in rather than
   stdlib code: `FilePath`'s built-in `from` does not resolve a `file://` URL (one is taken as a path); `File` has no `openRead`,
   `Directory.exists`, `removeTree` and `removeContents` are maxon's (`stdlib/system/directory` extends the built-in with the last two), and
-  `Directory.list` lists in the order the system gives; `Process` has `environmentVariable`, `executablePath`, `id`, `setExitCode`, `exit` and `enterBackgroundPriority` built in, and the library's environment functions (see "The OS" in SUBSET.md); `Subprocess.run`
+  `Directory.list` lists in the order the system gives; `Process` has `environmentVariable`, `executablePath`, `id`, `setExitCode` and `exit` built in, and the library's environment functions (see "The OS" in SUBSET.md); `Subprocess.run`
   takes no `workingDirectory:` or `deadline:` (`runWithDeadline` takes the deadline), and `CollectedOutput` has no `status`, `pid` or `durationMs`;
   `SubprocessError` is an enum without maxon's payloads (the name, the reason, the output). Natively the runtime uses
   the `A` Win32 calls, so a path or an argument is bytes in the system's code page rather than UTF-8 turned into
@@ -2130,7 +2131,7 @@
   where maxon answers false; `Process.isAlive` answers false for any id past 2^31 - 1, as maxon's does.
   `Process.currentEnvironmentEntries()` and the rest of the environment functions are maxon's, but the interpreter has no way to
   walk its own environment that the compiler's seed compiles, so a program that calls one is `// native-only` and halts under
-  the interpreter, as one that enters background priority does, and as one that asks `Process.isAlive`, `Process.namespace` or
+  the interpreter, as one that sets or reads its priority does, and as one that asks `Process.isAlive`, `Process.namespace` or
   `Process.endDescendants`, which the seed cannot ask of its own process, or which would end the interpreter's descendants.
 - `Process.hostname()` is minimaxon's, an addition beyond maxon, which has no function for the machine's name: it gives the
   name as Go's `os.Hostname` finds it, and throws `HostnameError.unavailable` where the host gives none (see "The OS" in SUBSET.md). The

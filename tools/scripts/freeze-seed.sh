@@ -44,7 +44,6 @@ cd "$repo_root"
 
 CompilerSourceDirectories="maxon-bin stdlib runtime"
 StageDirectory="$SeedWorkDirectory/stage"
-BuildNice=10
 
 date_stamp="$(date +"$SeedDateFormat")"
 
@@ -60,7 +59,6 @@ commit="$(git rev-parse HEAD)"
 tag="$(seed_tag "$date_stamp" "$commit")"
 
 [ -x "$maxon" ] || { echo "freeze-seed.sh: no compiler at $maxon — run: ./tools/gate.sh compiler" >&2; exit 1; }
-command -v nice >/dev/null 2>&1 || { echo "freeze-seed.sh: nice is not on PATH" >&2; exit 1; }
 
 dirty="$(git status --porcelain -- $CompilerSourceDirectories ':!*.md')"
 [ -z "$dirty" ] || { echo "freeze-seed.sh: uncommitted changes under $CompilerSourceDirectories — the seed is cut at HEAD:" >&2; echo "$dirty" >&2; exit 1; }
@@ -87,7 +85,7 @@ freeze_one() {
 	mkdir -p "$stage"
 	echo "freeze-seed.sh: building $target (log: $log)"
 	maxon_selfargs freeze-seed.sh sh ./tools/gate.sh selfargs "$maxon" "$binary" --target="$target" || return 1
-	nice -n "$BuildNice" "$maxon" "${maxon_selfargs_out[@]}" > "$log" 2>&1 \
+	"$maxon" "${maxon_selfargs_out[@]}" > "$log" 2>&1 \
 		|| { echo "freeze-seed.sh: the $target build failed — see $log" >&2; return 1; }
 	[ -f "$binary" ] || { echo "freeze-seed.sh: the $target build wrote no $binary — see $log" >&2; return 1; }
 

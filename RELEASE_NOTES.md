@@ -272,6 +272,13 @@ release's version as its heading when the release is cut.
   both and is refused where it built the other. A file whose directives do not resolve is refused with the directive's
   diagnostic before anything is listed.
   Fix: name the target (`maxon build <target>`), or remove `export` from a function in a kept branch that is no target.
+- `Process.enterBackgroundPriority()` and the `BackgroundPriority` type are removed: `Process.setPriority` sets the process's
+  priority to any of four levels, and `Process.priority()` reads it back.
+  Fix: call `Process.setPriority(ProcessPriority.background)` with `try`, handling `ProcessPriorityError`, and read the
+  priority with `Process.priority()`.
+- `ProcessPriorityError` has a fourth case, `unexplained`, which `Process.setPriority` throws when the runtime gives an answer
+  that is none of the others; a `match` that names every case of `ProcessPriorityError` no longer covers it.
+  Fix: add an arm for `ProcessPriorityError.unexplained`.
 
 ### Fixed
 

@@ -2229,8 +2229,8 @@ function main() returns ExitCode
 	// child to exit: a runtime that waits first and drains afterwards deadlocks
 	// here, and one that drains stdout to EOF before touching stderr deadlocks on
 	// whichever stream it left alone. The volume comes from long lines rather than
-	// many iterations because the suite runs below normal priority, where a shell
-	// loop of tens of thousands of iterations can starve past the run deadline.
+	// many iterations because a shell loop of tens of thousands of iterations on a
+	// loaded machine can starve past the run deadline.
 	#if os(Windows)
 		let exe = MxExecutable.name("cmd")
 		var argv = StringArray.create(0)
