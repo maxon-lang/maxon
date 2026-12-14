@@ -18,7 +18,10 @@
 // (a deadline's end of the Windows run): the processes of the tree that lead groups of their own would get no hangup, and would
 // outlive the run. Started with the marker's third form, whose argument after it is a token, it ends its program's tree once the
 // program has ended, as a run that ends its tree at its child's exit does (endsTreeAtExit), and writes a frame of each process it
-// ended, with the token, to the program's error stream, which it keeps for that: the library's Wsl.leftRunning takes them out.
+// ended, with the token, to the program's error stream, which it keeps for that: the library's Wsl.leftRunning takes them out. The
+// marker's fourth form is the asker of a launcher route (subprocess.maxon, routeAnswered): given a launcher's token and a verb, it
+// finds that launcher and either sends it SIGQUIT or ends the tree below it, which a run's deadline needs of a program that
+// runs where the Windows run's own process, wsl.exe, reaches neither.
 //
 // Both run before the scheduler, the hash state or anything main would start exists, on the main thread alone: raw system calls and
 // allocUncounted only.
@@ -93,6 +96,32 @@
 	let launcherName = "maxon-launch"
 
 	let endingLauncherName = "maxon-launch-end"
+
+	let askLauncherName = "maxon-launch-ask"
+
+	// The asker's argument vector: its name, the marker, the token of the launcher it asks, then the verb (routeDumpVerb or
+	// routeEndVerb).
+	let askTokenIndex = 2 as Count
+
+	let askVerbIndex = 3 as Count
+
+	// What the asker exits with: 0 for a verb that was done (the dump signal sent, the launcher's tree ended), then one for each way
+	// that it was not.
+	let askNoLauncherExitCode = 3 as Count
+
+	let askIncompleteExitCode = 4 as Count
+
+	let askUnsentExitCode = 5 as Count
+
+	let askRefusedMessage = "maxon-launch: the reserved first argument of WSL's launcher asker was given without a token and a verb, or a verb of its own; a program is never started with it\n"
+
+	// askCommandBytes is the room that the asker reads a process's command line into: the program's path, which fits PATH_MAX, the
+	// marker and the token.
+	let askCommandBytes = 8192 as Count
+
+	let procPrefix = "/proc/"
+
+	let cmdlineSuffix = "/cmdline"
 
 	// The launcher's argument vector: its name, the marker, then the program's own vector, whose first word is the program's path; in
 	// the ending form the token comes between the marker and the program's vector.
@@ -179,6 +208,7 @@
 		if isMarker(marker, name: reaperName) then serveRun()
 		if isMarker(marker, name: launcherName) then serveLaunch(launchProgramIndex)
 		if isMarker(marker, name: endingLauncherName) then serveLaunch(endingLaunchProgramIndex)
+		if isMarker(marker, name: askLauncherName) then serveLaunchAsk()
 	end 'reaperAtStart'
 
 	// The bytes of a process's arguments that runReaperOf reads: room for a reaper's name and the marker, each with its terminator.
@@ -496,6 +526,111 @@
 		launchLoop(run, program: program, signals: signals, errors: errors, token: startWord(1 + launchTokenIndex) if ending else noToken)
 	end 'serveLaunch'
 
+	// serveLaunchAsk is the life of the process that a launcher route starts (subprocess.maxon: routeAnswered), which never returns: it
+	// finds the launcher that was given the token, by the command lines in /proc, and does the verb to it, as Go's
+	// misc/go_android_exec runMain does a second command over its transport when it is sent SIGQUIT. dump sends the launcher SIGQUIT,
+	// which it passes to its program; end ends every process below the launcher, as the launcher does on SIGHUP, and exits only once
+	// that walk is done. The exit code says which: 0 for the verb done, and askNoLauncherExitCode, askUnsentExitCode or
+	// askIncompleteExitCode otherwise. It names the launcher by its token, where Go names the binary, which is inexact.
+	function serveLaunchAsk()
+		if startWord(0) <= askVerbIndex then refuse(askRefusedMessage)
+		let token = startWord(1 + askTokenIndex)
+		let verb = startWord(1 + askVerbIndex)
+		let dumps = isVerb(verb, name: routeDumpVerb)
+		if not dumps and not isVerb(verb, name: routeEndVerb) then refuse(askRefusedMessage)
+		var launcher = 0 as Count
+		if not launcherOfToken(token, pidAddress: __Raw.addressOf(launcher)) then exitProcess(askNoLauncherExitCode)
+		if dumps 'dump'
+			if failed(signalProcess(launcher, signal: dumpSignal)) then exitProcess(askUnsentExitCode)
+			exitProcess(0)
+		end 'dump'
+		if not belowEnded(launcher, errors: noFd, token: noToken) then exitProcess(askIncompleteExitCode)
+		exitProcess(0)
+	end 'serveLaunchAsk'
+
+	// isVerb is whether the zero-terminated argument at an address is the verb's name.
+	function isVerb(argument Count, name String) returns bool
+		let length = __Raw.stringLength(name)
+		return cLength(argument) == length and bytesEqual(argument, other: __Raw.stringBytes(name), count: length)
+	end 'isVerb'
+
+	// launcherOfToken is whether a process of /proc is a launcher given a token (its command line is the program's path, then the
+	// marker of a launcher's form, then the token, each ended by a NUL), and stores its id at an address.
+	function launcherOfToken(token Count, pidAddress Count) returns bool
+		let directory = openPath(procDirectory, flags: linuxOpenDirectory, mode: 0)
+		if failed(directory) then return false
+		let tokenLength = cLength(token)
+		let tailBytes = __Raw.wrappingAdd(__Raw.wrappingAdd(__Raw.stringLength(endingLauncherName), right: tokenLength), right: 4)
+		let tails = allocUncounted(__Raw.wrappingAdd(tailBytes, right: tailBytes))
+		let plainEnd = storedText(storedMarker(tails, name: launcherName), bytes: token, length: tokenLength)
+		let plainLength = __Raw.wrappingSub(plainEnd, right: tails)
+		let endingEnd = storedText(storedMarker(plainEnd, name: endingLauncherName), bytes: token, length: tokenLength)
+		let endingLength = __Raw.wrappingSub(endingEnd, right: plainEnd)
+		let listing = allocUncounted(directoryBufferBytes)
+		let command = allocUncounted(askCommandBytes)
+		var found = false
+		var reading = true
+		while reading 'batches'
+			let filled = __Raw.syscall3(linuxSysGetdents64, arg1: directory, arg2: listing, arg3: directoryBufferBytes)
+			if filled <= 0 'done'
+				reading = false
+			end 'done' else 'batch'
+				var at = 0 as Count
+				while at < filled and not found 'records'
+					let record = __Raw.wrappingAdd(listing, right: at)
+					let pid = decimalArgument(__Raw.wrappingAdd(record, right: linuxDirentNameOffset))
+					if pid != noFd and launcherHolds(pid, command: command, tails: tails, plainLength: plainLength, endingLength: endingLength) 'launcher'
+						__Raw.storeWord(pidAddress, offset: 0, value: pid)
+						found = true
+					end 'launcher'
+					at = __Raw.wrappingAdd(at, right: __Raw.loadWord16(record, offset: linuxDirentLengthOffset))
+				end 'records'
+				if found then reading = false
+			end 'batch'
+		end 'batches'
+		freeUncounted(command)
+		freeUncounted(listing)
+		freeUncounted(tails)
+		closeFd(directory)
+		return found
+	end 'launcherOfToken'
+
+	// launcherHolds is whether the command line of the process of an id is a launcher's of the token that the two tails hold, the
+	// plain form's marker and token, then the ending form's, each ended by a NUL: the bytes after the NUL that ends the program's
+	// path are a tail. A process that is gone, or whose path does not fit the room, holds none.
+	function launcherHolds(pid Count, command Count, tails Count, plainLength Count, endingLength Count) returns bool
+		let path = __Raw.frameBuffer(procPathBytes)
+		let pathLength = cmdlinePath(path, pid: pid)
+		let fd = openPathBytes(path, length: pathLength, flags: linuxOpenReadOnly, mode: 0)
+		if failed(fd) then return false
+		let length = __Raw.syscall3(linuxSysRead, arg1: fd, arg2: command, arg3: askCommandBytes)
+		closeFd(fd)
+		if failed(length) then return false
+		let tailAt = __Raw.wrappingAdd(bytesStop(command, from: 0, limit: length, sought: terminatorByte), right: 1)
+		if tailAt >= length then return false
+		let remaining = __Raw.wrappingSub(length, right: tailAt)
+		let tail = __Raw.wrappingAdd(command, right: tailAt)
+		if remaining >= plainLength and bytesEqual(tail, other: tails, count: plainLength) then return true
+		return remaining >= endingLength and bytesEqual(tail, other: __Raw.wrappingAdd(tails, right: plainLength), count: endingLength)
+	end 'launcherHolds'
+
+	// The room of the path of a process's command line: /proc/, the id's decimal digits, /cmdline and a terminator.
+	let procPathBytes = 64 as Count
+
+	// cmdlinePath writes the path of the command line of the process of an id at an address, and gives its length.
+	function cmdlinePath(at Count, pid Count) returns Count
+		let prefixLength = __Raw.stringLength(procPrefix)
+		let digitsLength = decimalLength(pid, unsigned: true)
+		let suffixLength = __Raw.stringLength(cmdlineSuffix)
+		copyBytes(__Raw.stringBytes(procPrefix), target: at, count: prefixLength)
+		writeDecimal(__Raw.wrappingAdd(at, right: prefixLength), n: pid, unsigned: true, length: digitsLength)
+		let suffixAt = __Raw.wrappingAdd(prefixLength, right: digitsLength)
+		copyBytes(__Raw.stringBytes(cmdlineSuffix), target: __Raw.wrappingAdd(at, right: suffixAt), count: suffixLength)
+		let length = __Raw.wrappingAdd(suffixAt, right: suffixLength)
+		__Raw.storeByte(at, offset: length, value: terminatorByte)
+		return length
+	end 'cmdlinePath'
+
 	// launchFailed says on the fd of errors that the launcher could not execute the program at path, with the errno, and exits as a
 	// shell's exec does.
 	function launchFailed(path Count, errno Count, errors Count)
@@ -517,7 +652,7 @@
 		while true 'serve'
 			if childEnded(program, info: info, options: noWaitOptions, usage: noUsage) 'ended'
 				let status = waitStatusOfSiginfo(info)
-				if reporting != noToken then launchTreeEnded(errors, token: reporting)
+				if reporting != noToken then _ = belowEnded(osProcessId(), errors: errors, token: reporting)
 				endAsProgram(run, status: status)
 			end 'ended'
 			_ = reapOthers(program)
@@ -525,7 +660,7 @@
 			if failed(got) and not interrupted(got) then panic("the launcher's signalfd refused a read")
 			let signal = __Raw.loadWord32(info, offset: linuxSignalfdSignoOffset)
 			if got == linuxSiginfoBytes and signal == linuxSighup 'hungUp'
-				launchTreeEnded(noFd, token: noToken)
+				_ = belowEnded(osProcessId(), errors: noFd, token: noToken)
 				reporting = noToken
 			end 'hungUp' else if got == linuxSiginfoBytes and signal != linuxSigchld 'passed'
 				_ = signalProcess(program, signal: signal)
@@ -533,15 +668,17 @@
 		end 'serve'
 	end 'launchLoop'
 
-	// launchTreeEnded ends every process below the launcher, the subreaper of the program's tree, by the walk that ends a Linux run's
-	// tree from its reaper (endBelow, by the thread's own sleep: the launcher has no scheduler), and, given a token, writes a frame of
-	// each process it ended to the error stream of errors (writeFramedLines), then a line where the end was not complete.
-	function launchTreeEnded(errors Count, token Count)
+	// belowEnded ends every process below the process of an id, a launcher, the subreaper of its program's tree (its own, or the
+	// asker's end of another's), by the walk that ends a Linux run's tree from its reaper (endBelow, by the thread's own sleep: the
+	// launcher has no scheduler). Given a token it writes a frame of each process it ended to the error stream of errors
+	// (writeFramedLines), then a line where the end was not complete, which it says: a process that could not be opened, or that still
+	// ran after the end's bound, is not.
+	function belowEnded(pid Count, errors Count, token Count) returns bool
 		var opened = 0 as Count
-		let own = memberOpen(osProcessId(), answerAddress: __Raw.addressOf(opened))
+		let own = memberOpen(pid, answerAddress: __Raw.addressOf(opened))
 		if own == noMember 'unopened'
 			if token != noToken then launchEndIncomplete(errors, unended: 0)
-			return
+			return false
 		end 'unopened'
 		var complete = 0 as Count
 		var unended = 0 as Count
@@ -556,7 +693,8 @@
 		end 'report'
 		foundRelease(found)
 		memberRelease(own)
-	end 'launchTreeEnded'
+		return complete != 0
+	end 'belowEnded'
 
 	// launchEndIncomplete says on the error stream that the end of the program's tree was not complete: the id of the process that
 	// still ran after it, or that the tree could not be listed.

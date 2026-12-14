@@ -958,6 +958,25 @@ function subprocessDumpGrace(handle Count, ms Count)
 	childDrop(child)
 end 'subprocessDumpGrace'
 
+// subprocessLauncherRoute gives a child the launcher route of the argc NUL-ended tokens of the argv blob, the first the program: a
+// child whose own process is only the transport to where its program runs (WSL's wsl.exe) is asked for its dump and has its tree
+// ended by running the route with the verb dump or end as one more argument (routeAnswered), where the child's own id and job reach
+// nothing of the program. The route is copied, and a second one replaces the first. A word that names no live child is skipped.
+function subprocessLauncherRoute(handle Count, argv Count, argc Count)
+	let child = childHold(handle)
+	if child == 0 then return
+	let length = collectionLength(argv)
+	if not blobHoldsTokens(collectionData(argv), length: length, argc: argc) then panic("subprocessLauncherRoute: the route is not argc tokens, each ended by a NUL")
+	let wait = waitOf(wordAt(child, offset: childRunOffset))
+	freeRoute(wait)
+	let route = allocUncounted(__Raw.wrappingAdd(routeBytesOffset, right: length))
+	__Raw.storeWord(route, offset: routeArgcOffset, value: argc)
+	__Raw.storeWord(route, offset: routeLengthOffset, value: length)
+	copyBytes(collectionData(argv), target: fieldAt(route, offset: routeBytesOffset), count: length)
+	__Raw.storeWord(wait, offset: waitRouteOffset, value: route)
+	childDrop(child)
+end 'subprocessLauncherRoute'
+
 // The word that subprocessEndTree answers for a tree that is still running after the kill, -3.
 let endTreeSurvived = 0xFFFFFFFFFFFFFFFD as Count
 
@@ -1004,6 +1023,7 @@ function endTreeOf(wait Count, endsRun bool) returns Count
 	if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedTree)
 	if state == endNotMade 'unmade'
 		askedForDump(wait)
+		routeEnded(wait)
 		let refused = endTree(wait, names: false)
 		if refused != 0 'refused'
 			__Raw.storeRelease(wait, offset: waitKilledOffset, value: endNotMade)
@@ -1013,7 +1033,7 @@ function endTreeOf(wait Count, endsRun bool) returns Count
 		forestallExitEnd(wait)
 	end 'unmade'
 	var answer = 0 as Count
-	if not treeEnded(wait) 'survived'
+	if not endComplete(wait) 'survived'
 		setLastError(systemFailure(failureStepProgram, code: codeGeneralFailure))
 		answer = endTreeSurvived
 		if makesRunEnd then __Raw.storeRelease(wait, offset: waitRunEndedOffset, value: runEndedSurvived)
@@ -1087,6 +1107,7 @@ function subprocessReleaseHandle(handle Count)
 	let run = wordAt(child, offset: childRunOffset)
 	if wordAt(child, offset: childStateOffset) == childIdle then renounceRun(run)
 	freeLeft(waitOf(run))
+	freeRoute(waitOf(run))
 	free(run)
 	if wordAt(child, offset: childInputOffset) != 0 then free(wordAt(child, offset: childInputOffset))
 	free(child)

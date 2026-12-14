@@ -165,8 +165,10 @@ end 'wordAt'
 // (askedForDump, 0 for none), on Linux the pid of the run's reaper and the key of the entry of the child's own exit once the reaper ended before it
 // relayed the child's status (noEntry until then: the status is lost, runStatusLost), whether a green thread is asking whether the
 // child has exited (lookHold), what an end of the child's run left (runEndedTree), what the end of the tree at the child's exit left
-// (exitEnd: the room and the length of its report, its verdict and the id of a process it did not end), what the reap that took the
-// child's status measured of it (a usage), and a record for each of the two output streams and for the input.
+// (exitEnd: the room and the length of its report, its verdict and the id of a process it did not end), the launcher route of the
+// child (subprocessLauncherRoute: a record of its program and arguments, 0 for none) and whether the end it made was incomplete
+// (routeEnded), what the reap that took the child's status measured of it (a usage), and a record for each of the two output streams
+// and for the input.
 let waitProcessKeyOffset = 0
 
 let waitChildOffset = 8
@@ -207,7 +209,11 @@ let waitLeftVerdictOffset = 144
 
 let waitLeftUnendedOffset = 152
 
-let waitUsageOffset = 160
+let waitRouteOffset = 160
+
+let waitRouteIncompleteOffset = 168
+
+let waitUsageOffset = 176
 
 let waitOutputOffset = waitUsageOffset + usageBytes
 
@@ -734,6 +740,7 @@ function endRun(wait Count)
 	if state == endNotMade 'unmade'
 		forestallExitEnd(wait)
 		askedForDump(wait)
+		routeEnded(wait)
 		_ = endTree(wait, names: false)
 	end 'unmade'
 	__Raw.storeRelease(wait, offset: waitKilledOffset, value: endMade)
@@ -820,17 +827,93 @@ let noDumpGrace = 0 as Count
 // that has a dump grace (subprocessDumpGrace) for the dump of its runtime's state (askDump) and give it that long to exit before the
 // tree is ended; the run stays one that the deadline ended. A child that has ended is not asked, since its id may be another's by
 // then, and one that cannot be asked, a Windows process that runs no Maxon scheduler, is given no grace. The look at the child is a
-// green sleep, as the end of the tree's is, so the run's streams go on reading what the child writes of its dump.
+// green sleep, as the end of the tree's is, so the run's streams go on reading what the child writes of its dump. A child with a
+// launcher route is asked through it (routeAnswered), the grace starting once the route's program has exited: the child's own process
+// is no Maxon scheduler, and its program runs where the child's id names nothing.
 function askedForDump(wait Count)
 	let grace = wordAt(wait, offset: waitDumpGraceOffset)
 	if grace == noDumpGrace or endedNow(wait) then return
-	if not askDump(wordAt(wait, offset: waitPidOffset)) then return
+	var asked = false
+	if wordAt(wait, offset: waitRouteOffset) == noRoute 'direct'
+		asked = askDump(wordAt(wait, offset: waitPidOffset))
+	end 'direct' else 'routed'
+		asked = routeAnswered(wait, verb: routeDumpVerb, boundMs: grace)
+	end 'routed'
+	if not asked then return
 	let bound = try osClockMillis() + grace otherwise panic("a dump grace past the end of the clock")
 	while not endedNow(wait) 'grace'
 		if osClockMillis() >= bound then return
 		sleepMs(treePollMs)
 	end 'grace'
 end 'askedForDump'
+
+// noRoute is the launcher route of a child that is reached by its own process.
+let noRoute = 0 as Count
+
+// The verbs of a route: its program is given one as its last argument, to ask the launcher's program for its dump or to end the tree
+// below the launcher.
+let routeDumpVerb = "dump"
+
+let routeEndVerb = "end"
+
+// A route's record (subprocessLauncherRoute): how many tokens it has, the length of their bytes and the bytes, each token ended by a
+// NUL.
+let routeArgcOffset = 0 as Count
+
+let routeLengthOffset = 8 as Count
+
+let routeBytesOffset = 16 as Count
+
+// routeEndBoundMs is how long the run of a route's end is waited for: the walk it makes is bounded by treeEndBoundMs, and the run's
+// own start comes before it.
+let routeEndBoundMs = (treeEndBoundMs * 2) as Count
+
+// routeAnswered runs the launcher route of a wait's child with a verb added, as a run of its own that discards its streams, and says
+// whether its program exited 0 within boundMs: a program that could not start, was ended at the bound or exited with another code (no
+// launcher found for the child, or an end that was not complete) has not answered. The route is the one door to a child whose own
+// process is only the transport to where its program runs, as Go's misc/go_android_exec runMain runs a second command over the
+// transport, `adb exec-out killall -QUIT`, when it is sent SIGQUIT. The route names the launcher by a token where Go names the binary
+// by its name, which is inexact. The run is made and waited for on the green thread of the end that asks.
+function routeAnswered(wait Count, verb String, boundMs Count) returns bool
+	let route = wordAt(wait, offset: waitRouteOffset)
+	let length = wordAt(route, offset: routeLengthOffset)
+	let verbLength = __Raw.stringLength(verb)
+	let blob = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(length, right: verbLength), right: 1))
+	copyBytes(fieldAt(route, offset: routeBytesOffset), target: blob, count: length)
+	copyBytes(__Raw.stringBytes(verb), target: fieldAt(blob, offset: length), count: verbLength)
+	__Raw.storeByte(blob, offset: __Raw.wrappingAdd(length, right: verbLength), value: 0)
+	let request = newRequest(blob, argc: __Raw.wrappingAdd(wordAt(route, offset: routeArgcOffset), right: 1), inputKind: spawnStdinNone, outputKind: spawnOutputDiscard, outputLimit: noLimit, errorKind: spawnOutputDiscard, errorLimit: noLimit, flags: 0)
+	let handle = spawnAnswer(request, held: 0, mode: childAttached)
+	freeUncounted(blob)
+	if handle == noHandle or handle == detachRefused or handle == startTreeNotEnded then return false
+	let result = subprocessWaitCollect(handle, ms: boundMs)
+	var answered = false
+	if result != noHandle 'collected'
+		answered = subprocessResultStatusKind(result) == resultExited and subprocessResultStatusCode(result) == 0
+		subprocessResultRelease(result)
+	end 'collected'
+	subprocessReleaseHandle(handle)
+	return answered
+end 'routeAnswered'
+
+// routeEnded ends the tree below the launcher of a child that has a route, before the end of the child's own process: the end that
+// the route's program makes is bounded and says in the wait whether it was complete (endComplete).
+function routeEnded(wait Count)
+	if wordAt(wait, offset: waitRouteOffset) == noRoute then return
+	if not routeAnswered(wait, verb: routeEndVerb, boundMs: routeEndBoundMs) then __Raw.storeWord(wait, offset: waitRouteIncompleteOffset, value: set)
+end 'routeEnded'
+
+// endComplete is whether the end of a child's tree left nothing running: the system's own tree (treeEnded) and, where the child has a
+// route, the tree below its launcher.
+function endComplete(wait Count) returns bool
+	return treeEnded(wait) and wordAt(wait, offset: waitRouteIncompleteOffset) == unset
+end 'endComplete'
+
+// freeRoute frees the route that a child's wait kept, once the run is let go.
+function freeRoute(wait Count)
+	let route = wordAt(wait, offset: waitRouteOffset)
+	if route != noRoute then freeUncounted(route)
+end 'freeRoute'
 
 // streamDeadline is the deadline of the streams of a run: the run's, past the dump grace, so that the dump the child writes as the
 // deadline asks for it is read.
@@ -1003,7 +1086,7 @@ end 'awaitChild'
 // processes that hold its pipes, which the deadline ends too, and the wait says whether part of the tree was still running after.
 function endDeadlineTree(wait Count)
 	endRun(wait)
-	if not treeEnded(wait) then __Raw.storeWord(wait, offset: waitSurvivedOffset, value: set)
+	if not endComplete(wait) then __Raw.storeWord(wait, offset: waitSurvivedOffset, value: set)
 end 'endDeadlineTree'
 
 // argumentAt is the address of the argument at an index of an array of strings, which stays there: its bytes are

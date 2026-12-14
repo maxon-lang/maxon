@@ -1455,6 +1455,13 @@
   green sleep, for up to `ms` for it to exit, and only then end its tree; the run stays one that the deadline ended. The streams of
   the run read until the deadline and the grace (`streamDeadline`), so the dump the child writes is collected. 0 is no grace, and a
   word that names no live child is skipped. The interpreter halts on the row.
+- **`__Builtins.subprocessLauncherRoute(handle, argv, argc)` gives a child a launcher route**, an addition beyond maxon: the `argc`
+  NUL-ended tokens of the `argv` blob, a program and its arguments, for a child whose own process is only the transport to where its
+  program runs (`wsl.exe`). The dump that a deadline or `subprocessEndTree` asks for (`askedForDump`) and the end of the child's tree
+  (`routeEnded`) first run the route as a run of its own with the verb `dump` or `end` as one more argument, which reaches the program
+  and its tree where the child's id and job reach nothing of them. The `dump` run is bounded by the dump grace, which starts once it has
+  exited; the `end` run is bounded by twice the tree's end bound; a route whose program exits other than 0 is a dump not asked, and an
+  end that was not complete (`TreeEnd.survived`). A word that names no live child is skipped, and the interpreter halts on the row.
 - **`__Builtins.subprocessResultUsage` and `subprocessChildUsage` give the most memory a child had committed** (figure 4, bit 2 of
   figure 0) where the system keeps it of a process that has ended: Windows' peak pagefile usage. Linux and macOS do not (a reaped
   Linux child has no address space to read `VmPeak` from, `wait4` gives no such figure, and macOS's footprint peak is read from a live
