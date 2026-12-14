@@ -3,7 +3,9 @@
 // a listed child (testHoldListedOpen); at the first, the open of the one child this program started, a detached shell that executes
 // sleep on a hangup, it sends the hangup and waits until the shell is sleep, then lets the end go. The end runs on a green thread of
 // its own while main answers the holds. Each wait on the shell is for what the kernel says of it, with no bound but the runner's
-// deadline.
+// deadline. A shell started with SIGHUP ignored cannot trap it (POSIX), and a child keeps an ignored SIGHUP as Go's os/exec's
+// does, so a run under nohup would wait for good: main gives SIGHUP its default action before it starts the shell, and the wait
+// for the trap fails at once on a shell that ignores SIGHUP.
 // unsupported-targets: x64-windows, arm64-macos
 //> the end is complete: true
 //> the shell executed sleep at the first open: true
@@ -24,6 +26,9 @@ let reportRoom = 4096 as Count
 // The mask line of /proc/<pid>/status of the signals a process catches, in hexadecimal; SIGHUP is its lowest bit.
 let caughtKey = "SigCgt:\t"
 
+// The mask line of the signals a process ignores.
+let ignoredKey = "SigIgn:\t"
+
 let hangupBit = 1 as Byte
 
 // The record that the end's green thread shares with main: what the end answered, and whether it has returned.
@@ -37,6 +42,9 @@ let endRecordBytes = 24 as Count
 
 function main() returns ExitCode
 	let scheduler = schedulerOf(__Raw.threadContext())
+	let action = alloc(linuxSigactionBytes)
+	if not signalActionTaken(linuxSighup, handler: linuxSigDefault, flags: 0, action: action, found: noOldAction) then panic("SIGHUP was not given its default action")
+	free(action)
 	let shell = spawnDetached(shellScript)
 	awaitCaughtHangup(shell)
 	testHoldsChange(scheduler, clear: everyHold, add: testHoldListedOpen)
@@ -116,19 +124,23 @@ function awaitCaughtHangup(pid Count)
 	let buffer = alloc(fileRoom)
 	while true 'looks'
 		let length = readSmallFile("/proc/{pid}/status", buffer: buffer, room: fileRoom)
-		if not failed(length) and catchesHangup(buffer, length: length) then break 'looks'
+		if not failed(length) and hasHangup(buffer, length: length, key: ignoredKey) 'ignored'
+			_ = signalProcess(pid, signal: linuxSigkill)
+			panic("the shell {pid} ignores SIGHUP, which its trap cannot change")
+		end 'ignored'
+		if not failed(length) and hasHangup(buffer, length: length, key: caughtKey) then break 'looks'
 		greenSleep(settleNanos)
 	end 'looks'
 	free(buffer)
 end 'awaitCaughtHangup'
 
-// catchesHangup is whether a status's mask of caught signals has SIGHUP's bit, the last of its hexadecimal digits.
-function catchesHangup(status Count, length Count) returns bool
+// hasHangup is whether a status's mask of signals of a key has SIGHUP's bit, the last of its hexadecimal digits.
+function hasHangup(status Count, length Count, key String) returns bool
 	var start = 0 as Count
 	var stop = 0 as Count
-	if not prefixedLine(status, length: length, prefix: caughtKey, startAddress: __Raw.addressOf(start), stopAddress: __Raw.addressOf(stop)) then return false
+	if not prefixedLine(status, length: length, prefix: key, startAddress: __Raw.addressOf(start), stopAddress: __Raw.addressOf(stop)) then return false
 	return (__Raw.loadByte(status, offset: __Raw.wrappingSub(stop, right: 1)) and hangupBit) != 0
-end 'catchesHangup'
+end 'hasHangup'
 
 // prefixedLine finds the first line of a buffer that starts with a prefix and holds more than it, and stores where the line starts
 // and where it stops, before its newline, at the addresses; it says whether there is one.
