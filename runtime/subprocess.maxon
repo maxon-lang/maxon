@@ -356,6 +356,12 @@ let streamNoSuchChild = 3 as Count
 // noLimit is the limit of a stream that keeps all it reads.
 let noLimit = 0
 
+// newRunRequest is a new request for a child whose two outputs are of one kind and keep all they read: the shape of a library's run,
+// of a command of a route's launcher and of a command line's.
+function newRunRequest(blob Count, argc Count, inputKind Count, outputKind Count, flags Count) returns Count
+	return newRequest(blob, argc: argc, inputKind: inputKind, outputKind: outputKind, outputLimit: noLimit, errorKind: outputKind, errorLimit: noLimit, flags: flags)
+end 'newRunRequest'
+
 let inputTextOffset = 8
 
 let inputLengthOffset = 16
@@ -882,7 +888,7 @@ function routeAnswered(wait Count, verb String) returns bool
 	copyBytes(fieldAt(route, offset: routeBytesOffset), target: blob, count: length)
 	copyBytes(__Raw.stringBytes(verb), target: fieldAt(blob, offset: length), count: verbLength)
 	__Raw.storeByte(blob, offset: __Raw.wrappingAdd(length, right: verbLength), value: 0)
-	let request = newRequest(blob, argc: __Raw.wrappingAdd(wordAt(route, offset: routeArgcOffset), right: 1), inputKind: spawnStdinNone, outputKind: spawnOutputDiscard, outputLimit: noLimit, errorKind: spawnOutputDiscard, errorLimit: noLimit, flags: 0)
+	let request = newRunRequest(blob, argc: __Raw.wrappingAdd(wordAt(route, offset: routeArgcOffset), right: 1), inputKind: spawnStdinNone, outputKind: spawnOutputDiscard, flags: 0)
 	let handle = spawnAnswer(request, held: 0, mode: childAttached)
 	freeUncounted(blob)
 	if handle == noHandle or handle == detachRefused or handle == startTreeNotEnded then return false
@@ -1124,7 +1130,7 @@ function runChild(executable String, arguments Count, directory String, hasInput
 	end 'nul'
 	let blob = argvBlob(executable, arguments: arguments)
 	let inputKind = spawnStdinBytes if hasInput else spawnStdinInherit
-	let request = newRequest(blob, argc: __Raw.wrappingAdd(wordAt(arguments, offset: arrayLengthOffset), right: 1), inputKind: inputKind, outputKind: spawnOutputCollect, outputLimit: noLimit, errorKind: spawnOutputCollect, errorLimit: noLimit, flags: 0)
+	let request = newRunRequest(blob, argc: __Raw.wrappingAdd(wordAt(arguments, offset: arrayLengthOffset), right: 1), inputKind: inputKind, outputKind: spawnOutputCollect, flags: 0)
 	storeText(request, offset: requestDirectoryOffset, bytes: __Raw.stringBytes(directory), length: __Raw.stringLength(directory))
 	if hasInput then storeText(request, offset: requestInputOffset, bytes: __Raw.stringBytes(input), length: __Raw.stringLength(input))
 	let run = allocUncounted(runRecordBytes)
@@ -1284,7 +1290,7 @@ function osRunCommandLine(line String, errorAddress Count) returns Count
 		return 0
 	end 'nul'
 	let blob = commandLineBlob(line)
-	let request = newRequest(blob, argc: commandLineArgc, inputKind: spawnStdinInherit, outputKind: spawnOutputInherit, outputLimit: noLimit, errorKind: spawnOutputInherit, errorLimit: noLimit, flags: commandLineFlags)
+	let request = newRunRequest(blob, argc: commandLineArgc, inputKind: spawnStdinInherit, outputKind: spawnOutputInherit, flags: commandLineFlags)
 	let run = allocUncounted(runRecordBytes)
 	let failure = runRequest(request, blob: blob, run: run, deadlineMs: noDeadline)
 	if failure != 0 'failed'
@@ -2013,8 +2019,7 @@ end 'osRunCommandLine'
 		let legacy = allocUncounted(__Raw.wrappingAdd(__Raw.wrappingAdd(windowsLength, right: subdirectoryLength), right: 2))
 		copyBytes(windows, target: legacy, count: windowsLength)
 		var at = storeNextByte(legacy, offset: windowsLength, value: pathSeparator)
-		copyBytes(__Raw.stringBytes(legacySystemSubdirectory), target: __Raw.wrappingAdd(legacy, right: at), count: subdirectoryLength)
-		at = __Raw.wrappingAdd(at, right: subdirectoryLength)
+		at = storeNextText(legacy, offset: at, text: legacySystemSubdirectory)
 		__Raw.storeByte(legacy, offset: at, value: 0)
 		return foundInSystem(legacy, name: name, nameLength: nameLength, asGiven: asGiven, extensions: extensions, extensionsLength: extensionsLength)
 	end 'foundInLegacySystem'
