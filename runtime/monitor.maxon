@@ -289,11 +289,6 @@ end 'askAgain'
 // not an ask again, one a slice: a tick that green threads inherit from one another (runqGet) holds more than one, and the
 // ask is the slice's, which a green thread that inherits the slice inherits too (execute), so asking the one that runs then
 // is asking again.
-//
-// While a debugger holds the program (contextDebuggerHeldOffset of the main thread's context, read on every round) the ask
-// is only the cooperative mark, which the slice-ending points of a green thread honour, and no signal is sent and no thread
-// suspended: a stop that diverts a thread the debugger stands on or steps would put its registers where the debugger did not
-// leave them. Go has no such hold.
 function preemptOne(scheduler Count, proc Count, again bool) returns bool
 	let thread = __Raw.loadAcquire(proc, offset: procThreadOffset)
 	if thread == noThread then return false
@@ -301,14 +296,10 @@ function preemptOne(scheduler Count, proc Count, again bool) returns bool
 	if g == noGreen then return false
 	__Raw.storeRelease(g, offset: greenPreemptOffset, value: set)
 	countPreempt(scheduler, offset: preemptCountAsksOffset, value: 1)
-	if not debuggerHolds(scheduler) then preemptThread(scheduler, context: thread, g: g)
+	preemptThread(scheduler, context: thread, g: g)
 	if not again then stepCount(scheduler, offset: schedPreemptAsksOffset)
 	return true
 end 'preemptOne'
-
-function debuggerHolds(scheduler Count) returns bool
-	return __Raw.loadAcquire(__Raw.loadWord(scheduler, offset: schedMainThreadOffset), offset: contextDebuggerHeldOffset) != unset
-end 'debuggerHolds'
 
 // The exit claim, Go's suspendLock of os_windows.go: a thread the monitor has suspended may hold a lock of the system's that
 // ExitProcess takes, so the monitor suspends a thread only while it holds the claim, a runtime lock, and a thread that ends

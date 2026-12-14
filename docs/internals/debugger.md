@@ -46,16 +46,11 @@ thread's registers in between. On macOS a thread answered while its task is susp
 to its code the kernel delivers a signal pending on it, so the registers the engine then reads or writes are the signal
 frame's, and a write of its state waits on a thread that runs, which a signal to the debugger aborts. Windows keeps the
 contract by itself, since a debug event holds the whole process until the next wait continues it. `MAXON_DEBUG_STOP_HOLD`
-([Environment Variables](../CLI_REFERENCE.md#environment-variables)) pins it on macOS: at each report it runs the program
+([Environment Variables](../CLI_REFERENCE.md#environment-variables)) pins it on macOS: at the first report of each site it runs the program
 for a bound with the reported thread unanswered, and says whether that thread ran.
 
-**The held word.** When the program parks at its entry, the engine writes 1 into the word `contextDebuggerHeldOffset` of the
-main thread's context, which it finds through the runtime's `g.mainContext` and the sidecar's figure of the word, before the
-program runs past the entry; a sidecar without them refuses the launch. While the word is set, the runtime's monitor still
-marks a green thread that overruns its slice, which yields at its next cooperative check, but stops none asynchronously (no
-signal on macOS, no suspension on Windows), so a stop never moves a thread the debugger stands on or steps. A detach clears
-the word once its drain has taken every event and every thread is held, before it lets the program go, and a clear that
-fails fails the detach; the session's end kills the program and leaves the word as it is.
+**Preemption.** A debugged program is preempted asynchronously as any program is. Correctness at a stop rests on the host
+contract (an exception stays unanswered until the program runs) and on the step-resume trap.
 
 **Resuming off a breakpoint.** The engine lifts the trap, single-steps the thread over the instruction and plants the trap
 again. Every other thread is suspended for that one step, so a trap is out only while the stepping thread runs.
@@ -64,7 +59,8 @@ again. Every other thread is suspended for that one step, so a trap is out only 
 entry of the runtime's signal trampoline, `rt.sigreturn`, with the instruction it was to step unrun, and the trampoline
 returns to it once the handler has run. The engine tells such a landing from a step's (`DebugEngine.stepLanding`: a step
 from outside the trampoline that lands in it), lands the step as any other, and plants a trap of the purpose `stepResume` at
-the pc of the context the signal was delivered, keyed by the thread and that context's stack pointer; the motion runs on,
+the pc of the context the signal was delivered (signals pending together are delivered one on another, each at the
+trampoline's entry in the context of the one before, and the step's context is the first outside the trampoline), keyed by the thread and that context's stack pointer; the motion runs on,
 the step owed. When that thread reaches the trap with that stack pointer, the purpose is lifted and the step begins again,
 with no stop; another thread there, or the same one at another depth, stops as at any trap. A stop that settles the motion
 lifts the trap, and the step is owed no longer. The predicate never holds on Windows, which has no such trampoline.

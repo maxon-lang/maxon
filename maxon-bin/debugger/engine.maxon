@@ -159,8 +159,6 @@ export union EntryPark
 	refused(reason String)
 end 'EntryPark'
 
-let unplacedHeldWordReason = "the program's sidecar lacks the figure of the word that tells its monitor a debugger holds it, or its image the main thread's context, which keep the monitor from stopping a green thread: build it again with this compiler"
-
 // Outcome is how a run or a step of the program ended: a stop of a thread at an address for a reason, the arrival at
 // the return point of a step, the stop of a pause's break-in, a lifted trap that a thread took before its byte
 // was written back (put back on that byte, and passed), its end, or the wait's budget.
@@ -411,16 +409,10 @@ export type DebugEngine uses H where H implements DebugHost
 	end 'unreached'
 
 	// enteredAt parks the program at its entry, whose trap a thread took, putting the thread back on the instruction it covers
-	// and lifting the trap, once the program's monitor is told a debugger holds it; a trap anywhere else is no stop the launch
-	// asked for.
+	// and lifting the trap; a trap anywhere else is no stop the launch asked for.
 	function enteredAt(mutates self, t Count, address Count, entry Count) returns EntryPark
 		if minus(address, by: textBase) != entry then return EntryPark.refused("the program trapped at {hexWord(address)} before it reached its entry, {hexWord(entry)} of its code")
 		if not host.setProgramCounter(t, address: address) then return EntryPark.refused("the thread that reached the program's entry cannot be put back on it")
-		match consumes withdrawPreemption(self, held: true) 'withdrawn'
-			written then break
-			unplaced then return EntryPark.refused(unplacedHeldWordReason)
-			unwritable then return EntryPark.refused("the word that tells the program's monitor a debugger holds it, which keeps the monitor from stopping a green thread, cannot be written")
-		end 'withdrawn'
 		self.lift(entry, purpose: TrapPurpose.entry)
 		thread = t
 		state = ProgramState.parked
@@ -668,13 +660,20 @@ export type DebugEngine uses H where H implements DebugHost
 
 	// stepLanding is where the step's thread landed. The system answers the step with a signal pending by delivering it first, so
 	// the thread lands at the entry of macOS's trampoline, rt.sigreturn, with its instruction unrun, and the trampoline returns
-	// to it at the pc and stack pointer of the context it was delivered. A step from inside the trampoline lands in it by itself.
+	// to it at the pc and stack pointer of the context it was delivered. Signals pending together are delivered one on another,
+	// each to the trampoline's entry in the context of the one before, so the instruction is the first context outside it. A step
+	// from inside the trampoline lands in it by itself.
 	function stepLanding(step StepInFlight, registers RegisterFile) returns StepLanding
 		if not self.inTrampoline(registers.pc) or self.inTrampoline(step.pc) then return StepLanding.landed
-		return match consumes signalStopped(self, frame: contextSeed(registers)) 'resume'
-			some(stopped) gives StepLanding.diverted(ReturnPoint.make(minus(stopped.pc, by: textBase), sp: stopped.sp))
-			none gives StepLanding.unresumable
-		end 'resume'
+		var frame = contextSeed(registers)
+		for k in 0 upto mostFrames 'delivered'
+			match consumes signalStopped(self, frame: frame) 'resume'
+				some(stopped) then frame = stopped
+				none then return StepLanding.unresumable
+			end 'resume'
+			if not self.inTrampoline(frame.pc) then return StepLanding.diverted(ReturnPoint.make(minus(frame.pc, by: textBase), sp: frame.sp))
+		end 'delivered'
+		return StepLanding.unresumable
 	end 'stepLanding'
 
 	function inTrampoline(pc Count) returns bool
@@ -1130,8 +1129,8 @@ export type DebugEngine uses H where H implements DebugHost
 	// answered before it stops reporting the program's events, since the system hands an event it drops to the program as an
 	// exception of its own. A running program is broken into first, so that each trap a thread took before its byte was written
 	// back is reported ahead of the break-in. Once no event is still to come, every thread is held until the system has let the
-	// program go, so that it runs on from where it stood and not from wherever the drain let it reach, and the program's monitor
-	// is told no debugger holds it before that. An end that came first is reported as itself.
+	// program go, so that it runs on from where it stood and not from wherever the drain let it reach. An end that came first is
+	// reported as itself.
 	export function detach(mutates self) returns DebugReply
 		self.abandonMotion()
 		self.liftHolds()
@@ -1142,7 +1141,7 @@ export type DebugEngine uses H where H implements DebugHost
 			host.letHeldGo()
 			return self.ended(code.unwrap())
 		end 'ended'
-		if not self.releasedMonitor() or not host.detach() 'refused'
+		if not host.detach() 'refused'
 			state = ProgramState.detachFailed
 			failedSession = true
 			return DebugReply.failed(detachFailedMessage)
@@ -1150,16 +1149,6 @@ export type DebugEngine uses H where H implements DebugHost
 		state = ProgramState.detached
 		return DebugReply.detached
 	end 'detach'
-
-	// releasedMonitor tells the program's monitor no debugger holds it any more, which a detached program needs to be preempted
-	// again: every thread is held, so that no stop is sent between the write and the detach.
-	function releasedMonitor() returns bool
-		return match withdrawPreemption(self, held: false) 'withdrawn'
-			written gives true
-			unplaced or
-			unwritable gives false
-		end 'withdrawn'
-	end 'releasedMonitor'
 
 	// drainEvents answers the event that waits and every one behind it, as a run would (a thread on a lifted trap put back on its
 	// byte, a fault handed on), waiting for the trap of a break-in still to come and holding every thread from then on, and gives

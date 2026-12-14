@@ -337,13 +337,25 @@ let sampleChunkBytes = 4096 as Count
 #if os(macOS)
 	let machWordMask = 0xFFFFFFFF as Count
 
-	// machFrameRegisterBytes are an mcontext64's fp, lr, sp and pc, which the state holds in the same order.
-	let machFrameRegisterBytes = macosMcontextPcOffset + wordBytes - macosMcontextFpOffset
+	// machStateRegisterBytes are an mcontext64's x0 to x28, fp, lr, sp and pc, which ARM_THREAD_STATE64 holds in the same order.
+	let machStateRegisterBytes = macosMcontextPcOffset + wordBytes - macosMcontextThreadStateOffset
 
 	// machResult is a kern_return_t or a mach_port_t, a 32-bit word.
 	function machResult(value Count) returns Count
 		return value and machWordMask
 	end 'machResult'
+
+	// machSignalledState puts in state, for a thread stopped in the trampoline, the registers of the code the signal stopped. Signals
+	// pending together are delivered one on another, each to the trampoline's entry in the context of the one before, so the code
+	// is the first context outside the trampoline; each signal is masked in its own handler, so no more than macosLastSignal
+	// deliveries stand on one another.
+	function machSignalledState(task Count, state Count, into Count, size Count)
+		for delivery in 0 upto macosLastSignal 'delivered'
+			if not machReadSignalContext(task, state: state, into: into, size: size) then return
+			let registers = __Raw.wrappingAdd(__Raw.loadWord(into, offset: 0), right: macosMcontextThreadStateOffset)
+			if machResult(__Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: registers, arg3: machStateRegisterBytes, arg4: state, arg5: size)) != machSuccessCode then return
+		end 'delivered'
+	end 'machSignalledState'
 
 	// machReadSignalContext reads into the word at into the address of the mcontext a signal was delivered with, for a thread
 	// stopped in the trampoline the Sampler's words after the state span: in x4 before the end of the first span, and in the slot
@@ -430,12 +442,12 @@ end 'profileMachReleaseMemory'
 // profileMachSample is maxon's __prof_mach_sample(task, thread, state, info, window, capacity): the whole suspended window of
 // a sample in one routine, so that every path after a suspend reaches the resume. It refuses the calling thread first, which
 // would never resume itself. Suspended, the thread's ARM_THREAD_STATE64 is read into state; a thread stopped in the signal
-// trampoline (the words after the state span it) has the interrupted fp, lr, sp and pc read from the signal's ucontext into the
-// state instead, so the sample is charged to the code the signal interrupted. Then its stack is copied from sp into the
-// window, a chunk at a time up to the capacity, its THREAD_BASIC_INFO read into info, and it is resumed. The answer is the bytes
-// copied, or sampleThreadGone, sampleNoRegisters or sampleCallingThread. The scratch is taken before the suspend, and the Mach
-// functions are imports the loader bound at the start: a thread of this process could be suspended holding the loader's or
-// the allocator's lock.
+// trampoline (the words after the state span it) has the interrupted registers read from the signal's ucontext into the state
+// instead, so the sample is charged to the code the signal interrupted (machSignalledState). Then its stack is copied from sp
+// into the window, a chunk at a time up to the capacity, its THREAD_BASIC_INFO read into info, and it is resumed. The answer
+// is the bytes copied, or sampleThreadGone, sampleNoRegisters or sampleCallingThread. The scratch is taken before the suspend,
+// and the Mach functions are imports the loader bound at the start: a thread of this process could be suspended holding the
+// loader's or the allocator's lock.
 function profileMachSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 Count) returns Count
 	#if os(macOS)
 		let task = a0
@@ -459,11 +471,7 @@ function profileMachSample(a0 Count, a1 Count, a2 Count, a3 Count, a4 Count, a5 
 		__Raw.storeWord(countAddress, offset: 0, value: macosThreadStateWords)
 		let gotState = machResult(__Raw.callImport4("thread_get_state", arg1: thread, arg2: macosArmThreadState64, arg3: state, arg4: countAddress))
 		if gotState == machSuccessCode 'registers'
-			if machReadSignalContext(task, state: state, into: contextAddress, size: sizeAddress) 'delivered'
-				let registers = __Raw.wrappingAdd(__Raw.loadWord(contextAddress, offset: 0), right: macosMcontextFpOffset)
-				let into = __Raw.wrappingAdd(state, right: macosThreadStateFpOffset)
-				_ = __Raw.callImport5("mach_vm_read_overwrite", arg1: task, arg2: registers, arg3: machFrameRegisterBytes, arg4: into, arg5: sizeAddress)
-			end 'delivered'
+			machSignalledState(task, state: state, into: contextAddress, size: sizeAddress)
 			let stackPointer = __Raw.loadWord(state, offset: macosThreadStateSpOffset)
 			var copied = 0 as Count
 			while copied < capacity 'chunks'

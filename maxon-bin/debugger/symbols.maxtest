@@ -184,8 +184,13 @@ end 'signalSidecar'
 
 // signalStack is the stack of the delivery: the trampoline's frame record and its slot, the ucontext and its mcontext.
 function signalStack() returns WordMemory
+	return WordMemory.of(stackBase, words: signalStackWords())
+end 'signalStack'
+
+// signalStackWords are signalStack's words, from stackBase, with room above them for a delivery's frame on another.
+function signalStackWords() returns project.CountList
 	var words = project.CountList.create(0)
-	for i in 0 upto 0x70 'zeros'
+	for i in 0 upto 0x140 'zeros'
 		words.push(0)
 	end 'zeros'
 	placed(words, at: wordAt(trampolineFp), value: spinFp)
@@ -196,8 +201,8 @@ function signalStack() returns WordMemory
 	placed(words, at: wordAt(plus(mcontextAt, by: target.macosMcontextLrOffset)), value: staleLink)
 	placed(words, at: wordAt(plus(mcontextAt, by: target.macosMcontextSpOffset)), value: spinSp)
 	placed(words, at: wordAt(plus(mcontextAt, by: target.macosMcontextPcOffset)), value: spinPc)
-	return WordMemory.of(stackBase, words: words)
-end 'signalStack'
+	return words
+end 'signalStackWords'
 
 function placed(mutates words project.CountList, at Count, value Count)
 	try words.set(at, value: value) otherwise panic("a word {at} past the {words.count()} words of the list")
@@ -221,7 +226,7 @@ end 'signalRegisters'
 
 // stoppedRegisters are a stopped thread's registers at pc, with its stack and frame pointers, its link register where the
 // processor has one, and on arm64 the ucontext a delivery hands macOS's trampoline.
-function stoppedRegisters(arch ast.TargetArch, pc Count, sp Count, fp Count, link Count) returns RegisterFile
+function stoppedRegisters(arch ast.TargetArch, pc Count, sp Count, fp Count, link Count, context Count = ucontextAt) returns RegisterFile
 	var general = project.CountList.create(0)
 	for i in 0 upto target.firstVectorOf(arch) 'general'
 		general.push(0)
@@ -230,7 +235,7 @@ function stoppedRegisters(arch ast.TargetArch, pc Count, sp Count, fp Count, lin
 	placed(general, at: target.stackPointerNumber(arch), value: sp)
 	if arch == ast.TargetArch.arm64 'arm64'
 		placed(general, at: target.linkRegisterNumber(arch).unwrap(), value: link)
-		placed(general, at: target.macosDeliveredContextNumber(), value: ucontextAt)
+		placed(general, at: target.macosDeliveredContextNumber(), value: context)
 	end 'arm64'
 	var vectors = project.CountList.create(0)
 	for i in target.firstVectorOf(arch) upto target.registerFileSize(arch) 'vectors'

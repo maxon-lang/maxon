@@ -428,7 +428,8 @@ end 'offsetInFunction'
 // delivered the signal to, whose return is no return to that code, which may be a leaf whose link register a call of its
 // own never set. The ucontext the kernel saved the stopped registers in is the trampoline's delivered register until its
 // prologue has kept it, and then the slot macosTrampolineContextBelow under its frame record, as the program's sidecar says.
-// The stopped code stands at its pc, as a top frame does, with its link register.
+// The stopped code stands at its pc, as a top frame does, with every register the kernel saved: a signal delivered at the
+// trampoline's entry, before the handler of the one delivered first runs, finds its ucontext in that frame's registers.
 function signalStopped(engine DebugEngine with H, frame PhysicalFrame) uses H returns Option with PhysicalFrame where H implements DebugHost
 	return match engine.system 'system'
 		macos gives macosSignalStopped(engine, frame: frame)
@@ -440,15 +441,13 @@ end 'signalStopped'
 function macosSignalStopped(engine DebugEngine with H, frame PhysicalFrame) uses H returns Option with PhysicalFrame where H implements DebugHost
 	let context = deliveredContext(engine, frame: frame)
 	if not context.isSome() then return Option.none
-	let registers = engine.host.readWord(plus(context.unwrap(), by: target.macosUcontextMcontextOffset))
-	if not registers.isSome() then return Option.none
-	let r = registers.unwrap()
-	let pc = engine.host.readWord(plus(r, by: target.macosMcontextPcOffset))
-	let sp = engine.host.readWord(plus(r, by: target.macosMcontextSpOffset))
-	let fp = engine.host.readWord(plus(r, by: target.macosMcontextFpOffset))
-	let link = engine.host.readWord(plus(r, by: target.macosMcontextLrOffset))
-	if not pc.isSome() or not sp.isSome() or not fp.isSome() or not link.isSome() then return Option.none
-	return Option.some(PhysicalFrame.make(pc.unwrap(), sp: sp.unwrap(), fp: fp.unwrap(), link: link, top: true))
+	let saved = engine.host.readWord(plus(context.unwrap(), by: target.macosUcontextMcontextOffset))
+	if not saved.isSome() then return Option.none
+	let mcontext = saved.unwrap()
+	let general = engine.host.readMemory(plus(mcontext, by: target.macosMcontextThreadStateOffset), count: savedGeneralBytes)
+	let vector = engine.host.readMemory(plus(mcontext, by: target.macosMcontextNeonStateOffset), count: savedVectorBytes)
+	if not general.isSome() or not vector.isSome() then return Option.none
+	return Option.some(contextSeed(registersOfSaved(general.unwrap(), vector: vector.unwrap())))
 end 'macosSignalStopped'
 
 // deliveredContext is the address of the ucontext a frame of the macOS trampoline was delivered, none where it cannot be read:

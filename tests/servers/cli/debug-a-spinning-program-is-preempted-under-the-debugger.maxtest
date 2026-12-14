@@ -1,0 +1,75 @@
+let PreemptedCaseDirName = "cli-debug-a-spinning-program-is-preempted-under-the-debugger"
+
+let PreemptedBatchFlag = "--batch"
+
+let PreemptedOneProcessorFlag = "--env=MAXON_MAX_PROCS=1"
+
+let PreemptedStopTimeoutFlag = "--stop-timeout=5"
+
+let PreemptedPrintMarker = "print(\"woke"
+
+// PreemptedSpinnerSource is a service that spins far longer than the session's stop timeout, with no call in its loop, while
+// main sleeps: on one processor main runs again only if the monitor stops the spinner asynchronously. The session ends the
+// program.
+let PreemptedSpinnerSource = "service Spinner implements StopsNow\n\tstatic function create() returns Self\n\t\treturn Self\{\}\n\tend 'create'\n\n\texport function spin(rounds Count) returns Count\n\t\tvar total = 0 as Count\n\t\tfor i in 0 upto rounds 'rounds'\n\t\t\ttotal = (try total + i otherwise 0) mod 1000003\n\t\tend 'rounds'\n\t\treturn total\n\tend 'spin'\nend 'Spinner'\n\nfunction ask(spinner Spinner.handle, rounds Count) returns Count\n\treturn try await spinner.spin(rounds) otherwise 0\nend 'ask'\n\nfunction main() returns ExitCode\n\tlet s = spawn Spinner.create()\n\tlet h = s.handle\n\tlet long = async ask(h, rounds: 20000000000)\n\tsleep(10)\n\tprint(\"woke\\n\")\n\tlong.cancel()\n\ts.stopNow()\n\treturn 0\nend 'main'\n"
+
+let PreemptedStop = "\"reason\":\"breakpoint\""
+
+let PreemptedOutput = "\{\"event\":\"output\",\"text\":\"woke\"\}\n"
+
+let PreemptedStep = "\"reason\":\"step\""
+
+// preemptedPrintLine is the line of the spinner program that main prints on after it wakes.
+function preemptedPrintLine() returns Count
+	var line = 0 as Count
+	for text in PreemptedSpinnerSource.split("\n") 'lines'
+		line = try line + 1 otherwise panic("a line past the count")
+		if text.contains(PreemptedPrintMarker) then return line
+	end 'lines'
+	panic("the spinner program has no line {PreemptedPrintMarker}")
+end 'preemptedPrintLine'
+
+// A debugged program is preempted asynchronously as any program is: with one processor the spinner holds it until the monitor
+// stops the spinner, so main reaches its breakpoint and steps past its print only if that stop is made within the timeout.
+test 'a spinning service is stopped under the debugger so that main wakes on the one processor, reaches its breakpoint and steps past its print'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(PreemptedCaseDirName, source: PreemptedSpinnerSource)
+	let caseDir = harness.testScratchDir().join(PreemptedCaseDirName)
+	let ran = harness.spawnCompiler([harness.DebugCommandName, PreemptedBatchFlag, "--commands=break {preemptedPrintLine()};run;next", PreemptedOneProcessorFlag, PreemptedStopTimeoutFlag, "{executable}"], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	try Expect.equal(ran.stdout.split(PreemptedStop).count(), expected: 2, message: "main must stop once at its breakpoint after the spinner is preempted: {ran.stdout}")
+	try Expect.contains(ran.stdout, needle: PreemptedOutput, message: "main must print once the step runs past its print: {ran.stdout}")
+	try Expect.equal(ran.stdout.split(PreemptedStep).count(), expected: 2, message: "the step ends once, at the line after the print: {ran.stdout}")
+end 'a spinning service is stopped under the debugger so that main wakes on the one processor, reaches its breakpoint and steps past its print'
+
+let PreemptionCountsCaseDirName = "cli-debug-a-program-the-debugger-stops-at-reports-is-preempted-and-stopped"
+
+let PreemptionCountsCommands = "--commands=break report;run;continue;continue;continue;continue;continue;clear report;continue"
+
+let PreemptionCountsFlag = "--env=MAXON_COUNT_PREEMPTS=on"
+
+let PreemptionCountsLine = "preempt: asks "
+
+let PreemptionNoAsks = "preempt: asks 0,"
+
+let PreemptionNoStops = ", stopped 0, "
+
+// PreemptionCountsSource spins in grind for about thirty milliseconds a round, and reports each round in report, where the
+// session breaks. Its first behaviour makes the scheduler, which the monitor and the counts need.
+let PreemptionCountsSource = "typealias Tick = int(0 to 1000000000)\n\ntypealias Round = int(0 to 100)\n\nfunction grind(laps Tick) returns Tick\n\tvar total = 0 as Tick\n\tvar lap = 0 as Tick\n\twhile lap < laps 'laps'\n\t\ttotal = (try total + 1 otherwise panic(\"out of range\"))\n\t\ttotal = 0 if total > 100000 else total\n\t\tlap = lap + 1\n\tend 'laps'\n\treturn total\nend 'grind'\n\nfunction report(round Round, total Tick)\n\tprint(\"round \{round\} ends at \{total\}\\n\")\nend 'report'\n\nfunction lapsOfRound() returns Tick\n\treturn 60000000\nend 'lapsOfRound'\n\nfunction main() returns ExitCode\n\tlet counted = async lapsOfRound()\n\tlet laps = await counted\n\tvar round = 0 as Round\n\twhile round < 6 'rounds'\n\t\treport(round, total: grind(laps))\n\t\tround = round + 1\n\tend 'rounds'\n\treturn 0\nend 'main'\n"
+
+// Each round spins well past the monitor's slice, so it asks on every one; with the session stopping at each report, the
+// monitor's stops of the green thread land while a debugger holds the program.
+test 'a program that runs between two stops of the debugger is asked to yield and stopped by the monitor'
+	if not (try harness.sessionsRun()) then return
+	let executable = harness.debuggeeIn(PreemptionCountsCaseDirName, source: PreemptionCountsSource)
+	let caseDir = harness.testScratchDir().join(PreemptionCountsCaseDirName)
+	let ran = harness.spawnCompiler([harness.DebugCommandName, PreemptedBatchFlag, PreemptionCountsCommands, PreemptionCountsFlag, "{executable}"], staged: caseDir)
+	harness.discardStagedDir(caseDir)
+	try Expect.equal(ran.exitCode(), expected: 0, message: "the session ended with {ran.exitCode()}: {ran.stdout}{ran.stderr}")
+	try Expect.contains(ran.stdout, needle: "round 5 ends at", message: "the program must run to its last round under the session: {ran.stdout}")
+	try Expect.contains(ran.stdout, needle: PreemptionCountsLine, message: "the program counts its preemption on the variable the session sets, and prints the counts at its end: {ran.stdout}")
+	try Expect.isFalse(ran.stdout.contains(PreemptionNoAsks), message: "the program spun for well past a slice with nothing to stop it, so the monitor must have asked its green thread to yield: {ran.stdout}")
+	try Expect.isFalse(ran.stdout.contains(PreemptionNoStops), message: "the monitor must have stopped the green thread that spun: {ran.stdout}")
+end 'a program that runs between two stops of the debugger is asked to yield and stopped by the monitor'

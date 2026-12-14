@@ -20,6 +20,12 @@ let statePc = 32 as Count
 // ARM_NEON_STATE64 (MachStateFlavor.vector) holds each vector register in two words, its low word first.
 let neonWordsPerRegister = 2 as Count
 
+// savedGeneralBytes and savedVectorBytes are how much of each state registersOfState reads: the general state to its pc, and
+// each vector register's two words.
+let savedGeneralBytes = (statePc + 1) * wordBytes
+
+let savedVectorBytes = (target.arm64RegisterFileSize - target.arm64FirstVector) * neonWordsPerRegister * wordBytes
+
 // tsdSlotBytes is the room of a slot of a thread's TSD array, which the runtime's key indexes from the array's base.
 let tsdSlotBytes = wordBytes
 
@@ -69,21 +75,18 @@ end 'ReportedException'
 
 typealias ReportedExceptions = Array with ReportedException
 
-// StopHold is MAXON_DEBUG_STOP_HOLD's testing hold (CLI_REFERENCE.md, "Environment"): at each breakpoint and single-step report
-// the task runs for a bound with the reported thread unanswered, and the host says whether that thread ran. beforeEntry is a
-// hold whose next breakpoint is the engine's trap at the program's entry, which every launch reports first.
-enum StopHold
-	off
-	beforeEntry
-	pastEntry
-end 'StopHold'
-
-// StopSite is the report a hold is at, and HoldOutcome what the hold saw or did there, each as its line names it.
+// StopSite is the report a hold is at, and HoldOutcome what the hold saw or did there, each as its line names it. The entry is
+// the engine's trap at the program's entry, the first breakpoint every launch reports.
 enum StopSite
 	entry
 	breakpoint
 	step
 end 'StopSite'
+
+// StopSites are the sites MAXON_DEBUG_STOP_HOLD's testing hold (CLI_REFERENCE.md, "Environment") has yet to hold: the first
+// report of each alone. A hold runs the program's other threads, the preemption monitor among them, which asks the held green
+// thread to stop; a hold at each report would divert every step off a stop with a fresh preemption signal, and no step would end.
+typealias StopSites = Array with StopSite
 
 enum HoldOutcome
 	stayed
@@ -130,7 +133,7 @@ export type MacosHost implements DebugHost
 	var copy as Option with FilePath
 	var scratches as scratch.Registry.handle
 	var guards as StackGuards
-	var hold as StopHold
+	var unheld as StopSites
 	// signalOwed is whether the hold still owes the program the SIGUSR1 that MAXON_DEBUG_STOP_HOLD=signal sends at its first
 	// breakpoint past the entry, which stays pending on the thread held in its exception until the step off it.
 	var signalOwed as bool
@@ -161,7 +164,7 @@ export type MacosHost implements DebugHost
 			child.abandon()
 			return refusedWithout(path, scratches: scratches, reason: taskRefusal(e))
 		end 'claim'
-		var host = MacosHost{task: task, loadedAt: 0, entryThread: 0, entry: 0, threads: MacThreads.create(0), unanswered: ReportedExceptions.create(0), queued: MachExceptions.create(0), suspended: true, closed: false, sawLoader: false, pausing: false, held: project.CountList.create(0), child: child, copy: Option.some(path), scratches: scratches.clone(), guards: guards, hold: StopHold.off if hold == StopHoldAsk.off else StopHold.beforeEntry, signalOwed: hold == StopHoldAsk.signal}
+		var host = MacosHost{task: task, loadedAt: 0, entryThread: 0, entry: 0, threads: MacThreads.create(0), unanswered: ReportedExceptions.create(0), queued: MachExceptions.create(0), suspended: true, closed: false, sawLoader: false, pausing: false, held: project.CountList.create(0), child: child, copy: Option.some(path), scratches: scratches.clone(), guards: guards, unheld: stopSitesOf(hold), signalOwed: hold == StopHoldAsk.signal}
 		host.learnThreads()
 		if not host.readEntry() 'unread'
 			host.abandon()
@@ -436,18 +439,15 @@ export type MacosHost implements DebugHost
 		return HostEvent.fault(id, kind: kind, address: pc)
 	end 'reportedFault'
 
-	// heldAtStop is the stop hold (StopHold) at a breakpoint or single-step report: the task runs for a bound with the reported
-	// thread unanswered, and is suspended again, with what its threads raised meanwhile queued. The thread ran when an exception
-	// of its own came or its registers changed: a pc alone cannot tell, since an answered brk traps again at the same pc. The
-	// signal a hold owes is sent before the task runs, at the first breakpoint past the entry alone: one sent at each would divert
-	// every step off the breakpoint a resumed step meets again.
+	// heldAtStop is the stop hold (StopSites) at the first breakpoint or single-step report of a site: the task runs for a bound
+	// with the reported thread unanswered, and is suspended again, with what its threads raised meanwhile queued. The thread ran
+	// when an exception of its own came or its registers changed: a pc alone cannot tell, since an answered brk traps again at the
+	// same pc. The signal a hold owes is sent before the task runs, at the breakpoint's hold.
 	function heldAtStop(mutates self, id Count, stepped bool)
-		if hold == StopHold.off then return
-		var site = StopSite.step
-		if not stepped 'trap'
-			site = StopSite.entry if hold == StopHold.beforeEntry else StopSite.breakpoint
-			hold = StopHold.pastEntry
-		end 'trap'
+		let site = self.siteOf(stepped)
+		let at = indexOfSite(unheld, site: site)
+		if not at.isSome() then return
+		_ = try unheld.remove(at.unwrap()) otherwise panic("debugger: a site the hold has yet to hold past its list")
 		let before = match consumes self.stateOf(id, flavor: MachStateFlavor.general) 'read'
 			some(words) gives words
 			none gives panic("debugger: a thread stopped at an exception has no registers")
@@ -471,6 +471,12 @@ export type MacosHost implements DebugHost
 		self.suspendedWithRaised()
 		printError(stopHoldLine(HoldOutcome.ran if ran or self.queuedOf(id) else HoldOutcome.stayed, site: site))
 	end 'heldAtStop'
+
+	// siteOf is the site of a report: a step's, the entry's while the entry has yet to be held, else a breakpoint's.
+	function siteOf(stepped bool) returns StopSite
+		if stepped then return StopSite.step
+		return StopSite.entry if indexOfSite(unheld, site: StopSite.entry).isSome() else StopSite.breakpoint
+	end 'siteOf'
 
 	// queuedOf is whether an exception of the thread waits in queued.
 	function queuedOf(id Count) returns bool
@@ -601,6 +607,19 @@ export type MacosHost implements DebugHost
 	end 'deleteOwnCopy'
 end 'MacosHost'
 
+// stopSitesOf are the sites a session's hold holds: each once, or none where no hold is asked.
+function stopSitesOf(hold StopHoldAsk) returns StopSites
+	if hold == StopHoldAsk.off then return StopSites.create(0)
+	return [StopSite.entry, StopSite.breakpoint, StopSite.step]
+end 'stopSitesOf'
+
+function indexOfSite(sites StopSites, site StopSite) returns Option with Count
+	for i in 0 upto sites.count() 'sites'
+		if sites.get(i) == site then return Option.some(i)
+	end 'sites'
+	return Option.none
+end 'indexOfSite'
+
 // indexOfThread is the index of the thread of an id in a list, none where it is not listed.
 function indexOfThread(threads MacThreads, id Count) returns Option with Count
 	for i in 0 upto threads.count() 'threads'
@@ -624,6 +643,22 @@ function registersOfState(general MachRegisterWords, vector MachRegisterWords) r
 	end 'vectors'
 	return RegisterFile.make(arch, pc: stateWord(general, at: statePc), general: generals, vectorLows: vectorLows)
 end 'registersOfState'
+
+// registersOfSaved are the registers a signal's delivery saved in an mcontext64, whose __ss and __ns hold them as the two
+// flavors of a thread's state do.
+function registersOfSaved(general ByteArray, vector ByteArray) returns RegisterFile
+	return registersOfState(stateWordsOf(general), vector: stateWordsOf(vector))
+end 'registersOfSaved'
+
+function stateWordsOf(bytes ByteArray) returns MachRegisterWords
+	var words = MachRegisterWords.create(0)
+	var at = 0 as Count
+	while at < bytes.count() 'words'
+		words.push(registerWordOf(word(bytes, at: at, width: wordBytes)))
+		at = plus(at, by: wordBytes)
+	end 'words'
+	return words
+end 'stateWordsOf'
 
 // generalStateWordOf is the word of ARM_THREAD_STATE64 that holds a general register.
 function generalStateWordOf(register target.Arm64Register) returns Count
