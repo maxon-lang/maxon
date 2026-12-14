@@ -10,13 +10,17 @@ let LeftoverLogLevel = "level=DEBUG"
 
 let LeftoverRemovalWording = "could not remove "
 
+let Backslash = "\\"
+
+let LoggedBackslash = "\\\\"
+
 test 'a build names at --log=build:debug the leftover of an ended process that its sweep could not remove, and names nothing without it'
 	let program = BuildCase.stagedIn(UnremovableLeftoverCaseDirName)
 	let entry = harness.stagingEntryOf(program.output, pid: harness.EndedProcessId)
 	let held = harness.stagingDir("{entry.join(HeldLeftoverDirName)}")
 	let stray = held.join(UnremovableLeftoverName)
 	harness.writeStagedFile(stray, content: UnremovableLeftoverContent)
-	let hold = RemovalHold.placedOn(stray)
+	let hold = harness.RemovalHold.placedOn(stray)
 	let quiet = program.build()
 	let debug = program.build(extraArguments: [RebuildFlag, "{LogFlagPrefix}build:debug"])
 	hold.release()
@@ -24,7 +28,8 @@ test 'a build names at --log=build:debug the leftover of an ended process that i
 	try Expect.equal(quiet.stderr, expected: "", message: "a build beside a leftover whose removal the host refuses, with no log asked for, wrote on standard error: {quiet.stderr}")
 	try program.expectReport(debug, prefix: harness.CompiledReportPrefix, what: "the build of {program.programDir} with {RebuildFlag} beside a leftover whose removal the host refuses, under --log=build:debug")
 	let said = harness.withoutCarriageReturns(debug.stderr)
-	try Expect.contains(said, needle: "{LeftoverLogLevel} msg=\"{LeftoverRemovalWording}{stray}", message: "the build under --log=build:debug did not log at debug that it could not remove {stray}. It wrote on standard error: {debug.stderr}")
+	let loggedStray = "{stray}".replace(Backslash, with: LoggedBackslash)
+	try Expect.contains(said, needle: "{LeftoverLogLevel} msg=\"{LeftoverRemovalWording}{loggedStray}", message: "the build under --log=build:debug did not log at debug that it could not remove {stray}. It wrote on standard error: {debug.stderr}")
 	try Expect.equal(said.split(UnremovableLeftoverName).count(), expected: 2, message: "the build under --log=build:debug did not name {stray} exactly once. It wrote on standard error: {debug.stderr}")
 	try Expect.equal(harness.fileText(stray), expected: UnremovableLeftoverContent, message: "the build changed {stray}.")
 	program.discard()

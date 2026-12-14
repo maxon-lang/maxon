@@ -1,0 +1,82 @@
+#if os(Windows)
+	let AclToolName = "icacls"
+
+	let AclDenyFlag = "/deny"
+
+	let AclRemoveDenyFlag = "/remove:d"
+
+	let EveryoneSid = "*S-1-1-0"
+
+	let DeniedChildRemoval = "*S-1-1-0:(DC)"
+
+	let DeniedInheritedDelete = "*S-1-1-0:(OI)(IO)(D)"
+#else
+	let UserIdToolName = "id"
+
+	let UserIdFlag = "-u"
+
+	let SuperuserId = "0"
+
+	let PermissionToolName = "chmod"
+
+	let WriteRemovedWords = "a-w"
+
+	let WriteRestoredWords = "u+w"
+
+	#if os(macOS)
+		let FlagToolName = "chflags"
+
+		let FlagSetWord = "uchg"
+
+		let FlagClearWord = "nouchg"
+	#else
+		let FlagToolName = "chattr"
+
+		let FlagSetWord = "+i"
+
+		let FlagClearWord = "-i"
+	#endif
+#endif
+
+// RemovalHold is a file that the host refuses to remove while it is held. On Windows the hold is two deny entries for everyone on
+// the file's directory: no removal of what it holds, which a delete of the file is also allowed by, and a delete that only the
+// file inherits, so the directory itself stays one that a removal enters. A read-only file is deleted as Go deletes it, and an
+// entry set on the file alone is undone by the access reset that project.removeAfterRun gives a stuck entry, which restores what
+// the file inherits. Elsewhere it is a directory that is not writable, and for a superuser, who ignores permission, the flag that
+// no user may remove a file under (immutable on Linux, user-immutable on macOS).
+public type RemovalHold
+	let entry as FilePath
+
+	public static function placedOn(entry FilePath) returns Self
+		setHold(entry, held: true)
+		return Self{entry: entry.clone()}
+	end 'placedOn'
+
+	public function release()
+		setHold(self.entry, held: false)
+	end 'release'
+end 'RemovalHold'
+
+function setHold(entry FilePath, held bool)
+	let inside = try entry.parent() otherwise panic("the gate could not run — {entry} has no directory to hold")
+	#if os(Windows)
+		if held 'denied'
+			_ = runSystemTool(AclToolName, arguments: ["{inside}", AclDenyFlag, DeniedChildRemoval, DeniedInheritedDelete], what: "denying the removal of what {inside} holds")
+		end 'denied' else 'allowed'
+			_ = runSystemTool(AclToolName, arguments: ["{inside}", AclRemoveDenyFlag, EveryoneSid], what: "allowing the removal of what {inside} holds")
+		end 'allowed'
+	#else
+		if runsAsSuperuser() 'flagged'
+			_ = runSystemTool(FlagToolName, arguments: [FlagSetWord if held else FlagClearWord, "{entry}"], what: "setting the hold on {entry}")
+		end 'flagged' else 'directory'
+			_ = runSystemTool(PermissionToolName, arguments: [WriteRemovedWords if held else WriteRestoredWords, "{inside}"], what: "setting the hold on {inside}")
+		end 'directory'
+	#endif
+end 'setHold'
+
+#if not os(Windows)
+	function runsAsSuperuser() returns bool
+		let asked = runSystemTool(UserIdToolName, arguments: [UserIdFlag], what: "asking which user runs the gate")
+		return withoutCarriageReturns(asked.stdout).trim().clone() == SuperuserId
+	end 'runsAsSuperuser'
+#endif

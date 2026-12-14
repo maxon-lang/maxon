@@ -210,7 +210,7 @@ export function deliver(delivery Delivery, consumes contents DeliveredBytes) thr
 	let entry = delivery.entry()
 	let placings = placingsOf(delivery, contents: contents, entry: entry)
 	var asides = FilePathArray.create(0)
-	var unstaged = stageAll(placings, entry: entry, staging: staging)
+	var unstaged = stageAll(placings, output: delivery.executable, entry: entry, staging: staging)
 	if unstaged.isSome() 'unstaged'
 		leave(placings, asides: asides, keep: StringList.create(0), entry: entry)
 		throw refusalOf(delivery.executable, failure: unstaged.unwrap())
@@ -271,16 +271,16 @@ function besidePath(path Option with String) returns FilePath
 	end 'path'
 end 'besidePath'
 
-// stageAll writes every placing's bytes to its staged file, making entry where it is missing. An entry that went from under the
-// first pass, as another delivery of this process removes it once it is empty, is made again by a second, whose refusal is
-// final. It is none, or why nothing was staged.
-function stageAll(placings Placings, entry FilePath, staging FilePath) returns Option with Failure
-	match consumes stageOnce(placings, entry: entry, staging: staging) 'first'
+// stageAll writes every placing's bytes to its staged file, making entry where it is missing (makeEntry). An entry that went from
+// under the first pass, as another delivery of this process removes it once it is empty, is made again by a second, whose refusal
+// is final. It is none, or why nothing was staged.
+function stageAll(placings Placings, output String, entry FilePath, staging FilePath) returns Option with Failure
+	match consumes stageOnce(placings, output: output, entry: entry, staging: staging) 'first'
 		staged then return Option.none
 		refused(failure) then return Option.some(failure)
 		vanished then break
 	end 'first'
-	return match consumes stageOnce(placings, entry: entry, staging: staging) 'second'
+	return match consumes stageOnce(placings, output: output, entry: entry, staging: staging) 'second'
 		staged gives Option.none
 		refused(failure) gives Option.some(failure)
 		vanished(failure) gives Option.some(failure)
@@ -288,8 +288,8 @@ function stageAll(placings Placings, entry FilePath, staging FilePath) returns O
 end 'stageAll'
 
 // stageOnce is one pass of stageAll; a refused write removes what the pass wrote.
-function stageOnce(placings Placings, entry FilePath, staging FilePath) returns Staging
-	try Directory.createAll(entry.clone()) otherwise (e) 'unmade'
+function stageOnce(placings Placings, output String, entry FilePath, staging FilePath) returns Staging
+	try makeEntry(output, staging: staging, entry: entry) otherwise (e) 'unmade'
 		let step = "making the staging directory {staging.toString()}"
 		let failure = Failure.of(step, reason: createRefusal(e))
 		return match e 'why'
@@ -448,6 +448,47 @@ function strandedOutOf(path FilePath, staging FilePath) returns FilePath
 	try File.renameNew(path.clone(), to: kept.clone()) otherwise return path.clone()
 	return kept
 end 'strandedOutOf'
+
+// makeStaging makes staging, the staging directory of the builds of output, and no directory above it: the door makes nothing of
+// the user's but its staging directory. An output whose directory is not there ends the compiler as an output it cannot write
+// (unwritableOutput), before anything is staged.
+export function makeStaging(output String, staging FilePath) throws DirectoryCreateError
+	match consumes makeOne(staging) 'staging'
+		made then return
+		parentless then unwritableOutput(output, reason: missingDirectory)
+		refused(error) then throw error
+	end 'staging'
+	panic("ast: the build of {output} went on past an output whose directory is not there")
+end 'makeStaging'
+
+// makeEntry makes entry, this process's entry of staging, and staging where it is missing (makeStaging). An entry whose staging
+// directory is gone is refused as createFailed, which stageAll's second pass makes again.
+function makeEntry(output String, staging FilePath, entry FilePath) throws DirectoryCreateError
+	try makeStaging(output, staging: staging)
+	match consumes makeOne(entry) 'entry'
+		made then return
+		parentless then throw DirectoryCreateError.createFailed(entry.clone())
+		refused(error) then throw error
+	end 'entry'
+end 'makeEntry'
+
+// DirectoryMaking is what makeOne found: the directory there (made), the directory it goes in not there (parentless), or the
+// system's refusal.
+union DirectoryMaking
+	made
+	parentless
+	refused(error DirectoryCreateError)
+end 'DirectoryMaking'
+
+// makeOne makes the one directory path names, as Go's os.Mkdir does, and takes one that is there already, another creator's
+// included, as made: it never makes the directory path lies in.
+function makeOne(path FilePath) returns DirectoryMaking
+	if Directory.create(path) or Directory.isDirectory(path) then return DirectoryMaking.made
+	if File.exists(path) then return DirectoryMaking.refused(DirectoryCreateError.notADirectory(path.clone()))
+	let parent = try path.parent() otherwise return DirectoryMaking.refused(DirectoryCreateError.createFailed(path.clone()))
+	if not Directory.isDirectory(parent) then return DirectoryMaking.parentless
+	return DirectoryMaking.refused(DirectoryCreateError.createFailed(path.clone()))
+end 'makeOne'
 
 // createRefusal is the reason the system gave for making no directory, in words.
 export function createRefusal(e DirectoryCreateError) returns String

@@ -628,24 +628,12 @@ test 'the removal after a run that cannot remove an entry answers it and removes
 	let root = removalScratch("stuck", below: ["stuck"])
 	let stuckDirectory = root.join("stuck")
 	let stuck = stuckDirectory.join("file")
-	// On Windows a read-only file is one that DeleteFileW refuses and that restoring its list of access does not change.
-	// Elsewhere a directory its owner may not write is one whose files cannot be deleted, and restoring a file's access does not
-	// change it.
-	if not runAccessTool("attrib", windowsArguments: ["+R", stuck.toString()], chmodArguments: ["555", stuckDirectory.toString()]) 'held'
-		panic("the hold on {stuck} cannot be taken")
-	end 'held'
+	let hold = table.RemovalHold.placedOn(stuck)
 	let stays = removeAfterRun(root)
-	// A hold that the user running the tests may go past (root deletes a file of a directory that is not writable) leaves nothing
-	// that the removal could not remove, so there is nothing to release and nothing to say of the removal that failed.
-	if stays.count() == 0 'unheld'
-		if Directory.isDirectory(root) then panic("the removal answered nothing and left {root}")
-		return
-	end 'unheld'
 	let besideGone = not File.exists(root.join("beside"))
-	if not runAccessTool("attrib", windowsArguments: ["-R", stuck.toString()], chmodArguments: ["755", stuckDirectory.toString()]) 'released'
-		panic("the hold on {stuck} cannot be released")
-	end 'released'
+	hold.release()
 	let released = removeAfterRun(root)
+	if stays.count() != 1 or stays.get(0).toString() != stuck.toString() then panic("the removal answered {stays.count()} entries, want only {stuck}")
 	if not besideGone then panic("the removal left the file beside the one it could not remove")
 	if released.count() > 0 or Directory.isDirectory(root) then panic("the removal left {root} when what held {stuck} was released")
 end 'the removal after a run that cannot remove an entry answers it and removes the rest'

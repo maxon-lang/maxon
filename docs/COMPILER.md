@@ -2260,7 +2260,8 @@ deletes that file and leaves the old one. A build's outputs (the executable, the
 `ast.Delivery`, which `linkUnits` makes once from the options and the output, which the build record digests, and which one door
 places (`ast.deliver`): it writes the set into the process's entry of `.staging-<hex>/` beside the output and renames each file in, the
 executable last, putting back what it placed where a later file is refused (`E6002`; CLI_REFERENCE.md, "How a build places its
-output"). Both share one write step (`writeNew`) and one rename step (`renameInto`), which moves aside a file the system will not
+output"). The staging directory and the entry are made by one maker (`ast.makeStaging`), which makes no directory above them, so an
+output whose directory is not there is refused as a file the compiler cannot write. Both share one write step (`writeNew`) and one rename step (`renameInto`), which moves aside a file the system will not
 rename over, as Windows will not an executable that runs. The backend makes the bytes and writes nothing but through the door, and
 sweeps the entries that ended processes left before each delivery, at once and with no wait for a file a running program holds
 (`sweepEnded`, `scratch.endedEntriesIn`). They are not

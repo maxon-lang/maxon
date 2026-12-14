@@ -1,14 +1,5 @@
 let stayingUse = "minimaxon-stay"
 
-// holdAgainstOwner makes the file one that a delete refuses even to a user who may go past a directory's mode (root): the
-// immutable attribute of Linux, which the tool may be missing or not be allowed.
-function holdAgainstOwner(file FilePath, immutable bool)
-	#if os(Linux)
-		let flag = "+i" if immutable else "-i"
-		_ = try Subprocess.runWithDeadline(Executable.name("chattr"), arguments: [flag, file.toString()], deadline: WaitDeadline.within(30000)) otherwise return
-	#endif
-end 'holdAgainstOwner'
-
 test 'an entry that a removal of a made directory cannot remove is named with its command and where it was'
 	var process = TestProcess.start()
 	let root = emptyTemporaryDirectory(process.scratches(), use: stayingUse, of: "named")
@@ -16,20 +7,12 @@ test 'an entry that a removal of a made directory cannot remove is named with it
 	let held = holder.join("file")
 	table.madeDirectory(holder)
 	try File.writeText(held, content: "x") otherwise panic("{held} cannot be written")
-	holdAgainstOwner(held, immutable: true)
-	// On Windows a read-only file is one that DeleteFileW refuses; elsewhere a directory its owner may not write is one whose
-	// files cannot be deleted.
-	if not project.runAccessTool("attrib", windowsArguments: ["+R", held.toString()], chmodArguments: ["555", holder.toString()]) 'held'
-		panic("the hold on {held} cannot be taken")
-	end 'held'
+	let hold = table.RemovalHold.placedOn(held)
 	let stays = removeNamingStuck(process.scratches(), directory: root, command: commandline.testCommandName, where: madeDirectoryWhere)
 	let named = stays.count() == 1 and stays.get(0).toString() == held.toString()
 	let wanted = "test: could not remove {held.toString()}, in a directory a test made\n"
 	let notice = stuckNotice(held, command: commandline.testCommandName, where: madeDirectoryWhere)
-	holdAgainstOwner(held, immutable: false)
-	if not project.runAccessTool("attrib", windowsArguments: ["-R", held.toString()], chmodArguments: ["755", holder.toString()]) 'released'
-		panic("the hold on {held} cannot be released")
-	end 'released'
+	hold.release()
 	scratch.registered(process.scratches(), path: root.toString())
 	removeMadeTree(process.scratches(), directory: root)
 	if Directory.isDirectory(root) then panic("the removal left {root} when what held {held} was released")

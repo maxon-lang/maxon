@@ -11,6 +11,96 @@ export function madeDirectory(path FilePath)
 	try Directory.createAll(path) otherwise panic("the directory {path} cannot be made")
 end 'madeDirectory'
 
+let holdToolDeadlineMs = 30000 as Count
+
+#if os(Windows)
+	let aclTool = "icacls"
+
+	let aclDenyFlag = "/deny"
+
+	let aclRemoveDenyFlag = "/remove:d"
+
+	let aclEveryoneSid = "*S-1-1-0"
+
+	let aclDeniedChildRemoval = "*S-1-1-0:(DC)"
+
+	let aclDeniedInheritedDelete = "*S-1-1-0:(OI)(IO)(D)"
+#else
+	let userIdTool = "id"
+
+	let userIdFlag = "-u"
+
+	let superuserId = "0"
+
+	let permissionTool = "chmod"
+
+	let writeRemovedWords = "a-w"
+
+	let writeRestoredWords = "u+w"
+
+	#if os(macOS)
+		let flagTool = "chflags"
+
+		let flagSetWord = "uchg"
+
+		let flagClearWord = "nouchg"
+	#else
+		let flagTool = "chattr"
+
+		let flagSetWord = "+i"
+
+		let flagClearWord = "-i"
+	#endif
+#endif
+
+// RemovalHold is a file that the host refuses to remove while it is held. On Windows the hold is two deny entries for everyone on
+// the file's directory: no removal of what it holds, which a delete of the file is also allowed by, and a delete that only the
+// file inherits, so the directory itself stays one that a removal enters. A read-only file is deleted as Go deletes it, and an
+// entry set on the file alone is undone by the access reset that project.removeAfterRun gives a stuck entry, which restores what
+// the file inherits. Elsewhere it is a directory that is not writable, and for a superuser, who ignores permission, the flag that
+// no user may remove a file under (immutable on Linux, user-immutable on macOS).
+export type RemovalHold
+	let entry as FilePath
+
+	export static function placedOn(entry FilePath) returns Self
+		setHold(entry, held: true)
+		return Self{entry: entry.clone()}
+	end 'placedOn'
+
+	export function release()
+		setHold(self.entry, held: false)
+	end 'release'
+end 'RemovalHold'
+
+function setHold(entry FilePath, held bool)
+	let inside = try entry.parent() otherwise panic("{entry} has no directory to hold")
+	#if os(Windows)
+		if held 'denied'
+			_ = holdTool(aclTool, arguments: [inside.toString(), aclDenyFlag, aclDeniedChildRemoval, aclDeniedInheritedDelete])
+		end 'denied' else 'allowed'
+			_ = holdTool(aclTool, arguments: [inside.toString(), aclRemoveDenyFlag, aclEveryoneSid])
+		end 'allowed'
+	#else
+		if runsAsSuperuser() 'flagged'
+			_ = holdTool(flagTool, arguments: [flagSetWord if held else flagClearWord, entry.toString()])
+		end 'flagged' else 'directory'
+			_ = holdTool(permissionTool, arguments: [writeRemovedWords if held else writeRestoredWords, inside.toString()])
+		end 'directory'
+	#endif
+end 'setHold'
+
+function holdTool(tool String, arguments StringArray) returns String
+	let ran = try Subprocess.runWithDeadline(Executable.name(tool.clone()), arguments: arguments.clone(), deadline: WaitDeadline.within(holdToolDeadlineMs)) otherwise panic("{tool} could not be run to hold or release an entry")
+	if ran.exitCode() != 0 then panic("{tool} exited {ran.exitCode()} holding or releasing an entry: {ran.stderr}")
+	return ran.stdout.clone()
+end 'holdTool'
+
+#if not os(Windows)
+	function runsAsSuperuser() returns bool
+		return holdTool(userIdTool, arguments: [userIdFlag]).trim() == superuserId
+	end 'runsAsSuperuser'
+#endif
+
 // contains is whether text has fragment in it.
 export function contains(text String, fragment String) returns bool
 	let n = text.byteLength()

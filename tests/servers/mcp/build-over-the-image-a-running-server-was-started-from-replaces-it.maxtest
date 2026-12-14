@@ -1,6 +1,7 @@
 // A server started from the slot of a checkout survives a `build` whose output is that slot: the build's child runs the slot's
 // image and replaces it, the server holds it as its own, and where the system refuses to rename over a running executable the
-// earlier file is moved aside into the output's staging directory. A later build, once nothing holds an image, leaves nothing beside
+// earlier file is moved aside into the output's staging directory, where it stays after the processes that hold it have ended. A later
+// build by the tested compiler, which runs no image of the slot's directory, sweeps what the first left and leaves nothing beside
 // the slot but what it placed.
 
 let RunningImageCaseDirName = "mcp-build-over-the-image-a-running-server-runs"
@@ -9,7 +10,7 @@ let RunningImageLine = "built over a running server"
 
 let RunningImageSecondLine = "built over a slot nothing runs"
 
-test 'a build onto the image a running server was started from replaces it, the server keeps answering, and the next build leaves nothing beside the slot'
+test 'a build onto the image a running server was started from replaces it, the server keeps answering, and the next build sweeps what it left beside the slot'
 	let staged = SlotBuild.stagedIn(RunningImageCaseDirName)
 	let program = staged.sourceFile()
 	harness.writeStagedFile(program, content: harness.greetingSource(RunningImageLine))
@@ -18,12 +19,10 @@ test 'a build onto the image a running server was started from replaces it, the 
 	let answered = session.call(3, tool: LookupTool, argumentsJson: "\{\"code\":\"{ErrorCodeAsked}\"\}")
 	let code = session.close()
 	let replaced = harness.spawnIn(MxExecutable.path(staged.slot.clone()), arguments: StringArray.create(0), staged: staged.caseDir, what: "the slot {staged.slot} after a build onto it")
-	staged.reinstall()
+	let leftByFirst = staged.leftoversBesideSlot()
 	harness.writeStagedFile(program, content: harness.greetingSource(RunningImageSecondLine))
-	var second = staged.serve()
-	let rebuilt = staged.buildOverSlot(second, id: 2, file: program)
-	let secondCode = second.close()
-	let leftovers = staged.leftoversBesideSlot()
+	let rebuilt = staged.buildWithTestedCompiler(program)
+	let leftBySecond = staged.leftoversBesideSlot()
 	let rebuiltRan = harness.spawnIn(MxExecutable.path(staged.slot.clone()), arguments: StringArray.create(0), staged: staged.caseDir, what: "the slot {staged.slot} after the second build onto it")
 	staged.discard()
 	try Expect.isFalse(toolCallIsError(built), message: "`{BuildTool}` onto the image the server runs failed: {toolCallText(built)}")
@@ -33,8 +32,12 @@ test 'a build onto the image a running server was started from replaces it, the 
 	try Expect.equal(code, expected: 0, message: EndOfInputExitMessage)
 	try Expect.equal(replaced.exitCode(), expected: 0, message: "the slot, built over while the server ran it, exited {replaced.exitCode()}. It wrote to stderr: {replaced.stderr}")
 	try Expect.equal(harness.withoutCarriageReturns(replaced.stdout), expected: "{RunningImageLine}{harness.LineFeed}", message: "the slot is not the program the build wrote. It wrote to stdout: {replaced.stdout}")
-	try Expect.isFalse(toolCallIsError(rebuilt), message: "`{BuildTool}` onto an image no process runs failed: {toolCallText(rebuilt)}")
-	try Expect.equal(secondCode, expected: 0, message: EndOfInputExitMessage)
+	#if os(Windows)
+		try Expect.isFalse(leftByFirst == "", message: "a build onto the image of a running process moves that image aside where the system refuses to rename over it, and the entry stays once the processes that held it have ended; nothing was left beside the slot.")
+	#else
+		try Expect.isEmpty(leftByFirst, message: "a build onto the image of a running process renames over it where the system allows that, leaving only the slot and its debug info in its directory; it left:{leftByFirst}")
+	#endif
+	try Expect.equal(rebuilt.exitCode(), expected: 0, message: "a build onto a slot no process runs exited {rebuilt.exitCode()}. It wrote to stderr: {rebuilt.stderr}")
 	try Expect.equal(harness.withoutCarriageReturns(rebuiltRan.stdout), expected: "{RunningImageSecondLine}{harness.LineFeed}", message: "the slot is not the program the second build wrote. It wrote to stdout: {rebuiltRan.stdout}")
-	try Expect.isEmpty(leftovers, message: "a build onto the slot, with no process running an earlier image, may leave only the slot and its debug info in its directory; it left:{leftovers}")
-end 'a build onto the image a running server was started from replaces it, the server keeps answering, and the next build leaves nothing beside the slot'
+	try Expect.isEmpty(leftBySecond, message: "a build onto the slot, with no process running an earlier image, sweeps what the first build left and may leave only the slot and its debug info in its directory; it left:{leftBySecond}")
+end 'a build onto the image a running server was started from replaces it, the server keeps answering, and the next build sweeps what it left beside the slot'
